@@ -1805,7 +1805,7 @@ fn build_test_server() -> Result<PathBuf, String> {
 
     Ok(target_dir
         .join("debug")
-        .join(format!("test_server{}", std::env::consts::EXE_SUFFIX)))
+        .join(format!("test_server{}", env::consts::EXE_SUFFIX)))
 }
 
 fn build_trunk_dist() -> Result<PathBuf, String> {
@@ -1827,7 +1827,7 @@ fn build_trunk_dist() -> Result<PathBuf, String> {
     let mut build = Command::new("trunk");
     build
         .current_dir(repo_root().join("crates/kithara-ffi"))
-        .env("RUSTUP_TOOLCHAIN", &toolchain)
+        .env("RUSTUP_TOOLCHAIN", toolchain)
         .env_remove("NO_COLOR")
         .arg("build")
         .arg("--dist")

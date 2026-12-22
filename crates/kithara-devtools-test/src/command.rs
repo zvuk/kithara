@@ -1,6 +1,8 @@
 use std::{
     collections::BTreeSet,
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -10,6 +12,7 @@ use clap::Args;
 use kithara_devtools_context::{
     Ctx,
     common::project::{ProjectConfig, TestCommandConfig, TestRunner},
+    util::nightly_toolchain,
 };
 
 use super::{
@@ -51,7 +54,7 @@ pub fn run(args: &TestArgs, ctx: &Ctx, scan_platform: PlatformScan) -> Result<()
     let root = &ctx.root;
     let test = &ctx.config.test;
 
-    let block = std::env::var(PR_TESTS_ENV).ok();
+    let block = env::var(PR_TESTS_ENV).ok();
     let plan = plan(test, root, &request, block.as_deref())?.admit(
         test,
         root,
@@ -94,6 +97,9 @@ pub(super) fn run_draft(
         return readme::run(test, root, &admitted);
     }
     let mut command = draft_command(admitted, scope, request)?;
+    if lane == "selenium-firefox" {
+        prebuild_selenium_firefox(root, &mut command)?;
+    }
     execute(test, root, lane, &mut command)
 }
 
@@ -251,9 +257,29 @@ pub(super) fn run_lane(
 }
 
 /// Pre-builds `test_server` and the wasm bundle before `cargo test` starts its
-/// per-test wall timers.
+/// per-test wall timers, respecting valid caller overrides.
 fn prebuild_selenium_firefox(root: &Path, command: &mut Command) -> Result<()> {
-    let target_dir = env::var_os("CARGO_TARGET_DIR").map_or_else(
+    prebuild_selenium_firefox_with(
+        root,
+        command,
+        |key| env::var_os(key),
+        |cmd| {
+            let status = cmd.status().context("failed to run selenium prebuild")?;
+            if !status.success() {
+                bail!("selenium prebuild failed: {status}");
+            }
+            Ok(())
+        },
+    )
+}
+
+fn prebuild_selenium_firefox_with(
+    root: &Path,
+    command: &mut Command,
+    env_var: impl Fn(&str) -> Option<OsString>,
+    mut run: impl FnMut(&mut Command) -> Result<()>,
+) -> Result<()> {
+    let target_dir = env_var("CARGO_TARGET_DIR").map_or_else(
         || root.join("target"),
         |dir| {
             let path = PathBuf::from(dir);
@@ -264,57 +290,65 @@ fn prebuild_selenium_firefox(root: &Path, command: &mut Command) -> Result<()> {
             }
         },
     );
-    let test_server_status = Command::new("cargo")
-        .current_dir(root)
-        .args([
-            "build",
-            "-p",
-            "kithara-integration-tests",
-            "--no-default-features",
-            "--features",
-            "audio",
-            "--bin",
-            "test_server",
-            "--target-dir",
-        ])
-        .arg(&target_dir)
-        .status()
-        .context("failed to prebuild selenium test_server")?;
-    if !test_server_status.success() {
-        bail!("selenium test_server prebuild failed: {test_server_status}");
-    }
-    let test_server_bin = target_dir
-        .join("debug")
-        .join(format!("test_server{}", env::consts::EXE_SUFFIX));
 
-    let dist_dir = target_dir.join("selenium-dist").join("prebuilt");
-    fs::create_dir_all(&dist_dir).with_context(|| {
-        format!(
-            "failed to create selenium prebuilt dist directory {}",
-            dist_dir.display()
-        )
-    })?;
-    let toolchain =
-        env::var("KITHARA_SELENIUM_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_string());
-    let mut trunk = Command::new("trunk");
-    trunk
-        .current_dir(root.join("crates/kithara-ffi"))
-        .env("RUSTUP_TOOLCHAIN", &toolchain)
-        .env_remove("NO_COLOR")
-        .arg("build")
-        .arg("--dist")
-        .arg(&dist_dir);
-    if env::var_os("KITHARA_SELENIUM_DEBUG").is_none() {
-        trunk.arg("--release");
-    }
-    let trunk_status = trunk.status().context("failed to prebuild selenium wasm")?;
-    if !trunk_status.success() {
-        bail!("selenium wasm prebuild failed: {trunk_status}");
+    let has_valid_server = env_var("KITHARA_SELENIUM_TEST_SERVER")
+        .map(PathBuf::from)
+        .is_some_and(|path| path.is_file());
+    if !has_valid_server {
+        let mut build = Command::new("cargo");
+        build
+            .current_dir(root)
+            .args([
+                "build",
+                "-p",
+                "kithara-integration-tests",
+                "--no-default-features",
+                "--features",
+                "audio",
+                "--bin",
+                "test_server",
+                "--target-dir",
+            ])
+            .arg(&target_dir);
+        run(&mut build)?;
+        let test_server_bin = target_dir
+            .join("debug")
+            .join(format!("test_server{}", env::consts::EXE_SUFFIX));
+        command.env("KITHARA_SELENIUM_TEST_SERVER", test_server_bin);
     }
 
-    command
-        .env("KITHARA_SELENIUM_TEST_SERVER", &test_server_bin)
-        .env("KITHARA_SELENIUM_DIST", &dist_dir);
+    let has_page_url = env_var("KITHARA_SELENIUM_PAGE_URL")
+        .is_some_and(|url| !url.to_string_lossy().trim().is_empty());
+    let has_valid_dist = env_var("KITHARA_SELENIUM_DIST")
+        .map(PathBuf::from)
+        .is_some_and(|path| path.is_dir());
+    if !has_page_url && !has_valid_dist {
+        let dist_dir = target_dir.join("selenium-dist").join("prebuilt");
+        fs::create_dir_all(&dist_dir).with_context(|| {
+            format!(
+                "failed to create selenium prebuilt dist directory {}",
+                dist_dir.display()
+            )
+        })?;
+        let toolchain = env_var("KITHARA_SELENIUM_TOOLCHAIN")
+            .map_or_else(nightly_toolchain, |value| {
+                value.to_string_lossy().into_owned()
+            });
+        let mut trunk = Command::new("trunk");
+        trunk
+            .current_dir(root.join("crates/kithara-ffi"))
+            .env("RUSTUP_TOOLCHAIN", toolchain)
+            .env_remove("NO_COLOR")
+            .arg("build")
+            .arg("--dist")
+            .arg(&dist_dir);
+        if env_var("KITHARA_SELENIUM_DEBUG").is_none() {
+            trunk.arg("--release");
+        }
+        run(&mut trunk)?;
+        command.env("KITHARA_SELENIUM_DIST", dist_dir);
+    }
+
     Ok(())
 }
 
@@ -868,5 +902,58 @@ mod selection_tests {
             let selected: Vec<String> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             assert_eq!(selected, expected);
         }
+    }
+
+    #[test]
+    fn selenium_prebuild_respects_overrides_and_sets_missing_env() {
+        let root = tempfile::tempdir().unwrap();
+        let existing_server = root.path().join("prebuilt_server");
+        fs::write(&existing_server, b"").unwrap();
+        let existing_dist = root.path().join("prebuilt_dist");
+        fs::create_dir_all(&existing_dist).unwrap();
+
+        let mut cmd_cached = Command::new("cargo");
+        let mut ran = Vec::new();
+        prebuild_selenium_firefox_with(
+            root.path(),
+            &mut cmd_cached,
+            |key| match key {
+                "KITHARA_SELENIUM_TEST_SERVER" => Some(existing_server.as_os_str().to_os_string()),
+                "KITHARA_SELENIUM_DIST" => Some(existing_dist.as_os_str().to_os_string()),
+                _ => None,
+            },
+            |cmd| {
+                ran.push(cmd.get_program().to_string_lossy().into_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(ran.is_empty());
+        assert_eq!(cmd_cached.get_envs().count(), 0);
+
+        let mut cmd_fresh = Command::new("cargo");
+        let mut ran_fresh = Vec::new();
+        prebuild_selenium_firefox_with(
+            root.path(),
+            &mut cmd_fresh,
+            |_| None,
+            |cmd| {
+                ran_fresh.push(cmd.get_program().to_string_lossy().into_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ran_fresh, vec!["cargo", "trunk"]);
+        let envs: Vec<_> = cmd_fresh
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.is_some()))
+            .collect();
+        assert_eq!(
+            envs,
+            vec![
+                ("KITHARA_SELENIUM_TEST_SERVER".to_string(), true),
+                ("KITHARA_SELENIUM_DIST".to_string(), true),
+            ]
+        );
     }
 }
