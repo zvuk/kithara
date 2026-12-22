@@ -6,6 +6,8 @@ use std::{
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc::{Receiver, SyncSender, sync_channel},
+    thread,
 };
 
 use anyhow::{Context, Result, bail};
@@ -17,7 +19,7 @@ use serde_json::{Map, Value, json};
 const DRIVER_START: Duration = Duration::from_secs(5);
 /// How long the driver gets to close the browser once the run is over.
 const SESSION_CLOSE: Duration = Duration::from_secs(10);
-/// Startup text kept from the driver stdout file.
+/// Maximum driver stdout bytes retained for startup diagnostics.
 const DRIVER_OUTPUT_LIMIT: usize = 1024;
 /// Startup argument text kept in the failure record.
 const DRIVER_ARGV_LIMIT: usize = 512;
@@ -71,7 +73,7 @@ pub(crate) struct Session {
     id: String,
     driver: Child,
     /// Driver stdout. The test report stays on this process stdout.
-    stdout_capture: Option<tempfile::TempDir>,
+    stdout_capture: DriverOutput,
 }
 
 impl Session {
@@ -209,19 +211,13 @@ impl Session {
     ) -> Result<Self> {
         let port = free_loopback_port()?;
         arguments.push(format!("--port={port}"));
-        let stdout_capture = tempfile::Builder::new()
-            .prefix("driver-stdout-")
-            .tempdir()
-            .context("creating the driver stdout capture")?;
-        let stdout_path = stdout_capture.path().join("stdout");
-        let stdout = fs::File::create(&stdout_path)
-            .with_context(|| format!("creating {}", stdout_path.display()))?;
-        let driver = Command::new(&path)
+        let mut driver = Command::new(&path)
             .args(&arguments)
-            .stdout(stdout)
+            .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
             .with_context(|| format!("starting {}", path.display()))?;
+        let stdout_capture = DriverOutput::capture(&mut driver)?;
         let pid = driver.id();
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         let mut session = Self {
@@ -229,7 +225,7 @@ impl Session {
             base: format!("http://{address}"),
             id: String::new(),
             driver,
-            stdout_capture: Some(stdout_capture),
+            stdout_capture,
         };
         let deadline = Instant::now() + DRIVER_START;
         loop {
@@ -301,10 +297,7 @@ impl Session {
         end: &StartupEnd,
         connect: Option<&io::Error>,
     ) -> String {
-        let stdout = self.stdout_capture.as_ref().map_or_else(
-            || "(absent)".to_owned(),
-            |dir| read_prefix(&dir.path().join("stdout")),
-        );
+        let stdout = self.stdout_capture.text();
         let log = log_availability(arguments);
         format_startup_failure(&StartupFailure {
             program,
@@ -385,25 +378,90 @@ struct StartupFailure<'a> {
     log: &'a str,
 }
 
-fn read_prefix(path: &Path) -> String {
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return "(absent)".to_owned(),
-        Err(_) => return "(unreadable)".to_owned(),
-    };
-    let mut buf = [0u8; DRIVER_OUTPUT_LIMIT + 1];
-    let Ok(n) = file.read(&mut buf) else {
-        return "(unreadable)".to_owned();
-    };
-    if n == 0 {
-        return "(empty)".to_owned();
+struct DriverOutput {
+    receiver: Receiver<io::Result<u8>>,
+    prefix: Vec<u8>,
+    deadline: Instant,
+}
+
+impl DriverOutput {
+    fn capture(driver: &mut Child) -> Result<Self> {
+        let capture = (|| {
+            let mut stdout = driver.stdout.take().context("driver stdout is not piped")?;
+            let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
+            drop(
+                thread::Builder::new()
+                    .name("webdriver-stdout".to_owned())
+                    .spawn(move || drain_driver_stdout(&mut stdout, sender))
+                    .context("starting the driver stdout reader")?,
+            );
+            Ok(Self::new(receiver))
+        })();
+        if capture.is_err() {
+            let _ = driver.kill();
+            let _ = driver.wait();
+        }
+        capture
     }
-    let shown = n.min(DRIVER_OUTPUT_LIMIT);
-    let mut text = String::from_utf8_lossy(&buf[..shown]).replace(['\r', '\n'], " ");
-    if n > DRIVER_OUTPUT_LIMIT {
-        text.push_str(" (truncated)");
+
+    fn new(receiver: Receiver<io::Result<u8>>) -> Self {
+        Self {
+            receiver,
+            prefix: Vec::with_capacity(DRIVER_OUTPUT_LIMIT),
+            deadline: Instant::now() + DRIVER_START,
+        }
     }
-    text
+
+    fn text(&mut self) -> String {
+        let mut read_error = None;
+        while self.prefix.len() < DRIVER_OUTPUT_LIMIT {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            match self.receiver.recv_timeout(remaining) {
+                Ok(Ok(byte)) => self.prefix.push(byte),
+                Ok(Err(error)) => {
+                    read_error = Some(error);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        let mut text = if self.prefix.is_empty() {
+            "(empty)".to_owned()
+        } else {
+            String::from_utf8_lossy(&self.prefix).replace(['\r', '\n'], " ")
+        };
+        if self.prefix.len() == DRIVER_OUTPUT_LIMIT {
+            text.push_str(" (output limit reached)");
+        }
+        if let Some(error) = read_error {
+            text.push_str(&format!(" (read failed: {error})"));
+        }
+        text
+    }
+}
+
+/// Retain a bounded prefix and drain the pipe until EOF, even without a receiver.
+fn drain_driver_stdout(input: &mut impl Read, sender: SyncSender<io::Result<u8>>) {
+    let mut remaining = DRIVER_OUTPUT_LIMIT;
+    let mut buffer = [0; 4096];
+    loop {
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                let retained = count.min(remaining);
+                for &byte in &buffer[..retained] {
+                    let _ = sender.try_send(Ok(byte));
+                }
+                remaining -= retained;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                let _ = sender.try_send(Err(error));
+                break;
+            }
+        }
+    }
+    drop(sender);
 }
 
 fn format_startup_failure(failure: &StartupFailure<'_>) -> String {
@@ -552,17 +610,18 @@ mod tests {
     use super::*;
 
     fn test_session(server: &TestHttpServer) -> Session {
-        let driver = Command::new(env::current_exe().unwrap())
+        let mut driver = Command::new(env::current_exe().unwrap())
             .arg("--list")
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        let stdout_capture = DriverOutput::capture(&mut driver).unwrap();
         Session {
             http: reqwest::Client::new(),
             base: server.base_url().as_str().trim_end_matches('/').to_owned(),
             id: "test".into(),
             driver,
-            stdout_capture: None,
+            stdout_capture,
         }
     }
 
@@ -741,16 +800,17 @@ mod tests {
 
     #[kithara::test(native)]
     fn startup_diagnostic_bounds_output_and_redacts_secret_args() {
-        let dir = tempfile::tempdir().unwrap();
-        let stdout = dir.path().join("stdout");
         let mut bytes = b"lead".to_vec();
         bytes.extend(std::iter::repeat_n(b's', DRIVER_OUTPUT_LIMIT));
-        fs::write(&stdout, &bytes).unwrap();
-        let captured = read_prefix(&stdout);
+        let mut input = io::Cursor::new(bytes);
+        let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
+        drain_driver_stdout(&mut input, sender);
+        let mut capture = DriverOutput::new(receiver);
+        let captured = capture.text();
         assert!(captured.starts_with("lead"), "{captured}");
-        assert!(captured.ends_with(" (truncated)"), "{captured}");
+        assert!(captured.ends_with(" (output limit reached)"), "{captured}");
+        assert_eq!(capture.prefix.len(), DRIVER_OUTPUT_LIMIT);
         assert!(!captured.contains('\n'), "{captured}");
-        assert_eq!(read_prefix(&dir.path().join("missing")), "(absent)");
 
         let secret = "session-token=supersecret";
         let message = format_startup_failure(&StartupFailure {
@@ -793,6 +853,26 @@ mod tests {
     }
 
     #[kithara::test(native)]
+    fn startup_stdout_capture_drains_beyond_the_retained_limit() {
+        let mut input = io::Cursor::new(vec![b'x'; DRIVER_OUTPUT_LIMIT * 128]);
+        let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
+        drain_driver_stdout(&mut input, sender);
+        assert_eq!(input.position(), (DRIVER_OUTPUT_LIMIT * 128) as u64);
+        let mut capture = DriverOutput::new(receiver);
+        capture.text();
+        assert_eq!(capture.prefix.len(), DRIVER_OUTPUT_LIMIT);
+    }
+
+    #[kithara::test(native)]
+    fn startup_stdout_capture_drains_after_receiver_drops() {
+        let mut input = io::Cursor::new(vec![b'x'; DRIVER_OUTPUT_LIMIT * 128]);
+        let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
+        drop(receiver);
+        drain_driver_stdout(&mut input, sender);
+        assert_eq!(input.position(), (DRIVER_OUTPUT_LIMIT * 128) as u64);
+    }
+
+    #[kithara::test(native)]
     fn startup_diagnostic_reports_log_bytes_without_changing_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("web-chromium.log");
@@ -818,10 +898,7 @@ mod tests {
     /// A perl script replaces `ChromeDriver`. These tests do not start a browser.
     #[cfg(unix)]
     mod fake_driver {
-        use std::{
-            os::unix::fs::PermissionsExt,
-            process::{Command, Stdio},
-        };
+        use std::{os::unix::fs::PermissionsExt, process::Command};
 
         use kithara_test_utils::kithara;
 
@@ -847,13 +924,37 @@ mod tests {
             }
         }
 
-        fn pid_alive(pid: u32) -> bool {
-            Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
+        fn pid_alive(pid: u32) -> Result<bool> {
+            pid_alive_with(Command::new("/usr/bin/perl"), pid)
+        }
+
+        fn pid_alive_with(mut command: Command, pid: u32) -> Result<bool> {
+            let output = command
+                .args([
+                    "-e",
+                    "use Errno qw(ESRCH); exit 0 if kill 0, $ARGV[0]; exit 3 if $! == ESRCH; die qq(process probe failed: $!\\n);",
+                    &pid.to_string(),
+                ])
+                .output()
+                .context("running the process existence probe")?;
+            match output.status.code() {
+                Some(0) => Ok(true),
+                Some(3) => Ok(false),
+                _ => bail!(
+                    "process existence probe failed: {}; {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+            }
+        }
+
+        #[kithara::test(native, flash(false), timeout(Long))]
+        fn startup_cleanup_probe_rejects_execution_failures() {
+            let pid = std::process::id();
+            assert!(pid_alive(pid).expect("probe the current process"));
+            let dir = tempfile::tempdir().unwrap();
+            assert!(pid_alive_with(Command::new(dir.path().join("missing-probe")), pid).is_err());
+            assert!(pid_alive_with(Command::new("/bin/false"), pid).is_err());
         }
 
         fn reported_pid(message: &str) -> u32 {
@@ -867,11 +968,11 @@ mod tests {
 
         #[kithara::test(native, tokio, flash(false), timeout(Long))]
         async fn startup_exit_records_status_output_and_reaps() {
-            let error = start_perl(
-                "syswrite STDOUT, qq(fake-driver-exited\\n); exit 7;",
-                Vec::new(),
-            )
-            .await;
+            let body = format!(
+                "syswrite STDOUT, qq(fake-driver-exited\\n); my $text = 'x' x {}; while (length $text) {{ my $n = syswrite STDOUT, $text; die $! unless defined $n; substr($text, 0, $n, ''); }} exit 7;",
+                DRIVER_OUTPUT_LIMIT * 128,
+            );
+            let error = start_perl(&body, Vec::new()).await;
             let message = format!("{error:#}");
             assert!(
                 message.contains("exited before binding its port: exit status: 7"),
@@ -882,7 +983,10 @@ mod tests {
             assert!(message.contains("os error"), "{message}");
             assert!(message.contains("--port="), "{message}");
             let pid = reported_pid(&message);
-            assert!(!pid_alive(pid), "pid {pid} is still alive\n{message}");
+            assert!(
+                !pid_alive(pid).expect("probe the driver after cleanup"),
+                "pid {pid} is still alive\n{message}"
+            );
         }
 
         #[kithara::test(native, tokio, flash(false), timeout(Long))]
@@ -909,7 +1013,10 @@ mod tests {
             assert_eq!(fs::read(&log).unwrap(), b"keep");
             let pid = reported_pid(&message);
             assert!(message.contains(&format!("pid {pid} running")), "{message}");
-            assert!(!pid_alive(pid), "pid {pid} is still alive\n{message}");
+            assert!(
+                !pid_alive(pid).expect("probe the driver after cleanup"),
+                "pid {pid} is still alive\n{message}"
+            );
         }
     }
 }
