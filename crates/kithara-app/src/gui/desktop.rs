@@ -195,7 +195,7 @@ mod tests {
 
     fn offline_engine() -> (Runtime, AppConfig, Engine, Arc<ArcSwap<EngineSnapshot>>) {
         let (runtime, config) = test_fixture::runtime_and_config();
-        let _guard = runtime.enter();
+        let entered = runtime.enter();
         let host = pools::host(
             HostConfig::offline(config.worker.pools().clone())
                 .max_block_frames(Rig::DEVICE_BLOCK_FRAMES)
@@ -224,7 +224,7 @@ mod tests {
             analysis,
             Vec::new,
         );
-        drop(_guard);
+        drop(entered);
         (runtime, config, engine, snapshots)
     }
 

@@ -181,7 +181,6 @@ impl DeckRecord {
     }
 
     pub(super) fn pause(&mut self) {
-        media_seq::clear_stop(&mut self.media_seq);
         self.queue().pause();
         self.refresh();
     }

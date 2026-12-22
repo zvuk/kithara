@@ -245,7 +245,7 @@ async fn stop_resets_position_and_publishes_stopped_until_play(tone_mp3: String)
             },
         );
         let deck = rig.deck("a");
-        for cmd in [DeckCmd::SeekBy(0.5), DeckCmd::Stop] {
+        for cmd in [DeckCmd::SeekBy(0.5), DeckCmd::Stop, DeckCmd::Pause] {
             rig.engine.apply(Envelope {
                 command: Command::Deck { deck, cmd },
                 seq: 0,
