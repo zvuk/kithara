@@ -95,50 +95,108 @@ struct Drain {
     elapsed: Duration,
 }
 
+/// Why a drain is not a complete measurement.
+#[derive(Debug, derive_more::Display)]
+enum Rejection<'a> {
+    /// A read failed before the end of the stream.
+    #[display("drain failed after {elapsed:?} and {reads} reads: {error}")]
+    Failed {
+        elapsed: Duration,
+        reads: usize,
+        error: &'a AudioReadError,
+    },
+    /// A read returned pending PCM. The drain needs blocking reads.
+    #[display("drain requires blocking PCM reads: {reason:?} at {position:?} after {reads} reads")]
+    Unready {
+        reason: PendingReason,
+        position: Duration,
+        reads: usize,
+    },
+    /// The drain used its deadline, or ended after the deadline.
+    #[display("drain reached its deadline after {elapsed:?} and {reads} reads")]
+    Deadline { elapsed: Duration, reads: usize },
+    /// The warmup share is too short to hold a settled RSS sample.
+    #[display(
+        "drain produced {reads} reads, so its warmup share is {warmup_reads} and RSS needs \
+         {settle_reads} to settle - warmup would be read off the ramp",
+        settle_reads = consts::SETTLE_READS
+    )]
+    Short { reads: usize, warmup_reads: usize },
+    /// No RSS sample sits past the settle point inside the warmup share.
+    #[display(
+        "warmup has no RSS sample after settling at {settle_reads} reads",
+        settle_reads = consts::SETTLE_READS
+    )]
+    UnsettledWarmup,
+    /// The last RSS sample is not the terminal read.
+    #[display("terminal RSS sample is missing after {reads} reads (last sample at {last_read:?})")]
+    TerminalSample {
+        last_read: Option<usize>,
+        reads: usize,
+    },
+}
+
 impl Drain {
-    /// RSS samples of a drain that reached the end of the stream.
+    /// RSS samples of a complete drain, or the reason it is not one.
     ///
-    /// Panics on any other ending. An early stop still produces numbers that
-    /// pass every budget, leaving the assertions below unable to fail.
-    fn complete_samples(&self) -> &[(usize, usize)] {
+    /// An early stop still produces numbers that pass every budget, so the
+    /// callers must not score an incomplete drain.
+    fn checked_samples(&self) -> Result<&[(usize, usize)], Rejection<'_>> {
         match &self.end {
             DrainEnd::Eof if self.elapsed < consts::DRAIN_LIMIT => {}
-            DrainEnd::Failed(error) => panic!(
-                "drain failed after {:?} and {} reads: {error}",
-                self.elapsed, self.reads,
-            ),
-            DrainEnd::Unready { reason, position } => panic!(
-                "drain requires blocking PCM reads: {reason:?} at {position:?} after {} reads",
-                self.reads,
-            ),
-            DrainEnd::Eof | DrainEnd::Deadline => panic!(
-                "drain reached its deadline after {:?} and {} reads",
-                self.elapsed, self.reads,
-            ),
+            DrainEnd::Failed(error) => {
+                return Err(Rejection::Failed {
+                    elapsed: self.elapsed,
+                    reads: self.reads,
+                    error,
+                });
+            }
+            DrainEnd::Unready { reason, position } => {
+                return Err(Rejection::Unready {
+                    reason: *reason,
+                    position: *position,
+                    reads: self.reads,
+                });
+            }
+            DrainEnd::Eof | DrainEnd::Deadline => {
+                return Err(Rejection::Deadline {
+                    elapsed: self.elapsed,
+                    reads: self.reads,
+                });
+            }
         }
-        assert!(
-            self.reads / consts::WARMUP_SHARE > consts::SETTLE_READS,
-            "drain produced {} reads, so its warmup share is {} and RSS needs {} \
-             to settle - warmup would be read off the ramp",
-            self.reads,
-            self.reads / consts::WARMUP_SHARE,
-            consts::SETTLE_READS,
-        );
         let warmup_reads = self.reads / consts::WARMUP_SHARE;
-        assert!(
-            self.samples
-                .iter()
-                .any(|&(read, _)| read > consts::SETTLE_READS && read <= warmup_reads),
-            "warmup has no RSS sample after settling at {} reads",
-            consts::SETTLE_READS,
-        );
-        assert_eq!(
-            self.samples.last().map(|&(read, _)| read),
-            Some(self.reads),
-            "terminal RSS sample is missing after {} reads",
-            self.reads,
-        );
-        &self.samples
+        if warmup_reads <= consts::SETTLE_READS {
+            return Err(Rejection::Short {
+                reads: self.reads,
+                warmup_reads,
+            });
+        }
+        if !self
+            .samples
+            .iter()
+            .any(|&(read, _)| read > consts::SETTLE_READS && read <= warmup_reads)
+        {
+            return Err(Rejection::UnsettledWarmup);
+        }
+        let last_read = self.samples.last().map(|&(read, _)| read);
+        if last_read != Some(self.reads) {
+            return Err(Rejection::TerminalSample {
+                last_read,
+                reads: self.reads,
+            });
+        }
+        Ok(&self.samples)
+    }
+
+    /// RSS samples of a drain that reached the end of the stream.
+    ///
+    /// Panics with the [`Rejection`] text on any other ending.
+    fn complete_samples(&self) -> &[(usize, usize)] {
+        match self.checked_samples() {
+            Ok(samples) => samples,
+            Err(rejection) => panic!("{rejection}"),
+        }
     }
 }
 
@@ -468,8 +526,11 @@ fn rss_sampling_does_not_scan_each_pcm_read() {
 }
 
 /// A read count alone cannot show that a sparse warmup clears the RSS ramp.
+///
+/// The contract tests match a typed rejection, not a panic message. A panic
+/// makes the hook symbolize a backtrace under `RUST_BACKTRACE=1`. The
+/// harness bills that cold cost to the wall budget of the test.
 #[kithara::test(native)]
-#[should_panic(expected = "warmup has no RSS sample after settling")]
 fn sparse_warmup_must_contain_a_settled_rss_sample() {
     let drain = Drain {
         samples: vec![(1, 0), (256, 0), (1032, 1)],
@@ -477,12 +538,17 @@ fn sparse_warmup_must_contain_a_settled_rss_sample() {
         end: DrainEnd::Eof,
         elapsed: Duration::ZERO,
     };
-    drain.complete_samples();
+    let rejection = drain
+        .checked_samples()
+        .expect_err("a sparse warmup is not a complete measurement");
+    assert!(
+        matches!(rejection, Rejection::UnsettledWarmup),
+        "{rejection}"
+    );
 }
 
 /// The terminal RSS scan stays inside the same drain deadline.
 #[kithara::test(native)]
-#[should_panic(expected = "drain reached its deadline")]
 fn terminal_rss_sample_does_not_extend_the_deadline() {
     let drain = Drain {
         samples: vec![(288, 1), (1203, 1)],
@@ -490,11 +556,16 @@ fn terminal_rss_sample_does_not_extend_the_deadline() {
         end: DrainEnd::Eof,
         elapsed: consts::DRAIN_LIMIT,
     };
-    drain.complete_samples();
+    let rejection = drain
+        .checked_samples()
+        .expect_err("a drain at its deadline is not a complete measurement");
+    assert!(
+        matches!(rejection, Rejection::Deadline { reads: 1203, .. }),
+        "{rejection}"
+    );
 }
 
 #[kithara::test(native)]
-#[should_panic(expected = "terminal RSS sample is missing")]
 fn a_failed_terminal_rss_scan_cannot_reuse_an_earlier_sample() {
     let drain = Drain {
         samples: vec![(288, 1), (1200, 1)],
@@ -502,5 +573,11 @@ fn a_failed_terminal_rss_scan_cannot_reuse_an_earlier_sample() {
         end: DrainEnd::Eof,
         elapsed: Duration::ZERO,
     };
-    drain.complete_samples();
+    let rejection = drain
+        .checked_samples()
+        .expect_err("a drain without a terminal RSS sample is not a complete measurement");
+    let Rejection::TerminalSample { last_read, reads } = rejection else {
+        panic!("{rejection}");
+    };
+    assert_eq!((last_read, reads), (Some(1200), 1203));
 }
