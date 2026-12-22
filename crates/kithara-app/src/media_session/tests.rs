@@ -215,14 +215,14 @@ fn project_state_and_linux_track_id_contracts() {
     let mut deck = bare_deck("a");
     (deck.playing, deck.speed, deck.position, deck.stream.busy) = (true, 1.25, 42.5, true);
     snap.decks.push(deck);
-    let w = project_state(&snap, None).expect("deck");
+    let w = project_state(&snap, None, None).expect("deck");
     assert!(
         w.status == PlaybackStatus::Waiting
             && w.rate == 0.0
             && (w.position_secs - 42.5).abs() < f64::EPSILON
     );
     (snap.decks[0].playing, snap.decks[0].stream.busy) = (false, false);
-    let s = project_state(&snap, None).expect("deck");
+    let s = project_state(&snap, None, None).expect("deck");
     assert!(s.status == PlaybackStatus::Stopped && s.rate == 0.0);
 
     let (a, b, r) = (

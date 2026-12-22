@@ -141,7 +141,7 @@ impl Kithara {
     /// drag, and keyboard. Tick interval scales with playback state to save
     /// CPU while idle.
     pub(crate) fn subscription(&self) -> Subscription<Message> {
-        const SUBSCRIPTION_CAPACITY: usize = 5;
+        const SUBSCRIPTION_CAPACITY: usize = 6;
         let playing = self.snapshot.decks.iter().any(|deck| deck.playing);
         let cfg = subscription_config(playing);
         let mut subs: Vec<Subscription<Message>> = Vec::with_capacity(SUBSCRIPTION_CAPACITY);
@@ -209,7 +209,7 @@ pub(super) mod wake {
     pub(crate) use crate::media_session::UiWake;
 
     /// Clones share one notify allocation, which is the subscription identity.
-    struct WakeKey(crate::media_session::UiWake);
+    struct WakeKey(UiWake);
 
     impl Hash for WakeKey {
         fn hash<H: Hasher>(&self, state: &mut H) {
@@ -230,7 +230,7 @@ pub(super) mod wake {
         .boxed()
     }
 
-    pub(super) fn subscription(ui_wake: &crate::media_session::UiWake) -> Subscription<Message> {
+    pub(super) fn subscription(ui_wake: &UiWake) -> Subscription<Message> {
         Subscription::run_with(WakeKey(ui_wake.clone()), ticks)
     }
 }
@@ -243,6 +243,11 @@ pub(super) mod wake {
 
     #[derive(Default)]
     pub(crate) struct UiWake;
+
+    impl UiWake {
+        #[cfg(feature = "masonry")]
+        pub(crate) fn set_waker(&self, _: ::kithara::platform::sync::Arc<dyn Fn() + Send + Sync>) {}
+    }
 
     pub(super) fn subscription(_: &UiWake) -> Subscription<Message> {
         Subscription::none()

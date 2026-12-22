@@ -71,14 +71,7 @@ impl App for Studio {
     }
 
     fn set_waker(&mut self, wake: kithara::platform::sync::Arc<dyn Fn() + Send + Sync>) {
-        #[cfg(all(
-            not(target_arch = "wasm32"),
-            not(target_os = "ios"),
-            not(target_os = "android")
-        ))]
         self.state.ui_wake.set_waker(wake);
-        #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
-        let _ = wake;
     }
 
     fn update(&mut self, event: UiEvent) {

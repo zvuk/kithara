@@ -144,6 +144,7 @@ pub(crate) fn select_active_deck(
 pub(crate) fn project_state(
     snapshot: &EngineSnapshot,
     focused_deck: Option<DeckId>,
+    cached_artwork: Option<(&Arc<Vec<u8>>, u64)>,
 ) -> Option<ProjectedMediaState> {
     let deck = select_active_deck(snapshot, focused_deck)?;
     let track = deck
@@ -153,7 +154,7 @@ pub(crate) fn project_state(
     Some(ProjectedMediaState {
         deck_id: deck.id,
         track_key: deck_track_key(deck),
-        metadata: project_metadata(deck, track),
+        metadata: project_metadata(deck, track, cached_artwork),
         status,
         position_secs: deck.position,
         rate,
@@ -232,7 +233,13 @@ impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
 
     fn publish_latest(&mut self) {
         let snapshot = Arc::clone(&self.snapshots.borrow());
-        let Some(next) = project_state(&snapshot, self.active_deck) else {
+        let cached_artwork = self.published.as_ref().and_then(|prev| {
+            Some((
+                prev.metadata.artwork.as_ref()?,
+                prev.metadata.artwork_digest?,
+            ))
+        });
+        let Some(next) = project_state(&snapshot, self.active_deck, cached_artwork) else {
             return;
         };
         self.active_deck = Some(next.deck_id);
@@ -282,19 +289,28 @@ fn deck_track_key(deck: &DeckSnapshot) -> Option<TrackKey> {
         .map(|index| (hash_of(&deck.id), deck.queue_rev, index))
 }
 
-fn project_metadata(deck: &DeckSnapshot, track: Option<&TrackEntry>) -> MediaMetadata {
+fn project_metadata(
+    deck: &DeckSnapshot,
+    track: Option<&TrackEntry>,
+    cached_artwork: Option<(&Arc<Vec<u8>>, u64)>,
+) -> MediaMetadata {
     let metadata = track.map(TrackEntry::metadata);
     let title = metadata
         .and_then(|meta| meta.title.clone())
         .filter(|title| !title.is_empty())
         .unwrap_or_else(|| deck.track_name.clone());
     let artwork = metadata.and_then(|meta| meta.artwork.clone());
+    let artwork_digest = artwork.as_ref().map(|bytes| {
+        cached_artwork
+            .filter(|(prev, _)| Arc::ptr_eq(prev, bytes))
+            .map_or_else(|| hash_of(bytes.as_ref()), |(_, digest)| digest)
+    });
     MediaMetadata {
         title,
         artist: metadata.and_then(|meta| meta.artist.clone()),
         album: metadata.and_then(|meta| meta.album.clone()),
         duration_secs: (deck.duration > 0.0).then_some(deck.duration),
-        artwork_digest: artwork.as_ref().map(|bytes| hash_of(bytes.as_ref())),
+        artwork_digest,
         artwork,
     }
 }

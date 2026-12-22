@@ -56,7 +56,11 @@ pub(crate) fn publish_smtc<B: SmtcBackend>(
 mod smtc {
     use std::fmt::Display;
 
-    use kithara::platform::{CancelToken, tokio::sync::mpsc::UnboundedSender};
+    use kithara::platform::{
+        CancelToken,
+        sync::{Arc, Mutex},
+        tokio::sync::mpsc::UnboundedSender,
+    };
     use num_traits::cast::AsPrimitive;
     use windows::{
         Foundation::{TimeSpan, TypedEventHandler},
@@ -74,7 +78,7 @@ mod smtc {
     use super::{
         super::bridge::{
             MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, PlaybackStatus,
-            ProjectedMediaState,
+            ProjectedMediaState, TrackKey,
         },
         SmtcBackend, publish_smtc,
     };
@@ -95,6 +99,7 @@ mod smtc {
         button_token: Option<i64>,
         seek_token: Option<i64>,
         thumbnail_stream: Option<InMemoryRandomAccessStream>,
+        published_track_key: Arc<Mutex<Option<TrackKey>>>,
     }
 
     impl WindowsSmtcAdapter {
@@ -136,6 +141,8 @@ mod smtc {
             );
             let button_token = controls.ButtonPressed(&handler).map_err(win_err)?;
 
+            let published_track_key = Arc::new(Mutex::new(None));
+            let seek_track_key = Arc::clone(&published_track_key);
             let seek_handler = TypedEventHandler::<
                 SystemMediaTransportControls,
                 PlaybackPositionChangeRequestedEventArgs,
@@ -145,7 +152,7 @@ mod smtc {
                         && let Ok(pos) = args.RequestedPlaybackPosition()
                     {
                         let _ = remote.send(MediaRemoteEvent::SetPosition {
-                            track_key: None,
+                            track_key: *seek_track_key.lock(),
                             position_secs: ticks_to_secs(pos.Duration),
                         });
                     }
@@ -163,6 +170,7 @@ mod smtc {
                 button_token: Some(button_token),
                 seek_token: Some(seek_token),
                 thumbnail_stream: None,
+                published_track_key,
             })
         }
     }
@@ -240,10 +248,12 @@ mod smtc {
 
     impl MediaSessionAdapter for WindowsSmtcAdapter {
         fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+            *self.published_track_key.lock() = state.track_key;
             publish_smtc(self, state)
         }
 
         fn shutdown(&mut self) -> Option<::kithara::platform::tokio::task::JoinHandle<()>> {
+            *self.published_track_key.lock() = None;
             let _ = self
                 .button_token
                 .take()

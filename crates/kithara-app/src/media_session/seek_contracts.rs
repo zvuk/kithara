@@ -1,6 +1,6 @@
 use super::*;
 
-#[kithara::test(native, tokio)]
+#[::kithara::test(native, tokio)]
 async fn laba_595_play_and_pause_commands_are_idempotent_unlike_toggle(tone_mp3: String) {
     let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
         .await
@@ -33,7 +33,7 @@ async fn laba_595_play_and_pause_commands_are_idempotent_unlike_toggle(tone_mp3:
     rig.close().await;
 }
 
-#[kithara::test(native, tokio)]
+#[::kithara::test(native, tokio)]
 async fn absolute_seek_is_rejected_if_the_track_changes_after_dispatch(tone_mp3: String) {
     let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
         .await
@@ -58,7 +58,7 @@ async fn absolute_seek_is_rejected_if_the_track_changes_after_dispatch(tone_mp3:
         rig.engine.publish();
         let snapshot = rig.snapshots.load_full();
         let deck = &snapshot.decks[0];
-        let state = project_state(&snapshot, Some(deck.id)).expect("state");
+        let state = project_state(&snapshot, Some(deck.id), None).expect("state");
         let cmd = super::super::bridge::deck_cmd(
             deck,
             &MediaRemoteEvent::SetPosition {
@@ -90,7 +90,7 @@ async fn absolute_seek_is_rejected_if_the_track_changes_after_dispatch(tone_mp3:
     rig.close().await;
 }
 
-#[kithara::test(native, tokio)]
+#[::kithara::test(native, tokio)]
 async fn relative_seeks_accumulate_without_a_new_bridge_snapshot(tone_mp3: String) {
     let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
         .await

@@ -1,7 +1,11 @@
 use std::ptr::NonNull;
 
 use block2::RcBlock;
-use kithara::platform::{CancelToken, sync::Arc, tokio::sync::mpsc::UnboundedSender};
+use kithara::platform::{
+    CancelToken,
+    sync::{Arc, Mutex},
+    tokio::sync::mpsc::UnboundedSender,
+};
 use objc2::{AnyThread, Message, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::NSImage;
 use objc2_foundation::{NSData, NSDictionary, NSMutableDictionary, NSNumber, NSSize, NSString};
@@ -16,6 +20,7 @@ use tracing::warn;
 
 use super::bridge::{
     MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, PlaybackStatus, ProjectedMediaState,
+    TrackKey,
 };
 
 type CommandHandler =
@@ -29,12 +34,7 @@ struct CommandTarget {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ArtworkKey(
-    Option<u64>,
-    Option<super::bridge::TrackKey>,
-    PlaybackStatus,
-    u64,
-);
+struct ArtworkKey(Option<u64>, Option<TrackKey>, PlaybackStatus, u64);
 
 type CachedArtwork = (Retained<MPMediaItemArtwork>, ArtworkHandler);
 
@@ -44,6 +44,7 @@ pub(crate) struct MacOsMediaAdapter {
     targets: Vec<CommandTarget>,
     last_artwork_key: Option<ArtworkKey>,
     cached_artwork: Option<CachedArtwork>,
+    published_track_key: Arc<Mutex<Option<TrackKey>>>,
 }
 
 // SAFETY: `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` are thread-safe
@@ -59,6 +60,7 @@ impl MacOsMediaAdapter {
             targets: Vec::with_capacity(6),
             last_artwork_key: None,
             cached_artwork: None,
+            published_track_key: Arc::new(Mutex::new(None)),
         };
         adapter.register_commands(remote);
         adapter
@@ -101,6 +103,7 @@ impl MacOsMediaAdapter {
     fn register_seek(&mut self, cmd: &MPRemoteCommand, remote: UnboundedSender<MediaRemoteEvent>) {
         // SAFETY: `setEnabled` is a MediaPlayer command property write.
         unsafe { cmd.setEnabled(true) };
+        let published_track_key = Arc::clone(&self.published_track_key);
         let handler = RcBlock::new(move |event: NonNull<MPRemoteCommandEvent>| {
             // SAFETY: MediaPlayer keeps the event alive for the duration of the handler.
             let event_ref = unsafe { event.as_ref() };
@@ -111,7 +114,7 @@ impl MacOsMediaAdapter {
             // SAFETY: `positionTime` reads the live seek event.
             let position_secs = unsafe { pos_event.positionTime() };
             let ev = MediaRemoteEvent::SetPosition {
-                track_key: None,
+                track_key: *published_track_key.lock(),
                 position_secs,
             };
             send_status(remote.send(ev).is_ok())
@@ -153,6 +156,7 @@ impl MacOsMediaAdapter {
 
 impl MediaSessionAdapter for MacOsMediaAdapter {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+        *self.published_track_key.lock() = state.track_key;
         let artwork = self.resolve_artwork(state);
         let info = NSMutableDictionary::<NSString, AnyObject>::new();
 
@@ -225,6 +229,7 @@ impl MediaSessionAdapter for MacOsMediaAdapter {
         }
         self.cached_artwork = None;
         self.last_artwork_key = None;
+        *self.published_track_key.lock() = None;
         None
     }
 }

@@ -9,25 +9,113 @@ use kithara::platform::{
         task::{self, JoinHandle},
     },
 };
-#[cfg(not(target_os = "macos"))]
-use tracing::warn;
 
-#[cfg(not(target_os = "macos"))]
-use super::bridge::{MediaAdapterError, ProjectedMediaState};
 use super::bridge::{MediaSessionAdapter, MediaSessionBridge, UiWake};
 use crate::engine::{EngineSnapshot, Envelope};
 
-#[cfg(not(target_os = "macos"))]
-struct NoopAdapter;
+#[cfg(target_os = "macos")]
+mod backend {
+    use super::*;
+    use crate::media_session::bridge::MediaRemoteEvent;
 
-#[cfg(not(target_os = "macos"))]
-impl MediaSessionAdapter for NoopAdapter {
-    fn publish(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
-        Ok(())
+    pub(super) async fn make_adapter(
+        remote_tx: UnboundedSender<MediaRemoteEvent>,
+        cancel: CancelToken,
+    ) -> Box<dyn MediaSessionAdapter> {
+        Box::new(super::super::macos::MacOsMediaAdapter::new(
+            remote_tx, cancel,
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod backend {
+    use tracing::warn;
+
+    use super::*;
+    use crate::media_session::bridge::{MediaAdapterError, MediaRemoteEvent, ProjectedMediaState};
+
+    struct NoopAdapter;
+
+    impl MediaSessionAdapter for NoopAdapter {
+        fn publish(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+            Ok(())
+        }
+
+        fn shutdown(&mut self) -> Option<JoinHandle<()>> {
+            None
+        }
     }
 
-    fn shutdown(&mut self) -> Option<::kithara::platform::tokio::task::JoinHandle<()>> {
-        None
+    pub(super) async fn make_adapter(
+        remote_tx: UnboundedSender<MediaRemoteEvent>,
+        cancel: CancelToken,
+    ) -> Box<dyn MediaSessionAdapter> {
+        match super::super::linux::LinuxMprisAdapter::new(remote_tx, cancel).await {
+            Ok(a) => Box::new(a),
+            Err(error) => {
+                warn!(%error, "Linux MPRIS adapter unavailable");
+                Box::new(NoopAdapter)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod backend {
+    use tracing::warn;
+
+    use super::*;
+    use crate::media_session::bridge::{MediaAdapterError, MediaRemoteEvent, ProjectedMediaState};
+
+    struct NoopAdapter;
+
+    impl MediaSessionAdapter for NoopAdapter {
+        fn publish(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+            Ok(())
+        }
+
+        fn shutdown(&mut self) -> Option<JoinHandle<()>> {
+            None
+        }
+    }
+
+    pub(super) async fn make_adapter(
+        remote_tx: UnboundedSender<MediaRemoteEvent>,
+        cancel: CancelToken,
+    ) -> Box<dyn MediaSessionAdapter> {
+        match super::super::windows::WindowsSmtcAdapter::new(remote_tx, cancel) {
+            Ok(a) => Box::new(a),
+            Err(error) => {
+                warn!(%error, "Windows SMTC adapter unavailable");
+                Box::new(NoopAdapter)
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+mod backend {
+    use super::*;
+    use crate::media_session::bridge::{MediaAdapterError, MediaRemoteEvent, ProjectedMediaState};
+
+    struct NoopAdapter;
+
+    impl MediaSessionAdapter for NoopAdapter {
+        fn publish(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+            Ok(())
+        }
+
+        fn shutdown(&mut self) -> Option<JoinHandle<()>> {
+            None
+        }
+    }
+
+    pub(super) async fn make_adapter(
+        _remote_tx: UnboundedSender<MediaRemoteEvent>,
+        _cancel: CancelToken,
+    ) -> Box<dyn MediaSessionAdapter> {
+        Box::new(NoopAdapter)
     }
 }
 
@@ -40,37 +128,7 @@ pub(crate) fn spawn(
 ) -> JoinHandle<()> {
     task::spawn(async move {
         let (remote_tx, remote_rx) = mpsc::unbounded_channel();
-        let adapter_cancel = cancel.child();
-        let adapter: Box<dyn MediaSessionAdapter> = {
-            #[cfg(target_os = "macos")]
-            {
-                Box::new(super::macos::MacOsMediaAdapter::new(
-                    remote_tx,
-                    adapter_cancel,
-                ))
-            }
-            #[cfg(target_os = "linux")]
-            match super::linux::LinuxMprisAdapter::new(remote_tx, adapter_cancel).await {
-                Ok(a) => Box::new(a),
-                Err(error) => {
-                    warn!(%error, "Linux MPRIS adapter unavailable");
-                    Box::new(NoopAdapter)
-                }
-            }
-            #[cfg(target_os = "windows")]
-            match super::windows::WindowsSmtcAdapter::new(remote_tx, adapter_cancel) {
-                Ok(a) => Box::new(a),
-                Err(error) => {
-                    warn!(%error, "Windows SMTC adapter unavailable");
-                    Box::new(NoopAdapter)
-                }
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-            {
-                let _ = (adapter_cancel, remote_tx);
-                Box::new(NoopAdapter)
-            }
-        };
+        let adapter = backend::make_adapter(remote_tx, cancel.child()).await;
         MediaSessionBridge::builder()
             .adapter(adapter)
             .snapshots(snapshots)

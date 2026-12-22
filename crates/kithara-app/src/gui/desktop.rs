@@ -117,9 +117,10 @@ pub fn run(
         owner.shutdown.cancel();
     }
     let finished = driver.finish();
-    media.finish(runtime)?;
+    let media_result = media.finish(runtime);
     result?;
     finished?;
+    media_result?;
     Ok(())
 }
 

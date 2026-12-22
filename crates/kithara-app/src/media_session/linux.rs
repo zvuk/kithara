@@ -22,22 +22,6 @@ pub(crate) fn parse_track_id(path: &str) -> Option<(u64, u64, usize)> {
     parts.next().is_none().then_some((deck_tag, queue_rev, idx))
 }
 
-#[must_use]
-pub(crate) fn detect_image_ext(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
-        "png"
-    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        "jpg"
-    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        "webp"
-    } else {
-        "bin"
-    }
-}
-
-#[cfg(all(test, not(target_os = "linux")))]
-const _: fn(&[u8]) -> &'static str = detect_image_ext;
-
 #[cfg(target_os = "linux")]
 mod adapter {
     use std::{
@@ -67,8 +51,23 @@ mod adapter {
             },
             mpris::{MprisPlayer, MprisRoot},
         },
-        consts, detect_image_ext,
+        consts,
     };
+
+    fn detect_image_ext(bytes: &[u8]) -> &'static str {
+        if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+            "png"
+        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            "jpg"
+        } else if bytes.len() >= 12
+            && bytes.starts_with(b"RIFF")
+            && bytes.get(8..12) == Some(b"WEBP")
+        {
+            "webp"
+        } else {
+            "bin"
+        }
+    }
 
     enum BusCmd {
         Publish(Box<ProjectedMediaState>, Option<String>),
