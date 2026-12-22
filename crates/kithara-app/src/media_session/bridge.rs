@@ -111,7 +111,7 @@ pub(crate) fn project_state(
         status,
         position_secs: deck.position,
         rate,
-        seek_seq: deck.seek_seq,
+        seek_seq: deck.media.seek_seq,
     })
 }
 
@@ -239,7 +239,7 @@ fn hash_of<T: Hash>(value: &T) -> u64 {
 
 fn deck_track_key(deck: &DeckSnapshot) -> Option<TrackKey> {
     deck.current_track_index
-        .map(|index| (hash_of(&deck.id), deck.queue_rev, index))
+        .map(|index| (hash_of(&deck.id), deck.media.queue_rev, index))
 }
 
 fn project_metadata(
@@ -295,7 +295,7 @@ pub(super) fn deck_cmd(deck: &DeckSnapshot, event: &MediaRemoteEvent) -> Option<
                 return None;
             }
             Some(DeckCmd::SeekPosition {
-                queue_rev: deck.queue_rev,
+                queue_rev: deck.media.queue_rev,
                 track_index: deck.current_track_index?,
                 seconds: *seconds,
             })

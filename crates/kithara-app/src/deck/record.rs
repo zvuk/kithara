@@ -11,6 +11,7 @@ use kithara::{
 };
 use kithara_app_library::{Playable, ResolvedStream};
 use kithara_config::Configure;
+use media_seq::MediaSeq;
 use tracing::{debug, error};
 
 use super::{EqMode, TempoPercent};
@@ -25,22 +26,23 @@ use crate::{
 
 /// One deck on the engine thread. Dropping it cancels the deck's tasks.
 pub struct DeckRecord {
+    pub(super) catalogue: Catalog,
     pub(super) queue: HostOwned<AppQueue>,
-    pub(super) letter: &'static str,
-    cancel: CancelToken,
-    controller: StateController,
     pub(super) strip: MixStrip,
     pub(super) eq_bands: Vec<GainDb>,
+    pub(super) letter: &'static str,
+    cancel: CancelToken,
+    media_seq: MediaSeq,
+    controller: StateController,
     tempo: TempoPercent,
     synced: bool,
-    pub(super) catalogue: Catalog,
-    media_seq: media_seq::MediaSeq,
 }
 
 impl DeckRecord {
     pub(crate) fn bump_queue_rev(&mut self) {
         media_seq::bump_queue_rev(&mut self.media_seq);
     }
+
     /// `None` when the gains do not fit `current`.
     pub(super) fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
         let Some(gains) = current.remap(next, &self.eq_bands) else {
@@ -130,16 +132,16 @@ impl DeckRecord {
         let eq_bands = vec![GainDb::default(); config.eq_bands];
 
         Ok(Self {
+            catalogue: Catalog::default(),
             queue,
-            letter,
-            cancel,
-            controller,
             strip,
             eq_bands,
+            letter,
+            cancel,
+            media_seq: MediaSeq::default(),
+            controller,
             tempo: TempoPercent::DEFAULT,
             synced: false,
-            catalogue: Catalog::default(),
-            media_seq: media_seq::MediaSeq::default(),
         })
     }
 
@@ -338,8 +340,8 @@ mod media_seq {
     }
 
     pub(super) fn attach(seq: &MediaSeq, snap: &mut DeckSnapshot) {
-        snap.queue_rev = seq.queue_rev;
-        snap.seek_seq = seq.seek_seq;
+        snap.media.queue_rev = seq.queue_rev;
+        snap.media.seek_seq = seq.seek_seq;
     }
 
     pub(super) fn bump_queue_rev(seq: &mut MediaSeq) {

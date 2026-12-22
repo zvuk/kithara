@@ -135,9 +135,16 @@ pub(crate) struct DeckSnapshot {
     pub(crate) position: f64,
     pub(crate) catalogue: Option<kithara_app_library::Playable>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) queue_rev: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) seek_seq: u64,
+    pub(crate) media: media::DeckMediaSeq,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod media {
+    #[derive(Clone, Copy, Default)]
+    pub(crate) struct DeckMediaSeq {
+        pub(crate) queue_rev: u64,
+        pub(crate) seek_seq: u64,
+    }
 }
 
 #[derive(Clone)]
@@ -199,9 +206,7 @@ impl DeckSnapshot {
             playing: state.playing,
             catalogue: catalogue.cloned(),
             #[cfg(not(target_arch = "wasm32"))]
-            queue_rev: 0,
-            #[cfg(not(target_arch = "wasm32"))]
-            seek_seq: 0,
+            media: media::DeckMediaSeq::default(),
         }
     }
 }

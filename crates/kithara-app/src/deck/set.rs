@@ -135,15 +135,6 @@ impl DeckSet {
         }
     }
 
-    fn remove_track(record: &mut DeckRecord, track: TrackId) {
-        if let Err(e) = record.queue().remove(track) {
-            error!(?track, error = %e, "remove failed");
-        } else {
-            record.catalogue.remove(track);
-            record.bump_queue_rev();
-        }
-    }
-
     pub(crate) fn close(&mut self) {
         for record in self.records.drain(..) {
             if let Err(error) = self.host.remove(&record.queue) {
@@ -193,6 +184,15 @@ impl DeckSet {
 
     pub(crate) fn record_mut(&mut self, id: DeckId) -> Option<&mut DeckRecord> {
         self.records.iter_mut().find(|record| record.id() == id)
+    }
+
+    fn remove_track(record: &mut DeckRecord, track: TrackId) {
+        if let Err(e) = record.queue().remove(track) {
+            error!(?track, error = %e, "remove failed");
+        } else {
+            record.catalogue.remove(track);
+            record.bump_queue_rev();
+        }
     }
 
     /// Sends each deck its level from the stored mix.

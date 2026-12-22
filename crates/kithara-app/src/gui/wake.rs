@@ -6,6 +6,7 @@ use std::{
 use iced::{
     Subscription,
     futures::{SinkExt, StreamExt, stream::BoxStream},
+    stream,
 };
 use kithara::platform::sync::{self, Notify};
 
@@ -57,7 +58,7 @@ impl Hash for WakeKey {
 
 fn ticks(key: &WakeKey) -> BoxStream<'static, Message> {
     let wake = key.0.clone();
-    iced::stream::channel(1, async move |mut output| {
+    stream::channel(1, async move |mut output| {
         loop {
             wake.notify().notified().await;
             if output.send(Message::Tick).await.is_err() {
