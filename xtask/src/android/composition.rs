@@ -245,7 +245,8 @@ fn relevant<'a>(
             if matches!(
                 (package, *feature),
                 ("kithara-ffi", "dev" | "test")
-                    | ("kithara" | "kithara-host", "offline")
+                    | ("kithara", "encode" | "offline")
+                    | ("kithara-host", "offline")
                     | ("kithara-platform", "signal")
                     | ("kithara-record", "assets")
             ) {
@@ -501,6 +502,20 @@ mod tests {
             .unwrap()
             .insert("symphonia".into());
         assert!(compare(&product, &leaked).is_err());
+    }
+
+    #[test]
+    fn debug_wav_capture_keeps_the_release_kithara_features() {
+        let product = parse("kithara v1|backend-cpal,resample-glide,resample-rubato,stretch-glide,stretch-signalsmith\nkithara-ffi v1|android,standard,stretch-glide,stretch-signalsmith,uniffi\nkithara-host v1|backend-cpal,resample-glide,resample-rubato,stretch-glide,stretch-signalsmith\nkithara-output v1|\nkithara-platform v1|\nkithara-signal v1|\n").unwrap();
+        let debug = parse("kithara v1|backend-cpal,encode,offline,output,resample-glide,resample-rubato,signal,stretch-glide,stretch-signalsmith,usdt\nkithara-encode v1|\nkithara-ffi v1|android,dev,standard,stretch-glide,stretch-signalsmith,test,uniffi\nkithara-host v1|backend-cpal,offline,resample-glide,resample-rubato,stretch-glide,stretch-signalsmith,usdt\nkithara-output v1|\nkithara-platform v1|signal\nkithara-signal v1|\n").unwrap();
+        compare(&product, &debug).unwrap();
+        assert!(
+            compare(
+                &product,
+                &parse("kithara v1|backend-cpal,encode,resample-glide,resample-rubato,stretch-glide,stretch-signalsmith\nkithara-encode v1|ffmpeg\nkithara-ffi v1|android,standard,stretch-glide,stretch-signalsmith,uniffi\nkithara-host v1|backend-cpal,resample-glide,resample-rubato,stretch-glide,stretch-signalsmith\nkithara-output v1|\nkithara-platform v1|\nkithara-signal v1|\n").unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]
