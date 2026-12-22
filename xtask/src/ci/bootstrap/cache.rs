@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::{Command, ExitStatus, Stdio},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -318,6 +318,203 @@ pub(super) fn finish_bootstrap(runtime: &Path) -> io::Result<()> {
         Ok(())
     })();
     let stopped = output(&mut kache_command(runtime, &["daemon", "stop"]))
-        .and_then(|_| fs::remove_dir_all(runtime));
+        .and_then(|_| remove_runtime(runtime));
     verified.and(stopped)
+}
+
+/// Report whether a cleanup error only means that the daemon still holds a handle.
+fn handle_releasing(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(consts::SHARING_VIOLATION)
+}
+
+/// Retry a cleanup while the stopped daemon releases its runtime handles.
+///
+/// # Errors
+/// Returns `TimedOut` if the deadline has already elapsed, the first error that
+/// is not a releasing handle, or the last such error once the deadline passes.
+fn cleanup_while_releasing<F, P, N, S>(
+    mut remove: F,
+    mut releasing: P,
+    mut now: N,
+    mut sleep: S,
+    deadline: Instant,
+) -> io::Result<()>
+where
+    F: FnMut() -> io::Result<()>,
+    P: FnMut(&io::Error) -> bool,
+    N: FnMut() -> Instant,
+    S: FnMut(Duration),
+{
+    if now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "runtime cleanup deadline elapsed",
+        ));
+    }
+    loop {
+        let error = match remove() {
+            Ok(()) => return Ok(()),
+            Err(error) if releasing(&error) => error,
+            Err(error) => return Err(error),
+        };
+        let current = now();
+        if current >= deadline {
+            return Err(error);
+        }
+        sleep(consts::POLL_INTERVAL.min(deadline.saturating_duration_since(current)));
+        if now() >= deadline {
+            return Err(error);
+        }
+    }
+}
+
+/// Remove a runtime whose daemon has reported its stop.
+///
+/// # Errors
+/// Returns an error when the runtime stays in use past the release window.
+fn remove_runtime(runtime: &Path) -> io::Result<()> {
+    cleanup_while_releasing(
+        || fs::remove_dir_all(runtime),
+        handle_releasing,
+        Instant::now,
+        thread::sleep,
+        Instant::now() + consts::CLEANUP_TIMEOUT,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    use super::*;
+
+    fn sharing(error: &io::Error) -> bool {
+        error.raw_os_error() == Some(consts::SHARING_VIOLATION)
+    }
+
+    #[test]
+    fn a_stopped_runtime_is_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = directory.path().join("kithara-bootstrap.test");
+        fs::create_dir_all(runtime.join("daemon")).unwrap();
+        fs::write(runtime.join("daemon/lock"), b"held").unwrap();
+        remove_runtime(&runtime).unwrap();
+        assert!(!runtime.exists());
+    }
+
+    #[test]
+    fn an_unreleased_handle_is_retried_until_the_runtime_is_gone() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = directory.path().join("kithara-bootstrap.test");
+        fs::create_dir(&runtime).unwrap();
+        let t0 = Instant::now();
+        let clock = Rc::new(Cell::new(t0));
+        let attempts = Cell::new(0);
+        cleanup_while_releasing(
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() < 3 {
+                    return Err(io::Error::from_raw_os_error(consts::SHARING_VIOLATION));
+                }
+                fs::remove_dir_all(&runtime)
+            },
+            sharing,
+            {
+                let clock = Rc::clone(&clock);
+                move || clock.get()
+            },
+            {
+                let clock = Rc::clone(&clock);
+                move |step| clock.set(clock.get() + step)
+            },
+            t0 + consts::CLEANUP_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(attempts.get(), 3);
+        assert!(!runtime.exists());
+    }
+
+    #[test]
+    fn a_real_cleanup_error_is_reported_without_a_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing");
+        let t0 = Instant::now();
+        let clock = Rc::new(Cell::new(t0));
+        let attempts = Cell::new(0);
+        let error = cleanup_while_releasing(
+            || {
+                attempts.set(attempts.get() + 1);
+                fs::remove_dir_all(&missing)
+            },
+            sharing,
+            {
+                let clock = Rc::clone(&clock);
+                move || clock.get()
+            },
+            {
+                let clock = Rc::clone(&clock);
+                move |step| clock.set(clock.get() + step)
+            },
+            t0 + consts::CLEANUP_TIMEOUT,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(attempts.get(), 1);
+    }
+
+    #[test]
+    fn a_handle_that_stays_open_fails_at_its_deadline() {
+        let t0 = Instant::now();
+        let clock = Rc::new(Cell::new(t0));
+        let attempts = Cell::new(0);
+        let error = cleanup_while_releasing(
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(io::Error::from_raw_os_error(consts::SHARING_VIOLATION))
+            },
+            sharing,
+            {
+                let clock = Rc::clone(&clock);
+                move || clock.get()
+            },
+            {
+                let clock = Rc::clone(&clock);
+                move |step| clock.set(clock.get() + step)
+            },
+            t0 + Duration::from_millis(250),
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(consts::SHARING_VIOLATION));
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(clock.get(), t0 + Duration::from_millis(250));
+    }
+
+    #[test]
+    fn an_expired_deadline_does_not_retry() {
+        let t0 = Instant::now();
+        let attempts = Cell::new(0);
+        let error = cleanup_while_releasing(
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(io::Error::from_raw_os_error(consts::SHARING_VIOLATION))
+            },
+            sharing,
+            || t0,
+            |_| unreachable!("sleep must not be called after deadline"),
+            t0,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(attempts.get(), 0);
+    }
+
+    #[test]
+    fn only_windows_waits_for_a_sharing_violation() {
+        assert_eq!(
+            handle_releasing(&io::Error::from_raw_os_error(consts::SHARING_VIOLATION)),
+            cfg!(windows)
+        );
+        assert!(!handle_releasing(&io::Error::from_raw_os_error(2)));
+        assert!(!handle_releasing(&io::Error::other("cleanup failed")));
+    }
 }

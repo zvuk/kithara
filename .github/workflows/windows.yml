@@ -127,6 +127,11 @@ jobs:
       # so the lane names the backend the platform actually carries.
       - name: Run tests
         env:
+          KITHARA_TEST_FLASH_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_FLASH_TIMEOUT_SECS }}
+          KITHARA_TEST_QUICK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_QUICK_TIMEOUT_SECS }}
+          KITHARA_TEST_LONG_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_LONG_TIMEOUT_SECS }}
+          KITHARA_TEST_HEAVY_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_HEAVY_TIMEOUT_SECS }}
+          KITHARA_TEST_NETWORK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_NETWORK_TIMEOUT_SECS }}
           KITHARA_HANG_DUMP_DIR: ${{ runner.temp }}/kithara-windows-hang
           KITHARA_DRM_PROD_KEY: ${{ secrets.KITHARA_DRM_PROD_KEY }}
           KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
@@ -214,6 +219,11 @@ jobs:
         if: ${{ (inputs.test-filter || '') != '' }}
         working-directory: ${{ runner.temp }}/windows-diagnostics-controller
         env:
+          KITHARA_TEST_FLASH_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_FLASH_TIMEOUT_SECS }}
+          KITHARA_TEST_QUICK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_QUICK_TIMEOUT_SECS }}
+          KITHARA_TEST_LONG_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_LONG_TIMEOUT_SECS }}
+          KITHARA_TEST_HEAVY_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_HEAVY_TIMEOUT_SECS }}
+          KITHARA_TEST_NETWORK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_NETWORK_TIMEOUT_SECS }}
           RUST_LOG: kithara_test_utils::load=info,kithara_storage=info
           NEXTEST_SUCCESS_OUTPUT: immediate
           KITHARA_FLASH_SYNC_TRACE: "1"

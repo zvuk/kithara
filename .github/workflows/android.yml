@@ -52,6 +52,11 @@ jobs:
 
       - name: Run instrumentation and Rust tests
         env:
+          KITHARA_TEST_FLASH_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_FLASH_TIMEOUT_SECS }}
+          KITHARA_TEST_QUICK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_QUICK_TIMEOUT_SECS }}
+          KITHARA_TEST_LONG_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_LONG_TIMEOUT_SECS }}
+          KITHARA_TEST_HEAVY_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_HEAVY_TIMEOUT_SECS }}
+          KITHARA_TEST_NETWORK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_NETWORK_TIMEOUT_SECS }}
           KITHARA_ANDROID_TEST_FILTER: ${{ inputs.filter }}
         run: just ci lane android-test --kind platforms
 
