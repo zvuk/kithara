@@ -130,7 +130,7 @@ mod native {
             let hold = Arc::clone(&hold);
             move || {
                 hold.wait();
-                panic!("lane job under test");
+                std::panic::resume_unwind(Box::new("lane job under test"));
             }
         });
         let after = lane.spawn(|| 7);

@@ -412,7 +412,6 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, dir: Option<&Path>, 
             .create_new(true)
             .open(&temp)?;
         output.write_all(payload.as_bytes())?;
-        output.sync_data()?;
         drop(output);
         fs::rename(&temp, &file)?;
         Ok::<(), std::io::Error>(())
@@ -460,6 +459,21 @@ pub(crate) fn parse_timeout_secs(value: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::{super::host, *};
+
+    #[test]
+    fn dump_publication_does_not_wait_for_media_flush() {
+        let source = include_str!("native.rs").replace("\r\n", "\n");
+        let production = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("a source file has a prefix");
+        for operation in ["sync_data(", "sync_all(", "fsync(", "fdatasync("] {
+            assert!(
+                !production.contains(operation),
+                "hang reporting must not wait for storage durability: {operation}"
+            );
+        }
+    }
 
     #[test]
     fn nextest_context_captures_attempt_correlation() {
