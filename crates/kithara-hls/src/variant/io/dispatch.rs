@@ -255,10 +255,10 @@ where
                 planned,
                 handle,
                 &SegmentEmit {
-                    audible,
-                    owed_through,
                     cancel: &cancel,
                     lookahead,
+                    owed_through,
+                    audible,
                 },
             ) {
                 SegmentCommand::Emit(cmd) => {
@@ -434,11 +434,11 @@ fn token_for_segment(
     }
 }
 
-struct SegmentEmit<'a> {
-    audible: bool,
+struct SegmentEmit<'tokens> {
+    cancel: &'tokens CancelToken,
+    lookahead: &'tokens Mutex<BTreeMap<u32, CancelToken>>,
     owed_through: Option<u32>,
-    cancel: &'a CancelToken,
-    lookahead: &'a Mutex<BTreeMap<u32, CancelToken>>,
+    audible: bool,
 }
 
 enum SegmentCommand {

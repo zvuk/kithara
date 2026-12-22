@@ -297,7 +297,7 @@ impl Frame {
 /// Mutators (`activate_*`, `reset`, `apply_commit`) serialize on `write_lock`, clone, mutate, and `store` a fresh frame.
 ///
 /// `total` is a lock-free snapshot of `total_bytes`, republished after every write-lock mutation.
-/// Produce-core reads (`wait_range`, `range_ready`, `read_at`) load it lock-free, avoiding `rtsan` spin contention.
+/// Produce-core reads (`wait_range`, `range_gate`, `read_at`) load it lock-free, avoiding `rtsan` spin contention.
 pub(in crate::variant) struct Layout {
     frame: ArcSwap<Frame>,
     sizes_complete: AtomicBool,

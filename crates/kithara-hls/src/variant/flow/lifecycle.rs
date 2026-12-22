@@ -19,7 +19,7 @@ where
     /// replaces the encrypted estimate.
     ///
     /// Size store and offset recompute share the Layout write lock.
-    /// Racing readers could otherwise see new sizes with stale offsets and hang on `range_ready`.
+    /// Racing readers could otherwise see new sizes with stale offsets and hang on `range_gate`.
     /// The closure runs the caller-owned size store and returns the post-store `init_size`.
     pub(crate) fn apply_commit(&self, loaded: &FetchClaim<Loaded, S>) {
         self.layout.apply_commit(|| {

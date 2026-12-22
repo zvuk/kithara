@@ -228,7 +228,7 @@ where
     /// Track-level phase. Master-cancel takes precedence (terminal
     /// `Cancelled`); otherwise the variant that serves
     /// `range.start` decides - mid-buffer boundary cross resolves to
-    /// the right `range_ready` / `total_bytes` view.
+    /// the right `range_gate` / `total_bytes` view.
     pub(crate) fn phase_at(&self, range: Range<u64>) -> SourcePhase {
         if self.cancel.is_cancelled() {
             return SourcePhase::Cancelled;
