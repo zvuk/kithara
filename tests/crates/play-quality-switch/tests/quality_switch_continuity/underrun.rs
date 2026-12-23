@@ -5,13 +5,13 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     platform::{time::SystemTime, tokio::join},
     queue::ItemEvent,
+    render::bridge::DeckSnapshot,
 };
 use kithara_integration_tests::{
     CreatedHls, TestServerHelper,
     audio_artifact::{AudioArtifactSet, audio_artifact_path},
     fixture_protocol::{DelayRule, GaplessEncoding, PackagedSignal},
 };
-use kithara_render::bridge::DeckSnapshot;
 
 use super::*;
 use crate::bufpool_ext::pools;
@@ -950,7 +950,7 @@ fn shipped_ring_chunks() -> u64 {
             .build();
     let track = (
         kithara::audio::AudioConfig::<kithara::file::File<_>>::for_stream(stream).build(),
-        kithara_render::TrackConfig::default(),
+        kithara::render::TrackConfig::default(),
     );
     u64::try_from(track.1.audio_buffer_chunks().get()).expect("ring depth fits u64")
 }

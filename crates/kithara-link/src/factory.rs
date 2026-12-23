@@ -3,9 +3,15 @@ use kithara_play::{PlayError, PlayerConfig, TrackFactory};
 use crate::{LinkConfig, Linked, LinkedConfig, SyncMode, TempoTrajectory};
 
 /// Builds every queue track with the deck's mode and latest Host trajectory.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 pub struct LinkedFactory<F> {
     inner: F,
     config: LinkConfig,
+    #[field(set(
+        chain = false,
+        doc = "Sets the mode inherited by subsequent tracks, without sending a command."
+    ))]
     synced: bool,
     host: TempoTrajectory,
 }
@@ -25,11 +31,6 @@ impl<F> LinkedFactory<F> {
             host,
             synced: false,
         }
-    }
-
-    /// Sets the mode inherited by subsequent tracks, without sending a command.
-    pub fn set_synced(&mut self, synced: bool) {
-        self.synced = synced;
     }
 
     /// Sets the planned trajectory inherited by subsequent tracks.

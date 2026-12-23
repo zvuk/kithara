@@ -11,6 +11,7 @@ use kithara::{
     },
     play::{PlayerEvent, ResourceConfig, ResourceSrc},
     queue::{QueueControl, Transition},
+    render::bridge::{DeckSnapshot, SlotState},
 };
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper,
@@ -23,7 +24,6 @@ use kithara_integration_tests::{
         offline_queue_fixture_with_options,
     },
 };
-use kithara_render::bridge::{DeckSnapshot, SlotState};
 use kithara_test_fixtures::signal::{deinterleave_left, goertzel_magnitude, max_silence_run};
 use url::Url;
 

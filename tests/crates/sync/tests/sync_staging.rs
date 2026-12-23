@@ -4,6 +4,7 @@
 use std::fmt;
 
 use kithara::{
+    command::{Seq, When},
     events::TrackId,
     hls::AbrMode,
     link::{GridAnswer, LinkedHostCommand, SyncStatus},
@@ -12,7 +13,6 @@ use kithara::{
     queue::TrackSource,
     signal::SessionFrame,
 };
-use kithara_command::{Seq, When};
 use kithara_integration_tests::{
     grid::Start,
     hls_fixture::create_test_downloader,

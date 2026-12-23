@@ -13,6 +13,8 @@ use firewheel::{
 };
 use kithara::{
     audio::{AudioConfig, mock::TestPcmReader},
+    command::{Batch, Outcome, ScopedReceipt, Seq, When},
+    dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmoothedParam, SmootherConfig},
     file::{File, FileConfig, FileSrc},
     host::{HostCommand, HostSettingsChange},
     platform::time::Duration,
@@ -20,21 +22,21 @@ use kithara::{
         CrossfadeLength::Seconds, PlayWorker, PlayWorkerConfig, SessionDuckingMode, TrackConfig,
     },
     queue::TrackSource,
+    render::{
+        CrossfadeSettings, LaneCommand, LaneProtocol, LaneStart, LaneTask, PcmPacket, PcmReceiver,
+        bridge::{CrossfaderGain, DeckMixSettings, DeckPart, Fade, Slot},
+        mock::{PacketRing, TestEnds, TestMixer, TestSessionInbox, chunk, mixer_with_shape, send},
+        rt::{
+            DeckMixer, DeckMixerConfig, StreamShape, install_render_context, publish_render_context,
+        },
+    },
     signal::{AudioSpec, OutputContext, SegmentId, SessionEpoch, SessionFrame},
 };
-use kithara_command::{Batch, Outcome, ScopedReceipt, Seq, When};
-use kithara_dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmoothedParam, SmootherConfig};
 use kithara_integration_tests::{
     assets_ext::memory_asset_store,
     bufpool_ext::{TestPools, pools},
     mock::PcmDeck,
     offline::OfflinePlayer,
-};
-use kithara_render::{
-    CrossfadeSettings, LaneCommand, LaneProtocol, LaneStart, LaneTask, PcmPacket, PcmReceiver,
-    bridge::{CrossfaderGain, DeckMixSettings, DeckPart, Fade, Slot},
-    mock::{PacketRing, TestEnds, TestMixer, TestSessionInbox, chunk, mixer_with_shape, send},
-    rt::{DeckMixer, DeckMixerConfig, StreamShape, install_render_context, publish_render_context},
 };
 use kithara_test_fixtures::integration_fixtures::benchmark_half;
 use num_traits::ToPrimitive;
@@ -51,7 +53,7 @@ fn spec() -> AudioSpec {
 }
 
 fn instant() -> Fade {
-    Fade::Crossfade(kithara_render::mock::envelope(CrossfadeSettings {
+    Fade::Crossfade(kithara::render::mock::envelope(CrossfadeSettings {
         duration: Seconds(0.0),
         ..CrossfadeSettings::default()
     }))
@@ -200,7 +202,7 @@ fn seeded(shapes: &[(SegmentId, usize, f32)]) -> DeckFixture {
     let pcm = fixture.pcm(shapes);
     let seq = fixture.command(vec![
         DeckPart::Attach {
-            item_id: kithara_events::TrackId::allocate(),
+            item_id: kithara::events::TrackId::allocate(),
             slot: Slot::new(0),
             pcm,
             segment: SegmentId::FIRST,
@@ -265,7 +267,7 @@ pub(crate) fn refill_fixture() -> (DeckFixture, f32) {
     let pcm = fixture.pcm(&[(SegmentId::FIRST, 14, 0.25)]);
     let seq = fixture.command(vec![
         DeckPart::Replace {
-            item_id: kithara_events::TrackId::allocate(),
+            item_id: kithara::events::TrackId::allocate(),
             slot: Slot::new(0),
             pcm,
             segment: SegmentId::FIRST,
@@ -323,7 +325,7 @@ pub(crate) fn check_refill(fixture: &mut DeckFixture, gain: f32, output: &[Vec<f
 pub(crate) struct JumpFixture {
     receiver: PcmReceiver,
     lane: Box<dyn LaneTask + Send>,
-    sender: kithara_command::Sender<LaneProtocol>,
+    sender: kithara::command::Sender<LaneProtocol>,
     seq: Seq,
     start: u64,
     _source: PcmDeck,

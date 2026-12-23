@@ -26,9 +26,9 @@ use ::kithara::{
     },
     play::{ResourceConfig, ResourceSrc},
     queue::{QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
+    render::bridge::{DeckEvent, RtMetricsSnapshot},
     signal::AudioSpec,
 };
-use kithara_render::bridge::{DeckEvent, RtMetricsSnapshot};
 use kithara_test_utils::kithara;
 use serde_json::{Value, json};
 use url::Url;

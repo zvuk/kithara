@@ -5,16 +5,16 @@ use std::{future::poll_fn, num::NonZeroUsize, task::Poll};
 use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::AudioObserverSlot,
+    command::{Batch, ChannelConfig, Outcome, Receipt, Rejection, Sender, When, channel},
     platform::time::Duration,
     play::{
         DispatcherProtocol, LoadRefusal, PlayWorker, PlayWorkerConfig, ResourceConfig,
         ResourceLoad, ResourceSrc,
     },
+    render::{Dispatched, DispatcherCommand, LaneStart, LoadRequest, ServiceClass},
     warp::WarpConfig,
 };
-use kithara_command::{Batch, ChannelConfig, Outcome, Receipt, Rejection, Sender, When, channel};
 use kithara_integration_tests::usdt_trace::{self, Scope};
-use kithara_render::{Dispatched, DispatcherCommand, LaneStart, LoadRequest, ServiceClass};
 use kithara_test_fixtures::fixtures::tone_mp3;
 use kithara_test_utils::{TestTempDir, temp_dir};
 
@@ -260,6 +260,7 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
             AudioDecoderConfig, AudioObserverSlot, DecoderBackend as ObservedBackend,
             DecoderChangeCause, DecoderEvent,
         },
+        command::ScopedReceipt,
         decode::{DecoderBackend, GaplessMode},
         events::{EventBus, TrackId},
         play::{
@@ -269,7 +270,6 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
         },
         signal::{AudioSpec, FrameCount, SessionFrame},
     };
-    use kithara_command::ScopedReceipt;
     use kithara_test_fixtures::assets::rhythm_mp3_deck_b_120bpm_48k;
 
     fn with_load_pass<R>(
@@ -550,9 +550,9 @@ async fn a_nonzero_initial_hls_load_returns_while_its_segment_is_pending_and_adm
         audio::AudioEvent,
         events::EventBus,
         platform::{flash::real_io, time, tokio::sync::oneshot},
+        render::dispatch,
         signal::{AudioSpec, ChannelLayout},
     };
-    use kithara_render::dispatch;
 
     let _real_io = real_io();
     let rate = NonZeroU32::new(44_100).expect("source and host rate");
@@ -682,21 +682,21 @@ mod initial_hls {
     use kithara::{
         abr::AbrMode,
         audio::{AudioDecoderConfig, AudioEvent, SeekLifecycleStage},
+        command::Inbox,
         decode::{DecoderBackend, GaplessMode},
         events::{EventBus, EventReceiver, TrackId},
         platform::tokio::sync::oneshot,
         play::{DeckMixerConfig, DeckPart, OpenedTrack, StreamShape, mock},
+        render::{LaneProtocol, LaneTask, Open, OpenResult, bridge::Fade},
         signal::{AudioSpec, SegmentId, SessionFrame},
         stream::AudioCodec,
     };
-    use kithara_command::Inbox;
     use kithara_integration_tests::{
         CreatedHls, SegmentGateHandle, TestServerHelper,
         hls_fixture::{create_test_downloader, create_test_net},
         hls_server::packaged_ladder,
         test_defaults::packaged_content_frames,
     };
-    use kithara_render::{LaneProtocol, LaneTask, Open, OpenResult, bridge::Fade};
     use kithara_test_fixtures::{
         fmp4::GaplessEncoding,
         hls_fixtures::{frame_samples, load_variant},

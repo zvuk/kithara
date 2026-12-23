@@ -4,6 +4,7 @@ use std::{num::NonZeroU32, ops::Range, path::Path};
 use kithara::{
     abr::AbrEvent,
     audio::AudioEvent,
+    command::When,
     effects::eq::generate_log_spaced_bands,
     events::EventReceiver,
     hls::AbrMode,
@@ -18,9 +19,9 @@ use kithara::{
         ResourceConfig, ResourceSrc, Settled,
     },
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
+    render::bridge::{DeckSnapshot, SlotSnapshot, SlotState},
     warp::WarpConfig,
 };
-use kithara_command::When;
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper,
     event::TestEvent,
@@ -32,7 +33,6 @@ use kithara_integration_tests::{
     },
     waits::wait_for_loader_done_event,
 };
-use kithara_render::bridge::{DeckSnapshot, SlotSnapshot, SlotState};
 use kithara_test_fixtures::signal::{
     FrameClass, Replay, SAW_PERIOD, Wave, ascending_phase_replays, classify_windows,
     deinterleave_left, goertzel_magnitude, phase,

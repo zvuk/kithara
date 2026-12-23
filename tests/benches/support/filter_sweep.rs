@@ -2,11 +2,11 @@ use std::hint::black_box;
 
 use criterion::{BatchSize, BenchmarkId, Criterion};
 use kithara::{
+    command::When,
     effects::filter::{FilterEffect, FilterKnob, FilterSettings},
     play::{CurveShape, DeckMixSettingsChange, DeckParameter, DeckProgram, ParameterKnot},
     signal::SessionFrame,
 };
-use kithara_command::When;
 use kithara_integration_tests::offline::OfflinePlayer;
 use num_traits::ToPrimitive;
 

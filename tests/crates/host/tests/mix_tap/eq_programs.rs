@@ -2,6 +2,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
     assets::AssetStore,
+    command::When,
     effects::eq::generate_log_spaced_bands,
     host::Tap,
     play::{
@@ -12,7 +13,6 @@ use kithara::{
     signal::SessionFrame,
     warp::WarpConfig,
 };
-use kithara_command::When;
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     offline::{OfflinePlayer, OfflinePlayerOptions, asset_source},

@@ -1,13 +1,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 use kithara::{
     self,
+    command::When,
     events::TrackId,
     host::Tap,
     platform::sync::Arc,
     play::{DeckFxChange, FxSlotAddress::Rack, FxSlotChange, PlayError, RouteKnob, SessionError},
     queue::TrackSource,
 };
-use kithara_command::When;
 use kithara_integration_tests::offline::{
     OfflinePlayer, OfflinePlayerOptions, asset_source, host::FxSlot,
 };

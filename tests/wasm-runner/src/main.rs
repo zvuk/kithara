@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use kithara_platform::{
+use kithara::platform::{
     time::{Duration, Instant, sleep, timeout},
     tokio,
 };

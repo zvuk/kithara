@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use kithara::{
+    command::When,
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
     host::{Host, HostConfig},
@@ -14,7 +15,6 @@ use kithara::{
     },
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
 };
-use kithara_command::When;
 use kithara_integration_tests::{
     kithara, offline::QueueTicker, test_server::TestServerHelper, waits::wait_for_loaded_event,
 };

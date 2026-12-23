@@ -252,8 +252,10 @@ async fn offline_mix_tap_mirrors_render() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod tests {
-    use kithara::signal::{SegmentId, SessionFrame};
-    use kithara_render::{LaneFrame, bridge::SlotMark};
+    use kithara::{
+        render::{LaneFrame, bridge::SlotMark},
+        signal::{SegmentId, SessionFrame},
+    };
 
     use super::*;
 

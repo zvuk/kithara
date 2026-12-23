@@ -6,6 +6,7 @@ use std::{
 };
 
 use kithara::{
+    command::{PublicationGuard, PublicationState, Refused, Rejection, Ticket, When},
     dsp::param::SmootherConfig,
     effects::reverb::{Decay, ReverbConfig},
     events::TrackId,
@@ -18,9 +19,9 @@ use kithara::{
         WarpControls,
     },
     queue::{QueueCommand, QueueSettings, Transition},
+    render::bridge::DeckEvent,
     warp::{MapPosition, Pitch, WarpConfig, WarpControlsChange},
 };
-use kithara_command::{PublicationGuard, PublicationState, Refused, Rejection, Ticket, When};
 use kithara_integration_tests::{
     offline::{
         AdmittedTempo, PublicationLog, PublicationOwner, asset_source,
@@ -29,7 +30,6 @@ use kithara_integration_tests::{
     },
     waits::wait_for_loader_done,
 };
-use kithara_render::bridge::DeckEvent;
 use kithara_test_fixtures::assets;
 use kithara_test_utils::TestTempDir;
 use num_traits::ToPrimitive;
@@ -255,7 +255,7 @@ impl Fixture {
         };
         for source in sources {
             let observation = Arc::new(Mutex::new(LinkObservation {
-                mixer: Some(kithara_render::bridge::DeckSnapshot::default()),
+                mixer: Some(kithara::render::bridge::DeckSnapshot::default()),
                 capture: Some(LinkCapture::default()),
                 ..LinkObservation::default()
             }));
@@ -534,7 +534,7 @@ impl Fixture {
         &self,
         bpm: f64,
         at: usize,
-    ) -> (Ticket<PlayError>, kithara_command::Seq) {
+    ) -> (Ticket<PlayError>, kithara::command::Seq) {
         let tempo = Tempo::new(bpm).expect("tempo target");
         let at_frame = frame(at);
         let ticket = self
@@ -600,7 +600,7 @@ impl Fixture {
             .expect("owner admitted the root tempo")
     }
 
-    fn root_settlements(&self, seq: kithara_command::Seq) -> Vec<HostSettled> {
+    fn root_settlements(&self, seq: kithara::command::Seq) -> Vec<HostSettled> {
         self.log.lock().settlements(seq)
     }
 
@@ -1432,7 +1432,7 @@ async fn a_commit_racing_expiry_keeps_one_shared_outcome() {
     assert_eq!(starts - start_baseline, 1);
 }
 
-fn settings_error(settled: &[HostSettled], seq: kithara_command::Seq) -> bool {
+fn settings_error(settled: &[HostSettled], seq: kithara::command::Seq) -> bool {
     settled.iter().any(|item| {
         matches!(
             item,
@@ -1441,7 +1441,7 @@ fn settings_error(settled: &[HostSettled], seq: kithara_command::Seq) -> bool {
     })
 }
 
-fn settings_applied(settled: &[HostSettled], seq: kithara_command::Seq, at: SessionFrame) -> bool {
+fn settings_applied(settled: &[HostSettled], seq: kithara::command::Seq, at: SessionFrame) -> bool {
     settled.iter().any(|item| {
         matches!(
             item,
@@ -1451,7 +1451,7 @@ fn settings_applied(settled: &[HostSettled], seq: kithara_command::Seq, at: Sess
     })
 }
 
-fn settings_superseded(settled: &[HostSettled], seq: kithara_command::Seq) -> bool {
+fn settings_superseded(settled: &[HostSettled], seq: kithara::command::Seq) -> bool {
     settled.iter().any(|item| {
         matches!(
             item,
@@ -1736,7 +1736,7 @@ async fn replacing_a_far_future_tempo_supersedes_the_old_action() {
     let _ = lanes;
 }
 
-fn settled_root(settled: &[HostSettled]) -> kithara_command::Seq {
+fn settled_root(settled: &[HostSettled]) -> kithara::command::Seq {
     settled
         .iter()
         .find_map(|item| match item {
@@ -1746,7 +1746,7 @@ fn settled_root(settled: &[HostSettled]) -> kithara_command::Seq {
         .expect("root settlement")
 }
 
-fn settled_ok(settled: &[HostSettled]) -> kithara_command::Seq {
+fn settled_ok(settled: &[HostSettled]) -> kithara::command::Seq {
     settled
         .iter()
         .find_map(|item| match item {

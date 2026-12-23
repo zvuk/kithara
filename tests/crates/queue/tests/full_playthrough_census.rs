@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize};
 
 use ::kithara::{
     audio::AudioDecoderConfig,
+    command::When,
     decode::DecoderBackend,
     download::Downloader,
     events::{EventReceiver, TrackId},
@@ -24,7 +25,6 @@ use ::kithara::{
     stream::AudioCodec,
     warp::WarpConfig,
 };
-use kithara_command::When;
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, HlsFixtureBuilder, TestServerHelper,
     cochlea::CochleaReport,
@@ -1129,10 +1129,10 @@ async fn offline_pcm_wait_keeps_modeled_producer_delay_virtual() {
 
     use ::kithara::{
         platform::{flash, time::WallInstant},
+        render::mock::{PacketRing, wait_for_packet},
         signal::AudioSpec,
         worker::Wake,
     };
-    use kithara_render::mock::{PacketRing, wait_for_packet};
 
     assert_eq!(
         flash::ambient_snapshot(),

@@ -4,6 +4,7 @@ use std::{
 };
 
 use kithara::{
+    command::{Seq, When},
     events::TrackId,
     platform::{
         sync::{Arc, Mutex},
@@ -14,11 +15,10 @@ use kithara::{
         SeekBatch, Settled, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings,
         TrackSettingsChange, TrackSnapshot,
     },
+    render::bridge::DeckPart,
     signal::SessionFrame,
     sync::SpeedCurve,
 };
-use kithara_command::{Seq, When};
-use kithara_render::bridge::DeckPart;
 
 pub struct RampedFactory(pub NonZeroU64);
 
@@ -123,7 +123,7 @@ impl Track for RampedTrack {
             fn planned(&self, at: SessionFrame, sample_rate: NonZeroU32) -> Result<(Duration, f64), PlayError>;
             fn planned_law(&self, at: SessionFrame) -> Result<SpeedCurve, PlayError>;
             fn planned_end(&self, sample_rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError>;
-            fn lane_receipt(&mut self) -> Option<Settled<kithara_render::LaneFrame>>;
+            fn lane_receipt(&mut self) -> Option<Settled<kithara::render::LaneFrame>>;
             fn seek(&mut self, to: Duration, out: &mut Outbox<'_>) -> Result<Option<SeekBatch>, PlayError>;
             fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
             fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>);

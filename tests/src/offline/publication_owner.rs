@@ -7,6 +7,7 @@
 use std::num::NonZeroU32;
 
 use kithara::{
+    command::{Seq, When},
     host::{
         DeckControl, DeckId, HostCommand, HostOwner, HostRegistration, HostSettingsChange,
         HostSettingsExec, HostSettled, PassClock,
@@ -17,7 +18,6 @@ use kithara::{
     play::{DeckPass, Outbox, PlayError},
     signal::SessionFrame,
 };
-use kithara_command::{Seq, When};
 
 /// One exact tempo the owner admitted, with the seq the caller was given.
 #[derive(Clone, Copy, Debug, PartialEq)]

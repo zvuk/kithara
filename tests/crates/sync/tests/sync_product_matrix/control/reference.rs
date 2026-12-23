@@ -4,6 +4,7 @@ use kithara::{
     download::Downloader,
     effects::LimiterConfig,
     play::{DeckMixSettings, Position, Settled, TrackSettingsChange},
+    render::bridge::DeckSnapshot,
     signal::{AudioChunk, AudioChunkInfo, ChannelLayout, SourceInverse, SourceSpan},
 };
 use kithara_integration_tests::{
@@ -13,7 +14,6 @@ use kithara_integration_tests::{
     },
     pcm_oracle::Audio,
 };
-use kithara_render::bridge::DeckSnapshot;
 use kithara_test_utils::{
     bufpool::{Pools, pools_with_budget, sample_buffer},
     tracing,
@@ -92,7 +92,7 @@ impl ControlCapture {
                         .deck
                         .slots
                         .iter_mut()
-                        .find(|slot| slot.state == kithara_render::bridge::SlotState::Playing)
+                        .find(|slot| slot.state == kithara::render::bridge::SlotState::Playing)
                         .ok_or_else(|| "control clock guard has no Playing slot".to_owned())?;
                     if wrong_axis == "lane frame" {
                         slot.mark
@@ -506,12 +506,12 @@ impl ControlCapture {
     }
 }
 
-fn playing_slot(point: &ControlPoint) -> Result<kithara_render::bridge::SlotSnapshot, String> {
+fn playing_slot(point: &ControlPoint) -> Result<kithara::render::bridge::SlotSnapshot, String> {
     let mut playing = point
         .deck
         .slots
         .iter()
-        .filter(|slot| slot.state == kithara_render::bridge::SlotState::Playing);
+        .filter(|slot| slot.state == kithara::render::bridge::SlotState::Playing);
     let slot = playing
         .next()
         .copied()
@@ -1146,7 +1146,7 @@ impl DecodedCapture {
     fn build_physical_reference(
         &self,
         pcm: &[f32],
-        marks: &[(SessionFrame, kithara_render::bridge::SlotSnapshot)],
+        marks: &[(SessionFrame, kithara::render::bridge::SlotSnapshot)],
         consumed: &consumed::Capture,
         grid: &BeatGridModel,
         wrong_source: &Audio,
@@ -1302,7 +1302,7 @@ impl DecodedCapture {
     pub(in super::super) fn check_physical(
         &self,
         pcm: &[f32],
-        marks: &[(SessionFrame, kithara_render::bridge::SlotSnapshot)],
+        marks: &[(SessionFrame, kithara::render::bridge::SlotSnapshot)],
         consumed: &consumed::Capture,
         grid: &BeatGridModel,
         wrong_source: &Audio,
@@ -1591,7 +1591,7 @@ impl DecodedCapture {
     fn physical_capture_clock(
         &self,
         pcm: &[f32],
-        marks: &[(SessionFrame, kithara_render::bridge::SlotSnapshot)],
+        marks: &[(SessionFrame, kithara::render::bridge::SlotSnapshot)],
     ) -> Result<(SessionFrame, usize), String> {
         if self.rejected {
             return Err(
@@ -2037,11 +2037,11 @@ impl SourceSpeeds {
 }
 
 fn check_physical_marks(
-    marks: &[(SessionFrame, kithara_render::bridge::SlotSnapshot)],
+    marks: &[(SessionFrame, kithara::render::bridge::SlotSnapshot)],
     sample_rate: u32,
 ) -> Result<(), String> {
     for &(observed_at, slot) in marks {
-        if slot.state != kithara_render::bridge::SlotState::Playing {
+        if slot.state != kithara::render::bridge::SlotState::Playing {
             continue;
         }
         let mark = slot
@@ -2079,7 +2079,7 @@ fn check_physical_marks(
 pub(in super::super) struct MixDeckInput {
     pub(in super::super) deck: usize,
     pub(in super::super) decoded: DecodedCapture,
-    pub(in super::super) marks: Vec<(SessionFrame, kithara_render::bridge::SlotSnapshot)>,
+    pub(in super::super) marks: Vec<(SessionFrame, kithara::render::bridge::SlotSnapshot)>,
     pub(in super::super) consumed: consumed::Capture,
     pub(in super::super) grid: Arc<BeatGridModel>,
     pub(in super::super) wrong_source: Audio,

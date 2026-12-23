@@ -49,6 +49,21 @@ pub mod bufpool {
     pub use kithara_bufpool::*;
 }
 
+#[cfg(feature = "blob")]
+pub mod blob {
+    pub use kithara_blob::*;
+}
+
+#[cfg(feature = "command")]
+pub mod command {
+    pub use kithara_command::*;
+}
+
+#[cfg(feature = "config")]
+pub mod config {
+    pub use kithara_config::*;
+}
+
 #[cfg(feature = "decode")]
 pub mod decode {
     pub use kithara_decode::*;
@@ -89,6 +104,11 @@ pub mod host {
     pub use kithara_host::*;
 }
 
+#[cfg(feature = "key")]
+pub mod key {
+    pub use kithara_key::*;
+}
+
 #[cfg(feature = "platform")]
 pub mod platform {
     pub use kithara_platform::*;
@@ -99,9 +119,19 @@ pub mod play {
     pub use kithara_play::*;
 }
 
+#[cfg(feature = "render")]
+pub mod render {
+    pub use kithara_render::*;
+}
+
 #[cfg(feature = "resampler")]
 pub mod resampler {
     pub use kithara_resampler::*;
+}
+
+#[cfg(feature = "ring")]
+pub mod ring {
+    pub use kithara_ring::*;
 }
 
 #[cfg(feature = "signal")]

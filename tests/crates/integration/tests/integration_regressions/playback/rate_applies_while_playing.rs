@@ -260,7 +260,7 @@ fn source_frame(harness: &OfflinePlayer) -> (u64, AudioChunkInfo) {
     let mut playing = snapshot
         .slots
         .iter()
-        .filter(|slot| slot.state == kithara_render::bridge::SlotState::Playing);
+        .filter(|slot| slot.state == kithara::render::bridge::SlotState::Playing);
     let slot = playing.next().expect("the fixed reader is playing");
     assert!(playing.next().is_none(), "exactly one fixed reader plays");
     let mark = slot.mark.expect("applied source mark");

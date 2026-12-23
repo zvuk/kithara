@@ -26,6 +26,10 @@ use kithara::{
         AudioConfig,
         mock::{TEST_PCM_DEFAULT_VALUE, TestPcmReader},
     },
+    command::{
+        Batch, ChannelConfig, LevelInbox, Port, ScopeId, ScopedConfig, ScopedInbox, ScopedSender,
+        Sender, When, scoped_channel,
+    },
     effects::{
         Ceiling, GainDb, LimiterConfig, LimiterControls, LookaheadMs, LowestGain,
         eq::{EqConfig, EqLayout, generate_log_spaced_bands},
@@ -41,27 +45,24 @@ use kithara::{
     },
     play::{CrossfadeLength::Seconds, PlayWorker, PlayWorkerConfig, TrackConfig},
     queue::TrackSource,
+    render::{
+        CrossfadeCurve, CrossfadeSettings, LaneProtocol, LaneStart, LaneTask,
+        bridge::{
+            CrossfaderGain, CurveShape, DeckEnds, DeckEqChange, DeckMixSettingsChange,
+            DeckParameter, DeckPart, DeckProgram, DeckProtocol, Fade, ParameterKnot, SessionInbox,
+            Slot, SlotState,
+        },
+        rt::{
+            DeckMixer, DeckMixerConfig, MixerInputs, StreamShape, install_render_context,
+            publish_render_context,
+        },
+    },
     signal::{AudioSpec, OutputContext, SegmentId, SessionEpoch, SessionFrame, TransportRevision},
-};
-use kithara_command::{
-    Batch, ChannelConfig, LevelInbox, Port, ScopeId, ScopedConfig, ScopedInbox, ScopedSender,
-    Sender, When, scoped_channel,
 };
 use kithara_integration_tests::{
     assets_ext::memory_asset_store,
     bufpool_ext::{Pools, TestPools, pools},
     mock::PcmDeck,
-};
-use kithara_render::{
-    CrossfadeCurve, CrossfadeSettings, LaneProtocol, LaneStart, LaneTask,
-    bridge::{
-        CrossfaderGain, CurveShape, DeckEnds, DeckEqChange, DeckMixSettingsChange, DeckParameter,
-        DeckPart, DeckProgram, DeckProtocol, Fade, ParameterKnot, SessionInbox, Slot, SlotState,
-    },
-    rt::{
-        DeckMixer, DeckMixerConfig, MixerInputs, StreamShape, install_render_context,
-        publish_render_context,
-    },
 };
 use kithara_test_fixtures::integration_fixtures::benchmark_half;
 use kithara_test_utils::wait_until_blocking;
@@ -118,7 +119,7 @@ impl Lane {
     fn fade(self) -> Fade {
         match self {
             Self::Settled | Self::Gain | Self::Automation { .. } | Self::Eq { .. } => Fade::Declick,
-            Self::Crossfade => Fade::Crossfade(kithara_render::mock::envelope(
+            Self::Crossfade => Fade::Crossfade(kithara::render::mock::envelope(
                 CrossfadeSettings::new(
                     Seconds(consts::CROSSFADE_SECONDS),
                     CrossfadeCurve::EqualPower,
@@ -301,7 +302,7 @@ async fn processor(
         hang_reset!();
         let slot = Slot::new(u16::try_from(index).expect("bench slot"));
         commands.push(DeckPart::Attach {
-            item_id: kithara_events::TrackId::allocate(),
+            item_id: kithara::events::TrackId::allocate(),
             slot,
             pcm: Box::new(pcm.receiver),
             segment: SegmentId::FIRST,
@@ -661,7 +662,7 @@ fn observe_eq_baseline(
     expected: f32,
     out_l: &[f32],
     out_r: &[f32],
-    metrics: kithara_render::bridge::RtMetricsSnapshot,
+    metrics: kithara::render::bridge::RtMetricsSnapshot,
 ) {
     let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
         return;
@@ -923,7 +924,7 @@ struct NativePrepared {
     lane: Lane,
     tracks: usize,
     fading_before: bool,
-    before: kithara_render::bridge::RtMetricsSnapshot,
+    before: kithara::render::bridge::RtMetricsSnapshot,
 }
 
 fn native_case(index: usize) -> (Lane, usize, f32, u32) {

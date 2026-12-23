@@ -5,6 +5,7 @@ use std::{
 };
 
 use kithara::{
+    command::When,
     dsp::param::DEFAULT_SMOOTH_SECONDS,
     effects::{
         DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit,
@@ -19,7 +20,6 @@ use kithara::{
     signal::SessionFrame,
     warp::WarpConfig,
 };
-use kithara_command::When;
 use kithara_integration_tests::offline::{
     OfflinePlayer, OfflinePlayerOptions, asset_source, fx_slot, host::FxSlot,
 };

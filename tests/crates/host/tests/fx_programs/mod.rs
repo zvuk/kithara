@@ -3,6 +3,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
+    command::When,
     effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit},
     play::{
         CurveShape, DeckParameter, DeckProgram, DeckRefusal, FxTarget, ParameterKnot, PlayError,
@@ -12,7 +13,6 @@ use kithara::{
     signal::SessionFrame,
     warp::WarpConfig,
 };
-use kithara_command::When;
 use kithara_integration_tests::offline::{
     OfflinePlayer, OfflinePlayerOptions, asset_source, fx_slot,
 };

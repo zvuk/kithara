@@ -47,9 +47,12 @@ all = [
     "assets",
     "audio",
     "backend-cpal",
+    "blob",
     "broadcast",
     "bufpool",
     "client-reqwest",
+    "command",
+    "config",
     "decode",
     "download",
     "drm",
@@ -60,6 +63,7 @@ all = [
     "file",
     "hls",
     "host",
+    "key",
     "net",
     "link",
     "offline",
@@ -69,8 +73,10 @@ all = [
     "play",
     "queue",
     "record",
+    "render",
     "resample-rubato",
     "resampler",
+    "ring",
     "signal",
     "storage",
     "stream",
@@ -86,12 +92,15 @@ all = [
 ]
 abr = ["dep:kithara-abr"]
 analysis = ["waveform", "sync", "dep:kithara-analysis"]
-assets = ["storage", "dep:kithara-assets"]
+assets = ["storage", "dep:kithara-assets", "kithara-record?/assets"]
 beat = ["sync", "dep:kithara-beat"]
 audio = ["dep:kithara-audio"]
+blob = ["dep:kithara-blob"]
 # Live HLS packaging: take a PCM feed on air as an HLS origin. Off by default.
 broadcast = ["output", "dep:kithara-broadcast"]
 bufpool = ["dep:kithara-bufpool"]
+command = ["dep:kithara-command"]
+config = ["dep:kithara-config"]
 decode = ["dep:kithara-decode"]
 download = ["dep:kithara-download"]
 drm = ["dep:kithara-drm"]
@@ -102,6 +111,7 @@ events = ["dep:kithara-events"]
 file = ["assets", "net", "dep:kithara-file"]
 hls = ["abr", "assets", "drm", "net", "dep:kithara-hls"]
 host = ["effects", "dep:kithara-host"]
+key = ["dep:kithara-key"]
 net = ["dep:kithara-net"]
 output = ["dep:kithara-output"]
 pack = ["dep:kithara-pack"]
@@ -109,7 +119,9 @@ platform = ["dep:kithara-platform"]
 play = ["effects", "dep:kithara-play"]
 queue = ["dep:kithara-queue"]
 link = ["dep:kithara-link"]
+render = ["dep:kithara-render"]
 resampler = ["dep:kithara-resampler"]
+ring = ["dep:kithara-ring"]
 signal = ["platform", "dep:kithara-signal", "kithara-platform/signal"]
 storage = ["dep:kithara-storage"]
 stream = ["dep:kithara-stream"]
@@ -137,6 +149,7 @@ client-reqwest = [
     "kithara-link?/client-reqwest",
     "kithara-play?/client-reqwest",
     "kithara-queue?/client-reqwest",
+    "kithara-render?/client-reqwest",
     "kithara-storage?/client-reqwest",
     "kithara-test-utils?/client-reqwest",
     "kithara-audio?/client-reqwest",
@@ -157,6 +170,7 @@ client-wreq = [
     "kithara-link?/client-wreq",
     "kithara-play?/client-wreq",
     "kithara-queue?/client-wreq",
+    "kithara-render?/client-wreq",
     "kithara-storage?/client-wreq",
     "kithara-test-utils?/client-wreq",
     "kithara-audio?/client-wreq",
@@ -177,6 +191,7 @@ tls-rustls = [
     "kithara-link?/tls-rustls",
     "kithara-play?/tls-rustls",
     "kithara-queue?/tls-rustls",
+    "kithara-render?/tls-rustls",
     "kithara-storage?/tls-rustls",
     "kithara-test-utils?/tls-rustls",
     "kithara-audio?/tls-rustls",
@@ -197,6 +212,7 @@ tls-native = [
     "kithara-link?/tls-native",
     "kithara-play?/tls-native",
     "kithara-queue?/tls-native",
+    "kithara-render?/tls-native",
     "kithara-storage?/tls-native",
     "kithara-test-utils?/tls-native",
     "kithara-audio?/tls-native",
@@ -214,6 +230,7 @@ symphonia = [
     "kithara-link?/symphonia",
     "kithara-play?/symphonia",
     "kithara-queue?/symphonia",
+    "kithara-render?/symphonia",
 ]
 opus = ["symphonia", "kithara-decode?/opus"]
 ape = ["kithara-decode?/ape"]
@@ -268,6 +285,7 @@ stretch-signalsmith = [
     "kithara-link?/stretch-signalsmith",
     "kithara-play?/stretch-signalsmith",
     "kithara-queue?/stretch-signalsmith",
+    "kithara-render?/stretch-signalsmith",
     "kithara-stretch/stretch-signalsmith",
     "kithara-warp?/stretch-signalsmith",
 ]
@@ -277,6 +295,7 @@ stretch-bungee = [
     "kithara-link?/stretch-bungee",
     "kithara-play?/stretch-bungee",
     "kithara-queue?/stretch-bungee",
+    "kithara-render?/stretch-bungee",
     "kithara-stretch/stretch-bungee",
     "kithara-warp?/stretch-bungee",
 ]
@@ -286,6 +305,7 @@ stretch-glide = [
     "kithara-link?/stretch-glide",
     "kithara-play?/stretch-glide",
     "kithara-queue?/stretch-glide",
+    "kithara-render?/stretch-glide",
     "kithara-stretch/stretch-glide",
     "kithara-warp?/stretch-glide",
 ]
@@ -295,6 +315,7 @@ stretch-identity = [
     "kithara-link?/stretch-identity",
     "kithara-play?/stretch-identity",
     "kithara-queue?/stretch-identity",
+    "kithara-render?/stretch-identity",
     "kithara-stretch/stretch-identity",
     "kithara-warp?/stretch-identity",
 ]
@@ -317,6 +338,7 @@ flash = [
     "kithara-platform/flash",
     "kithara-test-utils/flash",
     "kithara-link?/flash",
+    "kithara-render?/flash",
 ]
 loom = ["platform", "kithara-platform/loom"]
 no-block = [
@@ -325,6 +347,7 @@ no-block = [
     "kithara-platform/no-block",
     "kithara-test-utils/no-block",
     "kithara-link?/no-block",
+    "kithara-render?/no-block",
 ]
 tokio-net = ["platform", "kithara-platform/tokio-net"]
 tokio-rt-multi-thread = ["platform", "kithara-platform/tokio-rt-multi-thread"]
@@ -345,6 +368,7 @@ usdt = [
     "kithara-link?/usdt",
     "kithara-play?/usdt",
     "kithara-queue?/usdt",
+    "kithara-render?/usdt",
     "kithara-stream?/usdt",
     "kithara-test-utils/usdt",
     "kithara-warp?/usdt",
@@ -357,6 +381,7 @@ mock = [
     "kithara-decode?/mock",
     "kithara-net?/mock",
     "kithara-play?/mock",
+    "kithara-render?/mock",
     "kithara-storage?/mock",
     "kithara-stream?/mock",
     "kithara-test-utils/mock",
@@ -402,18 +427,24 @@ android = [
 ]
 full = [
     "audio",
+    "blob",
     "bufpool",
+    "command",
+    "config",
     "decode",
     "download",
     "events",
     "file",
     "hls",
     "host",
+    "key",
     "offline",
     "platform",
     "play",
     "record",
+    "render",
     "resampler",
+    "ring",
     "signal",
     "stream",
     "warp",
@@ -426,8 +457,11 @@ kithara-analysis = { workspace = true, optional = true, default-features = false
 kithara-assets = { workspace = true, optional = true }
 kithara-audio = { workspace = true, optional = true, default-features = false }
 kithara-beat = { workspace = true, optional = true }
+kithara-blob = { workspace = true, optional = true }
 kithara-broadcast = { workspace = true, optional = true, default-features = false }
 kithara-bufpool = { workspace = true, optional = true }
+kithara-command = { workspace = true, optional = true }
+kithara-config = { workspace = true, optional = true }
 kithara-decode = { workspace = true, optional = true, default-features = false }
 kithara-download = { workspace = true, optional = true, default-features = false }
 kithara-drm = { workspace = true, optional = true }
@@ -438,6 +472,7 @@ kithara-events = { workspace = true, optional = true }
 kithara-file = { workspace = true, optional = true, default-features = false }
 kithara-hls = { workspace = true, optional = true, default-features = false }
 kithara-host = { workspace = true, optional = true, default-features = false }
+kithara-key = { workspace = true, optional = true }
 kithara-link = { workspace = true, optional = true, default-features = false }
 kithara-net = { workspace = true, optional = true, default-features = false }
 kithara-output = { workspace = true, optional = true }
@@ -446,7 +481,9 @@ kithara-platform = { workspace = true, optional = true }
 kithara-play = { workspace = true, optional = true, default-features = false }
 kithara-queue = { workspace = true, optional = true, default-features = false }
 kithara-record = { workspace = true, optional = true }
+kithara-render = { workspace = true, optional = true, default-features = false }
 kithara-resampler = { workspace = true, optional = true, default-features = false }
+kithara-ring = { workspace = true, optional = true }
 kithara-signal = { workspace = true, optional = true }
 kithara-storage = { workspace = true, optional = true }
 kithara-stream = { workspace = true, optional = true, default-features = false }

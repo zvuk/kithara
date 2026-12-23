@@ -4,18 +4,18 @@ use kithara::{
     audio::{
         AudioDecoderConfig, DecoderBackend as EventDecoderBackend, DecoderChangeCause, DecoderEvent,
     },
+    command::{Seq, When},
     decode::DecoderBackend,
     events::TrackId,
     play::{DeckMixSettingsChange, Settled, TrackSettings, TrackSnapshot},
+    render::bridge::{Slot, SlotSnapshot},
     signal::SegmentId,
     warp::{BeatGrid, WarpConfig},
 };
-use kithara_command::{Seq, When};
 use kithara_integration_tests::offline::{
     host::FxSlot,
     linked::{LinkCapture, LinkReceiptOrigin, LinkSpeed},
 };
-use kithara_render::bridge::{Slot, SlotSnapshot};
 use num_traits::ToPrimitive;
 
 use super::{cases::*, imports::*, providers::*};
@@ -72,7 +72,7 @@ enum CaptureMode {
 }
 
 fn capture_packet_remaining(slot: &SlotSnapshot) -> u64 {
-    assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
+    assert_eq!(slot.state, kithara::render::bridge::SlotState::Playing);
     let mark = slot.mark.expect("capture has a consumed lane mark");
     let info = slot.source.expect("capture has consumed source metadata");
     assert_eq!(mark.lane.segment, info.segment);
@@ -107,7 +107,7 @@ impl SeekRequest {
         declick: i64,
     ) -> SeekProgress {
         let sounding = slot.mark.zip(slot.source).and_then(|(mark, source)| {
-            (slot.state == kithara_render::bridge::SlotState::Playing
+            (slot.state == kithara::render::bridge::SlotState::Playing
                 && track.mark == Some(mark)
                 && source.segment == mark.lane.segment
                 && matches!(track.status, kithara::play::TrackStatus::Playing { .. }))
@@ -687,7 +687,7 @@ impl ProductHarness {
         let observation = Arc::new(Mutex::new(LinkObservation {
             mixer: self
                 .track
-                .map(|_| kithara_render::bridge::DeckSnapshot::default()),
+                .map(|_| kithara::render::bridge::DeckSnapshot::default()),
             capture: Some(LinkCapture::default()),
             ..LinkObservation::default()
         }));
@@ -799,7 +799,7 @@ impl ProductHarness {
         for (index, source) in sources.into_iter().enumerate() {
             hang_tick!(format!("{}: creating deck {index}", case.id));
             let observation = Arc::new(Mutex::new(LinkObservation {
-                mixer: track.map(|_| kithara_render::bridge::DeckSnapshot::default()),
+                mixer: track.map(|_| kithara::render::bridge::DeckSnapshot::default()),
                 capture: Some(LinkCapture::default()),
                 ..LinkObservation::default()
             }));
@@ -962,7 +962,7 @@ impl ProductHarness {
                 .into_iter()
                 .find(|(snapshot, _)| snapshot.track.item == item)
                 .expect("capture has its selected source snapshot");
-            if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+            if requires_playing || slot.state == kithara::render::bridge::SlotState::Playing {
                 capture_packet_remaining(&slot);
                 assert_eq!(
                     snapshot.track.mark, slot.mark,
@@ -1064,7 +1064,7 @@ impl ProductHarness {
                 .into_iter()
                 .find(|(snapshot, _)| snapshot.track.item == item)
                 .expect("capture retains its selected source snapshot");
-            if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+            if requires_playing || slot.state == kithara::render::bridge::SlotState::Playing {
                 capture_packet_remaining(&slot);
                 assert_eq!(
                     snapshot.track.mark, slot.mark,
@@ -1090,7 +1090,7 @@ impl ProductHarness {
                 "capture retains its final native consumed frame"
             );
             for (_, _, slot) in &marks {
-                if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+                if requires_playing || slot.state == kithara::render::bridge::SlotState::Playing {
                     capture_packet_remaining(slot);
                 }
             }
@@ -1388,7 +1388,7 @@ impl ProductHarness {
         jump: Option<SessionFrame>,
     ) -> Vec<String> {
         use ::kithara::play::Settled;
-        use kithara_command::When;
+        use kithara::command::When;
 
         let host_grid = self.host.session_grid().await;
         let source_rate = self.host.spec().await.sample_rate;
@@ -1693,7 +1693,7 @@ impl ProductHarness {
                 .find_map(|(frame, owner, slot)| (*owner == item).then_some((*frame, *slot)))
                 .expect("unchanged capture's actual initial consumed mark");
             let Some(capture_start) = self.capture_marks.iter().find_map(|(_, owner, slot)| {
-                (*owner == item && slot.state == kithara_render::bridge::SlotState::Playing)
+                (*owner == item && slot.state == kithara::render::bridge::SlotState::Playing)
                     .then_some(*slot)
             }) else {
                 failures.push(format!(
@@ -1701,7 +1701,7 @@ impl ProductHarness {
                 ));
                 continue;
             };
-            if initial.state != kithara_render::bridge::SlotState::Playing {
+            if initial.state != kithara::render::bridge::SlotState::Playing {
                 let first = capture_start
                     .mark
                     .expect("actual Playing capture has a consumed mark");
@@ -2108,8 +2108,8 @@ impl ProductHarness {
         window: CaptureWindow,
         rejected_mark_pair: Option<(
             TrackId,
-            Option<kithara_render::bridge::SlotMark>,
-            kithara_render::bridge::SlotMark,
+            Option<kithara::render::bridge::SlotMark>,
+            kithara::render::bridge::SlotMark,
         )>,
     ) {
         let decks: Vec<_> = self.decks.iter().map(|deck| deck.observe(|observation| {
@@ -2143,7 +2143,7 @@ impl ProductHarness {
                 ("consumed_slot", slot.is_some()),
                 ("consumed_mark", mark.is_some()),
                 ("source_payload", info.is_some()),
-                ("consumed_playing", slot.is_some_and(|slot| slot.state == kithara_render::bridge::SlotState::Playing)),
+                ("consumed_playing", slot.is_some_and(|slot| slot.state == kithara::render::bridge::SlotState::Playing)),
                 ("unity_gain", slot.is_some_and(|slot| slot.gain == 1.0)),
                 ("matching_marks", track.zip(mark).is_some_and(|(track, mark)| track.mark == Some(mark))),
                 ("matching_segment", mark.zip(info).is_some_and(|(mark, info)| mark.lane.segment == info.segment)),
@@ -2538,7 +2538,7 @@ impl ProductHarness {
                     deck.observe(|observation| {
                         let mark = slot.mark?;
                         let info = slot.source?;
-                        if slot.state != kithara_render::bridge::SlotState::Playing
+                        if slot.state != kithara::render::bridge::SlotState::Playing
                             || slot.gain != 1.0
                             || snapshot.track.mark != Some(mark)
                             || mark.lane.segment != info.segment
@@ -2615,7 +2615,7 @@ impl ProductHarness {
                     deck.observe(|observation| {
                         observation.consumed.iter().any(|(owner, slot)| {
                             *owner == item
-                                && slot.state == kithara_render::bridge::SlotState::Playing
+                                && slot.state == kithara::render::bridge::SlotState::Playing
                                 && slot.gain == 1.0
                                 && slot.mark.is_some()
                                 && slot.source.is_some()
@@ -2851,9 +2851,8 @@ struct ReadyDeck<'a> {
 mod observation_evidence {
     use std::{collections::HashMap, fmt};
 
-    use kithara::signal::SegmentId;
+    use kithara::{render::bridge::SlotSnapshot, signal::SegmentId};
     use kithara_integration_tests::offline::linked::{LinkObservation, LinkedQueueHandle};
-    use kithara_render::bridge::SlotSnapshot;
     use kithara_test_utils::bufpool::TestPools;
     use serde::{Serialize, Serializer};
 
@@ -3077,7 +3076,7 @@ mod observation_evidence {
 
 #[cfg(test)]
 mod tests {
-    use kithara_command::When;
+    use ::kithara::command::When;
     use kithara_test_utils::kithara;
 
     use super::{super::consumed, CLEANUP_BUDGET, SpeedProjection, stable_capture_at};

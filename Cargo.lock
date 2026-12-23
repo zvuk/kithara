@@ -2830,18 +2830,18 @@ dependencies = [
 
 [[package]]
 name = "fieldwork"
-version = "0.5.4"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ed0783f87bbea70cf19343805fc5680601026ba38f7816154644652a04a464a"
+checksum = "f2499e2fde25b65b435d019cda2d539811c498fe6f3a365a30fa1a01a31a15e1"
 dependencies = [
  "fieldwork-derive",
 ]
 
 [[package]]
 name = "fieldwork-derive"
-version = "0.5.4"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62b9a9183a80dfc118d7b62213dcac5b67301d8de435e7be56e5c0f6794f448c"
+checksum = "8725d15cf0ea3f9e1cca062146a95be253bd2b299b3590e1b065b62499f9c8f9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4753,8 +4753,11 @@ dependencies = [
  "kithara-assets",
  "kithara-audio",
  "kithara-beat",
+ "kithara-blob",
  "kithara-broadcast",
  "kithara-bufpool",
+ "kithara-command",
+ "kithara-config",
  "kithara-decode",
  "kithara-download",
  "kithara-drm",
@@ -4765,6 +4768,7 @@ dependencies = [
  "kithara-file",
  "kithara-hls",
  "kithara-host",
+ "kithara-key",
  "kithara-link",
  "kithara-net",
  "kithara-output",
@@ -4773,7 +4777,9 @@ dependencies = [
  "kithara-play",
  "kithara-queue",
  "kithara-record",
+ "kithara-render",
  "kithara-resampler",
+ "kithara-ring",
  "kithara-signal",
  "kithara-storage",
  "kithara-stream",
@@ -5002,9 +5008,7 @@ dependencies = [
  "kithara",
  "kithara-app",
  "kithara-app-library",
- "kithara-command",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -5189,6 +5193,7 @@ name = "kithara-beat-wire-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "criterion",
+ "kithara",
  "kithara-beat",
  "kithara-test-utils",
  "metabench",
@@ -6247,8 +6252,6 @@ name = "kithara-host-metronome-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "kithara",
- "kithara-command",
- "kithara-config",
  "kithara-integration-tests",
  "kithara-test-dylib",
  "kithara-test-fixtures",
@@ -6262,9 +6265,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
  "kithara",
- "kithara-command",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6281,10 +6282,7 @@ dependencies = [
  "delegate",
  "futures",
  "kithara",
- "kithara-command",
- "kithara-config",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6319,15 +6317,10 @@ dependencies = [
  "kithara",
  "kithara-app",
  "kithara-app-library",
- "kithara-command",
  "kithara-derive",
  "kithara-devtools-trace-format",
- "kithara-dsp",
- "kithara-encode",
  "kithara-events",
  "kithara-integration-tests",
- "kithara-record",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6382,6 +6375,7 @@ name = "kithara-link"
 version = "0.0.1-alpha5"
 dependencies = [
  "delegate",
+ "fieldwork",
  "futures",
  "kithara-assets",
  "kithara-audio",
@@ -6606,7 +6600,6 @@ dependencies = [
  "derive_more",
  "kithara",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6661,10 +6654,7 @@ name = "kithara-play-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "kithara",
- "kithara-command",
- "kithara-config",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6729,9 +6719,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "kithara",
  "kithara-app",
- "kithara-command",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6744,10 +6732,8 @@ version = "0.0.1-alpha5"
 dependencies = [
  "kithara",
  "kithara-app",
- "kithara-command",
  "kithara-devtools-trace-format",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -7045,9 +7031,7 @@ dependencies = [
  "futures",
  "kithara",
  "kithara-app",
- "kithara-command",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -7382,7 +7366,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
- "kithara-platform",
+ "kithara",
  "kithara-test-utils",
  "reqwest",
  "serde_json",

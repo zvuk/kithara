@@ -83,19 +83,13 @@ impl<T: Default> Default for Mutex<T> {
 pub struct MutexGuard<'a, T> {
     #[field(get = site, vis = "pub(in crate::flash)")]
     at: &'static Location<'static>,
+    #[field(vis = "pub(in crate::flash)", get_mut(name = native_mut, doc = "The inner native guard, for the flash [`Condvar`](super::Condvar) native\narm's in-place wait (which must not move the guard -`Drop` forbids it)."))]
     inner: NativeGuard<'a, T>,
     #[field(get, vis = "pub(in crate::flash)")]
     meta: Option<&'a PrimEntry>,
 }
 
 impl<'a, T> MutexGuard<'a, T> {
-    /// The inner native guard, for the flash [`Condvar`](super::Condvar) native
-    /// arm's in-place wait (which must not move the guard -`Drop` forbids it).
-    #[inline]
-    pub(in crate::flash) fn native_mut(&mut self) -> &mut NativeGuard<'a, T> {
-        &mut self.inner
-    }
-
     /// Temporarily unlock the mutex, run `f`, then relock before returning.
     ///
     /// The data can change while unlocked: re-validate any predicate after

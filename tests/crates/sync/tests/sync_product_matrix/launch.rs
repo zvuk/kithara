@@ -1,6 +1,7 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use kithara::{
+    command::{Refused, When},
     dsp::param::SmootherConfig,
     events::TrackId,
     host::{HostCommand, HostOwned, HostSettingsChange},
@@ -9,7 +10,6 @@ use kithara::{
     queue::{QueueCommand, QueueSettings, Transition},
     warp::{MapPosition, WarpConfig},
 };
-use kithara_command::{Refused, When};
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, offline::asset_source, waits::wait_for_loader_done,
 };

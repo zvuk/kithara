@@ -14,6 +14,7 @@ nn = ["kithara-beat/nn"]
 no-block = ["kithara-test-utils/no-block"]
 
 [dependencies]
+kithara = { workspace = true, features = ["beat"] }
 kithara-beat = { workspace = true }
 
 serde_json = { workspace = true }

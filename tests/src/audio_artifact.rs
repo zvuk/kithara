@@ -11,10 +11,10 @@ use kithara::{
         AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, StorageBackend,
         WriteSide,
     },
+    encode::EncodeConfig,
+    record::{RecordingConfig, RecordingCore, RecordingSink, assets::AssetPartSink},
     warp::BeatGridSnapshot,
 };
-use kithara_encode::EncodeConfig;
-use kithara_record::{RecordingConfig, RecordingCore, RecordingSink, assets::AssetPartSink};
 use serde::Serialize;
 use serde_json::Value;
 
