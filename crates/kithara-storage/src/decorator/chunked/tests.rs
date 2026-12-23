@@ -57,17 +57,99 @@ fn open_chunked_result(dir: &TempDir, name: &str) -> StorageResult<AtomicChunked
     let canonical = dir.path().join(name);
     let cancel = CancelToken::never();
     AtomicChunked::<MmapDriver>::open_deferred(canonical, move |target, intent| {
-        let mode = match intent {
-            OpenIntent::Fresh => OpenMode::ReadWrite,
+        let mode = match &intent {
+            OpenIntent::Fresh(_) => OpenMode::ReadWrite,
             OpenIntent::Reopen => OpenMode::ReadOnly,
         };
-        Resource::open(
-            cancel.clone(),
-            MmapOptions::for_path(target.to_path_buf())
+        {
+            let cancel = cancel.clone();
+            let opts = MmapOptions::for_path(target.to_path_buf())
                 .mode(mode)
-                .build(),
-        )
+                .build();
+            let observer = None;
+            match intent {
+                OpenIntent::Fresh(lease) => {
+                    Resource::open_with_lease(cancel, opts, lease, observer)
+                }
+                OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
+            }
+        }
     })
+}
+
+fn open_chunked_reserving(
+    dir: &TempDir,
+    name: &str,
+    initial_len: u64,
+) -> StorageResult<AtomicChunked<MmapDriver>> {
+    let canonical = dir.path().join(name);
+    let cancel = kithara_test_utils::cancel_token();
+    AtomicChunked::<MmapDriver>::open_deferred(canonical, move |target, intent| {
+        let mode = match &intent {
+            OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+            OpenIntent::Reopen => OpenMode::ReadOnly,
+        };
+        let opts = MmapOptions::for_path(target.to_path_buf())
+            .mode(mode)
+            .maybe_initial_len(matches!(&intent, OpenIntent::Fresh(_)).then_some(initial_len))
+            .build();
+        match intent {
+            OpenIntent::Fresh(lease) => {
+                Resource::open_with_lease(cancel.clone(), opts, lease, None)
+            }
+            OpenIntent::Reopen => Resource::open_with_observer(cancel.clone(), opts, None),
+        }
+    })
+}
+
+#[kithara::test(timeout(Long))]
+#[case::unreserved(0)]
+#[case::reserved(8)]
+fn leased_reservation_keeps_ownership_across_first_write_and_growth(#[case] initial_len: u64) {
+    use fs4::{FileExt, TryLockError};
+
+    let dir = TempDir::new().unwrap();
+    let canonical = dir.path().join("leased-grow.bin");
+    let tmp = make_tmp_path(&canonical).unwrap();
+    let writer = open_chunked_reserving(&dir, "leased-grow.bin", initial_len).unwrap();
+    assert_eq!(writer.status(), ResourceStatus::Active);
+    assert_eq!(writer.len(), None);
+    assert!(!writer.contains_range(0..1));
+    assert_eq!(fs::metadata(&tmp).unwrap().len(), initial_len);
+    assert!(!canonical.exists());
+    writer.reactivate().unwrap();
+    assert_eq!(fs::metadata(&tmp).unwrap().len(), initial_len);
+
+    writer.write_at(0, b"payload!").unwrap();
+    writer.write_at(8, b"tail").unwrap();
+
+    let probe = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&tmp)
+        .unwrap();
+    assert!(matches!(
+        FileExt::try_lock(&probe),
+        Err(TryLockError::WouldBlock)
+    ));
+    let error = open_chunked_reserving(&dir, "leased-grow.bin", initial_len)
+        .expect_err("second writer must stay refused after remap");
+    assert!(matches!(error, StorageError::TmpClaimed(_)));
+    let mut bytes = [0; 12];
+    assert_eq!(writer.read_at(0, &mut bytes).unwrap(), 12);
+    assert_eq!(&bytes, b"payload!tail");
+    assert_eq!(fs::metadata(&tmp).unwrap().len(), 16);
+    writer.commit(Some(12)).unwrap();
+    assert!(!tmp.exists());
+    assert_eq!(fs::read(&canonical).unwrap(), b"payload!tail");
+    assert_eq!(
+        writer.status(),
+        ResourceStatus::Committed {
+            final_len: Some(12)
+        }
+    );
+    assert_eq!(writer.read_at(0, &mut bytes).unwrap(), 12);
+    assert_eq!(&bytes, b"payload!tail");
 }
 
 #[kithara::test(timeout(Long))]
@@ -267,17 +349,24 @@ fn concurrent_open_atomic_claim_returns_tmp_claimed() {
     let cancel = CancelToken::never();
     let factory = {
         let cancel = cancel;
-        move |target: &Path, intent: OpenIntent| {
-            let mode = match intent {
-                OpenIntent::Fresh => OpenMode::ReadWrite,
+        move |target: &Path, intent: OpenIntent<'_>| {
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
                 OpenIntent::Reopen => OpenMode::ReadOnly,
             };
-            Resource::open(
-                cancel.clone(),
-                MmapOptions::for_path(target.to_path_buf())
+            {
+                let cancel = cancel.clone();
+                let opts = MmapOptions::for_path(target.to_path_buf())
                     .mode(mode)
-                    .build(),
-            )
+                    .build();
+                let observer = None;
+                match intent {
+                    OpenIntent::Fresh(lease) => {
+                        Resource::open_with_lease(cancel, opts, lease, observer)
+                    }
+                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
+                }
+            }
         }
     };
 
@@ -362,17 +451,23 @@ fn a_commit_observer_reads_the_canonical_resource_before_readiness_is_published(
         AtomicChunked::<MmapDriver>::open_deferred(
             dir.path().join("reentrant.bin"),
             move |target, intent| {
-                let (mode, observer): (OpenMode, Arc<dyn AvailabilityObserver>) = match intent {
-                    OpenIntent::Fresh => (OpenMode::ReadWrite, Arc::clone(&fresh_observer) as _),
+                let (mode, observer): (OpenMode, Arc<dyn AvailabilityObserver>) = match &intent {
+                    OpenIntent::Fresh(_) => (OpenMode::ReadWrite, Arc::clone(&fresh_observer) as _),
                     OpenIntent::Reopen => (OpenMode::ReadOnly, Arc::clone(&reopened_observer) as _),
                 };
-                Resource::open_with_observer(
-                    CancelToken::never(),
-                    MmapOptions::for_path(target.to_path_buf())
+                {
+                    let cancel = CancelToken::never();
+                    let opts = MmapOptions::for_path(target.to_path_buf())
                         .mode(mode)
-                        .build(),
-                    Some(observer),
-                )
+                        .build();
+                    let observer = Some(observer);
+                    match intent {
+                        OpenIntent::Fresh(lease) => {
+                            Resource::open_with_lease(cancel, opts, lease, observer)
+                        }
+                        OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
+                    }
+                }
             },
         )
         .unwrap(),
@@ -402,20 +497,26 @@ fn a_failed_atomic_publication_notifies_waiters_without_recording_a_commit(
     let observer = Arc::clone(&commits);
     let resource =
         AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
-            if fail_reopen && intent == OpenIntent::Reopen {
+            if fail_reopen && matches!(&intent, OpenIntent::Reopen) {
                 return Err(StorageError::Failed("reopen refused".to_string()));
             }
-            let mode = match intent {
-                OpenIntent::Fresh => OpenMode::ReadWrite,
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
                 OpenIntent::Reopen => OpenMode::ReadOnly,
             };
-            Resource::open_with_observer(
-                CancelToken::never(),
-                MmapOptions::for_path(target.to_path_buf())
+            {
+                let cancel = CancelToken::never();
+                let opts = MmapOptions::for_path(target.to_path_buf())
                     .mode(mode)
-                    .build(),
-                Some(Arc::clone(&observer) as Arc<dyn AvailabilityObserver>),
-            )
+                    .build();
+                let observer = Some(Arc::clone(&observer) as Arc<dyn AvailabilityObserver>);
+                match intent {
+                    OpenIntent::Fresh(lease) => {
+                        Resource::open_with_lease(cancel, opts, lease, observer)
+                    }
+                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
+                }
+            }
         })
         .unwrap();
     resource.write_at(0, b"payload").unwrap();
@@ -447,17 +548,24 @@ async fn atomic_publication_wakes_a_waiter_already_parked_on_the_original_core(
     let (opened_tx, opened_rx) = mpsc::channel();
     let resource =
         AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
-            let mode = match intent {
-                OpenIntent::Fresh => OpenMode::ReadWrite,
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
                 OpenIntent::Reopen => OpenMode::ReadOnly,
             };
-            let writer = Resource::open(
-                CancelToken::never(),
-                MmapOptions::for_path(target.to_path_buf())
+            let writer = {
+                let cancel = CancelToken::never();
+                let opts = MmapOptions::for_path(target.to_path_buf())
                     .mode(mode)
-                    .build(),
-            )?;
-            if intent == OpenIntent::Fresh {
+                    .build();
+                let observer = None;
+                match intent {
+                    OpenIntent::Fresh(lease) => {
+                        Resource::open_with_lease(cancel, opts, lease, observer)
+                    }
+                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
+                }
+            }?;
+            if matches!(&intent, OpenIntent::Fresh(_)) {
                 opened_tx.send(writer.reader()).unwrap();
             }
             Ok(writer)

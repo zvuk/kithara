@@ -11,11 +11,11 @@ use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, RwLock},
 };
-use lock::{TryLockError, try_lock};
+use lock::{TryLockError, try_lock, unlock};
 
 use crate::{
-    ResourceRead, ResourceReader, ResourceStatus, ResourceWriter, StorageError, StorageResult,
-    WaitOutcome, backend::traits::DriverIo,
+    FileLease, ResourceRead, ResourceReader, ResourceStatus, ResourceWriter, StorageError,
+    StorageResult, WaitOutcome, backend::traits::DriverIo,
 };
 
 /// The exclusive, non-blocking lock a tmp claim is made of. On native `fs4`
@@ -31,6 +31,10 @@ mod lock {
     pub(super) fn try_lock(file: &File) -> Result<(), TryLockError> {
         FileExt::try_lock(file)
     }
+
+    pub(super) fn unlock(file: &File) -> std::io::Result<()> {
+        FileExt::unlock(file)
+    }
 }
 
 /// The exclusive, non-blocking lock a tmp claim is made of.
@@ -41,6 +45,10 @@ mod lock {
 
     pub(super) fn try_lock(file: &File) -> Result<(), TryLockError> {
         file.try_lock()
+    }
+
+    pub(super) fn unlock(file: &File) -> std::io::Result<()> {
+        file.unlock()
     }
 }
 
@@ -101,12 +109,11 @@ pub enum Barrier {
 
 /// Hint passed to the factory closure to disambiguate the two
 /// lifecycle calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenIntent {
-    /// Initial open at the temp path: caller must produce a
-    /// writable resource. The caller's `MmapOptions` must set
-    /// `mode = OpenMode::ReadWrite`.
-    Fresh,
+#[derive(Debug)]
+pub enum OpenIntent<'a> {
+    /// Open writable tmp backing through this exclusive lease.
+    /// Mmap factories must pass it to `Resource::open_with_lease`.
+    Fresh(FileLease<'a>),
     /// Reopen at the canonical path post-rename: caller must
     /// produce a read-only / already-committed resource so the
     /// resource's `status()` reports `Committed`. The caller's
@@ -118,7 +125,7 @@ pub enum OpenIntent {
 /// Reopen must return Committed status; otherwise a lease mistakes the renamed file for
 /// an abandoned writer and deletes it.
 type FactoryFn<D> =
-    Box<dyn Fn(&Path, OpenIntent) -> StorageResult<ResourceWriter<D>> + Send + Sync>;
+    Box<dyn for<'a> Fn(&Path, OpenIntent<'a>) -> StorageResult<ResourceWriter<D>> + Send + Sync>;
 
 /// Decorator for crash-safe chunked writes over a single-owner
 /// [`ResourceWriter`].
@@ -217,6 +224,7 @@ impl<D: DriverIo> AtomicChunked<D> {
                 ))
             })?;
 
+            unlock(file)?;
             let new_inner = self
                 .factory
                 .as_ref()
@@ -277,7 +285,10 @@ impl<D: DriverIo> AtomicChunked<D> {
     /// [`StorageError::TmpClaimed`] for a live writer, and OS/factory I/O or mmap errors.
     pub fn open<F>(canonical_path: PathBuf, factory: F) -> StorageResult<Self>
     where
-        F: Fn(&Path, OpenIntent) -> StorageResult<ResourceWriter<D>> + Send + Sync + 'static,
+        F: for<'a> Fn(&Path, OpenIntent<'a>) -> StorageResult<ResourceWriter<D>>
+            + Send
+            + Sync
+            + 'static,
     {
         Self::open_with_barrier(canonical_path, factory, Barrier::Inline)
     }
@@ -290,7 +301,10 @@ impl<D: DriverIo> AtomicChunked<D> {
     /// Same as [`Self::open`].
     pub fn open_deferred<F>(canonical_path: PathBuf, factory: F) -> StorageResult<Self>
     where
-        F: Fn(&Path, OpenIntent) -> StorageResult<ResourceWriter<D>> + Send + Sync + 'static,
+        F: for<'a> Fn(&Path, OpenIntent<'a>) -> StorageResult<ResourceWriter<D>>
+            + Send
+            + Sync
+            + 'static,
     {
         Self::open_with_barrier(canonical_path, factory, Barrier::Deferred)
     }
@@ -301,7 +315,10 @@ impl<D: DriverIo> AtomicChunked<D> {
         barrier: Barrier,
     ) -> StorageResult<Self>
     where
-        F: Fn(&Path, OpenIntent) -> StorageResult<ResourceWriter<D>> + Send + Sync + 'static,
+        F: for<'a> Fn(&Path, OpenIntent<'a>) -> StorageResult<ResourceWriter<D>>
+            + Send
+            + Sync
+            + 'static,
     {
         let tmp_path = make_tmp_path(&canonical_path).ok_or_else(|| {
             StorageError::Failed(format!(
@@ -312,7 +329,10 @@ impl<D: DriverIo> AtomicChunked<D> {
             fs::create_dir_all(parent)?;
         }
         let claim = TmpClaim::take(tmp_path)?;
-        let inner = factory(&claim.path, OpenIntent::Fresh)?;
+        let inner = factory(
+            &claim.path,
+            OpenIntent::Fresh(FileLease::from_claimed(&claim.file, &claim.path)),
+        )?;
         Ok(Self {
             barrier,
             canonical_path,
@@ -362,7 +382,10 @@ impl<D: DriverIo> AtomicChunked<D> {
                 ))
             })?;
             let next_claim = TmpClaim::take(tmp)?;
-            let next = factory(&next_claim.path, OpenIntent::Fresh)?;
+            let next = factory(
+                &next_claim.path,
+                OpenIntent::Fresh(FileLease::from_claimed(&next_claim.file, &next_claim.path)),
+            )?;
             next.reactivate_in_place()?;
             let _handover = self.handover.write();
             self.inner.store(Arc::new(next));

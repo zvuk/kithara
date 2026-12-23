@@ -16,8 +16,8 @@ mod unified;
 pub mod mock;
 
 pub use backend::{
-    Active, AvailabilityObserver, Committed, Driver, DriverIo, MemDriver, MemOptions, MemResource,
-    Reader, Resource, ResourcePhase, ResourceRead, ResourceReader, ResourceWriter,
+    Active, AvailabilityObserver, Committed, Driver, DriverIo, FileLease, MemDriver, MemOptions,
+    MemResource, Reader, Resource, ResourcePhase, ResourceRead, ResourceReader, ResourceWriter,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::{MmapDriver, MmapOptions, MmapResource};

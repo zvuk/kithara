@@ -11,9 +11,9 @@ use kithara_platform::sync::Arc;
 use mmap_io::{MemoryMappedFile, MmapMode};
 
 use crate::{
-    StorageError, StorageResult,
+    FileLease, StorageError, StorageResult,
     backend::{
-        mmap::driver::{MmapDriver, MmapState},
+        mmap::driver::{BackingClaim, MmapDriver, MmapState},
         traits::DriverIo,
     },
     resource::OpenMode,
@@ -30,7 +30,7 @@ impl DriverIo for MmapDriver {
         let mut displaced = None;
 
         let rewrite_temp: Option<PathBuf> = match &*mmap_guard {
-            MmapState::Active(_, Some(p)) | MmapState::Pending { temp: Some(p), .. } => {
+            MmapState::Active(_, Some(p), _) | MmapState::Pending { temp: Some(p), .. } => {
                 Some(p.to_path_buf())
             }
             _ => None,
@@ -44,10 +44,11 @@ impl DriverIo for MmapDriver {
                 displaced = self.commit_empty(&mut mmap_guard, rewrite_temp.as_deref())?;
             }
         } else {
-            let active = matches!(
-                *mmap_guard,
-                MmapState::Active(..) | MmapState::Pending { .. }
-            );
+            let active = match &*mmap_guard {
+                MmapState::Active(..) => true,
+                MmapState::Pending { len, .. } => *len > 0,
+                MmapState::Committed(_) | MmapState::Empty => false,
+            };
             if active {
                 self.prepare(&mut mmap_guard, None)?;
                 displaced = self.publish(&mut mmap_guard)?;
@@ -77,11 +78,15 @@ impl DriverIo for MmapDriver {
         let mut mmap_guard = self.mmap.lock();
 
         match &*mmap_guard {
-            MmapState::Active(active, _) if active.path().exists() => {}
+            MmapState::Active(active, _, _) if active.path().exists() => {}
+            MmapState::Pending {
+                claim: BackingClaim::Leased,
+                ..
+            } if self.config.path.exists() => {}
             _ => {
                 let file = self.rewrite_temp()?;
                 let rw = create_backing(&file, self.config.initial_len)?;
-                *mmap_guard = MmapState::Active(rw, Some(file));
+                *mmap_guard = MmapState::Active(rw, Some(file), BackingClaim::Local);
             }
         }
 
@@ -94,6 +99,8 @@ impl DriverIo for MmapDriver {
             let mmap_guard = self.mmap.lock();
             if let Some(mmap) = mmap_guard.as_readable() {
                 mmap.read_into(offset, buf)?;
+            } else if matches!(*mmap_guard, MmapState::Pending { len: 0, .. }) {
+                return Ok(0);
             } else if matches!(*mmap_guard, MmapState::Pending { .. }) {
                 drop(mmap_guard);
                 return Err(StorageError::Failed("unmapped rewrite".to_owned()));
@@ -161,7 +168,7 @@ impl DriverIo for MmapDriver {
                         fs::copy(&self.config.path, &file)?;
                         let rw = MemoryMappedFile::open_rw(&file)?;
                         displaced = self.committed.swap(None);
-                        *mmap_guard = MmapState::Active(rw, Some(file));
+                        *mmap_guard = MmapState::Active(rw, Some(file), BackingClaim::Local);
                     }
                     (MmapState::Active(..), _)
                     | (MmapState::Empty, OpenMode::Auto | OpenMode::ReadWrite) => {}
@@ -182,24 +189,45 @@ impl DriverIo for MmapDriver {
                 };
                 let path = temp.as_deref().unwrap_or(&self.config.path);
                 let mmap = create_backing(path, size)?;
-                *mmap_guard = MmapState::Active(mmap, temp);
+                *mmap_guard = MmapState::Active(mmap, temp, BackingClaim::Local);
             }
 
-            if matches!(*mmap_guard, MmapState::Pending { .. }) {
+            if matches!(*mmap_guard, MmapState::Pending { len, .. } if len > 0) {
                 self.map_writable(&mut mmap_guard)?;
             }
-            let len = mmap_guard.len();
-            if end > len {
-                let new_size = end.max(len * self.config.growth_factor);
-                self.prepare(&mut mmap_guard, None)?;
-                let MmapState::Pending { file, len, .. } = &mut *mmap_guard else {
-                    unreachable!("active mapping must become pending")
-                };
-                let allocated = file.allocate(new_size);
-                *len = file.metadata()?.len();
-                allocated?;
-                self.map_writable(&mut mmap_guard)?;
+            let previous_len = mmap_guard.len();
+            let mapped: StorageResult<()> = (|| {
+                if end > previous_len {
+                    let new_size = end.max(previous_len * self.config.growth_factor);
+                    self.prepare(&mut mmap_guard, None)?;
+                    let MmapState::Pending { file, len, .. } = &mut *mmap_guard else {
+                        unreachable!("active mapping must become pending")
+                    };
+                    let allocated = file.allocate(new_size);
+                    *len = file.metadata()?.len();
+                    allocated?;
+                }
+                if matches!(*mmap_guard, MmapState::Pending { len, .. } if len > 0) {
+                    self.map_writable(&mut mmap_guard)?;
+                }
+                Ok(())
+            })();
+            if mapped.is_err()
+                && previous_len == 0
+                && let MmapState::Pending {
+                    file,
+                    len,
+                    claim: BackingClaim::Leased,
+                    ..
+                } = &mut *mmap_guard
+            {
+                if let Err(rollback) = file.set_len(0) {
+                    tracing::error!(%rollback, "failed to restore empty leased backing");
+                    return Err(rollback.into());
+                }
+                *len = 0;
             }
+            mapped?;
             let Some(mmap) = mmap_guard.as_readable() else {
                 return Err(StorageError::Failed(
                     "cannot write to committed resource".to_string(),
@@ -241,10 +269,19 @@ impl MmapDriver {
     }
 
     fn publish(&self, state: &mut MmapState) -> StorageResult<Option<Arc<MemoryMappedFile>>> {
-        let MmapState::Pending { file, temp, .. } = state else {
+        let MmapState::Pending {
+            file, temp, claim, ..
+        } = state
+        else {
             unreachable!("commit unmapped the driver")
         };
-        let arc = Arc::new(map_committed(file.try_clone()?, &self.config.path)?);
+        let map = match claim {
+            BackingClaim::Local => map_committed(file, &self.config.path)?,
+            BackingClaim::Leased => {
+                platform::Platform::map_committed(file.try_clone()?, &self.config.path)?
+            }
+        };
+        let arc = Arc::new(map);
         if let Some(path) = temp.take() {
             path.persist(&self.config.path).map_err(|error| {
                 *temp = Some(error.path);
@@ -266,12 +303,13 @@ impl MmapDriver {
         }
         platform::Platform::flush_active(state)?;
         match std::mem::replace(state, MmapState::Empty) {
-            MmapState::Active(map, temp) => {
+            MmapState::Active(map, temp, claim) => {
                 let pending_len = map.len();
                 *state = MmapState::Pending {
                     file: map.unmap().expect("unique active map"),
                     temp,
                     len: pending_len,
+                    claim,
                 };
             }
             pending @ MmapState::Pending { .. } => *state = pending,
@@ -284,6 +322,7 @@ impl MmapDriver {
                     file,
                     temp: None,
                     len: pending_len,
+                    claim: BackingClaim::Local,
                 };
             }
         }
@@ -311,16 +350,25 @@ impl MmapDriver {
                 file,
                 temp: Some(temp),
                 len: target,
+                claim: BackingClaim::Local,
             };
         }
         Ok(())
     }
 
     fn map_writable(&self, state: &mut MmapState) -> StorageResult<()> {
-        if let MmapState::Pending { file, temp, .. } = state {
+        if let MmapState::Pending {
+            file, temp, claim, ..
+        } = state
+        {
             let path = temp.as_deref().unwrap_or(&self.config.path);
-            let map = MemoryMappedFile::from_file(file.try_clone()?, MmapMode::ReadWrite, path)?;
-            *state = MmapState::Active(map, temp.take());
+            let map = match claim {
+                BackingClaim::Local => map_writable(file, path)?,
+                BackingClaim::Leased => {
+                    MemoryMappedFile::from_file(file.try_clone()?, MmapMode::ReadWrite, path)?
+                }
+            };
+            *state = MmapState::Active(map, temp.take(), *claim);
         }
         Ok(())
     }
@@ -336,11 +384,18 @@ pub(super) fn create_backing(path: &Path, len: u64) -> StorageResult<MemoryMappe
     BackingReservation::open(path)?.map(len)
 }
 
+pub(super) fn create_leased_backing(
+    lease: FileLease<'_>,
+    len: u64,
+) -> StorageResult<MemoryMappedFile> {
+    BackingReservation::leased(lease)?.map(len)
+}
+
 struct BackingReservation<'a> {
     file: File,
     temp: Option<tempfile::TempPath>,
     path: &'a Path,
-    empty: bool,
+    lease: Option<FileLease<'a>>,
 }
 
 impl<'a> BackingReservation<'a> {
@@ -355,12 +410,20 @@ impl<'a> BackingReservation<'a> {
             }
             Err(error) => return Err(error.into()),
         };
-        let empty = file.metadata()?.len() == 0;
         Ok(Self {
             file,
             temp,
             path,
-            empty,
+            lease: None,
+        })
+    }
+
+    fn leased(lease: FileLease<'a>) -> StorageResult<Self> {
+        Ok(Self {
+            file: lease.file.try_clone()?,
+            temp: None,
+            path: lease.path,
+            lease: Some(lease),
         })
     }
 
@@ -369,28 +432,84 @@ impl<'a> BackingReservation<'a> {
             file,
             temp,
             path,
-            empty,
+            lease,
         } = self;
-        if empty {
-            file.allocate(len)?;
-        }
-        let map = MemoryMappedFile::from_file(file, MmapMode::ReadWrite, path)?;
-        if let Some(temp) = temp {
-            match temp.persist_noclobber(path) {
-                Ok(()) => {}
-                Err(error) => {
-                    drop(map);
-                    drop(error.path);
-                    return Err(error.error.into());
-                }
+        let initialize = || {
+            if file.metadata()?.len() != 0 {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
             }
+            let mapped: StorageResult<_> = (|| {
+                file.allocate(len)?;
+                MemoryMappedFile::from_file(file.try_clone()?, MmapMode::ReadWrite, path)
+                    .map_err(Into::into)
+            })();
+            let map = match mapped {
+                Ok(map) => map,
+                Err(error) => {
+                    if temp.is_none()
+                        && let Err(rollback) = file.set_len(0)
+                    {
+                        tracing::error!(%error, %rollback, "failed to restore empty backing");
+                        return Err(rollback.into());
+                    }
+                    return Err(error);
+                }
+            };
+            if let Some(temp) = temp
+                && let Err(error) = temp.persist_noclobber(path)
+            {
+                drop(map);
+                drop(error.path);
+                return Err(error.error.into());
+            }
+            Ok(map)
+        };
+        if lease.is_some() {
+            initialize()
+        } else {
+            with_file_lock(&file, FileExt::try_lock(&file), initialize)
         }
-        Ok(map)
     }
 }
 
-pub(super) fn map_committed(file: File, path: &Path) -> StorageResult<MemoryMappedFile> {
-    platform::Platform::map_committed(file, path)
+fn with_file_lock<T>(
+    file: &File,
+    lock: Result<(), fs4::TryLockError>,
+    operation: impl FnOnce() -> StorageResult<T>,
+) -> StorageResult<T> {
+    lock.map_err(|error| match error {
+        fs4::TryLockError::WouldBlock => StorageError::Io(io::ErrorKind::WouldBlock.into()),
+        fs4::TryLockError::Error(error) => StorageError::Io(error),
+    })?;
+    let result = operation();
+    if let Err(error) = FileExt::unlock(file) {
+        tracing::error!(%error, "failed to release backing file lock");
+    }
+    result
+}
+
+pub(super) fn backing_len(path: &Path) -> StorageResult<u64> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    with_file_lock(&file, FileExt::try_lock_shared(&file), || {
+        Ok(file.metadata()?.len())
+    })
+}
+
+pub(super) fn map_writable(file: &File, path: &Path) -> StorageResult<MemoryMappedFile> {
+    with_file_lock(file, FileExt::try_lock_shared(file), || {
+        MemoryMappedFile::from_file(file.try_clone()?, MmapMode::ReadWrite, path)
+            .map_err(Into::into)
+    })
+}
+
+pub(super) fn map_committed(file: &File, path: &Path) -> StorageResult<MemoryMappedFile> {
+    with_file_lock(file, FileExt::try_lock_shared(file), || {
+        platform::Platform::map_committed(file.try_clone()?, path)
+    })
 }
 
 trait MmapPlatformOps {
@@ -457,7 +576,7 @@ mod platform {
 
         /// Writes dirty pages before the driver drops the active view.
         fn flush_active(state: &MmapState) -> StorageResult<()> {
-            if let MmapState::Active(map, _) = state {
+            if let MmapState::Active(map, _, _) = state {
                 map.flush()?;
             }
             Ok(())
@@ -473,7 +592,7 @@ mod platform {
         /// it. A final length shorter than the view limits the write to that
         /// range.
         fn schedule_release_flush(state: &MmapState, final_len: Option<u64>) -> StorageResult<()> {
-            if let MmapState::Active(map, _) = state {
+            if let MmapState::Active(map, _, _) = state {
                 match final_len.filter(|len| *len < map.len()) {
                     Some(len) => map.schedule_flush_range(0, len)?,
                     None => map.schedule_flush()?,
@@ -539,6 +658,126 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"payload!");
         assert_eq!(&*winner.as_slice(0, 8).unwrap(), b"payload!");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[kithara::test]
+    fn losing_existing_empty_reservation_does_not_resize_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("different-reservations.dat");
+        fs::File::create(&path).unwrap();
+        let loser = super::BackingReservation::open(&path).unwrap();
+        let winner = super::BackingReservation::open(&path).unwrap();
+        let winner = winner.map(8).unwrap();
+        winner.update_region(0, b"payload!").unwrap();
+        winner.flush().unwrap();
+
+        assert!(loser.map(16).is_err());
+
+        assert_eq!(fs::metadata(&path).unwrap().len(), 8);
+        assert_eq!(winner.len(), 8);
+        assert_eq!(&*winner.as_slice(0, 8).unwrap(), b"payload!");
+        assert_eq!(fs::read(&path).unwrap(), b"payload!");
+    }
+
+    #[kithara::test]
+    #[case::auto(crate::resource::OpenMode::Auto)]
+    #[case::readwrite(crate::resource::OpenMode::ReadWrite)]
+    fn failed_positive_allocation_map_is_not_adopted_as_committed(
+        #[case] mode: crate::resource::OpenMode,
+    ) {
+        use fs4::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("failed-positive-map.dat");
+        fs::File::create(&path).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        FileExt::try_lock(&file).unwrap();
+        let lease = crate::FileLease::from_claimed(&file, &path);
+        let read = MmapOptions::for_path(path.clone())
+            .mode(crate::resource::OpenMode::ReadOnly)
+            .build();
+        assert!(matches!(
+            MmapDriver::open(read),
+            Err(crate::StorageError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock
+        ));
+
+        let error = super::BackingReservation::leased(lease)
+            .unwrap()
+            .map(8)
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::StorageError::Mmap(mmap_io::MmapIoError::Io(error))
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+        assert_eq!(file.metadata().unwrap().len(), 0);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        drop(file);
+
+        let (_, init) = MmapDriver::open(
+            MmapOptions::for_path(path)
+                .mode(mode)
+                .initial_len(8)
+                .build(),
+        )
+        .unwrap();
+        assert!(!init.is_committed);
+        assert_eq!(init.final_len, None);
+    }
+
+    #[kithara::test]
+    #[case::auto(crate::resource::OpenMode::Auto)]
+    #[case::readwrite(crate::resource::OpenMode::ReadWrite)]
+    fn failed_first_write_of_a_zero_reservation_is_not_adopted_as_committed(
+        #[case] mode: crate::resource::OpenMode,
+    ) {
+        use fs4::FileExt;
+
+        use crate::{FileLease, Resource, ResourceRead, ResourceStatus, StorageError};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("failed-first-write.dat");
+        fs::File::create(&path).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        FileExt::try_lock(&file).unwrap();
+        let lease = FileLease::from_claimed(&file, &path);
+        let resource = Resource::open_with_lease(
+            kithara_test_utils::cancel_token(),
+            MmapOptions::for_path(path.clone())
+                .mode(crate::resource::OpenMode::ReadWrite)
+                .initial_len(0)
+                .build(),
+            lease,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resource.status(), ResourceStatus::Active);
+        assert_eq!(resource.len(), None);
+        assert!(!resource.contains_range(0..1));
+        assert_eq!(file.metadata().unwrap().len(), 0);
+
+        let error = resource.write_at(0, b"payload!").unwrap_err();
+
+        assert!(matches!(
+            error,
+            StorageError::Mmap(mmap_io::MmapIoError::Io(error))
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+        assert!(!resource.contains_range(0..1));
+        assert_eq!(file.metadata().unwrap().len(), 0);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        drop(resource);
+        drop(file);
+        let (_, init) = MmapDriver::open(
+            MmapOptions::for_path(path)
+                .mode(mode)
+                .initial_len(8)
+                .build(),
+        )
+        .unwrap();
+        assert!(!init.is_committed);
+        assert_eq!(init.final_len, None);
     }
 
     #[kithara::test]

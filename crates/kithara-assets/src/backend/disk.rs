@@ -271,18 +271,26 @@ impl DiskAssetStore {
         let cancel = self.cancel.clone();
         let reservation = self.policy.segment_reservation();
         let chunked = AtomicChunked::open_deferred(path, move |target, intent| {
-            let mode = match intent {
-                OpenIntent::Fresh => OpenMode::ReadWrite,
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
                 OpenIntent::Reopen => OpenMode::ReadOnly,
             };
-            Resource::open_with_observer(
-                cancel.clone(),
-                MmapOptions::for_path(target.to_path_buf())
+            {
+                let cancel = cancel.clone();
+                let opts = MmapOptions::for_path(target.to_path_buf())
                     .mode(mode)
-                    .maybe_initial_len((intent == OpenIntent::Fresh).then_some(reservation))
-                    .build(),
-                Some(Arc::clone(&observer) as Arc<dyn AvailabilityObserver>),
-            )
+                    .maybe_initial_len(
+                        (matches!(&intent, OpenIntent::Fresh(_))).then_some(reservation),
+                    )
+                    .build();
+                let observer = Some(Arc::clone(&observer) as Arc<dyn AvailabilityObserver>);
+                match intent {
+                    OpenIntent::Fresh(lease) => {
+                        Resource::open_with_lease(cancel, opts, lease, observer)
+                    }
+                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
+                }
+            }
         })?;
         Ok(chunked)
     }
@@ -676,6 +684,29 @@ mod tests {
             .len();
         drop(writer);
         len
+    }
+
+    #[kithara::test]
+    #[case::unreserved(0)]
+    #[case::small(8)]
+    fn a_fresh_segment_keeps_its_lease_when_it_outgrows_the_reservation(#[case] reservation: u64) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_reserving(dir.path(), reservation);
+        let key = ResourceKey::relative("asset", "segments/0001.bin");
+        let AcquisitionResult::Pending(writer) = store.acquire_resource(&key, None).unwrap() else {
+            panic!("a fresh segment key must acquire a writer");
+        };
+        let tmp = dir.path().join("asset/segments/0001.bin.tmp");
+        assert_eq!(fs::metadata(&tmp).unwrap().len(), reservation);
+
+        writer.write_at(0, b"payload!tail").unwrap();
+        drop(writer.commit(Some(12)).unwrap());
+
+        assert_eq!(
+            fs::read(dir.path().join("asset/segments/0001.bin")).unwrap(),
+            b"payload!tail"
+        );
+        assert!(!tmp.exists());
     }
 
     /// The reservation is the caller's, not a crate constant: a store built

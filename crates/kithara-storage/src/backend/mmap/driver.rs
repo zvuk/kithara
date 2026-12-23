@@ -4,15 +4,18 @@ use std::{fs, path::PathBuf};
 
 use arc_swap::ArcSwapOption;
 use kithara_config::Config;
-use kithara_platform::sync::{Arc, Mutex, Retired};
+use kithara_platform::{
+    CancelToken,
+    sync::{Arc, Mutex, Retired},
+};
 use mmap_io::MemoryMappedFile;
 use rangemap::RangeSet;
 
 use crate::{
-    StorageResult,
+    Active, FileLease, Resource, StorageError, StorageResult,
     backend::{
         resource::ResourceWriter,
-        traits::{Driver, DriverState},
+        traits::{AvailabilityObserver, Driver, DriverState},
     },
     resource::OpenMode,
 };
@@ -43,19 +46,29 @@ pub struct MmapOptions {
     pub initial_len: u64,
 }
 
+/// The origin of a writable backing file's lock ownership.
+#[derive(Clone, Copy)]
+pub(super) enum BackingClaim {
+    /// No containing owner holds an operating-system file lock.
+    Local,
+    /// A containing owner keeps its exclusive operating-system file lock.
+    Leased,
+}
+
 /// Mmap state machine.
 ///
 /// - `Active`: read-write mmap, used during streaming/writing.
 /// - `Pending`: owns the unmapped file, staging path, and known length
-///   until commit succeeds.
+///   until mapping or commit succeeds.
 /// - `Committed`: read-only mmap, after commit (no writes allowed).
 /// - `Empty`: zero-length committed resource (no mmap needed).
 pub(super) enum MmapState {
-    Active(MemoryMappedFile, Option<tempfile::TempPath>),
+    Active(MemoryMappedFile, Option<tempfile::TempPath>, BackingClaim),
     Pending {
         file: fs::File,
         temp: Option<tempfile::TempPath>,
         len: u64,
+        claim: BackingClaim,
     },
     Committed(Arc<MemoryMappedFile>),
     Empty,
@@ -64,7 +77,7 @@ pub(super) enum MmapState {
 impl MmapState {
     pub(super) fn as_readable(&self) -> Option<&MemoryMappedFile> {
         match self {
-            Self::Active(m, _) => Some(m),
+            Self::Active(m, _, _) => Some(m),
             Self::Committed(m) => Some(m.as_ref()),
             Self::Empty | Self::Pending { .. } => None,
         }
@@ -72,7 +85,7 @@ impl MmapState {
 
     pub(super) fn len(&self) -> u64 {
         match self {
-            Self::Active(m, _) => m.len(),
+            Self::Active(m, _, _) => m.len(),
             Self::Committed(m) => m.len(),
             Self::Pending { len, .. } => *len,
             Self::Empty => 0,
@@ -98,62 +111,113 @@ impl Driver for MmapDriver {
 
     fn open(opts: MmapOptions) -> StorageResult<(Self, DriverState)> {
         let mode = opts.mode;
-
-        let (mmap_state, init, committed) =
-            if opts.path.exists() && fs::metadata(&opts.path)?.len() > 0 {
-                let len;
-                let (mmap_state, snapshot) = if mode == OpenMode::ReadWrite {
-                    let mmap = MemoryMappedFile::open_rw(&opts.path)?;
-                    len = mmap.len();
-                    (MmapState::Active(mmap, None), None)
-                } else {
-                    let arc = Arc::new(super::io::map_committed(
-                        fs::File::open(&opts.path)?,
-                        &opts.path,
-                    )?);
-                    len = arc.len();
-                    (MmapState::Committed(Arc::clone(&arc)), Some(arc))
-                };
-                let mut available = RangeSet::new();
-                available.insert(0..len);
-                let init = DriverState {
-                    available,
-                    is_committed: true,
-                    final_len: Some(len),
-                };
-                (mmap_state, init, ArcSwapOption::from(snapshot))
-            } else if mode == OpenMode::ReadOnly {
-                (
-                    MmapState::Empty,
-                    DriverState {
-                        available: RangeSet::new(),
-                        is_committed: true,
-                        final_len: Some(0),
-                    },
-                    ArcSwapOption::empty(),
+        let (mmap_state, init) = if super::io::backing_len(&opts.path)? > 0 {
+            let mmap_state = if mode == OpenMode::ReadWrite {
+                let file = fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .open(&opts.path)?;
+                MmapState::Active(
+                    super::io::map_writable(&file, &opts.path)?,
+                    None,
+                    BackingClaim::Local,
                 )
             } else {
-                if let Some(parent) = opts.path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let size = opts.initial_len;
-                let mmap_state = if size == 0 {
-                    MmapState::Empty
-                } else {
-                    let mmap = super::io::create_backing(&opts.path, size)?;
-                    MmapState::Active(mmap, None)
-                };
-                (mmap_state, DriverState::default(), ArcSwapOption::empty())
+                let map = super::io::map_committed(&fs::File::open(&opts.path)?, &opts.path)?;
+                MmapState::Committed(Arc::new(map))
             };
+            let len = mmap_state.len();
+            let mut available = RangeSet::new();
+            available.insert(0..len);
+            let init = DriverState {
+                available,
+                is_committed: true,
+                final_len: Some(len),
+            };
+            (mmap_state, init)
+        } else if mode == OpenMode::ReadOnly {
+            (
+                MmapState::Empty,
+                DriverState {
+                    available: RangeSet::new(),
+                    is_committed: true,
+                    final_len: Some(0),
+                },
+            )
+        } else {
+            if let Some(parent) = opts.path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let size = opts.initial_len;
+            let mmap_state = if size == 0 {
+                MmapState::Empty
+            } else {
+                let mmap = super::io::create_backing(&opts.path, size)?;
+                MmapState::Active(mmap, None, BackingClaim::Local)
+            };
+            (mmap_state, DriverState::default())
+        };
+        Ok(Self::from_state(opts, mmap_state, init))
+    }
+}
 
+impl MmapDriver {
+    fn from_state(
+        opts: MmapOptions,
+        mmap_state: MmapState,
+        init: DriverState,
+    ) -> (Self, DriverState) {
+        let snapshot = match &mmap_state {
+            MmapState::Committed(map) => Some(Arc::clone(map)),
+            _ => None,
+        };
         let driver = Self {
             config: opts,
-            committed,
+            committed: ArcSwapOption::from(snapshot),
             retired: Mutex::default(),
             mmap: Mutex::new(mmap_state),
         };
+        (driver, init)
+    }
 
-        Ok((driver, init))
+    fn open_leased(opts: MmapOptions, lease: FileLease<'_>) -> StorageResult<(Self, DriverState)> {
+        if opts.path.as_path() != lease.path || opts.mode == OpenMode::ReadOnly {
+            return Err(StorageError::Failed(
+                "invalid fresh mmap lease options".to_owned(),
+            ));
+        }
+        let state = if opts.initial_len == 0 {
+            if lease.file.metadata()?.len() != 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+            }
+            MmapState::Pending {
+                file: lease.file.try_clone()?,
+                temp: None,
+                len: 0,
+                claim: BackingClaim::Leased,
+            }
+        } else {
+            let map = super::io::create_leased_backing(lease, opts.initial_len)?;
+            MmapState::Active(map, None, BackingClaim::Leased)
+        };
+        Ok(Self::from_state(opts, state, DriverState::default()))
+    }
+}
+
+impl Resource<Active, MmapDriver> {
+    /// Open fresh backing through the owner's exclusive file lease.
+    ///
+    /// # Errors
+    /// Returns an error for a different path, read-only mode, or a backing
+    /// initialization failure.
+    pub fn open_with_lease(
+        cancel: CancelToken,
+        opts: MmapOptions,
+        lease: FileLease<'_>,
+        observer: Option<Arc<dyn AvailabilityObserver>>,
+    ) -> StorageResult<Self> {
+        let (driver, init) = MmapDriver::open_leased(opts, lease)?;
+        Ok(Self::from_driver(cancel, driver, init, observer))
     }
 }
 
@@ -177,7 +241,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Resource, ResourceRead, StorageError,
+        ResourceRead,
         backend::traits::DriverIo,
         resource::{ResourceStatus, WaitOutcome},
     };
@@ -595,6 +659,7 @@ mod tests {
             file: ro,
             temp: None,
             len: ro_len,
+            claim: BackingClaim::Local,
         };
         driver.commit(Some(5)).unwrap();
         assert_eq!(held.metadata().unwrap().len(), ro_len);

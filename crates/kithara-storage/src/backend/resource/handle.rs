@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     StorageResult,
-    backend::traits::{AvailabilityObserver, Driver, DriverIo},
+    backend::traits::{AvailabilityObserver, Driver, DriverIo, DriverState},
     resource::{ResourceStatus, WaitOutcome},
 };
 
@@ -39,6 +39,19 @@ pub type ResourceWriter<D> = Resource<Active, D>;
 pub type ResourceReader<D> = Resource<Reader, D>;
 
 impl<D: Driver> Resource<Active, D> {
+    pub(crate) fn from_driver(
+        cancel: CancelToken,
+        driver: D,
+        init: DriverState,
+        observer: Option<Arc<dyn AvailabilityObserver>>,
+    ) -> Self {
+        Self {
+            data: WriteGuard {
+                core: ResourceCore::from_driver(cancel, driver, init, observer),
+            },
+        }
+    }
+
     /// Open a writable resource with no availability observer.
     ///
     /// # Errors
