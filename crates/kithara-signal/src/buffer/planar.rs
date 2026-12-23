@@ -1,53 +1,93 @@
 use std::ops::Range;
 
-use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
+use kithara_bufpool::{HasPool, PoolRegion, PooledVec, SampleBuffer, VecKey};
+use kithara_sample::{Sample, SamplePolicy, SampleRepr};
 
+use super::storage::PlaneStorage;
 use crate::{AudioSpec, FrameCount, SignalError};
 
 /// Pool-backed channel-major samples with independent logical length and stride.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct PlanarBuffer {
+pub struct PlanarStorage<B: PlaneStorage> {
     spec: AudioSpec,
     frames: FrameCount,
     stride: FrameCount,
-    samples: SampleBuffer,
+    start: usize,
+    samples: B,
 }
 
+/// Raw numerical float storage for existing callers.
+pub type PlanarBuffer = PlanarStorage<SampleBuffer>;
+
+/// Pool-backed PCM with a fixed representation and policy.
+///
+/// ```compile_fail
+/// use kithara_signal::Planar;
+/// fn escape(buffer: &mut Planar<f32>) {
+///     let _: &mut [f32] = buffer.as_samples_mut();
+/// }
+/// ```
+pub type Planar<T, P = <T as SampleRepr>::DefaultPolicy, const N: usize = 8> =
+    PlanarStorage<PooledVec<Sample<T, P>, N>>;
+
 impl PlanarBuffer {
-    /// Get one channel-major buffer from the caller's pool region.
-    ///
+    /// Get raw numerical storage from the caller's region.
     /// # Errors
-    ///
-    /// Returns [`SignalError`] when the shape is invalid or pool capacity is exhausted.
-    pub fn new<S>(
+    /// Returns an error for invalid shape or exhausted capacity.
+    pub fn new<S: HasPool<f32>>(
         pools: &PoolRegion<S>,
         spec: AudioSpec,
         frames: FrameCount,
-    ) -> Result<Self, SignalError>
-    where
-        S: HasPool<f32>,
-    {
-        spec.channel_count()?;
-        let mut buffer = Self {
-            spec,
-            frames: FrameCount::default(),
-            samples: pools.get::<f32>(),
-            stride: FrameCount::default(),
-        };
-        buffer.resize_frames(frames)?;
-        Ok(buffer)
+    ) -> Result<Self, SignalError> {
+        Self::with_storage(pools.get::<f32>(), spec, frames)
     }
 
+    /// Compact channel stride and release pooled capacity beyond the logical frames.
+    /// This can reallocate and must run outside real-time rendering.
+    pub fn shrink_to_fit(&mut self) {
+        let frames = self.frames.get();
+        let channels = usize::from(self.spec.channels());
+        if self.stride != self.frames || self.start != 0 {
+            for channel in 0..channels {
+                let start = channel * self.stride.get() + self.start;
+                self.samples
+                    .copy_within(start..start + frames, channel * frames);
+            }
+            self.start = 0;
+            self.stride = self.frames;
+        }
+        self.samples.truncate(channels * frames);
+        self.samples.shrink_to_fit();
+    }
+}
+
+impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Planar<T, P, N>
+where
+    Sample<T, P>: Send,
+{
+    /// Get typed PCM storage from the caller's region.
+    /// # Errors
+    /// Returns an error for invalid shape, policy, or exhausted capacity.
+    pub fn new<S: HasPool<VecKey<Sample<T, P>, N>>>(
+        pools: &PoolRegion<S>,
+        spec: AudioSpec,
+        frames: FrameCount,
+    ) -> Result<Self, SignalError> {
+        Self::with_storage(pools.get::<VecKey<Sample<T, P>, N>>(), spec, frames)
+    }
+}
+
+impl<B: PlaneStorage> PlanarStorage<B> {
     /// Complete channel-major storage, including reserved stride.
     #[must_use]
-    pub fn as_samples(&self) -> &[f32] {
+    pub fn as_samples(&self) -> &[B::Element] {
         &self.samples
     }
 
     /// Complete channel-major storage, including reserved stride.
     #[must_use]
-    pub fn as_samples_mut(&mut self) -> &mut [f32] {
+    pub fn as_samples_mut(&mut self) -> &mut [B::Element] {
         &mut self.samples
     }
 
@@ -56,7 +96,7 @@ impl PlanarBuffer {
     /// # Errors
     ///
     /// Returns [`SignalError`] when `channel` is out of range.
-    pub fn channel(&self, channel: usize) -> Result<&[f32], SignalError> {
+    pub fn channel(&self, channel: usize) -> Result<&[B::Element], SignalError> {
         self.view().channel(channel)
     }
 
@@ -65,12 +105,12 @@ impl PlanarBuffer {
     /// # Errors
     ///
     /// Returns [`SignalError`] when `channel` is out of range.
-    pub fn channel_mut(&mut self, channel: usize) -> Result<&mut [f32], SignalError> {
+    pub fn channel_mut(&mut self, channel: usize) -> Result<&mut [B::Element], SignalError> {
         let range = channel_range(
             channel,
             self.spec.channel_count()?.get(),
             self.stride.get(),
-            0,
+            self.start,
             self.frames.get(),
         )?;
         Ok(&mut self.samples[range])
@@ -79,10 +119,12 @@ impl PlanarBuffer {
     /// Reset the logical queue while retaining pooled storage and stride.
     pub const fn clear(&mut self) {
         self.frames = FrameCount::new(0);
+        self.start = 0;
     }
 
     /// Extend the logical frame count and return the appended range.
-    /// All samples are initialized; spare values stay when the stride does not grow.
+    /// Set new PCM samples to the equilibrium value.
+    /// Raw numerical storage keeps initialized spare values.
     ///
     /// # Errors
     ///
@@ -97,7 +139,14 @@ impl PlanarBuffer {
                     channels,
                     frames: frames.get(),
                 })?;
+        let silence = B::silence()?;
         self.reserve_frames(FrameCount::new(end))?;
+        self.samples.expose(
+            channels,
+            self.stride.get(),
+            self.start + start..self.start + end,
+            silence,
+        );
         self.frames = FrameCount::new(end);
         Ok(start..end)
     }
@@ -108,45 +157,51 @@ impl PlanarBuffer {
     }
 
     fn reserve_frames(&mut self, frames: FrameCount) -> Result<(), SignalError> {
-        if frames <= self.stride {
+        let silence = B::silence()?;
+        let old_stride = self.stride.get();
+        if frames.get() <= old_stride.saturating_sub(self.start) {
             return Ok(());
         }
-
         let channels = self.spec.channel_count()?.get();
-        let requested_frames = frames.get();
-        let requested_samples = self.spec.sample_count(frames)?.get();
-        self.samples
-            .ensure_len(requested_samples)
-            .map_err(|_| SignalError::PoolCapacity {
-                required_samples: requested_samples,
-            })?;
-
-        let amortized_stride = self
-            .stride
-            .get()
-            .checked_mul(2)
-            .unwrap_or(requested_frames)
-            .max(requested_frames);
-        let available_stride = self.samples.capacity() / channels;
-        let stride = FrameCount::new(amortized_stride.min(available_stride));
-        let required = self.spec.sample_count(stride)?.get();
-        self.samples
-            .ensure_len(required)
-            .map_err(|_| SignalError::PoolCapacity {
-                required_samples: required,
-            })?;
-
-        let old_stride = self.stride.get();
-        let new_stride = stride.get();
-        let logical_frames = self.frames.get();
-        for channel in (0..channels).rev() {
-            let old_start = channel * old_stride;
-            let new_start = channel * new_stride;
+        let stride = if frames.get() <= old_stride {
+            old_stride
+        } else {
+            let requested = self.spec.sample_count(frames)?.get();
             self.samples
-                .copy_within(old_start..old_start + logical_frames, new_start);
-            self.samples[new_start + logical_frames..new_start + new_stride].fill(0.0);
+                .grow(requested, silence)
+                .map_err(|_| SignalError::PoolCapacity {
+                    required_samples: requested,
+                })?;
+            let available = self.samples.capacity() / channels;
+            let stride = old_stride
+                .saturating_mul(2)
+                .max(frames.get())
+                .min(available);
+            self.samples.grow(channels * stride, silence).map_err(|_| {
+                SignalError::PoolCapacity {
+                    required_samples: channels * stride,
+                }
+            })?;
+            stride
+        };
+        let logical = self.frames.get();
+        if stride == old_stride {
+            for channel in 0..channels {
+                let base = channel * old_stride;
+                self.samples
+                    .copy_within(base + self.start..base + self.start + logical, base);
+                self.samples[base + logical..base + stride].fill(silence);
+            }
+        } else {
+            for channel in (0..channels).rev() {
+                let from = channel * old_stride + self.start;
+                let to = channel * stride;
+                self.samples.copy_within(from..from + logical, to);
+                self.samples[to + logical..to + stride].fill(silence);
+            }
         }
-        self.stride = stride;
+        self.start = 0;
+        self.stride = FrameCount::new(stride);
         Ok(())
     }
 
@@ -156,35 +211,19 @@ impl PlanarBuffer {
     ///
     /// Returns [`SignalError`] when the requested storage cannot be represented or reserved.
     pub fn resize_frames(&mut self, frames: FrameCount) -> Result<(), SignalError> {
+        let silence = B::silence()?;
         self.reserve_frames(frames)?;
         if frames > self.frames {
             let channels = self.spec.channel_count()?.get();
             let old_frames = self.frames.get();
             for channel in 0..channels {
-                let start = channel * self.stride.get() + old_frames;
-                let end = channel * self.stride.get() + frames.get();
-                self.samples[start..end].fill(0.0);
+                let start = channel * self.stride.get() + self.start + old_frames;
+                let end = channel * self.stride.get() + self.start + frames.get();
+                self.samples[start..end].fill(silence);
             }
         }
         self.frames = frames;
         Ok(())
-    }
-
-    /// Compact channel stride and release pooled capacity beyond the logical frames.
-    /// This can reallocate and must run outside real-time rendering.
-    pub fn shrink_to_fit(&mut self) {
-        let frames = self.frames.get();
-        let channels = usize::from(self.spec.channels());
-        if self.stride != self.frames {
-            for channel in 1..channels {
-                let start = channel * self.stride.get();
-                self.samples
-                    .copy_within(start..start + frames, channel * frames);
-            }
-            self.stride = self.frames;
-        }
-        self.samples.truncate(channels * frames);
-        self.samples.shrink_to_fit();
     }
 
     #[must_use]
@@ -215,47 +254,65 @@ impl PlanarBuffer {
         }
 
         let retained = logical - remove;
-        let channels = self.spec.channel_count()?.get();
-        for channel in 0..channels {
-            let start = channel * self.stride.get();
-            self.samples
-                .copy_within(start + remove..start + logical, start);
-            self.samples[start + retained..start + logical].fill(0.0);
+        if B::ACTIVE_RANGE {
+            self.start += remove;
+        } else {
+            let silence = B::silence()?;
+            for channel in 0..self.spec.channel_count()?.get() {
+                let base = channel * self.stride.get();
+                self.samples
+                    .copy_within(base + remove..base + logical, base);
+                self.samples[base + retained..base + logical].fill(silence);
+            }
         }
         self.frames = FrameCount::new(retained);
         Ok(())
     }
 
     #[must_use]
-    pub fn view(&self) -> PlanarView<'_> {
+    pub fn view(&self) -> PlanarView<'_, B::Element> {
         PlanarView {
             frames: self.frames,
             samples: &self.samples,
             spec: self.spec,
-            start: 0,
+            start: self.start,
             stride: self.stride,
         }
+    }
+
+    fn with_storage(samples: B, spec: AudioSpec, frames: FrameCount) -> Result<Self, SignalError> {
+        spec.sample_count(frames)?;
+        B::silence()?;
+        let mut buffer = Self {
+            spec,
+            samples,
+            frames: FrameCount::new(0),
+            stride: FrameCount::new(0),
+            start: 0,
+        };
+        buffer.resize_frames(frames)?;
+        Ok(buffer)
     }
 }
 
 /// Borrowed channel-major samples.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
-pub struct PlanarView<'a> {
-    samples: &'a [f32],
+pub struct PlanarView<'a, E = f32> {
+    samples: &'a [E],
     spec: AudioSpec,
     frames: FrameCount,
     stride: FrameCount,
     start: usize,
 }
 
-impl<'a> PlanarView<'a> {
+impl<'a, E> PlanarView<'a, E> {
     /// Borrow one channel from this view.
     ///
     /// # Errors
     ///
     /// Returns [`SignalError`] when `channel` is out of range.
-    pub fn channel(&self, channel: usize) -> Result<&'a [f32], SignalError> {
+    pub fn channel(&self, channel: usize) -> Result<&'a [E], SignalError> {
         let range = channel_range(
             channel,
             self.spec.channel_count()?.get(),
@@ -267,7 +324,7 @@ impl<'a> PlanarView<'a> {
     }
 
     /// Borrow each logical channel, including empty channels, in channel order.
-    pub fn channels(self) -> impl ExactSizeIterator<Item = &'a [f32]> {
+    pub fn channels(self) -> impl ExactSizeIterator<Item = &'a [E]> {
         (0..usize::from(self.spec.channels())).map(move |channel| {
             let start = channel * self.stride.get() + self.start;
             &self.samples[start..start + self.frames.get()]

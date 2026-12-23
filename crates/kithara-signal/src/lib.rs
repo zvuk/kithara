@@ -1,5 +1,4 @@
 #![deny(unsafe_code)]
-
 //! Decoded-audio signal values and pure sample/time math.
 
 mod approach;
@@ -20,10 +19,13 @@ mod time;
 mod units;
 
 pub use approach::ExponentialApproach;
-pub use buffer::{InterleavedView, PlanarBuffer, PlanarView};
+pub use buffer::{
+    FrameSamples, Interleaved, InterleavedStorage, InterleavedView, Planar, PlanarBuffer,
+    PlanarStorage, PlanarView, PlaneStorage,
+};
 pub use chunk::{
-    AudioChunk, AudioChunkInfo, SegmentId, SourceElapsed, SourceInverse, SourceSpan, SourceStep,
-    SourceSteps,
+    AudioChunk, AudioChunkInfo, Chunk, SegmentId, SourceElapsed, SourceInverse, SourceSpan,
+    SourceStep, SourceSteps,
 };
 pub use coverage::{FrameCoverage, FrameSpan};
 pub use error::SignalError;

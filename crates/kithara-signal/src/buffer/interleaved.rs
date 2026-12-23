@@ -1,32 +1,80 @@
 use std::ops::Range;
 
-use kithara_sample::{Finite, SamplePolicy, SampleSlice, SliceError};
+use kithara_sample::{Finite, RawLayoutRepr, SamplePolicy, SampleRepr, SampleSlice, SliceError};
 
 use crate::{AudioSpec, FrameCount, SignalError};
 
-/// Checked borrowed view over frame-major interleaved samples.
-///
-/// Current views stay raw `f32`; the storage successor will generalize `Chunk<T, P>`
-/// and `Planar<T, P>` with `EQUILIBRIUM` pool initialization and concrete `f32` aliases.
+mod sealed {
+    pub trait Sealed {}
+    impl<E> Sealed for &[E] {}
+    impl<T: kithara_sample::SampleRepr, P> Sealed for kithara_sample::SampleSlice<'_, T, P> {}
+}
+
+/// Borrowed storage used by interleaved signal views.
+pub trait FrameSamples: sealed::Sealed + Copy {
+    /// Check if the sample extent is empty.
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// Get the stored sample count.
+    fn len(self) -> usize;
+
+    /// Select a checked sample range with the same lifetime and policy.
+    fn subslice(self, range: Range<usize>) -> Option<Self>;
+}
+
+impl<E> FrameSamples for &[E] {
+    fn len(self) -> usize {
+        <[E]>::len(self)
+    }
+
+    fn subslice(self, range: Range<usize>) -> Option<Self> {
+        self.get(range)
+    }
+}
+
+impl<T: SampleRepr, P: SamplePolicy<T>> FrameSamples for SampleSlice<'_, T, P> {
+    fn len(self) -> usize {
+        <[kithara_sample::Sample<T, P>]>::len(&self)
+    }
+
+    fn subslice(self, range: Range<usize>) -> Option<Self> {
+        Self::subslice(self, range)
+    }
+}
+
+/// Checked borrowed storage over complete interleaved frames.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
-pub struct InterleavedView<'a> {
-    samples: &'a [f32],
+pub struct InterleavedStorage<B> {
+    samples: B,
     spec: AudioSpec,
     frames: FrameCount,
 }
 
-impl<'a> InterleavedView<'a> {
-    /// Validate borrowed interleaved storage against an explicit signal shape.
-    ///
+/// Raw numerical float view for existing callers.
+pub type InterleavedView<'samples> = InterleavedStorage<&'samples [f32]>;
+
+/// Borrowed interleaved PCM with a fixed representation and policy.
+///
+/// ```compile_fail
+/// use kithara_signal::{AudioSpec, FrameCount, Interleaved};
+/// fn mutate(spec: AudioSpec) {
+///     let mut raw = [0.0_f32; 2];
+///     let view = Interleaved::<f32>::try_from_raw(&raw, spec, FrameCount::new(1)).unwrap();
+///     raw[0] = f32::NAN;
+///     let _ = view.samples();
+/// }
+/// ```
+pub type Interleaved<'samples, T, P = <T as SampleRepr>::DefaultPolicy> =
+    InterleavedStorage<SampleSlice<'samples, T, P>>;
+
+impl<B: FrameSamples> InterleavedStorage<B> {
+    /// Check borrowed storage against an explicit signal shape.
     /// # Errors
-    ///
-    /// Returns [`SignalError`] when channels, frame math, or storage shape is invalid.
-    pub fn new(
-        samples: &'a [f32],
-        spec: AudioSpec,
-        frames: FrameCount,
-    ) -> Result<Self, SignalError> {
+    /// Returns an error for invalid channels, frame math, or storage shape.
+    pub fn new(samples: B, spec: AudioSpec, frames: FrameCount) -> Result<Self, SignalError> {
         let expected_samples = spec.sample_count(frames)?.get();
         if samples.len() != expected_samples {
             return Err(SignalError::Shape {
@@ -41,73 +89,89 @@ impl<'a> InterleavedView<'a> {
         })
     }
 
+    /// Get the logical frame count.
     #[must_use]
     pub const fn frames(&self) -> FrameCount {
         self.frames
     }
 
-    /// Select a relative frame range.
-    ///
+    /// Select a relative frame range without scanning or allocating.
     /// # Errors
-    ///
-    /// Returns [`SignalError`] when `range` exceeds this view.
+    /// Returns an error if the range exceeds this view.
     pub fn range(self, range: Range<usize>) -> Result<Self, SignalError> {
         let available = self.frames.get();
+        let error = SignalError::FrameRange {
+            start: range.start,
+            end: range.end,
+            frames: available,
+        };
         if range.start > range.end || range.end > available {
-            return Err(SignalError::FrameRange {
-                start: range.start,
-                end: range.end,
-                frames: available,
-            });
+            return Err(error);
         }
         let channels = self.spec.channel_count()?.get();
-        let sample_start =
-            range
-                .start
-                .checked_mul(channels)
-                .ok_or(SignalError::SampleCountOverflow {
-                    channels,
-                    frames: range.start,
-                })?;
-        let sample_end =
-            range
-                .end
-                .checked_mul(channels)
-                .ok_or(SignalError::SampleCountOverflow {
-                    channels,
-                    frames: range.end,
-                })?;
-        Self::new(
-            &self.samples[sample_start..sample_end],
-            self.spec,
-            FrameCount::new(range.end - range.start),
-        )
+        let samples = self
+            .samples
+            .subslice(range.start * channels..range.end * channels)
+            .ok_or(error)?;
+        Ok(Self {
+            samples,
+            spec: self.spec,
+            frames: FrameCount::new(range.end - range.start),
+        })
     }
 
+    /// Get the stored sample borrow.
     #[must_use]
-    pub const fn samples(&self) -> &'a [f32] {
+    pub const fn samples(&self) -> B {
         self.samples
     }
 
+    /// Get the signal format and channel layout.
     #[must_use]
     pub const fn spec(&self) -> AudioSpec {
         self.spec
     }
+}
 
-    /// Strictly admit all samples in this view as a validated `SampleSlice<f32, Finite>`.
+impl<'a> InterleavedView<'a> {
+    /// Admit raw float samples under the finite policy.
     /// # Errors
-    /// Returns [`SliceError::InvalidElement`] at the first non-finite sample.
+    /// Returns an error at the first non-finite sample.
     pub fn try_as_samples(&self) -> Result<SampleSlice<'a, f32, Finite>, SliceError> {
         self.try_as_samples_with::<Finite>()
     }
 
-    /// Strictly admit all samples in this view under an explicit float policy `P`.
+    /// Admit raw float samples under policy `P`.
     /// # Errors
-    /// Returns [`SliceError::InvalidPolicy`] or [`SliceError::InvalidElement`].
+    /// Returns an error for an invalid policy or sample.
     pub fn try_as_samples_with<P: SamplePolicy<f32>>(
         &self,
     ) -> Result<SampleSlice<'a, f32, P>, SliceError> {
         SampleSlice::try_from_raw(self.samples)
+    }
+}
+
+impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> Interleaved<'a, T, P> {
+    /// Check raw PCM once and retain the admitted borrow.
+    /// # Errors
+    /// Returns an error for invalid samples, policy, or shape.
+    pub fn try_from_raw(
+        samples: &'a [T::Raw],
+        spec: AudioSpec,
+        frames: FrameCount,
+    ) -> Result<Self, SignalError> {
+        let expected_samples = spec.sample_count(frames)?.get();
+        if samples.len() != expected_samples {
+            return Err(SignalError::Shape {
+                expected_samples,
+                actual_samples: samples.len(),
+            });
+        }
+        Self::new(
+            SampleSlice::try_from_raw(samples).map_err(SignalError::Samples)?,
+            spec,
+            frames,
+        )
     }
 }
 

@@ -659,3 +659,50 @@ mod spectrum {
         });
     }
 }
+
+#[kithara::test(native)]
+fn pcm16_dither_preserves_state_without_allocations() {
+    let input = [0.25 / 32768.0; 513];
+    let mut output = [123; 516];
+    let mut state = kithara_sample::TpdfDither::new(0);
+    assert_no_alloc(|| {
+        assert_eq!(
+            kithara_dsp::f32_to_pcm16_dithered(&input, &mut output, &mut state),
+            513
+        );
+    });
+    assert_eq!(&output[..8], &[1, -1, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&output[513..], &[123; 3]);
+    assert_eq!(state.state(), 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(1026));
+}
+
+#[cfg(feature = "routes")]
+mod pcm16_routes {
+    use super::*;
+
+    #[kithara::test(native)]
+    fn each_available_pcm16_route_has_no_prepared_allocations() {
+        let bytes = [0x81; 131];
+        let input = [0.25; 65];
+        let mut decoded = [7.0; 67];
+        let mut encoded = [123; 67];
+        for (_, decode) in kithara_dsp::routes::pcm16le_to_f32::routes() {
+            decode(&bytes, &mut decoded);
+            assert_no_alloc(|| {
+                for len in 0..=bytes.len() {
+                    assert_eq!(decode(&bytes[..len], &mut decoded), len / 2);
+                }
+            });
+        }
+        for (_, encode) in kithara_dsp::routes::f32_to_pcm16::routes() {
+            encode(&input, &mut encoded);
+            assert_no_alloc(|| {
+                for len in 0..=input.len() {
+                    assert_eq!(encode(&input[..len], &mut encoded), len);
+                }
+            });
+        }
+        assert_eq!(&decoded[65..], &[7.0; 2]);
+        assert_eq!(&encoded[65..], &[123; 2]);
+    }
+}

@@ -174,3 +174,59 @@ fn encode_short_shapes_keep_suffix() {
         }
     }
 }
+
+#[kithara::test]
+fn dither_partitions_short_outputs_and_exceptional_draws() {
+    let input: Vec<_> = [
+        0.25 / 32768.0,
+        0.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -0.5,
+    ]
+    .into_iter()
+    .cycle()
+    .take(513)
+    .collect();
+    let mut reference = kithara_sample::TpdfDither::new(0);
+    let expected: Vec<_> = input.iter().map(|&x| reference.quantize(x)).collect();
+    for split in 0..=input.len() {
+        let mut state = kithara_sample::TpdfDither::new(0);
+        let output_len = input.len().checked_add(3).expect("fixture length fits");
+        let mut output = vec![123; output_len];
+        assert_eq!(crate::f32_to_pcm16_dithered(&input, &mut [], &mut state), 0);
+        assert_eq!(state.state(), 0);
+        assert_eq!(
+            crate::f32_to_pcm16_dithered(&[], &mut output, &mut state),
+            0
+        );
+        assert_eq!(
+            crate::f32_to_pcm16_dithered(
+                &input,
+                output.get_mut(..split).expect("output contains split"),
+                &mut state,
+            ),
+            split
+        );
+        let remaining = input.get(split..).expect("split is within input");
+        assert_eq!(
+            crate::f32_to_pcm16_dithered(
+                remaining,
+                output.get_mut(split..).expect("output contains split"),
+                &mut state,
+            ),
+            remaining.len()
+        );
+        assert_eq!(
+            output.get(..input.len()).expect("output contains input"),
+            expected
+        );
+        assert_eq!(
+            output.get(input.len()..).expect("output contains suffix"),
+            &[123; 3]
+        );
+        assert_eq!(state, reference);
+        assert_eq!(state.quantize(0.25), reference.clone().quantize(0.25));
+    }
+}

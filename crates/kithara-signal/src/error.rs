@@ -4,6 +4,15 @@
 #[derive(derive_more::Error)]
 #[error(ignore)]
 pub enum SignalError {
+    /// Sample admission failed.
+    #[display("sample admission failed: {_0}")]
+    Sample(kithara_sample::SampleError),
+    /// A borrowed sample extent failed admission.
+    #[display("sample slice admission failed: {_0}")]
+    Samples(kithara_sample::SliceError),
+    /// Chunk metadata does not match the stored frame extent.
+    #[display("chunk metadata does not match the stored frames")]
+    ChunkMetadata,
     /// An operation requires at least one channel.
     #[display("audio channel count must be non-zero")]
     ChannelCountZero,

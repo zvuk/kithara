@@ -22,6 +22,7 @@ spectrum = ["dep:bytemuck", "dep:fieldwork", "dep:num-complex", "dep:realfft", "
 
 [dependencies]
 kithara-bufpool = { workspace = true }
+kithara-sample = { workspace = true }
 kithara-signal = { workspace = true }
 
 biquad = { workspace = true }

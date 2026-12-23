@@ -716,3 +716,58 @@ fn sample_capacity_shrinks_without_initializing_or_discarding_samples() {
     assert_eq!(samples.capacity(), capacity);
     assert_eq!(&*samples, &[0.25, -0.5]);
 }
+
+#[kithara::test]
+fn vector_reservation_refusal_preserves_values_capacity_and_charge() {
+    let pools = generic_keys::pools(32, 0);
+    let mut numbers = pools.get::<generic_keys::Numbers>();
+    numbers.try_reserve(2).expect("initial reservation fits");
+    assert!(numbers.is_empty());
+    numbers.try_extend([11, 12]).expect("reserved elements fit");
+    let capacity = numbers.capacity();
+    let stats = pools.stats();
+
+    assert!(matches!(
+        numbers.try_reserve(8),
+        Err(PoolError::OverallBudgetExceeded { .. })
+    ));
+    assert_eq!(&*numbers, &[11, 12]);
+    assert_eq!(numbers.capacity(), capacity);
+    assert_eq!(pools.stats().allocated_bytes, stats.allocated_bytes);
+    assert_eq!(
+        pools.stats().peak_allocated_bytes,
+        stats.peak_allocated_bytes
+    );
+    assert!(matches!(
+        numbers.try_reserve(usize::MAX),
+        Err(PoolError::CapacityOverflow { .. })
+    ));
+    assert_eq!(numbers.capacity(), capacity);
+    assert_eq!(pools.stats().allocated_bytes, stats.allocated_bytes);
+}
+
+#[kithara::test]
+fn impossible_vector_reservation_keeps_populated_idle_pools_and_charge() {
+    const BUDGET: usize = 16;
+    let pools = reclaim_keys::pools(BUDGET);
+    let donor = pools
+        .get_with_len::<reclaim_keys::Donor>(8)
+        .expect("idle donor fits");
+    let donor_capacity = donor.capacity();
+    drop(donor);
+    let mut requester = pools.get::<reclaim_keys::Requester>();
+    requester.try_extend([11, 12]).expect("requester fits");
+    let capacity = requester.capacity();
+    let stats = pools.stats();
+
+    assert!(matches!(
+        requester.try_reserve(BUDGET),
+        Err(PoolError::OverallBudgetExceeded { .. })
+    ));
+    assert_eq!(&*requester, &[11, 12]);
+    assert_eq!(requester.capacity(), capacity);
+    assert_eq!(pools.stats(), stats);
+    let retained = pools.get::<reclaim_keys::Donor>();
+    assert_eq!(retained.capacity(), donor_capacity);
+    assert_eq!(pools.stats(), stats);
+}

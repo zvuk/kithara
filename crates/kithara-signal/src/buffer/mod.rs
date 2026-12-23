@@ -1,5 +1,7 @@
 mod interleaved;
 mod planar;
+mod storage;
 
-pub use interleaved::InterleavedView;
-pub use planar::{PlanarBuffer, PlanarView};
+pub use interleaved::{FrameSamples, Interleaved, InterleavedStorage, InterleavedView};
+pub use planar::{Planar, PlanarBuffer, PlanarStorage, PlanarView};
+pub use storage::PlaneStorage;
