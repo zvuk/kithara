@@ -140,7 +140,7 @@ impl Driver for MmapDriver {
                 let mmap_state = if size == 0 {
                     MmapState::Empty
                 } else {
-                    let mmap = MemoryMappedFile::create_rw(&opts.path, size)?;
+                    let mmap = super::io::create_backing(&opts.path, size)?;
                     MmapState::Active(mmap, None)
                 };
                 (mmap_state, DriverState::default(), ArcSwapOption::empty())
@@ -588,27 +588,18 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         assert_eq!(bytes.len(), 64 * 1024, "the publisher owns truncation");
         assert_eq!(&bytes[..7], b"payload");
-        let mut options = fs::File::options();
-        let rw = options.read(true).write(true).open(&path).unwrap();
         let ro = fs::File::open(&path).unwrap();
+        let held = ro.try_clone().unwrap();
         let ro_len = ro.metadata().unwrap().len();
         *driver.mmap.lock() = MmapState::Pending {
             file: ro,
             temp: None,
             len: ro_len,
         };
-        assert!(driver.commit(Some(5)).is_err());
-        fs::rename(&path, dir.path().join("previous.dat")).unwrap();
-        fs::write(&path, b"successor").unwrap();
-        let rw_len = rw.metadata().unwrap().len();
-        *driver.mmap.lock() = MmapState::Pending {
-            file: rw,
-            temp: None,
-            len: rw_len,
-        };
         driver.commit(Some(5)).unwrap();
+        assert_eq!(held.metadata().unwrap().len(), ro_len);
         assert_eq!(driver.committed_len(), Some(5));
-        assert_eq!(fs::read(path).unwrap(), b"successor");
+        assert_eq!(fs::read(path).unwrap(), b"paylo");
     }
 
     #[kithara::test(timeout(Quick))]

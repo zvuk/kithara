@@ -2,9 +2,11 @@
 
 use std::{
     fs::{self, File},
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
 };
 
+use fs4::FileExt;
 use kithara_platform::sync::Arc;
 use mmap_io::{MemoryMappedFile, MmapMode};
 
@@ -36,8 +38,6 @@ impl DriverIo for MmapDriver {
 
         if let Some(len) = final_len {
             if len > 0 {
-                platform::Platform::flush_rewrite(&mmap_guard, rewrite_temp.is_some())?;
-
                 self.prepare(&mut mmap_guard, Some(len))?;
                 displaced = self.publish(&mut mmap_guard)?;
             } else {
@@ -49,7 +49,6 @@ impl DriverIo for MmapDriver {
                 MmapState::Active(..) | MmapState::Pending { .. }
             );
             if active {
-                platform::Platform::flush_rewrite(&mmap_guard, rewrite_temp.is_some())?;
                 self.prepare(&mut mmap_guard, None)?;
                 displaced = self.publish(&mut mmap_guard)?;
             }
@@ -81,7 +80,7 @@ impl DriverIo for MmapDriver {
             MmapState::Active(active, _) if active.path().exists() => {}
             _ => {
                 let file = self.rewrite_temp()?;
-                let rw = MemoryMappedFile::create_rw(&file, self.config.initial_len)?;
+                let rw = create_backing(&file, self.config.initial_len)?;
                 *mmap_guard = MmapState::Active(rw, Some(file));
             }
         }
@@ -176,20 +175,36 @@ impl DriverIo for MmapDriver {
 
             if matches!(*mmap_guard, MmapState::Empty) {
                 let size = end.max(self.config.initial_len);
-                let mmap = MemoryMappedFile::create_rw(&self.config.path, size)?;
-                *mmap_guard = MmapState::Active(mmap, None);
+                let temp = if self.config.path.metadata().is_ok_and(|m| m.len() > 0) {
+                    Some(self.rewrite_temp()?)
+                } else {
+                    None
+                };
+                let path = temp.as_deref().unwrap_or(&self.config.path);
+                let mmap = create_backing(path, size)?;
+                *mmap_guard = MmapState::Active(mmap, temp);
             }
 
+            if matches!(*mmap_guard, MmapState::Pending { .. }) {
+                self.map_writable(&mut mmap_guard)?;
+            }
+            let len = mmap_guard.len();
+            if end > len {
+                let new_size = end.max(len * self.config.growth_factor);
+                self.prepare(&mut mmap_guard, None)?;
+                let MmapState::Pending { file, len, .. } = &mut *mmap_guard else {
+                    unreachable!("active mapping must become pending")
+                };
+                let allocated = file.allocate(new_size);
+                *len = file.metadata()?.len();
+                allocated?;
+                self.map_writable(&mut mmap_guard)?;
+            }
             let Some(mmap) = mmap_guard.as_readable() else {
                 return Err(StorageError::Failed(
                     "cannot write to committed resource".to_string(),
                 ));
             };
-            if end > mmap.len() {
-                let new_size = end.max(mmap.len() * self.config.growth_factor);
-                mmap.resize(new_size)?;
-            }
-
             mmap.update_region(offset, data)?;
             Ok(())
         })();
@@ -241,40 +256,15 @@ impl MmapDriver {
     }
 
     fn prepare(&self, state: &mut MmapState, len: Option<u64>) -> StorageResult<()> {
-        if let Some(target) = len.filter(|len| *len > 0) {
-            if let MmapState::Committed(map) = &*state
-                && target < map.len()
-            {
-                return Err(mmap_io::MmapIoError::InvalidMode(
-                    "cannot shrink a committed snapshot",
-                )
-                .into());
-            }
-            let promoted = match state {
-                MmapState::Pending {
-                    file,
-                    temp,
-                    len: pending_len,
-                } if target < *pending_len => {
-                    let cloned = file.try_clone()?;
-                    let map_path = temp
-                        .as_deref()
-                        .unwrap_or(self.config.path.as_path())
-                        .to_path_buf();
-                    let map = MemoryMappedFile::from_file(cloned, MmapMode::ReadWrite, map_path)?;
-                    Some((map, temp.take()))
-                }
-                _ => None,
-            };
-            if let Some((map, temp)) = promoted {
-                *state = MmapState::Active(map, temp);
-            }
-            if let MmapState::Active(map, _) = &*state
-                && target < map.len()
-            {
-                map.resize(target)?;
-            }
+        if let (MmapState::Committed(map), Some(target)) = (&*state, len)
+            && target > 0
+            && target < map.len()
+        {
+            return Err(
+                mmap_io::MmapIoError::InvalidMode("cannot shrink a committed snapshot").into(),
+            );
         }
+        platform::Platform::flush_active(state)?;
         match std::mem::replace(state, MmapState::Empty) {
             MmapState::Active(map, temp) => {
                 let pending_len = map.len();
@@ -283,13 +273,9 @@ impl MmapDriver {
                     temp,
                     len: pending_len,
                 };
-                Ok(())
             }
-            pending @ MmapState::Pending { .. } => {
-                *state = pending;
-                Ok(())
-            }
-            MmapState::Empty if len == Some(0) => Ok(()),
+            pending @ MmapState::Pending { .. } => *state = pending,
+            MmapState::Empty if len == Some(0) => return Ok(()),
             other => {
                 *state = other;
                 let file = File::open(&self.config.path)?;
@@ -299,9 +285,44 @@ impl MmapDriver {
                     temp: None,
                     len: pending_len,
                 };
-                Ok(())
             }
         }
+        if let MmapState::Pending {
+            file, len: current, ..
+        } = state
+            && let Some(target) = len.filter(|target| *target > 0 && *target < *current)
+        {
+            let parent = self
+                .config
+                .path
+                .parent()
+                .ok_or_else(|| StorageError::Failed("rewrite needs parent".into()))?;
+            let mut output = tempfile::NamedTempFile::new_in(parent)?;
+            let mut input = file.try_clone()?;
+            let offset = input.stream_position()?;
+            input.rewind()?;
+            let copied = io::copy(&mut input.by_ref().take(target), &mut output);
+            input.seek(io::SeekFrom::Start(offset))?;
+            if copied? != target {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            let (file, temp) = output.into_parts();
+            *state = MmapState::Pending {
+                file,
+                temp: Some(temp),
+                len: target,
+            };
+        }
+        Ok(())
+    }
+
+    fn map_writable(&self, state: &mut MmapState) -> StorageResult<()> {
+        if let MmapState::Pending { file, temp, .. } = state {
+            let path = temp.as_deref().unwrap_or(&self.config.path);
+            let map = MemoryMappedFile::from_file(file.try_clone()?, MmapMode::ReadWrite, path)?;
+            *state = MmapState::Active(map, temp.take());
+        }
+        Ok(())
     }
 
     fn rewrite_temp(&self) -> StorageResult<tempfile::TempPath> {
@@ -311,13 +332,33 @@ impl MmapDriver {
     }
 }
 
+pub(super) fn create_backing(path: &Path, len: u64) -> StorageResult<MemoryMappedFile> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    let empty = file.metadata()?.len() == 0;
+    let result = (|| {
+        if empty {
+            file.allocate(len)?;
+        }
+        MemoryMappedFile::from_file(file, MmapMode::ReadWrite, path).map_err(Into::into)
+    })();
+    if result.is_err() && empty {
+        fs::remove_file(path)?;
+    }
+    result
+}
+
 pub(super) fn map_committed(file: File, path: &Path) -> StorageResult<MemoryMappedFile> {
     platform::Platform::map_committed(file, path)
 }
 
 trait MmapPlatformOps {
     fn map_committed(file: File, path: &Path) -> StorageResult<MemoryMappedFile>;
-    fn flush_rewrite(state: &MmapState, rewriting: bool) -> StorageResult<()>;
+    fn flush_active(state: &MmapState) -> StorageResult<()>;
     fn unmap_for_replace(driver: &MmapDriver, state: &mut MmapState) -> StorageResult<()>;
     fn schedule_release_flush(state: &MmapState, final_len: Option<u64>) -> StorageResult<()>;
 }
@@ -340,7 +381,7 @@ mod platform {
         }
 
         /// Does nothing. The page cache carries the writes of a re-download.
-        fn flush_rewrite(_: &MmapState, _: bool) -> StorageResult<()> {
+        fn flush_active(_: &MmapState) -> StorageResult<()> {
             Ok(())
         }
 
@@ -377,10 +418,9 @@ mod platform {
             MemoryMappedFile::from_file(copy, ReadOnly, path).map_err(Into::into)
         }
 
-        /// Writes the dirty pages of a re-download to its file before the driver
-        /// drops the map and renames the file onto the canonical path.
-        fn flush_rewrite(state: &MmapState, rewriting: bool) -> StorageResult<()> {
-            if rewriting && let Some(map) = state.as_readable() {
+        /// Writes dirty pages before the driver drops the active view.
+        fn flush_active(state: &MmapState) -> StorageResult<()> {
+            if let MmapState::Active(map, _) = state {
                 map.flush()?;
             }
             Ok(())
@@ -421,7 +461,163 @@ mod tests {
     };
 
     #[kithara::test]
-    fn canonical_shrink_keeps_the_mapping_claim_through_prepare_and_retry() {
+    #[case::missing(false)]
+    #[case::empty(true)]
+    fn failed_backing_creation_leaves_no_committed_reservation(#[case] exists: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("failed-create.dat");
+        if exists {
+            fs::File::create(&path).unwrap();
+        }
+
+        assert!(super::create_backing(&path, 0).is_err());
+
+        assert!(!path.exists());
+        let (_, init) =
+            MmapDriver::open(MmapOptions::for_path(path).initial_len(8).build()).unwrap();
+        assert!(!init.is_committed);
+        assert_eq!(init.final_len, None);
+    }
+
+    #[kithara::test]
+    fn failed_backing_open_preserves_an_existing_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing-generation.dat");
+        fs::write(&path, b"payload!").unwrap();
+        let reader = mmap_io::MemoryMappedFile::open_ro(&path).unwrap();
+
+        assert!(super::create_backing(&path, 4).is_err());
+
+        assert_eq!(fs::read(&path).unwrap(), b"payload!");
+        assert_eq!(&*reader.as_slice(0, 8).unwrap(), b"payload!");
+    }
+
+    #[kithara::test]
+    #[case::active(false, false)]
+    #[case::pending(true, false)]
+    #[case::readwrite(false, true)]
+    #[case::readwrite_pending(true, true)]
+    fn shorter_commit_preserves_a_file_opened_before_reader_registration(
+        #[case] pending: bool,
+        #[case] readwrite: bool,
+    ) {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opening-reader.dat");
+        let mode = if readwrite {
+            fs::write(&path, b"payload!").unwrap();
+            crate::resource::OpenMode::ReadWrite
+        } else {
+            crate::resource::OpenMode::Auto
+        };
+        let (driver, _) = MmapDriver::open(
+            MmapOptions::for_path(path.clone())
+                .mode(mode)
+                .initial_len(8)
+                .build(),
+        )
+        .unwrap();
+        driver.write_at(0, b"payload!", false).unwrap();
+        if pending {
+            driver.prepare(&mut driver.mmap.lock(), Some(8)).unwrap();
+        }
+        let mut opening_reader = fs::File::open(&path).unwrap();
+        let captured_len = opening_reader.metadata().unwrap().len();
+
+        driver.commit(Some(4)).unwrap();
+
+        assert_eq!(opening_reader.metadata().unwrap().len(), captured_len);
+        let mut previous = Vec::new();
+        opening_reader.read_to_end(&mut previous).unwrap();
+        assert_eq!(previous, b"payload!");
+        assert_eq!(fs::read(&path).unwrap(), b"payl");
+        assert_eq!(driver.committed_len(), Some(4));
+    }
+
+    #[kithara::test]
+    fn writing_after_release_keeps_the_released_file_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("released-generation.dat");
+        let (driver, _) =
+            MmapDriver::open(MmapOptions::for_path(path.clone()).initial_len(8).build()).unwrap();
+        driver.write_at(0, b"payload!", false).unwrap();
+        driver.release_backing(None).unwrap();
+        let opening_reader = fs::File::open(&path).unwrap();
+        let captured_len = opening_reader.metadata().unwrap().len();
+
+        driver.write_at(0, b"next", false).unwrap();
+
+        assert_eq!(opening_reader.metadata().unwrap().len(), captured_len);
+        assert_eq!(fs::read(&path).unwrap(), b"payload!");
+        let mut bytes = [0; 4];
+        driver.read_at(0, &mut bytes, 4).unwrap();
+        assert_eq!(&bytes, b"next");
+        driver.commit(Some(4)).unwrap();
+        assert_eq!(opening_reader.metadata().unwrap().len(), captured_len);
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+    }
+
+    #[kithara::test]
+    fn pending_write_retries_after_a_mapping_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending-write.dat");
+        let (driver, _) =
+            MmapDriver::open(MmapOptions::for_path(path.clone()).initial_len(8).build()).unwrap();
+        driver.write_at(0, b"payload!", false).unwrap();
+        driver.prepare(&mut driver.mmap.lock(), Some(8)).unwrap();
+        let blocker = mmap_io::MemoryMappedFile::open_ro(&path).unwrap();
+        assert!(driver.write_at(8, b"next", false).is_err());
+        assert_eq!(driver.storage_len(), 8);
+        assert_eq!(&*blocker.as_slice(0, 8).unwrap(), b"payload!");
+        drop(blocker);
+
+        driver.write_at(8, b"next", false).unwrap();
+
+        assert_eq!(driver.storage_len(), 16);
+        let mut bytes = [0; 12];
+        driver.read_at(0, &mut bytes, 12).unwrap();
+        assert_eq!(&bytes, b"payload!next");
+    }
+
+    #[kithara::test]
+    fn failed_shorter_publication_preserves_the_opening_descriptor_and_retries() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shrink-retry.dat");
+        let previous_path = dir.path().join("previous.dat");
+        let (driver, _) =
+            MmapDriver::open(MmapOptions::for_path(path.clone()).initial_len(8).build()).unwrap();
+        driver.write_at(0, b"payload!", false).unwrap();
+        let mut opening_reader = fs::File::open(&path).unwrap();
+        let captured_len = opening_reader.metadata().unwrap().len();
+
+        driver.prepare(&mut driver.mmap.lock(), Some(4)).unwrap();
+        assert_eq!(opening_reader.metadata().unwrap().len(), captured_len);
+        assert_eq!(fs::read(&path).unwrap(), b"payload!");
+        fs::rename(&path, &previous_path).unwrap();
+        fs::create_dir(&path).unwrap();
+
+        assert!(driver.commit(Some(4)).is_err());
+        assert_eq!(opening_reader.metadata().unwrap().len(), captured_len);
+        assert!(matches!(*driver.mmap.lock(), MmapState::Pending { .. }));
+        assert_eq!(driver.committed_len(), None);
+
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&previous_path, &path).unwrap();
+        driver.commit(Some(4)).unwrap();
+
+        assert_eq!(opening_reader.metadata().unwrap().len(), captured_len);
+        let mut previous = Vec::new();
+        opening_reader.read_to_end(&mut previous).unwrap();
+        assert_eq!(previous, b"payload!");
+        assert_eq!(fs::read(&path).unwrap(), b"payl");
+        assert_eq!(driver.committed_len(), Some(4));
+    }
+
+    #[kithara::test(platform = not(windows))]
+    fn shorter_commit_preserves_registered_readers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("canonical.dat");
         let (driver, _) =
@@ -433,19 +629,17 @@ mod tests {
         let (other, _) = MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
         let held = mmap_io::MemoryMappedFile::open_ro(&path).unwrap();
 
-        assert!(driver.commit(Some(4)).is_err());
-        assert_eq!(fs::metadata(&path).unwrap().len(), 8);
+        driver.commit(Some(4)).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 4);
         assert_eq!(&*held.as_slice(0, 8).unwrap(), b"payload!");
         let mut other_bytes = [0; 8];
         assert_eq!(other.read_committed(0, &mut other_bytes).unwrap(), Some(8));
         assert_eq!(&other_bytes, b"payload!");
-        assert!(matches!(*driver.mmap.lock(), MmapState::Pending { .. }));
-        assert_eq!(driver.storage_len(), 8);
-        assert_eq!(driver.committed_len(), None);
+        assert_eq!(driver.storage_len(), 4);
+        assert_eq!(driver.committed_len(), Some(4));
 
         drop(held);
         drop(other);
-        driver.commit(Some(4)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"payl");
         assert_eq!(driver.committed_len(), Some(4));
     }
