@@ -95,7 +95,7 @@ fn prune_derived_data(
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if !name.starts_with(DERIVED_PREFIX) || !owned_derived_entry(name) {
+        if !owned_derived_entry(name) {
             continue;
         }
         if !super::is_unlinked_dir(&path)? {
