@@ -748,6 +748,9 @@ pub(crate) const BUILD_ALIAS: &str = "build";
 /// The file in a build directory that records the content its builds read.
 pub(crate) const SOURCES_RECORD: &str = "sources.tsv";
 
+/// Publisher stamps committed after complete target restoration, never a live claim.
+pub(crate) const SNAPSHOT_SOURCES: &str = "snapshot-sources.tsv";
+
 /// The scratch directory Cargo keeps in a build directory for tests
 /// (`CARGO_TARGET_TMPDIR`). No build reads it back, so a lane entering the
 /// directory sweeps it.

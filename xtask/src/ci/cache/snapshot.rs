@@ -22,7 +22,7 @@ use tracing::info;
 use super::{current_client_environment, require_success};
 use crate::{
     child::{self, Cancel},
-    ci::build_dir::{SNAPSHOT_SOURCES, invalidate_settled_record, snapshot_provenance},
+    ci::build_dir::{invalidate_settled_record, snapshot_provenance},
     consts,
     digest::file_sha256,
 };
@@ -642,7 +642,7 @@ fn publish(target: &Path, fingerprint: &str, rc: &Path, checkout: &Path) -> Resu
             heartbeat = lease::HEARTBEAT
         ))
         .arg(format!("--exclude={}", consts::SOURCES_RECORD))
-        .arg(format!("--exclude={SNAPSHOT_SOURCES}"))
+        .arg(format!("--exclude={}", consts::SNAPSHOT_SOURCES))
         .arg(format!("--exclude={}", consts::IOS_BUILD_RETENTION_MARKER))
         .arg(format!("--exclude={}", consts::CARGO_TIMINGS_DIR))
         .arg(format!("--exclude={}", Snapshot::MARKER))
@@ -695,7 +695,7 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
                 metadata.is_file(),
                 "snapshot source provenance is not a file"
             );
-            fs::rename(&provenance, target.join(SNAPSHOT_SOURCES))
+            fs::rename(&provenance, target.join(consts::SNAPSHOT_SOURCES))
                 .context("commit restored source provenance")?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -875,7 +875,7 @@ fn verify_archive(archive: &Path, kind: ArchiveKind) -> Result<()> {
                 lease::FILE,
                 lease::HEARTBEAT,
                 consts::SOURCES_RECORD,
-                SNAPSHOT_SOURCES,
+                consts::SNAPSHOT_SOURCES,
                 consts::IOS_BUILD_RETENTION_MARKER,
                 Snapshot::MARKER,
                 Snapshot::RESTORING,
@@ -1060,7 +1060,7 @@ mod tests {
             pending.is_file(),
             "only a complete restore can commit archive stamps"
         );
-        assert!(!target.path().join(SNAPSHOT_SOURCES).exists());
+        assert!(!target.path().join(consts::SNAPSHOT_SOURCES).exists());
     }
 
     #[test]
@@ -1447,7 +1447,7 @@ mod tests {
             lease::FILE,
             lease::HEARTBEAT,
             consts::SOURCES_RECORD,
-            SNAPSHOT_SOURCES,
+            consts::SNAPSHOT_SOURCES,
             consts::IOS_BUILD_RETENTION_MARKER,
             Snapshot::MARKER,
             Snapshot::RESTORING,

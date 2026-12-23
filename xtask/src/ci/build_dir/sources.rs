@@ -16,9 +16,6 @@ use crate::{
     consts,
 };
 
-/// Publisher stamps committed after complete target restoration, never a live claim.
-pub(crate) const SNAPSHOT_SOURCES: &str = "snapshot-sources.tsv";
-
 /// The checkout's files by path, each named by its git blob id.
 type Contents = BTreeMap<String, String>;
 
@@ -55,7 +52,7 @@ pub(crate) fn claim(checkout: &Path, dir: &Path) -> Result<Claim> {
         "cannot claim an incomplete target restore"
     );
     let record = dir.join(consts::SOURCES_RECORD);
-    let provenance = dir.join(SNAPSHOT_SOURCES);
+    let provenance = dir.join(consts::SNAPSHOT_SOURCES);
     let recorded = if provenance.is_file() {
         let recorded = trusted(dir, &provenance)?;
         fs::remove_file(&provenance)?;
