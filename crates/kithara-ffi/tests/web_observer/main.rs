@@ -640,12 +640,12 @@ fn stretch_backend_event_preserves_kind_and_backend() {
         }) if (beats_per_minute - 128.5).abs() < f64::EPSILON
     ));
 
-    let sync_state = types::FfiSyncSnapshot {
+    let sync_state = FfiSyncSnapshot {
         requested: true,
         key_lock: Some(true),
-        tracks: vec![types::FfiTrackSync {
+        tracks: vec![FfiTrackSync {
             item: TrackId(MAX_SAFE_INTEGER),
-            status: types::FfiSyncStatus::WaitingForGrid,
+            status: FfiSyncStatus::WaitingForGrid,
             reason: Some("loading".to_owned()),
         }],
     };
