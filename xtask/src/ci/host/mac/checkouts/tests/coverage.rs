@@ -1,11 +1,12 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     time::{Duration, Instant, SystemTime},
 };
 
 use super::{
     api::{credential_owner_ok, encode_project},
-    layout::numeric_id,
+    layout::{PipelineSuite, SuiteProducers, numeric_id},
     state::{BridgeBody, DownstreamBody, JobBody, PipelineBody, ScopeBody, parse_time, qualify},
 };
 use crate::{ci::config::checkout_project_segments as project_segments, consts};
@@ -60,6 +61,10 @@ fn job(
         finished_at: finished.map(str::to_owned),
         pipeline: scope(pipeline_status),
     }
+}
+
+fn suite_producers(suite: PipelineSuite, ids: &[u64]) -> SuiteProducers {
+    BTreeMap::from([(suite, ids.iter().copied().collect())])
 }
 
 fn sample_jobs() -> Vec<JobBody> {
@@ -181,11 +186,197 @@ fn native_target_and_runner_temporary_directories_keep_producer_binding() {
         aged(Duration::from_secs(8 * 60 * 60)),
     )
     .unwrap();
-    assert_eq!(dirs, std::collections::BTreeSet::from([PRODUCER_ID]));
+    assert_eq!(
+        dirs,
+        suite_producers(PipelineSuite::IosTest, &[PRODUCER_ID])
+    );
     assert!(super::producers_match(&evidence.jobs, &dirs, false));
     let mut foreign = dirs.clone();
-    foreign.insert(11509417);
+    foreign
+        .get_mut(&PipelineSuite::IosTest)
+        .expect("ios suite")
+        .insert(11_509_417);
     assert!(!super::producers_match(&evidence.jobs, &foreign, false));
+}
+
+fn native_safari_flash_jobs() -> Vec<JobBody> {
+    vec![
+        job(
+            11,
+            "apple:test-build",
+            "success",
+            false,
+            Some(OLD),
+            "success",
+        ),
+        job(
+            12,
+            "apple:safari-build",
+            "success",
+            false,
+            Some(OLD),
+            "success",
+        ),
+        job(
+            13,
+            "apple:test-flash-off-build",
+            "success",
+            false,
+            Some(OLD),
+            "success",
+        ),
+        job(
+            14,
+            consts::IOS_TEST_PRODUCER_JOB,
+            "success",
+            false,
+            Some(OLD),
+            "success",
+        ),
+    ]
+}
+
+fn matched_multi_suite_dirs() -> SuiteProducers {
+    BTreeMap::from([
+        (PipelineSuite::AppleTest, BTreeSet::from([11])),
+        (PipelineSuite::AppleSafari, BTreeSet::from([12])),
+        (PipelineSuite::AppleTestFlashOff, BTreeSet::from([13])),
+        (PipelineSuite::IosTest, BTreeSet::from([14])),
+    ])
+}
+
+#[test]
+fn inspect_accepts_native_and_safari_producer_suites() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("group/kithara/2379059");
+    fs::create_dir_all(directory.join("apple-test").join("11")).unwrap();
+    fs::create_dir_all(directory.join("apple-safari").join("12")).unwrap();
+    fs::create_dir_all(directory.join("apple-test-flash-off").join("13")).unwrap();
+    fs::create_dir_all(directory.join(consts::IOS_TEST_SUITE_DIR).join("14")).unwrap();
+    let dirs = super::inspect(&directory, false).unwrap();
+    assert_eq!(dirs, matched_multi_suite_dirs());
+    let evidence = judge(
+        pipeline("success", Some(OLD), Some(OLD)),
+        native_safari_flash_jobs(),
+        Vec::new(),
+        aged(Duration::from_secs(8 * 60 * 60)),
+    )
+    .unwrap();
+    assert!(super::producers_match(&evidence.jobs, &dirs, false));
+}
+
+#[test]
+fn inspect_keeps_suite_identity_for_each_producer_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("group/kithara/2379059");
+    fs::create_dir_all(directory.join("apple-safari").join("11")).unwrap();
+    let dirs = super::inspect(&directory, false).unwrap();
+    assert_eq!(dirs, suite_producers(PipelineSuite::AppleSafari, &[11]));
+    let evidence = judge(
+        pipeline("success", Some(OLD), Some(OLD)),
+        vec![
+            job(
+                11,
+                "apple:test-build",
+                "success",
+                false,
+                Some(OLD),
+                "success",
+            ),
+            job(
+                12,
+                "apple:safari-build",
+                "success",
+                false,
+                Some(OLD),
+                "success",
+            ),
+        ],
+        Vec::new(),
+        aged(Duration::from_secs(8 * 60 * 60)),
+    )
+    .unwrap();
+    assert!(
+        !super::producers_match(&evidence.jobs, &dirs, false),
+        "apple-safari/11 must reject a native producer job"
+    );
+}
+
+#[test]
+fn producers_match_rejects_cross_suite_job_names() {
+    let evidence = judge(
+        pipeline("success", Some(OLD), Some(OLD)),
+        native_safari_flash_jobs(),
+        Vec::new(),
+        aged(Duration::from_secs(8 * 60 * 60)),
+    )
+    .unwrap();
+    for (suite, job) in [
+        (PipelineSuite::AppleSafari, 11),
+        (PipelineSuite::AppleTest, 12),
+        (PipelineSuite::AppleTestFlashOff, 14),
+        (PipelineSuite::IosTest, 13),
+    ] {
+        assert!(
+            !super::producers_match(&evidence.jobs, &suite_producers(suite, &[job]), false),
+            "{suite:?}/{job} must bind only to its suite producer"
+        );
+    }
+    for (suite, job) in [
+        (PipelineSuite::AppleTest, 11),
+        (PipelineSuite::AppleSafari, 12),
+        (PipelineSuite::AppleTestFlashOff, 13),
+        (PipelineSuite::IosTest, 14),
+    ] {
+        assert!(super::producers_match(
+            &evidence.jobs,
+            &suite_producers(suite, &[job]),
+            false
+        ));
+    }
+}
+
+#[test]
+fn inspect_rejects_one_producer_job_in_two_suites() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("group/kithara/2379059");
+    fs::create_dir_all(directory.join("apple-test").join("11")).unwrap();
+    fs::create_dir_all(directory.join("apple-safari").join("11")).unwrap();
+    let error = super::inspect(&directory, false).expect_err("shared job id");
+    assert!(
+        error
+            .to_string()
+            .contains("producer job 11 is present in more than one suite")
+    );
+}
+
+#[test]
+fn recovering_inspect_keeps_multi_suite_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("group/kithara/.retiring-2379059");
+    fs::create_dir_all(directory.join("apple-test").join("11")).unwrap();
+    fs::create_dir_all(directory.join("apple-safari").join("12")).unwrap();
+    fs::create_dir_all(directory.join("apple-test-flash-off").join("13")).unwrap();
+    fs::create_dir_all(directory.join(consts::IOS_TEST_SUITE_DIR).join("14")).unwrap();
+    let dirs = super::inspect(&directory, true).unwrap();
+    assert_eq!(dirs, matched_multi_suite_dirs());
+    let evidence = judge(
+        pipeline("success", Some(OLD), Some(OLD)),
+        native_safari_flash_jobs(),
+        Vec::new(),
+        aged(Duration::from_secs(8 * 60 * 60)),
+    )
+    .unwrap();
+    assert!(super::producers_match(&evidence.jobs, &dirs, true));
+    let mismatched = suite_producers(PipelineSuite::AppleSafari, &[11]);
+    assert!(!super::producers_match(&evidence.jobs, &mismatched, true));
+
+    let empty = root.path().join("group/kithara/.retiring-1");
+    fs::create_dir_all(&empty).unwrap();
+    let recovered = super::inspect(&empty, true).unwrap();
+    assert!(recovered.is_empty());
+    assert!(super::producers_match(&evidence.jobs, &recovered, true));
+    assert!(!super::producers_match(&evidence.jobs, &recovered, false));
 }
 
 #[test]
@@ -199,6 +390,50 @@ fn optional_manual_jobs_do_not_block_a_quiet_failed_pipeline() {
     .expect("optional manual jobs can remain on a terminal pipeline");
     assert_eq!(qualified.sha, SHA);
     assert!(qualified.jobs.contains_key(&PRODUCER_ID));
+}
+
+#[test]
+fn optional_safari_consumers_keep_only_the_receipt_window() {
+    let day = Duration::from_secs(24 * 60 * 60);
+    for (age, retained) in [
+        (day - Duration::from_secs(60), true),
+        (day + Duration::from_secs(60), false),
+    ] {
+        let result = qualify(
+            PROJECT,
+            PIPELINE,
+            pipeline("success", Some(OLD), Some(OLD)),
+            vec![
+                job(
+                    PRODUCER_ID,
+                    "apple:safari-build",
+                    "success",
+                    true,
+                    Some(OLD),
+                    "success",
+                ),
+                job(
+                    PRODUCER_ID + 1,
+                    "apple:safari",
+                    "manual",
+                    true,
+                    None,
+                    "success",
+                ),
+            ],
+            Vec::new(),
+            aged(age),
+            day,
+        );
+        if retained {
+            assert_eq!(result.err(), Some("young"));
+        } else {
+            assert!(
+                result.is_ok(),
+                "optional manual tests cannot retain a completed checkout forever"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1237,6 +1472,55 @@ mod api {
         assert!(project.join("2379059").exists());
     }
 
+    fn multi_suite_jobs(pipeline: u64, status: &str) -> String {
+        serde_json::json!([
+            job_json(11, "apple:test-build", status, false, pipeline, status),
+            job_json(12, "apple:safari-build", status, false, pipeline, status),
+            job_json(
+                13,
+                "apple:test-flash-off-build",
+                status,
+                false,
+                pipeline,
+                status
+            ),
+            job_json(14, "apple:ios-test-build", status, false, pipeline, status),
+        ])
+        .to_string()
+    }
+
+    fn multi_suite_gitlab(path: &str) -> (u16, String) {
+        if path.contains("/jobs") {
+            return authority(&multi_suite_jobs(2_379_059, "success"));
+        }
+        if path.contains("/bridges") {
+            return authority("[]");
+        }
+        if path.contains("/pipelines/2379059") {
+            return authority(&pipeline_json(2_379_059, "success", OLD));
+        }
+        standard(path)
+    }
+
+    #[test]
+    fn a_safari_directory_bound_to_a_native_producer_is_kept() {
+        let root = tempfile::tempdir().expect("temp");
+        let checkout = root
+            .path()
+            .join("workspaces/gitlab/group/project/2379059/apple-safari/11");
+        fs::create_dir_all(&checkout).expect("safari checkout");
+        let server = serve_at(multi_suite_gitlab, Some("Wed, 01 Jan 2020 06:00:00 GMT"));
+        let token = token_file(root.path(), TOKEN);
+        let config = configured(root.path(), &server.origin, &token, 60);
+        prune(&config, &process(root.path())).expect("cross-suite bind retains");
+        assert!(
+            paths(&server)
+                .iter()
+                .any(|path| path.contains("/pipelines/2379059"))
+        );
+        assert!(checkout.exists());
+    }
+
     #[test]
     fn a_held_pipeline_lease_is_not_removed() {
         let root = tempfile::tempdir().expect("temp");
@@ -1264,10 +1548,30 @@ mod api {
         path_job: &str,
         own_job: &str,
     ) -> Process {
+        checkout_job_in(
+            root,
+            build,
+            "apple-ios-test",
+            phase,
+            pipeline,
+            path_job,
+            own_job,
+        )
+    }
+
+    fn checkout_job_in(
+        root: &Path,
+        build: &Path,
+        suite: &str,
+        phase: &str,
+        pipeline: &str,
+        path_job: &str,
+        own_job: &str,
+    ) -> Process {
         let path = build
             .join("workspaces/gitlab/group/project")
             .join(pipeline)
-            .join("apple-ios-test")
+            .join(suite)
             .join(path_job);
         let builds = build.join("workspaces/gitlab");
         Process::recording(
@@ -1396,6 +1700,34 @@ mod api {
         );
     }
 
+    #[test]
+    fn hold_accepts_native_and_safari_producer_checkouts() {
+        for suite in ["apple-test", "apple-test-flash-off", "apple-safari"] {
+            let root = tempfile::tempdir().expect("temp");
+            let config = hold_config(root.path());
+            let process =
+                checkout_job_in(root.path(), root.path(), suite, "produce", "41", "7", "7");
+            let lease = hold_for_job(&config, &process)
+                .expect("producer")
+                .expect("lease");
+            drop(lease);
+
+            fs::create_dir_all(
+                root.path()
+                    .join("workspaces/gitlab/group/project/41")
+                    .join(suite)
+                    .join("7"),
+            )
+            .expect("suite");
+            let consumer =
+                checkout_job_in(root.path(), root.path(), suite, "consume", "41", "7", "8");
+            let lease = hold_for_job(&config, &consumer)
+                .expect("consumer")
+                .expect("lease");
+            drop(lease);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     mod lsof {
 
@@ -1408,12 +1740,23 @@ mod api {
             }
         }
 
-        use std::{fs, process::Child};
+        use std::{fs, path::Path, process::Child};
 
         use super::{
-            super::super::prune, OLD, TOKEN, authority, configured, pipeline_json, process, serve,
-            suite, token_file,
+            super::super::prune, OLD, TOKEN, authority, configured, multi_suite_gitlab,
+            pipeline_json, process, serve, suite, token_file,
         };
+
+        fn write_multi_suite(project: &Path, pipeline: &str) {
+            for (suite, job) in [
+                ("apple-test", "11"),
+                ("apple-safari", "12"),
+                ("apple-test-flash-off", "13"),
+                ("apple-ios-test", "14"),
+            ] {
+                fs::create_dir_all(project.join(pipeline).join(suite).join(job)).expect("suite");
+            }
+        }
 
         #[test]
         fn a_quiet_terminal_pipeline_is_removed_and_a_neighbor_stays() {
@@ -1449,6 +1792,46 @@ mod api {
             assert!(!project.join("2379059").exists());
             assert!(!project.join(".retiring-2379059").exists());
             assert!(project.join("50").exists());
+            assert!(project.exists());
+        }
+
+        #[test]
+        fn matching_multi_suite_checkouts_retire_together() {
+            let root = tempfile::tempdir().expect("temp");
+            let project = root.path().join("workspaces/gitlab/group/project");
+            write_multi_suite(&project, "2379059");
+            let server = serve(multi_suite_gitlab);
+            let token = token_file(root.path(), TOKEN);
+            let config = configured(root.path(), &server.origin, &token, 60);
+            prune(&config, &process(root.path())).expect("remove matching multi-suite checkout");
+            assert!(!project.join("2379059").exists());
+            assert!(!project.join(".retiring-2379059").exists());
+        }
+
+        #[test]
+        fn a_cross_suite_producer_keeps_the_pipeline_checkout() {
+            let root = tempfile::tempdir().expect("temp");
+            let checkout = root
+                .path()
+                .join("workspaces/gitlab/group/project/2379059/apple-safari/11");
+            fs::create_dir_all(&checkout).expect("safari checkout");
+            let server = serve(multi_suite_gitlab);
+            let token = token_file(root.path(), TOKEN);
+            let config = configured(root.path(), &server.origin, &token, 60);
+            prune(&config, &process(root.path())).expect("cross-suite bind retains");
+            assert!(checkout.exists());
+        }
+
+        #[test]
+        fn interrupted_multi_suite_retirement_keeps_suite_binding() {
+            let root = tempfile::tempdir().expect("temp");
+            let project = root.path().join("workspaces/gitlab/group/project");
+            write_multi_suite(&project, ".retiring-2379059");
+            let server = serve(multi_suite_gitlab);
+            let token = token_file(root.path(), TOKEN);
+            let config = configured(root.path(), &server.origin, &token, 60);
+            prune(&config, &process(root.path())).expect("finish multi-suite retirement");
+            assert!(!project.join(".retiring-2379059").exists());
             assert!(project.exists());
         }
 
@@ -1546,6 +1929,22 @@ fn a_published_handoff_keeps_retention_and_active_jobs_stay_protected() {
         super::checkout_retention(directory.path(), Instant::now() + Duration::from_secs(10))
             .unwrap();
     assert_eq!(retention, consts::IOS_BUILD_RETENTION);
+    for path in [
+        ".ci-artifacts/apple-test/receipt.json",
+        "apple-safari/7/.ci-artifacts/apple-safari/receipt.json",
+        "apple-test-flash-off/8/.ci-artifacts/apple-test-flash-off/receipt.json",
+    ] {
+        let handoff = tempfile::tempdir().unwrap();
+        let receipt = handoff.path().join(path);
+        fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+        fs::write(receipt, "{}").unwrap();
+        assert_eq!(
+            super::checkout_retention(handoff.path(), Instant::now() + Duration::from_secs(10))
+                .unwrap(),
+            Duration::from_secs(24 * 60 * 60),
+            "each suite receipt must retain its checkout independently"
+        );
+    }
     assert_eq!(
         qualify(
             PROJECT,

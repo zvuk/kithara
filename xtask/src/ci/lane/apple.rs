@@ -113,15 +113,8 @@ pub(crate) fn ios_test(
     device_name: &str,
 ) -> Result<()> {
     let phase = ios_phase(process)?;
-    let layer = if process.is_recording() {
-        None
-    } else {
-        phase
-            .target_snapshot_key()
-            .map(|key| super::declared::restore_target_layer(process, tools, key))
-            .transpose()?
-            .flatten()
-    };
+    // Producer checkouts include the job ID. Target snapshots key that path,
+    // so no later producer can restore one. Retained slots still serve retries.
     match phase {
         IosPhase::Whole => ios_simulator_tests(
             process,
@@ -134,11 +127,7 @@ pub(crate) fn ios_test(
         ),
         IosPhase::Produce => ios_produce(process, config, tools),
         IosPhase::Consume => ios_consume(process, config, tools, device_name),
-    }?;
-    if let Some(fingerprint) = layer {
-        super::declared::publish_target_layer(process, tools, &fingerprint)?;
     }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -310,15 +299,6 @@ enum IosPhase {
     Whole,
     Produce,
     Consume,
-}
-
-impl IosPhase {
-    fn target_snapshot_key(self) -> Option<&'static str> {
-        match self {
-            Self::Produce => Some("apple-ios-test-build"),
-            Self::Whole | Self::Consume => None,
-        }
-    }
 }
 
 fn ios_phase(process: &Process) -> Result<IosPhase> {
@@ -913,14 +893,48 @@ short-version = "1.0"
 deployment-target = "17.3"
 "#;
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn only_the_ios_producer_restores_and_publishes_a_target_layer() {
-        assert_eq!(
-            super::IosPhase::Produce.target_snapshot_key(),
-            Some("apple-ios-test-build")
+    fn ios_produce_reaches_preflight_without_a_snapshot_client() {
+        let _signals = signals();
+        let directory = tempfile::tempdir().unwrap();
+        let bin = directory.path().join("bin");
+        for tool in [
+            "cargo",
+            "just",
+            "kache",
+            "sccache",
+            "swift",
+            "xcodebuild",
+            "xcodegen",
+            "xcrun",
+        ] {
+            crate::testing::install_double(&bin, tool);
+        }
+        let process = Process::new(
+            directory.path(),
+            BTreeMap::from([
+                ("PATH".into(), bin.into_os_string()),
+                ("KITHARA_CI_PHASE".into(), "produce".into()),
+                (
+                    "KITHARA_TEST_STDOUT".into(),
+                    "Xcode 99.1\nBuild version fixture".into(),
+                ),
+                (
+                    "KITHARA_TEST_RULES".into(),
+                    "xcodebuild:-checkFirstLaunchStatus:*=69".into(),
+                ),
+            ]),
         );
-        assert_eq!(super::IosPhase::Consume.target_snapshot_key(), None);
-        assert_eq!(super::IosPhase::Whole.target_snapshot_key(), None);
+
+        let error = ios_test(&process, &fixture(), &ToolsConfig::default(), "unused").unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<kithara_devtools::verdict::ChildFailure>()
+                .unwrap()
+                .exit_code(),
+            69
+        );
     }
 
     #[test]

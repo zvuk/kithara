@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant, SystemTime},
@@ -99,6 +99,9 @@ impl Consumer {
             return Ok(None);
         }
         admit_clone_path(process)?;
+        if !ios_consumer_checkout(process) {
+            return Ok(None);
+        }
         let (slot, derived, alias) = handoff(process)?;
         let job = text(process, "CI_JOB_ID")?;
         ensure!(
@@ -196,6 +199,17 @@ fn text(process: &Process, name: &str) -> Result<String> {
         .and_then(|value| value.into_string().ok())
         .filter(|value| !value.is_empty())
         .with_context(|| format!("consumer needs {name}"))
+}
+
+fn ios_consumer_checkout(process: &Process) -> bool {
+    let Some(raw) = process.job_text("GIT_CLONE_PATH") else {
+        return true;
+    };
+    Path::new(&raw)
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some(consts::IOS_TEST_SUITE_DIR)
 }
 
 fn handoff(process: &Process) -> Result<(PathBuf, PathBuf, PathBuf)> {
@@ -592,6 +606,20 @@ mod tests {
         assert!(Consumer::read(&config, &outside).is_err());
         let local = Process::recording(root.path(), Recording::default());
         assert!(Consumer::read(&config, &local).unwrap().is_none());
+        for suite in ["apple-test", "apple-test-flash-off", "apple-safari"] {
+            let checkout = root
+                .path()
+                .join(format!("workspaces/gitlab/group/project/99/{suite}/28"));
+            fs::create_dir_all(&checkout).unwrap();
+            let native = Process::recording(
+                root.path(),
+                recording(root.path()).with_env("GIT_CLONE_PATH", checkout.to_str().unwrap()),
+            );
+            assert!(
+                Consumer::read(&config, &native).unwrap().is_none(),
+                "a native consume job must not take the iOS DerivedData handoff"
+            );
+        }
         fs::remove_file(consumer.slot.join("ios-measured/rust.tar.zst")).unwrap();
         assert!(
             consumer.hold().is_err(),

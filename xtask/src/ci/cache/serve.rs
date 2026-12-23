@@ -70,7 +70,10 @@ fn server(root: &Path) -> Command {
         )
         .env("RUSTFS_AUDIT_WEBHOOK_QUEUE_DIR_RECENCY", root.join("audit"))
         .env("RUSTFS_AUDIT_WEBHOOK_QUEUE_LIMIT_RECENCY", "20000")
-        .env("RUSTFS_OUTBOUND_ALLOW_ORIGINS", "http://127.0.0.1:9180");
+        .env("RUSTFS_OUTBOUND_ALLOW_ORIGINS", "http://127.0.0.1:9180")
+        // Shared CI disks stall listing walks at the store default of 5 s.
+        // The high-latency profile raises that stall budget to 60 s.
+        .env("RUSTFS_DRIVE_TIMEOUT_PROFILE", "high_latency");
     command
 }
 
@@ -184,6 +187,18 @@ mod tests {
             endpoint.origin().ascii_serialization()
         );
         assert_eq!(setting("RUSTFS_AUDIT_WEBHOOK_QUEUE_LIMIT_RECENCY"), "20000");
+    }
+
+    /// Listing walks on a busy shared disk exceed the store default stall.
+    /// The high-latency profile keeps a progressing walk from losing quorum.
+    #[test]
+    fn the_store_uses_the_high_latency_drive_timeout_profile() {
+        let command = server(Path::new("/"));
+        let environment = command.get_envs().collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            environment[OsStr::new("RUSTFS_DRIVE_TIMEOUT_PROFILE")],
+            Some(OsStr::new("high_latency"))
+        );
     }
 
     /// A store that says it is up, and stops cleanly when asked.

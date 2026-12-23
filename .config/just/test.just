@@ -108,7 +108,10 @@ ui:
         sed "s|@cache@|$fontconfig/cache|" "$PWD/.config/fontconfig-tests.conf" \
             > "$fontconfig/fonts.conf"
         export FONTCONFIG_FILE="$fontconfig/fonts.conf"
-        fc-cache -v
+        # Linux lanes set SOURCE_DATE_EPOCH=0 for reproducible native builds.
+        # fontconfig then rewrites system font caches. Read-only image
+        # directories make fc-cache exit 4. Drop the epoch for this fill.
+        env -u SOURCE_DATE_EPOCH fc-cache -v
     fi
     rm -rf "$dir/scenario"
     KITHARA_UI_SCENARIO_CAPTURE="$dir/scenario" just test run --lane=ui

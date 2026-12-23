@@ -159,6 +159,11 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     };
     let report = Capture::for_lane(lane, &target, &ctx.root, var)?;
     let mut vars = executor_vars(target.cargo_dir(), args.kind, trust, &pins);
+    if cfg!(target_os = "linux")
+        && let Target::Alias { alias, build } = &target
+    {
+        crate::ci::native_build::configure(&mut vars, build.path(), alias, var)?;
+    }
     if let Some(kache) = &kache {
         vars.extend(
             kache
@@ -677,6 +682,40 @@ label = "run"
             fs::canonicalize(temp.path().join("target")).unwrap(),
             fs::canonicalize(&own).unwrap(),
             "artifact paths under the checkout's target reach the lane's build"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_lane_stabilizes_native_inputs_before_running_its_steps() {
+        let temp = tempfile::tempdir().unwrap();
+        let builds = tempfile::tempdir().unwrap();
+        let seen = temp.path().join("native-env");
+        let record = format!(
+            r#"args = ["-c", "printf '%s\\n' \"$CFLAGS\" \"$CXXFLAGS\" \"$SOURCE_DATE_EPOCH\" > '{}'"]"#,
+            seen.display()
+        );
+        let (ctx, args) = lane_running(temp.path(), "sh", &record);
+        run_in(
+            &args,
+            &ctx,
+            &environment(&[
+                ("CI", "true"),
+                ("CARGO_TARGET_DIR", builds.path().to_str().unwrap()),
+                (consts::JOB_ROOM_BYTES_ENV, "0"),
+                (consts::JOB_ROOM_WAIT_ENV, "0"),
+                ("CFLAGS", "-g"),
+                ("CXXFLAGS", "-O2"),
+                ("SOURCE_DATE_EPOCH", "1735689600"),
+            ]),
+        )
+        .unwrap();
+        let alias = builds.path().join(consts::BUILD_ALIAS);
+        let slot = fs::read_link(&alias).unwrap();
+        let mapping = format!("-ffile-prefix-map={}={}", slot.display(), alias.display());
+        assert_eq!(
+            fs::read_to_string(seen).unwrap(),
+            format!("-g {mapping}\n-O2 {mapping}\n0\n")
         );
     }
 
