@@ -125,6 +125,7 @@ impl Fixture {
                 base: &self.base,
                 requested: "local",
                 kind: PipelineKind::Main,
+                execution_only: false,
                 base_renderer: None,
             },
             &paths.iter().map(|path| (*path).to_owned()).collect(),

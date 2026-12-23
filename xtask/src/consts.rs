@@ -275,10 +275,6 @@ pub(crate) const GRACE: Duration = Duration::from_secs(10);
 pub(crate) const STATUS_CONTEXT: &str = "kithara/gitlab-verification";
 pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 
-/// Clock lanes that a Ready pull request can narrow.
-pub(crate) const READY_CLOCK_LANES: &[&str] =
-    &["linux-test-real-clock", "linux-test-simulated-clock"];
-
 /// Shared type owners whose change reaches every product suite.
 pub(crate) const SHARED_OWNERS: &[&str] = &["kithara-stream", "kithara-signal"];
 

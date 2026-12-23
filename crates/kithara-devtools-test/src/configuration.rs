@@ -305,6 +305,47 @@ mod tests {
     }
 
     #[test]
+    fn execution_filter_keeps_the_build_and_intersects_the_caller_filter() {
+        let root = crate::testing::root();
+        let project = ProjectConfig::load(&root).unwrap();
+        let resolve = |args: &[&str]| {
+            Configuration::resolve(
+                &project,
+                &root,
+                &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+                BTreeMap::new(),
+                test_targets_for_platform,
+            )
+            .unwrap()
+        };
+        let full = resolve(&["--lane=tooling"]);
+        let selected = resolve(&[
+            "--lane=tooling",
+            "--execution-filter=package(=kithara-devtools-test)",
+            "-E",
+            "test(=one)",
+        ]);
+        assert_eq!(full.cargo_args, selected.cargo_args);
+        assert_eq!(full.lane.cargo, selected.lane.cargo);
+        let run = selected.command(None, &root).unwrap();
+        let args = run
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect::<Vec<_>>();
+        let filters = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-E")
+            .map(|pair| pair[1])
+            .collect::<Vec<_>>();
+        assert_eq!(filters.len(), 1);
+        assert!(
+            filters[0].contains("package(=kithara-devtools-test)")
+                && filters[0].contains("test(=one)")
+                && filters[0].contains('&')
+        );
+    }
+
+    #[test]
     fn graph_uses_cargo_options_without_nextest_runtime_flags() {
         let root = crate::testing::root();
         let project = ProjectConfig::load(&root).unwrap();

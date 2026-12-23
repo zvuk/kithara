@@ -133,6 +133,9 @@ pub(crate) struct CiGitlabSelection {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiLaneConfig {
+    /// Select affected test binaries and keep all Cargo targets.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) affected_tests: bool,
     pub(crate) gitlab: CiGitlabSelection,
     pub(crate) semantics: Option<CiCheckSemantics>,
     /// The shared cache the lane leases, named the way the runner tags are.

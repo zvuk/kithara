@@ -5493,6 +5493,7 @@ timeout_minutes = 60
 # The two clock lanes run one recipe and differ in the clock they ask for and
 # the directory they build in.
 [ext.ci.lanes.linux-test-simulated-clock]
+affected_tests = true
 target_snapshot = "linux-test-simulated-clock"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -5951,6 +5952,7 @@ timeout_minutes = 60
 # The rebuild check then asks cargo what the next job of this commit would build.
 # Its recipe is the simulated-clock lane's; see the note there.
 [ext.ci.lanes.linux-test-real-clock]
+affected_tests = true
 target_snapshot = "linux-test-real-clock"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }

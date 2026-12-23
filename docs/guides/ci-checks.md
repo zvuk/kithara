@@ -96,3 +96,26 @@ A local test result gives no evidence about queue time or runner speed.
 1. Wait for the active jobs to stop.
 1. Use the protected job to restore the last good host binary and its configuration.
 1. Before you accept new jobs, repeat the checks.
+
+## Ready test selection
+
+Set `affected_tests = true` in the lane table in `.config/xtask.toml`.
+Use this setting for nextest suites with the same arguments on main and Ready runs.
+The planner reads the original Cargo graph.
+The test harness applies the filter to test execution only.
+Compile-only steps keep all targets.
+
+GitLab supplies `KITHARA_MERGE_REQUEST_BASE_SHA` for merge requests.
+The bridge supplies `KITHARA_QUARANTINE_BASE_SHA` for imported pull requests.
+A fixed plan or an explicit filter takes precedence.
+A missing base or an uncertain graph keeps the full suite.
+
+## Build inputs
+
+Set suite arguments and job variables in the lane table.
+Set nextest profiles in `.config/nextest.toml`.
+The harness reads these settings at run time.
+The `ext.xtask.cache.extra_inputs` list specifies additional files for the xtask build key.
+A change to a build input can cause a cache miss.
+A change to a shared CI file can also select more jobs.
+Check job selection, build time and test time separately.

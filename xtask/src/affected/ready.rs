@@ -98,12 +98,23 @@ fn ready_clock_narrow(
     base: &str,
     paths: Option<&[String]>,
 ) -> Result<ReadyClockNarrow> {
-    if kind != PipelineKind::MergeRequest {
+    if std::env::var_os("KITHARA_AFFECTED").is_some_and(|mode| mode == "all") {
+        return Ok(ReadyClockNarrow::Full {
+            reason: "KITHARA_AFFECTED=all".to_owned(),
+        });
+    }
+    if !matches!(kind, PipelineKind::MergeRequest | PipelineKind::Quarantine) {
         return Ok(ReadyClockNarrow::Full {
             reason: format!("{} keeps a full clock-lane run", kind.name()),
         });
     }
-    if !consts::READY_CLOCK_LANES.contains(&lane) {
+    if !ci.lanes.get(lane).is_some_and(|config| {
+        config.affected_tests
+            && config
+                .steps
+                .iter()
+                .all(|step| step.args_in(kind.name()) == step.args_in("main"))
+    }) {
         return Ok(ReadyClockNarrow::Full {
             reason: format!("{lane} is outside Ready clock-lane narrowing"),
         });
@@ -147,6 +158,7 @@ fn ready_clock_narrow(
             base,
             requested: "merge-request",
             kind: PipelineKind::MergeRequest,
+            execution_only: true,
             base_renderer: None,
         },
         &paths.iter().cloned().collect::<BTreeSet<_>>(),
@@ -200,7 +212,7 @@ fn narrow_from_planned(
             .iter()
             .find(|entry| entry.configuration == *id)
             .with_context(|| format!("affected plan missed {id}"))?;
-        if !matches!(step.decision, Decision::Selected) {
+        if !matches!(step.decision, Decision::Selected) || step.filter != product.filter {
             return Ok(ReadyClockNarrow::Full {
                 reason: format!("{id} cannot share the product filterset ({})", step.reason),
             });

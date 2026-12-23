@@ -943,10 +943,7 @@ fn bridge_launchd(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
-    use crate::ci::config::fixture;
 
     /// A control job already running the old executable keeps it; the next
     /// one starts the new executable, never a half-written file.
@@ -977,9 +974,9 @@ mod tests {
     #[test]
     fn replace_binary_restores_the_previous_executable_when_publish_fails() {
         let directory = tempfile::tempdir().unwrap();
-        let mut config = fixture();
+        let mut config = crate::ci::config::fixture();
         config.host.host_root = directory.path().join("host");
-        let process = Process::new(directory.path(), BTreeMap::new());
+        let process = Process::new(directory.path(), std::collections::BTreeMap::new());
         let services = ServiceInstaller::new(&config, &process);
 
         let shared_binary = services.replaceable_binary();
@@ -1004,9 +1001,9 @@ mod tests {
     #[test]
     fn replace_binary_surfaces_rollback_error_when_restore_fails() {
         let directory = tempfile::tempdir().unwrap();
-        let mut config = fixture();
+        let mut config = crate::ci::config::fixture();
         config.host.host_root = directory.path().join("host");
-        let process = Process::new(directory.path(), BTreeMap::new());
+        let process = Process::new(directory.path(), std::collections::BTreeMap::new());
         let services = ServiceInstaller::new(&config, &process);
 
         let shared_binary = services.replaceable_binary();

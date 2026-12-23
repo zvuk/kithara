@@ -287,7 +287,10 @@ fn native_variables(
     if provider == Fleet::Gitlab {
         for check in plan.checks.values() {
             if !admitted.contains(check.id.as_str())
-                || !consts::READY_CLOCK_LANES.contains(&check.definition.as_str())
+                || !config
+                    .lanes
+                    .get(&check.definition)
+                    .is_some_and(|lane| lane.affected_tests)
             {
                 continue;
             }

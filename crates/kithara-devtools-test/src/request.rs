@@ -16,6 +16,8 @@ pub(super) struct TestRequest {
     /// passed-through `-E` is a union member, so it could widen a selection;
     /// this one only takes tests away.
     pub(super) narrow: Option<String>,
+    /// Keep the original Cargo targets for an execution filter.
+    pub(super) execution_only: bool,
     /// A configured platform the run is restricted to: only the tests
     /// declared for it, intersected with every other selection.
     pub(super) platform: Option<String>,
@@ -56,6 +58,7 @@ impl TestRequest {
             load: None,
             loom: None,
             narrow: None,
+            execution_only: false,
             platform: None,
             expected_tests: None,
             selection_output: None,
@@ -110,7 +113,7 @@ impl TestRequest {
                     request.lanes.push(value.clone());
                 }
                 "--narrow" => {
-                    request.narrow = Some(filterset(iter.next().map(String::as_str))?);
+                    request.set_filter(iter.next().map(String::as_str), false)?;
                 }
                 "--platform" => request.restrict_to(iter.next().map(String::as_str))?,
                 "--expected-tests" => {
@@ -152,7 +155,10 @@ impl TestRequest {
                     request.lanes.push(value.to_owned());
                 }
                 _ if arg.starts_with("--narrow=") => {
-                    request.narrow = Some(filterset(arg.strip_prefix("--narrow="))?);
+                    request.set_filter(arg.strip_prefix("--narrow="), false)?;
+                }
+                _ if arg.starts_with("--execution-filter=") => {
+                    request.set_filter(arg.strip_prefix("--execution-filter="), true)?;
                 }
                 _ if arg.starts_with("--platform=") => {
                     request.restrict_to(arg.strip_prefix("--platform="))?;
@@ -186,6 +192,23 @@ impl TestRequest {
             request.validate_expected_selection()?;
         }
         Ok(request)
+    }
+
+    fn set_filter(&mut self, value: Option<&str>, execution_only: bool) -> Result<()> {
+        if self.narrow.is_some() {
+            bail!("supply only one test filter with --narrow or --execution-filter");
+        }
+        let Some(filter) = value.filter(|value| !value.trim().is_empty()) else {
+            let flag = if execution_only {
+                "--execution-filter"
+            } else {
+                "--narrow"
+            };
+            bail!("{flag} needs a filterset");
+        };
+        self.narrow = Some(filter.to_owned());
+        self.execution_only = execution_only;
+        Ok(())
     }
 
     fn restrict_to(&mut self, value: Option<&str>) -> Result<()> {
@@ -243,13 +266,6 @@ fn archive_path(flag: &str, value: Option<&str>) -> Result<PathBuf> {
         .filter(|path| !path.trim().is_empty() && !path.starts_with('-'))
         .with_context(|| format!("{flag} needs a path"))?;
     Ok(PathBuf::from(path))
-}
-
-fn filterset(value: Option<&str>) -> Result<String> {
-    match value {
-        Some(filterset) if !filterset.trim().is_empty() => Ok(filterset.to_owned()),
-        _ => bail!("--narrow needs a filterset"),
-    }
 }
 
 fn parse_toggle(name: &str, value: &str) -> Result<bool> {

@@ -15,7 +15,6 @@ use crate::{
         run::PipelineKind,
     },
     config::CiProjectConfig,
-    consts,
 };
 
 #[derive(Serialize)]
@@ -279,15 +278,20 @@ fn ready_lane_narrow(
     let mut narrow = BTreeMap::new();
     if request.narrow.is_some()
         || request.full
-        || request.kind != PipelineKind::MergeRequest
+        || !matches!(
+            request.kind,
+            PipelineKind::MergeRequest | PipelineKind::Quarantine
+        )
         || request.changed_paths.is_none()
     {
         return narrow;
     }
-    for lane in consts::READY_CLOCK_LANES {
-        if !selected.contains(*lane) {
-            continue;
-        }
+    for lane in selected.iter().filter(|name| {
+        config
+            .lanes
+            .get(*name)
+            .is_some_and(|lane| lane.affected_tests)
+    }) {
         if let Some(filter) = ready_clock_filter(
             &catalog.root,
             &catalog.project,
@@ -297,7 +301,7 @@ fn ready_lane_narrow(
             &request.identity.base,
             request.changed_paths.as_deref(),
         ) {
-            narrow.insert((*lane).to_owned(), filter);
+            narrow.insert(lane.clone(), filter);
         }
     }
     narrow

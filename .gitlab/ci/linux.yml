@@ -408,14 +408,21 @@ linux:test-simulated-clock:
   timeout: 120 minutes
   script:
     - |
+      lane=linux-test-simulated-clock
       narrow="${KITHARA_NARROW_LINUX_TEST_SIMULATED_CLOCK:-${KITHARA_NARROW:-}}"
-      if [ -z "$narrow" ] && [ "${KITHARA_PIPELINE_KIND:-}" = "merge-request" ] && [ -n "${KITHARA_MERGE_REQUEST_BASE_SHA:-}" ]; then
-        narrow="$(just ci lanes --role gate --kind merge-request --fleet gitlab --print-narrow linux-test-simulated-clock --base "$KITHARA_MERGE_REQUEST_BASE_SHA")"
+    - &run-clock-suite |
+      base=""
+      case "${KITHARA_PIPELINE_KIND:-}" in
+        merge-request) base="${KITHARA_MERGE_REQUEST_BASE_SHA:-}" ;;
+        quarantine) base="${KITHARA_QUARANTINE_BASE_SHA:-}" ;;
+      esac
+      if [ -z "$narrow" ] && [ -z "${KITHARA_PLAN_GENERATION:-}" ] && [ -n "$base" ]; then
+        narrow="$(just ci lanes --role gate --kind "$KITHARA_PIPELINE_KIND" --fleet gitlab --print-narrow "$lane" --base "$base")"
       fi
       if [ -n "$narrow" ]; then
-        just ci lane linux-test-simulated-clock --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow"
+        just ci lane "$lane" --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow"
       else
-        just ci lane linux-test-simulated-clock --kind "$KITHARA_PIPELINE_KIND"
+        just ci lane "$lane" --kind "$KITHARA_PIPELINE_KIND"
       fi
   artifacts:
     when: always
@@ -647,15 +654,9 @@ linux:test-real-clock:
   timeout: 120 minutes
   script:
     - |
+      lane=linux-test-real-clock
       narrow="${KITHARA_NARROW_LINUX_TEST_REAL_CLOCK:-${KITHARA_NARROW:-}}"
-      if [ -z "$narrow" ] && [ "${KITHARA_PIPELINE_KIND:-}" = "merge-request" ] && [ -n "${KITHARA_MERGE_REQUEST_BASE_SHA:-}" ]; then
-        narrow="$(just ci lanes --role gate --kind merge-request --fleet gitlab --print-narrow linux-test-real-clock --base "$KITHARA_MERGE_REQUEST_BASE_SHA")"
-      fi
-      if [ -n "$narrow" ]; then
-        just ci lane linux-test-real-clock --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow"
-      else
-        just ci lane linux-test-real-clock --kind "$KITHARA_PIPELINE_KIND"
-      fi
+    - *run-clock-suite
   artifacts:
     when: always
     expire_in: 30 days

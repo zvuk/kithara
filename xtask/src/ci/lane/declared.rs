@@ -49,6 +49,8 @@ pub(crate) fn run(
         prebuilt::require(process, name)?;
     }
     let share = share_flag(lane, kind);
+    let execution_only = lane.affected_tests
+        && matches!(kind, PipelineKind::MergeRequest | PipelineKind::Quarantine);
     let kind = kind_name(kind);
     admit(lane, &kind, narrow)?;
     if !lane.os.is_empty() {
@@ -113,21 +115,15 @@ pub(crate) fn run(
             .iter()
             .map(|arg| resolve(arg, process, &reviewed))
             .collect::<Result<Vec<_>>>()?;
-        if let Some(request) = step.suite_request(lane, declared) {
-            let at = declared.len() - request.len();
-            if let Some(filterset) = narrow
-                && step.suite_execution_request(lane, declared).is_some()
-            {
-                args.insert(at, format!("--narrow={filterset}"));
-            }
-            if let Some(flag) = share {
-                args.insert(at, flag.to_owned());
-            }
-        } else if let Some(filterset) = narrow
-            && step.miri_request(lane, declared).is_some()
-        {
-            args.extend(["-E".to_owned(), filterset.to_owned()]);
-        }
+        select_tests(
+            &mut args,
+            lane,
+            step,
+            declared,
+            narrow,
+            share,
+            execution_only,
+        );
         let vars = step_vars(step, process, &reviewed)?;
         let mut command = if native_prebuilt::splits(name) && phase != prebuilt::Phase::Whole {
             match native_prebuilt::step(process, name, phase, &args, nextest_bin.as_deref())? {
@@ -240,6 +236,39 @@ pub(crate) fn runs_anything(
         }
     }
     Ok(false)
+}
+
+fn select_tests(
+    args: &mut Vec<String>,
+    lane: &CiLaneConfig,
+    step: &CiLaneStep,
+    declared: &[String],
+    narrow: Option<&str>,
+    share: Option<&str>,
+    execution_only: bool,
+) {
+    if let Some(request) = step.suite_request(lane, declared) {
+        let at = declared.len() - request.len();
+        if let Some(filterset) = narrow
+            && step.suite_execution_request(lane, declared).is_some()
+        {
+            if execution_only {
+                args.insert(at, format!("--execution-filter={filterset}"));
+                if share.is_none() {
+                    args.insert(at, "--no-tests=fail".to_owned());
+                }
+            } else {
+                args.insert(at, format!("--narrow={filterset}"));
+            }
+        }
+        if let Some(flag) = share {
+            args.insert(at, flag.to_owned());
+        }
+    } else if let Some(filterset) = narrow
+        && step.miri_request(lane, declared).is_some()
+    {
+        args.extend(["-E".to_owned(), filterset.to_owned()]);
+    }
 }
 
 /// Draft scope fraction for the lane's suites. Runs that scope in a draft,
