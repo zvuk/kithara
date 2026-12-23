@@ -2278,15 +2278,24 @@ fn is_position_poll_script(script: &str) -> bool {
 }
 
 fn position_polling_started(fake: &FakeWebDriver) -> bool {
-    fake.scripts.lock().iter().any(|script| is_position_poll_script(script))
+    fake.scripts
+        .lock()
+        .iter()
+        .any(|script| is_position_poll_script(script))
 }
 
 fn failure_snapshot_count(fake: &FakeWebDriver) -> usize {
     let scripts = fake.scripts.lock();
-    let Some(poll_at) = scripts.iter().position(|script| is_position_poll_script(script)) else {
+    let Some(poll_at) = scripts
+        .iter()
+        .position(|script| is_position_poll_script(script))
+    else {
         return 0;
     };
-    scripts[poll_at + 1..].iter().filter(|script| is_snapshot_script(script)).count()
+    scripts[poll_at + 1..]
+        .iter()
+        .filter(|script| is_snapshot_script(script))
+        .count()
 }
 
 fn fake_script_value(driver: &FakeWebDriver, script: &str, payload: &Value) -> Value {
@@ -2411,10 +2420,12 @@ fn fake_stalls(driver: &FakeWebDriver, method: &Method, path: &str, script: &str
         FakeStall::Screenshot => path.ends_with("/screenshot"),
         FakeStall::Delete => *method == Method::DELETE && path.starts_with("/session/"),
         FakeStall::Diagnostics => {
-            execute && (is_diagnostic_script(script)
-                || (driver.drm.is_some() && is_snapshot_script(script)
-                    && position_polling_started(driver)))
-        },
+            execute
+                && (is_diagnostic_script(script)
+                    || (driver.drm.is_some()
+                        && is_snapshot_script(script)
+                        && position_polling_started(driver)))
+        }
         FakeStall::All => {
             execute
                 || path.ends_with("/screenshot")
@@ -2664,7 +2675,11 @@ async fn selenium_drm_failure_bounds_stalled_diagnostics(
     #[case] budget_secs: u64,
     #[case] scenario_budget_secs: u64,
 ) {
-    let drm = if failed_seek { FakeDrm::failed_seek() } else { FakeDrm::new(false) };
+    let drm = if failed_seek {
+        FakeDrm::failed_seek()
+    } else {
+        FakeDrm::new(false)
+    };
     let fake = fake_driver(FakeStall::Diagnostics, Some(drm));
     let budget = Duration::from_secs(budget_secs);
     let origin = Instant::now();
@@ -2700,11 +2715,22 @@ async fn selenium_drm_failure_bounds_stalled_diagnostics(
         message.contains("teardown browser logs"),
         "teardown owns the diagnostic report: {message}"
     );
-    assert!(position_polling_started(&fake), "position polling must arm the snapshot stall");
-    assert!(fake.scripts.lock().iter().any(|script| is_snapshot_script(script)),
-        "selection must still use functional snapshots");
-    assert_eq!(failure_snapshot_count(&fake), 0,
-        "failure-only snapshots must not block teardown");
+    assert!(
+        position_polling_started(&fake),
+        "position polling must arm the snapshot stall"
+    );
+    assert!(
+        fake.scripts
+            .lock()
+            .iter()
+            .any(|script| is_snapshot_script(script)),
+        "selection must still use functional snapshots"
+    );
+    assert_eq!(
+        failure_snapshot_count(&fake),
+        0,
+        "failure-only snapshots must not block teardown"
+    );
     assert_eq!(
         diagnostic_script_count(&fake),
         1,
