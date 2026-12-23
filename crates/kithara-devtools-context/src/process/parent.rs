@@ -11,7 +11,7 @@ use nix::{
     unistd::{Pid, getppid},
 };
 
-use super::{Cancel, process::supervise_controlled};
+use super::{Cancel, owned::supervise_controlled};
 
 /// Supervise a command while its parent remains alive.
 ///

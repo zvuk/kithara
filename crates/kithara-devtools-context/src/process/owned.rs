@@ -75,6 +75,9 @@ mod platform {
 
     /// Asks the owned group to stop, and kills it if its leader is still running
     /// once `grace` is up.
+    ///
+    /// # Errors
+    /// Returns an error if the group cannot be signaled, waited on, or reaped.
     pub fn terminate(child: &mut Child, grace: Duration) -> Result<ExitStatus> {
         let pid = i32::try_from(child.id()).context("child process group id")?;
         match killpg(Pid::from_raw(pid), Signal::SIGTERM) {
@@ -119,6 +122,9 @@ mod platform {
     }
 
     /// Windows has no request to stop a process tree, only the kill.
+    ///
+    /// # Errors
+    /// Returns an error if the owned tree cannot be stopped or reaped.
     pub fn terminate(child: &mut Child, _grace: Duration) -> Result<ExitStatus> {
         super::stop(child, "terminated command")
     }
@@ -148,11 +154,20 @@ mod exit_probe {
     }
 }
 
+/// Starts `command` in its own process group.
+///
+/// # Errors
+/// Returns an error if the command cannot start.
 pub fn spawn(command: &mut Command) -> Result<Child> {
     isolate(command);
     command.spawn().context("spawning owned command")
 }
 
+/// Kills the owned group of `child` and reaps it.
+///
+/// # Errors
+/// Returns an error if the group cannot be killed.
+/// Returns an error if `child` outlives the stop grace.
 pub fn stop(child: &mut Child, what: &str) -> Result<ExitStatus> {
     platform::kill_owned(child).with_context(|| format!("stopping {what}"))?;
     reap(child, consts::GRACE, what)?.with_context(|| {
@@ -163,6 +178,10 @@ pub fn stop(child: &mut Child, what: &str) -> Result<ExitStatus> {
     })
 }
 
+/// Checks whether `cancel` has a pending signal.
+///
+/// # Errors
+/// Returns an error if `cancel` recorded a signal.
 pub fn check(cancel: Option<&Cancel>) -> Result<()> {
     if let Some(signal) = cancel.and_then(Cancel::signal) {
         bail!("run cancelled by signal {signal}");
@@ -171,6 +190,10 @@ pub fn check(cancel: Option<&Cancel>) -> Result<()> {
 }
 
 /// A deadline is required for control commands, while builds end on cancellation.
+///
+/// # Errors
+/// Returns an error if the command is cancelled or exceeds `timeout`.
+/// Returns an error if the command cannot be waited on or stopped.
 pub fn supervise(
     child: &mut Child,
     cancel: Option<&Cancel>,
@@ -179,12 +202,21 @@ pub fn supervise(
     supervise_observed(child, cancel, timeout, || Ok(()))
 }
 
-pub fn supervise_observed(
+/// Supervises `child` and runs `observe` while it lives.
+///
+/// # Errors
+/// Returns an error if `observe` fails, the command is cancelled, or it exceeds
+/// `timeout`.
+/// Returns an error if the command cannot be waited on or stopped.
+pub fn supervise_observed<O>(
     child: &mut Child,
     cancel: Option<&Cancel>,
     timeout: Option<Duration>,
-    observe: impl FnMut() -> Result<()>,
-) -> Result<ExitStatus> {
+    observe: O,
+) -> Result<ExitStatus>
+where
+    O: FnMut() -> Result<()>,
+{
     let outcome = supervise_controlled(child, cancel, timeout, observe, |child| {
         stop(child, "cancelled or timed-out command")
     })?;
@@ -260,6 +292,11 @@ pub(super) fn supervise_controlled(
 }
 
 /// Limit stdout while the owned command runs; diagnostic stderr is discarded.
+///
+/// # Errors
+/// Returns an error if the command cannot start, exceeds `timeout`, or writes
+/// more than `limit` bytes.
+/// Returns an error if stdout cannot be read.
 pub fn bounded_output(command: &mut Command, timeout: Duration, limit: usize) -> Result<Output> {
     let bound = u64::try_from(limit)?
         .checked_add(1)
@@ -304,17 +341,26 @@ pub fn bounded_output(command: &mut Command, timeout: Duration, limit: usize) ->
     })
 }
 
+/// Starts `command` and waits until it exits or `cancel` fires.
+///
+/// # Errors
+/// Returns an error if the command cannot start or is cancelled.
+/// Returns an error if the command cannot be waited on or stopped.
 pub fn run(command: &mut Command, cancel: Option<&Cancel>) -> Result<ExitStatus> {
     check(cancel)?;
     supervise(&mut spawn(command)?, cancel, None)
 }
 
 /// Drain both pipes while the command runs, so a full pipe cannot prevent exit.
-pub fn output(
-    command: &mut Command,
-    cancel: Option<&Cancel>,
-    timeout: impl Into<Option<Duration>>,
-) -> Result<Output> {
+///
+/// # Errors
+/// Returns an error if the command cannot start, is cancelled, or exceeds
+/// `timeout`.
+/// Returns an error if stdout or stderr cannot be drained.
+pub fn output<T>(command: &mut Command, cancel: Option<&Cancel>, timeout: T) -> Result<Output>
+where
+    T: Into<Option<Duration>>,
+{
     check(cancel)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(command)?;
@@ -369,10 +415,19 @@ pub struct Cancel {
 }
 
 impl Cancel {
+    /// Installs handlers for interrupt and terminate signals.
+    ///
+    /// # Errors
+    /// Returns an error if a signal handler cannot be installed.
     pub fn install() -> Result<Self> {
         Self::install_signals(&[SIGINT, SIGTERM])
     }
 
+    /// Installs handlers for `signals`.
+    ///
+    /// # Errors
+    /// Returns an error if a signal number is out of range.
+    /// Returns an error if a handler cannot be installed.
     pub fn install_signals(signals: &[c_int]) -> Result<Self> {
         let mut cancel = Self {
             pending: Arc::new(AtomicUsize::new(0)),
@@ -384,6 +439,7 @@ impl Cancel {
         Ok(cancel)
     }
 
+    #[must_use]
     pub fn signal(&self) -> Option<usize> {
         let signal = self.pending.load(Ordering::SeqCst);
         (signal != 0).then_some(signal)

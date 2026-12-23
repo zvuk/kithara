@@ -26,10 +26,8 @@ pub struct Step {
     pub relative_dir: String,
 }
 
-#[derive(Debug, Default, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
+#[derive(Debug, Default)]
 pub struct Recording {
-    #[field(get, vis = "pub")]
     steps: Vec<Step>,
     /// What `capture` answers, by the command prefix it names. A lane checking
     /// a tool version against a pin needs a reply. One tool asked two
@@ -41,6 +39,13 @@ pub struct Recording {
 }
 
 impl Recording {
+    /// Captured lane steps, in request order.
+    #[must_use]
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    #[must_use]
     pub fn with_reply(mut self, prefix: &[&str], reply: &str) -> Self {
         self.replies.push((
             prefix.iter().map(|part| (*part).to_owned()).collect(),
@@ -49,6 +54,7 @@ impl Recording {
         self
     }
 
+    #[must_use]
     pub fn with_env(mut self, name: &str, value: &str) -> Self {
         self.env.insert(OsString::from(name), OsString::from(value));
         self
@@ -102,6 +108,7 @@ pub struct Process {
 }
 
 impl Process {
+    #[must_use]
     pub fn new(root: &FsPath, vars: BTreeMap<OsString, OsString>) -> Self {
         Self {
             root: root.to_path_buf(),
@@ -114,6 +121,7 @@ impl Process {
     /// A process that captures what a lane asks for instead of running it.
     /// Requirement checks answer yes: the point is the shape of the work, and a
     /// machine that lacks the executor's toolchain still has to record it.
+    #[must_use]
     pub fn recording(root: &FsPath, mut recording: Recording) -> Self {
         let vars = std::mem::take(&mut recording.env);
         Self {
@@ -183,7 +191,7 @@ impl Process {
         )
     }
 
-    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+    pub fn command<P: AsRef<OsStr>>(&self, program: P) -> Command {
         self.command_in(program, "")
     }
 
@@ -242,7 +250,7 @@ impl Process {
     /// A command that runs inside a subdirectory of the checkout. Build tools
     /// such as Gradle walk up from the working directory to find project
     /// files. They need the directory that owns them, not the workspace root.
-    pub fn command_in(&self, program: impl AsRef<OsStr>, relative: &str) -> Command {
+    pub fn command_in<P: AsRef<OsStr>>(&self, program: P, relative: &str) -> Command {
         let mut command = Command::new(program);
         command
             .current_dir(self.root.join(relative))
@@ -250,12 +258,20 @@ impl Process {
         command
     }
 
+    /// Runs `program` with `args` in this process checkout.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start or exits with a failure.
     pub fn run(&self, program: &str, args: &[&str], label: &str) -> Result<()> {
         let mut command = self.command(program);
         command.args(args);
         self.run_command(&mut command, label)
     }
 
+    /// Runs `command` and treats a non-zero status as a failure.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start or exits with a failure.
     pub fn run_command(&self, command: &mut Command, label: &str) -> Result<()> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(());
@@ -278,6 +294,10 @@ impl Process {
     /// wrote, for a step whose verdict is read from its output. A file, not a
     /// pipe: a server the command leaves running would hold a pipe open, and
     /// reading it would never end. A failure carries the output's last lines.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript file cannot be created or read.
+    /// Returns an error if the command cannot start or exits with a failure.
     pub fn transcript(&self, command: &mut Command, label: &str) -> Result<String> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(String::new());
@@ -392,12 +412,22 @@ impl Process {
         }
     }
 
+    /// Runs `program` with `args` and returns its trimmed standard output.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start, exits with a failure, or
+    /// writes non-`UTF-8` standard output.
     pub fn capture(&self, program: &str, args: &[&str], label: &str) -> Result<String> {
         let mut command = self.command(program);
         command.args(args);
         self.capture_command(&mut command, label)
     }
 
+    /// Runs `command` and returns its trimmed standard output.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start, exits with a failure, or
+    /// writes non-`UTF-8` standard output.
     pub fn capture_command(&self, command: &mut Command, label: &str) -> Result<String> {
         if self.is_recording() {
             let program = command.get_program().to_string_lossy();
@@ -419,6 +449,12 @@ impl Process {
     ///
     /// The deadline covers a cache tool's statistics report on a loaded runner,
     /// where starting the tool alone can take several seconds.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start, exceeds its deadline, or
+    /// writes more than `limit` bytes.
+    /// Returns an error if the command exits with a failure or writes non-`UTF-8`
+    /// standard output.
     pub fn capture_bounded(
         &self,
         program: &str,
@@ -434,6 +470,13 @@ impl Process {
         )
     }
 
+    /// Runs `command` with a deadline and output bound, then returns stdout.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start, exceeds `deadline`, or
+    /// writes more than `limit` bytes.
+    /// Returns an error if the command exits with a failure or writes non-`UTF-8`
+    /// standard output.
     pub fn capture_bounded_command(
         &self,
         command: &mut Command,
@@ -464,6 +507,9 @@ impl Process {
     /// The platform a lane refuses to run anywhere but on. Recorded rather than
     /// enforced while recording: the shape of a macOS lane is worth capturing
     /// from a Linux runner too.
+    ///
+    /// # Errors
+    /// Returns an error if the current platform is not in `expected`.
     pub fn require_os<S: AsRef<str>>(&self, expected: &[S], label: &str) -> Result<()> {
         let expected: Vec<String> = expected.iter().map(|os| os.as_ref().to_owned()).collect();
         if self.record(Step::requirement(label, "os", &expected)) {
@@ -475,6 +521,9 @@ impl Process {
     /// What a predecessor job has to have left behind. It is recorded, not
     /// checked while recording, just like the platform. Whether this checkout
     /// holds the file says nothing about the lane.
+    ///
+    /// # Errors
+    /// Returns an error if a required path is missing from the checkout.
     pub fn require_left_behind(&self, paths: &[String], by: &str) -> Result<()> {
         if self.record(Step::requirement(by, "left behind", paths)) {
             return Ok(());
@@ -491,6 +540,9 @@ impl Process {
     /// Start a long-running child the lane owns for its duration. It is
     /// recorded rather than spawned while recording. Binding a port is a side
     /// effect, and build state is not part of the lane request.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start.
     pub fn spawn(&self, command: &mut Command, label: &str) -> Result<Option<Child>> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(None);
@@ -510,13 +562,21 @@ impl Process {
     /// Reach a state, accepting only a caller-classified refusal that proves
     /// the state already holds. Recorded rather than reached while recording:
     /// the state is this machine's, and the lane is what the snapshot pins.
-    pub fn ensure(
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start.
+    /// Returns an error if the command fails and `already_satisfied` rejects
+    /// that output.
+    pub fn ensure<F>(
         &self,
         program: &str,
         args: &[&str],
         label: &str,
-        already_satisfied: impl FnOnce(&Output) -> bool,
-    ) -> Result<()> {
+        already_satisfied: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(&Output) -> bool,
+    {
         let mut command = self.command(program);
         command.args(args);
         if self.record(Step::of(&command, label, &self.root)) {
@@ -536,6 +596,10 @@ impl Process {
         output_text(output, label).map(drop)
     }
 
+    /// Checks that every name in `tools` is on this process search path.
+    ///
+    /// # Errors
+    /// Returns an error if a required command is missing.
     pub fn require_tools(&self, tools: &[&str]) -> Result<()> {
         let owned: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
         if self.record(Step::requirement("required tools", "tools", &owned)) {
@@ -549,6 +613,10 @@ impl Process {
         Ok(())
     }
 
+    /// Resolves `program` to an executable path on this process search path.
+    ///
+    /// # Errors
+    /// Returns an error if `program` is missing.
     pub fn resolve_program(&self, program: &str) -> Result<PathBuf> {
         self.find_executable(program)
             .with_context(|| format!("required CI command is missing: {program}"))
@@ -614,6 +682,10 @@ impl Step {
     }
 }
 
+/// Checks that the current platform is in `expected`.
+///
+/// # Errors
+/// Returns an error if the current platform is not in `expected`.
 pub fn require_os(expected: &[String], label: &str) -> Result<()> {
     if !expected.iter().any(|os| os == env::consts::OS) {
         bail!(
@@ -672,6 +744,9 @@ fn output_text(output: Output, label: &str) -> Result<String> {
 /// The borrowed text of a path a host or bridge command takes as a text-only
 /// argument. One strict conversion keeps the value as one argument. On
 /// failure, the error names the path that cannot be text.
+///
+/// # Errors
+/// Returns an error if `path` is not `UTF-8`.
 pub fn path_text(path: &FsPath) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("path is not UTF-8: {}", path.display()))

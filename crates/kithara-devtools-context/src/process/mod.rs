@@ -3,11 +3,11 @@
 mod consts;
 #[cfg(target_os = "macos")]
 mod macos;
-mod process;
+mod owned;
 #[cfg(all(test, unix))]
 mod tests;
 
-pub use process::{
+pub use owned::{
     Cancel, ProcessOutcome, bounded_output, check, isolate, output, run, spawn, stop, supervise,
     supervise_observed, terminate, wait,
 };

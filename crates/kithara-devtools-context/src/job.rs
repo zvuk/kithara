@@ -4,6 +4,11 @@ use anyhow::{Context, Result, bail, ensure};
 use url::Url;
 
 /// The credential-free Git repository named by the current CI job.
+///
+/// # Errors
+/// Returns an error if GitHub source variables are incomplete.
+/// Returns an error if the repository URL is invalid or contains credentials,
+/// a query, or a fragment.
 pub fn source_repository(var: &dyn Fn(&str) -> Option<String>) -> Result<Option<Url>> {
     let value = if let Some(project) = var("CI_PROJECT_URL") {
         format!(
@@ -23,6 +28,11 @@ pub fn source_repository(var: &dyn Fn(&str) -> Option<String>) -> Result<Option<
 }
 
 /// Git credentials stay in the transport environment, outside manifests and evidence.
+///
+/// # Errors
+/// Returns an error if `value` is not a URL.
+/// Returns an error if the URL contains a password, a non-SSH username, a
+/// query, or a fragment.
 pub fn repository_url(value: &str) -> Result<Url> {
     let url = Url::parse(value).context("invalid Git repository URL")?;
     ensure!(
@@ -36,6 +46,7 @@ pub fn repository_url(value: &str) -> Result<Url> {
 }
 
 /// Whether this process runs inside a GitLab CI job.
+#[must_use]
 pub fn is_gitlab() -> bool {
     gitlab_in(&|name| env::var(name).ok())
 }
@@ -45,6 +56,7 @@ pub fn gitlab_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
 }
 
 /// Whether this process runs inside a GitHub Actions job.
+#[must_use]
 pub fn is_github() -> bool {
     github_in(&|name| env::var(name).ok())
 }
@@ -59,6 +71,7 @@ pub fn github_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
 /// A variable the CI job left unset is named in its place as
 /// `<NAME unset>`. The name only serves a waiter's log, and a job never
 /// fails for its diagnostics.
+#[must_use]
 pub fn lock_holder() -> String {
     holder_in(&|name| env::var(name).ok())
 }

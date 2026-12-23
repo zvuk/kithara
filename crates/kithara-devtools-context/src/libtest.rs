@@ -23,6 +23,7 @@ pub struct Report {
     pub finished: bool,
 }
 
+#[must_use]
 pub fn parse(output: &str) -> Report {
     let mut report = Report::default();
     let mut section: Option<(String, String)> = None;

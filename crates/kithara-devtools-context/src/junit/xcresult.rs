@@ -10,6 +10,11 @@ use crate::runner::Process;
 /// Xcode writes no `JUnit` report of its own. Without this, the simulator lane
 /// carrying iOS regressions adds no tests to a merge request report. Reviewers
 /// would see a green job with no tests behind it.
+///
+/// # Errors
+/// Returns an error if the result bundle cannot be read or parsed.
+/// Returns an error if the report has no executed cases.
+/// Returns an error if the output file cannot be written.
 pub fn write_junit(process: &Process, program: &str, bundle: &Path, output: &Path) -> Result<()> {
     let path = bundle.to_string_lossy().into_owned();
     let json = process.capture(

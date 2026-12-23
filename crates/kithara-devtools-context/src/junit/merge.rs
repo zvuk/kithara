@@ -7,6 +7,10 @@ use anyhow::{Context, Result};
 use roxmltree::Document;
 
 /// Preserve each runner's suites in one CI report.
+///
+/// # Errors
+/// Returns an error if a source report cannot be read or parsed as `XML`.
+/// Returns an error if the combined report cannot be written.
 pub fn merge(files: &[PathBuf], report: &Path) -> Result<()> {
     let mut combined = String::from("<testsuites>\n");
     for file in files {
