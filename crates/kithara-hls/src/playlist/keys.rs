@@ -10,7 +10,7 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_download::{FetchCmd, PeerHandle};
 use kithara_drm::{DecryptContext, KeyProcessor, KeyProcessorRegistry, PreparedKeyRequest};
 use kithara_events::EventBus;
-use kithara_net::Headers;
+use kithara_net::{Headers, NetError};
 use kithara_platform::{sync::Arc, time::Instant};
 use url::Url;
 
@@ -98,15 +98,18 @@ where
     ) -> HlsResult<(Bytes, Option<u64>)> {
         tracing::info!(url = %RedactedUrl::new(url), "drm key: fetching from network");
         let started_at = Instant::now();
-        let resp = self.key_peer.execute(cmd).await.map_err(|e| {
+        let resp = self.key_peer.execute(cmd).await.map_err(|error| {
             tracing::warn!(
                 url = %RedactedUrl::new(url),
-                error = %RedactedNetError::new(&e),
+                error = %RedactedNetError::new(&error),
                 "drm key: network fetch failed"
             );
             publish_key_fetch_failed(&self.bus, url, KeyFailureStage::Network, "key fetch failed");
             publish_decryption_error(&self.bus, "key fetch failed");
-            HlsError::KeyProcessing("key fetch failed".to_string())
+            auth_status_refusal(&error).map_or_else(
+                || HlsError::KeyProcessing("key fetch failed".to_string()),
+                HlsError::Net,
+            )
         })?;
         let latency_ms = u64::try_from(started_at.elapsed().as_millis()).ok();
         let raw_key = resp.body.collect().await.map_err(|e| {
@@ -606,6 +609,22 @@ fn publish_key_fetch_failed(bus: &EventBus, url: &Url, stage: KeyFailureStage, d
     });
 }
 
+fn auth_status_refusal(error: &NetError) -> Option<NetError> {
+    match error.cause() {
+        NetError::Status {
+            status,
+            retry_after_secs,
+            ..
+        } if matches!(status.get(), 401 | 403) => Some(NetError::Status {
+            status: *status,
+            url: None,
+            body: None,
+            retry_after_secs: *retry_after_secs,
+        }),
+        _ => None,
+    }
+}
+
 fn key_host(url: &Url) -> Option<String> {
     url.host_str().map(ToString::to_string)
 }
@@ -644,10 +663,11 @@ mod tests {
         KeyRequestResolver, PreparedKeyRequest,
     };
     use kithara_events::EventBus;
+    use kithara_net::NetError;
     use kithara_platform::{
         CancelToken,
         sync::{Arc, Notify},
-        time::{Duration, timeout},
+        time::{Duration, Instant, timeout},
         tokio::{join, task::spawn as tokio_spawn},
     };
     use kithara_test_utils::{TestHttpServer, kithara};
@@ -751,6 +771,23 @@ mod tests {
         spawn_key_server_with_body(Bytes::from_static(consts::VALID_KEY))
             .await
             .0
+    }
+
+    async fn spawn_refusing_key_server(status: StatusCode, body: &'static str) -> TestHttpServer {
+        let app = Router::new().route("/key.bin", get(move || async move { (status, body) }));
+        TestHttpServer::new(app).await
+    }
+
+    fn registry_with_auth_header(host: &'static str, token: &'static str) -> KeyProcessorRegistry {
+        registry_for_factory(
+            host,
+            Arc::new(move || {
+                KeyRequest::new(
+                    HashMap::from([("X-Auth-Token".to_string(), token.to_string())]),
+                    Arc::new(Ok::<Bytes, DrmError>),
+                )
+            }),
+        )
     }
 
     async fn spawn_domain_key_server() -> (TestHttpServer, Url, Url) {
@@ -1021,6 +1058,121 @@ mod tests {
         assert_eq!(loopback_key.as_ref(), consts::VALID_KEY);
         assert_eq!(localhost_calls.load(Ordering::SeqCst), 1);
         assert_eq!(loopback_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[kithara::test(tokio)]
+    #[case::unauthorized(StatusCode::UNAUTHORIZED, 401)]
+    #[case::forbidden(StatusCode::FORBIDDEN, 403)]
+    async fn registered_key_auth_refusal_fails_immediately_without_secrets(
+        #[case] status: StatusCode,
+        #[case] code: u16,
+    ) {
+        const SECRET: &str = "hls-key-auth-secret-9911";
+        const USER: &str = "key-user";
+        let bus = EventBus::new(8);
+        let mut events = bus.subscribe();
+        let registry = registry_with_auth_header("127.0.0.1", SECRET);
+        let store = make_store(&bus, CancelToken::never(), Some(registry));
+        let server = spawn_refusing_key_server(status, SECRET).await;
+        let mut url = server.url("/key.bin");
+        url.set_username(USER).expect("username");
+        url.set_password(Some(SECRET)).expect("password");
+        url.set_query(Some(&format!("access_token={SECRET}")));
+
+        let started = Instant::now();
+        let err = timeout(Duration::from_secs(2), store.get_raw_key(&url, None))
+            .await
+            .expect("auth refusal must not hang")
+            .expect_err("auth refusal must fail the key fetch");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "auth refusal must fail immediately"
+        );
+        assert!(
+            matches!(
+                &err,
+                HlsError::Net(NetError::Status {
+                    status,
+                    url: None,
+                    body: None,
+                    ..
+                }) if status.get() == code
+            ),
+            "registered key fetch must keep a sanitized HTTP status, got {err:?}"
+        );
+
+        let events = collect_events(&mut events);
+        let display = err.to_string();
+        let debug = format!("{err:?}");
+        let rendered_events = format!("{events:?}");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                TestEvent::Drm(DrmEvent::KeyFetchFailed {
+                    stage: KeyFailureStage::Network,
+                    detail,
+                    ..
+                }) if detail == "key fetch failed"
+            )),
+            "network refusal must publish the key-fetch failure event, got {events:?}"
+        );
+        for rendered in [&display, &debug, &rendered_events] {
+            assert!(
+                !rendered.contains(SECRET),
+                "auth refusal must not expose the secret response body, query, or userinfo: {rendered}"
+            );
+            assert!(
+                !rendered.contains(USER),
+                "auth refusal must not expose URL userinfo: {rendered}"
+            );
+            assert!(
+                !rendered.contains("access_token"),
+                "auth refusal must not expose the secret query: {rendered}"
+            );
+        }
+    }
+
+    #[kithara::test(tokio)]
+    async fn registered_key_unrelated_status_keeps_key_processing() {
+        const SECRET: &str = "hls-key-auth-secret-9911";
+        const USER: &str = "key-user";
+        let bus = EventBus::new(8);
+        let mut events = bus.subscribe();
+        let registry = registry_with_auth_header("127.0.0.1", SECRET);
+        let store = make_store(&bus, CancelToken::never(), Some(registry));
+        let server = spawn_refusing_key_server(StatusCode::NOT_FOUND, SECRET).await;
+        let mut url = server.url("/key.bin");
+        url.set_username(USER).expect("username");
+        url.set_password(Some(SECRET)).expect("password");
+        url.set_query(Some(&format!("access_token={SECRET}")));
+
+        let err = timeout(Duration::from_secs(2), store.get_raw_key(&url, None))
+            .await
+            .expect("unrelated status must not hang")
+            .expect_err("unrelated status must fail the key fetch");
+        assert!(
+            matches!(&err, HlsError::KeyProcessing(detail) if detail == "key fetch failed"),
+            "unrelated key fetch errors must stay KeyProcessing, got {err:?}"
+        );
+
+        let events = collect_events(&mut events);
+        let display = err.to_string();
+        let debug = format!("{err:?}");
+        let rendered_events = format!("{events:?}");
+        for rendered in [&display, &debug, &rendered_events] {
+            assert!(
+                !rendered.contains(SECRET),
+                "unrelated key fetch must not expose the secret response body, query, or userinfo: {rendered}"
+            );
+            assert!(
+                !rendered.contains(USER),
+                "unrelated key fetch must not expose URL userinfo: {rendered}"
+            );
+            assert!(
+                !rendered.contains("access_token"),
+                "unrelated key fetch must not expose the secret query: {rendered}"
+            );
+        }
     }
 
     #[kithara::test(tokio)]
