@@ -46,12 +46,17 @@ pub struct MmapOptions {
 /// Mmap state machine.
 ///
 /// - `Active`: read-write mmap, used during streaming/writing.
-/// - `Pending`: owns an unmapped file and optional staging path until commit succeeds.
+/// - `Pending`: owns the unmapped file, staging path, and known length
+///   until commit succeeds.
 /// - `Committed`: read-only mmap, after commit (no writes allowed).
 /// - `Empty`: zero-length committed resource (no mmap needed).
 pub(super) enum MmapState {
     Active(MemoryMappedFile, Option<tempfile::TempPath>),
-    Pending(fs::File, Option<tempfile::TempPath>),
+    Pending {
+        file: fs::File,
+        temp: Option<tempfile::TempPath>,
+        len: u64,
+    },
     Committed(Arc<MemoryMappedFile>),
     Empty,
 }
@@ -61,7 +66,7 @@ impl MmapState {
         match self {
             Self::Active(m, _) => Some(m),
             Self::Committed(m) => Some(m.as_ref()),
-            Self::Empty | Self::Pending(..) => None,
+            Self::Empty | Self::Pending { .. } => None,
         }
     }
 
@@ -69,7 +74,7 @@ impl MmapState {
         match self {
             Self::Active(m, _) => m.len(),
             Self::Committed(m) => m.len(),
-            Self::Pending(file, _) => file.metadata().map_or(0, |m| m.len()),
+            Self::Pending { len, .. } => *len,
             Self::Empty => 0,
         }
     }
@@ -200,7 +205,7 @@ mod tests {
         /// Windows unmaps the driver before it replaces the canonical path, so a
         /// failed empty commit leaves the file pending.
         pub(super) fn empty_commit_failure_leaves(mmap: &MmapState) -> bool {
-            matches!(mmap, MmapState::Pending(..))
+            matches!(mmap, MmapState::Pending { .. })
         }
 
         /// Windows refuses to replace a file that a mapping holds, so the second
@@ -585,11 +590,22 @@ mod tests {
         assert_eq!(&bytes[..7], b"payload");
         let mut options = fs::File::options();
         let rw = options.read(true).write(true).open(&path).unwrap();
-        *driver.mmap.lock() = MmapState::Pending(fs::File::open(&path).unwrap(), None);
+        let ro = fs::File::open(&path).unwrap();
+        let ro_len = ro.metadata().unwrap().len();
+        *driver.mmap.lock() = MmapState::Pending {
+            file: ro,
+            temp: None,
+            len: ro_len,
+        };
         assert!(driver.commit(Some(5)).is_err());
         fs::rename(&path, dir.path().join("previous.dat")).unwrap();
         fs::write(&path, b"successor").unwrap();
-        *driver.mmap.lock() = MmapState::Pending(rw, None);
+        let rw_len = rw.metadata().unwrap().len();
+        *driver.mmap.lock() = MmapState::Pending {
+            file: rw,
+            temp: None,
+            len: rw_len,
+        };
         driver.commit(Some(5)).unwrap();
         assert_eq!(driver.committed_len(), Some(5));
         assert_eq!(fs::read(path).unwrap(), b"successor");
