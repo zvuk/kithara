@@ -1,9 +1,9 @@
 use std::sync::mpsc;
 
 use wgpu_vello::{
-    Backends, Buffer, BufferAsyncError, BufferDescriptor, BufferUsages, CommandEncoderDescriptor,
-    Device, Extent3d, Instance, InstanceDescriptor, MapMode, PollType, Queue, TexelCopyBufferInfo,
-    TexelCopyBufferLayout, Texture,
+    Backends, Buffer, BufferAsyncError, BufferDescriptor, BufferTransition, BufferUsages,
+    BufferUses, CommandEncoderDescriptor, Device, Extent3d, Instance, InstanceDescriptor, MapMode,
+    PollType, Queue, TexelCopyBufferInfo, TexelCopyBufferLayout, Texture,
 };
 
 /// Shared wgpu instance configuration for offscreen Vello rendering.
@@ -14,7 +14,7 @@ pub(crate) fn vello_instance() -> Instance {
     })
 }
 
-/// Copies a rendered texture back into `out` as tightly packed RGBA8.
+/// Copies a texture into `out` as packed RGBA8 with host-visible writes.
 ///
 /// wgpu starts every copied row on a 256-byte boundary, so the rows are
 /// unpadded on the way out. The caller owns the destination: a walk over a set
@@ -56,6 +56,13 @@ pub(crate) fn read_back(
             height,
             depth_or_array_layers: 1,
         },
+    );
+    encoder.transition_resources(
+        std::iter::once(BufferTransition {
+            buffer: &buffer,
+            state: BufferUses::MAP_READ,
+        }),
+        std::iter::empty(),
     );
     queue.submit([encoder.finish()]);
 

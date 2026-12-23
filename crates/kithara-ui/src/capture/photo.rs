@@ -21,13 +21,17 @@ use iced_wgpu::{
 use kithara_ui_capture::Geometry;
 use num_traits::cast::AsPrimitive;
 
-use crate::iced::fonts::{SANS, load_once};
+use crate::iced::{
+    fonts::{SANS, load_once},
+    screenshot::Readback,
+};
 
 /// Photographs a page through iced with no window and no display.
 ///
 /// Uses wgpu, not the software rasteriser, because windows draw with wgpu.
 /// Another engine would answer a different question than what the window shows.
 pub struct Photographer {
+    readback: Readback,
     renderer: iced::Renderer,
 }
 
@@ -53,8 +57,10 @@ impl Photographer {
         } else {
             TextureFormat::Rgba8Unorm
         };
+        let readback = Readback::new(&device, &queue, format);
         let engine = Engine::new(&adapter, device, queue, format, None, Shell::headless());
         Ok(Self {
+            readback,
             renderer: FallbackRenderer::Primary(WgpuRenderer::new(engine, SANS, Pixels(14.0))),
         })
     }
@@ -66,8 +72,7 @@ impl Photographer {
     /// between pages.
     ///
     /// # Errors
-    /// Fails when the renderer fell back to the software rasteriser, which
-    /// would answer a different question than the window does.
+    /// Fails for a software renderer or an incomplete GPU readback.
     pub fn shoot<Message>(
         &mut self,
         element: Element<'_, Message, Theme, iced::Renderer>,
@@ -99,9 +104,10 @@ impl Photographer {
         let FallbackRenderer::Primary(renderer) = &mut self.renderer else {
             return Err("the offscreen capture must rasterise through wgpu".to_owned());
         };
-        Ok(renderer.screenshot(
+        self.readback.screenshot(
+            renderer,
             &Viewport::with_physical_size(Size::new(frame.width, frame.height), scale),
             base.background_color,
-        ))
+        )
     }
 }

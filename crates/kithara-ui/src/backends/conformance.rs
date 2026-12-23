@@ -70,7 +70,10 @@ mod iced_parity {
             DrawList, DrawListBuilder, FillRule, LineCap, LineJoin, Paint, Path, Pen, Pt, Rect,
             Rgba, Stop, Stops, Verb, replay,
         },
-        iced::fonts::{SANS, load_once},
+        iced::{
+            fonts::{SANS, load_once},
+            screenshot::Readback,
+        },
     };
 
     /// The one fixture both backends are asked to paint.
@@ -306,7 +309,7 @@ mod iced_parity {
         rgba.as_chunks::<4>()
             .0
             .iter()
-            .all(|pixel| pixel[..3].iter().all(|channel| *channel == 0))
+            .all(|pixel| *pixel == [0, 0, 0, 255])
     }
 
     /// The green channel where the surface was asked about, or zero off-surface.
@@ -552,7 +555,36 @@ mod iced_parity {
         );
     }
 
-    fn headless_iced_engine() -> Engine {
+    #[kithara::test]
+    fn an_unwritten_readback_is_not_an_untouched_surface() {
+        assert!(!surface_is_untouched(&[0; 4]));
+        assert!(surface_is_untouched(&[0, 0, 0, 255]));
+    }
+
+    #[kithara::test(timeout(Long))]
+    fn iced_readback_returns_the_current_complete_frame() {
+        let empty = DrawListBuilder::default().finish();
+        let blank = through_iced(&empty);
+        let painted = through_iced(&ramped());
+        let cleared = through_iced(&empty);
+        let bytes = usize::from(consts::SURFACE.0) * usize::from(consts::SURFACE.1) * 4;
+        for pixels in [&blank, &painted, &cleared] {
+            assert_eq!(pixels.len(), bytes);
+            assert_eq!(&pixels[..4], &[0, 0, 0, 255]);
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+            );
+        }
+        assert!(surface_is_untouched(&blank));
+        assert!(ramp_runs_across(&painted));
+        assert_eq!(cleared, blank);
+    }
+
+    fn headless_iced_engine() -> (Engine, Readback) {
         let instance = wgpu_iced::Instance::new(&wgpu_iced::InstanceDescriptor {
             backends: wgpu_iced::Backends::PRIMARY,
             ..wgpu_iced::InstanceDescriptor::default()
@@ -560,6 +592,7 @@ mod iced_parity {
         let adapter =
             block_on(instance.request_adapter(&wgpu_iced::RequestAdapterOptions::default()))
                 .expect("iced must give a wgpu adapter");
+        tracing::info!(adapter = ?adapter.get_info(), "iced conformance adapter");
         let (device, queue) =
             block_on(adapter.request_device(&wgpu_iced::DeviceDescriptor::default()))
                 .expect("iced must give a wgpu device");
@@ -568,17 +601,22 @@ mod iced_parity {
         } else {
             wgpu_iced::TextureFormat::Rgba8Unorm
         };
-        Engine::new(&adapter, device, queue, format, None, Shell::headless())
+        let readback = Readback::new(&device, &queue, format);
+        (
+            Engine::new(&adapter, device, queue, format, None, Shell::headless()),
+            readback,
+        )
     }
 
     fn through_iced(list: &DrawList) -> Vec<u8> {
-        static ENGINE: LazyLock<Mutex<Engine>> =
+        static ENGINE: LazyLock<Mutex<(Engine, Readback)>> =
             LazyLock::new(|| Mutex::new(headless_iced_engine()));
 
         load_once().expect("load toolkit fonts");
         let skin = builtin::skin();
         let surface = Size::new(f32::from(consts::SURFACE.0), f32::from(consts::SURFACE.1));
-        let engine = ENGINE.lock().expect("conformance iced engine lock");
+        let guard = ENGINE.lock().expect("conformance iced engine lock");
+        let (engine, readback) = &*guard;
         let mut renderer: iced::Renderer =
             FallbackRenderer::Primary(WgpuRenderer::new(engine.clone(), SANS, Pixels(14.0)));
         let mut frame = Frame::new(&renderer, surface);
@@ -593,15 +631,18 @@ mod iced_parity {
         let FallbackRenderer::Primary(wgpu) = &mut renderer else {
             panic!("iced must draw through wgpu in conformance")
         };
-        let pixels = wgpu.screenshot(
-            &Viewport::with_physical_size(
-                Size::new(u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
-                1.0,
-            ),
-            Color::from_rgb(0.0, 0.0, 0.0),
-        );
+        let pixels = readback
+            .screenshot(
+                wgpu,
+                &Viewport::with_physical_size(
+                    Size::new(u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
+                    1.0,
+                ),
+                Color::from_rgb(0.0, 0.0, 0.0),
+            )
+            .expect("iced conformance readback must complete");
         drop(renderer);
-        drop(engine);
+        drop(guard);
         pixels
     }
 
