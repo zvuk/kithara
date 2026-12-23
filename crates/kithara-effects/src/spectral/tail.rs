@@ -24,7 +24,7 @@ pub(super) fn tail_frames(
         .to_u64()
         .ok_or(SpectralDelayError::Geometry(rate))?;
     latency
-        .checked_mul(2)
+        .checked_add(latency)
         .and_then(|window| window.checked_add(body))
         .ok_or(SpectralDelayError::Geometry(rate))
 }
