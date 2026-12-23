@@ -1208,3 +1208,17 @@ pub(crate) const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
     "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
     "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
 ];
+
+/// Checkout-relative directory that holds the Safari prebuild handoff.
+pub(crate) const ARTIFACT_DIR: &str = ".ci-artifacts/apple-safari";
+pub(crate) const MANIFEST_NAME: &str = "manifest.json";
+pub(crate) const MANIFEST_VERSION: u32 = 1;
+pub(crate) const APPLE_TEST: &str = "apple-test";
+pub(crate) const APPLE_TEST_FLASH_OFF: &str = "apple-test-flash-off";
+pub(crate) const NEXTEST: &str = "cargo-nextest";
+pub(crate) const DOC_LANE: &str = "apple-doc";
+pub(crate) const CLONE_ENV: &str = "clone.env";
+pub(crate) const RECEIPT: &str = "receipt.json";
+pub(crate) const XTASK: &str = "xtask";
+pub(crate) const SOURCE_VAR: &str = "KITHARA_PREBUILT_SOURCE";
+pub(crate) const ARTIFACTS: &str = ".ci-artifacts";

@@ -9,13 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use kithara_devtools::common::git::is_valid_git_sha;
 use serde::{Deserialize, Serialize};
 
-use crate::ci::process::Process;
-
-const CLONE_ENV: &str = "clone.env";
-const RECEIPT: &str = "receipt.json";
-const XTASK: &str = "xtask";
-const SOURCE_VAR: &str = "KITHARA_PREBUILT_SOURCE";
-const ARTIFACTS: &str = ".ci-artifacts";
+use crate::{ci::process::Process, consts};
 
 /// Producer and consumer split for a measured Apple lane.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,25 +69,28 @@ fn publish_with_xtask(process: &Process, lane: &str, xtask: &Path) -> Result<()>
     stage_xtask(&artifacts, xtask)?;
     let files = hash_artifacts(&artifacts)?;
     ensure!(
-        files.contains_key(XTASK),
+        files.contains_key(consts::XTASK),
         "prebuilt handoff needs {}",
-        artifacts.join(XTASK).display()
+        artifacts.join(consts::XTASK).display()
     );
     let receipt = Receipt {
         source: source.clone(),
         checkout: checkout.clone(),
         files,
     };
-    let receipt_path = artifacts.join(RECEIPT);
+    let receipt_path = artifacts.join(consts::RECEIPT);
     fs::write(
         &receipt_path,
         serde_json::to_vec_pretty(&receipt).context("encode prebuilt receipt")?,
     )
     .with_context(|| format!("write {}", receipt_path.display()))?;
-    let dotenv = artifacts.join(CLONE_ENV);
+    let dotenv = artifacts.join(consts::CLONE_ENV);
     fs::write(
         &dotenv,
-        format!("GIT_CLONE_PATH={checkout}\n{SOURCE_VAR}={source}\n"),
+        format!(
+            "GIT_CLONE_PATH={checkout}\n{}={source}\n",
+            consts::SOURCE_VAR
+        ),
     )
     .with_context(|| format!("write {}", dotenv.display()))?;
     Ok(())
@@ -114,9 +111,9 @@ fn require_with_xtask(process: &Process, lane: &str, current: &Path) -> Result<(
     let lane = accepted_lane(lane)?;
     let artifacts = artifact_dir(process.root(), lane);
     reject_artifact_tree(process.root(), lane)?;
-    let receipt = read_receipt(&artifacts.join(RECEIPT))?;
+    let receipt = read_receipt(&artifacts.join(consts::RECEIPT))?;
     let source = commit_sha(process)?;
-    let exported_source = required_var(process, SOURCE_VAR)?;
+    let exported_source = required_var(process, consts::SOURCE_VAR)?;
     ensure!(
         exported_source == source && receipt.source == source,
         "prebuilt artifacts were built from {}, this job is {source}",
@@ -156,7 +153,7 @@ fn accepted_lane(lane: &str) -> Result<&str> {
 }
 
 fn artifact_dir(root: &Path, lane: &str) -> PathBuf {
-    root.join(ARTIFACTS).join(lane)
+    root.join(consts::ARTIFACTS).join(lane)
 }
 
 fn prepare_artifact_dir(root: &Path, lane: &str) -> Result<PathBuf> {
@@ -168,7 +165,7 @@ fn prepare_artifact_dir(root: &Path, lane: &str) -> Result<PathBuf> {
 }
 
 fn reject_artifact_tree(root: &Path, lane: &str) -> Result<()> {
-    reject_symlink(&root.join(ARTIFACTS))?;
+    reject_symlink(&root.join(consts::ARTIFACTS))?;
     reject_symlink(&artifact_dir(root, lane))?;
     Ok(())
 }
@@ -209,7 +206,7 @@ fn required_var(process: &Process, name: &str) -> Result<String> {
 }
 
 fn stage_xtask(artifacts: &Path, source: &Path) -> Result<()> {
-    let destination = artifacts.join(XTASK);
+    let destination = artifacts.join(consts::XTASK);
     reject_symlink(source)?;
     reject_symlink(&destination)?;
     ensure!(
@@ -230,9 +227,9 @@ fn stage_xtask(artifacts: &Path, source: &Path) -> Result<()> {
 fn require_consumer_xtask(artifacts: &Path, current: &Path) -> Result<()> {
     reject_symlink(current)?;
     let expected = artifacts
-        .join(XTASK)
+        .join(consts::XTASK)
         .canonicalize()
-        .with_context(|| format!("canonicalize {}", artifacts.join(XTASK).display()))?;
+        .with_context(|| format!("canonicalize {}", artifacts.join(consts::XTASK).display()))?;
     let current = current
         .canonicalize()
         .with_context(|| format!("canonicalize {}", current.display()))?;
@@ -280,7 +277,7 @@ fn collect_hashes(root: &Path, dir: &Path, files: &mut BTreeMap<String, String>)
         if dir == root
             && path
                 .file_name()
-                .is_some_and(|name| name == CLONE_ENV || name == RECEIPT)
+                .is_some_and(|name| name == consts::CLONE_ENV || name == consts::RECEIPT)
         {
             continue;
         }
