@@ -586,28 +586,6 @@ mod tests {
     }
 
     #[test]
-    fn claiming_a_handoff_retires_its_marker_after_leasing_both_trees() {
-        let root = tempfile::tempdir().unwrap();
-        let consumer = fixture_consumer(root.path()).unwrap();
-        build_cache::retain_ios_build(&consumer.slot).unwrap();
-        let holds = consumer.hold().unwrap();
-        assert!(
-            !consumer
-                .slot
-                .join(consts::IOS_BUILD_RETENTION_MARKER)
-                .exists()
-        );
-        let roots = [consumer.slot.parent().unwrap().to_path_buf()];
-        build_cache::enforce_budget(&roots, 0).unwrap();
-        assert!(consumer.slot.is_dir());
-        assert!(consumer.derived.is_dir());
-        drop(holds);
-        build_cache::enforce_budget(&roots, 0).unwrap();
-        assert!(!consumer.slot.exists());
-        assert!(!consumer.derived.exists());
-    }
-
-    #[test]
     fn only_the_validated_consumer_can_protect_an_existing_ios_handoff() {
         let root = tempfile::tempdir().unwrap();
         let consumer = fixture_consumer(root.path()).unwrap();

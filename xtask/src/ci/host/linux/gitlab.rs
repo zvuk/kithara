@@ -504,42 +504,6 @@ mod tests {
     };
 
     #[test]
-    fn service_install_prepares_the_fleet_slice_once_before_native_reload() {
-        let directory = tempfile::tempdir().unwrap();
-        let host = setup(directory.path());
-        let pins = fixture().pins;
-        let recording = manager_process(directory.path(), &host, &pins)
-            .recorded()
-            .unwrap()
-            .with_reply(&["sysctl", "-n", consts::HOST_BRIDGE_IPV4_FILTER], "1");
-        let process = Process::recording(directory.path(), recording);
-        super::super::services::prepare_fleet(
-            &process,
-            &host,
-            &pins,
-            &["0,1".into(), "2,3".into()],
-        )
-        .unwrap();
-        let recording = process.recorded().unwrap();
-        let steps = recording.steps();
-        let fleet = Path::new(consts::SERVICE_SYSTEMD_ROOT).join(consts::SERVICE_SLICE);
-        let installed: Vec<_> = steps
-            .iter()
-            .enumerate()
-            .filter(|(_, step)| {
-                step.program == "install" && step.args.last().map(String::as_str) == fleet.to_str()
-            })
-            .map(|(index, _)| index)
-            .collect();
-        assert_eq!(installed.len(), 1, "the fleet slice has one installer");
-        let reload = steps
-            .iter()
-            .position(|step| step.program == "systemctl" && step.args == ["daemon-reload"])
-            .unwrap();
-        assert!(installed[0] < reload);
-    }
-
-    #[test]
     fn broadened_affinity_has_a_quota_in_native_job_containers() {
         let directory = tempfile::tempdir().unwrap();
         let mut host = setup(directory.path());

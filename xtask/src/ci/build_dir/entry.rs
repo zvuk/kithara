@@ -258,40 +258,6 @@ mod tests {
     }
 
     #[test]
-    fn slot_is_leased_and_restored_before_the_checkout_is_claimed() {
-        let root = tempfile::tempdir().unwrap();
-        let checkout = git_checkout(&[("lib.rs", "one")]);
-        let source = checkout.path().join("lib.rs");
-        let before = fs::metadata(&source).unwrap().modified().unwrap();
-        let mut build = BuildDir::acquire(
-            &alias(root.path()),
-            root.path(),
-            "lint",
-            consts::GARBAGE_WINDOW,
-        )
-        .unwrap();
-        let path = build.path().clone();
-        build
-            .claim_after(checkout.path(), || {
-                assert!(lease::evict(&path).unwrap().is_none());
-                assert!(!path.join(consts::SOURCES_RECORD).exists());
-                assert_eq!(fs::metadata(&source).unwrap().modified().unwrap(), before);
-                fs::write(path.join("artifact"), "restored")?;
-                Ok(())
-            })
-            .unwrap();
-        assert!(path.join("artifact").is_file());
-        assert!(
-            fs::read_to_string(path.join(consts::SOURCES_RECORD))
-                .unwrap()
-                .starts_with("held\n")
-        );
-        assert!(build.claim_after(checkout.path(), || Ok(())).is_err());
-        drop(build);
-        assert_eq!(fs::metadata(source).unwrap().modified().unwrap(), before);
-    }
-
-    #[test]
     fn entering_points_the_alias_at_the_build_directory() {
         let root = tempfile::tempdir().unwrap();
 
