@@ -21,7 +21,7 @@ pub(crate) mod host {
     }
 
     impl Select<'_> {
-        pub(crate) fn fallback<'ui>(&self, ui: &'ui crate::compile::CompiledUi) -> &'ui str {
+        pub(crate) fn default_label<'ui>(&self, ui: &'ui crate::compile::CompiledUi) -> &'ui str {
             let declared = ui.resolve(self.label);
             if declared.is_empty() {
                 self.options.first().map_or("", |item| ui.resolve(*item))
@@ -41,7 +41,7 @@ pub(crate) mod host {
             let declared = read.ctx.ui.resolve(self.label);
             let label = match read.value {
                 Some(ReadValue::Text(value)) => (*value).to_owned(),
-                _ => self.fallback(read.ctx.ui).to_owned(),
+                _ => self.default_label(read.ctx.ui).to_owned(),
             };
             let options = self
                 .options

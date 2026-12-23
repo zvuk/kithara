@@ -84,12 +84,12 @@ impl Refresh for Select<'_> {
         binding: Option<&Binding>,
     ) -> Option<DataRefresh<SelectData>> {
         let binding = binding?.clone();
-        let fallback = self.fallback(read.ctx.ui).to_owned();
+        let default_label = self.default_label(read.ctx.ui).to_owned();
         Some(Box::new(move |data, ctx| {
             let value = ctx.read(&binding);
             let label = match value {
                 Some(ReadValue::Text(label)) => label,
-                _ => &fallback,
+                _ => &default_label,
             };
             if data.label == label {
                 return false;
