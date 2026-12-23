@@ -271,8 +271,8 @@ fn rebuilt(transcript: &str) -> Vec<&str> {
 
 /// Put the lane's compiled artifacts in place, and say what that cost.
 ///
-/// A fingerprint comes back when nothing was restored: that is the lane which
-/// has to publish its own artifacts once the steps pass.
+/// A fingerprint comes back only when the lane must publish its artifacts
+/// after the steps pass.
 pub(super) fn restore_target_layer(
     process: &Process,
     tools: &ToolsConfig,
@@ -287,14 +287,21 @@ pub(super) fn restore_target_layer(
         snapshot::restore_for_lane(key, &process.target_dir(), process.root(), &cargo_home, &rc);
     let took = format!("{:.1} s", started.elapsed().as_secs_f64());
     match &outcome {
-        Ok(None) => {
+        Ok(snapshot::TargetRestore::Unmatched) => {
+            process.note_cache(
+                "target snapshot",
+                "retained",
+                format!("{key} has no matching provenance; snapshot publication disabled (checked in {took})"),
+            );
+        }
+        Ok(snapshot::TargetRestore::Reused) => {
             process.note_cache(
                 "target snapshot",
                 "reused",
                 format!("{key} ready in {took}"),
             );
         }
-        Ok(Some(fingerprint)) => {
+        Ok(snapshot::TargetRestore::Publish(fingerprint)) => {
             process.note_cache(
                 "target snapshot",
                 "miss",
@@ -307,7 +314,10 @@ pub(super) fn restore_target_layer(
             process.note_cache("target snapshot", "unavailable", format!("{error}"));
         }
     }
-    outcome
+    outcome.map(|outcome| match outcome {
+        snapshot::TargetRestore::Publish(fingerprint) => Some(fingerprint),
+        snapshot::TargetRestore::Unmatched | snapshot::TargetRestore::Reused => None,
+    })
 }
 
 /// Publish the outputs of a successful lane in its own credential scope.
