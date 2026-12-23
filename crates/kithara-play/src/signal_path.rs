@@ -394,7 +394,7 @@ fn stages(inputs: &PathInputs) -> Vec<SignalPathStage> {
         },
         SignalPathStage::LoudnessTrim {
             gain_db: inputs.loudness_trim_db,
-            bypassed: inputs.loudness_trim_db.map(trim_is_zero),
+            bypassed: trim_bypassed(inputs.loudness_trim_db),
             evidence: inputs.evidence.loudness,
         },
         SignalPathStage::TimeStretch {
@@ -443,10 +443,7 @@ fn alteration_reasons(inputs: &PathInputs) -> Vec<AlterationReason> {
         inputs.evidence.transport,
         precision_losses[0],
     );
-    if inputs
-        .loudness_trim_db
-        .is_some_and(|gain| !trim_is_zero(gain))
-    {
+    if trim_alters(inputs.loudness_trim_db) {
         reasons.push(AlterationReason::LoudnessNormalization);
     }
     push_stage_facts(
@@ -455,7 +452,7 @@ fn alteration_reasons(inputs: &PathInputs) -> Vec<AlterationReason> {
         inputs.evidence.loudness,
         precision_losses[1],
     );
-    if !stretch_bypassed(inputs) {
+    if stretch_alters(inputs) {
         reasons.push(AlterationReason::TimeStretchOrKeylock);
     }
     push_stage_facts(
@@ -588,6 +585,11 @@ fn exclusive_bit_perfect(inputs: &PathInputs) -> bool {
     {
         return false;
     }
+    if inputs.source_format.map(|format| format.domain)
+        != inputs.device.sample_format.map(|format| format.domain)
+    {
+        return false;
+    }
     if inputs
         .loudness_trim_db
         .is_none_or(|gain| !trim_is_zero(gain))
@@ -624,10 +626,10 @@ fn exclusive_hops_exact(inputs: &PathInputs, source_bits: u16) -> bool {
                     && evidence.graph.is_some()
                     && evidence.dither == Some(AppliedDither::None)
                     && evidence.external_port.is_some() == evidence.return_format.is_some()
-                    && evidence
-                        .accumulator
-                        .and_then(representation_capacity)
-                        .is_none_or(|capacity| capacity >= source_bits)
+                    && evidence.accumulator.is_none_or(|format| {
+                        representation_capacity(format)
+                            .is_some_and(|capacity| capacity >= source_bits)
+                    })
                     && [
                         evidence.graph,
                         evidence.cache,
@@ -671,8 +673,24 @@ fn trim_is_zero(gain_db: f32) -> bool {
     gain_db.abs().total_cmp(&0.0).is_eq()
 }
 
+/// Bypass state for a published trim. `None` when the trim is absent or not finite.
+fn trim_bypassed(gain_db: Option<f32>) -> Option<bool> {
+    gain_db.filter(|gain| gain.is_finite()).map(trim_is_zero)
+}
+
+fn trim_alters(gain_db: Option<f32>) -> bool {
+    trim_bypassed(gain_db) == Some(false)
+}
+
 fn stretch_bypassed(inputs: &PathInputs) -> bool {
     inputs.speed.total_cmp(&1.0).is_eq() && !inputs.keylock && !inputs.stretch_active
+}
+
+/// A known active stretch fact. An unknown speed alone does not alter.
+fn stretch_alters(inputs: &PathInputs) -> bool {
+    inputs.keylock
+        || inputs.stretch_active
+        || (inputs.speed.is_finite() && !inputs.speed.total_cmp(&1.0).is_eq())
 }
 
 fn sample_rate_converted(inputs: &PathInputs) -> bool {
@@ -687,14 +705,14 @@ fn resampler_active(stage: Option<ResamplerStage>) -> bool {
         stage.bypassed == Some(false)
             || matches!(
                 (stage.input_rate_hz, stage.output_rate_hz),
-                (Some(input), Some(output)) if input != output
+                (Some(input), Some(output)) if input > 0 && output > 0 && input != output
             )
     })
 }
 
 fn rates_known_mismatch(inputs: &PathInputs) -> bool {
     match (inputs.media.sample_rate, inputs.device.sample_rate_hz) {
-        (Some(source), Some(device)) => source != device,
+        (Some(source), Some(device)) => source > 0 && device > 0 && source != device,
         _ => false,
     }
 }
@@ -706,9 +724,22 @@ fn rates_match(inputs: &PathInputs) -> bool {
     }
 }
 
+/// Published channel count. An explicit non-positive count stays unknown.
+fn published_channel_count(explicit: Option<u16>, layout: Option<ChannelLayout>) -> Option<u16> {
+    match explicit {
+        Some(count) => (count > 0).then_some(count),
+        None => layout
+            .map(ChannelLayout::channels)
+            .filter(|count| *count > 0),
+    }
+}
+
 fn channels_match(inputs: &PathInputs) -> bool {
-    match (inputs.media.channels, inputs.device.channels) {
-        (Some(source), Some(device)) => source > 0 && source == device,
+    match (
+        published_channel_count(inputs.media.channels, inputs.source_layout),
+        published_channel_count(inputs.device.channels, inputs.device.layout),
+    ) {
+        (Some(source), Some(device)) => source == device,
         _ => false,
     }
 }
@@ -718,8 +749,14 @@ fn layouts_match(inputs: &PathInputs) -> bool {
         (Some(source), Some(device)) => {
             source == device
                 && source.speakers().is_some()
-                && Some(source.channels()) == inputs.media.channels
-                && Some(device.channels()) == inputs.device.channels
+                && inputs
+                    .media
+                    .channels
+                    .is_none_or(|count| count == source.channels())
+                && inputs
+                    .device
+                    .channels
+                    .is_none_or(|count| count == device.channels())
         }
         _ => false,
     }
@@ -727,7 +764,10 @@ fn layouts_match(inputs: &PathInputs) -> bool {
 
 fn channel_order_changed(inputs: &PathInputs) -> bool {
     if matches!(
-        (inputs.media.channels, inputs.device.channels),
+        (
+            published_channel_count(inputs.media.channels, inputs.source_layout),
+            published_channel_count(inputs.device.channels, inputs.device.layout),
+        ),
         (Some(source), Some(device)) if source != device
     ) {
         return true;
@@ -763,8 +803,8 @@ fn resampling_bypassed(inputs: &PathInputs) -> Option<bool> {
             .playback_resampler
             .is_none_or(|stage| stage.bypassed != Some(true))
         || inputs.os_resampler_active.is_none()
-        || inputs.media.sample_rate.is_none()
-        || inputs.device.sample_rate_hz.is_none()
+        || inputs.media.sample_rate.is_none_or(|rate| rate == 0)
+        || inputs.device.sample_rate_hz.is_none_or(|rate| rate == 0)
     {
         return None;
     }
@@ -892,10 +932,7 @@ mod tests {
     }
 
     fn reasons(inputs: &PathInputs) -> Vec<AlterationReason> {
-        match verdict(inputs) {
-            Some(SignalPathVerdict::Altered(reasons)) => reasons,
-            other => panic!("expected altered verdict, got {other:?}"),
-        }
+        super::alteration_reasons(inputs)
     }
 
     #[kithara::test]
@@ -1522,7 +1559,10 @@ mod tests {
         let probes: [fn(&mut PathInputs); 18] = [
             |inputs| inputs.media.codec = None,
             |inputs| inputs.media.sample_rate = None,
-            |inputs| inputs.media.channels = None,
+            |inputs| {
+                inputs.media.channels = None;
+                inputs.source_layout = None;
+            },
             |inputs| inputs.source_bit_depth = None,
             |inputs| inputs.source_format = None,
             |inputs| inputs.source_layout = None,
@@ -1531,7 +1571,10 @@ mod tests {
             |inputs| inputs.playback_resampler = None,
             |inputs| inputs.os_resampler_active = None,
             |inputs| inputs.device.sample_rate_hz = None,
-            |inputs| inputs.device.channels = None,
+            |inputs| {
+                inputs.device.channels = None;
+                inputs.device.layout = None;
+            },
             |inputs| inputs.device.sample_format = None,
             |inputs| inputs.device.layout = None,
             |inputs| inputs.evidence.eq_fx.graph = None,
@@ -1555,13 +1598,34 @@ mod tests {
 
     #[kithara::test]
     fn nonfinite_controls_and_small_changes_are_not_bypass() {
-        for speed in [
-            f32::NAN,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            1.0 + f32::EPSILON,
-            -0.0,
-        ] {
+        for speed in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut inputs = exclusive_pcm16();
+            inputs.speed = speed;
+            assert_eq!(verdict(&inputs), None, "{speed}");
+            let snapshot = SignalPathSnapshot::from(&inputs);
+            assert!(matches!(
+                snapshot.stages[2],
+                SignalPathStage::TimeStretch {
+                    bypassed: false,
+                    ..
+                }
+            ));
+            inputs.device.mode = OutputMode::SharedMixer;
+            assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared), "{speed}");
+        }
+        for trim in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut inputs = exclusive_pcm16();
+            inputs.loudness_trim_db = Some(trim);
+            assert_eq!(verdict(&inputs), None, "{trim}");
+            let snapshot = SignalPathSnapshot::from(&inputs);
+            assert!(matches!(
+                snapshot.stages[1],
+                SignalPathStage::LoudnessTrim { bypassed: None, .. }
+            ));
+            inputs.device.mode = OutputMode::SharedMixer;
+            assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared), "{trim}");
+        }
+        for speed in [1.0 + f32::EPSILON, -0.0] {
             let mut inputs = exclusive_pcm16();
             inputs.speed = speed;
             assert_eq!(
@@ -1569,19 +1633,29 @@ mod tests {
                 vec![AlterationReason::TimeStretchOrKeylock]
             );
         }
-        for trim in [
-            f32::NAN,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::MIN_POSITIVE,
-        ] {
-            let mut inputs = exclusive_pcm16();
-            inputs.loudness_trim_db = Some(trim);
-            assert_eq!(
-                reasons(&inputs),
-                vec![AlterationReason::LoudnessNormalization]
-            );
-        }
+        let mut inputs = exclusive_pcm16();
+        inputs.loudness_trim_db = Some(f32::MIN_POSITIVE);
+        assert_eq!(
+            reasons(&inputs),
+            vec![AlterationReason::LoudnessNormalization]
+        );
+        inputs = exclusive_pcm16();
+        inputs.loudness_trim_db = Some(-0.0);
+        assert_eq!(verdict(&inputs), Some(SignalPathVerdict::BitPerfect));
+        inputs = exclusive_pcm16();
+        inputs.speed = f32::NAN;
+        inputs.keylock = true;
+        assert_eq!(
+            reasons(&inputs),
+            vec![AlterationReason::TimeStretchOrKeylock]
+        );
+        inputs = exclusive_pcm16();
+        inputs.speed = f32::NAN;
+        inputs.stretch_active = true;
+        assert_eq!(
+            reasons(&inputs),
+            vec![AlterationReason::TimeStretchOrKeylock]
+        );
     }
 
     #[kithara::test]
@@ -1829,14 +1903,27 @@ mod tests {
 
         inputs = exclusive_pcm16();
         inputs.media.sample_rate = Some(0);
-        assert_eq!(
-            reasons(&inputs),
-            vec![AlterationReason::SampleRateConversion]
-        );
+        assert_eq!(verdict(&inputs), None);
+        inputs.device.mode = OutputMode::SharedMixer;
+        assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared));
+
+        inputs = exclusive_pcm16();
+        inputs.device.sample_rate_hz = Some(0);
+        assert_eq!(verdict(&inputs), None);
+        inputs.device.mode = OutputMode::SharedMixer;
+        assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared));
 
         inputs = exclusive_pcm16();
         inputs.media.channels = Some(0);
-        assert_eq!(reasons(&inputs), vec![AlterationReason::ChannelOrderChange]);
+        assert_eq!(verdict(&inputs), None);
+        inputs.device.mode = OutputMode::SharedMixer;
+        assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared));
+
+        inputs = exclusive_pcm16();
+        inputs.device.channels = Some(0);
+        assert_eq!(verdict(&inputs), None);
+        inputs.device.mode = OutputMode::SharedMixer;
+        assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared));
 
         inputs = exclusive_pcm16();
         inputs.speed = 0.0;
@@ -1844,5 +1931,48 @@ mod tests {
             reasons(&inputs),
             vec![AlterationReason::TimeStretchOrKeylock]
         );
+    }
+
+    #[kithara::test]
+    fn unknown_accumulator_capacity_withholds_bit_perfect() {
+        let mut inputs = exclusive_pcm16();
+        inputs.evidence.transport.accumulator = Some(PcmRepresentation {
+            domain: SampleDomain::Float,
+            bit_depth: 16,
+        });
+        assert!(reasons(&inputs).is_empty());
+        assert_eq!(verdict(&inputs), None);
+    }
+
+    #[kithara::test]
+    fn exclusive_float_device_format_withholds_bit_perfect() {
+        let mut inputs = exclusive_pcm16();
+        inputs.device.sample_format = Some(F32);
+        assert!(reasons(&inputs).is_empty());
+        assert_eq!(verdict(&inputs), None);
+    }
+
+    #[kithara::test]
+    fn layout_counts_prove_a_channel_change_without_explicit_counts() {
+        let mut inputs = exclusive_pcm16();
+        inputs.media.channels = None;
+        inputs.device.channels = None;
+        inputs.source_layout = Some(ChannelLayout::unspecified(1));
+        inputs.device.layout = Some(ChannelLayout::unspecified(2));
+        assert_eq!(reasons(&inputs), vec![AlterationReason::ChannelOrderChange]);
+        assert_eq!(
+            verdict(&inputs),
+            Some(SignalPathVerdict::Altered(vec![
+                AlterationReason::ChannelOrderChange
+            ]))
+        );
+    }
+
+    #[kithara::test]
+    fn stereo_layouts_prove_channels_when_count_fields_are_absent() {
+        let mut inputs = exclusive_pcm16();
+        inputs.media.channels = None;
+        inputs.device.channels = None;
+        assert_eq!(verdict(&inputs), Some(SignalPathVerdict::BitPerfect));
     }
 }
