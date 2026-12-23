@@ -13,12 +13,18 @@ extension IntegrationRegressionsIOS {
         model.togglePlayPause()
         try #require(await contractFact { model.isPlaying && model.player.currentTime > 0.1 && model.canSeek })
 
+        // A first seek proves that this queue admits a seek and reports the landing.
         model.onSeekStarted()
-        #expect(model.isSeeking)
+        model.onSeekEnded(10)
+        try #require(await contractFact { !model.isSeeking && model.errorMessage == nil && model.currentTime >= 9 })
 
         let catalog = validCatalog(id: "catalog-seek", title: "Seek Catalog", trackIds: ["4001", "4002"])
         let previousMaxId = model.playlist.map(\.id).max() ?? 0
-        model.onSeekEnded(30)
+        model.onSeekStarted()
+        #expect(model.isSeeking)
+        // A seek into the track and a seek to a negative position both deliver their completions on the next MainActor turn, after the switch. The generation guard must reject both.
+        model.onSeekEnded(120)
+        model.onSeekEnded(-1)
         try installCatalogs(model, [catalog])
         model.selectPlaylist(catalog.id)
         try assertOpenedCatalog(model, catalog: catalog, previousMaxId: previousMaxId)
@@ -26,7 +32,6 @@ extension IntegrationRegressionsIOS {
         #expect(!model.isPlaying)
         #expect(model.errorMessage == nil)
 
-        // The seek completion is delivered after the switch. The generation guard must reject it.
         var sawSeekFailed = false
         var sawSeeking = false
         let settleDeadline = ContinuousClock.now.advanced(by: .seconds(2))
@@ -39,11 +44,7 @@ extension IntegrationRegressionsIOS {
         if model.isSeeking { sawSeeking = true }
         #expect(!sawSeekFailed)
         #expect(!sawSeeking)
-        #expect(!model.isSeeking)
-        let first = try #require(model.playlist.first)
-        #expect(model.currentTrackId == first.id)
-        #expect(model.currentTime < 0.5)
-        #expect(model.player.items().map(\.uuid) == Array(model.playlist.map(\.id).prefix(2)))
+        try await assertNativeWindow(model)
     }
 
     @MainActor
@@ -75,7 +76,18 @@ extension IntegrationRegressionsIOS {
         try await Task.sleep(for: .seconds(2))
         #expect(model.outgoingTrackId == nil)
         #expect(!model.isPlaying)
-        let first = try #require(model.playlist.first)
-        #expect(model.currentTrackId == first.id)
+        try await assertNativeWindow(model)
     }
+}
+
+// The native owner must hold the new window, paused, with the new first occurrence current.
+@MainActor
+private func assertNativeWindow(_ model: PlayerViewModelBase) async throws {
+    let ids = model.playlist.map(\.id)
+    let first = try #require(ids.first)
+    try #require(await contractFact { model.player.currentAudioItem?.uuid == first.id })
+    #expect(model.player.items().map(\.uuid) == Array(ids.prefix(2)))
+    #expect(model.player.playingRate == 0)
+    #expect(model.currentTrackId == first.id)
+    #expect(model.currentTime < 0.5)
 }

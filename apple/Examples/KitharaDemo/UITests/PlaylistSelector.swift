@@ -17,7 +17,7 @@ private func elementKeys(in app: XCUIApplication) -> Set<String> {
 private func isMenuElement(_ element: XCUIElement, baseline: Set<String>) -> Bool {
     guard element.identifier.isEmpty, !element.label.isEmpty, element.label != "Cancel" else { return false }
     switch element.elementType {
-    case .button, .cell, .staticText, .menuItem: return !baseline.contains(elementKey(element))
+    case .button, .cell, .menuItem: return !baseline.contains(elementKey(element))
     default: return false
     }
 }
@@ -25,9 +25,11 @@ private func isMenuElement(_ element: XCUIElement, baseline: Set<String>) -> Boo
 // Options carry playlistOption_<id> when the menu publishes identifiers. Otherwise they are the elements that only exist while the menu is open.
 private func menuOptions(in app: XCUIApplication, baseline: Set<String>) -> [XCUIElement] {
     let identified = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "playlistOption_")).allElementsBoundByIndex
-    let candidates = identified.isEmpty ? app.descendants(matching: .any).allElementsBoundByIndex.filter { isMenuElement($0, baseline: baseline) } : identified
     var seen = Set<String>()
-    return candidates.filter { seen.insert($0.label).inserted }
+    if !identified.isEmpty { return identified.filter { seen.insert($0.identifier).inserted } }
+    return app.descendants(matching: .any).allElementsBoundByIndex
+        .filter { isMenuElement($0, baseline: baseline) }
+        .filter { seen.insert($0.label).inserted }
 }
 
 @MainActor
@@ -150,6 +152,10 @@ final class PlaylistSelector: XCTestCase {
     }
 
     private func optionDiffering(from title: String, in menu: OpenMenu, selector: XCUIElement) -> XCUIElement {
+        if let current = menu.options.first(where: { $0.label == title }), !current.identifier.isEmpty,
+            let other = menu.options.first(where: { $0.identifier != current.identifier }) {
+            return other
+        }
         if let option = menu.options.first(where: { $0.label != title }) { return option }
         XCTFail("No catalog option differs from the displayed title")
         return selector

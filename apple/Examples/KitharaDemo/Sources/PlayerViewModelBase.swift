@@ -21,6 +21,17 @@ struct PlaylistEntry: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
+private struct Selection {
+    let playlist: [PlaylistEntry]
+    let selectedPlaylistId: String
+    let hasQueueEdits: Bool
+    let currentTrackId: Int64?
+    let variants: [Int64: [(index: UInt32, label: String)]]
+    let synchronization: PlayerSynchronization?
+    let outgoingTrackId: Int64?
+    let restore: (id: Int64, seconds: Double)?
+}
+
 @MainActor
 class PlayerViewModelBase: ObservableObject {
     @Published var backend: DemoBackend = .kithara
@@ -119,6 +130,7 @@ class PlayerViewModelBase: ObservableObject {
         }
         do {
             let entries = try makePlaylistEntries(from: catalog)
+            let previous = Selection(playlist: playlist, selectedPlaylistId: selectedPlaylistId, hasQueueEdits: hasQueueEdits, currentTrackId: currentTrackId, variants: variants, synchronization: synchronization, outgoingTrackId: outgoingTrackId, restore: restore)
             playlist = entries
             selectedPlaylistId = catalog.id
             variants = [:]
@@ -127,7 +139,24 @@ class PlayerViewModelBase: ObservableObject {
             restore = nil
             hasQueueEdits = false
             openWindow(at: entries[0].id, playing: false)
+            // The native owner can refuse a clear or an insert. The previous selection stays active in that case.
+            guard player.items().map(\.uuid) == Array(entries.prefix(2).map(\.id)) else {
+                restoreSelection(previous, failedCatalog: catalog.id)
+                return
+            }
         } catch { errorMessage = "Catalog '\(catalog.id)' could not be loaded. \(error)" }
+    }
+
+    private func restoreSelection(_ previous: Selection, failedCatalog: String) {
+        playlist = previous.playlist
+        selectedPlaylistId = previous.selectedPlaylistId
+        hasQueueEdits = previous.hasQueueEdits
+        variants = previous.variants
+        synchronization = previous.synchronization
+        outgoingTrackId = previous.outgoingTrackId
+        restore = previous.restore
+        if let currentTrackId = previous.currentTrackId { openWindow(at: currentTrackId, playing: false) } else { stop() }
+        errorMessage = "Catalog '\(failedCatalog)' could not replace the active queue."
     }
 
     private func makePlaylistEntries(from catalog: DemoPlaylist) throws -> [PlaylistEntry] {
