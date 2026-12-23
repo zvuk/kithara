@@ -6,6 +6,7 @@ use kithara_effects::{
     chorus::ChorusConfig,
     delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
     glue_compressor::GlueCompressorConfig,
+    graphic_eq::GraphicEqConfig,
     phaser::PhaserConfig,
     reverb::ReverbConfig,
     saturator::SaturatorConfig,
@@ -94,14 +95,15 @@ pub fn production_fx_rack<S: HasPool<f32> + 'static>(
     ]
 }
 
-/// Builds the fixed production master chain: sub-mono, glue compressor and
-/// saturator, each behind its own switch, all switched off.
+/// Builds the fixed production master chain: sub-mono, glue compressor,
+/// saturator and graphic EQ, each behind its own switch, all switched off.
 #[must_use]
 pub fn production_master_fx<S>() -> FxRack<S> {
     vec![
         Arc::new(Switch::new(SubMonoConfig::default())),
         Arc::new(Switch::new(GlueCompressorConfig::default())),
         Arc::new(Switch::new(SaturatorConfig::default())),
+        Arc::new(Switch::new(GraphicEqConfig::default())),
     ]
 }
 

@@ -353,6 +353,17 @@ fn cleanup_unit(host: &LinuxHost, keep: &[String], deployment: &Deployment) -> S
 }
 
 /// Check budgets frequently enough to limit growth between cleanup passes.
+/// Active builds retain their leases while idle outputs can be reclaimed.
+fn cleanup_timer() -> &'static str {
+    "[Unit]\n\
+     Description=Kithara CI cleanup\n\n\
+     [Timer]\n\
+     OnCalendar=*-*-* *:00/10:00\n\
+     Persistent=true\n\n\
+     [Install]\n\
+     WantedBy=timers.target\n"
+}
+
 /// Runs health checks on a timer. The journal then records stopped services and
 /// lost network access, not only manual runs.
 fn health_unit(deployment: &Deployment) -> String {
@@ -367,6 +378,17 @@ fn health_unit(deployment: &Deployment) -> String {
         config = deployment.profile.display(),
         pins = deployment.pins.display(),
     )
+}
+
+/// Often enough that an outage of a few minutes lands between two passes.
+fn health_timer() -> &'static str {
+    "[Unit]\n\
+     Description=Kithara CI health\n\n\
+     [Timer]\n\
+     OnCalendar=*-*-* *:00/2:00\n\
+     Persistent=true\n\n\
+     [Install]\n\
+     WantedBy=timers.target\n"
 }
 
 /// The guest builds from tracked answers, script, and pins, so the unit runs in
@@ -389,6 +411,18 @@ fn renewal_unit(root: &Path, deployment: &Deployment) -> Result<String> {
         config = deployment.profile.display(),
         pins = deployment.pins.display(),
     ))
+}
+
+/// Runs daily because licences last weeks and rebuilds wait for an idle guest.
+/// This gives several tries during the final week.
+fn renewal_timer() -> &'static str {
+    "[Unit]\n\
+     Description=Kithara CI Windows guest renewal\n\n\
+     [Timer]\n\
+     OnCalendar=daily\n\
+     Persistent=true\n\n\
+     [Install]\n\
+     WantedBy=timers.target\n"
 }
 
 /// The budget the whole fleet shares, generated here so that rewriting the
@@ -454,10 +488,7 @@ fn install_cleanup_timer(host: &LinuxHost, keep: &[String], deployment: &Deploym
     let service = cleanup_unit(host, keep, deployment);
     for (name, body) in [
         (consts::SERVICE_CLEANUP_UNIT, service.as_str()),
-        (
-            consts::SERVICE_CLEANUP_TIMER,
-            include_str!("kithara-ci-cleanup.timer"),
-        ),
+        (consts::SERVICE_CLEANUP_TIMER, cleanup_timer()),
     ] {
         let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(name);
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
@@ -470,10 +501,7 @@ fn install_health_timer(deployment: &Deployment) -> Result<()> {
     let service = health_unit(deployment);
     for (name, body) in [
         (consts::SERVICE_HEALTH_UNIT, service.as_str()),
-        (
-            consts::SERVICE_HEALTH_TIMER,
-            include_str!("kithara-ci-health.timer"),
-        ),
+        (consts::SERVICE_HEALTH_TIMER, health_timer()),
     ] {
         let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(name);
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
@@ -486,10 +514,7 @@ fn install_renewal_timer(root: &Path, deployment: &Deployment) -> Result<()> {
     let service = renewal_unit(root, deployment)?;
     for (name, body) in [
         (consts::SERVICE_RENEWAL_UNIT, service.as_str()),
-        (
-            consts::SERVICE_RENEWAL_TIMER,
-            include_str!("kithara-ci-windows-renewal.timer"),
-        ),
+        (consts::SERVICE_RENEWAL_TIMER, renewal_timer()),
     ] {
         let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(name);
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;

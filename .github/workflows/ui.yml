@@ -5,6 +5,11 @@ name: UI
 # and nightly dispatcher call it when UI coverage is due.
 on:
   workflow_call:
+    inputs:
+      plan:
+        description: Native projection of the frozen shared validation plan.
+        type: string
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,6 +24,7 @@ jobs:
     name: UI tests and host parity
     if: >-
       (vars.KITHARA_GPU_RUNNER_LABELS != '' && github.actor == github.repository_owner)
+      && (inputs.plan == '' || fromJSON(inputs.plan).admission['.github/workflows/ui.yml::test'] == true)
     runs-on: ${{ fromJSON(vars.KITHARA_GPU_RUNNER_LABELS) }}
     timeout-minutes: 120
 

@@ -13,6 +13,8 @@ use kithara::{
 };
 use num_traits::cast::AsPrimitive;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use self::media::DeckMediaSeq;
 use crate::{
     analysis::{TrackArtifacts, TrackFacts},
     broadcast::{BroadcastBindMode, Broadcaster, qr},
@@ -43,6 +45,8 @@ pub struct EngineSnapshot {
     /// Durable offline entries and their currently projected status.
     pub offline: Vec<OfflinePinView>,
     pub(crate) applied_seq: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) remote_seq: u64,
 }
 
 impl EngineSnapshot {
@@ -67,6 +71,8 @@ impl EngineSnapshot {
             track_facts: Arc::new(BTreeMap::new()),
             offline: Vec::new(),
             applied_seq: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            remote_seq: 0,
         }
     }
 }
@@ -130,6 +136,18 @@ pub(crate) struct DeckSnapshot {
     pub(crate) duration: f64,
     pub(crate) position: f64,
     pub(crate) catalogue: Option<kithara_app_library::Playable>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) media: DeckMediaSeq,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod media {
+    #[derive(Clone, Copy, Default)]
+    pub(crate) struct DeckMediaSeq {
+        pub(crate) queue_rev: u64,
+        pub(crate) seek_seq: u64,
+        pub(crate) stopped: bool,
+    }
 }
 
 #[derive(Clone)]
@@ -190,6 +208,8 @@ impl DeckSnapshot {
             position: state.position,
             playing: state.playing,
             catalogue: catalogue.cloned(),
+            #[cfg(not(target_arch = "wasm32"))]
+            media: DeckMediaSeq::default(),
         }
     }
 }

@@ -1,11 +1,14 @@
 use std::rc::Rc;
 
 use iced::{Size, window::Id};
-use kithara::ui::{
-    app,
-    app::{App, Config, RunError},
-    render::{Reads, Skin, UiEvent, Walk},
-    source::UiConfig,
+use kithara::{
+    platform::sync::Arc,
+    ui::{
+        app,
+        app::{App, Config, RunError},
+        render::{Reads, Skin, UiEvent, Walk},
+        source::UiConfig,
+    },
 };
 use num_traits::cast::AsPrimitive;
 
@@ -54,6 +57,10 @@ impl App for Studio {
             &mut self.state,
             Message::WindowResized(Size::new(width, height)),
         ));
+    }
+
+    fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.state.ui_wake.set_waker(wake);
     }
 
     fn skin(&self) -> &Skin {

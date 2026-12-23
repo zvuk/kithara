@@ -4,7 +4,7 @@ use anyhow::Result;
 use glob::Pattern;
 
 pub(super) use crate::affected::{Member, reaches};
-use crate::config::matches_lane_inputs;
+use crate::config::CiLaneConfig;
 
 /// What the default branch builds and checks, read from one of its commits.
 pub(super) struct Workspace {
@@ -13,7 +13,7 @@ pub(super) struct Workspace {
     pub(super) tooling_paths: Vec<Pattern>,
     /// The lanes each CI job runs, by the bindings of its entrypoint.
     pub(super) jobs: BTreeMap<String, Vec<String>>,
-    pub(super) lanes: BTreeMap<String, Vec<String>>,
+    pub(super) lanes: BTreeMap<String, CiLaneConfig>,
 }
 
 /// Whether a move of `moved` paths reaches what a CI job checks. Any move
@@ -25,7 +25,7 @@ pub(super) fn touches(job: &str, moved: &[String], workspace: &Workspace) -> Res
     };
     for name in lanes {
         match workspace.lanes.get(name) {
-            Some(inputs) if !matches_lane_inputs(inputs, name, moved)? => {}
+            Some(lane) if !lane.scheduled_by(name, moved)? => {}
             _ => return Ok(true),
         }
     }
@@ -42,6 +42,10 @@ mod tests {
 
     #[test]
     fn a_job_is_touched_unless_every_lane_it_runs_names_paths_the_move_missed() {
+        let lane = |globs: &[&str]| CiLaneConfig {
+            path_globs: globs.iter().map(|glob| (*glob).to_owned()).collect(),
+            ..CiLaneConfig::default()
+        };
         let workspace = Workspace {
             members: Vec::new(),
             tooling_paths: Vec::new(),
@@ -57,8 +61,8 @@ mod tests {
                 ),
             ]),
             lanes: BTreeMap::from([
-                ("deps-advisories".to_owned(), paths(&["Cargo.lock"])),
-                ("linux-lint".to_owned(), Vec::new()),
+                ("deps-advisories".to_owned(), lane(&["Cargo.lock"])),
+                ("linux-lint".to_owned(), lane(&[])),
             ]),
         };
         let moved = paths(&["crates/kithara-net/src/http.rs"]);

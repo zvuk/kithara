@@ -1,4 +1,12 @@
-# GitLab checks job results. This job checks the required reports.
+# The gate the merge decision hangs on. Everything else may be red — the suite
+# is not green and waiting for it to be green blocks every change behind it —
+# but nothing may be red here that the default branch has not already been
+# failing.
+#
+# It runs on the Linux pool rather than macOS so verdict aggregation never
+# consumes a Mac build slot. Every `kithara-cloud-linux` worker mounts the
+# shared `kithara-ci-fixtures` volume at `/cache/fixtures`, giving the verdict
+# journal persistent storage across jobs and workers.
 verdict:
   extends: .linux-pool-job
   stage: verdict
@@ -10,6 +18,10 @@ verdict:
     - if: $KITHARA_QUARANTINE_DRAFT == "1" || $CI_COMMIT_REF_NAME =~ /^quarantine\/gh\/.*\/draft-attempt-[0-9]+$/
       when: never
     - !reference [.rules-verify, rules]
+  variables:
+    KITHARA_VERDICT_JOURNAL: /cache/fixtures/verdict/journal.json
+  # Every lane it judges, and every one of them optional: platforms are opt-in,
+  # so a pipeline that did not ask for Android has no Android job to wait for.
   needs:
     - job: apple:test
       artifacts: true
@@ -29,6 +41,8 @@ verdict:
     - job: android:test
       artifacts: true
       optional: true
+  # A lane that failed is exactly the one whose report is needed, so this runs
+  # after a failure rather than instead of one.
   when: always
   script:
     - just ci lane verdict --kind "$KITHARA_PIPELINE_KIND"

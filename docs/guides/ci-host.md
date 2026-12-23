@@ -17,10 +17,8 @@ Profiles live outside repo (`xtask/tests/fixtures/ci-mac-host.toml`, `ci-linux-h
 
 Use a persistent Linux runner with Docker and `systemctl`.
 Set the runner label in the repository variables for the [Host workflow](../../.github/workflows/host.yml).
-Install the Rust toolchain.
-Configure `sudo -n` to run without a password.
-On macOS, use `toolchains/shared-bin/kithara-ci`.
-Do not use the xtask cache for a specific generation.
+Install the Rust toolchain. Configure passwordless access for the required commands with `sudo -n`.
+On macOS, use `toolchains/shared-bin/kithara-ci` for privileged commands.
 
 Exact rule (no wildcard) in `/etc/sudoers.d/kithara-ci` (`sudo visudo -cf /etc/sudoers.d/kithara-ci`):
 
@@ -59,8 +57,12 @@ If SIP/Developer Mode/entitlements block it, fix policy; never skip or use traci
 ## Pipeline scheduling
 
 - Dispatch waits for child verdict (no host resource group).
-- Measured jobs hold `kithara-suite-<job>`. `apple:ios-test` holds `kithara-mac-measured` (`apple:ios-test-build` does not; `apple:test`, `apple:test-flash-off`, `apple:safari` still compile inside). Each job has a separate checkout and cache slot.
-- `kithara-macos`: native lint, tests, frameworks (bindings, staging, DerivedData stay per checkout). Simulator/server holds `kithara-apple-device` through shutdown/deletion.
+- Measured jobs hold `kithara-suite-<job>`. `apple:ios-test` holds `kithara-mac-measured`. `apple:ios-test-build` does not.
+- Step 1 keeps `apple:test`, `apple:test-flash-off`, and `apple:safari` as combined jobs. Each holds `kithara-mac-measured` for the whole job, including compile.
+- The host admits producer checkouts for `apple-ios-test`, `apple-test`, `apple-test-flash-off`, and `apple-safari`. Install that host binary before planned Step 2 enables split jobs.
+- Planned Step 2 adds `apple:test-build`, `apple:test-flash-off-build`, and `apple:safari-build`. Those producers then compile off the measured lock. The consumer jobs hold the lock for the run.
+- Each job owns checkout/cache slot. Journal locks read-modify-write.
+- `kithara-macos`: native lint, tests, verdict, frameworks (bindings, staging, DerivedData stay per checkout). Simulator/server holds `kithara-apple-device` through shutdown/deletion.
 - Host-shell registrations run preflight before fetch; job gate waits, reclaims, decides room. Provisioning installs binary, profile, pins together.
 - Network compiles and Stress units use Linux room gate (Stress passes subject build after lease). Reclaim uses source-aware walk; ignores build aliases.
 - Superseded branch/MR children cancel interruptible checks (iOS/e2e included). Main/scheduled/release/platform runs keep policy. Unique quarantine refs retire old tries.
@@ -73,9 +75,9 @@ If SIP/Developer Mode/entitlements block it, fix policy; never skip or use traci
 
 See [CI bridge and verdict](ci-bridge.md#repository-bridge).
 
-## Job results
+## The verdict
 
-See [Job results](ci-bridge.md#job-results).
+See [CI bridge and verdict](ci-bridge.md#the-verdict).
 
 ## Object cache service
 
@@ -117,9 +119,12 @@ docker inspect kithara-ci-cache \
 - Keep 2 jobs until matched trials qualify more (10 cores: 4 workers/job at 2 slots, 3 at 3, including bootstrap). Need >= 3 paired runs of same cohort/cache class (failures, swap, pressure, timing).
 - Thresholds are used-vs-quota bytes; cleanup reads free-to-keep (shared APFS reports `Normal` while refusing jobs). `diskutil apfs` has no `-quota` after creation.
 - Mac owns native builds. Bootstrap xtask and idle targets GC superseded Cargo units under locks/lease (newest, reachable deps, 1-day window). `cache-exec` leases target through child run and cache stop.
-- At `Aggressive` or worse after stale trees and compiler GC, reclaim warm builds to soft floor (past cap).
+- At `Soft` or worse after stale trees and compiler GC, reclaim idle builds to soft floor (past cap). Keep live jobs and retained iOS handoffs.
+- Prune default `KitharaDemo-*` DerivedData only after 1 stale day and idle checks. Keep leased and busy trees. Scratch `kache` job dirs also need age and idle checks.
+- Health and cleanup report service-cache and simulator footprints. Simulator devices stay report-only. Cleanup runs no `simctl` mutation. APFS free space already includes them. Do not subtract them again.
+- The cache service owns object eviction. Its RustFS launcher uses the `high_latency` drive timeout profile.
 - Leased build bytes still count against ceiling. Never age-prune base VM bundle (only `tart create --from-ipsw` rebuilds). Delete clones only when tart reports stopped + untouched 1 day (`tart clone` CoW overstates size). `CiEnvironment` puts `TMPDIR` in `/tmp/kithara-ci` (short sockets, guest-bindable; prune by age alone, `lsof` costs hours).
-- Safe reclaim keeps service data/config; floor miss fails cleanup and blocks jobs. Runtime deletion is explicit maintenance only.
+- Safe reclaim keeps service data/config. A soft-floor miss warns; unresolved aggressive pressure fails cleanup. Runtime deletion is explicit maintenance only.
 - Each pass runs kache collector on native stores (local-only runtime), bypassing 6 h import pin (keeps locks and in-flight restores). Prediction hints expire in 1 day.
 - Run `ci host mac health` / `ci host mac cleanup`. Because `KeepAlive` restarts forever, health checks each `always_on_agents` process (missing ones stall jobs at `pending`).
 - `ci host linux health` (2 min timer) rejects stopped/failed services (allows ephemeral exits) and unreachable crate index/GitHub. Check GitHub registration separately.

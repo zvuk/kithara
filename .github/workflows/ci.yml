@@ -7,6 +7,22 @@ on:
   push:
   workflow_call:
     inputs:
+      linux-runner:
+        description: "Linux compute pool: configured, standard, or large."
+        type: string
+        default: configured
+      plan-request:
+        description: Frozen shared-plan request for the admitted run.
+        type: string
+        default: ""
+      plan-policy:
+        description: Trusted placement snapshot matching the request.
+        type: string
+        default: ""
+      plan:
+        description: Native projection for dedicated entrypoints from the same plan.
+        type: string
+        default: ""
       required_lanes:
         description: Space-separated additional required lane names, or all.
         type: string
@@ -26,6 +42,23 @@ on:
         required: false
   workflow_dispatch:
     inputs:
+      linux-runner:
+        description: Linux compute pool. Hardware-specific and trusted workers keep their configured runner.
+        type: choice
+        options: [configured, standard, large]
+        default: configured
+      plan-request:
+        description: Frozen shared-plan request for the admitted run.
+        type: string
+        default: ""
+      plan-policy:
+        description: Trusted placement snapshot matching the request.
+        type: string
+        default: ""
+      plan:
+        description: Native projection for dedicated entrypoints from the same plan.
+        type: string
+        default: ""
       expected_sha:
         description: >-
           Optional commit SHA required for bridge-dispatched runs; authorization
@@ -49,12 +82,13 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
-# A newer push supersedes a run for the same branch. Different branches remain
-# independent, while repeated commits cannot fill the runner queue with work
-# whose result is already obsolete.
+# A newer push to a feature or pull-request branch supersedes a run for that
+# branch. Different branches remain independent. A push to the default branch
+# does not cancel the run already in progress, so that run can finish and
+# publish a warm cache for later pull requests.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
   # Authorization runs on a GitHub-hosted machine, before any job can reach a
@@ -78,7 +112,7 @@ jobs:
     # fork with no runners starts a run whose jobs fail to resolve `runs-on`
     # rather than being skipped. A malformed value is still a hard failure: it
     # passes this guard and fails the step below.
-    if: github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != ''
+    if: (inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '') || github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -87,14 +121,52 @@ jobs:
       base-sha: ${{ steps.kind.outputs.base-sha }}
       base-repository: ${{ steps.kind.outputs.base-repository }}
       pr-tests: ${{ steps.kind.outputs.pr-tests }}
+      plan: ${{ steps.verify.outputs.plan }}
     steps:
       - name: Checkout hosted gate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Verify frozen frontend admission
+        id: verify
+        if: ${{ inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '' }}
+        env:
+          PLAN_REQUEST: ${{ inputs.plan-request }}
+          PLAN_POLICY: ${{ inputs.plan-policy }}
+          PLAN_PROJECTION: ${{ inputs.plan }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_PROJECTION" ]; then
+            echo "frozen plan requires plan-request, plan-policy, and plan together" >&2
+            exit 1
+          fi
+          mkdir -p .ci-artifacts/plan
+          rm -f .ci-artifacts/plan/graph.md
+          printf '%s' "$PLAN_REQUEST" > .ci-artifacts/plan/request.json
+          printf '%s' "$PLAN_POLICY" > .ci-artifacts/plan/policy.json
+          printf '%s' "$PLAN_PROJECTION" > .ci-artifacts/plan/supplied.json
+          cargo run --locked -p xtask --bin xtask -- ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --verify-projection .ci-artifacts/plan/supplied.json --write-compact .ci-artifacts/plan/compact.json --write-graph .ci-artifacts/plan/graph.md > .ci-artifacts/plan/verified.json
+          {
+            printf 'plan='
+            tr -d '\n' < .ci-artifacts/plan/compact.json
+            printf '\n'
+          } >> "$GITHUB_OUTPUT"
+          cat .ci-artifacts/plan/graph.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain verified plan contract
+        if: ${{ inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan-ci-verified
+          path: |
+            .ci-artifacts/plan/verified.json
+            .ci-artifacts/plan/graph.md
+          include-hidden-files: true
+
       - name: Validate actor and runner labels
         env:
+          KITHARA_VERIFIED_PLAN: ${{ steps.verify.outputs.plan != '' && '.ci-artifacts/plan/verified.json' || '' }}
           EVENT_NAME: ${{ github.event_name }}
           ACTOR: ${{ github.actor }}
           OWNER: ${{ github.repository_owner }}
@@ -148,18 +220,23 @@ jobs:
   # `all`, a full run: every lane that some full kind (main, nightly, weekly,
   # release, platforms) schedules.
   lanes:
+    if: ${{ needs.authorize.outputs.plan == '' || needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).admission['.github/workflows/ci.yml::lanes'] == true }}
     name: Gate
     needs: authorize
     uses: ./.github/workflows/run.yml
     with:
+      plan-generation: ${{ needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).plan.generation || '' }}
+      plan-request: ${{ inputs.plan-request || '' }}
+      plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: gate
       kind: ${{ needs.authorize.outputs.kind }}
       priority: ${{ needs.authorize.outputs.priority == 'true' }}
       base-sha: ${{ needs.authorize.outputs.base-sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.event.repository.default_branch }}
       base-repository: ${{ needs.authorize.outputs.base-repository }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
-      only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes || '' }}
+      only: ${{ inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
@@ -169,37 +246,46 @@ jobs:
     name: Deep
     needs: authorize
     if: >-
-      (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.required_lanes != '')
+      (needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).admission['.github/workflows/ci.yml::deep'] == true)
+      || (needs.authorize.outputs.plan == '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.required_lanes != ''))
     uses: ./.github/workflows/run.yml
     with:
+      plan-generation: ${{ needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).plan.generation || '' }}
+      plan-request: ${{ inputs.plan-request || '' }}
+      plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: deep
       kind: ${{ needs.authorize.outputs.kind }}
       priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
-      only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
+      only: ${{ inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
-  # Mutation testing is not scheduled from here: a push to the default branch
-  # asks for every lane, and the suites cost hours. `dispatch.yml` runs them
-  # when asked.
+  # Mutation testing is not scheduled from here. Main uses its configured
+  # lane kinds; `dispatch.yml` runs the longer suites when asked.
 
   platforms:
     name: Platforms
     needs: authorize
     if: >-
-      (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.required_lanes != '')
+      (needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).admission['.github/workflows/ci.yml::platforms'] == true)
+      || (needs.authorize.outputs.plan == '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.required_lanes != ''))
     uses: ./.github/workflows/run.yml
     with:
+      plan-generation: ${{ needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).plan.generation || '' }}
+      plan-request: ${{ inputs.plan-request || '' }}
+      plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: platforms
       kind: ${{ needs.authorize.outputs.kind }}
       priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
-      only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
+      only: ${{ inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
@@ -209,15 +295,20 @@ jobs:
     name: Quality
     needs: authorize
     if: >-
-      (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.required_lanes != '')
+      (needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).admission['.github/workflows/ci.yml::quality'] == true)
+      || (needs.authorize.outputs.plan == '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.required_lanes != ''))
     uses: ./.github/workflows/run.yml
     with:
+      plan-generation: ${{ needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).plan.generation || '' }}
+      plan-request: ${{ inputs.plan-request || '' }}
+      plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: quality
       kind: ${{ needs.authorize.outputs.kind }}
       priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
-      only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
+      only: ${{ inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
@@ -229,8 +320,11 @@ jobs:
     name: UI
     needs: authorize
     if: >-
-      (vars.KITHARA_GPU_RUNNER_LABELS != '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || needs.authorize.outputs.kind == 'merge-request' || contains(format(' {0} ', inputs.required_lanes), ' all ') || contains(format(' {0} ', inputs.required_lanes), ' deep-ui ')))
+      (needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).admission['.github/workflows/ci.yml::ui'] == true)
+      || (needs.authorize.outputs.plan == '' && (vars.KITHARA_GPU_RUNNER_LABELS != '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || needs.authorize.outputs.kind == 'merge-request' || contains(format(' {0} ', inputs.required_lanes), ' all ') || contains(format(' {0} ', inputs.required_lanes), ' deep-ui '))))
     uses: ./.github/workflows/ui.yml
+    with:
+      plan: ${{ needs.authorize.outputs.plan || '' }}
 
   # The Android baseline needs an emulator, which only the KVM runner pool
   # carries, so it is started by name like the UI suite rather than through the
@@ -239,8 +333,11 @@ jobs:
     name: Android
     needs: authorize
     if: >-
-      (vars.KITHARA_ANDROID_RUNNER_LABELS != '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || contains(format(' {0} ', inputs.required_lanes), ' all ') || contains(format(' {0} ', inputs.required_lanes), ' android-test ')))
+      (needs.authorize.outputs.plan != '' && fromJSON(needs.authorize.outputs.plan).admission['.github/workflows/ci.yml::android'] == true)
+      || (needs.authorize.outputs.plan == '' && (vars.KITHARA_ANDROID_RUNNER_LABELS != '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || contains(format(' {0} ', inputs.required_lanes), ' all ') || contains(format(' {0} ', inputs.required_lanes), ' android-test '))))
     uses: ./.github/workflows/android.yml
+    with:
+      plan: ${{ needs.authorize.outputs.plan || '' }}
 
   # This is the one stable required status. GitHub treats a skipped job as an
   # acceptable required check, so the aggregate must run unconditionally and
@@ -250,7 +347,7 @@ jobs:
     # `always()` alone would keep this job red on a repository the guard above
     # skipped: it demands success from every job it needs, and a skip is not a
     # success. It carries the same guard so the whole run is skipped there.
-    if: ${{ always() && (github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != '') }}
+    if: ${{ always() && ((inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '') || github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != '') }}
     needs:
       - authorize
       - lanes
@@ -267,9 +364,28 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify frozen frontend admission
+        if: ${{ inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '' }}
+        env:
+          PLAN_REQUEST: ${{ inputs.plan-request }}
+          PLAN_POLICY: ${{ inputs.plan-policy }}
+          PLAN_PROJECTION: ${{ inputs.plan }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_PROJECTION" ]; then
+            echo "frozen plan requires plan-request, plan-policy, and plan together" >&2
+            exit 1
+          fi
+          mkdir -p .ci-artifacts/plan
+          printf '%s' "$PLAN_REQUEST" > .ci-artifacts/plan/request.json
+          printf '%s' "$PLAN_POLICY" > .ci-artifacts/plan/policy.json
+          printf '%s' "$PLAN_PROJECTION" > .ci-artifacts/plan/supplied.json
+          cargo run --locked -p xtask --bin xtask -- ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --verify-projection .ci-artifacts/plan/supplied.json > .ci-artifacts/plan/verified.json
+
       - name: Require every CI job to have executed successfully
         env:
+          KITHARA_VERIFIED_PLAN: ${{ (inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '') && '.ci-artifacts/plan/verified.json' || '' }}
           RESULTS: ${{ toJSON(needs) }}
-          REQUIRED_LANES: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes || '' }}
+          REQUIRED_LANES: ${{ inputs.required_lanes || '' }}
           READY_UI_REQUIRED: ${{ vars.KITHARA_GPU_RUNNER_LABELS != '' && needs.authorize.outputs.kind == 'merge-request' }}
         run: cargo run --locked -p xtask --no-default-features --bin ci-bootstrap -- github required

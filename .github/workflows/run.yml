@@ -11,6 +11,18 @@ on:
         description: Explicit manual validation scope, independent of automatic placement.
         type: boolean
         default: false
+      plan-generation:
+        description: Expected generation of the native admission snapshot.
+        type: string
+        default: ""
+      plan-request:
+        description: Frozen request supplied by the orchestration owner after qualification.
+        type: string
+        default: ""
+      plan-policy:
+        description: Trusted placement snapshot matching the frozen request.
+        type: string
+        default: ""
       role:
         description: >-
           Which group of lanes to schedule: gate, platforms, deep, quality or
@@ -37,6 +49,10 @@ on:
         description: Use priority runner labels for pull requests.
         type: boolean
         default: false
+      linux-runner:
+        description: "Linux compute pool: configured, standard, or large."
+        type: string
+        default: configured
       base-sha:
         description: >-
           Revision the reviewed change forked from. Empty means no path comparison.
@@ -141,7 +157,11 @@ jobs:
         env:
           ROLE: ${{ inputs.role }}
           PRIORITY: ${{ inputs.priority }}
+          LINUX_RUNNER: ${{ inputs.linux-runner }}
           KIND: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
+          PLAN_GENERATION: ${{ inputs.plan-generation }}
+          PLAN_REQUEST: ${{ inputs.plan-request }}
+          PLAN_POLICY: ${{ inputs.plan-policy }}
           ONLY: ${{ inputs.only }}
           MANUAL_SCOPE: ${{ inputs.manual-scope }}
           BASE_SHA: ${{ inputs.base-sha }}
@@ -150,6 +170,10 @@ jobs:
           MACOS_POOL: ${{ vars.KITHARA_MACOS_RUNNER_LABELS && 'macos' || '' }}
         run: |
           set -euo pipefail
+          if [ "$LINUX_RUNNER" != configured ] && [ -n "$PLAN_REQUEST$PLAN_POLICY$PLAN_GENERATION" ]; then
+            echo "A frozen plan owns runner placement; use its configured pool" >&2
+            exit 1
+          fi
           set --
           if [ -n "${BASE_SHA:-}" ] && [[ "$KIND" =~ ^(branch|merge-request|quarantine)$ ]]; then
             set -- --base FETCH_HEAD
@@ -162,8 +186,28 @@ jobs:
             priority_flag=--priority
           fi
           # Assignment preserves selector failure before publishing an output.
-          selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@" ${priority_flag:+"$priority_flag"})
+          if [ -n "$PLAN_REQUEST" ] || [ -n "$PLAN_POLICY" ] || [ -n "$PLAN_GENERATION" ]; then
+            if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_GENERATION" ]; then
+              echo "frozen plan requires plan-request, plan-policy, and plan-generation together" >&2
+              exit 1
+            fi
+            mkdir -p .ci-artifacts/plan
+            printf '%s' "$PLAN_REQUEST" > .ci-artifacts/plan/request.json
+            printf '%s' "$PLAN_POLICY" > .ci-artifacts/plan/policy.json
+            selection=$(just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --role "$ROLE" --generation "$PLAN_GENERATION" ${priority_flag:+"$priority_flag"})
+            printf '%s' "$selection" > .ci-artifacts/plan/frontend.json
+          else
+            selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --linux-runner "$LINUX_RUNNER" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@" ${priority_flag:+"$priority_flag"})
+          fi
           echo "selection=$selection" >> "$GITHUB_OUTPUT"
+
+      - name: Retain the resolved native plan
+        if: ${{ inputs.plan-request != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan-${{ inputs.role }}
+          path: .ci-artifacts/plan/frontend.json
+          include-hidden-files: true
 
       # A block the runner would reject fails the run here, before any lane
       # builds, naming what is wrong with it.
@@ -197,7 +241,8 @@ jobs:
     uses: ./.github/workflows/lane.yml
     with:
       lane: ${{ matrix.lane }}
-      kind: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
+      kind: ${{ matrix.kind || (inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind) }}
+      expected-tree: ${{ matrix.tree || '' }}
       timeout-minutes: ${{ matrix.timeout }}
       history: ${{ matrix.history }}
       artifact-name: ${{ matrix.artifact.name || '' }}
@@ -207,7 +252,7 @@ jobs:
       runner: ${{ matrix.runner || '' }}
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
-      narrow: ${{ inputs.narrow }}
+      narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}
@@ -215,7 +260,7 @@ jobs:
       bench_mode: ${{ inputs.bench_mode }}
       bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
       bench_preflight: ${{ inputs.bench_preflight }}
-      pr-tests: ${{ inputs.pr-tests }}
+      pr-tests: ${{ inputs.plan-request == '' && inputs.pr-tests || matrix.draft_tests || '' }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
@@ -236,7 +281,8 @@ jobs:
     uses: ./.github/workflows/lane.yml
     with:
       lane: ${{ matrix.lane }}
-      kind: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
+      kind: ${{ matrix.kind || (inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind) }}
+      expected-tree: ${{ matrix.tree || '' }}
       timeout-minutes: ${{ matrix.timeout }}
       history: ${{ matrix.history }}
       download: ${{ join(matrix.download, '|') }}
@@ -247,14 +293,14 @@ jobs:
       runner: ${{ matrix.runner || '' }}
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
-      narrow: ${{ inputs.narrow }}
+      narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}
       bench_base_ref: ${{ inputs.bench_base_ref }}
       bench_mode: ${{ inputs.bench_mode }}
       bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
-      pr-tests: ${{ inputs.pr-tests }}
+      pr-tests: ${{ inputs.plan-request == '' && inputs.pr-tests || matrix.draft_tests || '' }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
@@ -273,7 +319,8 @@ jobs:
     uses: ./.github/workflows/lane.yml
     with:
       lane: ${{ matrix.lane }}
-      kind: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
+      kind: ${{ matrix.kind || (inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind) }}
+      expected-tree: ${{ matrix.tree || '' }}
       timeout-minutes: ${{ matrix.timeout }}
       history: ${{ matrix.history }}
       download: ${{ join(matrix.download, '|') }}
@@ -284,14 +331,14 @@ jobs:
       runner: ${{ matrix.runner || '' }}
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
-      narrow: ${{ inputs.narrow }}
+      narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}
       bench_base_ref: ${{ inputs.bench_base_ref }}
       bench_mode: ${{ inputs.bench_mode }}
       bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
-      pr-tests: ${{ inputs.pr-tests }}
+      pr-tests: ${{ inputs.plan-request == '' && inputs.pr-tests || matrix.draft_tests || '' }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}

@@ -405,27 +405,58 @@ impl<'a> ServiceInstaller<'a> {
         let pins = self.installed_pins().display().to_string();
         let logs = &self.config.host.host_root.join("logs");
         let path = self.config.host.agent_path(&self.ci_home());
-        for name in ["cleanup", "health"] {
-            let agent = launchd(
-                &format!("com.zvuk.kithara-ci.{name}"),
-                &[
-                    "/usr/bin/env",
-                    &binary,
-                    "ci",
-                    "host",
-                    "mac",
-                    "--config",
-                    &config,
-                    "--pins",
-                    &pins,
-                    name,
-                ],
-                &logs.join(format!("{name}.log")),
-                &path,
-                "<key>StartInterval</key><integer>300</integer>",
-            );
-            self.write_agent(name, &agent)?;
-        }
+        let cleanup = launchd(
+            "com.zvuk.kithara-ci.cleanup",
+            &[
+                "/usr/bin/env",
+                &binary,
+                "ci",
+                "host",
+                "mac",
+                "--config",
+                &config,
+                "--pins",
+                &pins,
+                "cleanup",
+            ],
+            &logs.join("cleanup.log"),
+            &path,
+            // Every five minutes, because the host spends faster than that.
+            // Under a build this volume loses about 2.7 GB a minute - measured
+            // dropping from 53 to 31 GB free in eight minutes - so a quarter of
+            // an hour is enough to fall from a healthy 45 GB to the refusal
+            // threshold. At fifteen minutes the pass was measured *starting* at
+            // 12.5 GB, already refusing work: it arrived at the wreck instead
+            // of preventing it. A pass over a volume already inside its budget
+            // costs nothing (`freed_bytes=0`, well under a second), so the
+            // frequency is only paid for when it is needed.
+            "<key>StartInterval</key><integer>300</integer>",
+        );
+        let health = launchd(
+            "com.zvuk.kithara-ci.health",
+            &[
+                "/usr/bin/env",
+                &binary,
+                "ci",
+                "host",
+                "mac",
+                "--config",
+                &config,
+                "--pins",
+                &pins,
+                "health",
+            ],
+            &logs.join("health.log"),
+            &path,
+            "<key>StartInterval</key><integer>300</integer>",
+        );
+        self.write_agent("cleanup", &cleanup)?;
+        self.write_agent("health", &health)?;
+        // Writing the plist is half the job: launchd keeps the definition it
+        // loaded until something replaces it, and this runs as root, outside
+        // the GUI domain the agents live in. The cleanup agent on this host
+        // ran once an hour for days from an older definition while the file
+        // beside it asked for every five minutes.
         info!("maintenance agents staged; load them with `ci host mac activate` as the CI user");
         Ok(())
     }

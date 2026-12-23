@@ -18,7 +18,7 @@
 - Default branches fast-forward only, in whichever direction is behind. Never synthesize commits or force-push diverged branches.
 - For open PR heads, the bridge reads the PR source repo (no fork/host allowlist). Actions jobs, commit statuses, and check runs map under `GitHub /` (summary: `kithara/github-ci`). External CI must publish to that source repo and exact commit. Observed `ci.yml` still requires passing `CI required`.
 - Source commit statuses exclude `kithara/pr-size`, `kithara/github-ci`, `kithara/gitlab-verification`, `kithara/ci`, and the `GitHub /`, `GitLab /`, and `kithara/check/` namespaces, without case sensitivity. Native check runs keep their provider identity even when their names match those contexts.
-- GitLab verification parent and child jobs map under `GitLab /` with source links and diagnostic text. External CI must emit separate signals per job; private unpublished jobs stay invisible. Each job shows its result. An optional job can fail without blocking the pipeline.
+- GitLab verification parent and child jobs map under `GitLab /` with source links and diagnostic text. External CI must emit separate signals per job; private unpublished jobs stay invisible. Jobs keep actual results, including failures GitLab's verdict allows.
 - `kithara/gitlab-verification` is the merge verdict against its recorded base. Missing runs, active retries, and unreadable sources cannot reuse a previous green summary.
 
 ### PR size policy
@@ -54,12 +54,10 @@
 - Stopped runs (emptied queues, auto-cancels, runner takedowns) are not verdicts: bridge releases pipeline and opens next try. Only reported runs take `ci bridge retry`.
 - Remove verification branches when base moves or no open PR matches head; cancel queued runs first to free resource-group slots.
 
-## Job results
+## The verdict
 
-GitLab checks the exit status of each required job.
-A previous failure on the default branch gives no exception.
-
-The report job checks the current JUnit files and the selected suites.
-It rejects failed tests, missing reports and unsafe paths.
-A draft can omit a suite only when the selection excludes that suite.
-A selected Apple network suite must run at least one Apple test.
+- Judged lanes set `allow_failure: true`. Verdict checks regressions against default branch and Apple network producer before updating or reading the journal.
+- Dispatcher clears staging and records early failures. Each producer clears raw report and stages fresh XML under its build slot. Failure leaves its marker (GitLab exposes no needed-job status).
+- Branch `apple-test` writes `.ci-artifacts/junit/apple-test.selection.json`; Apple network producer writes selection on every kind. Only Draft plans excluding Apple cases can omit JUnit.
+- With PR filters, harness checks configured namespace before filtered inventory. Selected Apple network jobs need a run Apple case and zero failed runs. On `main`/nightly, invalid Apple network reports block journal updates.
+- Executors share `<shared cache root>/verdict/journal.json` (Linux/macOS baseline). `main`/nightly record; branch, MR, and quarantine check the last five recorded runs' union.

@@ -19,21 +19,19 @@ Change each setting in its source file. If the code has a defect, add a test tha
 Do not add a Rust assertion that searches installed scripts for command text.
 Keep a policy test until the replacement rejects the same unsafe input.
 
-## Tooling jobs
+## Job selection
 
-Edit the GitLab review inputs in `.gitlab/ci/catalog.yml`.
-Include source files for new tool dependencies.
-GitHub uses `ext.ci.lanes.linux-tooling.path_globs` for its matrix.
+Edit the lane settings in `.config/xtask.toml`.
+Run `just ci gitlab` to update the GitLab catalog.
+Run `just ci gitlab --check` to compare the catalog with the settings.
 
-GitLab compares the review with its base commit.
-A change to the audio decoder alone does not start the tooling job.
-A change to xtask, the build configuration or the lock file starts the job.
-A review without a base commit keeps the job.
-Full pipelines and the local gate keep the tooling tests.
+Keep the checks for changed paths, dependencies and test filters.
+Compare the selected jobs and the filters for each provider with the same base commit.
+Check the draft and full review paths separately.
 
 ## Local checks
 
-Run `just lint gate` for the workspace and tooling tests.
+Run `just lint gate` for static checks and xtask tests.
 This command needs no runner administration privileges.
 
 ## Compiler cache

@@ -70,7 +70,10 @@ fn server(root: &Path) -> Command {
         )
         .env("RUSTFS_AUDIT_WEBHOOK_QUEUE_DIR_RECENCY", root.join("audit"))
         .env("RUSTFS_AUDIT_WEBHOOK_QUEUE_LIMIT_RECENCY", "20000")
-        .env("RUSTFS_OUTBOUND_ALLOW_ORIGINS", "http://127.0.0.1:9180");
+        .env("RUSTFS_OUTBOUND_ALLOW_ORIGINS", "http://127.0.0.1:9180")
+        // Shared CI disks stall listing walks at the store default of 5 s.
+        // The high-latency profile raises that stall budget to 60 s.
+        .env("RUSTFS_DRIVE_TIMEOUT_PROFILE", "high_latency");
     command
 }
 

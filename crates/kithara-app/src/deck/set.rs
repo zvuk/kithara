@@ -1,4 +1,5 @@
 use kithara::{
+    events::TrackId,
     host::{DeckId, HostOwned},
     link::LinkedHostCommand,
     platform::CancelToken,
@@ -84,23 +85,29 @@ impl DeckSet {
         let Some(record) = self.records.iter_mut().find(|record| record.id() == id) else {
             return;
         };
-        let queue = record.queue();
 
         match cmd {
-            DeckCmd::TogglePlay if queue.is_playing() => queue.pause(),
-            DeckCmd::TogglePlay => queue.play(),
-            DeckCmd::Pause => queue.pause(),
-            DeckCmd::Next => {
-                if let Err(error) = queue.next(Transition::Crossfade) {
-                    error!(%error, "advance to next track failed");
-                }
-            }
+            DeckCmd::TogglePlay if !record.is_playing() => record.play(),
+            #[cfg(not(target_arch = "wasm32"))]
+            DeckCmd::Play => record.play(),
+            DeckCmd::Pause | DeckCmd::TogglePlay => record.pause(),
+            #[cfg(not(target_arch = "wasm32"))]
+            DeckCmd::Stop => record.stop(),
+            DeckCmd::Next => record.advance(),
             DeckCmd::Prev => {
-                if let Err(error) = queue.previous(Transition::Crossfade) {
+                if let Err(error) = record.queue().previous(Transition::Crossfade) {
                     error!(%error, "return to previous track failed");
                 }
             }
             DeckCmd::SeekFraction(fraction) => record.seek(fraction),
+            #[cfg(not(target_arch = "wasm32"))]
+            DeckCmd::SeekBy(delta) => record.seek_by(delta),
+            #[cfg(not(target_arch = "wasm32"))]
+            DeckCmd::SeekPosition {
+                queue_rev,
+                track_index,
+                seconds,
+            } => record.seek_position(queue_rev, track_index, seconds),
             DeckCmd::SetEqGain { layout, band, gain } if layout == eq_mode => {
                 record.set_eq_gain(band, gain);
             }
@@ -112,13 +119,7 @@ impl DeckSet {
                     "EQ gain for a replaced band layout rejected"
                 );
             }
-            DeckCmd::RemoveTrack(track) => {
-                if let Err(e) = queue.remove(track) {
-                    error!(?track, error = %e, "remove failed");
-                } else {
-                    record.catalogue.remove(track);
-                }
-            }
+            DeckCmd::RemoveTrack(track) => Self::remove_track(record, track),
             DeckCmd::SetTempo(tempo) => record.set_tempo(tempo),
             DeckCmd::SetQuality {
                 track,
@@ -179,6 +180,15 @@ impl DeckSet {
 
     pub(crate) fn record_mut(&mut self, id: DeckId) -> Option<&mut DeckRecord> {
         self.records.iter_mut().find(|record| record.id() == id)
+    }
+
+    fn remove_track(record: &mut DeckRecord, track: TrackId) {
+        if let Err(e) = record.queue().remove(track) {
+            error!(?track, error = %e, "remove failed");
+        } else {
+            record.catalogue.remove(track);
+            record.bump_queue_rev();
+        }
     }
 
     /// Sends each deck its level from the stored mix.

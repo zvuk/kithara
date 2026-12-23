@@ -37,7 +37,7 @@ release:framework-snapshot:
   stage: release-build
   timeout: 90 minutes
   rules:
-    - if: $KITHARA_ONLY || $KITHARA_QUARANTINE_DRAFT == "1"
+    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION || $KITHARA_QUARANTINE_DRAFT == "1"
       when: never
     - !reference [.rules-package, rules]
   needs:
@@ -178,7 +178,7 @@ release:publish:
     # that names none fails here rather than delivering the wrong thing.
     - just ci run release-publish --channel "$KITHARA_PIPELINE_KIND"
   rules:
-    - if: $KITHARA_ONLY
+    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION
       when: never
     # A release is a decision, so someone presses the button. A nightly is not:
     # it replaces one rolling tag with what the branch builds into today, and

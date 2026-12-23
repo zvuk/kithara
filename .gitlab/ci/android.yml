@@ -24,6 +24,7 @@ android:test:
     - !reference [.catalog-android-test, rules]
   extends:
     - .android-job
+    - .judged
     - .measured
   interruptible: true
   stage: android

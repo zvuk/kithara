@@ -333,7 +333,10 @@ fn is_terminal(status: &str) -> bool {
 fn is_checkout_job(name: &str) -> bool {
     matches!(
         name,
-        consts::IOS_TEST_PRODUCER_JOB | consts::IOS_TEST_CONSUMER_JOB
+        consts::IOS_TEST_PRODUCER_JOB
+            | consts::IOS_TEST_CONSUMER_JOB
+            | "apple:test-flash-off-build"
+            | "apple:test-flash-off"
     )
 }
 

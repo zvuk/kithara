@@ -34,10 +34,22 @@ pub(crate) enum Command {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DeckCmd {
     TogglePlay,
+    #[cfg(not(target_arch = "wasm32"))]
+    Play,
     Pause,
+    #[cfg(not(target_arch = "wasm32"))]
+    Stop,
     Next,
     Prev,
     SeekFraction(f64),
+    #[cfg(not(target_arch = "wasm32"))]
+    SeekBy(f64),
+    #[cfg(not(target_arch = "wasm32"))]
+    SeekPosition {
+        queue_rev: u64,
+        track_index: usize,
+        seconds: f64,
+    },
     SetEqGain {
         layout: EqMode,
         band: usize,

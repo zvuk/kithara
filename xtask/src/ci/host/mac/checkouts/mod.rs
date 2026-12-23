@@ -4,6 +4,6 @@ mod layout;
 mod owner;
 mod state;
 
-pub(super) use layout::reject_symlinks_under;
+pub(super) use layout::{is_pipeline_suite, reject_symlinks_under};
 pub(in crate::ci) use owner::hold_for_job;
 pub(super) use owner::{prune, tree_is_idle};

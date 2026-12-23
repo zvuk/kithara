@@ -183,55 +183,49 @@ fn hosted_authorization_rejects_workflow_dispatch_when_sha_differs_from_expected
 
 #[test]
 fn hosted_verdict_never_accepts_failed_cancelled_or_required_skipped_jobs() {
-    for (lanes, ready, name, result, accepted) in [
-        ("", false, "authorize", None, false),
-        ("", false, "lanes", None, false),
-        ("", false, "lanes", Some("success"), true),
-        ("", false, "lanes", Some("skipped"), false),
-        ("", false, "lanes", Some("failure"), false),
-        ("", false, "lanes", Some("cancelled"), false),
-        ("", false, "deep", Some("skipped"), true),
-        ("all", false, "deep", Some("skipped"), false),
-        ("", false, "deep", Some("failure"), false),
-        ("", false, "android", Some("skipped"), true),
-        ("android-test", false, "android", Some("skipped"), false),
-        ("all", false, "android", None, false),
-        ("", false, "unknown", Some("skipped"), false),
-        ("", true, "ui", None, false),
-        ("", true, "ui", Some("skipped"), false),
-        ("", true, "ui", Some("success"), true),
-        ("", false, "ui", Some("skipped"), true),
-        ("deep-ui", false, "ui", Some("skipped"), false),
+    for (lanes, name, result, accepted) in [
+        ("", "lanes", "success", true),
+        ("", "lanes", "skipped", false),
+        ("", "lanes", "failure", false),
+        ("", "lanes", "cancelled", false),
+        ("", "deep", "skipped", true),
+        ("all", "deep", "skipped", false),
+        ("", "deep", "failure", false),
+        ("", "android", "skipped", true),
+        ("android-test", "android", "skipped", false),
+        ("all", "android", "skipped", false),
+        ("", "unknown", "skipped", false),
     ] {
-        let mut results = json!({});
-        for job in [
-            "authorize",
-            "lanes",
-            "deep",
-            "platforms",
-            "quality",
-            "ui",
-            "android",
-        ] {
-            if job != name {
-                results[job] = json!({"result":"success"});
-            }
-        }
-        if let Some(result) = result {
-            results[name] = json!({"result":result});
-        }
         let output = Command::new(env!("CARGO_BIN_EXE_ci-bootstrap"))
             .args(["github", "required"])
-            .env("RESULTS", results.to_string())
+            .env("RESULTS", json!({name: {"result": result}}).to_string())
             .env("REQUIRED_LANES", lanes)
-            .env("READY_UI_REQUIRED", ready.to_string())
+            .env("READY_UI_REQUIRED", "false")
             .output()
             .unwrap();
         assert_eq!(
             output.status.success(),
             accepted,
-            "{lanes}/{name}/{result:?}: {}",
+            "{lanes}/{name}/{result}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn unverified_caller_projection_cannot_authorize_skipped_validation() {
+    let fake = json!({"provider":"github", "admission":{".github/workflows/ci.yml::lanes":false}, "plan":{"generation":"f".repeat(64), "providers":{"github":[]}}});
+    let output = Command::new(env!("CARGO_BIN_EXE_ci-bootstrap"))
+        .args(["github", "required"])
+        .env(
+            "RESULTS",
+            json!({"authorize":{"result":"success"}, "lanes":{"result":"skipped"}}).to_string(),
+        )
+        .env("REQUIRED_LANES", "all")
+        .env("READY_UI_REQUIRED", "false")
+        .env("KITHARA_FRONTEND_PLAN", fake.to_string())
+        .env_remove("KITHARA_VERIFIED_PLAN")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
 }

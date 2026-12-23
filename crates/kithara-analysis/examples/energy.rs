@@ -49,12 +49,23 @@ fn main() -> Result<()> {
     scope.cancel();
     let analysis = result?;
     let energy = analysis.energy().context("pass produced no energy map")?;
+    let bass_bars = analysis
+        .bass_per_bar(-36.0)
+        .map(|(revision, bars)| (revision, bars.len()));
+    let bass_window = analysis
+        .weighted_loudness()
+        .and_then(|weighted| {
+            let window = weighted.windows().first()?;
+            analysis.bass_weighted(window.range(), weighted.revision(), -36.0)
+        })
+        .map(|(occupancy, power)| (occupancy, power.power()));
     let mut document = Vec::new();
     analysis.write_to(&mut document)?;
     fs::write(output, &document)?;
     writeln!(
         io::stdout().lock(),
-        "wrote energy analysis document bytes={} bins={} step={}",
+        "wrote energy analysis document bytes={} bins={} step={} \
+         bass_bars={bass_bars:?} bass_window={bass_window:?}",
         document.len(),
         energy.samples().len(),
         energy.step_frames().get()
@@ -92,7 +103,7 @@ async fn produce(input: PathBuf, cancel: CancelToken) -> Result<TrackAnalysis> {
         input.to_string_lossy().into_owned().into(),
         rate,
         0,
-        AnalysisDemand::ENERGY,
+        AnalysisDemand::ENERGY.union(AnalysisDemand::LOUDNESS),
     )?;
     drop(updates);
     drop(ingress);

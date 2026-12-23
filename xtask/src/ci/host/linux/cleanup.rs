@@ -527,9 +527,55 @@ fn hold_build_caches(host: &LinuxHost) -> Result<()> {
 // the others to theirs.
 fn reclaim_compiler_stores(process: &Process, host: &LinuxHost, image: &str) -> Result<()> {
     every_step(compiler_stores(host)?.into_iter().map(|store| {
-        let outcome = collect_compiler_store(process, host, image, &store);
+        let outcome = store_has_live_kache(process, &store).and_then(|live| {
+            if live {
+                info!(path = %store.display(), "compiler store collection deferred while kache is running");
+                Ok(())
+            } else {
+                collect_compiler_store(process, host, image, &store)
+            }
+        });
         (store.display().to_string(), outcome)
     }))
+}
+
+#[derive(Deserialize)]
+struct StoreMount {
+    #[serde(rename = "Source")]
+    source: PathBuf,
+}
+
+/// Defer maintenance while a container sharing this store runs kache.
+///
+/// This observation is conservative, not an admission lock: a new wrapper can
+/// start after it. `SQLite` remains the final writer boundary.
+fn store_has_live_kache(process: &Process, store: &Path) -> Result<bool> {
+    let listed = process.capture(
+        "docker",
+        &["container", "ls", "--quiet", "--no-trunc"],
+        "list running containers before compiler-store collection",
+    )?;
+    for id in listed.split_whitespace() {
+        let mounts = process.capture(
+            "docker",
+            &["container", "inspect", "--format", "{{json .Mounts}}", id],
+            "read running container cache mounts",
+        )?;
+        let mounts: Vec<StoreMount> =
+            serde_json::from_str(&mounts).context("read compiler-store mount sources")?;
+        if !mounts.iter().any(|mount| store.starts_with(&mount.source)) {
+            continue;
+        }
+        let processes = process.capture(
+            "docker",
+            &["top", id, "-eo", "comm"],
+            "check running compiler-store clients",
+        )?;
+        if processes.lines().any(|name| name.trim() == "kache") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn collect_compiler_store(
@@ -558,6 +604,8 @@ fn collect_compiler_store(
             "--env=KACHE_CACHE_DIR=/store",
             "--env=KACHE_RUNTIME_DIR=/tmp/kache",
             "--env=KACHE_PREFETCH_ENABLED=false",
+            "--env=KACHE_AUTO_GC=0",
+            "--env=KACHE_INDEX_AUTO_COMPACT=0",
             &format!("--env=KACHE_MAX_SIZE={}", host.compiler_cache_size),
             "--entrypoint=/usr/bin/ionice",
             image,
@@ -588,23 +636,33 @@ fn compiler_stores(host: &LinuxHost) -> Result<BTreeSet<PathBuf>> {
     );
     let root = compiler_root.canonicalize()?;
     for runner in &host.runners {
-        let store = Container::kache(host, runner).join(consts::KACHE_STORE);
-        let index = store.join("index.db");
-        ensure!(
-            !store.is_symlink() && !index.is_symlink(),
-            "compiler store contains a symlink: {}",
-            store.display()
-        );
-        if !index.is_file() {
-            continue;
+        let mut directories = vec![Container::kache(host, runner)];
+        if compiler_root == host.cache_root {
+            directories.push(
+                host.cache_root
+                    .join(consts::KACHE_DIR)
+                    .join(&runner.cache_scope),
+            );
         }
-        let store = store.canonicalize()?;
-        ensure!(
-            store.starts_with(&root),
-            "compiler store is outside its owned compiler root: {}",
-            store.display()
-        );
-        stores.insert(store);
+        for directory in directories {
+            let store = directory.join(consts::KACHE_STORE);
+            let index = store.join("index.db");
+            ensure!(
+                !store.is_symlink() && !index.is_symlink(),
+                "compiler store contains a symlink: {}",
+                store.display()
+            );
+            if !index.is_file() {
+                continue;
+            }
+            let store = store.canonicalize()?;
+            ensure!(
+                store.starts_with(&root),
+                "compiler store is outside its owned compiler root: {}",
+                store.display()
+            );
+            stores.insert(store);
+        }
     }
     Ok(stores)
 }

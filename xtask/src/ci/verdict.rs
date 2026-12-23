@@ -1,18 +1,23 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    fs,
+    fs::{self, OpenOptions},
     io::ErrorKind,
     path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use clap::{Args, Subcommand};
 use kithara_devtools::{
     common::project::TestCommandConfig,
     io::remove_file_if_exists,
     junit::{CaseTiming, parse_junit},
+    lock::{FileLock, Wait},
+    publication::replace_file,
     test::selection_receipt,
 };
+use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use super::{environment::process_var, partial, run::PipelineKind};
@@ -21,8 +26,227 @@ use crate::{
     consts,
 };
 
+#[derive(Debug, Args)]
+pub(crate) struct VerdictArgs {
+    #[command(subcommand)]
+    command: VerdictCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum VerdictCommand {
+    /// Record what the default branch failed, for later runs to compare against.
+    Record {
+        #[command(flatten)]
+        common: Common,
+        /// Commit the recorded run belongs to.
+        #[arg(long)]
+        sha: String,
+    },
+    /// Fail when this run breaks something the default branch does not.
+    Check {
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Debug, Args)]
 struct Common {
+    /// Directory holding this run's `JUnit` reports.
+    #[arg(long, default_value = ".ci-artifacts/junit")]
     reports: PathBuf,
+    /// Journal kept on the executor, outliving artifact expiry.
+    #[arg(long, env = "KITHARA_VERDICT_JOURNAL")]
+    journal: PathBuf,
+    /// Commit this run is based on. When the journal remembers that exact
+    /// commit, the comparison is against what it failed rather than against
+    /// the window alone.
+    #[arg(long, env = "CI_MERGE_REQUEST_DIFF_BASE_SHA")]
+    base: Option<String>,
+}
+
+/// One run of the default branch, as the journal remembers it.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    sha: String,
+    tests: BTreeSet<String>,
+    jobs: BTreeSet<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    runs: Vec<Run>,
+}
+
+struct JournalFile {
+    path: PathBuf,
+    lock_path: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JournalAction {
+    Record,
+    Check,
+}
+
+const fn journal_action(kind: PipelineKind) -> JournalAction {
+    match kind {
+        PipelineKind::Main | PipelineKind::Nightly => JournalAction::Record,
+        PipelineKind::Bench
+        | PipelineKind::Branch
+        | PipelineKind::Platforms
+        | PipelineKind::MergeRequest
+        | PipelineKind::Quarantine
+        | PipelineKind::Weekly
+        | PipelineKind::Release => JournalAction::Check,
+    }
+}
+
+impl JournalFile {
+    fn new(path: PathBuf) -> Self {
+        let lock_path = path.with_extension("json.lock");
+        Self { path, lock_path }
+    }
+
+    fn load(&self) -> Result<Journal> {
+        let subject = format!("verdict journal {}", self.path.display());
+        let _lock = FileLock::shared(self.open_lock()?, &subject)
+            .with_context(|| format!("locking {subject} for reading"))?;
+        Journal::load(&self.path)
+    }
+
+    fn update<T>(&self, operation: impl FnOnce(&mut Journal) -> Result<T>) -> Result<T> {
+        let subject = format!("verdict journal {}", self.path.display());
+        let holder = crate::job::lock_holder();
+        let _lock = FileLock::exclusive(
+            self.open_lock()?,
+            &Wait {
+                subject: &subject,
+                holder: &holder,
+            },
+        )
+        .with_context(|| format!("locking {subject} for update"))?;
+        let mut journal = Journal::load(&self.path)?;
+        let output = operation(&mut journal)?;
+        journal.store(&self.path)?;
+        Ok(output)
+    }
+
+    fn open_lock(&self) -> Result<fs::File> {
+        let parent = self
+            .lock_path
+            .parent()
+            .context("verdict journal lock has no parent directory")?;
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating verdict directory {}", parent.display()))?;
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&self.lock_path)
+            .with_context(|| format!("opening verdict lock {}", self.lock_path.display()))
+    }
+}
+
+impl Journal {
+    fn load(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let text =
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    fn store(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let mut bytes =
+            serde_json::to_vec_pretty(self).context("serializing the verdict journal")?;
+        bytes.push(b'\n');
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("system clock is before Unix epoch")?
+            .as_nanos();
+        let temporary = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), suffix));
+        replace_file(&temporary, path, &bytes)
+            .with_context(|| format!("publishing verdict journal {}", path.display()))?;
+        sync::directory(path)
+    }
+
+    /// A run replaces its own earlier entry rather than stacking beside it, so
+    /// a retried commit does not hold two seats in the window.
+    fn record(&mut self, run: Run) {
+        self.runs.retain(|kept| kept.sha != run.sha);
+        self.runs.push(run);
+        let excess = self.runs.len().saturating_sub(consts::REMEMBERED_RUNS);
+        self.runs.drain(..excess);
+    }
+
+    fn run_at(&self, sha: &str) -> Option<&Run> {
+        self.runs.iter().find(|run| run.sha == sha)
+    }
+
+    fn tests(&self) -> BTreeSet<&str> {
+        self.runs
+            .iter()
+            .flat_map(|run| run.tests.iter().map(String::as_str))
+            .collect()
+    }
+
+    fn jobs(&self) -> BTreeSet<&str> {
+        self.runs
+            .iter()
+            .flat_map(|run| run.jobs.iter().map(String::as_str))
+            .collect()
+    }
+}
+
+#[cfg(unix)]
+mod sync {
+    use std::{fs, path::Path};
+
+    use anyhow::{Context, Result};
+
+    pub(super) fn directory(path: &Path) -> Result<()> {
+        let parent = path
+            .parent()
+            .context("verdict journal has no parent directory")?;
+        fs::File::open(parent)
+            .with_context(|| format!("opening verdict directory {}", parent.display()))?
+            .sync_all()
+            .with_context(|| format!("syncing verdict directory {}", parent.display()))
+    }
+}
+
+#[cfg(not(unix))]
+mod sync {
+    use std::path::Path;
+
+    use anyhow::Result;
+
+    pub(super) fn directory(_path: &Path) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// A test's identity across runs and lanes.
+fn canonical_id(id: &str, aliases: &BTreeMap<String, String>) -> String {
+    aliases
+        .iter()
+        .filter_map(|(old, new)| {
+            id.strip_prefix(old)
+                .map(|suffix| (old.len(), format!("{new}{suffix}")))
+        })
+        .max_by_key(|(prefix_len, _)| *prefix_len)
+        .map_or_else(|| id.to_owned(), |(_, canonical)| canonical)
+}
+
+fn case_id(case: &CaseTiming, aliases: &BTreeMap<String, String>) -> String {
+    canonical_id(&format!("{}::{}", case.suite, case.name), aliases)
 }
 
 /// The raw report relative to the producer's target. Lanes without a
@@ -94,17 +318,35 @@ fn stage_report(root: &Path, lane: &str, raw: &Path) -> Result<()> {
     fs::copy(raw, &to).with_context(|| format!("copying {} to {}", raw.display(), to.display()))?;
     Ok(())
 }
+
+/// The journal lives below this executor's shared cache root, outside trust-
+/// and platform-specific compiler caches. `KITHARA_VERDICT_JOURNAL` can
+/// override the path.
+fn journal_path(shared_root: &Path) -> PathBuf {
+    shared_root.join("verdict/journal.json")
+}
+
+fn resolve_journal_path(shared_root: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    var("KITHARA_VERDICT_JOURNAL")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| journal_path(shared_root), PathBuf::from)
+}
+
+/// `main` and the nightly chain describe the default branch, so they record.
+/// Everything else is measured against what they recorded.
 pub(crate) fn lane(
     root: &Path,
+    shared_root: &Path,
     kind: PipelineKind,
     ci: &CiProjectConfig,
     test: &TestCommandConfig,
 ) -> Result<()> {
-    lane_in(root, kind, ci, test, &process_var)
+    lane_in(root, shared_root, kind, ci, test, &process_var)
 }
 
 pub(crate) fn lane_in(
     root: &Path,
+    shared_root: &Path,
     kind: PipelineKind,
     ci: &CiProjectConfig,
     test: &TestCommandConfig,
@@ -112,6 +354,8 @@ pub(crate) fn lane_in(
 ) -> Result<()> {
     let common = Common {
         reports: root.join(consts::REPORT_DIR),
+        journal: resolve_journal_path(shared_root, var),
+        base: var("CI_MERGE_REQUEST_DIFF_BASE_SHA").and_then(|value| value.into_string().ok()),
     };
     let jobs = partial::repeated_jobs_in(var)?;
     let required_checks = required_checks(kind, ci, jobs.as_ref(), var)?;
@@ -120,7 +364,8 @@ pub(crate) fn lane_in(
         jobs,
         required_checks,
     };
-    judge(&common, (kind, &part), ci, test)
+    let sha = var("CI_COMMIT_SHA").and_then(|value| value.into_string().ok());
+    judge(&common, (kind, &part), ci, test, sha.as_deref())
 }
 
 /// What part of the merge's checks the run repeats.
@@ -203,8 +448,13 @@ fn declared_reports<'a>(ci: &'a CiProjectConfig, check_id: &str) -> Result<&'a B
             .with_context(|| format!("required check `{check_id}` is missing CI semantics"))?;
         return Ok(&semantics.reports);
     }
-    if let Some(reports) = ci.planning.reports.get(check_id) {
-        return Ok(reports);
+    if let Some(extra) = ci
+        .planning
+        .residuals
+        .get(check_id)
+        .or_else(|| ci.planning.dedicated.get(check_id))
+    {
+        return Ok(&extra.semantics.reports);
     }
     bail!("required check `{check_id}` is not declared in ext.ci")
 }
@@ -258,6 +508,7 @@ fn judge(
     (kind, part): (PipelineKind, &Part),
     ci: &CiProjectConfig,
     test: &TestCommandConfig,
+    sha: Option<&str>,
 ) -> Result<()> {
     let expected = expected_producers(ci, test, kind, part)?;
     // A repeat of jobs none of which names a test can leave nothing behind
@@ -272,25 +523,208 @@ fn judge(
         return Ok(());
     }
     verify_required_reports(&common.reports, &part.required_checks, ci)?;
-    check(common, &expected)
+    let aliases = &ci.verdict.id_aliases;
+    match journal_action(kind) {
+        JournalAction::Record => {
+            let sha = sha.context("CI_COMMIT_SHA names the run being recorded")?;
+            record(common, sha, aliases, &expected)
+        }
+        JournalAction::Check => check(common, aliases, &expected),
+    }
 }
 
-fn check(common: &Common, expected: &[ExpectedProducer<'_>]) -> Result<()> {
-    let jobs = failed_markers(&common.reports)?;
-    if !jobs.is_empty() {
-        bail!("failed producers: {jobs:?}");
+pub(crate) fn run(args: &VerdictArgs) -> Result<()> {
+    let aliases = BTreeMap::new();
+    match &args.command {
+        VerdictCommand::Record { common, sha } => record(common, sha, &aliases, &[]),
+        VerdictCommand::Check { common } => check(common, &aliases, &[]),
     }
-    let empty = no_applicable_suites(&common.reports, expected)?;
-    let cases = collect(&common.reports)?;
-    if cases.is_empty() && !empty {
-        bail!("no JUnit reports for selected jobs");
+}
+
+fn record(
+    common: &Common,
+    sha: &str,
+    aliases: &BTreeMap<String, String>,
+    expected: &[ExpectedProducer<'_>],
+) -> Result<()> {
+    let observed = observe(common, aliases, expected)?;
+    let remembered = JournalFile::new(common.journal.clone()).update(|journal| {
+        journal.record(Run {
+            sha: sha.to_owned(),
+            tests: observed.tests.clone(),
+            jobs: observed.jobs.clone(),
+        });
+        Ok(journal.runs.len())
+    })?;
+    info!(
+        tests = observed.tests.len(),
+        jobs = observed.jobs.len(),
+        remembered,
+        "recorded what the default branch is failing"
+    );
+    Ok(())
+}
+
+fn check(
+    common: &Common,
+    aliases: &BTreeMap<String, String>,
+    expected: &[ExpectedProducer<'_>],
+) -> Result<()> {
+    let observed = observe(common, aliases, expected)?;
+    let journal = JournalFile::new(common.journal.clone()).load()?;
+    if journal.runs.is_empty() {
+        if observed.tests.is_empty() && observed.jobs.is_empty() {
+            warn!(
+                journal = %common.journal.display(),
+                cases = observed.cases,
+                "verdict journal has no recorded default-branch runs yet; passing with zero failures"
+            );
+            return Ok(());
+        }
+        bail!(
+            "the journal at {} is empty; the default branch has to record a run before a \
+             regression can be told from what it already carries",
+            common.journal.display()
+        );
     }
-    for case in cases {
-        if case.failing() {
-            bail!("failed test in {}: {}", case.suite, case.name);
+    let known_tests: BTreeSet<String> = journal
+        .tests()
+        .into_iter()
+        .map(|id| canonical_id(id, aliases))
+        .collect();
+    let known_jobs = journal.jobs();
+    let at_base = attested_at_base(&journal, common.base.as_deref(), aliases);
+    let new_tests: Vec<&String> = observed
+        .tests
+        .iter()
+        .filter(|id| !known_tests.contains(id.as_str()))
+        .collect();
+    let new_jobs: Vec<&String> = observed
+        .jobs
+        .iter()
+        .filter(|job| !known_jobs.contains(job.as_str()))
+        .collect();
+    report(
+        &observed,
+        &known_tests,
+        &at_base,
+        &new_tests,
+        &new_jobs,
+        &journal,
+    );
+    if new_tests.is_empty() && new_jobs.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{} test(s) and {} lane(s) fail here and not on the default branch",
+        new_tests.len(),
+        new_jobs.len()
+    )
+}
+
+/// The window defines what counts as a new failure. It unions the last runs
+/// of the default branch, so a 25% flaky test does not look like a regression
+/// against one green run.
+///
+/// The base commit is already among those five, so it does not widen the
+/// window. It still shows whether a failure existed when you branched, unlike a
+/// week-old failure. It is returned separately for that reason.
+fn attested_at_base(
+    journal: &Journal,
+    base: Option<&str>,
+    aliases: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let Some(sha) = base else {
+        warn!("no base commit named; a known failure cannot be attributed to one");
+        return BTreeSet::new();
+    };
+    let Some(run) = journal.run_at(sha) else {
+        warn!(
+            base = %sha,
+            "the journal does not remember this base commit, so nothing can be attributed to it; \
+             the window still decides the verdict"
+        );
+        return BTreeSet::new();
+    };
+    info!(base = %sha, "the base commit has a recorded run");
+    run.tests
+        .iter()
+        .map(|id| canonical_id(id, aliases))
+        .collect()
+}
+
+fn report(
+    observed: &Observed,
+    known_tests: &BTreeSet<String>,
+    at_base: &BTreeSet<String>,
+    new_tests: &[&String],
+    new_jobs: &[&String],
+    journal: &Journal,
+) {
+    report_known(observed, known_tests, at_base);
+    for id in new_tests {
+        warn!(test = %id, "failing here and not on the default branch");
+    }
+    for job in new_jobs {
+        warn!(job = %job, "lane failed without per-test identity, and not on the default branch");
+    }
+    info!(
+        cases = observed.cases,
+        regressed_tests = new_tests.len(),
+        regressed_jobs = new_jobs.len(),
+        attested_at_base = at_base.len(),
+        remembered_runs = journal.runs.len(),
+        "verdict"
+    );
+}
+
+fn report_known(observed: &Observed, known_tests: &BTreeSet<String>, at_base: &BTreeSet<String>) {
+    for id in observed
+        .tests
+        .iter()
+        .filter(|id| known_tests.contains(id.as_str()))
+    {
+        if at_base.contains(id.as_str()) {
+            warn!(test = %id, "failing, and failing at the base commit too");
+        } else {
+            warn!(test = %id, "failing, and seen failing on the default branch recently");
         }
     }
-    Ok(())
+}
+
+struct Observed {
+    tests: BTreeSet<String>,
+    jobs: BTreeSet<String>,
+    cases: usize,
+}
+
+/// Every lane that can name its tests contributes them. Browser, sanitiser,
+/// and mutation lanes contribute their lane name instead. A failure there can
+/// still hold a merge request instead of going silent.
+fn observe(
+    common: &Common,
+    aliases: &BTreeMap<String, String>,
+    expected: &[ExpectedProducer<'_>],
+) -> Result<Observed> {
+    let cases = collect(&common.reports)?;
+    let jobs = failed_markers(&common.reports)?;
+    let selection_is_empty = no_applicable_suites(&common.reports, expected, &jobs)?;
+    if cases.is_empty() && jobs.is_empty() && !selection_is_empty {
+        bail!(
+            "no `JUnit` reports and no failure markers under {} — a verdict on nothing is not a \
+             verdict",
+            common.reports.display()
+        );
+    }
+    Ok(Observed {
+        tests: cases
+            .iter()
+            .filter(|case| case.failing())
+            .map(|case| case_id(case, aliases))
+            .collect(),
+        jobs,
+        cases: cases.len(),
+    })
 }
 
 struct ExpectedProducer<'a> {
@@ -364,14 +798,25 @@ fn expected_producers<'a>(
     Ok(producers)
 }
 
-fn no_applicable_suites(reports: &Path, expected: &[ExpectedProducer<'_>]) -> Result<bool> {
+fn no_applicable_suites(
+    reports: &Path,
+    expected: &[ExpectedProducer<'_>],
+    failed: &BTreeSet<String>,
+) -> Result<bool> {
     let mut empty = !expected.is_empty();
     for producer in expected {
         let lane = producer.lane;
         let strict = producer.prefix.is_some();
+        if strict && failed.contains(lane) {
+            bail!("producer `{lane}` failed");
+        }
         let path = reports.join(format!("{lane}.selection.json"));
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound && failed.contains(lane) => {
+                empty = false;
+                continue;
+            }
             Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
         };
         let selected: Vec<String> =
@@ -490,6 +935,7 @@ fn read_report(path: &Path) -> Result<Vec<CaseTiming>> {
 
 #[cfg(test)]
 mod tests {
+    use std::{io::Read, sync::mpsc, thread};
 
     use super::*;
 
@@ -500,6 +946,101 @@ mod tests {
         share: Share::Draft,
     }];
     const APPLE_NET_UNITS: &str = "apple-net-units";
+
+    fn run_of(sha: &str, tests: &[&str], jobs: &[&str]) -> Run {
+        Run {
+            sha: sha.to_owned(),
+            tests: tests.iter().map(|id| (*id).to_owned()).collect(),
+            jobs: jobs.iter().map(|id| (*id).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_window_unions_every_run_it_remembers() {
+        let mut journal = Journal::default();
+        journal.record(run_of("one", &["suite::a"], &[]));
+        journal.record(run_of("two", &["suite::b"], &["web:firefox"]));
+        assert_eq!(journal.tests(), BTreeSet::from(["suite::a", "suite::b"]));
+        assert_eq!(journal.jobs(), BTreeSet::from(["web:firefox"]));
+    }
+
+    #[test]
+    fn platform_runs_check_without_recording_a_default_branch_baseline() {
+        assert_eq!(
+            journal_action(PipelineKind::Platforms),
+            JournalAction::Check
+        );
+    }
+
+    #[test]
+    fn a_retried_commit_does_not_hold_two_seats() {
+        let mut journal = Journal::default();
+        journal.record(run_of("one", &["suite::a"], &[]));
+        journal.record(run_of("one", &["suite::b"], &[]));
+        assert_eq!(journal.runs.len(), 1);
+        assert_eq!(journal.tests(), BTreeSet::from(["suite::b"]));
+    }
+
+    #[test]
+    fn the_window_forgets_what_falls_out_of_it() {
+        let mut journal = Journal::default();
+        for index in 0..=consts::REMEMBERED_RUNS {
+            journal.record(run_of(
+                &index.to_string(),
+                &[&format!("suite::{index}")],
+                &[],
+            ));
+        }
+        assert_eq!(journal.runs.len(), consts::REMEMBERED_RUNS);
+        assert!(!journal.tests().contains("suite::0"));
+        assert!(journal.tests().contains("suite::5"));
+    }
+
+    #[test]
+    fn the_journal_can_answer_for_one_commit() {
+        let mut journal = Journal::default();
+        journal.record(run_of("base", &["suite::a"], &[]));
+        journal.record(run_of("later", &["suite::b"], &[]));
+        assert_eq!(
+            journal.run_at("base").map(|run| run.tests.clone()),
+            Some(BTreeSet::from(["suite::a".to_owned()]))
+        );
+        assert!(journal.run_at("absent").is_none());
+    }
+
+    #[test]
+    fn a_failure_is_attributed_to_the_base_commit_when_the_journal_has_it() {
+        let mut journal = Journal::default();
+        journal.record(run_of("base", &["suite::a"], &[]));
+        journal.record(run_of("later", &["suite::b"], &[]));
+        assert_eq!(
+            attested_at_base(&journal, Some("base"), &BTreeMap::new()),
+            BTreeSet::from(["suite::a".to_owned()])
+        );
+    }
+
+    #[test]
+    fn an_unremembered_base_attributes_nothing_and_still_lets_the_window_decide() {
+        let mut journal = Journal::default();
+        journal.record(run_of("later", &["suite::b"], &[]));
+        assert!(attested_at_base(&journal, Some("gone"), &BTreeMap::new()).is_empty());
+        assert!(attested_at_base(&journal, None, &BTreeMap::new()).is_empty());
+        // The window is untouched by either: it is what the verdict compares to.
+        assert_eq!(journal.tests(), BTreeSet::from(["suite::b"]));
+    }
+
+    #[test]
+    fn a_relocated_test_matches_its_journal_identity() {
+        let aliases = BTreeMap::from([(
+            "suite_light::kithara_audio::".to_owned(),
+            "kithara-audio-tests::audio::".to_owned(),
+        )]);
+        let old = "suite_light::kithara_audio::reader::still_fails";
+        let current = "kithara-audio-tests::audio::reader::still_fails";
+
+        assert_eq!(canonical_id(old, &aliases), current);
+        assert_eq!(canonical_id(current, &aliases), current);
+    }
 
     #[test]
     fn a_lane_that_produced_nothing_publishes_nothing() {
@@ -530,11 +1071,60 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let common = Common {
             reports: directory.path().join(consts::REPORT_DIR),
+            journal: directory.path().join("journal.json"),
+            base: Some("base".to_owned()),
         };
         fs::create_dir_all(&common.reports).unwrap();
         fs::write(common.reports.join("apple-test.selection.json"), "[]").unwrap();
-        check(&common, LEGACY_BRANCH).unwrap();
-        assert!(check(&common, &[]).is_err());
+        let mut journal = Journal::default();
+        journal.record(run_of("base", &[], &[]));
+        journal.store(&common.journal).unwrap();
+
+        check(&common, &BTreeMap::new(), LEGACY_BRANCH).unwrap();
+        assert!(check(&common, &BTreeMap::new(), &[]).is_err());
+    }
+
+    #[test]
+    fn a_retried_pass_cannot_hide_behind_a_known_lane_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let common = Common {
+            reports: directory.path().join(consts::REPORT_DIR),
+            journal: directory.path().join("journal.json"),
+            base: Some("base".to_owned()),
+        };
+        let mut journal = Journal::default();
+        journal.record(run_of("base", &[], &["apple-test"]));
+        journal.store(&common.journal).unwrap();
+        let report = directory
+            .path()
+            .join("target")
+            .join(produced_report("apple-test").unwrap());
+        fs::create_dir_all(report.parent().unwrap()).unwrap();
+        fs::write(
+            &report,
+            "<testsuites><testsuite name=\"suite\"><testcase classname=\"suite\" name=\"retry\" time=\"0.1\"/></testsuite></testsuites>",
+        )
+        .unwrap();
+        stage_report(directory.path(), "apple-test", &report).unwrap();
+        check(&common, &BTreeMap::new(), &[]).unwrap();
+
+        for outcome in ["failure", "error", "flakyFailure", "flakyError"] {
+            fs::write(
+                &report,
+                format!(
+                    "<testsuites><testsuite name=\"suite\"><testcase classname=\"suite\" name=\"retry\" time=\"0.1\"><{outcome} message=\"failed attempt\"/></testcase></testsuite></testsuites>"
+                ),
+            )
+            .unwrap();
+            stage_report(directory.path(), "apple-test", &report).unwrap();
+            mark_failed(directory.path(), "apple-test").unwrap();
+            let error = check(&common, &BTreeMap::new(), &[]).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "1 test(s) and 0 lane(s) fail here and not on the default branch",
+                "{outcome} must preserve the test identity despite a known lane marker"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -674,6 +1264,112 @@ mod tests {
         assert_eq!(entries, ["apple-ios-test.xml"]);
     }
 
+    #[test]
+    fn a_journal_round_trips_through_the_executor() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state/regressions.json");
+        let mut journal = Journal::default();
+        journal.record(run_of("one", &["suite::a"], &["deep:rtsan"]));
+        journal.store(&path).unwrap();
+
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.tests(), BTreeSet::from(["suite::a"]));
+        assert_eq!(loaded.jobs(), BTreeSet::from(["deep:rtsan"]));
+    }
+
+    #[test]
+    fn publishing_a_journal_replaces_the_file_atomically() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state/regressions.json");
+        let mut old = Journal::default();
+        old.record(run_of("old", &["suite::old"], &[]));
+        old.store(&path).unwrap();
+        let mut reader = fs::File::open(&path).unwrap();
+
+        let mut new = Journal::default();
+        new.record(run_of("new", &["suite::new"], &[]));
+        new.store(&path).unwrap();
+
+        let mut old_bytes = String::new();
+        reader.read_to_string(&mut old_bytes).unwrap();
+        let observed_old: Journal = serde_json::from_str(&old_bytes).unwrap();
+        let observed_new = Journal::load(&path).unwrap();
+        assert_eq!(observed_old.tests(), BTreeSet::from(["suite::old"]));
+        assert_eq!(observed_new.tests(), BTreeSet::from(["suite::new"]));
+    }
+
+    #[test]
+    fn concurrent_journal_transactions_keep_both_updates() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state/regressions.json");
+        let first_store = JournalFile::new(path.clone());
+        let second_store = JournalFile::new(path.clone());
+        let (first_entered_tx, first_entered_rx) = mpsc::channel();
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+        let first = thread::spawn(move || {
+            first_store
+                .update(|journal| {
+                    first_entered_tx.send(()).unwrap();
+                    release_first_rx.recv().unwrap();
+                    journal.record(run_of("one", &["suite::one"], &[]));
+                    Ok(())
+                })
+                .unwrap();
+        });
+        first_entered_rx.recv().unwrap();
+
+        let contender = JournalFile::new(path.clone()).open_lock().unwrap();
+        assert!(matches!(
+            FileLock::try_exclusive(contender),
+            Err(fs4::TryLockError::WouldBlock)
+        ));
+
+        let second = thread::spawn(move || {
+            second_store
+                .update(|journal| {
+                    journal.record(run_of("two", &["suite::two"], &[]));
+                    Ok(())
+                })
+                .unwrap();
+        });
+
+        release_first_tx.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+
+        let journal = JournalFile::new(path).load().unwrap();
+        assert_eq!(
+            journal.tests(),
+            BTreeSet::from(["suite::one", "suite::two"])
+        );
+    }
+
+    #[test]
+    fn journal_lives_under_the_executors_shared_cache_root() {
+        assert_eq!(
+            journal_path(Path::new("/shared-cache")),
+            Path::new("/shared-cache/verdict/journal.json")
+        );
+        assert_eq!(
+            resolve_journal_path(Path::new("/shared-cache"), &|_| None),
+            Path::new("/shared-cache/verdict/journal.json")
+        );
+        assert_eq!(
+            resolve_journal_path(Path::new("/shared-cache"), &|name| {
+                (name == "KITHARA_VERDICT_JOURNAL")
+                    .then(|| OsString::from("/cache/fixtures/verdict/journal.json"))
+            }),
+            Path::new("/cache/fixtures/verdict/journal.json")
+        );
+    }
+
+    #[test]
+    fn a_missing_journal_reads_as_empty_rather_than_failing() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = Journal::load(&directory.path().join("absent.json")).unwrap();
+        assert!(journal.runs.is_empty());
+    }
+
     mod selection {
         use std::collections::BTreeMap;
 
@@ -683,12 +1379,21 @@ mod tests {
 
         const PASSING: &str = r#"<testsuites><testsuite name="suite"><testcase classname="suite" name="pass" time="0.1"/></testsuite></testsuites>"#;
 
-        fn fixture() -> (TempDir, Common) {
+        fn fixture(jobs: &[&str]) -> (TempDir, Common) {
             let directory = tempfile::tempdir().unwrap();
             let common = Common {
                 reports: directory.path().join(consts::REPORT_DIR),
+                journal: directory.path().join("journal.json"),
+                base: Some("base".to_owned()),
             };
             fs::create_dir_all(&common.reports).unwrap();
+            let mut journal = Journal::default();
+            journal.record(Run {
+                sha: "base".to_owned(),
+                tests: BTreeSet::new(),
+                jobs: jobs.iter().map(|job| (*job).to_owned()).collect(),
+            });
+            journal.store(&common.journal).unwrap();
             (directory, common)
         }
 
@@ -706,7 +1411,7 @@ mod tests {
         }
 
         #[test]
-        fn the_apple_net_producer_requires_a_complete_report() {
+        fn the_apple_net_producer_is_strict_before_check_and_record() {
             let ci = crate::config::KitharaExt::load(&crate::testing::workspace::root())
                 .unwrap()
                 .ci;
@@ -735,12 +1440,13 @@ mod tests {
                 PipelineKind::Nightly,
                 PipelineKind::Release,
             ] {
-                let (directory, common) = fixture();
+                let (directory, common) = fixture(&[APPLE_NET_UNITS]);
                 snapshot(&common, true);
                 fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
                 let selection = common.reports.join("apple-net-units.selection.json");
                 let report = common.reports.join("apple-net-units.xml");
                 let marker = common.reports.join("apple-net-units.failed");
+                let before = fs::read(&common.journal).unwrap();
                 for (selected, xml, failed, passes) in [
                     (None, Some(PASSING), false, false),
                     (Some("{"), Some(PASSING), false, false),
@@ -790,12 +1496,21 @@ mod tests {
                     if failed {
                         mark_failed(directory.path(), APPLE_NET_UNITS).unwrap();
                     }
-                    let result = judge(&common, (kind, &Part::default()), &ci, &project.test);
+                    let result = judge(
+                        &common,
+                        (kind, &Part::default()),
+                        &ci,
+                        &project.test,
+                        Some("current"),
+                    );
                     assert_eq!(
                         result.is_ok(),
                         passes,
                         "{kind:?} {selected:?} {xml:?} {failed}: {result:?}"
                     );
+                    if !passes {
+                        assert_eq!(fs::read(&common.journal).unwrap(), before);
+                    }
                 }
             }
         }
@@ -827,7 +1542,7 @@ mod tests {
                 (&Part::default(), "<testsuites/>", false),
                 (&Part::default(), PASSING, false),
             ] {
-                let (_directory, common) = fixture();
+                let (_directory, common) = fixture(&[]);
                 snapshot(&common, true);
                 fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
                 fs::write(
@@ -836,7 +1551,13 @@ mod tests {
                 )
                 .unwrap();
                 fs::write(common.reports.join("apple-net-units.xml"), xml).unwrap();
-                let result = judge(&common, (PipelineKind::Quarantine, part), &ci, &test);
+                let result = judge(
+                    &common,
+                    (PipelineKind::Quarantine, part),
+                    &ci,
+                    &test,
+                    Some("current"),
+                );
                 assert_eq!(
                     result.is_ok(),
                     passes,
@@ -862,12 +1583,18 @@ mod tests {
                 (Part::default(), true, false),
                 (Part::default(), false, false),
             ] {
-                let (_directory, common) = fixture();
+                let (_directory, common) = fixture(&[]);
                 if apple_test {
                     snapshot(&common, true);
                     fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
                 }
-                let result = judge(&common, (PipelineKind::Quarantine, &part), &ci, &test);
+                let result = judge(
+                    &common,
+                    (PipelineKind::Quarantine, &part),
+                    &ci,
+                    &test,
+                    Some("current"),
+                );
                 assert_eq!(result.is_ok(), passes, "{:?}: {result:?}", part.jobs);
             }
         }
@@ -880,13 +1607,13 @@ mod tests {
                 ("unrelated.xml", PASSING, false),
                 ("apple-test.xml", PASSING, true),
             ] {
-                let (_directory, common) = fixture();
+                let (_directory, common) = fixture(&[]);
                 snapshot(&common, true);
                 if !report.is_empty() {
                     fs::write(common.reports.join(name), report).unwrap();
                 }
                 assert_eq!(
-                    check(&common, LEGACY_BRANCH).is_ok(),
+                    check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_ok(),
                     passes,
                     "{name}: {report}"
                 );
@@ -904,14 +1631,14 @@ mod tests {
                 Some("[false]"),
                 Some("[null]"),
             ] {
-                let (_directory, common) = fixture();
+                let (_directory, common) = fixture(&[]);
                 fs::write(common.reports.join("unrelated.selection.json"), "[]").unwrap();
                 fs::write(common.reports.join("unrelated.xml"), PASSING).unwrap();
                 if let Some(evidence) = evidence {
                     fs::write(common.reports.join("apple-test.selection.json"), evidence).unwrap();
                 }
                 assert!(
-                    check(&common, LEGACY_BRANCH).is_err(),
+                    check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_err(),
                     "invalid selection: {evidence:?}"
                 );
             }
@@ -928,32 +1655,48 @@ mod tests {
                     r#"<testsuites><testsuite name="suite"><testcase classname="suite" name="failure" time="0.1"><failure/></testcase></testsuite></testsuites>"#,
                 ),
             ] {
-                let (_directory, common) = fixture();
+                let (_directory, common) = fixture(&[]);
                 snapshot(&common, false);
                 fs::write(common.reports.join(name), contents).unwrap();
-                assert!(check(&common, LEGACY_BRANCH).is_err(), "{name}: {contents}");
+                assert!(
+                    check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_err(),
+                    "{name}: {contents}"
+                );
             }
         }
 
         #[test]
-        fn a_failed_producer_cannot_excuse_a_selected_missing_report() {
-            let (_directory, common) = fixture();
+        fn a_known_lane_failure_cannot_excuse_a_selected_missing_report() {
+            let (_directory, common) = fixture(&["apple-test"]);
             snapshot(&common, true);
             fs::write(common.reports.join("apple-test.failed"), "").unwrap();
-            assert!(check(&common, LEGACY_BRANCH).is_err());
+            assert!(check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_err());
         }
 
         #[test]
-        fn a_producer_failure_blocks_an_empty_selection() {
-            let (_directory, common) = fixture();
+        fn a_failed_preflight_keeps_the_journals_failure_policy() {
+            for (known, passes) in [(&[][..], false), (&["apple-test"][..], true)] {
+                let (_directory, common) = fixture(known);
+                fs::write(common.reports.join("apple-test.failed"), "").unwrap();
+                assert_eq!(
+                    check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_ok(),
+                    passes
+                );
+            }
+        }
+
+        #[test]
+        fn an_unseeded_journal_passes_zero_failures_and_rejects_any_failure() {
+            let (_directory, common) = fixture(&[]);
             snapshot(&common, false);
-            check(&common, LEGACY_BRANCH).unwrap();
+            fs::remove_file(&common.journal).unwrap();
+            check(&common, &BTreeMap::new(), LEGACY_BRANCH).unwrap();
 
             fs::write(common.reports.join("apple-test.failed"), "").unwrap();
-            let error = check(&common, LEGACY_BRANCH).unwrap_err();
+            let error = check(&common, &BTreeMap::new(), LEGACY_BRANCH).unwrap_err();
             assert!(
-                error.to_string().contains("failed producers"),
-                "the producer failed: {error}"
+                error.to_string().contains("is empty"),
+                "an unseeded journal must still fail when anything fails: {error}"
             );
         }
 
@@ -972,11 +1715,11 @@ mod tests {
                 jobs: part_jobs,
                 required_checks,
             };
-            judge(common, (kind, &part), &ci, &test)
+            judge(common, (kind, &part), &ci, &test, Some("current"))
         }
 
         fn seeded_passing(files: &[&str]) -> (TempDir, Common) {
-            let (directory, common) = fixture();
+            let (directory, common) = fixture(&[]);
             snapshot(&common, true);
             let apple = PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
             fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
@@ -1082,12 +1825,28 @@ mod tests {
                 required_checks: required_checks(PipelineKind::Platforms, &ci, None, &android_env)
                     .unwrap(),
             };
-            assert!(judge(&common, (PipelineKind::Platforms, &full_part), &ci, &test,).is_err());
+            assert!(
+                judge(
+                    &common,
+                    (PipelineKind::Platforms, &full_part),
+                    &ci,
+                    &test,
+                    Some("current")
+                )
+                .is_err()
+            );
 
             fs::write(common.reports.join("android-test.xml"), PASSING).unwrap();
-            judge(&common, (PipelineKind::Platforms, &full_part), &ci, &test).unwrap();
+            judge(
+                &common,
+                (PipelineKind::Platforms, &full_part),
+                &ci,
+                &test,
+                Some("current"),
+            )
+            .unwrap();
 
-            let (_dir, empty_common) = fixture();
+            let (_dir, empty_common) = fixture(&[]);
             let lint_jobs = Some(BTreeSet::from(["linux:lint".to_owned()]));
             let repeat_lint = Part {
                 follows_draft: false,
@@ -1105,6 +1864,7 @@ mod tests {
                 (PipelineKind::Platforms, &repeat_lint),
                 &ci,
                 &test,
+                Some("current"),
             )
             .unwrap();
 
@@ -1123,6 +1883,7 @@ mod tests {
         fn warm_cache_clears_stale_report_so_failing_mobile_run_cannot_pass() {
             let (ci, test) = repository();
             let root = tempfile::tempdir().unwrap();
+            let shared_root = tempfile::tempdir().unwrap();
             let (_seed_dir, seeded) = seeded_passing(&[]);
 
             let staged_dir = root.path().join(consts::REPORT_DIR);
@@ -1155,11 +1916,13 @@ mod tests {
             }
 
             let env_var = |key: &str| match key {
+                "KITHARA_VERDICT_JOURNAL" => Some(seeded.journal.as_os_str().to_os_string()),
                 "KITHARA_REQUIRED_CHECKS" => Some(OsString::from("android-test")),
                 _ => None,
             };
             let err = lane_in(
                 root.path(),
+                shared_root.path(),
                 PipelineKind::MergeRequest,
                 &ci,
                 &test,
@@ -1248,7 +2011,7 @@ mod tests {
             )
             .unwrap();
 
-            let (_dir, empty_common) = fixture();
+            let (_dir, empty_common) = fixture(&[]);
             judge_with_env(
                 &empty_common,
                 PipelineKind::Quarantine,
@@ -1274,6 +2037,7 @@ mod tests {
 
             let (ci, test) = repository();
             let temp = tempfile::tempdir().unwrap();
+            let shared = tempfile::tempdir().unwrap();
 
             for key in [
                 "KITHARA_REQUIRED_CHECKS",
@@ -1283,6 +2047,7 @@ mod tests {
                 let bad_var = |asked: &str| (asked == key).then(|| OsString::from_vec(vec![0xff]));
                 let err = lane_in(
                     temp.path(),
+                    shared.path(),
                     PipelineKind::MergeRequest,
                     &ci,
                     &test,

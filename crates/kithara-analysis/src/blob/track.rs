@@ -76,8 +76,7 @@ impl TryFrom<&[u8]> for TrackAnalysis {
             .maybe_weighted_loudness(sections.weighted)
             .maybe_active_bounds(sections.bounds)
             .build_snapshot();
-        analysis.validate_metrics()?;
-        analysis.validate_weighted()?;
+        analysis.validate_archive()?;
         Ok(analysis)
     }
 }
@@ -702,7 +701,10 @@ mod tests {
     }
 
     fn encode_evidence(ranges: &[Range<i64>]) -> Vec<u8> {
-        let mut payload = Vec::new();
+        let mut payload = vec![
+            consts::BEAT_EVIDENCE_VERSION_V2,
+            consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED,
+        ];
         let mut w = Writer::new(&mut payload);
         w.write_varint(u64::try_from(ranges.len()).unwrap());
         for range in ranges {
@@ -820,7 +822,7 @@ mod tests {
         let decoded = decode(&encoded_with_evidence).unwrap();
         assert_eq!(evidence_ranges(&decoded), Some(&[-32..0, 32..48][..]));
         assert_eq!(
-            crate::BeatGridModel::try_from(&decoded).unwrap(),
+            BeatGridModel::try_from(&decoded).unwrap(),
             *decoded.grid().unwrap()
         );
 
@@ -863,13 +865,20 @@ mod tests {
         let base_body = kad_body(&analysis(Some(steady_grid()), None, 0));
         assert_corrupt_with_tlv(&base_body, 9, "other-beat-tag", &valid_payload);
 
-        // Malformed payloads: len=0, unsorted/overlapping ranges, trailing byte.
+        // Malformed payloads: legacy unversioned, zero/reserved flags, len=0, unsorted/overlapping, trailing byte, truncated varint.
+        let (v2, f_ext) = (
+            consts::BEAT_EVIDENCE_VERSION_V2,
+            consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED,
+        );
         for bad_payload in [
-            vec![1, 0, 0],       // len == 0
-            vec![2, 0, 4, 4, 2], // [0..4) and [2..4) overlapping
-            vec![2, 0, 4, 8, 2], // [0..4) and [4..6) adjacent
-            vec![1, 0, 2, 0x99], // trailing byte
-            vec![1, 7, u8::MAX], // truncated varint
+            vec![1, 0, 2],
+            vec![v2, 0],
+            vec![v2, 0x80],
+            vec![v2, f_ext, 1, 0, 0],
+            vec![v2, f_ext, 2, 0, 4, 4, 2],
+            vec![v2, f_ext, 2, 0, 4, 8, 2],
+            vec![v2, f_ext, 1, 0, 2, 0x99],
+            vec![v2, f_ext, 1, 7, u8::MAX],
         ] {
             assert_corrupt_with_tlv(&base_body, 9, consts::BEAT_TAG, &bad_payload);
         }
@@ -935,6 +944,550 @@ mod tests {
         for bad in [0..33, 31..64] {
             assert_bad_evidence(&body, std::slice::from_ref(&bad));
         }
+    }
+
+    fn encode_witness_tlv(
+        ranges: &[Range<i64>],
+        obs: Option<&PercussionObservations>,
+        witness: Option<&PeriodWitness>,
+    ) -> Vec<u8> {
+        let ev = (!ranges.is_empty() || witness.is_some())
+            .then(|| crate::artifact::BeatEvidence::new(ranges.to_vec(), witness.copied()));
+        let mut out = Vec::new();
+        super::super::sections::write_beat_evidence(ev.as_ref(), obs, &mut out);
+        out
+    }
+
+    fn encode_grid_tlv(grid: &BeatGridModel) -> Vec<u8> {
+        let mut out = vec![0_u8];
+        serde_json::to_writer(&mut out, grid).expect("serialize grid");
+        out
+    }
+
+    fn strip_tlv_9(body: &[u8]) -> Vec<u8> {
+        let (header_len, tlvs) = split_kad_tlvs(body);
+        rebuild_tlvs(
+            &body[..header_len],
+            tlvs.iter()
+                .filter(|(id, _, _)| *id != 9)
+                .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
+        )
+    }
+
+    fn replace_grid_and_evidence(body: &[u8], grid_bytes: &[u8], ev_bytes: &[u8]) -> Vec<u8> {
+        let (header_len, tlvs) = split_kad_tlvs(body);
+        rebuild_tlvs(
+            &body[..header_len],
+            tlvs.iter().map(|(id, tag, data)| {
+                let bytes = match *id {
+                    1 => grid_bytes,
+                    9 => ev_bytes,
+                    _ => data.as_slice(),
+                };
+                (*id, tag.as_str(), bytes)
+            }),
+        )
+    }
+
+    use crate::{BeatGridModel, PercussionEvent, PercussionObservations, PeriodWitness};
+
+    fn kicks_seq(count: u32, start_s: f64, period: f64, jitter: f64) -> Vec<PercussionEvent> {
+        let rate_f = f64::from(rate().get());
+        (0_u32..count)
+            .map(|i| {
+                let t = f64::from(i).mul_add(period, start_s)
+                    + if i % 2 == 0 { jitter } else { -jitter };
+                let f = num_traits::ToPrimitive::to_u64(&(t * rate_f).round()).expect("frame");
+                PercussionEvent::from_raw(f, [32_000, 0, 0])
+            })
+            .collect()
+    }
+
+    fn obs_of(doc: &TrackAnalysis) -> &PercussionObservations {
+        doc.beat()
+            .and_then(BeatSnapshot::observations)
+            .expect("obs")
+    }
+
+    fn witness_of(doc: &TrackAnalysis) -> &PeriodWitness {
+        doc.beat()
+            .and_then(BeatSnapshot::period_witness)
+            .expect("witness")
+    }
+
+    fn snap_obs(
+        art: BeatArtifact,
+        gaps: Vec<Range<u64>>,
+        obs: PercussionObservations,
+    ) -> BeatSnapshot {
+        let mut s = BeatSnapshot::new(art, BeatState::Final, gaps);
+        s.set_observations(Some(obs));
+        s
+    }
+
+    fn beat_doc(extent: Option<u64>, cov: RangeSet<u64>, snap: BeatSnapshot) -> TrackAnalysis {
+        TrackAnalysis::builder()
+            .token(consts::TRACK_TOKEN.into())
+            .revision(1)
+            .source_sample_rate(rate())
+            .media_origin(Duration::ZERO)
+            .maybe_extent(extent)
+            .coverage(cov)
+            .fingerprint(active())
+            .beat(snap)
+            .build()
+    }
+
+    fn uniform_beats(period: f64) -> Vec<kithara_beat::GridBeat> {
+        (0_i64..64)
+            .map(|i| kithara_beat::GridBeat {
+                ordinal: i,
+                at: num_traits::ToPrimitive::to_f64(&i)
+                    .expect("ord")
+                    .mul_add(period, 8.0),
+            })
+            .collect()
+    }
+
+    fn assert_bad_ev(
+        body: &[u8],
+        ranges: &[Range<i64>],
+        obs: Option<&PercussionObservations>,
+        w: Option<&PeriodWitness>,
+    ) {
+        assert_corrupt_with_tlv(
+            body,
+            9,
+            consts::BEAT_TAG,
+            &encode_witness_tlv(ranges, obs, w),
+        );
+    }
+
+    fn assert_corrupt_grid_ev(
+        body: &[u8],
+        raw: kithara_beat::RawBeatGrid,
+        ranges: &[Range<i64>],
+        obs: &PercussionObservations,
+        w: &PeriodWitness,
+    ) {
+        let g = BeatGridModel::try_from(raw).expect("valid grid");
+        let ev = encode_witness_tlv(ranges, Some(obs), Some(w));
+        assert!(matches!(
+            decode(&wrap_kad(&replace_grid_and_evidence(
+                body,
+                &encode_grid_tlv(&g),
+                &ev
+            ))),
+            Err(BlobError::Corrupt)
+        ));
+    }
+
+    fn confirmed_extrapolated_doc_with_jitter(jitter_s: f64) -> TrackAnalysis {
+        let (p, extent) = (consts::PERIOD_44_1, 96 * consts::PERIOD_44_1);
+        let beats: Vec<_> = (16..80).map(|i| (i * p, Some(0.95))).collect();
+        let downbeats: Vec<_> = beats.iter().step_by(4).copied().collect();
+        let obs = PercussionObservations::new(kicks_seq(64, 8.0, 0.4995, jitter_s), extent, true);
+        beat_doc(
+            Some(extent),
+            std::iter::once(0..extent).collect(),
+            snap_obs(
+                BeatArtifact::new(consts::BPM, beats, downbeats),
+                Vec::new(),
+                obs,
+            ),
+        )
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_round_trips_observations_without_grid_and_validates_witness() {
+        let (v2, f_obs) = (
+            consts::BEAT_EVIDENCE_VERSION_V2,
+            consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS,
+        );
+        let obs_only_doc = |obs: &PercussionObservations| {
+            let fp = AnalysisFingerprint::builder()
+                .beat(consts::BEAT_TAG)
+                .build();
+            let snap = snap_obs(
+                BeatArtifact::new(0.0, Vec::new(), Vec::new()),
+                Vec::new(),
+                obs.clone(),
+            );
+            TrackAnalysis::builder()
+                .token("obs-only".into())
+                .revision(1)
+                .source_sample_rate(rate())
+                .fingerprint(fp)
+                .beat(snap)
+                .build()
+        };
+        let obs = PercussionObservations::new(
+            vec![
+                PercussionEvent::from_raw(100, [1_000, 0, 500]),
+                PercussionEvent::from_raw(200, [0, 2_000, 0]),
+            ],
+            4_000,
+            true,
+        );
+        let doc = obs_only_doc(&obs);
+        for cand in [
+            obs.clone(),
+            PercussionObservations::new(Vec::new(), 4_000, false),
+            PercussionObservations::new(Vec::new(), 4_000, true),
+        ] {
+            let o_doc = obs_only_doc(&cand);
+            assert!(o_doc.grid().is_none());
+            let decoded = decode(&encode(&o_doc)).expect("observation-only doc decodes");
+            assert!(decoded.grid().is_none());
+            assert_eq!(
+                decoded.beat().and_then(BeatSnapshot::observations),
+                Some(&cand)
+            );
+        }
+        let base = kad_body(&analysis(
+            Some(steady_grid()),
+            None,
+            8 * consts::PERIOD_44_1,
+        ));
+        for bad in [
+            vec![v2, f_obs, 1, 10, 1, 5, 0],
+            vec![v2, f_obs, 1, 10, 1, 5, 1, 0, 0],
+            vec![v2, f_obs, 0, 10, 1, 5, 1, 1, 0],
+            vec![v2, f_obs, 1, 10, 2, 5, 1, 1, 0, 0, 1, 1, 0],
+            vec![v2, f_obs, 1, 0, 1, 0, 1, 1, 0],
+            vec![v2, f_obs, 1, 10, 1, 10, 1, 1, 0],
+            vec![v2, f_obs, 1, 10, 1, 100, 1, 1, 0],
+        ] {
+            assert_corrupt_with_tlv(&base, 9, consts::BEAT_TAG, &bad);
+        }
+
+        let confirmed = confirmed_extrapolated_doc_with_jitter(0.0);
+        let (c_w, c_obs, c_ranges) = (
+            *witness_of(&confirmed),
+            obs_of(&confirmed),
+            evidence_ranges(&confirmed).expect("ranges"),
+        );
+        assert!(!c_ranges.is_empty());
+        let decoded = decode(&encode(&confirmed)).expect("confirmed snapshot decodes");
+        let confirmed_body = kad_body(&confirmed);
+        let (hdr_len, tlvs) = split_kad_tlvs(&confirmed_body);
+        let rev_body = rebuild_tlvs(
+            &confirmed_body[..hdr_len],
+            tlvs.iter()
+                .rev()
+                .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
+        );
+        let rev_doc = decode(&wrap_kad(&rev_body)).expect("reversed confirmed TLV decodes");
+        for rt in [decoded, rev_doc] {
+            assert_eq!(rt.grid(), confirmed.grid());
+            assert_eq!(evidence_ranges(&rt), Some(c_ranges));
+            assert_eq!(obs_of(&rt), c_obs);
+            assert_eq!(witness_of(&rt), &c_w);
+            assert_eq!(
+                BeatGridModel::try_from(&rt).expect("reproject"),
+                *rt.grid().expect("grid")
+            );
+        }
+
+        let no_9 = strip_tlv_9(&confirmed_body);
+        let make_obs = |n: u64, v: [u16; 3]| {
+            PercussionObservations::new(
+                (1..=n)
+                    .map(|i| PercussionEvent::from_raw(i * 100, v))
+                    .collect(),
+                4_000,
+                true,
+            )
+        };
+        let (obs_unavail, obs_empty) = (
+            PercussionObservations::new(Vec::new(), 4_000, false),
+            PercussionObservations::new(Vec::new(), 4_000, true),
+        );
+        let (kicks_11, kicks_16, accents_12) = (
+            make_obs(11, [1_000, 0, 0]),
+            make_obs(16, [1_000, 0, 0]),
+            make_obs(12, [0, 0, 1_000]),
+        );
+        let central_only = PercussionObservations::new(
+            c_obs.events()[24..40].to_vec(),
+            c_obs.observed_frames(),
+            true,
+        );
+        let conflicting = PercussionObservations::new(
+            kicks_seq(64, 8.0, 0.4995, 0.11),
+            c_obs.observed_frames(),
+            true,
+        );
+        let w120 = PeriodWitness::try_new(0.5, 0.95, 0.002, 1).expect("valid 120 witness");
+        for o in [
+            None,
+            Some(&obs_unavail),
+            Some(&obs_empty),
+            Some(&kicks_11),
+            Some(&accents_12),
+        ] {
+            assert_bad_ev(&no_9, &[], o, Some(&c_w));
+        }
+        for o in [Some(&kicks_16), Some(&central_only), Some(&conflicting)] {
+            assert_bad_ev(&no_9, c_ranges, o, Some(&c_w));
+        }
+        for o in [None, Some(&kicks_16)] {
+            assert_bad_ev(&base, &[], o, Some(&w120));
+        }
+        let ext_doc = extrapolated_beat_doc();
+        assert_bad_ev(
+            &strip_tlv_9(&kad_body(&ext_doc)),
+            evidence_ranges(&ext_doc).expect("ext ranges"),
+            Some(&kicks_16),
+            Some(&w120),
+        );
+        let mut bad_h = encode_witness_tlv(c_ranges, Some(c_obs), Some(&c_w));
+        *bad_h.last_mut().expect("harmonic byte") = 5;
+        assert_corrupt_with_tlv(&no_9, 9, consts::BEAT_TAG, &bad_h);
+        assert_bad_ev(
+            &strip_tlv_9(&kad_body(&doc)),
+            &[],
+            Some(&kicks_16),
+            Some(&w120),
+        );
+        for bad_period in [1.0, 0.501] {
+            assert_bad_ev(
+                &no_9,
+                c_ranges,
+                Some(c_obs),
+                Some(&PeriodWitness::try_new(bad_period, 0.95, 0.002, 1).expect("witness")),
+            );
+        }
+
+        let exact_120 = PercussionObservations::new(
+            (16..80)
+                .map(|i| PercussionEvent::from_raw(i * consts::PERIOD_44_1, [32_000, 0, 0]))
+                .collect(),
+            c_obs.observed_frames(),
+            true,
+        );
+        let base_raw = confirmed.grid().expect("grid").as_raw();
+        let mut half_raw = base_raw.clone();
+        half_raw.bpm = 60.0;
+        assert_corrupt_grid_ev(
+            &confirmed_body,
+            half_raw,
+            c_ranges,
+            &exact_120,
+            &PeriodWitness::try_new(1.0, 0.95, 0.002, 2).expect("half"),
+        );
+        let mut double_raw = base_raw.clone();
+        (double_raw.bpm, double_raw.meter, double_raw.beats) = (240.0, None, uniform_beats(0.25));
+        assert_corrupt_grid_ev(
+            &confirmed_body,
+            double_raw,
+            &[],
+            &exact_120,
+            &PeriodWitness::try_new(0.25, 0.95, 0.002, 1).expect("double"),
+        );
+        let mut max_raw = base_raw.clone();
+        max_raw.meter = None;
+        max_raw.beats = max_raw
+            .beats
+            .into_iter()
+            .filter(|b| (0..64).contains(&b.ordinal))
+            .enumerate()
+            .map(|(i, mut b)| {
+                b.ordinal = (i64::MAX - 63) + i64::try_from(i).expect("idx");
+                b
+            })
+            .collect();
+        assert_corrupt_grid_ev(&confirmed_body, max_raw, &[], c_obs, &c_w);
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_rejects_forged_witness_outside_nn_search_interval() {
+        const FORGED_PERIOD: f64 = 0.490;
+        let confirmed = confirmed_extrapolated_doc_with_jitter(0.0);
+        let mut raw = confirmed.grid().expect("grid").as_raw().clone();
+        (raw.bpm, raw.meter, raw.beats) = (
+            consts::SECONDS_PER_MINUTE / FORGED_PERIOD,
+            None,
+            uniform_beats(FORGED_PERIOD),
+        );
+        let obs = PercussionObservations::new(
+            kicks_seq(64, 8.0, FORGED_PERIOD, 0.0),
+            obs_of(&confirmed).observed_frames(),
+            true,
+        );
+        assert_corrupt_grid_ev(
+            &kad_body(&confirmed),
+            raw,
+            &[],
+            &obs,
+            &PeriodWitness::try_new(FORGED_PERIOD, 0.95, 0.002, 1).expect("2% witness"),
+        );
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_rejects_forged_witness_quality_metrics() {
+        let noisy_doc = confirmed_extrapolated_doc_with_jitter(0.004);
+        let (live_w, live_obs, live_ranges) = (
+            *witness_of(&noisy_doc),
+            obs_of(&noisy_doc),
+            evidence_ranges(&noisy_doc).expect("ranges"),
+        );
+        assert!(
+            live_w.coherence() < 0.9995,
+            "coherence={}",
+            live_w.coherence()
+        );
+        assert!(
+            live_w.spread_seconds() > 0.003,
+            "spread={}",
+            live_w.spread_seconds()
+        );
+        assert!(decode(&encode(&noisy_doc)).is_ok());
+        let forged_w = PeriodWitness::try_new(live_w.period_seconds(), 1.0, 0.0, live_w.harmonic())
+            .expect("forged");
+        assert_bad_ev(
+            &strip_tlv_9(&kad_body(&noisy_doc)),
+            live_ranges,
+            Some(live_obs),
+            Some(&forged_w),
+        );
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_rejects_excessive_sparse_span_without_unbounded_fit() {
+        let (p, extent) = (consts::PERIOD_44_1, 20_032 * consts::PERIOD_44_1);
+        let beats: Vec<_> = [16_u64, 47, 10_000, 10_031, 19_984, 20_015]
+            .into_iter()
+            .map(|o| (o * p, Some(0.95)))
+            .collect();
+        let events: Vec<_> = [16_u64..32, 10_000..10_016, 19_984..20_000]
+            .into_iter()
+            .flatten()
+            .map(|o| PercussionEvent::from_raw(o * p, [32_000, 0, 0]))
+            .collect();
+        let obs = PercussionObservations::new(events, extent, true);
+        let sparse_doc = beat_doc(
+            Some(extent),
+            std::iter::once(0..extent).collect(),
+            snap_obs(
+                BeatArtifact::new(consts::BPM, beats, Vec::new()),
+                Vec::new(),
+                obs.clone(),
+            ),
+        );
+        assert!(
+            sparse_doc
+                .beat()
+                .and_then(BeatSnapshot::period_witness)
+                .is_none()
+        );
+        assert!(decode(&encode(&sparse_doc)).is_ok());
+        let w = PeriodWitness::try_new(0.5, 1.0, 0.0, 1).expect("witness");
+        assert_bad_ev(
+            &strip_tlv_9(&kad_body(&sparse_doc)),
+            &[],
+            Some(&obs),
+            Some(&w),
+        );
+        let mut ext_raw = sparse_doc.grid().expect("grid").as_raw().clone();
+        (ext_raw.bpm, ext_raw.meter) = (w.bpm(), None);
+        let ext_snap = BeatSnapshot::new(
+            BeatArtifact::new(
+                consts::BPM,
+                vec![
+                    (0, Some(0.95)),
+                    (10_000_000_000 * u64::from(rate().get()), Some(0.95)),
+                ],
+                Vec::new(),
+            ),
+            BeatState::Final,
+            Vec::new(),
+        );
+        let ext_doc = TrackAnalysis::builder()
+            .token(consts::TRACK_TOKEN.into())
+            .revision(1)
+            .source_sample_rate(rate())
+            .media_origin(Duration::ZERO)
+            .coverage(std::iter::once(0..extent).collect())
+            .fingerprint(active())
+            .grid(BeatGridModel::try_from(ext_raw).expect("valid extreme grid"))
+            .beat(ext_snap)
+            .build();
+        assert_bad_ev(&kad_body(&ext_doc), &[], Some(&obs), Some(&w));
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_handles_many_irrelevant_gaps_regions_and_dense_boundary_observations() {
+        let (p, start) = (consts::PERIOD_44_1, 420_000_u64);
+        let extent = start + 80 * p;
+        let unanalysed: Vec<_> = (0_u64..50_000).map(|i| (i * 4)..(i * 4 + 2)).collect();
+        let regions: Vec<_> = (0_u64..50_000)
+            .map(|i| FitRegion::new(200_000 + i * 4, 200_000 + i * 4 + 2, 1.0))
+            .chain(std::iter::once(FitRegion::new(400_000, extent, 1.0)))
+            .collect();
+        let beats: Vec<_> = (0_u64..64).map(|i| (start + i * p, Some(0.95))).collect();
+        let downbeats: Vec<_> = beats.iter().step_by(4).copied().collect();
+        let start_s = f64::from(u32::try_from(start).expect("start")) / f64::from(rate().get());
+        let kicks = kicks_seq(64, start_s, 0.4995, 0.0);
+        let snap = snap_obs(
+            BeatArtifact::with_regions(consts::BPM, beats, downbeats, regions),
+            unanalysed,
+            PercussionObservations::new(kicks.clone(), extent, true),
+        );
+        let doc = beat_doc(
+            Some(extent),
+            std::iter::once(400_000..extent).collect(),
+            snap,
+        );
+        let (live_w, ranges) = (*witness_of(&doc), evidence_ranges(&doc).unwrap_or(&[]));
+        let encoded = encode(&doc);
+        let decoded = decode(&encoded).expect("valid doc with many gaps decodes");
+        assert_eq!(decoded.grid(), doc.grid());
+        assert_eq!(witness_of(&decoded), &live_w);
+        assert_eq!(decoded.beat().map(|b| b.unanalysed().len()), Some(50_000));
+        let dense_events: Vec<_> = ((start - 10_000)..start)
+            .map(|f| PercussionEvent::from_raw(f, [32_000, 0, 0]))
+            .chain(kicks)
+            .collect();
+        assert_bad_ev(
+            &strip_tlv_9(&read_frame(&encoded, *b"KAD\0").expect("valid archive frame")),
+            ranges,
+            Some(&PercussionObservations::new(dense_events, extent, true)),
+            Some(&live_w),
+        );
+    }
+
+    #[kithara::test]
+    fn observation_only_archive_rejects_observed_frames_past_known_extent() {
+        let extent = 4_000;
+        let within = PercussionObservations::new(
+            vec![PercussionEvent::from_raw(100, [1_000, 0, 0])],
+            extent,
+            true,
+        );
+        let doc = beat_doc(
+            Some(extent),
+            std::iter::once(0..extent).collect(),
+            snap_obs(
+                BeatArtifact::new(0.0, Vec::new(), Vec::new()),
+                Vec::new(),
+                within.clone(),
+            ),
+        );
+        assert!(doc.grid().is_none());
+        assert!(doc.beat().and_then(BeatSnapshot::period_witness).is_none());
+        let decoded = decode(&encode(&doc)).expect("window at the known extent decodes");
+        assert_eq!(decoded.extent(), Some(extent));
+        assert_eq!(
+            decoded.beat().and_then(BeatSnapshot::observations),
+            Some(&within)
+        );
+        let past = PercussionObservations::new(
+            vec![PercussionEvent::from_raw(100, [1_000, 0, 0])],
+            extent + 1,
+            true,
+        );
+        assert_bad_ev(&strip_tlv_9(&kad_body(&doc)), &[], Some(&past), None);
     }
 
     #[kithara::test]

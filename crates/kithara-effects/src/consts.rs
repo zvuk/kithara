@@ -1,6 +1,9 @@
 use core::num::NonZeroUsize;
 
-use kithara_dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig};
+use kithara_dsp::{
+    filter::Coefficients,
+    param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig},
+};
 
 pub(crate) const EQ_BLOCK_FRAMES: usize = 256;
 /// Highest cutoff of the deck filter knob map as a share of sample rate.
@@ -83,6 +86,44 @@ pub(crate) const REVERB_TAIL_THRESHOLD: f64 = 1e-6;
 pub(crate) const SWITCH_FADE_MS: u64 = 5;
 /// Frames of silence a switched-off processor hears per drain call.
 pub(crate) const SWITCH_CHUNK_FRAMES: usize = 256;
+
+/// Number of graphic EQ bands.
+pub(crate) const GRAPHIC_EQ_BANDS: usize = 10;
+/// Centres of the graphic EQ bands in ascending order, in hertz: a low shelf,
+/// eight peaks one octave apart and a high shelf.
+pub(crate) const GRAPHIC_EQ_CENTRES: [f32; GRAPHIC_EQ_BANDS] = [
+    31.0, 62.0, 125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0,
+];
+/// Largest cut or boost of the graphic EQ preamp and band gains, in dB.
+pub(crate) const GRAPHIC_EQ_RANGE_DB: f64 = 12.0;
+/// Glide of the graphic EQ preamp and band gains, like the other master
+/// processors: a one-pole that snaps onto its target within the smallest
+/// share of its span.
+pub(crate) const GRAPHIC_EQ_SMOOTHING: SmootherConfig = SmootherConfig {
+    smooth_seconds: DEFAULT_SMOOTH_SECONDS,
+    settle_ratio: MIN_SETTLE_RATIO,
+};
+/// Frames between two retunes of a gliding graphic EQ band.
+pub(crate) const GRAPHIC_EQ_RETUNE_FRAMES: usize = 16;
+/// Q of the octave-spaced graphic EQ peaks: about one octave wide.
+pub(crate) const GRAPHIC_EQ_PEAK_Q: f32 = core::f32::consts::SQRT_2;
+/// A biquad section that passes its input unchanged.
+pub(crate) const BIQUAD_IDENTITY: Coefficients<f64> = Coefficients {
+    a1: 0.0,
+    a2: 0.0,
+    b0: 1.0,
+    b1: 0.0,
+    b2: 0.0,
+};
+/// Distance of an `f64` biquad design from the stability edge that rounding
+/// its coefficients to `f32` cannot cross: 2^-21, more than the five times
+/// 2^-24 that the rounded stability check can lose.
+pub(crate) const BIQUAD_ROUNDING_MARGIN: f64 = 1.0 / 2_097_152.0;
+
+/// Largest share of a design's DC or Nyquist gain that rounding its
+/// coefficients to `f32` may move. The sums of the coefficients set these
+/// gains, and a design whose sums cancel in `f32` loses the gain it states.
+pub(crate) const BIQUAD_RESPONSE_MARGIN: f64 = 1.0 / 32.0;
 
 /// Maximum frames per chorus processing span and stack LFO scratch size.
 pub(crate) const CHORUS_CHUNK_FRAMES: usize = 128;

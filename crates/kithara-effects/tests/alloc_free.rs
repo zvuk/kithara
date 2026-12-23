@@ -5,11 +5,12 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
-    Ceiling, DeckEffect, FxParamChange, GainDb, LimiterConfig, LimiterControls, LookaheadMs,
-    PeakLimiter,
+    Ceiling, DeckEffect, FxParamChange, FxSlot, GainDb, LimiterConfig, LimiterControls,
+    LookaheadMs, PeakLimiter, Switch,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
     glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
+    graphic_eq::GraphicEqConfig,
     phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
     saturator::{Drive, Saturator, SaturatorConfig},
@@ -492,4 +493,57 @@ fn glue_compressor_process_controls_reset_tail_and_retune_never_allocate() {
             }
         }
     });
+}
+
+#[kithara::test(native)]
+fn graphic_eq_switch_recall_glide_retune_drain_and_reenable_never_allocate() {
+    const ENABLED: usize = 11;
+    let mut eq = Switch::new(GraphicEqConfig::default())
+        .prepare(
+            NonZeroU32::new(48_000).unwrap(),
+            NonZeroU32::new(384_000).unwrap(),
+            &pools(),
+        )
+        .unwrap();
+    let active = [0.25_f32; 513];
+    let silence = [0.0_f32; 4096];
+    let mut left = [0.0_f32; 4096];
+    let mut right = left;
+    assert_no_alloc(|| {
+        eq.set(FxParamChange {
+            index: ENABLED,
+            value: 1.0,
+        });
+        eq.process([&active, &active], [&mut left[..513], &mut right[..513]]);
+        for index in 0..ENABLED {
+            eq.set(FxParamChange { index, value: 12.0 });
+        }
+        for frames in [1, 7, 16, 17, 64, 513] {
+            eq.process(
+                [&active[..frames], &active[..frames]],
+                [&mut left[..frames], &mut right[..frames]],
+            );
+        }
+        for rate in [44_100, 384_000, 32_000, 48_000] {
+            eq.update_sample_rate(NonZeroU32::new(rate).unwrap());
+            eq.set(FxParamChange {
+                index: 1,
+                value: -12.0,
+            });
+            eq.process([&active, &active], [&mut left[..513], &mut right[..513]]);
+        }
+        eq.set(FxParamChange {
+            index: ENABLED,
+            value: 0.0,
+        });
+        while !eq.tail_exhausted() {
+            eq.process([&silence, &silence], [&mut left, &mut right]);
+        }
+        eq.set(FxParamChange {
+            index: ENABLED,
+            value: 1.0,
+        });
+        eq.process([&active, &active], [&mut left[..513], &mut right[..513]]);
+    });
+    assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
 }

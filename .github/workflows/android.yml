@@ -7,12 +7,20 @@ run-name: ${{ (inputs.filter || '') != '' && 'Android diagnostics (not acceptanc
 on:
   workflow_call:
     inputs:
+      plan:
+        description: Native projection of the frozen shared validation plan.
+        type: string
+        default: ""
       filter:
         description: nextest expression for the Rust tests; empty runs them all
         required: false
         type: string
   workflow_dispatch:
     inputs:
+      plan:
+        description: Native projection of the frozen shared validation plan.
+        type: string
+        default: ""
       filter:
         description: nextest expression for the Rust tests; empty runs them all
         required: false
@@ -34,6 +42,7 @@ jobs:
     # See .github/workflows/ci.yml.
     if: >-
       (vars.KITHARA_ANDROID_RUNNER_LABELS != '' && github.actor == github.repository_owner)
+      && (inputs.plan == '' || fromJSON(inputs.plan).admission['.github/workflows/android.yml::android'] == true)
     runs-on: ${{ fromJSON(vars.KITHARA_ANDROID_RUNNER_LABELS) }}
     timeout-minutes: 180
 

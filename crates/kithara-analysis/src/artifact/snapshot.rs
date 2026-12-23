@@ -2,7 +2,10 @@ use std::ops::Range;
 
 use num_traits::cast::ToPrimitive;
 
-use crate::{BeatArtifact, artifact::percussion::PercussionObservations};
+use crate::{
+    BeatArtifact,
+    artifact::{PeriodWitness, percussion::PercussionObservations},
+};
 
 /// Whether a beat artifact can still change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,26 +16,37 @@ pub enum BeatState {
 }
 
 /// Immutable projection provenance stored alongside a [`BeatSnapshot`].
-#[derive(Clone, Debug, Default, Eq, PartialEq, fieldwork::Fieldwork)]
+#[derive(Clone, Debug, Default, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub(crate) struct BeatEvidence {
     #[field(get, deref = "[Range<i64>]", vis = "pub(crate)")]
     extrapolated: Vec<Range<i64>>,
+    period_witness: Option<PeriodWitness>,
 }
 
 impl BeatEvidence {
-    pub(crate) const fn from_extrapolated(extrapolated: Vec<Range<i64>>) -> Self {
-        Self { extrapolated }
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
-        self.extrapolated.is_empty()
+        self.extrapolated.is_empty() && self.period_witness.is_none()
     }
 
     pub(crate) fn is_extrapolated(&self, ordinal: i64) -> bool {
         self.extrapolated
             .iter()
             .any(|range| range.contains(&ordinal))
+    }
+
+    pub(crate) const fn new(
+        extrapolated: Vec<Range<i64>>,
+        period_witness: Option<PeriodWitness>,
+    ) -> Self {
+        Self {
+            extrapolated,
+            period_witness,
+        }
+    }
+
+    pub(crate) const fn period_witness(&self) -> Option<&PeriodWitness> {
+        self.period_witness.as_ref()
     }
 }
 
@@ -43,6 +57,7 @@ impl BeatEvidence {
 pub struct BeatSnapshot {
     artifact: BeatArtifact,
     unanalysed: Vec<Range<u64>>,
+    #[field(set(chain = false), vis = "pub(crate)")]
     observations: Option<PercussionObservations>,
     #[field(set(chain = false), vis = "pub(crate)")]
     evidence: Option<BeatEvidence>,
@@ -86,6 +101,14 @@ impl BeatSnapshot {
         self.observations.as_ref()
     }
 
+    /// Derived percussion period witness confirming the published tempo.
+    #[must_use]
+    pub fn period_witness(&self) -> Option<&PeriodWitness> {
+        self.evidence
+            .as_ref()
+            .and_then(BeatEvidence::period_witness)
+    }
+
     #[must_use]
     pub const fn state(&self) -> BeatState {
         self.state
@@ -96,13 +119,6 @@ impl BeatSnapshot {
     #[must_use]
     pub fn unanalysed(&self) -> &[Range<u64>] {
         &self.unanalysed
-    }
-}
-
-#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
-impl BeatSnapshot {
-    pub(crate) fn set_observations(&mut self, observations: Option<PercussionObservations>) {
-        self.observations = observations;
     }
 }
 

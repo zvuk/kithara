@@ -275,6 +275,13 @@ pub(crate) const GRACE: Duration = Duration::from_secs(10);
 pub(crate) const STATUS_CONTEXT: &str = "kithara/gitlab-verification";
 pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 
+/// Clock lanes that a Ready pull request can narrow.
+pub(crate) const READY_CLOCK_LANES: &[&str] =
+    &["linux-test-real-clock", "linux-test-simulated-clock"];
+
+/// Shared type owners whose change reaches every product suite.
+pub(crate) const SHARED_OWNERS: &[&str] = &["kithara-stream", "kithara-signal"];
+
 /// Files outside every workspace member that every member builds with. A
 /// change to one reaches every member, whichever side of a merge made it.
 pub(crate) const WORKSPACE_INPUTS: &[&str] = &["Cargo.toml", "Cargo.lock", ".cargo/"];
@@ -752,6 +759,12 @@ pub(crate) const SIMCTL_INVALID_DEVICE: &str = "Invalid device";
 
 pub(crate) const SIMCTL_INVALID_DEVICE_EXIT: i32 = 148;
 
+/// Lanes no pipeline schedules and no fleet claims. Empty membership declares
+/// that each lane runs only by name. Listing them here catches lanes that only
+/// forgot their membership.
+#[cfg(test)]
+pub(crate) const BY_NAME_ONLY: [&str; 1] = ["deep-ui"];
+
 /// Current default linker for Linux CI jobs, as target-scoped Cargo variables.
 ///
 /// Cargo timing shows builds dominate the test lane, without splitting codegen
@@ -783,6 +796,10 @@ pub(crate) const LINUX_LINKER_RUSTFLAGS: &str = "-Clink-arg=-fuse-ld=lld";
 /// restart.
 pub(crate) const SCCACHE_IDLE_TIMEOUT: &str = "0";
 
+/// How many `main` runs the journal keeps. One is not enough: a 25% flaky test
+/// would block a branch whenever that single run was green.
+pub(crate) const REMEMBERED_RUNS: usize = 5;
+
 /// Where the verdict expects every lane to leave what it produced. Artifacts
 /// travel at their own paths, so one directory keeps simulator and container
 /// reports comparable.
@@ -794,14 +811,34 @@ pub(crate) const IOS_BUILD_RETENTION_MARKER: &str = ".kithara-ios-build-retained
 /// or still-queued builds expire after two hours. Reclamation respects this
 /// handoff even when ordinary caches cannot cover an admission shortfall.
 pub(crate) const IOS_BUILD_RETENTION: Duration = Duration::from_secs(2 * 60 * 60);
+/// How long a native or Safari producer checkout stays after the pipeline ends.
+pub(crate) const PREBUILT_TEST_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) const APPLE_DERIVED_DATA_DIR: &str = "apple-derived-data";
 pub(crate) const APPLE_DERIVED_DATA_ROOT_MARKER: &str = ".kithara-derived-data-root";
+/// Xcode names a default `DerivedData` tree `{product}-{hash}`.
+pub(crate) const APPLE_DERIVED_DATA_PREFIX: &str = "KitharaDemo-";
 pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
 pub(crate) const IOS_SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
 pub(crate) const IOS_NEXTEST_PROFILE: &str = "ios";
 pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
 pub(crate) const IOS_RUST_REPORT: &str = "apple-ios-test-rust";
 pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";
+
+/// The pipeline kinds a lane can name. Kept beside cache groups, which the
+/// catalog validates by name for the same reason. The executor enum lives in
+/// `ci::run`, and config load rejects unknown kinds early. `lane_config.rs`
+/// pins the two lists together.
+pub(crate) const PIPELINE_KINDS: [&str; 9] = [
+    "bench",
+    "branch",
+    "platforms",
+    "merge-request",
+    "quarantine",
+    "main",
+    "nightly",
+    "weekly",
+    "release",
+];
 
 /// Pairs of `(kinds_github, kinds_gitlab)` that fire together on the same PR
 /// event: a lane in both would check one pull request twice. Standalone GitLab
@@ -812,6 +849,13 @@ pub(crate) const PAIRED_REVIEW_KINDS: [(&str, &str); 3] = [
     ("merge-request", "quarantine"),
     ("quarantine", "quarantine"),
 ];
+
+/// The `KITHARA_PIPELINE_KIND` values whose runs the GitLab catalog treats as
+/// review.
+pub(crate) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
+/// The committed GitLab lane catalog that `ci::lane::gitlab` renders and
+/// drift-checks.
+pub(crate) const GITLAB_CATALOG_OUTPUT: &str = ".gitlab/ci/catalog.yml";
 
 pub(crate) const LANE_ROLES: [&str; 6] =
     ["gate", "platforms", "deep", "mutants", "quality", "release"];
@@ -1106,6 +1150,12 @@ pub(crate) const PIPELINE_CHECKOUT_PAGE_LEN: usize = 100;
 pub(crate) const IOS_TEST_PRODUCER_JOB: &str = "apple:ios-test-build";
 pub(crate) const IOS_TEST_CONSUMER_JOB: &str = "apple:ios-test";
 pub(crate) const IOS_TEST_SUITE_DIR: &str = "apple-ios-test";
+pub(crate) const APPLE_TEST_SUITE_DIR: &str = "apple-test";
+pub(crate) const APPLE_TEST_FLASH_OFF_SUITE_DIR: &str = "apple-test-flash-off";
+pub(crate) const APPLE_SAFARI_SUITE_DIR: &str = "apple-safari";
+pub(crate) const APPLE_TEST_PRODUCER_JOB: &str = "apple:test-build";
+pub(crate) const APPLE_TEST_FLASH_OFF_PRODUCER_JOB: &str = "apple:test-flash-off-build";
+pub(crate) const APPLE_SAFARI_PRODUCER_JOB: &str = "apple:safari-build";
 pub(crate) const PIPELINE_RETIRING_PREFIX: &str = ".retiring-";
 pub(crate) const PIPELINE_LSOF_OUTPUT_LIMIT: usize = 1024 * 1024;
 pub(crate) const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
@@ -1115,3 +1165,17 @@ pub(crate) const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
     "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
     "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
 ];
+
+/// Checkout-relative directory that holds the Safari prebuild handoff.
+pub(crate) const ARTIFACT_DIR: &str = ".ci-artifacts/apple-safari";
+pub(crate) const MANIFEST_NAME: &str = "manifest.json";
+pub(crate) const MANIFEST_VERSION: u32 = 1;
+pub(crate) const APPLE_TEST: &str = "apple-test";
+pub(crate) const APPLE_TEST_FLASH_OFF: &str = "apple-test-flash-off";
+pub(crate) const NEXTEST: &str = "cargo-nextest";
+pub(crate) const DOC_LANE: &str = "apple-doc";
+pub(crate) const CLONE_ENV: &str = "clone.env";
+pub(crate) const RECEIPT: &str = "receipt.json";
+pub(crate) const XTASK: &str = "xtask";
+pub(crate) const SOURCE_VAR: &str = "KITHARA_PREBUILT_SOURCE";
+pub(crate) const ARTIFACTS: &str = ".ci-artifacts";

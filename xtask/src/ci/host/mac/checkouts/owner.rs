@@ -1,6 +1,5 @@
 //! Safe retirement of completed, project-scoped GitLab pipeline checkouts.
 use std::{
-    collections::BTreeSet,
     fs,
     path::Path,
     time::{Duration, Instant},
@@ -10,9 +9,9 @@ use anyhow::{Context, Result, bail};
 use api::{Gitlab, read_credential};
 use kithara_devtools::lease::{self, Lease};
 use layout::{
-    Candidate, Node, Phase, candidates, canonical_under, checkout_name, clone_target, inspect,
-    locate_project, move_aside_and_remove, node, producers_match, reject_symlinks_under,
-    require_producer_checkout,
+    Candidate, Node, Phase, SuiteProducers, candidates, canonical_under, checkout_name,
+    clone_target, inspect, locate_project, move_aside_and_remove, node, producers_match,
+    reject_symlinks_under, require_producer_checkout,
 };
 use state::Qualified;
 use tracing::{info, warn};
@@ -167,7 +166,7 @@ fn retire(
     path: &Path,
     project_root: &Path,
     already_retired: bool,
-    dirs: &BTreeSet<u64>,
+    dirs: &SuiteProducers,
     process: &Process,
 ) -> Result<(), Control> {
     let eviction = fence_checkout(path, qualified.pipeline_id)?;
@@ -209,9 +208,12 @@ fn retire(
     Ok(())
 }
 
-/// Retain a published iOS handoff; an idle completed checkout has no age lease.
+/// Retain a published iOS, native, or Safari handoff.
+///
+/// An idle completed checkout has no age lease.
 fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
     let mut pending = vec![path.to_path_buf()];
+    let mut retention = Duration::ZERO;
     while let Some(path) = pending.pop() {
         if Instant::now() >= deadline {
             bail!("checkout handoff inspection exceeded its deadline");
@@ -222,14 +224,36 @@ fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
             }
             let entry = entry?;
             if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER {
-                return Ok(consts::IOS_BUILD_RETENTION);
+                retention = retention.max(consts::IOS_BUILD_RETENTION);
+            }
+            if is_prebuilt_receipt(&entry.path()) {
+                retention = retention.max(consts::PREBUILT_TEST_RETENTION);
             }
             if entry.file_type()?.is_dir() {
                 pending.push(entry.path());
             }
         }
     }
-    Ok(Duration::ZERO)
+    Ok(retention)
+}
+
+fn is_prebuilt_receipt(path: &Path) -> bool {
+    if path.file_name().is_none_or(|name| name != "receipt.json") {
+        return false;
+    }
+    let Some(lane_dir) = path.parent() else {
+        return false;
+    };
+    let Some(lane) = lane_dir.file_name() else {
+        return false;
+    };
+    if lane != "apple-test" && lane != "apple-test-flash-off" && lane != "apple-safari" {
+        return false;
+    }
+    lane_dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|dir| dir == ".ci-artifacts")
 }
 
 fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Control> {

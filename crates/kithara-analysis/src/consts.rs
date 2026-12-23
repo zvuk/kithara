@@ -79,8 +79,30 @@ pub(crate) const EXTRAPOLATION_MAX_EDGE_DRIFT_BEATS: i64 = 4;
 
 /// Section TLV identifier for serialized beat extrapolation evidence.
 pub(crate) const BEAT_EVIDENCE_TLV: u8 = 9;
+/// Version byte for the v2 TLV 0x09 payload carrying flags for optional sections.
+pub(crate) const BEAT_EVIDENCE_VERSION_V2: u8 = 0xe2;
+/// TLV 0x09 flag bit for extrapolated ordinal ranges.
+pub(crate) const BEAT_EVIDENCE_FLAG_EXTRAPOLATED: u8 = 1 << 0;
+/// TLV 0x09 flag bit for immutable percussion observations.
+pub(crate) const BEAT_EVIDENCE_FLAG_OBSERVATIONS: u8 = 1 << 1;
+/// TLV 0x09 flag bit for derived period witness summary.
+pub(crate) const BEAT_EVIDENCE_FLAG_PERIOD_WITNESS: u8 = 1 << 2;
+/// Allowed TLV 0x09 flag mask.
+pub(crate) const BEAT_EVIDENCE_ALLOWED_FLAGS: u8 = BEAT_EVIDENCE_FLAG_EXTRAPOLATED
+    | BEAT_EVIDENCE_FLAG_OBSERVATIONS
+    | BEAT_EVIDENCE_FLAG_PERIOD_WITNESS;
 /// Bitmask of beat-related TLV sections sharing the beat fingerprint tag.
 pub(crate) const BEAT_TAG_MASK: u16 = (1 << 1) | (1 << 7) | (1 << BEAT_EVIDENCE_TLV);
+
+/// Voice bitmask for kick inside serialized percussion events.
+pub(crate) const PERCUSSION_VOICE_KICK: u8 = 1 << 0;
+/// Voice bitmask for snare/clap inside serialized percussion events.
+pub(crate) const PERCUSSION_VOICE_SNARE: u8 = 1 << 1;
+/// Voice bitmask for bar-level harmonic/energy accent inside serialized percussion events.
+pub(crate) const PERCUSSION_VOICE_ACCENT: u8 = 1 << 2;
+/// Allowed voice bitmask for serialized percussion events.
+pub(crate) const PERCUSSION_VOICE_MASK: u8 =
+    PERCUSSION_VOICE_KICK | PERCUSSION_VOICE_SNARE | PERCUSSION_VOICE_ACCENT;
 
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod percussion {
@@ -89,7 +111,6 @@ mod percussion {
     pub(crate) const PERCUSSION_FLUX_SLOTS: usize = 7;
     pub(crate) const PERCUSSION_FLUX_HALO: usize = 24;
     pub(crate) const PERCUSSION_MAX_FLUX_LEN: usize = 2 * PERCUSSION_FLUX_HALO + 1;
-    pub(crate) const PERCUSSION_MAX_EVENTS: usize = 65_536;
     pub(crate) const PERCUSSION_FFT_HOP_DIVISOR: usize = 8;
 
     pub(crate) const fn percussion_fft_len(rate: u32) -> Option<usize> {
@@ -110,6 +131,7 @@ mod percussion {
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) use percussion::*;
 
+pub(crate) const PERCUSSION_MAX_EVENTS: usize = 65_536;
 /// Amplitude dB quantization mapping (`1..=u16::MAX` across `[-96 dB ..= +12 dB]`).
 pub(crate) const PERCUSSION_MIN_DB: f64 = -96.0;
 pub(crate) const PERCUSSION_DB_SPAN: f64 = 108.0;
@@ -118,6 +140,44 @@ pub(crate) const DB_AMPLITUDE_DIVISOR: f64 = 20.0;
 
 /// Minimum beats required per musical bar.
 pub(crate) const MIN_BEATS_PER_BAR: i64 = 2;
+/// Search radius around nominal beat period during NN tempo-line fitting.
+pub(crate) const FIT_PERIOD_SEARCH_RATIO: f64 = 0.04;
+/// Search radius around nominal beat period for the percussion clock witness.
+pub(crate) const PERIOD_WITNESS_SEARCH_RATIO: f64 = 0.01;
+/// Harmonics evaluated by the percussion clock witness (quarter through sextuplet).
+pub(crate) const PERIOD_WITNESS_HARMONICS: [u8; 5] = [1, 2, 3, 4, 6];
+/// Minimum mean resultant coherence required on full span and each separated window.
+pub(crate) const PERIOD_WITNESS_MIN_COHERENCE: f64 = 0.80;
+/// Maximum within-window dispersion and between-window phase spread in seconds.
+pub(crate) const PERIOD_WITNESS_MAX_SPREAD_SECONDS: f64 = 0.010;
+/// Minimum quarter-note window length for separated clock-witness windows.
+pub(crate) const PERIOD_WITNESS_MIN_WINDOW_BEATS: usize = 16;
+/// Maximum quarter-note window length for separated clock-witness windows.
+pub(crate) const PERIOD_WITNESS_MAX_WINDOW_BEATS: usize = 32;
+/// Number of disjoint separated windows required by the clock witness.
+pub(crate) const PERIOD_WITNESS_WINDOWS: usize = 3;
+/// Minimum valid beat period (seconds) accepted by `PeriodWitness`.
+pub(crate) const PERIOD_WITNESS_MIN_PERIOD_SECONDS: f64 = 0.1;
+/// Maximum valid beat period (seconds) accepted by `PeriodWitness`.
+pub(crate) const PERIOD_WITNESS_MAX_PERIOD_SECONDS: f64 = 5.0;
+/// Minimum coarse grid steps across the `+/-1%` period search interval.
+pub(crate) const PERIOD_WITNESS_COARSE_STEPS: usize = 160;
+/// Golden-section refinement iterations around coarse peaks.
+pub(crate) const PERIOD_WITNESS_REFINE_ITERS: usize = 18;
+/// Relative linear amplitude threshold against window p75 to suppress ghost notes.
+pub(crate) const PERIOD_WITNESS_GHOST_RATIO: f64 = 0.25;
+/// Minimum fraction of a window's quarters that must carry supported percussion hits.
+pub(crate) const PERIOD_WITNESS_MIN_QUARTER_DIVISOR: usize = 4;
+/// Minimum distinct supported quarters per clock-witness window.
+pub(crate) const PERIOD_WITNESS_MIN_WINDOW_QUARTERS: usize = 4;
+/// Maximum measured marker span (seconds) reprojected during archive witness validation.
+pub(crate) const ARCHIVE_WITNESS_MAX_SPAN_SECONDS: f64 = 7_200.0;
+/// Maximum measured markers reprojected during archive witness validation.
+pub(crate) const ARCHIVE_WITNESS_MAX_MARKERS: usize = 16_384;
+/// Maximum cumulative fitter marker evaluations allowed during archive witness validation.
+pub(crate) const ARCHIVE_WITNESS_MAX_FIT_EVALS: usize = 64_000_000;
+/// Maximum cumulative percussion onset evaluations allowed during archive witness validation.
+pub(crate) const ARCHIVE_WITNESS_MAX_WITNESS_EVALS: usize = 64_000_000;
 /// Four quarter beats in one 4/4 bar.
 pub(crate) const FOUR_BEAT_BAR: usize = 4;
 /// Minimum 16-beat measured window length used by central bar anchor selection.
