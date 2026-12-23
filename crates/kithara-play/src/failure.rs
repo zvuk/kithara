@@ -142,6 +142,7 @@ fn registered_key_auth_in_chain(error: &(dyn StdError + 'static)) -> Option<Regi
     chain(error).find_map(|link| {
         link.downcast_ref::<HlsError>()
             .and_then(HlsError::registered_key_auth)
+            .cloned()
     })
 }
 
@@ -657,16 +658,13 @@ mod tests {
             ),
         ]);
         let registered = HlsError::RegisteredKeyAuth {
-            auth_token: true,
+            auth: RegisteredKeyAuth::new("zvuk-prod".to_owned(), 401, true, false),
             cause: status(401, Some("expired"), None),
-            provider: "zvuk-prod".to_owned(),
-            sp_zv: false,
-            status: 401,
         };
         let registered_failure = SourceFailure::classify(&registered);
         assert_eq!(registered_failure.kind, AuthExpired);
         assert_eq!(
-            registered_failure.drm_auth,
+            registered_failure.drm_auth.as_ref(),
             registered.registered_key_auth()
         );
         assert!(
@@ -686,11 +684,8 @@ mod tests {
             "HTTP 401 without registered provenance must keep a generic failure"
         );
         let wrapped = StreamSourceError::other(HlsError::RegisteredKeyAuth {
-            auth_token: true,
+            auth: RegisteredKeyAuth::new("zvuk-prod".to_owned(), 403, true, true),
             cause: status(403, None, None),
-            provider: "zvuk-prod".to_owned(),
-            sp_zv: true,
-            status: 403,
         });
         let wrapped_failure = SourceFailure::classify(&wrapped);
         assert_eq!(wrapped_failure.kind, Forbidden);

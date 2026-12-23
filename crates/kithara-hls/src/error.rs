@@ -58,21 +58,14 @@ pub enum HlsError {
     KeyProcessing(String),
 
     /// A registered key request failed with HTTP 401 or 403.
-    /// [`Self::source`] keeps the sanitized status. Display names the
-    /// provider and status and omits secret values, URLs, and bodies.
-    #[error("registered key HTTP {status} from provider {provider}")]
+    /// The source keeps the sanitized status without URLs or bodies.
+    #[error("registered key HTTP {} from provider {}", .auth.status, .auth.provider)]
     RegisteredKeyAuth {
-        /// Whether the registered request carried a non-empty `X-Auth-Token`.
-        auth_token: bool,
+        /// Safe facts captured at the registered request boundary.
+        auth: RegisteredKeyAuth,
         /// Sanitized HTTP cause without URL or body.
         #[source]
         cause: kithara_net::NetError,
-        /// Verified provider name from the resolver that prepared the request.
-        provider: String,
-        /// Whether the registered request carried a non-empty `X-SP-ZV`.
-        sp_zv: bool,
-        /// HTTP status from the registered key response.
-        status: u16,
     },
 
     #[error("Invalid URL: {0}")]
@@ -100,20 +93,9 @@ pub enum HlsError {
 impl HlsError {
     /// Safe registered-key authentication facts, if this error carries them.
     #[must_use]
-    pub fn registered_key_auth(&self) -> Option<RegisteredKeyAuth> {
+    pub fn registered_key_auth(&self) -> Option<&RegisteredKeyAuth> {
         match self {
-            Self::RegisteredKeyAuth {
-                auth_token,
-                provider,
-                sp_zv,
-                status,
-                ..
-            } => Some(RegisteredKeyAuth::new(
-                provider.clone(),
-                *status,
-                *auth_token,
-                *sp_zv,
-            )),
+            Self::RegisteredKeyAuth { auth, .. } => Some(auth),
             _ => None,
         }
     }

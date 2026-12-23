@@ -36,15 +36,17 @@ const AUTH_FAIL_DEADLINE: Duration = Duration::from_secs(15);
 const FIXTURE_SECRET: &str = "catalogue-fake-auth-secret-9911";
 const ZVUK_PROD_PROVIDER: &str = "zvuk-prod";
 
-/// Report the typed kind. Registered-key provenance adds provider, status, and header presence.
+/// Report the typed kind and verified registered-key facts when present.
 fn failed_track_report(failure: &SourceFailure) -> String {
-    match &failure.drm_auth {
-        Some(auth) => format!(
-            "catalogue track failed: {:?}; provider {}; HTTP {}; X-Auth-Token={}; X-SP-ZV={}",
-            failure.kind, auth.provider, auth.status, auth.auth_token, auth.sp_zv
-        ),
-        None => format!("catalogue track failed: {:?}", failure.kind),
-    }
+    failure.drm_auth.as_ref().map_or_else(
+        || format!("catalogue track failed: {:?}", failure.kind),
+        |auth| {
+            format!(
+                "catalogue track failed: {:?}; provider {}; HTTP {}; X-Auth-Token={}; X-SP-ZV={}",
+                failure.kind, auth.provider, auth.status, auth.auth_token, auth.sp_zv
+            )
+        },
+    )
 }
 
 fn registered_auth_report(

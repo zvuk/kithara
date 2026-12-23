@@ -75,7 +75,7 @@ impl PreparedKeyRequest {
     ///
     /// An empty name stays absent so callers cannot invent a provider.
     #[must_use]
-    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+    pub fn with_provider<P: Into<String>>(mut self, provider: P) -> Self {
         let provider = provider.into();
         self.provider = (!provider.is_empty()).then_some(provider);
         self

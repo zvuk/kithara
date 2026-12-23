@@ -15,7 +15,8 @@ use kithara_platform::{sync::Arc, time::Instant};
 use url::Url;
 
 use crate::{
-    DrmEvent, HlsError, HlsEvent, HlsFailure, HlsResult, KeyFailureStage, KeySource, consts,
+    DrmEvent, HlsError, HlsEvent, HlsFailure, HlsResult, KeyFailureStage, KeySource,
+    RegisteredKeyAuth, consts,
     handle::KeyPeer,
     logging::{RedactedNetError, RedactedUrl},
 };
@@ -165,8 +166,7 @@ where
             self.keys.insert(url.clone(), key.clone());
             return Ok(key);
         };
-        let auth = registered_key_auth_facts(&request);
-        let (cmd, processor) = self.prepared_request(request);
+        let (cmd, processor, auth) = self.prepared_request(request);
         let (raw_key, latency_ms) = self.fetch_processed_body(url, cmd, auth.as_ref()).await?;
         let decrypted = self.process_key(url, &processor, raw_key)?;
 
@@ -340,10 +340,14 @@ where
         Ok(())
     }
 
-    fn prepared_request(&self, request: PreparedKeyRequest) -> (FetchCmd, KeyProcessor) {
+    fn prepared_request(
+        &self,
+        request: PreparedKeyRequest,
+    ) -> (FetchCmd, KeyProcessor, Option<RegisteredKeyRequestFacts>) {
         let headers = self.merged_headers(&request.url, Some(&request.headers));
+        let auth = registered_key_auth_facts(request.provider, headers.as_ref());
         let cmd = FetchCmd::get(request.url).maybe_headers(headers).build();
-        (cmd, request.processor)
+        (cmd, request.processor, auth)
     }
 
     fn process_key(&self, url: &Url, processor: &KeyProcessor, raw_key: Bytes) -> HlsResult<Bytes> {
@@ -615,19 +619,23 @@ fn publish_key_fetch_failed(bus: &EventBus, url: &Url, stage: KeyFailureStage, d
     });
 }
 
-fn registered_key_auth_facts(request: &PreparedKeyRequest) -> Option<RegisteredKeyRequestFacts> {
-    let provider = request.provider.as_deref().filter(|name| !name.is_empty())?;
+fn registered_key_auth_facts(
+    provider: Option<String>,
+    headers: Option<&Headers>,
+) -> Option<RegisteredKeyRequestFacts> {
     Some(RegisteredKeyRequestFacts {
-        auth_token: header_present(&request.headers, "X-Auth-Token"),
-        provider: provider.to_owned(),
-        sp_zv: header_present(&request.headers, "X-SP-ZV"),
+        auth_token: header_present(headers, "X-Auth-Token"),
+        provider: provider.filter(|name| !name.is_empty())?,
+        sp_zv: header_present(headers, "X-SP-ZV"),
     })
 }
 
-fn header_present(headers: &HashMap<String, String>, name: &str) -> bool {
-    headers
-        .iter()
-        .any(|(header, value)| header.eq_ignore_ascii_case(name) && !value.is_empty())
+fn header_present(headers: Option<&Headers>, name: &str) -> bool {
+    headers.is_some_and(|headers| {
+        headers
+            .iter()
+            .any(|(header, value)| header.eq_ignore_ascii_case(name) && !value.is_empty())
+    })
 }
 
 fn registered_key_fetch_error(
@@ -654,11 +662,8 @@ fn registered_key_auth_error(
         return None;
     }
     Some(HlsError::RegisteredKeyAuth {
-        auth_token: auth.auth_token,
+        auth: RegisteredKeyAuth::new(auth.provider.clone(), status, auth.auth_token, auth.sp_zv),
         cause: sanitized.clone(),
-        provider: auth.provider.clone(),
-        sp_zv: auth.sp_zv,
-        status,
     })
 }
 
@@ -1245,11 +1250,16 @@ mod tests {
     }
 
     #[kithara::test(tokio)]
-    #[case::unauthorized(StatusCode::UNAUTHORIZED, 401)]
-    #[case::forbidden(StatusCode::FORBIDDEN, 403)]
+    #[case::unauthorized(StatusCode::UNAUTHORIZED, 401, true, true)]
+    #[case::forbidden(StatusCode::FORBIDDEN, 403, true, true)]
+    #[case::no_auth_token(StatusCode::UNAUTHORIZED, 401, false, true)]
+    #[case::no_sp_zv(StatusCode::FORBIDDEN, 403, true, false)]
+    #[case::no_tokens(StatusCode::UNAUTHORIZED, 401, false, false)]
     async fn registered_named_provider_auth_refusal_keeps_safe_facts(
         #[case] status: StatusCode,
         #[case] code: u16,
+        #[case] auth_token: bool,
+        #[case] sp_zv: bool,
     ) {
         const SECRET: &str = "hls-key-auth-secret-9911";
         const USER: &str = "key-user";
@@ -1259,12 +1269,24 @@ mod tests {
         let registry = registry_with_named_provider(
             "127.0.0.1",
             PROVIDER,
-            HashMap::from([
-                ("X-Auth-Token".to_string(), SECRET.to_string()),
-                ("X-SP-ZV".to_string(), SECRET.to_string()),
-            ]),
+            HashMap::from([(
+                "x-sp-zv".to_string(),
+                if sp_zv {
+                    SECRET.to_string()
+                } else {
+                    String::new()
+                },
+            )]),
         );
-        let store = make_store(&bus, CancelToken::never(), Some(registry));
+        let mut store = make_store(&bus, CancelToken::never(), Some(registry));
+        store.base_headers = Some(Headers::from(HashMap::from([(
+            "x-auth-token".to_string(),
+            if auth_token {
+                SECRET.to_string()
+            } else {
+                String::new()
+            },
+        )])));
         let server = spawn_refusing_key_server(status, SECRET).await;
         let url = secret_key_url(&server, USER, SECRET);
 
@@ -1277,8 +1299,8 @@ mod tests {
             .expect("named registered refusal keeps provider facts");
         assert_eq!(facts.provider, PROVIDER);
         assert_eq!(facts.status, code);
-        assert!(facts.auth_token);
-        assert!(facts.sp_zv);
+        assert_eq!(facts.auth_token, auth_token);
+        assert_eq!(facts.sp_zv, sp_zv);
         assert!(
             matches!(
                 &err,
