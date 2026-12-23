@@ -111,6 +111,7 @@ macro_rules! probe_f {
         }
     };
 }
+
 probe_f!(f32);
 probe_f!(f64);
 probe_i!(i8, i8);
@@ -249,6 +250,7 @@ where
     let expected = oracle::<Src, Dst>(raw, true).expect("PCM conversion contract");
     assert!(Dst::bits_eq(got.get(), expected));
 }
+
 fn check_trunc<Src: Probe, Dst: Probe>(raw: Src::Raw)
 where
     Sample<Dst>: ConvertFrom<Sample<Src>, Truncate>,
@@ -319,6 +321,7 @@ macro_rules! not_cvt {
 macro_rules! no_from {
     ($src:ty => $($dst:ty),+) => { $(not_from!(S<$dst>, S<$src>);)+ };
 }
+
 no_from!(i16 => i8, u8);
 no_from!(u16 => i8, u8);
 no_from!(I24 => i8, u8, i16, u16);

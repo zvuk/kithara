@@ -8,6 +8,7 @@ use crate::SignalError;
 mod sealed {
     pub trait Sealed {}
     impl Sealed for kithara_bufpool::SampleBuffer {}
+
     impl<T: kithara_sample::SampleRepr, P, const N: usize> Sealed
         for kithara_bufpool::PooledVec<kithara_sample::Sample<T, P>, N>
     {
