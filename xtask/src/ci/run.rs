@@ -534,20 +534,18 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
                 .map(|target| target.join(produced))
         })
         .transpose()?;
-    let mut dispatch = || {
-        journalled(&process, &args.lane, || {
-            let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
-                snapshot_key
-                    .map(|key| {
-                        super::lane::declared::restore_target_layer(
-                            &process,
-                            &ctx.config.tools,
-                            key,
-                        )
-                    })
-                    .transpose()
-                    .map(Option::flatten)
-            })?;
+    let outcome = journalled(&process, &args.lane, || {
+        let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
+            snapshot_key
+                .map(|key| {
+                    super::lane::declared::restore_target_layer(&process, &ctx.config.tools, key)
+                })
+                .transpose()
+                .map(Option::flatten)
+        });
+        // A snapshot can contain an old report. Clear it after restore returns.
+        let dispatch = || {
+            let target_snapshot_to_publish = target_snapshot_to_publish?;
             execute_lane(
                 &process,
                 &ctx.config.tools,
@@ -598,12 +596,12 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
                     })
                 },
             )
-        })
-    };
-    let outcome = match announced {
-        Some(raw) => verdict::with_report(&ctx.root, &args.lane, &raw, dispatch),
-        None => dispatch(),
-    };
+        };
+        match announced {
+            Some(raw) => verdict::with_report(&ctx.root, &args.lane, &raw, dispatch),
+            None => dispatch(),
+        }
+    });
     // Handed over before the environment, and with it the build, is released.
     if let Some(report) = report {
         report.finish(outcome.is_err());
@@ -753,6 +751,182 @@ mod tests {
         config::{CiLaneConfig, KitharaExt},
         consts,
     };
+
+    #[cfg(unix)]
+    mod restored_reports {
+        use std::{path::PathBuf, process::Command};
+
+        use kithara_devtools::Ctx;
+
+        use super::*;
+
+        fn restored_report_fixture(root: &Path) -> Ctx {
+            let config = fixture();
+            fs::create_dir(root.join(".config")).unwrap();
+            fs::create_dir(root.join("cache")).unwrap();
+            config
+                .pins
+                .stage(&root.join(".config/ci-pins.toml"))
+                .unwrap()
+                .persist()
+                .unwrap();
+            config
+                .host
+                .stage(&root.join("host.toml"))
+                .unwrap()
+                .persist()
+                .unwrap();
+            fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+            let publisher = root.join("publisher");
+            let report = super::super::verdict::produced_report("apple-test").unwrap();
+            let old = publisher.join(report);
+            fs::create_dir_all(old.parent().unwrap()).unwrap();
+            fs::write(old, "<testsuites><testsuite name=\"previous-job\"><testcase name=\"old\"/></testsuite></testsuites>").unwrap();
+            fs::create_dir(publisher.join("debug")).unwrap();
+            fs::write(publisher.join("debug/restored"), "compiled artifacts").unwrap();
+            let archive = root.join("legacy.tar");
+            let status = Command::new("tar")
+                .args(["--create", "--zstd", "--file"])
+                .arg(&archive)
+                .arg("--directory")
+                .arg(&publisher)
+                .arg(".")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let checksum = crate::digest::file_sha256(&archive).unwrap();
+            let rc = root.join("rc");
+            crate::testing::install_script(
+                &rc,
+                &format!(
+                    r#"#!/bin/sh
+case "$1" in
+alias) exit 0 ;;
+--json) printf '%s' '{{"items":[{{"key":"target-snapshots/legacy/{checksum}.tar","size_bytes":1,"is_dir":false}}],"truncated":false}}' ;;
+get) cp '{archive}' "$3" ;;
+*) exit 2 ;;
+esac
+"#,
+                    archive = archive.display()
+                ),
+            );
+            let cache = root.join("cache-failure");
+            crate::testing::install_script(
+                &cache,
+                &format!(
+                    "#!/bin/sh\nprintf 'cache called\\n' >> '{}'\nexit 7\n",
+                    root.join("cache-called").display()
+                ),
+            );
+            let os = env::consts::OS;
+            let mut ctx = Ctx::new(
+                root.to_path_buf(),
+                toml::from_str(&format!(
+                    r#"
+[ext.ci]
+pins = ".config/ci-pins.toml"
+[ext.ci.lanes.apple-test]
+cache_group = "host"
+label = "restored report fixture"
+os = "{os}"
+program = "touch"
+role = "gate"
+timeout_minutes = 1
+target_snapshot = "apple-test"
+[[ext.ci.lanes.apple-test.steps]]
+label = "must not run"
+args = ["never-run"]
+"#
+                ))
+                .unwrap(),
+            );
+            let mut tools = toml::Table::new();
+            for (role, program) in [("sccache", &cache), ("kache", &cache), ("rc", &rc)] {
+                tools.insert(
+                    role.to_owned(),
+                    toml::Table::from_iter([(
+                        "program".to_owned(),
+                        program.to_str().unwrap().into(),
+                    )])
+                    .into(),
+                );
+            }
+            ctx.config.tools = tools.try_into().unwrap();
+            ctx
+        }
+
+        #[test]
+        fn an_early_dispatch_failure_never_stages_restored_junit() {
+            const CHILD: &str = "KITHARA_RESTORED_JUNIT_TEST";
+            let Some(root) = env::var_os(CHILD).map(PathBuf::from) else {
+                let root = tempfile::tempdir().unwrap();
+                let toolchains = env::var_os("RUSTUP_HOME").unwrap_or_else(|| {
+                    PathBuf::from(env::var_os("HOME").unwrap())
+                        .join(".rustup")
+                        .into_os_string()
+                });
+                let output = Command::new(env::current_exe().unwrap())
+                    .args(["--exact", "ci::run::tests::restored_reports::an_early_dispatch_failure_never_stages_restored_junit", "--nocapture"])
+                    .env(CHILD, root.path())
+                    .env("HOME", root.path().join("home"))
+                    .env("RUSTUP_HOME", toolchains)
+                    .env("CARGO_HOME", root.path().join("cargo"))
+                    .env("CARGO_TARGET_DIR", root.path().join("target"))
+                    .env("KITHARA_CI_HOST_CONFIG", root.path().join("host.toml"))
+                    .env("KITHARA_CI_CACHE_ROOT", root.path().join("cache"))
+                    .env(consts::KACHE_LOCAL_ROOT_ENV, root.path().join("cache"))
+                    .env("KITHARA_CACHE_TRUST", "quarantine")
+                    .env("SCCACHE_BUCKET", "kithara-review")
+                    .env("SCCACHE_ENDPOINT", "http://cache:9000")
+                    .env("AWS_ACCESS_KEY_ID", "key")
+                    .env("AWS_SECRET_ACCESS_KEY", "secret")
+                    .env_remove("CI")
+                    .env_remove("GITLAB_CI")
+                    .env_remove("CI_PROJECT_DIR")
+                    .env_remove("CI_JOB_ID")
+                    .env_remove("GITHUB_RUN_ID")
+                    .env_remove("GITHUB_ACTIONS")
+                    .output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return;
+            };
+            let ctx = restored_report_fixture(&root);
+            let args = super::super::RunArgs {
+                lane: "apple-test".to_owned(),
+                kind: PipelineKind::Branch,
+                package: "release".to_owned(),
+                channel: "release".to_owned(),
+                dry_run: false,
+            };
+
+            let error = super::super::run(&args, &ctx).unwrap_err();
+
+            assert!(
+                format!("{error:#}").contains("retire the compiler cache"),
+                "{error:#}"
+            );
+            assert!(root.join("target/debug/restored").is_file());
+            assert!(root.join("cache-called").is_file());
+            assert!(!root.join("never-run").exists());
+            let reports = root.join(consts::REPORT_DIR);
+            assert!(reports.join("apple-test.failed").is_file());
+            assert!(
+                !reports.join("apple-test.xml").exists(),
+                "restored JUnit must not become current evidence"
+            );
+            assert!(
+                !root
+                    .join("target")
+                    .join(super::super::verdict::produced_report("apple-test").unwrap())
+                    .exists()
+            );
+        }
+    }
 
     /// `sccache --show-stats` as a lane's server prints it, with the counts
     /// it kept.
