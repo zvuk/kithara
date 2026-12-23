@@ -20,11 +20,6 @@ use serde_json::Value;
 
 use super::shared::{HangDump, NoContext};
 
-const _: () = assert!(
-    consts::MAX_BOUNDED_INPUT_BYTES * consts::MAX_JSON_EXPANSION + consts::ENVELOPE_OVERHEAD_BYTES
-        < consts::MAX_ENVELOPE_BYTES
-);
-
 static NEXT_DUMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Sanitize and bound a label for use in a dump filename.
@@ -92,6 +87,10 @@ mod consts {
         + 2 * MAX_FLIGHT_CHANNEL_BYTES
         + MAX_THREADS_BYTES
         + MAX_HOST_BYTES;
+
+    const _: () = assert!(
+        MAX_BOUNDED_INPUT_BYTES * MAX_JSON_EXPANSION + ENVELOPE_OVERHEAD_BYTES < MAX_ENVELOPE_BYTES
+    );
 }
 
 #[derive(Debug, Serialize)]
@@ -112,10 +111,10 @@ struct NextestContext {
 
 impl NextestContext {
     fn capture() -> Self {
-        Self::from_lookup(|key| env::var(key).ok())
+        Self::capture_with(|key| env::var(key).ok())
     }
 
-    fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Self {
+    fn capture_with(mut lookup: impl FnMut(&str) -> Option<String>) -> Self {
         let mut read = |key| {
             lookup(key)
                 .filter(|value| !value.is_empty())
@@ -477,17 +476,19 @@ pub(crate) fn parse_timeout_secs(value: &str) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::host, *};
-    use crate::hang::{TestLifecycle, TestPhase};
+    use kithara_platform::time::WallInstant;
+
+    use super::*;
+    use crate::hang::{TestLifecycle, TestPhase, real::host};
 
     #[test]
     fn diagnostic_capture_workers_are_capped() {
-        use crate::hang::diagnostic::{CAPACITY_NOTE, CapturePool, MAX_CAPTURE_WORKERS};
+        use crate::hang::diagnostic::{CapturePool, consts};
         static POOL: CapturePool = CapturePool::new();
         let mut releases = Vec::new();
         let (started, running) = mpsc::channel();
         let (finished, completed) = mpsc::channel();
-        for _ in 0..MAX_CAPTURE_WORKERS {
+        for _ in 0..consts::MAX_CAPTURE_WORKERS {
             let (release, blocked) = mpsc::channel();
             releases.push(release);
             let started = started.clone();
@@ -501,7 +502,7 @@ mod tests {
                 None
             );
         }
-        for _ in 0..MAX_CAPTURE_WORKERS {
+        for _ in 0..consts::MAX_CAPTURE_WORKERS {
             running
                 .recv_timeout(Duration::from_secs(2))
                 .expect("capture is blocked");
@@ -513,12 +514,12 @@ mod tests {
         for release in releases {
             release.send(()).expect("release capture");
         }
-        for _ in 0..MAX_CAPTURE_WORKERS {
+        for _ in 0..consts::MAX_CAPTURE_WORKERS {
             completed
                 .recv_timeout(Duration::from_secs(2))
                 .expect("released capture finishes");
         }
-        assert_eq!(note, Some(CAPACITY_NOTE));
+        assert_eq!(note, Some(consts::CAPACITY_NOTE));
         assert_eq!(unexpected.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
@@ -565,13 +566,11 @@ mod tests {
         let (finished, captured) = mpsc::channel();
         let (returned, result) = mpsc::channel();
         let (started, running) = mpsc::channel();
-        let began = std::time::Instant::now();
+        let began = WallInstant::now();
         let caller = std::thread::spawn(move || {
             assert_eq!(
                 POOL.collect(budget, move || {
-                    started
-                        .send(std::time::Instant::now())
-                        .expect("capture started");
+                    started.send(WallInstant::now()).expect("capture started");
                     blocked.recv().expect("release capture");
                     finished.send(()).expect("report capture completion");
                 }),
@@ -597,7 +596,7 @@ mod tests {
             outcome.is_ok(),
             "capture consumed the caller's shutdown window: {returned_after:?}"
         );
-        assert!(returned_after < Duration::from_secs(3));
+        assert!(returned_after < Duration::from_secs(2));
         assert_eq!(held, Err(RecvTimeoutError::Timeout));
     }
 
@@ -641,7 +640,7 @@ mod tests {
 
     #[test]
     fn nextest_context_captures_attempt_correlation() {
-        let nextest = NextestContext::from_lookup(|key| match key {
+        let nextest = NextestContext::capture_with(|key| match key {
             consts::NEXTEST_RUN_ID => Some("run-id".to_owned()),
             consts::NEXTEST_BINARY_ID => Some("binary".to_owned()),
             consts::NEXTEST_ATTEMPT_ID => Some("run-id:binary@stress-7$module::test#2".to_owned()),
@@ -668,7 +667,7 @@ mod tests {
 
     #[test]
     fn nextest_context_is_null_without_nextest_environment() {
-        let value = serde_json::to_value(NextestContext::from_lookup(|_| None))
+        let value = serde_json::to_value(NextestContext::capture_with(|_| None))
             .expect("serialize absent nextest context");
 
         assert!(
@@ -684,8 +683,9 @@ mod tests {
             "run-head{}run-tail",
             "x".repeat(consts::MAX_NEXTEST_FIELD_BYTES)
         );
-        let nextest =
-            NextestContext::from_lookup(|key| (key == consts::NEXTEST_RUN_ID).then(|| raw.clone()));
+        let nextest = NextestContext::capture_with(|key| {
+            (key == consts::NEXTEST_RUN_ID).then(|| raw.clone())
+        });
         let run_id = nextest.run_id.expect("captured run id");
 
         assert!(run_id.len() <= consts::MAX_NEXTEST_FIELD_BYTES);
@@ -780,7 +780,7 @@ mod tests {
             flash: Some("[flash hang dump] still running".to_owned()),
             timestamp_ms: 1,
             pid: 2,
-            nextest: NextestContext::from_lookup(|_| None),
+            nextest: NextestContext::capture_with(|_| None),
             context: Value::Null,
             flight_events: vec!["DEBUG kithara_test: marker".to_owned()],
             flight_probes: Vec::new(),
@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn bounded_fields_keep_worst_case_json_below_consumer_limit() {
         let hostile_nextest = "\0".repeat(consts::MAX_NEXTEST_FIELD_BYTES + 1);
-        let nextest = NextestContext::from_lookup(|_| Some(hostile_nextest.clone()));
+        let nextest = NextestContext::capture_with(|_| Some(hostile_nextest.clone()));
         let label = bounded_excerpt(
             &"\0".repeat(consts::MAX_LABEL_BYTES + 1),
             consts::MAX_LABEL_BYTES,
@@ -872,7 +872,7 @@ mod tests {
             flash: Some("x".repeat(consts::MAX_ENVELOPE_BYTES)),
             timestamp_ms: 1,
             pid: 2,
-            nextest: NextestContext::from_lookup(|key| {
+            nextest: NextestContext::capture_with(|key| {
                 (key == consts::NEXTEST_ATTEMPT_ID).then(|| attempt_id.to_owned())
             }),
             context: Value::Null,

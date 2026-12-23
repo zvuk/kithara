@@ -4,12 +4,15 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
 };
 
-pub(crate) const MAX_CAPTURE_WORKERS: usize = 4;
-pub(crate) const CAPACITY_NOTE: &str = "diagnostic capture skipped: worker limit reached";
-const SPAWN_NOTE: &str = "diagnostic capture skipped: worker spawn failed";
+use kithara_platform::time::{Duration, WallInstant};
+
+pub(crate) mod consts {
+    pub(crate) const MAX_CAPTURE_WORKERS: usize = 4;
+    pub(crate) const CAPACITY_NOTE: &str = "diagnostic capture skipped: worker limit reached";
+    pub(super) const SPAWN_NOTE: &str = "diagnostic capture skipped: worker spawn failed";
+}
 
 // This pool owns the process-wide capture count. A worker retains its permit
 // through blocked output, capture, and unwind. Relaxed ordering protects only
@@ -30,7 +33,7 @@ impl CapturePool {
     fn reserve(&'static self) -> Option<CapturePermit> {
         self.outstanding
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < MAX_CAPTURE_WORKERS).then_some(count + 1)
+                (count < consts::MAX_CAPTURE_WORKERS).then_some(count + 1)
             })
             .ok()
             .map(|_| CapturePermit(self))
@@ -41,9 +44,9 @@ impl CapturePool {
         budget: Duration,
         capture: impl FnOnce() + Send + 'static,
     ) -> Option<&'static str> {
-        let started = Instant::now();
+        let started = WallInstant::now();
         let Some(permit) = self.reserve() else {
-            return Some(CAPACITY_NOTE);
+            return Some(consts::CAPACITY_NOTE);
         };
         let _exclusion = crate::memory::exclude_current_thread();
         let (done, completed) = mpsc::sync_channel(1);
@@ -58,7 +61,7 @@ impl CapturePool {
                 let _ = done.send(());
             });
         if worker.is_err() {
-            return Some(SPAWN_NOTE);
+            return Some(consts::SPAWN_NOTE);
         }
         if !budget.is_zero() {
             let _ = completed.recv_timeout(budget.saturating_sub(started.elapsed()));
