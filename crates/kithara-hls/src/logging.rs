@@ -1,70 +1,14 @@
-use std::fmt;
-
-use kithara_net::NetError;
-use url::{Host, Url};
-
-pub(crate) struct RedactedUrl<'a>(&'a Url);
-
-impl<'a> RedactedUrl<'a> {
-    pub(crate) const fn new(url: &'a Url) -> Self {
-        Self(url)
-    }
-}
-
-impl fmt::Display for RedactedUrl<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:", self.0.scheme())?;
-        if let Some(host) = self.0.host() {
-            f.write_str("//")?;
-            match host {
-                Host::Domain(domain) => f.write_str(domain)?,
-                Host::Ipv4(address) => write!(f, "{address}")?,
-                Host::Ipv6(address) => write!(f, "[{address}]")?,
-            }
-            if let Some(port) = self.0.port() {
-                write!(f, ":{port}")?;
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(crate) struct RedactedNetError<'a>(&'a NetError);
-
-impl<'a> RedactedNetError<'a> {
-    pub(crate) const fn new(error: &'a NetError) -> Self {
-        Self(error)
-    }
-}
-
-impl fmt::Display for RedactedNetError<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            NetError::Status { status, .. } => write!(f, "HTTP {status}"),
-            NetError::Timeout => f.write_str("timeout"),
-            NetError::Decode(_) => f.write_str("decode error"),
-            NetError::RetryExhausted {
-                max_retries,
-                source,
-            } => write!(
-                f,
-                "request failed after {max_retries} retries: {}",
-                Self::new(source)
-            ),
-            NetError::Cancelled => f.write_str("cancelled"),
-            NetError::InvalidContentType(_) => f.write_str("invalid content type"),
-            _ => f.write_str("network error"),
-        }
-    }
-}
+pub(crate) use kithara_download::{RedactedNetError, RedactedUrl};
 
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU16;
 
+    use kithara_net::NetError;
     use kithara_test_utils::kithara;
+    use url::Url;
 
-    use super::*;
+    use super::{RedactedNetError, RedactedUrl};
 
     #[kithara::test(native)]
     fn display_keeps_origin_only() {

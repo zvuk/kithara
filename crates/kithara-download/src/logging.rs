@@ -4,10 +4,12 @@ use kithara_net::NetError;
 use url::{Host, Url};
 
 /// URL origin for logs. Omits path, userinfo, query, and fragment.
-pub(crate) struct RedactedUrl<'a>(&'a Url);
+pub struct RedactedUrl<'a>(&'a Url);
 
 impl<'a> RedactedUrl<'a> {
-    pub(crate) const fn new(url: &'a Url) -> Self {
+    /// Borrow a URL for redacted display.
+    #[must_use]
+    pub const fn new(url: &'a Url) -> Self {
         Self(url)
     }
 }
@@ -31,10 +33,12 @@ impl fmt::Display for RedactedUrl<'_> {
 }
 
 /// Error text for logs. Omits URL, body, and backend details.
-pub(crate) struct RedactedNetError<'a>(&'a NetError);
+pub struct RedactedNetError<'a>(&'a NetError);
 
 impl<'a> RedactedNetError<'a> {
-    pub(crate) const fn new(error: &'a NetError) -> Self {
+    /// Borrow a network error for redacted display.
+    #[must_use]
+    pub const fn new(error: &'a NetError) -> Self {
         Self(error)
     }
 }

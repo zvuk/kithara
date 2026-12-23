@@ -1277,8 +1277,7 @@ impl WasmPlayerSelenium {
             .check_playback_advancing(Duration::from_secs(8), consts::POLL_INTERVAL)
             .await?;
         if !started {
-            let snap = self.snapshot().await;
-            return Err(format!("drm playback did not start: {snap:?}"));
+            return Err("drm playback did not start".to_string());
         }
 
         let plan = [
@@ -1291,9 +1290,8 @@ impl WasmPlayerSelenium {
         for (target, label) in plan {
             let (seek_ok, playback_ok) = self.drm_seek_and_verify(target, label).await?;
             if !(seek_ok && playback_ok) {
-                let snap = self.snapshot().await;
                 failures.push(format!(
-                    "{label}: seek_ok={seek_ok}, playback_ok={playback_ok}, snap={snap:?}"
+                    "{label}: seek_ok={seek_ok}, playback_ok={playback_ok}"
                 ));
             }
         }
@@ -2179,32 +2177,46 @@ enum FakeStall {
 }
 
 struct FakeDrm {
-    advancing: bool,
+    advancing: AtomicBool,
     clock: Mutex<(f64, Instant)>,
+    stall_on_seek: bool,
 }
 
 impl FakeDrm {
     fn new(advancing: bool) -> Self {
         let now = Instant::now();
         Self {
-            advancing,
+            advancing: AtomicBool::new(advancing),
             clock: Mutex::new((0.0, now)),
+            stall_on_seek: false,
         }
+    }
+
+    fn failed_seek() -> Self {
+        let mut drm = Self::new(true);
+        drm.stall_on_seek = true;
+        drm
     }
 
     fn position_ms(&self) -> f64 {
         let (base, since) = *self.clock.lock();
-        // The failure fixture advances through selection, then stalls.
-        let elapsed = if self.advancing {
-            since.elapsed()
-        } else {
-            since.elapsed().min(Duration::from_secs(4))
+        let elapsed = match (self.advancing.load(Ordering::SeqCst), self.stall_on_seek) {
+            (true, _) => since.elapsed(),
+            (false, true) => Duration::ZERO,
+            (false, false) => since.elapsed().min(Duration::from_secs(4)),
         };
         base + elapsed.as_secs_f64() * 1000.0
     }
 
     fn seek(&self, target_ms: f64) {
         *self.clock.lock() = (target_ms, Instant::now());
+    }
+
+    fn seek_from_script(&self, target_ms: f64) {
+        if self.stall_on_seek {
+            self.advancing.store(false, Ordering::SeqCst);
+        }
+        self.seek(target_ms);
     }
 
     fn snapshot(&self) -> Value {
@@ -2257,6 +2269,26 @@ fn is_diagnostic_script(script: &str) -> bool {
         || (script.contains("__consoleLogs") && script.contains("slice(-80)"))
 }
 
+fn is_snapshot_script(script: &str) -> bool {
+    script.contains("getElementById('status')")
+}
+
+fn is_position_poll_script(script: &str) -> bool {
+    script.contains("currentTimeMs") && !is_snapshot_script(script)
+}
+
+fn position_polling_started(fake: &FakeWebDriver) -> bool {
+    fake.scripts.lock().iter().any(|script| is_position_poll_script(script))
+}
+
+fn failure_snapshot_count(fake: &FakeWebDriver) -> usize {
+    let scripts = fake.scripts.lock();
+    let Some(poll_at) = scripts.iter().position(|script| is_position_poll_script(script)) else {
+        return 0;
+    };
+    scripts[poll_at + 1..].iter().filter(|script| is_snapshot_script(script)).count()
+}
+
 fn fake_script_value(driver: &FakeWebDriver, script: &str, payload: &Value) -> Value {
     if script.contains("__consoleLogs") && script.contains("slice(-80)") {
         return json!("live-console-capture");
@@ -2273,7 +2305,7 @@ fn fake_script_value(driver: &FakeWebDriver, script: &str, payload: &Value) -> V
     let Some(drm) = driver.drm.as_ref() else {
         return json!("visibility=visible frames=3 over=250ms");
     };
-    if script.contains("getElementById('status')") {
+    if is_snapshot_script(script) {
         return drm.snapshot();
     }
     if script.contains("currentTimeMs") {
@@ -2286,7 +2318,7 @@ fn fake_script_value(driver: &FakeWebDriver, script: &str, payload: &Value) -> V
             .and_then(|args| args.first())
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
-        drm.seek(target);
+        drm.seek_from_script(target);
     }
     Value::Null
 }
@@ -2378,7 +2410,11 @@ fn fake_stalls(driver: &FakeWebDriver, method: &Method, path: &str, script: &str
         FakeStall::Execute => execute,
         FakeStall::Screenshot => path.ends_with("/screenshot"),
         FakeStall::Delete => *method == Method::DELETE && path.starts_with("/session/"),
-        FakeStall::Diagnostics => execute && is_diagnostic_script(script),
+        FakeStall::Diagnostics => {
+            execute && (is_diagnostic_script(script)
+                || (driver.drm.is_some() && is_snapshot_script(script)
+                    && position_polling_started(driver)))
+        },
         FakeStall::All => {
             execute
                 || path.ends_with("/screenshot")
@@ -2618,11 +2654,19 @@ async fn selenium_drm_success_skips_diagnostic_collection() {
     );
 }
 
-/// A failed DRM scenario reaches teardown, which collects once and deletes.
+/// A failed DRM scenario does not await a failure-only snapshot.
 #[kithara::test(selenium, flash(false), timeout(Heavy))]
-async fn selenium_drm_failure_bounds_stalled_diagnostics() {
-    let fake = fake_driver(FakeStall::Diagnostics, Some(FakeDrm::new(false)));
-    let budget = Duration::from_secs(30);
+#[case::playback(false, "drm playback did not start", 30, 20)]
+#[case::seek(true, "drm scenario failures", 60, 50)]
+async fn selenium_drm_failure_bounds_stalled_diagnostics(
+    #[case] failed_seek: bool,
+    #[case] expected_failure: &str,
+    #[case] budget_secs: u64,
+    #[case] scenario_budget_secs: u64,
+) {
+    let drm = if failed_seek { FakeDrm::failed_seek() } else { FakeDrm::new(false) };
+    let fake = fake_driver(FakeStall::Diagnostics, Some(drm));
+    let budget = Duration::from_secs(budget_secs);
     let origin = Instant::now();
     let deadline = origin + budget;
     let (_server, session) = fake_selenium_session(Arc::clone(&fake), deadline).await;
@@ -2641,7 +2685,7 @@ async fn selenium_drm_failure_bounds_stalled_diagnostics() {
     let scenario_elapsed = *scenario_elapsed.lock();
     let message = teardown_panic_message(failure);
     assert!(
-        scenario_elapsed < Duration::from_secs(20),
+        scenario_elapsed < Duration::from_secs(scenario_budget_secs),
         "DRM failure reached teardown without diagnostic collection: {scenario_elapsed:?}"
     );
     assert!(
@@ -2649,13 +2693,18 @@ async fn selenium_drm_failure_bounds_stalled_diagnostics() {
         "stalled DRM teardown stayed inside the session deadline: {elapsed:?}"
     );
     assert!(
-        message.contains("drm playback did not start"),
+        message.contains(expected_failure),
         "panic keeps the DRM scenario error: {message}"
     );
     assert!(
         message.contains("teardown browser logs"),
         "teardown owns the diagnostic report: {message}"
     );
+    assert!(position_polling_started(&fake), "position polling must arm the snapshot stall");
+    assert!(fake.scripts.lock().iter().any(|script| is_snapshot_script(script)),
+        "selection must still use functional snapshots");
+    assert_eq!(failure_snapshot_count(&fake), 0,
+        "failure-only snapshots must not block teardown");
     assert_eq!(
         diagnostic_script_count(&fake),
         1,

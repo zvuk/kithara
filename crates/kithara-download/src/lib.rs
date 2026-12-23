@@ -19,6 +19,7 @@ pub use cmd::{
 pub use config::{DownloaderConfig, DownloaderConfigPatch};
 pub use downloader::Downloader;
 pub use event::{CancelReason, DownloaderEvent, RequestId, RequestMethod, RequestPriority};
+pub use logging::{RedactedNetError, RedactedUrl};
 pub use peer::{Peer, PeerHandle};
 pub use response::{BodyStream, FetchResponse, InitialResponse, InitialResponseSlot};
 mod consts;
