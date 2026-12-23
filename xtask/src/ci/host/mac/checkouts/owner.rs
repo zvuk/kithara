@@ -208,9 +208,6 @@ fn retire(
     Ok(())
 }
 
-/// How long a native or Safari producer checkout stays after the pipeline ends.
-const PREBUILT_TEST_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
-
 /// Retain a published iOS, native, or Safari handoff.
 ///
 /// An idle completed checkout has no age lease.
@@ -230,7 +227,7 @@ fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
                 retention = retention.max(consts::IOS_BUILD_RETENTION);
             }
             if is_prebuilt_receipt(&entry.path()) {
-                retention = retention.max(PREBUILT_TEST_RETENTION);
+                retention = retention.max(consts::PREBUILT_TEST_RETENTION);
             }
             if entry.file_type()?.is_dir() {
                 pending.push(entry.path());

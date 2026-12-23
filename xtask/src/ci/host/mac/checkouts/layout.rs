@@ -20,13 +20,6 @@ use crate::{
     consts,
 };
 
-const APPLE_TEST_SUITE_DIR: &str = "apple-test";
-const APPLE_TEST_FLASH_OFF_SUITE_DIR: &str = "apple-test-flash-off";
-const APPLE_SAFARI_SUITE_DIR: &str = "apple-safari";
-const APPLE_TEST_PRODUCER_JOB: &str = "apple:test-build";
-const APPLE_TEST_FLASH_OFF_PRODUCER_JOB: &str = "apple:test-flash-off-build";
-const APPLE_SAFARI_PRODUCER_JOB: &str = "apple:safari-build";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Produce,
@@ -53,18 +46,18 @@ impl PipelineSuite {
     const fn dir(self) -> &'static str {
         match self {
             Self::IosTest => consts::IOS_TEST_SUITE_DIR,
-            Self::AppleTest => APPLE_TEST_SUITE_DIR,
-            Self::AppleTestFlashOff => APPLE_TEST_FLASH_OFF_SUITE_DIR,
-            Self::AppleSafari => APPLE_SAFARI_SUITE_DIR,
+            Self::AppleTest => consts::APPLE_TEST_SUITE_DIR,
+            Self::AppleTestFlashOff => consts::APPLE_TEST_FLASH_OFF_SUITE_DIR,
+            Self::AppleSafari => consts::APPLE_SAFARI_SUITE_DIR,
         }
     }
 
     const fn producer_job(self) -> &'static str {
         match self {
             Self::IosTest => consts::IOS_TEST_PRODUCER_JOB,
-            Self::AppleTest => APPLE_TEST_PRODUCER_JOB,
-            Self::AppleTestFlashOff => APPLE_TEST_FLASH_OFF_PRODUCER_JOB,
-            Self::AppleSafari => APPLE_SAFARI_PRODUCER_JOB,
+            Self::AppleTest => consts::APPLE_TEST_PRODUCER_JOB,
+            Self::AppleTestFlashOff => consts::APPLE_TEST_FLASH_OFF_PRODUCER_JOB,
+            Self::AppleSafari => consts::APPLE_SAFARI_PRODUCER_JOB,
         }
     }
 

@@ -1,5 +1,3 @@
-mod external;
-
 #[cfg(test)]
 use std::{cell::RefCell, collections::VecDeque};
 use std::{
@@ -21,6 +19,7 @@ use tracing::{info, warn};
 
 #[cfg(test)]
 use crate::ci::process::Recording;
+use super::{super::{checkouts, toolchain}, external};
 use crate::{
     ci::{
         build_cache,
@@ -56,7 +55,7 @@ pub(super) enum Pressure {
     Reject,
 }
 
-pub(super) struct HostStorage<'a> {
+pub(in crate::ci::host::mac) struct HostStorage<'a> {
     host_root: PathBuf,
     build_root: PathBuf,
     /// Shared absolute path where lanes write temporaries. The test constructor
@@ -65,7 +64,7 @@ pub(super) struct HostStorage<'a> {
     developer_root: Option<PathBuf>,
     simulator_runtime_root: PathBuf,
     config: &'a CiConfig,
-    process: &'a Process,
+    pub(super) process: &'a Process,
     /// What the volume reports as free, so a test states one world rather than
     /// a pressure and a free-space reading that can contradict each other.
     #[cfg(test)]
@@ -161,7 +160,7 @@ fn least_free_volume(volumes: Vec<Volume>) -> Result<Volume> {
 /// or `apple-safari`.
 /// A recording reads only the variables it was given, so the executor's
 /// checkout is not this job's path.
-pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
+pub(in crate::ci::host::mac) fn admit_clone_path(process: &Process) -> Result<()> {
     let Some(raw) = process.job_text("GIT_CLONE_PATH") else {
         return Ok(());
     };
@@ -211,7 +210,7 @@ pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
         .collect();
     if parts.len() != 3
         || parts[0] != pipeline
-        || !super::checkouts::is_pipeline_suite(parts[1])
+        || !checkouts::is_pipeline_suite(parts[1])
         || parts[2].is_empty()
         || !parts[2].chars().all(|c| c.is_ascii_digit())
     {
@@ -231,12 +230,12 @@ pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
 }
 
 impl<'a> HostStorage<'a> {
-    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    pub(super) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
     #[cfg(unix)]
     const CARGO_LOCK: &'static str =
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"));
 
-    pub(super) fn new(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
+    pub(in crate::ci::host::mac) fn new(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
         let host_root = config.host.host_root.clone();
         let build_root = config.host.build_root().to_path_buf();
         validate_root(&host_root)?;
@@ -257,7 +256,7 @@ impl<'a> HostStorage<'a> {
     }
 
     #[cfg(test)]
-    fn for_test(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
+    pub(super) fn for_test(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
         let host_root = config.host.host_root.clone();
         let build_root = config.host.build_root().to_path_buf();
         validate_root(&host_root)?;
@@ -282,9 +281,9 @@ impl<'a> HostStorage<'a> {
     /// Reclaims what it can and checks job directories, leaving room admission
     /// to the job gate. That gate waits for peer cleanup and reclaims caches.
     /// Refusing here failed jobs while a peer held the lock and freed space.
-    pub(super) fn preflight(&self) -> Result<()> {
+    pub(in crate::ci::host::mac) fn preflight(&self) -> Result<()> {
         admit_clone_path(self.process)?;
-        let _checkout = super::checkouts::hold_for_job(self.config, self.process)?;
+        let _checkout = checkouts::hold_for_job(self.config, self.process)?;
         if let Err(error) = self.cleanup() {
             warn!(%error, "pre-job cleanup failed; the job's room gate decides admission");
         }
@@ -318,7 +317,7 @@ impl<'a> HostStorage<'a> {
             .process
             .environment_var("KITHARA_PIPELINE_KIND")
             .is_some_and(|kind| kind == "provision");
-        if let Err(error) = super::toolchain::ToolchainInstaller::new(self.config, self.process)
+        if let Err(error) = toolchain::ToolchainInstaller::new(self.config, self.process)
             .verify_rust(requested_toolchain.as_deref())
         {
             if is_provision {
@@ -334,7 +333,7 @@ impl<'a> HostStorage<'a> {
         Ok(())
     }
 
-    pub(super) fn cleanup(&self) -> Result<()> {
+    pub(in crate::ci::host::mac) fn cleanup(&self) -> Result<()> {
         #[cfg(unix)]
         let _cleanup = match FileLock::try_exclusive(
             fs::File::open(&self.host_root).context("opening the host cleanup root")?,
@@ -514,7 +513,7 @@ impl<'a> HostStorage<'a> {
 
     fn prune_pipeline_checkouts(&self, pressure: Pressure) {
         if self.config.host.pipeline_checkout_cleanup.is_some() {
-            if let Err(error) = super::checkouts::prune(self.config, self.process) {
+            if let Err(error) = checkouts::prune(self.config, self.process) {
                 warn!(%error, "pipeline checkouts retained; continuing ordinary storage cleanup");
             }
             return;
@@ -543,7 +542,7 @@ impl<'a> HostStorage<'a> {
     /// retain the tree.
     fn prune_stale_pipeline_checkouts(&self, age: Duration) -> Result<()> {
         self.prune_stale_pipeline_checkouts_with(age, &|path, deadline| {
-            super::checkouts::tree_is_idle(self.process, path, deadline)
+            checkouts::tree_is_idle(self.process, path, deadline)
         })
     }
 
@@ -553,7 +552,7 @@ impl<'a> HostStorage<'a> {
         is_idle: &dyn Fn(&Path, Instant) -> bool,
     ) -> Result<()> {
         let gitlab_root = self.build_root.join("workspaces/gitlab");
-        super::checkouts::reject_symlinks_under(&self.build_root, &gitlab_root)?;
+        checkouts::reject_symlinks_under(&self.build_root, &gitlab_root)?;
         if !is_unlinked_dir(&gitlab_root)? {
             return Ok(());
         }
@@ -597,7 +596,7 @@ impl<'a> HostStorage<'a> {
         Ok(())
     }
 
-    fn retire_stale_tree(
+    pub(super) fn retire_stale_tree(
         &self,
         parent: &Path,
         path: &Path,
@@ -717,7 +716,7 @@ impl<'a> HostStorage<'a> {
             .collect()
     }
 
-    pub(super) fn health(&self) -> Result<()> {
+    pub(in crate::ci::host::mac) fn health(&self) -> Result<()> {
         let free = self.free_bytes()?;
         let volumes: Vec<VolumeHealth> = self
             .volumes()?
@@ -928,7 +927,7 @@ impl<'a> HostStorage<'a> {
             self.prune_old_entries(&self.scratch_root, trust.as_str(), age, Liveness::Age, true)?;
         }
         self.prune_scratch_kache_with(age, &|path, deadline| {
-            super::checkouts::tree_is_idle(self.process, path, deadline)
+            checkouts::tree_is_idle(self.process, path, deadline)
         })?;
         Ok(())
     }
@@ -939,7 +938,7 @@ impl<'a> HostStorage<'a> {
         is_idle: &dyn Fn(&Path, Instant) -> bool,
     ) -> Result<()> {
         let directory = self.scratch_root.join("kache");
-        super::checkouts::reject_symlinks_under(&self.scratch_root, &directory)?;
+        checkouts::reject_symlinks_under(&self.scratch_root, &directory)?;
         if !is_unlinked_dir(&directory)? {
             return Ok(());
         }
@@ -1572,7 +1571,7 @@ fn is_numeric_dir_name(path: &Path) -> bool {
         .is_some_and(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn is_unlinked_dir(path: &Path) -> Result<bool> {
+pub(super) fn is_unlinked_dir(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(!meta.file_type().is_symlink() && meta.file_type().is_dir()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -2037,7 +2036,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let targets = super::super::toolchain::stable_targets().join("\n");
+        let targets = toolchain::stable_targets().join("\n");
         Recording::default()
             .with_env("RUSTUP_TOOLCHAIN", "")
             .with_env("KITHARA_PIPELINE_KIND", "")
@@ -2218,7 +2217,7 @@ mod tests {
             fs::create_dir_all(directory.path().join(name)).unwrap();
         }
         let cfg = config(directory.path());
-        let targets_without_android = super::super::toolchain::stable_targets()
+        let targets_without_android = toolchain::stable_targets()
             .into_iter()
             .filter(|target| *target != "aarch64-linux-android")
             .collect::<Vec<_>>()
@@ -2879,7 +2878,7 @@ mod tests {
 
         storage
             .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
-                super::super::checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+                checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
             })
             .unwrap();
 
@@ -2910,7 +2909,7 @@ mod tests {
 
         storage
             .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
-                super::super::checkouts::tree_is_idle_with(&process, &failing_lsof, path, deadline)
+                checkouts::tree_is_idle_with(&process, &failing_lsof, path, deadline)
             })
             .unwrap();
 
@@ -2948,7 +2947,7 @@ mod tests {
 
         storage
             .prune_stale_pipeline_checkouts_with(Duration::from_secs(30 * 60), &|path, deadline| {
-                super::super::checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+                checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
             })
             .unwrap();
 
@@ -3022,7 +3021,7 @@ mod tests {
 
         let err = storage
             .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
-                super::super::checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+                checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
             })
             .expect_err("symlinked workspaces ancestor must be rejected");
         assert!(err.to_string().contains("symlink"), "{err:#}");

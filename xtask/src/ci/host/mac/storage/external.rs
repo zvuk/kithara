@@ -3,21 +3,13 @@
 //! Host storage reports `CoreSimulator` device and system runtime size.
 //! Cleanup keeps those trees on disk.
 
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path, time::Instant};
 
 use anyhow::{Context, Result};
 use tracing::warn;
 
-use super::HostStorage;
-
-/// Xcode names a default `DerivedData` tree `{product}-{hash}`.
-const DERIVED_PREFIX: &str = "KitharaDemo-";
-
-const DAY: Duration = HostStorage::DAY;
+use super::owner::{HostStorage, is_unlinked_dir};
+use crate::consts;
 
 /// Reclaim stale project `DerivedData`.
 ///
@@ -70,7 +62,7 @@ fn prune_derived_data(
 ) -> Result<()> {
     let derived = developer_root.join("Xcode/DerivedData");
     super::super::checkouts::reject_symlinks_under(developer_root, &derived)?;
-    if !super::is_unlinked_dir(&derived)? {
+    if !is_unlinked_dir(&derived)? {
         return Ok(());
     }
     for entry in fs::read_dir(&derived)
@@ -83,10 +75,10 @@ fn prune_derived_data(
         if !owned_derived_entry(name) {
             continue;
         }
-        if !super::is_unlinked_dir(&path)? {
+        if !is_unlinked_dir(&path)? {
             continue;
         }
-        storage.retire_stale_tree(&derived, &path, DAY, is_idle, &|retired| {
+        storage.retire_stale_tree(&derived, &path, HostStorage::DAY, is_idle, &|retired| {
             remove_owned_derived(developer_root, retired)
         })?;
     }
@@ -115,7 +107,7 @@ fn remove_owned_derived(developer_root: &Path, path: &Path) -> Result<()> {
 
 fn owned_derived_entry(name: &str) -> bool {
     let name = name.strip_prefix(".retiring-").unwrap_or(name);
-    name.strip_prefix(DERIVED_PREFIX)
+    name.strip_prefix(consts::APPLE_DERIVED_DATA_PREFIX)
         .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('/'))
 }
 
@@ -127,7 +119,7 @@ mod tests {
         time::SystemTime,
     };
 
-    use super::{DAY, cleanup_with, owned_derived_entry};
+    use super::{cleanup_with, owned_derived_entry};
     use crate::ci::{
         config::fixture,
         host::mac::storage::HostStorage,
@@ -209,9 +201,9 @@ mod tests {
         write_tree(&retired);
         write_tree(&fresh);
         write_tree(&foreign);
-        age_tree(&stale, SystemTime::now() - 2 * DAY);
-        age_tree(&retired, SystemTime::now() - 2 * DAY);
-        age_tree(&foreign, SystemTime::now() - 2 * DAY);
+        age_tree(&stale, SystemTime::now() - 2 * HostStorage::DAY);
+        age_tree(&retired, SystemTime::now() - 2 * HostStorage::DAY);
+        age_tree(&foreign, SystemTime::now() - 2 * HostStorage::DAY);
 
         cleanup_with(&storage, &developer, &|_, _| true).unwrap();
 
@@ -234,8 +226,8 @@ mod tests {
         write_tree(&leased);
         write_tree(&busy);
         let _lease = kithara_devtools::lease::hold(&leased).unwrap();
-        age_tree(&leased, SystemTime::now() - 2 * DAY);
-        age_tree(&busy, SystemTime::now() - 2 * DAY);
+        age_tree(&leased, SystemTime::now() - 2 * HostStorage::DAY);
+        age_tree(&busy, SystemTime::now() - 2 * HostStorage::DAY);
 
         cleanup_with(&storage, &developer, &|path, _| {
             path.file_name()
@@ -260,7 +252,7 @@ mod tests {
         fs::write(&file, b"not a tree").unwrap();
         fs::File::open(&file)
             .unwrap()
-            .set_times(FileTimes::new().set_modified(SystemTime::now() - 2 * DAY))
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - 2 * HostStorage::DAY))
             .unwrap();
 
         cleanup_with(&storage, &developer, &|_, _| true).unwrap();
@@ -282,14 +274,14 @@ mod tests {
         let leased = developer.join("CoreSimulator/Devices").join(LEASED_UUID);
         let runtime = developer.join("CoreSimulator/Runtimes/iOS.simruntime");
         write_tree(&stale_derived);
-        age_tree(&stale_derived, SystemTime::now() - 2 * DAY);
+        age_tree(&stale_derived, SystemTime::now() - 2 * HostStorage::DAY);
         for path in [&stale, &slot, &booted, &foreign, &fresh, &leased] {
             write_device(path);
         }
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("runtime"), b"system").unwrap();
         for path in [&stale, &slot, &booted, &foreign, &leased] {
-            age_tree(path, SystemTime::now() - 2 * DAY);
+            age_tree(path, SystemTime::now() - 2 * HostStorage::DAY);
         }
         let _lease = kithara_devtools::lease::hold(&leased).unwrap();
         let process = Process::recording(
@@ -321,8 +313,8 @@ mod tests {
         let device = developer.join("CoreSimulator/Devices").join(STALE_UUID);
         write_tree(&stale);
         write_device(&device);
-        age_tree(&stale, SystemTime::now() - 2 * DAY);
-        age_tree(&device, SystemTime::now() - 2 * DAY);
+        age_tree(&stale, SystemTime::now() - 2 * HostStorage::DAY);
+        age_tree(&device, SystemTime::now() - 2 * HostStorage::DAY);
 
         cleanup_with(&storage, &developer, &|_, _| true).unwrap();
 
