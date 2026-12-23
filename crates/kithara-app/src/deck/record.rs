@@ -7,10 +7,11 @@ use kithara::{
     play::{
         Pitch, PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
     },
-    queue::{QueueConfig, QueueConfigPatch},
+    queue::{QueueConfig, QueueConfigPatch, Transition},
 };
 use kithara_app_library::{Playable, ResolvedStream};
 use kithara_config::Configure;
+use media_seq::MediaSeq;
 use tracing::{debug, error};
 
 use super::{EqMode, TempoPercent};
@@ -25,18 +26,23 @@ use crate::{
 
 /// One deck on the engine thread. Dropping it cancels the deck's tasks.
 pub struct DeckRecord {
-    pub(super) queue: HostOwned<AppQueue>,
     pub(super) letter: &'static str,
-    cancel: CancelToken,
-    controller: StateController,
+    pub(super) catalogue: Catalog,
+    pub(super) queue: HostOwned<AppQueue>,
     pub(super) strip: MixStrip,
     pub(super) eq_bands: Vec<GainDb>,
+    cancel: CancelToken,
+    media_seq: MediaSeq,
+    controller: StateController,
     tempo: TempoPercent,
     synced: bool,
-    pub(super) catalogue: Catalog,
 }
 
 impl DeckRecord {
+    pub(crate) fn bump_queue_rev(&mut self) {
+        media_seq::bump_queue_rev(&mut self.media_seq);
+    }
+
     /// `None` when the gains do not fit `current`.
     pub(super) fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
         let Some(gains) = current.remap(next, &self.eq_bands) else {
@@ -65,7 +71,9 @@ impl DeckRecord {
     ) -> Result<(), CatalogError> {
         let queue = self.queue.control().clone();
         self.catalogue
-            .load_onto_resolved(&queue, track, resolved, config)
+            .load_onto_resolved(&queue, track, resolved, config)?;
+        self.bump_queue_rev();
+        Ok(())
     }
 
     /// Registers a new queue with the Host.
@@ -124,15 +132,16 @@ impl DeckRecord {
         let eq_bands = vec![GainDb::default(); config.eq_bands];
 
         Ok(Self {
-            queue,
             letter,
-            cancel,
-            controller,
+            queue,
             strip,
             eq_bands,
+            cancel,
+            controller,
+            catalogue: Catalog::default(),
+            media_seq: MediaSeq::default(),
             tempo: TempoPercent::DEFAULT,
             synced: false,
-            catalogue: Catalog::default(),
         })
     }
 
@@ -141,17 +150,54 @@ impl DeckRecord {
     }
 
     /// Seeks by the queue's own duration: the UI copy lags a tick behind.
-    pub(super) fn seek(&self, fraction: f64) {
-        let queue = self.queue();
-        let Some(duration) = queue.duration_seconds() else {
+    pub(super) fn seek(&mut self, fraction: f64) {
+        if !fraction.is_finite() {
+            return;
+        }
+        let Some(duration) = self.queue().duration_seconds() else {
             debug!(fraction, "seek dropped: the track has no duration yet");
             return;
         };
 
         let target = fraction.clamp(0.0, 1.0) * duration.max(0.0);
 
-        if let Err(e) = queue.seek(target) {
-            error!("seek failed: {e:?}");
+        self.seek_to(target);
+    }
+
+    fn seek_to(&mut self, target: f64) -> bool {
+        if let Err(error) = self.queue().seek(target) {
+            error!(%error, "seek failed");
+            return false;
+        }
+        self.refresh();
+        media_seq::bump_seek_seq(&mut self.media_seq);
+        true
+    }
+
+    pub(super) fn is_playing(&self) -> bool {
+        self.queue().is_playing()
+            && !media_seq::is_stopped(
+                &self.media_seq,
+                self.queue().current().map(|track| track.id),
+            )
+    }
+
+    pub(super) fn play(&mut self) {
+        media_seq::clear_stop(&mut self.media_seq);
+        self.queue().play();
+        self.refresh();
+    }
+
+    pub(super) fn pause(&mut self) {
+        self.queue().pause();
+        self.refresh();
+    }
+
+    pub(super) fn advance(&self) {
+        if let Err(error) = self.queue().next(Transition::Crossfade) {
+            error!(%error, "advance to next track failed");
+        } else {
+            self.refresh();
         }
     }
 
@@ -233,7 +279,7 @@ impl DeckRecord {
             } else {
                 self.tempo
             };
-            DeckSnapshot::builder()
+            let mut snap = DeckSnapshot::builder()
                 .id(self.id())
                 .letter(self.letter)
                 .strip(self.strip)
@@ -249,7 +295,9 @@ impl DeckRecord {
                         .and_then(|index| state.tracks.get(index))
                         .and_then(|track| self.catalogue.get(track.id)),
                 )
-                .build()
+                .build();
+            media_seq::attach(&self.media_seq, &mut snap);
+            snap
         })
     }
 
@@ -283,6 +331,56 @@ impl Drop for DeckRecord {
         self.cancel.cancel();
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DeckRecord {
+    pub(super) fn seek_by(&mut self, delta: f64) {
+        if !delta.is_finite() {
+            return;
+        }
+        if let Some(position) = self.queue().position_seconds() {
+            let target = (position + delta).max(0.0);
+            if self
+                .queue()
+                .duration_seconds()
+                .is_some_and(|duration| target > duration)
+            {
+                self.advance();
+            } else {
+                self.seek_to(target);
+            }
+        }
+    }
+
+    pub(super) fn seek_position(&mut self, queue_rev: u64, track_index: usize, seconds: f64) {
+        if self.media_seq.queue_rev == queue_rev
+            && self.queue().current_index() == Some(track_index)
+            && seconds.is_finite()
+            && seconds >= 0.0
+            && self
+                .queue()
+                .duration_seconds()
+                .is_none_or(|duration| seconds <= duration)
+        {
+            self.seek_to(seconds);
+        }
+    }
+
+    pub(super) fn stop(&mut self) {
+        if self.seek_to(0.0) {
+            self.queue().pause();
+            self.refresh();
+            self.media_seq.stopped_track = self.queue().current().map(|track| track.id);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "media.rs"]
+mod media_seq;
+#[cfg(target_arch = "wasm32")]
+#[path = "web.rs"]
+mod media_seq;
 
 pub(super) struct EqModeChange {
     pub(super) gains: Vec<GainDb>,

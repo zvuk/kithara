@@ -25,6 +25,7 @@ use super::{
     subscription::subscription_config,
     theme,
     ui::AppUi,
+    wake,
 };
 use crate::{
     engine::{Command, EngineSnapshot, Envelope},
@@ -57,6 +58,7 @@ pub(crate) struct Kithara {
     #[field(get, copy, vis = "pub(in crate::gui)")]
     seq: u64,
     seen_recordings: usize,
+    pub(super) ui_wake: wake::UiWake,
 }
 
 impl Kithara {
@@ -90,6 +92,7 @@ impl Kithara {
             overlay: Overlay::default(),
             seq: 0,
             seen_recordings: 0,
+            ui_wake: boot.ui_wake,
         };
         state.refresh();
         state
@@ -139,7 +142,7 @@ impl Kithara {
     /// drag, and keyboard. Tick interval scales with playback state to save
     /// CPU while idle.
     pub(crate) fn subscription(&self) -> Subscription<Message> {
-        const SUBSCRIPTION_CAPACITY: usize = 5;
+        const SUBSCRIPTION_CAPACITY: usize = 6;
         let playing = self.snapshot.decks.iter().any(|deck| deck.playing);
         let cfg = subscription_config(playing);
         let mut subs: Vec<Subscription<Message>> = Vec::with_capacity(SUBSCRIPTION_CAPACITY);
@@ -175,6 +178,7 @@ impl Kithara {
                 _ => None,
             }));
         }
+        subs.push(wake::subscription(&self.ui_wake));
         Subscription::batch(subs)
     }
 

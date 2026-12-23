@@ -82,6 +82,7 @@ pub(crate) struct Boot {
     pub(super) ui_config: UiConfig,
     pub(super) commands: UnboundedSender<Envelope>,
     pub(super) config_path: String,
+    pub(super) ui_wake: super::wake::UiWake,
 }
 
 #[bon::bon]
@@ -100,15 +101,15 @@ impl Boot {
         settings: super::settings::Settings,
         config_path: Option<&Path>,
     ) -> Result<Self, FrontendError> {
+        let mut registered = vec![StartupSource::registered(tracks)];
         #[cfg(not(target_arch = "wasm32"))]
-        let (explorer, picker) =
-            super::library::Explorer::registered(std::env::home_dir(), runtime.clone());
-        let registered = vec![
-            StartupSource::registered(tracks),
-            #[cfg(not(target_arch = "wasm32"))]
-            explorer,
-        ];
-        let registered: Vec<_> = registered.into_iter().chain(plugins).collect();
+        let picker = {
+            let (explorer, picker) =
+                super::library::Explorer::registered(std::env::home_dir(), runtime.clone());
+            registered.push(explorer);
+            picker
+        };
+        registered.extend(plugins);
         let plugin_head = registered
             .iter()
             .find(|registration| {
@@ -139,6 +140,7 @@ impl Boot {
             ui_config: ui_config.clone(),
             config_path: config_path
                 .map_or_else(Default::default, |path| path.display().to_string()),
+            ui_wake: super::wake::UiWake::new(),
         })
     }
 }
@@ -174,8 +176,7 @@ mod tests {
         Kithara::mounted(boot, Id::unique())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test]
+    #[kithara::test(native)]
     fn the_add_folder_row_shows_wherever_a_folder_picker_exists() {
         let (package, library) =
             test_fixture::mount(None, vec![StartupSource::registered(Vec::new())])

@@ -1,6 +1,6 @@
 use futures_lite::future;
 use kithara_platform::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, WallInstant},
 };
 use masonry::vello::{
@@ -47,15 +47,21 @@ use crate::{
 /// Returns [`RunError`] when the document does not compile, or when the window
 /// and its GPU surface cannot be brought up.
 pub fn run<Application>(
-    app: Application,
+    mut app: Application,
     config: Config<'_>,
     size: (u32, u32),
 ) -> Result<(), RunError>
 where
     Application: App,
 {
-    let event_loop = EventLoop::new().map_err(|error| RunError::Host(error.to_string()))?;
+    let event_loop = EventLoop::<()>::with_user_event()
+        .build()
+        .map_err(|error| RunError::Host(error.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy = Mutex::new(event_loop.create_proxy());
+    app.set_waker(Arc::new(move || {
+        let _ = proxy.lock().send_event(());
+    }));
     let mut runner = Runner {
         config,
         size,
@@ -211,6 +217,12 @@ where
                 tracing::error!(%error, "window did not start");
                 event_loop.exit();
             }
+        }
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        if let Some(live) = &mut self.live {
+            live.request_redraw();
         }
     }
 

@@ -7,6 +7,8 @@ mod desktop;
 mod drop;
 mod frontend;
 mod library;
+#[cfg(not(target_arch = "wasm32"))]
+mod media;
 mod message;
 mod open_url;
 mod overlay;
@@ -27,6 +29,7 @@ mod theme;
 mod ui;
 mod update;
 mod view;
+pub(crate) mod wake;
 #[cfg(all(test, feature = "zvuk", not(target_arch = "wasm32")))]
 mod zvuk_tests;
 

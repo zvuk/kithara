@@ -1,3 +1,4 @@
+use kithara_platform::sync::Arc;
 use thiserror::Error;
 
 use crate::{
@@ -30,6 +31,11 @@ pub trait App {
     /// from this size without keeping a second layout state.
     fn resized(&mut self, width: f32, height: f32) {
         let _ = (width, height);
+    }
+
+    /// Registers a cross-thread wake callback that requests an immediate redraw.
+    fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let _ = wake;
     }
 
     /// The skin to paint the state the application is in now.
