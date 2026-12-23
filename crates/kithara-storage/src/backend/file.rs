@@ -64,6 +64,7 @@ impl TmpClaim {
     pub(crate) fn file(&self) -> &File {
         &self.file
     }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
