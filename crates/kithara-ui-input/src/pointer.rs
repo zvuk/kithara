@@ -2,22 +2,31 @@ use kithara_ui_draw::Pt;
 
 /// Stable identity of one pointer for the duration of its gesture.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct PointerId(pub u64);
+pub struct PointerId(pub(crate) Kind);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Kind {
+    Mouse,
+    Finger(u64),
+    Every,
+}
 
 impl PointerId {
     /// All pointers at once. See [`PointerInput::cancel_every`].
-    const EVERY: Self = Self(u64::MAX);
+    const EVERY: Self = Self(Kind::Every);
 
-    /// The identity of the finger that a host numbers from zero. The number
-    /// moves up by one, so that no finger is the [`MOUSE`].
+    /// The identity of the finger that a host numbers from zero.
+    ///
+    /// Each host number names one finger. No finger is the [`MOUSE`], and
+    /// none is the cancel identity.
     #[must_use]
     pub const fn finger(number: u64) -> Self {
-        Self(number.saturating_add(1))
+        Self(Kind::Finger(number))
     }
 }
 
 /// Identity used by hosts that expose one mouse pointer.
-pub const MOUSE: PointerId = PointerId(0);
+pub const MOUSE: PointerId = PointerId(Kind::Mouse);
 
 /// The one pointer that a document follows.
 ///
