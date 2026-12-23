@@ -294,6 +294,7 @@ mod declaration_tests {
 #[cfg(all(test, feature = "gpu"))]
 mod tests {
     use kithara_test_utils::kithara;
+    use masonry::vello::wgpu::BufferUses;
 
     use super::*;
     use crate::hosts::vis::fixture;
@@ -381,6 +382,13 @@ mod tests {
                 height: SIDE,
                 depth_or_array_layers: 1,
             },
+        );
+        copy.transition_resources(
+            std::iter::once(wgpu::BufferTransition {
+                buffer: &readback,
+                state: BufferUses::MAP_READ,
+            }),
+            std::iter::empty(),
         );
         queue.submit([copy.finish()]);
         readback.slice(..).map_async(wgpu::MapMode::Read, |result| {

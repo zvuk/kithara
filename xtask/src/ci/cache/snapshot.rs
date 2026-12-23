@@ -3,6 +3,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, OpenOptions},
+    io::Write as _,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -21,6 +22,7 @@ use tracing::info;
 use super::{current_client_environment, require_success};
 use crate::{
     child::{self, Cancel},
+    ci::build_dir::{invalidate_settled_record, snapshot_provenance},
     consts,
     digest::file_sha256,
 };
@@ -28,10 +30,14 @@ use crate::{
 struct Snapshot;
 
 impl Snapshot {
-    const SCHEMA: &str = "kithara-target-snapshot-v6";
+    const SCHEMA: &str = "kithara-target-snapshot-v7";
     const PREFIX: &str = "target-snapshots";
     /// Local provenance, established only by restore or successful publication.
     const MARKER: &str = ".kithara-target-snapshot";
+    /// Archive stamps stay pending until extraction succeeds.
+    const PROVENANCE: &str = "snapshot-sources.pending.tsv";
+    /// A target stays untrusted until restore clears this marker.
+    const RESTORING: &str = ".kithara-target-snapshot.restoring";
 
     fn object(fingerprint: &str, checksum: &str) -> String {
         format!("{}/{fingerprint}/{checksum}.tar", Self::PREFIX)
@@ -123,7 +129,7 @@ pub(super) fn run(args: &SnapshotArgs) -> Result<()> {
         SnapshotCommand::Publish {
             target,
             fingerprint,
-        } => publish(target, fingerprint, Path::new("rc")),
+        } => publish(target, fingerprint, Path::new("rc"), &env::current_dir()?),
         SnapshotCommand::PublishSources {
             cargo_home,
             build,
@@ -142,6 +148,10 @@ pub(crate) fn restore_for_lane(
     cargo_home: &Path,
     rc: &Path,
 ) -> Result<Option<String>> {
+    ensure!(
+        !restore_in_progress(target)?,
+        "incomplete target restore needs an acquired lane slot"
+    );
     let fingerprint = fingerprint(key, "cargo", "host", root, cargo_home)?;
     if target.is_dir() {
         require_target(target, false)?;
@@ -172,8 +182,13 @@ fn snapshot_to_publish(fingerprint: String, restored: bool) -> Option<String> {
     (!restored).then_some(fingerprint)
 }
 
-pub(crate) fn publish_for_lane(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
-    publish(target, fingerprint, rc)?;
+pub(crate) fn publish_for_lane(
+    target: &Path,
+    fingerprint: &str,
+    rc: &Path,
+    checkout: &Path,
+) -> Result<()> {
+    publish(target, fingerprint, rc, checkout)?;
     write_marker(target, Snapshot::MARKER, fingerprint)
 }
 
@@ -592,9 +607,20 @@ fn build_pin(key: &str) -> bool {
     .any(|prefix| key.starts_with(prefix))
 }
 
-fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
+fn publish(target: &Path, fingerprint: &str, rc: &Path, checkout: &Path) -> Result<()> {
     validate_fingerprint(fingerprint)?;
     require_target(target, false)?;
+    ensure!(
+        !restore_in_progress(target)?,
+        "cannot publish an incomplete target restore"
+    );
+    let provenance = tempfile::TempPath::try_from_path(target.join(Snapshot::PROVENANCE))?;
+    match fs::remove_file(&provenance) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("remove stale publisher source provenance"),
+    }
+    snapshot_provenance(checkout, target, &provenance)?;
     let archive = staged_archive(target)?;
     let mut staged = OsString::from("--exclude=");
     staged.push(
@@ -603,27 +629,28 @@ fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
             .file_name()
             .context("a staged archive has a file name")?,
     );
-    run_command(
-        Command::new("tar")
-            .args(["--create", "--format=pax"])
-            .args(zstd_create_args()?)
-            .arg("--file")
-            .arg(archive.path())
-            .arg(staged)
-            .arg(format!("--exclude={}", lease::FILE))
-            .arg(format!(
-                "--exclude={heartbeat}",
-                heartbeat = lease::HEARTBEAT
-            ))
-            .arg(format!("--exclude={}", consts::SOURCES_RECORD))
-            .arg(format!("--exclude={}", consts::IOS_BUILD_RETENTION_MARKER))
-            .arg(format!("--exclude={}", consts::CARGO_TIMINGS_DIR))
-            .arg(format!("--exclude={}", Snapshot::MARKER))
-            .arg("--directory")
-            .arg(target)
-            .arg("."),
-        "archive target snapshot",
-    )?;
+    let mut command = Command::new("tar");
+    command
+        .args(["--create", "--format=pax"])
+        .args(zstd_create_args()?)
+        .arg("--file")
+        .arg(archive.path())
+        .arg(staged)
+        .arg(format!("--exclude={}", lease::FILE))
+        .arg(format!(
+            "--exclude={heartbeat}",
+            heartbeat = lease::HEARTBEAT
+        ))
+        .arg(format!("--exclude={}", consts::SOURCES_RECORD))
+        .arg(format!("--exclude={}", consts::SNAPSHOT_SOURCES))
+        .arg(format!("--exclude={}", consts::IOS_BUILD_RETENTION_MARKER))
+        .arg(format!("--exclude={}", consts::CARGO_TIMINGS_DIR))
+        .arg(format!("--exclude={}", Snapshot::MARKER))
+        .arg(format!("--exclude={}", Snapshot::RESTORING))
+        .arg("--directory")
+        .arg(target)
+        .arg(".");
+    run_command(&mut command, "archive target snapshot")?;
     let checksum = file_sha256(archive.path())?;
     let object = Snapshot::object(fingerprint, &checksum);
     let client = Client::load(rc)?;
@@ -652,6 +679,7 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
         "target snapshot checksum mismatch"
     );
     verify_archive(archive.path(), ArchiveKind::Target)?;
+    start_restore(target, fingerprint)?;
     run_command(
         Command::new("tar")
             .args(["--extract", "--zstd", "--file"])
@@ -660,9 +688,89 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
             .arg(target),
         "restore target snapshot",
     )?;
+    let provenance = target.join(Snapshot::PROVENANCE);
+    match fs::symlink_metadata(&provenance) {
+        Ok(metadata) => {
+            ensure!(
+                metadata.is_file(),
+                "snapshot source provenance is not a file"
+            );
+            fs::rename(&provenance, target.join(consts::SNAPSHOT_SOURCES))
+                .context("commit restored source provenance")?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("read restored source provenance"),
+    }
     write_marker(target, Snapshot::MARKER, fingerprint)?;
+    fs::remove_file(target.join(Snapshot::RESTORING))
+        .context("complete target snapshot restore")?;
     info!(%fingerprint, object, "restored immutable target snapshot");
     Ok(true)
+}
+
+/// Check whether a restore left the target incomplete.
+///
+/// # Errors
+///
+/// Fails if the marker cannot be read.
+pub(crate) fn restore_in_progress(target: &Path) -> Result<bool> {
+    match fs::symlink_metadata(target.join(Snapshot::RESTORING)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("read target restore marker"),
+    }
+}
+
+fn start_restore(target: &Path, fingerprint: &str) -> Result<()> {
+    let mut marker = fs::File::create_new(target.join(Snapshot::RESTORING))
+        .context("create target restore marker")?;
+    marker
+        .write_all(fingerprint.as_bytes())
+        .context("write target restore marker")?;
+    marker.sync_all().context("sync target restore marker")?;
+    invalidate_settled_record(target)
+}
+
+/// Clear interrupted data in the caller's exclusively held target.
+/// The caller keeps its build lease until cleanup ends.
+///
+/// # Errors
+///
+/// Fails without a lease, while Cargo holds the target, or when cleanup fails.
+pub(crate) fn recover_interrupted(target: &Path) -> Result<()> {
+    if !restore_in_progress(target)? {
+        return Ok(());
+    }
+    require_target(target, false)?;
+    ensure!(
+        fs::symlink_metadata(target.join(Snapshot::RESTORING))?.is_file(),
+        "target restore marker is not a file"
+    );
+    ensure!(
+        lease::evict(target)?.is_none(),
+        "incomplete target recovery requires a held build lease"
+    );
+    let _cargo = crate::ci::build_cache::hold_cargo_locks(target)?
+        .context("cannot recover an incomplete target while Cargo holds a profile")?;
+    invalidate_settled_record(target)?;
+    for child in fs::read_dir(target).context("list incomplete target")? {
+        let child = child.context("read incomplete target entry")?;
+        if matches!(child.file_name().to_str(), Some(name) if [lease::FILE, lease::HEARTBEAT, consts::SOURCES_RECORD, Snapshot::RESTORING].contains(&name))
+        {
+            continue;
+        }
+        let path = child.path();
+        if child.file_type()?.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        }
+        .with_context(|| format!("remove incomplete target entry {}", path.display()))?;
+    }
+    fs::remove_file(target.join(Snapshot::RESTORING))
+        .context("finish incomplete target cleanup")?;
+    info!(path = %target.display(), "removed interrupted target snapshot data");
+    Ok(())
 }
 
 /// Cache archives stage in the build directory scratch path. Job temp dirs can
@@ -767,8 +875,10 @@ fn verify_archive(archive: &Path, kind: ArchiveKind) -> Result<()> {
                 lease::FILE,
                 lease::HEARTBEAT,
                 consts::SOURCES_RECORD,
+                consts::SNAPSHOT_SOURCES,
                 consts::IOS_BUILD_RETENTION_MARKER,
                 Snapshot::MARKER,
+                Snapshot::RESTORING,
             ]
             .iter()
             .any(|name| relative == Path::new(name)),
@@ -1311,8 +1421,10 @@ mod tests {
             lease::FILE,
             lease::HEARTBEAT,
             consts::SOURCES_RECORD,
+            consts::SNAPSHOT_SOURCES,
             consts::IOS_BUILD_RETENTION_MARKER,
             Snapshot::MARKER,
+            Snapshot::RESTORING,
         ] {
             fs::write(directory.path().join(name), "foreign owner").unwrap();
             let archive = directory.path().join("snapshot.tar");
@@ -1891,7 +2003,7 @@ exec '{tar}' "$@"
         let target = directory.join("target");
         fs::create_dir_all(&target).unwrap();
         let home = directory.join("cargo");
-        fs::write(target.join(consts::SOURCES_RECORD), "initial claim").unwrap();
+        fs::write(target.join(consts::SOURCES_RECORD), "held\n").unwrap();
         let partial = target.join("partial-output");
         fs::write(&partial, "unrelated partial build").unwrap();
         assert_eq!(
@@ -1932,7 +2044,7 @@ exec '{tar}' "$@"
             fs::create_dir_all(report.parent().unwrap()).unwrap();
             fs::write(report, "another job's timing evidence").unwrap();
         }
-        publish_for_lane(&target, &fingerprint, &rc).unwrap();
+        publish_for_lane(&target, &fingerprint, &rc, &root).unwrap();
         assert_eq!(
             fs::read_to_string(target.join(Snapshot::MARKER)).unwrap(),
             fingerprint

@@ -40,8 +40,10 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, _dir: Option<&Path>,
 
 /// Record try-correlated hang evidence for `#[kithara::test]` expansions.
 #[doc(hidden)]
-pub fn record_test_hang(label: &str, diagnostic: &str) {
+#[must_use]
+pub fn record_test_hang(label: &str, diagnostic: &str) -> Option<&'static str> {
     write_dump(label, &NoContext, None, diagnostic);
+    None
 }
 
 #[must_use]

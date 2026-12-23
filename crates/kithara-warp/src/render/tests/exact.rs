@@ -877,9 +877,12 @@ fn native_minimum_speed_keeps_exact_positions(#[case] backend: StretchKind) {
 }
 
 #[kithara::test]
-#[case::signalsmith(StretchKind::Signalsmith)]
-#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
-fn native_pitch_cascade_reports_its_full_latency(#[case] backend: StretchKind) {
+#[case::signalsmith(StretchKind::Signalsmith, 3)]
+#[case::bungee(StretchKind::Bungee, 2; cfg(feature = "stretch-bungee"))]
+fn native_pitch_cascade_reports_its_full_latency(
+    #[case] backend: StretchKind,
+    #[case] expected_stages: usize,
+) {
     let mut single = renderer(
         &WarpConfig::builder()
             .backend(backend)
@@ -899,11 +902,6 @@ fn native_pitch_cascade_reports_its_full_latency(#[case] backend: StretchKind) {
             .build(),
     );
     let latency = slow.prepare_engine_latency(spec()).expect("slow latency");
-    let expected_stages = match backend {
-        StretchKind::Signalsmith => 3,
-        StretchKind::Bungee => 2,
-        other => panic!("unexpected backend {other:?}"),
-    };
     assert_eq!(
         slow.projection_stages().expect("cascade stages"),
         expected_stages

@@ -500,7 +500,7 @@ async fn uncached_sources_enter_loading_before_cache_completion(
             .loader
             .as_ref()
             .expect("loader")
-            .prefetch_target(source.clone())
+            .prefetch_target(id, source.clone())
             .expect("remote prefetch target");
         assert_eq!(target.store.final_len(&target.key), None);
         mock::with_outbox(&mut queue, &mut rig, |queue, out| {
@@ -797,4 +797,57 @@ async fn a_retired_transfer_cannot_replace_a_later_handoff_lease() {
     assert!(coordinator.worker.state.lock().taken_set[0].lease.is_some());
     assert!(fixture.endpoint.requests.lock().is_empty());
     drop(writer);
+}
+
+#[kithara::test(tokio)]
+async fn prefetched_download_events_reach_the_queue_bus(#[by_ref] worker_owner: &WorkerOwner) {
+    use kithara_download::DownloaderEvent;
+    use kithara_events::TrackId;
+
+    use crate::{TrackSource, queue::mock};
+
+    let fixture = Fixture::new(EndpointMode::Complete);
+    let (queue, rig, directory) = mock::queue_with_load_settings(
+        &worker_owner.0,
+        NonZeroUsize::new(1).expect("one background load"),
+        false,
+    );
+    let mut rx = queue.subscribe::<DownloaderEvent>();
+    let id = TrackId::allocate();
+    let target = queue
+        .loader
+        .as_ref()
+        .expect("loader")
+        .prefetch_target(
+            id,
+            TrackSource::Config(Box::new(fixture.resource("observed"))),
+        )
+        .expect("remote prefetch target");
+    let lease = target
+        .config
+        .prefetch(fixture.cancel.child())
+        .await
+        .expect("prefetch completes");
+    assert!(lease.is_none());
+    timeout(Duration::from_secs(2), async {
+        let mut first_byte = false;
+        let mut completed_bytes = 0;
+        while !first_byte || completed_bytes == 0 {
+            let envelope = rx.recv().await.expect("queue bus remains open");
+            assert_eq!(envelope.meta.track, Some(id));
+            match envelope.event {
+                DownloaderEvent::FirstByte { status: 200, .. } => first_byte = true,
+                DownloaderEvent::RequestCompleted {
+                    bytes_transferred, ..
+                } => completed_bytes = bytes_transferred,
+                _ => {}
+            }
+        }
+        assert_eq!(completed_bytes, PREFIX.len() as u64);
+    })
+    .await
+    .expect("prefetch download events reach the queue subscriber");
+    assert_eq!(fixture.endpoint.requests.lock().len(), 1);
+    drop((lease, queue, rig));
+    directory.finish().await;
 }

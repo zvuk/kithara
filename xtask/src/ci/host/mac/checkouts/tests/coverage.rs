@@ -183,7 +183,7 @@ fn native_target_and_runner_temporary_directories_keep_producer_binding() {
         pipeline("failed", Some(OLD), Some(OLD)),
         sample_jobs(),
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     assert_eq!(
@@ -259,7 +259,7 @@ fn inspect_accepts_native_and_safari_producer_suites() {
         pipeline("success", Some(OLD), Some(OLD)),
         native_safari_flash_jobs(),
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     assert!(super::producers_match(&evidence.jobs, &dirs, false));
@@ -293,7 +293,7 @@ fn inspect_keeps_suite_identity_for_each_producer_directory() {
             ),
         ],
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     assert!(
@@ -308,7 +308,7 @@ fn producers_match_rejects_cross_suite_job_names() {
         pipeline("success", Some(OLD), Some(OLD)),
         native_safari_flash_jobs(),
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     for (suite, job) in [
@@ -364,7 +364,7 @@ fn recovering_inspect_keeps_multi_suite_identity() {
         pipeline("success", Some(OLD), Some(OLD)),
         native_safari_flash_jobs(),
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     assert!(super::producers_match(&evidence.jobs, &dirs, true));
@@ -385,7 +385,7 @@ fn optional_manual_jobs_do_not_block_a_quiet_failed_pipeline() {
         pipeline("failed", Some(OLD), Some(OLD)),
         sample_jobs(),
         Vec::new(),
-        aged(Duration::from_secs(3 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .expect("optional manual jobs can remain on a terminal pipeline");
     assert_eq!(qualified.sha, SHA);
@@ -452,7 +452,7 @@ fn a_later_job_timestamp_keeps_a_pipeline_inside_retention() {
 
 #[test]
 fn qualification_retains_unfinished_unknown_and_unbound_snapshots() {
-    let now = aged(Duration::from_secs(3 * 60 * 60));
+    let now = aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60));
     let cases = [
         (
             "young",
@@ -537,7 +537,7 @@ fn qualification_retains_unfinished_unknown_and_unbound_snapshots() {
 
 #[test]
 fn qualification_retains_manual_and_unbound_snapshots() {
-    let now = aged(Duration::from_secs(3 * 60 * 60));
+    let now = aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60));
     let cases = [
         (
             "manual",

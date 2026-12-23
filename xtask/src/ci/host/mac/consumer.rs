@@ -158,6 +158,7 @@ impl Consumer {
             built,
             "consumer DerivedData was reclaimed before ownership could be acquired"
         );
+        build_cache::release_ios_build(&self.slot)?;
         Ok(held)
     }
 

@@ -5,8 +5,9 @@ use std::path::Path;
 use kithara::{
     assets::{AssetEvent, AssetStore, StorageBackend},
     download::{Downloader, DownloaderConfig, DownloaderEvent},
+    events::{EventReceiver, EventSet},
     host::HostConfig,
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, sync::Arc, time::Duration},
     play::{ResourceConfig, ResourceSrc},
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
@@ -14,12 +15,17 @@ use kithara::{
 use kithara_integration_tests::{
     BehaviorHandle, Content, Delivery, FixtureBehavior, TestServerHelper,
     bufpool_ext::{TestPools, pools},
-    event::TestEvent,
     kithara,
     offline::{OfflineQueue, RENDER_PACE},
 };
 use kithara_test_fixtures::fixtures::tone_mp3;
 use kithara_test_utils::{TestTempDir, temp_dir};
+
+#[derive(Clone, Debug, EventSet)]
+enum TransferEvent {
+    Asset(AssetEvent),
+    Downloader(DownloaderEvent),
+}
 
 #[derive(Default)]
 struct Transfer {
@@ -28,27 +34,25 @@ struct Transfer {
     saw_first_byte: bool,
 }
 
-async fn observe_transfer(
-    rx: &mut kithara::events::EventReceiver<TestEvent>,
-    deadline: Duration,
-) -> Transfer {
+async fn observe_transfer(rx: &mut EventReceiver<TransferEvent>, deadline: Duration) -> Transfer {
     let mut transfer = Transfer::default();
     let _ = kithara::platform::time::timeout(deadline, async {
         loop {
-            let Ok(envelope) = rx.recv().await else {
-                return;
-            };
+            let envelope = rx
+                .recv()
+                .await
+                .expect("cache transfer topics stay open and do not lag");
             match envelope.event {
-                TestEvent::Downloader(DownloaderEvent::FirstByte { status: 200, .. }) => {
+                TransferEvent::Downloader(DownloaderEvent::FirstByte { status: 200, .. }) => {
                     transfer.saw_first_byte = true;
                 }
-                TestEvent::Downloader(DownloaderEvent::RequestCompleted {
+                TransferEvent::Downloader(DownloaderEvent::RequestCompleted {
                     bytes_transferred,
                     ..
                 }) => {
                     transfer.completed_bytes = transfer.completed_bytes.max(bytes_transferred);
                 }
-                TestEvent::Asset(AssetEvent::Committed {
+                TransferEvent::Asset(AssetEvent::Committed {
                     final_len: Some(final_len),
                     ..
                 }) if final_len > 0 => {
@@ -101,7 +105,7 @@ fn dir_size_bytes(root: &Path) -> u64 {
 
 async fn load_and_observe(
     queue: &OfflineQueue<TestPools>,
-    rx: &mut kithara::events::EventReceiver<TestEvent>,
+    rx: &mut EventReceiver<TransferEvent>,
     handle: &BehaviorHandle,
     downloader: &Downloader,
     store: &AssetStore<TestPools>,
@@ -138,7 +142,7 @@ async fn played_tracks_land_in_the_disk_cache(tone_mp3: &'static [u8], temp_dir:
         .collect();
     let pools = pools();
     let downloader = Downloader::new(
-        DownloaderConfig::for_client(kithara_integration_tests::TestServerHelper::shared_client(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
             NetOptions::default(),
             CancelToken::never(),
         ))
@@ -236,4 +240,46 @@ async fn played_tracks_land_in_the_disk_cache(tone_mp3: &'static [u8], temp_dir:
         .await
         .expect("the queue clears");
     queue.close().await;
+}
+
+#[kithara::test(tokio)]
+async fn transfer_observation_ignores_unrelated_topic_overflow() {
+    use std::num::NonZeroU64;
+
+    use kithara::{
+        download::RequestId,
+        events::{BusEvent, EventBus},
+        platform::tokio::sync::broadcast::error::TryRecvError,
+    };
+
+    let bus = EventBus::new(4);
+    let mut rx = bus.subscribe();
+    let mut noisy = bus.subscribe::<BusEvent>();
+    for dropped in 0..5 {
+        bus.publish(BusEvent::Overflow { scope: 0, dropped });
+    }
+    assert!(matches!(noisy.try_recv(), Err(TryRecvError::Lagged(1))));
+    let request_id = RequestId::new(NonZeroU64::MIN);
+    bus.publish(DownloaderEvent::FirstByte {
+        request_id,
+        ttfb: Duration::ZERO,
+        status: 200,
+        partial: false,
+    });
+    bus.publish(DownloaderEvent::RequestCompleted {
+        request_id,
+        bytes_transferred: 32,
+        duration: Duration::from_millis(1),
+        bandwidth_bps: 256_000,
+    });
+    bus.publish(AssetEvent::Committed {
+        asset_root: "cache".to_owned(),
+        rel_path: "track.mp3".to_owned(),
+        final_len: Some(32),
+    });
+
+    let transfer = observe_transfer(&mut rx, Duration::from_secs(1)).await;
+    assert!(transfer.saw_first_byte);
+    assert_eq!(transfer.completed_bytes, 32);
+    assert_eq!(transfer.committed_len, Some(32));
 }

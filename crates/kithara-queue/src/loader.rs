@@ -142,9 +142,10 @@ where
 {
     pub(crate) fn source_config(
         &self,
+        id: TrackId,
         source: TrackSource<S>,
     ) -> Result<ResourceConfig<S>, QueueError> {
-        let config = match source {
+        let mut config = match source {
             TrackSource::Uri(url) => {
                 let src = ResourceSrc::parse(&url)
                     .map_err(|e| QueueError::InvalidUrl(format!("{url}: {e}")))?;
@@ -155,14 +156,21 @@ where
             }
             TrackSource::Config(boxed) => *boxed,
         };
+        if config.bus().is_none() {
+            config.set_bus(self.prep.bus.scoped_labeled(ScopeLabel {
+                track: Some(id),
+                ..ScopeLabel::default()
+            }));
+        }
         Ok(config)
     }
 
     pub(crate) fn prefetch_target(
         &self,
+        id: TrackId,
         source: TrackSource<S>,
     ) -> Option<crate::queue::prefetch::PrefetchTarget<S>> {
-        let config = self.source_config(source).ok()?;
+        let config = self.source_config(id, source).ok()?;
         let store = config.store().clone();
         let key = config.prefetch_key()?;
         Some(crate::queue::prefetch::PrefetchTarget { key, store, config })
@@ -185,13 +193,7 @@ where
         output: &OutputSnapshot,
         observer: Box<dyn AudioObserver>,
     ) -> Result<(ResourceConfig<S>, ResourceLoad), QueueError> {
-        let mut config = self.source_config(source)?;
-        if config.bus().is_none() {
-            config.set_bus(self.prep.bus.scoped_labeled(ScopeLabel {
-                track: Some(id),
-                ..ScopeLabel::default()
-            }));
-        }
+        let config = self.source_config(id, source)?;
         self.prep
             .prepare(config, output, observer)
             .map_err(QueueError::from)
