@@ -253,7 +253,7 @@ impl Container<'_> {
         }
     }
 
-    const SCOPE_BIND_DIR: &str = "scope";
+    const SCOPE_BIND_DIR: &'static str = "scope";
 
     fn cargo_home(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         host.cache_root.join("cargo").join(&runner.cache_scope)

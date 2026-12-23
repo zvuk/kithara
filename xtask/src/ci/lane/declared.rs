@@ -883,8 +883,16 @@ mod tests {
             for _ in 0..4 {
                 scope.spawn(|| {
                     for _ in 0..2 {
-                        run(&process, &lane, &pins, &tools, PipelineKind::Branch, None)
-                            .expect("a shell lane needs no Rust test runner");
+                        run(
+                            "fixture",
+                            &process,
+                            &lane,
+                            &pins,
+                            &tools,
+                            PipelineKind::Branch,
+                            None,
+                        )
+                        .expect("a shell lane needs no Rust test runner");
                     }
                 });
             }
@@ -959,6 +967,7 @@ mod tests {
             ..CiLaneConfig::default()
         };
         let error = run(
+            "fixture",
             &process,
             &lane,
             &pins,
@@ -1002,6 +1011,7 @@ mod tests {
             ..CiLaneConfig::default()
         };
         let error = run(
+            "fixture",
             &process,
             &lane,
             &pins,
