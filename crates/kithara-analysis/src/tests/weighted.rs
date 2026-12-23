@@ -189,10 +189,10 @@ fn assert_trace(analysis: &TrackAnalysis, trace: &Trace) {
     assert_eq!(weighted.bars().len(), trace.bars.len());
     assert_eq!(weighted.windows().len(), trace.windows.len());
     for (actual, expected) in weighted.bars().iter().zip(trace.bars) {
-        assert_span(actual, expected, &trace.name);
+        assert_span(actual, expected, trace.name);
     }
     for (actual, expected) in weighted.windows().iter().zip(trace.windows) {
-        assert_span(actual, expected, &trace.name);
+        assert_span(actual, expected, trace.name);
     }
     match (
         analysis.loudness(),

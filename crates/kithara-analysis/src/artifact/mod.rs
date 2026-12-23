@@ -18,10 +18,10 @@ pub use beat::BeatArtifact;
 pub(crate) use beat::FitRegion;
 #[cfg(feature = "analysis-beat")]
 pub(crate) use beat::MarkedBeat;
-pub use energy::EnergyMap;
+pub use energy::{BassBarOccupancy, EnergyMap};
 pub use fingerprint::AnalysisFingerprint;
-pub(crate) use grid::project;
-pub use grid::{BeatGridUnavailable, GridSupport, ORDINAL_TOLERANCE_BEATS};
+pub use grid::{BeatGridUnavailable, GridSupport, ORDINAL_TOLERANCE_BEATS, PeriodWitness};
+pub(crate) use grid::{project, project_bounded};
 pub use metrics::{ActiveBounds, LoudnessSummary};
 pub use percussion::{PercussionEvent, PercussionObservations};
 pub(crate) use snapshot::BeatEvidence;
