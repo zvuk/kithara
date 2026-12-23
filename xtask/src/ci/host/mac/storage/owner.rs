@@ -17,9 +17,12 @@ use kithara_devtools::lock::FileLock;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use super::{
+    super::{checkouts, toolchain},
+    external,
+};
 #[cfg(test)]
 use crate::ci::process::Recording;
-use super::{super::{checkouts, toolchain}, external};
 use crate::{
     ci::{
         build_cache,
@@ -235,7 +238,10 @@ impl<'a> HostStorage<'a> {
     const CARGO_LOCK: &'static str =
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"));
 
-    pub(in crate::ci::host::mac) fn new(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
+    pub(in crate::ci::host::mac) fn new(
+        config: &'a CiConfig,
+        process: &'a Process,
+    ) -> Result<Self> {
         let host_root = config.host.host_root.clone();
         let build_root = config.host.build_root().to_path_buf();
         validate_root(&host_root)?;
