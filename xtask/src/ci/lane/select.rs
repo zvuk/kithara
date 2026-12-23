@@ -91,7 +91,7 @@ pub(crate) struct LanesArgs {
     #[arg(long)]
     pub(crate) base: Option<String>,
     /// Print one Ready clock-lane filter. Empty output keeps the full suite.
-    /// GitLab jobs have no `jq`.
+    /// The value `skip-unaffected` excludes an independent lane.
     #[arg(long)]
     pub(crate) print_narrow: Option<String>,
     #[arg(skip)]
@@ -156,6 +156,11 @@ fn membership(lane: &CiLaneConfig, fleet: Fleet, profile: Profile) -> BTreeSet<&
         Fleet::Gitlab => Profile::GitlabOnly,
     };
     match profile {
+        Profile::GitlabOnly if fleet == Fleet::Gitlab => own
+            .iter()
+            .map(String::as_str)
+            .chain(lane.gitlab_only_kinds())
+            .collect(),
         Profile::Split => own.iter().map(String::as_str).collect(),
         profile if profile == alone => own.iter().chain(other).map(String::as_str).collect(),
         _ => BTreeSet::new(),
@@ -544,7 +549,11 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
             .collect();
     }
     let mut selection = render(&ext.ci.lanes, &args)?;
-    bind_ready_narrow(&mut selection, ctx, &ext.ci, &args);
+    let skipped = bind_ready_narrow(&mut selection, ctx, &ext.ci, &args);
+    if skipped {
+        println!("skip-unaffected");
+        return Ok(());
+    }
     if let Some(lane) = args.print_narrow.as_deref() {
         println!("{}", printed_narrow(&selection, lane).unwrap_or(""));
         return Ok(());
@@ -553,32 +562,46 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Bind Ready clock-lane filters onto the rendered matrix.
-///
-/// Graph unreadability keeps the full suite. Binding needs `--base`.
+/// Return true if the requested lane has no changed inputs.
 fn bind_ready_narrow(
     selection: &mut Selection,
     ctx: &Ctx,
     ci: &crate::config::CiProjectConfig,
     args: &LanesArgs,
-) {
-    if args.only.iter().any(|name| name == "all") {
-        return;
+) -> bool {
+    if !args.only.is_empty() && args.print_narrow.is_none() {
+        return false;
     }
     let Some(base) = args.base.as_deref() else {
-        return;
+        return false;
     };
-    for entry in &mut selection.matrix {
-        entry.narrow = crate::affected::ready_clock_filter(
+    let mut skipped = false;
+    selection.matrix.retain_mut(|entry| {
+        let Some(paths) = crate::affected::ready_paths(
             &ctx.root,
-            &ctx.config,
             ci,
             &entry.lane,
             args.kind,
             base,
             args.changed_paths.as_deref(),
+        ) else {
+            return true;
+        };
+        if paths.is_empty() {
+            skipped |= args.print_narrow.as_ref() == Some(&entry.lane);
+            return false;
+        }
+        entry.narrow = crate::affected::ready_clock_filter(
+            &ctx.root,
+            &ctx.config,
+            ci,
+            &entry.lane,
+            base,
+            &paths,
         );
-    }
+        true
+    });
+    skipped
 }
 
 fn printed_narrow<'a>(selection: &'a Selection, lane: &str) -> Option<&'a str> {

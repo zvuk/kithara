@@ -274,10 +274,27 @@ fn select_tests(
 /// Draft scope fraction for the lane's suites. Runs that scope in a draft,
 /// or the remainder after a passed draft on the same merge.
 fn share_flag(lane: &CiLaneConfig, kind: PipelineKind) -> Option<&'static str> {
+    share_flag_in(
+        lane,
+        kind,
+        partial::follows_draft()
+            && env::var_os("KITHARA_ONLY").is_none_or(|value| value.is_empty())
+            && env::var_os("KITHARA_AFFECTED").is_none_or(|value| value != "all"),
+        env::var("KITHARA_CI_PROFILE").as_deref() == Ok("gitlab-only"),
+    )
+}
+
+/// Same share as [`share_flag`], from explicit reuse and profile flags.
+fn share_flag_in(
+    lane: &CiLaneConfig,
+    kind: PipelineKind,
+    follows_draft: bool,
+    gitlab_only: bool,
+) -> Option<&'static str> {
     match kind {
         PipelineKind::Branch => Some(consts::DRAFT_FLAG),
         PipelineKind::Quarantine
-            if partial::follows_draft() && lane.after_draft() == AfterDraft::Rest =>
+            if follows_draft && lane.after_draft(gitlab_only) == AfterDraft::Rest =>
         {
             Some(consts::REST_OF_DRAFT_FLAG)
         }
@@ -699,6 +716,36 @@ mod tests {
                 "test run --narrow=test(seek) --no-run --cargo-verbose --color never",
                 "fmt",
             ]
+        );
+    }
+
+    #[test]
+    fn gitlab_only_ready_reuses_draft_scope_only_with_reuse_and_eligibility() {
+        let mut lane = suite_lane();
+        lane.kinds_gitlab = vec!["merge-request".to_owned()];
+        lane.kinds_github = vec!["branch".to_owned(), "merge-request".to_owned()];
+
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, true, true),
+            Some(consts::REST_OF_DRAFT_FLAG)
+        );
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, true, false),
+            None
+        );
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, false, true),
+            None
+        );
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::MergeRequest, true, true),
+            None
+        );
+
+        lane.gitlab.skip_draft = true;
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, true, true),
+            None
         );
     }
 

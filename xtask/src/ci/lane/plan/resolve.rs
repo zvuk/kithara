@@ -9,7 +9,7 @@ use super::{
     request::{PlacementMode, PlanRequest, PlanningPolicy, Platform, Pool, Purpose},
 };
 use crate::{
-    affected::ready_clock_filter,
+    affected::{ready_clock_filter, ready_paths},
     ci::{
         lane::{declared, select::Fleet},
         run::PipelineKind,
@@ -216,6 +216,25 @@ fn select_checks(
         if !matches_changed_paths(check, request)? {
             continue;
         }
+        if !request.full
+            && request.only.is_empty()
+            && request.narrow.is_none()
+            && ready_paths(
+                &catalog.root,
+                config,
+                id,
+                request.kind,
+                &request.identity.base,
+                request.changed_paths.as_deref(),
+            )
+            .is_some_and(|paths| paths.is_empty())
+            && !catalog
+                .checks
+                .values()
+                .any(|other| other.needs.contains(id))
+        {
+            continue;
+        }
         if let Some(lane) = config.lanes.get(id)
             && !declared::runs_anything(
                 lane,
@@ -277,6 +296,7 @@ fn ready_lane_narrow(
 ) -> BTreeMap<String, String> {
     let mut narrow = BTreeMap::new();
     if request.narrow.is_some()
+        || !request.only.is_empty()
         || request.full
         || !matches!(
             request.kind,
@@ -286,21 +306,18 @@ fn ready_lane_narrow(
     {
         return narrow;
     }
-    for lane in selected.iter().filter(|name| {
-        config
-            .lanes
-            .get(*name)
-            .is_some_and(|lane| lane.affected_tests)
-    }) {
-        if let Some(filter) = ready_clock_filter(
+    for lane in selected {
+        let base = &request.identity.base;
+        if let Some(paths) = ready_paths(
             &catalog.root,
-            &catalog.project,
             config,
             lane,
             request.kind,
-            &request.identity.base,
+            base,
             request.changed_paths.as_deref(),
-        ) {
+        ) && let Some(filter) =
+            ready_clock_filter(&catalog.root, &catalog.project, config, lane, base, &paths)
+        {
             narrow.insert(lane.clone(), filter);
         }
     }

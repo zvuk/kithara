@@ -1589,7 +1589,7 @@ flash = false
 backend = "apple"
 
 [ext.xtask.cache]
-extra_inputs = [".config/ci-pins.toml", "docker/ci.Dockerfile"]
+extra_inputs = [".config/ci-pins.toml"]
 keep_generations = 2
 generation_grace_secs = 3600
 
@@ -1607,6 +1607,16 @@ tool_kind = "file-edit"
 handler = "format-edited-paths"
 
 [ext.ci]
+tooling_config = [
+  ".config/arch/",
+  ".config/ast-grep/",
+  ".config/ast-grep-utils/",
+  ".config/idioms/",
+  ".config/style/",
+  ".config/similarity.toml",
+  ".config/tomlfmt.toml",
+  ".config/typos.toml",
+]
 pins = ".config/ci-pins.toml"
 pr_review_line_limit = 5000
 

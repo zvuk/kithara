@@ -49,6 +49,73 @@ fn covers(entry: &str, path: &str) -> bool {
         .map_or(path == entry, |dir| path.starts_with(entry) || path == dir)
 }
 
+fn lane_inputs(source: &str, lane: &str) -> Option<toml::Value> {
+    let mut input = toml::from_str::<toml::Value>(source).ok()?;
+    let lanes = input
+        .get_mut("ext")?
+        .get_mut("ci")?
+        .get_mut("lanes")?
+        .as_table_mut()?;
+    let selected = lanes.remove(lane)?;
+    lanes.clear();
+    lanes.insert(lane.to_owned(), selected);
+    Some(input)
+}
+
+fn unchanged_inputs(root: &Path, base: &str, lane: &str) -> Option<bool> {
+    use super::revisions::required_git;
+
+    let revision = required_git(root, &["merge-base", "--", base, "HEAD"]).ok()?;
+    let previous = required_git(
+        root,
+        &["show", &format!("{}:.config/xtask.toml", revision.trim())],
+    )
+    .ok()?;
+    let current = std::fs::read_to_string(root.join(".config/xtask.toml")).ok()?;
+    Some(lane_inputs(&previous, lane)? == lane_inputs(&current, lane)?)
+}
+
+/// An empty selection requires a known diff and an independent lane.
+pub(crate) fn ready_paths(
+    root: &Path,
+    ci: &CiProjectConfig,
+    lane: &str,
+    kind: PipelineKind,
+    base: &str,
+    paths: Option<&[String]>,
+) -> Option<Vec<String>> {
+    let paths = paths.filter(|paths| !paths.is_empty())?;
+    let config = ci.lanes.get(lane)?;
+    if !config.affected_tests
+        || base.is_empty()
+        || !matches!(kind, PipelineKind::MergeRequest | PipelineKind::Quarantine)
+        || std::env::var_os("KITHARA_AFFECTED").is_some_and(|mode| mode == "all")
+        || config
+            .steps
+            .iter()
+            .any(|step| step.args_in(kind.name()) != step.args_in("main"))
+        || ci
+            .lanes
+            .values()
+            .any(|other| other.needs.iter().any(|need| need == lane))
+    {
+        return None;
+    }
+    Some(
+        paths
+            .iter()
+            .filter(|path| {
+                if path.as_str() == ".config/xtask.toml" {
+                    return unchanged_inputs(root, base, lane) != Some(true);
+                }
+                !path.starts_with(".config/")
+                    || !ci.tooling_config.iter().any(|entry| covers(entry, path))
+            })
+            .cloned()
+            .collect(),
+    )
+}
+
 /// Ready filter for one clock lane, or none when the lane stays full.
 ///
 /// Graph unreadability keeps the full suite. Callers use this at the CI
@@ -58,11 +125,10 @@ pub(crate) fn ready_clock_filter(
     project: &ProjectConfig,
     ci: &CiProjectConfig,
     lane: &str,
-    kind: PipelineKind,
     base: &str,
-    paths: Option<&[String]>,
+    paths: &[String],
 ) -> Option<String> {
-    match ready_clock_narrow(root, project, ci, lane, kind, base, paths) {
+    match ready_clock_narrow(root, project, ci, lane, base, paths) {
         Ok(ReadyClockNarrow::Selected { filter, reason }) => {
             debug!(lane, %reason, "Ready clock lane uses affected tests");
             Some(filter)
@@ -80,10 +146,8 @@ pub(crate) fn ready_clock_filter(
 
 /// Narrow one Ready clock lane from changed paths.
 ///
-/// Missing paths, a non-Ready kind, an unknown lane, or any workspace-wide
-/// input keep the full suite. A selected filter is the canonical affected
-/// planner's nextest filterset for the lane's product suite. Compile-only
-/// `--no-run` steps stay outside that filter.
+/// Keep the full suite for shared inputs. Apply the filter to test execution.
+/// Keep all targets for compile-only steps.
 ///
 /// # Errors
 ///
@@ -94,36 +158,14 @@ fn ready_clock_narrow(
     project: &ProjectConfig,
     ci: &CiProjectConfig,
     lane: &str,
-    kind: PipelineKind,
     base: &str,
-    paths: Option<&[String]>,
+    paths: &[String],
 ) -> Result<ReadyClockNarrow> {
-    if std::env::var_os("KITHARA_AFFECTED").is_some_and(|mode| mode == "all") {
+    if paths.is_empty() {
         return Ok(ReadyClockNarrow::Full {
-            reason: "KITHARA_AFFECTED=all".to_owned(),
+            reason: "Explicit lane request".to_owned(),
         });
     }
-    if !matches!(kind, PipelineKind::MergeRequest | PipelineKind::Quarantine) {
-        return Ok(ReadyClockNarrow::Full {
-            reason: format!("{} keeps a full clock-lane run", kind.name()),
-        });
-    }
-    if !ci.lanes.get(lane).is_some_and(|config| {
-        config.affected_tests
-            && config
-                .steps
-                .iter()
-                .all(|step| step.args_in(kind.name()) == step.args_in("main"))
-    }) {
-        return Ok(ReadyClockNarrow::Full {
-            reason: format!("{lane} is outside Ready clock-lane narrowing"),
-        });
-    }
-    let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
-        return Ok(ReadyClockNarrow::Full {
-            reason: "Ready narrowing needs a changed-path inventory".to_owned(),
-        });
-    };
     if let Some(path) = paths.iter().find(|path| workspace_wide(path)) {
         return Ok(ReadyClockNarrow::Full {
             reason: format!("workspace-wide input changed: {path}"),
@@ -235,4 +277,25 @@ fn suite_configuration_ids(lane: &str, config: &crate::config::CiLaneConfig) -> 
         })
         .map(|(index, _)| format!("{lane}/{}", index + 1))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lane_inputs;
+
+    #[test]
+    fn only_sibling_settings_can_change_without_affecting_a_lane() {
+        let inputs = |shared, selected, other| {
+            lane_inputs(
+                &format!("shared = {shared}\n[ext.ci.lanes]\na = {selected}\nb = {other}"),
+                "a",
+            )
+        };
+        let before = inputs(1, 2, 3);
+        assert!(before.is_some());
+        assert_eq!(before, inputs(1, 2, 4));
+        assert_ne!(before, inputs(1, 4, 3));
+        assert_ne!(before, inputs(4, 2, 3));
+        assert_eq!(lane_inputs("[ext.ci.lanes]", "a"), None);
+    }
 }

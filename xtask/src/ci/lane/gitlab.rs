@@ -285,7 +285,7 @@ fn render_lane(
         writeln!(output, "    - !reference [.repeated-jobs, rules]")?;
     }
     manual_admission(name, lane, config, output)?;
-    if lane.after_draft() == AfterDraft::Nothing && !producer {
+    if lane.after_draft(false) == AfterDraft::Nothing && !producer {
         writeln!(output, "    - !reference [.reused-from-draft, rules]")?;
     }
     let review_offer = if gitlab_artifact_producer {
@@ -406,18 +406,7 @@ fn render_membership(
     if lane.role == "release" {
         writeln!(output, "    - !reference [.release-verification, rules]")?;
     }
-    let mut additional: BTreeSet<_> = lane
-        .kinds_github
-        .iter()
-        .map(String::as_str)
-        .filter(|kind| !lane.kinds_gitlab.iter().any(|own| own.as_str() == *kind))
-        .collect();
-    if lane.kinds_github.iter().any(|kind| kind == "merge-request")
-        && !lane.kinds_gitlab.iter().any(|kind| kind == "quarantine")
-    {
-        additional.insert("quarantine");
-    }
-    for kind in additional {
+    for kind in lane.gitlab_only_kinds() {
         rule(
             output,
             &format!(

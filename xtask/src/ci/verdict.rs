@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use kithara_devtools::{
     common::project::TestCommandConfig,
     io::remove_file_if_exists,
@@ -49,7 +49,7 @@ enum VerdictCommand {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Clone, Debug, Args)]
 struct Common {
     /// Directory holding this run's `JUnit` reports.
     #[arg(long, default_value = ".ci-artifacts/junit")]
@@ -57,10 +57,11 @@ struct Common {
     /// Journal kept on the executor, outliving artifact expiry.
     #[arg(long, env = "KITHARA_VERDICT_JOURNAL")]
     journal: PathBuf,
-    /// Commit this run is based on. When the journal remembers that exact
-    /// commit, the comparison is against what it failed rather than against
-    /// the window alone.
-    #[arg(long, env = "CI_MERGE_REQUEST_DIFF_BASE_SHA")]
+    /// Commit this run is based on.
+    /// An explicit value takes precedence over pipeline variables.
+    /// When the journal remembers that commit, the report names failures
+    /// that the commit already had.
+    #[arg(long)]
     base: Option<String>,
 }
 
@@ -326,6 +327,24 @@ fn journal_path(shared_root: &Path) -> PathBuf {
     shared_root.join("verdict/journal.json")
 }
 
+fn pipeline_base(
+    kind: Option<PipelineKind>,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<String>> {
+    let read = |key| Ok(env_utf8(key, var)?.filter(|value| !value.is_empty()));
+    match kind {
+        Some(PipelineKind::Quarantine | PipelineKind::Branch) => {
+            read("KITHARA_QUARANTINE_BASE_SHA")
+        }
+        Some(PipelineKind::MergeRequest) => read("KITHARA_MERGE_REQUEST_BASE_SHA")?.map_or_else(
+            || read("CI_MERGE_REQUEST_DIFF_BASE_SHA"),
+            |base| Ok(Some(base)),
+        ),
+        None => read("CI_MERGE_REQUEST_DIFF_BASE_SHA"),
+        _ => Ok(None),
+    }
+}
+
 fn resolve_journal_path(shared_root: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
     var("KITHARA_VERDICT_JOURNAL")
         .filter(|value| !value.is_empty())
@@ -355,7 +374,7 @@ pub(crate) fn lane_in(
     let common = Common {
         reports: root.join(consts::REPORT_DIR),
         journal: resolve_journal_path(shared_root, var),
-        base: var("CI_MERGE_REQUEST_DIFF_BASE_SHA").and_then(|value| value.into_string().ok()),
+        base: pipeline_base(Some(kind), var)?,
     };
     let jobs = partial::repeated_jobs_in(var)?;
     let required_checks = required_checks(kind, ci, jobs.as_ref(), var)?;
@@ -537,7 +556,17 @@ pub(crate) fn run(args: &VerdictArgs) -> Result<()> {
     let aliases = BTreeMap::new();
     match &args.command {
         VerdictCommand::Record { common, sha } => record(common, sha, &aliases, &[]),
-        VerdictCommand::Check { common } => check(common, &aliases, &[]),
+        VerdictCommand::Check { common } => {
+            let mut common = common.clone();
+            if common.base.is_none() {
+                let kind = env_utf8("KITHARA_PIPELINE_KIND", &process_var)?
+                    .filter(|value| !value.is_empty())
+                    .map(|value| PipelineKind::from_str(&value, true).map_err(anyhow::Error::msg))
+                    .transpose()?;
+                common.base = pipeline_base(kind, &process_var)?;
+            }
+            check(&common, &aliases, &[])
+        }
     }
 }
 
@@ -767,7 +796,7 @@ fn expected_producers<'a>(
         let share = match kind {
             PipelineKind::Branch => Share::Draft,
             PipelineKind::Quarantine
-                if part.follows_draft && lane.after_draft() == AfterDraft::Rest =>
+                if part.follows_draft && lane.after_draft(false) == AfterDraft::Rest =>
             {
                 Share::Rest
             }
@@ -1027,6 +1056,25 @@ mod tests {
         assert!(attested_at_base(&journal, None, &BTreeMap::new()).is_empty());
         // The window is untouched by either: it is what the verdict compares to.
         assert_eq!(journal.tests(), BTreeSet::from(["suite::b"]));
+    }
+
+    #[test]
+    fn pipeline_base_keeps_imported_and_native_changes_separate() -> Result<()> {
+        let both = |key: &str| match key {
+            "KITHARA_QUARANTINE_BASE_SHA" => Some(OsString::from("imported")),
+            "CI_MERGE_REQUEST_DIFF_BASE_SHA" => Some(OsString::from("native")),
+            _ => None,
+        };
+        assert_eq!(
+            pipeline_base(Some(PipelineKind::Quarantine), &both)?.as_deref(),
+            Some("imported")
+        );
+        assert_eq!(
+            pipeline_base(Some(PipelineKind::MergeRequest), &both)?.as_deref(),
+            Some("native")
+        );
+        assert_eq!(pipeline_base(Some(PipelineKind::Main), &both)?, None);
+        Ok(())
     }
 
     #[test]

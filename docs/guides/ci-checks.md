@@ -110,12 +110,27 @@ The bridge supplies `KITHARA_QUARANTINE_BASE_SHA` for imported pull requests.
 A fixed plan or an explicit filter takes precedence.
 A missing base or an uncertain graph keeps the full suite.
 
+List lint inputs in `ext.ci.tooling_config`.
+Use a final slash for a directory.
+If only these inputs change, automatic Ready checks omit the clock suites.
+For a change to `.config/xtask.toml`, the planner compares shared settings and the selected lane with the merge base.
+Changes to other lanes alone do not start this suite.
+An explicit lane request keeps the lane.
+
+GitLab can reuse a passed Draft for the same head and base.
+The lane must have the same test arguments in both runs.
+The `gitlab-only` profile includes Draft jobs from the GitHub lane list.
+The verdict uses the base for the current pipeline.
+An explicit `--base` takes precedence.
+
 ## Build inputs
 
 Set suite arguments and job variables in the lane table.
 Set nextest profiles in `.config/nextest.toml`.
 The harness reads these settings at run time.
 The `ext.xtask.cache.extra_inputs` list specifies additional files for the xtask build key.
-A change to a build input can cause a cache miss.
+The cache excludes package directories named `tests/fixtures`.
+Keep compiler inputs outside these directories or add them to `extra_inputs`.
+The image recipe controls the image build.
 A change to a shared CI file can also select more jobs.
 Check job selection, build time and test time separately.

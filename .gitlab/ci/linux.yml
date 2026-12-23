@@ -413,11 +413,15 @@ linux:test-simulated-clock:
     - &run-clock-suite |
       base=""
       case "${KITHARA_PIPELINE_KIND:-}" in
-        merge-request) base="${KITHARA_MERGE_REQUEST_BASE_SHA:-}" ;;
+        merge-request) base="${KITHARA_MERGE_REQUEST_BASE_SHA:-${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}}" ;;
         quarantine) base="${KITHARA_QUARANTINE_BASE_SHA:-}" ;;
       esac
-      if [ -z "$narrow" ] && [ -z "${KITHARA_PLAN_GENERATION:-}" ] && [ -n "$base" ]; then
+      if [ -z "$narrow" ] && [ -z "${KITHARA_PLAN_GENERATION:-}" ] && [ -n "$base" ] && [ -z "${KITHARA_ONLY:-}${KITHARA_QUARANTINE_JOBS:-}" ]; then
         narrow="$(just ci lanes --role gate --kind "$KITHARA_PIPELINE_KIND" --fleet gitlab --print-narrow "$lane" --base "$base")"
+        if [ "$narrow" = "skip-unaffected" ]; then
+          echo "No test inputs changed for $lane."
+          exit 0
+        fi
       fi
       if [ -n "$narrow" ]; then
         just ci lane "$lane" --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow"
