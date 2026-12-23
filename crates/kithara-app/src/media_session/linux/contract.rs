@@ -1,4 +1,7 @@
-use ::kithara::{host::DeckId, platform::tokio::sync::mpsc};
+use ::kithara::{
+    host::DeckId,
+    platform::{thread, time::Duration, tokio::sync::mpsc},
+};
 
 use super::*;
 use crate::media_session::bridge::MediaMetadata;
@@ -179,13 +182,29 @@ fn deck_only_change_emits_metadata_change() {
 }
 
 #[kithara::test]
-fn playing_position_stays_at_published_consumer_timestamp() {
+fn playing_position_stays_published_after_elapsed_playing_time() {
     let (tx, _) = mpsc::unbounded_channel();
     let mut player = MprisPlayer::new(tx);
     player.replace(state(PlaybackStatus::Playing, 2.0), None);
     assert_eq!(player.position(), 2_000_000);
+    thread::sleep(Duration::from_millis(60));
+    assert_eq!(player.position(), 2_000_000);
     player.replace(state(PlaybackStatus::Playing, 2.0), None);
     assert_eq!(player.position(), 2_000_000);
+}
+
+#[kithara::test(timeout(Long))]
+fn late_publish_without_seek_or_track_change_keeps_seeked_flag_clear() {
+    let (tx, _) = mpsc::unbounded_channel();
+    let mut player = MprisPlayer::new(tx);
+    player.replace(state(PlaybackStatus::Playing, 2.0), None);
+    thread::sleep(Duration::from_millis(1_600));
+    let changes = player.replace(state(PlaybackStatus::Playing, 4.0), None);
+    assert!(!changes.4);
+    let mut sought = state(PlaybackStatus::Playing, 4.0);
+    sought.seek_seq = 1;
+    let changes = player.replace(sought, None);
+    assert!(changes.4);
 }
 
 #[kithara::test]

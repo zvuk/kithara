@@ -80,13 +80,13 @@ pub(super) type AppResult<T = ()> = Result<T, AppError>;
 
 fn spawn_single_thread_loop(name: &str, job: LoopJob) -> kithara::platform::thread::JoinHandle<()> {
     kithara::platform::thread::spawn_named(name, move || {
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-        else {
-            return;
-        };
-        runtime.block_on(job());
+        {
+            Ok(runtime) => runtime.block_on(job(Ok(()))),
+            Err(error) => drop(job(Err(error))),
+        }
     })
 }
 

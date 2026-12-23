@@ -24,8 +24,12 @@ use crate::{
     pools::AppHost,
 };
 
-pub type LoopJob =
-    Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
+pub type LoopJob = Box<
+    dyn FnOnce(
+            std::io::Result<()>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send,
+>;
 pub type LoopSpawner = fn(&str, LoopJob) -> kithara::platform::thread::JoinHandle<()>;
 
 /// Which host draws the studio.

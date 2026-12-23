@@ -73,7 +73,18 @@ impl LinuxMprisAdapter {
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), MediaAdapterError>>();
         let thread = spawner(
             "kithara-mpris",
-            Box::new(move || Box::pin(serve_mpris(remote, cancel, command_rx, ready_tx))),
+            Box::new(move |started| {
+                let ready_tx = match started {
+                    Ok(()) => ready_tx,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(backend_err(error)));
+                        return Box::pin(std::future::ready(()))
+                            as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+                    }
+                };
+                Box::pin(serve_mpris(remote, cancel, command_rx, ready_tx))
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+            }),
         );
         match ready_rx.await {
             Ok(Ok(())) => Ok(Self {

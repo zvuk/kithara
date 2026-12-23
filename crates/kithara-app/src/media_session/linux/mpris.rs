@@ -113,7 +113,6 @@ impl MprisPlayer {
         state: ProjectedMediaState,
         art_url: Option<String>,
     ) -> (bool, bool, bool, bool, bool) {
-        const POSITION_JUMP_US: u64 = 1_500_000;
         let next_status = match state.status {
             PlaybackStatus::Playing => "Playing",
             PlaybackStatus::Paused | PlaybackStatus::Waiting => "Paused",
@@ -129,7 +128,6 @@ impl MprisPlayer {
             self.rate
         };
         let next_position = secs_to_us(state.position_secs);
-        let expected_us = self.current_position_us();
         let next_track = state.track_key.map_or_else(
             || Self::NO_TRACK.to_owned(),
             |(deck_tag, queue_rev, idx)| format_track_id(deck_tag, queue_rev, idx),
@@ -146,9 +144,7 @@ impl MprisPlayer {
                 || self.art_url != art_url,
             (self.rate - next_rate).abs() > f64::EPSILON,
             self.track_key.is_some() != next_has_track,
-            self.seek_seq != state.seek_seq
-                || self.track_id != next_track
-                || next_position.abs_diff(expected_us) > POSITION_JUMP_US,
+            self.seek_seq != state.seek_seq || self.track_id != next_track,
         );
         self.playback_status = next_status;
         self.rate = next_rate;
@@ -251,6 +247,9 @@ impl MprisPlayer {
     }
 
     fn seek(&self, offset_us: i64) -> fdo::Result<()> {
+        if self.track_key.is_none() {
+            return Ok(());
+        }
         self.dispatch(MediaRemoteEvent::Seek {
             anchor: None,
             seconds: us_to_secs(offset_us),

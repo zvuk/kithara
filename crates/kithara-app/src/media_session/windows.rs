@@ -29,6 +29,7 @@ pub(crate) trait SmtcBackend {
 pub(crate) fn publish_smtc<B: SmtcBackend>(
     backend: &mut B,
     state: &ProjectedMediaState,
+    quiet: bool,
 ) -> Result<bool, MediaAdapterError> {
     backend.set_metadata(state)?;
     if let Some(artwork) = &state.metadata.artwork {
@@ -38,18 +39,25 @@ pub(crate) fn publish_smtc<B: SmtcBackend>(
             transcode_webp_to_png(artwork)
         };
         match png {
-            Ok(png) => {
-                let thumbnail = backend.set_thumbnail_png(&png);
-                let committed = backend.update();
-                match thumbnail.and(committed) {
+            Ok(png) => match backend.set_thumbnail_png(&png) {
+                Ok(()) => match backend.update() {
                     Ok(()) => return Ok(true),
                     Err(error) => {
+                        if !quiet {
+                            warn!(%error, "Windows SMTC artwork rejected; publishing without cover");
+                        }
+                    }
+                },
+                Err(error) => {
+                    if !quiet {
                         warn!(%error, "Windows SMTC artwork rejected; publishing without cover");
                     }
                 }
-            }
+            },
             Err(error) => {
-                warn!(%error, "Windows SMTC artwork transcode failed; publishing without cover");
+                if !quiet {
+                    warn!(%error, "Windows SMTC artwork transcode failed; publishing without cover");
+                }
             }
         }
     }
@@ -62,6 +70,7 @@ pub(crate) fn publish_smtc_session<B: SmtcBackend>(
     backend: &mut B,
     published_track_key: &Mutex<Option<TrackKey>>,
     last_artwork_digest: &mut Option<u64>,
+    warned_artwork_digest: &mut Option<u64>,
     state: &ProjectedMediaState,
 ) -> Result<(), MediaAdapterError> {
     let reuse_artwork = state.metadata.artwork.is_some()
@@ -70,14 +79,21 @@ pub(crate) fn publish_smtc_session<B: SmtcBackend>(
     if reuse_artwork {
         backend.set_metadata(state)?;
         backend.update()?;
-    } else if publish_smtc(backend, state)? {
-        *last_artwork_digest = state
-            .metadata
-            .artwork
-            .as_ref()
-            .and(state.metadata.artwork_digest);
     } else {
-        *last_artwork_digest = None;
+        let quiet = state.metadata.artwork_digest.is_some()
+            && state.metadata.artwork_digest == *warned_artwork_digest;
+        if publish_smtc(backend, state, quiet)? {
+            *last_artwork_digest = state
+                .metadata
+                .artwork
+                .as_ref()
+                .and(state.metadata.artwork_digest);
+        } else {
+            *last_artwork_digest = None;
+            if !quiet && state.metadata.artwork.is_some() {
+                *warned_artwork_digest = state.metadata.artwork_digest;
+            }
+        }
     }
     *published_track_key.lock() = state.track_key;
     Ok(())
@@ -128,6 +144,7 @@ mod smtc {
         player: MediaPlayer,
         button_token: Option<i64>,
         last_artwork_digest: Option<u64>,
+        warned_artwork_digest: Option<u64>,
         seek_token: Option<i64>,
         thumbnail_stream: Option<InMemoryRandomAccessStream>,
         controls: SystemMediaTransportControls,
@@ -201,6 +218,7 @@ mod smtc {
                 player,
                 button_token: Some(button_token),
                 last_artwork_digest: None,
+                warned_artwork_digest: None,
                 seek_token: Some(seek_token),
                 thumbnail_stream: None,
                 controls,
@@ -285,15 +303,23 @@ mod smtc {
         fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
             let published_track_key = Arc::clone(&self.published_track_key);
             let mut last_artwork_digest = self.last_artwork_digest;
-            let result =
-                publish_smtc_session(self, &published_track_key, &mut last_artwork_digest, state);
+            let mut warned_artwork_digest = self.warned_artwork_digest;
+            let result = publish_smtc_session(
+                self,
+                &published_track_key,
+                &mut last_artwork_digest,
+                &mut warned_artwork_digest,
+                state,
+            );
             self.last_artwork_digest = last_artwork_digest;
+            self.warned_artwork_digest = warned_artwork_digest;
             result
         }
 
         fn shutdown(&mut self) -> Option<JoinHandle<()>> {
             *self.published_track_key.lock() = None;
             self.last_artwork_digest = None;
+            self.warned_artwork_digest = None;
             let _ = self
                 .button_token
                 .take()
@@ -428,6 +454,7 @@ mod tests {
     fn failed_smtc_publish_keeps_previous_track_anchor() {
         let published_track_key = Mutex::new(None);
         let mut last_artwork_digest = None;
+        let mut warned_artwork_digest = None;
         let mut backend = MockSmtcBackend {
             fail_metadata: false,
             fail_update: false,
@@ -437,6 +464,7 @@ mod tests {
             &mut backend,
             &published_track_key,
             &mut last_artwork_digest,
+            &mut warned_artwork_digest,
             &first,
         )
         .expect("first publish");
@@ -448,6 +476,7 @@ mod tests {
             &mut backend,
             &published_track_key,
             &mut last_artwork_digest,
+            &mut warned_artwork_digest,
             &second,
         )
         .expect_err("failed publish");
@@ -458,6 +487,7 @@ mod tests {
     fn failed_smtc_artwork_reuse_keeps_previous_track_anchor() {
         let published_track_key = Mutex::new(None);
         let mut last_artwork_digest = None;
+        let mut warned_artwork_digest = None;
         let mut backend = MockSmtcBackend {
             fail_metadata: false,
             fail_update: false,
@@ -467,6 +497,7 @@ mod tests {
             &mut backend,
             &published_track_key,
             &mut last_artwork_digest,
+            &mut warned_artwork_digest,
             &first,
         )
         .expect("first publish");
@@ -478,6 +509,7 @@ mod tests {
             &mut backend,
             &published_track_key,
             &mut last_artwork_digest,
+            &mut warned_artwork_digest,
             &second,
         )
         .expect_err("failed reuse publish");

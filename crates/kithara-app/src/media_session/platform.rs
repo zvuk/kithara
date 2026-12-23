@@ -2,7 +2,6 @@ use kithara::platform::{
     CancelToken,
     sync::Arc,
     tokio::{
-        runtime::Handle,
         sync::{
             mpsc::{self, UnboundedSender},
             watch,
@@ -40,7 +39,6 @@ mod backend {
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
         _cancel: CancelToken,
-        _runtime: Handle,
         _spawner: LoopSpawner,
     ) -> Box<dyn MediaSessionAdapter> {
         Box::new(super::super::macos::MacOsMediaAdapter::new(remote_tx))
@@ -56,7 +54,6 @@ mod backend {
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
         cancel: CancelToken,
-        _runtime: Handle,
         spawner: LoopSpawner,
     ) -> Box<dyn MediaSessionAdapter> {
         match super::super::linux::LinuxMprisAdapter::new(remote_tx, cancel, spawner).await {
@@ -78,7 +75,6 @@ mod backend {
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
         _cancel: CancelToken,
-        _runtime: Handle,
         _spawner: LoopSpawner,
     ) -> Box<dyn MediaSessionAdapter> {
         match super::super::windows::WindowsSmtcAdapter::new(remote_tx) {
@@ -98,7 +94,6 @@ mod backend {
     pub(super) async fn make_adapter(
         _remote_tx: UnboundedSender<MediaRemoteEvent>,
         _cancel: CancelToken,
-        _runtime: Handle,
         _spawner: LoopSpawner,
     ) -> Box<dyn MediaSessionAdapter> {
         Box::new(NoopAdapter)
@@ -111,12 +106,11 @@ pub(crate) fn spawn(
     commands: UnboundedSender<Envelope>,
     ui_wake: UiWake,
     cancel: CancelToken,
-    runtime: Handle,
     spawner: LoopSpawner,
 ) -> JoinHandle<()> {
     task::spawn(async move {
         let (remote_tx, remote_rx) = mpsc::unbounded_channel();
-        let adapter = backend::make_adapter(remote_tx, cancel.child(), runtime, spawner).await;
+        let adapter = backend::make_adapter(remote_tx, cancel.child(), spawner).await;
         MediaSessionBridge::builder()
             .adapter(adapter)
             .snapshots(snapshots)

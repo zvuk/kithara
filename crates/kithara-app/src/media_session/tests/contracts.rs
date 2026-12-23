@@ -434,19 +434,19 @@ fn windows_webp_transcodes_to_png_and_retries_without_cover_on_failure() {
     let without_art = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
 
     let mut healthy = MockSmtcBackend::with_fail(SmtcFail::None);
-    assert_eq!(publish_smtc(&mut healthy, &with_art), Ok(true));
+    assert_eq!(publish_smtc(&mut healthy, &with_art, false), Ok(true));
     assert_eq!(healthy.counts(), (1, 0, 1));
 
     let mut thumbnail = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
-    assert_eq!(publish_smtc(&mut thumbnail, &with_art), Ok(false));
-    assert_eq!(thumbnail.counts(), (1, 1, 2));
+    assert_eq!(publish_smtc(&mut thumbnail, &with_art, false), Ok(false));
+    assert_eq!(thumbnail.counts(), (1, 1, 1));
 
     let mut update = MockSmtcBackend::with_fail(SmtcFail::Update);
-    assert_eq!(publish_smtc(&mut update, &with_art), Ok(false));
+    assert_eq!(publish_smtc(&mut update, &with_art, false), Ok(false));
     assert_eq!(update.counts(), (1, 1, 2));
 
     let mut none = MockSmtcBackend::with_fail(SmtcFail::None);
-    assert_eq!(publish_smtc(&mut none, &without_art), Ok(false));
+    assert_eq!(publish_smtc(&mut none, &without_art, false), Ok(false));
     assert_eq!(none.counts(), (0, 1, 1));
 }
 
@@ -463,15 +463,17 @@ fn windows_cover_retries_after_failed_publish_with_same_digest() {
 
     let published_track_key = Mutex::new(None);
     let mut last_artwork_digest = None;
+    let mut warned_artwork_digest = None;
     let mut backend = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
     publish_smtc_session(
         &mut backend,
         &published_track_key,
         &mut last_artwork_digest,
+        &mut warned_artwork_digest,
         &state,
     )
     .expect("coverless publish");
-    assert_eq!(backend.counts(), (1, 1, 2));
+    assert_eq!(backend.counts(), (1, 1, 1));
     assert_eq!(last_artwork_digest, None);
 
     backend.fail = SmtcFail::None;
@@ -479,11 +481,55 @@ fn windows_cover_retries_after_failed_publish_with_same_digest() {
         &mut backend,
         &published_track_key,
         &mut last_artwork_digest,
+        &mut warned_artwork_digest,
         &state,
     )
     .expect("cover retry");
-    assert_eq!(backend.counts(), (2, 1, 3));
+    assert_eq!(backend.counts(), (2, 1, 2));
     assert_eq!(last_artwork_digest, Some(7));
+}
+
+#[kithara::test]
+fn windows_failed_cover_warns_once_per_artwork_digest() {
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])));
+    let mut webp = Vec::new();
+    img.write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
+        .expect("webp");
+    let deck_id = DeckId::allocate().expect("deck id");
+    let mut state = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
+    state.metadata.artwork = Some(Arc::new(webp));
+    state.metadata.artwork_digest = Some(7);
+
+    let published_track_key = Mutex::new(None);
+    let mut last_artwork_digest = None;
+    let mut warned_artwork_digest = None;
+    let mut backend = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
+    publish_smtc_session(
+        &mut backend,
+        &published_track_key,
+        &mut last_artwork_digest,
+        &mut warned_artwork_digest,
+        &state,
+    )
+    .expect("first coverless publish");
+    assert_eq!(warned_artwork_digest, Some(7));
+    assert_eq!(last_artwork_digest, None);
+    assert!(
+        state.metadata.artwork_digest.is_some()
+            && state.metadata.artwork_digest == warned_artwork_digest
+    );
+
+    publish_smtc_session(
+        &mut backend,
+        &published_track_key,
+        &mut last_artwork_digest,
+        &mut warned_artwork_digest,
+        &state,
+    )
+    .expect("second coverless publish");
+    assert_eq!(warned_artwork_digest, Some(7));
+    assert_eq!(last_artwork_digest, None);
+    assert_eq!(backend.counts(), (2, 2, 2));
 }
 
 #[kithara::test]
