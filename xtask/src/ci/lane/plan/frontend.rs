@@ -197,7 +197,7 @@ pub(super) fn project(
     priority: bool,
 ) -> Result<Value> {
     ensure!(
-        role.is_none_or(|role| crate::consts::LANE_ROLES.contains(&role)),
+        role.is_none_or(|role| consts::LANE_ROLES.contains(&role)),
         "unknown native lane role"
     );
     let prefix = match provider {
