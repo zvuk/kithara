@@ -657,7 +657,6 @@ fn file_drm_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
     }
 }
 
-
 fn variant_equal(actual: &FfiVariant, expected: &FfiVariant) {
     assert_eq!(actual.name, expected.name);
     assert_eq!(actual.index, expected.index);

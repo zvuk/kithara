@@ -2,7 +2,7 @@
 
 use std::sync::Once;
 
-use js_sys::{Array, Function, Object, Reflect, Uint8Array};
+use js_sys::{Array, Function, Reflect, Uint8Array};
 use kithara::{
     events::TrackId,
     platform::{
@@ -399,8 +399,8 @@ async fn surface_settings_follow_owner_publication_and_report_refusal() {
     assert_eq!(player.snapshot().duration, None);
 }
 
-/// Requires the browser main thread and real clock (`flash=off`): `QueueBridge`,
-/// DOM click dispatch, and live `WebAudio` cannot run in a dedicated worker.
+/// This test needs the browser main thread and a real clock (`flash=off`).
+/// `QueueBridge`, DOM click dispatch, and live `WebAudio` cannot run in a dedicated worker.
 #[wasm_bindgen_test]
 async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
     assert!(thread::is_main_thread());
@@ -813,7 +813,6 @@ fn track_failure_preserves_kind_offset_and_epoch() {
     }
 }
 
-
 #[wasm_bindgen_test]
 fn every_player_event_round_trips() {
     let mut cases = player_cases::player_transport_event_cases();
@@ -893,7 +892,7 @@ fn assert_source_failure_round_trip(failure: &FfiSourceFailure) {
     ));
 }
 
-/// The failure a decoded player failure event carries.
+/// Returns the failure from a decoded player failure event.
 fn decoded_failure(encoded: &JsValue) -> Option<FfiSourceFailure> {
     match decode::decode(encoded) {
         Some(FfiPlayerEvent::ItemDidFail { failure, .. })
