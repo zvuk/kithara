@@ -55,7 +55,7 @@ impl MacOsMediaAdapter {
             published_track_key: Arc::new(Mutex::new(None)),
             cached_artwork: None,
             last_artwork_digest: None,
-            targets: Vec::with_capacity(6),
+            targets: Vec::with_capacity(7),
         };
         adapter.register_commands(remote);
         adapter
@@ -80,6 +80,7 @@ impl MacOsMediaAdapter {
             let pairs = [
                 (center.playCommand(), DeckCmd::Play),
                 (center.pauseCommand(), DeckCmd::Pause),
+                (center.stopCommand(), DeckCmd::Stop),
                 (center.togglePlayPauseCommand(), DeckCmd::TogglePlay),
                 (center.nextTrackCommand(), DeckCmd::Next),
                 (center.previousTrackCommand(), DeckCmd::Prev),

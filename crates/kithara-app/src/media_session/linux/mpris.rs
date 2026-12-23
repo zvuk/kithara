@@ -326,4 +326,5 @@ fn us_to_secs(us: i64) -> f64 {
 }
 
 #[cfg(test)]
+#[path = "contract.rs"]
 mod tests;

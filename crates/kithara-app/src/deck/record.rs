@@ -376,10 +376,10 @@ impl DeckRecord {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "record/media.rs"]
+#[path = "media.rs"]
 mod media_seq;
 #[cfg(target_arch = "wasm32")]
-#[path = "record/web.rs"]
+#[path = "web.rs"]
 mod media_seq;
 
 pub(super) struct EqModeChange {

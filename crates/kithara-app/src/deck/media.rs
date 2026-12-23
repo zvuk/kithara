@@ -27,7 +27,6 @@ pub(super) fn clear_stop(seq: &mut MediaSeq) {
 }
 
 pub(super) fn bump_queue_rev(seq: &mut MediaSeq) {
-    clear_stop(seq);
     seq.queue_rev = seq.queue_rev.wrapping_add(1);
 }
 

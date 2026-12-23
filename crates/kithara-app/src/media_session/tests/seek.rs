@@ -229,7 +229,7 @@ async fn paused_small_seek_publishes_accepted_position_with_its_sequence(tone_mp
 
 #[::kithara::test(native, tokio)]
 async fn stop_resets_position_and_publishes_stopped_until_play(tone_mp3: String) {
-    let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+    let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::playback()))
         .await
         .expect("rig");
     rig.call(move |rig| {
@@ -239,9 +239,10 @@ async fn stop_resets_position_and_publishes_stopped_until_play(tone_mp3: String)
             Rig::DEADLINE,
             |_| {},
             |rig| {
-                rig.queues[0]
-                    .duration_seconds()
-                    .is_some_and(|duration| duration > 1.0)
+                !rig.snapshots.load().decks[0].tracks.is_empty()
+                    && rig.queues[0]
+                        .duration_seconds()
+                        .is_some_and(|duration| duration > 1.0)
             },
         );
         let deck = rig.deck("a");

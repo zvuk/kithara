@@ -225,7 +225,7 @@ async fn apply_publish(
 mod tests {
     use std::fs;
 
-    use kithara::{host::DeckId, platform::sync::Arc};
+    use ::kithara::{host::DeckId, platform::sync::Arc};
     use kithara_test_utils::kithara;
 
     use super::{BusCmd, LinuxMprisAdapter, ProjectedMediaState, UnboundedReceiver, tokio_mpsc};

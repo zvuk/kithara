@@ -109,6 +109,8 @@ fn state_at(
 
 #[cfg(feature = "mock")]
 mod seek;
+#[cfg(feature = "mock")]
+mod stop;
 
 #[kithara::test]
 fn should_publish_ignores_smooth_playback_and_fires_on_diffs_or_seeks() {

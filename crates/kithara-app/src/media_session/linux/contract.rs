@@ -1,4 +1,4 @@
-use kithara::{host::DeckId, platform::tokio::sync::mpsc};
+use ::kithara::{host::DeckId, platform::tokio::sync::mpsc};
 
 use super::*;
 use crate::media_session::bridge::MediaMetadata;

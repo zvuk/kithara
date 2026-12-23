@@ -140,6 +140,7 @@ mod smtc {
             controls.SetIsEnabled(true).map_err(win_err)?;
             controls.SetIsPlayEnabled(true).map_err(win_err)?;
             controls.SetIsPauseEnabled(true).map_err(win_err)?;
+            controls.SetIsStopEnabled(true).map_err(win_err)?;
             controls.SetIsNextEnabled(true).map_err(win_err)?;
             controls.SetIsPreviousEnabled(true).map_err(win_err)?;
 
@@ -152,6 +153,7 @@ mod smtc {
                         let event = match button {
                             SmtcBtn::Play => Some(MediaRemoteEvent::Deck(DeckCmd::Play)),
                             SmtcBtn::Pause => Some(MediaRemoteEvent::Deck(DeckCmd::Pause)),
+                            SmtcBtn::Stop => Some(MediaRemoteEvent::Deck(DeckCmd::Stop)),
                             SmtcBtn::Next => Some(MediaRemoteEvent::Deck(DeckCmd::Next)),
                             SmtcBtn::Previous => Some(MediaRemoteEvent::Deck(DeckCmd::Prev)),
                             _ => None,
@@ -357,7 +359,7 @@ pub(crate) use smtc::WindowsSmtcAdapter;
 
 #[cfg(test)]
 mod tests {
-    use kithara::{host::DeckId, platform::sync::Arc};
+    use ::kithara::{host::DeckId, platform::sync::Arc};
     use kithara_test_utils::kithara;
 
     use super::{
