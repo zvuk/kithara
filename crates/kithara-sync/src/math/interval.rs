@@ -205,7 +205,10 @@ fn coalesce_lattice(intervals: &mut Vec<Interval>, scale: f64, beat_frames: f64)
     let follows = |at: f64, ordinal: f64| {
         let expected = beat_frames.mul_add(ordinal - beat, frame);
         let tolerance = scale * 1e-9 + 8.0 * f64::EPSILON * expected.abs().max(at.abs());
-        (at - expected).abs() <= tolerance
+        expected.is_finite()
+            && tolerance.is_finite()
+            && (at - expected).abs().is_finite()
+            && (at - expected).abs() <= tolerance
     };
     if intervals.windows(2).any(|pair| {
         pair[0].frames.end() != pair[1].frames.start()

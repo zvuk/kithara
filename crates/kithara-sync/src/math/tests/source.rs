@@ -501,3 +501,31 @@ fn steady_lattice_clock_rounding_has_one_source_interval() {
     assert!(changed.intervals.len() > 1, "real drift keeps its geometry");
     assert!(changed.interval_at(0.0).expect("piecewise law").1.is_some());
 }
+
+#[kithara::test]
+fn overflowed_stated_lattice_keeps_piecewise_source_geometry() {
+    // Fixture: rate 48 kHz, stated BPM 1e-300, three markers.
+    // Later lattice frames overflow, so the source keeps both measured slopes.
+    let beats = vec![
+        TrackBeat {
+            at: 0.0,
+            ordinal: 0,
+        },
+        TrackBeat {
+            at: 1e-280,
+            ordinal: 1_000_000_000,
+        },
+        TrackBeat {
+            at: 2e-280,
+            ordinal: 1 << 62,
+        },
+    ];
+    let grid =
+        TrackGrid::new(beats, Vec::new(), None, 1e-300, None).expect("overflow lattice grid");
+    let source = SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+        .expect("piecewise source geometry");
+    assert!(
+        source.intervals.len() > 1,
+        "overflowed lattice frames keep distinct measured tempos"
+    );
+}
