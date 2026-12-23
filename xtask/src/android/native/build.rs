@@ -581,6 +581,11 @@ fn configure(
         );
     }
     let mut environment: BTreeMap<String, String> = serde_json::from_slice(&output.stdout)?;
+    for name in ["CFLAGS", "CXXFLAGS"] {
+        if let Some(flags) = environment.remove(name) {
+            environment.insert(format!("{name}_{target}"), flags);
+        }
+    }
     // Native build scripts read the NDK out of the environment.
     environment.insert("ANDROID_NDK_HOME".into(), ndk.display().to_string());
     let target_key = target.replace('-', "_").to_ascii_uppercase();
