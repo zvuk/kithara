@@ -280,43 +280,87 @@ pub(super) fn parameter_domains() -> [FxParamDescriptor; consts::GRAPHIC_EQ_BAND
     array::from_fn(|_| gain.clone())
 }
 
-/// Whether the filter keeps each design of `band` at `rate` across the gain
-/// range after it rounds the coefficients to `f32`. The stability margins
-/// of these designs are smallest at one of the two range ends. Each end must
-/// keep more than [`consts::BIQUAD_ROUNDING_MARGIN`] from the stability edge
-/// and must keep its DC and Nyquist gain when it rounds.
+/// Whether the band stays stable and keeps its DC and Nyquist gain over
+/// the gain range after its coefficients round to `f32`.
 fn representable(band: &EqBandConfig, rate: NonZeroU32) -> bool {
     let range = consts::GRAPHIC_EQ_RANGE_DB;
-    [-range, range].into_iter().all(|gain| {
-        shape(band, gain, rate).is_some_and(|design| {
-            let Coefficients { a1, a2, .. } = design;
-            let margin = (1.0 - a2.abs()).min(1.0 + a2 - a1.abs());
-            margin > consts::BIQUAD_ROUNDING_MARGIN && keeps_gain(design)
-        })
-    })
+    let [Some(low), Some(high)] = [-range, range].map(|gain| shape(band, gain, rate)) else {
+        return false;
+    };
+    let stable = [low, high].into_iter().all(|design| {
+        let Coefficients { a1, a2, .. } = design;
+        let margin = (1.0 - a2.abs()).min(1.0 + a2 - a1.abs());
+        margin > consts::BIQUAD_ROUNDING_MARGIN
+    });
+    stable && keeps_gain(band.kind(), [low, high])
 }
 
-/// Whether `design` keeps its DC and Nyquist gain when its coefficients round
-/// to `f32`. Rounding moves the sums of the coefficients that set these gains,
-/// so a design whose sums cancel loses the gain it states.
-fn keeps_gain(design: Coefficients<f64>) -> bool {
-    let Coefficients { a1, a2, b0, b1, b2 } = design;
-    let narrow = |value: f64| {
-        let value: f32 = value.as_();
-        f64::from(value)
-    };
-    let dc = |b0: f64, b1: f64, b2: f64, a1: f64, a2: f64| (b0 + b1 + b2) / (1.0 + a1 + a2);
-    let nyquist = |b0: f64, b1: f64, b2: f64, a1: f64, a2: f64| (b0 - b1 + b2) / (1.0 - a1 + a2);
-    let within = |wide: f64, narrow: f64| {
-        (narrow - wide).abs() <= wide.abs() * consts::BIQUAD_RESPONSE_MARGIN
-    };
-    within(
-        dc(b0, b1, b2, a1, a2),
-        dc(narrow(b0), narrow(b1), narrow(b2), narrow(a1), narrow(a2)),
-    ) && within(
-        nyquist(b0, b1, b2, a1, a2),
-        nyquist(narrow(b0), narrow(b1), narrow(b2), narrow(a1), narrow(a2)),
-    )
+/// Bounds rounding error for the continuous gain range from its two ends.
+/// The DC and Nyquist numerator and denominator sums of the cookbook shelves
+/// and peaks are monotone in gain, as is half the difference of `b0` and `b2`.
+/// These five ranges bound each coefficient, even when that coefficient has
+/// an interior extreme. Their largest half-ULPs bound the sum errors.
+/// Peaks have equal `a1` and `b1`, so those rounding errors cancel.
+fn keeps_gain(kind: FilterKind, ends: [Coefficients<f64>; 2]) -> bool {
+    let [low, high] = ends.map(|design| {
+        let Coefficients { a1, a2, b0, b1, b2 } = design;
+        [
+            1.0 + a1 + a2,
+            1.0 - a1 + a2,
+            b0 + b1 + b2,
+            b0 - b1 + b2,
+            (b0 - b2) * 0.5,
+        ]
+    });
+    // Cover `f64` arithmetic in the endpoint sums and interval bounds.
+    let slack = 64.0 * f64::EPSILON;
+    let ranges: [[f64; 2]; 5] =
+        array::from_fn(|i| [low[i].min(high[i]) - slack, low[i].max(high[i]) + slack]);
+    let [
+        [dc_min, dc_max],
+        [ny_min, ny_max],
+        [num_dc_min, num_dc_max],
+        [num_ny_min, num_ny_max],
+        [spread_min, spread_max],
+    ] = ranges;
+    let magnitude = |low: f64, high: f64| low.abs().max(high.abs());
+    let limits = [
+        magnitude((dc_min - ny_max) * 0.5, (dc_max - ny_min) * 0.5),
+        magnitude((dc_min + ny_min) * 0.5 - 1.0, (dc_max + ny_max) * 0.5 - 1.0),
+        (num_dc_max + num_ny_max) * 0.25 + spread_max,
+        magnitude(
+            (num_dc_min - num_ny_max) * 0.5,
+            (num_dc_max - num_ny_min) * 0.5,
+        ),
+        magnitude(
+            (num_dc_min + num_ny_min) * 0.25 - spread_max,
+            (num_dc_max + num_ny_max) * 0.25 - spread_min,
+        ),
+    ];
+    let [a1_error, a2_error, b0_error, b1_error, b2_error] = limits.map(|limit| {
+        let limit: f32 = (limit + slack).as_();
+        0.5 * (f64::from(limit.next_up()) - f64::from(limit))
+    });
+    let denominator_error = a1_error + a2_error;
+    let numerator_error = b0_error + b1_error + b2_error;
+    [(num_dc_min, dc_min), (num_ny_min, ny_min)]
+        .into_iter()
+        .all(|(numerator, denominator)| {
+            if numerator <= 0.0 || denominator <= denominator_error {
+                return false;
+            }
+            let relative_denominator_error = denominator_error / denominator;
+            let relative_error = if kind == FilterKind::Peaking {
+                let residual_error = b0_error + b2_error + a2_error + slack;
+                let design_error = slack / denominator;
+                (residual_error / (denominator - denominator_error) + design_error)
+                    / (1.0 - design_error)
+            } else {
+                (numerator_error / numerator + relative_denominator_error)
+                    / (1.0 - relative_denominator_error)
+            };
+            relative_error <= consts::BIQUAD_RESPONSE_MARGIN
+        })
 }
 
 /// Cookbook coefficients of `band` raised by `gain` dB at `rate`, or `None`

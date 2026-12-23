@@ -23,12 +23,18 @@ const AMPLITUDE: f64 = 0.1;
 /// Parameter indices and their values in dB.
 type Curve = &'static [(usize, f64)];
 
+/// Gains in dB for a band that must bypass. +3 dB is the rounded DC
+/// failure. The other values are interior and end gains of the domain.
+const BYPASS_GAINS: [f64; 6] = [3.0, -3.0, 6.0, -6.0, 12.0, -12.0];
+
 /// Rate the EQ prepares at, rate it plays at, the curve, the tone in hertz
 /// and the dB the curve lifts that tone.
-const SHAPES: [(u32, u32, Curve, f64, f64); 14] = [
+const SHAPES: [(u32, u32, Curve, f64, f64); 16] = [
     (48_000, 48_000, &[(1, 12.0)], 31.0, 6.0),
     (48_000, 48_000, &[(2, 12.0)], 62.0, 12.0),
     (48_000, 48_000, &[(3, 12.0)], 125.0, 12.0),
+    (192_000, 192_000, &[(2, 12.0)], 62.0, 12.0),
+    (384_000, 384_000, &[(3, 12.0)], 125.0, 12.0),
     (48_000, 48_000, &[(4, 12.0)], 250.0, 12.0),
     (48_000, 48_000, &[(5, 12.0)], 500.0, 12.0),
     (48_000, 48_000, &[(6, 12.0)], 1_000.0, 12.0),
@@ -272,6 +278,101 @@ fn graphic_eq_passes_the_lowest_band_unchanged_at_192_khz() {
             "a level at {rate} from {value} dB: {gained} dB"
         );
     }
+}
+
+/// At 352800 Hz the 62 Hz band cannot hold every gain after its
+/// coefficients round to `f32`. At +3 dB the rounded design keeps 0.95 of
+/// the DC gain it states. The band passes a 62 Hz tone and a steady level
+/// unchanged at every gain, also after a rate change and during a live
+/// glide.
+#[kithara::test]
+fn graphic_eq_passes_the_62_hz_band_unchanged_at_352800_hz() {
+    let played = NonZeroU32::new(352_800).expect("a nonzero rate");
+    let settle = frames(played, 0.1);
+    let rms = |plane: &[f32]| {
+        let power: f32 = plane.iter().map(|s| s * s).sum();
+        (power / plane.len().to_f32().expect("frames")).sqrt()
+    };
+    let assert_bypass = |eq: &mut dyn DeckEffect, value: f64| {
+        let level = vec![AMPLITUDE.to_f32().expect("bounded"); settle + frames(played, 0.2)];
+        let [steady, _] = render(eq, [&level, &level]);
+        let gained = db(rms(&steady[settle..]) / AMPLITUDE.to_f32().expect("bounded"));
+        assert!(
+            gained.abs() <= 0.25,
+            "a level at {played} from {value} dB: {gained} dB"
+        );
+        let input = tone(62.0, played, settle + frames(played, 0.2));
+        let silence = vec![0.0; input.len()];
+        let [left, _] = render(eq, [&input, &silence]);
+        let lifted = db(rms(&left[settle..]) / rms(&input[settle..]));
+        assert!(
+            lifted.abs() <= 0.3,
+            "62 Hz at {played} from {value} dB: {lifted} dB"
+        );
+    };
+    for prepared in [played, RATE] {
+        for value in BYPASS_GAINS {
+            let mut eq = GraphicEqConfig::default()
+                .prepare(prepared, MAX_RATE, &pools())
+                .expect("prepared");
+            set(&mut *eq, &[(2, value)]);
+            eq.update_sample_rate(played);
+            assert_bypass(&mut *eq, value);
+        }
+    }
+
+    for value in [3.0, -3.0] {
+        let mut eq = GraphicEqConfig::default()
+            .prepare(played, MAX_RATE, &pools())
+            .expect("prepared");
+        let steady = vec![AMPLITUDE.to_f32().expect("bounded"); settle + frames(played, 0.2)];
+        let [before, _] = render(&mut *eq, [&steady[..settle], &steady[..settle]]);
+        set(&mut *eq, &[(2, value)]);
+        let [after, _] = render(&mut *eq, [&steady[settle..], &steady[settle..]]);
+        let output = [before, after].concat();
+        let step = output
+            .windows(2)
+            .fold(0.0_f32, |step, pair| step.max((pair[1] - pair[0]).abs()));
+        let last = output.last().copied().expect("a frame");
+        let gained = db(last) - db(AMPLITUDE.to_f32().expect("bounded"));
+        assert!(step <= 0.005, "{played}: a sample moved by {step}");
+        assert!(
+            gained.abs() <= 0.25,
+            "a live level at {played} from {value} dB: {gained} dB"
+        );
+
+        let mut eq = GraphicEqConfig::default()
+            .prepare(played, MAX_RATE, &pools())
+            .expect("prepared");
+        let input = tone(62.0, played, settle + frames(played, 0.2));
+        let silence = vec![0.0; input.len()];
+        let _ = render(&mut *eq, [&input[..settle], &silence[..settle]]);
+        set(&mut *eq, &[(2, value)]);
+        let [left, right] = render(&mut *eq, [&input[settle..], &silence[settle..]]);
+        let tail = frames(played, 0.1);
+        let lifted = db(rms(&left[tail..]) / rms(&input[settle + tail..]));
+        assert!(
+            lifted.abs() <= 0.3,
+            "a live 62 Hz tone at {played} from {value} dB: {lifted} dB"
+        );
+        assert!(right.iter().all(|s| *s == 0.0), "62 Hz stays left");
+    }
+
+    let mut eq = GraphicEqConfig::default()
+        .prepare(played, MAX_RATE, &pools())
+        .expect("prepared");
+    set(&mut *eq, &[(2, 12.0)]);
+    eq.update_sample_rate(RATE);
+    let settle = frames(RATE, 0.1);
+    let input = tone(62.0, RATE, settle + frames(RATE, 0.2));
+    let silence = vec![0.0; input.len()];
+    let [left, right] = render(&mut *eq, [&input, &silence]);
+    let lifted = db(rms(&left[settle..]) / rms(&input[settle..]));
+    assert!(
+        (lifted - 12.0).abs() <= 0.3,
+        "62 Hz at {RATE} after {played}: {lifted} dB"
+    );
+    assert!(right.iter().all(|s| *s == 0.0), "62 Hz stays left");
 }
 
 /// A band that was raised and then returns to its flat gain keeps the design
