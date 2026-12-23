@@ -291,12 +291,12 @@ fn playback_state(deck: &DeckSnapshot, track: Option<&TrackEntry>) -> (PlaybackS
     } else {
         1.0
     };
-    if deck.playing && waiting {
+    if deck.media.stopped || (!deck.playing && deck.current_track_index.is_none()) {
+        (PlaybackStatus::Stopped, rate)
+    } else if deck.playing && waiting {
         (PlaybackStatus::Waiting, rate)
     } else if deck.playing {
         (PlaybackStatus::Playing, rate)
-    } else if deck.media.stopped || deck.current_track_index.is_none() {
-        (PlaybackStatus::Stopped, rate)
     } else {
         (PlaybackStatus::Paused, rate)
     }

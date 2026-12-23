@@ -174,6 +174,14 @@ impl DeckRecord {
         true
     }
 
+    pub(super) fn is_playing(&self) -> bool {
+        self.queue().is_playing()
+            && !media_seq::is_stopped(
+                &self.media_seq,
+                self.queue().current().map(|track| track.id),
+            )
+    }
+
     pub(super) fn play(&mut self) {
         media_seq::clear_stop(&mut self.media_seq);
         self.queue().play();

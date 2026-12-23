@@ -10,12 +10,16 @@ pub(super) struct MediaSeq {
 pub(super) fn attach(seq: &MediaSeq, snap: &mut DeckSnapshot) {
     snap.media.queue_rev = seq.queue_rev;
     snap.media.seek_seq = seq.seek_seq;
-    snap.media.stopped = !snap.playing
-        && seq.stopped_track.is_some_and(|id| {
-            snap.current_track_index
-                .and_then(|index| snap.tracks.get(index))
-                .is_some_and(|track| track.id == id)
-        });
+    snap.media.stopped = is_stopped(
+        seq,
+        snap.current_track_index
+            .and_then(|index| snap.tracks.get(index))
+            .map(|track| track.id),
+    );
+}
+
+pub(super) fn is_stopped(seq: &MediaSeq, track: Option<TrackId>) -> bool {
+    seq.stopped_track.is_some() && seq.stopped_track == track
 }
 
 pub(super) fn clear_stop(seq: &mut MediaSeq) {

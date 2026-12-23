@@ -87,12 +87,10 @@ impl DeckSet {
         };
 
         match cmd {
-            DeckCmd::TogglePlay if !record.queue().is_playing() => record.play(),
+            DeckCmd::TogglePlay if !record.is_playing() => record.play(),
             #[cfg(not(target_arch = "wasm32"))]
-            DeckCmd::Play if !record.queue().is_playing() => record.play(),
+            DeckCmd::Play => record.play(),
             DeckCmd::Pause | DeckCmd::TogglePlay => record.pause(),
-            #[cfg(not(target_arch = "wasm32"))]
-            DeckCmd::Play => {}
             #[cfg(not(target_arch = "wasm32"))]
             DeckCmd::Stop => record.stop(),
             DeckCmd::Next => record.advance(),

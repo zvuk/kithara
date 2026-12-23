@@ -320,7 +320,6 @@ mod tests {
             config.shutdown.child(),
         )
         .expect("engine starts");
-        media.start(runtime.handle());
         drop(commands);
 
         let owner = AppOwner {
@@ -338,10 +337,13 @@ mod tests {
                 .expect("finish reports");
         });
 
-        let (finished, media, owner) = returned_rx
-            .recv_timeout(Instant::now() + Duration::from_secs(2))
-            .expect("retained close must join the engine while the session holds its sender");
+        let returned = returned_rx.recv_timeout(Instant::now() + Duration::from_secs(2));
+        if returned.is_err() {
+            config.shutdown.cancel();
+        }
         closer.join().expect("finish thread exits");
+        let (finished, media, owner) = returned
+            .expect("retained close must join the engine while the session holds its sender");
         finished.expect("studio finish succeeds");
         assert!(
             !config.shutdown.is_cancelled(),

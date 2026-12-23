@@ -245,7 +245,19 @@ async fn stop_resets_position_and_publishes_stopped_until_play(tone_mp3: String)
             },
         );
         let deck = rig.deck("a");
-        for cmd in [DeckCmd::SeekBy(0.5), DeckCmd::Stop, DeckCmd::Pause] {
+        for cmd in [DeckCmd::SeekBy(0.5), DeckCmd::Play] {
+            rig.engine.apply(Envelope {
+                command: Command::Deck { deck, cmd },
+                seq: 0,
+            });
+        }
+        rig.until(
+            "track plays before Stop",
+            Rig::DEADLINE,
+            |_| {},
+            |rig| rig.queues[0].is_playing(),
+        );
+        for cmd in [DeckCmd::Stop, DeckCmd::Pause] {
             rig.engine.apply(Envelope {
                 command: Command::Deck { deck, cmd },
                 seq: 0,
@@ -263,6 +275,11 @@ async fn stop_resets_position_and_publishes_stopped_until_play(tone_mp3: String)
             },
             seq: 0,
         });
+        rig.engine.publish();
+        assert!(
+            !rig.snapshots.load().deck(deck).expect("deck").media.stopped,
+            "Play clears Stop before the pause receipt arrives"
+        );
         rig.until(
             "play resumes stopped track",
             Rig::DEADLINE,
