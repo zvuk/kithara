@@ -312,7 +312,6 @@ fn keeps_gain(kind: FilterKind, ends: [Coefficients<f64>; 2]) -> bool {
             (b0 - b2) * 0.5,
         ]
     });
-    // Cover `f64` arithmetic in the endpoint sums and interval bounds.
     let slack = 64.0 * f64::EPSILON;
     let ranges: [[f64; 2]; 5] =
         array::from_fn(|i| [low[i].min(high[i]) - slack, low[i].max(high[i]) + slack]);
