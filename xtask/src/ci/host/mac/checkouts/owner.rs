@@ -209,9 +209,15 @@ fn retire(
     Ok(())
 }
 
-/// Retain a published iOS handoff; an idle completed checkout has no age lease.
+/// How long a native or Safari producer checkout stays after the pipeline ends.
+const PREBUILT_TEST_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Retain a published iOS, native, or Safari handoff.
+///
+/// An idle completed checkout has no age lease.
 fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
     let mut pending = vec![path.to_path_buf()];
+    let mut retention = Duration::ZERO;
     while let Some(path) = pending.pop() {
         if Instant::now() >= deadline {
             bail!("checkout handoff inspection exceeded its deadline");
@@ -222,14 +228,36 @@ fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
             }
             let entry = entry?;
             if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER {
-                return Ok(consts::IOS_BUILD_RETENTION);
+                retention = retention.max(consts::IOS_BUILD_RETENTION);
+            }
+            if is_prebuilt_receipt(&entry.path()) {
+                retention = retention.max(PREBUILT_TEST_RETENTION);
             }
             if entry.file_type()?.is_dir() {
                 pending.push(entry.path());
             }
         }
     }
-    Ok(Duration::ZERO)
+    Ok(retention)
+}
+
+fn is_prebuilt_receipt(path: &Path) -> bool {
+    if path.file_name().is_none_or(|name| name != "receipt.json") {
+        return false;
+    }
+    let Some(lane_dir) = path.parent() else {
+        return false;
+    };
+    let Some(lane) = lane_dir.file_name() else {
+        return false;
+    };
+    if lane != "apple-test" && lane != "apple-test-flash-off" && lane != "apple-safari" {
+        return false;
+    }
+    lane_dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|dir| dir == ".ci-artifacts")
 }
 
 fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Control> {

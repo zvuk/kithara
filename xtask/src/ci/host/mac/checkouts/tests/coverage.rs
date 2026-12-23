@@ -189,6 +189,51 @@ fn native_target_and_runner_temporary_directories_keep_producer_binding() {
 }
 
 #[test]
+fn inspect_accepts_native_and_safari_producer_suites() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("group/kithara/2379059");
+    fs::create_dir_all(directory.join("apple-test").join("11")).unwrap();
+    fs::create_dir_all(directory.join("apple-safari").join("12")).unwrap();
+    fs::create_dir_all(directory.join("apple-test-flash-off").join("13")).unwrap();
+    let dirs = super::inspect(&directory, false).unwrap();
+    assert_eq!(dirs, std::collections::BTreeSet::from([11, 12, 13]));
+    let jobs = [
+        job(
+            11,
+            "apple:test-build",
+            "success",
+            false,
+            Some(OLD),
+            "success",
+        ),
+        job(
+            12,
+            "apple:safari-build",
+            "success",
+            false,
+            Some(OLD),
+            "success",
+        ),
+        job(
+            13,
+            "apple:test-flash-off-build",
+            "success",
+            false,
+            Some(OLD),
+            "success",
+        ),
+    ];
+    let evidence = judge(
+        pipeline("success", Some(OLD), Some(OLD)),
+        jobs.into(),
+        Vec::new(),
+        aged(Duration::from_secs(8 * 60 * 60)),
+    )
+    .unwrap();
+    assert!(super::producers_match(&evidence.jobs, &dirs, false));
+}
+
+#[test]
 fn optional_manual_jobs_do_not_block_a_quiet_failed_pipeline() {
     let qualified = judge(
         pipeline("failed", Some(OLD), Some(OLD)),
@@ -199,6 +244,50 @@ fn optional_manual_jobs_do_not_block_a_quiet_failed_pipeline() {
     .expect("optional manual jobs can remain on a terminal pipeline");
     assert_eq!(qualified.sha, SHA);
     assert!(qualified.jobs.contains_key(&PRODUCER_ID));
+}
+
+#[test]
+fn optional_safari_consumers_keep_only_the_receipt_window() {
+    let day = Duration::from_secs(24 * 60 * 60);
+    for (age, retained) in [
+        (day - Duration::from_secs(60), true),
+        (day + Duration::from_secs(60), false),
+    ] {
+        let result = qualify(
+            PROJECT,
+            PIPELINE,
+            pipeline("success", Some(OLD), Some(OLD)),
+            vec![
+                job(
+                    PRODUCER_ID,
+                    "apple:safari-build",
+                    "success",
+                    true,
+                    Some(OLD),
+                    "success",
+                ),
+                job(
+                    PRODUCER_ID + 1,
+                    "apple:safari",
+                    "manual",
+                    true,
+                    None,
+                    "success",
+                ),
+            ],
+            Vec::new(),
+            aged(age),
+            day,
+        );
+        if retained {
+            assert_eq!(result.err(), Some("young"));
+        } else {
+            assert!(
+                result.is_ok(),
+                "optional manual tests cannot retain a completed checkout forever"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1264,10 +1353,30 @@ mod api {
         path_job: &str,
         own_job: &str,
     ) -> Process {
+        checkout_job_in(
+            root,
+            build,
+            "apple-ios-test",
+            phase,
+            pipeline,
+            path_job,
+            own_job,
+        )
+    }
+
+    fn checkout_job_in(
+        root: &Path,
+        build: &Path,
+        suite: &str,
+        phase: &str,
+        pipeline: &str,
+        path_job: &str,
+        own_job: &str,
+    ) -> Process {
         let path = build
             .join("workspaces/gitlab/group/project")
             .join(pipeline)
-            .join("apple-ios-test")
+            .join(suite)
             .join(path_job);
         let builds = build.join("workspaces/gitlab");
         Process::recording(
@@ -1394,6 +1503,34 @@ mod api {
                 .to_string()
                 .contains("symlink")
         );
+    }
+
+    #[test]
+    fn hold_accepts_native_and_safari_producer_checkouts() {
+        for suite in ["apple-test", "apple-test-flash-off", "apple-safari"] {
+            let root = tempfile::tempdir().expect("temp");
+            let config = hold_config(root.path());
+            let process =
+                checkout_job_in(root.path(), root.path(), suite, "produce", "41", "7", "7");
+            let lease = hold_for_job(&config, &process)
+                .expect("producer")
+                .expect("lease");
+            drop(lease);
+
+            fs::create_dir_all(
+                root.path()
+                    .join("workspaces/gitlab/group/project/41")
+                    .join(suite)
+                    .join("7"),
+            )
+            .expect("suite");
+            let consumer =
+                checkout_job_in(root.path(), root.path(), suite, "consume", "41", "7", "8");
+            let lease = hold_for_job(&config, &consumer)
+                .expect("consumer")
+                .expect("lease");
+            drop(lease);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1546,6 +1683,22 @@ fn a_published_handoff_keeps_retention_and_active_jobs_stay_protected() {
         super::checkout_retention(directory.path(), Instant::now() + Duration::from_secs(10))
             .unwrap();
     assert_eq!(retention, consts::IOS_BUILD_RETENTION);
+    for path in [
+        ".ci-artifacts/apple-test/receipt.json",
+        "apple-safari/7/.ci-artifacts/apple-safari/receipt.json",
+        "apple-test-flash-off/8/.ci-artifacts/apple-test-flash-off/receipt.json",
+    ] {
+        let handoff = tempfile::tempdir().unwrap();
+        let receipt = handoff.path().join(path);
+        fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+        fs::write(receipt, "{}").unwrap();
+        assert_eq!(
+            super::checkout_retention(handoff.path(), Instant::now() + Duration::from_secs(10))
+                .unwrap(),
+            Duration::from_secs(24 * 60 * 60),
+            "each suite receipt must retain its checkout independently"
+        );
+    }
     assert_eq!(
         qualify(
             PROJECT,

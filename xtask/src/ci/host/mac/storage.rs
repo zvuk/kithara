@@ -143,8 +143,10 @@ fn least_free_volume(volumes: Vec<Volume>) -> Result<Volume> {
 }
 /// Refuse a clone path the runner would fetch before checkout.
 ///
-/// Unset is every job except the iOS producer and its consumer. A set path
-/// has to be `$CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/<job>`.
+/// Unset is every job except a split producer and its consumer. A set path
+/// has to be `$CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/<suite>/<job>`
+/// where `<suite>` is `apple-ios-test`, `apple-test`, `apple-test-flash-off`,
+/// or `apple-safari`.
 /// A recording reads only the variables it was given, so the executor's
 /// checkout is not this job's path.
 pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
@@ -197,12 +199,12 @@ pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
         .collect();
     if parts.len() != 3
         || parts[0] != pipeline
-        || parts[1] != "apple-ios-test"
+        || !super::checkouts::is_pipeline_suite(parts[1])
         || parts[2].is_empty()
         || !parts[2].chars().all(|c| c.is_ascii_digit())
     {
         bail!(
-            "GIT_CLONE_PATH must be $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/$CI_JOB_ID"
+            "GIT_CLONE_PATH must be $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/<apple-ios-test|apple-test|apple-test-flash-off|apple-safari>/$CI_JOB_ID"
         );
     }
     if process.job_text("KITHARA_CI_PHASE").as_deref() == Some("produce") {
@@ -1864,6 +1866,48 @@ mod tests {
                 .with_env("KITHARA_CI_PHASE", "produce"),
         );
         admit_clone_path(&process).unwrap();
+    }
+
+    #[test]
+    fn admit_clone_path_accepts_native_and_safari_attempts() {
+        for suite in ["apple-test", "apple-test-flash-off", "apple-safari"] {
+            let directory = tempfile::tempdir().unwrap();
+            let process = Process::recording(
+                directory.path(),
+                Recording::default()
+                    .with_env(
+                        "GIT_CLONE_PATH",
+                        &format!("/tmp/ci/group/project/99/{suite}/7"),
+                    )
+                    .with_env("CI_BUILDS_DIR", "/tmp/ci")
+                    .with_env("CI_PROJECT_PATH", "group/project")
+                    .with_env("CI_PIPELINE_ID", "99")
+                    .with_env("CI_JOB_ID", "7")
+                    .with_env("KITHARA_CI_PHASE", "produce"),
+            );
+            admit_clone_path(&process).unwrap();
+        }
+    }
+
+    #[test]
+    fn admit_clone_path_keeps_the_producer_own_job_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_env("GIT_CLONE_PATH", "/tmp/ci/group/project/99/apple-test/7")
+                .with_env("CI_BUILDS_DIR", "/tmp/ci")
+                .with_env("CI_PROJECT_PATH", "group/project")
+                .with_env("CI_PIPELINE_ID", "99")
+                .with_env("CI_JOB_ID", "9")
+                .with_env("KITHARA_CI_PHASE", "produce"),
+        );
+        assert!(
+            admit_clone_path(&process)
+                .unwrap_err()
+                .to_string()
+                .contains("CI_JOB_ID")
+        );
     }
 
     #[test]

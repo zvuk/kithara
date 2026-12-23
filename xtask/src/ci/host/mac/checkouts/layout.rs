@@ -20,10 +20,38 @@ use crate::{
     consts,
 };
 
+const APPLE_TEST_SUITE_DIR: &str = "apple-test";
+const APPLE_TEST_FLASH_OFF_SUITE_DIR: &str = "apple-test-flash-off";
+const APPLE_SAFARI_SUITE_DIR: &str = "apple-safari";
+const APPLE_TEST_PRODUCER_JOB: &str = "apple:test-build";
+const APPLE_TEST_FLASH_OFF_PRODUCER_JOB: &str = "apple:test-flash-off-build";
+const APPLE_SAFARI_PRODUCER_JOB: &str = "apple:safari-build";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Produce,
     Consume,
+}
+
+/// True when `name` is a pipeline checkout suite directory.
+pub(in crate::ci::host::mac) fn is_pipeline_suite(name: &str) -> bool {
+    matches!(
+        name,
+        consts::IOS_TEST_SUITE_DIR
+            | APPLE_TEST_SUITE_DIR
+            | APPLE_TEST_FLASH_OFF_SUITE_DIR
+            | APPLE_SAFARI_SUITE_DIR
+    )
+}
+
+fn is_producer_job(name: &str) -> bool {
+    matches!(
+        name,
+        consts::IOS_TEST_PRODUCER_JOB
+            | APPLE_TEST_PRODUCER_JOB
+            | APPLE_TEST_FLASH_OFF_PRODUCER_JOB
+            | APPLE_SAFARI_PRODUCER_JOB
+    )
 }
 
 pub(super) struct CloneTarget {
@@ -224,12 +252,12 @@ pub(super) fn inspect(path: &Path, recovering: bool) -> Result<BTreeSet<u64>> {
     for entry in fs::read_dir(path).with_context(|| format!("reading {}", path.display()))? {
         let entry = entry.with_context(|| format!("reading an entry in {}", path.display()))?;
         let name = entry.file_name();
-        if name == OsStr::new(consts::IOS_TEST_SUITE_DIR) {
+        if name.to_str().is_some_and(is_pipeline_suite) {
             if node(&entry.path())? != Some(Node::Dir) {
-                bail!("iOS suite checkout is not a directory");
+                bail!("suite checkout is not a directory");
             }
             saw_suite = true;
-            producers = suite_jobs(&entry.path())?;
+            producers.extend(suite_jobs(&entry.path())?);
         } else if name != OsStr::new(lease::FILE) && name != OsStr::new(lease::HEARTBEAT) {
             bail!(
                 "unexpected pipeline checkout entry {}",
@@ -238,7 +266,7 @@ pub(super) fn inspect(path: &Path, recovering: bool) -> Result<BTreeSet<u64>> {
         }
     }
     if (!saw_suite || producers.is_empty()) && !recovering {
-        bail!("pipeline checkout has no iOS producer directory");
+        bail!("pipeline checkout has no producer directory");
     }
     Ok(producers)
 }
@@ -250,22 +278,22 @@ fn suite_jobs(suite: &Path) -> Result<BTreeSet<u64>> {
         .and_then(Path::parent)
         .and_then(Path::file_name)
         .and_then(OsStr::to_str)
-        .context("iOS suite has no project directory")?;
+        .context("suite has no project directory")?;
     let target_name = format!(".{project}.target");
     for entry in fs::read_dir(suite).with_context(|| format!("reading {}", suite.display()))? {
         let entry = entry.with_context(|| format!("reading an entry in {}", suite.display()))?;
         let filename = entry.file_name();
         let Some(name) = filename.to_str() else {
-            bail!("iOS suite checkout has a non-utf8 entry");
+            bail!("suite checkout has a non-utf8 entry");
         };
         if name == target_name {
             if node(&entry.path())? != Some(Node::Dir) {
-                bail!("iOS target root is not a directory");
+                bail!("suite target root is not a directory");
             }
             continue;
         }
         let Some(id) = numeric_id(name.strip_suffix(".tmp").unwrap_or(name)) else {
-            bail!("iOS suite checkout entry {name} is not a producer job");
+            bail!("suite checkout entry {name} is not a producer job");
         };
         if node(&entry.path())? != Some(Node::Dir) {
             bail!("producer checkout {name} is not a directory");
@@ -281,13 +309,10 @@ pub(super) fn producers_match(
     recovering: bool,
 ) -> bool {
     (recovering || !dirs.is_empty())
-        && jobs
-            .values()
-            .any(|job| job.name == consts::IOS_TEST_PRODUCER_JOB)
-        && dirs.iter().all(|id| {
-            jobs.get(id)
-                .is_some_and(|job| job.name == consts::IOS_TEST_PRODUCER_JOB)
-        })
+        && jobs.values().any(|job| is_producer_job(&job.name))
+        && dirs
+            .iter()
+            .all(|id| jobs.get(id).is_some_and(|job| is_producer_job(&job.name)))
 }
 
 pub(super) fn clone_target(
@@ -343,7 +368,15 @@ pub(super) fn clone_target(
     else {
         bail!("GIT_CLONE_PATH has no producer job id");
     };
-    let checkout = pipeline_root.join(consts::IOS_TEST_SUITE_DIR).join(job);
+    let Some(suite) = given
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(OsStr::to_str)
+        .filter(|name| is_pipeline_suite(name))
+    else {
+        bail!("GIT_CLONE_PATH is not the pipeline checkout for this job");
+    };
+    let checkout = pipeline_root.join(suite).join(job);
     if given != checkout {
         bail!("GIT_CLONE_PATH is not the pipeline checkout for this job");
     }

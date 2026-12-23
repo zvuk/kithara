@@ -54,7 +54,7 @@ If SIP/Developer Mode/entitlements block it, fix policy; never skip or use traci
 ## Pipeline scheduling
 
 - Dispatch waits for child verdict (no host resource group).
-- Measured jobs hold `kithara-suite-<job>`. `apple:ios-test` holds `kithara-mac-measured` (`apple:ios-test-build` does not; `apple:test`, `apple:test-flash-off`, `apple:safari` still compile inside). Each job owns checkout/cache slot; journal locks read-modify-write.
+- Measured jobs hold `kithara-suite-<job>`. `apple:ios-test` holds `kithara-mac-measured` (`apple:ios-test-build` does not). `apple:test`, `apple:test-flash-off`, and `apple:safari` hold it for the run (`apple:test-build`, `apple:test-flash-off-build`, and `apple:safari-build` compile off that lock). Each job owns checkout/cache slot; journal locks read-modify-write.
 - `kithara-macos`: native lint, tests, verdict, frameworks (bindings, staging, DerivedData stay per checkout). Simulator/server holds `kithara-apple-device` through shutdown/deletion.
 - Host-shell registrations run preflight before fetch; job gate waits, reclaims, decides room. Provisioning installs binary, profile, pins together.
 - Network compiles and Stress units use Linux room gate (Stress passes subject build after lease). Reclaim uses source-aware walk; ignores build aliases.
