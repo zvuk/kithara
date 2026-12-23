@@ -21,7 +21,7 @@ use kithara_net::{
     Compression, Headers, HttpClient, NetError, NetOptions, RangeSpec, RetryPolicy, Retryability,
 };
 use kithara_platform::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Notify},
     time::{Duration, Instant, WallInstant},
 };
 use kithara_test_utils::{TestHttpServer, bufpool::pools, cancel_token, kithara};
@@ -113,12 +113,18 @@ async fn a_resume_answered_for_another_representation_fails(
 ) {
     let requests = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&requests);
+    let received = Arc::new(Notify::default());
+    let interrupt = Arc::clone(&received);
     let app = Router::new().route(
         "/resume",
         get(move |headers: HeaderMap| {
             let seen = Arc::clone(&seen);
+            let interrupt = Arc::clone(&interrupt);
             async move {
-                seen.fetch_add(1, Ordering::SeqCst);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    // Slow headers must not add a request before the body resumes.
+                    kithara_platform::time::sleep(consts::INACTIVITY * 2).await;
+                }
                 if headers.contains_key("range") {
                     AxumResponse::builder()
                         .status(StatusCode::PARTIAL_CONTENT)
@@ -132,26 +138,38 @@ async fn a_resume_answered_for_another_representation_fails(
                         .header("content-type", "application/octet-stream")
                         .body(Body::from_stream(
                             stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"abc"))])
-                                .chain(stream::pending()),
+                                .chain(stream::once(async move {
+                                    // Flush the prefix before the server closes the body.
+                                    interrupt.notified().await;
+                                    Err(std::io::Error::other("initial body interrupted"))
+                                })),
                         ))
-                        .expect("stalled response")
+                        .expect("interrupted response")
                 }
             }
         }),
     );
     let server = TestHttpServer::new(app).await;
-    let client = HttpClient::new(stall_options_with_retries(1), pools(), cancel_token());
+    let options = NetOptions::builder().retry_policy(fast_policy(1)).build();
+    let client = HttpClient::new(options, pools(), cancel_token());
     let mut body = client
         .stream(server.url("/resume"), None)
         .await
         .expect("initial stream");
+    let mut prefix = Vec::new();
     let error = loop {
         match body.next().await {
-            Some(Ok(_)) => {}
+            Some(Ok(chunk)) => {
+                prefix.extend_from_slice(&chunk);
+                if prefix.len() == 3 {
+                    received.notify_one();
+                }
+            }
             Some(Err(error)) => break error,
             None => panic!("an invalid resumed representation must terminate the stream"),
         }
     };
+    assert_eq!(prefix, b"abc");
     assert!(
         matches!(error, NetError::Decode(detail) if detail.contains(first_fragment) && detail.contains(second_fragment))
     );
