@@ -4,8 +4,8 @@ use super::{
     FontFamily, FontWeight,
     palette::ColorRole,
     primitives::{
-        FaceSkin, FrameSkin, ShadowSkin, StateColors, TextRoleSkin, TickSkin, ToneColors,
-        WindowControlSkin,
+        FaceSkin, FrameSkin, ScrollStyle, ShadowSkin, StateColors, TextRoleSkin, TickSkin,
+        ToneColors, WindowControlSkin,
     },
 };
 use crate::{layout::FrameSides, size::SizeSpec};
@@ -146,6 +146,7 @@ plain! {
     FontFamily,
     FontWeight,
     FrameSides,
+    ScrollStyle,
     ShadowSkin,
     SizeSpec,
     StateColors,

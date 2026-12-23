@@ -352,8 +352,8 @@ fn every_pointer_reaches_the_widget_under_its_own_identity() {
         [
             (MOUSE, PointerPhase::Down),
             (MOUSE, PointerPhase::Up),
-            (PointerId(6), PointerPhase::Down),
-            (PointerId(6), PointerPhase::Up),
+            (PointerId::finger(5), PointerPhase::Down),
+            (PointerId::finger(5), PointerPhase::Up),
         ],
     );
     assert_eq!(
@@ -364,7 +364,7 @@ fn every_pointer_reaches_the_widget_under_its_own_identity() {
                 label: "Some(Primary) x1".to_owned(),
             }),
             Out::Probe(Probe::Pressed {
-                by: PointerId(6),
+                by: PointerId::finger(5),
                 label: "Some(Primary) x1".to_owned(),
             }),
         ],
@@ -397,25 +397,25 @@ fn buttons_and_click_counts_arrive_as_the_platform_reported_them() {
         seen,
         [
             (
-                PointerId(3),
+                PointerId::finger(2),
                 PointerPhase::Down,
                 Some(PointerButton::Secondary),
                 1
             ),
             (
-                PointerId(3),
+                PointerId::finger(2),
                 PointerPhase::Up,
                 Some(PointerButton::Secondary),
                 1
             ),
             (
-                PointerId(3),
+                PointerId::finger(2),
                 PointerPhase::Down,
                 Some(PointerButton::Primary),
                 2
             ),
             (
-                PointerId(3),
+                PointerId::finger(2),
                 PointerPhase::DoubleClick,
                 Some(PointerButton::Primary),
                 2
@@ -426,11 +426,11 @@ fn buttons_and_click_counts_arrive_as_the_platform_reported_them() {
         root.take_actions(),
         [
             Out::Probe(Probe::Pressed {
-                by: PointerId(3),
+                by: PointerId::finger(2),
                 label: "Some(Secondary) x1".to_owned(),
             }),
             Out::Probe(Probe::Pressed {
-                by: PointerId(3),
+                by: PointerId::finger(2),
                 label: "Some(Primary) x2".to_owned(),
             }),
         ],
@@ -461,10 +461,10 @@ fn a_cancelled_capture_ends_and_no_other_pointer_completes_it() {
     assert_eq!(
         identities(&seen),
         [
-            (PointerId(2), PointerPhase::Down),
-            (PointerId(2), PointerPhase::Move),
-            (PointerId(4), PointerPhase::Move),
-            (PointerId(2), PointerPhase::Cancel),
+            (PointerId::finger(1), PointerPhase::Down),
+            (PointerId::finger(1), PointerPhase::Move),
+            (PointerId::finger(3), PointerPhase::Move),
+            (PointerId::finger(1), PointerPhase::Cancel),
         ],
         "the captured widget sees both pointers while it holds one, then nothing off its box"
     );
@@ -490,7 +490,7 @@ fn a_held_press_reports_its_long_press_from_the_frame_loop() {
     assert_eq!(
         root.take_actions(),
         [Out::Probe(Probe::Held {
-            by: PointerId(1),
+            by: PointerId::finger(0),
             label: "held 600 ms".to_owned(),
         })],
         "the long press leaves once, from the frame that crossed the threshold, and its release completes nothing"
@@ -670,8 +670,8 @@ fn a_held_gesture_is_cancelled_when_its_pose_goes_flat() {
     assert_eq!(
         identities(&seen),
         [
-            (PointerId(2), PointerPhase::Down),
-            (PointerId(2), PointerPhase::Cancel),
+            (PointerId::finger(1), PointerPhase::Down),
+            (PointerId::finger(1), PointerPhase::Cancel),
         ],
         "the held gesture must end once, as cancelled, and nothing after it may reach the widget"
     );

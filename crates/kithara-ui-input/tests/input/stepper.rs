@@ -176,7 +176,7 @@ fn a_cancelled_drag_gives_the_pointer_back_and_leaves_nothing_armed() {
 
     assert_eq!(
         stepper.on_input(pointer(PointerPhase::Cancel), &inside(), now),
-        Outcome::captured().with_ownership(PointerOwnership::Release)
+        Outcome::IGNORED.with_ownership(PointerOwnership::Release)
     );
     assert_eq!(
         stepper.on_input(moved(3.0), &at(3.0), now),

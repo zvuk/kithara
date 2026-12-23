@@ -75,6 +75,14 @@ pub enum WindowCommand {
     Close,
 }
 
+impl WindowCommand {
+    /// Whether the window system follows the pointer from here on. The
+    /// document can then miss the lift.
+    pub(crate) const fn takes_pointer(self) -> bool {
+        matches!(self, Self::Drag | Self::Resize(_))
+    }
+}
+
 /// Which side or corner of the window a resize drag pulls.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]

@@ -7,7 +7,9 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     draw::{Pt, Rect, Rgba},
     ids::EndpointId,
-    interact::{Input, InputMethod, Key, MOUSE, Modifiers, PointerInput, PointerPhase, Scroll},
+    interact::{
+        Input, InputMethod, Key, MOUSE, Modifiers, PointerId, PointerInput, PointerPhase, Scroll,
+    },
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{ReadValue, Reads, Scope, Skin, UiEvent, WindowCommand, WindowEdge, WriteValue},
     skin::ColorRole,
@@ -19,7 +21,7 @@ use super::press::trigger;
 use crate::immediate::Immediate;
 
 /// The window both hosts open the page in.
-const WINDOW: (u32, u32) = (480, 320);
+pub(super) const WINDOW: (u32, u32) = (480, 320);
 
 /// The page: a knob and a search field in a strip along the top and a
 /// pressable filling the rest. `{modal}` stands first, so a modal that took
@@ -37,7 +39,7 @@ const PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, child
 ])"#;
 
 /// A page whose layout mounts one module, `demo`, with `root` as its root.
-fn page(module_id: &str, root: &str, resize_edges: bool) -> MemResolver {
+pub(super) fn page(module_id: &str, root: &str, resize_edges: bool) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
         "page.klayout.ron",
@@ -68,7 +70,7 @@ fn over_page(children: &str) -> String {
 }
 
 /// A modal over the page, its content a quiet strip above a pressable row.
-fn modal(width: f32, height: f32) -> String {
+pub(super) fn modal(width: f32, height: f32) -> String {
     format!(
         r#"Modal(id: "settings", open: Model(id: "fixture.open"),
             close: Command(id: "fixture.close"),
@@ -118,7 +120,7 @@ fn hosted_listing() -> String {
 /// Page variants: no modal, a sized content modal, or the listing modal. The
 /// last runs in an engine-owned module.
 #[derive(Clone, Copy, Debug)]
-enum Holds {
+pub(super) enum Holds {
     Nothing,
     Modal(f32, f32),
     Listing,
@@ -129,7 +131,7 @@ impl Holds {
     const SMALL: Self = Self::Modal(100.0, 60.0);
     const OVERSIZE: Self = Self::Modal(600.0, 400.0);
 
-    fn documents(self) -> MemResolver {
+    pub(super) fn documents(self) -> MemResolver {
         let modal = match self {
             Self::Nothing => String::new(),
             Self::Modal(width, height) => modal(width, height),
@@ -208,12 +210,16 @@ fn faded(role_: ColorRole, alpha: f32) -> Rgba {
 /// The application: it answers the modal's flag and keeps every event the
 /// document publishes, so what a gesture reached is what it published.
 #[derive(Default)]
-struct Page {
-    open: bool,
+pub(super) struct Page {
+    pub(super) open: bool,
     /// Whether the close the modal writes, or its header's press, shuts it.
-    shuts: bool,
-    published: Vec<UiEvent>,
-    query: String,
+    pub(super) shuts: bool,
+    pub(super) published: Vec<UiEvent>,
+    pub(super) query: String,
+    /// The skin the page wears instead of the shipped one.
+    pub(super) skin: Option<&'static Skin>,
+    /// The skin that the same close or press puts on.
+    pub(super) redress: Option<&'static Skin>,
 }
 
 impl Page {
@@ -250,7 +256,7 @@ impl App for Page {
     }
 
     fn skin(&self) -> &Skin {
-        builtin::skin()
+        self.skin.unwrap_or_else(builtin::skin)
     }
 
     /// The first query typed opens the modal, so the field it was typed into
@@ -265,8 +271,12 @@ impl App for Page {
             self.query.clone_from(query);
             self.open = true;
         }
-        if self.shuts && [trigger("fixture.close"), trigger("fixture.shut")].contains(&event) {
-            self.open = false;
+        if [trigger("fixture.close"), trigger("fixture.shut")].contains(&event) {
+            self.open &= !self.shuts;
+            self.skin = self.redress.or(self.skin);
+        }
+        if event == trigger("fixture.burger") {
+            self.open = !self.open;
         }
         self.published.push(event);
     }
@@ -274,6 +284,7 @@ impl App for Page {
 
 struct Endpoints {
     flag: EndpointDesc,
+    index: EndpointDesc,
     scalar: EndpointDesc,
     text: EndpointDesc,
     trigger: EndpointDesc,
@@ -283,6 +294,7 @@ impl Default for Endpoints {
     fn default() -> Self {
         Self {
             flag: EndpointDesc::new(ValueKind::Bool),
+            index: EndpointDesc::new(ValueKind::Index),
             scalar: EndpointDesc::new(ValueKind::Scalar),
             text: EndpointDesc::new(ValueKind::Text),
             trigger: EndpointDesc::new(ValueKind::Trigger),
@@ -296,6 +308,7 @@ impl EndpointRegistry for Endpoints {
             (EndpointCategory::Model, "fixture.open") => Some(&self.flag),
             (EndpointCategory::Model, "fixture.dial")
             | (EndpointCategory::Parameter, "fixture.dial") => Some(&self.scalar),
+            (EndpointCategory::Command, "fixture.scope") => Some(&self.index),
             (EndpointCategory::Model | EndpointCategory::Command, "fixture.query") => {
                 Some(&self.text)
             }
@@ -310,7 +323,7 @@ impl EndpointRegistry for Endpoints {
     }
 }
 
-fn query(text: &str) -> UiEvent {
+pub(super) fn query(text: &str) -> UiEvent {
     UiEvent::Write {
         key: "fixture.query".to_owned(),
         value: WriteValue::Text(text.to_owned()),
@@ -323,7 +336,7 @@ fn wrote(events: &[UiEvent], to: &str) -> bool {
         .any(|event| matches!(event, UiEvent::Write { key, .. } if key == to))
 }
 
-fn centre(rect: Rect) -> Pt {
+pub(super) fn centre(rect: Rect) -> Pt {
     Pt {
         x: rect.x + rect.w / 2.0,
         y: rect.y + rect.h / 2.0,
@@ -332,7 +345,7 @@ fn centre(rect: Rect) -> Pt {
 
 /// One step of a gesture, played the same way on both hosts.
 #[derive(Clone, Copy)]
-enum Step {
+pub(super) enum Step {
     Click(Pt),
     /// Presses at the first point, travels to the second and lets go there.
     Drag(Pt, Pt),
@@ -345,10 +358,22 @@ enum Step {
     Wheel(Pt, f32),
     /// Shift comes to be held.
     Shift,
+    /// One key pressed and let go, named for the immediate host as well.
+    Key(
+        Key<'static>,
+        iced::keyboard::key::Named,
+        iced::keyboard::key::Code,
+    ),
+    /// One event of the finger with this number.
+    Touch(u64, PointerPhase, Pt),
+    /// The window loses the focus.
+    Blur,
+    /// The window takes another size.
+    Resize((u32, u32)),
 }
 
 /// Mounts the page on the retained host and hands it to the check.
-fn with_retained<R>(
+pub(super) fn with_retained<R>(
     resolver: &MemResolver,
     app: Page,
     check: impl FnOnce(&mut Ui<'_, Page>) -> R,
@@ -368,7 +393,7 @@ fn with_retained<R>(
     check(&mut ui)
 }
 
-fn laid(ui: &Ui<'_, Page>, path: &str) -> Rect {
+pub(super) fn laid(ui: &Ui<'_, Page>, path: &str) -> Rect {
     ui.rect_of(path)
         .unwrap_or_else(|| panic!("{path} must be laid out"))
 }
@@ -383,7 +408,7 @@ fn pointer(ui: &mut Ui<'_, Page>, phase: PointerPhase, at: Pt) {
     )));
 }
 
-fn play_retained(ui: &mut Ui<'_, Page>, steps: &[Step]) {
+pub(super) fn play_retained(ui: &mut Ui<'_, Page>, steps: &[Step]) {
     for step in steps {
         match *step {
             Step::Click(at) => {
@@ -431,11 +456,26 @@ fn play_retained(ui: &mut Ui<'_, Page>, steps: &[Step]) {
                     false, false, false, true,
                 )));
             }
+            Step::Key(key, ..) => {
+                let (modifiers, text) = (Modifiers::default(), None);
+                ui.input(Input::KeyPressed {
+                    key,
+                    modifiers,
+                    text,
+                });
+                ui.input(Input::KeyReleased { key, modifiers });
+            }
+            Step::Resize(size) => ui.resize(size, 1.0),
+            Step::Touch(finger, phase, at) => {
+                let finger = PointerInput::new(PointerId::finger(finger), None, phase, Some(at), 1);
+                ui.input(Input::Pointer(finger));
+            }
+            Step::Blur => ui.blur(),
         }
     }
 }
 
-fn compiled(resolver: &MemResolver) -> CompiledUi {
+pub(super) fn compiled(resolver: &MemResolver) -> CompiledUi {
     compile(
         "page.klayout.ron",
         resolver,
@@ -450,7 +490,8 @@ fn compiled(resolver: &MemResolver) -> CompiledUi {
 
 fn play_immediate(resolver: &MemResolver, app: Page, steps: &[Step]) -> Vec<UiEvent> {
     let ui = compiled(resolver);
-    let mut host = Immediate::mount(app, &ui, builtin::skin(), WINDOW);
+    let skin = app.skin.unwrap_or_else(builtin::skin);
+    let mut host = Immediate::mount(app, &ui, skin, WINDOW);
     for step in steps {
         match *step {
             Step::Click(at) => {
@@ -484,13 +525,34 @@ fn play_immediate(resolver: &MemResolver, app: Page, steps: &[Step]) -> Vec<UiEv
             Step::Shift => {
                 host.modifiers_at(Pt { x: 1.0, y: 1.0 }, iced::keyboard::Modifiers::SHIFT);
             }
+            Step::Key(_, named, code) => {
+                host.key_at(
+                    Pt { x: 1.0, y: 1.0 },
+                    iced::keyboard::Key::Named(named),
+                    code,
+                );
+            }
+            Step::Touch(finger, phase, at) => {
+                host.finger_at(finger, phase, at);
+            }
+            Step::Blur => {
+                host.window_at(Pt { x: 1.0, y: 1.0 }, iced::window::Event::Unfocused);
+            }
+            Step::Resize(size) => host.resize(size),
+        }
+        if let Some(skin) = host.app().skin {
+            host.wear(skin);
         }
     }
     host.app().published.clone()
 }
 
 /// What each host published for the gesture, retained first.
-fn both(resolver: &MemResolver, app: impl Fn() -> Page, steps: &[Step]) -> [Vec<UiEvent>; 2] {
+pub(super) fn both(
+    resolver: &MemResolver,
+    app: impl Fn() -> Page,
+    steps: &[Step],
+) -> [Vec<UiEvent>; 2] {
     let retained = with_retained(resolver, app(), |ui| {
         play_retained(ui, steps);
         ui.app().published.clone()

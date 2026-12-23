@@ -16,7 +16,9 @@ pub(crate) use input::unhandled_input;
 pub use input::{Hit, Input, InputMethod, Key, Scroll, ScrollAxis};
 pub use modifiers::Modifiers;
 pub use outcome::{Outcome, PointerOwnership, Propagation};
-pub use pointer::{MOUSE, PointerButton, PointerId, PointerInput, PointerPhase, mouse};
+pub use pointer::{
+    LeadPointer, MOUSE, PointerButton, PointerId, PointerInput, PointerPhase, mouse,
+};
 pub use text_input::{InputMethodRequest, PreeditRef, TextInputLayout};
 
 #[cfg(doctest)]

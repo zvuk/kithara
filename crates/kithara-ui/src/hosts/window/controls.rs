@@ -319,12 +319,8 @@ impl WindowLayerProgram for ControlsProgram {
                 }
             }
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {
-                let armed = state.armed.take().is_some();
-                if armed {
-                    Outcome::captured().with_ownership(crate::interact::PointerOwnership::Release)
-                } else {
-                    Outcome::IGNORED
-                }
+                state.armed = None;
+                Outcome::IGNORED.with_ownership(crate::interact::PointerOwnership::Release)
             }
             Input::InputMethod(_)
             | Input::KeyPressed { .. }

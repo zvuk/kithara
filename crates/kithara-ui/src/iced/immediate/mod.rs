@@ -17,6 +17,6 @@ pub(crate) use modal::Modal;
 pub use preview::LayoutPreview;
 pub(crate) use text::Text;
 pub(crate) use tree::{Tree, search_bar};
-pub(crate) use viewport::Viewport;
+pub(crate) use viewport::{Pressed, Viewport, clipped};
 pub(crate) use wave::MiniWave;
 pub(crate) use wheel::WheelSurface;

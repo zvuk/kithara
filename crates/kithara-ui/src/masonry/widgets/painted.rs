@@ -600,11 +600,14 @@ mod indexed {
             (None, Propagation::Captured, PointerOwnership::Release,)
         );
 
-        for phase in [PointerPhase::Cancel, PointerPhase::Leave] {
+        for (phase, propagation) in [
+            (PointerPhase::Cancel, Propagation::Ignored),
+            (PointerPhase::Leave, Propagation::Captured),
+        ] {
             let _ = answer(&mut control, PointerPhase::Down, Some(points.first));
             assert_eq!(
                 answer(&mut control, phase, None),
-                (None, Propagation::Captured, PointerOwnership::Release,)
+                (None, propagation, PointerOwnership::Release)
             );
             assert_eq!(control.index.visual().pressed_origin, None);
         }

@@ -3,6 +3,7 @@
 mod embed;
 mod frame;
 mod neutral;
+mod pointer;
 mod target;
 mod window;
 

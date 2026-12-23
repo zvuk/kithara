@@ -269,12 +269,13 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
     /// its own theme that the other has no counterpart for.
     fn scroll(
         &mut self,
-        _id: InternId,
+        id: InternId,
         child: Self::Output,
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let (width, height) = content_size(size);
-        Viewport::new(child, width, height, self.skin).into()
+        let skin = self.skin.at(self.ctx.ui.resolve(id));
+        Viewport::new(child, width, height, skin).into()
     }
 
     fn slot(
