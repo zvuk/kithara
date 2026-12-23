@@ -27,7 +27,8 @@ pub struct DispatcherConfig {
     /// Threshold for reporting a slow tick.
     #[config(value, builder(default = Duration::from_millis(10)), patch(humantime))]
     pub(crate) slow_tick_threshold: Duration,
-    /// Park duration while tasks are waiting.
+    /// Park duration while tasks are waiting. An upstream-only stall parks on
+    /// [`idle_timeout`](Self::idle_timeout) instead.
     #[config(value, builder(default = Duration::from_millis(10)), patch(humantime))]
     pub(crate) wait_timeout: Duration,
     /// Consecutive progress passes between cooperative thread yields.
