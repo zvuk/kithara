@@ -25,16 +25,14 @@ install:
     cargo install --locked typos-cli
     cargo install --locked similarity-rs
     cargo install --locked git-cliff
-    # lockbud is a rustc driver, not a crates.io package: it installs from git,
-    # it links `rustc_driver` against one nightly, and it only reads a workspace
-    # that same nightly compiled. The CI image names its pinned one; a local
-    # install builds the driver against whichever nightly is installed here, so
-    # the same variable answers "which toolchain" for both.
-    toolchain="${KITHARA_LOCKBUD_TOOLCHAIN:-nightly}"
+    # Build the driver with the pinned source and the nightly that reads its MIR.
+    toolchain="${KITHARA_LOCKBUD_TOOLCHAIN:-$(sed -nE 's/^lockbud_toolchain = "([^"]+)"$/\1/p' .config/ci-pins.toml)}"; \
+    repo=$(sed -nE 's/^lockbud_repo = "([^"]+)"$/\1/p' .config/ci-pins.toml); \
+    rev=$(sed -nE 's/^lockbud_rev = "([^"]+)"$/\1/p' .config/ci-pins.toml); \
+    test -n "$toolchain"; test -n "$repo"; test -n "$rev"; \
     rustup toolchain install "$toolchain" --profile minimal \
-      --component llvm-tools-preview --component rust-src --component rustc-dev
-    cargo "+$toolchain" install --force \
-      --git https://github.com/BurtonQin/lockbud lockbud
+      --component llvm-tools-preview --component rust-src --component rustc-dev; \
+    cargo "+$toolchain" install --force --locked --git "$repo" --rev "$rev" lockbud
     @echo "==> tools installed; run 'just ci health' to verify"
 
 # Run the cached xtask transport explicitly.

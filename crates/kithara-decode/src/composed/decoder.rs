@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::{sync::atomic::Ordering, task::Poll};
 
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_platform::time::Duration;
@@ -269,7 +269,9 @@ where
             let frame = if self.codec.has_output() {
                 None
             } else {
-                let (outcome, metadata) = self.demuxer.next_packet_prepared()?;
+                let Poll::Ready((outcome, metadata)) = self.demuxer.next_packet_prepared()? else {
+                    return Ok(DecoderChunkOutcome::Advanced);
+                };
                 packet = metadata;
                 Some(match outcome {
                     DemuxOutcome::Frame(frame) => frame,

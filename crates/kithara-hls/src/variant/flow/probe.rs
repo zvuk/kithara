@@ -41,11 +41,17 @@ impl SizeDemandState {
     }
 
     #[kithara::hang_watchdog]
-    fn pop_dispatchable(&mut self) -> Option<SizeDemand> {
+    fn pop_next_active(
+        &mut self,
+        mut is_active: impl FnMut(SizeDemand) -> bool,
+    ) -> Option<SizeDemand> {
         while let Some(demand) = self.queue.pop_front() {
             hang_tick!();
             hang_reset!();
             self.queued.remove(&demand);
+            if !is_active(demand) {
+                continue;
+            }
             if self.inflight.insert(demand) {
                 return Some(demand);
             }
@@ -142,7 +148,7 @@ where
         self.refresh_exact_byte_demand_published();
         while *remaining > 0 {
             hang_tick!();
-            let Some(demand) = self.dispatchable_size_demand() else {
+            let Some(demand) = self.pop_next_active_size_demand() else {
                 break;
             };
             hang_reset!();
@@ -278,10 +284,15 @@ where
         }
     }
 
+    pub(in crate::variant) fn pop_next_active_size_demand(&self) -> Option<SizeDemand> {
+        self.seek
+            .size_demand
+            .lock()
+            .pop_next_active(|demand| self.size_demand_is_active(demand))
+    }
+
     delegate::delegate! {
         to self.seek.size_demand.lock() {
-            #[call(pop_dispatchable)]
-            fn dispatchable_size_demand(&self) -> Option<SizeDemand>;
             #[call(enqueue)]
             pub(in crate::variant) fn enqueue_size_demand(&self, demand: SizeDemand);
             #[call(finish)]

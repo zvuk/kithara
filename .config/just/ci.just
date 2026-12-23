@@ -58,7 +58,9 @@ gate *ARGS:
 
 # Comprehensive workspace health report.
 health:
-    just _xtask health
+    toolchain="${KITHARA_LOCKBUD_TOOLCHAIN:-$(sed -nE 's/^lockbud_toolchain = "([^"]+)"$/\1/p' .config/ci-pins.toml)}"; \
+    test -n "$toolchain"; \
+    exec env KITHARA_LOCKBUD_TOOLCHAIN="$toolchain" just _xtask health
 
 # Consolidate one run's quality artifacts into a single markdown report.
 [positional-arguments]

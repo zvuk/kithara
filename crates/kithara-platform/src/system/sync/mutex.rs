@@ -72,6 +72,18 @@ mod tests {
     use super::Mutex;
 
     #[kithara::test(native)]
+    fn a_guard_can_be_released_on_another_thread() {
+        let mutex = Mutex::new(1);
+        let mut guard = mutex.lock();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                *guard += 1;
+            });
+        });
+        assert_eq!(*mutex.lock(), 2);
+    }
+
+    #[kithara::test(native)]
     fn unlocked_releases_and_relocks() {
         let m = Mutex::new(1);
         let mut g = m.lock();

@@ -91,7 +91,7 @@ pub trait VariantControl: Send + Sync + 'static {
     fn promote_variant(&self, transition: VariantTransition) -> VariantPromotion;
 
     /// Transfer the prepared reader exactly once. The typed result keeps
-    /// readiness, prior transfer, and stale identity distinct.
+    /// readiness, ABR lock deferral, prior transfer, and stale identity distinct.
     ///
     /// # Errors
     ///

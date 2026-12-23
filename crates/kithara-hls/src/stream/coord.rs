@@ -1495,6 +1495,74 @@ pub(super) mod tests {
     }
 
     #[kithara::test(tokio)]
+    async fn transition_demand_in_flight_checks_full_init_only_header_when_partially_loaded() {
+        let (coord, _bus, ctx, _abr_state) = switch_coord();
+        let profile = ReaderProfile::new(
+            ReaderInput::InitOnly,
+            ReaderWarmup::None,
+            NonZeroU64::new(32).expect("read-ahead bytes"),
+        );
+        let transition = prepare_incoming(&coord, profile)
+            .expect("prepare incoming")
+            .expect("pending switch");
+        let mut commands = coord.dispatch_incoming(&ctx, 1);
+        assert_eq!(commands.len(), 1);
+        let mut command = commands.pop().expect("target fetch");
+        let mut writer = command.take_writer().expect("streaming writer");
+        writer(&[1; 7]).expect("partial header chunk");
+
+        assert!(matches!(
+            coord
+                .take_prepared_variant_reader(transition)
+                .expect("probe partial header"),
+            VariantReaderTake::Preparing
+        ));
+        assert!(
+            VariantControl::transition_demand_in_flight(coord.as_ref(), transition),
+            "partially loaded InitOnly header must still report demand in flight"
+        );
+
+        writer(&[2; 93]).expect("remaining header bytes");
+        command.take_on_complete().expect("completion handler")(100, None, None);
+        assert!(
+            !VariantControl::transition_demand_in_flight(coord.as_ref(), transition),
+            "ready bytes do not represent a serviced source demand"
+        );
+        coord.abr.lock();
+        for _ in 0..2 {
+            assert!(matches!(
+                coord
+                    .take_prepared_variant_reader(transition)
+                    .expect("locked reader"),
+                VariantReaderTake::Deferred
+            ));
+            assert!(!VariantControl::transition_demand_in_flight(
+                coord.as_ref(),
+                transition
+            ));
+        }
+        coord.abr.unlock();
+        assert!(matches!(
+            coord
+                .take_prepared_variant_reader(transition)
+                .expect("ready reader"),
+            VariantReaderTake::Ready(_)
+        ));
+        coord.abr.lock();
+        for _ in 0..2 {
+            assert_eq!(
+                coord.promote_planned_variant(transition),
+                VariantPromotion::Deferred
+            );
+            assert!(!VariantControl::transition_demand_in_flight(
+                coord.as_ref(),
+                transition
+            ));
+        }
+        coord.abr.unlock();
+    }
+
+    #[kithara::test(tokio)]
     async fn incoming_readiness_tracks_required_bytes_not_delivery_chunks() {
         let (coord, _bus, ctx, abr_state) = switch_coord();
         coord.set_position(17);

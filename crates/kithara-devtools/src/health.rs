@@ -176,7 +176,7 @@ fn includes_semver(pipeline_kind: Option<&str>) -> bool {
 
 /// Which nightly built the deadlock driver. The image installs one and names it
 /// here, like the nightly and MSRV toolchains. Outside the image,
-/// `just tooling install` builds the driver from this same variable.
+/// the health recipe supplies the same pin used by the tool installer.
 fn lockbud_toolchain() -> String {
     std::env::var("KITHARA_LOCKBUD_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_owned())
 }
@@ -289,6 +289,7 @@ fn build_stages_with(resolved: &Resolved) -> Vec<Stage> {
                 "lockbud",
                 "-k",
                 "deadlock",
+                "--",
                 "--workspace",
             ],
         )
@@ -1028,6 +1029,21 @@ mod tests {
             "lockbud exits zero on a deadlock it found, so the exit status \
              alone reports every run as clean"
         );
+    }
+
+    #[test]
+    fn the_deadlock_stage_passes_workspace_selection_to_cargo() {
+        let stages = build_stages_with(&Resolved::default());
+        let stage = stages
+            .iter()
+            .find(|stage| stage.name == "lockbud-deadlock")
+            .expect("lockbud-deadlock stage exists");
+        let separator = stage
+            .args
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("Cargo arguments follow the lockbud separator");
+        assert_eq!(&stage.args[separator + 1..], &["--workspace"]);
     }
 
     #[test]

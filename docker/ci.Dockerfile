@@ -31,6 +31,7 @@ ARG GITLEAKS_ARM64_SHA256
 ARG GITLEAKS_VERSION
 ARG JUST_VERSION
 ARG LIBDRM_VERSION
+ARG LOCKBUD_REPO
 ARG LOCKBUD_REV
 ARG LOCKBUD_TOOLCHAIN
 ARG MD_FORMATTER_VERSION
@@ -172,9 +173,8 @@ ENV KITHARA_RTSAN_LIB_DIR=/opt/rtsan
 # run under it resolve `llvm-nm` from the active sysroot, and the Android
 # export tests read the staged libraries' symbols with it.
 #
-# The lockbud toolchain is a fourth one and costs 1.3 GB, most of it `rustc-dev`.
-# A driver cannot borrow another toolchain's compiler internals, so a deadlock
-# verdict is what that gigabyte buys.
+# lockbud needs rustc-dev from the toolchain that built the driver.
+# This can be the same pinned nightly used by the other checks.
 RUN rustup component add clippy llvm-tools-preview rust-analyzer rust-src rustfmt \
  && rustup toolchain install "${NIGHTLY_TOOLCHAIN}" \
       --profile minimal \
@@ -254,7 +254,7 @@ RUN --mount=type=secret,id=cache_env,required=true \
     trap 'sccache --stop-server >&2' EXIT; \
     sccache --start-server && \
     cargo "+${LOCKBUD_TOOLCHAIN}" install --root "${CARGO_INSTALL_ROOT}" --locked \
-      --git https://github.com/BurtonQin/lockbud --rev "${LOCKBUD_REV}" lockbud
+      --git "${LOCKBUD_REPO}" --rev "${LOCKBUD_REV}" lockbud
 
 FROM ci-base
 

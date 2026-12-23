@@ -49,14 +49,11 @@ pub(crate) trait Demuxer: Send {
         self.next_frame()
     }
 
-    fn next_packet_prepared(&mut self) -> DecodeResult<(DemuxOutcome<'_>, PacketMetadata)> {
+    fn next_packet_prepared(&mut self) -> DecodeResult<Poll<(DemuxOutcome<'_>, PacketMetadata)>> {
         let Poll::Ready(metadata) = self.packet_metadata() else {
-            return Ok((
-                DemuxOutcome::Pending(PendingReason::Retry),
-                PacketMetadata::default(),
-            ));
+            return Ok(Poll::Pending);
         };
-        Ok((self.next_frame_prepared()?, metadata))
+        Ok(Poll::Ready((self.next_frame_prepared()?, metadata)))
     }
 
     /// Pending publication retains the packet; a published missing mapping is optional identity.

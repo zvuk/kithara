@@ -192,6 +192,8 @@ impl OpenedVariantReader {
 pub enum VariantReaderTake {
     /// The transition is live, but its construction bytes are not ready yet.
     Preparing,
+    /// An ABR lock blocks reader transfer. This state is not source demand.
+    Deferred,
     /// The move-only reader is ready and transferred to the caller.
     Ready(OpenedVariantReader),
     /// The exact transition is live, but its reader was already transferred.

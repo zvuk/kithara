@@ -12,7 +12,7 @@ use crate::segment::PlannedFetch;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PlanRevision(u64);
 
-/// The planner owns the deque and its lock-free membership projection.
+/// The planner owns queued work and its dispatch handoff membership.
 pub(in crate::variant) struct PlanQueue {
     init_planned: AtomicBool,
     revision: AtomicU64,
@@ -107,26 +107,25 @@ impl PlanQueue {
         value: bool,
     ) {
         match planned {
-            PlannedFetch::Init => init_planned.store(value, Ordering::Relaxed),
+            PlannedFetch::Init => init_planned.store(value, Ordering::Release),
             PlannedFetch::Segment(idx) => {
                 if let Some(flag) = segments_planned.flag(idx) {
-                    flag.store(value, Ordering::Relaxed);
+                    flag.store(value, Ordering::Release);
                 }
             }
         }
     }
 
-    /// Lock-free membership probe for the produce core. Can observe a
-    /// mutation slightly early or late relative to the deque - the same
-    /// temporal slack a racing lock acquisition always had.
+    /// Probe queued work and dispatch handoffs without the queue lock.
+    /// Callers check slot state after this acquire of membership.
     pub(in crate::variant) fn planned(&self, planned: PlannedFetch) -> bool {
         match planned {
-            PlannedFetch::Init => self.init_planned.load(Ordering::Relaxed),
+            PlannedFetch::Init => self.init_planned.load(Ordering::Acquire),
             PlannedFetch::Segment(idx) => self
                 .segments_planned
                 .load()
                 .flag(idx)
-                .is_some_and(|flag| flag.load(Ordering::Relaxed)),
+                .is_some_and(|flag| flag.load(Ordering::Acquire)),
         }
     }
 
@@ -137,7 +136,7 @@ impl PlanQueue {
 }
 
 /// Read access is `Deref` to the deque; mutation goes through the guard's
-/// own methods so the membership mirror can never drift from the plan.
+/// own methods so membership covers each entry until dispatch claims it.
 pub(in crate::variant) struct PlanGuard<'a> {
     init_planned: &'a AtomicBool,
     revision: &'a AtomicU64,
@@ -159,12 +158,22 @@ impl PlanGuard<'_> {
         self.replace_with(std::iter::empty());
     }
 
+    #[cfg(test)]
     pub(in crate::variant) fn pop_front(&mut self) -> Option<(PlannedFetch, PlanRevision)> {
-        let planned = self.state.queue.pop_front();
-        if let Some(planned) = planned {
-            PlanQueue::mark(self.init_planned, &self.segments_planned, planned, false);
-        }
-        planned.map(|planned| (planned, PlanRevision(self.revision.load(Ordering::Relaxed))))
+        self.pop_front_with(|_, _| ())
+            .map(|(planned, revision, ())| (planned, revision))
+    }
+
+    /// Keep demand published until the dispatcher claims the removed entry.
+    pub(in crate::variant) fn pop_front_with<R>(
+        &mut self,
+        claim: impl FnOnce(PlannedFetch, PlanRevision) -> R,
+    ) -> Option<(PlannedFetch, PlanRevision, R)> {
+        let planned = self.state.queue.pop_front()?;
+        let revision = PlanRevision(self.revision.load(Ordering::Relaxed));
+        let claimed = claim(planned, revision);
+        PlanQueue::mark(self.init_planned, &self.segments_planned, planned, false);
+        Some((planned, revision, claimed))
     }
 
     /// Promote reader demand without superseding the plan or preceding its init.

@@ -1854,6 +1854,418 @@ async fn abandoning_incoming_transition_wakes_parked_worker_for_exhausted_source
     );
 }
 
+#[kithara::test(tokio)]
+async fn locked_ready_transition_survives_outgoing_eof_until_unlock(route_pcm: RoutePcm) {
+    use std::sync::atomic::Ordering;
+
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let wake = PreparationWake::install(&mut fixture.source);
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Produced(_)
+    ));
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    fixture.control.set_exact_reader_ready();
+    fixture
+        .control
+        .exact_reader_deferred
+        .store(true, Ordering::Release);
+    fixture.control.set_promotion(VariantPromotion::Promoted);
+    fixture.source.decode.mark_source_exhausted();
+
+    for _ in 0..2 {
+        fixture.source.prepare_deferred();
+        fixture.source.finish_deferred();
+        assert_eq!(fixture.control.aborted_transition(), None);
+        assert!(fixture.source.decode.incoming_is_preparing(transition));
+        assert_eq!(
+            fixture.source.transition_wait_reason(),
+            crate::WaitingReason::Waiting
+        );
+    }
+
+    fixture
+        .control
+        .exact_reader_deferred
+        .store(false, Ordering::Release);
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert!(!fixture.source.decode.incoming_is_preparing(transition));
+    wait_for_promotion_attempt(&mut fixture, &wake, transition, 1).await;
+    assert_eq!(fixture.control.aborted_transition(), None);
+    assert_eq!(fixture.source.decode.incoming_transition(), None);
+}
+
+#[kithara::test(tokio)]
+async fn retained_preparing_with_outgoing_eof_and_no_demand_aborts_and_wakes(route_pcm: RoutePcm) {
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let wake = PreparationWake::install(&mut fixture.source);
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    drop(
+        fixture
+            .source
+            .decode
+            .begin_incoming(transition, OutgoingFrontier::Awaiting),
+    );
+    fixture.source.decode.mark_source_exhausted();
+    assert!(matches!(fixture.source.step_track(), TrackStep::Blocked(_)));
+
+    let notified = wake.notified();
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert!(
+        timeout(Duration::from_millis(50), notified).await.is_ok(),
+        "aborting an unbacked preparing transition at outgoing EOF must wake the parked worker"
+    );
+    assert_eq!(fixture.source.decode.incoming_transition(), None);
+    assert_eq!(fixture.control.aborted_transition(), Some(transition));
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::StateChanged
+    ));
+    assert!(matches!(fixture.source.step_track(), TrackStep::Eof));
+}
+
+#[kithara::test(tokio)]
+async fn retained_preparing_with_outgoing_eof_and_active_demand_is_not_aborted(
+    route_pcm: RoutePcm,
+) {
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    fixture.control.set_demand_in_flight(true);
+    drop(
+        fixture
+            .source
+            .decode
+            .begin_incoming(transition, OutgoingFrontier::Awaiting),
+    );
+    fixture.source.decode.mark_source_exhausted();
+
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert_eq!(
+        fixture.source.decode.incoming_transition(),
+        Some(transition)
+    );
+    assert_eq!(fixture.control.aborted_transition(), None);
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Blocked(crate::WaitingReason::WaitingDemand)
+    ));
+}
+
+#[kithara::test(tokio)]
+#[case::during_demand_probe(false)]
+#[case::after_preparing_poll(true)]
+async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready_before_abort_check(
+    route_pcm: RoutePcm,
+    #[case] complete_after_preparing: bool,
+) {
+    struct ReadyAfterPreparingPollControl {
+        inner: Arc<crate::pipeline::source::tests::rebuild::TestControl>,
+        demand_probed: std::sync::atomic::AtomicBool,
+        ready_after_poll: std::sync::atomic::AtomicBool,
+        complete_after_preparing: bool,
+    }
+
+    impl kithara_stream::VariantControl for ReadyAfterPreparingPollControl {
+        fn abort_variant(&self, transition: VariantTransition) -> bool {
+            self.inner.abort_variant(transition)
+        }
+
+        fn bind_active_reader(
+            &self,
+            reader: kithara_stream::OpenedReader,
+        ) -> kithara_stream::OpenedReader {
+            self.inner.bind_active_reader(reader)
+        }
+
+        fn format_change_segment_range(
+            &self,
+        ) -> kithara_stream::StreamResult<std::ops::Range<u64>> {
+            self.inner.format_change_segment_range()
+        }
+
+        fn plan_variant_reader(
+            &self,
+            landing: Option<Duration>,
+        ) -> kithara_stream::StreamResult<Option<VariantReaderPlan>> {
+            self.inner.plan_variant_reader(landing)
+        }
+
+        fn prepare_variant_reader(
+            &self,
+            plan: VariantReaderPlan,
+            profile: kithara_stream::ReaderProfile,
+        ) -> kithara_stream::StreamResult<Option<VariantTransition>> {
+            self.inner.prepare_variant_reader(plan, profile)
+        }
+
+        fn promote_variant(&self, transition: VariantTransition) -> VariantPromotion {
+            self.inner.promote_variant(transition)
+        }
+
+        fn take_prepared_variant_reader(
+            &self,
+            transition: VariantTransition,
+        ) -> kithara_stream::StreamResult<kithara_stream::VariantReaderTake> {
+            assert!(
+                self.demand_probed
+                    .load(std::sync::atomic::Ordering::Acquire),
+                "demand must be observed before the readiness decision"
+            );
+            let result = self.inner.take_prepared_variant_reader(transition);
+            if self.complete_after_preparing {
+                self.inner.set_exact_reader_ready();
+                self.ready_after_poll
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            result
+        }
+
+        fn transition_demand_in_flight(&self, _transition: VariantTransition) -> bool {
+            self.demand_probed
+                .store(true, std::sync::atomic::Ordering::Release);
+            if !self.complete_after_preparing {
+                self.inner.set_exact_reader_ready();
+            }
+            self.complete_after_preparing
+                && !self
+                    .ready_after_poll
+                    .load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let preparation_wake = PreparationWake::install(&mut fixture.source);
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Produced(_)
+    ));
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    fixture.control.set_promotion(VariantPromotion::Promoted);
+    let control = Arc::new(ReadyAfterPreparingPollControl {
+        inner: Arc::clone(&fixture.control),
+        demand_probed: std::sync::atomic::AtomicBool::new(false),
+        ready_after_poll: std::sync::atomic::AtomicBool::new(false),
+        complete_after_preparing,
+    });
+    fixture.source.variant_control = Some(control.clone());
+    fixture.source.decode.mark_source_exhausted();
+
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert!(
+        control
+            .demand_probed
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert_eq!(fixture.control.aborted_transition(), None);
+    assert_eq!(
+        fixture.source.decode.incoming_transition(),
+        Some(transition)
+    );
+
+    assert_eq!(
+        fixture.source.transition_wait_reason(),
+        crate::WaitingReason::Waiting
+    );
+    assert_eq!(
+        fixture.control.take_calls(),
+        1,
+        "one readiness decision per pass"
+    );
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert!(!fixture.source.decode.incoming_is_preparing(transition));
+
+    wait_for_promotion_attempt(&mut fixture, &preparation_wake, transition, 1).await;
+    assert_eq!(fixture.source.decode.incoming_transition(), None);
+    assert_eq!(fixture.control.promote_calls(), 1);
+}
+
+#[kithara::test(tokio)]
+async fn retained_building_with_outgoing_eof_completes_when_build_delivers(route_pcm: RoutePcm) {
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let preparation_wake = PreparationWake::install(&mut fixture.source);
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Produced(_)
+    ));
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    fixture.control.set_exact_reader_ready();
+    fixture.control.set_promotion(VariantPromotion::Promoted);
+    fixture.control.set_demand_in_flight(true);
+
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert_eq!(
+        fixture.source.decode.incoming_transition(),
+        Some(transition)
+    );
+    assert!(!fixture.source.decode.incoming_is_preparing(transition));
+
+    fixture.source.decode.mark_source_exhausted();
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Blocked(crate::WaitingReason::WaitingDemand)
+    ));
+
+    wait_for_promotion_attempt(&mut fixture, &preparation_wake, transition, 1).await;
+    assert_eq!(fixture.source.decode.incoming_transition(), None);
+    assert_eq!(fixture.control.promote_calls(), 1);
+}
+
+#[kithara::test(native, tokio)]
+async fn outgoing_eof_does_not_park_incoming_on_packet_metadata_publication(route_pcm: RoutePcm) {
+    use std::{
+        io::{self, Cursor, Read, Seek, SeekFrom},
+        ops::Range,
+        sync::atomic::{AtomicBool, Ordering},
+        task::Poll,
+    };
+
+    use kithara_decode::{
+        DecoderBackend, DecoderChunkOutcome, DecoderConfig, InputState, PrepareWait,
+    };
+    use kithara_resampler::NoResamplerBackend;
+    use kithara_stream::{ByteMap, ReaderControl, SegmentDescriptor};
+    use kithara_test_fixtures::assets;
+
+    use crate::pipeline::decode::{
+        transition::IncomingPrime, transition_promotion::preparation::IncomingPreparationRequest,
+    };
+
+    struct PrefixInput(Cursor<&'static [u8]>);
+
+    impl Read for PrefixInput {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if bytes.is_empty() {
+                return Ok(0);
+            }
+            let position = usize::try_from(self.0.position()).expect("fixture byte position");
+            let available = 16_384_usize.saturating_sub(position);
+            if available == 0 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let len = bytes.len().min(available);
+            self.0.read(&mut bytes[..len])
+        }
+    }
+
+    impl Seek for PrefixInput {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.0.seek(position)
+        }
+    }
+
+    struct PublishingMap(AtomicBool);
+
+    impl ByteMap for PublishingMap {
+        fn init_segment_range(&self) -> Range<u64> {
+            0..0
+        }
+
+        fn len(&self) -> Option<u64> {
+            None
+        }
+
+        fn segment_after_byte(&self, _byte: u64) -> Option<SegmentDescriptor> {
+            None
+        }
+
+        fn segment_at_time(&self, _time: Duration) -> Option<SegmentDescriptor> {
+            None
+        }
+
+        fn segment_count(&self) -> Option<u32> {
+            None
+        }
+
+        fn poll_segment_at_byte(&self, _byte: u64) -> Poll<Option<SegmentDescriptor>> {
+            if self.0.load(Ordering::Acquire) {
+                Poll::Pending
+            } else {
+                Poll::Ready(None)
+            }
+        }
+    }
+
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let frontier = OutgoingFrontier::Exact {
+        frame: 0,
+        rate: consts::SAMPLE_RATE,
+    };
+    drop(
+        fixture
+            .source
+            .decode
+            .begin_incoming(incoming_plan().transition(), frontier),
+    );
+    fixture.source.decode.mark_source_exhausted();
+    let target = fixture
+        .source
+        .decode
+        .incoming_preparation(frontier)
+        .expect("EOF incoming target");
+    let pools = fixture.pools.clone();
+    spawn_blocking_on(&Handle::current(), move || {
+        let bytes = assets::fixed_constant_wav_cd_half_44100().bytes();
+        let publication = Arc::new(PublishingMap(AtomicBool::new(true)));
+        let config = DecoderConfig::<NoResamplerBackend, _>::builder()
+            .backend(DecoderBackend::Symphonia)
+            .pools(pools)
+            .byte_map(publication.clone())
+            .reader_control(ReaderControl::new(None))
+            .gapless(false)
+            .build();
+        let mut decoder =
+            DecoderBuilder::create_with_probe(PrefixInput(Cursor::new(bytes)), Some("wav"), config)
+                .expect("resident incoming WAV");
+        decoder.prepare_next_chunk_with_wait(PrepareWait::Wait);
+        assert_eq!(decoder.input_state(), InputState::Busy);
+        let generation = DecoderGeneration::new(
+            decoder,
+            Some(MediaInfo::try_from(bytes).expect("incoming WAV metadata")),
+            0,
+            None,
+            None,
+            GaplessMode::Disabled,
+        );
+        let prepared = IncomingPreparationRequest { generation, target }.prepare(PrepareWait::Poll);
+        assert_eq!(
+            prepared.outcome.expect("metadata retry pass"),
+            IncomingPrime::Advanced
+        );
+        assert!(!prepared.generation.is_finished());
+
+        publication.0.store(false, Ordering::Release);
+        let mut generation = prepared.generation;
+        generation
+            .prepare_deferred_with_wait(true, GaplessMode::Disabled, PrepareWait::Wait)
+            .expect("published incoming packet");
+        let DecoderChunkOutcome::Chunk(chunk) =
+            generation.next_chunk().expect("retained incoming PCM")
+        else {
+            panic!("publication must retain the incoming packet");
+        };
+        assert_eq!(chunk.meta.frame_offset, 0);
+        assert!(chunk.samples.iter().all(|sample| *sample == 0.5));
+    })
+    .await
+    .expect("incoming preparation owner");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use kithara_platform::tokio::sync::mpsc;

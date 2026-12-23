@@ -53,7 +53,7 @@ where
     }
 
     fn init_has_demand(&self) -> bool {
-        self.init_downloading() || self.fetch_is_planned(PlannedFetch::Init)
+        self.fetch_is_planned(PlannedFetch::Init) || self.init_downloading()
     }
 
     pub(crate) fn phase_at(&self, range: Range<u64>) -> SourcePhase {
@@ -266,10 +266,12 @@ where
             }
             demanded
         });
-        if walked && waiting_on_demand {
+        if !walked {
+            SourcePhase::Waiting
+        } else if waiting_on_demand {
             SourcePhase::WaitingDemand
         } else {
-            SourcePhase::Waiting
+            SourcePhase::Ready
         }
     }
 

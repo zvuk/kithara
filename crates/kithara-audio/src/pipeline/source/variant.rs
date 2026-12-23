@@ -223,8 +223,19 @@ impl<T: StreamType> StreamAudioSource<T> {
         control: &dyn VariantControl,
         transition: VariantTransition,
     ) {
+        let unbacked_at_eof = self.decode.active().is_source_exhausted()
+            && !control.transition_demand_in_flight(transition);
         match control.take_prepared_variant_reader(transition) {
-            Ok(VariantReaderTake::Preparing) => {}
+            Ok(VariantReaderTake::Preparing)
+                if unbacked_at_eof && self.decode.incoming_is_preparing(transition) =>
+            {
+                debug!(
+                    ?transition,
+                    "outgoing exhausted with unbacked preparing transition: aborting"
+                );
+                self.abort_local_incoming(control, transition);
+            }
+            Ok(VariantReaderTake::Preparing | VariantReaderTake::Deferred) => {}
             Ok(VariantReaderTake::Ready(reader)) => {
                 self.start_incoming_build(control, transition, reader);
             }
