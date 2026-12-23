@@ -6,13 +6,21 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
     sync::{
         OnceLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
     thread,
 };
 
-use axum::Router;
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::State,
+    http::{Method, StatusCode, Uri},
+    response::IntoResponse,
+};
 use kithara::platform::{
+    sync::{Arc, Mutex},
     time::{self, Duration, Instant},
     tokio,
 };
@@ -580,9 +588,25 @@ impl WasmPlayerSelenium {
         window: Duration,
         min_pos_delta_ms: f64,
     ) -> Result<(), String> {
-        let start = self.snapshot().await;
+        let start = match self.try_snapshot().await {
+            Ok(start) => start,
+            Err(err) => {
+                let logs = self.collect_browser_logs().await;
+                return Err(format!(
+                    "{description}: browser session lost during motion window: {err}\nbrowser logs:\n{logs}"
+                ));
+            }
+        };
         time::sleep(window).await;
-        let end = self.snapshot().await;
+        let end = match self.try_snapshot().await {
+            Ok(end) => end,
+            Err(err) => {
+                let logs = self.collect_browser_logs().await;
+                return Err(format!(
+                    "{description}: browser session lost during motion window: {err}\nbrowser logs:\n{logs}"
+                ));
+            }
+        };
 
         let pos_delta = end.pos.unwrap_or(0.0) - start.pos.unwrap_or(0.0);
         if pos_delta >= min_pos_delta_ms {
@@ -669,11 +693,33 @@ impl WasmPlayerSelenium {
     }
 
     async fn close(self) {
-        let _ = self.driver.quit().await;
+        if let Err(err) = self.driver.quit().await {
+            warn!("webdriver quit failed: {err}");
+        }
     }
 
     async fn collect_browser_logs(&self) -> String {
         let mut logs = Vec::new();
+
+        let isolation_script = r#"
+            return "crossOriginIsolated=" + String(window.crossOriginIsolated)
+              + " sharedArrayBuffer=" + String(typeof SharedArrayBuffer !== "undefined")
+              + " serviceWorkerController=" + String(Boolean(navigator.serviceWorker && navigator.serviceWorker.controller))
+              + " readyState=" + document.readyState
+              + " url=" + location.href;
+        "#;
+        match self
+            .driver
+            .execute(isolation_script, Vec::<Value>::new())
+            .await
+        {
+            Ok(ret) => match ret.convert::<String>() {
+                Ok(s) if !s.is_empty() => logs.push(format!("--- page isolation ---\n{s}")),
+                Ok(_) => {}
+                Err(err) => logs.push(format!("--- page isolation ---\nconversion failed: {err}")),
+            },
+            Err(err) => logs.push(format!("--- page isolation ---\nwebdriver failed: {err}")),
+        }
 
         // The page pumps the host from `requestAnimationFrame`, so a window
         // that saw no motion has to say whether that loop was still running:
@@ -700,13 +746,16 @@ impl WasmPlayerSelenium {
             };
             requestAnimationFrame(step);
         "#;
-        if let Ok(ret) = self
+        match self
             .driver
             .execute_async(frames_script, Vec::<Value>::new())
             .await
-            && let Ok(s) = ret.convert::<String>()
         {
-            logs.push(format!("--- page loop ---\n{s}"));
+            Ok(ret) => match ret.convert::<String>() {
+                Ok(s) => logs.push(format!("--- page loop ---\n{s}")),
+                Err(err) => logs.push(format!("--- page loop ---\nconversion failed: {err}")),
+            },
+            Err(err) => logs.push(format!("--- page loop ---\nwebdriver failed: {err}")),
         }
 
         let script = r#"
@@ -715,28 +764,31 @@ impl WasmPlayerSelenium {
                 .map(el => el.textContent ?? '')
                 .join('\n');
         "#;
-        if let Ok(ret) = self.driver.execute(script, Vec::<Value>::new()).await
-            && let Ok(s) = ret.convert::<String>()
-            && !s.is_empty()
-        {
-            logs.push(format!("--- UI event log ---\n{s}"));
+        match self.driver.execute(script, Vec::<Value>::new()).await {
+            Ok(ret) => match ret.convert::<String>() {
+                Ok(s) if !s.is_empty() => logs.push(format!("--- UI event log ---\n{s}")),
+                Ok(_) => {}
+                Err(err) => logs.push(format!("--- UI event log ---\nconversion failed: {err}")),
+            },
+            Err(err) => logs.push(format!("--- UI event log ---\nwebdriver failed: {err}")),
         }
 
         let console_script = "return (window.__consoleLogs || []).slice(-80).join('\\n');";
-        if let Ok(ret) = self
+        match self
             .driver
             .execute(console_script, Vec::<Value>::new())
             .await
-            && let Ok(s) = ret.convert::<String>()
-            && !s.is_empty()
-            && s != "<no console capture>"
         {
-            logs.push(format!("--- console logs ---\n{s}"));
+            Ok(ret) => match ret.convert::<String>() {
+                Ok(s) if !s.is_empty() && s != "<no console capture>" => {
+                    logs.push(format!("--- console logs ---\n{s}"));
+                }
+                Ok(_) => logs.push("--- console logs ---\n<empty or capture missing>".to_string()),
+                Err(err) => logs.push(format!("--- console logs ---\nconversion failed: {err}")),
+            },
+            Err(err) => logs.push(format!("--- console logs ---\nwebdriver failed: {err}")),
         }
 
-        if logs.is_empty() {
-            return "<no logs collected>".to_string();
-        }
         logs.join("\n\n")
     }
 
@@ -877,10 +929,10 @@ impl WasmPlayerSelenium {
     }
 
     async fn measure_source_rate(&self) -> Result<f64, String> {
-        let before = self.snapshot().await;
+        let before = self.try_snapshot().await?;
         let started = Instant::now();
         time::sleep(Duration::from_secs(3)).await;
-        let after = self.snapshot().await;
+        let after = self.try_snapshot().await?;
         let callbacks = after
             .rt_process_calls
             .unwrap_or(0)
@@ -901,6 +953,10 @@ impl WasmPlayerSelenium {
 
     /// One navigation, as a first-time visitor makes it: the page has to
     /// reach cross-origin isolation through its service worker on its own.
+    ///
+    /// The first load is unisolated, so `coi-serviceworker.js` reloads once.
+    /// Console capture installed after `goto()` dies with that document and
+    /// is installed again after bootstrap.
     async fn open_player_page(&self) -> Result<(), String> {
         self.driver
             .goto(self.endpoints.page_url())
@@ -913,8 +969,9 @@ impl WasmPlayerSelenium {
             consts::CHECK_INTERVAL,
             |snap| snap.playlist.len() >= 2 && snap.status.contains("Ready"),
         )
-        .await
-        .map(|_| ())
+        .await?;
+        self.install_console_capture().await;
+        Ok(())
     }
 
     async fn prepare_local_tracks(&self) -> Result<TrackIndexes, String> {
@@ -1503,6 +1560,10 @@ impl WasmPlayerSelenium {
     }
 
     async fn snapshot(&self) -> Snapshot {
+        self.try_snapshot().await.unwrap_or_default()
+    }
+
+    async fn try_snapshot(&self) -> Result<Snapshot, String> {
         let script = r#"
             const status = document.getElementById('status')?.textContent ?? '';
             const items = [...document.querySelectorAll('#playlist li')];
@@ -1523,11 +1584,14 @@ impl WasmPlayerSelenium {
             return out;
         "#;
 
-        let result = self.driver.execute(script, Vec::<Value>::new()).await;
-        match result {
-            Ok(ret) => ret.convert::<Snapshot>().unwrap_or_default(),
-            Err(_) => Snapshot::default(),
-        }
+        let result = self
+            .driver
+            .execute(script, Vec::<Value>::new())
+            .await
+            .map_err(|err| format!("snapshot script failed: {err}"))?;
+        result
+            .convert::<Snapshot>()
+            .map_err(|err| format!("snapshot conversion failed: {err}"))
     }
 
     async fn stop_and_replay_verify(&self) -> Result<(), String> {
@@ -1697,14 +1761,13 @@ async fn build_webdriver(
 }
 
 fn env_bool(name: &str, default: bool) -> bool {
-    match env::var(name) {
-        Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+    env::var(name).map_or(default, |raw| {
+        match raw.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => true,
             "0" | "false" | "no" | "off" => false,
             _ => default,
-        },
-        Err(_) => default,
-    }
+        }
+    })
 }
 
 fn env_u16_opt(name: &str) -> Option<u16> {
@@ -1862,10 +1925,11 @@ async fn http_ok(url: &str) -> bool {
         return false;
     };
 
-    match client.get(url).send().await {
-        Ok(resp) => resp.status().is_success(),
-        Err(_) => false,
-    }
+    client
+        .get(url)
+        .send()
+        .await
+        .is_ok_and(|resp| resp.status().is_success())
 }
 
 async fn wait_url_ready(url: &str, timeout: Duration, kind: &str) -> Result<(), String> {
@@ -1939,10 +2003,15 @@ async fn start_selenium_session(bidi: bool) -> (SeleniumHarness, WasmPlayerSelen
 /// Takes ownership of the session to make sure `close()` is always called.
 /// The harness is dropped after cleanup, stopping child processes.
 async fn selenium_teardown(session: WasmPlayerSelenium, name: &str, result: Result<(), String>) {
-    if result.is_err() {
-        let path = format!("/tmp/wasm_{name}_failed.png");
-        session.save_screenshot(&path).await;
-    }
+    let result = match result {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let logs = session.collect_browser_logs().await;
+            let path = format!("/tmp/wasm_{name}_failed.png");
+            session.save_screenshot(&path).await;
+            Err(format!("{err}\nteardown browser logs:\n{logs}"))
+        }
+    };
     session.close().await;
     if let Err(err) = result {
         panic!("{name} failed: {err}");
@@ -2081,4 +2150,167 @@ async fn selenium_worker_count(
     #[future(awt)] selenium_setup_bidi: (SeleniumHarness, WasmPlayerSelenium),
 ) {
     run_scenario(selenium_setup_bidi, Scenario::WorkerCount).await;
+}
+
+struct FakeWebDriver {
+    closed: AtomicBool,
+    requests: Mutex<Vec<String>>,
+}
+
+async fn fake_webdriver(
+    State(driver): State<Arc<FakeWebDriver>>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> impl IntoResponse {
+    let path = uri.path();
+    driver.requests.lock().push(format!("{method} {path}"));
+
+    if driver.closed.load(Ordering::SeqCst) && path != "/session" {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "value": {
+                    "error": "invalid session id",
+                    "message": "invalid session id",
+                    "stacktrace": ""
+                }
+            })),
+        )
+            .into_response();
+    }
+
+    if method == Method::POST && path == "/session" {
+        return Json(json!({
+            "value": {
+                "sessionId": "fake-session",
+                "capabilities": { "browserName": "firefox" }
+            }
+        }))
+        .into_response();
+    }
+
+    if method == Method::DELETE && path == "/session/fake-session" {
+        driver.closed.store(true, Ordering::SeqCst);
+        return Json(json!({ "value": null })).into_response();
+    }
+
+    if method == Method::GET && path.ends_with("/screenshot") {
+        return Json(json!({
+            "value": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }))
+        .into_response();
+    }
+
+    if method == Method::POST
+        && (path.ends_with("/execute/sync") || path.ends_with("/execute/async"))
+    {
+        let script = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("script")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let result = if script.contains("__consoleLogs") {
+            "live-console-capture"
+        } else if script.contains("crossOriginIsolated") {
+            "crossOriginIsolated=true"
+        } else if script.contains("event-log") {
+            "ui-event-live"
+        } else {
+            "visibility=visible frames=3 over=250ms"
+        };
+        return Json(json!({ "value": result })).into_response();
+    }
+
+    Json(json!({ "value": null })).into_response()
+}
+
+/// Prove teardown reads logs and a screenshot while the session is alive.
+#[kithara::test(selenium, flash(false), timeout(Long))]
+async fn selenium_teardown_collects_before_delete() {
+    let fake = Arc::new(FakeWebDriver {
+        closed: AtomicBool::new(false),
+        requests: Mutex::new(Vec::new()),
+    });
+    let server = TestHttpServer::new(
+        Router::new()
+            .fallback(fake_webdriver)
+            .with_state(Arc::clone(&fake)),
+    )
+    .await;
+    let driver = WebDriver::new(server.base_url().as_str(), DesiredCapabilities::firefox())
+        .await
+        .expect("fake WebDriver accepts a session");
+    let session = WasmPlayerSelenium {
+        config: SeleniumConfig::from_env(),
+        driver,
+        endpoints: Endpoints {
+            test_server_port: 0,
+            page_url: "http://127.0.0.1/".to_string(),
+            webdriver_url: server.base_url().to_string(),
+        },
+    };
+
+    let failure = tokio::task::spawn(async move {
+        selenium_teardown(
+            session,
+            "fake_webdriver_teardown",
+            Err("contract failure".to_string()),
+        )
+        .await;
+    })
+    .await
+    .expect_err("failed teardown panics");
+    assert!(failure.is_panic(), "teardown panics on scenario failure");
+    let payload = failure.into_panic();
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .expect("teardown panic carries a message");
+    assert!(
+        message.contains("contract failure"),
+        "panic keeps the scenario error: {message}"
+    );
+    assert!(
+        message.contains("live-console-capture"),
+        "panic keeps logs collected while the session lived: {message}"
+    );
+
+    let requests = fake.requests.lock().clone();
+    let delete_at = requests
+        .iter()
+        .position(|request| request.starts_with("DELETE "))
+        .expect("teardown deletes the session");
+    let before_delete = &requests[..delete_at];
+    assert!(
+        before_delete
+            .iter()
+            .any(|request| request.contains("/execute/sync")),
+        "execute/sync runs before DELETE: {requests:?}"
+    );
+    assert!(
+        before_delete
+            .iter()
+            .any(|request| request.contains("/execute/async")),
+        "execute/async runs before DELETE: {requests:?}"
+    );
+    assert!(
+        before_delete
+            .iter()
+            .any(|request| request.contains("/screenshot")),
+        "screenshot runs before DELETE: {requests:?}"
+    );
+    assert!(
+        requests[delete_at + 1..]
+            .iter()
+            .all(|request| !request.contains("/execute/") && !request.contains("/screenshot")),
+        "no log or screenshot command follows DELETE: {requests:?}"
+    );
+
+    let _ = fs::remove_file("/tmp/wasm_fake_webdriver_teardown_failed.png");
 }
