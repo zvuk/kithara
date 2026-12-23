@@ -672,7 +672,7 @@ fn a_tilted_tail_drains_before_the_effect_reports_exhaustion() {
     let quiet = HOP / 4;
     let tail = &wet[0][deadline - quiet..deadline];
     assert!(
-        tail.iter().all(|sample| sample.abs() < f32::from(FLOOR)),
+        tail.iter().all(|sample| sample.abs() < FLOOR),
         "the wet output is below the floor before exhaustion: {tail:?}"
     );
 }
