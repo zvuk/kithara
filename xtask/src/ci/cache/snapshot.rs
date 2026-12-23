@@ -3,6 +3,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, OpenOptions},
+    io::Write as _,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -21,7 +22,7 @@ use tracing::info;
 use super::{current_client_environment, require_success};
 use crate::{
     child::{self, Cancel},
-    ci::build_dir::{SNAPSHOT_SOURCES, snapshot_provenance},
+    ci::build_dir::{SNAPSHOT_SOURCES, invalidate_settled_record, snapshot_provenance},
     consts,
     digest::file_sha256,
 };
@@ -35,6 +36,8 @@ impl Snapshot {
     const MARKER: &str = ".kithara-target-snapshot";
     /// Archive stamps stay pending until extraction succeeds.
     const PROVENANCE: &str = "snapshot-sources.pending.tsv";
+    /// A target stays untrusted until restore clears this marker.
+    const RESTORING: &str = ".kithara-target-snapshot.restoring";
 
     fn object(fingerprint: &str, checksum: &str) -> String {
         format!("{}/{fingerprint}/{checksum}.tar", Self::PREFIX)
@@ -145,6 +148,10 @@ pub(crate) fn restore_for_lane(
     cargo_home: &Path,
     rc: &Path,
 ) -> Result<Option<String>> {
+    ensure!(
+        !restore_in_progress(target)?,
+        "incomplete target restore needs an acquired lane slot"
+    );
     let fingerprint = fingerprint(key, "cargo", "host", root, cargo_home)?;
     if target.is_dir() {
         require_target(target, false)?;
@@ -603,6 +610,10 @@ fn build_pin(key: &str) -> bool {
 fn publish(target: &Path, fingerprint: &str, rc: &Path, checkout: &Path) -> Result<()> {
     validate_fingerprint(fingerprint)?;
     require_target(target, false)?;
+    ensure!(
+        !restore_in_progress(target)?,
+        "cannot publish an incomplete target restore"
+    );
     let provenance = tempfile::TempPath::try_from_path(target.join(Snapshot::PROVENANCE))?;
     match fs::remove_file(&provenance) {
         Ok(()) => {}
@@ -635,6 +646,7 @@ fn publish(target: &Path, fingerprint: &str, rc: &Path, checkout: &Path) -> Resu
         .arg(format!("--exclude={}", consts::IOS_BUILD_RETENTION_MARKER))
         .arg(format!("--exclude={}", consts::CARGO_TIMINGS_DIR))
         .arg(format!("--exclude={}", Snapshot::MARKER))
+        .arg(format!("--exclude={}", Snapshot::RESTORING))
         .arg("--directory")
         .arg(target)
         .arg(".");
@@ -667,6 +679,7 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
         "target snapshot checksum mismatch"
     );
     verify_archive(archive.path(), ArchiveKind::Target)?;
+    start_restore(target, fingerprint)?;
     run_command(
         Command::new("tar")
             .args(["--extract", "--zstd", "--file"])
@@ -689,8 +702,75 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
         Err(error) => return Err(error).context("read restored source provenance"),
     }
     write_marker(target, Snapshot::MARKER, fingerprint)?;
+    fs::remove_file(target.join(Snapshot::RESTORING))
+        .context("complete target snapshot restore")?;
     info!(%fingerprint, object, "restored immutable target snapshot");
     Ok(true)
+}
+
+/// Check whether a restore left the target incomplete.
+///
+/// # Errors
+///
+/// Fails if the marker cannot be read.
+pub(crate) fn restore_in_progress(target: &Path) -> Result<bool> {
+    match fs::symlink_metadata(target.join(Snapshot::RESTORING)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("read target restore marker"),
+    }
+}
+
+fn start_restore(target: &Path, fingerprint: &str) -> Result<()> {
+    let mut marker = fs::File::create_new(target.join(Snapshot::RESTORING))
+        .context("create target restore marker")?;
+    marker
+        .write_all(fingerprint.as_bytes())
+        .context("write target restore marker")?;
+    marker.sync_all().context("sync target restore marker")?;
+    invalidate_settled_record(target)
+}
+
+/// Clear interrupted data in the caller's exclusively held target.
+/// The caller keeps its build lease until cleanup ends.
+///
+/// # Errors
+///
+/// Fails without a lease, while Cargo holds the target, or when cleanup fails.
+pub(crate) fn recover_interrupted(target: &Path) -> Result<()> {
+    if !restore_in_progress(target)? {
+        return Ok(());
+    }
+    require_target(target, false)?;
+    ensure!(
+        fs::symlink_metadata(target.join(Snapshot::RESTORING))?.is_file(),
+        "target restore marker is not a file"
+    );
+    ensure!(
+        lease::evict(target)?.is_none(),
+        "incomplete target recovery requires a held build lease"
+    );
+    let _cargo = crate::ci::build_cache::hold_cargo_locks(target)?
+        .context("cannot recover an incomplete target while Cargo holds a profile")?;
+    invalidate_settled_record(target)?;
+    for child in fs::read_dir(target).context("list incomplete target")? {
+        let child = child.context("read incomplete target entry")?;
+        if matches!(child.file_name().to_str(), Some(name) if [lease::FILE, lease::HEARTBEAT, consts::SOURCES_RECORD, Snapshot::RESTORING].contains(&name))
+        {
+            continue;
+        }
+        let path = child.path();
+        if child.file_type()?.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        }
+        .with_context(|| format!("remove incomplete target entry {}", path.display()))?;
+    }
+    fs::remove_file(target.join(Snapshot::RESTORING))
+        .context("finish incomplete target cleanup")?;
+    info!(path = %target.display(), "removed interrupted target snapshot data");
+    Ok(())
 }
 
 /// Cache archives stage in the build directory scratch path. Job temp dirs can
@@ -798,6 +878,7 @@ fn verify_archive(archive: &Path, kind: ArchiveKind) -> Result<()> {
                 SNAPSHOT_SOURCES,
                 consts::IOS_BUILD_RETENTION_MARKER,
                 Snapshot::MARKER,
+                Snapshot::RESTORING,
             ]
             .iter()
             .any(|name| relative == Path::new(name)),
@@ -1369,6 +1450,7 @@ mod tests {
             SNAPSHOT_SOURCES,
             consts::IOS_BUILD_RETENTION_MARKER,
             Snapshot::MARKER,
+            Snapshot::RESTORING,
         ] {
             fs::write(directory.path().join(name), "foreign owner").unwrap();
             let archive = directory.path().join("snapshot.tar");
@@ -1916,6 +1998,235 @@ exec '{tar}' "$@"
             Err(TryLockError::WouldBlock)
         ));
         drop(held);
+    }
+
+    #[test]
+    fn a_snapshot_lookup_cannot_clean_another_holders_incomplete_target() {
+        let target = tempfile::tempdir().unwrap();
+        let _lease = lease::hold(target.path()).unwrap();
+        let marker = target.path().join(Snapshot::RESTORING);
+        fs::write(&marker, "pending").unwrap();
+        let payload = target.path().join("partial-output");
+        fs::write(&payload, "another holder's data").unwrap();
+
+        let error = restore_for_lane(
+            "lint",
+            target.path(),
+            target.path(),
+            target.path(),
+            Path::new("no-client"),
+        )
+        .unwrap_err();
+
+        assert!(format!("{error:#}").contains("acquired lane slot"));
+        assert_eq!(fs::read(payload).unwrap(), b"another holder's data");
+        assert!(marker.is_file());
+        assert!(lease::evict(target.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn incomplete_restore_cleanup_requires_idle_cargo_and_a_lease() {
+        let target = tempfile::tempdir().unwrap();
+        let marker = target.path().join(Snapshot::RESTORING);
+        fs::write(&marker, "pending").unwrap();
+        let payload = target.path().join("debug/partial");
+        fs::create_dir(payload.parent().unwrap()).unwrap();
+        fs::write(&payload, "partial").unwrap();
+        assert!(recover_interrupted(target.path()).is_err());
+        assert!(payload.exists());
+        let _lease = lease::hold(target.path()).unwrap();
+        let record = target.path().join(consts::SOURCES_RECORD);
+        fs::write(&record, "held\n").unwrap();
+        let cargo = FileLock::try_exclusive(
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(target.path().join("debug/.cargo-lock"))
+                .unwrap(),
+        )
+        .unwrap();
+        let outside = NamedTempFile::new().unwrap();
+        fs::write(outside.path(), "outside").unwrap();
+        std::os::unix::fs::symlink(outside.path(), target.path().join("outside-link")).unwrap();
+
+        let error = recover_interrupted(target.path()).unwrap_err();
+        assert!(format!("{error:#}").contains("Cargo holds a profile"));
+        assert!(payload.exists() && marker.exists());
+        drop(cargo);
+        recover_interrupted(target.path()).unwrap();
+
+        assert!(!payload.exists() && !marker.exists());
+        assert_eq!(fs::read(&record).unwrap(), b"held\n");
+        assert_eq!(fs::read(outside.path()).unwrap(), b"outside");
+        assert!(lease::evict(target.path()).unwrap().is_none());
+        assert!(target.path().join(lease::HEARTBEAT).is_file());
+        assert!(target_is_empty(target.path()).unwrap());
+    }
+
+    #[test]
+    fn provenance_staging_does_not_follow_a_partial_symlink() {
+        use crate::ci::build_dir::{claim_sources, fixture::git_checkout};
+
+        let checkout = git_checkout(&[("lib.rs", "same")]);
+        let target = tempfile::tempdir().unwrap();
+        let _claim = claim_sources(checkout.path(), target.path()).unwrap();
+        let outside = NamedTempFile::new().unwrap();
+        fs::write(outside.path(), "external contents").unwrap();
+        let provenance = target.path().join(Snapshot::PROVENANCE);
+        let partial = provenance.with_extension("partial");
+        std::os::unix::fs::symlink(outside.path(), &partial).unwrap();
+
+        assert!(snapshot_provenance(checkout.path(), target.path(), &provenance).unwrap());
+
+        assert_eq!(fs::read(outside.path()).unwrap(), b"external contents");
+        assert!(partial.is_symlink(), "another staging path stays untouched");
+        assert!(!provenance.is_symlink());
+        assert!(
+            fs::read_to_string(provenance)
+                .unwrap()
+                .starts_with("settled\n")
+        );
+    }
+
+    #[test]
+    fn an_interrupted_restore_discards_a_prior_settled_claim() {
+        use crate::ci::build_dir::{BuildDir, claim_sources, fixture::git_checkout};
+
+        const CHILD: &str = "KITHARA_INTERRUPTED_SNAPSHOT_TEST";
+        let Some(directory) = env::var_os(CHILD).map(PathBuf::from) else {
+            let directory = tempfile::tempdir().unwrap();
+            let bin = directory.path().join("bin");
+            fs::create_dir(&bin).unwrap();
+            let tar = crate::ci::process::Process::new(directory.path(), BTreeMap::new())
+                .resolve_program("tar")
+                .unwrap();
+            install_script(
+                &bin.join("tar"),
+                &format!(
+                    r#"#!/bin/sh
+if [ "$1" = "--extract" ] && [ ! -f '{flag}' ]; then
+  touch '{flag}'
+  while [ "$1" != "--directory" ]; do shift; done
+  target="$2"
+  unit="$target/debug/.fingerprint/foreign-0000000000000001"
+  mkdir -p "$unit"
+  printf '0000000000000001' > "$unit/lib-foreign"
+  printf '%s' '{{"features":"[]","deps":[]}}' > "$unit/lib-foreign.json"
+  touch -t 202001010000 "$unit/lib-foreign" "$unit/lib-foreign.json"
+  printf 'incomplete' > "$target/partial-output"
+  exit 42
+fi
+exec '{tar}' "$@"
+"#,
+                    flag = directory.path().join("failed-extract").display(),
+                    tar = tar.display()
+                ),
+            );
+            let mut path = vec![bin];
+            path.extend(env::split_paths(&env::var_os("PATH").unwrap()));
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "ci::cache::snapshot::client_tests::an_interrupted_restore_discards_a_prior_settled_claim", "--nocapture"])
+                .env(CHILD, directory.path())
+                .env("PATH", env::join_paths(path).unwrap())
+                .env("SCCACHE_BUCKET", "kithara-review")
+                .env("SCCACHE_ENDPOINT", "http://cache:9000")
+                .env("AWS_ACCESS_KEY_ID", "key")
+                .env("AWS_SECRET_ACCESS_KEY", "secret")
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let checkout = git_checkout(&[
+            ("lib.rs", "same"),
+            ("Cargo.lock", "version = 4\n"),
+            (".config/ci-pins.toml", "llvm_version = '23'\n"),
+        ]);
+        let source = checkout.path().join("lib.rs");
+        let publisher_dir = directory.join("publisher");
+        let publisher = claim_sources(checkout.path(), &publisher_dir).unwrap();
+        let published = fs::metadata(&source).unwrap().modified().unwrap();
+        fs::create_dir(publisher_dir.join("debug")).unwrap();
+        fs::write(publisher_dir.join("debug/complete"), "full snapshot").unwrap();
+        let rc = rc(&directory);
+        let home = directory.join("cargo");
+        let fingerprint = fingerprint("lint", "cargo", "host", checkout.path(), &home).unwrap();
+        publish_for_lane(&publisher_dir, &fingerprint, &rc, checkout.path()).unwrap();
+        drop(publisher);
+
+        let alias = directory.join("build");
+        let slots = directory.join("slots");
+        let mut build = BuildDir::acquire(&alias, &slots, "lint", consts::GARBAGE_WINDOW).unwrap();
+        build.claim_after(checkout.path(), || Ok(())).unwrap();
+        let target = build.path().clone();
+        drop(build);
+        let record = target.join(consts::SOURCES_RECORD);
+        let prior = fs::read_to_string(&record).unwrap();
+        assert!(prior.starts_with("settled\n"));
+        let prior: Vec<_> = prior
+            .lines()
+            .map(|line| {
+                let fields: Vec<_> = line.splitn(4, '\t').collect();
+                if fields.len() == 4 {
+                    format!("{}\t1500000000\t0\t{}", fields[0], fields[3])
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect();
+        fs::write(&record, prior.join("\n") + "\n").unwrap();
+        let settled_at = fs::metadata(&record).unwrap().modified().unwrap();
+
+        let mut build = BuildDir::acquire(&alias, &slots, "lint", consts::GARBAGE_WINDOW).unwrap();
+        let error = build
+            .claim_after(checkout.path(), || restore(&target, &fingerprint, &rc))
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("restore target snapshot"));
+        let partial = target.join("debug/.fingerprint/foreign-0000000000000001/lib-foreign");
+        assert!(fs::metadata(&partial).unwrap().modified().unwrap() < settled_at);
+        let rejected = claim_sources(checkout.path(), &target);
+        assert!(
+            rejected.is_err(),
+            "incomplete target accepted source stamp {:?}",
+            fs::metadata(&source).unwrap().modified().unwrap()
+        );
+        assert!(
+            !record.exists(),
+            "unpack must invalidate the old settled record"
+        );
+        assert!(target.join(".kithara-target-snapshot.restoring").is_file());
+        drop(build);
+
+        let mut build = BuildDir::acquire(&alias, &slots, "lint", consts::GARBAGE_WINDOW).unwrap();
+        assert!(lease::evict(&target).unwrap().is_none());
+        build
+            .claim_after(checkout.path(), || {
+                restore_for_lane("lint", &target, checkout.path(), &home, &rc)
+            })
+            .unwrap();
+
+        assert_eq!(
+            fs::metadata(&source).unwrap().modified().unwrap(),
+            published
+        );
+        assert_eq!(
+            fs::read(target.join("debug/complete")).unwrap(),
+            b"full snapshot"
+        );
+        assert!(!partial.exists());
+        assert!(!target.join("partial-output").exists());
+        assert!(!target.join(".kithara-target-snapshot.restoring").exists());
+        assert_eq!(
+            read_marker(&target, Snapshot::MARKER).unwrap(),
+            Some(fingerprint)
+        );
+        assert!(lease::evict(&target).unwrap().is_none());
     }
 
     #[test]

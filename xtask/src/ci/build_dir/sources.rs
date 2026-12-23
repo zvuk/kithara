@@ -1,16 +1,20 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use tracing::{info, warn};
 
-use crate::{ci::environment::ci_in, consts};
+use crate::{
+    ci::{cache::snapshot, environment::ci_in},
+    consts,
+};
 
 /// Publisher stamps committed after complete target restoration, never a live claim.
 pub(crate) const SNAPSHOT_SOURCES: &str = "snapshot-sources.tsv";
@@ -46,6 +50,10 @@ pub(crate) struct Claim {
 /// record cannot be read or written.
 pub(crate) fn claim(checkout: &Path, dir: &Path) -> Result<Claim> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    ensure!(
+        !snapshot::restore_in_progress(dir)?,
+        "cannot claim an incomplete target restore"
+    );
     let record = dir.join(consts::SOURCES_RECORD);
     let provenance = dir.join(SNAPSHOT_SOURCES);
     let recorded = if provenance.is_file() {
@@ -92,6 +100,24 @@ pub(crate) fn claim(checkout: &Path, dir: &Path) -> Result<Claim> {
         stamped,
         before,
     })
+}
+
+/// Remove settled stamps before the target gets new artifacts. Keep held claims intact.
+///
+/// # Errors
+///
+/// Fails if the record cannot be read or removed.
+pub(crate) fn invalidate_settled_record(dir: &Path) -> Result<()> {
+    let record = dir.join(consts::SOURCES_RECORD);
+    let bytes = match fs::read(&record) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("read source record before restore"),
+    };
+    if bytes.split(|byte| *byte == b'\n').next() == Some(consts::SOURCES_SETTLED.as_bytes()) {
+        fs::remove_file(&record).context("invalidate settled source record before restore")?;
+    }
+    Ok(())
 }
 
 /// Writes publisher content and stamps without exporting its live ownership.
@@ -315,10 +341,23 @@ fn write(record: &Path, stamped: &BTreeMap<String, Stamped>, held: bool) -> Resu
         ));
     }
     lines.push(String::new());
-    let partial = record.with_extension("partial");
-    fs::write(&partial, lines.join("\n"))
-        .with_context(|| format!("writing {}", partial.display()))?;
-    fs::rename(&partial, record).with_context(|| format!("replacing {}", record.display()))
+    let parent = record
+        .parent()
+        .context("a source record has a parent directory")?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("stage source record in {}", parent.display()))?;
+    temporary
+        .write_all(lines.join("\n").as_bytes())
+        .with_context(|| format!("write source record for {}", record.display()))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .with_context(|| format!("sync source record for {}", record.display()))?;
+    temporary
+        .persist(record)
+        .map_err(|error| error.error)
+        .with_context(|| format!("replace source record {}", record.display()))?;
+    Ok(())
 }
 
 /// Checkout files as seen in the worktree (and by Cargo). Includes the index
@@ -417,7 +456,7 @@ mod tests {
     };
 
     #[test]
-    fn writing_a_record_replaces_stale_partial_bytes() {
+    fn writing_a_record_keeps_an_unrelated_staging_file() {
         let directory = tempfile::tempdir().unwrap();
         let record = directory.path().join(consts::SOURCES_RECORD);
         let partial = record.with_extension("partial");
@@ -434,7 +473,10 @@ mod tests {
             fs::read_to_string(&record).unwrap(),
             format!("{}\n", consts::SOURCES_SETTLED)
         );
-        assert!(!partial.exists());
+        assert_eq!(
+            fs::read(partial).unwrap(),
+            b"interrupted staging bytes longer than the new record"
+        );
     }
 
     fn set_mtime(path: &Path, at: SystemTime) {

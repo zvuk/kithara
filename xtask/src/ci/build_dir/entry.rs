@@ -90,6 +90,7 @@ impl BuildDir {
             self.sources.is_none(),
             "the build already claims its checkout"
         );
+        crate::ci::cache::snapshot::recover_interrupted(&self.path)?;
         let restored = restore()?;
         self.sources = Some(claim(checkout, &self.path)?);
         Ok(restored)

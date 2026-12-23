@@ -244,10 +244,7 @@ fn retire_sccache_server(process: &Process, tools: &ToolsConfig) -> Result<()> {
     )
 }
 
-/// Run the lane's work, then say where its time went.
-///
-/// The summary prints whether the lane passed or failed. A lane that ran out
-/// of its hour needs that breakdown most.
+/// Run compiler-cache setup and cleanup around the lane's work.
 fn execute_lane(
     process: &Process,
     tools: &ToolsConfig,
@@ -255,33 +252,31 @@ fn execute_lane(
     lane: &str,
     dispatch: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    journalled(process, lane, || {
-        let result = (|| {
-            if kache.is_some() {
-                retire_sccache_server(process, tools)?;
-                process.run(
-                    tools.program("sccache"),
-                    &["--start-server"],
-                    "start the compiler cache",
-                )?;
-            }
-            if let Some(kache) = kache
-                && ["CI_JOB_ID", "GITHUB_RUN_ID"].iter().any(|name| {
-                    process
-                        .environment_var(name)
-                        .is_some_and(|value| !value.is_empty())
-                })
-            {
-                kache.verify_remote(process, tools)?;
-            }
-            dispatch()
-        })();
-        if let Some(kache) = kache {
-            note_compiler_cache(process, tools, crate::job::is_github(), lane);
-            kache.stop(process, tools);
+    let result = (|| {
+        if kache.is_some() {
+            retire_sccache_server(process, tools)?;
+            process.run(
+                tools.program("sccache"),
+                &["--start-server"],
+                "start the compiler cache",
+            )?;
         }
-        result
-    })
+        if let Some(kache) = kache
+            && ["CI_JOB_ID", "GITHUB_RUN_ID"].iter().any(|name| {
+                process
+                    .environment_var(name)
+                    .is_some_and(|value| !value.is_empty())
+            })
+        {
+            kache.verify_remote(process, tools)?;
+        }
+        dispatch()
+    })();
+    if let Some(kache) = kache {
+        note_compiler_cache(process, tools, crate::job::is_github(), lane);
+        kache.stop(process, tools);
+    }
+    result
 }
 
 /// Run a lane with cache evidence around it. Report where `xtask` came from
@@ -524,14 +519,6 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
             .and_then(|lane| lane.target_snapshot.as_deref()),
         _ => None,
     };
-    let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
-        snapshot_key
-            .map(|key| {
-                super::lane::declared::restore_target_layer(&process, &ctx.config.tools, key)
-            })
-            .transpose()
-            .map(Option::flatten)
-    })?;
     // sccache is a daemon, and a running one keeps the cache directory it was
     // started with - a client inherits the server's configuration, not its
     // own. An executor that outlives a job therefore carries the previous
@@ -540,63 +527,83 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     // exited 254. Retire the server so it restarts with what this job asked
     // for; the cache on disk is untouched. Shared-host Unix sockets need one
     // explicit start before Cargo's parallel compilers can race to start it.
-    let dispatch = || {
-        execute_lane(
-            &process,
-            &ctx.config.tools,
-            Some(environment.kache()),
-            &args.lane,
-            || {
-                match lane {
-                    Lane::ReleaseXcframework => super::release::xcframework(
-                        &process,
-                        ctx,
-                        &ext,
-                        &temp,
-                        &args.package,
-                        args.kind,
-                    ),
-                    Lane::ReleaseDocs => super::release::docs(&process, ctx, &ext),
-                    Lane::ReleaseWasm => super::release::wasm(&process, ctx, &ext),
-                    Lane::ReleaseAndroid => super::release::build_android(&process, ctx, &ext),
-                    Lane::ReleasePublish => {
-                        super::release::publish(&process, ctx, &ext, &args.channel)
-                    }
-                    Lane::Verdict => verdict::lane(
-                        &ctx.root,
-                        environment.shared_root(),
-                        args.kind,
-                        &ext.ci,
-                        &ctx.config.test,
-                    ),
-                    ref lane => command_lane(
-                        lane,
-                        args.kind,
-                        &process,
-                        &ci_config,
-                        &ctx.config,
-                        &swiftpm_cache,
-                        &ext.ci.lanes,
-                    ),
-                }
-                .and_then(|()| {
-                    if let Some(fingerprint) = target_snapshot_to_publish.as_deref() {
-                        super::lane::declared::publish_target_layer(
+    let announced = verdict::produced_report(&args.lane)
+        .map(|produced| {
+            environment
+                .report_target(&ctx.root)
+                .map(|target| target.join(produced))
+        })
+        .transpose()?;
+    let mut dispatch = || {
+        journalled(&process, &args.lane, || {
+            let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
+                snapshot_key
+                    .map(|key| {
+                        super::lane::declared::restore_target_layer(
                             &process,
                             &ctx.config.tools,
-                            fingerprint,
-                        )?;
+                            key,
+                        )
+                    })
+                    .transpose()
+                    .map(Option::flatten)
+            })?;
+            execute_lane(
+                &process,
+                &ctx.config.tools,
+                Some(environment.kache()),
+                &args.lane,
+                || {
+                    match lane {
+                        Lane::ReleaseXcframework => super::release::xcframework(
+                            &process,
+                            ctx,
+                            &ext,
+                            &temp,
+                            &args.package,
+                            args.kind,
+                        ),
+                        Lane::ReleaseDocs => super::release::docs(&process, ctx, &ext),
+                        Lane::ReleaseWasm => super::release::wasm(&process, ctx, &ext),
+                        Lane::ReleaseAndroid => super::release::build_android(&process, ctx, &ext),
+                        Lane::ReleasePublish => {
+                            super::release::publish(&process, ctx, &ext, &args.channel)
+                        }
+                        Lane::Verdict => verdict::lane(
+                            &ctx.root,
+                            environment.shared_root(),
+                            args.kind,
+                            &ext.ci,
+                            &ctx.config.test,
+                        ),
+                        ref lane => command_lane(
+                            lane,
+                            args.kind,
+                            &process,
+                            &ci_config,
+                            &ctx.config,
+                            &swiftpm_cache,
+                            &ext.ci.lanes,
+                        ),
                     }
-                    Ok(())
-                })
-            },
-        )
-    };
-    let outcome = verdict::produced_report(&args.lane).map_or_else(dispatch, |produced| {
-        environment.report_target(&ctx.root).and_then(|target| {
-            verdict::with_report(&ctx.root, &args.lane, &target.join(produced), dispatch)
+                    .and_then(|()| {
+                        if let Some(fingerprint) = target_snapshot_to_publish.as_deref() {
+                            super::lane::declared::publish_target_layer(
+                                &process,
+                                &ctx.config.tools,
+                                fingerprint,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                },
+            )
         })
-    });
+    };
+    let outcome = match announced {
+        Some(raw) => verdict::with_report(&ctx.root, &args.lane, &raw, dispatch),
+        None => dispatch(),
+    };
     // Handed over before the environment, and with it the build, is released.
     if let Some(report) = report {
         report.finish(outcome.is_err());
@@ -735,7 +742,8 @@ mod tests {
     use super::{
         super::{config::fixture, kache::KacheJob, process::Step},
         CacheGroup, CiConfig, CompilerCache, Lane, PipelineKind, command_lane, compiler_cache_note,
-        evidence, execute_lane, executor_replies, kache_note, sccache_server_is_stopped,
+        evidence, execute_lane, executor_replies, journalled, kache_note,
+        sccache_server_is_stopped,
     };
     #[cfg(unix)]
     use crate::ci::build_dir::Target;
@@ -1469,18 +1477,20 @@ mod tests {
                 ]),
             );
             let kache = KacheJob::prepare(&directory.path().join("kache"), None).unwrap();
-            let outcome = execute_lane(
-                &process,
-                &ToolsConfig::default(),
-                Some(&kache),
-                "recorded",
-                || {
-                    let mut events = fs::read_to_string(&trace)?;
-                    events.push_str("lane\n");
-                    fs::write(&trace, events)?;
-                    Ok(())
-                },
-            );
+            let outcome = journalled(&process, "recorded", || {
+                execute_lane(
+                    &process,
+                    &ToolsConfig::default(),
+                    Some(&kache),
+                    "recorded",
+                    || {
+                        let mut events = fs::read_to_string(&trace)?;
+                        events.push_str("lane\n");
+                        fs::write(&trace, events)?;
+                        Ok(())
+                    },
+                )
+            });
             assert_eq!(outcome.is_ok(), !readonly, "{outcome:?}");
             let events = fs::read_to_string(trace).unwrap();
             if readonly {
@@ -1576,21 +1586,23 @@ mod tests {
             }
             let process = Process::new(directory.path(), vars);
 
-            let outcome = execute_lane(
-                &process,
-                &ToolsConfig::default(),
-                uses_kache.then_some(&kache),
-                "recorded",
-                || {
-                    let mut sequence = fs::read_to_string(&trace).unwrap_or_default();
-                    sequence.push_str("lane\n");
-                    fs::write(&trace, sequence)?;
-                    if matches!(scenario, "lane-failure" | "report-failure") {
-                        anyhow::bail!("original lane failure");
-                    }
-                    Ok(())
-                },
-            );
+            let outcome = journalled(&process, "recorded", || {
+                execute_lane(
+                    &process,
+                    &ToolsConfig::default(),
+                    uses_kache.then_some(&kache),
+                    "recorded",
+                    || {
+                        let mut sequence = fs::read_to_string(&trace).unwrap_or_default();
+                        sequence.push_str("lane\n");
+                        fs::write(&trace, sequence)?;
+                        if matches!(scenario, "lane-failure" | "report-failure") {
+                            anyhow::bail!("original lane failure");
+                        }
+                        Ok(())
+                    },
+                )
+            });
 
             let succeeds = matches!(
                 scenario,
