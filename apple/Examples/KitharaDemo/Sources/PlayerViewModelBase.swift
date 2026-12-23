@@ -32,6 +32,9 @@ class PlayerViewModelBase: ObservableObject {
     @Published var urlText = ""
     @Published var isSeeking = false
     @Published var playlist: [PlaylistEntry] = []
+    @Published var availablePlaylists: [DemoPlaylist] = []
+    @Published var selectedPlaylistId: String = ""
+    @Published private(set) var hasQueueEdits = false
     @Published var currentTrackId: Int64?
     @Published var volume: Float = 1
     @Published var isMuted = false
@@ -98,13 +101,44 @@ class PlayerViewModelBase: ObservableObject {
         bindEvents()
         guard loadPlaylist else { return }
         do {
-            let catalog = try DemoPlaylist.load()
-            for track in catalog.tracks {
-                guard let audioId = TrackId(track.id) else { throw CocoaError(.coderReadCorrupt) }
-                playlist.append(PlaylistEntry(id: allocateOccurrence(), audioId: audioId, name: track.title, url: track.url, subtitle: nil, beatGrid: try catalog.gridSource(for: track)))
-            }
-            if let first = playlist.first { openWindow(at: first.id, playing: false) }
+            let collection = try DemoPlaylistCollection.load()
+            let catalog = collection.playlists[0]
+            let entries = try makePlaylistEntries(from: catalog)
+            availablePlaylists = collection.playlists
+            selectedPlaylistId = catalog.id
+            playlist = entries
+            openWindow(at: entries[0].id, playing: false)
         } catch { errorMessage = "Bundled playlist could not be loaded. \(error)" }
+    }
+
+    func selectPlaylist(_ id: String) {
+        guard id != selectedPlaylistId else { return }
+        guard let catalog = availablePlaylists.first(where: { $0.id == id }) else {
+            errorMessage = "Catalog '\(id)' is not available."
+            return
+        }
+        do {
+            let entries = try makePlaylistEntries(from: catalog)
+            playlist = entries
+            selectedPlaylistId = catalog.id
+            variants = [:]
+            synchronization = nil
+            outgoingTrackId = nil
+            restore = nil
+            hasQueueEdits = false
+            openWindow(at: entries[0].id, playing: false)
+        } catch { errorMessage = "Catalog '\(catalog.id)' could not be loaded. \(error)" }
+    }
+
+    private func makePlaylistEntries(from catalog: DemoPlaylist) throws -> [PlaylistEntry] {
+        try catalog.validate()
+        var entries: [PlaylistEntry] = []
+        entries.reserveCapacity(catalog.tracks.count)
+        for track in catalog.tracks {
+            guard let audioId = TrackId(track.id) else { throw CocoaError(.coderReadCorrupt) }
+            entries.append(PlaylistEntry(id: allocateOccurrence(), audioId: audioId, name: track.title, url: track.url, subtitle: nil, beatGrid: try catalog.gridSource(for: track)))
+        }
+        return entries
     }
 
     func bindEvents() { preconditionFailure("A binding scheme must install observations") }
@@ -359,6 +393,7 @@ class PlayerViewModelBase: ObservableObject {
         let id = allocateOccurrence()
         let entry = PlaylistEntry(id: id, audioId: TrackId(id), name: source.lastPathComponent, url: url, subtitle: source.host, beatGrid: nil)
         playlist.append(entry)
+        hasQueueEdits = true
         if currentTrackId == nil { openWindow(at: id, playing: autoPlay) } else { prepareNext(prune: false) }
         return entry
     }
@@ -435,6 +470,7 @@ class PlayerViewModelBase: ObservableObject {
         unsubscribeItem(id)
         variants[id] = nil
         playlist.remove(at: index)
+        hasQueueEdits = true
         if current {
             if let entry = playlist[safe: min(index, playlist.count - 1)] { openWindow(at: entry.id, playing: wasPlaying) }
             else { stop() }
