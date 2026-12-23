@@ -285,15 +285,55 @@ fn render_lane(
         writeln!(output, "    - !reference [.repeated-jobs, rules]")?;
     }
     manual_admission(name, lane, config, output)?;
-    if lane.after_draft(false) == AfterDraft::Nothing && !producer {
-        writeln!(output, "    - !reference [.reused-from-draft, rules]")?;
-    }
+    write_draft_reuse_skip(lane, producer, output)?;
     let review_offer = if gitlab_artifact_producer {
         RuleMode::Optional
     } else {
         RuleMode::Manual
     };
     render_membership(lane, review_offer, output)
+}
+
+/// How a Ready job skips work its passed Draft already ran.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DraftReuseSkip {
+    /// The Draft did not run this plan, or a kept job still needs the result.
+    None,
+    /// Split and gitlab-only both ran the same Draft plan.
+    Always,
+    /// Only the gitlab-only profile ran the GitHub Draft plan.
+    GitlabOnly,
+}
+
+fn draft_reuse_skip(lane: &CiLaneConfig, producer: bool) -> DraftReuseSkip {
+    if producer {
+        return DraftReuseSkip::None;
+    }
+    if lane.after_draft(false) == AfterDraft::Nothing {
+        DraftReuseSkip::Always
+    } else if lane.after_draft(true) == AfterDraft::Nothing {
+        DraftReuseSkip::GitlabOnly
+    } else {
+        DraftReuseSkip::None
+    }
+}
+
+fn write_draft_reuse_skip(lane: &CiLaneConfig, producer: bool, output: &mut String) -> Result<()> {
+    match draft_reuse_skip(lane, producer) {
+        DraftReuseSkip::None => Ok(()),
+        DraftReuseSkip::Always => {
+            writeln!(output, "    - !reference [.reused-from-draft, rules]")?;
+            Ok(())
+        }
+        DraftReuseSkip::GitlabOnly => {
+            writeln!(
+                output,
+                "    - {{if: '$KITHARA_CI_PROFILE == \"gitlab-only\" && ${} == \"1\"', when: never}}",
+                consts::QUARANTINE_REUSED_ENV
+            )?;
+            Ok(())
+        }
+    }
 }
 
 fn pool_admission(name: &str, lane: &CiLaneConfig, output: &mut String) -> Result<()> {
@@ -765,7 +805,57 @@ fn shared_nightly_check(config: &CiProjectConfig, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::workspace::root;
+    use crate::{config::CiLaneStep, testing::workspace::root};
+
+    fn no_suite_lane() -> CiLaneConfig {
+        CiLaneConfig {
+            program: "just".to_owned(),
+            steps: vec![CiLaneStep {
+                args: vec!["lint".to_owned(), "static".to_owned()],
+                label: "lint".to_owned(),
+                ..CiLaneStep::default()
+            }],
+            ..CiLaneConfig::default()
+        }
+    }
+
+    fn suite_lane() -> CiLaneConfig {
+        CiLaneConfig {
+            program: "just".to_owned(),
+            steps: vec![CiLaneStep {
+                args: vec!["test".to_owned(), "run".to_owned()],
+                label: "suite".to_owned(),
+                ..CiLaneStep::default()
+            }],
+            ..CiLaneConfig::default()
+        }
+    }
+
+    #[test]
+    fn draft_reuse_skip_gates_github_draft_jobs_on_the_gitlab_only_profile() {
+        let mut split = no_suite_lane();
+        split.kinds_gitlab = vec!["branch".to_owned(), "quarantine".to_owned()];
+        split.kinds_github = vec!["main".to_owned()];
+        assert_eq!(draft_reuse_skip(&split, false), DraftReuseSkip::Always);
+        assert_eq!(draft_reuse_skip(&split, true), DraftReuseSkip::None);
+
+        let mut github_draft = no_suite_lane();
+        github_draft.kinds_gitlab = vec!["merge-request".to_owned()];
+        github_draft.kinds_github = vec!["branch".to_owned(), "merge-request".to_owned()];
+        assert_eq!(
+            draft_reuse_skip(&github_draft, false),
+            DraftReuseSkip::GitlabOnly
+        );
+        assert_eq!(draft_reuse_skip(&github_draft, true), DraftReuseSkip::None);
+
+        let mut suite = suite_lane();
+        suite.kinds_gitlab = vec!["merge-request".to_owned()];
+        suite.kinds_github = vec!["branch".to_owned(), "merge-request".to_owned()];
+        assert_eq!(draft_reuse_skip(&suite, false), DraftReuseSkip::None);
+
+        github_draft.gitlab.skip_draft = true;
+        assert_eq!(draft_reuse_skip(&github_draft, false), DraftReuseSkip::None);
+    }
 
     #[test]
     fn committed_rules_match_the_catalog() {
