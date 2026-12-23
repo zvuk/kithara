@@ -1502,17 +1502,6 @@ mod api {
         standard(path)
     }
 
-    fn write_multi_suite(project: &Path, pipeline: &str) {
-        for (suite, job) in [
-            ("apple-test", "11"),
-            ("apple-safari", "12"),
-            ("apple-test-flash-off", "13"),
-            ("apple-ios-test", "14"),
-        ] {
-            fs::create_dir_all(project.join(pipeline).join(suite).join(job)).expect("suite");
-        }
-    }
-
     #[test]
     fn a_safari_directory_bound_to_a_native_producer_is_kept() {
         let root = tempfile::tempdir().expect("temp");
@@ -1751,12 +1740,23 @@ mod api {
             }
         }
 
-        use std::{fs, process::Child};
+        use std::{fs, path::Path, process::Child};
 
         use super::{
             super::super::prune, OLD, TOKEN, authority, configured, multi_suite_gitlab,
-            pipeline_json, process, serve, suite, token_file, write_multi_suite,
+            pipeline_json, process, serve, suite, token_file,
         };
+
+        fn write_multi_suite(project: &Path, pipeline: &str) {
+            for (suite, job) in [
+                ("apple-test", "11"),
+                ("apple-safari", "12"),
+                ("apple-test-flash-off", "13"),
+                ("apple-ios-test", "14"),
+            ] {
+                fs::create_dir_all(project.join(pipeline).join(suite).join(job)).expect("suite");
+            }
+        }
 
         #[test]
         fn a_quiet_terminal_pipeline_is_removed_and_a_neighbor_stays() {
