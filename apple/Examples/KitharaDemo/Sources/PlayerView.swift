@@ -130,7 +130,7 @@ struct PlayerView: View {
                     }
                 )) {
                     ForEach(model.availablePlaylists) { catalog in
-                        Text(catalog.title).tag(catalog.id)
+                        Text(catalog.title).tag(catalog.id).accessibilityIdentifier("playlistOption_\(catalog.id)")
                     }
                 }
                 .pickerStyle(.menu)

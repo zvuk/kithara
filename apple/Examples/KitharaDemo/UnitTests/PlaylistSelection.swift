@@ -3,8 +3,8 @@ import Foundation
 @testable import KitharaDemo
 import Testing
 
-@MainActor
-struct PlaylistSelection {
+extension IntegrationRegressionsIOS {
+    @MainActor
     @Test("Selecting a valid catalog replaces the queue with fresh paused occurrence ids", arguments: DemoBinding.allCases)
     func selectingValidCatalogReplacesQueuePaused(binding: DemoBinding) throws {
         let model = makeSelectionModel(binding: binding)
@@ -32,6 +32,7 @@ struct PlaylistSelection {
         #expect(!model.hasQueueEdits)
     }
 
+    @MainActor
     @Test("Validation failure and unknown ids keep the active queue", arguments: DemoBinding.allCases)
     func validationFailureKeepsActiveQueue(binding: DemoBinding) throws {
         let model = makeSelectionModel(binding: binding)
@@ -62,6 +63,7 @@ struct PlaylistSelection {
         try assertFailedSelectionPreservesQueue(model, id: "missing-catalog")
     }
 
+    @MainActor
     @Test("Re-selecting the active catalog leaves queue ids and generation unchanged", arguments: DemoBinding.allCases)
     func reselectingActiveCatalogIsNoOp(binding: DemoBinding) throws {
         let model = makeSelectionModel(binding: binding)
@@ -85,6 +87,7 @@ struct PlaylistSelection {
         #expect(!model.isPlaying)
     }
 
+    @MainActor
     @Test("Rapid A to B to A switching keeps fresh ids and preserves mix controls", arguments: DemoBinding.allCases)
     func rapidSwitchingPreservesMixControls(binding: DemoBinding) throws {
         let model = makeSelectionModel(binding: binding)
@@ -102,7 +105,7 @@ struct PlaylistSelection {
         model.setRate(1.25)
         model.setEqGain(band: 0, db: 3)
         model.setKeyLock(false)
-        model.setTempo(128)
+        model.tempoEdit = 128
         model.setCrossfadeDuration(8)
         model.setCrossfade(curve: .linear, depth: 0.5, pivot: 0.25)
         #expect(model.volume == 0.35)
@@ -130,6 +133,7 @@ struct PlaylistSelection {
         #expect(model.playlist.map(\.id).allSatisfy { id in !firstA.contains(id) && !idsB.contains(id) })
     }
 
+    @MainActor
     @Test("AVPlayer catalog switch replaces the queue and opens paused", arguments: DemoBinding.allCases)
     func avPlayerCatalogSwitchOpensPaused(binding: DemoBinding) throws {
         let model = makeSelectionModel(binding: binding)
@@ -151,6 +155,7 @@ struct PlaylistSelection {
         #expect(model.player.items().allSatisfy { $0 is AVAudioItem })
     }
 
+    @MainActor
     @Test("Manual queue edits clear only after a successful catalog switch", arguments: DemoBinding.allCases)
     func manualQueueEditsClearAfterSuccessfulSwitch(binding: DemoBinding) throws {
         let model = makeSelectionModel(binding: binding)
@@ -185,7 +190,7 @@ struct PlaylistSelection {
 }
 
 @MainActor
-private func makeSelectionModel(binding: DemoBinding) -> PlayerViewModelBase {
+func makeSelectionModel(binding: DemoBinding) -> PlayerViewModelBase {
     let model: PlayerViewModelBase = binding == .combine
         ? PlayerViewModelCombine(loadPlaylist: false)
         : PlayerViewModelRx(loadPlaylist: false)
@@ -194,7 +199,7 @@ private func makeSelectionModel(binding: DemoBinding) -> PlayerViewModelBase {
     return model
 }
 
-private func validCatalog(id: String, title: String, trackIds: [String]) -> DemoPlaylist {
+func validCatalog(id: String, title: String, trackIds: [String]) -> DemoPlaylist {
     DemoPlaylist(
         id: id,
         title: title,
@@ -211,13 +216,13 @@ private func validCatalog(id: String, title: String, trackIds: [String]) -> Demo
 }
 
 @MainActor
-private func installCatalogs(_ model: PlayerViewModelBase, _ catalogs: [DemoPlaylist]) throws {
+func installCatalogs(_ model: PlayerViewModelBase, _ catalogs: [DemoPlaylist]) throws {
     for catalog in catalogs { try catalog.validate() }
     model.availablePlaylists = catalogs
 }
 
 @MainActor
-private func assertOpenedCatalog(_ model: PlayerViewModelBase, catalog: DemoPlaylist, previousMaxId: Int64) throws {
+func assertOpenedCatalog(_ model: PlayerViewModelBase, catalog: DemoPlaylist, previousMaxId: Int64) throws {
     try catalog.validate()
     #expect(model.selectedPlaylistId == catalog.id)
     #expect(model.playlist.count == catalog.tracks.count)

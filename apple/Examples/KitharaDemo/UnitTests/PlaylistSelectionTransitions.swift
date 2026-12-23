@@ -1,0 +1,81 @@
+import Foundation
+@testable import Kithara
+@testable import KitharaDemo
+import Testing
+
+extension IntegrationRegressionsIOS {
+    @MainActor
+    @Test("Switching playlists during a seek rejects the stale completion", arguments: DemoBinding.allCases)
+    func switchDuringSeekRejectsStaleCallback(binding: DemoBinding) async throws {
+        let model = makeSelectionModel(binding: binding)
+        defer { model.stop() }
+        try #require(model.appendTrack(url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString, autoPlay: false))
+        model.togglePlayPause()
+        try #require(await contractFact { model.isPlaying && model.player.currentTime > 0.1 && model.canSeek })
+
+        model.onSeekStarted()
+        #expect(model.isSeeking)
+
+        let catalog = validCatalog(id: "catalog-seek", title: "Seek Catalog", trackIds: ["4001", "4002"])
+        let previousMaxId = model.playlist.map(\.id).max() ?? 0
+        model.onSeekEnded(30)
+        try installCatalogs(model, [catalog])
+        model.selectPlaylist(catalog.id)
+        try assertOpenedCatalog(model, catalog: catalog, previousMaxId: previousMaxId)
+        #expect(!model.isSeeking)
+        #expect(!model.isPlaying)
+        #expect(model.errorMessage == nil)
+
+        // The seek completion is delivered after the switch. The generation guard must reject it.
+        var sawSeekFailed = false
+        var sawSeeking = false
+        let settleDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while ContinuousClock.now < settleDeadline {
+            if model.errorMessage == "Seek failed" { sawSeekFailed = true }
+            if model.isSeeking { sawSeeking = true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if model.errorMessage == "Seek failed" { sawSeekFailed = true }
+        if model.isSeeking { sawSeeking = true }
+        #expect(!sawSeekFailed)
+        #expect(!sawSeeking)
+        #expect(!model.isSeeking)
+        let first = try #require(model.playlist.first)
+        #expect(model.currentTrackId == first.id)
+        #expect(model.currentTime < 0.5)
+        #expect(model.player.items().map(\.uuid) == Array(model.playlist.map(\.id).prefix(2)))
+    }
+
+    @MainActor
+    @Test("Switching playlists during a crossfade clears the transition", arguments: DemoBinding.allCases)
+    func switchDuringCrossfadeClearsTransition(binding: DemoBinding) async throws {
+        let model = makeSelectionModel(binding: binding)
+        defer { model.stop() }
+        let url = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+        try #require(model.appendTrack(url: url, autoPlay: false))
+        try #require(model.appendTrack(url: url, autoPlay: false))
+        model.setCrossfadeEnabled(true)
+        model.setCrossfadeDuration(32)
+        model.setSync(false)
+
+        model.togglePlayPause()
+        try #require(await contractFact { model.isPlaying && model.player.currentTime > 0.2 })
+        model.playNext()
+        try #require(await contractFact { model.outgoingTrackId != nil })
+
+        let catalog = validCatalog(id: "catalog-crossfade", title: "Crossfade Catalog", trackIds: ["5001", "5002"])
+        let previousMaxId = model.playlist.map(\.id).max() ?? 0
+        try installCatalogs(model, [catalog])
+        model.selectPlaylist(catalog.id)
+        try assertOpenedCatalog(model, catalog: catalog, previousMaxId: previousMaxId)
+        #expect(model.outgoingTrackId == nil)
+        #expect(model.synchronization == nil)
+        #expect(!model.isPlaying)
+
+        try await Task.sleep(for: .seconds(2))
+        #expect(model.outgoingTrackId == nil)
+        #expect(!model.isPlaying)
+        let first = try #require(model.playlist.first)
+        #expect(model.currentTrackId == first.id)
+    }
+}
