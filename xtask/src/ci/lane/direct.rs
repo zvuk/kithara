@@ -180,7 +180,15 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
             if let Some(kache) = &kache {
                 kache.verify_remote(&process, &ctx.config.tools)?;
             }
-            declared::run(&process, lane, &pins, &ctx.config.tools, args.kind, narrow)
+            declared::run(
+                &args.lane,
+                &process,
+                lane,
+                &pins,
+                &ctx.config.tools,
+                args.kind,
+                narrow,
+            )
         })();
         if wrapped {
             let on_github = crate::job::github_in(&text);

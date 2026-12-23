@@ -20,9 +20,12 @@ use kithara_devtools_context::{
 use super::{
     build_scope::{self, PlatformScan},
     draft::{DraftScope, PR_TESTS_ENV},
-    inventory::{TestId, admit_expected, list_selection},
+    inventory::{
+        TestId, admit_expected, admit_expected_from_archive, list_selection,
+        list_selection_from_archive,
+    },
     package_build, readme,
-    request::TestRequest,
+    request::{TestRequest, archive_build_args, replay_runtime_args},
     resolve::{ResolvedLane, resolve, runner_passthrough},
     retried::Evidence,
     selection::{requested, select_lane, validate_config},
@@ -42,6 +45,7 @@ pub struct TestArgs {
     /// - `--rest-of-draft`: the lane share left by a passed `--draft` run.
     /// - `--selection-output=<path>`: JSON lane names.
     /// - `--expected-tests=<path>`: UTF-8 TSV (binary ID, tab, test name per line).
+    /// - `--archive-output=<path>` builds an archive; `--replay-archive=<path>` runs it.
     #[arg(value_name = "ARGS", allow_hyphen_values = true)]
     pub(crate) args: Vec<String>,
 }
@@ -57,30 +61,60 @@ pub fn run(args: &TestArgs, ctx: &Ctx, scan_platform: PlatformScan) -> Result<()
     let test = &ctx.config.test;
 
     let block = env::var(PR_TESTS_ENV).ok();
+    let replay = request
+        .replay_archive
+        .as_ref()
+        .map(|path| rooted(root, path));
     let plan = plan(test, root, &request, block.as_deref())?.admit(
         test,
         root,
         &request,
         scan_platform,
-        |lane| list_selection(lane, &request.passthrough, root),
+        |lane| {
+            if let Some(archive) = &replay {
+                list_selection_from_archive(lane, &request.passthrough, root, archive)
+            } else {
+                list_selection(lane, &request.passthrough, root)
+            }
+        },
     )?;
     if let Some(output) = &request.selection_output {
         plan.write_selection(&root.join(output))?;
     }
     match plan {
-        Plan::Lane(lane_name) => run_lane(test, root, lane_name, &request, scan_platform),
+        Plan::Lane(lane_name) => {
+            if request.archive_output.is_some() {
+                archive_lane(test, root, lane_name, &request, scan_platform)
+            } else if replay.is_some() {
+                replay_lane(test, root, lane_name, &request, scan_platform)
+            } else {
+                run_lane(test, root, lane_name, &request, scan_platform)
+            }
+        }
         Plan::NotRequired(lane_name) => {
             println!("{lane_name}: skipped: not required");
             Ok(())
         }
-        Plan::Draft { lane, scope } => run_draft(test, root, lane, &scope, &request, scan_platform),
+        Plan::Draft { lane, scope } => {
+            if request.archive_output.is_some() {
+                archive_lane(test, root, lane, &request, scan_platform)
+            } else if replay.is_some() {
+                replay_draft(test, root, lane, &scope, &request, scan_platform)
+            } else {
+                run_draft(test, root, lane, &scope, &request, scan_platform)
+            }
+        }
         Plan::Rest { lane, scope } => {
-            let mut command = rest_command(
-                requested_lane_for_workspace(test, root, lane, &request, scan_platform)?,
-                &scope,
-                &request,
-            )?;
-            execute(test, root, lane, &mut command)
+            let resolved = requested_lane_for_workspace(test, root, lane, &request, scan_platform)?;
+            if request.archive_output.is_some() {
+                archive_lane(test, root, lane, &request, scan_platform)
+            } else if let Some(archive) = &replay {
+                let mut command = rest_replay_command(resolved, &scope, &request, archive)?;
+                execute(test, root, lane, &mut command)
+            } else {
+                let mut command = rest_command(resolved, &scope, &request)?;
+                execute(test, root, lane, &mut command)
+            }
         }
     }
 }
@@ -260,6 +294,128 @@ pub(super) fn run_lane(
         None
     };
     execute(test, root, lane_name, &mut command)
+}
+
+fn rooted(root: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    }
+}
+
+fn archive_lane(
+    test: &TestCommandConfig,
+    root: &Path,
+    lane_name: &str,
+    request: &TestRequest,
+    scan_platform: PlatformScan,
+) -> Result<()> {
+    let archive = rooted(
+        root,
+        request
+            .archive_output
+            .as_deref()
+            .context("--archive-output needs a path")?,
+    );
+    let lane = requested_lane_for_workspace(test, root, lane_name, request, scan_platform)?;
+    if matches!(&lane.runner, TestRunner::Cargo(_)) {
+        bail!("test lane `{lane_name}` cannot write a nextest archive");
+    }
+    if let Some(parent) = archive.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let mut command = lane.command(
+        NextestAction::Archive,
+        &archive_build_args(&request.passthrough)?,
+    )?;
+    command.arg("--archive-file").arg(&archive);
+    command.current_dir(root);
+    let status = command.status().with_context(|| {
+        format!(
+            "failed to archive test lane `{lane_name}`: {}",
+            command.get_program().to_string_lossy()
+        )
+    })?;
+    if !status.success() {
+        bail!(
+            "archive of test lane `{lane_name}` failed: {}",
+            status
+                .code()
+                .map_or_else(|| "signal".to_owned(), |code| code.to_string())
+        );
+    }
+    Ok(())
+}
+
+fn replay_lane(
+    test: &TestCommandConfig,
+    root: &Path,
+    lane_name: &str,
+    request: &TestRequest,
+    scan_platform: PlatformScan,
+) -> Result<()> {
+    let archive = rooted(
+        root,
+        request
+            .replay_archive
+            .as_deref()
+            .context("--replay-archive needs a path")?,
+    );
+    if !archive.is_file() {
+        bail!(
+            "replay archive {} is missing; the producer must write it first",
+            archive.display()
+        );
+    }
+    let lane = requested_lane_for_workspace(test, root, lane_name, request, scan_platform)?;
+    if matches!(&lane.runner, TestRunner::Cargo(_)) {
+        bail!("test lane `{lane_name}` cannot run a nextest archive");
+    }
+    if let Some(path) = &request.expected_tests {
+        admit_expected_from_archive(
+            &lane,
+            &request.passthrough,
+            root,
+            &root.join(path),
+            &archive,
+        )?;
+    }
+    let mut command = lane.command_from_archive(
+        NextestAction::Run,
+        &archive,
+        &replay_runtime_args(&request.passthrough)?,
+    )?;
+    execute(test, root, lane_name, &mut command)
+}
+
+fn replay_draft(
+    test: &TestCommandConfig,
+    root: &Path,
+    lane: &str,
+    scope: &DraftScope,
+    request: &TestRequest,
+    scan_platform: PlatformScan,
+) -> Result<()> {
+    let archive = rooted(
+        root,
+        request
+            .replay_archive
+            .as_deref()
+            .context("--replay-archive needs a path")?,
+    );
+    if !archive.is_file() {
+        bail!(
+            "replay archive {} is missing; the producer must write it first",
+            archive.display()
+        );
+    }
+    let resolved = requested_lane_for_workspace(test, root, lane, request, scan_platform)?;
+    if matches!(&resolved.runner, TestRunner::Cargo(cargo) if cargo.doc) {
+        bail!("test lane `{lane}` cannot run a nextest archive");
+    }
+    let mut command = draft_replay_command(resolved, scope, request, &archive)?;
+    execute(test, root, lane, &mut command)
 }
 
 static SELENIUM_DIST_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -505,6 +661,33 @@ fn rest_command(lane: ResolvedLane, scope: &DraftScope, request: &TestRequest) -
     extra.push("--no-tests=pass".to_owned());
     lane.filtered(format!("not ({})", scope.filterset()))?
         .command(NextestAction::Run, &extra)
+}
+
+fn draft_replay_command(
+    lane: ResolvedLane,
+    scope: &DraftScope,
+    request: &TestRequest,
+    archive: &Path,
+) -> Result<Command> {
+    if matches!(&lane.runner, TestRunner::Cargo(_)) {
+        bail!("test lane `{}` cannot run a nextest archive", lane.lane);
+    }
+    let mut extra = replay_runtime_args(&request.passthrough)?;
+    extra.push("--no-tests=pass".to_owned());
+    lane.filtered(scope.filterset())?
+        .command_from_archive(NextestAction::Run, archive, &extra)
+}
+
+fn rest_replay_command(
+    lane: ResolvedLane,
+    scope: &DraftScope,
+    request: &TestRequest,
+    archive: &Path,
+) -> Result<Command> {
+    let mut extra = replay_runtime_args(&request.passthrough)?;
+    extra.push("--no-tests=pass".to_owned());
+    lane.filtered(format!("not ({})", scope.filterset()))?
+        .command_from_archive(NextestAction::Run, archive, &extra)
 }
 
 /// Operation on configured binaries. Archive creation keeps build selection;

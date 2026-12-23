@@ -21,6 +21,10 @@ pub(super) struct TestRequest {
     pub(super) platform: Option<String>,
     pub(super) expected_tests: Option<PathBuf>,
     pub(super) selection_output: Option<PathBuf>,
+    /// Write a nextest archive of the compiled suite and do not run tests.
+    pub(super) archive_output: Option<PathBuf>,
+    /// Run a nextest archive without compiling the suite.
+    pub(super) replay_archive: Option<PathBuf>,
     pub(super) passthrough: Vec<String>,
     /// Run only the lane's share of the draft scope: the required packages and
     /// what the pull request names.
@@ -55,6 +59,8 @@ impl TestRequest {
             platform: None,
             expected_tests: None,
             selection_output: None,
+            archive_output: None,
+            replay_archive: None,
             passthrough: Vec::new(),
             flash: None,
             draft: false,
@@ -113,6 +119,12 @@ impl TestRequest {
                 "--selection-output" => {
                     request.select_to(iter.next().map(String::as_str))?;
                 }
+                "--archive-output" => {
+                    request.archive_to(iter.next().map(String::as_str))?;
+                }
+                "--replay-archive" => {
+                    request.replay_from(iter.next().map(String::as_str))?;
+                }
                 "--net-backend" => {
                     let value = iter
                         .next()
@@ -151,6 +163,12 @@ impl TestRequest {
                 _ if arg.starts_with("--selection-output=") => {
                     request.select_to(arg.strip_prefix("--selection-output="))?;
                 }
+                _ if arg.starts_with("--archive-output=") => {
+                    request.archive_to(arg.strip_prefix("--archive-output="))?;
+                }
+                _ if arg.starts_with("--replay-archive=") => {
+                    request.replay_from(arg.strip_prefix("--replay-archive="))?;
+                }
                 _ if arg.starts_with("--net-backend=") => {
                     let value = arg.trim_start_matches("--net-backend=");
                     request.net_backend = Some(value.to_owned());
@@ -160,6 +178,9 @@ impl TestRequest {
         }
         if request.draft && request.rest_of_draft {
             bail!("--draft and --rest-of-draft name the two halves of one selection");
+        }
+        if request.archive_output.is_some() && request.replay_archive.is_some() {
+            bail!("--archive-output and --replay-archive name opposite sides of one handoff");
         }
         if request.expected_tests.is_some() {
             request.validate_expected_selection()?;
@@ -189,6 +210,22 @@ impl TestRequest {
         Ok(())
     }
 
+    fn archive_to(&mut self, value: Option<&str>) -> Result<()> {
+        if self.archive_output.is_some() {
+            bail!("--archive-output may be supplied only once");
+        }
+        self.archive_output = Some(archive_path("--archive-output", value)?);
+        Ok(())
+    }
+
+    fn replay_from(&mut self, value: Option<&str>) -> Result<()> {
+        if self.replay_archive.is_some() {
+            bail!("--replay-archive may be supplied only once");
+        }
+        self.replay_archive = Some(archive_path("--replay-archive", value)?);
+        Ok(())
+    }
+
     fn validate_expected_selection(&self) -> Result<()> {
         if self.draft || self.rest_of_draft {
             bail!(
@@ -199,6 +236,13 @@ impl TestRequest {
         super::inventory::inventory_args(&self.passthrough)?;
         Ok(())
     }
+}
+
+fn archive_path(flag: &str, value: Option<&str>) -> Result<PathBuf> {
+    let path = value
+        .filter(|path| !path.trim().is_empty() && !path.starts_with('-'))
+        .with_context(|| format!("{flag} needs a path"))?;
+    Ok(PathBuf::from(path))
 }
 
 fn filterset(value: Option<&str>) -> Result<String> {
@@ -214,6 +258,180 @@ fn parse_toggle(name: &str, value: &str) -> Result<bool> {
         "off" | "false" => Ok(false),
         _ => bail!("unsupported {name} mode: {value}"),
     }
+}
+
+/// Cargo and nextest build flags that an archive already contains.
+pub(super) fn archive_build_args(caller: &[String]) -> Result<Vec<String>> {
+    filter_runner_args(caller, ArgSet::Archive)
+}
+
+/// Runtime nextest flags that a replay can apply without Cargo.
+pub(super) fn replay_runtime_args(caller: &[String]) -> Result<Vec<String>> {
+    filter_runner_args(caller, ArgSet::Replay)
+}
+
+#[derive(Clone, Copy)]
+enum ArgSet {
+    Archive,
+    Replay,
+}
+
+fn filter_runner_args(caller: &[String], set: ArgSet) -> Result<Vec<String>> {
+    const ARCHIVE_DROP_FLAGS: &[&str] = &[
+        "--fail-fast",
+        "--ff",
+        "--no-fail-fast",
+        "--nff",
+        "--no-capture",
+        "--no-output-indent",
+        "--hide-progress-bar",
+        "--no-input-handler",
+        "--ignore-default-filter",
+    ];
+    const ARCHIVE_DROP_VALUES: &[&str] = &[
+        "-j",
+        "--test-threads",
+        "--jobs",
+        "--retries",
+        "--flaky-result",
+        "--max-fail",
+        "--debugger",
+        "--tracer",
+        "--no-tests",
+        "--stress-count",
+        "--stress-duration",
+        "--failure-output",
+        "--success-output",
+        "--status-level",
+        "--final-status-level",
+        "--show-progress",
+        "--max-progress-running",
+        "--message-format",
+        "--message-format-version",
+        "-E",
+        "--filterset",
+        "--filter-expr",
+        "--run-ignored",
+        "--partition",
+        "--archive-file",
+        "--archive-format",
+    ];
+    const REPLAY_DROP_FLAGS: &[&str] = &[
+        "--workspace",
+        "--all-targets",
+        "--lib",
+        "--bins",
+        "--tests",
+        "--examples",
+        "--benches",
+        "--locked",
+        "--timings",
+        "--no-run",
+        "--release",
+        "--offline",
+        "--frozen",
+        "--all-features",
+        "--no-default-features",
+    ];
+    const REPLAY_DROP_VALUES: &[&str] = &[
+        "-p",
+        "--package",
+        "--exclude",
+        "--bin",
+        "--example",
+        "--test",
+        "--bench",
+        "-F",
+        "--features",
+        "--build-jobs",
+        "--cargo-profile",
+        "--target",
+        "--target-dir",
+        "--manifest-path",
+        "--cargo-message-format",
+        "--config",
+        "-Z",
+        "--archive-file",
+        "--archive-format",
+    ];
+    let (drop_flags, drop_values) = match set {
+        ArgSet::Archive => (ARCHIVE_DROP_FLAGS, ARCHIVE_DROP_VALUES),
+        ArgSet::Replay => (REPLAY_DROP_FLAGS, REPLAY_DROP_VALUES),
+    };
+    let mut kept = Vec::new();
+    let mut args = caller.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            if matches!(set, ArgSet::Replay) {
+                kept.push(arg.clone());
+                kept.extend(args.cloned());
+            }
+            break;
+        }
+        let (flag, attached) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), false), |(flag, _)| (flag, true));
+        if drop_flags.contains(&flag) {
+            continue;
+        }
+        if drop_values.contains(&flag) {
+            if !attached {
+                args.next()
+                    .with_context(|| format!("`{arg}` needs a value"))?;
+            }
+            continue;
+        }
+        kept.push(arg.clone());
+        if !attached && takes_value(flag) {
+            kept.push(
+                args.next()
+                    .with_context(|| format!("`{arg}` needs a value"))?
+                    .clone(),
+            );
+        }
+    }
+    Ok(kept)
+}
+
+fn takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-p" | "--package"
+            | "--exclude"
+            | "--bin"
+            | "--example"
+            | "--test"
+            | "--bench"
+            | "-F"
+            | "--features"
+            | "--build-jobs"
+            | "--cargo-profile"
+            | "--target"
+            | "--target-dir"
+            | "--manifest-path"
+            | "--cargo-message-format"
+            | "--config"
+            | "-Z"
+            | "--partition"
+            | "--platform-filter"
+            | "-E"
+            | "--filterset"
+            | "--filter-expr"
+            | "-P"
+            | "--profile"
+            | "--config-file"
+            | "--user-config-file"
+            | "--tool-config-file"
+            | "--archive-file"
+            | "--archive-format"
+            | "-j"
+            | "--test-threads"
+            | "--jobs"
+            | "--retries"
+            | "--no-tests"
+            | "--color"
+            | "--run-ignored"
+    )
 }
 
 #[cfg(test)]
