@@ -249,8 +249,10 @@ pub enum SignalPathStage {
         keylock: bool,
         /// Stretch backend when known.
         backend: Option<StretchBackendKind>,
-        /// Speed is unity, keylock is off and stretch is inactive.
-        bypassed: bool,
+        /// Bypass flag. `Some(false)` when keylock or stretch is active.
+        /// `Some(true)` when speed is finite unity and both flags are off.
+        /// `None` when speed is not finite and both flags are off.
+        bypassed: Option<bool>,
         /// Representation, conversion and dither evidence.
         evidence: StageEvidence,
     },
@@ -572,46 +574,45 @@ fn exclusive_bit_perfect(inputs: &PathInputs) -> bool {
     if inputs.device.mode != OutputMode::ExclusiveDirect {
         return false;
     }
-    if !inputs.media.codec.is_some_and(codec_is_lossless) {
-        return false;
-    }
     let Some(source_bits) = inputs.source_bit_depth.filter(|bits| *bits > 0) else {
         return false;
     };
-    if inputs
-        .source_format
-        .and_then(representation_capacity)
-        .is_none_or(|capacity| capacity < source_bits)
-    {
-        return false;
-    }
-    if inputs.source_format.map(|format| format.domain)
-        != inputs.device.sample_format.map(|format| format.domain)
-    {
-        return false;
-    }
-    if inputs
-        .loudness_trim_db
-        .is_none_or(|gain| !trim_is_zero(gain))
-    {
-        return false;
-    }
-    if !stretch_bypassed(inputs) || inputs.eq_active || inputs.fx_active {
-        return false;
-    }
-    if inputs.limiter_active || inputs.crossfade_active {
-        return false;
-    }
-    if !rates_match(inputs) || !channels_match(inputs) || !layouts_match(inputs) {
-        return false;
-    }
-    if resampling_bypassed(inputs) != Some(true) || !resampler_rates_match(inputs) {
-        return false;
-    }
-    if inputs.transport == TransportOrigin::Cached && inputs.evidence.transport.cache.is_none() {
-        return false;
-    }
-    exclusive_hops_exact(inputs, source_bits)
+    source_preserved(inputs, source_bits)
+        && processing_bypassed(inputs)
+        && routing_exact(inputs)
+        && exclusive_hops_exact(inputs, source_bits)
+}
+
+/// Lossless source, source capacity and a device in the source domain.
+fn source_preserved(inputs: &PathInputs, source_bits: u16) -> bool {
+    inputs.media.codec.is_some_and(codec_is_lossless)
+        && inputs
+            .source_format
+            .and_then(representation_capacity)
+            .is_some_and(|capacity| capacity >= source_bits)
+        && inputs.source_format.map(|format| format.domain)
+            == inputs.device.sample_format.map(|format| format.domain)
+}
+
+/// Trim, stretch, equalizer, effects, limiter and crossfade leave the signal unchanged.
+fn processing_bypassed(inputs: &PathInputs) -> bool {
+    trim_bypassed(inputs.loudness_trim_db) == Some(true)
+        && stretch_bypassed(inputs) == Some(true)
+        && !inputs.eq_active
+        && !inputs.fx_active
+        && !inputs.limiter_active
+        && !inputs.crossfade_active
+}
+
+/// Rates, channels, layouts and resampler geometry prove an untouched route.
+fn routing_exact(inputs: &PathInputs) -> bool {
+    rates_match(inputs)
+        && channels_match(inputs)
+        && layouts_match(inputs)
+        && resampling_bypassed(inputs) == Some(true)
+        && resampler_rates_match(inputs)
+        && !(inputs.transport == TransportOrigin::Cached
+            && inputs.evidence.transport.cache.is_none())
 }
 
 /// Every hop proves exact undithered preservation of all source bits.
@@ -682,15 +683,20 @@ fn trim_alters(gain_db: Option<f32>) -> bool {
     trim_bypassed(gain_db) == Some(false)
 }
 
-fn stretch_bypassed(inputs: &PathInputs) -> bool {
-    inputs.speed.total_cmp(&1.0).is_eq() && !inputs.keylock && !inputs.stretch_active
+/// Bypass state for stretch. `None` when speed is not finite and no active flag is set.
+fn stretch_bypassed(inputs: &PathInputs) -> Option<bool> {
+    if inputs.keylock || inputs.stretch_active {
+        Some(false)
+    } else if !inputs.speed.is_finite() {
+        None
+    } else {
+        Some(inputs.speed.total_cmp(&1.0).is_eq())
+    }
 }
 
 /// A known active stretch fact. An unknown speed alone does not alter.
 fn stretch_alters(inputs: &PathInputs) -> bool {
-    inputs.keylock
-        || inputs.stretch_active
-        || (inputs.speed.is_finite() && !inputs.speed.total_cmp(&1.0).is_eq())
+    stretch_bypassed(inputs) == Some(false)
 }
 
 fn sample_rate_converted(inputs: &PathInputs) -> bool {
@@ -969,7 +975,10 @@ mod tests {
         ));
         assert!(matches!(
             snapshot.stages[2],
-            SignalPathStage::TimeStretch { bypassed: true, .. }
+            SignalPathStage::TimeStretch {
+                bypassed: Some(true),
+                ..
+            }
         ));
         assert!(matches!(
             snapshot.stages[3],
@@ -1605,10 +1614,7 @@ mod tests {
             let snapshot = SignalPathSnapshot::from(&inputs);
             assert!(matches!(
                 snapshot.stages[2],
-                SignalPathStage::TimeStretch {
-                    bypassed: false,
-                    ..
-                }
+                SignalPathStage::TimeStretch { bypassed: None, .. }
             ));
             inputs.device.mode = OutputMode::SharedMixer;
             assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared), "{speed}");
