@@ -259,6 +259,8 @@ pub(crate) fn produced_report(lane: &str) -> Option<&'static str> {
         | "linux-test-simulated-clock"
         | "windows-arm64"
         | "windows-x64" => Some("nextest/ci/junit.xml"),
+        "deep-rtsan-fast" | "deep-rtsan-file" | "deep-rtsan-hls" => Some("nextest/rtsan/junit.xml"),
+        "deep-miri" => Some("nextest/miri/junit.xml"),
         "android-test" => Some("android-test/junit.xml"),
         "apple-ios-test" => Some("xcresult/ios-test.junit.xml"),
         "apple-swift-test" => Some("xcresult/swift-test.junit.xml"),

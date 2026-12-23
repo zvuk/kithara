@@ -286,16 +286,16 @@ fn execute_lane(
 /// while `ci lane` receives one from the executor. Reporting from only one
 /// would describe half the fleet.
 pub(crate) fn journalled(
-    process: &Process,
+    process: &mut Process,
     lane: &str,
-    dispatch: impl FnOnce() -> Result<()>,
+    dispatch: impl FnOnce(&mut Process) -> Result<()>,
 ) -> Result<()> {
     if !process.is_recording() {
         evidence::clear(process, lane);
     }
     let (event, detail) = crate::self_cache::provenance();
     process.note_cache("xtask self-cache", event, detail);
-    let result = dispatch();
+    let result = dispatch(process);
     process.report_journal(lane);
     result
 }
@@ -499,18 +499,9 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
             &ext.ci.lanes,
         );
     }
-    let report = declared_report(
-        &lane,
-        &ext.ci.lanes,
-        environment.target(),
-        &ctx.root,
-        &process_var,
-    )?;
-    let mut vars = environment.vars();
-    if let Some(report) = &report {
-        vars.extend(report.env());
-    }
-    let process = Process::new(&ctx.root, vars).with_toolchain(&ci_config.pins.stable_toolchain);
+    let mut report = None;
+    let mut process = Process::new(&ctx.root, environment.vars())
+        .with_toolchain(&ci_config.pins.stable_toolchain);
     let snapshot_key = match &lane {
         Lane::Declared { name, .. } => ext
             .ci
@@ -534,11 +525,11 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
                 .map(|target| target.join(produced))
         })
         .transpose()?;
-    let outcome = journalled(&process, &args.lane, || {
+    let outcome = journalled(&mut process, &args.lane, |process| {
         let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
             snapshot_key
                 .map(|key| {
-                    super::lane::declared::restore_target_layer(&process, &ctx.config.tools, key)
+                    super::lane::declared::restore_target_layer(process, &ctx.config.tools, key)
                 })
                 .transpose()
                 .map(Option::flatten)
@@ -546,26 +537,36 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
         // A snapshot can contain an old report. Clear it after restore returns.
         let dispatch = || {
             let target_snapshot_to_publish = target_snapshot_to_publish?;
+            report = declared_report(
+                &lane,
+                &ext.ci.lanes,
+                environment.target(),
+                &ctx.root,
+                &process_var,
+            )?;
+            if let Some(report) = &report {
+                process.envs(report.env());
+            }
             execute_lane(
-                &process,
+                process,
                 &ctx.config.tools,
                 Some(environment.kache()),
                 &args.lane,
                 || {
                     match lane {
                         Lane::ReleaseXcframework => super::release::xcframework(
-                            &process,
+                            process,
                             ctx,
                             &ext,
                             &temp,
                             &args.package,
                             args.kind,
                         ),
-                        Lane::ReleaseDocs => super::release::docs(&process, ctx, &ext),
-                        Lane::ReleaseWasm => super::release::wasm(&process, ctx, &ext),
-                        Lane::ReleaseAndroid => super::release::build_android(&process, ctx, &ext),
+                        Lane::ReleaseDocs => super::release::docs(process, ctx, &ext),
+                        Lane::ReleaseWasm => super::release::wasm(process, ctx, &ext),
+                        Lane::ReleaseAndroid => super::release::build_android(process, ctx, &ext),
                         Lane::ReleasePublish => {
-                            super::release::publish(&process, ctx, &ext, &args.channel)
+                            super::release::publish(process, ctx, &ext, &args.channel)
                         }
                         Lane::Verdict => verdict::lane(
                             &ctx.root,
@@ -577,7 +578,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
                         ref lane => command_lane(
                             lane,
                             args.kind,
-                            &process,
+                            process,
                             &ci_config,
                             &ctx.config,
                             &swiftpm_cache,
@@ -587,7 +588,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
                     .and_then(|()| {
                         if let Some(fingerprint) = target_snapshot_to_publish.as_deref() {
                             super::lane::declared::publish_target_layer(
-                                &process,
+                                process,
                                 &ctx.config.tools,
                                 fingerprint,
                             )?;
@@ -1629,7 +1630,7 @@ args = ["never-run"]
                 "prefetch_hits": 0,
                 "misses": 0,
             });
-            let process = Process::new(
+            let mut process = Process::new(
                 directory.path(),
                 BTreeMap::from([
                     (OsString::from("PATH"), bin.into_os_string()),
@@ -1651,9 +1652,9 @@ args = ["never-run"]
                 ]),
             );
             let kache = KacheJob::prepare(&directory.path().join("kache"), None).unwrap();
-            let outcome = journalled(&process, "recorded", || {
+            let outcome = journalled(&mut process, "recorded", |process| {
                 execute_lane(
-                    &process,
+                    process,
                     &ToolsConfig::default(),
                     Some(&kache),
                     "recorded",
@@ -1758,11 +1759,11 @@ args = ["never-run"]
                     )),
                 );
             }
-            let process = Process::new(directory.path(), vars);
+            let mut process = Process::new(directory.path(), vars);
 
-            let outcome = journalled(&process, "recorded", || {
+            let outcome = journalled(&mut process, "recorded", |process| {
                 execute_lane(
-                    &process,
+                    process,
                     &ToolsConfig::default(),
                     uses_kache.then_some(&kache),
                     "recorded",
