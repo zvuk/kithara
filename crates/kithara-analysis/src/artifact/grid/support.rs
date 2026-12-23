@@ -71,14 +71,14 @@ pub struct GridSupport<'analysis> {
     /// Snapped geometry does not replace this measured value.
     #[field(get, copy)]
     median_window_drift_seconds: Option<f64>,
-    /// Maximum accumulated drift between any measured window periods or the
-    /// selected period, in seconds.
+    /// Maximum accumulated drift, in seconds, across measured window periods and
+    /// the selected period.
     #[field(get, copy)]
     max_window_drift_seconds: Option<f64>,
     /// Measured drift gate used for [`classification`](Self::classification).
     #[field(get, copy)]
     steady_drift_tolerance_seconds: f64,
-    /// Steady, non-steady, or insufficient class of the selected lattice.
+    /// `Steady`, `NonSteady`, or `Insufficient` class of the selected lattice.
     #[field(get, copy)]
     classification: GridSupportClass,
 }

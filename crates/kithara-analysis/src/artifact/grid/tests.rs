@@ -562,7 +562,8 @@ fn a_bar_line_on_the_wrong_beat_is_outvoted() {
     );
 }
 
-/// A missing bar start prevents confirmation without four consecutive supported bars.
+/// A missing bar start leaves the bar phase unconfirmed.
+/// Confirmation needs four consecutive supported bars.
 #[kithara::test(native)]
 fn a_skipped_bar_start_leaves_the_phase_unconfirmed() {
     let beats: Vec<u64> = (0..17).map(|beat| beat * consts::PERIOD_48).collect();
@@ -1351,7 +1352,8 @@ fn off_global_lattice(beats: &[GridBeat]) -> bool {
     })
 }
 
-/// Detector-frame gaps of 0.46 s and 0.48 s are quantization, not tempo drift.
+/// Detector-frame gaps of 0.46 s and 0.48 s are quantization.
+/// These gaps are not tempo drift.
 #[kithara::test(native)]
 fn quantized_127_14_markers_snap_to_one_lattice() {
     const TEMPO: f64 = 127.14;
@@ -1424,8 +1426,8 @@ fn a_tempo_ramp_beyond_window_drift_keeps_piecewise_geometry() {
     );
 }
 
-/// A 1 ms period step stays inside 40 ms residuals and still exceeds 10 ms
-/// of accumulated drift on each 32-beat side of the boundary.
+/// A 1 ms period step stays inside 40 ms residuals.
+/// The step still exceeds 10 ms of accumulated drift on each 32-beat side of the boundary.
 #[kithara::test(native)]
 fn a_small_boundary_tempo_step_keeps_both_periods() {
     let mut frame = 0_u64;

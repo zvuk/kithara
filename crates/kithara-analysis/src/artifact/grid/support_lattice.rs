@@ -9,10 +9,12 @@ use crate::consts::{self, STEADY_WINDOW_DRIFT_SECONDS};
 #[non_exhaustive]
 pub enum GridSupportClass {
     /// All measured `32`-beat windows keep drift at most `10` ms.
+    /// The largest measured residual stays at most `40` ms (`STEADY_TOLERANCE_SECONDS`).
+    /// Measured grid geometry follows the selected lattice.
     Steady,
-    /// Measured windows or global residuals reject the selected lattice.
+    /// Measured windows, global residuals, or lattice geometry reject the selected lattice.
     NonSteady,
-    /// The publication lacks a selected lattice or enough measured windows.
+    /// The publication lacks a selected lattice, measured windows, or a measured residual.
     Insufficient,
 }
 
