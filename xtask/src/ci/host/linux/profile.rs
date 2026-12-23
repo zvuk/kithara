@@ -33,7 +33,7 @@ pub(crate) struct LinuxHost {
     pub(crate) build_cache_size: String,
     /// Directory holding the caches jobs keep between runs.
     pub(crate) cache_root: PathBuf,
-    /// Separate compiler-store volume, keeping its journal away from target writes.
+    /// Volume for scoped compiler stores and default lane slots.
     #[serde(default)]
     pub(super) compiler_cache_root: Option<PathBuf>,
     /// Scoped credentials with an endpoint reachable from image builds.

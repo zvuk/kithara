@@ -4,7 +4,12 @@ Common storage, cache service, and room-admission policy live in [Dedicated CI h
 
 ## Profiles and runner targets
 
-- `compiler_cache_root` places scoped compiler stores on a separate volume from build outputs (default: `cache_root/kache`).
+- `compiler_cache_root` holds scoped compiler stores and default lane slots (default: `cache_root/kache`).
+- Each scope uses one container mount for its store and slots. A separate `build_slots_root` keeps an explicit separate slot volume.
+- Existing store paths stay in place. Default slots move from `cache_root/builds/<scope>` to the store directory's `builds` child.
+- Before rollout, drain the affected runners and stop host cleanup. Move retained slots to the new path while no slot lease is held.
+- Keep the previous service deployment for rollback. Before rollback, drain runners and move retained slots back. Do not copy live SQLite stores.
+- Old slot paths remain in the cleanup budget. Without migration, the next job starts cold and restores from the cache.
 - Every Linux runner requires an explicit `[runners.target]` (no default provider):
   - GitHub: `provider = "github"` and `repository`.
   - GitLab: `provider = "gitlab"`, `url`, numeric `project`, and `token_file`.
