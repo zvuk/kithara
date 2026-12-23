@@ -68,16 +68,19 @@ assert!(left.iter().chain(&right).all(|s| s.is_finite()));
 
 ## Spectral delay
 
-`spectral::SpectralDelay` uses the DSP `ShortTime` kernel with a quarter-window hop.
-Its wet output has one window of latency plus each bin's delay.
-The longest time and tilt set a straight delay line on the logarithmic frequency axis.
+`spectral::SpectralDelay` uses the DSP `ShortTime` kernel
+with a quarter-window hop. Its wet output has one window of
+latency plus each bin's delay. The longest delay and tilt set
+a straight delay line on the logarithmic frequency axis.
 Feedback repeats each bin at its own delay.
 At zero-hop depth, the repeats coincide with gain `1 / (1 - feedback)`.
 
 Preparation reserves history for `max_delay` at `max_rate`.
-For `H` history hops and `B` bins, stereo history uses `4 * H * B * size_of::<f32>()` bytes.
-A `2048`-frame window and two seconds at `48 kHz` need about `3 MiB`, plus kernel and depth storage.
-The caller can reduce the maximum time to reduce this cost.
+For `H` history hops and `B` bins, stereo history uses
+`4 * H * B * size_of::<f32>()` bytes. A `2048`-frame window
+and two seconds at `48 kHz` need about `3 MiB`, plus kernel
+and depth storage. The caller can reduce the maximum delay
+to reduce this cost.
 
 ## Features
 

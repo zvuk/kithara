@@ -16,6 +16,15 @@ pub(crate) const COMB_FLOOR: f32 = 1e-6;
 
 pub(crate) const DELAY_RAMP_SECONDS: f64 = 0.02;
 
+/// Analysis length of one spectral delay window.
+pub(crate) const SPECTRAL_DEFAULT_FFT_LEN: usize = 2_048;
+/// Lowest frequency of the spectral delay tilt line, in hertz.
+pub(crate) const SPECTRAL_LOG_HZ_MIN: f64 = 40.0;
+/// Highest frequency of the spectral delay tilt line, in hertz.
+pub(crate) const SPECTRAL_LOG_HZ_MAX: f64 = 16_000.0;
+/// The -120 dBFS level that ends the spectral delay repeat count.
+pub(crate) const SPECTRAL_TAIL_FLOOR: f64 = 1e-6;
+
 pub(crate) const BAND_MAX_FREQ: f32 = 18000.0;
 pub(crate) const BAND_MIN_FREQ: f32 = 60.0;
 

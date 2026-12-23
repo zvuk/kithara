@@ -576,13 +576,19 @@ fn spectral_delay_process_set_retune_reset_and_tail_retirement_never_allocate() 
             (2, f64::from(f32::from(Feedback::MIN))),
         ] {
             delay.set(FxParamChange { index, value }).unwrap();
+            delay
+                .process(
+                    [&active_in, &active_in],
+                    [&mut left[..513], &mut right[..513]],
+                )
+                .unwrap();
+            assert!(
+                left[..513]
+                    .iter()
+                    .chain(&right[..513])
+                    .all(|sample| sample.is_finite())
+            );
         }
-        delay
-            .process(
-                [&active_in, &active_in],
-                [&mut left[..513], &mut right[..513]],
-            )
-            .unwrap();
         delay
             .set(FxParamChange {
                 index: 0,
@@ -593,10 +599,12 @@ fn spectral_delay_process_set_retune_reset_and_tail_retirement_never_allocate() 
         delay
             .process([&silence, &silence], [&mut left, &mut right])
             .unwrap();
+        assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
         while !delay.tail_exhausted() {
             delay
                 .process([&silence, &silence], [&mut left, &mut right])
                 .unwrap();
+            assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
         }
         delay.reset();
         assert!(delay.tail_exhausted());

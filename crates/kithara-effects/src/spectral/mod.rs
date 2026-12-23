@@ -1,6 +1,8 @@
 mod config;
 mod delay;
+mod history;
 mod parameters;
+mod tail;
 
 pub use config::SpectralDelayConfig;
 pub use delay::{SpectralDelay, SpectralDelayError};

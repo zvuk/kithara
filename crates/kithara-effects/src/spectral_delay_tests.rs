@@ -1,5 +1,3 @@
-//! Spectral-delay contract against an independent hop-delay and band-energy model.
-
 use std::{f64::consts::TAU, num::NonZeroU32};
 
 use kithara_dsp::spectrum::FftLen;
@@ -327,6 +325,16 @@ fn spectral_delay_config_keeps_declared_defaults_and_refuses_longest_past_max_de
     let built = SpectralDelayConfig::builder()
         .build()
         .expect("builder defaults");
+    assert_eq!(defaults.fft_len(), fft_len());
+    assert_eq!(built.fft_len(), fft_len());
+    assert_eq!(defaults.max_delay(), Longest::MAX);
+    assert_eq!(defaults.longest(), Longest::DEFAULT);
+    assert_eq!(defaults.tilt(), Tilt::DEFAULT);
+    assert_eq!(defaults.feedback(), Feedback::MIN);
+    assert_eq!(built.longest(), defaults.longest());
+    assert_eq!(built.tilt(), defaults.tilt());
+    assert_eq!(built.feedback(), defaults.feedback());
+    assert_eq!(built.max_delay(), defaults.max_delay());
     let from_default = SpectralDelay::new(rate_of(RATE), rate_of(MAX_RATE), defaults, &pools())
         .expect("default spectral delay");
     let from_builder = SpectralDelay::new(rate_of(RATE), rate_of(MAX_RATE), built, &pools())
@@ -446,8 +454,14 @@ fn feedback_repeats_a_tone_burst_six_db_down_at_each_assigned_delay() {
     let input = burst(length, TONE_HZ, BURST);
     let mut delay = effect(LONGEST, 2.0, TILT_FLAT, FEEDBACK_HALF);
     let wet = process_stereo(&mut delay, &input[0], &input[1]);
+    let burst_centre = first + BURST / 2;
+    assert_near_time(
+        band_peak_frame(&wet[0], TONE_HZ),
+        burst_centre,
+        "first 1 kHz echo",
+    );
     let energies: Vec<f64> = (1..=3)
-        .map(|repeat| window_energy(&wet[0], first + (repeat - 1) * tone_delay, TONE_HZ))
+        .map(|repeat| window_energy(&wet[0], burst_centre + (repeat - 1) * tone_delay, TONE_HZ))
         .collect();
     assert!(
         energies.iter().all(|energy| *energy > f64::from(FLOOR)),
@@ -482,9 +496,15 @@ fn zero_hop_feedback_sums_the_coincident_repeats() {
 #[kithara::test]
 fn a_timed_tilt_change_is_bit_identical_across_block_partitions() {
     const CHANGE_AT: usize = 4096 + 37;
-    let length = CHANGE_AT + FFT + frames(RATE / 2);
+    const LONGEST_AT: usize = CHANGE_AT + 1_000;
+    const FEEDBACK_AT: usize = CHANGE_AT + 2_000;
+    let length = FEEDBACK_AT + FFT + frames(RATE / 2);
     let input = music(length);
-    let changes = [(CHANGE_AT, param(TILT_INDEX, f64::from(TILT_HIGHS_LAST)))];
+    let changes = [
+        (CHANGE_AT, param(TILT_INDEX, f64::from(TILT_HIGHS_LAST))),
+        (LONGEST_AT, param(LONGEST_INDEX, 0.5)),
+        (FEEDBACK_AT, param(FEEDBACK_INDEX, f64::from(FEEDBACK_HALF))),
+    ];
     let mut regular = effect(0.25, 2.0, TILT_FLAT, 0.0);
     let mut uneven = effect(0.25, 2.0, TILT_FLAT, 0.0);
     let left = render_blocks(&mut regular, &input, &REGULAR, &changes);
@@ -539,9 +559,12 @@ fn extrema_and_retune_keep_finite_output() {
         (LONGEST_INDEX, f64::from(Longest::DEFAULT)),
         (TILT_INDEX, f64::from(f32::from(Tilt::DEFAULT))),
     ];
-    for (index, value) in sweep {
+    let chunk = HOP;
+    for (step, (index, value)) in sweep.into_iter().enumerate() {
         delay.set(param(index, value)).expect("an extrema change");
-        let wet = process_stereo(&mut delay, &input[0], &input[1]);
+        let start = step * chunk;
+        let end = (start + chunk).min(input[0].len());
+        let wet = process_stereo(&mut delay, &input[0][start..end], &input[1][start..end]);
         assert!(
             wet.iter().flatten().all(|sample| sample.is_finite()),
             "finite wet at index {index} value {value}"
@@ -609,6 +632,11 @@ fn hop_rounding_does_not_accumulate_past_the_tail_deadline(
     #[case] deadline: usize,
 ) {
     let mut delay = effect(longest, 2.0, TILT_FLAT, FEEDBACK_HALF);
+    assert_eq!(
+        deadline,
+        tail_bound(delay.latency(), longest, FEEDBACK_HALF),
+        "deadline matches latency plus longest times repeats"
+    );
     let _ = process_stereo(&mut delay, &[1.0], &[-0.5]);
     let silence = vec![0.0; deadline - 1];
     let _ = process_stereo(&mut delay, &silence, &silence);
@@ -628,7 +656,7 @@ fn repeated_unchanged_commands_preserve_elapsed_silence() {
     const LONGEST: f64 = 0.064;
     let mut delay = effect(LONGEST, 2.0, TILT_FLAT, FEEDBACK_HALF);
     let _ = process_stereo(&mut delay, &[1.0], &[-0.5]);
-    let deadline = FFT + 61_440;
+    let deadline = tail_bound(delay.latency(), LONGEST, FEEDBACK_HALF);
     let mut rendered = 0;
     while rendered < deadline {
         for change in [

@@ -6,19 +6,17 @@ use std::{
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 use kithara_dsp::{
     last_loud,
-    spectrum::{Fft, FftLen, ShortTime, SpectrumError},
+    spectrum::{FftLen, SpectrumError},
 };
 use num_traits::ToPrimitive;
 
-use super::{Longest, SpectralDelayConfig, Tilt, parameters::SpectralParam};
-use crate::{
-    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit,
-    deck_effect::checked_domains, delay::Feedback,
+use super::{
+    Longest, SpectralDelayConfig, Tilt,
+    history::{Channel, fill_depths, history_hops, hop_frames, zeroed},
+    parameters::{SpectralParam, parameter_domains},
+    tail::tail_frames,
 };
-
-const LOG_HZ_MIN: f64 = 40.0;
-const LOG_HZ_MAX: f64 = 16_000.0;
-const TAIL_FLOOR: f64 = 1e-6;
+use crate::{DeckEffect, FxParamChange, FxParamDescriptor, delay::Feedback};
 
 /// Why a spectral delay could not be prepared or a buffer shape or parameter was refused.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -38,13 +36,6 @@ pub enum SpectralDelayError {
     ParameterDomain,
     #[error("spectral delay longest delay exceeds the prepared maximum")]
     DelayRange,
-}
-
-struct Channel {
-    kernel: ShortTime,
-    re: SampleBuffer,
-    im: SampleBuffer,
-    write: usize,
 }
 
 /// Prepared stereo wet spectral delay: each bin echoes after its own hop depth.
@@ -67,8 +58,8 @@ pub struct SpectralDelay {
 
 impl<S: HasPool<f32>> crate::FxSlot<S> for SpectralDelayConfig {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
-        let domains =
-            parameter_domains(self.max_delay()).expect("spectral delay parameter domains");
+        let domains = parameter_domains(self.max_delay())
+            .expect("invariant: ranged bounds form valid domains");
         let vals = [
             f64::from(self.longest()),
             f64::from(f32::from(self.tilt())),
@@ -373,218 +364,3 @@ impl fmt::Debug for SpectralDelay {
 }
 
 crate::deck_effect::impl_deck_effect!(SpectralDelay);
-
-impl Channel {
-    fn new<S: HasPool<f32>>(
-        fft_len: FftLen,
-        plane: usize,
-        pools: &PoolRegion<S>,
-    ) -> Result<Self, SpectralDelayError> {
-        let fft = Fft::new(fft_len)?;
-        Ok(Self {
-            kernel: ShortTime::new(fft, pools)?,
-            re: zeroed(pools, plane)?,
-            im: zeroed(pools, plane)?,
-            write: 0,
-        })
-    }
-
-    fn process(
-        &mut self,
-        input: &[f32],
-        output: &mut [f32],
-        depth: &[f32],
-        feedback: f32,
-    ) -> Result<(), SpectralDelayError> {
-        let Self {
-            kernel,
-            re,
-            im,
-            write,
-        } = self;
-        let hops = re.len() / depth.len();
-        kernel.process(input, output, |spectrum| {
-            delay_plane(spectrum.re_mut(), re, *write, depth, feedback);
-            delay_plane(spectrum.im_mut(), im, *write, depth, feedback);
-            *write = (*write + 1) % hops;
-        })?;
-        Ok(())
-    }
-
-    fn reset(&mut self) {
-        self.kernel.reset();
-        self.re.fill(0.0);
-        self.im.fill(0.0);
-        self.write = 0;
-    }
-}
-
-/// Each plane has the same prepared hop count and bin count as the depth table.
-/// At zero depth, `output = input + feedback * output` sums coincident repeats.
-/// Feedback below unity bounds the sum without recursion.
-fn delay_plane(
-    spectrum: &mut [f32],
-    history: &mut [f32],
-    write: usize,
-    depth: &[f32],
-    feedback: f32,
-) {
-    let bins = depth.len();
-    let hops = history.len() / bins;
-    let direct_gain = (1.0 - feedback).recip();
-    for (bin, (sample, depth)) in spectrum.iter_mut().zip(depth).enumerate() {
-        let delay = depth
-            .to_usize()
-            .expect("prepared depth is a whole hop count");
-        let output = if delay == 0 {
-            *sample * direct_gain
-        } else {
-            history[((write + hops - delay) % hops) * bins + bin]
-        };
-        history[write * bins + bin] = *sample + feedback * output;
-        *sample = output;
-    }
-}
-
-/// Keep rounded bin depths within the longest time and the prepared history.
-fn fill_depths(
-    depth: &mut [f32],
-    fft_len: FftLen,
-    rate: NonZeroU32,
-    hop: usize,
-    longest: Longest,
-    tilt: Tilt,
-    max_hops: usize,
-) -> Result<(), SpectralDelayError> {
-    if hop == 0 {
-        return Err(SpectralDelayError::Geometry(rate));
-    }
-    let tilt = f32::from(tilt);
-    let mag = f64::from(tilt.abs());
-    let longest = f64::from(longest);
-    let hop = hop.to_f64().ok_or(SpectralDelayError::Geometry(rate))?;
-    let rate_hz = f64::from(rate.get());
-    let max_depth = (longest * rate_hz / hop)
-        .floor()
-        .to_usize()
-        .ok_or(SpectralDelayError::Geometry(rate))?
-        .min(max_hops);
-    for (bin, slot) in depth.iter_mut().enumerate() {
-        let mut axis = log_axis(bin, fft_len, rate_hz);
-        if tilt < 0.0 {
-            axis = 1.0 - axis;
-        }
-        let time = longest * ((1.0 - mag) + mag * axis);
-        let hops = (time * rate_hz / hop).round();
-        let hops = hops.to_usize().unwrap_or(0).min(max_depth);
-        *slot = hops.to_f32().unwrap_or(0.0);
-    }
-    Ok(())
-}
-
-fn log_axis(bin: usize, fft_len: FftLen, rate_hz: f64) -> f64 {
-    let Some(bin) = bin.to_f64() else {
-        return 0.0;
-    };
-    let Some(len) = fft_len.get().to_f64() else {
-        return 0.0;
-    };
-    if len <= 0.0 {
-        return 0.0;
-    }
-    let freq = bin * rate_hz / len;
-    if freq <= LOG_HZ_MIN {
-        return 0.0;
-    }
-    if freq >= LOG_HZ_MAX {
-        return 1.0;
-    }
-    let span = LOG_HZ_MAX.ln() - LOG_HZ_MIN.ln();
-    if span <= 0.0 {
-        return 0.0;
-    }
-    ((freq.ln() - LOG_HZ_MIN.ln()) / span).clamp(0.0, 1.0)
-}
-
-fn hop_frames(fft_len: FftLen) -> usize {
-    fft_len.get() / 4
-}
-
-fn history_hops(
-    max_delay: Longest,
-    rate: NonZeroU32,
-    hop: usize,
-    geometry_rate: NonZeroU32,
-) -> Result<NonZeroUsize, SpectralDelayError> {
-    if hop == 0 {
-        return Err(SpectralDelayError::Geometry(geometry_rate));
-    }
-    let hop = hop
-        .to_f64()
-        .ok_or(SpectralDelayError::Geometry(geometry_rate))?;
-    let hops = (f64::from(max_delay) * f64::from(rate.get()) / hop)
-        .round()
-        .to_usize()
-        .ok_or(SpectralDelayError::Geometry(geometry_rate))?
-        .max(1);
-    if hops > usize::from(u16::MAX) {
-        return Err(SpectralDelayError::Geometry(geometry_rate));
-    }
-    NonZeroUsize::new(hops).ok_or(SpectralDelayError::Geometry(geometry_rate))
-}
-
-/// Convert the complete decay horizon to sample frames without hop rounding.
-fn tail_frames(
-    latency: usize,
-    longest: Longest,
-    rate: NonZeroU32,
-    feedback: Feedback,
-) -> Result<u64, SpectralDelayError> {
-    let latency = latency.to_u64().ok_or(SpectralDelayError::Geometry(rate))?;
-    let repeats = tail_repeats(feedback)
-        .to_f64()
-        .ok_or(SpectralDelayError::Geometry(rate))?;
-    let body = (f64::from(longest) * f64::from(rate.get()) * repeats)
-        .ceil()
-        .to_u64()
-        .ok_or(SpectralDelayError::Geometry(rate))?;
-    latency
-        .checked_add(body)
-        .ok_or(SpectralDelayError::Geometry(rate))
-}
-
-fn tail_repeats(feedback: Feedback) -> u64 {
-    let gain = f64::from(f32::from(feedback));
-    if gain <= 0.0 {
-        return 1;
-    }
-    let ratio = TAIL_FLOOR.ln() / gain.ln();
-    ratio.ceil().to_u64().unwrap_or(1).max(1)
-}
-
-fn parameter_domains(max_delay: Longest) -> Result<[FxParamDescriptor; 3], SpectralDelayError> {
-    checked_domains([
-        (
-            f64::from(Longest::MIN)..=f64::from(max_delay),
-            FxParamUnit::Seconds,
-            FxParamMapping::Log,
-        ),
-        (
-            f64::from(f32::from(Tilt::MIN))..=f64::from(f32::from(Tilt::MAX)),
-            FxParamUnit::Ratio,
-            FxParamMapping::Linear,
-        ),
-        (
-            f64::from(f32::from(Feedback::MIN))..=f64::from(f32::from(Feedback::MAX)),
-            FxParamUnit::Ratio,
-            FxParamMapping::Linear,
-        ),
-    ])
-    .ok_or(SpectralDelayError::ParameterDomain)
-}
-
-fn zeroed<S: HasPool<f32>>(pools: &PoolRegion<S>, len: usize) -> Result<SampleBuffer, PoolError> {
-    let mut buffer = pools.get_with_len::<f32>(len)?;
-    buffer.fill(0.0);
-    Ok(buffer)
-}

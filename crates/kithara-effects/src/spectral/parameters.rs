@@ -1,5 +1,10 @@
 use kithara_derive::Ranged;
 
+use super::SpectralDelayError;
+use crate::{
+    FxParamDescriptor, FxParamMapping, FxParamUnit, deck_effect::checked_domains, delay::Feedback,
+};
+
 /// Longest per-bin delay in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ranged)]
 #[ranged(min = 0.001, max = 2.0, default = 0.25)]
@@ -27,4 +32,27 @@ impl TryFrom<usize> for SpectralParam {
             .copied()
             .ok_or(())
     }
+}
+
+pub(super) fn parameter_domains(
+    max_delay: Longest,
+) -> Result<[FxParamDescriptor; 3], SpectralDelayError> {
+    checked_domains([
+        (
+            f64::from(Longest::MIN)..=f64::from(max_delay),
+            FxParamUnit::Seconds,
+            FxParamMapping::Log,
+        ),
+        (
+            f64::from(f32::from(Tilt::MIN))..=f64::from(f32::from(Tilt::MAX)),
+            FxParamUnit::Ratio,
+            FxParamMapping::Linear,
+        ),
+        (
+            f64::from(f32::from(Feedback::MIN))..=f64::from(f32::from(Feedback::MAX)),
+            FxParamUnit::Ratio,
+            FxParamMapping::Linear,
+        ),
+    ])
+    .ok_or(SpectralDelayError::ParameterDomain)
 }

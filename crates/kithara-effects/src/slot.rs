@@ -92,6 +92,7 @@ pub enum FxPrepareError {
     GlueCompressor(#[from] GlueCompressorError),
     #[error(transparent)]
     Filter(#[from] FilterError),
+    #[error(transparent)]
     SpectralDelay(SpectralDelayError),
 }
 

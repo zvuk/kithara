@@ -2,9 +2,7 @@ use kithara_config::Config;
 use kithara_dsp::spectrum::FftLen;
 
 use super::{Longest, SpectralDelayError, Tilt};
-use crate::delay::Feedback;
-
-const DEFAULT_FFT_LEN: usize = 2_048;
+use crate::{consts, delay::Feedback};
 
 /// Analysis length, prepared longest delay and the three starting controls.
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
@@ -46,13 +44,13 @@ impl Default for SpectralDelayConfig {
     fn default() -> Self {
         Self::builder()
             .build()
-            .expect("default delay fits the default history")
+            .expect("invariant: default delay fits the default history")
     }
 }
 
 const fn default_fft_len() -> FftLen {
-    match FftLen::new(DEFAULT_FFT_LEN) {
+    match FftLen::new(consts::SPECTRAL_DEFAULT_FFT_LEN) {
         Ok(len) => len,
-        Err(_) => panic!("invariant: 2048 is a valid FFT length"),
+        Err(_) => panic!("invariant: the default spectral FFT length is valid"),
     }
 }
