@@ -30,7 +30,7 @@ use crate::{
             should_publish,
         },
         linux::{format_track_id, parse_track_id},
-        windows::{SmtcBackend, publish_smtc, transcode_webp_to_png},
+        windows::{SmtcBackend, publish_smtc, publish_smtc_session, transcode_webp_to_png},
     },
     mix::MixStrip,
     state::UiState,
@@ -274,7 +274,6 @@ async fn bridge_forwards_idempotent_play_pause_and_seek_without_polling() {
     .expect("publish");
     assert_eq!(published.lock().len(), 1);
 
-    // A remote command leaves a wake permit behind, so the wake assertions run first.
     let before = published.lock().len();
     for _ in 0..4 {
         let _ = snap_tx.send(Arc::new(snap.clone()));
@@ -419,20 +418,56 @@ fn windows_webp_transcodes_to_png_and_retries_without_cover_on_failure() {
     let without_art = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
 
     let mut healthy = MockSmtcBackend::with_fail(SmtcFail::None);
-    publish_smtc(&mut healthy, &with_art).expect("publish");
+    assert_eq!(publish_smtc(&mut healthy, &with_art), Ok(true));
     assert_eq!(healthy.counts(), (1, 0, 1));
 
     let mut thumbnail = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
-    publish_smtc(&mut thumbnail, &with_art).expect("publish");
+    assert_eq!(publish_smtc(&mut thumbnail, &with_art), Ok(false));
     assert_eq!(thumbnail.counts(), (1, 1, 2));
 
     let mut update = MockSmtcBackend::with_fail(SmtcFail::Update);
-    publish_smtc(&mut update, &with_art).expect("publish");
+    assert_eq!(publish_smtc(&mut update, &with_art), Ok(false));
     assert_eq!(update.counts(), (1, 1, 2));
 
     let mut none = MockSmtcBackend::with_fail(SmtcFail::None);
-    publish_smtc(&mut none, &without_art).expect("publish");
+    assert_eq!(publish_smtc(&mut none, &without_art), Ok(false));
     assert_eq!(none.counts(), (0, 1, 1));
+}
+
+#[kithara::test]
+fn windows_cover_retries_after_failed_publish_with_same_digest() {
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])));
+    let mut webp = Vec::new();
+    img.write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
+        .expect("webp");
+    let deck_id = DeckId::allocate().expect("deck id");
+    let mut state = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
+    state.metadata.artwork = Some(Arc::new(webp));
+    state.metadata.artwork_digest = Some(7);
+
+    let published_track_key = Mutex::new(None);
+    let mut last_artwork_digest = None;
+    let mut backend = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
+    publish_smtc_session(
+        &mut backend,
+        &published_track_key,
+        &mut last_artwork_digest,
+        &state,
+    )
+    .expect("coverless publish");
+    assert_eq!(backend.counts(), (1, 1, 2));
+    assert_eq!(last_artwork_digest, None);
+
+    backend.fail = SmtcFail::None;
+    publish_smtc_session(
+        &mut backend,
+        &published_track_key,
+        &mut last_artwork_digest,
+        &state,
+    )
+    .expect("cover retry");
+    assert_eq!(backend.counts(), (2, 1, 3));
+    assert_eq!(last_artwork_digest, Some(7));
 }
 
 #[kithara::test]

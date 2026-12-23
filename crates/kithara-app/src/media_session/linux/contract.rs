@@ -95,3 +95,72 @@ fn rate_stays_valid_while_transport_does_not_advance() {
         "stopped playback has no expected position advance"
     );
 }
+
+#[kithara::test]
+fn set_position_after_deck_replace_with_same_queue_path_anchors_the_published_deck() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut player = MprisPlayer::new(tx);
+    let deck_tag_a = 0xa;
+    let deck_tag_b = 0xb;
+    assert_ne!(deck_tag_a, deck_tag_b);
+    let mut deck_a = state(PlaybackStatus::Paused, 1.0);
+    deck_a.track_key = Some((deck_tag_a, 1, 0));
+    player.replace(deck_a, None);
+    let mut deck_b = state(PlaybackStatus::Paused, 1.0);
+    deck_b.track_key = Some((deck_tag_b, 1, 0));
+    player.replace(deck_b, None);
+    player
+        .set_position(
+            ObjectPath::try_from("/io/kithara/track/1/0").expect("path"),
+            2_000_000,
+        )
+        .expect("position");
+    assert_eq!(
+        rx.try_recv().expect("seek"),
+        MediaRemoteEvent::Seek {
+            anchor: Some((deck_tag_b, 1, 0)),
+            seconds: 2.0
+        }
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[kithara::test]
+fn stale_queue_path_anchors_published_deck_and_invalid_or_empty_track_dispatches_nothing() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut player = MprisPlayer::new(tx);
+    player
+        .set_position(
+            ObjectPath::try_from("/io/kithara/track/1/0").expect("path"),
+            2_000_000,
+        )
+        .expect("unpublished");
+    assert!(rx.try_recv().is_err());
+
+    let deck_tag = 0xb;
+    let mut published = state(PlaybackStatus::Paused, 1.0);
+    published.track_key = Some((deck_tag, 1, 0));
+    player.replace(published, None);
+
+    player
+        .set_position(
+            ObjectPath::try_from("/org/mpris/MediaPlayer2/TrackList/NoTrack").expect("unparseable"),
+            2_000_000,
+        )
+        .expect("unparseable ignored");
+    assert!(rx.try_recv().is_err());
+
+    player
+        .set_position(
+            ObjectPath::try_from("/io/kithara/track/2/0").expect("stale path"),
+            2_000_000,
+        )
+        .expect("stale path");
+    assert_eq!(
+        rx.try_recv().expect("stale seek"),
+        MediaRemoteEvent::Seek {
+            anchor: Some((deck_tag, 2, 0)),
+            seconds: 2.0
+        }
+    );
+}

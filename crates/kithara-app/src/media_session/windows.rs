@@ -29,7 +29,7 @@ pub(crate) trait SmtcBackend {
 pub(crate) fn publish_smtc<B: SmtcBackend>(
     backend: &mut B,
     state: &ProjectedMediaState,
-) -> Result<(), MediaAdapterError> {
+) -> Result<bool, MediaAdapterError> {
     backend.set_metadata(state)?;
     if let Some(artwork) = &state.metadata.artwork {
         let png = if artwork.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
@@ -39,12 +39,10 @@ pub(crate) fn publish_smtc<B: SmtcBackend>(
         };
         match png {
             Ok(png) => {
-                // Both calls run, so a rejected cover still commits once before the
-                // coverless retry below.
                 let thumbnail = backend.set_thumbnail_png(&png);
                 let committed = backend.update();
                 match thumbnail.and(committed) {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(true),
                     Err(error) => {
                         warn!(%error, "Windows SMTC artwork rejected; publishing without cover");
                     }
@@ -56,10 +54,11 @@ pub(crate) fn publish_smtc<B: SmtcBackend>(
         }
     }
     backend.clear_thumbnail()?;
-    backend.update()
+    backend.update()?;
+    Ok(false)
 }
 
-fn publish_smtc_session<B: SmtcBackend>(
+pub(crate) fn publish_smtc_session<B: SmtcBackend>(
     backend: &mut B,
     published_track_key: &Mutex<Option<TrackKey>>,
     last_artwork_digest: &mut Option<u64>,
@@ -71,13 +70,14 @@ fn publish_smtc_session<B: SmtcBackend>(
     if reuse_artwork {
         backend.set_metadata(state)?;
         backend.update()?;
-    } else {
-        publish_smtc(backend, state)?;
+    } else if publish_smtc(backend, state)? {
         *last_artwork_digest = state
             .metadata
             .artwork
             .as_ref()
             .and(state.metadata.artwork_digest);
+    } else {
+        *last_artwork_digest = None;
     }
     *published_track_key.lock() = state.track_key;
     Ok(())

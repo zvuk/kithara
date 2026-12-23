@@ -2,6 +2,7 @@ use kithara::platform::{
     CancelToken,
     sync::Arc,
     tokio::{
+        runtime::Handle,
         sync::{
             mpsc::{self, UnboundedSender},
             watch,
@@ -39,6 +40,7 @@ mod backend {
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
         _cancel: CancelToken,
+        _runtime: Handle,
     ) -> Box<dyn MediaSessionAdapter> {
         Box::new(super::super::macos::MacOsMediaAdapter::new(remote_tx))
     }
@@ -53,8 +55,9 @@ mod backend {
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
         cancel: CancelToken,
+        runtime: Handle,
     ) -> Box<dyn MediaSessionAdapter> {
-        match super::super::linux::LinuxMprisAdapter::new(remote_tx, cancel).await {
+        match super::super::linux::LinuxMprisAdapter::new(remote_tx, cancel, runtime).await {
             Ok(a) => Box::new(a),
             Err(error) => {
                 warn!(%error, "Linux MPRIS adapter unavailable");
@@ -73,6 +76,7 @@ mod backend {
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
         _cancel: CancelToken,
+        _runtime: Handle,
     ) -> Box<dyn MediaSessionAdapter> {
         match super::super::windows::WindowsSmtcAdapter::new(remote_tx) {
             Ok(a) => Box::new(a),
@@ -91,6 +95,7 @@ mod backend {
     pub(super) async fn make_adapter(
         _remote_tx: UnboundedSender<MediaRemoteEvent>,
         _cancel: CancelToken,
+        _runtime: Handle,
     ) -> Box<dyn MediaSessionAdapter> {
         Box::new(NoopAdapter)
     }
@@ -102,10 +107,11 @@ pub(crate) fn spawn(
     commands: UnboundedSender<Envelope>,
     ui_wake: UiWake,
     cancel: CancelToken,
+    runtime: Handle,
 ) -> JoinHandle<()> {
     task::spawn(async move {
         let (remote_tx, remote_rx) = mpsc::unbounded_channel();
-        let adapter = backend::make_adapter(remote_tx, cancel.child()).await;
+        let adapter = backend::make_adapter(remote_tx, cancel.child(), runtime).await;
         MediaSessionBridge::builder()
             .adapter(adapter)
             .snapshots(snapshots)

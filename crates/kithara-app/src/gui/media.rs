@@ -77,6 +77,7 @@ impl Session {
             self.commands.clone(),
             self.wake.clone(),
             self.cancel.child(),
+            runtime.clone(),
         ));
     }
 }

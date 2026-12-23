@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use kithara::platform::{
     CancelToken,
     thread::{self, JoinHandle},
@@ -20,16 +22,27 @@ impl Driver {
     }
 }
 
+/// Runs `job` on a named OS thread that drives its future on `runtime`.
+pub(crate) fn spawn_dedicated<F, Fut>(runtime: &Handle, name: &str, job: F) -> JoinHandle<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = ()>,
+{
+    let driven = runtime.clone();
+    thread::spawn_named(name, move || {
+        driven.block_on(job());
+    })
+}
+
 pub(crate) fn spawn(
     runtime: &Handle,
     build: impl FnOnce() -> Result<Engine, EngineError> + Send + 'static,
     commands: UnboundedReceiver<Envelope>,
     cancel: CancelToken,
 ) -> Result<Driver, EngineError> {
-    let driven = runtime.clone();
     let (built_tx, built) = oneshot::channel();
-    let thread = thread::spawn_named("kithara-app-engine", move || {
-        driven.block_on(serve(build, built_tx, commands, cancel));
+    let thread = spawn_dedicated(runtime, "kithara-app-engine", move || {
+        serve(build, built_tx, commands, cancel)
     });
     match runtime
         .block_on(built)

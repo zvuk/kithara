@@ -5,13 +5,13 @@ use std::{
     io::Write,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    thread,
 };
 
 use kithara::platform::{
-    CancelToken,
+    CancelToken, thread,
     tokio::{
-        self, runtime,
+        self,
+        runtime::Handle,
         sync::{
             mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender},
             oneshot,
@@ -67,22 +67,13 @@ impl LinuxMprisAdapter {
     pub(crate) async fn new(
         remote: UnboundedSender<MediaRemoteEvent>,
         cancel: CancelToken,
+        runtime: Handle,
     ) -> Result<Self, MediaAdapterError> {
         let (commands, command_rx) = tokio_mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), MediaAdapterError>>();
-        let thread = thread::Builder::new()
-            .name("kithara-mpris".to_owned())
-            .spawn(
-                move || match runtime::Builder::new_current_thread().enable_all().build() {
-                    Ok(runtime) => {
-                        runtime.block_on(serve_mpris(remote, cancel, command_rx, ready_tx));
-                    }
-                    Err(error) => {
-                        let _ = ready_tx.send(Err(backend_err(error)));
-                    }
-                },
-            )
-            .map_err(backend_err)?;
+        let thread = crate::engine::thread::spawn_dedicated(&runtime, "kithara-mpris", move || {
+            serve_mpris(remote, cancel, command_rx, ready_tx)
+        });
         match ready_rx.await {
             Ok(Ok(())) => Ok(Self {
                 artwork: None,
