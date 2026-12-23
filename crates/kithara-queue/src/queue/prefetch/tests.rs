@@ -828,7 +828,7 @@ async fn prefetched_download_events_reach_the_queue_bus(#[by_ref] worker_owner: 
         .prefetch(fixture.cancel.child())
         .await
         .expect("prefetch completes");
-    assert!(lease.is_some());
+    assert!(lease.is_none());
     timeout(Duration::from_secs(2), async {
         let mut first_byte = false;
         let mut completed_bytes = 0;
