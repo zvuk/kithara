@@ -7,7 +7,7 @@ use kithara_test_utils::kithara;
 use super::*;
 use crate::{
     Pitch, Warp, WarpConfig, WarpControls,
-    render::renderer::residency::SourceResidency,
+    render::{renderer::residency::SourceResidency, trajectory::SourceTrajectory},
     test_pools::{TestPools, pools},
 };
 
@@ -178,7 +178,7 @@ fn scalar_projected(
     let stages = renderer.projection_stages()?;
     let lookahead = (capabilities.latency().first() + capabilities.latency().second()) * stages;
     if !renderer.active {
-        renderer.prime_projected(span, stages)?;
+        renderer.prime_projected(span, stages, 0)?;
     }
     let frames = renderer.prepare_projected_output(span, lookahead, channels)?;
     for frame in 0..frames {
@@ -266,4 +266,119 @@ fn affine_speed_keeps_scalar_bits_at_full_width_boundaries() {
             Err(ElasticError::SampleCountOverflow)
         );
     }
+}
+
+#[kithara::test]
+fn prime_source_history_uses_the_future_cascade_stride() {
+    let mut renderer = renderer();
+    renderer.trajectory = SourceTrajectory::new(1.0);
+    let span = SourceSpan::try_from((64, 1, NonZeroU128::MIN, renderer.spec.sample_rate, 32))
+        .expect("continuation of retained history");
+    let plan = StagePlan {
+        post: 3,
+        pre: 3,
+        ..StagePlan::default()
+    };
+    for stages in 1..=3 {
+        let step = 1_u64 << stages;
+        let mut expected = Vec::new();
+        for index in 0..6_u64 {
+            let source = 64 + index * step - 3 * step;
+            let mut frame = [0.0; 2];
+            sample_projected_frame(
+                renderer.residency.as_ref().expect("resident source"),
+                Some(Fraction {
+                    numerator: u128::from(source),
+                    denominator: NonZeroU128::MIN,
+                }),
+                Some(Fraction {
+                    numerator: u128::from(source + step),
+                    denominator: NonZeroU128::MIN,
+                }),
+                span,
+                None,
+                &mut frame,
+            )
+            .expect("scalar stride sample");
+            expected.extend(frame);
+        }
+        renderer
+            .prepare_prime_source(span, plan, stages)
+            .expect("cascade prime source");
+        assert_eq!(
+            renderer.pending_source.as_deref().expect("prime PCM"),
+            expected,
+            "history and future must share stride {step}"
+        );
+    }
+}
+
+#[kithara::test]
+fn production_cascade_prime_history_fits_residency_budget() {
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
+    let config = WarpConfig::builder()
+        .backend(StretchKind::Signalsmith)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .speed(0.05)
+        .build();
+    let mut renderer = Warp::new((), &config).renderer(spec, pools());
+    renderer.prepare_engine_latency(spec).expect("prepared DSP");
+    let capabilities = renderer
+        .engine
+        .as_ref()
+        .expect("prepared engine")
+        .capabilities();
+    let (stages, stretch) = renderer.projection_cascade(capabilities).expect("cascade");
+    assert_eq!(stretch, 3);
+    let plans = stage_plans(capabilities.latency(), stages, stretch);
+    let prime_history = plans[0].pre << stretch;
+    let resident = renderer.residency.as_ref().expect("residency");
+    assert!(
+        resident.history_frames >= prime_history,
+        "history_frames {} must cover stretch-{stretch} prime history {prime_history}",
+        resident.history_frames
+    );
+}
+
+#[kithara::test]
+#[case::source_one(1, 64, (3, 0))]
+#[case::source_two(2, 64, (2, 2))]
+#[case::source_three(3, 64, (2, 2))]
+#[case::output_one(8, 1, (3, 0))]
+#[case::output_two(8, 2, (2, 1))]
+#[case::output_three(8, 3, (2, 1))]
+#[case::full_packet(4, 8, (3, 3))]
+fn cascade_respects_prepared_frame_limits(
+    #[case] source: usize,
+    #[case] output: usize,
+    #[case] expected: (usize, usize),
+) {
+    let config = kithara_stretch::ElasticConfig::builder()
+        .backend(StretchKind::Signalsmith)
+        .pools(pools())
+        .sample_rate(48_000)
+        .channels(2)
+        .max_source_frames(source)
+        .max_output_frames(output)
+        .build()
+        .expect("prepared shape");
+    let capabilities = ElasticCapabilities::from_config(
+        &config,
+        ElasticLatency::new(1024, 1024),
+        StretchKind::Signalsmith.capabilities(),
+    );
+    let (stages, stretch) = cascade_for(capabilities, (20.0, 20.0), 0.05).expect("cascade");
+    let plans = stage_plans(capabilities.latency(), stages, stretch);
+    let mut frames = 1;
+    for (stage, plan) in plans[..stages].iter().enumerate() {
+        let produced = frames * plan.ratio;
+        let request = ElasticRequest::new(frames, produced).expect("stage request");
+        assert_eq!(
+            capabilities.validate(request, frames * 2, produced * 2),
+            Ok(()),
+            "stage {stage}, source limit {source}, output limit {output}"
+        );
+        frames = produced;
+    }
+    assert_eq!((stages, stretch), expected);
 }

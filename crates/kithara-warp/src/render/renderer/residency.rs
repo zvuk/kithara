@@ -169,6 +169,7 @@ impl SourceResidency {
         !self.replacement.is_empty() && self.replacement_offset == 0
     }
 
+    /// Source position `before` committed output frames behind the frontier.
     pub(in crate::render) fn history_position(
         &self,
         mut before: u64,
@@ -336,18 +337,24 @@ impl SourceResidency {
         Ok(())
     }
 
+    /// Source frames the residency must hold. History counts output frames;
+    /// the maximum speed spans four source frames per output frame.
+    /// Interpolation taps extend the window at both edges.
     pub(in crate::render) fn required_frames(
         history: usize,
         latency: ElasticLatency,
         source: usize,
     ) -> Result<usize, ElasticError> {
+        let history = history
+            .checked_mul(4)
+            .ok_or(ElasticError::SampleCountOverflow)?;
         latency
             .first()
             .checked_add(latency.second())
-            .and_then(|lead| lead.checked_mul(12))
+            .and_then(|lead| lead.checked_mul(crate::consts::LEAD_HISTORY_FACTOR))
             .and_then(|lead| lead.checked_add(history))
             .and_then(|frames| frames.checked_add(source))
-            .and_then(|frames| frames.checked_add(crate::consts::SOURCE_RADIUS))
+            .and_then(|frames| frames.checked_add(2 * crate::consts::SOURCE_RADIUS))
             .ok_or(ElasticError::SampleCountOverflow)
     }
 
@@ -355,7 +362,7 @@ impl SourceResidency {
         let mut first = i64::try_from(source)
             .unwrap_or(i64::MAX)
             .saturating_sub(i64::try_from(self.history_frames).unwrap_or(i64::MAX));
-        let history = u64::try_from(self.history_frames / 4).unwrap_or(u64::MAX);
+        let history = u64::try_from(self.history_frames).unwrap_or(u64::MAX);
         let mapped = match self.history_position(history) {
             Some(position) => Some(position),
             None => self

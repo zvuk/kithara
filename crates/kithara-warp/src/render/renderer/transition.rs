@@ -98,12 +98,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .and_then(|history| history.checked_add(latency.second()))
             .ok_or(ElasticError::SampleCountOverflow)
         } else {
-            let stages = self.projection_stages()?;
-            latency
-                .first()
-                .checked_add(latency.second())
-                .and_then(|frames| frames.checked_mul(stages))
-                .ok_or(ElasticError::SampleCountOverflow)
+            self.projected_cascade_lookahead(capabilities)
         }
     }
 

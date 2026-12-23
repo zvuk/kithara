@@ -1,3 +1,4 @@
+mod allowed_speeds;
 #[cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",

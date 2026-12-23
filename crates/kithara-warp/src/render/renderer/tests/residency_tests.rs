@@ -27,17 +27,19 @@ fn input(renderer: &WarpRenderer<TestPools>, source: u64, frames: usize) -> Audi
 
 #[kithara::test]
 #[kithara::hang_watchdog]
-#[cfg(feature = "stretch-signalsmith")]
-fn keylock_reprime_retains_projected_source_history() {
+#[case::default_block(8192; cfg(feature = "stretch-signalsmith"))]
+#[case::small_block(128; cfg(feature = "stretch-signalsmith"))]
+fn keylock_reprime_retains_projected_source_history(#[case] source_block: usize) {
     let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .speed(4.0)
+        .source_block_frames(NonZeroUsize::new(source_block).expect("source block"))
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
         .build();
     let mut renderer = Warp::new((), &config).renderer(spec, pools());
     let mut source = 0;
-    for _ in 0..128 {
+    for _ in 0..512 {
         hang_tick!();
         quantum(&mut renderer, &mut source);
         hang_reset!();
@@ -336,9 +338,8 @@ fn glide_residency_does_not_measure_unrelated_keylock_backends() {
 }
 
 #[kithara::test]
-#[cfg(all(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[case::signalsmith(StretchKind::Signalsmith)]
-#[case::bungee(StretchKind::Bungee)]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn residency_measures_only_selected_backend(#[case] backend: StretchKind) {
     let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let varispeed_config = WarpConfig::builder()
@@ -352,14 +353,17 @@ fn residency_measures_only_selected_backend(#[case] backend: StretchKind) {
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
         .build();
     let keylock = Warp::new((), &keylock_config).renderer(spec, pools());
-    let latency_first = keylock
+    let capabilities = keylock
         .engine
         .as_ref()
         .expect("selected keylock engine")
-        .capabilities()
+        .capabilities();
+    let expected = capabilities
         .latency()
-        .first();
-    let expected = latency_first.saturating_mul(12).max(32);
+        .first()
+        .saturating_mul(consts::LEAD_HISTORY_FACTOR)
+        .max(max_prime_history(capabilities))
+        .max(32);
 
     assert_eq!(
         varispeed

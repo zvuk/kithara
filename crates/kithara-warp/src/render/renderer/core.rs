@@ -57,7 +57,7 @@ impl Pitch {
 
 #[derive(Clone, Copy, PartialEq)]
 struct PitchLayout {
-    stages: Option<usize>,
+    cascade: Option<(usize, usize)>,
     native: bool,
     keylocked_unity: bool,
     passthrough: bool,
@@ -262,11 +262,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             scratch.clear();
         }
         self.clear_pending_source();
-        if let Some(projection) = self.projection.as_mut() {
-            projection.feed = None;
-            projection.audible = None;
-            projection.cached_span = None;
-        }
+        self.clear_projection_cache();
         self.last_input_meta = None;
         self.output_start_meta = None;
         self.applied_pitch = f64::NAN;
@@ -565,35 +561,30 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         let cached = self
             .projection
             .as_ref()
-            .filter(|projection| projection.feed.is_some())
+            .filter(|projection| projection.has_cached_output())
             .map_or(Ok(0), |projection| self.native_cached_frames(projection))?;
-        let latency = if self.active && self.current_pitch_engine {
-            self.engine_latency().get()
+        let latency = if (self.active || frames > 0)
+            && self.current_pitch_engine
+            && !self.keylocked_unity()
+        {
+            if self.active {
+                self.engine_latency().get()
+            } else if let Some(engine) = self.engine.as_ref() {
+                engine
+                    .capabilities()
+                    .latency()
+                    .second()
+                    .saturating_mul(self.projection_stages()?)
+            } else {
+                0
+            }
         } else {
             0
         };
-        let retained = frames
-            .max(cached)
-            .checked_add(latency)
-            .ok_or(WarpRenderError::InvalidSourceGeometry)?;
-        let Some(engine) = self.engine.as_ref() else {
-            return Ok(FrameCount::new(retained));
-        };
-        let capabilities = engine.capabilities();
-        let Some((_, maximum)) =
-            self.native_projection_rates(capabilities, self.pitch_controls().keylock())?
-        else {
-            return Ok(FrameCount::new(retained));
-        };
-        let bound = if frames > cached {
-            frames
-                .checked_add(
-                    self.native_projection_packet(maximum, capabilities)?
-                        .saturating_sub(1),
-                )
-                .ok_or(WarpRenderError::InvalidSourceGeometry)?
+        let bound = if let Some(engine) = self.engine.as_ref() {
+            self.projected_frontier_bound(engine.capabilities(), frames, cached)?
         } else {
-            cached
+            frames.max(cached)
         };
         Ok(FrameCount::new(
             bound
@@ -609,8 +600,12 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     }
 
     fn pitch_layout(&self) -> PitchLayout {
+        let cascade = self.engine.as_ref().map_or_else(
+            || self.projection_stages().ok().map(|stages| (stages, 0)),
+            |engine| self.projection_cascade(engine.capabilities()).ok(),
+        );
         PitchLayout {
-            stages: self.projection_stages().ok(),
+            cascade,
             native: self.engine.as_ref().is_some_and(|engine| {
                 matches!(
                     self.native_projection_rates(

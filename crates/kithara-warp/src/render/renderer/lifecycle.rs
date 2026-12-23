@@ -20,12 +20,16 @@ fn copy_cached_tail(
 ) -> usize {
     if mapped_render
         && let Some(projection) = projection
-        && projection.feed.is_some()
+        && projection.has_cached_output()
     {
         let cached = (projection.buffers[0].len() - projection.offset).min(sample_limit - start);
         scratch[start..start + cached]
             .copy_from_slice(&projection.buffers[0][projection.offset..projection.offset + cached]);
         projection.offset += cached;
+        if projection.feed.is_none() && projection.offset == projection.buffers[0].len() {
+            projection.buffers[0].clear();
+            projection.offset = 0;
+        }
         start += cached;
     }
     start
@@ -337,6 +341,7 @@ where
 
     pub(super) fn retire_transition_tail(&mut self, replacement: Option<SampleBuffer>) {
         self.retire_engine();
+        self.clear_projection_cache();
         if let Some(scratch) = self.scratch.as_mut() {
             scratch.clear();
         }
@@ -371,6 +376,7 @@ where
             self.reset_pending = true;
             self.prepared_quantum = None;
             self.clear_pending_source();
+            self.clear_projection_cache();
             self.trajectory.reset();
             return Ok(None);
         }
@@ -698,6 +704,15 @@ where
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
+    pub(in crate::render) fn clear_projection_cache(&mut self) {
+        if let Some(projection) = self.projection.as_mut() {
+            projection.feed = None;
+            projection.audible = None;
+            projection.cached_span = None;
+            projection.discard_output();
+        }
+    }
+
     /// Retire the audible side into the replacement the re-primed side fades from.
     pub(in crate::render) fn retire_for_reprime(&mut self) -> Result<(), ElasticError> {
         if self.mapped_render && self.stretch_target().1 && self.keylocked_unity() {
@@ -709,6 +724,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                 self.clear_render_state();
                 return Err(error);
             }
+            self.clear_projection_cache();
         } else {
             let captures_stateless = self
                 .residency
@@ -735,7 +751,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         let cached_frames = self
             .projection
             .as_ref()
-            .filter(|projection| self.mapped_render && projection.feed.is_some())
+            .filter(|projection| self.mapped_render && projection.has_cached_output())
             .map(|projection| {
                 projection.buffers[0]
                     .len()

@@ -1,4 +1,4 @@
-use std::num::{NonZeroU64, NonZeroU128};
+use std::num::{NonZeroU64, NonZeroU128, NonZeroUsize};
 
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::{AudioChunk, AudioChunkInfo};
@@ -305,6 +305,27 @@ pub(super) fn mapped_signal(
 }
 
 #[kithara::test]
+#[case::one(1)]
+#[case::two(2)]
+#[case::three(3)]
+fn small_source_blocks_respect_prepared_frame_limits(#[case] source_block: usize) {
+    let mut renderer = renderer(
+        &WarpConfig::builder()
+            .backend(StretchKind::Signalsmith)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+            .source_block_frames(NonZeroUsize::new(source_block).expect("source block"))
+            .speed(0.05)
+            .build(),
+    );
+    let mut source = 0;
+    for _ in 0..8 {
+        let output = mapped_signal(&mut renderer, &mut source, 1, |_| 0.25);
+        assert_eq!(output.frames(), 1);
+        assert!(output.samples.iter().all(|sample| sample.is_finite()));
+    }
+}
+
+#[kithara::test]
 fn mapped_varispeed_filters_above_the_output_nyquist() {
     let mut renderer = renderer(
         &WarpConfig::builder()
@@ -454,23 +475,19 @@ fn a_tighter_budget_replans_a_cached_quantum_before_rendering() {
 fn switching_to_keylock_retains_the_full_reprime_history(#[case] backend: StretchKind) {
     let mut renderer = renderer(&WarpConfig::builder().backend(backend).speed(4.0).build());
     let mut source = 0;
-    for _ in 0..64 {
+    for _ in 0..128 {
         mapped_render(&mut renderer, &mut source, 512);
     }
     renderer.apply(WarpControlsChange::Pitch(Pitch::HELD));
     renderer
-        .set_speed(SpeedCurve::Constant(0.05), 2)
+        .set_speed(SpeedCurve::Constant(0.05), 65_536)
         .expect("speed");
     renderer.prepare_engine_latency(spec()).expect("engine");
-    let latency = renderer
-        .engine
-        .as_ref()
-        .expect("engine")
-        .capabilities()
-        .latency();
-    let needed = latency.first() * 3;
+    let capabilities = renderer.engine.as_ref().expect("engine").capabilities();
+    let needed = crate::render::renderer::max_prime_history(capabilities)
+        .max(capabilities.latency().first() * 3);
     let resident = renderer.residency.as_ref().expect("history");
-    assert!(resident.history_frames >= needed * 4);
+    assert!(resident.history_frames >= needed);
     let (numerator, denominator) = resident
         .history_position(needed as u64)
         .expect("mapped history");
@@ -480,9 +497,162 @@ fn switching_to_keylock_retains_the_full_reprime_history(#[case] backend: Stretc
     );
     let output = mapped_render(&mut renderer, &mut source, 7);
     assert_positions(&output, 0, |frame| {
-        131_072.0 + frame_f64(frame) * f64::from(0.05f32)
+        262_144.0 + frame_f64(frame) * f64::from(0.05f32)
     });
     assert!(output.samples.iter().all(|sample| sample.is_finite()));
+    assert!(output.samples.iter().any(|sample| sample.abs() > 1e-4));
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith)]
+fn projected_packet_cache_advances_output_frontier(#[case] backend: StretchKind) {
+    let mut renderer = renderer(
+        &WarpConfig::builder()
+            .backend(backend)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+            .speed(0.05)
+            .build(),
+    );
+    let mut source = 0;
+    renderer.prepare_engine_latency(spec()).expect("engine");
+    let prepared_latency = renderer
+        .engine
+        .as_ref()
+        .expect("engine")
+        .capabilities()
+        .latency()
+        .second()
+        .saturating_mul(renderer.projection_stages().expect("stages"));
+    let meta = AudioChunkInfo {
+        spec: spec(),
+        frame_offset: source,
+        ..AudioChunkInfo::default()
+    };
+    renderer
+        .prepare_source_window(meta, 64, 5)
+        .expect("prepared 5-frame quantum");
+    let prepared_frontier = renderer
+        .prepared_output_frontier()
+        .expect("prepared output frontier")
+        .get();
+    assert_eq!(
+        prepared_frontier,
+        prepared_latency + 8,
+        "preparing 5 frames at stretch-3 packet 8 must reserve latency + 8"
+    );
+    assert!(
+        renderer
+            .validate_speed_at(
+                &SpeedCurve::Constant(0.5),
+                u64::try_from(prepared_latency + 7).expect("lead"),
+            )
+            .is_ok(),
+        "planning reserves prepared_output_frontier without committing validate_speed_at"
+    );
+
+    let output = mapped_render(&mut renderer, &mut source, 5);
+    assert_eq!(output.frames(), 5);
+    let latency = renderer.engine_latency().get();
+    let frontier = renderer
+        .prepared_output_frontier()
+        .expect("output frontier")
+        .get();
+    assert_eq!(
+        frontier,
+        latency + 3,
+        "remaining 3 frames of 8-frame stretch-3 packet must advance frontier"
+    );
+    assert!(
+        renderer
+            .validate_speed_at(
+                &SpeedCurve::Constant(0.5),
+                u64::try_from(latency + 2).expect("lead"),
+            )
+            .is_err(),
+        "speed step inside leftover packet cache must be rejected"
+    );
+    assert!(
+        renderer
+            .validate_speed_at(
+                &SpeedCurve::Constant(0.5),
+                u64::try_from(latency + 3).expect("lead"),
+            )
+            .is_ok(),
+        "speed step at leftover packet boundary must be accepted"
+    );
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith)]
+fn mapped_drain_clears_leftover_packet_cache(#[case] backend: StretchKind) {
+    let mut renderer = renderer(
+        &WarpConfig::builder()
+            .backend(backend)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+            .speed(0.05)
+            .build(),
+    );
+    let meta = AudioChunkInfo {
+        spec: spec(),
+        frame_offset: 0,
+        ..AudioChunkInfo::default()
+    };
+    renderer.prepare(spec());
+    renderer
+        .prepare_source_window(meta, 64, 1)
+        .expect("quantum");
+    renderer
+        .prepare_terminal_quantum(1)
+        .expect("terminal input");
+    let pools = renderer.pools.clone();
+    let mut input = chunk(&pools, &[0.25, 0.25]);
+    input.meta = AudioChunkInfo { frames: 1, ..meta };
+    let first = renderer
+        .render_quantum(input)
+        .continue_value()
+        .expect("input");
+    let mut drained = first.map_or(0, |chunk| chunk.frames());
+    while drained < 20 {
+        renderer.prepare(spec());
+        let chunk = renderer
+            .drain(20 - drained)
+            .expect("drain")
+            .expect("remaining mapped tail");
+        drained += chunk.frames();
+    }
+    assert_eq!(drained, 20);
+    assert!(
+        renderer
+            .projection
+            .as_ref()
+            .expect("projection")
+            .has_cached_output(),
+        "20 % 8 == 4 leftover cached frames must remain at EOF before terminal drain"
+    );
+    renderer.prepare(spec());
+    assert!(renderer.drain(64).expect("terminal drain").is_none());
+    assert!(
+        !renderer
+            .projection
+            .as_ref()
+            .expect("projection")
+            .has_cached_output(),
+        "terminal drain must clear leftover packet cache"
+    );
+    assert_eq!(
+        renderer
+            .prepared_output_frontier()
+            .expect("frontier after drain")
+            .get(),
+        0,
+        "completed mapped drain must clear leftover packet cache"
+    );
+    assert!(
+        renderer
+            .validate_speed_at(&SpeedCurve::Constant(0.5), 0)
+            .is_ok(),
+        "speed step at 0 after completed drain must be accepted"
+    );
 }
 
 #[kithara::test]
@@ -729,7 +899,16 @@ fn native_pitch_cascade_reports_its_full_latency(#[case] backend: StretchKind) {
             .build(),
     );
     let latency = slow.prepare_engine_latency(spec()).expect("slow latency");
-    assert_eq!(latency.get(), baseline * 3);
+    let expected_stages = match backend {
+        StretchKind::Signalsmith => 3,
+        StretchKind::Bungee => 2,
+        other => panic!("unexpected backend {other:?}"),
+    };
+    assert_eq!(
+        slow.projection_stages().expect("cascade stages"),
+        expected_stages
+    );
+    assert_eq!(latency.get(), baseline * expected_stages);
     assert_eq!(slow.engine_latency(), latency);
 }
 
