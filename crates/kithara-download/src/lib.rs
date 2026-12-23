@@ -5,6 +5,7 @@ mod cmd;
 mod config;
 mod downloader;
 mod event;
+mod logging;
 mod peer;
 mod registry;
 mod request;

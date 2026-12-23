@@ -17,7 +17,7 @@ use kithara_app::{catalog::Catalog, config::AppConfig, document::Config, pools, 
 use kithara_app_library::{Context, Environment, PageStatus, Playable, Registration, Secrets};
 use kithara_app_zvuk::Source;
 use kithara_integration_tests::{
-    TestServerHelper,
+    Content, Delivery, FixtureBehavior, TestServerHelper,
     fixture_protocol::{HlsRouteKind, HttpErrorRule},
     kithara,
     offline::OfflineQueue,
@@ -32,57 +32,50 @@ use url::Url;
 /// timeout plus one retry. The allowance stays inside the 600 s
 /// `timeout(Network)` budget for every track this file plays.
 const AUDIBLE_DEADLINE: Duration = Duration::from_secs(60);
-const AUTH_TOKEN_ENV: &str = "KITHARA_DRM_PROD_AUTH_TOKEN";
-const SP_ZV_ENV: &str = "KITHARA_DRM_PROD_SP_ZV_TOKEN";
+const AUTH_FAIL_DEADLINE: Duration = Duration::from_secs(15);
+const FIXTURE_SECRET: &str = "catalogue-fake-auth-secret-9911";
 const ZVUK_PROD_PROVIDER: &str = "zvuk-prod";
 
-struct DrmAuthReport {
-    provider: &'static str,
-    auth_token: bool,
-    sp_zv: bool,
+/// Report the typed kind. HTTP status and DRM provider need verified metadata.
+fn failed_track_report(failure: &SourceFailure) -> String {
+    format!("catalogue track failed: {:?}", failure.kind)
 }
 
-impl DrmAuthReport {
-    fn zvuk_prod() -> Self {
-        Self {
-            provider: ZVUK_PROD_PROVIDER,
-            auth_token: credential_present(AUTH_TOKEN_ENV),
-            sp_zv: credential_present(SP_ZV_ENV),
-        }
-    }
-
-    fn message(&self, status: u16) -> String {
-        format!(
-            "Zvuk DRM authorization failed: HTTP {status}; provider {}; X-Auth-Token present={} ({AUTH_TOKEN_ENV}); X-SP-ZV present={} ({SP_ZV_ENV})",
-            self.provider, self.auth_token, self.sp_zv
-        )
-    }
+fn assert_generic_failure_report(error: &str, kind: SourceFailureKind) {
+    assert_eq!(error, format!("catalogue track failed: {kind:?}"));
+    assert!(
+        !error.contains("Zvuk DRM"),
+        "generic report must not invent a DRM authorization failure: {error}"
+    );
+    assert!(
+        !error.contains("provider "),
+        "generic report must not invent a DRM provider: {error}"
+    );
+    assert!(
+        !error.contains("HTTP "),
+        "generic report must not invent an HTTP status: {error}"
+    );
 }
 
-fn credential_present(name: &str) -> bool {
-    secret(name).is_some_and(|value| !value.is_empty())
-}
-
-fn drm_auth_status(kind: SourceFailureKind) -> Option<u16> {
-    match kind {
-        SourceFailureKind::AuthExpired => Some(401),
-        SourceFailureKind::Forbidden => Some(403),
-        _ => None,
-    }
-}
-
-fn failed_track_report(failure: &SourceFailure, auth: &DrmAuthReport) -> String {
-    drm_auth_status(failure.kind).map_or_else(
-        || format!("catalogue track failed: {:?}", failure.kind),
-        |status| auth.message(status),
+fn drm_overlay() -> String {
+    format!(
+        "\
+assets_store:
+  backend:
+    kind: memory
+drm:
+  providers:
+    - name: {ZVUK_PROD_PROVIDER}
+      domains: [127.0.0.1]
+      cipher_key: fixture-cipher
+      headers:
+        X-Auth-Token: {FIXTURE_SECRET}
+        X-SP-ZV: {FIXTURE_SECRET}
+"
     )
 }
 
-async fn audible(
-    queue: &OfflineQueue<pools::AppPools>,
-    expected: &str,
-    auth: &DrmAuthReport,
-) -> Result<(), String> {
+async fn audible(queue: &OfflineQueue<pools::AppPools>, expected: &str) -> Result<(), String> {
     let deadline = Instant::now() + AUDIBLE_DEADLINE;
     loop {
         let pcm = queue.render(1024).await;
@@ -90,7 +83,7 @@ async fn audible(
             if track.url.as_deref() == Some(expected)
                 && let TrackStatus::Failed(failure) = &track.status
             {
-                return Err(failed_track_report(failure, auth));
+                return Err(failed_track_report(failure));
             }
         }
         if let Some(track) = queue.control().current()
@@ -138,6 +131,95 @@ fn register(document: &Config, net: HttpClient, shutdown: &CancelToken) -> Regis
     let entry = document.sources()["zvuk"].clone();
     (Source::FACTORY.register)(&environment, Context::new(shutdown.child(), entry))
         .expect("the real source registers")
+}
+
+fn fixture_config(overlay: &str) -> (TestTempDir, AppConfig, CancelToken) {
+    let cache = TestTempDir::new();
+    let path = cache.path().join("app.yaml");
+    std::fs::write(&path, overlay).unwrap();
+    let document = Config::load(Some(&path), None).expect("fixture app document loads");
+    let cancel = CancelToken::root();
+    let pools = pools::build(&pools::PoolsSection::default()).unwrap();
+    let net = AppConfig::client(&document, &pools, &cancel, false);
+    let config = AppConfig::assemble()
+        .document(&document)
+        .pools(pools)
+        .net(net)
+        .grants(&[])
+        .shutdown(cancel.clone())
+        .runtime(Handle::current())
+        .call()
+        .expect("fixture DRM configuration");
+    (cache, config, cancel)
+}
+
+async fn load_source(queue: &OfflineQueue<pools::AppPools>, source: &str, config: &AppConfig) {
+    let track = Playable::new(source.to_owned());
+    let control = queue.control();
+    let app = config.clone();
+    let loaded = task::spawn_sync(move || {
+        Catalog::default().load_onto_resolved(&control, &track, None, &app)
+    })
+    .await
+    .expect("fixture load task");
+    assert!(loaded.is_ok(), "fixture track must enter the queue");
+}
+
+fn failed_source(queue: &OfflineQueue<pools::AppPools>, source: &str) -> SourceFailure {
+    let track = queue
+        .control()
+        .tracks()
+        .into_iter()
+        .find(|track| track.url.as_deref() == Some(source))
+        .expect("failed source must retain the track record");
+    let TrackStatus::Failed(failure) = track.status else {
+        panic!("source must mark the track failed");
+    };
+    failure
+}
+
+fn assert_redacted(rendered: &[&str], secret: &str) {
+    for text in rendered {
+        assert!(
+            !text.contains(secret),
+            "failed track must not expose credential material: {text}"
+        );
+    }
+}
+
+async fn fail_source(
+    queue: &OfflineQueue<pools::AppPools>,
+    source: &str,
+) -> (Duration, String, SourceFailure) {
+    let started = Instant::now();
+    let error = audible(queue, source)
+        .await
+        .expect_err("fixture source must fail playback");
+    let elapsed = started.elapsed();
+    let failure = failed_source(queue, source);
+    (elapsed, error, failure)
+}
+
+#[kithara::test]
+fn non_http_forbidden_does_not_invent_http_or_drm_report() {
+    for failure in [
+        SourceFailure::classify(&::kithara::net::NetError::Refused(
+            "cleartext not permitted".to_owned(),
+        )),
+        SourceFailure::classify(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+    ] {
+        assert_eq!(failure.kind, SourceFailureKind::Forbidden);
+        let report = failed_track_report(&failure);
+        assert_generic_failure_report(&report, SourceFailureKind::Forbidden);
+        assert!(!report.contains(&failure.detail));
+    }
+}
+
+#[kithara::test]
+fn auth_expired_without_http_provenance_does_not_invent_status() {
+    let failure = SourceFailure::new(SourceFailureKind::AuthExpired, "credential expired");
+    let report = failed_track_report(&failure);
+    assert_generic_failure_report(&report, SourceFailureKind::AuthExpired);
 }
 
 #[kithara::test(native, tokio, timeout(Network), tracing("off"))]
@@ -217,9 +299,7 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
         .expect("catalogue load task");
         catalog = next;
         assert!(loaded.is_ok(), "catalogue accepts the playlist track");
-        audible(&queue, &initial, &DrmAuthReport::zvuk_prod())
-            .await
-            .expect("catalogue playback");
+        audible(&queue, &initial).await.expect("catalogue playback");
         let id = queue.control().current().expect("current track").id;
         for quality in [Some(high), None] {
             let expected = if quality.is_some() {
@@ -237,9 +317,7 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
             .expect("quality task");
             catalog = next;
             assert!(changed.is_ok(), "quality command accepted");
-            audible(&queue, expected, &DrmAuthReport::zvuk_prod())
-                .await
-                .expect("catalogue playback");
+            audible(&queue, expected).await.expect("catalogue playback");
             assert_eq!(queue.control().current().unwrap().id, id);
         }
     }
@@ -306,113 +384,110 @@ async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
         .await
         .expect("startup load task");
         assert!(loaded.is_ok(), "a shipped track must load");
-        audible(&queue, &source, &DrmAuthReport::zvuk_prod())
-            .await
-            .expect("catalogue playback");
+        audible(&queue, &source).await.expect("catalogue playback");
         queue.close().await;
     }
     cancel.cancel();
 }
 
 #[kithara::test(native, tokio, timeout(Network), tracing("off"))]
+#[case::unauthorized(401, SourceFailureKind::AuthExpired)]
+#[case::forbidden(403, SourceFailureKind::Forbidden)]
+async fn progressive_mp3_cdn_auth_does_not_report_drm_provider(
+    #[case] status: u16,
+    #[case] kind: SourceFailureKind,
+) {
+    let server = TestServerHelper::new().await;
+    let handle = server.register_behavior(FixtureBehavior {
+        content: Content::Status(status),
+        delivery: Delivery::Normal,
+    });
+    let source = handle.child_url("track.mp3").to_string();
+    let (_cache, config, cancel) = fixture_config(&drm_overlay());
+    let queue = app_queue(&config).await;
+    load_source(&queue, &source, &config).await;
+    let (elapsed, error, failure) = fail_source(&queue, &source).await;
+    assert!(
+        elapsed < AUTH_FAIL_DEADLINE,
+        "progressive HTTP {status} must fail before the audible deadline: {error}; current={:?}",
+        queue.control().current()
+    );
+    assert_eq!(failure.kind, kind);
+    assert_generic_failure_report(&error, kind);
+    assert_redacted(
+        &[&error, &failure.to_string(), &format!("{failure:?}")],
+        FIXTURE_SECRET,
+    );
+    cancel.cancel();
+    queue.close().await;
+}
+
+#[kithara::test(native, tokio, timeout(Network), tracing("off"))]
+async fn drm_key_http_403_without_typed_provenance_reports_generic_failure() {
+    let server = TestServerHelper::new().await;
+    let fixture = server
+        .create_hls(packaged_ladder_encrypted().error_rules(vec![HttpErrorRule {
+            kind: HlsRouteKind::Key,
+            status: 403,
+            body: Some(FIXTURE_SECRET.to_string()),
+            ..Default::default()
+        }]))
+        .await
+        .expect("encrypted fixture with a refused key");
+    let (_cache, config, cancel) = fixture_config(&drm_overlay());
+    let source = fixture.master_url().to_string();
+    let queue = app_queue(&config).await;
+    load_source(&queue, &source, &config).await;
+    let (elapsed, error, failure) = fail_source(&queue, &source).await;
+    assert!(
+        elapsed < AUTH_FAIL_DEADLINE,
+        "HTTP 403 must fail before the audible deadline: {error}; current={:?}",
+        queue.control().current()
+    );
+    assert_eq!(failure.kind, SourceFailureKind::Forbidden);
+    assert_generic_failure_report(&error, SourceFailureKind::Forbidden);
+    let display = failure.to_string();
+    let debug = format!("{failure:?}");
+    assert!(
+        display.contains("403"),
+        "failed track detail must keep the HTTP status: {display}"
+    );
+    assert_redacted(&[&display, &debug, &error], FIXTURE_SECRET);
+    cancel.cancel();
+    queue.close().await;
+}
+
+#[kithara::test(native, tokio, timeout(Network), tracing("off"))]
 async fn fake_key_http_401_fails_immediately_without_credentials() {
-    const SECRET: &str = "catalogue-fake-auth-secret-9911";
     let server = TestServerHelper::new().await;
     let fixture = server
         .create_hls(packaged_ladder_encrypted().error_rules(vec![HttpErrorRule {
             kind: HlsRouteKind::Key,
             status: 401,
-            body: Some(SECRET.to_string()),
+            body: Some(FIXTURE_SECRET.to_string()),
             ..Default::default()
         }]))
         .await
         .expect("encrypted fixture with a refused key");
-    let cache = TestTempDir::new();
-    let overlay = cache.path().join("app.yaml");
-    std::fs::write(
-        &overlay,
-        format!(
-            "\
-assets_store:
-  backend:
-    kind: memory
-drm:
-  providers:
-    - name: {ZVUK_PROD_PROVIDER}
-      domains: [127.0.0.1]
-      cipher_key: fixture-cipher
-      headers:
-        X-Auth-Token: {SECRET}
-        X-SP-ZV: {SECRET}
-"
-        ),
-    )
-    .unwrap();
-    let document = Config::load(Some(&overlay), None).expect("fixture app document loads");
-    let cancel = CancelToken::root();
-    let pools = pools::build(&pools::PoolsSection::default()).unwrap();
-    let net = AppConfig::client(&document, &pools, &cancel, false);
-    let config = AppConfig::assemble()
-        .document(&document)
-        .pools(pools)
-        .net(net)
-        .grants(&[])
-        .shutdown(cancel.clone())
-        .runtime(Handle::current())
-        .call()
-        .expect("fixture DRM configuration");
+    let (_cache, config, cancel) = fixture_config(&drm_overlay());
     let source = fixture.master_url().to_string();
     let queue = app_queue(&config).await;
-    let track = Playable::new(source.clone());
-    let control = queue.control();
-    let app = config.clone();
-    let loaded = task::spawn_sync(move || {
-        Catalog::default().load_onto_resolved(&control, &track, None, &app)
-    })
-    .await
-    .expect("fixture load task");
-    assert!(loaded.is_ok(), "fixture track must enter the queue");
-    let started = Instant::now();
-    let error = audible(&queue, &source, &DrmAuthReport::zvuk_prod())
-        .await
-        .expect_err("HTTP 401 must fail playback");
+    load_source(&queue, &source, &config).await;
+    let (elapsed, error, failure) = fail_source(&queue, &source).await;
     assert!(
-        started.elapsed() < Duration::from_secs(15),
+        elapsed < AUTH_FAIL_DEADLINE,
         "HTTP 401 must fail before the audible deadline: {error}; current={:?}",
         queue.control().current()
     );
-    assert!(error.contains("HTTP 401"), "{error}");
-    assert!(error.contains("provider zvuk-prod"), "{error}");
-    assert!(error.contains("X-Auth-Token present="), "{error}");
-    assert!(error.contains(AUTH_TOKEN_ENV), "{error}");
-    assert!(error.contains("X-SP-ZV present="), "{error}");
-    assert!(error.contains(SP_ZV_ENV), "{error}");
-    assert!(
-        !error.contains(SECRET),
-        "auth report must not carry credential material"
-    );
-    let track = queue
-        .control()
-        .tracks()
-        .into_iter()
-        .find(|track| track.url.as_deref() == Some(source.as_str()))
-        .expect("HTTP 401 must retain the failed track record");
-    let TrackStatus::Failed(failure) = track.status else {
-        panic!("HTTP 401 must mark the track failed");
-    };
     assert_eq!(failure.kind, SourceFailureKind::AuthExpired);
+    assert_generic_failure_report(&error, SourceFailureKind::AuthExpired);
     let display = failure.to_string();
     let debug = format!("{failure:?}");
     assert!(
         display.contains("401"),
         "failed track detail must keep the HTTP status: {display}"
     );
-    for rendered in [&display, &debug, &error] {
-        assert!(
-            !rendered.contains(SECRET),
-            "failed track must not expose the secret response body: {rendered}"
-        );
-    }
+    assert_redacted(&[&display, &debug, &error], FIXTURE_SECRET);
     cancel.cancel();
     queue.close().await;
 }

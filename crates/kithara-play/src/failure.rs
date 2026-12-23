@@ -583,8 +583,72 @@ mod tests {
             ),
             (boxed(HlsError::Timeout("stalled".into())), TransientNetwork),
             (boxed(HlsError::Net(status(401, None, None))), AuthExpired),
+            (
+                boxed(HlsError::Net(status(429, None, Some(30)))),
+                limited(Some(30)),
+            ),
+            (
+                boxed(HlsError::Net(status(503, None, Some(10)))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::Net(status(500, None, None))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::Net(status(408, None, None))),
+                TransientNetwork,
+            ),
+            (boxed(HlsError::Net(NetError::Timeout)), TransientNetwork),
+            (
+                boxed(HlsError::Net(NetError::Network("network error".into()))),
+                TransientNetwork,
+            ),
             (boxed(StorageError::NotReadable), Other),
         ]);
+    }
+
+    /// Registered DRM key fetch keeps HTTP and transport faults as typed
+    /// network causes. Those causes classify from the status and variant.
+    /// Processor failure stays a DRM refusal.
+    #[kithara::test]
+    fn registered_key_fetch_transient_causes_keep_retry_metadata() {
+        assert_kinds([
+            (boxed(HlsError::Net(status(401, None, None))), AuthExpired),
+            (boxed(HlsError::Net(status(403, None, None))), Forbidden),
+            (
+                boxed(HlsError::Net(status(429, None, Some(30)))),
+                limited(Some(30)),
+            ),
+            (
+                boxed(HlsError::Net(status(503, None, Some(10)))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::Net(status(500, None, None))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::Net(status(408, None, None))),
+                TransientNetwork,
+            ),
+            (boxed(HlsError::Net(NetError::Timeout)), TransientNetwork),
+            (
+                boxed(HlsError::Net(NetError::Network("network error".into()))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::KeyProcessing("key processor failed".into())),
+                DrmKeyRefused,
+            ),
+        ]);
+        let limited_fetch = SourceFailure::classify(&HlsError::Net(status(429, None, Some(30))));
+        assert_eq!(limited_fetch.kind, limited(Some(30)));
+        assert!(
+            !limited_fetch.detail.contains("https://"),
+            "classified detail must not invent a request URL: {}",
+            limited_fetch.detail
+        );
     }
 
     #[kithara::test]

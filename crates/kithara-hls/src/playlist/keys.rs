@@ -106,7 +106,7 @@ where
             );
             publish_key_fetch_failed(&self.bus, url, KeyFailureStage::Network, "key fetch failed");
             publish_decryption_error(&self.bus, "key fetch failed");
-            auth_status_refusal(&error).map_or_else(
+            sanitized_key_fetch_error(&error).map_or_else(
                 || HlsError::KeyProcessing("key fetch failed".to_string()),
                 HlsError::Net,
             )
@@ -125,7 +125,10 @@ where
                 "key body read failed",
             );
             publish_decryption_error(&self.bus, "key body read failed");
-            HlsError::KeyProcessing("key body read failed".to_string())
+            sanitized_key_fetch_error(&e).map_or_else(
+                || HlsError::KeyProcessing("key body read failed".to_string()),
+                HlsError::Net,
+            )
         })?;
         Ok((raw_key, latency_ms))
     }
@@ -609,20 +612,26 @@ fn publish_key_fetch_failed(bus: &EventBus, url: &Url, stage: KeyFailureStage, d
     });
 }
 
-fn auth_status_refusal(error: &NetError) -> Option<NetError> {
+fn sanitized_key_fetch_error(error: &NetError) -> Option<NetError> {
     match error.cause() {
         NetError::Status {
             status,
             retry_after_secs,
             ..
-        } if matches!(status.get(), 401 | 403) => Some(NetError::Status {
+        } if registered_key_fetch_keeps_status(status.get()) => Some(NetError::Status {
             status: *status,
             url: None,
             body: None,
             retry_after_secs: *retry_after_secs,
         }),
+        NetError::Timeout => Some(NetError::Timeout),
+        NetError::Network(_) => Some(NetError::Network("network error".to_string())),
         _ => None,
     }
+}
+
+fn registered_key_fetch_keeps_status(status: u16) -> bool {
+    matches!(status, 401 | 403 | 408 | 429 | 500..=599)
 }
 
 fn key_host(url: &Url) -> Option<String> {
@@ -647,7 +656,8 @@ mod tests {
         Router,
         body::Body,
         extract::Query,
-        http::{HeaderMap, StatusCode},
+        http::{HeaderMap, HeaderValue, StatusCode},
+        response::IntoResponse,
         routing::get,
     };
     use bytes::Bytes;
@@ -670,7 +680,7 @@ mod tests {
         time::{Duration, Instant, timeout},
         tokio::{join, task::spawn as tokio_spawn},
     };
-    use kithara_test_utils::{TestHttpServer, kithara};
+    use kithara_test_utils::{TestHttpServer, free_loopback_port, kithara};
     use tempfile::tempdir;
 
     use super::*;
@@ -774,7 +784,26 @@ mod tests {
     }
 
     async fn spawn_refusing_key_server(status: StatusCode, body: &'static str) -> TestHttpServer {
-        let app = Router::new().route("/key.bin", get(move || async move { (status, body) }));
+        spawn_refusing_key_server_with_retry_after(status, body, None).await
+    }
+
+    async fn spawn_refusing_key_server_with_retry_after(
+        status: StatusCode,
+        body: &'static str,
+        retry_after: Option<&'static str>,
+    ) -> TestHttpServer {
+        let app = Router::new().route(
+            "/key.bin",
+            get(move || async move {
+                let mut response = (status, body).into_response();
+                if let Some(value) = retry_after {
+                    response
+                        .headers_mut()
+                        .insert("retry-after", HeaderValue::from_static(value));
+                }
+                response
+            }),
+        );
         TestHttpServer::new(app).await
     }
 
@@ -1172,6 +1201,226 @@ mod tests {
                 !rendered.contains("access_token"),
                 "unrelated key fetch must not expose the secret query: {rendered}"
             );
+        }
+    }
+
+    fn secret_key_url(server: &TestHttpServer, user: &str, secret: &str) -> Url {
+        let mut url = server.url("/key.bin");
+        url.set_username(user).expect("username");
+        url.set_password(Some(secret)).expect("password");
+        url.set_query(Some(&format!("access_token={secret}")));
+        url
+    }
+
+    fn assert_key_fetch_hides_secrets(
+        err: &HlsError,
+        events: &[TestEvent],
+        secret: &str,
+        user: &str,
+    ) {
+        let display = err.to_string();
+        let debug = format!("{err:?}");
+        let rendered_events = format!("{events:?}");
+        for rendered in [&display, &debug, &rendered_events] {
+            assert!(
+                !rendered.contains(secret),
+                "key fetch must not expose secret body, query, header, or userinfo: {rendered}"
+            );
+            assert!(
+                !rendered.contains(user),
+                "key fetch must not expose URL userinfo: {rendered}"
+            );
+            assert!(
+                !rendered.contains("access_token"),
+                "key fetch must not expose the secret query: {rendered}"
+            );
+        }
+    }
+
+    #[kithara::test(tokio)]
+    #[case::too_many_requests(StatusCode::TOO_MANY_REQUESTS, 429, Some("30"), Some(30))]
+    #[case::service_unavailable(StatusCode::SERVICE_UNAVAILABLE, 503, Some("10"), Some(10))]
+    #[case::internal(StatusCode::INTERNAL_SERVER_ERROR, 500, None, None)]
+    #[case::request_timeout(StatusCode::REQUEST_TIMEOUT, 408, None, None)]
+    async fn registered_key_transient_status_keeps_sanitized_http_cause(
+        #[case] status: StatusCode,
+        #[case] code: u16,
+        #[case] retry_after: Option<&'static str>,
+        #[case] retry_after_secs: Option<u64>,
+    ) {
+        const SECRET: &str = "hls-key-transient-secret-7722";
+        const USER: &str = "key-user";
+        let bus = EventBus::new(8);
+        let mut events = bus.subscribe();
+        let registry = registry_with_auth_header("127.0.0.1", SECRET);
+        let store = make_store(&bus, CancelToken::never(), Some(registry));
+        let server = spawn_refusing_key_server_with_retry_after(status, SECRET, retry_after).await;
+        let url = secret_key_url(&server, USER, SECRET);
+
+        let err = timeout(Duration::from_secs(10), store.get_raw_key(&url, None))
+            .await
+            .expect("transient key fetch must not hang")
+            .expect_err("transient status must fail the key fetch");
+        assert!(
+            matches!(
+                &err,
+                HlsError::Net(NetError::Status {
+                    status,
+                    url: None,
+                    body: None,
+                    retry_after_secs: got,
+                    ..
+                }) if status.get() == code && *got == retry_after_secs
+            ),
+            "registered key fetch must keep a sanitized HTTP status and Retry-After, got {err:?}"
+        );
+
+        let events = collect_events(&mut events);
+        assert_key_fetch_hides_secrets(&err, &events, SECRET, USER);
+    }
+
+    #[kithara::test(tokio)]
+    async fn registered_key_network_failure_keeps_sanitized_network_cause() {
+        const SECRET: &str = "hls-key-network-secret-8833";
+        const USER: &str = "key-user";
+        let bus = EventBus::new(8);
+        let mut events = bus.subscribe();
+        let registry = registry_with_auth_header("127.0.0.1", SECRET);
+        let store = make_store(&bus, CancelToken::never(), Some(registry));
+        let port = free_loopback_port().expect("loopback port");
+        let mut url = Url::parse(&format!("http://127.0.0.1:{port}/key.bin")).expect("closed port");
+        url.set_username(USER).expect("username");
+        url.set_password(Some(SECRET)).expect("password");
+        url.set_query(Some(&format!("access_token={SECRET}")));
+
+        let err = timeout(Duration::from_secs(10), store.get_raw_key(&url, None))
+            .await
+            .expect("network key fetch must not hang")
+            .expect_err("closed port must fail the key fetch");
+        assert!(
+            matches!(&err, HlsError::Net(NetError::Network(detail)) if detail == "network error"),
+            "registered key fetch must keep a sanitized network cause, got {err:?}"
+        );
+
+        let events = collect_events(&mut events);
+        assert_key_fetch_hides_secrets(&err, &events, SECRET, USER);
+    }
+
+    #[kithara::test]
+    fn registered_key_timeout_and_network_causes_sanitize_without_backend_text() {
+        const SECRET: &str = concat!(
+            "https://key-user:hls-key-timeout-secret@127.0.0.1/key.bin",
+            "?access_token=hls-key-timeout-secret",
+        );
+        let timeout = sanitized_key_fetch_error(&NetError::Timeout).expect("timeout stays typed");
+        assert!(matches!(timeout, NetError::Timeout));
+
+        let network = sanitized_key_fetch_error(&NetError::Network(SECRET.to_string()))
+            .expect("network stays typed");
+        assert!(
+            matches!(&network, NetError::Network(detail) if detail == "network error"),
+            "network sanitizer must drop backend text, got {network:?}"
+        );
+        let rendered = format!("{network:?}{network}");
+        assert!(
+            !rendered.contains("hls-key-timeout-secret") && !rendered.contains("access_token"),
+            "sanitized network cause must not keep the request URL: {rendered}"
+        );
+
+        let exhausted = NetError::RetryExhausted {
+            max_retries: 3,
+            source: Box::new(NetError::Status {
+                status: std::num::NonZeroU16::new(429).expect("non-zero status"),
+                url: Some(Box::new(Url::parse(SECRET).expect("secret url"))),
+                body: Some(SECRET.to_string()),
+                retry_after_secs: Some(30),
+            }),
+        };
+        let limited = sanitized_key_fetch_error(&exhausted).expect("429 stays typed");
+        assert!(
+            matches!(
+                limited,
+                NetError::Status {
+                    status,
+                    url: None,
+                    body: None,
+                    retry_after_secs: Some(30),
+                } if status.get() == 429
+            ),
+            "spent 429 budget must keep Retry-After without URL or body, got {limited:?}"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod trace {
+        use std::io::{Read as _, Seek as _};
+
+        use kithara_test_utils::test::with_tracing_layer;
+        use tracing_subscriber::Layer as _;
+
+        use super::*;
+
+        /// `flash(false)`: TRACE capture needs a current-thread runtime under a
+        /// thread-local subscriber, and the key fetch uses live loopback HTTP.
+        #[kithara::test(native, flash(false))]
+        fn registered_key_http_trace_omits_sentinel_credentials() {
+            const SECRET: &str = "hls-key-trace-secret-6644";
+            const USER: &str = "trace-user";
+            let output = Arc::new(tempfile::tempfile().expect("trace output"));
+            let layer = tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .without_time()
+                .with_writer(Arc::clone(&output))
+                .with_filter(tracing_subscriber::EnvFilter::new("trace"));
+            let err = with_tracing_layer(layer, || {
+                kithara_platform::tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("trace runtime")
+                    .block_on(async {
+                        let bus = EventBus::new(8);
+                        let registry = registry_with_auth_header("127.0.0.1", SECRET);
+                        let store = make_store(&bus, CancelToken::never(), Some(registry));
+                        let server =
+                            spawn_refusing_key_server(StatusCode::UNAUTHORIZED, SECRET).await;
+                        let url = secret_key_url(&server, USER, SECRET);
+                        timeout(Duration::from_secs(2), store.get_raw_key(&url, None))
+                            .await
+                            .expect("traced key fetch must not hang")
+                            .expect_err("auth refusal must fail the key fetch")
+                    })
+            });
+
+            let mut reader = output.try_clone().expect("trace reader");
+            reader.rewind().expect("rewind trace output");
+            let mut trace = String::new();
+            reader
+                .read_to_string(&mut trace)
+                .expect("read trace output");
+            assert!(
+                trace.lines().any(|line| {
+                    line.starts_with("TRACE ") && line.contains("fetch: outgoing FetchCmd")
+                }),
+                "TRACE capture must include the outgoing FetchCmd, got {trace}"
+            );
+            assert!(
+                matches!(
+                    &err,
+                    HlsError::Net(NetError::Status {
+                        status,
+                        url: None,
+                        body: None,
+                        ..
+                    }) if status.get() == 401
+                ),
+                "traced auth refusal must keep a sanitized HTTP status, got {err:?}"
+            );
+            for sentinel in [SECRET, USER, "access_token"] {
+                assert!(
+                    !trace.contains(sentinel),
+                    "TRACE output must omit sentinel credentials, got {trace}"
+                );
+            }
         }
     }
 
