@@ -5,13 +5,17 @@ use std::{
     io::Write,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
+    thread,
 };
 
 use kithara::platform::{
     CancelToken,
     tokio::{
-        self,
-        sync::mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender},
+        self, runtime,
+        sync::{
+            mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender},
+            oneshot,
+        },
         task::{self, JoinHandle},
     },
 };
@@ -55,7 +59,7 @@ fn backend_err(error: impl Display) -> MediaAdapterError {
 pub(crate) struct LinuxMprisAdapter {
     artwork: Option<PathBuf>,
     artwork_dir: Option<tempfile::TempDir>,
-    task: Option<JoinHandle<()>>,
+    thread: Option<thread::JoinHandle<()>>,
     commands: UnboundedSender<BusCmd>,
 }
 
@@ -64,24 +68,37 @@ impl LinuxMprisAdapter {
         remote: UnboundedSender<MediaRemoteEvent>,
         cancel: CancelToken,
     ) -> Result<Self, MediaAdapterError> {
-        const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
-        let builder = ConnectionBuilder::session()
-            .name(MPRIS_NAME)
-            .serve_at(consts::MPRIS_PATH, MprisRoot)
-            .serve_at(consts::MPRIS_PATH, MprisPlayer::new(remote));
-        let connection = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(backend_err("mpris connect cancelled")),
-            res = builder.build() => res.map_err(backend_err)?,
-        };
         let (commands, command_rx) = tokio_mpsc::unbounded_channel();
-        let task = task::spawn(run_bus(connection, cancel, command_rx));
-        Ok(Self {
-            artwork: None,
-            artwork_dir: None,
-            task: Some(task),
-            commands,
-        })
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), MediaAdapterError>>();
+        let thread = thread::Builder::new()
+            .name("kithara-mpris".to_owned())
+            .spawn(
+                move || match runtime::Builder::new_current_thread().enable_all().build() {
+                    Ok(runtime) => {
+                        runtime.block_on(serve_mpris(remote, cancel, command_rx, ready_tx));
+                    }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(backend_err(error)));
+                    }
+                },
+            )
+            .map_err(backend_err)?;
+        match ready_rx.await {
+            Ok(Ok(())) => Ok(Self {
+                artwork: None,
+                artwork_dir: None,
+                thread: Some(thread),
+                commands,
+            }),
+            Ok(Err(error)) => {
+                drop(thread);
+                Err(error)
+            }
+            Err(_) => {
+                drop(thread);
+                Err(backend_err("mpris thread stopped"))
+            }
+        }
     }
 
     fn sync_artwork(
@@ -151,14 +168,49 @@ impl MediaSessionAdapter for LinuxMprisAdapter {
         let _ = self.commands.send(BusCmd::Stop);
         self.artwork = None;
         self.artwork_dir = None;
-        self.task.take()
+        let thread = self.thread.take()?;
+        Some(task::spawn_blocking(move || {
+            let _ = thread.join();
+        }))
     }
 }
 
 impl Drop for LinuxMprisAdapter {
     fn drop(&mut self) {
-        let _ = self.shutdown();
+        let _ = self.commands.send(BusCmd::Stop);
     }
+}
+
+async fn serve_mpris(
+    remote: UnboundedSender<MediaRemoteEvent>,
+    cancel: CancelToken,
+    commands: UnboundedReceiver<BusCmd>,
+    ready: oneshot::Sender<Result<(), MediaAdapterError>>,
+) {
+    const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
+    let builder = ConnectionBuilder::session()
+        .name(MPRIS_NAME)
+        .serve_at(consts::MPRIS_PATH, MprisRoot)
+        .serve_at(consts::MPRIS_PATH, MprisPlayer::new(remote));
+    let connection = tokio::select! {
+        biased;
+        () = cancel.cancelled() => {
+            let _ = ready.send(Err(backend_err("mpris connect cancelled")));
+            return;
+        }
+        res = builder.build() => match res {
+            Ok(connection) => connection,
+            Err(error) => {
+                let _ = ready.send(Err(backend_err(error)));
+                return;
+            }
+        },
+    };
+    if ready.send(Ok(())).is_err() {
+        let _ = connection.close().await;
+        return;
+    }
+    run_bus(connection, cancel, commands).await;
 }
 
 async fn run_bus(
@@ -239,7 +291,7 @@ mod tests {
             LinuxMprisAdapter {
                 artwork: None,
                 artwork_dir: None,
-                task: None,
+                thread: None,
                 commands,
             },
             rx,

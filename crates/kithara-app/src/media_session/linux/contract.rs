@@ -38,7 +38,7 @@ fn absolute_bounds_are_ignored_and_relative_offsets_are_forwarded() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut player = MprisPlayer::new(tx);
     player.replace(state(PlaybackStatus::Paused, 2.0), None);
-    let track_id = format_track_id(1, 1, 0);
+    let track_id = format_track_id(1, 0);
     for position in [-1, 5_000_001] {
         player
             .set_position(

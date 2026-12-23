@@ -38,12 +38,18 @@ pub(crate) fn publish_smtc<B: SmtcBackend>(
             transcode_webp_to_png(artwork)
         };
         match png {
-            Ok(png) => match backend.set_thumbnail_png(&png) {
-                Ok(()) => return backend.update(),
-                Err(error) => {
-                    warn!(%error, "Windows SMTC artwork rejected; publishing without cover");
+            Ok(png) => {
+                // Both calls run, so a rejected cover still commits once before the
+                // coverless retry below.
+                let thumbnail = backend.set_thumbnail_png(&png);
+                let committed = backend.update();
+                match thumbnail.and(committed) {
+                    Ok(()) => return Ok(()),
+                    Err(error) => {
+                        warn!(%error, "Windows SMTC artwork rejected; publishing without cover");
+                    }
                 }
-            },
+            }
             Err(error) => {
                 warn!(%error, "Windows SMTC artwork transcode failed; publishing without cover");
             }

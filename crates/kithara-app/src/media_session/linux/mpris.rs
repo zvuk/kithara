@@ -9,7 +9,7 @@ use zbus::{
 };
 
 use super::{
-    super::bridge::{MediaRemoteEvent, PlaybackStatus, ProjectedMediaState},
+    super::bridge::{MediaRemoteEvent, PlaybackStatus, ProjectedMediaState, TrackKey},
     format_track_id, parse_track_id,
 };
 use crate::{deck::TempoPercent, engine::DeckCmd};
@@ -64,7 +64,7 @@ pub(super) struct MprisPlayer {
     title: String,
     track_id: String,
     remote: UnboundedSender<MediaRemoteEvent>,
-    has_track: bool,
+    track_key: Option<TrackKey>,
     rate: f64,
     seek_seq: u64,
 }
@@ -84,7 +84,7 @@ impl MprisPlayer {
             title: String::new(),
             track_id: Self::NO_TRACK.to_owned(),
             remote,
-            has_track: false,
+            track_key: None,
             rate: 1.0,
             seek_seq: 0,
         }
@@ -136,7 +136,7 @@ impl MprisPlayer {
         let expected_us = self.current_position_us();
         let next_track = state.track_key.map_or_else(
             || Self::NO_TRACK.to_owned(),
-            |(deck_tag, queue_rev, idx)| format_track_id(deck_tag, queue_rev, idx),
+            |(_, queue_rev, idx)| format_track_id(queue_rev, idx),
         );
         let next_has_track = state.track_key.is_some();
         let next_duration = state.metadata.duration_secs.map(secs_to_us);
@@ -149,7 +149,7 @@ impl MprisPlayer {
                 || self.duration_us != next_duration
                 || self.art_url != art_url,
             (self.rate - next_rate).abs() > f64::EPSILON,
-            self.has_track != next_has_track,
+            self.track_key.is_some() != next_has_track,
             self.seek_seq != state.seek_seq
                 || self.track_id != next_track
                 || next_position.abs_diff(expected_us) > POSITION_JUMP_US,
@@ -164,7 +164,7 @@ impl MprisPlayer {
         self.duration_us = next_duration;
         self.art_url = art_url;
         self.seek_seq = state.seek_seq;
-        self.has_track = next_has_track;
+        self.track_key = state.track_key;
         self.last_updated = now;
         changes
     }
@@ -174,33 +174,33 @@ impl MprisPlayer {
 impl MprisPlayer {
     #[zbus(property(emits_changed_signal = "false"))]
     fn can_control(&self) -> bool {
-        let _ = self.has_track;
+        let _ = self.track_key;
         true
     }
 
     #[zbus(property)]
     fn can_go_next(&self) -> bool {
-        self.has_track
+        self.track_key.is_some()
     }
 
     #[zbus(property)]
     fn can_go_previous(&self) -> bool {
-        self.has_track
+        self.track_key.is_some()
     }
 
     #[zbus(property)]
     fn can_pause(&self) -> bool {
-        self.has_track
+        self.track_key.is_some()
     }
 
     #[zbus(property)]
     fn can_play(&self) -> bool {
-        self.has_track
+        self.track_key.is_some()
     }
 
     #[zbus(property)]
     fn can_seek(&self) -> bool {
-        self.has_track
+        self.track_key.is_some()
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -273,11 +273,14 @@ impl MprisPlayer {
         {
             return Ok(());
         }
-        let Some(track_key) = parse_track_id(track_id.into_owned().as_str()) else {
+        let Some((deck_tag, _, _)) = self.track_key else {
+            return Ok(());
+        };
+        let Some((queue_rev, idx)) = parse_track_id(track_id.into_owned().as_str()) else {
             return Ok(());
         };
         self.dispatch(MediaRemoteEvent::Seek {
-            anchor: Some(track_key),
+            anchor: Some((deck_tag, queue_rev, idx)),
             seconds: us_to_secs(position_us),
         })
     }
