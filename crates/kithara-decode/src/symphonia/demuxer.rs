@@ -623,7 +623,7 @@ mod tests {
     }
 
     mod raw_clock_tests {
-        use std::{assert_matches, collections::VecDeque, io::Cursor};
+        use std::{assert_matches, collections::VecDeque, io::Cursor, task::Poll};
 
         use kithara_mpa::MpaReader;
         use kithara_platform::time::Duration;
@@ -721,15 +721,18 @@ mod tests {
             demuxer.prepare_frame().expect("native packet");
             if publishing {
                 for _ in 0..2 {
-                    let (outcome, _) = demuxer.next_packet_prepared().expect("publication pending");
                     assert_matches!(
-                        outcome,
-                        DemuxOutcome::Pending(kithara_stream::PendingReason::Retry)
+                        demuxer.next_packet_prepared().expect("publication pending"),
+                        Poll::Pending
                     );
                 }
                 publication.store(false, super::Ordering::Release);
             }
-            let (outcome, metadata) = demuxer.next_packet_prepared().expect("optional mapping");
+            let Poll::Ready((outcome, metadata)) =
+                demuxer.next_packet_prepared().expect("optional mapping")
+            else {
+                panic!("published packet metadata");
+            };
             assert!(metadata.segment_index.is_none());
             let DemuxOutcome::Frame(frame) = outcome else {
                 panic!("retained native packet");

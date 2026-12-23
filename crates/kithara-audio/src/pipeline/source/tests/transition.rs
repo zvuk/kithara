@@ -2126,6 +2126,146 @@ async fn retained_building_with_outgoing_eof_completes_when_build_delivers(route
     assert_eq!(fixture.control.promote_calls(), 1);
 }
 
+#[kithara::test(native, tokio)]
+async fn outgoing_eof_does_not_park_incoming_on_packet_metadata_publication(route_pcm: RoutePcm) {
+    use std::{
+        io::{self, Cursor, Read, Seek, SeekFrom},
+        ops::Range,
+        sync::atomic::{AtomicBool, Ordering},
+        task::Poll,
+    };
+
+    use kithara_decode::{
+        DecoderBackend, DecoderChunkOutcome, DecoderConfig, InputState, PrepareWait,
+    };
+    use kithara_resampler::NoResamplerBackend;
+    use kithara_stream::{ByteMap, ReaderControl, SegmentDescriptor};
+    use kithara_test_fixtures::assets;
+
+    use crate::pipeline::decode::{
+        transition::IncomingPrime, transition_promotion::preparation::IncomingPreparationRequest,
+    };
+
+    struct PrefixInput(Cursor<&'static [u8]>);
+
+    impl Read for PrefixInput {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if bytes.is_empty() {
+                return Ok(0);
+            }
+            let position = usize::try_from(self.0.position()).expect("fixture byte position");
+            let available = 16_384_usize.saturating_sub(position);
+            if available == 0 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let len = bytes.len().min(available);
+            self.0.read(&mut bytes[..len])
+        }
+    }
+
+    impl Seek for PrefixInput {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.0.seek(position)
+        }
+    }
+
+    struct PublishingMap(AtomicBool);
+
+    impl ByteMap for PublishingMap {
+        fn init_segment_range(&self) -> Range<u64> {
+            0..0
+        }
+
+        fn len(&self) -> Option<u64> {
+            None
+        }
+
+        fn segment_after_byte(&self, _byte: u64) -> Option<SegmentDescriptor> {
+            None
+        }
+
+        fn segment_at_time(&self, _time: Duration) -> Option<SegmentDescriptor> {
+            None
+        }
+
+        fn segment_count(&self) -> Option<u32> {
+            None
+        }
+
+        fn poll_segment_at_byte(&self, _byte: u64) -> Poll<Option<SegmentDescriptor>> {
+            if self.0.load(Ordering::Acquire) {
+                Poll::Pending
+            } else {
+                Poll::Ready(None)
+            }
+        }
+    }
+
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let frontier = OutgoingFrontier::Exact {
+        frame: 0,
+        rate: consts::SAMPLE_RATE,
+    };
+    drop(
+        fixture
+            .source
+            .decode
+            .begin_incoming(incoming_plan().transition(), frontier),
+    );
+    fixture.source.decode.mark_source_exhausted();
+    let target = fixture
+        .source
+        .decode
+        .incoming_preparation(frontier)
+        .expect("EOF incoming target");
+    let pools = fixture.pools.clone();
+    spawn_blocking_on(&Handle::current(), move || {
+        let bytes = assets::fixed_constant_wav_cd_half_44100().bytes();
+        let publication = Arc::new(PublishingMap(AtomicBool::new(true)));
+        let config = DecoderConfig::<NoResamplerBackend, _>::builder()
+            .backend(DecoderBackend::Symphonia)
+            .pools(pools)
+            .byte_map(publication.clone())
+            .reader_control(ReaderControl::new(None))
+            .gapless(false)
+            .build();
+        let mut decoder =
+            DecoderBuilder::create_with_probe(PrefixInput(Cursor::new(bytes)), Some("wav"), config)
+                .expect("resident incoming WAV");
+        decoder.prepare_next_chunk_with_wait(PrepareWait::Wait);
+        assert_eq!(decoder.input_state(), InputState::Busy);
+        let generation = DecoderGeneration::new(
+            decoder,
+            Some(MediaInfo::try_from(bytes).expect("incoming WAV metadata")),
+            0,
+            None,
+            None,
+            GaplessMode::Disabled,
+        );
+        let prepared = IncomingPreparationRequest { generation, target }.prepare(PrepareWait::Poll);
+        assert_eq!(
+            prepared.outcome.expect("metadata retry pass"),
+            IncomingPrime::Advanced
+        );
+        assert!(!prepared.generation.is_finished());
+
+        publication.0.store(false, Ordering::Release);
+        let mut generation = prepared.generation;
+        generation
+            .prepare_deferred_with_wait(true, GaplessMode::Disabled, PrepareWait::Wait)
+            .expect("published incoming packet");
+        let DecoderChunkOutcome::Chunk(chunk) =
+            generation.next_chunk().expect("retained incoming PCM")
+        else {
+            panic!("publication must retain the incoming packet");
+        };
+        assert_eq!(chunk.meta.frame_offset, 0);
+        assert!(chunk.samples.iter().all(|sample| *sample == 0.5));
+    })
+    .await
+    .expect("incoming preparation owner");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use kithara_platform::tokio::sync::mpsc;

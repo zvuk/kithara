@@ -635,6 +635,7 @@ mod tests {
         assert_matches,
         io::{self, Cursor, Error, ErrorKind, Read, Seek, SeekFrom},
         sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        task::Poll,
     };
 
     use kithara_platform::sync::Arc;
@@ -685,7 +686,11 @@ mod tests {
         demuxer
             .prepare_frame()
             .expect("prepare unknown-size packet");
-        let (outcome, metadata) = demuxer.next_packet_prepared().expect("unmapped packet");
+        let Poll::Ready((outcome, metadata)) =
+            demuxer.next_packet_prepared().expect("unmapped packet")
+        else {
+            panic!("published packet metadata");
+        };
         assert_matches!(outcome, DemuxOutcome::Frame(_));
         assert!(metadata.segment_index.is_none());
     }
