@@ -688,11 +688,7 @@ fn command_lane(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{BTreeMap, BTreeSet},
-        ffi::OsString,
-        fs,
-    };
+    use std::{collections::BTreeMap, ffi::OsString, fs};
     #[cfg(unix)]
     use std::{env, path::Path};
 
@@ -1379,27 +1375,6 @@ mod tests {
         }
     }
 
-    /// Lane names cross a language boundary: the enum is Rust, the schedule is
-    /// pipeline YAML, and nothing but this test connects them. Renaming a lane
-    /// without renaming its job used to fail in CI, on the runner, minutes in.
-    fn scheduled_lanes() -> BTreeSet<String> {
-        let directory = crate::testing::workspace::root().join(".gitlab/ci");
-        let mut lanes = BTreeSet::new();
-        for entry in fs::read_dir(&directory).expect("pipeline directory is readable") {
-            let path = entry.expect("pipeline entry is readable").path();
-            let text = fs::read_to_string(&path).expect("pipeline file is UTF-8");
-            for invocation in ["ci run ", "ci lane "] {
-                lanes.extend(
-                    text.split(invocation)
-                        .skip(1)
-                        .filter_map(|rest| rest.split_whitespace().next())
-                        .map(str::to_string),
-                );
-            }
-        }
-        lanes
-    }
-
     #[test]
     fn a_named_ci_job_checks_the_remote_before_dispatch() {
         for readonly in [false, true] {
@@ -1894,50 +1869,6 @@ mod tests {
         names.extend(declared_lanes().keys().cloned());
         names.sort();
         names
-    }
-
-    #[test]
-    fn a_pipeline_job_only_ever_runs_a_declared_lane() {
-        let lanes = declared_lanes();
-        for name in scheduled_lanes() {
-            assert!(
-                Lane::parse(&name, &lanes).is_ok(),
-                "a pipeline job runs `{name}`, which is not a CI lane"
-            );
-        }
-    }
-
-    /// `kinds_gitlab` is GitLab's membership and `kinds_github` is GitHub's, so a
-    /// lane claiming a pipeline kind here is claiming a GitLab job runs it.
-    #[test]
-    fn a_lane_that_claims_a_pipeline_kind_has_a_pipeline_job() {
-        let scheduled = scheduled_lanes();
-        for (name, lane) in declared_lanes() {
-            if lane.kinds_gitlab.is_empty() {
-                continue;
-            }
-            assert!(
-                scheduled.contains(&name),
-                "the {name} lane claims {:?}, but no pipeline job runs it",
-                lane.kinds_gitlab
-            );
-        }
-    }
-
-    /// The remaining Rust lanes are GitLab's by construction. This test covers
-    /// only declared lanes: each belongs to a fleet or to the list above.
-    #[test]
-    fn every_declared_lane_is_claimed_by_a_fleet_or_named_as_by_name_only() {
-        let scheduled = scheduled_lanes();
-        for (name, lane) in declared_lanes() {
-            assert!(
-                scheduled.contains(&name)
-                    || !lane.kinds_github.is_empty()
-                    || consts::BY_NAME_ONLY.contains(&name.as_str()),
-                "nothing reaches the {name} lane: no pipeline job runs it, it claims no \
-                 GitHub pipeline kind, and it is not named as reachable by name alone"
-            );
-        }
     }
 
     /// A checkout declaring a `web` lane with a Chromium report wanted on

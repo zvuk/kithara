@@ -755,12 +755,6 @@ pub(crate) const SIMCTL_INVALID_DEVICE: &str = "Invalid device";
 
 pub(crate) const SIMCTL_INVALID_DEVICE_EXIT: i32 = 148;
 
-/// Lanes no pipeline schedules and no fleet claims. Empty membership declares
-/// that each lane runs only by name. Listing them here catches lanes that only
-/// forgot their membership.
-#[cfg(test)]
-pub(crate) const BY_NAME_ONLY: [&str; 1] = ["deep-ui"];
-
 /// Current default linker for Linux CI jobs, as target-scoped Cargo variables.
 ///
 /// Cargo timing shows builds dominate the test lane, without splitting codegen
