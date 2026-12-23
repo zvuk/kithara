@@ -333,23 +333,60 @@ impl MmapDriver {
 }
 
 pub(super) fn create_backing(path: &Path, len: u64) -> StorageResult<MemoryMappedFile> {
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    let empty = file.metadata()?.len() == 0;
-    let result = (|| {
+    BackingReservation::open(path)?.map(len)
+}
+
+struct BackingReservation<'a> {
+    file: File,
+    temp: Option<tempfile::TempPath>,
+    path: &'a Path,
+    empty: bool,
+}
+
+impl<'a> BackingReservation<'a> {
+    fn open(path: &'a Path) -> StorageResult<Self> {
+        let (file, temp) = match File::options().read(true).write(true).open(path) {
+            Ok(file) => (file, None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+                let parent = parent.unwrap_or_else(|| Path::new("."));
+                let (file, temp) = tempfile::NamedTempFile::new_in(parent)?.into_parts();
+                (file, Some(temp))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let empty = file.metadata()?.len() == 0;
+        Ok(Self {
+            file,
+            temp,
+            path,
+            empty,
+        })
+    }
+
+    fn map(self, len: u64) -> StorageResult<MemoryMappedFile> {
+        let Self {
+            file,
+            temp,
+            path,
+            empty,
+        } = self;
         if empty {
             file.allocate(len)?;
         }
-        MemoryMappedFile::from_file(file, MmapMode::ReadWrite, path).map_err(Into::into)
-    })();
-    if result.is_err() && empty {
-        fs::remove_file(path)?;
+        let map = MemoryMappedFile::from_file(file, MmapMode::ReadWrite, path)?;
+        if let Some(temp) = temp {
+            match temp.persist_noclobber(path) {
+                Ok(()) => {}
+                Err(error) => {
+                    drop(map);
+                    drop(error.path);
+                    return Err(error.error.into());
+                }
+            }
+        }
+        Ok(map)
     }
-    result
 }
 
 pub(super) fn map_committed(file: File, path: &Path) -> StorageResult<MemoryMappedFile> {
@@ -472,11 +509,36 @@ mod tests {
 
         assert!(super::create_backing(&path, 0).is_err());
 
-        assert!(!path.exists());
+        assert_eq!(path.exists(), exists);
+        if exists {
+            assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        }
         let (_, init) =
             MmapDriver::open(MmapOptions::for_path(path).initial_len(8).build()).unwrap();
         assert!(!init.is_committed);
         assert_eq!(init.final_len, None);
+    }
+
+    #[kithara::test]
+    #[case::missing(false)]
+    #[case::empty(true)]
+    fn losing_backing_claim_keeps_the_winning_writer_path(#[case] exists: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claimed-backing.dat");
+        if exists {
+            fs::File::create(&path).unwrap();
+        }
+        let loser = super::BackingReservation::open(&path).unwrap();
+        let winner = super::BackingReservation::open(&path).unwrap();
+        let winner = winner.map(8).unwrap();
+        winner.update_region(0, b"payload!").unwrap();
+        winner.flush().unwrap();
+
+        assert!(loser.map(8).is_err());
+
+        assert_eq!(fs::read(&path).unwrap(), b"payload!");
+        assert_eq!(&*winner.as_slice(0, 8).unwrap(), b"payload!");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[kithara::test]
