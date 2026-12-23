@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -11,47 +11,12 @@ use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, RwLock},
 };
-use lock::{TryLockError, try_lock, unlock};
 
 use crate::{
     FileLease, ResourceRead, ResourceReader, ResourceStatus, ResourceWriter, StorageError,
     StorageResult, WaitOutcome,
-    backend::{file::matches_path, traits::DriverIo},
+    backend::{file::TmpClaim, traits::DriverIo},
 };
-
-/// The exclusive, non-blocking lock a tmp claim is made of. On native `fs4`
-/// supplies `flock` for every target and maps `EWOULDBLOCK`/`EAGAIN` to
-/// `WouldBlock`, which the claim protocol reads as "a live writer holds it".
-#[cfg(not(target_arch = "wasm32"))]
-mod lock {
-    use std::fs::File;
-
-    use fs4::FileExt;
-    pub(super) use fs4::TryLockError;
-
-    pub(super) fn try_lock(file: &File) -> Result<(), TryLockError> {
-        FileExt::try_lock(file)
-    }
-
-    pub(super) fn unlock(file: &File) -> std::io::Result<()> {
-        FileExt::unlock(file)
-    }
-}
-
-/// The exclusive, non-blocking lock a tmp claim is made of.
-#[cfg(target_arch = "wasm32")]
-mod lock {
-    use std::fs::File;
-    pub(super) use std::fs::TryLockError;
-
-    pub(super) fn try_lock(file: &File) -> Result<(), TryLockError> {
-        file.try_lock()
-    }
-
-    pub(super) fn unlock(file: &File) -> std::io::Result<()> {
-        file.unlock()
-    }
-}
 
 /// Build the temp-file companion path for atomic chunked commits:
 /// `segments/0001.bin` ->`segments/0001.bin.tmp`. Sibling in the
@@ -60,60 +25,6 @@ pub(super) fn make_tmp_path(canonical: &Path) -> Option<PathBuf> {
     let parent = canonical.parent()?;
     let name = canonical.file_name()?.to_str()?;
     Some(parent.join(format!("{name}.tmp")))
-}
-
-/// One writer's hold on `<canonical>.tmp` for the lifetime of its claim.
-///
-/// The claim is the *lock*, not the file. `file` holds an exclusive advisory
-/// lock (`flock(LOCK_EX)`), which the OS releases when the handle closes -
-/// including when the owning process dies. That is what separates a live
-/// sibling writer from an orphan a `kill -9` left behind; the file's mere
-/// existence cannot.
-pub(crate) struct TmpClaim {
-    file: File,
-    path: PathBuf,
-}
-
-impl TmpClaim {
-    /// Claim the tmp exclusively, then truncate; a losing claimant must not touch live writer bytes.
-    /// Stale bytes would otherwise be adopted as committed by mmap, and commit cannot trim them
-    /// when final length is unknown. The lock, not the tmp's existence or size, proves ownership.
-    fn take(path: PathBuf) -> StorageResult<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
-        Self::try_from((file, path))
-    }
-}
-
-impl TryFrom<(File, PathBuf)> for TmpClaim {
-    type Error = StorageError;
-
-    fn try_from((file, path): (File, PathBuf)) -> StorageResult<Self> {
-        match try_lock(&file) {
-            Ok(()) => {
-                if !matches_path(&file, &path)? {
-                    return Err(StorageError::TmpClaimed(path));
-                }
-                file.set_len(0)?;
-                Ok(Self { file, path })
-            }
-            Err(TryLockError::WouldBlock) => Err(StorageError::TmpClaimed(path)),
-            Err(TryLockError::Error(e)) => Err(StorageError::Io(e)),
-        }
-    }
-}
-
-impl<'a> From<&'a TmpClaim> for FileLease<'a> {
-    fn from(claim: &'a TmpClaim) -> Self {
-        Self {
-            file: &claim.file,
-            path: &claim.path,
-        }
-    }
 }
 
 /// When the committed bytes are forced onto the medium.
@@ -135,11 +46,18 @@ pub enum OpenIntent<'a> {
     /// Open writable tmp backing through this exclusive lease.
     /// Mmap factories must pass it to `Resource::open_with_lease`.
     Fresh(FileLease<'a>),
-    /// Reopen at the canonical path post-rename: caller must
-    /// produce a read-only / already-committed resource so the
-    /// resource's `status()` reports `Committed`. The caller's
-    /// `MmapOptions` must set `mode = OpenMode::ReadOnly`.
-    Reopen,
+    /// Reopen the published descriptor through this exclusive lease.
+    /// Return a committed resource. Mmap factories must pass the lease to
+    /// `Resource::open_with_lease` with `mode = OpenMode::ReadOnly`.
+    Reopen(FileLease<'a>),
+}
+
+impl<'a> From<OpenIntent<'a>> for FileLease<'a> {
+    fn from(intent: OpenIntent<'a>) -> Self {
+        match intent {
+            OpenIntent::Fresh(lease) | OpenIntent::Reopen(lease) => lease,
+        }
+    }
 }
 
 /// Open the tmp writer with [`OpenIntent::Fresh`], then the canonical file with Reopen after rename.
@@ -185,7 +103,7 @@ impl<D: DriverIo> std::fmt::Debug for AtomicChunked<D> {
         let tmp = self
             .claim
             .try_lock()
-            .map(|g| g.as_ref().map(|claim| claim.path.clone()));
+            .map(|g| g.as_ref().map(|claim| claim.path().to_path_buf()));
         f.debug_struct("AtomicChunked")
             .field("canonical_path", &self.canonical_path)
             .field("tmp_path", &tmp)
@@ -219,7 +137,6 @@ impl<D: DriverIo> AtomicChunked<D> {
         let Some(claim) = self.claim.lock().take() else {
             return self.inner.load().commit_in_place(final_len);
         };
-        let TmpClaim { path: tmp, file } = &claim;
 
         let handover = self.handover.write();
         let inner = self.inner.load();
@@ -227,30 +144,36 @@ impl<D: DriverIo> AtomicChunked<D> {
             inner.release_backing_in_place(final_len)?;
 
             if let Some(len) = final_len
-                && file.metadata().is_ok_and(|m| m.len() > len)
+                && claim.file().metadata().is_ok_and(|m| m.len() > len)
             {
-                file.set_len(len).map_err(|e| {
-                    StorageError::Failed(format!("AtomicChunked commit: trim {tmp:?}: {e}"))
+                claim.file().set_len(len).map_err(|e| {
+                    StorageError::Failed(format!(
+                        "AtomicChunked commit: trim {:?}: {e}",
+                        claim.path()
+                    ))
                 })?;
             }
             if self.barrier == Barrier::Inline {
-                file.sync_data().map_err(|e| {
-                    StorageError::Failed(format!("AtomicChunked commit: sync_data {tmp:?}: {e}"))
+                claim.file().sync_data().map_err(|e| {
+                    StorageError::Failed(format!(
+                        "AtomicChunked commit: sync_data {:?}: {e}",
+                        claim.path()
+                    ))
                 })?;
             }
-            fs::rename(tmp, &self.canonical_path).map_err(|e| {
-                StorageError::Failed(format!(
-                    "AtomicChunked commit: rename {tmp:?} -> {:?}: {e}",
-                    self.canonical_path
-                ))
-            })?;
-
-            unlock(file)?;
+            let published = claim.publish(self.canonical_path.clone())?;
             let new_inner = self
                 .factory
                 .as_ref()
-                .map(|factory| factory(&self.canonical_path, OpenIntent::Reopen))
-                .transpose()?;
+                .map(|factory| {
+                    factory(
+                        published.path(),
+                        OpenIntent::Reopen(FileLease::from(&published)),
+                    )
+                })
+                .transpose();
+            published.release()?;
+            let new_inner = new_inner?;
             let new_inner = new_inner.map(|resource| {
                 resource.stage_commit_in_place();
                 Arc::new(resource)
@@ -283,7 +206,7 @@ impl<D: DriverIo> AtomicChunked<D> {
         self.inner.load().fail_in_place(reason);
         let claim = self.claim.lock().take();
         if let Some(claim) = claim {
-            let _ = fs::remove_file(&claim.path);
+            let _ = fs::remove_file(claim.path());
         }
     }
 
@@ -350,7 +273,7 @@ impl<D: DriverIo> AtomicChunked<D> {
             fs::create_dir_all(parent)?;
         }
         let claim = TmpClaim::take(tmp_path)?;
-        let inner = factory(&claim.path, OpenIntent::Fresh(FileLease::from(&claim)))?;
+        let inner = factory(claim.path(), OpenIntent::Fresh(FileLease::from(&claim)))?;
         Ok(Self {
             barrier,
             canonical_path,
@@ -401,7 +324,7 @@ impl<D: DriverIo> AtomicChunked<D> {
             })?;
             let next_claim = TmpClaim::take(tmp)?;
             let next = factory(
-                &next_claim.path,
+                next_claim.path(),
                 OpenIntent::Fresh(FileLease::from(&next_claim)),
             )?;
             next.reactivate_in_place()?;
@@ -504,7 +427,7 @@ impl<D: DriverIo> Drop for AtomicChunked<D> {
     fn drop(&mut self) {
         let claim = self.claim.lock().take();
         if let Some(claim) = claim {
-            let _ = fs::remove_file(&claim.path);
+            let _ = fs::remove_file(claim.path());
         }
     }
 }

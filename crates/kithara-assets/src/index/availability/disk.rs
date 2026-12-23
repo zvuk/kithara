@@ -315,7 +315,7 @@ mod tests {
             AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
                 let mode = match &intent {
                     OpenIntent::Fresh(_) => OpenMode::ReadWrite,
-                    OpenIntent::Reopen => OpenMode::ReadOnly,
+                    OpenIntent::Reopen(_) => OpenMode::ReadOnly,
                 };
                 {
                     let cancel = CancelToken::never();
@@ -323,12 +323,7 @@ mod tests {
                         .mode(mode)
                         .build();
                     let observer = Some(Arc::clone(&observer));
-                    match intent {
-                        OpenIntent::Fresh(lease) => {
-                            Resource::open_with_lease(cancel, opts, lease, observer)
-                        }
-                        OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
-                    }
+                    Resource::open_with_lease(cancel, opts, intent.into(), observer)
                 }
             })
             .unwrap();
@@ -449,7 +444,7 @@ mod tests {
         AtomicChunked::open_deferred(path, move |target, intent| {
             let mode = match &intent {
                 OpenIntent::Fresh(_) => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
             {
                 let cancel = CancelToken::never();
@@ -457,12 +452,7 @@ mod tests {
                     .mode(mode)
                     .build();
                 let observer = Some(Arc::clone(&observer));
-                match intent {
-                    OpenIntent::Fresh(lease) => {
-                        Resource::open_with_lease(cancel, opts, lease, observer)
-                    }
-                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
-                }
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
             }
         })
         .unwrap()

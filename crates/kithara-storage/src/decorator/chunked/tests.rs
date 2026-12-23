@@ -21,12 +21,12 @@ use kithara_platform::{
 use kithara_platform::{flash, tokio::task};
 use tempfile::TempDir;
 
-use super::core::{AtomicChunked, OpenIntent, TmpClaim, make_tmp_path};
+use super::core::{AtomicChunked, OpenIntent, make_tmp_path};
 #[cfg(feature = "flash")]
 use crate::ResourceRead;
 use crate::{
     AvailabilityObserver, MmapDriver, MmapOptions, OpenMode, Resource, ResourceStatus,
-    StorageError, StorageResult,
+    StorageError, StorageResult, backend::file::TmpClaim,
 };
 
 mod consts {
@@ -61,7 +61,7 @@ fn open_chunked_result(dir: &TempDir, name: &str) -> StorageResult<AtomicChunked
     AtomicChunked::<MmapDriver>::open_deferred(canonical, move |target, intent| {
         let mode = match &intent {
             OpenIntent::Fresh(_) => OpenMode::ReadWrite,
-            OpenIntent::Reopen => OpenMode::ReadOnly,
+            OpenIntent::Reopen(_) => OpenMode::ReadOnly,
         };
         {
             let cancel = cancel.clone();
@@ -69,12 +69,7 @@ fn open_chunked_result(dir: &TempDir, name: &str) -> StorageResult<AtomicChunked
                 .mode(mode)
                 .build();
             let observer = None;
-            match intent {
-                OpenIntent::Fresh(lease) => {
-                    Resource::open_with_lease(cancel, opts, lease, observer)
-                }
-                OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
-            }
+            Resource::open_with_lease(cancel, opts, intent.into(), observer)
         }
     })
 }
@@ -89,18 +84,13 @@ fn open_chunked_reserving(
     AtomicChunked::<MmapDriver>::open_deferred(canonical, move |target, intent| {
         let mode = match &intent {
             OpenIntent::Fresh(_) => OpenMode::ReadWrite,
-            OpenIntent::Reopen => OpenMode::ReadOnly,
+            OpenIntent::Reopen(_) => OpenMode::ReadOnly,
         };
         let opts = MmapOptions::for_path(target.to_path_buf())
             .mode(mode)
             .maybe_initial_len(matches!(&intent, OpenIntent::Fresh(_)).then_some(initial_len))
             .build();
-        match intent {
-            OpenIntent::Fresh(lease) => {
-                Resource::open_with_lease(cancel.clone(), opts, lease, None)
-            }
-            OpenIntent::Reopen => Resource::open_with_observer(cancel.clone(), opts, None),
-        }
+        Resource::open_with_lease(cancel.clone(), opts, intent.into(), None)
     })
 }
 
@@ -182,6 +172,70 @@ fn a_delayed_tmp_fd_cannot_truncate_the_published_generation(#[case] successor_t
     } else {
         assert!(!tmp.exists());
     }
+    let mut bytes = vec![0; consts::PUBLISHED_PAYLOAD.len()];
+    assert_eq!(writer.read_at(0, &mut bytes).unwrap(), bytes.len());
+    assert_eq!(bytes, consts::PUBLISHED_PAYLOAD);
+}
+
+/// A delayed claimant's first act is an exclusive lock on a descriptor it
+/// opened before publication. The publisher keeps that ownership until its own
+/// reopen is done, so the claim cannot make a successful publication fail.
+#[kithara::test(timeout(Long))]
+fn a_delayed_claimant_cannot_lock_the_published_generation_during_reopen() {
+    use fs4::{FileExt, TryLockError};
+
+    let dir = TempDir::new().unwrap();
+    let canonical = dir.path().join("reopen-contention.bin");
+    let tmp = make_tmp_path(&canonical).unwrap();
+    let delayed = Arc::new(Mutex::new(None::<fs::File>));
+    let attempt = Arc::new(Mutex::new(None::<TryLockError>));
+    let factory_delayed = Arc::clone(&delayed);
+    let factory_attempt = Arc::clone(&attempt);
+    let writer =
+        AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
+            if matches!(&intent, OpenIntent::Reopen(_)) {
+                let mut slot = factory_delayed.lock();
+                if let Some(file) = slot.take() {
+                    let locked = FileExt::try_lock(&file);
+                    if locked.is_err() {
+                        *factory_attempt.lock() = locked.err();
+                    }
+                    // Keep the descriptor, and any lock it now holds, through the reopen.
+                    *slot = Some(file);
+                }
+            }
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
+            };
+            let cancel = CancelToken::never();
+            let opts = MmapOptions::for_path(target.to_path_buf())
+                .mode(mode)
+                .build();
+            Resource::open_with_lease(cancel, opts, intent.into(), None)
+        })
+        .unwrap();
+    writer.write_at(0, consts::PUBLISHED_PAYLOAD).unwrap();
+    let published_len = u64::try_from(consts::PUBLISHED_PAYLOAD.len()).unwrap();
+    let opened = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&tmp)
+        .unwrap();
+    *delayed.lock() = Some(opened);
+
+    writer.commit(Some(published_len)).unwrap();
+
+    assert!(
+        matches!(*attempt.lock(), Some(TryLockError::WouldBlock)),
+        "the publisher must own the published inode until its reopen completes"
+    );
+    assert!(!tmp.exists(), "tmp consumed by atomic rename");
+    assert_eq!(fs::read(&canonical).unwrap(), consts::PUBLISHED_PAYLOAD);
+    let delayed = delayed.lock().take().unwrap();
+    let result = TmpClaim::try_from((delayed, tmp.clone()));
+    assert!(matches!(result, Err(StorageError::TmpClaimed(_))));
+    assert_eq!(fs::read(&canonical).unwrap(), consts::PUBLISHED_PAYLOAD);
     let mut bytes = vec![0; consts::PUBLISHED_PAYLOAD.len()];
     assert_eq!(writer.read_at(0, &mut bytes).unwrap(), bytes.len());
     assert_eq!(bytes, consts::PUBLISHED_PAYLOAD);
@@ -387,7 +441,7 @@ fn concurrent_open_atomic_claim_returns_tmp_claimed() {
         move |target: &Path, intent: OpenIntent<'_>| {
             let mode = match &intent {
                 OpenIntent::Fresh(_) => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
             {
                 let cancel = cancel.clone();
@@ -395,12 +449,7 @@ fn concurrent_open_atomic_claim_returns_tmp_claimed() {
                     .mode(mode)
                     .build();
                 let observer = None;
-                match intent {
-                    OpenIntent::Fresh(lease) => {
-                        Resource::open_with_lease(cancel, opts, lease, observer)
-                    }
-                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
-                }
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
             }
         }
     };
@@ -488,7 +537,9 @@ fn a_commit_observer_reads_the_canonical_resource_before_readiness_is_published(
             move |target, intent| {
                 let (mode, observer): (OpenMode, Arc<dyn AvailabilityObserver>) = match &intent {
                     OpenIntent::Fresh(_) => (OpenMode::ReadWrite, Arc::clone(&fresh_observer) as _),
-                    OpenIntent::Reopen => (OpenMode::ReadOnly, Arc::clone(&reopened_observer) as _),
+                    OpenIntent::Reopen(_) => {
+                        (OpenMode::ReadOnly, Arc::clone(&reopened_observer) as _)
+                    }
                 };
                 {
                     let cancel = CancelToken::never();
@@ -496,12 +547,7 @@ fn a_commit_observer_reads_the_canonical_resource_before_readiness_is_published(
                         .mode(mode)
                         .build();
                     let observer = Some(observer);
-                    match intent {
-                        OpenIntent::Fresh(lease) => {
-                            Resource::open_with_lease(cancel, opts, lease, observer)
-                        }
-                        OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
-                    }
+                    Resource::open_with_lease(cancel, opts, intent.into(), observer)
                 }
             },
         )
@@ -532,12 +578,12 @@ fn a_failed_atomic_publication_notifies_waiters_without_recording_a_commit(
     let observer = Arc::clone(&commits);
     let resource =
         AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
-            if fail_reopen && matches!(&intent, OpenIntent::Reopen) {
+            if fail_reopen && matches!(&intent, OpenIntent::Reopen(_)) {
                 return Err(StorageError::Failed("reopen refused".to_string()));
             }
             let mode = match &intent {
                 OpenIntent::Fresh(_) => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
             {
                 let cancel = CancelToken::never();
@@ -545,12 +591,7 @@ fn a_failed_atomic_publication_notifies_waiters_without_recording_a_commit(
                     .mode(mode)
                     .build();
                 let observer = Some(Arc::clone(&observer) as Arc<dyn AvailabilityObserver>);
-                match intent {
-                    OpenIntent::Fresh(lease) => {
-                        Resource::open_with_lease(cancel, opts, lease, observer)
-                    }
-                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
-                }
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
             }
         })
         .unwrap();
@@ -586,7 +627,7 @@ async fn atomic_publication_wakes_a_waiter_already_parked_on_the_original_core(
             let is_fresh = matches!(&intent, OpenIntent::Fresh(_));
             let mode = match &intent {
                 OpenIntent::Fresh(_) => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
             let writer = {
                 let cancel = CancelToken::never();
@@ -594,12 +635,7 @@ async fn atomic_publication_wakes_a_waiter_already_parked_on_the_original_core(
                     .mode(mode)
                     .build();
                 let observer = None;
-                match intent {
-                    OpenIntent::Fresh(lease) => {
-                        Resource::open_with_lease(cancel, opts, lease, observer)
-                    }
-                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
-                }
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
             }?;
             if is_fresh {
                 opened_tx.send(writer.reader()).unwrap();

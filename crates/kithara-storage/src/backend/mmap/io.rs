@@ -171,6 +171,7 @@ impl DriverIo for MmapDriver {
                         *mmap_guard = MmapState::Active(rw, Some(file), BackingClaim::Local);
                     }
                     (MmapState::Active(..), _)
+                    | (MmapState::Pending { .. }, OpenMode::ReadWrite)
                     | (MmapState::Empty, OpenMode::Auto | OpenMode::ReadWrite) => {}
                     _ => {
                         return Err(StorageError::Failed(
@@ -435,10 +436,15 @@ impl<'a> BackingReservation<'a> {
     }
 
     fn leased(lease: FileLease<'a>) -> StorageResult<Self> {
+        if !lease.is_fresh() {
+            return Err(StorageError::Failed(
+                "allocation requires a fresh file lease".to_owned(),
+            ));
+        }
         Ok(Self {
-            file: lease.file.try_clone()?,
+            file: lease.file().try_clone()?,
             temp: None,
-            path: lease.path,
+            path: lease.path(),
             lease: Some(lease),
         })
     }
@@ -523,6 +529,10 @@ pub(super) fn map_writable(file: &File, path: &Path) -> StorageResult<MemoryMapp
         MemoryMappedFile::from_file(file.try_clone()?, MmapMode::ReadWrite, path)
             .map_err(Into::into)
     })
+}
+
+pub(super) fn map_published(file: &File, path: &Path) -> StorageResult<MemoryMappedFile> {
+    platform::Platform::map_committed(file.try_clone()?, path)
 }
 
 pub(super) fn map_committed(file: &File, path: &Path) -> StorageResult<MemoryMappedFile> {
@@ -708,11 +718,9 @@ mod tests {
         let path = dir.path().join("failed-positive-map.dat");
         fs::File::create(&path).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
-        let claim = crate::decorator::chunked::core::TmpClaim::try_from((
-            file.try_clone().unwrap(),
-            path.clone(),
-        ))
-        .unwrap();
+        let claim =
+            crate::backend::file::TmpClaim::try_from((file.try_clone().unwrap(), path.clone()))
+                .unwrap();
         let lease = crate::FileLease::from(&claim);
         let read = MmapOptions::for_path(path.clone())
             .mode(crate::resource::OpenMode::ReadOnly)
@@ -760,11 +768,9 @@ mod tests {
         let path = dir.path().join("failed-first-write.dat");
         fs::File::create(&path).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
-        let claim = crate::decorator::chunked::core::TmpClaim::try_from((
-            file.try_clone().unwrap(),
-            path.clone(),
-        ))
-        .unwrap();
+        let claim =
+            crate::backend::file::TmpClaim::try_from((file.try_clone().unwrap(), path.clone()))
+                .unwrap();
         let lease = FileLease::from(&claim);
         let resource = Resource::open_with_lease(
             kithara_test_utils::cancel_token(),
@@ -827,6 +833,43 @@ mod tests {
         } else {
             assert!(!path.exists());
         }
+    }
+
+    #[kithara::test]
+    fn committed_readwrite_resource_recovers_after_failed_growth() {
+        use crate::{Resource, ResourceRead, ResourceStatus, StorageError};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("committed-growth.dat");
+        fs::write(&path, b"payload!").unwrap();
+        let resource: crate::MmapResource = Resource::open(
+            kithara_test_utils::cancel_token(),
+            MmapOptions::for_path(path.clone())
+                .mode(crate::resource::OpenMode::ReadWrite)
+                .build(),
+        )
+        .unwrap();
+        assert_eq!(
+            resource.status(),
+            ResourceStatus::Committed { final_len: Some(8) }
+        );
+
+        let failure = resource.write_at(u64::MAX - 1, &[1]);
+
+        assert!(matches!(failure, Err(StorageError::Io(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"payload!");
+        assert_eq!(
+            resource.status(),
+            ResourceStatus::Committed { final_len: Some(8) }
+        );
+        resource.write_at(0, b"updated!").unwrap();
+        let mut bytes = [0; 8];
+        assert_eq!(resource.read_at(0, &mut bytes).unwrap(), 8);
+        assert_eq!(&bytes, b"updated!");
+        let committed = resource.commit(Some(8)).unwrap();
+        assert_eq!(committed.read_at(0, &mut bytes).unwrap(), 8);
+        assert_eq!(&bytes, b"updated!");
+        assert_eq!(fs::read(&path).unwrap(), b"updated!");
     }
 
     #[kithara::test]

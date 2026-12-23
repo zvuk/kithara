@@ -181,17 +181,61 @@ impl MmapDriver {
     }
 
     fn open_leased(opts: MmapOptions, lease: FileLease<'_>) -> StorageResult<(Self, DriverState)> {
-        if opts.path.as_path() != lease.path || opts.mode == OpenMode::ReadOnly {
+        if opts.path.as_path() != lease.path() {
+            return Err(StorageError::Failed("mmap lease path mismatch".to_owned()));
+        }
+        if lease.is_fresh() {
+            Self::open_fresh(opts, lease)
+        } else {
+            Self::open_published(opts, &lease)
+        }
+    }
+
+    fn open_published(
+        opts: MmapOptions,
+        lease: &FileLease<'_>,
+    ) -> StorageResult<(Self, DriverState)> {
+        if opts.mode != OpenMode::ReadOnly {
             return Err(StorageError::Failed(
-                "invalid fresh mmap lease options".to_owned(),
+                "published mmap lease requires read-only mode".to_owned(),
+            ));
+        }
+        let state = if lease.file().metadata()?.len() == 0 {
+            MmapState::Empty
+        } else {
+            MmapState::Committed(Arc::new(super::io::map_published(
+                lease.file(),
+                lease.path(),
+            )?))
+        };
+        let len = state.len();
+        let mut available = RangeSet::new();
+        if len > 0 {
+            available.insert(0..len);
+        }
+        Ok(Self::from_state(
+            opts,
+            state,
+            DriverState {
+                available,
+                is_committed: true,
+                final_len: Some(len),
+            },
+        ))
+    }
+
+    fn open_fresh(opts: MmapOptions, lease: FileLease<'_>) -> StorageResult<(Self, DriverState)> {
+        if opts.mode == OpenMode::ReadOnly {
+            return Err(StorageError::Failed(
+                "fresh mmap lease requires writable mode".to_owned(),
             ));
         }
         let state = if opts.initial_len == 0 {
-            if lease.file.metadata()?.len() != 0 {
+            if lease.file().metadata()?.len() != 0 {
                 return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
             }
             MmapState::Pending {
-                file: lease.file.try_clone()?,
+                file: lease.file().try_clone()?,
                 temp: None,
                 len: 0,
                 claim: BackingClaim::Leased,
@@ -205,11 +249,11 @@ impl MmapDriver {
 }
 
 impl Resource<Active, MmapDriver> {
-    /// Open fresh backing through the owner's exclusive file lease.
+    /// Open backing through the owner's exclusive file lease.
     ///
     /// # Errors
-    /// Returns an error for a different path, read-only mode, or a backing
-    /// initialization failure.
+    /// Returns an error for a different path, a mode that does not match the
+    /// lease phase, or a backing initialization failure.
     pub fn open_with_lease(
         cancel: CancelToken,
         opts: MmapOptions,

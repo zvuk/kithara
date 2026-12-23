@@ -273,7 +273,7 @@ impl DiskAssetStore {
         let chunked = AtomicChunked::open_deferred(path, move |target, intent| {
             let mode = match &intent {
                 OpenIntent::Fresh(_) => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
             {
                 let cancel = cancel.clone();
@@ -284,12 +284,7 @@ impl DiskAssetStore {
                     )
                     .build();
                 let observer = Some(Arc::clone(&observer) as Arc<dyn AvailabilityObserver>);
-                match intent {
-                    OpenIntent::Fresh(lease) => {
-                        Resource::open_with_lease(cancel, opts, lease, observer)
-                    }
-                    OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
-                }
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
             }
         })?;
         Ok(chunked)
