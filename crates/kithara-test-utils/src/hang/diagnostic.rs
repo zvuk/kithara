@@ -14,9 +14,9 @@ pub(crate) mod consts {
     pub(super) const SPAWN_NOTE: &str = "diagnostic capture skipped: worker spawn failed";
 }
 
-// This pool owns the process-wide capture count. A worker retains its permit
-// through blocked output, capture, and unwind. Relaxed ordering protects only
-// the numeric bound; completion uses the channel, not this count.
+/// This pool owns the process-wide capture count. A worker retains its permit
+/// through blocked output, capture, and unwind. Relaxed ordering protects only
+/// the numeric bound; completion uses the channel, not this count.
 static CAPTURES: CapturePool = CapturePool::new();
 
 pub(crate) struct CapturePool {
@@ -39,6 +39,8 @@ impl CapturePool {
             .map(|_| CapturePermit(self))
     }
 
+    /// Hand off capture without a startup handshake or a worker join.
+    /// Wait only for completion within the remaining capture budget.
     pub(crate) fn collect(
         &'static self,
         budget: Duration,
@@ -50,8 +52,6 @@ impl CapturePool {
         };
         let _exclusion = crate::memory::exclude_current_thread();
         let (done, completed) = mpsc::sync_channel(1);
-        // spawn_excluded waits for startup. The timeout caller must never wait
-        // for worker startup or join a worker blocked in output or capture.
         let worker = std::thread::Builder::new()
             .name("kithara-timeout-dump".to_owned())
             .spawn(move || {
@@ -85,8 +85,8 @@ pub(crate) fn collect(
     CAPTURES.collect(budget, capture)
 }
 
-// Call only on a capture worker. Stderr can block on either Rust's global lock
-// or the OS sink. The abort thread never writes, waits, or joins this worker.
+/// Call only on a capture worker. Stderr can block on either Rust's global lock
+/// or the OS sink. The abort thread never writes, waits, or joins this worker.
 pub(crate) fn write_hard_timeout(diagnostic: &str) {
     let _ = writeln!(
         std::io::stderr(),

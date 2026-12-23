@@ -122,7 +122,6 @@ async fn a_resume_answered_for_another_representation_fails(
             let interrupt = Arc::clone(&interrupt);
             async move {
                 if seen.fetch_add(1, Ordering::SeqCst) == 0 {
-                    // Slow headers must not add a request before the body resumes.
                     kithara_platform::time::sleep(consts::INACTIVITY * 2).await;
                 }
                 if headers.contains_key("range") {
@@ -139,7 +138,6 @@ async fn a_resume_answered_for_another_representation_fails(
                         .body(Body::from_stream(
                             stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"abc"))])
                                 .chain(stream::once(async move {
-                                    // Flush the prefix before the server closes the body.
                                     interrupt.notified().await;
                                     Err(std::io::Error::other("initial body interrupted"))
                                 })),

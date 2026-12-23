@@ -65,7 +65,6 @@ fn prepare_sysctls(process: &Process, host: &LinuxHost) -> Result<()> {
 }
 
 fn prepare_writeback(process: &Process) -> Result<()> {
-    // Ratios precede bytes: each interface clears its paired counterpart.
     process.require_tools(&["install", "sysctl"])?;
     install_configuration(
         process,
@@ -312,7 +311,6 @@ mod tests {
                 "vm.dirty_writeback_centisecs = 500",
             ]
         );
-        // Model the paired kernel interfaces: ratio writes clear byte limits.
         let mut bytes = [0_u64; 2];
         for line in settings {
             let (key, value) = line.split_once(" = ").unwrap();

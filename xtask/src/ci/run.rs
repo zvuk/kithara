@@ -532,7 +532,6 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
                 .transpose()
                 .map(Option::flatten)
         });
-        // A snapshot can contain an old report. Clear it after restore returns.
         let dispatch = || {
             let target_snapshot_to_publish = target_snapshot_to_publish?;
             report = declared_report(

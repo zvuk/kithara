@@ -158,7 +158,6 @@ impl Consumer {
             built,
             "consumer DerivedData was reclaimed before ownership could be acquired"
         );
-        // Both leases now replace the shared queue marker without a reclaim gap.
         build_cache::release_ios_build(&self.slot)?;
         Ok(held)
     }

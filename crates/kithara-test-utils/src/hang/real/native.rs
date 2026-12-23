@@ -434,6 +434,8 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, dir: Option<&Path>, 
 /// Wait up to 100 ms for capture. Hard-timeout callers start capture before
 /// abort and hand off without waiting.
 /// Return a static note if the worker limit or a spawn error prevents capture.
+/// Keep panic suppression on the caller when capture cannot start.
+/// The following panic must not create another synchronous dump.
 #[doc(hidden)]
 #[must_use]
 pub fn record_test_hang(label: &str, diagnostic: &str) -> Option<&'static str> {
@@ -446,8 +448,6 @@ pub fn record_test_hang(label: &str, diagnostic: &str) -> Option<&'static str> {
         }
         write_dump(&label, &NoContext, None, &diagnostic);
     });
-    // Keep suppression on the caller, including at the worker limit. The
-    // following panic must not start a second, synchronous dump.
     super::panic_dump::suppress_next_panic_dump();
     skipped
 }
@@ -560,6 +560,7 @@ mod tests {
         assert_blocked_capture_returns(diagnostic_budget("wall-timeout"));
     }
 
+    /// Block capture beyond shutdown grace and a four second diagnostic wait.
     fn assert_blocked_capture_returns(budget: Duration) {
         use crate::hang::diagnostic::CapturePool;
         static POOL: CapturePool = CapturePool::new();
@@ -584,8 +585,6 @@ mod tests {
         let started = running
             .recv_timeout(Duration::from_secs(2))
             .expect("capture worker starts");
-        // Keep capture blocked beyond both the three-second grace and a
-        // four-second wait mutation. The caller must return before either.
         let held =
             captured.recv_timeout(Duration::from_millis(4100).saturating_sub(started.elapsed()));
         release.send(()).expect("release blocked capture");

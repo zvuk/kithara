@@ -486,8 +486,6 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
         {
             // Allow shutdown and hang dumps after the wall budget, before abort.
             const HARD_TIMEOUT_SHUTDOWN_GRACE_SECS: u64 = 3;
-            // Match the wall-timeout diagnostic budget. Capture needs a lead
-            // window because the hard-timeout handoff does not wait.
             const HARD_TIMEOUT_CAPTURE_LEAD: ::std::time::Duration =
                 ::std::time::Duration::from_millis(100);
             let __phase_observer = __test_lifecycle.observer();
@@ -507,7 +505,6 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
                     "test `{}` exceeded {:?} ({})",
                     __fn, __wall_dur, __operation,
                 );
-                // Banner and dump run only on a bounded capture worker.
                 let _ = ::kithara_test_utils::hang::record_test_hang(
                     "hard-timeout",
                     &__timeout_diagnostic,

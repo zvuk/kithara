@@ -576,7 +576,6 @@ fn multiple_bench_targets_share_an_arm_and_keep_their_executables() {
         assert!(Path::new(executable).starts_with(targets.first().unwrap()));
     }
 
-    // Comparisons select one target. Both arms still need separate builds.
     let base = command(&ctx.root, "git", &["rev-parse", "HEAD"]);
     let mut paired = request(&base);
     paired.filter.clear();
