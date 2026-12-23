@@ -318,8 +318,6 @@ fn event_edge_clean(ctx: &PeriodWitnessInput<'_>, frame: u64, first: u64, last: 
 
 fn collect_window(ctx: &PeriodWitnessInput<'_>, lo_ord: i64, hi_ord: i64) -> Option<WitnessWindow> {
     const HALF: f64 = 0.5;
-    const P75_NUM: usize = 3;
-    const P75_DEN: usize = 4;
 
     let first = ctx
         .stretch_beats
@@ -352,14 +350,7 @@ fn collect_window(ctx: &PeriodWitnessInput<'_>, lo_ord: i64, hi_ord: i64) -> Opt
             raw.push((t, w));
         }
     }
-    if raw.is_empty() {
-        return None;
-    }
-    let p75_idx = ((raw.len().saturating_mul(P75_NUM)) / P75_DEN).min(raw.len() - 1);
-    let floor = raw
-        .select_nth_unstable_by(p75_idx, |a, b| a.1.total_cmp(&b.1))
-        .1
-        .1
+    let floor = upper_quartile_by(&mut raw, |a, b| a.1.total_cmp(&b.1))?.1
         * consts::PERIOD_WITNESS_GHOST_RATIO;
     raw.retain(|&(_, w)| w >= floor);
     raw.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -371,6 +362,18 @@ fn collect_window(ctx: &PeriodWitnessInput<'_>, lo_ord: i64, hi_ord: i64) -> Opt
         quarters: seen.len(),
         onsets: raw,
     })
+}
+
+fn upper_quartile_by<T>(
+    values: &mut [T],
+    compare: impl FnMut(&T, &T) -> std::cmp::Ordering,
+) -> Option<&T> {
+    const NUM: usize = 3;
+    const DEN: usize = 4;
+    let index = (values.len().saturating_mul(NUM) / DEN).min(values.len().saturating_sub(1));
+    // Equal weights must keep a bounded comparison count in size-optimized builds.
+    values.sort_unstable_by(compare);
+    values.get(index)
 }
 
 fn circular_stats(onsets: &[(f64, f64)], period: f64, harmonic: f64) -> (f64, f64) {
@@ -414,6 +417,41 @@ mod tests {
     use rangemap::RangeSet;
 
     use super::*;
+
+    #[kithara::test]
+    fn upper_quartile_bounds_comparisons_for_equal_weights() {
+        for count in [128, 512, 2_048] {
+            let mut weights = vec![1.0_f64; count];
+            let mut comparisons = 0;
+            let selected = upper_quartile_by(&mut weights, |a, b| {
+                comparisons += 1;
+                a.total_cmp(b)
+            })
+            .copied();
+            assert_eq!(selected, Some(1.0));
+            assert!(
+                comparisons <= 32 * count,
+                "{count} weights took {comparisons} comparisons"
+            );
+        }
+    }
+
+    #[kithara::test]
+    fn upper_quartile_keeps_the_rank_across_weight_plateaus() {
+        for (mut values, expected) in [
+            (vec![], None),
+            (vec![2.0], Some(2.0)),
+            (vec![3.0, 1.0, 2.0], Some(3.0)),
+            (vec![4.0, 1.0, 2.0, 3.0], Some(4.0)),
+            (vec![1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0], Some(3.0)),
+            (vec![4.0, 1.0, 2.0, 2.0, 2.0, 1.0, 2.0, 2.0], Some(2.0)),
+        ] {
+            assert_eq!(
+                upper_quartile_by(&mut values, f64::total_cmp).copied(),
+                expected
+            );
+        }
+    }
 
     #[kithara::test]
     fn coarse_scoring_stops_at_ties_and_preserves_exhaustive_selection() {
