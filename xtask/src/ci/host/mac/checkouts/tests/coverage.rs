@@ -259,7 +259,7 @@ fn inspect_accepts_native_and_safari_producer_suites() {
         pipeline("success", Some(OLD), Some(OLD)),
         native_safari_flash_jobs(),
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     assert!(super::producers_match(&evidence.jobs, &dirs, false));
@@ -293,7 +293,7 @@ fn inspect_keeps_suite_identity_for_each_producer_directory() {
             ),
         ],
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     assert!(
@@ -308,7 +308,7 @@ fn producers_match_rejects_cross_suite_job_names() {
         pipeline("success", Some(OLD), Some(OLD)),
         native_safari_flash_jobs(),
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     for (suite, job) in [
@@ -364,7 +364,7 @@ fn recovering_inspect_keeps_multi_suite_identity() {
         pipeline("success", Some(OLD), Some(OLD)),
         native_safari_flash_jobs(),
         Vec::new(),
-        aged(Duration::from_secs(8 * 60 * 60)),
+        aged(consts::IOS_BUILD_RETENTION + Duration::from_secs(60 * 60)),
     )
     .unwrap();
     assert!(super::producers_match(&evidence.jobs, &dirs, true));
