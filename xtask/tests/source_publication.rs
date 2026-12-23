@@ -1,13 +1,27 @@
 #![cfg(unix)]
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::Path,
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
 use tempfile::TempDir;
+
+fn bin_exe_xtask() -> OsString {
+    env::var_os("CARGO_BIN_EXE_xtask")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_xtask").into())
+}
+
+fn bin_exe_fake_tool() -> OsString {
+    env::var_os("CARGO_BIN_EXE_fake-tool")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_fake-tool").into())
+}
 
 fn copy_executable(source: &Path, destination: &Path) -> Result<()> {
     fs::create_dir_all(destination.parent().context("executable directory")?)?;
@@ -17,7 +31,7 @@ fn copy_executable(source: &Path, destination: &Path) -> Result<()> {
 }
 
 fn scripted_double(path: &Path, script: &str) -> Result<()> {
-    copy_executable(Path::new(env!("CARGO_BIN_EXE_fake-tool")), path)?;
+    copy_executable(Path::new(&bin_exe_fake_tool()), path)?;
     let mut script_path = path.as_os_str().to_os_string();
     script_path.push(".sh");
     fs::write(script_path, script)?;
@@ -233,7 +247,7 @@ fn source_publication_obeys_resolved_trust_and_reports_outcomes() -> Result<()> 
         ("main", Some("trusted"), "failing", "publish failed"),
     ] {
         check_publication(
-            Path::new(env!("CARGO_BIN_EXE_xtask")),
+            Path::new(&bin_exe_xtask()),
             kind,
             trust,
             client,
@@ -248,7 +262,7 @@ fn source_publication_obeys_resolved_trust_and_reports_outcomes() -> Result<()> 
 fn a_renamed_cli_publishes_sources_without_a_sibling_xtask() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let executable = directory.path().join("kithara-ci");
-    copy_executable(Path::new(env!("CARGO_BIN_EXE_xtask")), &executable)?;
+    copy_executable(Path::new(&bin_exe_xtask()), &executable)?;
     assert!(!directory.path().join("xtask").exists());
     check_publication(
         &executable,
@@ -263,7 +277,7 @@ fn a_renamed_cli_publishes_sources_without_a_sibling_xtask() -> Result<()> {
 #[test]
 fn source_publication_completes_before_failing_validation() -> Result<()> {
     check_publication(
-        Path::new(env!("CARGO_BIN_EXE_xtask")),
+        Path::new(&bin_exe_xtask()),
         "main",
         Some("review"),
         "available",
