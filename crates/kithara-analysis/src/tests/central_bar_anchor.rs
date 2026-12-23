@@ -60,7 +60,17 @@ fn anchor(model: &BeatGridModel) -> Option<i64> {
 #[kithara::test]
 fn central_bar_anchor_uses_supported_window_instead_of_the_first_phase_match() {
     let analysis = publication(48_000, &[1, 5, 24, 28, 32, 36, 40], 11);
-    assert_eq!(anchor(grid(&analysis)), Some(24));
+    let model = grid(&analysis);
+    assert_eq!(anchor(model), Some(24));
+    // Phrase ordinals follow the central class, not the early false bar lines.
+    let downbeats: Vec<i64> = model
+        .geometry()
+        .downbeats()
+        .iter()
+        .map(|downbeat| downbeat.ordinal)
+        .collect();
+    assert!(!downbeats.is_empty());
+    assert!(downbeats.iter().all(|ordinal| ordinal.rem_euclid(4) == 0));
 }
 
 #[kithara::test]
