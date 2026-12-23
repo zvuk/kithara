@@ -1,9 +1,5 @@
 use super::*;
 
-fn distinct_failure() -> FfiSourceFailure {
-    source_failure(FfiSourceFailureKind::Forbidden, "blocked")
-}
-
 fn distinct_track_metadata() -> FfiTrackMetadata {
     FfiTrackMetadata::from(&kithara::decode::TrackMetadata {
         album: Some("Album".into()),

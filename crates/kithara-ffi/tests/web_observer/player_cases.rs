@@ -1,9 +1,5 @@
 use super::*;
 
-fn distinct_failure() -> FfiSourceFailure {
-    source_failure(FfiSourceFailureKind::Forbidden, "blocked")
-}
-
 pub(super) fn player_transport_event_cases() -> Vec<(FfiPlayerEvent, &'static [&'static str])> {
     vec![
         (

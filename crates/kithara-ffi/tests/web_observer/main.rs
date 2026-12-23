@@ -841,6 +841,10 @@ fn source_failure(kind: FfiSourceFailureKind, detail: &str) -> FfiSourceFailure 
     }
 }
 
+fn distinct_failure() -> FfiSourceFailure {
+    source_failure(FfiSourceFailureKind::Forbidden, "blocked")
+}
+
 /// Failure events encode `failure` as `{ kind, detail }` and
 /// `retry_after_secs` as an integer or `null`. Decoding restores the original
 /// failure.
