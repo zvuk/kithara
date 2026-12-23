@@ -6,7 +6,7 @@ use num_traits::ToPrimitive;
 
 pub use super::support_lattice::GridSupportClass;
 use super::{
-    fit::maximum_window_drift,
+    fit::{TempoLine, maximum_window_drift},
     support_lattice::{
         classify, collect_window_periods, continues_measured_run, lattice_residual_seconds, median,
         selected_period_seconds, selected_phase_seconds,
@@ -58,7 +58,8 @@ pub struct GridSupport<'analysis> {
     /// Media time of lattice ordinal `0` on the published fit.
     #[field(get, copy)]
     phase_seconds: Option<f64>,
-    /// Largest absolute measured marker displacement from the selected lattice.
+    /// Largest measured marker displacement from the selected lattice. Each
+    /// residual is rounded to nanoseconds, as published beat times are.
     #[field(get, copy)]
     max_residual_seconds: Option<f64>,
     /// Root-mean-square measured marker displacement from the selected lattice.
@@ -259,8 +260,7 @@ impl GridSupport<'_> {
                 let Some(ordinal) = ordinal else {
                     continue;
                 };
-                let Some(residual) = lattice_residual_seconds(observed_at, ordinal, phase, period)
-                else {
+                let Some(residual) = rounded_residual(observed_at, ordinal, phase, period) else {
                     continue;
                 };
                 if residual <= self.inlier_tolerance_seconds {
@@ -278,7 +278,8 @@ impl GridSupport<'_> {
                 count += 1.0;
             }
             self.max_residual_seconds = max_residual;
-            self.rms_residual_seconds = (count > 0.0).then_some((sum_sq / count).sqrt());
+            self.rms_residual_seconds =
+                (count > 0.0 && sum_sq.is_finite()).then_some((sum_sq / count).sqrt());
         }
         if let (Some(period), Some(window_beats)) =
             (self.period_seconds, consts::DRIFT_WINDOW_BEATS.to_f64())
@@ -418,6 +419,17 @@ fn is_measured_grid_beat(analysis: &TrackAnalysis, beat: &GridBeat) -> bool {
         .beat()
         .and_then(crate::artifact::BeatSnapshot::evidence)
         .is_some_and(|evidence| evidence.is_extrapolated(beat.ordinal))
+}
+
+/// Rounds one lattice residual to nanoseconds. A residual too large for that
+/// scale stays as measured, so rounding cannot publish an infinite value.
+fn rounded_residual(observed_at: f64, ordinal: i64, phase: f64, period: f64) -> Option<f64> {
+    let residual = lattice_residual_seconds(observed_at, ordinal, phase, period)?;
+    Some(if (residual * consts::NANOS_PER_SECOND).is_finite() {
+        TempoLine::round_nanos(residual)
+    } else {
+        residual
+    })
 }
 
 fn follows_selected_lattice(

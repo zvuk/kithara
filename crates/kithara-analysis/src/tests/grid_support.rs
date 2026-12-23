@@ -369,11 +369,14 @@ fn exact_40ms_boundary_is_admitted_and_plus_one_frame_is_rejected() {
             .0
             .checked_add_signed(signed_offset)
             .expect("valid shifted frame");
+        let shifted = observations[2].0;
         let analysis = publication(observations, full_coverage(), Vec::new(), geometry(3));
         let support = analysis.grid_support();
         assert_eq!(support.observed_beats(), 3);
         assert_eq!(support.inlier_beats(), Some(3));
         assert_eq!(support.coherence(), Some(1.0));
+        assert_eq!(support.max_residual_seconds(), Some(0.04));
+        assert_eq!(support.supported_bounds(), Some(&(ORIGIN..shifted + 1)));
         round_trip(&analysis);
     }
 
@@ -391,6 +394,10 @@ fn exact_40ms_boundary_is_admitted_and_plus_one_frame_is_rejected() {
         assert_eq!(
             support.clean_spans(),
             std::slice::from_ref(&(ORIGIN..ORIGIN + PERIOD + 1))
+        );
+        assert_eq!(
+            support.supported_bounds(),
+            Some(&(ORIGIN..ORIGIN + PERIOD + 1))
         );
         round_trip(&analysis);
     }
@@ -534,6 +541,20 @@ fn selected_lattice_publishes_period_phase_residuals_and_supported_bounds() {
     assert_eq!(support.classification(), GridSupportClass::Steady);
     assert_eq!(support.phase_drift_seconds(), Some(0.0));
     round_trip(&analysis);
+}
+
+#[kithara::test]
+fn a_residual_too_large_for_nanoseconds_stays_finite() {
+    // One listed beat at the largest finite media time, one observation at
+    // media zero.
+    let geometry = vec![GridBeat {
+        at: f64::MAX,
+        ordinal: 0,
+    }];
+    let analysis = publication(marks(1), full_coverage(), Vec::new(), geometry);
+    let support = analysis.grid_support();
+    assert_eq!(support.max_residual_seconds(), Some(f64::MAX));
+    assert_eq!(support.rms_residual_seconds(), None);
 }
 
 #[kithara::test]
