@@ -114,7 +114,7 @@ docker inspect kithara-ci-cache \
 - Mac owns native builds. Bootstrap xtask and idle targets GC superseded Cargo units under locks/lease (newest, reachable deps, 1-day window). `cache-exec` leases target through child run and cache stop.
 - At `Soft` or worse after stale trees and compiler GC, reclaim idle builds to soft floor (past cap). Keep live jobs and retained iOS handoffs.
 - Prune default `KitharaDemo-*` DerivedData and shutdown CI simulators only after 1 stale day and idle checks. Keep leased state, booted devices, foreign devices, and system runtimes. Scratch `kache` job dirs also need age and idle checks.
-- Health and cleanup report service-cache and simulator footprints. APFS free space already includes them; do not subtract them again. The cache service owns object eviction.
+- Health and cleanup report service-cache and simulator footprints. APFS free space already includes them; do not subtract them again. The cache service owns object eviction. Its RustFS launcher uses the `high_latency` drive timeout profile.
 - Leased build bytes still count against ceiling. Never age-prune base VM bundle (only `tart create --from-ipsw` rebuilds). Delete clones only when tart reports stopped + untouched 1 day (`tart clone` CoW overstates size). `CiEnvironment` puts `TMPDIR` in `/tmp/kithara-ci` (short sockets, guest-bindable; prune by age alone, `lsof` costs hours).
 - Safe reclaim keeps service data/config. A soft-floor miss warns; unresolved aggressive pressure fails cleanup. Runtime deletion is explicit maintenance only.
 - Each pass runs kache collector on native stores (local-only runtime), bypassing 6 h import pin (keeps locks and in-flight restores). Prediction hints expire in 1 day.
