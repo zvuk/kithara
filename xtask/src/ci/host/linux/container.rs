@@ -111,7 +111,7 @@ impl Container<'_> {
                 Self::CACHE,
             ));
         }
-        if Self::uses_scope_bind(host, runner) {
+        if Self::uses_scope_bind(runner) {
             mounts.push(Mount::writable(
                 Self::scope_bind_root(host, runner)
                     .to_string_lossy()
@@ -141,7 +141,7 @@ impl Container<'_> {
                 consts::BUILD_ROOT_MOUNT,
             ),
         ]);
-        if !Self::uses_scope_bind(host, runner) {
+        if !Self::uses_scope_bind(runner) {
             mounts.extend([
                 Mount::writable(
                     Self::build_slots(host, runner)
@@ -198,13 +198,7 @@ impl Container<'_> {
     /// Where this runner takes slots, isolated by cache scope on either volume.
     pub(super) fn build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         runner.build_slots_root.as_ref().map_or_else(
-            || {
-                if Self::uses_scope_bind(host, runner) {
-                    Self::scope_bind_root(host, runner).join(consts::BUILD_SLOTS_DIR)
-                } else {
-                    Self::default_build_slots(host, runner)
-                }
-            },
+            || Self::kache(host, runner).join(consts::BUILD_SLOTS_DIR),
             |root| root.join(&runner.cache_scope),
         )
     }
@@ -218,7 +212,7 @@ impl Container<'_> {
 
     /// Where the runners of one cache scope keep kache's host file and store.
     pub(super) fn kache(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        if Self::uses_scope_bind(host, runner) {
+        if Self::uses_scope_bind(runner) {
             Self::scope_bind_root(host, runner)
         } else {
             host.compiler_cache_root().join(&runner.cache_scope)
@@ -227,26 +221,26 @@ impl Container<'_> {
 
     /// Host tree mounted at the compiler-cache root for one cache scope.
     ///
-    /// Nest the tree under `scope` so a cache scope named `kache` or `builds`
-    /// cannot bind another cache-root child.
+    /// When both roots match, nest scopes under `scope` to avoid mounting
+    /// another cache-root child. Separate compiler roots keep existing stores.
     pub(super) fn scope_bind_root(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        host.cache_root
-            .join(Self::SCOPE_BIND_DIR)
-            .join(&runner.cache_scope)
+        let root = host.compiler_cache_root();
+        if root == host.cache_root {
+            root.join(Self::SCOPE_BIND_DIR).join(&runner.cache_scope)
+        } else {
+            root.join(&runner.cache_scope)
+        }
     }
 
-    /// Whether this runner uses one bind for its kache store and lane slots.
-    ///
-    /// `compiler_cache_root()` defaults to `cache_root/kache`. The unified bind
-    /// is opt-in: the installed profile must set `compiler_cache_root` to the
-    /// same path as `cache_root`, and the runner must keep default slots.
-    pub(super) fn uses_scope_bind(host: &LinuxHost, runner: &LinuxRunner) -> bool {
-        host.compiler_cache_root() == host.cache_root && runner.build_slots_root.is_none()
+    /// Default lane slots share the compiler store's bind. An explicit slot
+    /// volume keeps its separate mount.
+    pub(super) fn uses_scope_bind(runner: &LinuxRunner) -> bool {
+        runner.build_slots_root.is_none()
     }
 
-    /// Container slot path on the same bind as the compiler store when opted in.
-    pub(super) fn build_slots_mount(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        if Self::uses_scope_bind(host, runner) {
+    /// Container slot path on the same bind as the compiler store by default.
+    pub(super) fn build_slots_mount(runner: &LinuxRunner) -> PathBuf {
+        if Self::uses_scope_bind(runner) {
             Path::new(consts::KACHE_MOUNT).join(consts::BUILD_SLOTS_DIR)
         } else {
             PathBuf::from(consts::BUILD_SLOTS_MOUNT)
@@ -293,7 +287,7 @@ impl Container<'_> {
             format!(
                 "{}={}",
                 consts::BUILD_SLOTS_ENV,
-                Self::build_slots_mount(host, runner).display()
+                Self::build_slots_mount(runner).display()
             ),
             format!(
                 "{}={}",
@@ -462,34 +456,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn runner_slot_volume_changes_only_its_slot_mount() {
+    fn runner_slot_volume_keeps_other_runners_and_its_store_unchanged() {
         let mut host = host_fixture();
         let before: Vec<_> = host
             .runners
             .iter()
             .map(|runner| Container::mounts(&host, runner))
             .collect();
+        let store = Container::kache(&host, &host.runners[0]);
         host.runners[0].build_slots_root = Some("/lane-slots".into());
         host.validate().expect("canary profile");
         for (index, runner) in host.runners.iter().enumerate() {
-            let mut expected = Container::mounts(&host, runner);
-            for mount in &mut expected {
-                if index == 0 && mount.target == consts::BUILD_SLOTS_MOUNT {
-                    assert_eq!(mount.source, format!("/lane-slots/{}", runner.cache_scope));
-                    mount.source = Container::default_build_slots(&host, runner)
-                        .to_string_lossy()
-                        .into_owned();
-                }
+            if index == 0 {
+                assert_eq!(Container::kache(&host, runner), store);
+                assert_eq!(
+                    mounted_at(&host, runner, &told(&host, runner, consts::BUILD_SLOTS_ENV)),
+                    format!("/lane-slots/{}", runner.cache_scope)
+                );
+            } else {
+                assert!(Container::mounts(&host, runner) == before[index]);
             }
-            assert!(
-                expected == before[index],
-                "{} changes only its slot source",
-                runner.name
-            );
-            assert_eq!(
-                told(&host, runner, consts::BUILD_SLOTS_ENV),
-                Path::new(consts::BUILD_SLOTS_MOUNT)
-            );
         }
     }
 
@@ -556,19 +542,28 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("{} is not told {name}", runner.name))
     }
 
-    /// The host directory or volume a runner mounts at `destination`.
+    /// The host path a runner exposes at `destination`, including subdirectories.
     pub(crate) fn mounted_at(host: &LinuxHost, runner: &LinuxRunner, destination: &Path) -> String {
-        Container::mounts(host, runner)
+        let mount = Container::mounts(host, runner)
             .into_iter()
-            .find(|mount| Path::new(mount.target) == destination)
+            .filter(|mount| destination.starts_with(mount.target))
+            .max_by_key(|mount| mount.target.len())
             .unwrap_or_else(|| {
                 panic!(
                     "{} mounts nothing at {}",
                     runner.name,
                     destination.display()
                 )
-            })
-            .source
+            });
+        let relative = destination.strip_prefix(mount.target).unwrap();
+        if relative.as_os_str().is_empty() {
+            mount.source
+        } else {
+            Path::new(&mount.source)
+                .join(relative)
+                .to_string_lossy()
+                .into_owned()
+        }
     }
 
     /// Every container tells one build root, so every compilation of every

@@ -199,7 +199,7 @@ fn job_mounts(host: &LinuxHost, pins: &CiPins) -> Result<Vec<(String, String)>> 
             .filter(|mount| !mount.read_only)
             .map(|mount| mount.source)
             .collect();
-        if Container::uses_scope_bind(host, runner) {
+        if Container::uses_scope_bind(runner) {
             sources.extend(
                 [
                     Container::kache(host, runner),

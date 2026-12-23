@@ -141,24 +141,13 @@ pub(super) fn run(args: &SnapshotArgs) -> Result<()> {
     }
 }
 
-/// What a lane can use or publish after checking its target snapshot.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum TargetRestore {
-    /// Retained outputs have no matching snapshot identity.
-    Unmatched,
-    /// The snapshot is available and needs no publication.
-    Reused,
-    /// No snapshot exists for this fingerprint.
-    Publish(String),
-}
-
 pub(crate) fn restore_for_lane(
     key: &str,
     target: &Path,
     root: &Path,
     cargo_home: &Path,
     rc: &Path,
-) -> Result<TargetRestore> {
+) -> Result<Option<String>> {
     ensure!(
         !restore_in_progress(target)?,
         "incomplete target restore needs an acquired lane slot"
@@ -176,7 +165,7 @@ pub(crate) fn restore_for_lane(
                     }
                 }
                 info!(path = %target.display(), "retained target has no matching provenance; snapshot publication disabled");
-                return Ok(TargetRestore::Unmatched);
+                return Ok(None);
             }
             info!(path = %target.display(), "retained target matches snapshot identity");
             let published = Client::load(rc)?
@@ -189,12 +178,8 @@ pub(crate) fn restore_for_lane(
     Ok(snapshot_to_publish(fingerprint, restored))
 }
 
-fn snapshot_to_publish(fingerprint: String, restored: bool) -> TargetRestore {
-    if restored {
-        TargetRestore::Reused
-    } else {
-        TargetRestore::Publish(fingerprint)
-    }
+fn snapshot_to_publish(fingerprint: String, restored: bool) -> Option<String> {
+    (!restored).then_some(fingerprint)
 }
 
 pub(crate) fn publish_for_lane(
@@ -1262,13 +1247,10 @@ mod tests {
 
     #[test]
     fn a_restored_snapshot_is_not_published_again() {
-        assert_eq!(
-            snapshot_to_publish("hit".to_owned(), true),
-            TargetRestore::Reused
-        );
+        assert_eq!(snapshot_to_publish("hit".to_owned(), true), None);
         assert_eq!(
             snapshot_to_publish("miss".to_owned(), false),
-            TargetRestore::Publish("miss".to_owned())
+            Some("miss".to_owned())
         );
     }
 
@@ -1409,37 +1391,6 @@ mod tests {
         fs::write(target.join(consts::SOURCES_RECORD), "live claim").unwrap();
 
         assert!(require_target(&target, true).is_ok());
-    }
-
-    #[test]
-    fn an_unmatched_retained_target_is_not_reported_as_reused() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        fs::create_dir(root.join(".config")).unwrap();
-        fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
-        fs::write(root.join(".config/ci-pins.toml"), "llvm_version = '23'").unwrap();
-        let target = root.join("target");
-        fs::create_dir(&target).unwrap();
-        fs::write(target.join("artifact"), "retained output").unwrap();
-        fs::write(target.join(consts::SOURCES_RECORD), "live claim").unwrap();
-        fs::write(target.join(Snapshot::MARKER), "a".repeat(64)).unwrap();
-
-        let outcome = restore_for_lane(
-            "lint",
-            &target,
-            root,
-            &root.join("cargo"),
-            Path::new("no-snapshot-client"),
-        )
-        .unwrap();
-
-        assert_eq!(outcome, TargetRestore::Unmatched);
-        assert_eq!(fs::read(target.join("artifact")).unwrap(), b"retained output");
-        assert_eq!(
-            fs::read(target.join(consts::SOURCES_RECORD)).unwrap(),
-            b"live claim"
-        );
-        assert!(!target.join(Snapshot::MARKER).exists());
     }
 
     #[test]
@@ -2057,20 +2008,18 @@ exec '{tar}' "$@"
         fs::write(&partial, "unrelated partial build").unwrap();
         assert_eq!(
             restore_for_lane("lint", &target, &root, &home, &rc).unwrap(),
-            TargetRestore::Unmatched
+            None
         );
         fs::write(target.join(Snapshot::MARKER), "a".repeat(64)).unwrap();
         assert_eq!(
             restore_for_lane("lint", &target, &root, &home, &rc).unwrap(),
-            TargetRestore::Unmatched
+            None
         );
         assert!(!target.join(Snapshot::MARKER).exists());
         fs::remove_file(partial).unwrap();
-        let TargetRestore::Publish(fingerprint) =
-            restore_for_lane("lint", &target, &root, &home, &rc).unwrap()
-        else {
-            panic!("an empty store needs a publisher");
-        };
+        let fingerprint = restore_for_lane("lint", &target, &root, &home, &rc)
+            .unwrap()
+            .expect("an empty store needs a publisher");
         let output = target.join("debug/build/dependency/out/generated.rs");
         fs::create_dir_all(output.parent().unwrap()).unwrap();
         fs::write(&output, "pub const VALUE: u8 = 7;").unwrap();
@@ -2108,7 +2057,7 @@ exec '{tar}' "$@"
         fs::write(target.join(consts::SOURCES_RECORD), "current claim").unwrap();
         assert_eq!(
             restore_for_lane("lint", &target, &root, &home, &rc).unwrap(),
-            TargetRestore::Reused
+            None
         );
         assert_staged_in_scratch(&directory, &target, 2);
         assert!(!target.join(consts::IOS_BUILD_RETENTION_MARKER).exists());
@@ -2127,7 +2076,7 @@ exec '{tar}' "$@"
         fs::remove_dir_all(stored).unwrap();
         assert_eq!(
             restore_for_lane("lint", &target, &root, &home, &rc).unwrap(),
-            TargetRestore::Publish(fingerprint)
+            Some(fingerprint)
         );
 
         assert_eq!(

@@ -146,7 +146,7 @@ pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> 
     )?;
     let directory = Container::kache(host, runner);
     fs::create_dir_all(&directory).with_context(|| format!("creating {}", directory.display()))?;
-    if Container::uses_scope_bind(host, runner) {
+    if Container::uses_scope_bind(runner) {
         let slots = Container::build_slots(host, runner);
         fs::create_dir_all(&slots).with_context(|| format!("creating {}", slots.display()))?;
     }
