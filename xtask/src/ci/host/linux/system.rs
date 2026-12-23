@@ -9,12 +9,12 @@ use crate::{
     consts,
 };
 
-/// Prepare the machine a runner will live on: its caches, its network, and the
-/// packages that cannot live in an image.
+/// Prepare host caches, network and packages that cannot live in an image.
+///
+/// Reject writable archive seeds before creating or giving away directories.
+/// Keep an existing Docker network in place.
 pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     require_linux()?;
-    // Before the first directory is created or handed over: a seed a job could
-    // write is refused rather than repaired.
     super::archives::require_trusted_seed(host)?;
     require_devices(host)?;
     process.require_tools(&["docker"])?;
@@ -23,8 +23,6 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     std::fs::create_dir_all(&host.cache_root)
         .with_context(|| format!("creating {}", host.cache_root.display()))?;
 
-    // Docker refuses to create a network that exists, and refusing to continue
-    // over that would make every later run of this command fail.
     let existing = process.capture(
         "docker",
         &["network", "ls", "--format", "{{.Name}}"],
@@ -123,7 +121,8 @@ pub(super) fn require_devices(host: &LinuxHost) -> Result<()> {
     Ok(())
 }
 
-/// Install only packages required by the declared host resources.
+/// Install only missing host packages. Do not upgrade installed packages.
+/// A failed dpkg query means the package is missing.
 pub(super) fn install_tools(process: &Process, host: &LinuxHost) -> Result<()> {
     require_linux()?;
 
@@ -145,14 +144,9 @@ pub(super) fn install_tools(process: &Process, host: &LinuxHost) -> Result<()> {
         }
     }
 
-    // Only what is missing. Naming a package that is already installed invites
-    // apt to upgrade it, and upgrading the GPU stack underneath a machine that
-    // is serving other work is not this command's business.
     let missing: Vec<&str> = required_packages(host)
         .into_iter()
         .filter(|package| {
-            // A package dpkg cannot describe at all is missing just as surely
-            // as one it describes as not installed.
             process
                 .capture(
                     "dpkg-query",
@@ -225,12 +219,8 @@ pub(super) fn require_linux() -> Result<()> {
     Ok(())
 }
 
-/// Hand a cache mount to the user the job runs as.
-///
-/// Docker copies ownership into a fresh named volume only when the image has
-/// that directory. Missing mount points start root-owned, blocking non-root
-/// jobs from writing caches. Existing volumes worked only by coincidence.
-/// This sets ownership intentionally for every cache mount on bootstrap.
+/// Give the cache directory to the image's job user.
+/// Run the ownership command as root because job images start unprivileged.
 fn give_to_the_job(process: &Process, volume: &str, image: &str) -> Result<()> {
     let mount_type = Container::mount_type(volume);
     let mount = format!("type={mount_type},source={volume},target=/volume");
@@ -240,8 +230,6 @@ fn give_to_the_job(process: &Process, volume: &str, image: &str) -> Result<()> {
         &[
             "run",
             "--rm",
-            // As root, because the point is to give the directory away, and the
-            // image starts as the user being given it.
             "--user",
             "0:0",
             "--mount",

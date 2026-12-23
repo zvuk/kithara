@@ -16,29 +16,17 @@ use crate::{
     consts,
 };
 
-/// Reclaim what this project left behind, and nothing else.
+/// Reclaim only owned project leftovers.
 ///
-/// The host is shared, so a blanket `docker system prune` would remove other
-/// stacks' images and volumes. Live caches stay under a budget: per-runner
-/// build roots are trimmed, `kithara-ci-fixtures` is kept, and Cargo home is
-/// untouched. Declared unattached volumes stay live; undeclared leftovers are
-/// reclaimed.
-///
-/// The caller names what to keep because pins move with the repo. Reading pins
-/// from a timer could mark the running fleet's image as superseded.
+/// Keep fleet images named by the caller; an empty keep list is rejected.
+/// Keep Cargo home, fixture volumes and declared volumes. Do not prune
+/// unrelated Docker data. Hold the build budget first, then process each
+/// other store independently. Report failures without skipping later stores.
 pub(super) fn run(process: &Process, host: &LinuxHost, keep: &[String]) -> Result<()> {
-    // Every project image would be superseded by an empty list, and this is
-    // the one caller whose mistakes are unattended.
     let image = keep
         .first()
         .context("cleanup was given no image to keep; reinstall the services to name them")?;
 
-    // Each step reclaims a store of its own, and the build-cache budget is the
-    // one a job's room depends on, so it goes first. Chained, a compiler store
-    // kache could not collect left every build cache over its budget for as
-    // long as the store stayed broken. A step that fails leaves only its own
-    // store to the next tick, and its failure is still this tick's result, so
-    // the unit reports it.
     every_step([
         (
             "hold the build caches to their budget",
@@ -521,10 +509,8 @@ fn hold_build_caches(host: &LinuxHost) -> Result<()> {
     Ok(())
 }
 
-// Automatic GC protects recent imports for six hours above the size limit.
-// The installed image's CLI applies the host budget without that retention.
-// Each store is collected on its own, so a store kache cannot collect leaves
-// the others to theirs.
+/// Collect idle compiler stores independently with the pinned image's CLI.
+/// A store that fails does not stop collection of the other stores.
 fn reclaim_compiler_stores(process: &Process, host: &LinuxHost, image: &str) -> Result<()> {
     every_step(compiler_stores(host)?.into_iter().map(|store| {
         let outcome = store_has_live_kache(process, &store).and_then(|live| {
@@ -703,6 +689,7 @@ fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
                 Container::build_root(host, runner),
                 Container::build_slots(host, runner),
                 Container::default_build_slots(host, runner),
+                Container::legacy_build_slots(host, runner),
             ]
         })
         .collect::<BTreeSet<_>>()
@@ -738,6 +725,13 @@ mod tests {
         assert!(before.iter().all(|root| after.contains(root)));
         assert_eq!(after.len(), before.len() + 1);
         assert!(after.contains(&Container::build_slots(&host, &host.runners[3])));
+        assert!(after.contains(&Container::default_build_slots(&host, &host.runners[3])));
+        assert!(after.contains(&Container::legacy_build_slots(&host, &host.runners[3])));
+        for runner in &host.runners {
+            let scope = Container::kache(&host, runner);
+            assert!(!after.contains(&scope));
+            assert!(!after.contains(&scope.join(consts::KACHE_STORE)));
+        }
     }
 
     fn keep(images: &[&str]) -> Vec<String> {
@@ -874,6 +868,7 @@ mod tests {
 
     /// Job room depends on the build-cache budget. A kache store that cannot be
     /// collected must not leave builds unheld, and the tick still reports it.
+    /// A removed eviction leftover shows that the build-budget pass ran.
     #[cfg(unix)]
     #[test]
     fn a_compiler_store_that_fails_to_collect_leaves_the_builds_held_to_their_budget() {
@@ -888,8 +883,6 @@ mod tests {
             fs::write(store.join("index.db"), []).unwrap();
         }
         fs::create_dir_all(host.cache_root.join(consts::PREVIOUS_LANES)).unwrap();
-        // Only a budget pass removes an eviction's leftover, so its absence is
-        // what says the pass ran.
         let leftover = Container::build_root(&host, &host.runners[0])
             .join(format!("{}lane", consts::EVICTING_PREFIX));
         fs::create_dir_all(&leftover).unwrap();
@@ -1075,15 +1068,27 @@ mod tests {
     fn the_budget_covers_every_directory_a_job_builds_in() {
         use std::collections::BTreeSet;
 
-        use super::super::container::tests::told;
+        use super::super::container::tests::{mounted_at, told};
         use crate::ci::previous_layout::previous_layout;
 
         let mut host = crate::ci::host::linux::profile::tests::host_fixture();
         let cache = tempfile::tempdir().expect("a cache root");
         host.cache_root = cache.path().to_path_buf();
+        host.runners[3].build_slots_root = Some(cache.path().join("trial-slots"));
         let layout = previous_layout().linux;
         let mut expected = BTreeSet::new();
         for runner in &host.runners {
+            let slots = told(&host, runner, consts::BUILD_SLOTS_ENV);
+            expected.insert(PathBuf::from(mounted_at(&host, runner, &slots)));
+            let mut defaults = runner.clone();
+            defaults.build_slots_root = None;
+            let old_default = told(&host, &defaults, consts::BUILD_SLOTS_ENV);
+            expected.insert(PathBuf::from(mounted_at(&host, &defaults, &old_default)));
+            expected.insert(
+                host.cache_root
+                    .join(consts::BUILD_SLOTS_DIR)
+                    .join(&runner.cache_scope),
+            );
             let home = told(&host, runner, "CARGO_HOME");
             let checkouts = told(&host, runner, "SCCACHE_BASEDIRS");
             for mount in Container::mounts(&host, runner) {

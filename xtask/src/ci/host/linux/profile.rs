@@ -213,6 +213,10 @@ impl LinuxHost {
         load_config(path, "Linux CI profile", Self::validate)
     }
 
+    /// Check host paths, budgets and runner trust bindings.
+    ///
+    /// Reject zero cleanup deadlines because systemd treats zero as no timeout.
+    /// Reject zero free-space budgets so full disks cannot admit work.
     pub(crate) fn validate(&self) -> Result<()> {
         if self.build_cache_size.trim().is_empty() {
             bail!("Linux CI profile build_cache_size must not be empty");
@@ -223,7 +227,6 @@ impl LinuxHost {
                 "Linux CI profile compiler_cache_size must be a positive whole number followed by G"
             );
         }
-        // systemd reads a start timeout of zero as none at all.
         if self.cleanup_deadline_seconds == 0 {
             bail!("Linux CI profile cleanup_deadline_seconds must be positive");
         }
@@ -251,7 +254,6 @@ impl LinuxHost {
         {
             bail!("private CI egress must name private IPv4 addresses and nonzero TCP ports");
         }
-        // A job needing no room would be admitted onto a full volume.
         if self.free_bytes_for_a_job == 0 {
             bail!("Linux CI profile free_bytes_for_a_job must be positive");
         }
@@ -415,6 +417,7 @@ impl RepositoryCredential {
 }
 
 impl WindowsGuest {
+    /// Check Windows 11 minimum resources and guest registration settings.
     fn validate(&self) -> Result<()> {
         if !self.sccache_s3_env_file.is_absolute() {
             bail!("the Windows guest must name its S3 cache environment by absolute path");
@@ -422,8 +425,6 @@ impl WindowsGuest {
         if !is_simple_token(&self.name) {
             bail!("Linux CI profile's Windows guest name is unusable");
         }
-        // Windows 11 refuses to install below these, and a guest that installs
-        // but cannot compile is worse than one that never started.
         if self.vcpus < 2 || self.memory_mib < 4096 || self.disk_gib < 64 {
             bail!("the Windows guest needs at least 2 vCPUs, 4 GiB, and 64 GiB");
         }
