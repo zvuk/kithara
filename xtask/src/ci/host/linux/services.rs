@@ -42,11 +42,7 @@ pub(super) fn install(
     let cpusets = cpu::assignments(host, cores)?;
     let deployment = deployment::stage(host, pins, Path::new(executable))?;
     let mut keep = installed_images(host, pins)?;
-    install_slice()?;
-    if host.gitlab.is_some() {
-        super::firewall::apply(process, host)?;
-        keep.extend(gitlab::install(process, host, pins, &cpusets)?);
-    }
+    keep.extend(prepare_fleet(process, host, pins, &cpusets)?);
 
     for (runner, cpuset) in host.runners.iter().zip(&cpusets) {
         if !matches!(runner.target, RunnerTarget::Github { .. }) {
@@ -98,6 +94,22 @@ pub(super) fn install(
         )?;
     }
     Ok(())
+}
+
+/// Install the shared fleet budget before native admission can reload systemd.
+pub(super) fn prepare_fleet(
+    process: &Process,
+    host: &LinuxHost,
+    pins: &CiPins,
+    cpusets: &[String],
+) -> Result<Vec<String>> {
+    install_slice(process)?;
+    if host.gitlab.is_some() {
+        super::firewall::apply(process, host)?;
+        gitlab::install(process, host, pins, cpusets)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 fn activate_github_runners(
@@ -455,11 +467,10 @@ fn slice(meminfo: &str) -> Result<String> {
 /// Writes the fleet's memory budget, which every runner container is started
 /// under whichever way the fleet is brought up. systemd reads it on its next
 /// reload.
-pub(super) fn install_slice() -> Result<()> {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").context("reading /proc/meminfo")?;
+pub(super) fn install_slice(process: &Process) -> Result<()> {
+    let meminfo = process.capture("cat", &["/proc/meminfo"], "read fleet memory budget")?;
     let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(consts::SERVICE_SLICE);
-    std::fs::write(&path, slice(&meminfo)?)
-        .with_context(|| format!("writing {}", path.display()))?;
+    super::system::install_configuration(process, &path, &slice(&meminfo)?)?;
     info!(
         unit = consts::SERVICE_SLICE,
         "fleet memory budget installed"
@@ -467,8 +478,11 @@ pub(super) fn install_slice() -> Result<()> {
     Ok(())
 }
 
-fn worker_slice() -> String {
-    format!("[Slice]\nTasksMax={}\n", Container::PIDS_LIMIT)
+fn worker_slice(memory_bytes: u64) -> String {
+    format!(
+        "[Slice]\nTasksMax={}\nMemoryMax={memory_bytes}\nMemorySwapMax=0\n",
+        Container::PIDS_LIMIT
+    )
 }
 
 pub(super) fn install_worker_slices(process: &Process, host: &LinuxHost) -> Result<()> {
@@ -479,7 +493,11 @@ pub(super) fn install_worker_slices(process: &Process, host: &LinuxHost) -> Resu
     {
         let path =
             PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(Container::cgroup_parent(runner));
-        super::system::install_configuration(process, &path, &worker_slice())?;
+        super::system::install_configuration(
+            process,
+            &path,
+            &worker_slice(runner.memory_bytes()?),
+        )?;
     }
     Ok(())
 }
@@ -755,7 +773,10 @@ mod tests {
             assert!(parent.starts_with("kithara-ci-"));
             assert_eq!(parent.matches('-').count(), 2);
         }
-        assert_eq!(worker_slice(), "[Slice]\nTasksMax=8192\n");
+        assert_eq!(
+            worker_slice(19_327_352_832),
+            "[Slice]\nTasksMax=8192\nMemoryMax=19327352832\nMemorySwapMax=0\n"
+        );
     }
 
     use crate::{

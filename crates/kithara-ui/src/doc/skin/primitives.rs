@@ -1,8 +1,11 @@
 use kithara_ui_shaping::{Elision, FontFamily, FontWeight, TextStyle};
 use serde::{Deserialize, Serialize};
 
-use super::palette::ColorRole;
-use crate::module::WindowControlsStyle;
+use super::{
+    palette::ColorRole,
+    tones::{bad_metric, check_non_negative},
+};
+use crate::{error::UiDocError, ids::SourceUri, module::WindowControlsStyle};
 
 /// One of the two looks a control switches between: what it paints under
 /// itself, and what it draws on top. A face naming no fill paints none, and
@@ -135,16 +138,45 @@ impl LayoutSkin {
     }
 }
 
-/// The indicator a viewport draws over its own right edge. `min_length` keeps
-/// a window over very long content from showing a thumb too short to see.
+/// The indicator a viewport draws. A plain viewport draws one thumb over its
+/// right edge, which the lengths here measure. `rack` measures the rails of a
+/// rack. `min_length` keeps a window over very long content from showing a
+/// thumb too short to see.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ScrollSkin {
+    pub style: ScrollStyle,
     pub thumb: ColorRole,
+    pub rack: RackSkin,
     pub inset: f32,
     pub min_length: f32,
     pub width: f32,
+}
+
+/// The rails of a rack: a lane over each side edge with a column of ticks in
+/// its middle. `thumb` colours the ticks that show the position.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RackSkin {
+    pub thumb: ColorRole,
+    pub tick: ColorRole,
+    pub lane: f32,
+    pub min_length: f32,
+    pub tick_height: f32,
+    pub tick_step: f32,
+    pub tick_width: f32,
+}
+
+/// How a viewport shows its position.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum ScrollStyle {
+    /// One thumb over the right edge that fades when the window is idle.
+    Plain,
+    /// A tick rail over each side edge, always in view.
+    Rack,
 }
 
 /// What a skin can restate of [`ScrollSkin`].
@@ -154,6 +186,8 @@ pub struct ScrollSkin {
 pub struct ScrollPatch {
     pub inset: Option<f32>,
     pub min_length: Option<f32>,
+    pub rack: Option<RackSkin>,
+    pub style: Option<ScrollStyle>,
     pub thumb: Option<ColorRole>,
     pub width: Option<f32>,
 }
@@ -161,10 +195,37 @@ pub struct ScrollPatch {
 impl ScrollSkin {
     /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: ScrollPatch) {
+        super::patch::patch_field(&mut self.style, patch.style);
         super::patch::patch_field(&mut self.thumb, patch.thumb);
+        super::patch::patch_field(&mut self.rack, patch.rack);
         super::patch::patch_field(&mut self.inset, patch.inset);
         super::patch::patch_field(&mut self.min_length, patch.min_length);
         super::patch::patch_field(&mut self.width, patch.width);
+    }
+
+    /// Refuses geometry that no viewport can draw.
+    pub(crate) fn validate(&self, origin: &SourceUri) -> Result<(), UiDocError> {
+        for (field, length) in [
+            ("scroll.inset", self.inset),
+            ("scroll.min_length", self.min_length),
+            ("scroll.rack.lane", self.rack.lane),
+            ("scroll.rack.min_length", self.rack.min_length),
+            ("scroll.rack.tick_height", self.rack.tick_height),
+            ("scroll.rack.tick_width", self.rack.tick_width),
+            ("scroll.width", self.width),
+        ] {
+            check_non_negative(field, length, origin)?;
+        }
+        let step = self.rack.tick_step;
+        if step.is_finite() && step > 0.0 {
+            return Ok(());
+        }
+        Err(bad_metric(
+            "scroll.rack.tick_step",
+            step,
+            "expected finite value > 0.0",
+            origin,
+        ))
     }
 }
 

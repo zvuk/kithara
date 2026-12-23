@@ -863,8 +863,8 @@ pub(crate) fn retain_ios_build(target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A successful consumer releases its published build to normal reclamation.
-/// Failed or cancelled consumers leave it retained until expiry or emergency reclaim.
+/// A consumer releases the marker after taking both leases, or on success.
+/// Unclaimed builds stay retained until the queue deadline expires.
 pub(crate) fn release_ios_build(target: &Path) -> Result<()> {
     let slot = fs::canonicalize(target)
         .with_context(|| format!("resolve consumed iOS build {}", target.display()))?;
@@ -1542,7 +1542,7 @@ mod tests {
         fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
         fs::create_dir_all(slot.join("ios-measured")).unwrap();
         fs::write(slot.join("ios-measured/rust.tar.zst"), b"Rust tests").unwrap();
-        fs::write(slot.join(".kithara-ios-build-retained"), b"").unwrap();
+        publish_ios_build(&slot, SystemTime::now() - Duration::from_secs(3 * 60 * 60));
         let idle = build_dir(root.path(), "unrelated-0", 4096);
 
         let accounting = enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
@@ -1581,7 +1581,9 @@ mod tests {
         fs::create_dir_all(&derived).unwrap();
         fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
         let marker = File::create(slot.join(".kithara-ios-build-retained")).unwrap();
-        marker.set_modified(UNIX_EPOCH).unwrap();
+        marker
+            .set_modified(SystemTime::now() - consts::IOS_BUILD_RETENTION - Duration::from_secs(1))
+            .unwrap();
 
         enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
 
@@ -1596,7 +1598,7 @@ mod tests {
         let derived = apple_derived_data_beside(&slot).unwrap();
         fs::create_dir_all(&derived).unwrap();
         fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
-        retain_ios_build(&slot).unwrap();
+        publish_ios_build(&slot, SystemTime::now() - Duration::from_secs(3 * 60 * 60));
         enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
         assert!(slot.exists(), "unconsumed builds must survive reclamation");
         assert!(derived.exists());
@@ -1829,8 +1831,8 @@ mod tests {
     }
 
     #[test]
-    fn ios_retention_expires_at_two_hours_by_marker_mtime() {
-        let window = Duration::from_secs(2 * 60 * 60);
+    fn ios_retention_expires_at_the_queue_deadline_by_marker_mtime() {
+        let window = Duration::from_secs(24 * 60 * 60);
         assert_eq!(consts::IOS_BUILD_RETENTION, window);
         let root = tempfile::tempdir().unwrap();
         let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
@@ -1843,13 +1845,16 @@ mod tests {
         enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
         assert!(
             slot.join("debug/artifact").is_file(),
-            "a marker inside two hours keeps the published build"
+            "a marker inside the queue deadline keeps the published build"
         );
         assert!(derived.join("suite.xctestrun").is_file());
 
         publish_ios_build(&slot, now - window - Duration::from_secs(120));
         enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
-        assert!(!slot.exists(), "a marker past two hours is reclaimable");
+        assert!(
+            !slot.exists(),
+            "a marker past the queue deadline is reclaimable"
+        );
         assert!(!derived.exists());
     }
 

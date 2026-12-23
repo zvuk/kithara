@@ -20,11 +20,6 @@ use serde_json::Value;
 
 use super::shared::{HangDump, NoContext};
 
-const _: () = assert!(
-    consts::MAX_BOUNDED_INPUT_BYTES * consts::MAX_JSON_EXPANSION + consts::ENVELOPE_OVERHEAD_BYTES
-        < consts::MAX_ENVELOPE_BYTES
-);
-
 static NEXT_DUMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Sanitize and bound a label for use in a dump filename.
@@ -92,6 +87,10 @@ mod consts {
         + 2 * MAX_FLIGHT_CHANNEL_BYTES
         + MAX_THREADS_BYTES
         + MAX_HOST_BYTES;
+
+    const _: () = assert!(
+        MAX_BOUNDED_INPUT_BYTES * MAX_JSON_EXPANSION + ENVELOPE_OVERHEAD_BYTES < MAX_ENVELOPE_BYTES
+    );
 }
 
 #[derive(Debug, Serialize)]
@@ -112,10 +111,10 @@ struct NextestContext {
 
 impl NextestContext {
     fn capture() -> Self {
-        Self::from_lookup(|key| env::var(key).ok())
+        Self::capture_with(|key| env::var(key).ok())
     }
 
-    fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Self {
+    fn capture_with(mut lookup: impl FnMut(&str) -> Option<String>) -> Self {
         let mut read = |key| {
             lookup(key)
                 .filter(|value| !value.is_empty())
@@ -310,7 +309,7 @@ impl PreKillGuard {
                 let diagnostic = format!(
                     "test `{test_name}` still running after {timeout:?}; outer termination is imminent"
                 );
-                record_test_hang("pre-kill", &diagnostic);
+                let _ = record_test_hang("pre-kill", &diagnostic);
             }
         });
 
@@ -432,13 +431,33 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, dir: Option<&Path>, 
 }
 
 /// Record try-correlated hang evidence for `#[kithara::test]` expansions.
+/// Wait up to 100 ms for capture. Hard-timeout callers start capture before
+/// abort and hand off without waiting.
+/// Return a static note if the worker limit or a spawn error prevents capture.
+/// Keep panic suppression on the caller when capture cannot start.
+/// The following panic must not create another synchronous dump.
 #[doc(hidden)]
-pub fn record_test_hang(label: &str, diagnostic: &str) {
-    write_dump(label, &NoContext, None, diagnostic);
-    // The timeout expansions panic right after this call on the same thread;
-    // that panic is already documented by the dump above. (The pre-kill timer
-    // thread never panics, so its stray flag is inert.)
+#[must_use]
+pub fn record_test_hang(label: &str, diagnostic: &str) -> Option<&'static str> {
+    let budget = diagnostic_budget(label);
+    let label = bounded_excerpt(label, consts::MAX_LABEL_BYTES);
+    let diagnostic = bounded_excerpt(diagnostic, consts::MAX_DIAGNOSTIC_BYTES);
+    let skipped = crate::hang::diagnostic::collect(budget, move || {
+        if label == "hard-timeout" {
+            crate::hang::diagnostic::write_hard_timeout(&diagnostic);
+        }
+        write_dump(&label, &NoContext, None, &diagnostic);
+    });
     super::panic_dump::suppress_next_panic_dump();
+    skipped
+}
+
+fn diagnostic_budget(label: &str) -> Duration {
+    if label == "hard-timeout" {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(100)
+    }
 }
 
 #[must_use]
@@ -458,7 +477,151 @@ pub(crate) fn parse_timeout_secs(value: &str) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::host, *};
+    use kithara_platform::time::WallInstant;
+
+    use super::*;
+    use crate::hang::{TestLifecycle, TestPhase, real::host};
+
+    #[test]
+    fn diagnostic_capture_workers_are_capped() {
+        use crate::hang::diagnostic::{CapturePool, consts};
+        static POOL: CapturePool = CapturePool::new();
+        let mut releases = Vec::new();
+        let (started, running) = mpsc::channel();
+        let (finished, completed) = mpsc::channel();
+        for _ in 0..consts::MAX_CAPTURE_WORKERS {
+            let (release, blocked) = mpsc::channel();
+            releases.push(release);
+            let started = started.clone();
+            let finished = finished.clone();
+            assert_eq!(
+                POOL.collect(Duration::ZERO, move || {
+                    started.send(()).expect("worker started");
+                    blocked.recv().expect("release worker");
+                    finished.send(()).expect("worker finished");
+                }),
+                None
+            );
+        }
+        for _ in 0..consts::MAX_CAPTURE_WORKERS {
+            running
+                .recv_timeout(Duration::from_secs(2))
+                .expect("capture is blocked");
+        }
+        let (extra, unexpected) = mpsc::channel();
+        let note = POOL.collect(Duration::ZERO, move || {
+            let _ = extra.send(());
+        });
+        for release in releases {
+            release.send(()).expect("release capture");
+        }
+        for _ in 0..consts::MAX_CAPTURE_WORKERS {
+            completed
+                .recv_timeout(Duration::from_secs(2))
+                .expect("released capture finishes");
+        }
+        assert_eq!(note, Some(consts::CAPACITY_NOTE));
+        assert_eq!(unexpected.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn hard_timeout_attribution_follows_the_wrapper_phase() {
+        let lifecycle = TestLifecycle::new();
+        let observer = lifecycle.observer();
+        assert_eq!(observer.phase(), TestPhase::Setup);
+        for (phase, operation) in [
+            (TestPhase::Body, "test body or unwind still running"),
+            (
+                TestPhase::Diagnostics,
+                "timeout reporting or unwind in progress",
+            ),
+            (TestPhase::Shutdown, "runtime shutdown blocked"),
+            (TestPhase::Teardown, "test teardown still running"),
+        ] {
+            lifecycle.enter(phase);
+            assert_eq!(observer.phase(), phase);
+            assert_eq!(observer.phase().blocked_operation(), Some(operation));
+        }
+        drop(lifecycle);
+        let complete = std::thread::spawn(move || observer.phase())
+            .join()
+            .expect("watchdog phase reader");
+        assert_eq!(complete, TestPhase::Complete);
+        assert_eq!(complete.blocked_operation(), None);
+    }
+
+    #[test]
+    fn timeout_diagnostic_does_not_wait_for_blocked_capture() {
+        assert_blocked_capture_returns(Duration::ZERO);
+    }
+
+    #[test]
+    fn wall_timeout_diagnostic_releases_shutdown_while_capture_is_blocked() {
+        assert_blocked_capture_returns(diagnostic_budget("wall-timeout"));
+    }
+
+    /// Block capture beyond shutdown grace and a four second diagnostic wait.
+    fn assert_blocked_capture_returns(budget: Duration) {
+        use crate::hang::diagnostic::CapturePool;
+        static POOL: CapturePool = CapturePool::new();
+        let (release, blocked) = mpsc::channel();
+        let (finished, captured) = mpsc::channel();
+        let (returned, result) = mpsc::channel();
+        let (started, running) = mpsc::channel();
+        let began = WallInstant::now();
+        let caller = std::thread::spawn(move || {
+            assert_eq!(
+                POOL.collect(budget, move || {
+                    started.send(WallInstant::now()).expect("capture started");
+                    blocked.recv().expect("release capture");
+                    finished.send(()).expect("report capture completion");
+                }),
+                None
+            );
+            returned.send(()).expect("report caller return");
+        });
+        let outcome = result.recv_timeout(Duration::from_secs(2));
+        let returned_after = began.elapsed();
+        let started = running
+            .recv_timeout(Duration::from_secs(2))
+            .expect("capture worker starts");
+        let held =
+            captured.recv_timeout(Duration::from_millis(4100).saturating_sub(started.elapsed()));
+        release.send(()).expect("release blocked capture");
+        caller.join().expect("diagnostic caller");
+        captured
+            .recv_timeout(Duration::from_secs(5))
+            .expect("best effort capture finishes");
+        assert!(
+            outcome.is_ok(),
+            "capture consumed the caller's shutdown window: {returned_after:?}"
+        );
+        assert!(returned_after < Duration::from_secs(2));
+        assert_eq!(held, Err(RecvTimeoutError::Timeout));
+    }
+
+    #[test]
+    fn hard_timeout_diagnostic_cannot_extend_the_abort_deadline() {
+        assert_eq!(diagnostic_budget("hard-timeout"), Duration::ZERO);
+        assert_eq!(
+            diagnostic_budget("wall-timeout"),
+            Duration::from_millis(100)
+        );
+    }
+
+    #[test]
+    fn timeout_diagnostic_waits_for_capture_that_finishes_within_budget() {
+        use crate::hang::diagnostic::CapturePool;
+        static POOL: CapturePool = CapturePool::new();
+        let (captured, result) = mpsc::channel();
+        assert_eq!(
+            POOL.collect(Duration::from_secs(2), move || {
+                captured.send(()).expect("report captured diagnostic");
+            }),
+            None
+        );
+        assert_eq!(result.try_recv(), Ok(()));
+    }
 
     #[test]
     fn dump_publication_does_not_wait_for_media_flush() {
@@ -477,7 +640,7 @@ mod tests {
 
     #[test]
     fn nextest_context_captures_attempt_correlation() {
-        let nextest = NextestContext::from_lookup(|key| match key {
+        let nextest = NextestContext::capture_with(|key| match key {
             consts::NEXTEST_RUN_ID => Some("run-id".to_owned()),
             consts::NEXTEST_BINARY_ID => Some("binary".to_owned()),
             consts::NEXTEST_ATTEMPT_ID => Some("run-id:binary@stress-7$module::test#2".to_owned()),
@@ -504,7 +667,7 @@ mod tests {
 
     #[test]
     fn nextest_context_is_null_without_nextest_environment() {
-        let value = serde_json::to_value(NextestContext::from_lookup(|_| None))
+        let value = serde_json::to_value(NextestContext::capture_with(|_| None))
             .expect("serialize absent nextest context");
 
         assert!(
@@ -520,8 +683,9 @@ mod tests {
             "run-head{}run-tail",
             "x".repeat(consts::MAX_NEXTEST_FIELD_BYTES)
         );
-        let nextest =
-            NextestContext::from_lookup(|key| (key == consts::NEXTEST_RUN_ID).then(|| raw.clone()));
+        let nextest = NextestContext::capture_with(|key| {
+            (key == consts::NEXTEST_RUN_ID).then(|| raw.clone())
+        });
         let run_id = nextest.run_id.expect("captured run id");
 
         assert!(run_id.len() <= consts::MAX_NEXTEST_FIELD_BYTES);
@@ -616,7 +780,7 @@ mod tests {
             flash: Some("[flash hang dump] still running".to_owned()),
             timestamp_ms: 1,
             pid: 2,
-            nextest: NextestContext::from_lookup(|_| None),
+            nextest: NextestContext::capture_with(|_| None),
             context: Value::Null,
             flight_events: vec!["DEBUG kithara_test: marker".to_owned()],
             flight_probes: Vec::new(),
@@ -653,7 +817,7 @@ mod tests {
     #[test]
     fn bounded_fields_keep_worst_case_json_below_consumer_limit() {
         let hostile_nextest = "\0".repeat(consts::MAX_NEXTEST_FIELD_BYTES + 1);
-        let nextest = NextestContext::from_lookup(|_| Some(hostile_nextest.clone()));
+        let nextest = NextestContext::capture_with(|_| Some(hostile_nextest.clone()));
         let label = bounded_excerpt(
             &"\0".repeat(consts::MAX_LABEL_BYTES + 1),
             consts::MAX_LABEL_BYTES,
@@ -708,7 +872,7 @@ mod tests {
             flash: Some("x".repeat(consts::MAX_ENVELOPE_BYTES)),
             timestamp_ms: 1,
             pid: 2,
-            nextest: NextestContext::from_lookup(|key| {
+            nextest: NextestContext::capture_with(|key| {
                 (key == consts::NEXTEST_ATTEMPT_ID).then(|| attempt_id.to_owned())
             }),
             context: Value::Null,

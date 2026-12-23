@@ -5,7 +5,7 @@ use kithara_ui::{
     error::UiDocError,
     ids::{DocId, SourceUri},
     render::Skin,
-    skin::{FontFamily, parse_skin},
+    skin::{FontFamily, parse_skin, parse_skin_over},
     source::SourceResolver,
 };
 
@@ -179,5 +179,79 @@ fn malformed_skin_hex_has_typed_error() {
         error,
         UiDocError::BadColor { origin, value }
             if origin == self::origin() && value == "#12xx1f"
+    ));
+}
+
+/// Rail geometry that cannot be drawn is refused by name, in the skin and in
+/// an override alike, rather than replaced by a default.
+#[kithara::test]
+#[case::zero_step("tick_step: 0.0", "scroll.rack.tick_step")]
+#[case::endless_tick("tick_width: inf", "scroll.rack.tick_width")]
+#[case::negative_height("tick_height: -1.0", "scroll.rack.tick_height")]
+#[case::negative_lane("lane: -7.0", "scroll.rack.lane")]
+#[case::negative_length("min_length: -8.0", "scroll.rack.min_length")]
+fn rack_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] field: &str) {
+    let (name, _) = line.split_once(':').expect("a case names its field");
+    let rest = [
+        "lane: 7.0",
+        "min_length: 18.0",
+        "tick_height: 4.0",
+        "tick_step: 7.0",
+        "tick_width: 2.0",
+    ]
+    .into_iter()
+    .filter(|kept| !kept.starts_with(name))
+    .collect::<Vec<_>>()
+    .join(", ");
+    refuse_scroll(
+        &format!("rack: (thumb: Line, tick: LineInner, {rest}, {line})"),
+        field,
+    );
+}
+
+/// A plain bar has the same rule.
+#[kithara::test]
+#[case::unknown_width("width: NaN", "scroll.width")]
+#[case::negative_inset("inset: -1.0", "scroll.inset")]
+#[case::negative_length("min_length: -8.0", "scroll.min_length")]
+fn bar_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] field: &str) {
+    refuse_scroll(line, field);
+}
+
+/// The skin and an override both refuse this line of a scroll section.
+fn refuse_scroll(line: &str, field: &str) {
+    for text in [
+        format!(r#"(schema: "kithara.skin", version: 1, id: "bad", scroll: ({line}))"#),
+        format!(
+            r#"(schema: "kithara.skin", version: 1, id: "bad",
+                overrides: {{"demo/fx": (scroll: ({line}))}})"#
+        ),
+    ] {
+        let Err(error) = parse_skin_over(builtin::skin_doc(), &text, &origin()) else {
+            panic!("{line} must be refused");
+        };
+
+        assert!(
+            matches!(error, UiDocError::BadSkinMetric { field: named, .. } if named == field),
+            "`{line}` must be refused as {field}: {error}"
+        );
+    }
+}
+
+/// Resolution refuses the geometry of a document built in code as well.
+#[kithara::test]
+fn resolution_refuses_rack_geometry_built_in_code() {
+    let mut document = builtin::skin_doc().clone();
+    document.scroll.rack.tick_step = 0.0;
+    let resolved = Skin::resolve(
+        document,
+        builtin::text_doc(),
+        &origin(),
+        &builtin::resolver(),
+    );
+
+    assert!(matches!(
+        resolved,
+        Err(UiDocError::BadSkinMetric { field, .. }) if field == "scroll.rack.tick_step"
     ));
 }

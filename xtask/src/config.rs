@@ -346,6 +346,20 @@ impl CiLaneStep {
         }
     }
 
+    /// The test request that executes tests, excluding compile-only steps.
+    pub(crate) fn suite_execution_request<'a>(
+        &self,
+        lane: &CiLaneConfig,
+        args: &'a [String],
+    ) -> Option<&'a [String]> {
+        self.suite_request(lane, args).filter(|request| {
+            !request
+                .iter()
+                .take_while(|arg| arg.as_str() != "--")
+                .any(|arg| arg == "--no-run")
+        })
+    }
+
     pub(crate) fn miri_request<'a>(
         &self,
         lane: &CiLaneConfig,

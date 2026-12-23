@@ -275,6 +275,13 @@ pub(crate) const GRACE: Duration = Duration::from_secs(10);
 pub(crate) const STATUS_CONTEXT: &str = "kithara/gitlab-verification";
 pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 
+/// Clock lanes that a Ready pull request can narrow.
+pub(crate) const READY_CLOCK_LANES: &[&str] =
+    &["linux-test-real-clock", "linux-test-simulated-clock"];
+
+/// Shared type owners whose change reaches every product suite.
+pub(crate) const SHARED_OWNERS: &[&str] = &["kithara-stream", "kithara-signal"];
+
 /// Files outside every workspace member that every member builds with. A
 /// change to one reaches every member, whichever side of a merge made it.
 pub(crate) const WORKSPACE_INPUTS: &[&str] = &["Cargo.toml", "Cargo.lock", ".cargo/"];
@@ -596,6 +603,14 @@ pub(crate) const API_VERSION: &str = "X-GitHub-Api-Version";
 /// machine's, so it is written beside the code that mounts into that image.
 pub(crate) const JOB_USER: u32 = 1000;
 
+pub(crate) const LINUX_WRITEBACK_PATH: &str = "/etc/sysctl.d/92-kithara-ci-writeback.conf";
+pub(crate) const LINUX_WRITEBACK_SETTINGS: &str = "vm.dirty_ratio = 0\n\
+vm.dirty_background_ratio = 0\n\
+vm.dirty_background_bytes = 536870912\n\
+vm.dirty_bytes = 2147483648\n\
+vm.dirty_expire_centisecs = 3000\n\
+vm.dirty_writeback_centisecs = 500\n";
+
 /// Kernel switch routing bridge-local `IPv4` through the host filter.
 pub(crate) const HOST_BRIDGE_IPV4_FILTER: &str = "net.bridge.bridge-nf-call-iptables";
 
@@ -733,6 +748,9 @@ pub(crate) const BUILD_ALIAS: &str = "build";
 /// The file in a build directory that records the content its builds read.
 pub(crate) const SOURCES_RECORD: &str = "sources.tsv";
 
+/// Publisher stamps committed after complete target restoration, never a live claim.
+pub(crate) const SNAPSHOT_SOURCES: &str = "snapshot-sources.tsv";
+
 /// The scratch directory Cargo keeps in a build directory for tests
 /// (`CARGO_TARGET_TMPDIR`). No build reads it back, so a lane entering the
 /// directory sweeps it.
@@ -842,13 +860,16 @@ pub(crate) const REMEMBERED_RUNS: usize = 5;
 pub(crate) const REPORT_DIR: &str = ".ci-artifacts/junit";
 pub(crate) const IOS_ARTIFACTS_DIR: &str = ".ci-artifacts/ios";
 pub(crate) const IOS_BUILD_RETENTION_MARKER: &str = ".kithara-ios-build-retained";
-/// How long a published iOS build stays for a consumer that has not released
-/// it. A successful consumer releases the retention early. Failed, cancelled,
-/// or still-queued builds expire after two hours. Reclamation respects this
-/// handoff even when ordinary caches cannot cover an admission shortfall.
-pub(crate) const IOS_BUILD_RETENTION: Duration = Duration::from_secs(2 * 60 * 60);
+/// Queue deadline for a published iOS build. A consumer releases the marker
+/// after it takes both leases. Unclaimed builds expire after 24 hours.
+/// Reclamation preserves this handoff even under admission pressure.
+pub(crate) const IOS_BUILD_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a native or Safari producer checkout stays after the pipeline ends.
+pub(crate) const PREBUILT_TEST_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) const APPLE_DERIVED_DATA_DIR: &str = "apple-derived-data";
 pub(crate) const APPLE_DERIVED_DATA_ROOT_MARKER: &str = ".kithara-derived-data-root";
+/// Xcode names a default `DerivedData` tree `{product}-{hash}`.
+pub(crate) const APPLE_DERIVED_DATA_PREFIX: &str = "KitharaDemo-";
 pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
 pub(crate) const IOS_SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
 pub(crate) const IOS_NEXTEST_PROFILE: &str = "ios";
@@ -1182,6 +1203,12 @@ pub(crate) const PIPELINE_CHECKOUT_PAGE_LEN: usize = 100;
 pub(crate) const IOS_TEST_PRODUCER_JOB: &str = "apple:ios-test-build";
 pub(crate) const IOS_TEST_CONSUMER_JOB: &str = "apple:ios-test";
 pub(crate) const IOS_TEST_SUITE_DIR: &str = "apple-ios-test";
+pub(crate) const APPLE_TEST_SUITE_DIR: &str = "apple-test";
+pub(crate) const APPLE_TEST_FLASH_OFF_SUITE_DIR: &str = "apple-test-flash-off";
+pub(crate) const APPLE_SAFARI_SUITE_DIR: &str = "apple-safari";
+pub(crate) const APPLE_TEST_PRODUCER_JOB: &str = "apple:test-build";
+pub(crate) const APPLE_TEST_FLASH_OFF_PRODUCER_JOB: &str = "apple:test-flash-off-build";
+pub(crate) const APPLE_SAFARI_PRODUCER_JOB: &str = "apple:safari-build";
 pub(crate) const PIPELINE_RETIRING_PREFIX: &str = ".retiring-";
 pub(crate) const PIPELINE_LSOF_OUTPUT_LIMIT: usize = 1024 * 1024;
 pub(crate) const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
@@ -1191,3 +1218,17 @@ pub(crate) const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
     "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
     "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
 ];
+
+/// Checkout-relative directory that holds the Safari prebuild handoff.
+pub(crate) const ARTIFACT_DIR: &str = ".ci-artifacts/apple-safari";
+pub(crate) const MANIFEST_NAME: &str = "manifest.json";
+pub(crate) const MANIFEST_VERSION: u32 = 1;
+pub(crate) const APPLE_TEST: &str = "apple-test";
+pub(crate) const APPLE_TEST_FLASH_OFF: &str = "apple-test-flash-off";
+pub(crate) const NEXTEST: &str = "cargo-nextest";
+pub(crate) const DOC_LANE: &str = "apple-doc";
+pub(crate) const CLONE_ENV: &str = "clone.env";
+pub(crate) const RECEIPT: &str = "receipt.json";
+pub(crate) const XTASK: &str = "xtask";
+pub(crate) const SOURCE_VAR: &str = "KITHARA_PREBUILT_SOURCE";
+pub(crate) const ARTIFACTS: &str = ".ci-artifacts";

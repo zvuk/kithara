@@ -297,15 +297,21 @@ fn rebase_patch_sources(patch: &mut SkinPatch, origin: &SourceUri) -> Result<(),
 }
 
 impl SkinDoc {
-    fn validate_sections(&self, origin: &SourceUri) -> Result<(), UiDocError> {
+    pub(crate) fn validate_sections(&self, origin: &SourceUri) -> Result<(), UiDocError> {
         self.palette.validate(origin)?;
         self.custom.validate(origin)?;
         self.wave.validate(&self.palette, origin)?;
+        self.scroll.validate(origin)?;
         for layer in self.overrides.values() {
             if let Some(wave_patch) = layer.wave {
                 let mut dressed = self.wave;
                 dressed.patch(wave_patch);
                 dressed.validate(&self.palette, origin)?;
+            }
+            if let Some(scroll_patch) = layer.scroll {
+                let mut dressed = self.scroll;
+                dressed.patch(scroll_patch);
+                dressed.validate(origin)?;
             }
         }
         Ok(())

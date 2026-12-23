@@ -61,6 +61,8 @@ exceptions = [
   # The filterset parser's target-spec dependency; the LLVM exception only
   # widens Apache-2.0.
   { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+  # pest -> pest_stack_guard -> psm: the LLVM exception only widens Apache-2.0.
+  { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "ar_archive_writer" },
 ]
 
 [licenses.private]

@@ -1,7 +1,7 @@
 use kithara_platform::time::Instant;
 
 use super::{
-    super::{Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase, Scroll},
+    super::{Hit, Input, MOUSE, Outcome, PointerInput, PointerOwnership, PointerPhase, Scroll},
     DoubleClick, wheel,
 };
 
@@ -43,6 +43,10 @@ impl Stepper {
     /// Measures travel against the event position, never the hit. Hosts that
     /// report local hits use a different space, so mixing both would jump by
     /// the surface offset.
+    ///
+    /// A parent hears the press of the mouse too, and can act on a click that
+    /// steps nothing. The press of a finger stops here, because a parent that
+    /// pans would move with the same finger.
     pub fn on_input(&mut self, input: Input<'_>, hit: &Hit, now: Instant) -> Outcome<StepEvent> {
         match input {
             Input::Wheel(scroll) if hit.over() => {
@@ -61,7 +65,12 @@ impl Stepper {
                     return Outcome::set(StepEvent::Activate);
                 }
                 self.drag = Some(pointer.at.unwrap_or(position).y);
-                Outcome::IGNORED.with_ownership(PointerOwnership::Claim)
+                let outcome = if pointer.id == MOUSE {
+                    Outcome::IGNORED
+                } else {
+                    Outcome::captured()
+                };
+                outcome.with_ownership(PointerOwnership::Claim)
             }
             Input::Pointer(PointerInput {
                 phase: PointerPhase::Move,
@@ -76,14 +85,16 @@ impl Stepper {
                 }
                 Outcome::set(StepEvent::By(steps))
             }
-            Input::Pointer(pointer)
-                if matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel) =>
-            {
+            Input::Pointer(pointer) if pointer.phase == PointerPhase::Up => {
                 if self.drag.take().is_some() {
                     Outcome::captured().with_ownership(PointerOwnership::Release)
                 } else {
                     Outcome::IGNORED
                 }
+            }
+            Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {
+                self.drag = None;
+                Outcome::IGNORED.with_ownership(PointerOwnership::Release)
             }
             crate::unhandled_input!() => Outcome::IGNORED,
         }

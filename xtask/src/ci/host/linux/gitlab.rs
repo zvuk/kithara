@@ -570,6 +570,7 @@ mod tests {
         Process::recording(
             directory,
             Recording::default()
+                .with_reply(&["cat", "/proc/meminfo"], "SwapTotal: 0 kB\n")
                 .with_reply(&["systemctl", "show"], "8192")
                 .with_reply(
                     &[binary, "--version"],

@@ -16,6 +16,8 @@ pub enum FxParamUnit {
     Seconds,
     Frames,
     Hertz,
+    /// Level in decibels relative to unity.
+    Decibels,
 }
 
 /// An immutable native parameter domain; no mapping means integral steps.

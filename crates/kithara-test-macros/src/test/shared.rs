@@ -332,11 +332,16 @@ fn sync_body_function(ret_type: &ReturnType) -> TokenStream2 {
 pub(crate) fn make_timeout_diagnostic(fn_name: &str, budget: &Ident, kind: &str) -> TokenStream2 {
     quote! {
         {
-            let __timeout_diagnostic = format!(
+            let mut __timeout_diagnostic = format!(
                 "test `{}` timed out after {:?}",
                 #fn_name, #budget,
             );
-            ::kithara_test_utils::hang::record_test_hang(#kind, &__timeout_diagnostic);
+            if let Some(__note) =
+                ::kithara_test_utils::hang::record_test_hang(#kind, &__timeout_diagnostic)
+            {
+                __timeout_diagnostic.push_str("; ");
+                __timeout_diagnostic.push_str(__note);
+            }
             panic!("{}", __timeout_diagnostic)
         }
     }
@@ -463,42 +468,52 @@ pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
     })
 }
 
-/// Backstop for a test whose runtime never shuts down. A plain thread sleeps
-/// past the deadline and aborts if the guard has not fired.
+/// Backstop for a test that exceeds its wall budget and shutdown grace.
+/// The watchdog starts bounded capture, then aborts at the hard deadline
+/// if the wrapper is still live.
 ///
 /// Emitted for every target except Miri. The thread counts real seconds while
 /// Miri runs much slower, and `abort()` would kill the whole test binary. Under
 /// Miri, the lane's job timeout is the backstop.
 ///
-/// Reads `__wall_dur` and `__done` from the enclosing scope. It counts real
+/// Reads `__wall_dur` and `__test_lifecycle` from the enclosing scope. It counts real
 /// seconds, following the wall budget rather than a virtual scenario deadline.
+/// Capture starts before abort and does not wait. Abort stays at the original
+/// deadline if stderr or capture blocks.
 pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
     quote! {
         #[cfg(not(miri))]
         {
             // Allow shutdown and hang dumps after the wall budget, before abort.
             const HARD_TIMEOUT_SHUTDOWN_GRACE_SECS: u64 = 3;
-            let __done_w = __done.clone();
+            const HARD_TIMEOUT_CAPTURE_LEAD: ::std::time::Duration =
+                ::std::time::Duration::from_millis(100);
+            let __phase_observer = __test_lifecycle.observer();
             let __fn = #fn_name;
             ::kithara_test_utils::memory::spawn_excluded("kithara-hard-timeout", move || {
-                ::std::thread::sleep(
-                    __wall_dur.saturating_add(::std::time::Duration::from_secs(
-                        HARD_TIMEOUT_SHUTDOWN_GRACE_SECS,
-                    )),
+                let __hard_budget = __wall_dur.saturating_add(
+                    ::std::time::Duration::from_secs(HARD_TIMEOUT_SHUTDOWN_GRACE_SECS),
                 );
-                if !__done_w.load(::std::sync::atomic::Ordering::SeqCst) {
-                    let __timeout_diagnostic = format!(
-                        "test `{}` exceeded {:?} (runtime shutdown blocked)",
-                        __fn, __wall_dur,
-                    );
-                    eprintln!(
-                        "\n\x1b[1;31mHARD TIMEOUT\x1b[0m: {}. Aborting process.\n",
-                        __timeout_diagnostic,
-                    );
-                    ::kithara_test_utils::hang::record_test_hang(
-                        "hard-timeout",
-                        &__timeout_diagnostic,
-                    );
+                let __started = ::kithara_test_utils::kithara_platform::time::WallInstant::now();
+                ::std::thread::sleep(
+                    __hard_budget.saturating_sub(HARD_TIMEOUT_CAPTURE_LEAD),
+                );
+                let Some(__operation) = __phase_observer.phase().blocked_operation() else {
+                    return;
+                };
+                let __timeout_diagnostic = format!(
+                    "test `{}` exceeded {:?} ({})",
+                    __fn, __wall_dur, __operation,
+                );
+                let _ = ::kithara_test_utils::hang::record_test_hang(
+                    "hard-timeout",
+                    &__timeout_diagnostic,
+                );
+                let __remaining = __hard_budget.saturating_sub(__started.elapsed());
+                if !__remaining.is_zero() {
+                    ::std::thread::sleep(__remaining);
+                }
+                if __phase_observer.phase().blocked_operation().is_some() {
                     ::std::process::abort();
                 }
             })
@@ -645,6 +660,21 @@ mod tests {
         make_clock_measurement_stmt, make_test_setup, sync_body_function, sync_test_body,
         wrap_with_timeout,
     };
+
+    #[test]
+    fn hard_timeout_does_not_write_stderr_on_abort_thread() {
+        let expanded = super::make_hard_timeout_watchdog("blocked_output").to_string();
+        assert!(
+            !expanded.contains("eprintln"),
+            "stderr must be handed off: {expanded}"
+        );
+        assert!(
+            !expanded.contains("stderr"),
+            "abort thread must not take the stderr lock"
+        );
+        assert!(expanded.contains("record_test_hang"));
+        assert!(expanded.contains("process :: abort"));
+    }
 
     #[test]
     fn sync_body_keeps_the_declared_opaque_return_contract() -> syn::Result<()> {

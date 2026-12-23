@@ -9,7 +9,7 @@ use super::{
     catalog::Catalog,
     frontend, graph,
     request::{PlanRequest, PlanningPolicy},
-    resolve::resolve,
+    resolve::{bind_ready_narrow, resolve},
 };
 use crate::{ci::lane::select::Fleet, config::KitharaExt};
 
@@ -66,7 +66,8 @@ pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
         let policy = args.policy.as_ref().context("plan requires --policy")?;
         let request: PlanRequest = serde_json::from_slice(&fs::read(request)?)?;
         let policy: PlanningPolicy = serde_json::from_slice(&fs::read(policy)?)?;
-        let plan = resolve(&catalog, &ext.ci, request, &policy)?;
+        let mut plan = resolve(&catalog, &ext.ci, request, &policy)?;
+        bind_ready_narrow(&catalog, &ext.ci, &policy, &mut plan)?;
         ensure!(
             args.generation
                 .as_ref()

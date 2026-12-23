@@ -8,6 +8,8 @@ pub(crate) mod layer;
 pub(crate) mod paint;
 pub(crate) mod picker;
 pub(crate) mod placed;
+#[cfg(any(feature = "capture", all(test, feature = "masonry")))]
+pub(crate) mod screenshot;
 pub(crate) mod shader;
 pub(crate) mod skin;
 pub(crate) mod table;

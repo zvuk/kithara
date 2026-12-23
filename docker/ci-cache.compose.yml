@@ -43,6 +43,8 @@ services:
       timeout: 3s
       retries: 12
     restart: unless-stopped
+    mem_limit: 12g
+    memswap_limit: 12g
 
 networks:
   ci:

@@ -18,7 +18,7 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{
         ElementState, Ime as WinitIme, KeyEvent as WinitKeyEvent, Modifiers as WinitModifiers,
-        MouseButton, MouseScrollDelta, WindowEvent,
+        MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent,
     },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key as WinitKey, KeyCode, NamedKey as WinitNamedKey, PhysicalKey},
@@ -35,7 +35,9 @@ use super::super::{
 use crate::{
     backends::paint_color,
     draw::{Pt, TRANSPARENT},
-    interact::{Input, InputMethod, Key, MOUSE, Modifiers, PointerInput, PointerPhase, Scroll},
+    interact::{
+        Input, InputMethod, Key, MOUSE, Modifiers, PointerId, PointerInput, PointerPhase, Scroll,
+    },
     masonry::{external::Placeholders, shader::ShaderPass, vis::VisPass},
     render::{OsFileEvent, WindowCommand, WindowEdge},
 };
@@ -269,6 +271,8 @@ where
                 ElementState::Released => PointerPhase::Up,
             }),
             WindowEvent::MouseWheel { delta, .. } => live.wheel(delta),
+            WindowEvent::Touch(touch) => live.touch(&touch),
+            WindowEvent::Focused(false) => live.ui.blur(),
             WindowEvent::KeyboardInput { event, .. } => live.key(&event),
             WindowEvent::ModifiersChanged(modifiers) => live.modifiers_changed(modifiers),
             WindowEvent::Ime(event) => live.ime(&event),
@@ -545,6 +549,20 @@ where
         self.request_redraw();
     }
 
+    /// Hands one finger in as a pointer of its own.
+    fn touch(&mut self, touch: &Touch) {
+        let phase = match touch.phase {
+            TouchPhase::Started => PointerPhase::Down,
+            TouchPhase::Moved => PointerPhase::Move,
+            TouchPhase::Ended => PointerPhase::Up,
+            TouchPhase::Cancelled => PointerPhase::Cancel,
+        };
+        let at = logical_point(touch.location, self.window.scale_factor());
+        let finger = PointerInput::new(PointerId::finger(touch.id), None, phase, Some(at), 1);
+        self.ui.input(Input::Pointer(finger));
+        self.request_redraw();
+    }
+
     /// Vello paints into its own `Rgba8Unorm` target; the surface takes whatever
     /// format the platform offers, so the frame is blitted across.
     fn present(&mut self, frame: &Frame) -> bool {
@@ -690,6 +708,9 @@ fn portable_key(key: &WinitKey, physical: PhysicalKey) -> Key<'_> {
         WinitKey::Named(WinitNamedKey::Enter) => Key::Enter,
         WinitKey::Named(WinitNamedKey::Escape) => Key::Escape,
         WinitKey::Named(WinitNamedKey::Home) => Key::Home,
+        WinitKey::Named(WinitNamedKey::PageDown) => Key::PageDown,
+        WinitKey::Named(WinitNamedKey::PageUp) => Key::PageUp,
+        WinitKey::Named(WinitNamedKey::Space) => Key::Space,
         WinitKey::Named(_) | WinitKey::Unidentified(_) | WinitKey::Dead(_) => Key::Other,
         WinitKey::Character(text) if text.as_str() == " " => Key::Space,
         WinitKey::Character(text) => Key::character(text.as_str(), letter(physical)),

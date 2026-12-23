@@ -313,17 +313,18 @@ mod tests {
         });
         let resource =
             AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
-                let mode = match intent {
-                    OpenIntent::Fresh => OpenMode::ReadWrite,
-                    OpenIntent::Reopen => OpenMode::ReadOnly,
+                let mode = match &intent {
+                    OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+                    OpenIntent::Reopen(_) => OpenMode::ReadOnly,
                 };
-                Resource::open_with_observer(
-                    CancelToken::never(),
-                    MmapOptions::for_path(target.to_path_buf())
+                {
+                    let cancel = CancelToken::never();
+                    let opts = MmapOptions::for_path(target.to_path_buf())
                         .mode(mode)
-                        .build(),
-                    Some(Arc::clone(&observer)),
-                )
+                        .build();
+                    let observer = Some(Arc::clone(&observer));
+                    Resource::open_with_lease(cancel, opts, intent.into(), observer)
+                }
             })
             .unwrap();
         resource.write_at(0, b"payload").unwrap();
@@ -441,17 +442,18 @@ mod tests {
         let observer: Arc<dyn AvailabilityObserver> =
             ScopedAvailabilityObserver::for_file(key, index, path.clone());
         AtomicChunked::open_deferred(path, move |target, intent| {
-            let mode = match intent {
-                OpenIntent::Fresh => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
-            Resource::open_with_observer(
-                CancelToken::never(),
-                MmapOptions::for_path(target.to_path_buf())
+            {
+                let cancel = CancelToken::never();
+                let opts = MmapOptions::for_path(target.to_path_buf())
                     .mode(mode)
-                    .build(),
-                Some(Arc::clone(&observer)),
-            )
+                    .build();
+                let observer = Some(Arc::clone(&observer));
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
+            }
         })
         .unwrap()
     }

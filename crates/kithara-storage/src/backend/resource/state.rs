@@ -14,7 +14,7 @@ use rangemap::RangeSet;
 
 use crate::{
     StorageError, StorageResult,
-    backend::traits::{AvailabilityObserver, Driver, DriverIo},
+    backend::traits::{AvailabilityObserver, Driver, DriverIo, DriverState},
 };
 
 /// Common state tracked by `Resource<D>`.
@@ -126,10 +126,30 @@ impl<D: Driver> ResourceCore<D> {
         observer: Option<Arc<dyn AvailabilityObserver>>,
     ) -> StorageResult<Self> {
         let (driver, init) = D::open(opts)?;
+        Ok(Self::from((cancel, driver, init, observer)))
+    }
+}
+
+impl<D: DriverIo>
+    From<(
+        CancelToken,
+        D,
+        DriverState,
+        Option<Arc<dyn AvailabilityObserver>>,
+    )> for ResourceCore<D>
+{
+    fn from(
+        (cancel, driver, init, observer): (
+            CancelToken,
+            D,
+            DriverState,
+            Option<Arc<dyn AvailabilityObserver>>,
+        ),
+    ) -> Self {
         let available = init.available;
         let final_len = init.final_len;
         let is_committed = init.is_committed;
-        Ok(Self {
+        Self {
             inner: Arc::new(Inner {
                 cancel,
                 driver,
@@ -144,7 +164,7 @@ impl<D: Driver> ResourceCore<D> {
                     committed: is_committed,
                 }),
             }),
-        })
+        }
     }
 }
 

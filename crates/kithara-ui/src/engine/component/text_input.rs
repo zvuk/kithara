@@ -237,6 +237,8 @@ impl TextInputComponent {
             | Key::Enter
             | Key::Escape
             | Key::Other
+            | Key::PageDown
+            | Key::PageUp
             | Key::Space => Outcome::IGNORED,
         }
     }

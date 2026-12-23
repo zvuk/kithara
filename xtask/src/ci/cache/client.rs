@@ -636,18 +636,28 @@ mod tests {
     }
 
     #[test]
-    fn the_container_keeps_its_audit_queue_in_memory() {
+    fn the_cache_caps_memory_without_swapping_or_moving_data_to_tmpfs() {
         let stack = stack();
         let cache = &stack["services"]["cache"];
-        let queue = "/audit";
+        assert_eq!(cache["mem_limit"].as_str(), Some("12g"));
+        assert_eq!(cache["memswap_limit"].as_str(), Some("12g"));
+        let volumes = cache["volumes"].as_sequence().unwrap();
         assert!(
+            volumes
+                .iter()
+                .filter_map(serde_yaml_ng::Value::as_str)
+                .any(
+                    |mount| mount.starts_with("${CACHE_DATA_VOLUME:?") && mount.ends_with(":/data")
+                )
+        );
+        assert_eq!(
             cache["tmpfs"]
                 .as_sequence()
-                .into_iter()
-                .flatten()
+                .unwrap()
+                .iter()
                 .filter_map(serde_yaml_ng::Value::as_str)
-                .any(|mount| mount.split(':').next() == Some(queue)),
-            "the audit queue {queue} is not in memory"
+                .collect::<Vec<_>>(),
+            ["/audit:size=128m"]
         );
     }
 

@@ -3,7 +3,7 @@ use std::{io::Write as _, path::Path};
 use anyhow::{Context, Result, bail};
 use tracing::info;
 
-use super::profile::LinuxHost;
+use super::{container::Container, profile::LinuxHost};
 use crate::{
     ci::{config::CiPins, process::Process},
     consts,
@@ -18,7 +18,7 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     super::archives::require_trusted_seed(host)?;
     require_devices(host)?;
     process.require_tools(&["docker"])?;
-    prepare_bridge_filtering(process)?;
+    prepare_sysctls(process, host)?;
 
     std::fs::create_dir_all(&host.cache_root)
         .with_context(|| format!("creating {}", host.cache_root.display()))?;
@@ -54,6 +54,28 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     }
     info!(network = host.network, "runner machine prepared");
     Ok(())
+}
+
+fn prepare_sysctls(process: &Process, host: &LinuxHost) -> Result<()> {
+    prepare_bridge_filtering(process)?;
+    if host.bounded_writeback {
+        prepare_writeback(process)?;
+    }
+    Ok(())
+}
+
+fn prepare_writeback(process: &Process) -> Result<()> {
+    process.require_tools(&["install", "sysctl"])?;
+    install_configuration(
+        process,
+        Path::new(consts::LINUX_WRITEBACK_PATH),
+        consts::LINUX_WRITEBACK_SETTINGS,
+    )?;
+    process.run(
+        "sysctl",
+        &["--load", consts::LINUX_WRITEBACK_PATH],
+        "load bounded CI writeback",
+    )
 }
 
 fn prepare_bridge_filtering(process: &Process) -> Result<()> {
@@ -165,21 +187,30 @@ fn required_packages(host: &LinuxHost) -> Vec<&'static str> {
     packages
 }
 
-/// Every cache mount the runners use, named once with a matching runner image.
+/// Every writable cache directory, named once with a matching runner image.
 /// The host holds that image under its unit tag, while a pin names the next
 /// build.
 fn job_mounts(host: &LinuxHost, pins: &CiPins) -> Result<Vec<(String, String)>> {
     let mut mounts: Vec<(String, String)> = Vec::new();
     for runner in &host.runners {
         let image = super::container::image(runner, pins)?;
-        for mount in super::container::Container::mounts(host, runner) {
-            // Content an operator seeds is not a job's to own: bootstrap
-            // creates nothing there and hands nothing to the job user.
-            if mount.read_only {
-                continue;
-            }
-            if !mounts.iter().any(|(named, _)| *named == mount.source) {
-                mounts.push((mount.source, image.clone()));
+        let mut sources: Vec<_> = Container::mounts(host, runner)
+            .into_iter()
+            .filter(|mount| !mount.read_only)
+            .map(|mount| mount.source)
+            .collect();
+        if Container::uses_scope_bind(host, runner) {
+            sources.extend(
+                [
+                    Container::kache(host, runner),
+                    Container::build_slots(host, runner),
+                ]
+                .map(|path| path.to_string_lossy().into_owned()),
+            );
+        }
+        for source in sources {
+            if !mounts.iter().any(|(named, _)| *named == source) {
+                mounts.push((source, image.clone()));
             }
         }
     }
@@ -201,7 +232,7 @@ pub(super) fn require_linux() -> Result<()> {
 /// jobs from writing caches. Existing volumes worked only by coincidence.
 /// This sets ownership intentionally for every cache mount on bootstrap.
 fn give_to_the_job(process: &Process, volume: &str, image: &str) -> Result<()> {
-    let mount_type = super::container::Container::mount_type(volume);
+    let mount_type = Container::mount_type(volume);
     let mount = format!("type={mount_type},source={volume},target=/volume");
     let owner = format!("chown {user}:{user} /volume", user = consts::JOB_USER);
     process.run(
@@ -308,7 +339,7 @@ mod tests {
         let mounts = job_mounts(&host, &fixture().pins).expect("the pins carry tags");
 
         assert!(
-            container::Container::mounts(&host, host.runner("kithara-ci-octocat").expect("runner"))
+            Container::mounts(&host, host.runner("kithara-ci-octocat").expect("runner"))
                 .iter()
                 .any(|mount| mount.source == consts::ACTION_ARCHIVE_ROOT),
             "the runner mounts the archives"

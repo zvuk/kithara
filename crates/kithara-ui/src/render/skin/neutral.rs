@@ -139,6 +139,7 @@ macro_rules! define_skin {
                 resolver: &dyn SourceResolver,
                 font_policy: FontPolicy,
             ) -> Result<Self, UiDocError> {
+                document.validate_sections(origin)?;
                 let palette = RenderPalette::resolve(&document.palette, origin)?;
                 #[cfg(any(test, feature = "iced", feature = "masonry"))]
                 let wave_tones = WaveTones::resolve(&palette, &document.wave);

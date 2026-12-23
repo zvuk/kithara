@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::{PoolError, PoolRegion};
+use kithara_dsp::filter::FilterError;
 
 use crate::{
     DeckEffect, FxParamDescriptor, chorus::ChorusError, glue_compressor::GlueCompressorError,
@@ -90,6 +91,8 @@ pub enum FxPrepareError {
     ParameterMismatch { slot: usize },
     #[error(transparent)]
     GlueCompressor(#[from] GlueCompressorError),
+    #[error(transparent)]
+    Filter(#[from] FilterError),
 }
 
 impl From<ReverbError> for FxPrepareError {

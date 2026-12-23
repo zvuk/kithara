@@ -29,25 +29,20 @@ use crate::{ci::build_cache, consts};
 pub(crate) struct BuildDir {
     #[field(get, vis = "pub(crate)")]
     path: PathBuf,
-    _sources: Claim,
+    sources: Option<Claim>,
     _apple_derived_data_lease: Option<Lease>,
     _lease: Lease,
     _slot: FileLock,
 }
 
 impl BuildDir {
-    /// Enters a build of `lane` under `slots`. Takes the first free slot,
-    /// leases it, and points `alias` at it. Cleans old units with `window`
-    /// (see [`super::garbage`]), removes old timing reports, and claims
-    /// `checkout` (see [`super::sources`]).
+    /// Takes and leases a lane slot, points its alias, and clears old reports.
+    /// Checkout stamps are claimed only after target restoration.
     ///
     /// # Errors
     ///
-    /// Fails if `alias` is not `build`, or `lane` is hidden or nested. Also
-    /// fails if creating the slot, lease, link, claim, or report cleanup fails.
-    /// Garbage pass errors are logged only.
-    pub(crate) fn enter(
-        checkout: &Path,
+    /// Fails if the alias, slot, lease, or report cleanup fails.
+    pub(crate) fn acquire(
         alias: &Path,
         slots: &Path,
         lane: &str,
@@ -72,14 +67,33 @@ impl BuildDir {
             );
         }
         timings::clear(&path)?;
-        let sources = claim(checkout, &path)?;
         Ok(Self {
             path,
-            _sources: sources,
+            sources: None,
             _apple_derived_data_lease: apple_derived_data_lease,
             _lease: lease,
             _slot: slot,
         })
+    }
+
+    /// Restores the held target before claiming its checkout stamps.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a repeated claim, restore failure, or source claim failure.
+    pub(crate) fn claim_after<T>(
+        &mut self,
+        checkout: &Path,
+        restore: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        ensure!(
+            self.sources.is_none(),
+            "the build already claims its checkout"
+        );
+        crate::ci::cache::snapshot::recover_interrupted(&self.path)?;
+        let restored = restore()?;
+        self.sources = Some(claim(checkout, &self.path)?);
+        Ok(restored)
     }
 
     /// Copies this job's timing reports out of its held slot, returning
@@ -233,8 +247,9 @@ mod tests {
     /// checkout of its own.
     fn enter_in(alias: &Path, slots: &Path, lane: &str) -> anyhow::Result<(BuildDir, TempDir)> {
         let checkout = git_checkout(&[]);
-        BuildDir::enter(checkout.path(), alias, slots, lane, consts::GARBAGE_WINDOW)
-            .map(|build| (build, checkout))
+        let mut build = BuildDir::acquire(alias, slots, lane, consts::GARBAGE_WINDOW)?;
+        build.claim_after(checkout.path(), || Ok(()))?;
+        Ok((build, checkout))
     }
 
     /// Enters `lane`'s build in a slot beside `alias`.

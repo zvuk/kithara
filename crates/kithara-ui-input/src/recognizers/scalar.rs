@@ -184,6 +184,11 @@ impl Scalar {
                 state.active = false;
                 Outcome::captured()
             }
+            Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {
+                state.active = false;
+                state.double_click = DoubleClick::default();
+                Outcome::IGNORED
+            }
             Input::Wheel(scroll) if hit.over() => {
                 let Some(wheel) = self.wheel else {
                     return Outcome::IGNORED;

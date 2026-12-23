@@ -84,12 +84,12 @@ impl canvas::Program<Published> for WheelCanvas<'_> {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Published>> {
-        if matches!(event, Event::Window(window::Event::Unfocused)) {
-            return state.close().then(Action::request_redraw);
-        }
         let input = iced_interact::input(event)?;
         let hit = iced_interact::hit(bounds, cursor);
         let editing = state.editing();
+        if matches!(event, Event::Window(window::Event::Unfocused)) {
+            state.close();
+        }
         let entry = self
             .entry
             .as_ref()
@@ -112,7 +112,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::render::ControlAction;
+    use crate::{builtin, render::ControlAction};
 
     #[kithara::test]
     fn the_surface_publishes_its_step_under_its_own_path() {
@@ -137,5 +137,28 @@ mod tests {
                 action: ControlAction::StepScalar(1.0),
             })
         );
+    }
+
+    #[kithara::test]
+    fn a_lost_focus_closes_the_open_field_and_is_not_captured() {
+        let surface = WheelCanvas {
+            path: "deck-a/tempo".to_owned(),
+            entry: Some(("120".to_owned(), builtin::skin())),
+        };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(80.0, 38.0));
+        let cursor = Cursor::Available(Point::new(40.0, 19.0));
+        let mut state = SteppingSurface::default();
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        for _ in 0..2 {
+            surface.update(&mut state, &press, bounds, cursor);
+        }
+        assert!(state.editing());
+
+        let lost_focus = Event::Window(window::Event::Unfocused);
+        let action = surface.update(&mut state, &lost_focus, bounds, cursor);
+
+        assert!(!state.editing());
+        let (_, _, status) = action.expect("the closed field is drawn").into_inner();
+        assert_eq!(status, iced::event::Status::Ignored);
     }
 }

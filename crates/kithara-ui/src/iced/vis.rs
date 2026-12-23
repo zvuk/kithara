@@ -146,7 +146,7 @@ impl shader::Pipeline for Pipeline {
 
 #[cfg(all(test, feature = "gpu"))]
 mod tests {
-    use iced::wgpu::util::DeviceExt as _;
+    use iced::wgpu::{BufferUses, util::DeviceExt as _};
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -235,6 +235,13 @@ mod tests {
                 depth_or_array_layers: 1,
             },
         );
+        encoder.transition_resources(
+            std::iter::once(wgpu::BufferTransition {
+                buffer: &readback,
+                state: BufferUses::MAP_READ,
+            }),
+            std::iter::empty(),
+        );
         queue.submit([encoder.finish()]);
 
         readback.slice(..).map_async(wgpu::MapMode::Read, |result| {
@@ -275,7 +282,13 @@ mod tests {
         let other_preset = render(uniforms(1.0, 1));
 
         assert_eq!(silent, render(uniforms(0.0, 0)));
-        assert!(silent.chunks_exact(4).any(|pixel| pixel[..3] != [0, 0, 0]));
+        assert!(
+            silent
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3] != [0, 0, 0])
+        );
         assert_ne!(silent, loud, "the level did not reach the shader");
         assert_ne!(loud, other_preset, "the preset did not reach the shader");
     }

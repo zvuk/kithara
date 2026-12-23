@@ -139,7 +139,7 @@ impl WaveSkin {
     }
 }
 
-fn bad_metric(
+pub(super) fn bad_metric(
     field: &'static str,
     value: f32,
     reason: &'static str,
@@ -160,7 +160,7 @@ fn check_unit_share(field: &'static str, value: f32, origin: &SourceUri) -> Resu
     Err(bad_metric(field, value, "expected (0.0, 1.0]", origin))
 }
 
-fn check_non_negative(
+pub(super) fn check_non_negative(
     field: &'static str,
     value: f32,
     origin: &SourceUri,

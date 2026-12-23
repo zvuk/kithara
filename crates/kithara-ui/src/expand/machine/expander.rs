@@ -716,7 +716,9 @@ fn expand_scroll(
 ) -> Result<ExpandedNode, UiDocError> {
     machine.budget.charge(&context.origin)?;
     Ok(ExpandedNode::Scroll {
-        id: machine.interner.intern(&id.0, &context.origin)?,
+        id: machine
+            .interner
+            .intern(&child_path(&context.prefix, id), &context.origin)?,
         size,
         child: Box::new(walk(context, child, depth, machine)?),
     })

@@ -35,6 +35,15 @@ compiler producing a normalized UI tree for renderers.
   the declaring skin; a variable font can supply all weights in one file. The
   declared families use these bytes for both measurement and painting without
   replacing another skin's embedded fonts.
+- A `Scroll` node is one bounded viewport, and the skin selects its look.
+  `scroll.style: Plain` draws one thumb that fades. `Rack` draws a fixed column
+  of ticks over each side edge and lights the ticks that show the position. An
+  override at the path of the node dresses one viewport:
+  `overrides: {"gallery/page": (scroll: (style: Rack))}`.
+- Either rail, the wheel, or a finger on free content moves a rack. After a
+  press in it, so do the arrow, page, Home and End keys. A rack keeps the
+  vertical wheel at its limits, but a plain viewport passes it to its parent.
+  The content under a rail gets no press and no wheel.
 - `render::document` is the toolkit-neutral document fold. The iced render tree
   implements it for the existing app. The optional `masonry` feature mounts the
   same document and neutral solver into retained Masonry widgets. It adds a

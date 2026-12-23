@@ -16,10 +16,11 @@ use crate::{
     hosts::{
         hosted::{HostedControlPlan, Resolving},
         picker::picker_hits,
+        scroll::Bar,
         solve,
     },
     iced::{
-        immediate::{corner_radius, frame_overlay},
+        immediate::{clipped, corner_radius, frame_overlay},
         skin::IcedSkin,
     },
     interact::iced as iced_interact,
@@ -198,6 +199,9 @@ pub(super) enum HostedLayout {
     /// `scrollable` itself is the window, and it keeps a layout node of its own
     /// for the content it offsets, so that content sits exactly one level down.
     Scroll {
+        /// Width of each rail that hides content from the pointer. A plain
+        /// window and a placed child keep zero.
+        rail: f32,
         child: Box<Self>,
     },
     Control(Option<HostedControl>),
@@ -307,11 +311,14 @@ impl HostedLayout {
                 },
                 child: Some(Box::new(Self::new(child, ctx, skin))),
             },
-            ExpandedNode::Placed { child, .. } | ExpandedNode::Scroll { child, .. } => {
-                Self::Scroll {
-                    child: Box::new(Self::new(child, ctx, skin)),
-                }
-            }
+            ExpandedNode::Placed { child, .. } => Self::Scroll {
+                rail: 0.0,
+                child: Box::new(Self::new(child, ctx, skin)),
+            },
+            ExpandedNode::Scroll { id, child, .. } => Self::Scroll {
+                rail: Bar::new(skin.at(ctx.ui.resolve(*id))).rail(),
+                child: Box::new(Self::new(child, ctx, skin)),
+            },
         }
     }
 
@@ -389,120 +396,6 @@ impl HostedLayout {
                 pickers.push(picker);
             }
         });
-    }
-
-    fn append_targets<'a>(
-        &'a self,
-        layout: Layout<'_>,
-        cursor: Cursor,
-        engine: Option<&Engine>,
-        targets: &mut Vec<Target<'a>>,
-    ) {
-        match self {
-            Self::Chrome {
-                drop,
-                header,
-                collapsed,
-            } => {
-                let shell = if let Some(plan) = drop {
-                    targets.push(Target::new(
-                        plan.path(),
-                        iced_interact::hit(layout.bounds(), cursor),
-                    ));
-                    let Some(shell) = first_child(layout) else {
-                        return;
-                    };
-                    shell
-                } else {
-                    layout
-                };
-                let Some(path) = header else {
-                    return;
-                };
-                let Some(body) = first_child(shell) else {
-                    return;
-                };
-                let Some(content) = first_child(body) else {
-                    return;
-                };
-                let header = if *collapsed {
-                    content
-                } else {
-                    let Some(header) = first_child(content) else {
-                        return;
-                    };
-                    header
-                };
-                targets.push(Target::new(
-                    path,
-                    iced_interact::hit(header.bounds(), cursor),
-                ));
-            }
-            Self::Group {
-                sized,
-                surfaced,
-                framed,
-                children,
-            } => {
-                let Some(layout) = group_children(layout, *sized, *surfaced, *framed) else {
-                    return;
-                };
-                for (child, layout) in children.iter().zip(layout.children()) {
-                    child.append_targets(layout, cursor, engine, targets);
-                }
-            }
-            Self::Slot { sized, children } => {
-                let Some(layout) = slot_children(layout, *sized) else {
-                    return;
-                };
-                for (child, layout) in children.iter().zip(layout.children()) {
-                    child.append_targets(layout, cursor, engine, targets);
-                }
-            }
-            Self::Measured { children } | Self::Stage { children } => {
-                for (child, layout) in children.iter().zip(layout.children()) {
-                    child.append_targets(layout, cursor, engine, targets);
-                }
-            }
-            Self::Wrapper { sized, child } => {
-                if let Some(layout) = sized_child(layout, *sized) {
-                    child.append_targets(layout, cursor, engine, targets);
-                }
-            }
-            Self::Scroll { child } => {
-                let cursor = if engine.is_some_and(Engine::captures_pointer) {
-                    cursor
-                } else {
-                    clipped(cursor, layout.bounds())
-                };
-                let Some(layout) = first_child(layout) else {
-                    return;
-                };
-                child.append_targets(layout, cursor, engine, targets);
-            }
-            Self::Control(Some(control)) => {
-                let Some(layout) = first_child(layout) else {
-                    return;
-                };
-                append_control_targets(control, layout, cursor, engine, targets);
-            }
-            Self::SelfMeasuredControl(Some(control)) => {
-                append_control_targets(control, layout, cursor, engine, targets);
-            }
-            Self::Pressable { sized, plan, child } => {
-                let Some(layout) = sized_child(layout, *sized) else {
-                    return;
-                };
-                targets.push(Target::new(
-                    plan.path(),
-                    iced_interact::hit(layout.bounds(), cursor),
-                ));
-                if let Some(child) = child {
-                    child.append_targets(layout, cursor, engine, targets);
-                }
-            }
-            Self::Control(None) | Self::SelfMeasuredControl(None) => {}
-        }
     }
 
     pub(super) fn descriptors(&self) -> Vec<Descriptor> {
@@ -598,11 +491,131 @@ impl HostedLayout {
         engine: Option<&Engine>,
     ) -> Vec<Target<'a>> {
         let mut targets = Vec::new();
-        self.append_targets(layout, cursor, engine, &mut targets);
+        append_targets(self, layout, cursor, engine, &mut targets);
         if let Some(engine) = engine {
             self.append_open_picker_targets(engine, cursor, &mut targets);
         }
         targets
+    }
+}
+
+fn append_targets<'a>(
+    node: &'a HostedLayout,
+    layout: Layout<'_>,
+    cursor: Cursor,
+    engine: Option<&Engine>,
+    targets: &mut Vec<Target<'a>>,
+) {
+    match node {
+        HostedLayout::Chrome {
+            drop,
+            header,
+            collapsed,
+        } => {
+            let shell = if let Some(plan) = drop {
+                targets.push(Target::new(
+                    plan.path(),
+                    iced_interact::hit(layout.bounds(), cursor),
+                ));
+                let Some(shell) = first_child(layout) else {
+                    return;
+                };
+                shell
+            } else {
+                layout
+            };
+            let Some(path) = header else {
+                return;
+            };
+            let Some(body) = first_child(shell) else {
+                return;
+            };
+            let Some(content) = first_child(body) else {
+                return;
+            };
+            let header = if *collapsed {
+                content
+            } else {
+                let Some(header) = first_child(content) else {
+                    return;
+                };
+                header
+            };
+            targets.push(Target::new(
+                path,
+                iced_interact::hit(header.bounds(), cursor),
+            ));
+        }
+        HostedLayout::Group {
+            sized,
+            surfaced,
+            framed,
+            children,
+        } => {
+            let Some(layout) = group_children(layout, *sized, *surfaced, *framed) else {
+                return;
+            };
+            for (child, layout) in children.iter().zip(layout.children()) {
+                append_targets(child, layout, cursor, engine, targets);
+            }
+        }
+        HostedLayout::Slot { sized, children } => {
+            let Some(layout) = slot_children(layout, *sized) else {
+                return;
+            };
+            for (child, layout) in children.iter().zip(layout.children()) {
+                append_targets(child, layout, cursor, engine, targets);
+            }
+        }
+        HostedLayout::Measured { children } | HostedLayout::Stage { children } => {
+            for (child, layout) in children.iter().zip(layout.children()) {
+                append_targets(child, layout, cursor, engine, targets);
+            }
+        }
+        HostedLayout::Wrapper { sized, child } => {
+            if let Some(layout) = sized_child(layout, *sized) {
+                append_targets(child, layout, cursor, engine, targets);
+            }
+        }
+        HostedLayout::Scroll { rail, child } => {
+            let bounds = layout.bounds();
+            let shown = Rectangle {
+                x: bounds.x + *rail,
+                width: (bounds.width - *rail * 2.0).max(0.0),
+                ..bounds
+            };
+            let cursor = if engine.is_some_and(Engine::captures_pointer) {
+                cursor
+            } else {
+                clipped(cursor, shown)
+            };
+            let Some(layout) = first_child(layout) else {
+                return;
+            };
+            append_targets(child, layout, cursor, engine, targets);
+        }
+        HostedLayout::Control(Some(control)) => {
+            let Some(layout) = first_child(layout) else {
+                return;
+            };
+            append_control_targets(control, layout, cursor, engine, targets);
+        }
+        HostedLayout::SelfMeasuredControl(Some(control)) => {
+            append_control_targets(control, layout, cursor, engine, targets);
+        }
+        HostedLayout::Pressable { sized, plan, child } => {
+            let Some(layout) = sized_child(layout, *sized) else {
+                return;
+            };
+            targets.push(Target::new(
+                plan.path(),
+                iced_interact::hit(layout.bounds(), cursor),
+            ));
+            if let Some(child) = child {
+                append_targets(child, layout, cursor, engine, targets);
+            }
+        }
+        HostedLayout::Control(None) | HostedLayout::SelfMeasuredControl(None) => {}
     }
 }
 
@@ -654,17 +667,6 @@ fn sized_child(layout: Layout<'_>, sized: bool) -> Option<Layout<'_>> {
 
 pub(super) fn first_child(layout: Layout<'_>) -> Option<Layout<'_>> {
     layout.children().next()
-}
-
-/// The pointer as the children of one box see it: itself while it is inside
-/// that box, and nothing at all while it is outside. A child laid out past the
-/// edge of a viewport is not under a pointer that never entered it, whatever
-/// the child's own layout still says its box is.
-pub(super) fn clipped(cursor: Cursor, bounds: Rectangle) -> Cursor {
-    match cursor.position() {
-        Some(point) if bounds.contains(point) => cursor,
-        Some(_) | None => Cursor::Unavailable,
-    }
 }
 
 #[cfg(test)]

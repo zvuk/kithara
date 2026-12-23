@@ -320,6 +320,21 @@ impl CiEnvironment {
         })
     }
 
+    /// Restores the target before its checkout claim starts.
+    ///
+    /// # Errors
+    ///
+    /// Fails if restoration or the source claim fails.
+    pub(crate) fn claim_after<T>(
+        &mut self,
+        checkout: &FsPath,
+        restore: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let checkout =
+            env::var_os("CI_PROJECT_DIR").map_or_else(|| checkout.to_path_buf(), PathBuf::from);
+        self.target.claim_after(&checkout, restore)
+    }
+
     pub(super) fn report_target(&self, checkout: &FsPath) -> Result<PathBuf> {
         self.target.report_root(checkout, is_ci())
     }

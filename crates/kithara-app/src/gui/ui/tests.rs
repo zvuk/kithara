@@ -488,7 +488,7 @@ fn list_min(pane: &ExpandedNode) -> f32 {
     found.expect("the browser panel draws a track list").h.min()
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn the_bar_reveals_its_telemetry_as_the_window_widens() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();

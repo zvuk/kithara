@@ -20,12 +20,13 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     CursorShape, Input, InputMethod, Key, MOUSE, Modifiers, PointerButton, PointerId, Scroll,
+    pointer::Kind,
 };
 
 mod consts {
     use super::*;
 
-    pub(super) const NAMED_KEYS: [(NamedKey, Key<'static>); 10] = [
+    pub(super) const NAMED_KEYS: [(NamedKey, Key<'static>); 12] = [
         (NamedKey::ArrowDown, Key::ArrowDown),
         (NamedKey::ArrowLeft, Key::ArrowLeft),
         (NamedKey::ArrowRight, Key::ArrowRight),
@@ -36,6 +37,8 @@ mod consts {
         (NamedKey::Enter, Key::Enter),
         (NamedKey::Escape, Key::Escape),
         (NamedKey::Home, Key::Home),
+        (NamedKey::PageDown, Key::PageDown),
+        (NamedKey::PageUp, Key::PageUp),
     ];
 
     pub(super) const LETTERS: [(Code, char); 26] = crate::letters!(Code);
@@ -235,9 +238,9 @@ pub fn portable_scroll(delta: ScrollDelta, scale: f64) -> Option<Scroll> {
 
 /// The neutral identity of the pointer that produced `event`.
 ///
-/// Masonry numbers pointers from one, its primary pointer being one; the
-/// neutral model numbers them from zero, [`MOUSE`] being zero. An event that
-/// names no pointer is the mouse's.
+/// Masonry numbers pointers from one, its primary pointer being one. That
+/// primary pointer is the [`MOUSE`]. Each later masonry number is the finger
+/// two below it. An event that names no pointer is the mouse's.
 #[must_use]
 pub fn portable_pointer_id(event: &PointerEvent) -> PointerId {
     let PointerInfo {
@@ -249,7 +252,10 @@ pub fn portable_pointer_id(event: &PointerEvent) -> PointerId {
     };
     let mut number = PointerNumber(0);
     id.hash(&mut number);
-    PointerId(number.0.saturating_sub(1))
+    match number.0 {
+        0 | 1 => MOUSE,
+        n => PointerId::finger(n - 2),
+    }
 }
 
 /// The pointer that produced `event`, whatever the event says it did.
@@ -267,11 +273,14 @@ pub const fn pointer_info(event: &PointerEvent) -> &PointerInfo {
 }
 
 /// The masonry identity of a neutral pointer, inverse to
-/// [`portable_pointer_id`]; `None` only for the one neutral number masonry
-/// cannot spell.
+/// [`portable_pointer_id`]. `None` when masonry cannot spell that identity.
 #[must_use]
 pub fn masonry_pointer_id(id: PointerId) -> Option<MasonryPointerId> {
-    MasonryPointerId::new(id.0.checked_add(1)?)
+    match id {
+        PointerId(Kind::Mouse) => Some(MasonryPointerId::PRIMARY),
+        PointerId(Kind::Finger(number)) => MasonryPointerId::new(number.checked_add(2)?),
+        PointerId(Kind::Every) => None,
+    }
 }
 
 /// Reads the number a masonry pointer id carries.

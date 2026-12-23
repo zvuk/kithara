@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
-    process::Stdio,
+    process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, bail};
@@ -19,9 +19,30 @@ pub(super) fn admit_expected(
 ) -> Result<()> {
     let expected = read_expected(expected_path)?;
     let selected = list_selection(lane, caller, root)?;
+    admit_selected(expected_path, &expected, &selected)
+}
+
+/// Check `--expected-tests` against an archive inventory.
+pub(super) fn admit_expected_from_archive(
+    lane: &ResolvedLane,
+    caller: &[String],
+    root: &Path,
+    expected_path: &Path,
+    archive: &Path,
+) -> Result<()> {
+    let expected = read_expected(expected_path)?;
+    let selected = list_selection_from_archive(lane, caller, root, archive)?;
+    admit_selected(expected_path, &expected, &selected)
+}
+
+fn admit_selected(
+    expected_path: &Path,
+    expected: &BTreeSet<TestId>,
+    selected: &BTreeSet<TestId>,
+) -> Result<()> {
     if expected != selected {
-        let missing = expected.difference(&selected).collect::<Vec<_>>();
-        let unexpected = selected.difference(&expected).collect::<Vec<_>>();
+        let missing = expected.difference(selected).collect::<Vec<_>>();
+        let unexpected = selected.difference(expected).collect::<Vec<_>>();
         let rows = |tests: &[&TestId]| {
             tests
                 .iter()
@@ -48,7 +69,29 @@ pub(super) fn list_selection(
     caller: &[String],
     root: &Path,
 ) -> Result<BTreeSet<TestId>> {
-    let mut command = lane.command(NextestAction::List, &inventory_args(caller)?)?;
+    list_with(
+        lane,
+        root,
+        lane.command(NextestAction::List, &inventory_args(caller)?)?,
+    )
+}
+
+/// List the tests an archive selects, without compiling the suite.
+pub(super) fn list_selection_from_archive(
+    lane: &ResolvedLane,
+    caller: &[String],
+    root: &Path,
+    archive: &Path,
+) -> Result<BTreeSet<TestId>> {
+    let runtime = super::request::replay_runtime_args(caller)?;
+    list_with(
+        lane,
+        root,
+        lane.command_from_archive(NextestAction::List, archive, &inventory_args(&runtime)?)?,
+    )
+}
+
+fn list_with(lane: &ResolvedLane, root: &Path, mut command: Command) -> Result<BTreeSet<TestId>> {
     let output = command
         .current_dir(root)
         .stderr(Stdio::inherit())

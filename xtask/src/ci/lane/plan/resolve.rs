@@ -9,8 +9,13 @@ use super::{
     request::{PlacementMode, PlanRequest, PlanningPolicy, Platform, Pool, Purpose},
 };
 use crate::{
-    ci::lane::{declared, select::Fleet},
+    affected::ready_clock_filter,
+    ci::{
+        lane::{declared, select::Fleet},
+        run::PipelineKind,
+    },
     config::CiProjectConfig,
+    consts,
 };
 
 #[derive(Serialize)]
@@ -25,6 +30,7 @@ pub(super) struct Check {
     pub(super) needs: BTreeSet<String>,
     pub(super) contract: Value,
     pub(super) digest: String,
+    pub(super) narrow: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -82,6 +88,43 @@ pub(super) fn resolve(
         availability,
         providers,
     })
+}
+
+/// Bind Ready clock-lane filters after selection.
+///
+/// Selection stays independent of the unit graph. Binding runs only for a
+/// Ready request that names changed paths and has no explicit filter.
+/// Graph unreadability keeps the full suite.
+///
+/// # Errors
+///
+/// Returns an error when a bound check digest cannot be rewritten.
+pub(super) fn bind_ready_narrow(
+    catalog: &Catalog,
+    config: &CiProjectConfig,
+    policy: &PlanningPolicy,
+    plan: &mut Plan,
+) -> Result<()> {
+    let selected = plan
+        .checks
+        .values()
+        .map(|check| check.definition.clone())
+        .collect::<BTreeSet<_>>();
+    let lane_narrow = ready_lane_narrow(catalog, config, &plan.request, &selected);
+    if lane_narrow.is_empty() {
+        return Ok(());
+    }
+    for check in plan.checks.values_mut() {
+        let Some(filter) = lane_narrow.get(&check.definition) else {
+            continue;
+        };
+        check.narrow = Some(filter.clone());
+        check.contract["selection"]["narrow"] = json!(filter);
+        check.digest = canonical_digest(&check.contract)?;
+    }
+    plan.contract_digest = canonical_digest(&json!({"request":plan.request,"checks":plan.checks}))?;
+    plan.generation = canonical_digest(&json!({"contract":plan.contract_digest,"policy":policy}))?;
+    Ok(())
 }
 
 fn validate_inputs(
@@ -227,6 +270,39 @@ fn select_checks(
     Ok(selected)
 }
 
+fn ready_lane_narrow(
+    catalog: &Catalog,
+    config: &CiProjectConfig,
+    request: &PlanRequest,
+    selected: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let mut narrow = BTreeMap::new();
+    if request.narrow.is_some()
+        || request.full
+        || request.kind != PipelineKind::MergeRequest
+        || request.changed_paths.is_none()
+    {
+        return narrow;
+    }
+    for lane in consts::READY_CLOCK_LANES {
+        if !selected.contains(*lane) {
+            continue;
+        }
+        if let Some(filter) = ready_clock_filter(
+            &catalog.root,
+            &catalog.project,
+            config,
+            lane,
+            request.kind,
+            &request.identity.base,
+            request.changed_paths.as_deref(),
+        ) {
+            narrow.insert((*lane).to_owned(), filter);
+        }
+    }
+    narrow
+}
+
 fn instantiate_checks(
     catalog: &Catalog,
     config: &CiProjectConfig,
@@ -262,7 +338,8 @@ fn instantiate_checks(
                 if let Some(lane) = config.lanes.get(id) {
                     contract["steps"] = commands(lane, normalize_kind(request.kind.name()));
                 }
-                let contract = json!({"definition":contract,"parameters":request.parameters.get(id),"verification":request.identity,"context":request.kind,"test_and_build_digest":test_and_build_digest,"pins_digest":pins_digest,"selection":{"narrow":request.narrow,"draft_tests":request.draft_tests},"job_retries":0,"timeout_minutes":timeout_minutes,"purpose":purpose,"platform":platform,"tree":tree});
+                let narrow = request.narrow.clone();
+                let contract = json!({"definition":contract,"parameters":request.parameters.get(id),"verification":request.identity,"context":request.kind,"test_and_build_digest":test_and_build_digest,"pins_digest":pins_digest,"selection":{"narrow":narrow,"draft_tests":request.draft_tests},"job_retries":0,"timeout_minutes":timeout_minutes,"purpose":purpose,"platform":platform,"tree":tree});
                 let needs = definition.needs.intersection(selected).cloned().collect();
                 let check = Check {
                     id: key.clone(),
@@ -275,6 +352,7 @@ fn instantiate_checks(
                     needs,
                     digest: canonical_digest(&contract)?,
                     contract,
+                    narrow,
                 };
                 checks.insert(key, check);
             }

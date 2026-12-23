@@ -567,6 +567,191 @@ fn wasm_recipe_only_dispatches_to_its_rust_owner() {
     assert_eq!(commands, ["just _xtask wasm test \"$@\""]);
 }
 
+#[cfg(unix)]
+mod ui_font_cache {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::Path,
+        process::{Command, ExitStatus},
+    };
+
+    use super::workspace_root;
+
+    fn ui_recipe_script(source: &str, fonts_conf: &Path) -> String {
+        let body = source
+            .split("\nui:\n")
+            .nth(1)
+            .expect("test.just declares the ui recipe");
+        let script = body
+            .lines()
+            .take_while(|line| line.is_empty() || line.starts_with(' '))
+            .map(|line| line.strip_prefix("    ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            script.contains("/etc/fonts/fonts.conf"),
+            "ui recipe still keys font-cache preparation on the system fonts.conf"
+        );
+        script.replace(
+            "/etc/fonts/fonts.conf",
+            fonts_conf
+                .to_str()
+                .expect("fixture fonts.conf path is UTF-8"),
+        )
+    }
+
+    fn write_executable(path: &Path, body: &str) {
+        fs::write(path, body).expect("write command double");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .expect("mark command double executable");
+    }
+
+    fn shell_single_quote(path: &Path) -> String {
+        format!(
+            "'{}'",
+            path.to_str()
+                .expect("fixture path is UTF-8")
+                .replace('\'', "'\\''")
+        )
+    }
+
+    struct UiRecipeRun {
+        status: ExitStatus,
+        stderr: String,
+        fc_cache: String,
+        just: String,
+        cargo: String,
+    }
+
+    fn run_ui_recipe_with_command_doubles() -> UiRecipeRun {
+        let root = workspace_root();
+        let fixture = tempfile::tempdir().expect("ui recipe fixture");
+        let workspace = fixture.path().join("workspace");
+        let stub_bin = fixture.path().join("bin");
+        let fonts_conf = workspace.join("fonts.conf");
+        fs::create_dir_all(workspace.join(".config")).expect("fixture config directory");
+        fs::create_dir_all(&stub_bin).expect("fixture command directory");
+        fs::copy(
+            root.join(".config/fontconfig-tests.conf"),
+            workspace.join(".config/fontconfig-tests.conf"),
+        )
+        .expect("copy the UI fontconfig template");
+        fs::write(&fonts_conf, "").expect("fixture system fonts.conf");
+
+        let fc_cache_record = fixture.path().join("fc-cache.log");
+        let just_record = fixture.path().join("just.log");
+        let cargo_record = fixture.path().join("cargo.log");
+        write_executable(
+            &stub_bin.join("fc-cache"),
+            &format!(
+                "#!/bin/sh\nrecord={}\nif [ \"${{SOURCE_DATE_EPOCH+set}}\" = set ]; then\n  epoch=\"set:${{SOURCE_DATE_EPOCH}}\"\nelse\n  epoch=unset\nfi\n{{\n  printf 'called=1\\n'\n  printf 'epoch=%s\\n' \"$epoch\"\n  printf 'args=%s\\n' \"$*\"\n  printf 'fontconfig=%s\\n' \"${{FONTCONFIG_FILE-}}\"\n}} > \"$record\"\nexit 0\n",
+                shell_single_quote(&fc_cache_record)
+            ),
+        );
+        write_executable(
+            &stub_bin.join("just"),
+            &format!(
+                "#!/bin/sh\nrecord={}\n{{\n  printf 'epoch=%s\\n' \"${{SOURCE_DATE_EPOCH-unset}}\"\n  printf 'cflags=%s\\n' \"${{CFLAGS-}}\"\n  printf 'cxxflags=%s\\n' \"${{CXXFLAGS-}}\"\n  printf 'args=%s\\n' \"$*\"\n  printf -- '--\\n'\n}} >> \"$record\"\nexit 0\n",
+                shell_single_quote(&just_record)
+            ),
+        );
+        write_executable(
+            &stub_bin.join("cargo"),
+            &format!(
+                "#!/bin/sh\nrecord={}\n{{\n  printf 'epoch=%s\\n' \"${{SOURCE_DATE_EPOCH-unset}}\"\n  printf 'cflags=%s\\n' \"${{CFLAGS-}}\"\n  printf 'cxxflags=%s\\n' \"${{CXXFLAGS-}}\"\n  printf 'args=%s\\n' \"$*\"\n}} > \"$record\"\nexit 0\n",
+                shell_single_quote(&cargo_record)
+            ),
+        );
+
+        let source =
+            fs::read_to_string(root.join(".config/just/test.just")).expect("test.just is readable");
+        let script_path = fixture.path().join("ui-recipe.sh");
+        fs::write(&script_path, ui_recipe_script(&source, &fonts_conf))
+            .expect("write extracted ui recipe");
+
+        let output = Command::new("bash")
+            .arg(&script_path)
+            .current_dir(&workspace)
+            .env("PATH", format!("{}:/usr/bin:/bin", stub_bin.display()))
+            .env("SOURCE_DATE_EPOCH", "0")
+            .env("CFLAGS", "-g -ffile-prefix-map=/slot=/alias")
+            .env("CXXFLAGS", "-O2 -ffile-prefix-map=/slot=/alias")
+            .env_remove("FONTCONFIG_FILE")
+            .output()
+            .expect("extracted ui recipe runs");
+
+        UiRecipeRun {
+            status: output.status,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            fc_cache: fs::read_to_string(&fc_cache_record).unwrap_or_default(),
+            just: fs::read_to_string(&just_record).unwrap_or_default(),
+            cargo: fs::read_to_string(&cargo_record).unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn ui_recipe_fills_the_font_cache_without_the_lane_source_date_epoch() {
+        let run = run_ui_recipe_with_command_doubles();
+        assert!(run.status.success(), "ui recipe failed: {}", run.stderr);
+        assert!(
+            run.fc_cache.contains("called=1"),
+            "ui recipe skipped fc-cache: {}",
+            run.fc_cache
+        );
+        assert!(
+            run.fc_cache.contains("epoch=unset"),
+            "fc-cache inherited SOURCE_DATE_EPOCH: {}",
+            run.fc_cache
+        );
+        assert!(
+            run.fc_cache.contains("args=-v"),
+            "fc-cache arguments changed: {}",
+            run.fc_cache
+        );
+        assert_eq!(
+            run.just.matches("epoch=0").count(),
+            4,
+            "later just commands lost SOURCE_DATE_EPOCH=0: {}",
+            run.just
+        );
+        assert!(
+            !run.just.contains("epoch=unset"),
+            "later just commands lost SOURCE_DATE_EPOCH: {}",
+            run.just
+        );
+        assert!(
+            run.cargo.contains("epoch=0"),
+            "later cargo command lost SOURCE_DATE_EPOCH=0: {}",
+            run.cargo
+        );
+        assert!(
+            run.just
+                .contains("cflags=-g -ffile-prefix-map=/slot=/alias"),
+            "later just commands lost CFLAGS: {}",
+            run.just
+        );
+        assert!(
+            run.just
+                .contains("cxxflags=-O2 -ffile-prefix-map=/slot=/alias"),
+            "later just commands lost CXXFLAGS: {}",
+            run.just
+        );
+        assert!(
+            run.cargo
+                .contains("cflags=-g -ffile-prefix-map=/slot=/alias"),
+            "later cargo command lost CFLAGS: {}",
+            run.cargo
+        );
+        assert!(
+            run.cargo
+                .contains("cxxflags=-O2 -ffile-prefix-map=/slot=/alias"),
+            "later cargo command lost CXXFLAGS: {}",
+            run.cargo
+        );
+    }
+}
+
 #[test]
 fn apple_recipe_only_dispatches_to_its_rust_owner() {
     let root = workspace_root();
