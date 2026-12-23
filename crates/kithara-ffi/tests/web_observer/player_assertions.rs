@@ -53,19 +53,28 @@ pub(super) fn player_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
 fn transport_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
     match expected {
         FfiPlayerEvent::TimeChanged { seconds } => {
-            let FfiPlayerEvent::TimeChanged { seconds: actual_seconds } = actual else {
+            let FfiPlayerEvent::TimeChanged {
+                seconds: actual_seconds,
+            } = actual
+            else {
                 panic!("expected TimeChanged, got {actual:?}");
             };
             assert_eq!(actual_seconds, seconds, "TimeChanged.seconds");
         }
         FfiPlayerEvent::DurationChanged { seconds } => {
-            let FfiPlayerEvent::DurationChanged { seconds: actual_seconds } = actual else {
+            let FfiPlayerEvent::DurationChanged {
+                seconds: actual_seconds,
+            } = actual
+            else {
                 panic!("expected DurationChanged, got {actual:?}");
             };
             assert_eq!(actual_seconds, seconds, "DurationChanged.seconds");
         }
         FfiPlayerEvent::BufferedDurationChanged { seconds } => {
-            let FfiPlayerEvent::BufferedDurationChanged { seconds: actual_seconds } = actual else {
+            let FfiPlayerEvent::BufferedDurationChanged {
+                seconds: actual_seconds,
+            } = actual
+            else {
                 panic!("expected BufferedDurationChanged, got {actual:?}");
             };
             assert_eq!(actual_seconds, seconds, "BufferedDurationChanged.seconds");
@@ -77,49 +86,73 @@ fn transport_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             assert_eq!(actual_rate, rate, "RateChanged.rate");
         }
         FfiPlayerEvent::VolumeChanged { volume } => {
-            let FfiPlayerEvent::VolumeChanged { volume: actual_volume } = actual else {
+            let FfiPlayerEvent::VolumeChanged {
+                volume: actual_volume,
+            } = actual
+            else {
                 panic!("expected VolumeChanged, got {actual:?}");
             };
             assert_eq!(actual_volume, volume, "VolumeChanged.volume");
         }
         FfiPlayerEvent::MuteChanged { muted } => {
-            let FfiPlayerEvent::MuteChanged { muted: actual_muted } = actual else {
+            let FfiPlayerEvent::MuteChanged {
+                muted: actual_muted,
+            } = actual
+            else {
                 panic!("expected MuteChanged, got {actual:?}");
             };
             assert_eq!(actual_muted, muted, "MuteChanged.muted");
         }
         FfiPlayerEvent::CurrentItemChanged { item_id } => {
-            let FfiPlayerEvent::CurrentItemChanged { item_id: actual_item_id } = actual else {
+            let FfiPlayerEvent::CurrentItemChanged {
+                item_id: actual_item_id,
+            } = actual
+            else {
                 panic!("expected CurrentItemChanged, got {actual:?}");
             };
             assert_eq!(actual_item_id, item_id, "CurrentItemChanged.item_id");
         }
         FfiPlayerEvent::StatusChanged { status } => {
-            let FfiPlayerEvent::StatusChanged { status: actual_status } = actual else {
+            let FfiPlayerEvent::StatusChanged {
+                status: actual_status,
+            } = actual
+            else {
                 panic!("expected StatusChanged, got {actual:?}");
             };
             assert_eq!(actual_status, status, "StatusChanged.status");
         }
         FfiPlayerEvent::TimeControlStatusChanged { status } => {
-            let FfiPlayerEvent::TimeControlStatusChanged { status: actual_status } = actual else {
+            let FfiPlayerEvent::TimeControlStatusChanged {
+                status: actual_status,
+            } = actual
+            else {
                 panic!("expected TimeControlStatusChanged, got {actual:?}");
             };
             assert_eq!(actual_status, status, "TimeControlStatusChanged.status");
         }
         FfiPlayerEvent::Error { error } => {
-            let FfiPlayerEvent::Error { error: actual_error } = actual else {
+            let FfiPlayerEvent::Error {
+                error: actual_error,
+            } = actual
+            else {
                 panic!("expected Error, got {actual:?}");
             };
             assert_eq!(actual_error, error, "Error.error");
         }
         FfiPlayerEvent::MasterVolumeChanged { volume } => {
-            let FfiPlayerEvent::MasterVolumeChanged { volume: actual_volume } = actual else {
+            let FfiPlayerEvent::MasterVolumeChanged {
+                volume: actual_volume,
+            } = actual
+            else {
                 panic!("expected MasterVolumeChanged, got {actual:?}");
             };
             assert_eq!(actual_volume, volume, "MasterVolumeChanged.volume");
         }
         FfiPlayerEvent::AudioRouteChanged { reason } => {
-            let FfiPlayerEvent::AudioRouteChanged { reason: actual_reason } = actual else {
+            let FfiPlayerEvent::AudioRouteChanged {
+                reason: actual_reason,
+            } = actual
+            else {
                 panic!("expected AudioRouteChanged, got {actual:?}");
             };
             assert_eq!(actual_reason, reason, "AudioRouteChanged.reason");
@@ -139,7 +172,10 @@ fn transport_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             assert_eq!(actual_failure, failure, "ItemDidFail.failure");
         }
         FfiPlayerEvent::TrackMetadataChanged { item_id } => {
-            let FfiPlayerEvent::TrackMetadataChanged { item_id: actual_item_id } = actual else {
+            let FfiPlayerEvent::TrackMetadataChanged {
+                item_id: actual_item_id,
+            } = actual
+            else {
                 panic!("expected TrackMetadataChanged, got {actual:?}");
             };
             assert_eq!(actual_item_id, item_id, "TrackMetadataChanged.item_id");
@@ -163,7 +199,10 @@ fn queue_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
         }
         FfiPlayerEvent::QueueEnded => assert!(matches!(actual, FfiPlayerEvent::QueueEnded)),
         FfiPlayerEvent::TrackRemoved { item_id } => {
-            let FfiPlayerEvent::TrackRemoved { item_id: actual_item_id } = actual else {
+            let FfiPlayerEvent::TrackRemoved {
+                item_id: actual_item_id,
+            } = actual
+            else {
                 panic!("expected TrackRemoved, got {actual:?}");
             };
             assert_eq!(actual_item_id, item_id, "TrackRemoved.item_id");
@@ -186,13 +225,19 @@ fn queue_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             assert_eq!(actual_reason, reason, "CurrentItemAdvanced.reason");
         }
         FfiPlayerEvent::PlaybackOrderChanged { order } => {
-            let FfiPlayerEvent::PlaybackOrderChanged { order: actual_order } = actual else {
+            let FfiPlayerEvent::PlaybackOrderChanged {
+                order: actual_order,
+            } = actual
+            else {
                 panic!("expected PlaybackOrderChanged, got {actual:?}");
             };
             assert_eq!(actual_order, order, "PlaybackOrderChanged.order");
         }
         FfiPlayerEvent::ActionAtItemEndChanged { action } => {
-            let FfiPlayerEvent::ActionAtItemEndChanged { action: actual_action } = actual else {
+            let FfiPlayerEvent::ActionAtItemEndChanged {
+                action: actual_action,
+            } = actual
+            else {
                 panic!("expected ActionAtItemEndChanged, got {actual:?}");
             };
             assert_eq!(actual_action, action, "ActionAtItemEndChanged.action");
@@ -208,7 +253,11 @@ fn queue_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             assert_eq!(actual_item_id, item_id, "TrackAdded.item_id");
             assert_eq!(actual_index, index, "TrackAdded.index");
         }
-        FfiPlayerEvent::TrackLoadFailed { item_id, failure, auto_skipped } => {
+        FfiPlayerEvent::TrackLoadFailed {
+            item_id,
+            failure,
+            auto_skipped,
+        } => {
             let FfiPlayerEvent::TrackLoadFailed {
                 item_id: actual_item_id,
                 failure: actual_failure,
@@ -219,7 +268,10 @@ fn queue_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             };
             assert_eq!(actual_item_id, item_id, "TrackLoadFailed.item_id");
             assert_eq!(actual_failure, failure, "TrackLoadFailed.failure");
-            assert_eq!(actual_auto_skipped, auto_skipped, "TrackLoadFailed.auto_skipped");
+            assert_eq!(
+                actual_auto_skipped, auto_skipped,
+                "TrackLoadFailed.auto_skipped"
+            );
         }
         FfiPlayerEvent::NextTrackReady { item_id, index } => {
             let FfiPlayerEvent::NextTrackReady {
@@ -235,7 +287,10 @@ fn queue_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
         FfiPlayerEvent::EngineStarted => assert!(matches!(actual, FfiPlayerEvent::EngineStarted)),
         FfiPlayerEvent::EngineStopped => assert!(matches!(actual, FfiPlayerEvent::EngineStopped)),
         FfiPlayerEvent::CrossfadeStarted { settings } => {
-            let FfiPlayerEvent::CrossfadeStarted { settings: actual_settings } = actual else {
+            let FfiPlayerEvent::CrossfadeStarted {
+                settings: actual_settings,
+            } = actual
+            else {
                 panic!("expected CrossfadeStarted, got {actual:?}");
             };
             assert_eq!(actual_settings, settings, "CrossfadeStarted.settings");
@@ -247,7 +302,10 @@ fn queue_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             else {
                 panic!("expected CrossfadeSettingsChanged, got {actual:?}");
             };
-            assert_eq!(actual_settings, settings, "CrossfadeSettingsChanged.settings");
+            assert_eq!(
+                actual_settings, settings,
+                "CrossfadeSettingsChanged.settings"
+            );
         }
         FfiPlayerEvent::CrossfadeCompleted => {
             assert!(matches!(actual, FfiPlayerEvent::CrossfadeCompleted))
@@ -262,7 +320,10 @@ fn queue_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
 fn session_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
     match expected {
         FfiPlayerEvent::SynchronizationChanged { state } => {
-            let FfiPlayerEvent::SynchronizationChanged { state: actual_state } = actual else {
+            let FfiPlayerEvent::SynchronizationChanged {
+                state: actual_state,
+            } = actual
+            else {
                 panic!("expected SynchronizationChanged, got {actual:?}");
             };
             assert_eq!(actual_state, state, "SynchronizationChanged.state");
@@ -275,12 +336,16 @@ fn session_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
                 panic!("expected SessionTempoChanged, got {actual:?}");
             };
             assert_eq!(
-                actual_beats_per_minute,
-                beats_per_minute,
+                actual_beats_per_minute, beats_per_minute,
                 "SessionTempoChanged.beats_per_minute",
             );
         }
-        FfiPlayerEvent::DjBpmDetected { slot, bpm, confidence, first_beat_offset_seconds } => {
+        FfiPlayerEvent::DjBpmDetected {
+            slot,
+            bpm,
+            confidence,
+            first_beat_offset_seconds,
+        } => {
             let FfiPlayerEvent::DjBpmDetected {
                 slot: actual_slot,
                 bpm: actual_bpm,
@@ -294,8 +359,7 @@ fn session_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             assert_eq!(actual_bpm, bpm, "DjBpmDetected.bpm");
             assert_eq!(actual_confidence, confidence, "DjBpmDetected.confidence");
             assert_eq!(
-                actual_first_beat_offset_seconds,
-                first_beat_offset_seconds,
+                actual_first_beat_offset_seconds, first_beat_offset_seconds,
                 "DjBpmDetected.first_beat_offset_seconds",
             );
         }
@@ -311,7 +375,11 @@ fn session_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             };
             assert_eq!(actual_kind, kind, "DjStretchBackendChanged.kind");
         }
-        FfiPlayerEvent::AssetCommitted { asset_root, rel_path, final_len } => {
+        FfiPlayerEvent::AssetCommitted {
+            asset_root,
+            rel_path,
+            final_len,
+        } => {
             let FfiPlayerEvent::AssetCommitted {
                 asset_root: actual_asset_root,
                 rel_path: actual_rel_path,
@@ -324,7 +392,11 @@ fn session_equal(actual: &FfiPlayerEvent, expected: &FfiPlayerEvent) {
             assert_eq!(actual_rel_path, rel_path, "AssetCommitted.rel_path");
             assert_eq!(actual_final_len, final_len, "AssetCommitted.final_len");
         }
-        FfiPlayerEvent::AssetFailed { asset_root, rel_path, reason } => {
+        FfiPlayerEvent::AssetFailed {
+            asset_root,
+            rel_path,
+            reason,
+        } => {
             let FfiPlayerEvent::AssetFailed {
                 asset_root: actual_asset_root,
                 rel_path: actual_rel_path,
