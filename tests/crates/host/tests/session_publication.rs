@@ -22,7 +22,7 @@ use kithara::{
         ResourcePrep, ResourceSrc, Tempo, TrackSnapshot, TrackStatus as PlayStatus,
     },
     queue::{Queue, QueueCommand, QueueConfig, QueueSettings, TrackId, TrackSource, TrackStatus},
-    render::bridge::{DeckSnapshot, SlotState},
+    render::bridge::{DeckSnapshot, SlotMark, SlotState},
     signal::{FrameCount, SessionFrame},
     sync::TempoTrajectory,
 };
@@ -815,7 +815,7 @@ async fn participant_readiness_waits_for_consumed_alignment_ramps() {
             landing,
             end - FrameCount::new(1),
         ] {
-            track.track.mark = Some(kithara_render::bridge::SlotMark {
+            track.track.mark = Some(SlotMark {
                 session: at,
                 lane: before.lane_at(at).expect("same segment"),
                 ..before
@@ -825,7 +825,7 @@ async fn participant_readiness_waits_for_consumed_alignment_ramps() {
                 "the applied alignment still owns a ramp at {at:?}"
             );
         }
-        track.track.mark = Some(kithara_render::bridge::SlotMark {
+        track.track.mark = Some(SlotMark {
             session: end,
             lane: before.lane_at(landing).expect("stalled lane"),
             ..before
@@ -834,7 +834,7 @@ async fn participant_readiness_waits_for_consumed_alignment_ramps() {
             !participant_track_ready(&track, &observation.speeds),
             "session time alone does not clear an unconsumed ramp"
         );
-        track.track.mark = Some(kithara_render::bridge::SlotMark {
+        track.track.mark = Some(SlotMark {
             session: end,
             lane: before.lane_at(end).expect("same segment"),
             ..before
