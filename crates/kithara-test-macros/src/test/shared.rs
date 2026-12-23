@@ -469,7 +469,8 @@ pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
 }
 
 /// Backstop for a test that exceeds its wall budget and shutdown grace.
-/// A plain thread reports the active phase and aborts if the wrapper is live.
+/// The watchdog starts bounded capture, then aborts at the hard deadline
+/// if the wrapper is still live.
 ///
 /// Emitted for every target except Miri. The thread counts real seconds while
 /// Miri runs much slower, and `abort()` would kill the whole test binary. Under
@@ -477,30 +478,45 @@ pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
 ///
 /// Reads `__wall_dur` and `__test_lifecycle` from the enclosing scope. It counts real
 /// seconds, following the wall budget rather than a virtual scenario deadline.
+/// Capture starts before abort and does not wait. Abort stays at the original
+/// deadline if stderr or capture blocks.
 pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
     quote! {
         #[cfg(not(miri))]
         {
             // Allow shutdown and hang dumps after the wall budget, before abort.
             const HARD_TIMEOUT_SHUTDOWN_GRACE_SECS: u64 = 3;
+            // Match the wall-timeout diagnostic budget. Capture needs a lead
+            // window because the hard-timeout handoff does not wait.
+            const HARD_TIMEOUT_CAPTURE_LEAD: ::std::time::Duration =
+                ::std::time::Duration::from_millis(100);
             let __phase_observer = __test_lifecycle.observer();
             let __fn = #fn_name;
             ::kithara_test_utils::memory::spawn_excluded("kithara-hard-timeout", move || {
-                ::std::thread::sleep(
-                    __wall_dur.saturating_add(::std::time::Duration::from_secs(
-                        HARD_TIMEOUT_SHUTDOWN_GRACE_SECS,
-                    )),
+                let __hard_budget = __wall_dur.saturating_add(
+                    ::std::time::Duration::from_secs(HARD_TIMEOUT_SHUTDOWN_GRACE_SECS),
                 );
-                if let Some(__operation) = __phase_observer.phase().blocked_operation() {
-                    let __timeout_diagnostic = format!(
-                        "test `{}` exceeded {:?} ({})",
-                        __fn, __wall_dur, __operation,
-                    );
-                    // Banner and dump run only on a bounded capture worker.
-                    let _ = ::kithara_test_utils::hang::record_test_hang(
-                        "hard-timeout",
-                        &__timeout_diagnostic,
-                    );
+                let __started = ::kithara_test_utils::kithara_platform::time::WallInstant::now();
+                ::std::thread::sleep(
+                    __hard_budget.saturating_sub(HARD_TIMEOUT_CAPTURE_LEAD),
+                );
+                let Some(__operation) = __phase_observer.phase().blocked_operation() else {
+                    return;
+                };
+                let __timeout_diagnostic = format!(
+                    "test `{}` exceeded {:?} ({})",
+                    __fn, __wall_dur, __operation,
+                );
+                // Banner and dump run only on a bounded capture worker.
+                let _ = ::kithara_test_utils::hang::record_test_hang(
+                    "hard-timeout",
+                    &__timeout_diagnostic,
+                );
+                let __remaining = __hard_budget.saturating_sub(__started.elapsed());
+                if !__remaining.is_zero() {
+                    ::std::thread::sleep(__remaining);
+                }
+                if __phase_observer.phase().blocked_operation().is_some() {
                     ::std::process::abort();
                 }
             })

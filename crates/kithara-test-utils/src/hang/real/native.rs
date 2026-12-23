@@ -431,7 +431,8 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, dir: Option<&Path>, 
 }
 
 /// Record try-correlated hang evidence for `#[kithara::test]` expansions.
-/// Wait up to 100 ms for capture. At the hard deadline, hand off without waiting.
+/// Wait up to 100 ms for capture. Hard-timeout callers start capture before
+/// abort and hand off without waiting.
 /// Return a static note if the worker limit or a spawn error prevents capture.
 #[doc(hidden)]
 #[must_use]
