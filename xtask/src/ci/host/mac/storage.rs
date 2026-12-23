@@ -359,19 +359,7 @@ impl<'a> HostStorage<'a> {
         let initial = volume.available;
         info!(free_bytes = initial, ?pressure, volume = %volume.path.display(), "cleanup started");
 
-        self.prune_host_trees("workspaces/tmp", Self::DAY)?;
-        self.prune_scratch_trees(Self::DAY)?;
-        if let Some(developer_root) = &self.developer_root
-            && let Err(error) = external::cleanup(self, developer_root)
-        {
-            warn!(%error, "external state retained; continuing storage cleanup");
-        }
-        self.prune_pipeline_checkouts(pressure);
-        self.prune_host_trees("workspaces/builds", Self::DAY)?;
-        self.prune_host_trees("vm/overlays", Self::DAY)?;
-        self.prune_host_trees("vm/android/avd", Self::DAY)?;
-        self.prune_abandoned_job_vms(Self::DAY);
-        self.prune_host_files("logs", 14 * Self::DAY)?;
+        self.prune_stale_state(pressure)?;
         let rotation = self.rotate_logs().inspect_err(|error| {
             warn!(error = %format_args!("{error:#}"), "continuing CI storage cleanup after log rotation failed");
         });
@@ -385,7 +373,31 @@ impl<'a> HostStorage<'a> {
         // successful trim does not throw away review compiler artifacts too.
         let (cache_pressure, cache_volume) = self.worst_pressure()?;
         self.record_capacity(&measured, &cache_volume);
-        match cache_pressure {
+        self.prune_pressure_caches(cache_pressure)?;
+        let (final_pressure, final_volume) = self.reclaim_build_headroom(&build_roots)?;
+        self.report_cleanup(pressure, &volume, final_pressure, &final_volume)?;
+        rotation
+    }
+
+    fn prune_stale_state(&self, pressure: Pressure) -> Result<()> {
+        self.prune_host_trees("workspaces/tmp", Self::DAY)?;
+        self.prune_scratch_trees(Self::DAY)?;
+        if let Some(developer_root) = &self.developer_root
+            && let Err(error) = external::cleanup(self, developer_root)
+        {
+            warn!(%error, "external state retained; continuing storage cleanup");
+        }
+        self.prune_pipeline_checkouts(pressure);
+        self.prune_host_trees("workspaces/builds", Self::DAY)?;
+        self.prune_host_trees("vm/overlays", Self::DAY)?;
+        self.prune_host_trees("vm/android/avd", Self::DAY)?;
+        self.prune_abandoned_job_vms(Self::DAY);
+        self.prune_host_files("logs", 14 * Self::DAY)?;
+        Ok(())
+    }
+
+    fn prune_pressure_caches(&self, pressure: Pressure) -> Result<()> {
+        match pressure {
             Pressure::Soft => {
                 self.prune_host_trees("cache/quarantine", 7 * Self::DAY)?;
                 self.prune_host_trees("cache/review", 30 * Self::DAY)?;
@@ -399,6 +411,10 @@ impl<'a> HostStorage<'a> {
             Pressure::Normal => {}
         }
 
+        Ok(())
+    }
+
+    fn reclaim_build_headroom(&self, build_roots: &[PathBuf]) -> Result<(Pressure, Volume)> {
         // The warm builds go last. Every step above takes stale state, a
         // compiler cache; an evicted build costs the next job of
         // its lane a cold build of the workspace. Spent first, they went on every
@@ -406,10 +422,7 @@ impl<'a> HostStorage<'a> {
         // shortfall alone.
         let (mut final_pressure, mut final_volume) = self.worst_pressure()?;
         if final_pressure >= Pressure::Soft {
-            build_cache::reclaim_at_least(
-                &build_roots,
-                self.shortfall_to_the_floor(&final_volume),
-            )?;
+            build_cache::reclaim_at_least(build_roots, self.shortfall_to_the_floor(&final_volume))?;
             (final_pressure, final_volume) = self.worst_pressure()?;
         }
         if final_pressure == Pressure::Reject {
@@ -417,10 +430,20 @@ impl<'a> HostStorage<'a> {
             self.prune_retired_caches(Duration::ZERO)?;
             (final_pressure, final_volume) = self.worst_pressure()?;
         }
+        Ok((final_pressure, final_volume))
+    }
+
+    fn report_cleanup(
+        &self,
+        pressure: Pressure,
+        volume: &Volume,
+        final_pressure: Pressure,
+        final_volume: &Volume,
+    ) -> Result<()> {
         let free = final_volume.available;
         info!(
             free_bytes = free,
-            freed_bytes = free.saturating_sub(initial),
+            freed_bytes = free.saturating_sub(volume.available),
             ?final_pressure,
             "cleanup completed"
         );
@@ -428,7 +451,7 @@ impl<'a> HostStorage<'a> {
             warn!(
                 free_bytes = free,
                 soft_floor_bytes = self.floor(self.config.host.soft_cleanup_bytes),
-                shortfall_bytes = self.shortfall_to_the_floor(&final_volume),
+                shortfall_bytes = self.shortfall_to_the_floor(final_volume),
                 "safe cleanup did not reach the soft floor; protected state stays retained"
             );
         }
@@ -469,7 +492,7 @@ impl<'a> HostStorage<'a> {
                 name_holders(&holders)
             );
         }
-        rotation
+        Ok(())
     }
 
     fn prune_build_caches(&self) -> Result<(Vec<PathBuf>, Measured)> {
@@ -1740,6 +1763,15 @@ mod tests {
         fs::create_dir_all(&storage.simulator_runtime_root).unwrap();
         let runtime = storage.simulator_runtime_root.join("runtime.dmg");
         fs::write(&runtime, b"system runtime").unwrap();
+        let devices = storage
+            .developer_root
+            .as_ref()
+            .unwrap()
+            .join("CoreSimulator/Devices");
+        let device = devices.join("old-ci-device/data/container");
+        fs::create_dir_all(device.parent().unwrap()).unwrap();
+        fs::write(&device, b"simulator state").unwrap();
+        age_tree(&devices, SystemTime::now() - 2 * HostStorage::DAY);
         let log = tempfile::NamedTempFile::new().unwrap();
         let subscriber = tracing_subscriber::fmt()
             .without_time()
@@ -1764,6 +1796,10 @@ mod tests {
         );
         assert!(storage.remove_path(&runtime).is_err());
         assert_eq!(fs::read(&runtime).unwrap(), b"system runtime");
+        assert_eq!(fs::read(&device).unwrap(), b"simulator state");
+        let simulator = footprints.iter().find(|item| item.path == devices).unwrap();
+        assert_eq!(simulator.owner, "simulator-devices");
+        assert_eq!(simulator.allocated_bytes, Some(32768 * 1024));
         assert!(
             footprints
                 .iter()
@@ -1777,6 +1813,14 @@ mod tests {
             }),
             25,
             "report-only bytes must not be subtracted from shared free space"
+        );
+        assert!(
+            process
+                .recorded()
+                .unwrap()
+                .steps()
+                .iter()
+                .all(|step| { !step.args.iter().any(|arg| arg == "simctl") })
         );
     }
 

@@ -1,38 +1,25 @@
-//! Reclaim stale Xcode `DerivedData` and shutdown CI simulators.
+//! Reclaim stale Xcode `DerivedData`.
 //!
-//! Keep booted devices, foreign devices, and system runtimes. Delete a
-//! simulator only through `simctl`. Never remove `CoreSimulator` device data
-//! or runtime files from disk.
+//! Host storage reports `CoreSimulator` device and system runtime size.
+//! Cleanup keeps those trees on disk.
 
 use std::{
-    collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
-use tracing::{info, warn};
+use tracing::warn;
 
 use super::HostStorage;
-use crate::ci::process::Process;
 
 /// Xcode names a default `DerivedData` tree `{product}-{hash}`.
 const DERIVED_PREFIX: &str = "KitharaDemo-";
 
-/// Lane `apple:ios-test` names its device `{project}-{lane}`.
-const SIMULATOR_BASE: &str = "kithara-apple-ios-test";
-
 const DAY: Duration = HostStorage::DAY;
 
-/// Bound a `simctl list --json` inventory. A larger reply is unknown.
-const SIMCTL_LIST_LIMIT: usize = 1024 * 1024;
-
-/// Bound a `simctl delete` reply.
-const SIMCTL_DELETE_LIMIT: usize = 4096;
-
-/// Reclaim stale project `DerivedData` and idle shutdown CI simulators.
+/// Reclaim stale project `DerivedData`.
 ///
 /// `developer_root` is `Library/Developer` for this host. Tests pass a fixture
 /// root so a recording never sweeps a real home.
@@ -73,9 +60,7 @@ fn cleanup_with(
             return Ok(());
         }
     }
-    prune_derived_data(storage, developer_root, is_idle)?;
-    prune_simulators(storage, developer_root, is_idle);
-    Ok(())
+    prune_derived_data(storage, developer_root, is_idle)
 }
 
 fn prune_derived_data(
@@ -128,192 +113,10 @@ fn remove_owned_derived(developer_root: &Path, path: &Path) -> Result<()> {
     fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
 }
 
-fn prune_simulators(
-    storage: &HostStorage<'_>,
-    developer_root: &Path,
-    is_idle: &dyn Fn(&Path, Instant) -> bool,
-) {
-    if !may_use_simctl(storage.process, developer_root) {
-        return;
-    }
-    let Some(devices) = list_devices(storage.process) else {
-        return;
-    };
-    for device in devices {
-        if let Err(error) = retire_simulator(storage, developer_root, &device, is_idle) {
-            warn!(
-                uuid = %device.udid,
-                error = %format_args!("{error:#}"),
-                "CI simulator retained after delete failed"
-            );
-        }
-    }
-}
-
-fn retire_simulator(
-    storage: &HostStorage<'_>,
-    developer_root: &Path,
-    device: &Device,
-    is_idle: &dyn Fn(&Path, Instant) -> bool,
-) -> Result<()> {
-    if !owned_simulator_name(&device.name) || device.state != "Shutdown" || !is_udid(&device.udid) {
-        return Ok(());
-    }
-    let Some(data) = device_data_path(developer_root, device) else {
-        return Ok(());
-    };
-    if !simulator_data_is_collectable(storage, developer_root, &data, is_idle, true)? {
-        return Ok(());
-    }
-    let Ok(Some(_eviction)) = kithara_devtools::lease::evict(&data) else {
-        info!(path = %data.display(), "keeping leased or unfenced simulator data");
-        return Ok(());
-    };
-    if !simulator_data_is_collectable(storage, developer_root, &data, is_idle, false)? {
-        return Ok(());
-    }
-    let Some(current) = list_devices(storage.process).and_then(|devices| {
-        devices
-            .into_iter()
-            .find(|listed| listed.udid == device.udid)
-    }) else {
-        return Ok(());
-    };
-    if current.name != device.name || current.state != "Shutdown" {
-        info!(uuid = %device.udid, "keeping a CI simulator that changed during cleanup");
-        return Ok(());
-    }
-    if !simulator_data_is_collectable(storage, developer_root, &data, is_idle, false)? {
-        return Ok(());
-    }
-    info!(uuid = %device.udid, name = %device.name, "deleting stale CI simulator");
-    storage
-        .process
-        .capture_bounded(
-            "xcrun",
-            &["simctl", "delete", &device.udid],
-            "delete a stale CI simulator",
-            SIMCTL_DELETE_LIMIT,
-        )
-        .map(drop)
-}
-
-fn simulator_data_is_collectable(
-    storage: &HostStorage<'_>,
-    developer_root: &Path,
-    data: &Path,
-    is_idle: &dyn Fn(&Path, Instant) -> bool,
-    check_root_mtime: bool,
-) -> Result<bool> {
-    let devices = developer_root.join("CoreSimulator/Devices");
-    if data.parent() != Some(devices.as_path()) {
-        return Ok(false);
-    }
-    if super::super::checkouts::reject_symlinks_under(developer_root, data).is_err() {
-        return Ok(false);
-    }
-    if !super::is_unlinked_dir(data)? {
-        return Ok(false);
-    }
-    if storage.stale_tree_is_protected(data, DAY, check_root_mtime) {
-        info!(path = %data.display(), "keeping active or retained simulator data");
-        return Ok(false);
-    }
-    Ok(is_idle(data, Instant::now() + Duration::from_secs(15)))
-}
-
-fn device_data_path(developer_root: &Path, device: &Device) -> Option<PathBuf> {
-    let directory = developer_root
-        .join("CoreSimulator/Devices")
-        .join(&device.udid);
-    let Some(reported) = device.data_path.as_deref().filter(|path| !path.is_empty()) else {
-        return Some(directory);
-    };
-    (Path::new(reported) == directory.join("data")).then_some(directory)
-}
-
-fn list_devices(process: &Process) -> Option<Vec<Device>> {
-    let json = match process.capture_bounded(
-        "xcrun",
-        &["simctl", "list", "--json"],
-        "list CoreSimulator devices",
-        SIMCTL_LIST_LIMIT,
-    ) {
-        Ok(json) => json,
-        Err(error) => {
-            warn!(%error, "simulator inventory is unknown; keeping every device");
-            return None;
-        }
-    };
-    match serde_json::from_str::<Inventory>(&json) {
-        Ok(inventory) => Some(inventory.devices.into_values().flatten().collect()),
-        Err(error) => {
-            warn!(%error, "simulator inventory did not parse; keeping every device");
-            None
-        }
-    }
-}
-
-/// Recordings never run `simctl`. A live process talks to `CoreSimulator` only
-/// when `developer_root` is this account's `Library/Developer`.
-fn may_use_simctl(process: &Process, developer_root: &Path) -> bool {
-    if process.is_recording() {
-        return true;
-    }
-    process
-        .environment_path("HOME")
-        .is_some_and(|home| developer_root == home.join("Library/Developer"))
-}
-
 fn owned_derived_entry(name: &str) -> bool {
     let name = name.strip_prefix(".retiring-").unwrap_or(name);
     name.strip_prefix(DERIVED_PREFIX)
         .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('/'))
-}
-
-fn owned_simulator_name(name: &str) -> bool {
-    if name == SIMULATOR_BASE {
-        return true;
-    }
-    let Some(rest) = name.strip_prefix(&format!("{SIMULATOR_BASE}-")) else {
-        return false;
-    };
-    let Some((runner, slot)) = rest.split_once('-') else {
-        return false;
-    };
-    decimal_id(runner) && decimal_id(slot)
-}
-
-fn decimal_id(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn is_udid(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 36
-        && bytes[8] == b'-'
-        && bytes[13] == b'-'
-        && bytes[18] == b'-'
-        && bytes[23] == b'-'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| matches!(index, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit())
-}
-
-#[derive(Deserialize)]
-struct Inventory {
-    devices: BTreeMap<String, Vec<Device>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Device {
-    udid: String,
-    name: String,
-    state: String,
-    #[serde(default)]
-    data_path: Option<String>,
 }
 
 #[cfg(test)]
@@ -324,7 +127,7 @@ mod tests {
         time::SystemTime,
     };
 
-    use super::{DAY, cleanup_with, owned_derived_entry, owned_simulator_name};
+    use super::{DAY, cleanup_with, owned_derived_entry};
     use crate::ci::{
         config::fixture,
         host::mac::storage::HostStorage,
@@ -372,86 +175,23 @@ mod tests {
         fs::write(path.join("Build/artifact"), b"derived").unwrap();
     }
 
-    fn inventory(devices: &[(&str, &str, &str, &Path)]) -> String {
-        let listed: Vec<_> = devices
-            .iter()
-            .map(|(udid, name, state, data)| {
-                serde_json::json!({
-                    "udid": udid,
-                    "name": name,
-                    "state": state,
-                    "isAvailable": true,
-                    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
-                    "dataPath": data.join("data"),
-                })
-            })
-            .collect();
-        serde_json::json!({
-            "runtimes": [{
-                "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-1",
-                "version": "26.1",
-                "isAvailable": true
-            }],
-            "devices": {
-                "com.apple.CoreSimulator.SimRuntime.iOS-26-1": listed
-            }
-        })
-        .to_string()
+    fn write_device(path: &Path) {
+        fs::create_dir_all(path.join("data")).unwrap();
+        fs::write(path.join("data/container"), b"device").unwrap();
     }
 
-    fn deleted_uuids(process: Process) -> Vec<String> {
-        process
-            .recorded()
-            .unwrap()
-            .steps()
-            .iter()
-            .filter(|step| {
-                step.args.first().map(String::as_str) == Some("simctl")
-                    && step.args.get(1).map(String::as_str) == Some("delete")
-            })
-            .map(|step| step.args[2].clone())
-            .collect()
+    fn invoked_simctl(process: Process) -> bool {
+        process.recorded().unwrap().steps().iter().any(|step| {
+            step.program.ends_with("simctl") || step.args.iter().any(|arg| arg == "simctl")
+        })
     }
 
     #[test]
-    fn derived_data_and_simulator_names_stay_inside_proven_owners() {
+    fn derived_data_names_stay_inside_proven_owners() {
         assert!(owned_derived_entry("KitharaDemo-abc123"));
         assert!(owned_derived_entry(".retiring-KitharaDemo-abc123"));
         assert!(!owned_derived_entry("KitharaDemo"));
         assert!(!owned_derived_entry("OtherApp-abc123"));
-        assert!(owned_simulator_name("kithara-apple-ios-test"));
-        assert!(owned_simulator_name("kithara-apple-ios-test-12-0"));
-        assert!(!owned_simulator_name("kithara-apple-ios-test-slot"));
-        assert!(!owned_simulator_name("iPhone 16"));
-    }
-
-    #[test]
-    fn reported_simulator_data_path_must_match_its_uuid() {
-        let directory = tempfile::tempdir().unwrap();
-        let developer = directory.path().join("developer");
-        let device_root = developer.join("CoreSimulator/Devices").join(STALE_UUID);
-        for (reported, accepted) in [
-            (device_root.join("data"), true),
-            (
-                developer
-                    .join("CoreSimulator/Devices")
-                    .join(FOREIGN_UUID)
-                    .join("data"),
-                false,
-            ),
-            (directory.path().join("outside/data"), false),
-        ] {
-            let device = super::Device {
-                udid: STALE_UUID.to_owned(),
-                name: "kithara-apple-ios-test".to_owned(),
-                state: "Shutdown".to_owned(),
-                data_path: Some(reported.to_string_lossy().into_owned()),
-            };
-            assert_eq!(
-                super::device_data_path(&developer, &device).is_some(),
-                accepted
-            );
-        }
     }
 
     #[test]
@@ -479,6 +219,7 @@ mod tests {
         assert!(!retired.exists());
         assert!(fresh.join("Build/artifact").is_file());
         assert!(foreign.join("Build/artifact").is_file());
+        assert!(!invoked_simctl(process));
     }
 
     #[test]
@@ -528,130 +269,65 @@ mod tests {
     }
 
     #[test]
-    fn stale_shutdown_ci_simulator_is_deleted_through_simctl() {
+    fn stale_shutdown_and_booted_ci_simulator_data_stays_on_disk() {
         let directory = tempfile::tempdir().unwrap();
         let cfg = host(directory.path());
         let developer = directory.path().join("developer");
+        let stale_derived = developer.join("Xcode/DerivedData/KitharaDemo-stalehash");
         let stale = developer.join("CoreSimulator/Devices").join(STALE_UUID);
         let slot = developer.join("CoreSimulator/Devices").join(SLOT_UUID);
         let booted = developer.join("CoreSimulator/Devices").join(BOOTED_UUID);
         let foreign = developer.join("CoreSimulator/Devices").join(FOREIGN_UUID);
         let fresh = developer.join("CoreSimulator/Devices").join(FRESH_UUID);
+        let leased = developer.join("CoreSimulator/Devices").join(LEASED_UUID);
         let runtime = developer.join("CoreSimulator/Runtimes/iOS.simruntime");
-        for path in [&stale, &slot, &booted, &foreign, &fresh] {
-            fs::create_dir_all(path.join("data")).unwrap();
-            fs::write(path.join("data/container"), b"device").unwrap();
+        write_tree(&stale_derived);
+        age_tree(&stale_derived, SystemTime::now() - 2 * DAY);
+        for path in [&stale, &slot, &booted, &foreign, &fresh, &leased] {
+            write_device(path);
         }
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("runtime"), b"system").unwrap();
-        for path in [&stale, &slot, &booted, &foreign] {
+        for path in [&stale, &slot, &booted, &foreign, &leased] {
             age_tree(path, SystemTime::now() - 2 * DAY);
         }
-        let process = Process::recording(
-            directory.path(),
-            Recording::default().with_reply(
-                &["xcrun", "simctl", "list"],
-                &inventory(&[
-                    (STALE_UUID, "kithara-apple-ios-test", "Shutdown", &stale),
-                    (SLOT_UUID, "kithara-apple-ios-test-12-0", "Shutdown", &slot),
-                    (BOOTED_UUID, "kithara-apple-ios-test", "Booted", &booted),
-                    (FOREIGN_UUID, "iPhone 16", "Shutdown", &foreign),
-                    (
-                        FRESH_UUID,
-                        "kithara-apple-ios-test-12-1",
-                        "Shutdown",
-                        &fresh,
-                    ),
-                ]),
-            ),
-        );
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
-
-        cleanup_with(&storage, &developer, &|_, _| true).unwrap();
-
-        let deleted = deleted_uuids(process);
-        assert_eq!(deleted, [STALE_UUID, SLOT_UUID]);
-        for path in [&stale, &slot, &booted, &foreign, &fresh] {
-            assert!(path.join("data/container").is_file());
-        }
-        assert!(runtime.join("runtime").is_file());
-    }
-
-    #[test]
-    fn leased_shutdown_simulator_data_is_not_deleted() {
-        let directory = tempfile::tempdir().unwrap();
-        let cfg = host(directory.path());
-        let developer = directory.path().join("developer");
-        let leased = developer.join("CoreSimulator/Devices").join(LEASED_UUID);
-        fs::create_dir_all(leased.join("data")).unwrap();
-        fs::write(leased.join("data/container"), b"device").unwrap();
         let _lease = kithara_devtools::lease::hold(&leased).unwrap();
-        age_tree(&leased, SystemTime::now() - 2 * DAY);
         let process = Process::recording(
             directory.path(),
-            Recording::default().with_reply(
-                &["xcrun", "simctl", "list"],
-                &inventory(&[(
-                    LEASED_UUID,
-                    "kithara-apple-ios-test-12-0",
-                    "Shutdown",
-                    &leased,
-                )]),
-            ),
+            Recording::default()
+                .with_reply(&["xcrun", "simctl", "list"], "{}")
+                .with_reply(&["xcrun", "simctl", "delete"], ""),
         );
         let storage = HostStorage::for_test(&cfg, &process).unwrap();
 
         cleanup_with(&storage, &developer, &|_, _| true).unwrap();
 
-        assert!(deleted_uuids(process).is_empty());
-        assert!(leased.join("data/container").is_file());
+        assert!(!stale_derived.exists());
+        for path in [&stale, &slot, &booted, &foreign, &fresh, &leased] {
+            assert_eq!(fs::read(path.join("data/container")).unwrap(), b"device");
+        }
+        assert_eq!(fs::read(runtime.join("runtime")).unwrap(), b"system");
+        assert!(!invoked_simctl(process));
     }
 
     #[test]
-    fn busy_or_unreadable_simulator_inventory_deletes_nothing() {
-        let directory = tempfile::tempdir().unwrap();
-        let cfg = host(directory.path());
-        let developer = directory.path().join("developer");
-        let stale = developer.join("CoreSimulator/Devices").join(STALE_UUID);
-        fs::create_dir_all(stale.join("data")).unwrap();
-        fs::write(stale.join("data/container"), b"device").unwrap();
-        age_tree(&stale, SystemTime::now() - 2 * DAY);
-        let process = Process::recording(
-            directory.path(),
-            Recording::default().with_reply(&["xcrun", "simctl", "list"], "not-json"),
-        );
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
-
-        cleanup_with(&storage, &developer, &|_, _| true).unwrap();
-        assert!(deleted_uuids(process).is_empty());
-
-        let process = Process::recording(
-            directory.path(),
-            Recording::default().with_reply(
-                &["xcrun", "simctl", "list"],
-                &inventory(&[(STALE_UUID, "kithara-apple-ios-test", "Shutdown", &stale)]),
-            ),
-        );
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
-        cleanup_with(&storage, &developer, &|_, _| false).unwrap();
-        assert!(deleted_uuids(process).is_empty());
-        assert!(stale.join("data/container").is_file());
-    }
-
-    #[test]
-    fn live_process_with_fixture_developer_root_does_not_talk_to_simctl() {
+    fn live_process_with_fixture_developer_root_reclaims_derived_data() {
         let directory = tempfile::tempdir().unwrap();
         let cfg = host(directory.path());
         let process = Process::new(directory.path(), std::collections::BTreeMap::new());
         let storage = HostStorage::for_test(&cfg, &process).unwrap();
         let developer = directory.path().join("developer");
         let stale = developer.join("Xcode/DerivedData/KitharaDemo-stalehash");
+        let device = developer.join("CoreSimulator/Devices").join(STALE_UUID);
         write_tree(&stale);
+        write_device(&device);
         age_tree(&stale, SystemTime::now() - 2 * DAY);
+        age_tree(&device, SystemTime::now() - 2 * DAY);
 
         cleanup_with(&storage, &developer, &|_, _| true).unwrap();
 
         assert!(!stale.exists());
+        assert_eq!(fs::read(device.join("data/container")).unwrap(), b"device");
         assert!(!process.is_recording());
     }
 
@@ -667,6 +343,6 @@ mod tests {
             &|_, _| true,
         )
         .unwrap();
-        assert!(deleted_uuids(process).is_empty());
+        assert!(!invoked_simctl(process));
     }
 }
