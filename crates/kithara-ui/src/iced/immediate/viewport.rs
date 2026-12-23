@@ -540,8 +540,9 @@ mod tests {
         layout
             .children()
             .next()
-            .map(|child| child.bounds().y)
-            .unwrap_or(0.0)
+            .expect("the viewport lays out its child")
+            .bounds()
+            .y
     }
 
     fn nested_offsets(node: &Node) -> (f32, f32) {
