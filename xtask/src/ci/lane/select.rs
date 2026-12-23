@@ -40,6 +40,14 @@ pub(crate) enum Profile {
     GithubOnly,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub(crate) enum LinuxRunnerPool {
+    #[default]
+    Configured,
+    Standard,
+    Large,
+}
+
 #[derive(Clone, Debug, Args)]
 pub(crate) struct LanesArgs {
     /// The role whose lanes to render.
@@ -60,6 +68,10 @@ pub(crate) struct LanesArgs {
     pub(crate) fleet: Fleet,
     #[arg(long, value_enum, env = "KITHARA_CI_PROFILE", default_value_t = Profile::Split)]
     pub(crate) profile: Profile,
+    /// Runner pool for ordinary Linux compute lanes. Device and trust-specific
+    /// workers keep their configured runner.
+    #[arg(long, value_enum, default_value_t = LinuxRunnerPool::Configured)]
+    pub(crate) linux_runner: LinuxRunnerPool,
     /// Operating systems this provider has an enabled pool for, in the order
     /// it prefers them. A lane on no listed system is not rendered, rather
     /// than queued for a runner that is not there.
@@ -240,7 +252,7 @@ pub(crate) fn render(
                 history: lane.history,
                 artifact: lane.artifact.clone(),
                 queue: lane.queue.clone(),
-                runner: github_runner(lane, args.kind, args.priority),
+                runner: assigned_runner(lane, args, os),
                 os: os.to_owned(),
             });
         }
@@ -395,7 +407,7 @@ fn dependent_waves(
                     .map(|artifact| artifact.name.clone())
                     .collect(),
                 artifact: lane.artifact.clone(),
-                runner: github_runner(lane, args.kind, args.priority),
+                runner: assigned_runner(lane, args, os),
                 os: os.to_owned(),
             };
             waves[wave - 1].push(dependent);
@@ -423,6 +435,28 @@ fn dependent_waves(
     dependent.sort_by(|left, right| left.lane.cmp(&right.lane));
     dependent_final.sort_by(|left, right| left.lane.cmp(&right.lane));
     Ok((dependent, dependent_final))
+}
+
+fn assigned_runner(lane: &CiLaneConfig, args: &LanesArgs, os: &str) -> Option<String> {
+    let runner = github_runner(lane, args.kind, args.priority);
+    let compute = runner.as_deref().is_none_or(|label| {
+        [
+            "kithara",
+            "kithara-light",
+            "kithara-priority",
+            "kithara-test-real",
+            "kithara-test-simulated",
+        ]
+        .contains(&label)
+    });
+    if args.fleet != Fleet::Github || os != "linux" || !compute {
+        return runner;
+    }
+    match args.linux_runner {
+        LinuxRunnerPool::Configured => runner,
+        LinuxRunnerPool::Standard => Some("kithara".to_owned()),
+        LinuxRunnerPool::Large => Some("kithara-priority".to_owned()),
+    }
 }
 
 pub(super) fn github_runner(
@@ -761,6 +795,7 @@ mod tests {
             only: only.iter().map(|name| (*name).to_owned()).collect(),
             fleet: Fleet::Github,
             profile: Profile::Split,
+            linux_runner: LinuxRunnerPool::Configured,
             pools: vec!["linux".to_owned()],
             field: None,
             base: None,

@@ -49,6 +49,10 @@ on:
         description: Use priority runner labels for pull requests.
         type: boolean
         default: false
+      linux-runner:
+        description: "Linux compute pool: configured, standard, or large."
+        type: string
+        default: configured
       base-sha:
         description: >-
           Revision the reviewed change forked from. Empty means no path comparison.
@@ -153,6 +157,7 @@ jobs:
         env:
           ROLE: ${{ inputs.role }}
           PRIORITY: ${{ inputs.priority }}
+          LINUX_RUNNER: ${{ inputs.linux-runner }}
           KIND: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
           PLAN_GENERATION: ${{ inputs.plan-generation }}
           PLAN_REQUEST: ${{ inputs.plan-request }}
@@ -165,6 +170,10 @@ jobs:
           MACOS_POOL: ${{ vars.KITHARA_MACOS_RUNNER_LABELS && 'macos' || '' }}
         run: |
           set -euo pipefail
+          if [ "$LINUX_RUNNER" != configured ] && [ -n "$PLAN_REQUEST$PLAN_POLICY$PLAN_GENERATION" ]; then
+            echo "A frozen plan owns runner placement; use its configured pool" >&2
+            exit 1
+          fi
           set --
           if [ -n "${BASE_SHA:-}" ] && [[ "$KIND" =~ ^(branch|merge-request|quarantine)$ ]]; then
             set -- --base FETCH_HEAD
@@ -188,7 +197,7 @@ jobs:
             selection=$(just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --role "$ROLE" --generation "$PLAN_GENERATION" ${priority_flag:+"$priority_flag"})
             printf '%s' "$selection" > .ci-artifacts/plan/frontend.json
           else
-            selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@" ${priority_flag:+"$priority_flag"})
+            selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --linux-runner "$LINUX_RUNNER" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@" ${priority_flag:+"$priority_flag"})
           fi
           echo "selection=$selection" >> "$GITHUB_OUTPUT"
 

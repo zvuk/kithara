@@ -80,7 +80,8 @@ impl Drop for MaintenanceDaemon {
 ///
 /// The job writes its config, socket, and events in a private directory. kache
 /// reads the remote from the runner host layer for that scope. Job keys
-/// override that layer only where specified.
+/// override that layer only where specified. Job files turn off daemon index
+/// maintenance and auto GC, so a job cannot restore those defaults.
 pub(crate) struct KacheJob {
     directory: tempfile::TempDir,
 }
@@ -107,6 +108,7 @@ impl KacheJob {
         let mut cache = toml::Table::new();
         cache.insert("explain_miss".into(), true.into());
         cache.insert("prefetch_enabled".into(), false.into());
+        disable_shared_store_maintenance(&mut cache);
         cache.insert("runtime_dir".into(), path_value(&runtime)?);
         cache.insert(
             "daemon_idle_timeout_secs".into(),
@@ -303,6 +305,7 @@ fn reclaim_store(
             .env("KACHE_CONFIG", job.config())
             .env("KACHE_RUNTIME_DIR", &runtime)
             .env("KACHE_AUTO_GC", "0")
+            .env("KACHE_INDEX_AUTO_COMPACT", "0")
             .env("KACHE_LOCAL_ONLY", "1")
             .args(args);
         command
@@ -356,6 +359,10 @@ fn reclaim_store(
 /// daemons that outlive the compile, stopping uploads. Job config overrides
 /// keys selectively, keeping custom stores on this remote. Credentials stay in
 /// the inherited environment.
+///
+/// The host file turns off daemon index maintenance and auto GC. Per-job
+/// daemons otherwise heal or compact the shared index while other jobs write.
+/// Host cleanup owns the size budget.
 pub(crate) fn host_config(
     environment: &BTreeMap<String, String>,
     store: &Path,
@@ -377,6 +384,7 @@ pub(crate) fn host_config(
     cache.insert("local_store".into(), path_value(store)?);
     cache.insert("local_max_size".into(), max_size.into());
     cache.insert("prefetch_enabled".into(), false.into());
+    disable_shared_store_maintenance(&mut cache);
     cache.insert("remote".into(), remote.into());
     let mut config = toml::Table::new();
     config.insert("cache".into(), cache.into());
@@ -388,6 +396,11 @@ fn path_value(path: &Path) -> Result<toml::Value> {
         .to_str()
         .with_context(|| format!("{} is not UTF-8", path.display()))?
         .into())
+}
+
+fn disable_shared_store_maintenance(cache: &mut toml::Table) {
+    cache.insert("index_auto_compact".into(), false.into());
+    cache.insert("auto_gc".into(), false.into());
 }
 
 #[cfg(test)]

@@ -97,7 +97,8 @@ impl Container<'_> {
     /// review isolated from trusted jobs. It is mounted whole so Cargo's lock
     /// guards registry and git checkouts together. Host paths keep caches on
     /// the configured disk. Android runners own their Gradle home because
-    /// Gradle releases cache locks over loopback.
+    /// Gradle releases cache locks over loopback. The unified scope bind keeps
+    /// one cache scope on one mount so a restore can hard-link store files.
     pub(super) fn mounts(host: &LinuxHost, runner: &LinuxRunner) -> Vec<Mount> {
         let mut mounts = Vec::new();
         if matches!(runner.target, RunnerTarget::Gitlab { .. }) {
@@ -108,6 +109,14 @@ impl Container<'_> {
                     .to_string_lossy()
                     .into_owned(),
                 Self::CACHE,
+            ));
+        }
+        if Self::uses_scope_bind(host, runner) {
+            mounts.push(Mount::writable(
+                Self::scope_bind_root(host, runner)
+                    .to_string_lossy()
+                    .into_owned(),
+                consts::KACHE_MOUNT,
             ));
         }
         mounts.extend([
@@ -131,16 +140,22 @@ impl Container<'_> {
                     .into_owned(),
                 consts::BUILD_ROOT_MOUNT,
             ),
-            Mount::writable(
-                Self::build_slots(host, runner)
-                    .to_string_lossy()
-                    .into_owned(),
-                consts::BUILD_SLOTS_MOUNT,
-            ),
-            Mount::writable(
-                Self::kache(host, runner).to_string_lossy().into_owned(),
-                consts::KACHE_MOUNT,
-            ),
+        ]);
+        if !Self::uses_scope_bind(host, runner) {
+            mounts.extend([
+                Mount::writable(
+                    Self::build_slots(host, runner)
+                        .to_string_lossy()
+                        .into_owned(),
+                    consts::BUILD_SLOTS_MOUNT,
+                ),
+                Mount::writable(
+                    Self::kache(host, runner).to_string_lossy().into_owned(),
+                    consts::KACHE_MOUNT,
+                ),
+            ]);
+        }
+        mounts.extend([
             Mount::writable("kithara-ci-fixtures", "/cache/fixtures"),
             // Every runner shares the one directory `production/main` claims
             // lane directories in, as main mounts it.
@@ -183,7 +198,13 @@ impl Container<'_> {
     /// Where this runner takes slots, isolated by cache scope on either volume.
     pub(super) fn build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         runner.build_slots_root.as_ref().map_or_else(
-            || Self::default_build_slots(host, runner),
+            || {
+                if Self::uses_scope_bind(host, runner) {
+                    Self::scope_bind_root(host, runner).join(consts::BUILD_SLOTS_DIR)
+                } else {
+                    Self::default_build_slots(host, runner)
+                }
+            },
             |root| root.join(&runner.cache_scope),
         )
     }
@@ -197,8 +218,42 @@ impl Container<'_> {
 
     /// Where the runners of one cache scope keep kache's host file and store.
     pub(super) fn kache(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        host.compiler_cache_root().join(&runner.cache_scope)
+        if Self::uses_scope_bind(host, runner) {
+            Self::scope_bind_root(host, runner)
+        } else {
+            host.compiler_cache_root().join(&runner.cache_scope)
+        }
     }
+
+    /// Host tree mounted at the compiler-cache root for one cache scope.
+    ///
+    /// Nest the tree under `scope` so a cache scope named `kache` or `builds`
+    /// cannot bind another cache-root child.
+    pub(super) fn scope_bind_root(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        host.cache_root
+            .join(Self::SCOPE_BIND_DIR)
+            .join(&runner.cache_scope)
+    }
+
+    /// Whether this runner uses one bind for its kache store and lane slots.
+    ///
+    /// `compiler_cache_root()` defaults to `cache_root/kache`. The unified bind
+    /// is opt-in: the installed profile must set `compiler_cache_root` to the
+    /// same path as `cache_root`, and the runner must keep default slots.
+    pub(super) fn uses_scope_bind(host: &LinuxHost, runner: &LinuxRunner) -> bool {
+        host.compiler_cache_root() == host.cache_root && runner.build_slots_root.is_none()
+    }
+
+    /// Container slot path on the same bind as the compiler store when opted in.
+    pub(super) fn build_slots_mount(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        if Self::uses_scope_bind(host, runner) {
+            Path::new(consts::KACHE_MOUNT).join(consts::BUILD_SLOTS_DIR)
+        } else {
+            PathBuf::from(consts::BUILD_SLOTS_MOUNT)
+        }
+    }
+
+    const SCOPE_BIND_DIR: &str = "scope";
 
     fn cargo_home(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         host.cache_root.join("cargo").join(&runner.cache_scope)
@@ -235,7 +290,11 @@ impl Container<'_> {
             format!("{}={}", consts::KACHE_LOCAL_ROOT_ENV, consts::KACHE_MOUNT),
             format!("CARGO_HOME={}", consts::CARGO_HOME_MOUNT),
             format!("CARGO_TARGET_DIR={}", root.display()),
-            format!("{}={}", consts::BUILD_SLOTS_ENV, consts::BUILD_SLOTS_MOUNT),
+            format!(
+                "{}={}",
+                consts::BUILD_SLOTS_ENV,
+                Self::build_slots_mount(host, runner).display()
+            ),
             format!(
                 "{}={}",
                 consts::JOB_ROOM_BYTES_ENV,
