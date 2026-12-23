@@ -37,21 +37,33 @@ pub(super) fn lattice_residual_seconds(
     residual.is_finite().then_some(residual)
 }
 
+/// Measures each complete window of one measured run and appends the periods.
+/// A window wider than `DRIFT_WINDOW_BEATS` measures nothing.
 pub(super) fn collect_window_periods(
-    times: &[f64],
+    observations: &[(u64, f64)],
     window_beats: usize,
     step_beats: usize,
     out: &mut Vec<f64>,
 ) {
-    if times.len() <= window_beats || step_beats == 0 {
+    if observations.len() <= window_beats
+        || step_beats == 0
+        || window_beats > consts::DRIFT_WINDOW_BEATS
+    {
         return;
     }
-    let last = times.len() - 1 - window_beats;
+    let last = observations.len() - 1 - window_beats;
     let starts = (0..=last)
         .step_by(step_beats)
         .chain((last % step_beats != 0).then_some(last));
+    let mut times = [0.0; consts::DRIFT_WINDOW_BEATS + 1];
     for start in starts {
-        if let Some(period) = window_ols_period(&times[start..], window_beats) {
+        for (slot, (_, at)) in times
+            .iter_mut()
+            .zip(&observations[start..=start + window_beats])
+        {
+            *slot = *at;
+        }
+        if let Some(period) = window_ols_period(&times[..=window_beats], window_beats) {
             out.push(period);
         }
     }

@@ -389,7 +389,7 @@ fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
 fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize, f64)> {
     let window = consts::DRIFT_WINDOW_BEATS;
     let step = consts::DRIFT_STEP_BEATS;
-    let mut run = Vec::new();
+    let mut run: Vec<(usize, f64)> = Vec::new();
     let mut windows = Vec::new();
     let mut previous: Option<f64> = None;
     for (index, (_, beat)) in markers.iter().enumerate() {
@@ -411,17 +411,22 @@ fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize
     windows
 }
 
+/// Appends the period of each window of a supported run. A window wider than
+/// `DRIFT_WINDOW_BEATS` measures nothing.
 fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut Vec<(usize, f64)>) {
-    if run.len() <= window || step == 0 {
+    if run.len() <= window || step == 0 || window > consts::DRIFT_WINDOW_BEATS {
         return;
     }
-    let times: Vec<f64> = run.iter().map(|(_, at)| *at).collect();
-    let last = times.len() - 1 - window;
+    let last = run.len() - 1 - window;
+    let mut times = [0.0; consts::DRIFT_WINDOW_BEATS + 1];
     for start in (0..=last)
         .step_by(step)
         .chain((last % step != 0).then_some(last))
     {
-        if let Some(period) = window_ols_period(&times[start..], window) {
+        for (slot, (_, at)) in times.iter_mut().zip(&run[start..=start + window]) {
+            *slot = *at;
+        }
+        if let Some(period) = window_ols_period(&times[..=window], window) {
             out.push((run[start].0, period));
         }
     }
