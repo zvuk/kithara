@@ -1,6 +1,5 @@
 //! Safe retirement of completed, project-scoped GitLab pipeline checkouts.
 use std::{
-    collections::BTreeSet,
     fs,
     path::Path,
     time::{Duration, Instant},
@@ -10,9 +9,9 @@ use anyhow::{Context, Result, bail};
 use api::{Gitlab, read_credential};
 use kithara_devtools::lease::{self, Lease};
 use layout::{
-    Candidate, Node, Phase, candidates, canonical_under, checkout_name, clone_target, inspect,
-    locate_project, move_aside_and_remove, node, producers_match, reject_symlinks_under,
-    require_producer_checkout,
+    Candidate, Node, Phase, SuiteProducers, candidates, canonical_under, checkout_name,
+    clone_target, inspect, locate_project, move_aside_and_remove, node, producers_match,
+    reject_symlinks_under, require_producer_checkout,
 };
 use state::Qualified;
 use tracing::{info, warn};
@@ -167,7 +166,7 @@ fn retire(
     path: &Path,
     project_root: &Path,
     already_retired: bool,
-    dirs: &BTreeSet<u64>,
+    dirs: &SuiteProducers,
     process: &Process,
 ) -> Result<(), Control> {
     let eviction = fence_checkout(path, qualified.pipeline_id)?;

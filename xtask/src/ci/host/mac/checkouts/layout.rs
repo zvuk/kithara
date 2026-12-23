@@ -33,25 +33,58 @@ pub(super) enum Phase {
     Consume,
 }
 
+/// Pipeline checkout suite that owns one producer job name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PipelineSuite {
+    IosTest,
+    AppleTest,
+    AppleTestFlashOff,
+    AppleSafari,
+}
+
+impl PipelineSuite {
+    const ALL: [Self; 4] = [
+        Self::IosTest,
+        Self::AppleTest,
+        Self::AppleTestFlashOff,
+        Self::AppleSafari,
+    ];
+
+    const fn dir(self) -> &'static str {
+        match self {
+            Self::IosTest => consts::IOS_TEST_SUITE_DIR,
+            Self::AppleTest => APPLE_TEST_SUITE_DIR,
+            Self::AppleTestFlashOff => APPLE_TEST_FLASH_OFF_SUITE_DIR,
+            Self::AppleSafari => APPLE_SAFARI_SUITE_DIR,
+        }
+    }
+
+    const fn producer_job(self) -> &'static str {
+        match self {
+            Self::IosTest => consts::IOS_TEST_PRODUCER_JOB,
+            Self::AppleTest => APPLE_TEST_PRODUCER_JOB,
+            Self::AppleTestFlashOff => APPLE_TEST_FLASH_OFF_PRODUCER_JOB,
+            Self::AppleSafari => APPLE_SAFARI_PRODUCER_JOB,
+        }
+    }
+
+    fn from_dir(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|suite| suite.dir() == name)
+    }
+}
+
+/// Producer job ids grouped by the suite directory that owns them.
+pub(super) type SuiteProducers = BTreeMap<PipelineSuite, BTreeSet<u64>>;
+
 /// True when `name` is a pipeline checkout suite directory.
 pub(in crate::ci::host::mac) fn is_pipeline_suite(name: &str) -> bool {
-    matches!(
-        name,
-        consts::IOS_TEST_SUITE_DIR
-            | APPLE_TEST_SUITE_DIR
-            | APPLE_TEST_FLASH_OFF_SUITE_DIR
-            | APPLE_SAFARI_SUITE_DIR
-    )
+    PipelineSuite::from_dir(name).is_some()
 }
 
 fn is_producer_job(name: &str) -> bool {
-    matches!(
-        name,
-        consts::IOS_TEST_PRODUCER_JOB
-            | APPLE_TEST_PRODUCER_JOB
-            | APPLE_TEST_FLASH_OFF_PRODUCER_JOB
-            | APPLE_SAFARI_PRODUCER_JOB
-    )
+    PipelineSuite::ALL
+        .iter()
+        .any(|suite| suite.producer_job() == name)
 }
 
 pub(super) struct CloneTarget {
@@ -246,18 +279,16 @@ fn is_direct_real_dir(parent: &Path, child: &Path) -> Result<bool> {
     Ok(child.parent() == Some(parent.as_path()))
 }
 
-pub(super) fn inspect(path: &Path, recovering: bool) -> Result<BTreeSet<u64>> {
-    let mut producers = BTreeSet::new();
+pub(super) fn inspect(path: &Path, recovering: bool) -> Result<SuiteProducers> {
+    let mut producers = SuiteProducers::new();
+    let mut seen = BTreeSet::new();
     let mut saw_suite = false;
     for entry in fs::read_dir(path).with_context(|| format!("reading {}", path.display()))? {
         let entry = entry.with_context(|| format!("reading an entry in {}", path.display()))?;
         let name = entry.file_name();
-        if name.to_str().is_some_and(is_pipeline_suite) {
-            if node(&entry.path())? != Some(Node::Dir) {
-                bail!("suite checkout is not a directory");
-            }
+        if let Some(suite) = name.to_str().and_then(PipelineSuite::from_dir) {
+            record_suite(&mut producers, &mut seen, suite, &entry.path())?;
             saw_suite = true;
-            producers.extend(suite_jobs(&entry.path())?);
         } else if name != OsStr::new(lease::FILE) && name != OsStr::new(lease::HEARTBEAT) {
             bail!(
                 "unexpected pipeline checkout entry {}",
@@ -269,6 +300,27 @@ pub(super) fn inspect(path: &Path, recovering: bool) -> Result<BTreeSet<u64>> {
         bail!("pipeline checkout has no producer directory");
     }
     Ok(producers)
+}
+
+fn record_suite(
+    producers: &mut SuiteProducers,
+    seen: &mut BTreeSet<u64>,
+    suite: PipelineSuite,
+    path: &Path,
+) -> Result<()> {
+    if node(path)? != Some(Node::Dir) {
+        bail!("suite checkout is not a directory");
+    }
+    let jobs = suite_jobs(path)?;
+    for id in &jobs {
+        if !seen.insert(*id) {
+            bail!("producer job {id} is present in more than one suite");
+        }
+    }
+    if !jobs.is_empty() {
+        producers.insert(suite, jobs);
+    }
+    Ok(())
 }
 
 fn suite_jobs(suite: &Path) -> Result<BTreeSet<u64>> {
@@ -305,14 +357,17 @@ fn suite_jobs(suite: &Path) -> Result<BTreeSet<u64>> {
 
 pub(super) fn producers_match(
     jobs: &BTreeMap<u64, Attempt>,
-    dirs: &BTreeSet<u64>,
+    dirs: &SuiteProducers,
     recovering: bool,
 ) -> bool {
     (recovering || !dirs.is_empty())
         && jobs.values().any(|job| is_producer_job(&job.name))
-        && dirs
-            .iter()
-            .all(|id| jobs.get(id).is_some_and(|job| is_producer_job(&job.name)))
+        && dirs.iter().all(|(suite, ids)| {
+            ids.iter().all(|id| {
+                jobs.get(id)
+                    .is_some_and(|job| job.name == suite.producer_job())
+            })
+        })
 }
 
 pub(super) fn clone_target(
