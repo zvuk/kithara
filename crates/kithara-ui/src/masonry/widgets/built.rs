@@ -327,7 +327,11 @@ impl Watched {
                     (shown, shown && node.text_size() != before)
                 })
             }),
-            Self::Snapshot { id } => show_node(root, *id, |node| (node.refresh(ctx), false)),
+            Self::Snapshot { id } => show_node(root, *id, |node| {
+                let before = node.text_size();
+                let shown = node.refresh(ctx);
+                (shown, shown && node.text_size() != before)
+            }),
             Self::Spot { id, binding } => ctx
                 .point(Some(binding))
                 .is_some_and(|at| show_node(root, *id, |node| (node.move_spot(at), true))),

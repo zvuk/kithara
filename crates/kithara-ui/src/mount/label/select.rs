@@ -20,6 +20,17 @@ pub(crate) mod host {
         pub(crate) label: InternId,
     }
 
+    impl Select<'_> {
+        pub(crate) fn fallback<'ui>(&self, ui: &'ui crate::compile::CompiledUi) -> &'ui str {
+            let declared = ui.resolve(self.label);
+            if declared.is_empty() {
+                self.options.first().map_or("", |item| ui.resolve(*item))
+            } else {
+                declared
+            }
+        }
+    }
+
     impl Draws for Select<'_> {
         type Painter = Face;
 
@@ -30,11 +41,7 @@ pub(crate) mod host {
             let declared = read.ctx.ui.resolve(self.label);
             let label = match read.value {
                 Some(ReadValue::Text(value)) => (*value).to_owned(),
-                _ if !declared.is_empty() => declared.to_owned(),
-                _ => self
-                    .options
-                    .first()
-                    .map_or_else(String::new, |item| read.ctx.ui.resolve(*item).to_owned()),
+                _ => self.fallback(read.ctx.ui).to_owned(),
             };
             let options = self
                 .options

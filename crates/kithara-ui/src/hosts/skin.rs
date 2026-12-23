@@ -75,10 +75,16 @@ impl TextRoleSkin {
         }
     }
 
-    /// This role set in the face a run names, keeping the skin's where it
-    /// names none.
-    pub(crate) fn faced(self, font: Option<FontFamily>, weight: Option<FontWeight>) -> Self {
+    /// Applies a run's face and overflow policy, keeping the skin's defaults
+    /// where the run names none.
+    pub(crate) fn faced(
+        self,
+        font: Option<FontFamily>,
+        weight: Option<FontWeight>,
+        elide: Option<kithara_ui_shaping::Elision>,
+    ) -> Self {
         Self {
+            elide: elide.or(self.elide),
             font: font.unwrap_or(self.font),
             weight: weight.unwrap_or(self.weight),
             ..self
@@ -139,6 +145,25 @@ mod tests {
 
     use super::*;
     use crate::{builtin, module::TextStyle, skin::ColorRole};
+
+    #[kithara::test]
+    fn an_elided_multiword_quality_measures_and_paints_one_line() {
+        let skin = builtin::skin();
+        let role = skin
+            .text
+            .mono
+            .faced(None, None, Some(kithara_ui_shaping::Elision::End));
+        let mut text = TextContext::from(skin.text_resources.as_ref());
+        let label = "Studio Master Lossless High Resolution Audio Variant";
+        let (_, short_height) = role.measure(&mut text, "AUTO", 60.0);
+        let (_, long_height) = role.measure(&mut text, label, 60.0);
+        let (shown, run) = role.fit(&mut text, label, 60.0);
+        assert_eq!(short_height, long_height);
+        assert!(shown.ends_with('…'));
+        assert!(shown.len() < label.len());
+        assert!(run.width() <= 61.0);
+        assert_eq!(run.height(), short_height);
+    }
 
     #[kithara::test]
     fn a_role_sets_its_words_in_the_case_the_skin_names() {

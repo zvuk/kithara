@@ -406,7 +406,7 @@ where
         let face = |active| {
             let role = skin
                 .text_role(style, base_color, spec.active_color, active)
-                .faced(spec.font, spec.weight);
+                .faced(spec.font, spec.weight, spec.elide);
             TextFace {
                 role,
                 color: skin.rgba(role.color),

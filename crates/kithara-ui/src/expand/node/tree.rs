@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use kithara_ui_shaping::Elision;
+
 use crate::{
     error::UiDocError,
     ids::{InternId, SourceUri},
@@ -175,6 +177,7 @@ pub enum ControlSpec {
         style: WindowControlsStyle,
     },
     Text {
+        elide: Option<Elision>,
         style: TextStyle,
         label: Option<InternId>,
         color: Option<ColorSpec>,

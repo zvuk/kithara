@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use kithara_ui_shaping::Elision;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -398,6 +399,9 @@ pub enum ControlNode {
         style: TextStyle,
         #[serde(default)]
         label: Option<String>,
+        /// Keeps one line and shortens overflow at this edge.
+        #[serde(default)]
+        elide: Option<Elision>,
         /// Where the glyphs sit inside the node's box.
         #[serde(default)]
         align: TextAlign,

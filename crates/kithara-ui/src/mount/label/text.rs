@@ -47,6 +47,7 @@ impl Control for Text {
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) mod host {
     use bon::Builder;
+    use kithara_ui_shaping::Elision;
 
     use crate::{
         expand::{Binding, ColorSpec},
@@ -58,6 +59,7 @@ pub(crate) mod host {
     /// The run as a host draws it: what it says, and how it is dressed.
     #[derive(Builder)]
     pub(crate) struct Text<'a> {
+        pub(crate) elide: Option<Elision>,
         pub(crate) active: Option<&'a Binding>,
         pub(crate) active_color: Option<ColorRole>,
         pub(crate) color: Option<&'a ColorSpec>,

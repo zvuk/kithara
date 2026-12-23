@@ -31,6 +31,7 @@
                     Text(
                         id: "value",
                         style: Mono,
+                        elide: End,
                         color: TextDim,
                         size: (w: Fixed(60.0), h: Shrink),
                         read: Model(id: "deck.stream.quality", with: { "deck": "$deck" }),

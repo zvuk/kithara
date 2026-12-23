@@ -325,6 +325,7 @@ fn a_shrinking_text_role_is_one_line_tall() {
     let text = |style| {
         control_size(
             &ControlSpec::Text {
+                elide: None,
                 style,
                 label: None,
                 color: None,

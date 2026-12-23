@@ -194,6 +194,7 @@ fn text_spec(
     path: &str,
 ) -> Result<ControlSpec, UiDocError> {
     let ControlNode::Text {
+        elide,
         style,
         label,
         align,
@@ -206,6 +207,7 @@ fn text_spec(
         unreachable!("text_spec is called only for text")
     };
     Ok(ControlSpec::Text {
+        elide: *elide,
         style: *style,
         label: optional_text(context, machine, label.as_deref(), path)?,
         color: intern_optional_color(machine.interner, extra.color.as_ref(), &context.origin)?,

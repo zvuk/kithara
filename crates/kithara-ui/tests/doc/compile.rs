@@ -1933,16 +1933,17 @@ fn one_template_carries_a_different_glyph_per_include() {
     }
 )]
 #[case::text(
-    r#"Text(id: "control", label: "$label", style: Caption, align: End,
+    r#"Text(id: "control", label: "$label", style: Caption, align: End, elide: End,
         color: Muted, active_color: Success, font: "$font", weight: "$weight",
         active: Model(id: "$active"))"#,
     r#""label", "font", "weight", "active""#,
     r#""label": "INCLUDED TEXT", "font": "Mono", "weight": "Bold",
         "active": "ui.prefs.mono""#,
     |ui: &CompiledUi, spec: &ControlSpec| {
-        let ControlSpec::Text { style, label, color, active_color, active, align, font, weight } = spec else {
+        let ControlSpec::Text { style, label, color, active_color, active, align, font, weight, elide } = spec else {
             panic!("expected text, got {spec:?}");
         };
+        assert_eq!(*elide, Some(kithara_ui_shaping::Elision::End));
         assert_eq!(label.map(|label| ui.resolve(label)), Some("INCLUDED TEXT"));
         assert_eq!(
             (*style, *align, color.as_ref(), *active_color, *font, *weight),

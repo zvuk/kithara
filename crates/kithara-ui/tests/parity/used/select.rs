@@ -48,12 +48,19 @@ impl EndpointRegistry for SelectRegistry {
 }
 
 struct SelectState<'state> {
-    value: &'state Cell<&'static str>,
+    value: &'state Cell<Option<&'static str>>,
 }
 
 impl Reads for SelectState<'_> {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
-        (endpoint == "demo.select").then(|| ReadValue::Text(self.value.get()))
+        if matches!(
+            kithara_ui::render::Scope::split(endpoint).0,
+            "demo.select" | "deck.stream.quality"
+        ) {
+            self.value.get().map(ReadValue::Text)
+        } else {
+            None
+        }
     }
 }
 
@@ -82,7 +89,7 @@ fn documents(options: &str) -> MemResolver {
     );
     resolver.insert(
         "select.kmodule.ron",
-        format!(
+        &format!(
             r#"(schema: "kithara.module", version: 1, id: "select", chrome: Plain,
             root: Row(
                 size: (w: Fill, h: Fixed(26.0)),
@@ -168,7 +175,7 @@ fn a_select_keeps_its_box_and_sibling_position_across_options_on_both_hosts() {
     let endpoints = SelectRegistry::new();
     let resolver = documents(r#"options: ["A", "Scarlett 4i4 USB"],"#);
     let skin = builtin::skin();
-    let value = Cell::new("A");
+    let value = Cell::new(Some("A"));
 
     let mut retained = Ui::new(
         SelectState { value: &value },
@@ -210,7 +217,7 @@ fn a_select_keeps_its_box_and_sibling_position_across_options_on_both_hosts() {
     let (imm_picker_short, imm_neighbour_short) =
         immediate_row_boxes(&compiled, &SelectState { value: &value }, skin);
 
-    value.set("Scarlett 4i4 USB");
+    value.set(Some("Scarlett 4i4 USB"));
     retained.frame(Duration::from_millis(16));
     let ret_picker_long = retained
         .rect_of(PICKER)
@@ -246,7 +253,7 @@ fn a_shrink_select_without_options_relayouts_when_its_value_grows_on_both_hosts(
     let endpoints = SelectRegistry::new();
     let resolver = documents("");
     let skin = builtin::skin();
-    let value = Cell::new("A");
+    let value = Cell::new(Some("A"));
 
     let mut retained = Ui::new(
         SelectState { value: &value },
@@ -279,7 +286,7 @@ fn a_shrink_select_without_options_relayouts_when_its_value_grows_on_both_hosts(
     let (imm_picker_short, imm_neighbour_short) =
         immediate_row_boxes(&compiled, &SelectState { value: &value }, skin);
 
-    value.set("Scarlett 4i4 USB");
+    value.set(Some("Scarlett 4i4 USB"));
     retained.frame(Duration::from_millis(16));
     let ret_picker_long = retained
         .rect_of(PICKER)
@@ -303,10 +310,166 @@ fn a_shrink_select_without_options_relayouts_when_its_value_grows_on_both_hosts(
         ret_picker_short,
         imm_picker_short,
     );
+    assert_same_rect(
+        "host parity short neighbour",
+        ret_neighbour_short,
+        imm_neighbour_short,
+    );
     assert_same_rect("host parity long select", ret_picker_long, imm_picker_long);
     assert_same_rect(
         "host parity long neighbour",
         ret_neighbour_long,
         imm_neighbour_long,
     );
+}
+
+#[kithara::test]
+fn a_select_restores_its_fallback_box_when_the_binding_disappears_on_both_hosts() {
+    for options in [
+        r#"label: "Choose an audio output device", options: ["A", "USB"],"#,
+        r#"options: ["Scarlett 4i4 USB", "A"],"#,
+        r#"label: "Choose an audio output device","#,
+        "",
+    ] {
+        let endpoints = SelectRegistry::new();
+        let resolver = documents(options);
+        let skin = builtin::skin();
+        let value = Cell::new(Some("A"));
+        let mut retained = Ui::new(
+            SelectState { value: &value },
+            Config::builder()
+                .endpoints(&endpoints)
+                .resolver(&resolver)
+                .text(builtin::text_doc())
+                .build(),
+            WINDOW,
+            1.0,
+        )
+        .unwrap_or_else(|error| panic!("retained select must mount: {error}"));
+        let compiled = compile(
+            "select.klayout.ron",
+            &resolver,
+            &endpoints,
+            builtin::skin_doc(),
+            builtin::text_doc(),
+            &UiConfig::default(),
+            &view::EMPTY,
+        )
+        .unwrap_or_else(|error| panic!("select must compile: {error}"));
+        let mut before = None;
+        for next in [Some("A"), None, Some("USB")] {
+            value.set(next);
+            retained.frame(Duration::from_millis(16));
+            let ret_picker = retained.rect_of(PICKER).expect("select stays mounted");
+            let ret_neighbour = retained
+                .rect_of(NEIGHBOUR)
+                .expect("neighbour stays mounted");
+            let (imm_picker, imm_neighbour) =
+                immediate_row_boxes(&compiled, &SelectState { value: &value }, skin);
+            assert_same_rect("host parity select", ret_picker, imm_picker);
+            assert_same_rect("host parity neighbour", ret_neighbour, imm_neighbour);
+            if !options.is_empty() && options.contains("options:") {
+                if let Some((picker, neighbour)) = before {
+                    assert_same_rect("fallback select", picker, ret_picker);
+                    assert_same_rect("fallback neighbour", neighbour, ret_neighbour);
+                }
+                before = Some((ret_picker, ret_neighbour));
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn a_long_multiword_quality_stays_one_line_on_both_hosts() {
+    let mut endpoints = kithara_ui::registry::MapEndpoints::default();
+    builtin::endpoints::insert_builtin_endpoints(&mut endpoints);
+    let mut resolver = builtin::resolver();
+    resolver.insert(
+        "select.klayout.ron",
+        r#"(schema: "kithara.layout", version: 1,
+        id: "quality", root: Module(instance: "row", source: "modules/deck/quality.kmodule.ron",
+            with: { "deck": "a" }, size: (w: Fill, h: Fill)))"#,
+    );
+    let value = Cell::new(Some("AUTO"));
+    let skin = builtin::skin();
+    let mut retained = Ui::new(
+        SelectState { value: &value },
+        Config::builder()
+            .endpoints(&endpoints)
+            .resolver(&resolver)
+            .text(builtin::text_doc())
+            .build(),
+        WINDOW,
+        1.0,
+    )
+    .unwrap_or_else(|error| panic!("quality module must mount: {error}"));
+    let compiled = compile(
+        "select.klayout.ron",
+        &resolver,
+        &endpoints,
+        builtin::skin_doc(),
+        builtin::text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    )
+    .unwrap_or_else(|error| panic!("quality module must compile: {error}"));
+    let mut baseline = None;
+    for label in [
+        "AUTO",
+        "Studio Master Lossless High Resolution Audio Variant",
+        "AUTO",
+    ] {
+        value.set(Some(label));
+        retained.frame(Duration::from_millis(16));
+        let retained_box = retained
+            .rect_of("row/value")
+            .expect("quality value stays mounted");
+        let reads = SelectState { value: &value };
+        let mut element = tree::render(
+            &compiled.root,
+            Ctx::new(
+                &compiled,
+                &reads,
+                &view::EMPTY,
+                skin.document(),
+                Clock::default(),
+            )
+            .with_viewport(Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 400.0,
+                h: 40.0,
+            })),
+            skin,
+        );
+        let mut state = Tree::new(element.as_widget());
+        let node = element.as_widget_mut().layout(
+            &mut state,
+            &renderer(),
+            &Limits::new(Size::ZERO, Size::new(400.0, 40.0)),
+        );
+        let mut layouts = vec![Layout::new(&node)];
+        let immediate_box = loop {
+            let layout = layouts.pop().expect("quality value has its fixed width");
+            let bounds = Rect::from(layout.bounds());
+            if (bounds.w - 60.0).abs() <= EPS {
+                break bounds;
+            }
+            layouts.extend(layout.children());
+        };
+        assert_eq!(retained_box.w, 60.0);
+        assert_eq!(
+            crate::shared::snapped(retained_box)[3],
+            crate::shared::snapped(immediate_box)[3]
+        );
+        assert!(
+            retained_box.h < 20.0,
+            "quality must stay one line: {retained_box:?}"
+        );
+        if let Some((retained_before, immediate_before)) = baseline {
+            assert_same_rect("retained quality", retained_before, retained_box);
+            assert_same_rect("immediate quality", immediate_before, immediate_box);
+        }
+        baseline = Some((retained_box, immediate_box));
+    }
 }
