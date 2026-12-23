@@ -3,8 +3,11 @@
 //! Backend layer: driver contracts + concrete drivers + the generic
 //! `ResourceCore<D>` state machine and its typed `Resource<S, D>` handles.
 
+pub(crate) mod file;
 pub(crate) mod resource;
 pub(crate) mod traits;
+
+pub use file::FileLease;
 
 pub(crate) mod memory;
 #[cfg(not(target_arch = "wasm32"))]

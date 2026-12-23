@@ -22,14 +22,18 @@ use kithara_platform::{flash, tokio::task};
 use tempfile::TempDir;
 
 use super::core::{AtomicChunked, OpenIntent, make_tmp_path};
+#[cfg(feature = "flash")]
+use crate::ResourceRead;
 use crate::{
-    AvailabilityObserver, MmapDriver, MmapOptions, OpenMode, Resource, ResourceRead,
-    ResourceStatus, StorageError, StorageResult,
+    AvailabilityObserver, MmapDriver, MmapOptions, OpenMode, Resource, ResourceStatus,
+    StorageError, StorageResult, backend::file::TmpClaim,
 };
 
 mod consts {
     /// What a dead owner left in the tmp a successor reclaims.
     pub(super) const DEAD_OWNERS_BYTES: &[u8] = b"stale-from-previous-process";
+    pub(super) const PUBLISHED_PAYLOAD: &[u8] = b"published-generation";
+    pub(super) const SUCCESSOR_TMP_BYTES: &[u8] = b"successor-tmp-sentinel";
 }
 
 fn open_chunked(dir: &TempDir, name: &str) -> (AtomicChunked<MmapDriver>, PathBuf, PathBuf) {
@@ -55,17 +59,186 @@ fn open_chunked_result(dir: &TempDir, name: &str) -> StorageResult<AtomicChunked
     let canonical = dir.path().join(name);
     let cancel = CancelToken::never();
     AtomicChunked::<MmapDriver>::open_deferred(canonical, move |target, intent| {
-        let mode = match intent {
-            OpenIntent::Fresh => OpenMode::ReadWrite,
-            OpenIntent::Reopen => OpenMode::ReadOnly,
+        let mode = match &intent {
+            OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+            OpenIntent::Reopen(_) => OpenMode::ReadOnly,
         };
-        Resource::open(
-            cancel.clone(),
-            MmapOptions::for_path(target.to_path_buf())
+        {
+            let cancel = cancel.clone();
+            let opts = MmapOptions::for_path(target.to_path_buf())
                 .mode(mode)
-                .build(),
-        )
+                .build();
+            let observer = None;
+            Resource::open_with_lease(cancel, opts, intent.into(), observer)
+        }
     })
+}
+
+fn open_chunked_reserving(
+    dir: &TempDir,
+    name: &str,
+    initial_len: u64,
+) -> StorageResult<AtomicChunked<MmapDriver>> {
+    let canonical = dir.path().join(name);
+    let cancel = kithara_test_utils::cancel_token();
+    AtomicChunked::<MmapDriver>::open_deferred(canonical, move |target, intent| {
+        let mode = match &intent {
+            OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+            OpenIntent::Reopen(_) => OpenMode::ReadOnly,
+        };
+        let opts = MmapOptions::for_path(target.to_path_buf())
+            .mode(mode)
+            .maybe_initial_len(matches!(&intent, OpenIntent::Fresh(_)).then_some(initial_len))
+            .build();
+        Resource::open_with_lease(cancel.clone(), opts, intent.into(), None)
+    })
+}
+
+#[kithara::test(timeout(Long))]
+#[case::unreserved(0)]
+#[case::reserved(8)]
+fn leased_reservation_keeps_ownership_across_first_write_and_growth(#[case] initial_len: u64) {
+    use fs4::{FileExt, TryLockError};
+
+    let dir = TempDir::new().unwrap();
+    let canonical = dir.path().join("leased-grow.bin");
+    let tmp = make_tmp_path(&canonical).unwrap();
+    let writer = open_chunked_reserving(&dir, "leased-grow.bin", initial_len).unwrap();
+    assert_eq!(writer.status(), ResourceStatus::Active);
+    assert_eq!(writer.len(), None);
+    assert!(!writer.contains_range(0..1));
+    assert_eq!(fs::metadata(&tmp).unwrap().len(), initial_len);
+    assert!(!canonical.exists());
+    writer.reactivate().unwrap();
+    assert_eq!(fs::metadata(&tmp).unwrap().len(), initial_len);
+
+    writer.write_at(0, b"payload!").unwrap();
+    writer.write_at(8, b"tail").unwrap();
+
+    let probe = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&tmp)
+        .unwrap();
+    assert!(matches!(
+        FileExt::try_lock(&probe),
+        Err(TryLockError::WouldBlock)
+    ));
+    let error = open_chunked_reserving(&dir, "leased-grow.bin", initial_len)
+        .expect_err("second writer must stay refused after remap");
+    assert!(matches!(error, StorageError::TmpClaimed(_)));
+    let mut bytes = [0; 12];
+    assert_eq!(writer.read_at(0, &mut bytes).unwrap(), 12);
+    assert_eq!(&bytes, b"payload!tail");
+    assert_eq!(fs::metadata(&tmp).unwrap().len(), 16);
+    writer.commit(Some(12)).unwrap();
+    assert!(!tmp.exists());
+    assert_eq!(fs::read(&canonical).unwrap(), b"payload!tail");
+    assert_eq!(
+        writer.status(),
+        ResourceStatus::Committed {
+            final_len: Some(12)
+        }
+    );
+    assert_eq!(writer.read_at(0, &mut bytes).unwrap(), 12);
+    assert_eq!(&bytes, b"payload!tail");
+}
+
+#[kithara::test(timeout(Long))]
+#[case::missing_tmp(false)]
+#[case::successor_tmp(true)]
+fn a_delayed_tmp_fd_cannot_truncate_the_published_generation(#[case] successor_tmp: bool) {
+    let dir = TempDir::new().unwrap();
+    let (writer, canonical, tmp) = open_chunked(&dir, "delayed-claim.bin");
+    writer.write_at(0, consts::PUBLISHED_PAYLOAD).unwrap();
+    let delayed = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&tmp)
+        .unwrap();
+    let published_len = u64::try_from(consts::PUBLISHED_PAYLOAD.len()).unwrap();
+    writer.commit(Some(published_len)).unwrap();
+    assert!(!tmp.exists());
+    if successor_tmp {
+        fs::write(&tmp, consts::SUCCESSOR_TMP_BYTES).unwrap();
+    }
+
+    let result = TmpClaim::try_from((delayed, tmp.clone()));
+
+    assert!(matches!(result, Err(StorageError::TmpClaimed(_))));
+    assert_eq!(fs::read(&canonical).unwrap(), consts::PUBLISHED_PAYLOAD);
+    if successor_tmp {
+        assert_eq!(fs::read(&tmp).unwrap(), consts::SUCCESSOR_TMP_BYTES);
+    } else {
+        assert!(!tmp.exists());
+    }
+    let mut bytes = vec![0; consts::PUBLISHED_PAYLOAD.len()];
+    assert_eq!(writer.read_at(0, &mut bytes).unwrap(), bytes.len());
+    assert_eq!(bytes, consts::PUBLISHED_PAYLOAD);
+}
+
+/// A delayed claimant's first act is an exclusive lock on a descriptor it
+/// opened before publication. The publisher keeps that ownership until its own
+/// reopen is done, so the claim cannot make a successful publication fail.
+#[kithara::test(timeout(Long))]
+fn a_delayed_claimant_cannot_lock_the_published_generation_during_reopen() {
+    use fs4::{FileExt, TryLockError};
+
+    let dir = TempDir::new().unwrap();
+    let canonical = dir.path().join("reopen-contention.bin");
+    let tmp = make_tmp_path(&canonical).unwrap();
+    let delayed = Arc::new(Mutex::new(None::<fs::File>));
+    let attempt = Arc::new(Mutex::new(None::<TryLockError>));
+    let factory_delayed = Arc::clone(&delayed);
+    let factory_attempt = Arc::clone(&attempt);
+    let writer =
+        AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
+            if matches!(&intent, OpenIntent::Reopen(_)) {
+                let mut slot = factory_delayed.lock();
+                if let Some(file) = slot.take() {
+                    let locked = FileExt::try_lock(&file);
+                    if locked.is_err() {
+                        *factory_attempt.lock() = locked.err();
+                    }
+                    // Keep the descriptor, and any lock it now holds, through the reopen.
+                    *slot = Some(file);
+                }
+            }
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
+            };
+            let cancel = CancelToken::never();
+            let opts = MmapOptions::for_path(target.to_path_buf())
+                .mode(mode)
+                .build();
+            Resource::open_with_lease(cancel, opts, intent.into(), None)
+        })
+        .unwrap();
+    writer.write_at(0, consts::PUBLISHED_PAYLOAD).unwrap();
+    let published_len = u64::try_from(consts::PUBLISHED_PAYLOAD.len()).unwrap();
+    let opened = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&tmp)
+        .unwrap();
+    *delayed.lock() = Some(opened);
+
+    writer.commit(Some(published_len)).unwrap();
+
+    assert!(
+        matches!(*attempt.lock(), Some(TryLockError::WouldBlock)),
+        "the publisher must own the published inode until its reopen completes"
+    );
+    assert!(!tmp.exists(), "tmp consumed by atomic rename");
+    assert_eq!(fs::read(&canonical).unwrap(), consts::PUBLISHED_PAYLOAD);
+    let delayed = delayed.lock().take().unwrap();
+    let result = TmpClaim::try_from((delayed, tmp.clone()));
+    assert!(matches!(result, Err(StorageError::TmpClaimed(_))));
+    assert_eq!(fs::read(&canonical).unwrap(), consts::PUBLISHED_PAYLOAD);
+    let mut bytes = vec![0; consts::PUBLISHED_PAYLOAD.len()];
+    assert_eq!(writer.read_at(0, &mut bytes).unwrap(), bytes.len());
+    assert_eq!(bytes, consts::PUBLISHED_PAYLOAD);
 }
 
 #[kithara::test(timeout(Long))]
@@ -200,23 +373,19 @@ fn open_reclaims_a_stale_tmp_no_live_writer_holds() {
 
 /// Reclaiming a stale tmp starts from an empty file. `create_new` used to
 /// give that for free; the lock-based claim has to do it itself. The bytes are
-/// read through a mapping because the claim's lock refuses plain reads through
-/// any other handle on Windows.
+/// read through the writer's existing mapping because the claim's lock refuses
+/// plain reads through any other handle on Windows.
 #[kithara::test(timeout(Long))]
 fn a_reclaimed_tmp_carries_no_byte_of_its_dead_owner() {
     let dir = TempDir::new().unwrap();
     let stale_tmp = make_tmp_path(&dir.path().join("tail.bin")).unwrap();
     fs::write(&stale_tmp, consts::DEAD_OWNERS_BYTES).unwrap();
 
-    let (_res, _canonical, tmp) = open_chunked(&dir, "tail.bin");
+    let (res, _canonical, _tmp) = open_chunked(&dir, "tail.bin");
 
-    let reader = Resource::<_, MmapDriver>::open(
-        CancelToken::never(),
-        MmapOptions::for_path(tmp).mode(OpenMode::ReadOnly).build(),
-    )
-    .unwrap();
     let mut bytes = vec![0xff; consts::DEAD_OWNERS_BYTES.len()];
-    let read = reader.read_at(0, &mut bytes).unwrap();
+    let read = res.read_inflight_at(0, &mut bytes).unwrap();
+    assert_eq!(read, bytes.len());
     assert!(
         bytes[..read].iter().all(|byte| *byte == 0),
         "reclaimed tmp still carries the dead owner's bytes: {:?}",
@@ -269,17 +438,19 @@ fn concurrent_open_atomic_claim_returns_tmp_claimed() {
     let cancel = CancelToken::never();
     let factory = {
         let cancel = cancel;
-        move |target: &Path, intent: OpenIntent| {
-            let mode = match intent {
-                OpenIntent::Fresh => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+        move |target: &Path, intent: OpenIntent<'_>| {
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
-            Resource::open(
-                cancel.clone(),
-                MmapOptions::for_path(target.to_path_buf())
+            {
+                let cancel = cancel.clone();
+                let opts = MmapOptions::for_path(target.to_path_buf())
                     .mode(mode)
-                    .build(),
-            )
+                    .build();
+                let observer = None;
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
+            }
         }
     };
 
@@ -364,17 +535,20 @@ fn a_commit_observer_reads_the_canonical_resource_before_readiness_is_published(
         AtomicChunked::<MmapDriver>::open_deferred(
             dir.path().join("reentrant.bin"),
             move |target, intent| {
-                let (mode, observer): (OpenMode, Arc<dyn AvailabilityObserver>) = match intent {
-                    OpenIntent::Fresh => (OpenMode::ReadWrite, Arc::clone(&fresh_observer) as _),
-                    OpenIntent::Reopen => (OpenMode::ReadOnly, Arc::clone(&reopened_observer) as _),
+                let (mode, observer): (OpenMode, Arc<dyn AvailabilityObserver>) = match &intent {
+                    OpenIntent::Fresh(_) => (OpenMode::ReadWrite, Arc::clone(&fresh_observer) as _),
+                    OpenIntent::Reopen(_) => {
+                        (OpenMode::ReadOnly, Arc::clone(&reopened_observer) as _)
+                    }
                 };
-                Resource::open_with_observer(
-                    CancelToken::never(),
-                    MmapOptions::for_path(target.to_path_buf())
+                {
+                    let cancel = CancelToken::never();
+                    let opts = MmapOptions::for_path(target.to_path_buf())
                         .mode(mode)
-                        .build(),
-                    Some(observer),
-                )
+                        .build();
+                    let observer = Some(observer);
+                    Resource::open_with_lease(cancel, opts, intent.into(), observer)
+                }
             },
         )
         .unwrap(),
@@ -404,20 +578,21 @@ fn a_failed_atomic_publication_notifies_waiters_without_recording_a_commit(
     let observer = Arc::clone(&commits);
     let resource =
         AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
-            if fail_reopen && intent == OpenIntent::Reopen {
+            if fail_reopen && matches!(&intent, OpenIntent::Reopen(_)) {
                 return Err(StorageError::Failed("reopen refused".to_string()));
             }
-            let mode = match intent {
-                OpenIntent::Fresh => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
-            Resource::open_with_observer(
-                CancelToken::never(),
-                MmapOptions::for_path(target.to_path_buf())
+            {
+                let cancel = CancelToken::never();
+                let opts = MmapOptions::for_path(target.to_path_buf())
                     .mode(mode)
-                    .build(),
-                Some(Arc::clone(&observer) as Arc<dyn AvailabilityObserver>),
-            )
+                    .build();
+                let observer = Some(Arc::clone(&observer) as Arc<dyn AvailabilityObserver>);
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
+            }
         })
         .unwrap();
     resource.write_at(0, b"payload").unwrap();
@@ -449,17 +624,20 @@ async fn atomic_publication_wakes_a_waiter_already_parked_on_the_original_core(
     let (opened_tx, opened_rx) = mpsc::channel();
     let resource =
         AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
-            let mode = match intent {
-                OpenIntent::Fresh => OpenMode::ReadWrite,
-                OpenIntent::Reopen => OpenMode::ReadOnly,
+            let is_fresh = matches!(&intent, OpenIntent::Fresh(_));
+            let mode = match &intent {
+                OpenIntent::Fresh(_) => OpenMode::ReadWrite,
+                OpenIntent::Reopen(_) => OpenMode::ReadOnly,
             };
-            let writer = Resource::open(
-                CancelToken::never(),
-                MmapOptions::for_path(target.to_path_buf())
+            let writer = {
+                let cancel = CancelToken::never();
+                let opts = MmapOptions::for_path(target.to_path_buf())
                     .mode(mode)
-                    .build(),
-            )?;
-            if intent == OpenIntent::Fresh {
+                    .build();
+                let observer = None;
+                Resource::open_with_lease(cancel, opts, intent.into(), observer)
+            }?;
+            if is_fresh {
                 opened_tx.send(writer.reader()).unwrap();
             }
             Ok(writer)

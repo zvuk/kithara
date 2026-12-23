@@ -38,6 +38,14 @@ pub type ResourceWriter<D> = Resource<Active, D>;
 /// A cloneable read-only resource view.
 pub type ResourceReader<D> = Resource<Reader, D>;
 
+impl<D: DriverIo> From<ResourceCore<D>> for Resource<Active, D> {
+    fn from(core: ResourceCore<D>) -> Self {
+        Self {
+            data: WriteGuard { core },
+        }
+    }
+}
+
 impl<D: Driver> Resource<Active, D> {
     /// Open a writable resource with no availability observer.
     ///
