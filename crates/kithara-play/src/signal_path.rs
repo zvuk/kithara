@@ -1,7 +1,7 @@
 //! Ordered signal-path observation and a pure playback verdict.
 //!
-//! The observer consumes published facts. It does not scan `PCM` or own a
-//! second quantizer. Missing facts stay absent.
+//! The observer consumes published facts. It does not scan `PCM`.
+//! It does not own a second quantizer. Missing facts stay absent.
 
 use kithara_signal::{ChannelLayout, SampleDomain};
 use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
@@ -16,12 +16,8 @@ pub enum TransportOrigin {
     Local,
     /// Remote progressive file.
     RemoteProgressive,
-    /// `HLS` origin with optional variant facts.
+    /// `HLS` origin. The owner publishes the variant index and bitrate.
     Hls {
-        /// Active variant index when the owner published it.
-        variant: Option<usize>,
-        /// Variant bitrate in kilobits per second when known.
-        bitrate_kbps: Option<u32>,
         /// `true` when adaptive selection is active.
         adaptive: bool,
     },
@@ -58,13 +54,13 @@ pub enum ConversionPreservation {
     PrecisionLoss,
 }
 
-/// Dither that a stage applied.
+/// Dither that a stage applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AppliedDither {
-    /// The stage applied no dither.
+    /// The stage applies no dither.
     None,
-    /// The stage applied `TPDF` dither.
+    /// The stage applies `TPDF` dither.
     Tpdf,
 }
 
@@ -87,7 +83,7 @@ pub struct StageEvidence {
     pub significant_bits: Option<u16>,
     /// Preservation across all stores, cache pages and adapter hops in this stage.
     pub conversion: Option<ConversionPreservation>,
-    /// Dither that this stage applied.
+    /// Dither that this stage applies.
     pub dither: Option<AppliedDither>,
 }
 
@@ -117,14 +113,14 @@ pub struct ResamplerStage {
     pub input_rate_hz: Option<u32>,
     /// Output sample rate in hertz when known.
     pub output_rate_hz: Option<u32>,
-    /// Bypass flag when the owner published it.
+    /// Bypass flag when known.
     pub bypassed: Option<bool>,
 }
 
 /// Negotiated output device facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceStage {
-    /// Device name when the host published it.
+    /// Device name when the host publishes it.
     pub name: Option<String>,
     /// Device sample rate in hertz when known.
     pub sample_rate_hz: Option<u32>,
@@ -159,23 +155,23 @@ pub struct PathInputs {
     pub loudness_trim_db: Option<f32>,
     /// Playback speed. `1.0` is unity.
     pub speed: f32,
-    /// Keylock flag.
+    /// Keylock is active.
     pub keylock: bool,
-    /// Time-stretch activity flag.
+    /// Time-stretch is active.
     pub stretch_active: bool,
     /// Stretch backend when known.
     pub stretch_backend: Option<StretchBackendKind>,
-    /// Equalizer activity flag.
+    /// Equalizer processing is active.
     pub eq_active: bool,
-    /// Effects activity flag.
+    /// Effects processing is active.
     pub fx_active: bool,
-    /// Limiter gain-reduction flag.
+    /// Limiter gain reduction is active.
     pub limiter_active: bool,
-    /// Crossfade activity flag.
+    /// Crossfade is active.
     pub crossfade_active: bool,
-    /// Decoder resampler when observed.
+    /// Decoder resampler when known.
     pub decoder_resampler: Option<ResamplerStage>,
-    /// Playback resampler when observed.
+    /// Playback resampler when known.
     pub playback_resampler: Option<ResamplerStage>,
     /// Operating-system resampler flag when known.
     pub os_resampler_active: Option<bool>,
@@ -213,6 +209,8 @@ pub enum SignalPathStage {
     TransportAndCodec {
         /// Stream origin.
         origin: TransportOrigin,
+        /// Active variant index from `MediaInfo` when known.
+        variant_index: Option<u32>,
         /// Container when known.
         container: Option<ContainerFormat>,
         /// Codec when known.
@@ -231,7 +229,7 @@ pub enum SignalPathStage {
         source_format: Option<PcmRepresentation>,
         /// Source channel order when known.
         source_layout: Option<ChannelLayout>,
-        /// Stage evidence.
+        /// Representation, conversion and dither evidence.
         evidence: StageEvidence,
     },
     /// Loudness trim.
@@ -240,55 +238,56 @@ pub enum SignalPathStage {
         gain_db: Option<f32>,
         /// Bypass flag when trim is known.
         bypassed: Option<bool>,
-        /// Stage evidence.
+        /// Representation, conversion and dither evidence.
         evidence: StageEvidence,
     },
     /// Time-stretch and keylock.
     TimeStretch {
         /// Playback speed.
         speed: f32,
-        /// Keylock flag.
+        /// Keylock is active.
         keylock: bool,
         /// Stretch backend when known.
         backend: Option<StretchBackendKind>,
-        /// Bypass flag.
+        /// Speed is unity, keylock is off and stretch is inactive.
         bypassed: bool,
-        /// Stage evidence.
+        /// Representation, conversion and dither evidence.
         evidence: StageEvidence,
     },
     /// Equalizer and effects.
     EqAndFx {
-        /// Equalizer activity.
+        /// Equalizer processing is active.
         eq_active: bool,
-        /// Effects activity.
+        /// Effects processing is active.
         fx_active: bool,
-        /// Bypass flag.
+        /// Equalizer and effects leave the signal unchanged.
         bypassed: bool,
-        /// Stage evidence.
+        /// Representation, conversion and dither evidence.
         evidence: StageEvidence,
     },
     /// Limiter and crossfade.
     DynamicsAndMix {
-        /// Limiter activity.
+        /// Limiter gain reduction is active.
         limiter_active: bool,
-        /// Crossfade activity.
+        /// Crossfade is active.
         crossfade_active: bool,
-        /// Bypass flag.
+        /// Limiter and crossfade leave the signal unchanged.
         bypassed: bool,
-        /// Stage evidence.
+        /// Representation, conversion and dither evidence.
         evidence: StageEvidence,
     },
     /// Software and system resamplers.
     Resampling {
-        /// Decoder resampler when observed.
+        /// Decoder resampler when known.
         decoder_resampler: Option<ResamplerStage>,
-        /// Playback resampler when observed.
+        /// Playback resampler when known.
         playback_resampler: Option<ResamplerStage>,
         /// Operating-system resampler flag when known.
         os_resampler_active: Option<bool>,
-        /// Bypass flag when every resampler fact is known.
+        /// Bypass flag. `Some(false)` when a rate conversion is known.
+        /// `Some(true)` when every resampler fact proves bypass. `None` otherwise.
         bypassed: Option<bool>,
-        /// Stage evidence.
+        /// Representation, conversion and dither evidence.
         evidence: StageEvidence,
     },
     /// Output device or `DAC`, with applied output evidence.
@@ -301,12 +300,12 @@ pub enum SignalPathStage {
 pub enum AlterationReason {
     /// The codec is lossy.
     LossyCodec,
-    /// A stage discarded source precision.
+    /// A stage discards source precision.
     PrecisionReduction {
         /// Stage that owns the reduction.
         stage: PathStage,
     },
-    /// Applied loudness trim is non-zero.
+    /// Loudness trim is non-zero.
     LoudnessNormalization,
     /// Speed, stretch or keylock is active.
     TimeStretchOrKeylock,
@@ -316,16 +315,16 @@ pub enum AlterationReason {
     LimiterOrCrossfade,
     /// A resampler is active or rates differ.
     SampleRateConversion,
-    /// A stage applied `TPDF` dither.
+    /// A stage applies `TPDF` dither.
     AppliedDither {
-        /// Stage that applied dither.
+        /// Stage that applies dither.
         stage: PathStage,
     },
-    /// Source and device channel order differ.
+    /// Source and device channel count or channel order differ.
     ChannelOrderChange,
 }
 
-/// Pure playback verdict.
+/// Classification of the observed playback path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SignalPathVerdict {
@@ -346,10 +345,9 @@ pub struct SignalPathSnapshot {
     pub verdict: Option<SignalPathVerdict>,
 }
 
-impl SignalPathSnapshot {
-    /// Build the ordered snapshot from published inputs.
-    #[must_use]
-    pub fn from_inputs(inputs: &PathInputs) -> Self {
+/// Build the ordered snapshot from published inputs.
+impl From<&PathInputs> for SignalPathSnapshot {
+    fn from(inputs: &PathInputs) -> Self {
         Self {
             stages: stages(inputs),
             verdict: verdict(inputs),
@@ -382,6 +380,7 @@ fn stages(inputs: &PathInputs) -> Vec<SignalPathStage> {
     vec![
         SignalPathStage::TransportAndCodec {
             origin: inputs.transport.clone(),
+            variant_index: inputs.media.variant_index,
             container: inputs.media.container,
             codec: inputs.media.codec,
             sample_rate_hz: inputs.media.sample_rate,
@@ -429,7 +428,7 @@ fn stages(inputs: &PathInputs) -> Vec<SignalPathStage> {
 }
 
 fn alteration_reasons(inputs: &PathInputs) -> Vec<AlterationReason> {
-    let mut reasons = Vec::new();
+    let mut reasons: Vec<AlterationReason> = Vec::new();
     let precision_losses = precision_losses(inputs);
     if inputs
         .media
@@ -518,7 +517,7 @@ fn push_stage_facts(
     }
 }
 
-/// Check storage capacity without selecting or running a converter.
+/// Returns storage capacity in bits. It does not select or run a converter.
 fn representation_capacity(format: PcmRepresentation) -> Option<u16> {
     match format.domain {
         SampleDomain::SignedInt | SampleDomain::UnsignedInt => Some(format.bit_depth),
@@ -535,6 +534,11 @@ fn precision_losses(inputs: &PathInputs) -> [bool; 7] {
     let mut losses = [false; 7];
     for (index, evidence) in stage_list(inputs).into_iter().enumerate() {
         let capacity = [
+            if index == 0 {
+                inputs.source_format
+            } else {
+                None
+            },
             evidence.graph,
             evidence.cache,
             evidence.external_port,
@@ -550,11 +554,18 @@ fn precision_losses(inputs: &PathInputs) -> [bool; 7] {
         .filter_map(representation_capacity)
         .chain(evidence.significant_bits)
         .min();
-        if let (Some(before), Some(after)) = (bits, capacity) {
-            losses[index] = before > after;
-            bits = Some(before.min(after));
-        } else if bits.is_none() {
-            bits = evidence.significant_bits;
+        match (bits, capacity) {
+            (Some(before), Some(after)) => {
+                losses[index] = before > after;
+                bits = Some(before.min(after));
+            }
+            (None, Some(after)) => {
+                if let Some(claimed) = evidence.significant_bits {
+                    losses[index] = claimed > after;
+                    bits = Some(claimed.min(after));
+                }
+            }
+            _ => {}
         }
     }
     losses
@@ -598,22 +609,25 @@ fn exclusive_bit_perfect(inputs: &PathInputs) -> bool {
     if inputs.transport == TransportOrigin::Cached && inputs.evidence.transport.cache.is_none() {
         return false;
     }
-    exclusive_hops_exact(inputs)
+    exclusive_hops_exact(inputs, source_bits)
 }
 
-fn exclusive_hops_exact(inputs: &PathInputs) -> bool {
+/// Every hop proves exact undithered preservation of all source bits.
+fn exclusive_hops_exact(inputs: &PathInputs, source_bits: u16) -> bool {
     inputs.device.sample_format.is_some()
         && stage_list(inputs)
             .into_iter()
             .enumerate()
             .all(|(index, evidence)| {
-                let Some(bits) = evidence.significant_bits.filter(|bits| *bits > 0) else {
-                    return false;
-                };
-                evidence.conversion == Some(ConversionPreservation::Exact)
+                evidence.significant_bits == Some(source_bits)
+                    && evidence.conversion == Some(ConversionPreservation::Exact)
                     && evidence.graph.is_some()
                     && evidence.dither == Some(AppliedDither::None)
                     && evidence.external_port.is_some() == evidence.return_format.is_some()
+                    && evidence
+                        .accumulator
+                        .and_then(representation_capacity)
+                        .is_none_or(|capacity| capacity >= source_bits)
                     && [
                         evidence.graph,
                         evidence.cache,
@@ -628,7 +642,8 @@ fn exclusive_hops_exact(inputs: &PathInputs) -> bool {
                     .into_iter()
                     .flatten()
                     .all(|format| {
-                        representation_capacity(format).is_some_and(|capacity| capacity >= bits)
+                        representation_capacity(format)
+                            .is_some_and(|capacity| capacity >= source_bits)
                     })
             })
 }
@@ -762,32 +777,39 @@ mod tests {
     use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
     use kithara_test_utils::kithara;
 
+    use self::consts::{F32, F64, I16, I24, I32, I64};
     use super::*;
 
-    const I16: PcmRepresentation = PcmRepresentation {
-        domain: SampleDomain::SignedInt,
-        bit_depth: 16,
-    };
-    const I24: PcmRepresentation = PcmRepresentation {
-        domain: SampleDomain::SignedInt,
-        bit_depth: 24,
-    };
-    const I32: PcmRepresentation = PcmRepresentation {
-        domain: SampleDomain::SignedInt,
-        bit_depth: 32,
-    };
-    const I64: PcmRepresentation = PcmRepresentation {
-        domain: SampleDomain::SignedInt,
-        bit_depth: 64,
-    };
-    const F32: PcmRepresentation = PcmRepresentation {
-        domain: SampleDomain::Float,
-        bit_depth: 32,
-    };
-    const F64: PcmRepresentation = PcmRepresentation {
-        domain: SampleDomain::Float,
-        bit_depth: 64,
-    };
+    mod consts {
+        use kithara_signal::SampleDomain;
+
+        use crate::signal_path::PcmRepresentation;
+
+        pub(super) const I16: PcmRepresentation = PcmRepresentation {
+            domain: SampleDomain::SignedInt,
+            bit_depth: 16,
+        };
+        pub(super) const I24: PcmRepresentation = PcmRepresentation {
+            domain: SampleDomain::SignedInt,
+            bit_depth: 24,
+        };
+        pub(super) const I32: PcmRepresentation = PcmRepresentation {
+            domain: SampleDomain::SignedInt,
+            bit_depth: 32,
+        };
+        pub(super) const I64: PcmRepresentation = PcmRepresentation {
+            domain: SampleDomain::SignedInt,
+            bit_depth: 64,
+        };
+        pub(super) const F32: PcmRepresentation = PcmRepresentation {
+            domain: SampleDomain::Float,
+            bit_depth: 32,
+        };
+        pub(super) const F64: PcmRepresentation = PcmRepresentation {
+            domain: SampleDomain::Float,
+            bit_depth: 64,
+        };
+    }
 
     fn exact_evidence(graph: PcmRepresentation, bits: u16) -> StageEvidence {
         StageEvidence {
@@ -889,11 +911,17 @@ mod tests {
             output_rate_hz: Some(48_000),
             bypassed: Some(false),
         });
-        let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+        let snapshot = SignalPathSnapshot::from(&inputs);
         assert_eq!(snapshot.stages.len(), 7);
         assert!(matches!(
-            snapshot.stages[0],
-            SignalPathStage::TransportAndCodec { .. }
+            &snapshot.stages[0],
+            SignalPathStage::TransportAndCodec {
+                codec: Some(AudioCodec::Flac),
+                container: Some(ContainerFormat::Flac),
+                sample_rate_hz: Some(44_100),
+                lossless: Some(true),
+                ..
+            }
         ));
         assert!(matches!(
             snapshot.stages[1],
@@ -919,38 +947,38 @@ mod tests {
             SignalPathStage::DynamicsAndMix { bypassed: true, .. }
         ));
         assert!(matches!(
-            snapshot.stages[5],
+            &snapshot.stages[5],
             SignalPathStage::Resampling {
+                playback_resampler: Some(ResamplerStage {
+                    input_rate_hz: Some(44_100),
+                    output_rate_hz: Some(48_000),
+                    bypassed: Some(false),
+                }),
                 bypassed: Some(false),
                 ..
             }
         ));
-        assert!(matches!(
-            snapshot.stages[6],
-            SignalPathStage::OutputDevice(_, _)
-        ));
+        match &snapshot.stages[6] {
+            SignalPathStage::OutputDevice(device, _) => {
+                assert_eq!(device.sample_rate_hz, Some(48_000));
+            }
+            other => panic!("unexpected output stage: {other:?}"),
+        }
     }
 
     #[kithara::test]
     fn hls_transport_keeps_variant_bitrate_container_and_codec() {
         let mut inputs = shared_transparent();
-        inputs.transport = TransportOrigin::Hls {
-            variant: Some(2),
-            bitrate_kbps: Some(320),
-            adaptive: true,
-        };
+        inputs.transport = TransportOrigin::Hls { adaptive: true };
+        inputs.media.variant_index = Some(2);
         inputs.source_bitrate_kbps = Some(320);
         inputs.media.codec = Some(AudioCodec::AacLc);
         inputs.media.container = Some(ContainerFormat::Fmp4);
-        let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+        let snapshot = SignalPathSnapshot::from(&inputs);
         match &snapshot.stages[0] {
             SignalPathStage::TransportAndCodec {
-                origin:
-                    TransportOrigin::Hls {
-                        variant: Some(2),
-                        bitrate_kbps: Some(320),
-                        adaptive: true,
-                    },
+                origin: TransportOrigin::Hls { adaptive: true },
+                variant_index: Some(2),
                 container: Some(ContainerFormat::Fmp4),
                 codec: Some(AudioCodec::AacLc),
                 bitrate_kbps: Some(320),
@@ -972,7 +1000,7 @@ mod tests {
             inputs.source_bit_depth = bits;
             inputs.source_format = format;
             inputs.source_layout = layout;
-            let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+            let snapshot = SignalPathSnapshot::from(&inputs);
             match &snapshot.stages[0] {
                 SignalPathStage::TransportAndCodec {
                     source_bit_depth,
@@ -999,7 +1027,7 @@ mod tests {
         inputs.stretch_backend = None;
         inputs.device.name = None;
         inputs.device.block_frames = None;
-        let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+        let snapshot = SignalPathSnapshot::from(&inputs);
         match &snapshot.stages[0] {
             SignalPathStage::TransportAndCodec {
                 container: None,
@@ -1124,8 +1152,14 @@ mod tests {
 
     #[kithara::test]
     fn inactive_requested_effects_do_not_alter() {
-        let inputs = shared_transparent();
+        let mut inputs = shared_transparent();
+        inputs.stretch_backend = Some(StretchBackendKind::Signalsmith);
         assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared));
+        inputs.stretch_active = true;
+        assert_eq!(
+            reasons(&inputs),
+            vec![AlterationReason::TimeStretchOrKeylock]
+        );
     }
 
     #[kithara::test]
@@ -1236,7 +1270,7 @@ mod tests {
             output: native,
         };
         assert_eq!(verdict(&inputs), Some(SignalPathVerdict::BitPerfect));
-        let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+        let snapshot = SignalPathSnapshot::from(&inputs);
         match &snapshot.stages[0] {
             SignalPathStage::TransportAndCodec { evidence, .. } => {
                 assert_eq!(evidence.graph, Some(I64));
@@ -1276,7 +1310,7 @@ mod tests {
                 stage: PathStage::EqAndFx,
             }]
         );
-        let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+        let snapshot = SignalPathSnapshot::from(&inputs);
         match &snapshot.stages[3] {
             SignalPathStage::EqAndFx { evidence, .. } => {
                 assert_eq!(evidence.external_port, Some(F32));
@@ -1291,7 +1325,7 @@ mod tests {
         let mut inputs = exclusive_pcm16();
         inputs.evidence.eq_fx.accumulator = Some(F64);
         assert_eq!(verdict(&inputs), Some(SignalPathVerdict::BitPerfect));
-        let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+        let snapshot = SignalPathSnapshot::from(&inputs);
         match &snapshot.stages[3] {
             SignalPathStage::EqAndFx { evidence, .. } => {
                 assert_eq!(evidence.graph, Some(F32));
@@ -1345,21 +1379,22 @@ mod tests {
         inputs.fx_active = true;
         assert_eq!(reasons(&inputs), vec![AlterationReason::EqOrEffects]);
     }
+
     #[kithara::test]
     fn each_missing_stage_proof_withholds_exclusive_verdict() {
-        for index in 0..7 {
+        let probes: [fn(&mut PathInputs); 7] = [
+            |inputs| inputs.evidence.transport.conversion = None,
+            |inputs| inputs.evidence.loudness.conversion = None,
+            |inputs| inputs.evidence.stretch.conversion = None,
+            |inputs| inputs.evidence.eq_fx.conversion = None,
+            |inputs| inputs.evidence.dynamics.conversion = None,
+            |inputs| inputs.evidence.resampling.conversion = None,
+            |inputs| inputs.evidence.output.conversion = None,
+        ];
+        for (position, probe) in probes.into_iter().enumerate() {
             let mut inputs = exclusive_pcm16();
-            let evidence = match index {
-                0 => &mut inputs.evidence.transport,
-                1 => &mut inputs.evidence.loudness,
-                2 => &mut inputs.evidence.stretch,
-                3 => &mut inputs.evidence.eq_fx,
-                4 => &mut inputs.evidence.dynamics,
-                5 => &mut inputs.evidence.resampling,
-                _ => &mut inputs.evidence.output,
-            };
-            evidence.conversion = None;
-            assert_eq!(verdict(&inputs), None, "stage {index}");
+            probe(&mut inputs);
+            assert_eq!(verdict(&inputs), None, "stage {position}");
         }
     }
 
@@ -1393,12 +1428,13 @@ mod tests {
             vec![AlterationReason::SampleRateConversion]
         );
     }
+
     #[kithara::test]
     fn output_snapshot_keeps_applied_dither_and_precision() {
         let mut inputs = exclusive_pcm16();
         inputs.evidence.output.dither = Some(AppliedDither::Tpdf);
         inputs.evidence.output.conversion = Some(ConversionPreservation::PrecisionLoss);
-        let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+        let snapshot = SignalPathSnapshot::from(&inputs);
         match &snapshot.stages[6] {
             SignalPathStage::OutputDevice(device, evidence) => {
                 assert_eq!(device, &inputs.device);
@@ -1483,32 +1519,33 @@ mod tests {
 
     #[kithara::test]
     fn missing_required_facts_withhold_only_the_exclusive_claim() {
-        for index in 0..18 {
+        let probes: [fn(&mut PathInputs); 18] = [
+            |inputs| inputs.media.codec = None,
+            |inputs| inputs.media.sample_rate = None,
+            |inputs| inputs.media.channels = None,
+            |inputs| inputs.source_bit_depth = None,
+            |inputs| inputs.source_format = None,
+            |inputs| inputs.source_layout = None,
+            |inputs| inputs.loudness_trim_db = None,
+            |inputs| inputs.decoder_resampler = None,
+            |inputs| inputs.playback_resampler = None,
+            |inputs| inputs.os_resampler_active = None,
+            |inputs| inputs.device.sample_rate_hz = None,
+            |inputs| inputs.device.channels = None,
+            |inputs| inputs.device.sample_format = None,
+            |inputs| inputs.device.layout = None,
+            |inputs| inputs.evidence.eq_fx.graph = None,
+            |inputs| inputs.evidence.eq_fx.significant_bits = None,
+            |inputs| inputs.evidence.eq_fx.dither = None,
+            |inputs| {
+                inputs.evidence.eq_fx.external_port = Some(F32);
+                inputs.evidence.eq_fx.return_format = None;
+            },
+        ];
+        for (position, probe) in probes.into_iter().enumerate() {
             let mut inputs = exclusive_pcm16();
-            match index {
-                0 => inputs.media.codec = None,
-                1 => inputs.media.sample_rate = None,
-                2 => inputs.media.channels = None,
-                3 => inputs.source_bit_depth = None,
-                4 => inputs.source_format = None,
-                5 => inputs.source_layout = None,
-                6 => inputs.loudness_trim_db = None,
-                7 => inputs.decoder_resampler = None,
-                8 => inputs.playback_resampler = None,
-                9 => inputs.os_resampler_active = None,
-                10 => inputs.device.sample_rate_hz = None,
-                11 => inputs.device.channels = None,
-                12 => inputs.device.sample_format = None,
-                13 => inputs.device.layout = None,
-                14 => inputs.evidence.eq_fx.graph = None,
-                15 => inputs.evidence.eq_fx.significant_bits = None,
-                16 => inputs.evidence.eq_fx.dither = None,
-                _ => {
-                    inputs.evidence.eq_fx.external_port = Some(F32);
-                    inputs.evidence.eq_fx.return_format = None;
-                }
-            }
-            assert_eq!(verdict(&inputs), None, "missing fact {index}");
+            probe(&mut inputs);
+            assert_eq!(verdict(&inputs), None, "missing fact {position}");
             inputs.device.mode = OutputMode::SharedMixer;
             assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared));
             inputs.eq_active = true;
@@ -1572,9 +1609,11 @@ mod tests {
     fn verdict_is_a_pure_projection() {
         let inputs = exclusive_pcm16();
         let before = inputs.clone();
-        assert_eq!(verdict(&inputs), verdict(&inputs));
+        let snapshot = SignalPathSnapshot::from(&inputs);
+        assert_eq!(snapshot.verdict, Some(SignalPathVerdict::BitPerfect));
         assert_eq!(inputs, before);
     }
+
     #[kithara::test]
     fn matching_counts_do_not_prove_channel_identity() {
         let mut inputs = exclusive_pcm16();
@@ -1588,6 +1627,7 @@ mod tests {
         inputs.device.channels = Some(2);
         assert_eq!(reasons(&inputs), vec![AlterationReason::ChannelOrderChange]);
     }
+
     #[kithara::test]
     fn stale_exact_flag_cannot_hide_source_or_cache_loss() {
         let mut inputs = exclusive_pcm16();
@@ -1611,10 +1651,12 @@ mod tests {
             }]
         );
         inputs.device.mode = OutputMode::SharedMixer;
-        assert!(matches!(
-            verdict(&inputs),
-            Some(SignalPathVerdict::Altered(_))
-        ));
+        assert_eq!(
+            reasons(&inputs),
+            vec![AlterationReason::PrecisionReduction {
+                stage: PathStage::TransportAndCodec,
+            }]
+        );
     }
 
     #[kithara::test]
@@ -1634,29 +1676,31 @@ mod tests {
         });
         assert_eq!(verdict(&inputs), None);
     }
+
     #[kithara::test]
     fn unknown_format_capacity_withholds_exclusive_verdict() {
-        let unknown = PcmRepresentation {
+        const UNKNOWN: PcmRepresentation = PcmRepresentation {
             domain: SampleDomain::Float,
             bit_depth: 16,
         };
-        for index in 0..6 {
+        let probes: [fn(&mut PathInputs); 6] = [
+            |inputs| inputs.device.sample_format = Some(UNKNOWN),
+            |inputs| inputs.source_format = Some(UNKNOWN),
+            |inputs| inputs.evidence.eq_fx.graph = Some(UNKNOWN),
+            |inputs| inputs.evidence.transport.cache = Some(UNKNOWN),
+            |inputs| {
+                inputs.evidence.eq_fx.external_port = Some(UNKNOWN);
+                inputs.evidence.eq_fx.return_format = Some(F32);
+            },
+            |inputs| {
+                inputs.evidence.eq_fx.external_port = Some(F32);
+                inputs.evidence.eq_fx.return_format = Some(UNKNOWN);
+            },
+        ];
+        for (position, probe) in probes.into_iter().enumerate() {
             let mut inputs = exclusive_pcm16();
-            match index {
-                0 => inputs.device.sample_format = Some(unknown),
-                1 => inputs.source_format = Some(unknown),
-                2 => inputs.evidence.eq_fx.graph = Some(unknown),
-                3 => inputs.evidence.transport.cache = Some(unknown),
-                4 => {
-                    inputs.evidence.eq_fx.external_port = Some(unknown);
-                    inputs.evidence.eq_fx.return_format = Some(F32);
-                }
-                _ => {
-                    inputs.evidence.eq_fx.external_port = Some(F32);
-                    inputs.evidence.eq_fx.return_format = Some(unknown);
-                }
-            }
-            assert_eq!(verdict(&inputs), None, "unknown format {index}");
+            probe(&mut inputs);
+            assert_eq!(verdict(&inputs), None, "unknown format {position}");
         }
     }
 
@@ -1687,5 +1731,118 @@ mod tests {
             inputs.device.mode = OutputMode::SharedMixer;
             assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared));
         }
+    }
+
+    #[kithara::test]
+    fn stage_bits_above_source_withhold_bit_perfect() {
+        let mut inputs = exclusive_pcm16();
+        inputs.device.sample_format = Some(I24);
+        inputs.evidence.transport.significant_bits = Some(24);
+        assert_eq!(verdict(&inputs), None);
+    }
+
+    #[kithara::test]
+    fn narrow_accumulator_withholds_bit_perfect() {
+        let mut inputs = exclusive_pcm16();
+        inputs.evidence.transport.accumulator = Some(PcmRepresentation {
+            domain: SampleDomain::SignedInt,
+            bit_depth: 8,
+        });
+        assert!(reasons(&inputs).is_empty());
+        assert_eq!(verdict(&inputs), None);
+    }
+
+    #[kithara::test]
+    fn f32_source_format_cannot_carry_thirty_two_significant_bits() {
+        let native = exact_evidence(I32, 32);
+        let mut inputs = exclusive_pcm16();
+        inputs.source_bit_depth = Some(32);
+        inputs.source_format = Some(F32);
+        inputs.device.sample_format = Some(I32);
+        inputs.evidence = PathEvidence {
+            transport: native,
+            loudness: native,
+            stretch: native,
+            eq_fx: native,
+            dynamics: native,
+            resampling: native,
+            output: native,
+        };
+        let expected = vec![AlterationReason::PrecisionReduction {
+            stage: PathStage::TransportAndCodec,
+        }];
+        assert_eq!(reasons(&inputs), expected);
+        inputs.device.mode = OutputMode::SharedMixer;
+        assert_eq!(reasons(&inputs), expected);
+    }
+
+    #[kithara::test]
+    fn unknown_source_bits_name_the_owning_stage() {
+        let claimed = StageEvidence {
+            graph: Some(F32),
+            significant_bits: Some(32),
+            conversion: Some(ConversionPreservation::Exact),
+            dither: Some(AppliedDither::None),
+            ..StageEvidence::default()
+        };
+        let mut inputs = exclusive_pcm16();
+        inputs.source_bit_depth = None;
+        inputs.source_format = Some(I32);
+        inputs.device.sample_format = Some(I32);
+        inputs.evidence = PathEvidence {
+            transport: claimed,
+            loudness: claimed,
+            stretch: claimed,
+            eq_fx: claimed,
+            dynamics: claimed,
+            resampling: claimed,
+            output: claimed,
+        };
+        assert_eq!(
+            reasons(&inputs),
+            vec![AlterationReason::PrecisionReduction {
+                stage: PathStage::TransportAndCodec,
+            }]
+        );
+    }
+
+    #[kithara::test]
+    fn shared_snapshot_marks_os_mixer_on_output_stage() {
+        let inputs = shared_transparent();
+        let snapshot = SignalPathSnapshot::from(&inputs);
+        assert_eq!(snapshot.verdict, Some(SignalPathVerdict::Shared));
+        match &snapshot.stages[6] {
+            SignalPathStage::OutputDevice(device, _) => {
+                assert_eq!(device.mode, OutputMode::SharedMixer);
+                assert_eq!(device.sample_format, Some(I24));
+                assert_eq!(device.sample_rate_hz, Some(48_000));
+            }
+            other => panic!("unexpected output stage: {other:?}"),
+        }
+    }
+
+    #[kithara::test]
+    fn zero_source_bits_rate_channels_and_speed_are_not_transparent() {
+        let mut inputs = exclusive_pcm16();
+        inputs.source_bit_depth = Some(0);
+        assert_eq!(verdict(&inputs), None);
+
+        inputs = exclusive_pcm16();
+        inputs.media.sample_rate = Some(0);
+        assert_eq!(
+            reasons(&inputs),
+            vec![AlterationReason::SampleRateConversion]
+        );
+
+        inputs = exclusive_pcm16();
+        inputs.media.channels = Some(0);
+        assert_eq!(reasons(&inputs), vec![AlterationReason::ChannelOrderChange]);
+
+        inputs = exclusive_pcm16();
+        inputs.speed = 0.0;
+        assert_eq!(
+            reasons(&inputs),
+            vec![AlterationReason::TimeStretchOrKeylock]
+        );
     }
 }
