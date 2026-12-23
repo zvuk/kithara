@@ -44,9 +44,12 @@ mod lock {
 }
 
 /// A verified exclusive claim on a tmp file.
-#[derive(Debug)]
+#[derive(Debug, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, deref = false)]
 pub(crate) struct TmpClaim {
+    #[field(get, vis = "pub(crate)")]
     file: File,
+    #[field(get(deref = Path), vis = "pub(crate)")]
     path: PathBuf,
 }
 
@@ -59,14 +62,6 @@ impl TmpClaim {
             .truncate(false)
             .open(&path)?;
         Self::try_from((file, path))
-    }
-
-    pub(crate) fn file(&self) -> &File {
-        &self.file
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
     }
 
     pub(crate) fn publish(self, canonical: PathBuf) -> StorageResult<PublishedClaim> {
@@ -100,17 +95,15 @@ impl TryFrom<(File, PathBuf)> for TmpClaim {
 }
 
 /// The same exclusive file claim after atomic publication.
-#[derive(Debug)]
+#[derive(Debug, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, deref = false)]
 pub(crate) struct PublishedClaim {
     file: File,
+    #[field(get(deref = Path), vis = "pub(crate)")]
     path: PathBuf,
 }
 
 impl PublishedClaim {
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub(crate) fn release(self) -> StorageResult<()> {
         lock::unlock(&self.file)?;
         Ok(())
