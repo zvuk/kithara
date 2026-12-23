@@ -43,7 +43,7 @@
                                         Meter(id: "cpu-bar", read: Telemetry(id: "engine.load")),
                                         Scalar(
                                             id: "cpu-value",
-                                            size: (w: Shrink, h: Fill),
+                                            size: (w: Fixed(36.0), h: Fill),
                                             format: Percent,
                                             framed: false,
                                             read: Telemetry(id: "engine.load"),
@@ -70,7 +70,7 @@
                         entry: Telemetry(id: "clock.bpm"),
                         children: [
                             Text(id: "tempo-label", style: MicroLabel, label: "@clock.tempo_label"),
-                            Text(id: "tempo-value", style: Telemetry, read: Telemetry(id: "clock.bpm")),
+                            Text(id: "tempo-value", size: (w: Fill, h: Shrink), style: Telemetry, read: Telemetry(id: "clock.bpm")),
                         ],
                     ),
                 ],

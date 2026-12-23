@@ -5,7 +5,7 @@ use parley::{
     FontContext, LayoutContext, PositionedLayoutItem, StyleProperty,
     fontique::SourceCache,
     layout::{Affinity, Cursor, Layout},
-    style::{FontFamily as ParleyFamily, FontWeight as ParleyWeight},
+    style::{FontFamily as ParleyFamily, FontSettings, FontWeight as ParleyWeight},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -84,6 +84,9 @@ impl TextContext {
         builder.push_default(StyleProperty::FontWeight(parley_weight(style.weight)));
         builder.push_default(StyleProperty::FontSize(style.size));
         builder.push_default(StyleProperty::LetterSpacing(style.spacing * style.size));
+        builder.push_default(StyleProperty::FontFeatures(FontSettings::List(
+            Cow::Borrowed(consts::TABULAR_FIGURES),
+        )));
         let mut layout = builder.build(content);
         layout.break_all_lines(max_width);
         layout
@@ -237,4 +240,14 @@ const fn parley_weight(weight: FontWeight) -> ParleyWeight {
         FontWeight::Semibold => ParleyWeight::SEMI_BOLD,
         FontWeight::Bold => ParleyWeight::BOLD,
     }
+}
+
+mod consts {
+    use parley::style::FontFeature;
+
+    /// `tnum` gives digits 0-9 one advance in every family, including Sans and Display.
+    pub(super) const TABULAR_FIGURES: &[FontFeature] = &[FontFeature {
+        tag: parley::swash::tag_from_bytes(b"tnum"),
+        value: 1,
+    }];
 }

@@ -2,9 +2,13 @@ use kithara_platform::sync::Arc;
 
 use crate::{
     atoms::{
-        bar::preset::PresetData, deck::summary::Loaded, deck_tag::DeckTagData,
-        design::crossfader::Drawn as CrossfaderDrawn, icon::glyph::GlyphData,
-        painter::ControlPainter, wave::face::Drawn,
+        bar::preset::PresetData,
+        deck::summary::Loaded,
+        deck_tag::DeckTagData,
+        design::{crossfader::Drawn as CrossfaderDrawn, select::SelectData},
+        icon::glyph::GlyphData,
+        painter::ControlPainter,
+        wave::face::Drawn,
     },
     expand::Binding,
     hosts::controls::{Draws, Reading},
@@ -19,11 +23,11 @@ use crate::{
             summary::host::{Summary, snapshot},
             wave::host::Wave,
         },
-        label::glyph::host::Glyph,
+        label::{glyph::host::Glyph, select::host::Select},
         panel::{lottie::host::Lottie, sprite::host::Sprite},
         scalar::crossfader::host::{Crossfader, Side},
     },
-    render::document::Ctx,
+    render::{ReadValue, document::Ctx},
 };
 
 pub(crate) type DataRefresh<Data> = Box<dyn Fn(&mut Data, Ctx<'_, '_>) -> bool>;
@@ -35,19 +39,19 @@ pub(crate) type DataRefresh<Data> = Box<dyn Fn(&mut Data, Ctx<'_, '_>) -> bool>;
 /// state define here how to refresh from their source endpoint.
 pub(crate) trait Refresh: Draws {
     /// How a leaf that is mounted once steps itself afterwards, given the
-    /// endpoint its reading came from.
+    /// binding its reading came from.
     ///
     /// Passed separately instead of stored on the reading because only retained
     /// hosts need it. Immediate hosts re-read the document every frame.
     fn refresh(
         &self,
         read: Reading<'_>,
-        endpoint: Option<&str>,
+        binding: Option<&Binding>,
     ) -> Option<DataRefresh<<Self::Painter as ControlPainter>::Data>>;
 }
 
 impl Refresh for Wave<'_> {
-    fn refresh(&self, read: Reading<'_>, _endpoint: Option<&str>) -> Option<DataRefresh<Drawn>> {
+    fn refresh(&self, read: Reading<'_>, _binding: Option<&Binding>) -> Option<DataRefresh<Drawn>> {
         let scope = read.scope.to_owned();
         let zoom = self
             .zoom
@@ -73,11 +77,36 @@ macro_rules! refreshing_control {
 
 refreshing_control!(Wave<'_>);
 
+impl Refresh for Select<'_> {
+    fn refresh(
+        &self,
+        read: Reading<'_>,
+        binding: Option<&Binding>,
+    ) -> Option<DataRefresh<SelectData>> {
+        let binding = binding?.clone();
+        let default_label = self.default_label(read.ctx.ui).to_owned();
+        Some(Box::new(move |data, ctx| {
+            let value = ctx.read(&binding);
+            let label = match value {
+                Some(ReadValue::Text(label)) => label,
+                _ => &default_label,
+            };
+            if data.label == label {
+                return false;
+            }
+            data.label = label.to_owned();
+            true
+        }))
+    }
+}
+
+refreshing_control!(Select<'_>);
+
 impl Refresh for Preset {
     fn refresh(
         &self,
         _read: Reading<'_>,
-        _endpoint: Option<&str>,
+        _binding: Option<&Binding>,
     ) -> Option<DataRefresh<PresetData>> {
         Some(Box::new(refresh))
     }
@@ -99,7 +128,11 @@ fn replace_if_changed<T: PartialEq>(slot: &mut T, next: T) -> bool {
 }
 
 impl Refresh for Summary {
-    fn refresh(&self, read: Reading<'_>, _endpoint: Option<&str>) -> Option<DataRefresh<Loaded>> {
+    fn refresh(
+        &self,
+        read: Reading<'_>,
+        _binding: Option<&Binding>,
+    ) -> Option<DataRefresh<Loaded>> {
         let scope = read.scope.to_owned();
         Some(Box::new(move |data, ctx| {
             replace_if_changed(data, snapshot(None, &ctx, &scope))
@@ -110,7 +143,7 @@ impl Refresh for Summary {
 refreshing_control!(Summary);
 
 mod lottie {
-    use super::{DataRefresh, Reading, Refresh, replace_if_changed};
+    use super::{Binding, DataRefresh, Reading, Refresh, replace_if_changed};
     use crate::{
         atoms::picture::lottie::Standing,
         mount::panel::{
@@ -125,7 +158,7 @@ mod lottie {
         fn refresh(
             &self,
             read: Reading<'_>,
-            endpoint: Option<&str>,
+            binding: Option<&Binding>,
         ) -> Option<DataRefresh<Standing>> {
             let artwork = read
                 .skin
@@ -135,7 +168,7 @@ mod lottie {
                 .active_artwork
                 .and_then(|name| read.skin.artwork(read.ctx.ui.resolve(name)).cloned());
             let flag = read.ctx.endpoint(self.active).map(ToOwned::to_owned);
-            let endpoint = endpoint?.to_owned();
+            let endpoint = read.ctx.endpoint(binding)?.to_owned();
             let pass = self.seconds;
             Some(Box::new(move |data, ctx| {
                 let showing = active_artwork
@@ -153,7 +186,7 @@ mod lottie {
 }
 
 mod sprite {
-    use super::{DataRefresh, Reading, Refresh, replace_if_changed};
+    use super::{Binding, DataRefresh, Reading, Refresh, replace_if_changed};
     use crate::{
         draw::Image,
         mount::panel::{
@@ -168,10 +201,10 @@ mod sprite {
         fn refresh(
             &self,
             read: Reading<'_>,
-            endpoint: Option<&str>,
+            binding: Option<&Binding>,
         ) -> Option<DataRefresh<Option<Image>>> {
             let sheet = read.skin.sheet(read.ctx.ui.resolve(self.sheet)).cloned();
-            let endpoint = endpoint?.to_owned();
+            let endpoint = read.ctx.endpoint(binding)?.to_owned();
             let pass = self.seconds;
             Some(Box::new(move |data, ctx| {
                 let next = frame(sheet.as_ref(), pass, seconds(ctx.get(&endpoint).as_ref()));
@@ -191,7 +224,7 @@ impl Refresh for Glyph<'_> {
     fn refresh(
         &self,
         read: Reading<'_>,
-        _endpoint: Option<&str>,
+        _binding: Option<&Binding>,
     ) -> Option<DataRefresh<GlyphData>> {
         let appearance = self.appearance(read.skin)?;
         let palette = Arc::clone(&read.skin.palette);
@@ -225,7 +258,7 @@ impl Refresh for DeckTag<'_> {
     fn refresh(
         &self,
         _read: Reading<'_>,
-        _endpoint: Option<&str>,
+        _binding: Option<&Binding>,
     ) -> Option<DataRefresh<DeckTagData>> {
         let master = self.master.cloned();
         let active = self.active.cloned();
@@ -258,7 +291,7 @@ impl Refresh for Crossfader<'_> {
     fn refresh(
         &self,
         _read: Reading<'_>,
-        _endpoint: Option<&str>,
+        _binding: Option<&Binding>,
     ) -> Option<DataRefresh<CrossfaderDrawn>> {
         let left = self
             .left
@@ -300,6 +333,140 @@ impl NodeControl for Crossfader<'_> {
             refreshing(self, host, cx)
         } else {
             painted(self, host, cx)
+        }
+    }
+}
+
+#[cfg(test)]
+mod select_tests {
+    use std::cell::Cell;
+
+    use kithara_test_utils::kithara;
+
+    use super::{Refresh, Select};
+    use crate::{
+        atoms::painter::ControlPainter,
+        builtin,
+        compile::{CompiledNode, compile},
+        draw::{DrawBuffers, DrawCmd, Rect},
+        expand::{ControlSpec, ExpandedNode},
+        hosts::controls::{Draws, Reading},
+        masonry::retained::{Painted, controls::MasonryControl},
+        registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
+        render::{Clock, Ctx, ReadValue, Reads},
+        shaping::TextContext,
+        source::{MemResolver, UiConfig},
+        view,
+    };
+
+    struct Value(Cell<Option<&'static str>>);
+
+    impl Reads for Value {
+        fn get(&self, _: &str) -> Option<ReadValue<'_>> {
+            self.0.get().map(ReadValue::Text)
+        }
+    }
+
+    #[kithara::test]
+    fn select_text_and_measure_follow_present_missing_present_reads_on_both_hosts() {
+        for (fields, fallback) in [
+            (
+                r#"label: "Choose an audio output device", options: ["A", "USB"]"#,
+                "Choose an audio output device",
+            ),
+            (r#"options: ["Scarlett 4i4 USB", "A"]"#, "Scarlett 4i4 USB"),
+            (
+                r#"label: "Choose an audio output device""#,
+                "Choose an audio output device",
+            ),
+            ("", ""),
+        ] {
+            let mut resolver = MemResolver::default();
+            resolver.insert(
+                "select.klayout.ron",
+                r#"(schema: "kithara.layout", version: 1,
+                id: "select", root: Module(instance: "row", source: "select.kmodule.ron"))"#,
+            );
+            resolver.insert(
+                "select.kmodule.ron",
+                &format!(
+                    r#"(schema: "kithara.module",
+                version: 1, id: "select", root: Select(id: "picker", read: Model(id: "value"), {fields}))"#
+                ),
+            );
+            let mut endpoints = MapEndpoints::default();
+            endpoints.insert(
+                EndpointCategory::Model,
+                "value",
+                EndpointDesc::new(ValueKind::Text),
+            );
+            let ui = compile(
+                "select.klayout.ron",
+                &resolver,
+                &endpoints,
+                builtin::skin_doc(),
+                builtin::text_doc(),
+                &UiConfig::default(),
+                &view::EMPTY,
+            )
+            .unwrap_or_else(|error| panic!("select must compile: {error}"));
+            let CompiledNode::Module { root, .. } = &ui.root else {
+                panic!("expected a module");
+            };
+            let ExpandedNode::Control {
+                spec: ControlSpec::Select { label, options },
+                read: Some(binding),
+                ..
+            } = root.as_ref()
+            else {
+                panic!("expected a select");
+            };
+            let skin = builtin::skin();
+            let state = Value(Cell::new(Some("A")));
+            let ctx = || Ctx::new(&ui, &state, &view::EMPTY, skin.document(), Clock::default());
+            let control = Select::builder().label(*label).options(options).build();
+            let initial = ReadValue::Text("A");
+            let reading = Reading {
+                skin,
+                scope: "",
+                ctx: ctx(),
+                value: Some(&initial),
+            };
+            let data = control.data(reading).expect("select has data");
+            let refresh = control
+                .refresh(reading, Some(binding))
+                .expect("bound select refreshes");
+            let painter = control.painter(skin);
+            let mut retained =
+                Painted::pooled(painter.clone(), data, skin, &DrawBuffers::default())
+                    .refreshing(refresh);
+            let mut text = TextContext::from(skin.text_resources.as_ref());
+            for next in [Some("A"), None, Some("USB")] {
+                state.0.set(next);
+                retained.refresh(ctx());
+                let value = state.get("value");
+                let immediate = control
+                    .data(Reading {
+                        value: value.as_ref(),
+                        ..reading
+                    })
+                    .expect("select has data");
+                let expected = next.unwrap_or(fallback);
+                assert_eq!(immediate.label, expected);
+                let size = painter.measure(&mut text, &immediate);
+                assert_eq!(retained.measure(), size);
+                let list = retained.draw_list(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: size.width,
+                    h: 26.0,
+                });
+                assert!(
+                    list.commands().iter().any(|command| matches!(command,
+                    DrawCmd::Text { content, .. } if content == expected)),
+                    "retained select must paint {expected:?}"
+                );
+            }
         }
     }
 }

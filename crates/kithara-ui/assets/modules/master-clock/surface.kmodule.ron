@@ -53,7 +53,7 @@
                 frame_color: LinePop,
                 children: [
                     StatusDot(id: "warning-dot", label: "", tone: Success),
-                    Text(id: "warning-text", style: MicroLabel, color: Success, read: Model(id: "clock.warning")),
+                    Text(id: "warning-text", style: MicroLabel, color: Success, read: Model(id: "clock.warning"), size: (w: Fill, h: Shrink)),
                 ],
             ),
             Row(

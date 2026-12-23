@@ -27,9 +27,10 @@ macro_rules! controls {
                 $crate::mount::window::title_bar::host::TitleBar::builder().label(*label).build();
             WindowControls { style } {} => apply
                 $crate::mount::Controls { style: *style };
-            Text { style } { label, color, active_color, active, align, font, weight } => apply
+            Text { style } { elide, label, color, active_color, active, align, font, weight } => apply
                 $crate::mount::Text { style: *style },
                 $crate::mount::label::text::host::Text::builder()
+                    .maybe_elide(*elide)
                     .maybe_active(active.as_ref())
                     .maybe_active_color(*active_color)
                     .align(*align)
@@ -158,9 +159,12 @@ macro_rules! controls {
             Segmented {} { items } => painted
                 $crate::mount::Segmented,
                 $crate::mount::press::segmented::host::Segmented::builder().items(items).build();
-            Select {} { label } => painted
+            Select {} { label, options } => apply
                 $crate::mount::Select,
-                $crate::mount::label::select::host::Select::builder().label(*label).build();
+                $crate::mount::label::select::host::Select::builder()
+                    .label(*label)
+                    .options(options)
+                    .build();
             StatusDot {} { label, dot_size, tone, active_tone, active } => painted
                 $crate::mount::StatusDot,
                 $crate::mount::badge::status_dot::host::StatusDot::builder()

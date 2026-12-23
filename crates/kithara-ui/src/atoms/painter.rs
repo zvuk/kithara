@@ -5,6 +5,7 @@ use crate::{
         deck::summary::{Loaded, Summary},
         design::{
             fader::Fader,
+            select::{Select, SelectData},
             status_dot::{StatusDot, StatusDotData},
         },
         label::Telemetry,
@@ -172,6 +173,35 @@ impl ControlPainter for Fader {
 pub(crate) struct ButtonData {
     pub(crate) label: ButtonLabel<String>,
     pub(crate) active: bool,
+}
+
+impl ControlPainter for Select {
+    type Data = SelectData;
+
+    fn draw(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        data: &SelectData,
+        bounds: Rect,
+        _state: VisualState,
+    ) {
+        self.paint(list, text, &data.label, bounds);
+    }
+
+    /// As wide as every declared option and the shown word, so swapping
+    /// between declared options cannot change the box while an undeclared
+    /// word still clears the chevron.
+    fn measure(&self, text: &mut TextContext, data: &Self::Data) -> Size {
+        let width = self.width(
+            text,
+            data.options
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(data.label.as_str())),
+        );
+        Size::new(width, 0.0)
+    }
 }
 
 impl ControlPainter for StatusDot {

@@ -92,7 +92,7 @@
                                         frame_color: LineInner,
                                         children: [
                                             Text(id: "version-label", style: Note, label: "@settings.version"),
-                                            Text(id: "version", style: Note, read: Model(id: "ui.app.version")),
+                                            Text(id: "version", style: Note, read: Model(id: "ui.app.version"), size: (w: Fill, h: Fill)),
                                         ],
                                     ),
                                 ],

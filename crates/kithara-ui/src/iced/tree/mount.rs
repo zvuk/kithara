@@ -76,6 +76,7 @@ impl ViewControl for mount::label::text::host::Text<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::new(
             Text::builder()
+                .maybe_elide(self.elide)
                 .style(self.style)
                 .maybe_value(cx.value)
                 .maybe_label(self.label.map(|id| cx.ctx.ui.resolve(id)))
@@ -89,6 +90,12 @@ impl ViewControl for mount::label::text::host::Text<'_> {
                 .view(),
             horizontal(self.align),
         )
+    }
+}
+
+impl ViewControl for mount::label::select::host::Select<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(self, cx)
     }
 }
 

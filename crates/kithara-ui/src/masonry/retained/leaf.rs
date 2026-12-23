@@ -362,16 +362,20 @@ impl Leaf {
         shader.declaration()
     }
 
-    /// The size this text takes in the room from the last layout. Words
-    /// that wrap ask for a layout even when one line is no wider.
+    /// The size this leaf takes after a live read: measured text for text
+    /// leaves, or the control's intrinsic size for mounted controls.
     pub(crate) fn text_size(&mut self) -> Option<Size> {
-        let &mut Self::Text { room, .. } = self else {
-            return None;
-        };
-        Some(self.measure(crate::hosts::solve::Limits::new(
-            Size::ZERO,
-            Size::new(room, f32::INFINITY),
-        )))
+        match self {
+            Self::Text { room, .. } => {
+                let room = *room;
+                Some(self.measure(crate::hosts::solve::Limits::new(
+                    Size::ZERO,
+                    Size::new(room, f32::INFINITY),
+                )))
+            }
+            Self::Control(control) => Some(control.measure()),
+            _ => None,
+        }
     }
 
     pub(crate) fn tint_text(

@@ -544,7 +544,7 @@ where
     A: std::fmt::Debug + Send + 'static,
 {
     drawn(control, host, cx, |reading| {
-        control.refresh(reading, host.ctx.endpoint(cx.read))
+        control.refresh(reading, cx.read)
     })
 }
 

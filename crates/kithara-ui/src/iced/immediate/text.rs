@@ -11,6 +11,7 @@ use iced::{
     },
     widget::Space,
 };
+use kithara_ui_shaping::Elision;
 
 use super::cache::{MarkReplay, mark_and_replay};
 use crate::{
@@ -27,6 +28,7 @@ use crate::{
 
 #[derive(bon::Builder)]
 pub(crate) struct Text<'value, 'data, 'skin> {
+    elide: Option<Elision>,
     skin: &'skin Skin,
     active_color: Option<ColorRole>,
     color: Option<ColorRole>,
@@ -53,7 +55,7 @@ where
         let role = self
             .skin
             .text_role(self.style, self.color, self.active_color, self.active)
-            .faced(self.font, self.weight);
+            .faced(self.font, self.weight, self.elide);
         let content = role.cased(value).into_owned();
         let padding_x = match self.style {
             TextStyle::VisFooter => self.skin.vis.footer_padding_x,

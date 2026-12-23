@@ -37,7 +37,7 @@
                     entry: Model(id: "clock.bpm"),
                     children: [
                         Text(id: "tempo-label", style: MicroLabel, label: "@clock.tempo_label"),
-                        Text(id: "tempo-value", style: Telemetry, read: Model(id: "clock.bpm")),
+                        Text(id: "tempo-value", style: Telemetry, read: Model(id: "clock.bpm"), size: (w: Fill, h: Shrink)),
                     ],
                 ),
                 Column(
@@ -86,7 +86,7 @@
                         frame: (top: false, right: false, bottom: false, left: true),
                         frame_color: LineInner,
                         children: [
-                            Text(id: "source", style: Mono, color: Accent, read: Model(id: "clock.source")),
+                            Text(id: "source", style: Mono, color: Accent, read: Model(id: "clock.source"), size: (w: Fixed(56.0), h: Shrink)),
                             Glyph(
                                 id: "caret",
                                 icon: ChevronDown,
