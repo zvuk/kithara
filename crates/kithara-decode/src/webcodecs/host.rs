@@ -789,10 +789,11 @@ export function restoreHostTimers() {
         join_timerless_host(worker).await;
     }
 
+    /// A closed channel must not skip commands that were already queued.
     #[kithara::test(wasm, timeout(Long))]
-    async fn host_worker_stops_when_channel_closes_during_flush() {
+    async fn host_worker_drains_queued_commands_before_it_stops() {
         let (cmd, cmd_rx) = unbounded_channel();
-        let worker = spawn_timerless_host("webcodecs-host-close-during-flush", cmd_rx);
+        let worker = spawn_timerless_host("webcodecs-host-close-with-queue", cmd_rx);
         let (reply_tx, out) = mpsc::channel();
         cmd.send(HostCmd::Open { reply_tx, id: 1 })
             .expect("open host");
@@ -812,7 +813,11 @@ export function restoreHostTimers() {
         .expect("flush host");
         drop(cmd);
         join_timerless_host(worker).await;
-        drop(out);
+        let output = time::timeout(Duration::from_secs(5), out.recv_async())
+            .await
+            .expect("host must answer the queued flush")
+            .expect("host reply");
+        assert!(matches!(output, HostOut::Flushed { generation: 0 }));
     }
 
     #[kithara::test(wasm, timeout(Long))]
