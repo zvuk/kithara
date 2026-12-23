@@ -1,13 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, SocketAddrV4},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::common::project::load_config;
 use serde::{Deserialize, Serialize};
 
+use super::container::Container;
 use crate::ci::{
     cache::scope_bucket,
     config::{
@@ -217,6 +218,7 @@ impl LinuxHost {
     ///
     /// Reject zero cleanup deadlines because systemd treats zero as no timeout.
     /// Reject zero free-space budgets so full disks cannot admit work.
+    /// Reject cache layouts that expose a compiler store to build eviction.
     pub(crate) fn validate(&self) -> Result<()> {
         if self.build_cache_size.trim().is_empty() {
             bail!("Linux CI profile build_cache_size must not be empty");
@@ -230,15 +232,9 @@ impl LinuxHost {
         if self.cleanup_deadline_seconds == 0 {
             bail!("Linux CI profile cleanup_deadline_seconds must be positive");
         }
-        if !self.cache_root.is_absolute() {
-            bail!("Linux CI profile cache_root must be an absolute path");
-        }
-        if self
-            .compiler_cache_root
-            .as_ref()
-            .is_some_and(|root| !root.is_absolute())
-        {
-            bail!("Linux CI profile compiler_cache_root must be an absolute path");
+        require_absolute_cache_path(&self.cache_root, "cache_root")?;
+        if let Some(root) = &self.compiler_cache_root {
+            require_absolute_cache_path(root, "compiler_cache_root")?;
         }
         if !self.image_cache_env_file.is_absolute() {
             bail!("Linux CI image builds must name their S3 environment by absolute path");
@@ -341,7 +337,7 @@ impl LinuxHost {
                 );
             }
         }
-        Ok(())
+        Container::validate_cache_paths(self)
     }
 
     pub(crate) fn build_cache_budget_bytes(&self) -> Result<u64> {
@@ -473,6 +469,9 @@ impl LinuxRunner {
         {
             bail!("Linux CI runner build_slots_root must be an absolute path");
         }
+        if self.build_slots_root.as_ref().is_some_and(|root| has_traversal(root)) {
+            bail!("Linux CI runner build_slots_root must not contain traversal");
+        }
         scope_bucket(&self.cache_scope)
             .with_context(|| format!("Linux CI runner {} has an invalid cache scope", self.name))?;
         if !is_simple_token(&self.name) {
@@ -533,6 +532,21 @@ fn valid_repository(value: &str) -> bool {
     value
         .split_once('/')
         .is_some_and(|(owner, name)| is_simple_token(owner) && is_simple_token(name))
+}
+
+fn has_traversal(path: &Path) -> bool {
+    path.components()
+        .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
+}
+
+fn require_absolute_cache_path(path: &Path, label: &str) -> Result<()> {
+    if !path.is_absolute() {
+        bail!("Linux CI profile {label} must be an absolute path");
+    }
+    if has_traversal(path) {
+        bail!("Linux CI profile {label} must not contain traversal");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -810,6 +824,13 @@ repository = "octocat/kithara"
                 .to_string()
                 .contains("compiler_cache_root must be an absolute path")
         );
+        host.compiler_cache_root = Some("/compiler-store/../compiler-store".into());
+        let error = host.validate().expect_err("compiler store traversal");
+        assert!(
+            error
+                .to_string()
+                .contains("compiler_cache_root must not contain traversal")
+        );
     }
 
     #[test]
@@ -831,6 +852,31 @@ repository = "octocat/kithara"
             host.runners[0].build_slots_root
         );
         assert!(loaded.runners[1].build_slots_root.is_none());
+
+        let cache = PathBuf::from("/ci");
+        for (compiler, slots, scope, ok) in [
+            (None, None, "review", true),
+            (Some("/compiler-store".into()), None, "review", true),
+            (Some(cache.clone()), None, "review", true),
+            (None, Some("/lane-slots".into()), "review", true),
+            (Some(cache.clone()), Some("/lane-slots".into()), "target", true),
+            (Some(cache.clone()), Some(cache.join("scope")), "target", false),
+            (Some(cache.join("builds")), None, "review", false),
+            (Some(cache.clone()), Some(cache.clone()), "scope", false),
+            (Some(cache.join("lanes")), None, "review", false),
+            (None, Some("/lane-slots/../other".into()), "review", false),
+        ] {
+            let mut host = host_fixture();
+            host.cache_root = cache.clone();
+            host.compiler_cache_root = compiler;
+            host.runners[0].build_slots_root = slots;
+            scope.clone_into(&mut host.runners[0].cache_scope);
+            if ok {
+                host.validate().expect("disjoint cache layout");
+            } else {
+                assert!(host.validate().is_err(), "{scope}");
+            }
+        }
     }
 
     /// A job told it needs no room would be admitted onto a full volume.

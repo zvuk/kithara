@@ -23,6 +23,7 @@ use crate::{
 /// unrelated Docker data. Hold the build budget first, then process each
 /// other store independently. Report failures without skipping later stores.
 pub(super) fn run(process: &Process, host: &LinuxHost, keep: &[String]) -> Result<()> {
+    host.validate()?;
     let image = keep
         .first()
         .context("cleanup was given no image to keep; reinstall the services to name them")?;
@@ -684,14 +685,7 @@ fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
     let mut dirs: Vec<PathBuf> = host
         .runners
         .iter()
-        .flat_map(|runner| {
-            [
-                Container::build_root(host, runner),
-                Container::build_slots(host, runner),
-                Container::default_build_slots(host, runner),
-                Container::legacy_build_slots(host, runner),
-            ]
-        })
+        .flat_map(|runner| Container::configured_build_roots(host, runner))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -732,6 +726,14 @@ mod tests {
             assert!(!after.contains(&scope));
             assert!(!after.contains(&scope.join(consts::KACHE_STORE)));
         }
+        host.validate().expect("separate slot volume");
+        host.compiler_cache_root = Some(host.cache_root.clone());
+        host.runners[3].build_slots_root = Some(host.cache_root.join("scope"));
+        "target".clone_into(&mut host.runners[3].cache_scope);
+        let exposed = target_dirs(&host).unwrap();
+        let store = Container::compiler_store(&host, &host.runners[3]);
+        assert!(exposed.iter().any(|root| store.starts_with(root)));
+        assert!(host.validate().is_err());
     }
 
     fn keep(images: &[&str]) -> Vec<String> {
@@ -1036,6 +1038,15 @@ mod tests {
             .map(|step| step.args[2].as_str())
             .collect::<Vec<_>>();
         assert_eq!(removed, ["kithara-ci-target-obsolete"]);
+        host.compiler_cache_root = Some(host.cache_root.clone());
+        host.runners[0].build_slots_root = Some(host.cache_root.join("scope"));
+        "target".clone_into(&mut host.runners[0].cache_scope);
+        let error = run(&process, &host, &keep(&["installed:reviewed"]))
+            .expect_err("cleanup refuses a compiler store under build eviction");
+        assert!(
+            format!("{error:#}").contains("overlaps build eviction root"),
+            "{error:#}"
+        );
     }
 
     #[test]

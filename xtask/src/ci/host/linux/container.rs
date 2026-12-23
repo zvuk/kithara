@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use sha2::{Digest as _, Sha256};
 
 use super::profile::{LinuxHost, LinuxRunner, RunnerFlavor, RunnerTarget};
@@ -216,6 +216,52 @@ impl Container<'_> {
         } else {
             root.join(&runner.cache_scope)
         }
+    }
+
+    /// Compiler store directory that holds SQLite and blobs for one scope.
+    pub(super) fn compiler_store(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        Self::kache(host, runner).join(consts::KACHE_STORE)
+    }
+
+    /// Configured build roots that cleanup holds to the build budget.
+    ///
+    /// Default slots stay children of the compiler scope. The store stays a
+    /// sibling of those slots.
+    pub(super) fn configured_build_roots(host: &LinuxHost, runner: &LinuxRunner) -> [PathBuf; 4] {
+        [
+            Self::build_root(host, runner),
+            Self::build_slots(host, runner),
+            Self::default_build_slots(host, runner),
+            Self::legacy_build_slots(host, runner),
+        ]
+    }
+
+    /// Reject layouts that expose a compiler store to build eviction.
+    ///
+    /// Compare every runner store with every configured build root, the
+    /// previous-lane directory, and the workspace search root. Default slots
+    /// remain valid children of the compiler scope.
+    pub(super) fn validate_cache_paths(host: &LinuxHost) -> Result<()> {
+        let mut eviction: Vec<PathBuf> = host
+            .runners
+            .iter()
+            .flat_map(|runner| Self::configured_build_roots(host, runner))
+            .collect();
+        eviction.push(host.cache_root.join(consts::PREVIOUS_LANES));
+        eviction.push(host.cache_root.join("workspaces"));
+        for runner in &host.runners {
+            let store = Self::compiler_store(host, runner);
+            for root in &eviction {
+                if store.starts_with(root) || root.starts_with(&store) {
+                    bail!(
+                        "Linux CI compiler store {} overlaps build eviction root {}",
+                        store.display(),
+                        root.display()
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Default lane slots share the compiler store's bind. An explicit slot
