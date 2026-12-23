@@ -220,7 +220,7 @@ impl SpectralDelay {
         Ok(())
     }
 
-    /// Applies a native parameter from the next frame while keeping history.
+    /// Applies a native parameter at the next completed hop while keeping history.
     ///
     /// # Errors
     /// Refuses undeclared indices, values outside their ranged domains, or a

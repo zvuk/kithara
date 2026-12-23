@@ -256,7 +256,7 @@ fn tail_bound(latency: usize, longest_s: f64, feedback_v: f32) -> usize {
         .ceil()
         .to_usize()
         .expect("a finite tail frame count");
-    latency + body
+    2 * latency + body
 }
 
 fn assert_near_time(actual: usize, expected: usize, what: &str) {
@@ -524,6 +524,39 @@ fn a_timed_tilt_change_is_bit_identical_across_block_partitions() {
 }
 
 #[kithara::test]
+fn timed_longest_and_feedback_changes_each_take_effect_after_their_frame() {
+    const CHANGE_AT: usize = 4096 + 37;
+    let input = music(CHANGE_AT + FFT);
+    let mut plain = effect(0.01, 0.25, TILT_FLAT, 0.0);
+    let baseline = render_blocks(&mut plain, &input, &REGULAR, &[]);
+    for change in [
+        param(LONGEST_INDEX, 0.02),
+        param(FEEDBACK_INDEX, f64::from(FEEDBACK_HALF)),
+    ] {
+        let mut changed = effect(0.01, 0.25, TILT_FLAT, 0.0);
+        let wet = render_blocks(&mut changed, &input, &REGULAR, &[(CHANGE_AT, change)]);
+        let same_before = wet[0][..CHANGE_AT]
+            .iter()
+            .zip(&baseline[0][..CHANGE_AT])
+            .all(|(changed, plain)| changed.to_bits() == plain.to_bits());
+        assert!(
+            same_before,
+            "no effect before the command at index {}",
+            change.index
+        );
+        let first_diff = wet[0][CHANGE_AT..]
+            .iter()
+            .zip(&baseline[0][CHANGE_AT..])
+            .position(|(changed, plain)| changed.to_bits() != plain.to_bits());
+        assert!(
+            first_diff.is_some_and(|frame| frame < FFT),
+            "the timed change at index {} takes effect within one window: {first_diff:?}",
+            change.index
+        );
+    }
+}
+
+#[kithara::test]
 fn silence_and_tail_retirement_do_not_change_partition_identity() {
     let mut input = click(32_768);
     input[0].fill(0.0);
@@ -609,7 +642,7 @@ fn silent_input_reports_exhaustion_within_the_declared_tail_bound() {
     let _ = process_stereo(&mut dry, &silence, &silence);
     assert!(
         dry.tail_exhausted(),
-        "zero feedback exhausts within latency plus longest"
+        "zero feedback exhausts within two windows plus longest"
     );
 
     let mut ringing = effect(LONGEST, 2.0, TILT_FLAT, FEEDBACK_HALF);
@@ -625,8 +658,28 @@ fn silent_input_reports_exhaustion_within_the_declared_tail_bound() {
 }
 
 #[kithara::test]
-#[case(1.0, 962_048)]
-#[case(0.25, 242_048)]
+fn a_tilted_tail_drains_before_the_effect_reports_exhaustion() {
+    const LONGEST: f64 = 0.0625;
+    let mut delay = effect(LONGEST, LONGEST, TILT_HIGHS_LAST, 0.0);
+    let _ = process_stereo(&mut delay, &[1.0], &[-0.5]);
+    let deadline = tail_bound(delay.latency(), LONGEST, 0.0);
+    let silence = vec![0.0; deadline];
+    let wet = process_stereo(&mut delay, &silence, &silence);
+    assert!(
+        delay.tail_exhausted(),
+        "the tail ends at its declared bound"
+    );
+    let quiet = HOP / 4;
+    let tail = &wet[0][deadline - quiet..deadline];
+    assert!(
+        tail.iter().all(|sample| sample.abs() < f32::from(FLOOR)),
+        "the wet output is below the floor before exhaustion: {tail:?}"
+    );
+}
+
+#[kithara::test]
+#[case(1.0, 964_096)]
+#[case(0.25, 244_096)]
 fn hop_rounding_does_not_accumulate_past_the_tail_deadline(
     #[case] longest: f64,
     #[case] deadline: usize,
@@ -635,7 +688,7 @@ fn hop_rounding_does_not_accumulate_past_the_tail_deadline(
     assert_eq!(
         deadline,
         tail_bound(delay.latency(), longest, FEEDBACK_HALF),
-        "deadline matches latency plus longest times repeats"
+        "deadline matches two windows plus longest times repeats"
     );
     let _ = process_stereo(&mut delay, &[1.0], &[-0.5]);
     let silence = vec![0.0; deadline - 1];

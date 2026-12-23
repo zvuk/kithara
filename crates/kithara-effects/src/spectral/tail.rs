@@ -6,6 +6,9 @@ use super::{Longest, SpectralDelayError};
 use crate::{consts, delay::Feedback};
 
 /// Convert the complete decay horizon to sample frames without hop rounding.
+///
+/// The horizon covers the analysis delay, the synthesis window that spreads
+/// every delayed hop, and the bin delays of all repeats.
 pub(super) fn tail_frames(
     latency: usize,
     longest: Longest,
@@ -21,7 +24,8 @@ pub(super) fn tail_frames(
         .to_u64()
         .ok_or(SpectralDelayError::Geometry(rate))?;
     latency
-        .checked_add(body)
+        .checked_mul(2)
+        .and_then(|window| window.checked_add(body))
         .ok_or(SpectralDelayError::Geometry(rate))
 }
 
