@@ -2,8 +2,12 @@ use std::convert::Infallible;
 
 use kithara_test_utils::off_thread::OffThread;
 
-use super::*;
-use crate::{analysis::fixtures::tone_mp3, gui::rig::Rig};
+use crate::{
+    analysis::fixtures::tone_mp3,
+    engine::{Command, DeckCmd, Envelope},
+    gui::rig::Rig,
+    media_session::bridge::{PlaybackStatus, project_state},
+};
 
 #[::kithara::test(native, tokio)]
 async fn removing_another_queued_track_preserves_stop_intent(tone_mp3: String) {

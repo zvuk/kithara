@@ -1,10 +1,28 @@
 use std::convert::Infallible;
 
-use ::kithara::queue::Transition;
-use kithara_test_utils::off_thread::OffThread;
+use ::kithara::{
+    platform::{
+        CancelScope,
+        sync::Arc,
+        time,
+        tokio::{
+            sync::{mpsc, watch},
+            task,
+        },
+    },
+    queue::Transition,
+};
+use kithara_test_utils::{TestBudget, off_thread::OffThread};
 
-use super::*;
-use crate::{analysis::fixtures::tone_mp3, gui::rig::Rig};
+use super::contracts::MockMediaAdapter;
+use crate::{
+    analysis::fixtures::tone_mp3,
+    engine::{Command, DeckCmd, Envelope},
+    gui::{rig::Rig, wake::UiWake},
+    media_session::bridge::{
+        MediaRemoteEvent, MediaSessionBridge, PlaybackStatus, deck_cmd, project_state,
+    },
+};
 
 #[::kithara::test(native, tokio)]
 async fn laba_595_play_and_pause_commands_are_idempotent_unlike_toggle(tone_mp3: String) {

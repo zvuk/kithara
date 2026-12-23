@@ -19,19 +19,19 @@ use ::kithara::{
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use kithara_test_utils::{TestBudget, kithara};
 
-use super::{
-    bridge::{
-        MediaAdapterError, MediaMetadata, MediaRemoteEvent, MediaSessionAdapter,
-        MediaSessionBridge, PlaybackStatus, ProjectedMediaState, deck_cmd, project_state,
-        should_publish,
-    },
-    linux::{format_track_id, parse_track_id},
-    windows::{SmtcBackend, publish_smtc, transcode_webp_to_png},
-};
 use crate::{
     deck::TempoPercent,
-    engine::{Command, DeckCmd, DeckSnapshot, EngineSnapshot, Envelope},
+    engine::{Command, DeckCmd, DeckSnapshot, EngineSnapshot},
     gui::wake::UiWake,
+    media_session::{
+        bridge::{
+            MediaAdapterError, MediaMetadata, MediaRemoteEvent, MediaSessionAdapter,
+            MediaSessionBridge, PlaybackStatus, ProjectedMediaState, deck_cmd, project_state,
+            should_publish,
+        },
+        linux::{format_track_id, parse_track_id},
+        windows::{SmtcBackend, publish_smtc, transcode_webp_to_png},
+    },
     mix::MixStrip,
     state::UiState,
 };
@@ -39,7 +39,10 @@ use crate::{
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 #[derive(Default)]
-struct MockMediaAdapter(Arc<Mutex<Vec<ProjectedMediaState>>>, Arc<AtomicUsize>);
+pub(super) struct MockMediaAdapter(
+    pub(super) Arc<Mutex<Vec<ProjectedMediaState>>>,
+    Arc<AtomicUsize>,
+);
 
 impl MediaSessionAdapter for MockMediaAdapter {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
@@ -106,11 +109,6 @@ fn state_at(
         seek_seq,
     }
 }
-
-#[cfg(feature = "mock")]
-mod seek;
-#[cfg(feature = "mock")]
-mod stop;
 
 #[kithara::test]
 fn should_publish_ignores_smooth_playback_and_fires_on_diffs_or_seeks() {
