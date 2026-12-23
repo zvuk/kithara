@@ -214,6 +214,38 @@ required-features = ["spectrum", "portable"]
 mod native {
     use super::*;
 
+    #[test]
+    fn symlinked_target_preserves_shared_bench_executables() {
+        const CHILD: &str = "KITHARA_TEST_BENCH_SYMLINK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+            assert!(target.symlink_metadata().unwrap().file_type().is_symlink());
+            multiple_bench_targets_share_an_arm_and_keep_their_executables();
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let physical = temp.path().join("physical");
+        let alias = temp.path().join("target");
+        fs::create_dir(&physical).unwrap();
+        std::os::unix::fs::symlink(&physical, &alias).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "bench::command::tests::native::symlinked_target_preserves_shared_bench_executables",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CARGO_TARGET_DIR", &alias)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// A child that writes to stdout and stderr before exiting, used to prove the
     /// bench build path streams stderr while keeping stdout as parseable JSON.
     fn stream_fixture(root: &Path, exit_code: i32) -> PathBuf {
@@ -486,11 +518,19 @@ fn multiple_bench_targets_share_an_arm_and_keep_their_executables() {
     let text = fs::read_to_string(&manifest).unwrap();
     fs::write(&manifest, format!("{text}\n[[bench]]\nname = 'alternate'\nharness = false\nrequired-features = ['portable']\n")).unwrap();
     let identities = temp.path().join("identities");
-    let source = KERNEL_SOURCE.replace("EVENTS", &format!("{:?}", temp.path().join("events")))
-        .replace("fn main() {", &format!(r#"fn main() {{
+    let source = KERNEL_SOURCE
+        .replace("EVENTS", &format!("{:?}", temp.path().join("events")))
+        .replace(
+            "fn main() {",
+            &format!(
+                r#"fn main() {{
     let mut identities = OpenOptions::new().create(true).append(true).open({identities:?}).unwrap();
-    writeln!(identities, "{{}}|{{}}", env::var("CARGO_TARGET_DIR").unwrap(), env::current_exe().unwrap().display()).unwrap();
-"#));
+    let target = std::fs::canonicalize(env::var_os("CARGO_TARGET_DIR").unwrap()).unwrap();
+    let executable = std::fs::canonicalize(env::current_exe().unwrap()).unwrap();
+    writeln!(identities, "{{}}|{{}}", target.display(), executable.display()).unwrap();
+"#
+            ),
+        );
     for bench in ["kernel", "alternate"] {
         fs::write(ctx.root.join(format!("benches/{bench}.rs")), &source).unwrap();
     }
