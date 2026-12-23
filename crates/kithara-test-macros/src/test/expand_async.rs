@@ -29,8 +29,8 @@ use super::{
 /// 4. Catches panics through `catch_unwind` so we can call `shutdown_timeout`
 ///    before re-raising.
 /// 5. Calls `runtime.shutdown_timeout(100ms)` - never blocks on zombies.
-/// 6. The watchdog Drop guard fires **after** `shutdown_timeout`, so it only
-///    aborts if even the forced shutdown is stuck.
+/// 6. The lifecycle guard completes after teardown. The watchdog reports the
+///    active phase if the hard deadline expires first.
 pub(crate) fn emit_async_timeout_test(
     fn_name: &Ident,
     vis: &syn::Visibility,
@@ -46,7 +46,15 @@ pub(crate) fn emit_async_timeout_test(
     let wall_budget = format_ident!("__wall_dur");
     let scenario_budget = format_ident!("__timeout_dur");
     let wall_timeout = make_timeout_diagnostic(&fn_name_str, &wall_budget, "wall-timeout");
+    let wall_timeout = quote! {{
+        __test_lifecycle.enter(::kithara_test_utils::hang::TestPhase::Diagnostics);
+        #wall_timeout
+    }};
     let scenario_timeout = make_timeout_diagnostic(&fn_name_str, &scenario_budget, "wall-timeout");
+    let scenario_timeout = quote! {{
+        __test_lifecycle.enter(::kithara_test_utils::hang::TestPhase::Diagnostics);
+        #scenario_timeout
+    }};
     let scoped = body.scoped(true);
     let body = &body.body;
     let timeout_panic_arm = if args.soft_fail_patterns().is_empty() {
@@ -110,6 +118,7 @@ pub(crate) fn emit_async_timeout_test(
             let __result = ::std::panic::catch_unwind(
                 ::std::panic::AssertUnwindSafe(|| {
                     #scoped
+                    __test_lifecycle.enter(::kithara_test_utils::hang::TestPhase::Body);
                     __rt.block_on(
                         ::kithara_test_utils::kithara_platform::flash::participate(
                             async {
@@ -155,7 +164,9 @@ pub(crate) fn emit_async_timeout_test(
                 })
             );
 
+            __test_lifecycle.enter(::kithara_test_utils::hang::TestPhase::Shutdown);
             __rt.shutdown_timeout(::std::time::Duration::from_millis(100));
+            __test_lifecycle.enter(::kithara_test_utils::hang::TestPhase::Teardown);
 
             match __result {
                 Ok(__v) => __v,
@@ -179,21 +190,8 @@ pub(crate) fn emit_async_timeout_test(
             let __timeout_dur: ::std::time::Duration = #dur;
             let __wall_dur: ::std::time::Duration = #wall;
 
-            let __done = ::kithara_test_utils::kithara_platform::sync::Arc::new(
-                ::std::sync::atomic::AtomicBool::new(false),
-            );
+            let __test_lifecycle = ::kithara_test_utils::hang::TestLifecycle::new();
             #hard_timeout_watchdog
-            struct __WG(
-                ::kithara_test_utils::kithara_platform::sync::Arc<
-                    ::std::sync::atomic::AtomicBool,
-                >,
-            );
-            impl Drop for __WG {
-                fn drop(&mut self) {
-                    self.0.store(true, ::std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-            let _wg = __WG(__done);
             #clock_measurement
             #runtime_body
         }
@@ -289,6 +287,42 @@ mod tests {
 
     use super::{TestArgs, emit_async_timeout_test};
     use crate::test::fixture_args::make_preamble;
+
+    #[test]
+    fn hard_timeout_tracks_body_diagnostics_and_shutdown_in_order() -> syn::Result<()> {
+        let expanded = emit_async_timeout_test(
+            &parse_quote!(phase_case),
+            &Visibility::Inherited,
+            &ReturnType::Default,
+            &[],
+            &make_preamble(&[], None),
+            &syn::parse_str::<TestArgs>("tokio, timeout(Quick)")?,
+            &TokenStream2::new(),
+        )
+        .to_string();
+        assert!(expanded.contains("TestLifecycle :: new"), "{expanded}");
+        let body = expanded.find("TestPhase :: Body").expect("body phase");
+        let run = expanded.find("__rt . block_on").expect("run body");
+        let diagnostics = expanded
+            .rfind("TestPhase :: Diagnostics")
+            .expect("diagnostic phase");
+        let capture = expanded
+            .rfind("record_test_hang")
+            .expect("capture diagnostic");
+        let shutdown = expanded
+            .find("TestPhase :: Shutdown")
+            .expect("shutdown phase");
+        let stop = expanded
+            .find("__rt . shutdown_timeout")
+            .expect("shutdown runtime");
+        assert!(body < run && run < diagnostics && diagnostics < capture);
+        assert!(capture < shutdown && shutdown < stop);
+        assert!(
+            !expanded.contains("runtime shutdown blocked"),
+            "phase owns attribution"
+        );
+        Ok(())
+    }
 
     #[test]
     fn native_timeout_emitter_records_wall_and_hard_hangs() -> syn::Result<()> {

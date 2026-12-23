@@ -463,14 +463,14 @@ pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
     })
 }
 
-/// Backstop for a test whose runtime never shuts down. A plain thread sleeps
-/// past the deadline and aborts if the guard has not fired.
+/// Backstop for a test that exceeds its wall budget and shutdown grace.
+/// A plain thread reports the active phase and aborts if the wrapper is live.
 ///
 /// Emitted for every target except Miri. The thread counts real seconds while
 /// Miri runs much slower, and `abort()` would kill the whole test binary. Under
 /// Miri, the lane's job timeout is the backstop.
 ///
-/// Reads `__wall_dur` and `__done` from the enclosing scope. It counts real
+/// Reads `__wall_dur` and `__test_lifecycle` from the enclosing scope. It counts real
 /// seconds, following the wall budget rather than a virtual scenario deadline.
 pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
     quote! {
@@ -478,7 +478,7 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
         {
             // Allow shutdown and hang dumps after the wall budget, before abort.
             const HARD_TIMEOUT_SHUTDOWN_GRACE_SECS: u64 = 3;
-            let __done_w = __done.clone();
+            let __phase_observer = __test_lifecycle.observer();
             let __fn = #fn_name;
             ::kithara_test_utils::memory::spawn_excluded("kithara-hard-timeout", move || {
                 ::std::thread::sleep(
@@ -486,10 +486,10 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
                         HARD_TIMEOUT_SHUTDOWN_GRACE_SECS,
                     )),
                 );
-                if !__done_w.load(::std::sync::atomic::Ordering::SeqCst) {
+                if let Some(__operation) = __phase_observer.phase().blocked_operation() {
                     let __timeout_diagnostic = format!(
-                        "test `{}` exceeded {:?} (runtime shutdown blocked)",
-                        __fn, __wall_dur,
+                        "test `{}` exceeded {:?} ({})",
+                        __fn, __wall_dur, __operation,
                     );
                     eprintln!(
                         "\n\x1b[1;31mHARD TIMEOUT\x1b[0m: {}. Aborting process.\n",
