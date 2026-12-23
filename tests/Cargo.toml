@@ -7,6 +7,11 @@ license.workspace = true
 publish = false
 autotests = false
 
+[package.metadata.cargo-machete]
+# `kithara-events` is reached only through `#[derive(EventSet)]` macro
+# expansion (`::kithara_events::*`); source files import via `kithara::events`.
+ignored = ["kithara-events"]
+
 [package.metadata.kithara.bench.native_decode]
 mode = "native-decode"
 
@@ -160,6 +165,7 @@ usdt = ["dep:kithara", "kithara/usdt"]
 # Cross-platform dependencies (used by both native and WASM tests)
 [dependencies]
 kithara-derive = { workspace = true, features = ["mirror"] }
+kithara-events = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt"] }
 
 # Crypto (for HLS encryption tests)

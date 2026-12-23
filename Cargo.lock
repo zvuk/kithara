@@ -6318,6 +6318,7 @@ dependencies = [
  "kithara-app-library",
  "kithara-derive",
  "kithara-devtools-trace-format",
+ "kithara-events",
  "kithara-integration-tests",
  "kithara-test-dylib",
  "kithara-test-fixtures",
