@@ -6,10 +6,11 @@ use kithara_devtools::{Ctx, util::nightly_toolchain, verdict::ChildFailure};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::prebuilt;
 use crate::{ci::process::Process, consts};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum Browser {
+pub(super) enum Browser {
     #[default]
     Chrome,
     Firefox,
@@ -17,7 +18,7 @@ enum Browser {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum Suite {
+pub(super) enum Suite {
     #[default]
     All,
     #[value(name = "webcodecs")]
@@ -25,20 +26,66 @@ enum Suite {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum AudioRoute {
+pub(super) enum AudioRoute {
     Include,
     #[default]
     Exclude,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub(crate) struct TestArgs {
     #[arg(value_enum, default_value_t)]
-    browser: Browser,
+    pub(super) browser: Browser,
     #[arg(value_enum, default_value_t)]
-    suite: Suite,
+    pub(super) suite: Suite,
     #[arg(value_enum, default_value_t)]
-    audio_route: AudioRoute,
+    pub(super) audio_route: AudioRoute,
+    /// Compile Safari suites into `.ci-artifacts/apple-safari` and skip the browser.
+    #[arg(long, conflicts_with = "prebuilt")]
+    pub(super) build_only: bool,
+    /// Run Safari suites from `.ci-artifacts/apple-safari` without Cargo.
+    #[arg(long)]
+    pub(super) prebuilt: bool,
+}
+
+impl TestArgs {
+    pub(super) fn browser_name(&self) -> &'static str {
+        match self.browser {
+            Browser::Chrome => "chrome",
+            Browser::Firefox => "firefox",
+            Browser::Safari => "safari",
+        }
+    }
+
+    pub(super) fn suite_name(&self) -> &'static str {
+        match self.suite {
+            Suite::All => "all",
+            Suite::WebCodecs => "webcodecs",
+        }
+    }
+
+    pub(super) fn audio_route_name(&self) -> &'static str {
+        match self.audio_route {
+            AudioRoute::Include => "include",
+            AudioRoute::Exclude => "exclude",
+        }
+    }
+
+    fn split_phase(&self) -> Result<SplitPhase> {
+        match (self.build_only, self.prebuilt) {
+            (false, false) => Ok(SplitPhase::Whole),
+            (true, false) => Ok(SplitPhase::BuildOnly),
+            (false, true) => Ok(SplitPhase::Prebuilt),
+            (true, true) => anyhow::bail!("--build-only and --prebuilt cannot run together"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SplitPhase {
+    Whole,
+    BuildOnly,
+    Prebuilt,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,10 +114,10 @@ fn libraries<'a>(
     Ok(selected)
 }
 
-fn environment(args: &TestArgs, target: &Path) -> Result<BTreeMap<OsString, OsString>> {
-    let bin = target.join("debug");
+pub(super) fn environment(args: &TestArgs, bin: &Path) -> Result<BTreeMap<OsString, OsString>> {
     let path = env::join_paths(
-        std::iter::once(bin).chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+        std::iter::once(bin.to_path_buf())
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
     )
     .context("build browser test runner search path")?;
     let (key, program) = match args.browser {
@@ -94,7 +141,7 @@ fn environment(args: &TestArgs, target: &Path) -> Result<BTreeMap<OsString, OsSt
 
 /// The fixture binaries cargo reported building, keyed by the variable that
 /// names each one to the runner's protocol test.
-fn fixture_binaries(messages: &str) -> Result<BTreeMap<OsString, OsString>> {
+pub(super) fn fixture_binaries(messages: &str) -> Result<BTreeMap<OsString, OsString>> {
     let mut binaries = BTreeMap::new();
     for message in messages
         .lines()
@@ -122,6 +169,13 @@ pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<(
             "the WebCodecs suite requires chrome".to_owned(),
             Some(2),
         ));
+    }
+    let phase = args.split_phase()?;
+    if phase != SplitPhase::Whole && args.browser != Browser::Safari {
+        anyhow::bail!("--build-only and --prebuilt require safari");
+    }
+    if phase == SplitPhase::Prebuilt {
+        return prebuilt::replay(args, process);
     }
     let metadata = ctx.metadata()?;
     let selected = libraries(
@@ -158,8 +212,14 @@ pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<(
         "build browser test runner",
     )?;
 
-    let vars = environment(args, metadata.target_directory.as_std_path())?;
+    let target = metadata.target_directory.as_std_path();
     let toolchain = format!("+{}", nightly_toolchain());
+    if phase == SplitPhase::BuildOnly {
+        let suites = planned_suites(args, &selected)?;
+        return prebuilt::build(args, process, cargo, &toolchain, target, &suites);
+    }
+
+    let vars = environment(args, &target.join("debug"))?;
     let mut fixtures = process.command(cargo);
     fixtures
         .arg(&toolchain)
@@ -178,14 +238,10 @@ pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<(
 
 /// Cargo executes all selected binaries after one build of each exact package
 /// and feature variant. Do not unify features across different packages.
-fn run_suites(
+fn planned_suites(
     args: &TestArgs,
     selected: &[(String, LibraryTests)],
-    process: &Process,
-    cargo: &str,
-    toolchain: &str,
-    vars: &BTreeMap<OsString, OsString>,
-) -> Result<()> {
+) -> Result<Vec<(String, Vec<String>)>> {
     let mut suites: Vec<(String, Vec<String>)> = Vec::new();
     let mut run = |label: &str, selection: &[&str]| {
         let selection: Vec<String> = selection.iter().map(|arg| (*arg).to_owned()).collect();
@@ -239,7 +295,18 @@ fn run_suites(
     if args.browser == Browser::Chrome {
         run("wasm WebCodecs", consts::WASM_WEBCODECS_TEST)?;
     }
-    for (label, selection) in suites {
+    Ok(suites)
+}
+
+fn run_suites(
+    args: &TestArgs,
+    selected: &[(String, LibraryTests)],
+    process: &Process,
+    cargo: &str,
+    toolchain: &str,
+    vars: &BTreeMap<OsString, OsString>,
+) -> Result<()> {
+    for (label, selection) in planned_suites(args, selected)? {
         let mut command = process.command(cargo);
         command
             .arg(toolchain)
@@ -303,6 +370,7 @@ mod tests {
             browser: Browser::Chrome,
             suite: Suite::WebCodecs,
             audio_route: AudioRoute::Include,
+            ..TestArgs::default()
         };
         let process = Process::recording(&ctx.root, Recording::default());
         run_suites(
@@ -340,6 +408,7 @@ mod tests {
             browser: Browser::Chrome,
             suite: Suite::WebCodecs,
             audio_route: AudioRoute::Include,
+            ..TestArgs::default()
         };
         let process = Process::recording(&ctx.root, Recording::default());
         run_suites(
@@ -383,6 +452,7 @@ mod tests {
             browser: Browser::Chrome,
             suite: Suite::WebCodecs,
             audio_route: AudioRoute::Include,
+            ..TestArgs::default()
         };
         let process = Process::recording(&ctx.root, Recording::default());
         run_suites(
@@ -496,6 +566,7 @@ mod tests {
             browser: Browser::Safari,
             suite: Suite::All,
             audio_route: AudioRoute::Include,
+            ..TestArgs::default()
         };
 
         execute(&args, &ctx, &process).unwrap();
@@ -594,6 +665,7 @@ mod tests {
                 browser,
                 suite,
                 audio_route,
+                ..TestArgs::default()
             };
             let process = Process::recording(
                 &ctx.root,
@@ -688,6 +760,7 @@ mod tests {
             browser: Browser::Chrome,
             suite: Suite::All,
             audio_route: AudioRoute::Exclude,
+            ..TestArgs::default()
         };
         let error = execute(&args, &ctx, &process).unwrap_err();
         assert!(format!("{error:#}").contains("declared"));
@@ -702,6 +775,7 @@ mod tests {
             browser: Browser::Firefox,
             suite: Suite::WebCodecs,
             audio_route: AudioRoute::Exclude,
+            ..TestArgs::default()
         };
         assert!(execute(&args, &ctx, &process).is_err());
         assert!(process.recorded().unwrap().steps().is_empty());

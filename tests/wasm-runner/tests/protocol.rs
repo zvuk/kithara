@@ -1,4 +1,4 @@
-use std::{env, process::Command};
+use std::{env, ffi::OsString, process::Command};
 
 use kithara_test_utils::kithara;
 
@@ -27,8 +27,14 @@ const CASES: [(&[&str], bool, &str); 4] = [
     ),
 ];
 
+fn runner_program() -> OsString {
+    env::var_os("CARGO_BIN_EXE_wasm_test_runner")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_wasm_test_runner").into())
+}
+
 fn run(wasm: &str, args: &[String]) -> (bool, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_wasm_test_runner"))
+    let output = Command::new(runner_program())
         .arg(wasm)
         .args(args)
         .output()

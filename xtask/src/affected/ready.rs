@@ -19,13 +19,6 @@ use crate::{
     consts,
 };
 
-/// Clock lanes that a Ready pull request can narrow.
-pub(crate) const READY_CLOCK_LANES: &[&str] =
-    &["linux-test-real-clock", "linux-test-simulated-clock"];
-
-/// Shared type owners whose change reaches every product suite.
-const SHARED_OWNERS: &[&str] = &["kithara-stream", "kithara-signal"];
-
 /// Outcome of Ready-PR narrowing for one clock lane.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ReadyClockNarrow {
@@ -45,7 +38,7 @@ fn workspace_wide(path: &str) -> bool {
             .chain(consts::GLOBAL_CI_INPUTS)
             .any(|entry| covers(entry, path))
         || matches!(path, "rust-toolchain.toml" | "rust-toolchain")
-        || SHARED_OWNERS.iter().any(|owner| {
+        || consts::SHARED_OWNERS.iter().any(|owner| {
             path == format!("crates/{owner}") || path.starts_with(&format!("crates/{owner}/"))
         })
 }
@@ -110,7 +103,7 @@ fn ready_clock_narrow(
             reason: format!("{} keeps a full clock-lane run", kind.name()),
         });
     }
-    if !READY_CLOCK_LANES.contains(&lane) {
+    if !consts::READY_CLOCK_LANES.contains(&lane) {
         return Ok(ReadyClockNarrow::Full {
             reason: format!("{lane} is outside Ready clock-lane narrowing"),
         });

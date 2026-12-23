@@ -115,6 +115,36 @@
     - {if: '$KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
     - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
 
+.catalog-apple-safari-build:
+  rules:
+    - {if: '$KITHARA_PIPELINE_KIND == "branch"', when: never}
+    - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_APPLE_SAFARI == "1"', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])apple-safari([[:space:]]|$)/', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_ONLY', when: never}
+    - if: '$KITHARA_PIPELINE_KIND == "merge-request" && $KITHARA_MERGE_REQUEST_BASE_SHA'
+      interruptible: true
+      changes:
+        compare_to: $KITHARA_MERGE_REQUEST_BASE_SHA
+        paths:
+          - "tests/crates/ffi-web-analysis/**/*"
+          - "tests/wasm-runner/**/*"
+          - "tests/wasm-runner-fixture/**/*"
+          - "xtask/src/wasm/**/*"
+          - ".cargo/config.toml"
+    - if: '$KITHARA_PIPELINE_KIND == "quarantine" && $KITHARA_QUARANTINE_BASE_SHA'
+      interruptible: true
+      changes:
+        compare_to: $KITHARA_QUARANTINE_BASE_SHA
+        paths:
+          - "tests/crates/ffi-web-analysis/**/*"
+          - "tests/wasm-runner/**/*"
+          - "tests/wasm-runner-fixture/**/*"
+          - "xtask/src/wasm/**/*"
+          - ".cargo/config.toml"
+    - {if: '$KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, allow_failure: true}
+
 .catalog-apple-test:
   rules:
     - {if: '$KITHARA_PIPELINE_KIND == "branch"', when: never}
@@ -130,7 +160,33 @@
     - {if: '$KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
     - {if: '$KITHARA_PIPELINE_KIND == "release"', interruptible: true}
 
+.catalog-apple-test-build:
+  rules:
+    - {if: '$KITHARA_PIPELINE_KIND == "branch"', when: never}
+    - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_APPLE_TEST == "1"', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])apple-test([[:space:]]|$)/', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_ONLY', when: never}
+    - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND == "quarantine"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND == "platforms"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND == "main"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND == "release"', interruptible: true}
+
 .catalog-apple-test-flash-off:
+  rules:
+    - {if: '$KITHARA_PIPELINE_KIND == "branch"', when: never}
+    - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_APPLE_TEST_FLASH_OFF == "1"', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
+    - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])apple-test-flash-off([[:space:]]|$)/', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_ONLY', when: never}
+    - {if: '$KITHARA_PIPELINE_KIND == "platforms"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND == "main"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
+
+.catalog-apple-test-flash-off-build:
   rules:
     - {if: '$KITHARA_PIPELINE_KIND == "branch"', when: never}
     - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_APPLE_TEST_FLASH_OFF == "1"', interruptible: true, allow_failure: false}
@@ -1079,9 +1135,12 @@
         - {"artifacts":false,"job":"apple:msrv","optional":true}
         - {"artifacts":false,"job":"apple:net-units","optional":true}
         - {"artifacts":false,"job":"apple:safari","optional":true}
+        - {"artifacts":false,"job":"apple:safari-build","optional":true}
         - {"artifacts":false,"job":"apple:swift-test","optional":true}
         - {"artifacts":false,"job":"apple:test","optional":true}
+        - {"artifacts":false,"job":"apple:test-build","optional":true}
         - {"artifacts":false,"job":"apple:test-flash-off","optional":true}
+        - {"artifacts":false,"job":"apple:test-flash-off-build","optional":true}
         - {"artifacts":false,"job":"deep:rtsan","optional":true}
         - {"artifacts":false,"job":"release:docs","optional":true}
         - {"artifacts":false,"job":"release:xcframework","optional":true}
@@ -1098,9 +1157,12 @@
         - {"artifacts":false,"job":"apple:msrv","optional":true}
         - {"artifacts":false,"job":"apple:net-units","optional":true}
         - {"artifacts":false,"job":"apple:safari","optional":true}
+        - {"artifacts":false,"job":"apple:safari-build","optional":true}
         - {"artifacts":false,"job":"apple:swift-test","optional":true}
         - {"artifacts":false,"job":"apple:test","optional":true}
+        - {"artifacts":false,"job":"apple:test-build","optional":true}
         - {"artifacts":false,"job":"apple:test-flash-off","optional":true}
+        - {"artifacts":false,"job":"apple:test-flash-off-build","optional":true}
         - {"artifacts":false,"job":"deep:rtsan","optional":true}
         - {"artifacts":false,"job":"release:docs","optional":true}
         - {"artifacts":false,"job":"release:xcframework","optional":true}
@@ -1119,9 +1181,12 @@
         - {"artifacts":false,"job":"apple:msrv","optional":true}
         - {"artifacts":false,"job":"apple:net-units","optional":true}
         - {"artifacts":false,"job":"apple:safari","optional":true}
+        - {"artifacts":false,"job":"apple:safari-build","optional":true}
         - {"artifacts":false,"job":"apple:swift-test","optional":true}
         - {"artifacts":false,"job":"apple:test","optional":true}
+        - {"artifacts":false,"job":"apple:test-build","optional":true}
         - {"artifacts":false,"job":"apple:test-flash-off","optional":true}
+        - {"artifacts":false,"job":"apple:test-flash-off-build","optional":true}
         - {"artifacts":false,"job":"deep:rtsan","optional":true}
         - {"artifacts":false,"job":"release:docs","optional":true}
         - {"artifacts":false,"job":"release:xcframework","optional":true}

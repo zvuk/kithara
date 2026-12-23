@@ -9,6 +9,7 @@ use super::{catalog::Catalog, resolve::Plan};
 use crate::{
     ci::lane::select::{Fleet, github_runner},
     config::CiProjectConfig,
+    consts,
 };
 
 pub(crate) fn admission_variable(name: &str) -> String {
@@ -286,7 +287,7 @@ fn native_variables(
     if provider == Fleet::Gitlab {
         for check in plan.checks.values() {
             if !admitted.contains(check.id.as_str())
-                || !crate::affected::READY_CLOCK_LANES.contains(&check.definition.as_str())
+                || !consts::READY_CLOCK_LANES.contains(&check.definition.as_str())
             {
                 continue;
             }

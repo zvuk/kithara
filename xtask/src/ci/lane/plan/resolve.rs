@@ -15,6 +15,7 @@ use crate::{
         run::PipelineKind,
     },
     config::CiProjectConfig,
+    consts,
 };
 
 #[derive(Serialize)]
@@ -283,7 +284,7 @@ fn ready_lane_narrow(
     {
         return narrow;
     }
-    for lane in crate::affected::READY_CLOCK_LANES {
+    for lane in consts::READY_CLOCK_LANES {
         if !selected.contains(*lane) {
             continue;
         }
