@@ -981,6 +981,21 @@ mod tests {
         fs::create_dir_all(&store).unwrap();
         fs::write(store.join("index.db"), []).unwrap();
         assert!(compiler_stores(&host).is_err());
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("cache");
+        let legacy = host.cache_root.join(consts::BUILD_SLOTS_DIR);
+        fs::create_dir_all(&legacy).unwrap();
+        let alias = directory.path().join("compiler-alias");
+        symlink(&legacy, &alias).unwrap();
+        host.compiler_cache_root = Some(alias);
+        let store = Container::compiler_store(&host, &host.runners[0]);
+        assert!(!store.exists());
+        let error = host
+            .validate()
+            .expect_err("an ancestor alias exposes the store");
+        assert!(error.to_string().contains("overlaps build eviction root"));
     }
 
     #[test]
@@ -1026,6 +1041,15 @@ mod tests {
             ),
         );
         run(&process, &host, &keep(&["installed:reviewed"])).unwrap();
+        host.compiler_cache_root = Some(host.cache_root.clone());
+        host.runners[0].build_slots_root = Some(host.cache_root.join("scope"));
+        "target".clone_into(&mut host.runners[0].cache_scope);
+        let error = run(&process, &host, &keep(&["installed:reviewed"]))
+            .expect_err("cleanup refuses a compiler store under build eviction");
+        assert!(
+            format!("{error:#}").contains("overlaps build eviction root"),
+            "{error:#}"
+        );
         let recorded = process.recorded().unwrap();
         let removed = recorded
             .steps()
@@ -1038,15 +1062,6 @@ mod tests {
             .map(|step| step.args[2].as_str())
             .collect::<Vec<_>>();
         assert_eq!(removed, ["kithara-ci-target-obsolete"]);
-        host.compiler_cache_root = Some(host.cache_root.clone());
-        host.runners[0].build_slots_root = Some(host.cache_root.join("scope"));
-        "target".clone_into(&mut host.runners[0].cache_scope);
-        let error = run(&process, &host, &keep(&["installed:reviewed"]))
-            .expect_err("cleanup refuses a compiler store under build eviction");
-        assert!(
-            format!("{error:#}").contains("overlaps build eviction root"),
-            "{error:#}"
-        );
     }
 
     #[test]

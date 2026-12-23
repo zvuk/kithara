@@ -1,6 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use sha2::{Digest as _, Sha256};
 
 use super::profile::{LinuxHost, LinuxRunner, RunnerFlavor, RunnerTarget};
@@ -218,7 +222,48 @@ impl Container<'_> {
         }
     }
 
-    /// Compiler store directory that holds SQLite and blobs for one scope.
+    /// Where a mutable mount points once everything that exists is resolved.
+    ///
+    /// Missing leaves use their deepest existing ancestor. Aliases are resolved
+    /// because an overlap through an alias is still unsafe. Dangling aliases
+    /// and paths above their root are refused.
+    pub(super) fn resolve_mutable(source: &Path) -> Result<PathBuf> {
+        if source
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            bail!(
+                "the job mount {} walks above its own root",
+                source.display()
+            );
+        }
+        let mut resolved = PathBuf::new();
+        let components: Vec<Component> = source.components().collect();
+        for (index, component) in components.iter().enumerate() {
+            resolved.push(component);
+            match fs::symlink_metadata(&resolved) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    resolved = fs::canonicalize(&resolved).with_context(|| {
+                        format!(
+                            "resolving the alias the job mount {} reaches",
+                            source.display()
+                        )
+                    })?;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    resolved.extend(&components[index + 1..]);
+                    break;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", resolved.display()));
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Compiler store directory that holds `SQLite` and blobs for one scope.
     pub(super) fn compiler_store(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         Self::kache(host, runner).join(consts::KACHE_STORE)
     }
@@ -249,8 +294,12 @@ impl Container<'_> {
             .collect();
         eviction.push(host.cache_root.join(consts::PREVIOUS_LANES));
         eviction.push(host.cache_root.join("workspaces"));
+        let eviction = eviction
+            .iter()
+            .map(|path| Self::resolve_mutable(path))
+            .collect::<Result<Vec<_>>>()?;
         for runner in &host.runners {
-            let store = Self::compiler_store(host, runner);
+            let store = Self::resolve_mutable(&Self::compiler_store(host, runner))?;
             for root in &eviction {
                 if store.starts_with(root) || root.starts_with(&store) {
                     bail!(

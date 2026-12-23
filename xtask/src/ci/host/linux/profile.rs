@@ -469,7 +469,11 @@ impl LinuxRunner {
         {
             bail!("Linux CI runner build_slots_root must be an absolute path");
         }
-        if self.build_slots_root.as_ref().is_some_and(|root| has_traversal(root)) {
+        if self
+            .build_slots_root
+            .as_ref()
+            .is_some_and(|root| has_traversal(root))
+        {
             bail!("Linux CI runner build_slots_root must not contain traversal");
         }
         scope_bucket(&self.cache_scope)
@@ -859,8 +863,18 @@ repository = "octocat/kithara"
             (Some("/compiler-store".into()), None, "review", true),
             (Some(cache.clone()), None, "review", true),
             (None, Some("/lane-slots".into()), "review", true),
-            (Some(cache.clone()), Some("/lane-slots".into()), "target", true),
-            (Some(cache.clone()), Some(cache.join("scope")), "target", false),
+            (
+                Some(cache.clone()),
+                Some("/lane-slots".into()),
+                "target",
+                true,
+            ),
+            (
+                Some(cache.clone()),
+                Some(cache.join("scope")),
+                "target",
+                false,
+            ),
             (Some(cache.join("builds")), None, "review", false),
             (Some(cache.clone()), Some(cache.clone()), "scope", false),
             (Some(cache.join("lanes")), None, "review", false),
