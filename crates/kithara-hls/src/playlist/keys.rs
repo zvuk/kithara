@@ -1366,6 +1366,7 @@ mod tests {
         fn registered_key_http_trace_omits_sentinel_credentials() {
             const SECRET: &str = "hls-key-trace-secret-6644";
             const USER: &str = "trace-user";
+            const PATH_SECRET: &str = "path-key-secret-2255";
             let output = Arc::new(tempfile::tempfile().expect("trace output"));
             let layer = tracing_subscriber::fmt::layer()
                 .with_ansi(false)
@@ -1381,9 +1382,13 @@ mod tests {
                         let bus = EventBus::new(8);
                         let registry = registry_with_auth_header("127.0.0.1", SECRET);
                         let store = make_store(&bus, CancelToken::never(), Some(registry));
-                        let server =
-                            spawn_refusing_key_server(StatusCode::UNAUTHORIZED, SECRET).await;
-                        let url = secret_key_url(&server, USER, SECRET);
+                        let server = TestHttpServer::new(Router::new().route(
+                            "/key/{token}/key.bin",
+                            get(|| async { (StatusCode::UNAUTHORIZED, SECRET) }),
+                        ))
+                        .await;
+                        let mut url = secret_key_url(&server, USER, SECRET);
+                        url.set_path(&format!("/key/{PATH_SECRET}/key.bin"));
                         timeout(Duration::from_secs(2), store.get_raw_key(&url, None))
                             .await
                             .expect("traced key fetch must not hang")
@@ -1404,6 +1409,13 @@ mod tests {
                 "TRACE capture must include the outgoing FetchCmd, got {trace}"
             );
             assert!(
+                trace.lines().any(|line| {
+                    line.trim_start().starts_with("INFO ")
+                        && line.contains("drm key: fetching from network")
+                }),
+                "capture must include the key-fetch INFO event, got {trace}"
+            );
+            assert!(
                 matches!(
                     &err,
                     HlsError::Net(NetError::Status {
@@ -1415,7 +1427,7 @@ mod tests {
                 ),
                 "traced auth refusal must keep a sanitized HTTP status, got {err:?}"
             );
-            for sentinel in [SECRET, USER, "access_token"] {
+            for sentinel in [SECRET, USER, PATH_SECRET, "access_token"] {
                 assert!(
                     !trace.contains(sentinel),
                     "TRACE output must omit sentinel credentials, got {trace}"

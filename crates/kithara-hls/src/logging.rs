@@ -25,7 +25,7 @@ impl fmt::Display for RedactedUrl<'_> {
                 write!(f, ":{port}")?;
             }
         }
-        f.write_str(self.0.path())
+        Ok(())
     }
 }
 
@@ -67,19 +67,33 @@ mod tests {
     use super::*;
 
     #[kithara::test(native)]
-    fn display_omits_credentials_query_and_fragment() {
+    fn display_keeps_origin_only() {
         let url = Url::parse(
-            "https://api-user:api-password@keys.example.com:8443/key.bin?access_token=secret#part",
+            "https://api-user:api-password@keys.example:8443/key/PATHTOK/key.bin?token=secret#part",
         )
         .expect("valid URL");
 
         let display = RedactedUrl::new(&url).to_string();
 
-        assert_eq!(display, "https://keys.example.com:8443/key.bin");
+        assert_eq!(display, "https://keys.example:8443");
+        assert!(!display.contains("PATHTOK"));
+        assert!(!display.contains(url.path()));
+        assert!(!display.contains("key.bin"));
         assert!(!display.contains("api-user"));
         assert!(!display.contains("api-password"));
         assert!(!display.contains("secret"));
         assert!(!display.contains("part"));
+
+        let ipv6 = Url::parse(
+            "https://api-user:api-password@[2001:db8::1]:8443/key/PATHTOK/k.bin?tok=secret#part",
+        )
+        .expect("valid URL");
+        let ipv6_display = RedactedUrl::new(&ipv6).to_string();
+
+        assert_eq!(ipv6_display, "https://[2001:db8::1]:8443");
+        assert!(!ipv6_display.contains("PATHTOK"));
+        assert!(!ipv6_display.contains(ipv6.path()));
+        assert!(!ipv6_display.contains("k.bin"));
     }
 
     #[kithara::test(native)]
