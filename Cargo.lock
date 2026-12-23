@@ -5521,12 +5521,15 @@ dependencies = [
  "anyhow",
  "cargo_metadata 0.23.1",
  "clap",
+ "delegate",
  "hex",
  "kithara-devtools-context",
  "kithara-devtools-stress",
  "kithara-devtools-test",
+ "kithara-test-args",
  "num-traits",
  "rand 0.10.5",
+ "same-file",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5742,6 +5745,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "assert_no_alloc",
  "biquad",
+ "bytemuck",
  "criterion",
  "fast-interleave",
  "fearless_simd",
@@ -5756,6 +5760,7 @@ dependencies = [
  "kithara-test-utils",
  "kithara-workspace-hack",
  "metabench",
+ "num-complex",
  "num-traits",
  "realfft",
  "rustfft",
@@ -6714,6 +6719,7 @@ dependencies = [
  "kithara-app",
  "kithara-devtools-trace-format",
  "kithara-integration-tests",
+ "kithara-render",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -7088,6 +7094,7 @@ name = "kithara-test-utils"
 version = "0.0.1-alpha5"
 dependencies = [
  "arrayvec",
+ "assert_no_alloc",
  "axum",
  "fieldwork",
  "js-sys",
@@ -7416,6 +7423,7 @@ dependencies = [
  "bevy_platform",
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "bytemuck",
  "cc",
  "clang-sys",
  "clap",
@@ -7455,6 +7463,7 @@ dependencies = [
  "log",
  "memchr",
  "ndk",
+ "num-complex",
  "num-rational",
  "num-traits",
  "objc2-app-kit 0.3.2",
@@ -8524,6 +8533,7 @@ version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
 dependencies = [
+ "bytemuck",
  "num-traits",
 ]
 

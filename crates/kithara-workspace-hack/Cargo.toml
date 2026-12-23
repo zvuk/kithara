@@ -16,6 +16,7 @@ publish = false
 ### BEGIN HAKARI SECTION
 [dependencies]
 arrayvec = { version = "0.7" }
+bytemuck = { version = "1", default-features = false, features = ["extern_crate_alloc"] }
 clap = { version = "4" }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 crc32fast = { version = "1" }
@@ -56,6 +57,7 @@ url = { version = "2", features = ["serde"] }
 
 [build-dependencies]
 arrayvec = { version = "0.7" }
+bytemuck = { version = "1", default-features = false, features = ["extern_crate_alloc"] }
 clap = { version = "4" }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 crc32fast = { version = "1" }
@@ -101,6 +103,7 @@ url = { version = "2", features = ["serde"] }
 [target.x86_64-unknown-linux-gnu.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
@@ -121,6 +124,7 @@ itertools = { version = "0.13" }
 libc = { version = "0.2", features = ["extra_traits"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
+num-complex = { version = "0.4", features = ["bytemuck"] }
 num-rational = { version = "0.4", features = ["num-bigint-std", "serde"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
@@ -143,6 +147,7 @@ zeroize = { version = "1", features = ["derive"] }
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
@@ -165,6 +170,7 @@ itertools = { version = "0.13" }
 libc = { version = "0.2", features = ["extra_traits"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
+num-complex = { version = "0.4", features = ["bytemuck"] }
 num-rational = { version = "0.4", features = ["num-bigint-std", "serde"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
@@ -188,6 +194,7 @@ zeroize = { version = "1", features = ["derive"] }
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["env"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
@@ -236,6 +243,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
@@ -286,6 +294,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["env"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
@@ -334,6 +343,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
@@ -433,6 +443,7 @@ tower = { version = "0.5", default-features = false, features = ["log", "make", 
 [target.aarch64-linux-android.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
@@ -473,6 +484,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 [target.aarch64-linux-android.build-dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
@@ -515,6 +527,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 [target.x86_64-linux-android.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
@@ -555,6 +568,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 [target.x86_64-linux-android.build-dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", default-features = false, features = ["derive", "env"] }
@@ -597,6 +611,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 [target.wasm32-unknown-unknown.dependencies]
 bevy_platform = { version = "0.20", default-features = false, features = ["std", "web"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 futures-channel = { version = "0.3" }
 futures-util = { version = "0.3" }
 getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng", "wasm_js"] }
@@ -622,6 +637,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 [target.wasm32-unknown-unknown.build-dependencies]
 bevy_platform = { version = "0.20", default-features = false, features = ["std", "web"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "min_const_generics"] }
 futures-channel = { version = "0.3" }
 futures-util = { version = "0.3" }
 getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng", "wasm_js"] }
