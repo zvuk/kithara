@@ -39,11 +39,7 @@ pub(crate) fn run(
     kind: PipelineKind,
     narrow: Option<&str>,
 ) -> Result<()> {
-    let phase = if native_prebuilt::splits(name) || name == "apple-safari" {
-        prebuilt::Phase::read(process)?
-    } else {
-        prebuilt::Phase::Whole
-    };
+    let phase = execution_phase(name, process)?;
     let consume = phase == prebuilt::Phase::Consume;
     if consume && !process.is_recording() {
         prebuilt::require(process, name)?;
@@ -177,6 +173,31 @@ pub(crate) fn run(
         }
     }
     Ok(())
+}
+
+/// Select the target layer without restoring over a prebuilt consumer.
+///
+/// # Errors
+///
+/// Fails when the split lane phase is invalid.
+pub(crate) fn target_snapshot_key<'a>(
+    name: &str,
+    process: &Process,
+    lane: &'a CiLaneConfig,
+) -> Result<Option<&'a str>> {
+    if process.is_recording() || execution_phase(name, process)? == prebuilt::Phase::Consume {
+        Ok(None)
+    } else {
+        Ok(lane.target_snapshot.as_deref())
+    }
+}
+
+fn execution_phase(name: &str, process: &Process) -> Result<prebuilt::Phase> {
+    if native_prebuilt::splits(name) || name == "apple-safari" {
+        prebuilt::Phase::read(process)
+    } else {
+        Ok(prebuilt::Phase::Whole)
+    }
 }
 
 /// Select the build tool or the producer-retained test runner.

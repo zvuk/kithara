@@ -170,8 +170,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     let result = crate::ci::run::journalled(&mut process, &args.lane, |process| {
         let result = (|| {
             let restored = target.claim_after(&ctx.root, || {
-                lane.target_snapshot
-                    .as_deref()
+                declared::target_snapshot_key(&args.lane, process, lane)?
                     .map(|key| declared::restore_target_layer(process, &ctx.config.tools, key))
                     .transpose()
                     .map(Option::flatten)

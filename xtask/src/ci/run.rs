@@ -503,12 +503,10 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     let mut process = Process::new(&ctx.root, environment.vars())
         .with_toolchain(&ci_config.pins.stable_toolchain);
     let snapshot_key = match &lane {
-        Lane::Declared { name, .. } => ext
-            .ci
-            .lanes
-            .get(name)
-            .and_then(|lane| lane.target_snapshot.as_deref()),
-        _ => None,
+        Lane::Declared { name, .. } => ext.ci.lanes.get(name).map_or(Ok(None), |lane| {
+            super::lane::declared::target_snapshot_key(name, &process, lane)
+        }),
+        _ => Ok(None),
     };
     // sccache is a daemon, and a running one keeps the cache directory it was
     // started with - a client inherits the server's configuration, not its
@@ -527,7 +525,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
         .transpose()?;
     let outcome = journalled(&mut process, &args.lane, |process| {
         let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
-            snapshot_key
+            snapshot_key?
                 .map(|key| {
                     super::lane::declared::restore_target_layer(process, &ctx.config.tools, key)
                 })
