@@ -254,7 +254,7 @@ fn list_devices(process: &Process) -> Option<Vec<Device>> {
     }
 }
 
-/// Recordings never run `simctl`. A live process talks to CoreSimulator only
+/// Recordings never run `simctl`. A live process talks to `CoreSimulator` only
 /// when `developer_root` is this account's `Library/Developer`.
 fn may_use_simctl(process: &Process, developer_root: &Path) -> bool {
     if process.is_recording() {
@@ -642,7 +642,7 @@ mod tests {
     fn live_process_with_fixture_developer_root_does_not_talk_to_simctl() {
         let directory = tempfile::tempdir().unwrap();
         let cfg = host(directory.path());
-        let process = Process::new(directory.path(), Default::default());
+        let process = Process::new(directory.path(), std::collections::BTreeMap::new());
         let storage = HostStorage::for_test(&cfg, &process).unwrap();
         let developer = directory.path().join("developer");
         let stale = developer.join("Xcode/DerivedData/KitharaDemo-stalehash");
