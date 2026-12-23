@@ -12,8 +12,8 @@ fn no_context_serializes_to_null() {
 }
 
 #[kithara::test]
-fn timeout_evidence_api_shape_is_stable() {
-    let _write: fn(&str, &str) = super::record_test_hang;
+fn timeout_evidence_api_returns_a_bounded_skip_note() {
+    let _write: fn(&str, &str) -> Option<&'static str> = super::record_test_hang;
     let _guard: fn(&str) -> super::PreKillGuard = super::PreKillGuard::new;
 }
 

@@ -11,6 +11,11 @@ mod noop;
 #[cfg(any(not(feature = "hang"), miri))]
 pub use noop::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod diagnostic;
+mod lifecycle;
 mod soft_fail;
 
+#[doc(hidden)]
+pub use lifecycle::{TestLifecycle, TestPhase, TestPhaseObserver};
 pub use soft_fail::{soft_fail_matches, soft_fail_tolerates};

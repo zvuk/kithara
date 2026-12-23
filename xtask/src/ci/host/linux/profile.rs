@@ -24,6 +24,9 @@ use crate::ci::{
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LinuxHost {
+    /// Enable bounded host writeback for this machine.
+    #[serde(default)]
+    pub(super) bounded_writeback: bool,
     /// Positive decimal gigabytes, such as `25GB`. Defaulted: installed
     /// profiles predate it, and refusing to load would kill the cleanup.
     #[serde(default = "default_build_cache_size")]
@@ -167,6 +170,7 @@ pub(crate) struct LinuxRunner {
     /// assigned CPU sets and no CFS quota.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) cpu_affinity: Vec<usize>,
+    /// Positive bytes, or whole K/M/G/T units of 1024, accepted by Docker.
     pub(crate) memory: String,
     /// Labels a workflow selects this runner by.
     pub(crate) labels: Vec<String>,
@@ -434,6 +438,32 @@ impl WindowsGuest {
 }
 
 impl LinuxRunner {
+    /// The aggregate worker ceiling in bytes.
+    pub(super) fn memory_bytes(&self) -> Result<u64> {
+        let value = self.memory.as_str();
+        let last = value.chars().last().context("runner memory is empty")?;
+        let (number, multiplier) = match last {
+            'k' | 'K' => (&value[..value.len() - 1], 1024_u64),
+            'm' | 'M' => (&value[..value.len() - 1], 1024_u64.pow(2)),
+            'g' | 'G' => (&value[..value.len() - 1], 1024_u64.pow(3)),
+            't' | 'T' => (&value[..value.len() - 1], 1024_u64.pow(4)),
+            '0'..='9' => (value, 1),
+            _ => bail!("runner memory requires integer bytes or a K/M/G/T suffix"),
+        };
+        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+            bail!("runner memory requires a positive integer");
+        }
+        let bytes = number
+            .parse::<u64>()?
+            .checked_mul(multiplier)
+            .context("runner memory overflows bytes")?;
+        if bytes == 0 {
+            bail!("runner memory must be positive");
+        }
+        i64::try_from(bytes).context("runner memory exceeds the Docker size range")?;
+        Ok(bytes)
+    }
+
     fn validate(&self) -> Result<()> {
         if self
             .build_slots_root
@@ -447,7 +477,9 @@ impl LinuxRunner {
         if !is_simple_token(&self.name) {
             bail!("Linux CI runner name contains unsupported characters");
         }
-        if self.cpus == 0 || self.memory.trim().is_empty() {
+        self.memory_bytes()
+            .with_context(|| format!("Linux CI runner {} has an invalid memory size", self.name))?;
+        if self.cpus == 0 {
             bail!(
                 "Linux CI runner {} must bound its CPU and memory",
                 self.name

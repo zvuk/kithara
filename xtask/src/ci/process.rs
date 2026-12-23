@@ -134,6 +134,11 @@ impl Process {
         self
     }
 
+    /// Add command variables after preparation while retaining this journal.
+    pub(crate) fn envs(&mut self, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+        self.vars.extend(vars);
+    }
+
     pub(crate) fn recorded(self) -> Option<Recording> {
         match self.mode {
             Mode::Run => None,

@@ -18,7 +18,7 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     super::archives::require_trusted_seed(host)?;
     require_devices(host)?;
     process.require_tools(&["docker"])?;
-    prepare_bridge_filtering(process)?;
+    prepare_sysctls(process, host)?;
 
     std::fs::create_dir_all(&host.cache_root)
         .with_context(|| format!("creating {}", host.cache_root.display()))?;
@@ -54,6 +54,28 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     }
     info!(network = host.network, "runner machine prepared");
     Ok(())
+}
+
+fn prepare_sysctls(process: &Process, host: &LinuxHost) -> Result<()> {
+    prepare_bridge_filtering(process)?;
+    if host.bounded_writeback {
+        prepare_writeback(process)?;
+    }
+    Ok(())
+}
+
+fn prepare_writeback(process: &Process) -> Result<()> {
+    process.require_tools(&["install", "sysctl"])?;
+    install_configuration(
+        process,
+        Path::new(consts::LINUX_WRITEBACK_PATH),
+        consts::LINUX_WRITEBACK_SETTINGS,
+    )?;
+    process.run(
+        "sysctl",
+        &["--load", consts::LINUX_WRITEBACK_PATH],
+        "load bounded CI writeback",
+    )
 }
 
 fn prepare_bridge_filtering(process: &Process) -> Result<()> {

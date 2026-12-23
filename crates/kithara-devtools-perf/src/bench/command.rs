@@ -652,12 +652,12 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         })
     };
     let mut binaries = Vec::new();
-    for (index, target) in head.iter().enumerate() {
+    for target in &head {
         let base = if let Some(root) = &sources.base {
             Some(build(
                 root,
                 target,
-                &sources.scratch.path().join(format!("base-build-{index}")),
+                &sources.scratch.path().join("base-build"),
                 ctx,
                 cargo_json("base").as_deref(),
                 &mut log,
@@ -668,7 +668,7 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         let head = build(
             &sources.head,
             target,
-            &sources.scratch.path().join(format!("head-build-{index}")),
+            &sources.scratch.path().join("head-build"),
             ctx,
             cargo_json("head").as_deref(),
             &mut log,

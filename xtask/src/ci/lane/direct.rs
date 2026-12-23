@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use clap::Args;
-use kithara_devtools::Ctx;
+use kithara_devtools::{Ctx, io::remove_file_if_exists};
 use tracing::{info, warn};
 
 use super::{
@@ -105,9 +105,9 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     let trust = CacheTrust::read(var)?;
     if args.lane == "verdict" {
         crate::ci::verdict::clear(&ctx.root, &args.lane)?;
-        let process = Process::new(&ctx.root, executor_vars(None, args.kind, trust, &pins));
+        let mut process = Process::new(&ctx.root, executor_vars(None, args.kind, trust, &pins));
         let fallback_root = ctx.root.join("target");
-        return crate::ci::run::journalled(&process, &args.lane, || {
+        return crate::ci::run::journalled(&mut process, &args.lane, |_process| {
             crate::ci::verdict::lane_in(
                 &ctx.root,
                 &fallback_root,
@@ -136,14 +136,6 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         );
         return Ok(());
     }
-    let target = Target::enter_admitted(
-        &ctx.root,
-        LaneTarget {
-            name: &args.lane,
-            window: ext.ci.lane_unit_window(),
-        },
-        var,
-    )?;
     let text = |name: &str| var(name).and_then(|value| value.into_string().ok());
     let wrapped = ci_in(var) || var("RUSTC_WRAPPER").is_some_and(|wrapper| !wrapper.is_empty());
     // The container names kache's host layer, its remote and store; the
@@ -157,13 +149,16 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     } else {
         None
     };
-    let report = Capture::for_lane(lane, &target, &ctx.root, var)?;
+    let mut target = Target::enter_admitted(
+        &ctx.root,
+        LaneTarget {
+            name: &args.lane,
+            window: ext.ci.lane_unit_window(),
+        },
+        var,
+    )?;
+    let mut report = None;
     let mut vars = executor_vars(target.cargo_dir(), args.kind, trust, &pins);
-    if cfg!(target_os = "linux")
-        && let Target::Alias { alias, build } = &target
-    {
-        crate::ci::native_build::configure(&mut vars, build.path(), alias, var)?;
-    }
     if let Some(kache) = &kache {
         vars.extend(
             kache
@@ -171,31 +166,54 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
                 .map(|(name, value)| (OsString::from(name), value)),
         );
     }
-    if let Some(report) = &report {
-        vars.extend(report.env());
-    }
-    let process = Process::new(&ctx.root, vars).with_toolchain(&pins.stable_toolchain);
-    let result = crate::ci::run::journalled(&process, &args.lane, || {
+    let mut process = Process::new(&ctx.root, vars).with_toolchain(&pins.stable_toolchain);
+    let result = crate::ci::run::journalled(&mut process, &args.lane, |process| {
         let result = (|| {
+            let restored = target.claim_after(&ctx.root, || {
+                declared::target_snapshot_key(&args.lane, process, lane)?
+                    .map(|key| declared::restore_target_layer(process, &ctx.config.tools, key))
+                    .transpose()
+                    .map(Option::flatten)
+            });
+            if let Some(produced) = crate::ci::verdict::produced_report(&args.lane) {
+                let raw = target.report_root(&ctx.root, ci_in(var))?.join(produced);
+                remove_file_if_exists(&raw)?;
+            }
+            let layer = restored?;
+            if cfg!(target_os = "linux")
+                && let Target::Alias { alias, build } = &target
+            {
+                let mut native = BTreeMap::new();
+                crate::ci::native_build::configure(&mut native, build.path(), alias, var)?;
+                process.envs(native);
+            }
+            report = Capture::for_lane(lane, &target, &ctx.root, var)?;
+            if let Some(report) = &report {
+                process.envs(report.env());
+            }
             if let Some(kache) = &kache {
-                kache.verify_remote(&process, &ctx.config.tools)?;
+                kache.verify_remote(process, &ctx.config.tools)?;
             }
             declared::run(
                 &args.lane,
-                &process,
+                process,
                 lane,
                 &pins,
                 &ctx.config.tools,
                 args.kind,
                 narrow,
-            )
+            )?;
+            if let Some(fingerprint) = layer.as_deref() {
+                declared::publish_target_layer(process, &ctx.config.tools, fingerprint)?;
+            }
+            Ok(())
         })();
         if wrapped {
             let on_github = crate::job::github_in(&text);
-            crate::ci::run::note_compiler_cache(&process, &ctx.config.tools, on_github, &args.lane);
+            crate::ci::run::note_compiler_cache(process, &ctx.config.tools, on_github, &args.lane);
         }
         if let Some(kache) = &kache {
-            kache.stop(&process, &ctx.config.tools);
+            kache.stop(process, &ctx.config.tools);
         }
         result
     });

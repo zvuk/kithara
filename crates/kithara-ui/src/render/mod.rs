@@ -28,6 +28,8 @@ pub use skin::{CrossfaderLabels, CustomSkin, Skin};
 pub(crate) use skin::{WaveBandTones, WaveTones};
 pub use zoom::{DEFAULT_ZOOM, Zoom, zoom_in, zoom_out};
 
+#[cfg(feature = "capture")]
+pub use crate::iced::screenshot::capture::Readback;
 #[cfg(feature = "iced")]
 pub use crate::iced::{fonts, immediate::LayoutPreview, tree};
 #[cfg(feature = "masonry")]

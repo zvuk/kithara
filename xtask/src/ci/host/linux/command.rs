@@ -200,7 +200,7 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
                     registration::configure(&host, runner, Path::new(&services::env_file(runner)))?;
                 }
             }
-            services::install_slice()?;
+            services::install_slice(&process)?;
             process.run("systemctl", &["daemon-reload"], "reload systemd")
         }
         LinuxCommand::InstallWindows => {

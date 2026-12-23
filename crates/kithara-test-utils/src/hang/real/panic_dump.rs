@@ -13,8 +13,8 @@ thread_local! {
     static SOFT_FAIL: Cell<&'static [&'static str]> = const { Cell::new(&[]) };
 }
 
-/// The panicking site already wrote its envelope (hang watchdog fire or
-/// wall/sync timeout). The next panic on this thread must not write a duplicate
+/// The panicking site already submitted its evidence (hang watchdog fire or
+/// wall/sync timeout). The next panic on this thread must not start a duplicate
 /// `panic` dump.
 pub(crate) fn suppress_next_panic_dump() {
     SUPPRESS_NEXT.with(|cell| cell.set(true));

@@ -498,7 +498,7 @@ where
                 reason: "a hosted queue requires resource preparation".into(),
             })?;
         let output = output.ok_or(PlayError::NotReady)?;
-        if let Some(target) = loader.prefetch_target(source.clone()) {
+        if let Some(target) = loader.prefetch_target(id, source.clone()) {
             loader.prefetch.take_over(&target.key);
         }
         let (item, load) = loader.start(id, source, observer, output)?;
@@ -694,16 +694,22 @@ where
         };
         let targets = upcoming
             .into_iter()
-            .filter_map(|id| self.tracks.load_spec(id))
-            .filter_map(|(source, _)| loader.prefetch_target(source))
+            .filter_map(|id| {
+                self.tracks
+                    .load_spec(id)
+                    .and_then(|(source, _)| loader.prefetch_target(id, source))
+            })
             .collect();
         let active_keys: Vec<_> = self
             .active
             .iter()
             .map(|active| active.item)
             .chain(self.active.parked_iter().map(|parked| parked.item))
-            .filter_map(|id| self.tracks.load_spec(id))
-            .filter_map(|(source, _)| loader.prefetch_target(source))
+            .filter_map(|id| {
+                self.tracks
+                    .load_spec(id)
+                    .and_then(|(source, _)| loader.prefetch_target(id, source))
+            })
             .map(|target| target.key)
             .collect();
         loader.prefetch.release(&active_keys);
@@ -768,7 +774,7 @@ where
             .ok_or(QueueError::UnknownTrackId(id))?;
         let loader = self.loader.as_ref().ok_or(PlayError::NotReady)?;
         let output = output.ok_or(PlayError::NotReady)?;
-        if let Some(target) = loader.prefetch_target(source.clone()) {
+        if let Some(target) = loader.prefetch_target(id, source.clone()) {
             loader.prefetch.take_over(&target.key);
         }
         let (item, load) = loader.start(id, source, observer, output)?;

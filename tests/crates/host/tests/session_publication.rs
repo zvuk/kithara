@@ -11,7 +11,7 @@ use kithara::{
     },
     link::{
         GridAnswer, LinkedConfig, LinkedFactory, LinkedHost, LinkedHostCommand, LinkedHostConfig,
-        SyncStatus,
+        LinkedSnapshot, SyncStatus,
     },
     platform::{
         sync::{Arc, Mutex},
@@ -19,18 +19,18 @@ use kithara::{
     },
     play::{
         CrossfadeLength::Seconds, CrossfadeSettings, PlayWorker, PlayWorkerConfig, ResourceConfig,
-        ResourcePrep, ResourceSrc, Tempo, TrackStatus as PlayStatus,
+        ResourcePrep, ResourceSrc, Tempo, TrackSnapshot, TrackStatus as PlayStatus,
     },
     queue::{Queue, QueueCommand, QueueConfig, QueueSettings, TrackId, TrackSource, TrackStatus},
-    render::bridge::{DeckSnapshot, SlotState},
-    signal::SessionFrame,
+    render::bridge::{DeckSnapshot, SlotMark, SlotState},
+    signal::{FrameCount, SessionFrame},
     sync::TempoTrajectory,
 };
 use kithara_integration_tests::offline::{
     OfflineHostHarness, PublicationLog, PublicationOwner,
     linked::{
-        LinkObservation, LinkOwnerInputKind, LinkedOwner, LinkedQueue, LinkedQueueHandle,
-        ObservedFactory,
+        LinkObservation, LinkOwnerInputKind, LinkSpeed, LinkedOwner, LinkedQueue,
+        LinkedQueueHandle, ObservedFactory,
     },
 };
 use kithara_test_fixtures::{asset::Asset, assets, signal::peak};
@@ -432,12 +432,33 @@ fn publication_grid() -> BeatGridModel {
 
 fn participant_ready(deck: &PublicationDeck) -> bool {
     deck.observe(|observation| {
-        observation.tracks.iter().any(|track| {
-            matches!(track.sync, SyncStatus::On)
-                && matches!(track.track.status, PlayStatus::Playing { .. })
-                && !track.track.pending_lane
-        })
+        observation
+            .tracks
+            .iter()
+            .any(|track| participant_track_ready(track, &observation.speeds))
     })
+}
+
+/// A lane receipt starts alignment; consumed lane frames must clear both ramps.
+fn participant_track_ready(track: &LinkedSnapshot<TrackSnapshot>, speeds: &[LinkSpeed]) -> bool {
+    let Some(mark) = track.track.mark else {
+        return false;
+    };
+    matches!(track.sync, SyncStatus::On)
+        && matches!(track.track.status, PlayStatus::Playing { .. })
+        && !track.track.pending_lane
+        && speeds
+            .iter()
+            .filter(|speed| speed.item == track.track.item && speed.landing.is_some())
+            .all(|speed| {
+                let (Some((_, landing)), Some(before)) = (speed.landing, speed.before.mark) else {
+                    return false;
+                };
+                before.lane.segment != mark.lane.segment
+                    || before
+                        .lane_at(landing + speed.before.declick)
+                        .is_some_and(|end| mark.lane.frame >= end.frame)
+            })
 }
 
 fn participant_view(deck: &PublicationDeck) -> Vec<(SyncStatus, PlayStatus, bool)> {
@@ -765,6 +786,63 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
         peak(&pcm) > 0.2,
         "the refused edit does not silence the participants"
     );
+    harness.close(None).await;
+}
+
+#[kithara::test(tokio, platform = all, timeout(Long))]
+async fn participant_readiness_waits_for_consumed_alignment_ramps() {
+    let harness = PublicationHarness::new(1).await;
+    let item = harness.play_deck(0, &sine()).await;
+    harness.settle().await;
+    harness.arm_participant(0, item).await;
+    harness.players[0].observe(|observation| {
+        let mut track = observation.tracks[0].clone();
+        let alignment = observation
+            .speeds
+            .iter()
+            .rev()
+            .find(|speed| speed.item == item && speed.landing.is_some())
+            .expect("a sounding track aligns when sync turns on");
+        let (_, landing) = alignment.landing.expect("alignment landing");
+        let before = alignment.before.mark.expect("alignment has a playing mark");
+        let end = landing + alignment.before.declick;
+        assert!(
+            !track.track.pending_lane,
+            "the alignment receipt has arrived"
+        );
+        for at in [
+            landing - alignment.before.declick,
+            landing,
+            end - FrameCount::new(1),
+        ] {
+            track.track.mark = Some(SlotMark {
+                session: at,
+                lane: before.lane_at(at).expect("same segment"),
+                ..before
+            });
+            assert!(
+                !participant_track_ready(&track, &observation.speeds),
+                "the applied alignment still owns a ramp at {at:?}"
+            );
+        }
+        track.track.mark = Some(SlotMark {
+            session: end,
+            lane: before.lane_at(landing).expect("stalled lane"),
+            ..before
+        });
+        assert!(
+            !participant_track_ready(&track, &observation.speeds),
+            "session time alone does not clear an unconsumed ramp"
+        );
+        track.track.mark = Some(SlotMark {
+            session: end,
+            lane: before.lane_at(end).expect("same segment"),
+            ..before
+        });
+        assert!(participant_track_ready(&track, &observation.speeds));
+        track.track.mark = None;
+        assert!(!participant_track_ready(&track, &observation.speeds));
+    });
     harness.close(None).await;
 }
 

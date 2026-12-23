@@ -31,7 +31,7 @@ use kithara_ui::{
     module::{ChromeStyle, ControlNode, WaveStyle, parse_module},
     registry::{EndpointCategory, EndpointDesc, ValueKind},
     render::{
-        Clock, Ctx, ReadValue, Reads, Skin, WaveBands, WaveBucket, WaveformView,
+        Clock, Ctx, ReadValue, Readback, Reads, Skin, WaveBands, WaveBucket, WaveformView,
         fonts::{SANS, load_once},
         tree,
     },
@@ -112,7 +112,7 @@ fn fixture(engine: bool) -> ScrollFixture {
     fixture
 }
 
-fn renderer() -> iced::Renderer {
+fn renderer() -> (iced::Renderer, Readback) {
     load_once().expect("fonts load");
     let instance = Instance::new(&InstanceDescriptor {
         backends: Backends::PRIMARY,
@@ -127,17 +127,22 @@ fn renderer() -> iced::Renderer {
     } else {
         TextureFormat::Rgba8Unorm
     };
-    FallbackRenderer::Primary(Renderer::new(
-        Engine::new(&adapter, device, queue, format, None, Shell::headless()),
-        SANS,
-        Pixels(14.0),
-    ))
+    let readback = Readback::new(&device, &queue, format);
+    (
+        FallbackRenderer::Primary(Renderer::new(
+            Engine::new(&adapter, device, queue, format, None, Shell::headless()),
+            SANS,
+            Pixels(14.0),
+        )),
+        readback,
+    )
 }
 
 enum RetinaTarget<'a> {
     Iced {
         app: ScrollApp,
         compiled: Box<CompiledUi>,
+        readback: Readback,
         renderer: Box<iced::Renderer>,
         cache: Cache,
     },
@@ -167,10 +172,12 @@ impl<'a> RetinaTarget<'a> {
                     &view::EMPTY,
                 )
                 .expect("hero compiles");
+                let (renderer, readback) = renderer();
                 Self::Iced {
                     app,
                     compiled: Box::new(compiled),
-                    renderer: Box::new(renderer()),
+                    readback,
+                    renderer: Box::new(renderer),
                     cache: Cache::default(),
                 }
             }
@@ -208,6 +215,7 @@ impl<'a> RetinaTarget<'a> {
             Self::Iced {
                 app,
                 compiled,
+                readback,
                 renderer,
                 cache,
             } => {
@@ -264,13 +272,16 @@ impl<'a> RetinaTarget<'a> {
                 let FallbackRenderer::Primary(gpu) = renderer.as_mut() else {
                     panic!("real wgpu required");
                 };
-                *pixels = gpu.screenshot(
-                    &Viewport::with_physical_size(
-                        Size::new(WIDTH * scale, height * scale),
-                        scale.as_(),
-                    ),
-                    base.background_color,
-                );
+                *pixels = readback
+                    .screenshot(
+                        gpu,
+                        &Viewport::with_physical_size(
+                            Size::new(WIDTH * scale, height * scale),
+                            scale.as_(),
+                        ),
+                        base.background_color,
+                    )
+                    .expect("iced retina readback");
             }
             Self::Vello {
                 retained,
@@ -463,7 +474,7 @@ fn retina_source_switch_with_equal_revision_renders_new_waveform(#[case] engine:
 
     let scale = 2_u32;
     let height = 320_u32;
-    let mut renderer = renderer();
+    let (mut renderer, readback) = renderer();
     let mut cache = Cache::default();
     let stride = usize::try_from(WIDTH * scale).unwrap();
     let mut render = |compiled: &CompiledUi, rescale: bool| {
@@ -517,10 +528,16 @@ fn retina_source_switch_with_equal_revision_renders_new_waveform(#[case] engine:
         let FallbackRenderer::Primary(gpu) = &mut renderer else {
             panic!("real wgpu required");
         };
-        gpu.screenshot(
-            &Viewport::with_physical_size(Size::new(WIDTH * scale, height * scale), scale.as_()),
-            base.background_color,
-        )
+        readback
+            .screenshot(
+                gpu,
+                &Viewport::with_physical_size(
+                    Size::new(WIDTH * scale, height * scale),
+                    scale.as_(),
+                ),
+                base.background_color,
+            )
+            .expect("iced retina readback")
     };
 
     let frame0 = render(&compiled_a, true);
@@ -606,7 +623,7 @@ fn fractional_object_translation_has_no_tile_seam(#[case] backend: HostBackend) 
     .expect("retained UI mounts");
     let pixels = match backend {
         HostBackend::Iced => {
-            let mut renderer = renderer();
+            let (mut renderer, readback) = renderer();
             let mut cache = Cache::default();
             let element = tree::render(
                 &compiled.root,
@@ -655,13 +672,16 @@ fn fractional_object_translation_has_no_tile_seam(#[case] backend: HostBackend) 
             let FallbackRenderer::Primary(gpu) = &mut renderer else {
                 panic!("real wgpu required");
             };
-            gpu.screenshot(
-                &Viewport::with_physical_size(
-                    Size::new(WIDTH * scale, height * scale),
-                    scale.as_(),
-                ),
-                base.background_color,
-            )
+            readback
+                .screenshot(
+                    gpu,
+                    &Viewport::with_physical_size(
+                        Size::new(WIDTH * scale, height * scale),
+                        scale.as_(),
+                    ),
+                    base.background_color,
+                )
+                .expect("iced retina readback")
         }
         HostBackend::Vello => {
             let mut offscreen =

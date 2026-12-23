@@ -38,8 +38,19 @@ impl PreKillGuard {
 
 /// Preserve the pre-existing tracing-only Flash report when `hang` is off.
 #[doc(hidden)]
-pub fn record_test_hang(label: &str, _diagnostic: &str) {
+#[must_use]
+pub fn record_test_hang(label: &str, diagnostic: &str) -> Option<&'static str> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if label == "hard-timeout" {
+        let diagnostic = diagnostic.to_owned();
+        return super::diagnostic::collect(Duration::ZERO, move || {
+            super::diagnostic::write_hard_timeout(&diagnostic);
+            flash::log_hang_dump("hard-timeout");
+        });
+    }
+    let _ = diagnostic;
     flash::log_hang_dump(label);
+    None
 }
 
 /// No dump machinery compiled in: unexpected panics keep the default hook.

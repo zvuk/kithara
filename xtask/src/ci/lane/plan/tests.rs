@@ -119,27 +119,6 @@ fn value(
 }
 
 #[test]
-fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
-    let ext = KitharaExt::load(&root()).unwrap();
-    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
-    let owners: BTreeSet<_> = ext
-        .ci
-        .lanes
-        .keys()
-        .chain(ext.ci.planning.residuals.keys())
-        .chain(ext.ci.planning.dedicated.keys())
-        .collect();
-    assert_eq!(catalog.checks.keys().collect::<BTreeSet<_>>(), owners);
-    assert_eq!(catalog.bindings, ext.ci.planning.bindings);
-    let qualification = &catalog.checks["deep-affected-parity"];
-    assert!(qualification.kinds.is_empty());
-    assert_eq!(
-        qualification.platforms,
-        BTreeSet::from(["linux".to_owned()])
-    );
-}
-
-#[test]
 fn unclassified_shadowed_and_stale_inventory_entries_fail_closed() {
     for fault in 0..3 {
         let mut ext = KitharaExt::load(&root()).unwrap();

@@ -66,6 +66,22 @@ impl Target {
         })
     }
 
+    /// Restores artifacts before the held build claims source stamps.
+    ///
+    /// # Errors
+    ///
+    /// Fails if restoration or the source claim fails.
+    pub(crate) fn claim_after<T>(
+        &mut self,
+        checkout: &Path,
+        restore: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        match self {
+            Self::Alias { build, .. } => build.claim_after(checkout, restore),
+            Self::Named(_) => restore(),
+        }
+    }
+
     fn enter_with(
         checkout: &Path,
         lane: LaneTarget<'_>,
@@ -78,7 +94,7 @@ impl Target {
                 let alias = root.join(consts::BUILD_ALIAS);
                 let slots = var(consts::BUILD_SLOTS_ENV).map_or(root, PathBuf::from);
                 admit(&slots)?;
-                let build = BuildDir::enter(checkout, &alias, &slots, lane.name, lane.window)?;
+                let build = BuildDir::acquire(&alias, &slots, lane.name, lane.window)?;
                 // Artifact paths name the checkout's `target`; Cargo is told
                 // the alias, the one path every lane's compilations share.
                 if let Some(slot) = exposed_slot(&build) {
