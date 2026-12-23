@@ -15,7 +15,8 @@ use lock::{TryLockError, try_lock, unlock};
 
 use crate::{
     FileLease, ResourceRead, ResourceReader, ResourceStatus, ResourceWriter, StorageError,
-    StorageResult, WaitOutcome, backend::traits::DriverIo,
+    StorageResult, WaitOutcome,
+    backend::{file::matches_path, traits::DriverIo},
 };
 
 /// The exclusive, non-blocking lock a tmp claim is made of. On native `fs4`
@@ -68,7 +69,7 @@ pub(super) fn make_tmp_path(canonical: &Path) -> Option<PathBuf> {
 /// including when the owning process dies. That is what separates a live
 /// sibling writer from an orphan a `kill -9` left behind; the file's mere
 /// existence cannot.
-struct TmpClaim {
+pub(crate) struct TmpClaim {
     file: File,
     path: PathBuf,
 }
@@ -84,13 +85,33 @@ impl TmpClaim {
             .create(true)
             .truncate(false)
             .open(&path)?;
+        Self::try_from((file, path))
+    }
+}
+
+impl TryFrom<(File, PathBuf)> for TmpClaim {
+    type Error = StorageError;
+
+    fn try_from((file, path): (File, PathBuf)) -> StorageResult<Self> {
         match try_lock(&file) {
             Ok(()) => {
+                if !matches_path(&file, &path)? {
+                    return Err(StorageError::TmpClaimed(path));
+                }
                 file.set_len(0)?;
                 Ok(Self { file, path })
             }
             Err(TryLockError::WouldBlock) => Err(StorageError::TmpClaimed(path)),
             Err(TryLockError::Error(e)) => Err(StorageError::Io(e)),
+        }
+    }
+}
+
+impl<'a> From<&'a TmpClaim> for FileLease<'a> {
+    fn from(claim: &'a TmpClaim) -> Self {
+        Self {
+            file: &claim.file,
+            path: &claim.path,
         }
     }
 }
@@ -329,10 +350,7 @@ impl<D: DriverIo> AtomicChunked<D> {
             fs::create_dir_all(parent)?;
         }
         let claim = TmpClaim::take(tmp_path)?;
-        let inner = factory(
-            &claim.path,
-            OpenIntent::Fresh(FileLease::from_claimed(&claim.file, &claim.path)),
-        )?;
+        let inner = factory(&claim.path, OpenIntent::Fresh(FileLease::from(&claim)))?;
         Ok(Self {
             barrier,
             canonical_path,
@@ -384,7 +402,7 @@ impl<D: DriverIo> AtomicChunked<D> {
             let next_claim = TmpClaim::take(tmp)?;
             let next = factory(
                 &next_claim.path,
-                OpenIntent::Fresh(FileLease::from_claimed(&next_claim.file, &next_claim.path)),
+                OpenIntent::Fresh(FileLease::from(&next_claim)),
             )?;
             next.reactivate_in_place()?;
             let _handover = self.handover.write();

@@ -21,7 +21,7 @@ use kithara_platform::{
 use kithara_platform::{flash, tokio::task};
 use tempfile::TempDir;
 
-use super::core::{AtomicChunked, OpenIntent, make_tmp_path};
+use super::core::{AtomicChunked, OpenIntent, TmpClaim, make_tmp_path};
 #[cfg(feature = "flash")]
 use crate::ResourceRead;
 use crate::{
@@ -32,6 +32,8 @@ use crate::{
 mod consts {
     /// What a dead owner left in the tmp a successor reclaims.
     pub(super) const DEAD_OWNERS_BYTES: &[u8] = b"stale-from-previous-process";
+    pub(super) const PUBLISHED_PAYLOAD: &[u8] = b"published-generation";
+    pub(super) const SUCCESSOR_TMP_BYTES: &[u8] = b"successor-tmp-sentinel";
 }
 
 fn open_chunked(dir: &TempDir, name: &str) -> (AtomicChunked<MmapDriver>, PathBuf, PathBuf) {
@@ -150,6 +152,39 @@ fn leased_reservation_keeps_ownership_across_first_write_and_growth(#[case] init
     );
     assert_eq!(writer.read_at(0, &mut bytes).unwrap(), 12);
     assert_eq!(&bytes, b"payload!tail");
+}
+
+#[kithara::test(timeout(Long))]
+#[case::missing_tmp(false)]
+#[case::successor_tmp(true)]
+fn a_delayed_tmp_fd_cannot_truncate_the_published_generation(#[case] successor_tmp: bool) {
+    let dir = TempDir::new().unwrap();
+    let (writer, canonical, tmp) = open_chunked(&dir, "delayed-claim.bin");
+    writer.write_at(0, consts::PUBLISHED_PAYLOAD).unwrap();
+    let delayed = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&tmp)
+        .unwrap();
+    let published_len = u64::try_from(consts::PUBLISHED_PAYLOAD.len()).unwrap();
+    writer.commit(Some(published_len)).unwrap();
+    assert!(!tmp.exists());
+    if successor_tmp {
+        fs::write(&tmp, consts::SUCCESSOR_TMP_BYTES).unwrap();
+    }
+
+    let result = TmpClaim::try_from((delayed, tmp.clone()));
+
+    assert!(matches!(result, Err(StorageError::TmpClaimed(_))));
+    assert_eq!(fs::read(&canonical).unwrap(), consts::PUBLISHED_PAYLOAD);
+    if successor_tmp {
+        assert_eq!(fs::read(&tmp).unwrap(), consts::SUCCESSOR_TMP_BYTES);
+    } else {
+        assert!(!tmp.exists());
+    }
+    let mut bytes = vec![0; consts::PUBLISHED_PAYLOAD.len()];
+    assert_eq!(writer.read_at(0, &mut bytes).unwrap(), bytes.len());
+    assert_eq!(bytes, consts::PUBLISHED_PAYLOAD);
 }
 
 #[kithara::test(timeout(Long))]
@@ -548,6 +583,7 @@ async fn atomic_publication_wakes_a_waiter_already_parked_on_the_original_core(
     let (opened_tx, opened_rx) = mpsc::channel();
     let resource =
         AtomicChunked::<MmapDriver>::open_deferred(canonical.clone(), move |target, intent| {
+            let is_fresh = matches!(&intent, OpenIntent::Fresh(_));
             let mode = match &intent {
                 OpenIntent::Fresh(_) => OpenMode::ReadWrite,
                 OpenIntent::Reopen => OpenMode::ReadOnly,
@@ -565,7 +601,7 @@ async fn atomic_publication_wakes_a_waiter_already_parked_on_the_original_core(
                     OpenIntent::Reopen => Resource::open_with_observer(cancel, opts, observer),
                 }
             }?;
-            if matches!(&intent, OpenIntent::Fresh(_)) {
+            if is_fresh {
                 opened_tx.send(writer.reader()).unwrap();
             }
             Ok(writer)

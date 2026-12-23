@@ -9,8 +9,12 @@ pub struct FileLease<'a> {
     pub(crate) path: &'a Path,
 }
 
-impl<'a> FileLease<'a> {
-    pub(crate) fn from_claimed(file: &'a File, path: &'a Path) -> Self {
-        Self { file, path }
-    }
+pub(crate) fn matches_path(file: &File, path: &Path) -> crate::StorageResult<bool> {
+    let current = match same_file::Handle::from_path(path) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let locked = same_file::Handle::from_file(file.try_clone()?)?;
+    Ok(locked == current)
 }

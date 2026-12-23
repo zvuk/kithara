@@ -217,7 +217,9 @@ impl Resource<Active, MmapDriver> {
         observer: Option<Arc<dyn AvailabilityObserver>>,
     ) -> StorageResult<Self> {
         let (driver, init) = MmapDriver::open_leased(opts, lease)?;
-        Ok(Self::from_driver(cancel, driver, init, observer))
+        let core =
+            crate::backend::resource::state::ResourceCore::from((cancel, driver, init, observer));
+        Ok(Self::from(core))
     }
 }
 

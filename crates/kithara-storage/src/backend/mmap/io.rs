@@ -302,6 +302,11 @@ impl MmapDriver {
             );
         }
         platform::Platform::flush_active(state)?;
+        self.park_pending(state, len)?;
+        self.copy_shorter_generation(state, len)
+    }
+
+    fn park_pending(&self, state: &mut MmapState, len: Option<u64>) -> StorageResult<()> {
         match std::mem::replace(state, MmapState::Empty) {
             MmapState::Active(map, temp, claim) => {
                 let pending_len = map.len();
@@ -313,7 +318,7 @@ impl MmapDriver {
                 };
             }
             pending @ MmapState::Pending { .. } => *state = pending,
-            MmapState::Empty if len == Some(0) => return Ok(()),
+            MmapState::Empty if len == Some(0) => {}
             other => {
                 *state = other;
                 let file = File::open(&self.config.path)?;
@@ -326,33 +331,44 @@ impl MmapDriver {
                 };
             }
         }
-        if let MmapState::Pending {
+        Ok(())
+    }
+
+    fn copy_shorter_generation(
+        &self,
+        state: &mut MmapState,
+        len: Option<u64>,
+    ) -> StorageResult<()> {
+        let MmapState::Pending {
             file, len: current, ..
         } = state
-            && let Some(target) = len.filter(|target| *target > 0 && *target < *current)
-        {
-            let parent = self
-                .config
-                .path
-                .parent()
-                .ok_or_else(|| StorageError::Failed("rewrite needs parent".into()))?;
-            let mut output = tempfile::NamedTempFile::new_in(parent)?;
-            let mut input = file.try_clone()?;
-            let offset = input.stream_position()?;
-            input.rewind()?;
-            let copied = io::copy(&mut input.by_ref().take(target), &mut output);
-            input.seek(io::SeekFrom::Start(offset))?;
-            if copied? != target {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-            }
-            let (file, temp) = output.into_parts();
-            *state = MmapState::Pending {
-                file,
-                temp: Some(temp),
-                len: target,
-                claim: BackingClaim::Local,
-            };
+        else {
+            return Ok(());
+        };
+        let Some(target) = len.filter(|target| *target > 0 && *target < *current) else {
+            return Ok(());
+        };
+        let parent = self
+            .config
+            .path
+            .parent()
+            .ok_or_else(|| StorageError::Failed("rewrite needs parent".into()))?;
+        let mut output = tempfile::NamedTempFile::new_in(parent)?;
+        let mut input = file.try_clone()?;
+        let offset = input.stream_position()?;
+        input.rewind()?;
+        let copied = io::copy(&mut input.by_ref().take(target), &mut output);
+        input.seek(io::SeekFrom::Start(offset))?;
+        if copied? != target {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
+        let (file, temp) = output.into_parts();
+        *state = MmapState::Pending {
+            file,
+            temp: Some(temp),
+            len: target,
+            claim: BackingClaim::Local,
+        };
         Ok(())
     }
 
@@ -435,6 +451,9 @@ impl<'a> BackingReservation<'a> {
             lease,
         } = self;
         let initialize = || {
+            if temp.is_none() && !crate::backend::file::matches_path(&file, path)? {
+                return Err(io::Error::from(io::ErrorKind::NotFound).into());
+            }
             if file.metadata()?.len() != 0 {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
             }
@@ -685,14 +704,16 @@ mod tests {
     fn failed_positive_allocation_map_is_not_adopted_as_committed(
         #[case] mode: crate::resource::OpenMode,
     ) {
-        use fs4::FileExt;
-
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("failed-positive-map.dat");
         fs::File::create(&path).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
-        FileExt::try_lock(&file).unwrap();
-        let lease = crate::FileLease::from_claimed(&file, &path);
+        let claim = crate::decorator::chunked::core::TmpClaim::try_from((
+            file.try_clone().unwrap(),
+            path.clone(),
+        ))
+        .unwrap();
+        let lease = crate::FileLease::from(&claim);
         let read = MmapOptions::for_path(path.clone())
             .mode(crate::resource::OpenMode::ReadOnly)
             .build();
@@ -713,6 +734,7 @@ mod tests {
         ));
         assert_eq!(file.metadata().unwrap().len(), 0);
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        drop(claim);
         drop(file);
 
         let (_, init) = MmapDriver::open(
@@ -732,16 +754,18 @@ mod tests {
     fn failed_first_write_of_a_zero_reservation_is_not_adopted_as_committed(
         #[case] mode: crate::resource::OpenMode,
     ) {
-        use fs4::FileExt;
-
         use crate::{FileLease, Resource, ResourceRead, ResourceStatus, StorageError};
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("failed-first-write.dat");
         fs::File::create(&path).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
-        FileExt::try_lock(&file).unwrap();
-        let lease = FileLease::from_claimed(&file, &path);
+        let claim = crate::decorator::chunked::core::TmpClaim::try_from((
+            file.try_clone().unwrap(),
+            path.clone(),
+        ))
+        .unwrap();
+        let lease = FileLease::from(&claim);
         let resource = Resource::open_with_lease(
             kithara_test_utils::cancel_token(),
             MmapOptions::for_path(path.clone())
@@ -768,6 +792,7 @@ mod tests {
         assert_eq!(file.metadata().unwrap().len(), 0);
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
         drop(resource);
+        drop(claim);
         drop(file);
         let (_, init) = MmapDriver::open(
             MmapOptions::for_path(path)
@@ -778,6 +803,30 @@ mod tests {
         .unwrap();
         assert!(!init.is_committed);
         assert_eq!(init.final_len, None);
+    }
+
+    #[kithara::test]
+    #[case::missing(false)]
+    #[case::replaced(true)]
+    fn a_delayed_empty_reservation_does_not_resize_a_published_inode(#[case] replaced: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reservation.dat");
+        let published = dir.path().join("published.dat");
+        fs::File::create(&path).unwrap();
+        let delayed = super::BackingReservation::open(&path).unwrap();
+        fs::rename(&path, &published).unwrap();
+        if replaced {
+            fs::File::create(&path).unwrap();
+        }
+
+        assert!(delayed.map(8).is_err());
+
+        assert_eq!(fs::metadata(&published).unwrap().len(), 0);
+        if replaced {
+            assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        } else {
+            assert!(!path.exists());
+        }
     }
 
     #[kithara::test]

@@ -126,14 +126,25 @@ impl<D: Driver> ResourceCore<D> {
         observer: Option<Arc<dyn AvailabilityObserver>>,
     ) -> StorageResult<Self> {
         let (driver, init) = D::open(opts)?;
-        Ok(Self::from_driver(cancel, driver, init, observer))
+        Ok(Self::from((cancel, driver, init, observer)))
     }
+}
 
-    pub(super) fn from_driver(
-        cancel: CancelToken,
-        driver: D,
-        init: DriverState,
-        observer: Option<Arc<dyn AvailabilityObserver>>,
+impl<D: DriverIo>
+    From<(
+        CancelToken,
+        D,
+        DriverState,
+        Option<Arc<dyn AvailabilityObserver>>,
+    )> for ResourceCore<D>
+{
+    fn from(
+        (cancel, driver, init, observer): (
+            CancelToken,
+            D,
+            DriverState,
+            Option<Arc<dyn AvailabilityObserver>>,
+        ),
     ) -> Self {
         let available = init.available;
         let final_len = init.final_len;

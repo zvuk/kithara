@@ -6922,6 +6922,7 @@ dependencies = [
  "kithara-workspace-hack",
  "mmap-io",
  "rangemap",
+ "same-file",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
