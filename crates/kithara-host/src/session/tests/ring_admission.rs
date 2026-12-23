@@ -24,6 +24,7 @@ use kithara_signal::{FrameCount, SessionFrame};
 use kithara_test_utils::{
     TestTempDir,
     bufpool::{TestPools, pools},
+    hang::with_expected_panic_dump_suppressed,
     kithara,
     off_thread::OffThread,
 };
@@ -432,7 +433,9 @@ impl AudioNodeProcessor for PanickingProcessor {
         _buffers: ProcBuffers,
         _extra: &mut ProcExtra,
     ) -> ProcessStatus {
-        panic!("ring fixture panic")
+        with_expected_panic_dump_suppressed(&["ring fixture panic"], || {
+            panic!("ring fixture panic")
+        })
     }
 }
 
