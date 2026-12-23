@@ -6742,6 +6742,7 @@ timeout_minutes = 60
 # The off-flash suite owns a separate lane slot because its feature set differs
 # from the flash gate. Keep nextest reports at that slot's exposed target root.
 [ext.ci.lanes.apple-test-flash-off]
+target_snapshot = "apple-test-flash-off"
 gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
@@ -6867,6 +6868,7 @@ timeout_minutes = 60
 # other browsers do: the target rebuilds std for shared memory, and only the
 # pinned nightly honours that. It needs no Xcode of its own.
 [ext.ci.lanes.apple-safari]
+target_snapshot = "apple-safari"
 gitlab = { skip_draft = true, offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
@@ -7375,7 +7377,6 @@ scan_all_rules = [
 [ext.ci.planning]
 scheduled_devices = [
   ".gitlab/ci/apple.yml::apple:ios",
-  ".gitlab/ci/apple.yml::apple:ios-test-build",
   ".gitlab/ci/apple.yml::apple:ios-test",
 ]
 
@@ -7901,17 +7902,13 @@ semantics = { kind = "diagnostic", acceptance = "native-exit" }
 ".gitlab/ci/android.yml::android:test" = ["android-test"]
 ".gitlab/ci/apple.yml::apple:ios" = ["apple-ios"]
 ".gitlab/ci/apple.yml::apple:ios-test" = ["apple-ios-test"]
-".gitlab/ci/apple.yml::apple:ios-test-build" = ["apple-ios-test"]
 ".gitlab/ci/apple.yml::apple:lint" = ["apple-lint"]
 ".gitlab/ci/apple.yml::apple:msrv" = ["apple-msrv"]
 ".gitlab/ci/apple.yml::apple:net-units" = ["apple-net-units"]
 ".gitlab/ci/apple.yml::apple:safari" = ["apple-safari"]
-".gitlab/ci/apple.yml::apple:safari-build" = ["apple-safari"]
 ".gitlab/ci/apple.yml::apple:swift-test" = ["apple-swift-test"]
 ".gitlab/ci/apple.yml::apple:test" = ["apple-test"]
-".gitlab/ci/apple.yml::apple:test-build" = ["apple-test"]
 ".gitlab/ci/apple.yml::apple:test-flash-off" = ["apple-test-flash-off"]
-".gitlab/ci/apple.yml::apple:test-flash-off-build" = ["apple-test-flash-off"]
 ".gitlab/ci/apple.yml::apple:xcframework" = ["apple-xcframework"]
 ".gitlab/ci/deep.yml::deep:bench" = ["deep-bench"]
 ".gitlab/ci/deep.yml::deep:bench-macos" = ["deep-bench-macos"]

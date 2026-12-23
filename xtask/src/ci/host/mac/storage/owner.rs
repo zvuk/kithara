@@ -2475,7 +2475,7 @@ mod tests {
                 fs::write(build.join("debug/artifact"), vec![0_u8; 8192]).unwrap();
             }
             let _active = kithara_devtools::lease::hold(&active).unwrap();
-            build_cache::retain_ios_build(&retained).unwrap();
+            fs::write(retained.join(consts::IOS_BUILD_RETENTION_MARKER), b"").unwrap();
             let derived = build_cache::apple_derived_data_beside(&retained).unwrap();
             fs::create_dir_all(&derived).unwrap();
             fs::write(derived.join("suite.xctestrun"), b"retained Swift tests").unwrap();

@@ -170,7 +170,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     let result = crate::ci::run::journalled(&mut process, &args.lane, |process| {
         let result = (|| {
             let restored = target.claim_after(&ctx.root, || {
-                declared::target_snapshot_key(&args.lane, process, lane)?
+                declared::target_snapshot_key(process, lane)
                     .map(|key| declared::restore_target_layer(process, &ctx.config.tools, key))
                     .transpose()
                     .map(Option::flatten)
@@ -194,15 +194,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
             if let Some(kache) = &kache {
                 kache.verify_remote(process, &ctx.config.tools)?;
             }
-            declared::run(
-                &args.lane,
-                process,
-                lane,
-                &pins,
-                &ctx.config.tools,
-                args.kind,
-                narrow,
-            )?;
+            declared::run(process, lane, &pins, &ctx.config.tools, args.kind, narrow)?;
             if let Some(fingerprint) = layer.as_deref() {
                 declared::publish_target_layer(process, &ctx.config.tools, fingerprint)?;
             }

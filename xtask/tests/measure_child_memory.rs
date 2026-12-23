@@ -1,6 +1,7 @@
 #![cfg(target_os = "macos")]
 
 use std::{
+    env,
     ffi::OsString,
     fs,
     os::unix::{ffi::OsStringExt as _, process::ExitStatusExt as _},
@@ -13,8 +14,14 @@ use kithara_test_utils::kithara;
 use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 use serde_json::{Value, json};
 
+fn bin_exe_xtask() -> OsString {
+    env::var_os("CARGO_BIN_EXE_xtask")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_xtask").into())
+}
+
 fn observer(path: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    let mut command = Command::new(bin_exe_xtask());
     command
         .arg("measure-child")
         .arg("--memory-samples")

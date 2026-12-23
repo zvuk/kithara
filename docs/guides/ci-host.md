@@ -57,10 +57,8 @@ If SIP/Developer Mode/entitlements block it, fix policy; never skip or use traci
 ## Pipeline scheduling
 
 - Dispatch waits for child verdict (no host resource group).
-- Measured jobs hold `kithara-suite-<job>`. `apple:ios-test` holds `kithara-mac-measured`. `apple:ios-test-build` does not.
-- Step 1 keeps `apple:test`, `apple:test-flash-off`, and `apple:safari` as combined jobs. Each holds `kithara-mac-measured` for the whole job, including compile.
-- The host admits producer checkouts for `apple-ios-test`, `apple-test`, `apple-test-flash-off`, and `apple-safari`. Install that host binary before planned Step 2 enables split jobs.
-- Planned Step 2 adds `apple:test-build`, `apple:test-flash-off-build`, and `apple:safari-build`. Those producers then compile off the measured lock. The consumer jobs hold the lock for the run.
+- Measured suites use their configured resource groups. Native Apple, iOS and Safari suites hold `kithara-mac-measured` for compilation and execution.
+- Apple suites use the default runner checkout. Its stable path lets the slot retain Cargo outputs and request the same target snapshot key on a later job.
 - Each job owns checkout/cache slot. Journal locks read-modify-write.
 - `kithara-macos`: native lint, tests, verdict, frameworks (bindings, staging, DerivedData stay per checkout). Simulator/server holds `kithara-apple-device` through shutdown/deletion.
 - Host-shell registrations run preflight before fetch; job gate waits, reclaims, decides room. Provisioning installs binary, profile, pins together.

@@ -862,6 +862,92 @@ mod tests {
         ])
     }
 
+    fn ready_clock_ci() -> crate::config::CiProjectConfig {
+        let mut ci = crate::config::CiProjectConfig::default();
+        ci.tooling_config = vec![".config/lint.toml".to_owned()];
+        ci.lanes.insert(
+            "clock".to_owned(),
+            CiLaneConfig {
+                affected_tests: true,
+                steps: vec![crate::config::CiLaneStep {
+                    args: vec!["test".to_owned(), "run".to_owned()],
+                    ..crate::config::CiLaneStep::default()
+                }],
+                ..CiLaneConfig::default()
+            },
+        );
+        ci
+    }
+
+    fn clock_entry() -> Entry {
+        Entry {
+            lane: "clock".to_owned(),
+            timeout: 1,
+            history: false,
+            artifact: None,
+            queue: None,
+            runner: None,
+            os: "linux".to_owned(),
+            narrow: None,
+        }
+    }
+
+    fn clock_selection() -> Selection {
+        Selection {
+            matrix: vec![clock_entry()],
+            dependent: Vec::new(),
+            dependent_final: Vec::new(),
+        }
+    }
+
+    /// Missing base, empty inventory, explicit `--only`, and a full kind keep the lane.
+    /// `--print-narrow` skips an independent lane whose remaining inputs are empty.
+    #[test]
+    fn ready_bind_keeps_safe_requests_and_print_narrow_skips_an_independent_lane() {
+        let checkout = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(
+            checkout.path().to_path_buf(),
+            kithara_devtools::common::project::ProjectConfig::default(),
+        );
+        let ci = ready_clock_ci();
+        let lint = Some(vec![".config/lint.toml".to_owned()]);
+
+        let mut missing_base = clock_selection();
+        let mut asked = args("gate", PipelineKind::MergeRequest, &[]);
+        asked.changed_paths = lint.clone();
+        assert!(!bind_ready_narrow(&mut missing_base, &ctx, &ci, &asked));
+        assert_eq!(missing_base.matrix[0].lane, "clock");
+
+        let mut explicit = clock_selection();
+        asked.base = Some("base".to_owned());
+        asked.only = vec!["clock".to_owned()];
+        assert!(!bind_ready_narrow(&mut explicit, &ctx, &ci, &asked));
+        assert_eq!(explicit.matrix[0].lane, "clock");
+
+        let mut full = clock_selection();
+        asked.only.clear();
+        asked.kind = PipelineKind::Main;
+        assert!(!bind_ready_narrow(&mut full, &ctx, &ci, &asked));
+        assert_eq!(full.matrix[0].lane, "clock");
+
+        let mut empty = clock_selection();
+        asked.kind = PipelineKind::MergeRequest;
+        asked.changed_paths = None;
+        assert!(!bind_ready_narrow(&mut empty, &ctx, &ci, &asked));
+        assert_eq!(empty.matrix[0].lane, "clock");
+        asked.changed_paths = Some(Vec::new());
+        assert!(!bind_ready_narrow(&mut empty, &ctx, &ci, &asked));
+        assert_eq!(empty.matrix[0].lane, "clock");
+
+        let mut skipped = clock_selection();
+        asked.kind = PipelineKind::MergeRequest;
+        asked.print_narrow = Some("clock".to_owned());
+        asked.only = vec!["clock".to_owned()];
+        asked.changed_paths = lint;
+        assert!(bind_ready_narrow(&mut skipped, &ctx, &ci, &asked));
+        assert!(skipped.matrix.is_empty());
+    }
+
     fn args(role: &str, kind: PipelineKind, only: &[&str]) -> LanesArgs {
         LanesArgs {
             role: role.to_owned(),

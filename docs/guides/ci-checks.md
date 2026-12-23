@@ -134,3 +134,14 @@ Keep compiler inputs outside these directories or add them to `extra_inputs`.
 The image recipe controls the image build.
 A change to a shared CI file can also select more jobs.
 Check job selection, build time and test time separately.
+
+## Apple build reuse
+
+Run each measured Apple suite in one job on its runner slot's default checkout.
+Keep the target directory beside that checkout.
+The measured lock covers compilation and test execution.
+Do not add pipeline or job IDs to these checkout paths.
+Target snapshots include absolute source paths because Cargo outputs can contain them.
+Keep the snapshot path and toolchain checks.
+Check a second run on the same slot for retained build reuse.
+A compiler-cache hit alone does not prove that Cargo reused the target graph.

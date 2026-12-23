@@ -218,7 +218,6 @@
 # their one-second watchdogs within 52 ms while `apple:ios-test` was the only
 # other job on the host. `apple:test`, `apple:test-flash-off`,
 # `apple:ios-test`, and `apple:safari` take this group.
-# `apple:test-build`, `apple:test-flash-off-build`, `apple:ios-test-build`,
-# `apple:safari-build`, and `apple:net-units` do not.
+# `apple:net-units` does not.
 .measured-on-mac:
   resource_group: kithara-mac-measured

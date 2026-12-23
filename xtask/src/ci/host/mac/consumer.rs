@@ -369,7 +369,7 @@ mod tests {
     fn publish(slot: &Path) -> Result<PathBuf> {
         fs::create_dir_all(slot.join("ios-measured"))?;
         fs::write(slot.join("ios-measured/rust.tar.zst"), b"archive")?;
-        build_cache::retain_ios_build(slot)?;
+        fs::write(slot.join(consts::IOS_BUILD_RETENTION_MARKER), b"")?;
         let derived =
             build_cache::apple_derived_data_beside(slot).context("fixture slot has a parent")?;
         fs::create_dir_all(&derived)?;
@@ -466,7 +466,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let consumer = fixture_consumer(root.path()).unwrap();
         let producer = lease::hold(&consumer.slot).unwrap();
-        build_cache::retain_ios_build(&consumer.slot).unwrap();
+        fs::write(consumer.slot.join(consts::IOS_BUILD_RETENTION_MARKER), b"").unwrap();
         drop(producer);
 
         build_cache::reclaim_at_least(&[consumer.slot.parent().unwrap().to_path_buf()], u64::MAX)

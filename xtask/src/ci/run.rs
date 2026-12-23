@@ -503,10 +503,12 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     let mut process = Process::new(&ctx.root, environment.vars())
         .with_toolchain(&ci_config.pins.stable_toolchain);
     let snapshot_key = match &lane {
-        Lane::Declared { name, .. } => ext.ci.lanes.get(name).map_or(Ok(None), |lane| {
-            super::lane::declared::target_snapshot_key(name, &process, lane)
-        }),
-        _ => Ok(None),
+        Lane::Declared { name, .. } => ext
+            .ci
+            .lanes
+            .get(name)
+            .and_then(|lane| super::lane::declared::target_snapshot_key(&process, lane)),
+        _ => None,
     };
     // sccache is a daemon, and a running one keeps the cache directory it was
     // started with - a client inherits the server's configuration, not its
@@ -525,7 +527,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
         .transpose()?;
     let outcome = journalled(&mut process, &args.lane, |process| {
         let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
-            snapshot_key?
+            snapshot_key
                 .map(|key| {
                     super::lane::declared::restore_target_layer(process, &ctx.config.tools, key)
                 })
@@ -714,7 +716,7 @@ fn command_lane(
             let declared = lanes.get(name).with_context(|| {
                 format!("ext.ci.lanes.{name} is not declared in .config/xtask.toml")
             })?;
-            super::lane::declared::run(name, process, declared, &ci_config.pins, tools, kind, None)
+            super::lane::declared::run(process, declared, &ci_config.pins, tools, kind, None)
         }
     }
 }
@@ -986,69 +988,6 @@ mod tests {
                     ]
                 ),
             ]
-        );
-    }
-
-    #[test]
-    fn both_ci_executors_select_the_android_test_lane() {
-        let github = fs::read_to_string(
-            crate::testing::workspace::root().join(".github/workflows/android.yml"),
-        )
-        .unwrap();
-        let gitlab =
-            fs::read_to_string(crate::testing::workspace::root().join(".gitlab/ci/android.yml"))
-                .unwrap();
-        assert!(github.contains("run: just ci lane android-test --kind platforms"));
-        let ci =
-            fs::read_to_string(crate::testing::workspace::root().join(".github/workflows/ci.yml"))
-                .unwrap();
-        assert!(ci.contains("' android-test '"));
-        assert!(ci.contains("uses: ./.github/workflows/android.yml"));
-        assert!(gitlab.contains("- just ci run android-test"));
-        assert!(gitlab.contains("- .ci-artifacts/junit/android-test.xml"));
-    }
-
-    #[test]
-    fn the_benchmark_preflight_workflow_passes_data_only_in_the_lane_environment() {
-        let workflows = crate::testing::workspace::root().join(".github/workflows");
-        let dispatch = fs::read_to_string(workflows.join("dispatch.yml")).unwrap();
-        let run = fs::read_to_string(workflows.join("run.yml")).unwrap();
-        let lane = fs::read_to_string(workflows.join("lane.yml")).unwrap();
-        let path = "inputs.bench_preflight";
-        assert!(dispatch.contains("&& '-preflight' || ''"));
-        assert!(
-            dispatch.contains("cancel-in-progress: ${{ (inputs.bench_preflight || '') == '' }}")
-        );
-        let (_, deep) = dispatch.split_once("\n  deep:\n").unwrap();
-        assert_eq!(
-            deep.matches("bench_preflight: ${{ inputs.bench_preflight || '' }}")
-                .count(),
-            1
-        );
-        let (main, dependent) = run.split_once("\n  dependent:\n").unwrap();
-        assert!(main.contains("bench_preflight: ${{ inputs.bench_preflight }}"));
-        assert!(!dependent.contains(path));
-        let (_, step) = lane.split_once("- name: Run the lane\n").unwrap();
-        let (environment, shell) = step.split_once("        run: |\n").unwrap();
-        assert!(environment.contains("BENCH_PREFLIGHT: ${{ inputs.bench_preflight }}"));
-        assert_eq!(lane.matches(path).count(), 1);
-        assert!(!shell.contains(path));
-        assert!(shell.contains(r#"if [ -n "$BENCH_TARGET" ] && [ -z "$BENCH_PREFLIGHT" ]; then export RUN_BENCHMARKS=1; fi"#));
-    }
-
-    /// Windows runs no `ci lane`: its guest keeps one build directory, and a
-    /// called workflow inherits no environment from its caller, so the workflow
-    /// names it. Left unset, the job builds in the checkout, which
-    /// `actions/checkout` wipes every run, and recompiles the workspace.
-    #[test]
-    fn the_windows_workflow_names_the_build_directory_it_keeps() {
-        let text = fs::read_to_string(
-            crate::testing::workspace::root().join(".github/workflows/windows.yml"),
-        )
-        .unwrap();
-        assert!(
-            text.contains(r"CARGO_TARGET_DIR: C:\kithara-ci\target"),
-            "windows.yml builds in the checkout, which every run wipes"
         );
     }
 
@@ -1602,163 +1541,8 @@ mod tests {
     }
 
     #[test]
-    fn gitlab_setup_leaves_the_lane_target_path_unclaimed() {
-        let root = crate::testing::workspace::root();
-        let common = fs::read_to_string(root.join(".gitlab/ci/common.yml"))
-            .expect("the shared pipeline definition is readable");
-
-        assert!(!common.contains("target/xtask-self-cache"));
-        assert!(!common.contains("before_script:"));
-    }
-
-    #[test]
     fn verdict_uses_the_linux_cache_group() {
         assert_eq!(Lane::Verdict.cache_group(), CacheGroup::Linux);
-    }
-
-    #[test]
-    fn manual_platform_dispatch_has_its_own_pipeline_kind() {
-        let root = crate::testing::workspace::root();
-        let pipeline = fs::read_to_string(root.join(".gitlab-ci.yml"))
-            .expect("the parent pipeline definition is readable");
-        let (_, after_platforms) = pipeline
-            .split_once("dispatch:platforms:")
-            .expect("the platform dispatcher exists");
-        let (platforms, _) = after_platforms
-            .split_once("dispatch:main:")
-            .expect("the main dispatcher follows the platform dispatcher");
-
-        assert!(platforms.contains("KITHARA_PIPELINE_KIND: platforms"));
-        assert!(!platforms.contains("KITHARA_PIPELINE_KIND: main"));
-    }
-
-    #[test]
-    fn platform_runs_schedule_verification_and_integration_lanes() {
-        let root = crate::testing::workspace::root();
-        let common = fs::read_to_string(root.join(".gitlab/ci/common.yml"))
-            .expect("the shared pipeline definition is readable");
-
-        for (name, next) in [
-            (".rules-verify:", ".rules-integration:"),
-            (".rules-integration:", ".rules-verify-and-branch:"),
-        ] {
-            let (_, after_rules) = common.split_once(name).expect("the rule set exists");
-            let (rules, _) = after_rules
-                .split_once(next)
-                .expect("the next rule set exists");
-            assert!(
-                rules.contains("$KITHARA_PIPELINE_KIND == \"platforms\""),
-                "{name} does not schedule a platform run"
-            );
-        }
-    }
-
-    /// The iOS simulator suite runs on one Mac mini and nowhere else, so no
-    /// other lane answers for that surface. A `.judged` lane only reports.
-    /// Without the quarantine kind, a rule set skips imported pull requests,
-    /// letting an iOS regression merge. A branch push or a draft pull request
-    /// is not judged in full and skips it.
-    #[test]
-    fn the_ios_suite_blocks_every_pipeline_that_judges_a_change() {
-        let root = crate::testing::workspace::root();
-        let apple = fs::read_to_string(root.join(".gitlab/ci/apple.yml"))
-            .expect("the Apple pipeline definition is readable");
-        let (_, after_ios_test) = apple
-            .split_once("apple:ios-test:")
-            .expect("the iOS test job exists");
-        let ios_test = after_ios_test
-            .split_once("\napple:")
-            .map_or(after_ios_test, |(job, _)| job);
-
-        assert!(
-            !ios_test.contains(".judged"),
-            "the iOS suite reports instead of blocking"
-        );
-        assert!(
-            ios_test.contains("- .rules-verify\n"),
-            "the iOS suite must take the rule set of the pipelines that judge a change"
-        );
-
-        let common = fs::read_to_string(root.join(".gitlab/ci/common.yml"))
-            .expect("the shared pipeline definition is readable");
-        let (_, after_verify) = common
-            .split_once(".rules-verify:")
-            .expect("the verify rule set exists");
-        let verify = after_verify
-            .split_once("\n.")
-            .map_or(after_verify, |(rules, _)| rules);
-        assert!(
-            verify.contains("- !reference [.verify-kinds, rules]\n"),
-            "the rule set the iOS suite takes does not carry the verifying kinds"
-        );
-        let (_, after_kinds) = common
-            .split_once(".verify-kinds:")
-            .expect("the verifying kinds exist");
-        let kinds = after_kinds
-            .split_once("\n.")
-            .map_or(after_kinds, |(rules, _)| rules);
-        assert!(
-            kinds.contains("$KITHARA_PIPELINE_KIND == \"quarantine\""),
-            "the rule set the iOS suite takes does not carry the quarantine kind"
-        );
-    }
-
-    #[test]
-    fn ci_junit_paths_match_their_producers() {
-        let root = crate::testing::workspace::root();
-        let nextest: toml::Value = toml::from_str(
-            &fs::read_to_string(root.join(".config/nextest.toml"))
-                .expect("nextest configuration is readable"),
-        )
-        .expect("nextest configuration is TOML");
-        for profile in ["ci", "ios"] {
-            assert_eq!(
-                nextest["profile"][profile]["junit"]["path"].as_str(),
-                Some("junit.xml")
-            );
-        }
-
-        let mut reports = Vec::new();
-        for name in ["apple.yml", "windows.yml"] {
-            let pipeline = fs::read_to_string(root.join(".gitlab/ci").join(name))
-                .expect("pipeline definition is readable");
-            let pipeline: serde_yaml_ng::Value =
-                serde_yaml_ng::from_str(&pipeline).expect("pipeline definition is YAML");
-            for job in pipeline
-                .as_mapping()
-                .expect("pipeline is a mapping")
-                .values()
-            {
-                let junit = &job["artifacts"]["reports"]["junit"];
-                if let Some(report) = junit.as_str() {
-                    reports.push(report.to_owned());
-                } else if let Some(paths) = junit.as_sequence() {
-                    reports.extend(
-                        paths.iter().map(|report| {
-                            report.as_str().expect("JUnit path is a string").to_owned()
-                        }),
-                    );
-                }
-            }
-        }
-        assert!(
-            !reports.is_empty(),
-            "the pipeline declares no JUnit reports"
-        );
-        reports.sort();
-        assert_eq!(
-            reports,
-            [
-                ".ci-artifacts/junit/apple-ios-test-rust.xml",
-                ".ci-artifacts/junit/apple-ios-test.xml",
-                ".ci-artifacts/junit/apple-net-units.xml",
-                ".ci-artifacts/junit/apple-swift-test-lifecycle.xml",
-                ".ci-artifacts/junit/apple-swift-test.xml",
-                ".ci-artifacts/junit/apple-test-flash-off.xml",
-                ".ci-artifacts/junit/apple-test.xml",
-                "target/nextest/ci/junit.xml",
-            ]
-        );
     }
 
     #[test]

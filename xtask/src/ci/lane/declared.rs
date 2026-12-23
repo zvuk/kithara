@@ -14,7 +14,7 @@ use kithara_devtools::{
 use toml::Value;
 use tracing::warn;
 
-use super::{bench, native_prebuilt, nextest, prebuilt, tools::Tool};
+use super::{bench, nextest, tools::Tool};
 use crate::{
     ci::{
         cache::snapshot, config::CiPins, environment::CacheTrust, partial, process::Process,
@@ -31,7 +31,6 @@ use crate::{
 /// Parameterized lanes need no Rust function. Functions remain only for logic
 /// parameters cannot express.
 pub(crate) fn run(
-    name: &str,
     process: &Process,
     lane: &CiLaneConfig,
     pins: &CiPins,
@@ -39,11 +38,6 @@ pub(crate) fn run(
     kind: PipelineKind,
     narrow: Option<&str>,
 ) -> Result<()> {
-    let phase = execution_phase(name, process)?;
-    let consume = phase == prebuilt::Phase::Consume;
-    if consume && !process.is_recording() {
-        prebuilt::require(process, name)?;
-    }
     let share = share_flag(lane, kind);
     let execution_only = lane.affected_tests
         && matches!(kind, PipelineKind::MergeRequest | PipelineKind::Quarantine);
@@ -58,16 +52,16 @@ pub(crate) fn run(
         .filter(|role| ![Tool::Nextest.name(), Tool::Samply.name()].contains(&role.as_str()))
         .map(|role| tools.program(role))
         .collect();
-    if !consume && !required.is_empty() {
+    if !required.is_empty() {
         process.require_tools(&required)?;
     }
-    if !consume && lane.tools.iter().any(|tool| tool == "cargo") {
+    if lane.tools.iter().any(|tool| tool == "cargo") {
         super::ensure_nightly(process, &pins.nightly_toolchain)?;
     }
     if !lane.left_behind.is_empty() {
         process.require_left_behind(&lane.left_behind, &lane.left_behind_by)?;
     }
-    for check in lane.checks.iter().filter(|_| !consume) {
+    for check in &lane.checks {
         let args: Vec<&str> = check.args.iter().map(String::as_str).collect();
         process.run(
             tools.program(&check.tool),
@@ -75,18 +69,22 @@ pub(crate) fn run(
             &format!("check {}", check.tool),
         )?;
     }
-    let nextest_bin = nextest_for_phase(process, name, lane, pins, tools, phase)?;
+    let nextest_bin = if lane.tools.iter().any(|tool| tool == Tool::Nextest.name()) {
+        nextest::prepare(process, pins, tools.program("cargo"))?
+    } else {
+        None
+    };
     let samply_bin = if lane.tools.iter().any(|role| role == Tool::Samply.name()) {
         super::tools::prepare(process, pins, tools.program("cargo"), Tool::Samply)?
     } else {
         None
     };
     let reviewed = Value::try_from(pins).context("render the reviewed CI pins")?;
-    if !process.is_recording() && !consume {
+    if !process.is_recording() {
         restore_source_layer(process, tools);
     }
     // Source publication does not depend on validation succeeding.
-    if !process.is_recording() && !consume && lane.publishes_sources {
+    if !process.is_recording() && lane.publishes_sources {
         publish_source_layer(process, tools, &kind)?;
     }
     for step in &lane.steps {
@@ -113,28 +111,8 @@ pub(crate) fn run(
             execution_only,
         );
         let vars = step_vars(step, process, &reviewed)?;
-        let mut command = if native_prebuilt::splits(name) && phase != prebuilt::Phase::Whole {
-            match native_prebuilt::step(process, name, phase, &args, nextest_bin.as_deref())? {
-                native_prebuilt::Step::Skip => continue,
-                native_prebuilt::Step::Command(command) => command,
-            }
-        } else if name == "apple-safari" && phase != prebuilt::Phase::Whole {
-            let request = args
-                .strip_prefix(&["test".to_owned(), "wasm".to_owned()])
-                .context("the Safari lane must run the WASM test command")?;
-            let mut command = process.command(env::current_exe().context("locating xtask")?);
-            command.args(["wasm", "test"]).args(request);
-            command.arg(if consume {
-                "--prebuilt"
-            } else {
-                "--build-only"
-            });
-            command
-        } else {
-            let mut command = process.command(&program);
-            command.args(&args);
-            command
-        };
+        let mut command = process.command(&program);
+        command.args(&args);
         command.envs(&vars);
         bench::prepare(
             process,
@@ -161,61 +139,17 @@ pub(crate) fn run(
             )?;
         }
     }
-    if phase == prebuilt::Phase::Produce && !process.is_recording() {
-        if native_prebuilt::splits(name) {
-            native_prebuilt::finalize_producer(process, name, nextest_bin.as_deref())?;
-        } else {
-            prebuilt::publish(process, name)?;
-        }
-    }
     Ok(())
 }
 
-/// Select the target layer without restoring over a prebuilt consumer.
-///
-/// # Errors
-///
-/// Fails when the split lane phase is invalid.
+/// Select the lane snapshot outside command recordings.
 pub(crate) fn target_snapshot_key<'a>(
-    name: &str,
     process: &Process,
     lane: &'a CiLaneConfig,
-) -> Result<Option<&'a str>> {
-    if process.is_recording() || execution_phase(name, process)? == prebuilt::Phase::Consume {
-        Ok(None)
-    } else {
-        Ok(lane.target_snapshot.as_deref())
-    }
-}
-
-fn execution_phase(name: &str, process: &Process) -> Result<prebuilt::Phase> {
-    if native_prebuilt::splits(name) || name == "apple-safari" {
-        prebuilt::Phase::read(process)
-    } else {
-        Ok(prebuilt::Phase::Whole)
-    }
-}
-
-/// Select the build tool or the producer-retained test runner.
-fn nextest_for_phase(
-    process: &Process,
-    name: &str,
-    lane: &CiLaneConfig,
-    pins: &CiPins,
-    tools: &ToolsConfig,
-    phase: prebuilt::Phase,
-) -> Result<Option<PathBuf>> {
-    if !lane.tools.iter().any(|role| role == Tool::Nextest.name()) {
-        return Ok(None);
-    }
-    if phase != prebuilt::Phase::Consume {
-        return nextest::prepare(process, pins, tools.program("cargo"));
-    }
-    let bin = process.root().join(".ci-artifacts").join(name).join("bin");
-    if !process.is_recording() && !bin.join("cargo-nextest").is_file() {
-        bail!("the prepared Apple suite has no pinned nextest executable");
-    }
-    Ok(Some(bin))
+) -> Option<&'a str> {
+    (!process.is_recording())
+        .then_some(lane.target_snapshot.as_deref())
+        .flatten()
 }
 
 /// Whether the lane has work to run in `kind`. Skips suites with empty draft
@@ -660,7 +594,6 @@ mod tests {
     ) -> Result<Vec<Step>> {
         let process = Process::recording(Path::new("/checkout"), Recording::default());
         run(
-            "fixture",
             &process,
             lane,
             &fixture().pins,
@@ -709,7 +642,9 @@ mod tests {
 
     /// A narrowed lane passes the filterset to the test command, which composes
     /// it with lane filters. Its rebuild check uses the same build. Non-suite
-    /// steps stay unnarrowed.
+    /// steps stay unnarrowed. Ready and Quarantine lanes with `affected_tests`
+    /// filter execution only. Compile-only steps stay unfiltered. Main keeps
+    /// `--narrow`.
     #[test]
     fn a_narrowed_lane_hands_the_filterset_to_its_suite() {
         let mut lane = suite_lane();
@@ -728,6 +663,41 @@ mod tests {
                 "fmt",
             ]
         );
+
+        lane.affected_tests = true;
+        lane.steps.push(CiLaneStep {
+            args: ["test", "run", "--no-run"].map(str::to_owned).into(),
+            label: "build".to_owned(),
+            ..CiLaneStep::default()
+        });
+        let recorded_args = |kind| {
+            recorded_in(&lane, kind, Some("test(seek)"))
+                .unwrap()
+                .into_iter()
+                .map(|step| step.args.join(" "))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            recorded_args(PipelineKind::Main),
+            [
+                "test run --narrow=test(seek) --timings",
+                "test run --narrow=test(seek) --no-run --cargo-verbose --color never",
+                "fmt",
+                "test run --no-run",
+            ]
+        );
+        for kind in [PipelineKind::MergeRequest, PipelineKind::Quarantine] {
+            assert_eq!(
+                recorded_args(kind),
+                [
+                    "test run --no-tests=fail --execution-filter=test(seek) --timings",
+                    "test run --no-tests=fail --execution-filter=test(seek) --no-run --cargo-verbose --color never",
+                    "fmt",
+                    "test run --no-run",
+                ],
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]
@@ -970,16 +940,8 @@ mod tests {
             for _ in 0..4 {
                 scope.spawn(|| {
                     for _ in 0..2 {
-                        run(
-                            "fixture",
-                            &process,
-                            &lane,
-                            &pins,
-                            &tools,
-                            PipelineKind::Branch,
-                            None,
-                        )
-                        .expect("a shell lane needs no Rust test runner");
+                        run(&process, &lane, &pins, &tools, PipelineKind::Branch, None)
+                            .expect("a shell lane needs no Rust test runner");
                     }
                 });
             }
@@ -1054,7 +1016,6 @@ mod tests {
             ..CiLaneConfig::default()
         };
         let error = run(
-            "fixture",
             &process,
             &lane,
             &pins,
@@ -1098,7 +1059,6 @@ mod tests {
             ..CiLaneConfig::default()
         };
         let error = run(
-            "fixture",
             &process,
             &lane,
             &pins,

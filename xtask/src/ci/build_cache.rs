@@ -849,20 +849,6 @@ fn cargo_slot(entry: &Path) -> PathBuf {
         .map_or_else(|| entry.to_path_buf(), |name| entry.with_file_name(name))
 }
 
-/// Retain a published iOS build across the producer-to-consumer queue gap.
-/// The caller holds the slot while publishing; the atomic marker survives
-/// that process and protects both Cargo outputs and their paired `DerivedData`.
-pub(crate) fn retain_ios_build(target: &Path) -> Result<()> {
-    let slot = fs::canonicalize(target)
-        .with_context(|| format!("resolve published iOS build {}", target.display()))?;
-    let marker = slot.join(consts::IOS_BUILD_RETENTION_MARKER);
-    tempfile::NamedTempFile::new_in(&slot)
-        .with_context(|| format!("stage iOS build retention in {}", slot.display()))?
-        .persist(&marker)
-        .with_context(|| format!("publish iOS build retention {}", marker.display()))?;
-    Ok(())
-}
-
 /// A consumer releases the marker after taking both leases, or on success.
 /// Unclaimed builds stay retained until the queue deadline expires.
 pub(crate) fn release_ios_build(target: &Path) -> Result<()> {
@@ -1611,7 +1597,7 @@ mod tests {
         fs::create_dir_all(&derived).unwrap();
         fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
         let producer = lease::hold(&slot).unwrap();
-        retain_ios_build(&slot).unwrap();
+        fs::write(slot.join(consts::IOS_BUILD_RETENTION_MARKER), b"").unwrap();
         drop(producer);
 
         // A peer preflight reclaims after the producer exits, before the

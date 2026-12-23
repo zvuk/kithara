@@ -281,7 +281,69 @@ fn suite_configuration_ids(lane: &str, config: &crate::config::CiLaneConfig) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::lane_inputs;
+    use std::{fs, path::Path, process::Command};
+
+    use super::{lane_inputs, ready_paths};
+    use crate::{
+        ci::PipelineKind,
+        config::{CiLaneConfig, CiLaneStep, CiProjectConfig},
+    };
+
+    fn clock_lane() -> CiLaneConfig {
+        CiLaneConfig {
+            affected_tests: true,
+            steps: vec![CiLaneStep {
+                args: vec!["test".to_owned(), "run".to_owned()],
+                ..CiLaneStep::default()
+            }],
+            ..CiLaneConfig::default()
+        }
+    }
+
+    fn clock_ci() -> CiProjectConfig {
+        let mut ci = CiProjectConfig::default();
+        ci.tooling_config = vec![".config/lint/".to_owned(), ".config/lint.toml".to_owned()];
+        ci.lanes.insert("clock".to_owned(), clock_lane());
+        ci
+    }
+
+    fn paths(
+        root: &Path,
+        ci: &CiProjectConfig,
+        kind: PipelineKind,
+        base: &str,
+        changed: &[&str],
+    ) -> Option<Vec<String>> {
+        let changed = changed
+            .iter()
+            .map(|path| (*path).to_owned())
+            .collect::<Vec<_>>();
+        ready_paths(root, ci, "clock", kind, base, Some(&changed))
+    }
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(root)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn commit_lane_table(root: &Path, body: &str) -> String {
+        fs::create_dir_all(root.join(".config")).unwrap();
+        fs::write(root.join(".config/xtask.toml"), body).unwrap();
+        git(root, &["init", "--quiet"]);
+        git(root, &["config", "user.name", "Ready Test"]);
+        git(root, &["config", "user.email", "ready@example.com"]);
+        git(root, &["add", "."]);
+        git(root, &["commit", "--quiet", "-m", "base"]);
+        git(root, &["rev-parse", "HEAD"])
+    }
 
     #[test]
     fn only_sibling_settings_can_change_without_affecting_a_lane() {
@@ -297,5 +359,119 @@ mod tests {
         assert_ne!(before, inputs(1, 4, 3));
         assert_ne!(before, inputs(4, 2, 3));
         assert_eq!(lane_inputs("[ext.ci.lanes]", "a"), None);
+    }
+
+    /// Lint-only inputs drop out. Product, shared, and xtask paths stay.
+    /// A missing base, an empty inventory, or a full kind keeps the full suite.
+    #[test]
+    fn ready_paths_omit_lint_inputs_and_keep_product_shared_and_xtask_paths() {
+        let root = Path::new("/unused");
+        let ci = clock_ci();
+        assert_eq!(
+            paths(
+                root,
+                &ci,
+                PipelineKind::MergeRequest,
+                "base",
+                &[".config/lint.toml", ".config/lint/rule.toml"]
+            ),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            paths(
+                root,
+                &ci,
+                PipelineKind::Quarantine,
+                "base",
+                &[
+                    ".config/lint.toml",
+                    "crates/product/src/lib.rs",
+                    "crates/shared/src/lib.rs",
+                    "xtask/src/tool.rs",
+                    ".config/other.toml",
+                ]
+            ),
+            Some(vec![
+                "crates/product/src/lib.rs".to_owned(),
+                "crates/shared/src/lib.rs".to_owned(),
+                "xtask/src/tool.rs".to_owned(),
+                ".config/other.toml".to_owned(),
+            ])
+        );
+        assert_eq!(
+            ready_paths(
+                root,
+                &ci,
+                "clock",
+                PipelineKind::MergeRequest,
+                "",
+                Some(&["crates/product/src/lib.rs".to_owned()])
+            ),
+            None
+        );
+        assert_eq!(
+            ready_paths(root, &ci, "clock", PipelineKind::MergeRequest, "base", None),
+            None
+        );
+        assert_eq!(
+            ready_paths(
+                root,
+                &ci,
+                "clock",
+                PipelineKind::MergeRequest,
+                "base",
+                Some(&[])
+            ),
+            None
+        );
+        assert_eq!(
+            paths(
+                root,
+                &ci,
+                PipelineKind::Main,
+                "base",
+                &["crates/product/src/lib.rs"]
+            ),
+            None
+        );
+    }
+
+    /// A change to sibling lane settings alone drops `.config/xtask.toml`.
+    /// A change to the selected lane or to shared settings keeps that path.
+    #[test]
+    fn ready_paths_omit_xtask_toml_when_only_sibling_lane_settings_change() {
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path();
+        let before = "shared = 1\n[ext.ci.lanes]\nclock = 2\nother = 3\n";
+        let base = commit_lane_table(root, before);
+        let ci = clock_ci();
+        let selected = |body: &str| {
+            fs::write(root.join(".config/xtask.toml"), body).unwrap();
+            paths(
+                root,
+                &ci,
+                PipelineKind::MergeRequest,
+                &base,
+                &[".config/xtask.toml", "crates/product/src/lib.rs"],
+            )
+        };
+        assert_eq!(
+            selected("shared = 1\n[ext.ci.lanes]\nclock = 2\nother = 4\n"),
+            Some(vec!["crates/product/src/lib.rs".to_owned()])
+        );
+        assert_eq!(
+            selected("shared = 1\n[ext.ci.lanes]\nclock = 5\nother = 3\n"),
+            Some(vec![
+                ".config/xtask.toml".to_owned(),
+                "crates/product/src/lib.rs".to_owned(),
+            ])
+        );
+        assert_eq!(
+            selected("shared = 9\n[ext.ci.lanes]\nclock = 2\nother = 3\n"),
+            Some(vec![
+                ".config/xtask.toml".to_owned(),
+                "crates/product/src/lib.rs".to_owned(),
+            ])
+        );
     }
 }
