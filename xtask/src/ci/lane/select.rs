@@ -40,6 +40,14 @@ pub(crate) enum Profile {
     GithubOnly,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub(crate) enum LinuxRunnerPool {
+    #[default]
+    Configured,
+    Standard,
+    Large,
+}
+
 #[derive(Clone, Debug, Args)]
 pub(crate) struct LanesArgs {
     /// The role whose lanes to render.
@@ -60,6 +68,10 @@ pub(crate) struct LanesArgs {
     pub(crate) fleet: Fleet,
     #[arg(long, value_enum, env = "KITHARA_CI_PROFILE", default_value_t = Profile::Split)]
     pub(crate) profile: Profile,
+    /// Runner pool for ordinary Linux compute lanes. Device and trust-specific
+    /// workers keep their configured runner.
+    #[arg(long, value_enum, default_value_t = LinuxRunnerPool::Configured)]
+    pub(crate) linux_runner: LinuxRunnerPool,
     /// Operating systems this provider has an enabled pool for, in the order
     /// it prefers them. A lane on no listed system is not rendered, rather
     /// than queued for a runner that is not there.
@@ -78,6 +90,10 @@ pub(crate) struct LanesArgs {
     /// comparison selects every path-gated lane rather than none.
     #[arg(long)]
     pub(crate) base: Option<String>,
+    /// Print one Ready clock-lane filter. Empty output keeps the full suite.
+    /// GitLab jobs have no `jq`.
+    #[arg(long)]
+    pub(crate) print_narrow: Option<String>,
     #[arg(skip)]
     pub(crate) changed_paths: Option<Vec<String>>,
 }
@@ -100,6 +116,9 @@ pub(crate) struct Entry {
     pub(crate) runner: Option<String>,
     /// The enabled pool the lane runs on.
     pub(crate) os: String,
+    /// Ready clock-lane nextest filter. Absent when the lane stays full.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) narrow: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -240,8 +259,9 @@ pub(crate) fn render(
                 history: lane.history,
                 artifact: lane.artifact.clone(),
                 queue: lane.queue.clone(),
-                runner: github_runner(lane, args.kind, args.priority),
+                runner: assigned_runner(lane, args, os),
                 os: os.to_owned(),
+                narrow: None,
             });
         }
     }
@@ -395,7 +415,7 @@ fn dependent_waves(
                     .map(|artifact| artifact.name.clone())
                     .collect(),
                 artifact: lane.artifact.clone(),
-                runner: github_runner(lane, args.kind, args.priority),
+                runner: assigned_runner(lane, args, os),
                 os: os.to_owned(),
             };
             waves[wave - 1].push(dependent);
@@ -423,6 +443,28 @@ fn dependent_waves(
     dependent.sort_by(|left, right| left.lane.cmp(&right.lane));
     dependent_final.sort_by(|left, right| left.lane.cmp(&right.lane));
     Ok((dependent, dependent_final))
+}
+
+fn assigned_runner(lane: &CiLaneConfig, args: &LanesArgs, os: &str) -> Option<String> {
+    let runner = github_runner(lane, args.kind, args.priority);
+    let compute = runner.as_deref().is_none_or(|label| {
+        [
+            "kithara",
+            "kithara-light",
+            "kithara-priority",
+            "kithara-test-real",
+            "kithara-test-simulated",
+        ]
+        .contains(&label)
+    });
+    if args.fleet != Fleet::Github || os != "linux" || !compute {
+        return runner;
+    }
+    match args.linux_runner {
+        LinuxRunnerPool::Configured => runner,
+        LinuxRunnerPool::Standard => Some("kithara".to_owned()),
+        LinuxRunnerPool::Large => Some("kithara-priority".to_owned()),
+    }
 }
 
 pub(super) fn github_runner(
@@ -489,6 +531,9 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
     let mut args = args.clone();
+    if let Some(lane) = &args.print_narrow {
+        args.only = vec![lane.clone()];
+    }
     args.changed_paths = args
         .base
         .as_deref()
@@ -498,9 +543,50 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
             .into_iter()
             .collect();
     }
-    let selection = render(&ext.ci.lanes, &args)?;
+    let mut selection = render(&ext.ci.lanes, &args)?;
+    bind_ready_narrow(&mut selection, ctx, &ext.ci, &args);
+    if let Some(lane) = args.print_narrow.as_deref() {
+        println!("{}", printed_narrow(&selection, lane).unwrap_or(""));
+        return Ok(());
+    }
     println!("{}", field(&selection, args.field)?);
     Ok(())
+}
+
+/// Bind Ready clock-lane filters onto the rendered matrix.
+///
+/// Graph unreadability keeps the full suite. Binding needs `--base`.
+fn bind_ready_narrow(
+    selection: &mut Selection,
+    ctx: &Ctx,
+    ci: &crate::config::CiProjectConfig,
+    args: &LanesArgs,
+) {
+    if args.only.iter().any(|name| name == "all") {
+        return;
+    }
+    let Some(base) = args.base.as_deref() else {
+        return;
+    };
+    for entry in &mut selection.matrix {
+        entry.narrow = crate::affected::ready_clock_filter(
+            &ctx.root,
+            &ctx.config,
+            ci,
+            &entry.lane,
+            args.kind,
+            base,
+            args.changed_paths.as_deref(),
+        );
+    }
+}
+
+fn printed_narrow<'a>(selection: &'a Selection, lane: &str) -> Option<&'a str> {
+    selection
+        .matrix
+        .iter()
+        .find(|entry| entry.lane == lane)
+        .and_then(|entry| entry.narrow.as_deref())
 }
 
 #[cfg(test)]
@@ -761,9 +847,11 @@ mod tests {
             only: only.iter().map(|name| (*name).to_owned()).collect(),
             fleet: Fleet::Github,
             profile: Profile::Split,
+            linux_runner: LinuxRunnerPool::Configured,
             pools: vec!["linux".to_owned()],
             field: None,
             base: None,
+            print_narrow: None,
             changed_paths: None,
         }
     }

@@ -29,6 +29,11 @@ on:
     - cron: "17 3 1 * *"
   workflow_dispatch:
     inputs:
+      linux-runner:
+        description: Linux compute pool. Hardware-specific and trusted workers keep their configured runner.
+        type: choice
+        options: [configured, standard, large]
+        default: configured
       plan-request:
         description: Frozen shared-plan request for the admitted run.
         type: string
@@ -161,6 +166,7 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: gate
       kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
       only: ${{ inputs.only || '' }}
@@ -183,6 +189,7 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: platforms
       kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
       only: ${{ inputs.only || '' }}
@@ -202,6 +209,7 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: deep
       kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
       only: ${{ inputs.only || '' }}
@@ -230,6 +238,7 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: mutants
       kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
       only: ${{ inputs.only || 'all' }}
@@ -249,6 +258,7 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: quality
       kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
       only: ${{ inputs.only || '' }}

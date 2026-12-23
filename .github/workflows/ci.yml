@@ -7,6 +7,10 @@ on:
   push:
   workflow_call:
     inputs:
+      linux-runner:
+        description: "Linux compute pool: configured, standard, or large."
+        type: string
+        default: configured
       plan-request:
         description: Frozen shared-plan request for the admitted run.
         type: string
@@ -38,6 +42,11 @@ on:
         required: false
   workflow_dispatch:
     inputs:
+      linux-runner:
+        description: Linux compute pool. Hardware-specific and trusted workers keep their configured runner.
+        type: choice
+        options: [configured, standard, large]
+        default: configured
       plan-request:
         description: Frozen shared-plan request for the admitted run.
         type: string
@@ -73,12 +82,13 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
-# A newer push supersedes a run for the same branch. Different branches remain
-# independent, while repeated commits cannot fill the runner queue with work
-# whose result is already obsolete.
+# A newer push to a feature or pull-request branch supersedes a run for that
+# branch. Different branches remain independent. A push to the default branch
+# does not cancel the run already in progress, so that run can finish and
+# publish a warm cache for later pull requests.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
   # Authorization runs on a GitHub-hosted machine, before any job can reach a
@@ -219,13 +229,14 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: gate
       kind: ${{ needs.authorize.outputs.kind }}
       priority: ${{ needs.authorize.outputs.priority == 'true' }}
       base-sha: ${{ needs.authorize.outputs.base-sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.event.repository.default_branch }}
       base-repository: ${{ needs.authorize.outputs.base-repository }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
-      only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes || '' }}
+      only: ${{ inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
@@ -243,19 +254,19 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: deep
       kind: ${{ needs.authorize.outputs.kind }}
       priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
-      only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
+      only: ${{ inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
-  # Mutation testing is not scheduled from here: a push to the default branch
-  # asks for every lane, and the suites cost hours. `dispatch.yml` runs them
-  # when asked.
+  # Mutation testing is not scheduled from here. Main uses its configured
+  # lane kinds; `dispatch.yml` runs the longer suites when asked.
 
   platforms:
     name: Platforms
@@ -269,11 +280,12 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: platforms
       kind: ${{ needs.authorize.outputs.kind }}
       priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
-      only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
+      only: ${{ inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
@@ -291,11 +303,12 @@ jobs:
       plan-request: ${{ inputs.plan-request || '' }}
       plan-policy: ${{ inputs.plan-policy || '' }}
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
+      linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: quality
       kind: ${{ needs.authorize.outputs.kind }}
       priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
-      only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
+      only: ${{ inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
@@ -373,6 +386,6 @@ jobs:
         env:
           KITHARA_VERIFIED_PLAN: ${{ (inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '') && '.ci-artifacts/plan/verified.json' || '' }}
           RESULTS: ${{ toJSON(needs) }}
-          REQUIRED_LANES: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes || '' }}
+          REQUIRED_LANES: ${{ inputs.required_lanes || '' }}
           READY_UI_REQUIRED: ${{ vars.KITHARA_GPU_RUNNER_LABELS != '' && needs.authorize.outputs.kind == 'merge-request' }}
         run: cargo run --locked -p xtask --no-default-features --bin ci-bootstrap -- github required

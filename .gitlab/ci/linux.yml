@@ -407,7 +407,16 @@ linux:test-simulated-clock:
   extends: .linux-lane
   timeout: 120 minutes
   script:
-    - just ci lane linux-test-simulated-clock --kind "$KITHARA_PIPELINE_KIND"
+    - |
+      narrow="${KITHARA_NARROW_LINUX_TEST_SIMULATED_CLOCK:-${KITHARA_NARROW:-}}"
+      if [ -z "$narrow" ] && [ "${KITHARA_PIPELINE_KIND:-}" = "merge-request" ] && [ -n "${KITHARA_MERGE_REQUEST_BASE_SHA:-}" ]; then
+        narrow="$(just ci lanes --role gate --kind merge-request --fleet gitlab --print-narrow linux-test-simulated-clock --base "$KITHARA_MERGE_REQUEST_BASE_SHA")"
+      fi
+      if [ -n "$narrow" ]; then
+        just ci lane linux-test-simulated-clock --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow"
+      else
+        just ci lane linux-test-simulated-clock --kind "$KITHARA_PIPELINE_KIND"
+      fi
   artifacts:
     when: always
     expire_in: 30 days
@@ -637,7 +646,16 @@ linux:test-real-clock:
   extends: .linux-lane
   timeout: 120 minutes
   script:
-    - just ci lane linux-test-real-clock --kind "$KITHARA_PIPELINE_KIND"
+    - |
+      narrow="${KITHARA_NARROW_LINUX_TEST_REAL_CLOCK:-${KITHARA_NARROW:-}}"
+      if [ -z "$narrow" ] && [ "${KITHARA_PIPELINE_KIND:-}" = "merge-request" ] && [ -n "${KITHARA_MERGE_REQUEST_BASE_SHA:-}" ]; then
+        narrow="$(just ci lanes --role gate --kind merge-request --fleet gitlab --print-narrow linux-test-real-clock --base "$KITHARA_MERGE_REQUEST_BASE_SHA")"
+      fi
+      if [ -n "$narrow" ]; then
+        just ci lane linux-test-real-clock --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow"
+      else
+        just ci lane linux-test-real-clock --kind "$KITHARA_PIPELINE_KIND"
+      fi
   artifacts:
     when: always
     expire_in: 30 days

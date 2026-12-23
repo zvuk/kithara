@@ -466,8 +466,10 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
     // One queue per branch: a newer push supersedes obsolete work from the same
     // branch while pushes to different branches remain independent.
     assert_eq!(
-        mapping_field(concurrency, "cancel-in-progress").as_bool(),
-        Some(true)
+        mapping_field(concurrency, "cancel-in-progress").as_str(),
+        Some(
+            "${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}"
+        )
     );
     assert!(
         !concurrency.contains_key("queue"),
@@ -594,9 +596,7 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
     );
     assert_eq!(
         mapping_field(env, "REQUIRED_LANES").as_str(),
-        Some(
-            "${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes || '' }}"
-        )
+        Some("${{ inputs.required_lanes || '' }}")
     );
     assert_eq!(
         mapping_field(step, "run")

@@ -109,7 +109,9 @@ pub(crate) fn run(
             .collect::<Result<Vec<_>>>()?;
         if let Some(request) = step.suite_request(lane, declared) {
             let at = declared.len() - request.len();
-            if let Some(filterset) = narrow {
+            if let Some(filterset) = narrow
+                && step.suite_execution_request(lane, declared).is_some()
+            {
                 args.insert(at, format!("--narrow={filterset}"));
             }
             if let Some(flag) = share {

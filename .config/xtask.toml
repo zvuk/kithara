@@ -4732,7 +4732,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants]
-github_runner = "kithara-light"
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -4759,7 +4759,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants-rest]
-github_runner = "kithara-light"
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6143,7 +6143,7 @@ timeout_minutes = 240
 # `just ci health` fetches the `main` baseline itself before semver compares
 # against it, so the checkout ahead of it only needs the tip.
 [ext.ci.lanes.quality-health]
-github_runner = "kithara-light"
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
