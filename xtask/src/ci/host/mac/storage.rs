@@ -1,3 +1,5 @@
+mod external;
+
 #[cfg(test)]
 use std::{cell::RefCell, collections::VecDeque};
 use std::{
@@ -60,6 +62,8 @@ pub(super) struct HostStorage<'a> {
     /// Shared absolute path where lanes write temporaries. The test constructor
     /// points it inside its fixture so tests never sweep real scratch files.
     scratch_root: PathBuf,
+    developer_root: Option<PathBuf>,
+    simulator_runtime_root: PathBuf,
     config: &'a CiConfig,
     process: &'a Process,
     /// What the volume reports as free, so a test states one world rather than
@@ -78,6 +82,7 @@ struct Health<'a> {
     /// Named so an operator can see which volume is under pressure without
     /// running `df` by hand.
     volumes: Vec<VolumeHealth>,
+    footprints: Vec<Footprint>,
     /// Every agent that has to be running for work to reach this host, by label
     /// suffix. Watching only the `gitlab-runner` agent missed the one whose death
     /// stops the work without stopping anything else.
@@ -94,6 +99,13 @@ struct VolumeHealth {
     free_bytes: u64,
     total_bytes: u64,
     pressure: Pressure,
+}
+
+#[derive(Serialize)]
+struct Footprint {
+    path: PathBuf,
+    owner: &'static str,
+    allocated_bytes: Option<u64>,
 }
 
 struct Volume {
@@ -233,6 +245,10 @@ impl<'a> HostStorage<'a> {
             host_root,
             build_root,
             scratch_root: scratch_root(),
+            developer_root: process
+                .environment_path("HOME")
+                .map(|home| home.join("Library/Developer")),
+            simulator_runtime_root: PathBuf::from("/Library/Developer/CoreSimulator"),
             config,
             process,
             #[cfg(test)]
@@ -248,6 +264,8 @@ impl<'a> HostStorage<'a> {
         validate_root(&build_root)?;
         Ok(Self {
             scratch_root: host_root.join("scratch"),
+            developer_root: Some(host_root.join("developer")),
+            simulator_runtime_root: host_root.join("system-runtimes"),
             host_root,
             build_root,
             config,
@@ -343,6 +361,11 @@ impl<'a> HostStorage<'a> {
 
         self.prune_host_trees("workspaces/tmp", Self::DAY)?;
         self.prune_scratch_trees(Self::DAY)?;
+        if let Some(developer_root) = &self.developer_root
+            && let Err(error) = external::cleanup(self, developer_root)
+        {
+            warn!(%error, "external state retained; continuing storage cleanup");
+        }
         self.prune_pipeline_checkouts(pressure);
         self.prune_host_trees("workspaces/builds", Self::DAY)?;
         self.prune_host_trees("vm/overlays", Self::DAY)?;
@@ -379,10 +402,10 @@ impl<'a> HostStorage<'a> {
         // The warm builds go last. Every step above takes stale state, a
         // compiler cache; an evicted build costs the next job of
         // its lane a cold build of the workspace. Spent first, they went on every
-        // `Aggressive` pass while the steps after them would have covered the
+        // pressured pass while the steps after them would have covered the
         // shortfall alone.
         let (mut final_pressure, mut final_volume) = self.worst_pressure()?;
-        if final_pressure >= Pressure::Aggressive {
+        if final_pressure >= Pressure::Soft {
             build_cache::reclaim_at_least(
                 &build_roots,
                 self.shortfall_to_the_floor(&final_volume),
@@ -401,6 +424,14 @@ impl<'a> HostStorage<'a> {
             ?final_pressure,
             "cleanup completed"
         );
+        if final_pressure == Pressure::Soft {
+            warn!(
+                free_bytes = free,
+                soft_floor_bytes = self.floor(self.config.host.soft_cleanup_bytes),
+                shortfall_bytes = self.shortfall_to_the_floor(&final_volume),
+                "safe cleanup did not reach the soft floor; protected state stays retained"
+            );
+        }
         // A pass that cannot reach the threshold has to say what is holding the
         // space. Saying only that every step reached its floor is what made this
         // recur: the message rules out the caches and names nothing, so each
@@ -536,59 +567,61 @@ impl<'a> HostStorage<'a> {
             if !is_unlinked_dir(&pipeline_path)? || !is_numeric_dir_name(&pipeline_path) {
                 continue;
             }
-            self.retire_stale_pipeline_checkout(project_path, &pipeline_path, age, is_idle)?;
+            self.retire_stale_tree(project_path, &pipeline_path, age, is_idle, &|path| {
+                self.remove_path(path)
+            })?;
         }
         Ok(())
     }
 
-    fn retire_stale_pipeline_checkout(
+    fn retire_stale_tree(
         &self,
-        project_path: &Path,
-        pipeline_path: &Path,
+        parent: &Path,
+        path: &Path,
         age: Duration,
         is_idle: &dyn Fn(&Path, Instant) -> bool,
+        remove: &dyn Fn(&Path) -> Result<()>,
     ) -> Result<()> {
-        if self.pipeline_checkout_is_protected(pipeline_path, age, true) {
-            info!(path = %pipeline_path.display(), "keeping active or retained pipeline checkout");
+        if self.stale_tree_is_protected(path, age, true) {
+            info!(path = %path.display(), "keeping active or retained CI tree");
             return Ok(());
         }
         let deadline = Instant::now() + Duration::from_secs(15);
-        if !is_idle(pipeline_path, deadline) {
+        if !is_idle(path, deadline) {
             return Ok(());
         }
-        let Ok(Some(eviction)) = kithara_devtools::lease::evict(pipeline_path) else {
-            info!(path = %pipeline_path.display(), "keeping leased or unfenced pipeline checkout");
+        let Ok(Some(eviction)) = kithara_devtools::lease::evict(path) else {
+            info!(path = %path.display(), "keeping leased or unfenced CI tree");
             return Ok(());
         };
-        if self.pipeline_checkout_is_protected(pipeline_path, age, false) {
-            info!(path = %pipeline_path.display(), "keeping pipeline checkout published during liveness check");
+        if self.stale_tree_is_protected(path, age, false) {
+            info!(path = %path.display(), "keeping CI tree published during liveness check");
             return Ok(());
         }
-        let Some(name) = pipeline_path.file_name().and_then(|n| n.to_str()) else {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             return Ok(());
         };
-        let retired = project_path.join(format!(".retiring-{name}"));
-        if retired.exists() || fs::rename(pipeline_path, &retired).is_err() {
+        let retired = if name.starts_with(".retiring-") {
+            path.to_path_buf()
+        } else {
+            parent.join(format!(".retiring-{name}"))
+        };
+        if retired != path && (retired.exists() || fs::rename(path, &retired).is_err()) {
             return Ok(());
         }
         if !is_idle(&retired, Instant::now() + Duration::from_secs(15))
-            || self.pipeline_checkout_is_protected(&retired, age, false)
+            || self.stale_tree_is_protected(&retired, age, false)
         {
-            let _ = fs::rename(&retired, pipeline_path);
+            let _ = fs::rename(&retired, path);
             return Ok(());
         }
-        info!(path = %pipeline_path.display(), "removing stale pipeline checkout");
-        self.remove_path(&retired)?;
+        info!(path = %path.display(), "removing stale CI tree");
+        remove(&retired)?;
         drop(eviction);
         Ok(())
     }
 
-    fn pipeline_checkout_is_protected(
-        &self,
-        path: &Path,
-        age: Duration,
-        check_root_mtime: bool,
-    ) -> bool {
+    fn stale_tree_is_protected(&self, path: &Path, age: Duration, check_root_mtime: bool) -> bool {
         self.lease_directory_active(&path.join(".kithara-ci-leases"))
             || self.legacy_marker_active(&path.join(".kithara-ci-active"))
             || !subtree_is_stale_and_unretained(path, age, check_root_mtime)
@@ -619,6 +652,46 @@ impl<'a> HostStorage<'a> {
         for store in &measured.stores {
             record(&store.scope, &store.accounting);
         }
+        for footprint in self.storage_footprints() {
+            info!(path = %footprint.path.display(), owner = footprint.owner,
+                allocated_bytes = ?footprint.allocated_bytes, free_bytes,
+                soft_floor_bytes, floor_shortfall_bytes, "external storage accounted");
+        }
+    }
+
+    fn storage_footprints(&self) -> Vec<Footprint> {
+        let mut paths = vec![(self.host_root.join("services/ci-cache"), "cache-service")];
+        if let Some(developer) = &self.developer_root {
+            paths.extend([
+                (developer.join("Xcode/DerivedData"), "xcode"),
+                (developer.join("CoreSimulator/Devices"), "simulator-devices"),
+            ]);
+        }
+        paths.push((self.simulator_runtime_root.clone(), "system-runtimes"));
+        paths
+            .into_iter()
+            .map(|(path, owner)| {
+                let allocated_bytes = match path.try_exists() {
+                    Ok(true) => self
+                        .process
+                        .capture_bounded_command(
+                            self.process.command("du").arg("-sk").arg(&path),
+                            "measure external storage",
+                            Duration::from_secs(15),
+                            4096,
+                        )
+                        .inspect_err(|error| {
+                            warn!(path = %path.display(), %error, "external storage size is unknown");
+                        })
+                        .ok()
+                        .and_then(|output| output.split_whitespace().next()?.parse::<u64>().ok())
+                        .and_then(|kib| kib.checked_mul(1024)),
+                    Ok(false) => Some(0),
+                    Err(_) => None,
+                };
+                Footprint { path, owner, allocated_bytes }
+            })
+            .collect()
     }
 
     pub(super) fn health(&self) -> Result<()> {
@@ -646,6 +719,7 @@ impl<'a> HostStorage<'a> {
                 free_bytes: free,
                 pressure,
                 volumes,
+                footprints: self.storage_footprints(),
                 agents,
                 host_pressure: "unavailable",
                 timestamp: unix_time_secs()?,
@@ -829,6 +903,30 @@ impl<'a> HostStorage<'a> {
     fn prune_scratch_trees(&self, age: Duration) -> Result<()> {
         for trust in CacheTrust::ALL {
             self.prune_old_entries(&self.scratch_root, trust.as_str(), age, Liveness::Age, true)?;
+        }
+        self.prune_scratch_kache_with(age, &|path, deadline| {
+            super::checkouts::tree_is_idle(self.process, path, deadline)
+        })?;
+        Ok(())
+    }
+
+    fn prune_scratch_kache_with(
+        &self,
+        age: Duration,
+        is_idle: &dyn Fn(&Path, Instant) -> bool,
+    ) -> Result<()> {
+        let directory = self.scratch_root.join("kache");
+        super::checkouts::reject_symlinks_under(&self.scratch_root, &directory)?;
+        if !is_unlinked_dir(&directory)? {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if is_unlinked_dir(&path)? {
+                self.retire_stale_tree(&directory, &path, age, is_idle, &|path| {
+                    self.remove_path(path)
+                })?;
+            }
         }
         Ok(())
     }
@@ -1216,6 +1314,7 @@ impl<'a> HostStorage<'a> {
                 target,
                 &CacheTrust::ALL.map(CacheTrust::as_str),
             )
+            || is_removable_under(&self.scratch_root, target, &["kache"])
     }
 
     /// The largest trees under the CI roots, largest first.
@@ -1622,6 +1721,80 @@ mod tests {
                 "owned by kache"
             );
         }
+    }
+
+    #[test]
+    fn service_footprint_is_reported_without_spending_service_objects() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        let service = directory.path().join("services/ci-cache");
+        fs::create_dir_all(service.join("data")).unwrap();
+        fs::write(service.join("data/object"), b"service owns eviction").unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_reply(&["du", "-sk"], &format!("32768\t{}\n", service.display())),
+        );
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([35, 35, 35, 35]);
+        fs::create_dir_all(&storage.simulator_runtime_root).unwrap();
+        let runtime = storage.simulator_runtime_root.join("runtime.dmg");
+        fs::write(&runtime, b"system runtime").unwrap();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || storage.cleanup()).unwrap();
+
+        let output = fs::read_to_string(log.path()).unwrap();
+        assert!(output.contains("external storage accounted"));
+        assert!(output.contains("cache-service"));
+        assert!(output.contains("33554432"));
+        let footprints = storage.storage_footprints();
+        let reported = footprints.iter().find(|item| item.path == service).unwrap();
+        assert_eq!(reported.allocated_bytes, Some(32768 * 1024));
+        assert_eq!(reported.owner, "cache-service");
+        assert!(storage.remove_path(&service).is_err());
+        assert_eq!(
+            fs::read(service.join("data/object")).unwrap(),
+            b"service owns eviction"
+        );
+        assert!(storage.remove_path(&runtime).is_err());
+        assert_eq!(fs::read(&runtime).unwrap(), b"system runtime");
+        assert!(
+            footprints
+                .iter()
+                .any(|item| item.owner == "system-runtimes")
+        );
+        assert_eq!(
+            storage.shortfall_to_the_floor(&Volume {
+                path: directory.path().to_path_buf(),
+                total: 300,
+                available: 35,
+            }),
+            25,
+            "report-only bytes must not be subtracted from shared free space"
+        );
+    }
+
+    #[test]
+    fn unreadable_footprint_is_unknown_in_health() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        fs::create_dir_all(directory.path().join("services/ci-cache")).unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default().with_reply(&["du", "-sk"], "unreadable"),
+        );
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        let value = serde_json::to_value(storage.storage_footprints()).unwrap();
+
+        assert_eq!(value[0]["owner"], "cache-service");
+        assert!(value[0]["allocated_bytes"].is_null());
     }
 
     #[test]
@@ -2255,6 +2428,7 @@ mod tests {
             free_bytes: 1,
             pressure: Pressure::Normal,
             volumes: Vec::new(),
+            footprints: Vec::new(),
             agents: BTreeMap::new(),
             host_pressure: "unavailable",
             timestamp: 0,
@@ -2523,6 +2697,41 @@ mod tests {
 
         assert!(storage.remove_path(&root.join("trusted")).is_err());
         assert!(storage.remove_path(&root).is_err());
+    }
+
+    #[test]
+    fn scratch_kache_prunes_only_stale_idle_job_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        let process = Process::recording(directory.path(), Recording::default());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let namespace = storage.scratch_root.join("kache");
+        let stale = namespace.join("stale");
+        let leased = namespace.join("leased");
+        let open = namespace.join("open");
+        let fresh = namespace.join("fresh");
+        let retained = namespace.join("retained");
+        for path in [&stale, &leased, &open, &fresh, &retained] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("config.toml"), b"job config").unwrap();
+        }
+        let _lease = kithara_devtools::lease::hold(&leased).unwrap();
+        for path in [&stale, &leased, &open, &retained] {
+            age_tree(path, SystemTime::now() - 2 * HostStorage::DAY);
+        }
+        fs::write(retained.join(consts::IOS_BUILD_RETENTION_MARKER), b"").unwrap();
+
+        storage
+            .prune_scratch_kache_with(HostStorage::DAY, &|path, _| {
+                path.file_name().is_none_or(|name| name != "open")
+            })
+            .unwrap();
+
+        assert!(!stale.exists());
+        for path in [&leased, &open, &fresh, &retained] {
+            assert!(path.is_dir(), "{} must be kept", path.display());
+        }
+        assert!(storage.remove_path(&namespace).is_err());
     }
 
     #[test]
@@ -3056,6 +3265,51 @@ mod tests {
             taken.join("cargo/debug/artifact.bin").is_file(),
             "the pass evicted a slot main has taken"
         );
+    }
+
+    #[test]
+    fn soft_pressure_reclaims_idle_builds_but_keeps_live_and_retained_handoffs() {
+        for (with_idle, remaining) in [(false, 35), (true, 35), (true, 61)] {
+            let directory = tempfile::tempdir().unwrap();
+            let cfg = config(directory.path());
+            let slots = directory
+                .path()
+                .join("cache")
+                .join(consts::PREVIOUS_TARGET_SLOTS);
+            let idle = slots.join("idle-a");
+            let warm = slots.join("idle-b");
+            let active = slots.join("active");
+            let retained = slots.join("retained");
+            let mut builds = vec![&active, &retained];
+            if with_idle {
+                builds.extend([&idle, &warm]);
+            }
+            for build in builds {
+                fs::create_dir_all(build.join("debug")).unwrap();
+                fs::write(build.join("debug/artifact"), vec![0_u8; 8192]).unwrap();
+            }
+            let _active = kithara_devtools::lease::hold(&active).unwrap();
+            build_cache::retain_ios_build(&retained).unwrap();
+            let derived = build_cache::apple_derived_data_beside(&retained).unwrap();
+            fs::create_dir_all(&derived).unwrap();
+            fs::write(derived.join("suite.xctestrun"), b"retained Swift tests").unwrap();
+            let process = Process::recording(directory.path(), Recording::default());
+            let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+            storage.set_available_sequence([35, 35, 35, remaining]);
+
+            storage.cleanup().unwrap();
+
+            assert!(!idle.join("debug/artifact").exists());
+            if with_idle {
+                assert!(
+                    warm.join("debug/artifact").is_file(),
+                    "protected bytes must not be added to the 25-byte shortfall"
+                );
+            }
+            assert!(active.join("debug/artifact").is_file());
+            assert!(retained.join("debug/artifact").is_file());
+            assert!(derived.join("suite.xctestrun").is_file());
+        }
     }
 
     /// Warm builds are the last rung: a pass whose cheaper steps lift the volume
