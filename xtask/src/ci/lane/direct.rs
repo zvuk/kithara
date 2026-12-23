@@ -194,7 +194,15 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
             if let Some(kache) = &kache {
                 kache.verify_remote(process, &ctx.config.tools)?;
             }
-            declared::run(&args.lane, process, lane, &pins, &ctx.config.tools, args.kind, narrow)?;
+            declared::run(
+                &args.lane,
+                process,
+                lane,
+                &pins,
+                &ctx.config.tools,
+                args.kind,
+                narrow,
+            )?;
             if let Some(fingerprint) = layer.as_deref() {
                 declared::publish_target_layer(process, &ctx.config.tools, fingerprint)?;
             }

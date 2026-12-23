@@ -838,8 +838,7 @@ async fn prefetched_download_events_reach_the_queue_bus(#[by_ref] worker_owner: 
             match envelope.event {
                 DownloaderEvent::FirstByte { status: 200, .. } => first_byte = true,
                 DownloaderEvent::RequestCompleted {
-                    bytes_transferred,
-                    ..
+                    bytes_transferred, ..
                 } => completed_bytes = bytes_transferred,
                 _ => {}
             }
