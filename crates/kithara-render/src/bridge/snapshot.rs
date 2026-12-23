@@ -206,10 +206,12 @@ impl DeckSnapshot {
 #[fieldwork(opt_in, get_mut)]
 pub struct EqSnapshot {
     /// Bands of the layout that receives commands; at most `bands.len()`.
+    #[field(set(chain = false), vis = "pub(crate)")]
     active: usize,
     /// Every band the snapshot has room for, active or not.
     #[field(get_mut = bands_mut, vis = "pub(crate)")]
     bands: Vec<EqBandSnapshot>,
+    #[field(set(chain = false), vis = "pub(crate)")]
     layout: Option<LayoutRevision>,
 }
 
@@ -293,14 +295,6 @@ impl EqSnapshot {
             record.program = program;
             record.authority = authority;
         }
-    }
-
-    pub(crate) fn set_active(&mut self, active: usize) {
-        self.active = active;
-    }
-
-    pub(crate) fn set_layout(&mut self, layout: Option<LayoutRevision>) {
-        self.layout = layout;
     }
 }
 

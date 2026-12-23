@@ -33,12 +33,15 @@ use crate::{
 };
 
 /// Demuxer adapter over Symphonia's [`FormatReader`].
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 pub(crate) struct SymphoniaDemuxer {
     /// Native parameters retain PCM storage width, endianness and ADPCM dialect.
     #[cfg(any(feature = "symphonia", feature = "android"))]
     pub(crate) native_params: AudioCodecParameters,
     format_reader: Packets,
     format: FormatId,
+    #[field(set(chain = false), vis = "pub(crate)")]
     byte_len_handle: Option<Arc<AtomicU64>>,
     prepared: Option<PreparedPacket>,
     byte_map: Option<Arc<dyn kithara_stream::ByteMap>>,
@@ -379,10 +382,6 @@ impl SymphoniaDemuxer {
         } else {
             SeekMode::Accurate
         }
-    }
-
-    pub(crate) fn set_byte_len_handle(&mut self, handle: Option<Arc<AtomicU64>>) {
-        self.byte_len_handle = handle;
     }
 
     /// Set encoder trim got from container metadata.

@@ -114,6 +114,8 @@ impl PcmProducer {
 }
 
 /// Receiver of rendered PCM; every packet is returned to the owning lane.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 pub struct PcmReceiver {
     pub(super) forward: HeapCons<PcmPacket>,
     pub(super) reverse: HeapProd<PcmPacket>,
@@ -122,6 +124,10 @@ pub struct PcmReceiver {
     pub(super) ready: Option<Weak<ThreadGate>>,
     pub(super) wake: Wake,
     pub(super) spec: AudioSpec,
+    #[field(set(
+        chain = false,
+        doc = "Record the exact consumed source position supplied by the PCM owner."
+    ))]
     pub(super) position: Duration,
     pub(super) frontier: Duration,
 }
@@ -210,11 +216,6 @@ impl PcmReceiver {
     pub fn set_playing(&mut self, playing: bool) {
         self.playing.write(playing);
         self.wake.defer();
-    }
-
-    /// Record the exact consumed source position supplied by the PCM owner.
-    pub fn set_position(&mut self, position: Duration) {
-        self.position = position;
     }
 
     #[must_use]

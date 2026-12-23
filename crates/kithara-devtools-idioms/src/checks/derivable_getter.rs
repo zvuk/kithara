@@ -236,7 +236,20 @@ fn method_attr_is_reproducible(attr: &Attribute, kind: AccessorKind) -> bool {
             || (kind == AccessorKind::With && attr.path().is_ident("must_use")))
 }
 
-fn unreproducible_attr_reason(method: &ImplItemFn, kind: AccessorKind) -> Option<String> {
+fn unreproducible_method_reason(
+    method: &ImplItemFn,
+    kind: AccessorKind,
+    impl_block: &ItemImpl,
+    strukt: Option<&ItemStruct>,
+) -> Option<String> {
+    if matches!(kind, AccessorKind::Set | AccessorKind::With) {
+        if method.sig.constness.is_some() {
+            return Some("const accessor is outside this autofix".to_owned());
+        }
+        if strukt.is_some_and(|strukt| cfg_tokens(&strukt.attrs) != cfg_tokens(&impl_block.attrs)) {
+            return Some("#[cfg] on impl differs from struct".to_owned());
+        }
+    }
     let attr = method
         .attrs
         .iter()
@@ -382,7 +395,14 @@ fn analyze(
                 let Some(detected) = detect(method) else {
                     continue;
                 };
-                if let Some(reason) = unreproducible_attr_reason(method, detected.kind) {
+                let strukt = scope
+                    .structs
+                    .iter()
+                    .copied()
+                    .find(|item| item.ident == type_name);
+                if let Some(reason) =
+                    unreproducible_method_reason(method, detected.kind, impl_block, strukt)
+                {
                     findings.push(Finding {
                         skip: Some(reason),
                         field: detected.field,
@@ -565,9 +585,6 @@ fn const_accessor_reason(
     accessor: &RawAccessor<'_>,
 ) -> Option<&'static str> {
     accessor.method.sig.constness?;
-    if !matches!(accessor.kind, AccessorKind::Get | AccessorKind::GetMut) {
-        return Some("const accessor is outside this autofix");
-    }
     let field = struct_field(strukt?, &accessor.field)?;
     (!const_body_is_reproducible(accessor, &field.ty))
         .then_some("fieldwork cannot reproduce a const accessor for this return type")
@@ -1823,6 +1840,57 @@ mod tests {
         assert!(fixed.contains("#[field(get(const_fn))]"), "{fixed}");
         assert!(!fixed.contains("pub const fn value"), "{fixed}");
         assert!(fixed.contains("pub const fn with_value"), "{fixed}");
+        Ok(())
+    }
+
+    #[test]
+    fn const_setters_are_diagnostic_skips_without_lint() -> Result<()> {
+        for method in [
+            "pub const fn set_value(&mut self, value: u8) { self.value = value; }",
+            "pub const fn set_value(&mut self, value: u8) -> &mut Self { self.value = value; self }",
+            "pub const fn with_value(mut self, value: u8) -> Self { self.value = value; self }",
+        ] {
+            let source = format!("struct S {{\n    value: u8,\n}}\nimpl S {{\n    {method}\n}}\n");
+            let (fixed, outcome, findings) = fix(&source)?;
+
+            assert_eq!(fixed, source);
+            assert_eq!(outcome.writes, 0);
+            assert!(outcome.changes.is_empty());
+            assert_eq!(outcome.skipped, ["const accessor is outside this autofix"]);
+            assert_eq!(findings.len(), 1);
+            assert!(!findings[0].lint);
+            assert_eq!(count(&source), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cfg_mismatched_setter_is_a_diagnostic_skip_without_lint() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\n#[cfg(feature = \"enabled\")]\nimpl S {\n    pub fn set_value(&mut self, value: u8) { self.value = value; }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert_eq!(fixed, source);
+        assert_eq!(outcome.writes, 0);
+        assert!(outcome.changes.is_empty());
+        assert_eq!(outcome.skipped, ["#[cfg] on impl differs from struct"]);
+        assert_eq!(findings.len(), 1);
+        assert!(!findings[0].lint);
+        assert_eq!(count(source), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn cfg_matched_setter_converts_with_its_gate() -> Result<()> {
+        let source = "#[cfg(feature = \"enabled\")]\nstruct S {\n    value: u8,\n}\n#[cfg(feature = \"enabled\")]\nimpl S {\n    pub fn set_value(&mut self, value: u8) { self.value = value; }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert_eq!(outcome.changes, ["set_value"]);
+        assert!(outcome.skipped.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].lint);
+        assert!(fixed.contains("#[cfg(feature = \"enabled\")]"));
+        assert!(fixed.contains("#[field(set(chain = false))]"));
+        assert!(!fixed.contains("pub fn set_value"));
         Ok(())
     }
 

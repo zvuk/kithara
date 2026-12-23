@@ -42,6 +42,8 @@ fn sample_rate_from_asbd(rate: f64) -> Option<u32> {
 /// layer through `Frame::packet_desc`. CBR codecs ignore it; VBR
 /// codecs reinterpret the bytes back into
 /// [`AudioStreamPacketDescription`].
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 pub(crate) struct AppleAudioFileDemuxer {
     file: AppleAudioFile,
     metadata: crate::TrackMetadata,
@@ -50,6 +52,7 @@ pub(crate) struct AppleAudioFileDemuxer {
     /// Together with track duration, it estimates seek positions when native
     /// packet-to-byte translation is unavailable or unsafe to extend.
     byte_len: Option<Arc<AtomicU64>>,
+    #[field(set(chain = false), vis = "pub(crate)")]
     byte_map: Option<Arc<dyn ByteMap>>,
     /// `Some(packets_per_call)` for CBR (`LinearPCM`) - every`next_frame`
     /// issues one batched `audio_file_read_packet_data` for that many
@@ -375,10 +378,6 @@ impl AppleAudioFileDemuxer {
     pub(crate) fn set_byte_len_handle(&mut self, handle: Option<Arc<AtomicU64>>) {
         self.file.set_byte_len_handle(handle.clone());
         self.byte_len = handle;
-    }
-
-    pub(crate) fn set_byte_map(&mut self, byte_map: Option<Arc<dyn ByteMap>>) {
-        self.byte_map = byte_map;
     }
 
     /// Inject encoder priming/padding metadata probed by the factory

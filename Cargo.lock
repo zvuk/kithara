@@ -6318,7 +6318,6 @@ dependencies = [
  "kithara-app-library",
  "kithara-derive",
  "kithara-devtools-trace-format",
- "kithara-events",
  "kithara-integration-tests",
  "kithara-test-dylib",
  "kithara-test-fixtures",
@@ -6374,6 +6373,7 @@ name = "kithara-link"
 version = "0.0.1-alpha5"
 dependencies = [
  "delegate",
+ "fieldwork",
  "futures",
  "kithara-assets",
  "kithara-audio",

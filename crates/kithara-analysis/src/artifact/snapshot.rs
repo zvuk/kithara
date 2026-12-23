@@ -37,12 +37,14 @@ impl BeatEvidence {
 }
 
 /// The beat artifact of one snapshot.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 #[non_exhaustive]
 pub struct BeatSnapshot {
     artifact: BeatArtifact,
     unanalysed: Vec<Range<u64>>,
     observations: Option<PercussionObservations>,
+    #[field(set(chain = false), vis = "pub(crate)")]
     evidence: Option<BeatEvidence>,
     confidence: Option<f32>,
     state: BeatState,
@@ -82,10 +84,6 @@ impl BeatSnapshot {
     #[must_use]
     pub const fn observations(&self) -> Option<&PercussionObservations> {
         self.observations.as_ref()
-    }
-
-    pub(crate) fn set_evidence(&mut self, evidence: Option<BeatEvidence>) {
-        self.evidence = evidence;
     }
 
     #[must_use]
