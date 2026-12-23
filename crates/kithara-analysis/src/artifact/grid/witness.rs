@@ -371,7 +371,6 @@ fn upper_quartile_by<T>(
     const NUM: usize = 3;
     const DEN: usize = 4;
     let index = (values.len().saturating_mul(NUM) / DEN).min(values.len().saturating_sub(1));
-    // Equal weights must keep a bounded comparison count in size-optimized builds.
     values.sort_unstable_by(compare);
     values.get(index)
 }
