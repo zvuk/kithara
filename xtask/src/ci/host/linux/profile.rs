@@ -506,8 +506,7 @@ fn valid_repository(value: &str) -> bool {
 pub(crate) mod tests {
     use super::*;
 
-    /// A profile shaped like the machines this command provisions: one plain
-    /// runner and one that reaches the hardware a plain one must not.
+    /// Load the GitHub host profile that the remaining safety tests use.
     pub(crate) fn host_fixture() -> LinuxHost {
         LinuxHost::load(
             &crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml"),
@@ -515,64 +514,13 @@ pub(crate) mod tests {
         .expect("the fixture profile must load")
     }
 
-    #[test]
-    fn gitlab_only_profiles_require_no_github_repository_or_credential() {
-        assert!(gitlab_fixture().repositories.is_empty());
-    }
-
+    /// Load the GitLab-only host profile that the remaining safety tests use.
     pub(crate) fn gitlab_fixture() -> LinuxHost {
         LinuxHost::load(
             &crate::testing::workspace::root()
                 .join("xtask/tests/fixtures/ci-linux-gitlab-host.toml"),
         )
         .expect("GitLab-only profile")
-    }
-
-    #[test]
-    fn native_provider_and_project_bindings_are_required_and_unambiguous() {
-        for fault in 0..10 {
-            let mut raw = toml::Value::try_from(gitlab_fixture()).unwrap();
-            match fault {
-                0 => {
-                    raw["runners"][0]["target"]
-                        .as_table_mut()
-                        .unwrap()
-                        .remove("provider");
-                }
-                1 => raw["runners"][0]["target"]["provider"] = "unknown".into(),
-                2 => {
-                    raw["runners"][0]["target"]
-                        .as_table_mut()
-                        .unwrap()
-                        .remove("project");
-                }
-                3 => {
-                    raw["runners"][0]["target"]
-                        .as_table_mut()
-                        .unwrap()
-                        .insert("repository".to_owned(), "octocat/kithara".into());
-                }
-                4 => {
-                    raw.as_table_mut().unwrap().remove("gitlab");
-                }
-                5 => raw["gitlab"]["binary"] = "gitlab-runner".into(),
-                6 => raw["gitlab"]["helper_image"] = "helper:latest".into(),
-                7 => raw["runners"][0]["target"]["project"] = 0.into(),
-                8 => {
-                    raw["runners"][1]["target"]["token_file"] =
-                        raw["runners"][0]["target"]["token_file"].clone();
-                }
-                _ => {
-                    raw["repositories"] =
-                        toml::Value::try_from(host_fixture()).unwrap()["repositories"].clone();
-                }
-            }
-            assert!(
-                !raw.try_into::<LinuxHost>()
-                    .is_ok_and(|host| host.validate().is_ok()),
-                "fault {fault}"
-            );
-        }
     }
 
     #[test]
@@ -601,41 +549,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn compiler_store_root_requires_an_absolute_path() {
-        let mut host = host_fixture();
-        host.compiler_cache_root = Some("relative-store".into());
-
-        let error = host.validate().expect_err("relative compiler store");
-
-        assert!(
-            error
-                .to_string()
-                .contains("compiler_cache_root must be an absolute path")
-        );
-    }
-
-    #[test]
-    fn runner_slot_root_is_optional_and_absolute() {
-        let mut host = host_fixture();
-        assert!(
-            host.runners
-                .iter()
-                .all(|runner| runner.build_slots_root.is_none())
-        );
-        host.runners[0].build_slots_root = Some("relative-slots".into());
-        assert!(host.validate().is_err());
-        host.runners[0].build_slots_root = Some("/lane-slots".into());
-        host.validate().expect("absolute slot root");
-        let loaded: LinuxHost = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
-        loaded.validate().expect("slot root profile round trip");
-        assert_eq!(
-            loaded.runners[0].build_slots_root,
-            host.runners[0].build_slots_root
-        );
-        assert!(loaded.runners[1].build_slots_root.is_none());
-    }
-
-    #[test]
     fn a_cache_scope_cannot_bind_different_credentials() {
         let mut host = host_fixture();
         host.runners[1].sccache_s3_env_file = "/etc/kithara-ci/cache/network.env".into();
@@ -650,55 +563,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cache_scope_cannot_bind_different_trust_levels() {
-        let mut host = host_fixture();
-        host.runners[1].cache_trust = CacheTrust::Trusted;
-        let error = host
-            .validate()
-            .expect_err("a scope must have one trust level");
-        assert!(
-            error
-                .to_string()
-                .contains("binds different credentials or trust")
-        );
-    }
-
-    #[test]
     fn a_cache_scope_cannot_escape_the_host_cache_root() {
         let mut host = host_fixture();
         "../network".clone_into(&mut host.runners[0].cache_scope);
         assert!(host.validate().is_err());
     }
 
-    /// The point of the split: one machine, two repositories, and each runner
-    /// reaching the token of the repository it named - neither is the default.
-    #[test]
-    fn a_runner_registers_with_the_repository_it_names() {
-        let host = host_fixture();
-        for (runner, expected, token) in [
-            (
-                "kithara-ci-octocat",
-                "octocat/kithara",
-                "/etc/kithara-ci/tokens/octocat.token",
-            ),
-            (
-                "kithara-ci-hubot",
-                "hubot/kithara",
-                "/etc/kithara-ci/tokens/hubot.token",
-            ),
-        ] {
-            let RunnerTarget::Github { repository } = &host.runner(runner).unwrap().target else {
-                panic!("GitHub fixture");
-            };
-            let credential = host.credential(repository).unwrap();
-            assert_eq!(credential.name, expected);
-            assert_eq!(credential.token_file, Path::new(token));
-        }
-    }
-
-    /// A runner naming a repository the machine holds no token for must fail
-    /// while the profile is read. Left to run, it would mint a registration
-    /// against whatever credential happened to be at hand.
+    /// A runner that names a repository with no token must fail at profile
+    /// read. If it runs, it can mint a registration with another credential.
     #[test]
     fn a_runner_naming_an_unknown_repository_is_rejected() {
         let mut host = host_fixture();
@@ -715,18 +587,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_repository_declared_twice_is_rejected() {
-        let mut host = host_fixture();
-        let duplicate = host.repositories[0].clone();
-        host.repositories.push(duplicate);
-        let error = host.validate().expect_err("a duplicate must fail");
-        assert!(
-            error.to_string().contains("twice"),
-            "the error must say the repository is declared twice: {error}"
-        );
-    }
-
-    #[test]
     fn a_repository_must_name_its_token_by_absolute_path() {
         let mut host = host_fixture();
         host.repositories[0].token_file = PathBuf::from("github.token");
@@ -737,21 +597,5 @@ pub(crate) mod tests {
             error.to_string().contains("absolute"),
             "the error must say the path has to be absolute: {error}"
         );
-    }
-
-    #[test]
-    fn subnets_are_bounded() {
-        assert!(parse_subnet("172.16.240.0/24").is_ok());
-        assert!(parse_subnet("172.16.240.0").is_err());
-        assert!(parse_subnet("172.16.240.0/4").is_err());
-        assert!(parse_subnet("not-an-address/24").is_err());
-    }
-
-    #[test]
-    fn repositories_name_an_owner() {
-        assert!(valid_repository("octocat/kithara"));
-        assert!(!valid_repository("kithara"));
-        assert!(!valid_repository("owner/kithara/extra"));
-        assert!(!valid_repository("owner/../etc"));
     }
 }

@@ -782,63 +782,9 @@ fn verify_media(path: &Path, expected: &str, source: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ci::process::Recording;
 
-    /// Rebuilds reuse the guest and disk names, so old state is deleted first:
-    /// domain, firmware variables, TPM state, OS disk, and console log.
-    /// Host installation media stays to avoid another download.
-    #[test]
-    fn rebuilding_a_guest_takes_what_was_its_own_and_keeps_the_media() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut host = super::super::profile::tests::host_fixture();
-        host.cache_root = directory.path().to_path_buf();
-        let guest = host.windows.clone().unwrap();
-        let disk = directory.path().join("kithara-ci-windows.qcow2");
-        let media = directory.path().join("iso/windows-eval.iso");
-        fs::create_dir_all(media.parent().unwrap()).unwrap();
-        for file in [&disk, &media, &console_log(&host)] {
-            fs::write(file, "").unwrap();
-        }
-        let listing = format!(
-            " Type   Device   Target   Source\n\
-             ------------------------------------------------\n \
-             file   disk     sda      {}\n \
-             file   cdrom    sdb      {}\n \
-             file   cdrom    sdc      -\n",
-            disk.display(),
-            media.display(),
-        );
-        let process = Process::recording(
-            directory.path(),
-            Recording::default()
-                .with_reply(&["virsh", "list"], &format!("other\n{}\n", guest.name))
-                .with_reply(&["virsh", "domblklist"], &listing),
-        );
-
-        remove(&process, &host, &guest).unwrap();
-
-        assert!(!disk.exists(), "the old system disk is left behind");
-        assert!(
-            !console_log(&host).exists(),
-            "the old console is left behind"
-        );
-        assert!(media.exists(), "the installation media is gone");
-        let steps = process.recorded().unwrap();
-        assert!(
-            steps.steps().iter().any(|step| {
-                step.program == "virsh"
-                    && ["undefine", &guest.name, "--nvram", "--tpm"]
-                        .iter()
-                        .all(|part| step.args.iter().any(|arg| arg == part))
-            }),
-            "{:?}",
-            steps.steps()
-        );
-    }
-
-    /// A drive's source is the last column, and a path can hold spaces.
-    /// Read only up to the first one, it names some other file, and that is
-    /// the file a rebuild would delete.
+    /// A drive source is the last column. A path can hold spaces.
+    /// If the parser stops at the first space, rebuild deletes another file.
     #[test]
     fn a_drive_is_known_by_its_whole_path() {
         let listing = " Type   Device   Target   Source\n\
@@ -853,30 +799,6 @@ mod tests {
         assert_eq!(
             sources,
             [PathBuf::from("/srv/kithara ci/kithara-ci-windows.qcow2")]
-        );
-    }
-
-    #[test]
-    fn a_host_without_the_guest_has_nothing_to_remove() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut host = super::super::profile::tests::host_fixture();
-        host.cache_root = directory.path().to_path_buf();
-        let guest = host.windows.clone().unwrap();
-        let process = Process::recording(
-            directory.path(),
-            Recording::default().with_reply(&["virsh", "list"], "other\n"),
-        );
-
-        remove(&process, &host, &guest).unwrap();
-
-        let steps = process.recorded().unwrap();
-        assert!(
-            steps
-                .steps()
-                .iter()
-                .all(|step| !step.args.iter().any(|arg| arg == "undefine")),
-            "{:?}",
-            steps.steps()
         );
     }
 }

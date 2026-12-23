@@ -6,6 +6,4 @@ mod state;
 
 pub(super) use layout::reject_symlinks_under;
 pub(in crate::ci) use owner::hold_for_job;
-#[cfg(test)]
-pub(super) use owner::tree_is_idle_with;
 pub(super) use owner::{prune, tree_is_idle};

@@ -12,6 +12,9 @@ Keep infrastructure in this checkout. Review the runner change and its consumer 
 | Host, bootstrap, self-cache | Locking, path containment, ownership, failure cleanup, version parsing | Mounts, binaries, quotas, services |
 | Cache, image, transport | Integrity, restore isolation, eviction and retry behavior | Connectivity, hit rate, capacity |
 
+Check host settings on a test worker. Do not copy service commands into tests.
+Do not simulate a service manager or a runner API in the PR gate.
+
 Change each setting in its source file. If the code has a defect, add a test that shows the defect.
 Do not add a Rust assertion that searches installed scripts for command text.
 Keep a policy test until the replacement rejects the same unsafe input.

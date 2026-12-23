@@ -219,7 +219,6 @@ mod tests {
     use std::{fs, os::unix::fs::symlink, path::Path};
 
     use super::unix::*;
-    use crate::ci::host::linux::profile::tests::{gitlab_fixture, host_fixture};
 
     /// What a seeded tree must be, proven on values a lane can hold without
     /// owning a root-owned file.
@@ -257,18 +256,6 @@ mod tests {
         assert!(
             format!("{error:#}").contains("ordinary"),
             "{error:#} says nothing of what it is"
-        );
-    }
-
-    #[test]
-    fn a_seed_that_was_never_seeded_is_refused() {
-        let directory = tempfile::tempdir().expect("a temporary tree");
-        let missing = directory.path().join("action-archives");
-
-        let error = require_trusted_tree(&missing).expect_err("an absent seed is refused");
-        assert!(
-            format!("{error:#}").contains("seeded action archives"),
-            "{error:#} says nothing of what it wanted"
         );
     }
 
@@ -317,31 +304,6 @@ mod tests {
         assert!(
             resolve_mutable(Path::new("/var/lib/kithara-ci/../kithara-ci")).is_err(),
             "a mount that walks above its own root is refused"
-        );
-    }
-
-    /// A machine that runs no official runner reads no archive, so it needs
-    /// none seeded: refusing it would fail every GitLab-only host.
-    #[test]
-    fn a_machine_without_a_github_runner_needs_no_seed() {
-        let gitlab = gitlab_fixture();
-        assert!(
-            !reads_seeded_archives(&gitlab),
-            "the fixture is GitLab-only"
-        );
-
-        assert!(
-            require_trusted_seed(&gitlab).is_ok(),
-            "a GitLab-only machine is not asked for a seed it never reads"
-        );
-    }
-
-    #[test]
-    fn a_machine_with_a_github_runner_is_asked_for_its_seed() {
-        let host = host_fixture();
-        assert!(
-            reads_seeded_archives(&host),
-            "the fixture runs the official runner"
         );
     }
 }

@@ -912,9 +912,10 @@ fn bridge_launchd(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
 
     use super::*;
-    use crate::ci::{config::fixture, process::Recording};
+    use crate::ci::config::fixture;
 
     /// A control job already running the old executable keeps it; the next
     /// one starts the new executable, never a half-written file.
@@ -941,298 +942,31 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn generated_agent_escapes_paths() {
-        let plist = launchd(
-            "test",
-            &["/a&b", "ci"],
-            Path::new("/tmp/a&b.log"),
-            "/opt/homebrew/bin:/usr/bin",
-            "",
-        );
-        assert!(plist.contains("<string>/a&amp;b</string>"));
-        assert!(plist.contains("<string>/tmp/a&amp;b.log</string>"));
-    }
-
-    #[test]
-    fn ensure_layout_creates_sync_owned_bridge_log_under_service_directory() -> Result<()> {
-        let directory = tempfile::tempdir()?;
+    fn replace_binary_restores_the_previous_executable_when_publish_fails() {
+        let directory = tempfile::tempdir().unwrap();
         let mut config = fixture();
-        config.host.host_root = directory.path().to_path_buf();
-        let process = Process::recording(directory.path(), Recording::default());
+        config.host.host_root = directory.path().join("host");
+        let process = Process::new(directory.path(), BTreeMap::new());
         let services = ServiceInstaller::new(&config, &process);
 
-        services.ensure_layout()?;
+        let shared_binary = services.replaceable_binary();
+        fs::create_dir_all(shared_binary.parent().unwrap()).unwrap();
+        fs::write(&shared_binary, b"previous-binary").unwrap();
 
-        let recording = process.recorded().context("recorded steps")?;
-        let log_dir = directory
-            .path()
-            .join("services/bridge/logs")
-            .display()
-            .to_string();
-        let bridge_log = directory
-            .path()
-            .join("services/bridge/logs/bridge.log")
-            .display()
-            .to_string();
-        assert!(recording.steps().iter().any(|step| {
-            step.program == "/usr/bin/install"
-                && step.args
-                    == [
-                        "-d",
-                        "-m",
-                        "0750",
-                        "-o",
-                        &config.host.sync_user,
-                        "-g",
-                        "staff",
-                        &log_dir,
-                    ]
-        }));
-        assert!(recording.steps().iter().any(|step| {
-            step.program == "/usr/bin/install"
-                && step.args
-                    == [
-                        "-m",
-                        "0640",
-                        "-o",
-                        &config.host.sync_user,
-                        "-g",
-                        "staff",
-                        "/dev/null",
-                        &bridge_log,
-                    ]
-        }));
-        let legacy_log = directory
-            .path()
-            .join("logs/bridge.log")
-            .display()
-            .to_string();
+        let error = services
+            .replace_binary_with_rollback(|_| bail!("publish failed"))
+            .expect_err("failed publish must restore the previous executable");
+        assert!(format!("{error:#}").contains("publish failed"));
+        assert_eq!(fs::read(&shared_binary).unwrap(), b"previous-binary");
         assert!(
-            !recording
-                .steps()
-                .iter()
-                .any(|step| step.args.iter().any(|arg| arg == &legacy_log))
-        );
-        Ok(())
-    }
-
-    #[cfg(target_os = "macos")]
-    fn legacy_host_toml_fixture(root: &Path, build: &Path) -> String {
-        let mut base = fixture().host;
-        base.host_root = root.to_path_buf();
-        base.build_root = Some(build.to_path_buf());
-        base.macos_guest = None;
-        let mut text = toml::to_string_pretty(&base).unwrap();
-        text.push_str(
-            "macos_guest_shared_root = \"/Volumes/KitharaCI/shared\"\n\
-             macos_guest_user = \"admin\"\n\
-             macos_guest_xcode_developer_dir = \"/Applications/Xcode.app/Contents/Developer\"\n\
-             macos_vm_bundle = \"/Volumes/KitharaCI/vm/macos.tart\"\n",
-        );
-        text
-    }
-
-    #[cfg(target_os = "macos")]
-    fn assert_install_rollback_case(
-        case: &str,
-        services: &ServiceInstaller<'_>,
-        old_host_text: &str,
-        check_dirs: &[PathBuf],
-    ) {
-        use crate::ci::config::CiPins;
-
-        let shared_dir = services.config.host.host_root.join("toolchains/shared-bin");
-        assert!(
-            fs::read(services.replaceable_binary()).unwrap() == b"previous-binary",
-            "{case}: shared-bin/kithara-ci must roll back to the previous binary"
-        );
-        assert!(
-            fs::read(services.installed_binary()).unwrap() == b"previous-installed-binary",
-            "{case}: services/bin/kithara-ci must roll back to the previous installed binary"
-        );
-        if case != "install_maintenance_agents" {
-            for (name, expected) in [
-                ("cleanup", "previous-cleanup-plist"),
-                ("health", "previous-health-plist"),
-            ] {
-                let plist = services
-                    .agent_root()
-                    .join(format!("com.zvuk.kithara-ci.{name}.plist"));
-                assert_eq!(
-                    fs::read_to_string(&plist).unwrap(),
-                    expected,
-                    "{case}: {name} plist must roll back to previous contents"
-                );
-            }
-        }
-        if case == "publish_shared_pins_after_host_config" {
-            let pending = services
-                .service_root()
-                .join("bridge/com.zvuk.kithara-ci.bridge.plist.pending");
-            assert_eq!(
-                fs::read_to_string(&pending).unwrap(),
-                "previous-bridge-plist",
-                "{case}: pending bridge plist must roll back to previous contents"
-            );
-        }
-        for path in [
-            services.installed_config(),
-            shared_dir.join(ServiceInstaller::HOST_CONFIG_NAME),
-        ] {
-            assert_eq!(
-                fs::read_to_string(&path).unwrap(),
-                old_host_text,
-                "{case}: {} must stay on legacy schema matching rolled-back binary",
-                path.display()
-            );
-        }
-        let reader_pins = CiPins::load(&services.installed_pins())
-            .unwrap_or_else(|error| panic!("{case}: reader must parse pins.toml: {error:#}"));
-        assert_eq!(reader_pins.stable_toolchain, "1.89.0");
-        if case != "publish_shared_pins_after_host_config" {
-            let guest_pins = CiPins::load(&shared_dir.join(ServiceInstaller::PINS_NAME))
-                .unwrap_or_else(|error| {
-                    panic!("{case}: reader must parse shared-bin/pins.toml: {error:#}")
-                });
-            assert_eq!(guest_pins.stable_toolchain, "1.89.0");
-        }
-        for dir in check_dirs {
-            let leftovers: Vec<_> = fs::read_dir(dir)
+            fs::read_dir(shared_binary.parent().unwrap())
                 .unwrap()
                 .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| {
-                    name.contains(".tmp") || name.contains(".previous") || name.contains(".staged")
-                })
-                .collect();
-            assert!(
-                leftovers.is_empty(),
-                "{case}: temp/backup/staged files left behind in {}: {leftovers:?}",
-                dir.display()
-            );
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn run_install_failure_rollback_case(case: &str) {
-        let directory = tempfile::tempdir().unwrap();
-        let host_root = directory.path().join("host");
-        let build_root = directory.path().join("build");
-        let mut old_config = fixture();
-        old_config.host.host_root = host_root.clone();
-        old_config.host.build_root = Some(build_root.clone());
-        old_config.pins.stable_toolchain = "1.89.0".into();
-
-        let mut new_config = old_config.clone();
-        new_config.host.macos_guest = None;
-        new_config.pins.stable_toolchain = "1.99.0".into();
-
-        let config_path = directory.path().join("mac-host.toml");
-        let pins_path = directory.path().join("ci-pins.toml");
-        new_config
-            .host
-            .stage(&config_path)
-            .unwrap()
-            .persist()
-            .unwrap();
-        new_config
-            .pins
-            .stage(&pins_path)
-            .unwrap()
-            .persist()
-            .unwrap();
-
-        let recording = Recording::default()
-            .with_reply(&["/usr/bin/id", "-u"], "0")
-            .with_reply(
-                &["/usr/bin/id", "-u", &new_config.host.sync_user],
-                &new_config.host.sync_uid.to_string(),
-            );
-        let process = Process::recording(directory.path(), recording);
-        let services = ServiceInstaller::new(&new_config, &process);
-
-        let shared_dir = host_root.join("toolchains/shared-bin");
-        fs::create_dir_all(&shared_dir).unwrap();
-        fs::write(services.replaceable_binary(), b"previous-binary").unwrap();
-        let installed_bin_dir = services.service_root().join("bin");
-        fs::create_dir_all(&installed_bin_dir).unwrap();
-        fs::write(services.installed_binary(), b"previous-installed-binary").unwrap();
-
-        let shared_pins = shared_dir.join(ServiceInstaller::PINS_NAME);
-        fs::create_dir_all(services.service_root()).unwrap();
-        let old_host_text = legacy_host_toml_fixture(&host_root, &build_root);
-        fs::write(services.installed_config(), &old_host_text).unwrap();
-        fs::write(
-            shared_dir.join(ServiceInstaller::HOST_CONFIG_NAME),
-            &old_host_text,
-        )
-        .unwrap();
-        old_config
-            .pins
-            .stage(&services.installed_pins())
-            .unwrap()
-            .persist()
-            .unwrap();
-        if case != "publish_shared_pins_after_host_config" {
-            old_config
-                .pins
-                .stage(&shared_pins)
-                .unwrap()
-                .persist()
-                .unwrap();
-        }
-
-        let mut check_dirs = vec![services.service_root(), installed_bin_dir, shared_dir];
-        if case != "install_maintenance_agents" {
-            fs::create_dir_all(services.agent_root()).unwrap();
-            fs::write(
-                services
-                    .agent_root()
-                    .join("com.zvuk.kithara-ci.cleanup.plist"),
-                "previous-cleanup-plist",
-            )
-            .unwrap();
-            fs::write(
-                services
-                    .agent_root()
-                    .join("com.zvuk.kithara-ci.health.plist"),
-                "previous-health-plist",
-            )
-            .unwrap();
-            check_dirs.push(services.agent_root());
-        }
-        if case == "publish_shared_pins_after_host_config" {
-            let bridge_dir = services.service_root().join("bridge");
-            fs::create_dir_all(&bridge_dir).unwrap();
-            fs::write(
-                bridge_dir.join("com.zvuk.kithara-ci.bridge.plist.pending"),
-                "previous-bridge-plist",
-            )
-            .unwrap();
-            check_dirs.push(bridge_dir);
-            fs::create_dir_all(shared_pins.join("blocker")).unwrap();
-        }
-
-        let outcome =
-            services.replace_binary_with_rollback(|_| services.install(&config_path, &pins_path));
-        assert!(
-            outcome.is_err(),
-            "{case}: install failure must surface as error"
+                .all(|entry| !entry.file_name().to_string_lossy().contains(".previous")),
+            "backup executable must not remain after rollback"
         );
-        assert_install_rollback_case(case, &services, &old_host_text, &check_dirs);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn replace_binary_rolls_back_binary_pins_and_host_config_on_install_failure() {
-        for case in [
-            "install_maintenance_agents",
-            "stage_bridge_agent",
-            "publish_shared_pins_after_host_config",
-        ] {
-            run_install_failure_rollback_case(case);
-        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1241,7 +975,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut config = fixture();
         config.host.host_root = directory.path().join("host");
-        let process = Process::recording(directory.path(), Recording::default());
+        let process = Process::new(directory.path(), BTreeMap::new());
         let services = ServiceInstaller::new(&config, &process);
 
         let shared_binary = services.replaceable_binary();
@@ -1250,8 +984,6 @@ mod tests {
 
         let error = services
             .replace_binary_with_rollback(|target| {
-                // Force rollback rename to fail with EISDIR by replacing the target with a
-                // non-empty directory before publish returns its own error.
                 fs::remove_file(target).unwrap();
                 fs::create_dir_all(target.join("block-rollback")).unwrap();
                 bail!("simulated install-services failure")

@@ -224,33 +224,3 @@ fn give_to_the_job(process: &Process, volume: &str, image: &str) -> Result<()> {
         "give a cache volume to the job user",
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ci::{
-        config::fixture,
-        host::linux::{container, profile::tests::host_fixture},
-    };
-
-    /// The archives an operator seeds are not a job's to own: bootstrap must
-    /// neither create the directory nor hand it to the job user.
-    #[test]
-    fn bootstrap_hands_no_seeded_action_archives_to_the_job() {
-        let host = host_fixture();
-        let mounts = job_mounts(&host, &fixture().pins).expect("the pins carry tags");
-
-        assert!(
-            container::Container::mounts(&host, host.runner("kithara-ci-octocat").expect("runner"))
-                .iter()
-                .any(|mount| mount.source == consts::ACTION_ARCHIVE_ROOT),
-            "the runner mounts the archives"
-        );
-        assert!(
-            mounts
-                .iter()
-                .all(|(volume, _)| volume != consts::ACTION_ARCHIVE_ROOT),
-            "{mounts:?}"
-        );
-    }
-}

@@ -459,13 +459,6 @@ pub(crate) const PROJECT_IMAGE_REPOSITORIES: &[&str] = &[
     "kithara-ci-android-runner",
 ];
 
-#[cfg(test)]
-pub(crate) const LISTED: &str = "kithara-ci:linux-20260729\n\
-                      kithara-ci:linux-20260806d\n\
-                      kithara-ci-android:linux-20260806c\n\
-                      kithara-ci-android-runner:linux-20260806c\n\
-                      kithara-ci-runner:linux-20260806d\n";
-
 /// Where the generated project is written when no path is given.
 pub(crate) const FILE: &str = "/etc/kithara-ci/docker-compose.yml";
 

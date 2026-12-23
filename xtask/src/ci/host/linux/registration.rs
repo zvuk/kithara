@@ -448,19 +448,11 @@ pub(super) fn write_secret(path: &Path, contents: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, path::Path};
+    use std::path::Path;
 
-    use super::{
-        Registration, ServiceState, is_prunable, is_same_run, restart_unregistered_from,
-        runtime_environment,
-    };
-    use crate::ci::{
-        environment::CacheTrust,
-        host::linux::profile::tests::{gitlab_fixture, host_fixture},
-        process::{Process, Recording},
-    };
+    use super::runtime_environment;
+    use crate::ci::{environment::CacheTrust, host::linux::profile::tests::host_fixture};
 
-    /// The shape every Linux host file had: written before the prefix existed.
     fn host_store(directory: &Path) -> std::path::PathBuf {
         let path = directory.join("cache.env");
         std::fs::write(
@@ -495,148 +487,5 @@ mod tests {
         );
         assert!(review.contains("KITHARA_CACHE_TRUST=review\n"), "{review}");
         assert!(!review.contains("KITHARA_CACHE_TRUST=trusted"), "{review}");
-    }
-
-    fn registration(name: &str, status: &str, busy: bool) -> Registration {
-        Registration {
-            id: 1,
-            name: name.to_owned(),
-            status: status.to_owned(),
-            busy,
-        }
-    }
-
-    fn runner(status: &str, busy: bool) -> Registration {
-        registration("gerasim13-04-2111338", status, busy)
-    }
-
-    #[test]
-    fn a_busy_offline_runner_does_not_block_a_new_jit_registration() {
-        assert!(!is_prunable(&runner("offline", true), "gerasim13-04"));
-        assert!(is_prunable(&runner("offline", false), "gerasim13-04"));
-        assert!(!is_prunable(&runner("online", false), "gerasim13-04"));
-    }
-
-    #[test]
-    fn pruning_spares_registrations_of_runners_whose_names_extend_this_one() {
-        assert!(!is_prunable(
-            &registration("gerasim13-14-3097278", "offline", false),
-            "gerasim13-1"
-        ));
-        assert!(!is_prunable(
-            &registration("gerasim13-01-extra-7", "offline", false),
-            "gerasim13-01"
-        ));
-    }
-
-    fn systemd(reply: &str) -> Process {
-        Process::recording(
-            Path::new("/"),
-            Recording::default().with_reply(&["systemctl", "show"], reply),
-        )
-    }
-
-    fn running(invocation: &str) -> String {
-        format!("ActiveState=active\nResult=success\nInvocationID={invocation}\n")
-    }
-
-    fn systemctl(process: Process, verb: &str) -> Vec<String> {
-        process
-            .recorded()
-            .expect("a recording")
-            .steps()
-            .iter()
-            .filter(|step| step.program == "systemctl" && step.args[0] == verb)
-            .map(|step| step.args[step.args.len() - 1].clone())
-            .collect()
-    }
-
-    #[test]
-    fn a_running_runner_without_its_own_registration_is_restarted() {
-        let host = host_fixture();
-        let process = systemd(&running("4f2a"));
-
-        restart_unregistered_from(&process, &host, |repository| {
-            Ok(match repository {
-                "octocat/kithara" => vec![
-                    registration("kithara-ci-octocat-gpu-2579969", "online", true),
-                    registration("kithara-ci-octocat-android-2579948", "online", false),
-                ],
-                _ => vec![registration("kithara-ci-hubot-2643236", "online", false)],
-            })
-        })
-        .expect("every repository listed");
-
-        assert_eq!(systemctl(process, "restart"), [host.runners[0].service()]);
-    }
-
-    #[test]
-    fn a_service_without_a_named_active_run_is_not_listed_or_restarted() {
-        let host = host_fixture();
-        for reply in [
-            "ActiveState=activating\nResult=success\nInvocationID=4f2a\n",
-            "ActiveState=active\nResult=success\nInvocationID=\n",
-            "ActiveState=inactive\nResult=success\n",
-        ] {
-            let process = systemd(reply);
-            let listed = Cell::new(0);
-
-            restart_unregistered_from(&process, &host, |_| {
-                listed.set(listed.get() + 1);
-                Ok(Vec::new())
-            })
-            .expect("nothing to reconcile");
-
-            assert_eq!(listed.get(), 0, "{reply:?}");
-            assert!(systemctl(process, "restart").is_empty(), "{reply:?}");
-        }
-    }
-
-    #[test]
-    fn only_the_run_that_was_read_before_the_listing_is_restarted() {
-        let state = |active: &str, invocation: &str| ServiceState {
-            active: active.to_owned(),
-            invocation: invocation.to_owned(),
-            result: "success".to_owned(),
-        };
-
-        assert!(is_same_run("4f2a", &state("active", "4f2a")));
-        assert!(!is_same_run("4f2a", &state("active", "9c1e")));
-        assert!(!is_same_run("4f2a", &state("deactivating", "4f2a")));
-        assert!(!is_same_run("4f2a", &state("inactive", "")));
-    }
-
-    #[test]
-    fn a_repository_that_cannot_be_listed_leaves_the_others_reconciled() {
-        let host = host_fixture();
-        let process = systemd(&running("4f2a"));
-
-        let error = restart_unregistered_from(&process, &host, |repository| {
-            if repository == "octocat/kithara" {
-                anyhow::bail!("GitHub refused to list runners: 502 Bad Gateway");
-            }
-            Ok(Vec::new())
-        })
-        .expect_err("one repository failed");
-
-        assert!(error.to_string().contains("octocat/kithara"), "{error}");
-        let hubot = host
-            .runners
-            .iter()
-            .find(|runner| runner.name == "kithara-ci-hubot")
-            .expect("the hubot runner");
-        assert_eq!(systemctl(process, "restart"), [hubot.service()]);
-    }
-
-    #[test]
-    fn gitlab_workers_are_not_reconciled_against_github() {
-        let process = systemd(&running("4f2a"));
-
-        restart_unregistered_from(&process, &gitlab_fixture(), |_| {
-            panic!("GitLab workers hold no GitHub registration")
-        })
-        .expect("no GitHub runners");
-
-        assert!(systemctl(process, "show").is_empty());
     }
 }
