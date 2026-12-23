@@ -74,3 +74,19 @@ fn wall_budgets_follow_the_process_environment() {
         );
     }
 }
+
+#[test]
+fn hard_timeout_report_returns_while_stderr_is_locked() {
+    let stderr = std::io::stderr();
+    let locked = stderr.lock();
+    let (returned, result) = std::sync::mpsc::channel();
+    let caller = std::thread::spawn(move || {
+        let note =
+            kithara_test_utils::hang::record_test_hang("hard-timeout", "locked stderr regression");
+        returned.send(note).expect("report hard-timeout handoff");
+    });
+    let outcome = result.recv_timeout(Duration::from_secs(1));
+    drop(locked);
+    caller.join().expect("hard-timeout caller");
+    assert_eq!(outcome, Ok(None), "stderr blocked the abort path");
+}

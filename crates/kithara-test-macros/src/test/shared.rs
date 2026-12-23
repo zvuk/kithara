@@ -332,11 +332,16 @@ fn sync_body_function(ret_type: &ReturnType) -> TokenStream2 {
 pub(crate) fn make_timeout_diagnostic(fn_name: &str, budget: &Ident, kind: &str) -> TokenStream2 {
     quote! {
         {
-            let __timeout_diagnostic = format!(
+            let mut __timeout_diagnostic = format!(
                 "test `{}` timed out after {:?}",
                 #fn_name, #budget,
             );
-            ::kithara_test_utils::hang::record_test_hang(#kind, &__timeout_diagnostic);
+            if let Some(__note) =
+                ::kithara_test_utils::hang::record_test_hang(#kind, &__timeout_diagnostic)
+            {
+                __timeout_diagnostic.push_str("; ");
+                __timeout_diagnostic.push_str(__note);
+            }
             panic!("{}", __timeout_diagnostic)
         }
     }
@@ -491,11 +496,8 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
                         "test `{}` exceeded {:?} ({})",
                         __fn, __wall_dur, __operation,
                     );
-                    eprintln!(
-                        "\n\x1b[1;31mHARD TIMEOUT\x1b[0m: {}. Aborting process.\n",
-                        __timeout_diagnostic,
-                    );
-                    ::kithara_test_utils::hang::record_test_hang(
+                    // Banner and dump run only on a bounded capture worker.
+                    let _ = ::kithara_test_utils::hang::record_test_hang(
                         "hard-timeout",
                         &__timeout_diagnostic,
                     );
@@ -645,6 +647,21 @@ mod tests {
         make_clock_measurement_stmt, make_test_setup, sync_body_function, sync_test_body,
         wrap_with_timeout,
     };
+
+    #[test]
+    fn hard_timeout_does_not_write_stderr_on_abort_thread() {
+        let expanded = super::make_hard_timeout_watchdog("blocked_output").to_string();
+        assert!(
+            !expanded.contains("eprintln"),
+            "stderr must be handed off: {expanded}"
+        );
+        assert!(
+            !expanded.contains("stderr"),
+            "abort thread must not take the stderr lock"
+        );
+        assert!(expanded.contains("record_test_hang"));
+        assert!(expanded.contains("process :: abort"));
+    }
 
     #[test]
     fn sync_body_keeps_the_declared_opaque_return_contract() -> syn::Result<()> {

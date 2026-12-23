@@ -310,7 +310,7 @@ impl PreKillGuard {
                 let diagnostic = format!(
                     "test `{test_name}` still running after {timeout:?}; outer termination is imminent"
                 );
-                record_test_hang("pre-kill", &diagnostic);
+                let _ = record_test_hang("pre-kill", &diagnostic);
             }
         });
 
@@ -433,17 +433,23 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, dir: Option<&Path>, 
 
 /// Record try-correlated hang evidence for `#[kithara::test]` expansions.
 /// Wait up to 100 ms for capture. At the hard deadline, hand off without waiting.
+/// Return a static note if the worker limit or a spawn error prevents capture.
 #[doc(hidden)]
-pub fn record_test_hang(label: &str, diagnostic: &str) {
+#[must_use]
+pub fn record_test_hang(label: &str, diagnostic: &str) -> Option<&'static str> {
     let budget = diagnostic_budget(label);
-    let label = label.to_owned();
-    let diagnostic = diagnostic.to_owned();
-    collect_diagnostic(budget, move || {
+    let label = bounded_excerpt(label, consts::MAX_LABEL_BYTES);
+    let diagnostic = bounded_excerpt(diagnostic, consts::MAX_DIAGNOSTIC_BYTES);
+    let skipped = crate::hang::diagnostic::collect(budget, move || {
+        if label == "hard-timeout" {
+            crate::hang::diagnostic::write_hard_timeout(&diagnostic);
+        }
         write_dump(&label, &NoContext, None, &diagnostic);
     });
-    // Keep suppression on the caller. A timed-out capture must not cause the
-    // following panic to start a second, synchronous dump.
+    // Keep suppression on the caller, including at the worker limit. The
+    // following panic must not start a second, synchronous dump.
     super::panic_dump::suppress_next_panic_dump();
+    skipped
 }
 
 fn diagnostic_budget(label: &str) -> Duration {
@@ -451,24 +457,6 @@ fn diagnostic_budget(label: &str) -> Duration {
         Duration::ZERO
     } else {
         Duration::from_millis(100)
-    }
-}
-
-fn collect_diagnostic(budget: Duration, capture: impl FnOnce() + Send + 'static) {
-    let started = std::time::Instant::now();
-    let _exclusion = crate::memory::exclude_current_thread();
-    let (done, completed) = mpsc::sync_channel(1);
-    // spawn_excluded waits for a startup handshake. Diagnostics must not wait
-    // for worker startup or join a worker blocked in a collector or filesystem.
-    let worker = std::thread::Builder::new()
-        .name("kithara-timeout-dump".to_owned())
-        .spawn(move || {
-            let _exclusion = crate::memory::exclude_current_thread();
-            capture();
-            let _ = done.send(());
-        });
-    if worker.is_ok() && !budget.is_zero() {
-        let _ = completed.recv_timeout(budget.saturating_sub(started.elapsed()));
     }
 }
 
@@ -491,6 +479,48 @@ pub(crate) fn parse_timeout_secs(value: &str) -> Option<Duration> {
 mod tests {
     use super::{super::host, *};
     use crate::hang::{TestLifecycle, TestPhase};
+
+    #[test]
+    fn diagnostic_capture_workers_are_capped() {
+        use crate::hang::diagnostic::{CAPACITY_NOTE, CapturePool, MAX_CAPTURE_WORKERS};
+        static POOL: CapturePool = CapturePool::new();
+        let mut releases = Vec::new();
+        let (started, running) = mpsc::channel();
+        let (finished, completed) = mpsc::channel();
+        for _ in 0..MAX_CAPTURE_WORKERS {
+            let (release, blocked) = mpsc::channel();
+            releases.push(release);
+            let started = started.clone();
+            let finished = finished.clone();
+            assert_eq!(
+                POOL.collect(Duration::ZERO, move || {
+                    started.send(()).expect("worker started");
+                    blocked.recv().expect("release worker");
+                    finished.send(()).expect("worker finished");
+                }),
+                None
+            );
+        }
+        for _ in 0..MAX_CAPTURE_WORKERS {
+            running
+                .recv_timeout(Duration::from_secs(2))
+                .expect("capture is blocked");
+        }
+        let (extra, unexpected) = mpsc::channel();
+        let note = POOL.collect(Duration::ZERO, move || {
+            let _ = extra.send(());
+        });
+        for release in releases {
+            release.send(()).expect("release capture");
+        }
+        for _ in 0..MAX_CAPTURE_WORKERS {
+            completed
+                .recv_timeout(Duration::from_secs(2))
+                .expect("released capture finishes");
+        }
+        assert_eq!(note, Some(CAPACITY_NOTE));
+        assert_eq!(unexpected.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
 
     #[test]
     fn hard_timeout_attribution_follows_the_wrapper_phase() {
@@ -529,17 +559,35 @@ mod tests {
     }
 
     fn assert_blocked_capture_returns(budget: Duration) {
+        use crate::hang::diagnostic::CapturePool;
+        static POOL: CapturePool = CapturePool::new();
         let (release, blocked) = mpsc::channel();
         let (finished, captured) = mpsc::channel();
         let (returned, result) = mpsc::channel();
+        let (started, running) = mpsc::channel();
+        let began = std::time::Instant::now();
         let caller = std::thread::spawn(move || {
-            collect_diagnostic(budget, move || {
-                blocked.recv().expect("release capture");
-                finished.send(()).expect("report capture completion");
-            });
+            assert_eq!(
+                POOL.collect(budget, move || {
+                    started
+                        .send(std::time::Instant::now())
+                        .expect("capture started");
+                    blocked.recv().expect("release capture");
+                    finished.send(()).expect("report capture completion");
+                }),
+                None
+            );
             returned.send(()).expect("report caller return");
         });
-        let outcome = result.recv_timeout(Duration::from_secs(5));
+        let outcome = result.recv_timeout(Duration::from_secs(2));
+        let returned_after = began.elapsed();
+        let started = running
+            .recv_timeout(Duration::from_secs(2))
+            .expect("capture worker starts");
+        // Keep capture blocked beyond both the three-second grace and a
+        // four-second wait mutation. The caller must return before either.
+        let held =
+            captured.recv_timeout(Duration::from_millis(4100).saturating_sub(started.elapsed()));
         release.send(()).expect("release blocked capture");
         caller.join().expect("diagnostic caller");
         captured
@@ -547,8 +595,10 @@ mod tests {
             .expect("best effort capture finishes");
         assert!(
             outcome.is_ok(),
-            "capture consumed the caller's shutdown window"
+            "capture consumed the caller's shutdown window: {returned_after:?}"
         );
+        assert!(returned_after < Duration::from_secs(3));
+        assert_eq!(held, Err(RecvTimeoutError::Timeout));
     }
 
     #[test]
@@ -562,10 +612,15 @@ mod tests {
 
     #[test]
     fn timeout_diagnostic_waits_for_capture_that_finishes_within_budget() {
+        use crate::hang::diagnostic::CapturePool;
+        static POOL: CapturePool = CapturePool::new();
         let (captured, result) = mpsc::channel();
-        collect_diagnostic(Duration::from_secs(5), move || {
-            captured.send(()).expect("report captured diagnostic");
-        });
+        assert_eq!(
+            POOL.collect(Duration::from_secs(2), move || {
+                captured.send(()).expect("report captured diagnostic");
+            }),
+            None
+        );
         assert_eq!(result.try_recv(), Ok(()));
     }
 
