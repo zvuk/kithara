@@ -155,6 +155,7 @@ fn rule(provider: &DrmProvider, grant: Option<KeyAccess>) -> Result<DomainKeyRul
     });
 
     Ok(DomainKeyRule::for_domains(&provider.domains, factory)
+        .name(provider.name.clone())
         .headers(
             provider
                 .headers
@@ -319,6 +320,7 @@ mod tests {
             .prepare(&url("https://example.com/keyserver/key"))
             .expect("the exact rule matches");
 
+        assert_eq!(prepared.provider.as_deref(), Some("example"));
         let salt = prepared.headers["X-Encrypted-Key"].clone();
         assert_eq!(salt.len(), 8);
         assert!(

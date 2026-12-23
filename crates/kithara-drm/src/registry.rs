@@ -34,13 +34,15 @@ impl KeyRequest {
 /// Final wire request prepared by a [`KeyRequestResolver`].
 ///
 /// The URL and headers can contain authentication material, so the
-/// [`Debug`](fmt::Debug) implementation redacts every field.
+/// [`Debug`](fmt::Debug) implementation redacts those fields.
 #[non_exhaustive]
 pub struct PreparedKeyRequest {
     /// Policy-specific headers merged on top of the downloader headers.
     pub headers: HashMap<String, String>,
     /// Processor paired with this request's response.
     pub processor: KeyProcessor,
+    /// Verified provider name from the resolver that prepared this request.
+    pub provider: Option<String>,
     /// Final URL sent over the network.
     pub url: Url,
 }
@@ -51,6 +53,7 @@ impl fmt::Debug for PreparedKeyRequest {
             .field("url", &"<redacted>")
             .field("headers", &"<redacted>")
             .field("processor", &"<redacted>")
+            .field("provider", &self.provider)
             .finish_non_exhaustive()
     }
 }
@@ -63,8 +66,19 @@ impl PreparedKeyRequest {
         Self {
             headers,
             processor,
+            provider: None,
             url,
         }
+    }
+
+    /// Attach the verified provider name that prepared this request.
+    ///
+    /// An empty name stays absent so callers cannot invent a provider.
+    #[must_use]
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        let provider = provider.into();
+        self.provider = (!provider.is_empty()).then_some(provider);
+        self
     }
 }
 

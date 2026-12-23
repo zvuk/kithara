@@ -477,10 +477,10 @@ mod tests {
 
             let mut failed = snapshot_with(
                 url,
-                TrackStatus::Failed(SourceFailure {
-                    kind: SourceFailureKind::TransientNetwork,
-                    detail: "connection reset".to_owned(),
-                }),
+                TrackStatus::Failed(SourceFailure::new(
+                    SourceFailureKind::TransientNetwork,
+                    "connection reset",
+                )),
                 tracks,
             );
             failed.applied_seq = 5;

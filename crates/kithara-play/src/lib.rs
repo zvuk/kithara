@@ -41,6 +41,7 @@ pub use kithara_effects::{
     eq::EqBandConfig,
     filter::{Cutoff, FilterKnob, FilterSettings, Q},
 };
+pub use kithara_hls::RegisteredKeyAuth;
 pub use kithara_net::Headers;
 pub use kithara_render::{
     CrossfadeCurve, CrossfadeEnvelope, CrossfadeLength, CrossfadeSettings, CrossfadeSettingsPatch,

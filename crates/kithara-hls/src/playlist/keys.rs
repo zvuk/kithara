@@ -20,6 +20,13 @@ use crate::{
     logging::{RedactedNetError, RedactedUrl},
 };
 
+/// Provider and header-presence facts captured at the registered request.
+struct RegisteredKeyRequestFacts {
+    auth_token: bool,
+    provider: String,
+    sp_zv: bool,
+}
+
 /// DRM key fetch + processor pipeline.
 ///
 /// Resolves optional provider processing through a [`KeyProcessorRegistry`].
@@ -95,6 +102,7 @@ where
         &self,
         url: &Url,
         cmd: FetchCmd,
+        auth: Option<&RegisteredKeyRequestFacts>,
     ) -> HlsResult<(Bytes, Option<u64>)> {
         tracing::info!(url = %RedactedUrl::new(url), "drm key: fetching from network");
         let started_at = Instant::now();
@@ -106,10 +114,7 @@ where
             );
             publish_key_fetch_failed(&self.bus, url, KeyFailureStage::Network, "key fetch failed");
             publish_decryption_error(&self.bus, "key fetch failed");
-            sanitized_key_fetch_error(&error).map_or_else(
-                || HlsError::KeyProcessing("key fetch failed".to_string()),
-                HlsError::Net,
-            )
+            registered_key_fetch_error(&error, auth, "key fetch failed")
         })?;
         let latency_ms = u64::try_from(started_at.elapsed().as_millis()).ok();
         let raw_key = resp.body.collect().await.map_err(|e| {
@@ -125,10 +130,7 @@ where
                 "key body read failed",
             );
             publish_decryption_error(&self.bus, "key body read failed");
-            sanitized_key_fetch_error(&e).map_or_else(
-                || HlsError::KeyProcessing("key body read failed".to_string()),
-                HlsError::Net,
-            )
+            registered_key_fetch_error(&e, auth, "key body read failed")
         })?;
         Ok((raw_key, latency_ms))
     }
@@ -163,8 +165,9 @@ where
             self.keys.insert(url.clone(), key.clone());
             return Ok(key);
         };
+        let auth = registered_key_auth_facts(&request);
         let (cmd, processor) = self.prepared_request(request);
-        let (raw_key, latency_ms) = self.fetch_processed_body(url, cmd).await?;
+        let (raw_key, latency_ms) = self.fetch_processed_body(url, cmd, auth.as_ref()).await?;
         let decrypted = self.process_key(url, &processor, raw_key)?;
 
         tracing::info!(
@@ -612,6 +615,53 @@ fn publish_key_fetch_failed(bus: &EventBus, url: &Url, stage: KeyFailureStage, d
     });
 }
 
+fn registered_key_auth_facts(request: &PreparedKeyRequest) -> Option<RegisteredKeyRequestFacts> {
+    let provider = request.provider.as_deref().filter(|name| !name.is_empty())?;
+    Some(RegisteredKeyRequestFacts {
+        auth_token: header_present(&request.headers, "X-Auth-Token"),
+        provider: provider.to_owned(),
+        sp_zv: header_present(&request.headers, "X-SP-ZV"),
+    })
+}
+
+fn header_present(headers: &HashMap<String, String>, name: &str) -> bool {
+    headers
+        .iter()
+        .any(|(header, value)| header.eq_ignore_ascii_case(name) && !value.is_empty())
+}
+
+fn registered_key_fetch_error(
+    error: &NetError,
+    auth: Option<&RegisteredKeyRequestFacts>,
+    fallback: &str,
+) -> HlsError {
+    let Some(sanitized) = sanitized_key_fetch_error(error) else {
+        return HlsError::KeyProcessing(fallback.to_string());
+    };
+    registered_key_auth_error(auth, &sanitized).unwrap_or(HlsError::Net(sanitized))
+}
+
+fn registered_key_auth_error(
+    auth: Option<&RegisteredKeyRequestFacts>,
+    sanitized: &NetError,
+) -> Option<HlsError> {
+    let auth = auth?;
+    let NetError::Status { status, .. } = sanitized.cause() else {
+        return None;
+    };
+    let status = status.get();
+    if !matches!(status, 401 | 403) {
+        return None;
+    }
+    Some(HlsError::RegisteredKeyAuth {
+        auth_token: auth.auth_token,
+        cause: sanitized.clone(),
+        provider: auth.provider.clone(),
+        sp_zv: auth.sp_zv,
+        status,
+    })
+}
+
 fn sanitized_key_fetch_error(error: &NetError) -> Option<NetError> {
     match error.cause() {
         NetError::Status {
@@ -817,6 +867,39 @@ mod tests {
                 )
             }),
         )
+    }
+
+    struct NamedHostResolver {
+        headers: HashMap<String, String>,
+        host: &'static str,
+        provider: &'static str,
+    }
+
+    impl KeyRequestResolver for NamedHostResolver {
+        fn prepare(&self, url: &Url) -> Option<PreparedKeyRequest> {
+            (url.host_str() == Some(self.host)).then(|| {
+                PreparedKeyRequest::new(
+                    url.clone(),
+                    self.headers.clone(),
+                    Arc::new(Ok::<Bytes, DrmError>),
+                )
+                .with_provider(self.provider)
+            })
+        }
+    }
+
+    fn registry_with_named_provider(
+        host: &'static str,
+        provider: &'static str,
+        headers: HashMap<String, String>,
+    ) -> KeyProcessorRegistry {
+        let mut registry = KeyProcessorRegistry::new();
+        registry.register(Arc::new(NamedHostResolver {
+            headers,
+            host,
+            provider,
+        }));
+        registry
     }
 
     async fn spawn_domain_key_server() -> (TestHttpServer, Url, Url) {
@@ -1159,6 +1242,65 @@ mod tests {
                 "auth refusal must not expose the secret query: {rendered}"
             );
         }
+    }
+
+    #[kithara::test(tokio)]
+    #[case::unauthorized(StatusCode::UNAUTHORIZED, 401)]
+    #[case::forbidden(StatusCode::FORBIDDEN, 403)]
+    async fn registered_named_provider_auth_refusal_keeps_safe_facts(
+        #[case] status: StatusCode,
+        #[case] code: u16,
+    ) {
+        const SECRET: &str = "hls-key-auth-secret-9911";
+        const USER: &str = "key-user";
+        const PROVIDER: &str = "zvuk-prod";
+        let bus = EventBus::new(8);
+        let mut events = bus.subscribe();
+        let registry = registry_with_named_provider(
+            "127.0.0.1",
+            PROVIDER,
+            HashMap::from([
+                ("X-Auth-Token".to_string(), SECRET.to_string()),
+                ("X-SP-ZV".to_string(), SECRET.to_string()),
+            ]),
+        );
+        let store = make_store(&bus, CancelToken::never(), Some(registry));
+        let server = spawn_refusing_key_server(status, SECRET).await;
+        let url = secret_key_url(&server, USER, SECRET);
+
+        let err = timeout(Duration::from_secs(2), store.get_raw_key(&url, None))
+            .await
+            .expect("auth refusal must not hang")
+            .expect_err("auth refusal must fail the key fetch");
+        let facts = err
+            .registered_key_auth()
+            .expect("named registered refusal keeps provider facts");
+        assert_eq!(facts.provider, PROVIDER);
+        assert_eq!(facts.status, code);
+        assert!(facts.auth_token);
+        assert!(facts.sp_zv);
+        assert!(
+            matches!(
+                &err,
+                HlsError::RegisteredKeyAuth {
+                    cause: NetError::Status {
+                        url: None,
+                        body: None,
+                        ..
+                    },
+                    ..
+                }
+            ),
+            "named registered refusal must keep a sanitized HTTP cause, got {err:?}"
+        );
+
+        let events = collect_events(&mut events);
+        assert_key_fetch_hides_secrets(&err, &events, SECRET, USER);
+        let rendered = format!("{err:?}{err}");
+        assert!(
+            !rendered.contains(SECRET),
+            "named registered refusal must not expose header secrets: {rendered}"
+        );
     }
 
     #[kithara::test(tokio)]

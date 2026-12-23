@@ -36,9 +36,27 @@ const AUTH_FAIL_DEADLINE: Duration = Duration::from_secs(15);
 const FIXTURE_SECRET: &str = "catalogue-fake-auth-secret-9911";
 const ZVUK_PROD_PROVIDER: &str = "zvuk-prod";
 
-/// Report the typed kind. HTTP status and DRM provider need verified metadata.
+/// Report the typed kind. Registered-key provenance adds provider, status, and header presence.
 fn failed_track_report(failure: &SourceFailure) -> String {
-    format!("catalogue track failed: {:?}", failure.kind)
+    match &failure.drm_auth {
+        Some(auth) => format!(
+            "catalogue track failed: {:?}; provider {}; HTTP {}; X-Auth-Token={}; X-SP-ZV={}",
+            failure.kind, auth.provider, auth.status, auth.auth_token, auth.sp_zv
+        ),
+        None => format!("catalogue track failed: {:?}", failure.kind),
+    }
+}
+
+fn registered_auth_report(
+    kind: SourceFailureKind,
+    status: u16,
+    auth_token: bool,
+    sp_zv: bool,
+) -> String {
+    format!(
+        "catalogue track failed: {kind:?}; provider {ZVUK_PROD_PROVIDER}; HTTP {status}; \
+         X-Auth-Token={auth_token}; X-SP-ZV={sp_zv}"
+    )
 }
 
 fn assert_generic_failure_report(error: &str, kind: SourceFailureKind) {
@@ -55,6 +73,27 @@ fn assert_generic_failure_report(error: &str, kind: SourceFailureKind) {
         !error.contains("HTTP "),
         "generic report must not invent an HTTP status: {error}"
     );
+}
+
+fn assert_registered_auth_report(
+    error: &str,
+    failure: &SourceFailure,
+    kind: SourceFailureKind,
+    status: u16,
+) {
+    assert_eq!(
+        error,
+        registered_auth_report(kind, status, true, true),
+        "registered key refusal must report verified provider, status, and header presence"
+    );
+    let auth = failure
+        .drm_auth
+        .as_ref()
+        .expect("registered key refusal must keep typed provenance");
+    assert_eq!(auth.provider, ZVUK_PROD_PROVIDER);
+    assert_eq!(auth.status, status);
+    assert!(auth.auth_token, "fixture request carries X-Auth-Token");
+    assert!(auth.sp_zv, "fixture request carries X-SP-ZV");
 }
 
 fn drm_overlay() -> String {
@@ -209,6 +248,7 @@ fn non_http_forbidden_does_not_invent_http_or_drm_report() {
         SourceFailure::classify(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
     ] {
         assert_eq!(failure.kind, SourceFailureKind::Forbidden);
+        assert!(failure.drm_auth.is_none());
         let report = failed_track_report(&failure);
         assert_generic_failure_report(&report, SourceFailureKind::Forbidden);
         assert!(!report.contains(&failure.detail));
@@ -218,6 +258,7 @@ fn non_http_forbidden_does_not_invent_http_or_drm_report() {
 #[kithara::test]
 fn auth_expired_without_http_provenance_does_not_invent_status() {
     let failure = SourceFailure::new(SourceFailureKind::AuthExpired, "credential expired");
+    assert!(failure.drm_auth.is_none());
     let report = failed_track_report(&failure);
     assert_generic_failure_report(&report, SourceFailureKind::AuthExpired);
 }
@@ -413,6 +454,10 @@ async fn progressive_mp3_cdn_auth_does_not_report_drm_provider(
         queue.control().current()
     );
     assert_eq!(failure.kind, kind);
+    assert!(
+        failure.drm_auth.is_none(),
+        "progressive CDN refusal must not invent registered-key provenance"
+    );
     assert_generic_failure_report(&error, kind);
     assert_redacted(
         &[&error, &failure.to_string(), &format!("{failure:?}")],
@@ -423,7 +468,7 @@ async fn progressive_mp3_cdn_auth_does_not_report_drm_provider(
 }
 
 #[kithara::test(native, tokio, timeout(Network), tracing("off"))]
-async fn drm_key_http_403_without_typed_provenance_reports_generic_failure() {
+async fn drm_key_http_403_reports_registered_provider_auth() {
     let server = TestServerHelper::new().await;
     let fixture = server
         .create_hls(packaged_ladder_encrypted().error_rules(vec![HttpErrorRule {
@@ -445,7 +490,7 @@ async fn drm_key_http_403_without_typed_provenance_reports_generic_failure() {
         queue.control().current()
     );
     assert_eq!(failure.kind, SourceFailureKind::Forbidden);
-    assert_generic_failure_report(&error, SourceFailureKind::Forbidden);
+    assert_registered_auth_report(&error, &failure, SourceFailureKind::Forbidden, 403);
     let display = failure.to_string();
     let debug = format!("{failure:?}");
     assert!(
@@ -453,12 +498,16 @@ async fn drm_key_http_403_without_typed_provenance_reports_generic_failure() {
         "failed track detail must keep the HTTP status: {display}"
     );
     assert_redacted(&[&display, &debug, &error], FIXTURE_SECRET);
+    assert!(
+        !error.contains("http://") && !error.contains("https://"),
+        "registered auth report must not include a request URL: {error}"
+    );
     cancel.cancel();
     queue.close().await;
 }
 
 #[kithara::test(native, tokio, timeout(Network), tracing("off"))]
-async fn fake_key_http_401_fails_immediately_without_credentials() {
+async fn fake_key_http_401_fails_immediately_with_registered_auth_report() {
     let server = TestServerHelper::new().await;
     let fixture = server
         .create_hls(packaged_ladder_encrypted().error_rules(vec![HttpErrorRule {
@@ -480,7 +529,7 @@ async fn fake_key_http_401_fails_immediately_without_credentials() {
         queue.control().current()
     );
     assert_eq!(failure.kind, SourceFailureKind::AuthExpired);
-    assert_generic_failure_report(&error, SourceFailureKind::AuthExpired);
+    assert_registered_auth_report(&error, &failure, SourceFailureKind::AuthExpired, 401);
     let display = failure.to_string();
     let debug = format!("{failure:?}");
     assert!(
@@ -488,6 +537,10 @@ async fn fake_key_http_401_fails_immediately_without_credentials() {
         "failed track detail must keep the HTTP status: {display}"
     );
     assert_redacted(&[&display, &debug, &error], FIXTURE_SECRET);
+    assert!(
+        !error.contains("http://") && !error.contains("https://"),
+        "registered auth report must not include a request URL: {error}"
+    );
     cancel.cancel();
     queue.close().await;
 }
