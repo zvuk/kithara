@@ -15,11 +15,6 @@ use tracing::info;
 use super::browser::{self, TestArgs};
 use crate::{ci::process::Process, consts};
 
-/// Checkout-relative directory that holds the Safari prebuild handoff.
-pub(super) const ARTIFACT_DIR: &str = ".ci-artifacts/apple-safari";
-const MANIFEST_NAME: &str = "manifest.json";
-const MANIFEST_VERSION: u32 = 1;
-
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Manifest {
     version: u32,
@@ -91,7 +86,7 @@ pub(super) fn build(
     }
 
     let manifest = Manifest {
-        version: MANIFEST_VERSION,
+        version: consts::MANIFEST_VERSION,
         browser: args.browser_name().to_owned(),
         suite: args.suite_name().to_owned(),
         audio_route: args.audio_route_name().to_owned(),
@@ -307,7 +302,7 @@ fn stage(root: &Path, source: &Path, relative: &str) -> Result<String> {
 }
 
 fn write_manifest(root: &Path, manifest: &Manifest) -> Result<()> {
-    let path = root.join(MANIFEST_NAME);
+    let path = root.join(consts::MANIFEST_NAME);
     let mut body = serde_json::to_vec_pretty(manifest).context("encode Safari manifest")?;
     body.push(b'\n');
     fs::write(&path, body).with_context(|| format!("writing {}", path.display()))
@@ -315,16 +310,17 @@ fn write_manifest(root: &Path, manifest: &Manifest) -> Result<()> {
 
 fn load_manifest(root: &Path) -> Result<Manifest> {
     check_artifact_directories(root)?;
-    let path = require_file(root, MANIFEST_NAME)?;
+    let path = require_file(root, consts::MANIFEST_NAME)?;
     let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
 }
 
 fn check_manifest(args: &TestArgs, root: &Path, manifest: &Manifest) -> Result<()> {
     ensure!(
-        manifest.version == MANIFEST_VERSION,
-        "Safari manifest version {} is not {MANIFEST_VERSION}",
-        manifest.version
+        manifest.version == consts::MANIFEST_VERSION,
+        "Safari manifest version {} is not {}",
+        manifest.version,
+        consts::MANIFEST_VERSION
     );
     ensure!(
         manifest.browser == args.browser_name()
@@ -425,7 +421,7 @@ fn require_file(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 fn artifact_root(checkout: &Path) -> PathBuf {
-    checkout.join(ARTIFACT_DIR)
+    checkout.join(consts::ARTIFACT_DIR)
 }
 
 fn reset_artifact_root(root: &Path) -> Result<()> {

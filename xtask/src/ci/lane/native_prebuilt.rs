@@ -7,12 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use super::prebuilt::{self, Phase};
-use crate::ci::process::Process;
-
-const APPLE_TEST: &str = "apple-test";
-const APPLE_TEST_FLASH_OFF: &str = "apple-test-flash-off";
-const NEXTEST: &str = "cargo-nextest";
-const DOC_LANE: &str = "apple-doc";
+use crate::{ci::process::Process, consts};
 
 /// One declared Apple step after producer or consumer routing.
 #[derive(Debug)]
@@ -23,7 +18,7 @@ pub(super) enum Step {
 
 /// Whether this declared lane splits compile from the measured run.
 pub(super) fn splits(lane: &str) -> bool {
-    matches!(lane, APPLE_TEST | APPLE_TEST_FLASH_OFF)
+    matches!(lane, consts::APPLE_TEST | consts::APPLE_TEST_FLASH_OFF)
 }
 
 /// Route one Apple step for produce or consume.
@@ -190,7 +185,7 @@ fn suite_request(args: &[String]) -> Result<&[String]> {
 }
 
 fn is_doc(args: &[String]) -> bool {
-    lane_name(args).is_some_and(|lane| lane == DOC_LANE)
+    lane_name(args).is_some_and(|lane| lane == consts::DOC_LANE)
 }
 
 fn lane_name(args: &[String]) -> Option<&str> {
@@ -207,7 +202,7 @@ fn lane_name(args: &[String]) -> Option<&str> {
 }
 
 fn nextest_name() -> String {
-    format!("{NEXTEST}{}", env::consts::EXE_SUFFIX)
+    format!("{}{}", consts::NEXTEST, env::consts::EXE_SUFFIX)
 }
 
 fn nextest_executable(bin: &Path) -> PathBuf {
