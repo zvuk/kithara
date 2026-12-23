@@ -13,6 +13,8 @@ pub mod filter;
 mod gain_db;
 /// Prepared stereo glue compressor and its ranged amount control.
 pub mod glue_compressor;
+/// Prepared stereo graphic EQ and its dB controls.
+pub mod graphic_eq;
 mod limiter;
 pub mod node;
 /// Prepared stereo phaser and its ranged controls.
