@@ -1,3 +1,4 @@
+use kithara_platform::tokio::sync::mpsc::unbounded_channel;
 use kithara_test_utils::kithara;
 
 use super::*;
@@ -7,7 +8,7 @@ fn codec() -> (WebCodecsCodec<TestPools>, mpsc::Sender<HostOut>) {
     let pools = pools();
     let spec = checked_audio_spec(ChannelLayout::unspecified(2), 48_000, "test").expect("spec");
     let (tx, out) = mpsc::channel();
-    let (cmd, _) = mpsc::channel();
+    let (cmd, _) = unbounded_channel();
     (
         WebCodecsCodec {
             spec,
