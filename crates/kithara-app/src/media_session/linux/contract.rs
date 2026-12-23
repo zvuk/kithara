@@ -38,7 +38,7 @@ fn absolute_bounds_are_ignored_and_relative_offsets_are_forwarded() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut player = MprisPlayer::new(tx);
     player.replace(state(PlaybackStatus::Paused, 2.0), None);
-    let track_id = format_track_id(1, 0);
+    let track_id = format_track_id(1, 1, 0);
     for position in [-1, 5_000_001] {
         player
             .set_position(
@@ -87,7 +87,6 @@ fn rate_stays_valid_while_transport_does_not_advance() {
         assert!(player.minimum_rate() <= player.rate());
         assert!(player.maximum_rate() >= player.rate());
     }
-    player.last_updated = Instant::now() - kithara::platform::time::Duration::from_secs(2);
     assert_eq!(player.position(), 2_000_000);
     let changes = player.replace(state(PlaybackStatus::Stopped, 2.0), None);
     assert!(
@@ -97,7 +96,7 @@ fn rate_stays_valid_while_transport_does_not_advance() {
 }
 
 #[kithara::test]
-fn set_position_after_deck_replace_with_same_queue_path_anchors_the_published_deck() {
+fn stale_deck_a_path_dispatches_deck_a_anchor_after_deck_b_publish() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut player = MprisPlayer::new(tx);
     let deck_tag_a = 0xa;
@@ -106,19 +105,20 @@ fn set_position_after_deck_replace_with_same_queue_path_anchors_the_published_de
     let mut deck_a = state(PlaybackStatus::Paused, 1.0);
     deck_a.track_key = Some((deck_tag_a, 1, 0));
     player.replace(deck_a, None);
+    let deck_a_path = format_track_id(deck_tag_a, 1, 0);
     let mut deck_b = state(PlaybackStatus::Paused, 1.0);
     deck_b.track_key = Some((deck_tag_b, 1, 0));
     player.replace(deck_b, None);
     player
         .set_position(
-            ObjectPath::try_from("/io/kithara/track/1/0").expect("path"),
+            ObjectPath::try_from(deck_a_path.as_str()).expect("path"),
             2_000_000,
         )
         .expect("position");
     assert_eq!(
         rx.try_recv().expect("seek"),
         MediaRemoteEvent::Seek {
-            anchor: Some((deck_tag_b, 1, 0)),
+            anchor: Some((deck_tag_a, 1, 0)),
             seconds: 2.0
         }
     );
@@ -126,12 +126,12 @@ fn set_position_after_deck_replace_with_same_queue_path_anchors_the_published_de
 }
 
 #[kithara::test]
-fn stale_queue_path_anchors_published_deck_and_invalid_or_empty_track_dispatches_nothing() {
+fn unpublished_and_unparseable_paths_dispatch_nothing_and_stale_queue_keeps_parsed_anchor() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut player = MprisPlayer::new(tx);
     player
         .set_position(
-            ObjectPath::try_from("/io/kithara/track/1/0").expect("path"),
+            ObjectPath::try_from(format_track_id(0xb, 1, 0).as_str()).expect("path"),
             2_000_000,
         )
         .expect("unpublished");
@@ -152,7 +152,7 @@ fn stale_queue_path_anchors_published_deck_and_invalid_or_empty_track_dispatches
 
     player
         .set_position(
-            ObjectPath::try_from("/io/kithara/track/2/0").expect("stale path"),
+            ObjectPath::try_from(format_track_id(deck_tag, 2, 0).as_str()).expect("stale path"),
             2_000_000,
         )
         .expect("stale path");
@@ -163,4 +163,39 @@ fn stale_queue_path_anchors_published_deck_and_invalid_or_empty_track_dispatches
             seconds: 2.0
         }
     );
+}
+
+#[kithara::test]
+fn deck_only_change_emits_metadata_change() {
+    let (tx, _) = mpsc::unbounded_channel();
+    let mut player = MprisPlayer::new(tx);
+    let mut deck_a = state(PlaybackStatus::Paused, 1.0);
+    deck_a.track_key = Some((0xa, 1, 0));
+    player.replace(deck_a.clone(), None);
+    let mut deck_b = deck_a;
+    deck_b.track_key = Some((0xb, 1, 0));
+    let changes = player.replace(deck_b, None);
+    assert!(changes.1, "deck-only change updates the public track id");
+}
+
+#[kithara::test]
+fn playing_position_stays_at_published_consumer_timestamp() {
+    let (tx, _) = mpsc::unbounded_channel();
+    let mut player = MprisPlayer::new(tx);
+    player.replace(state(PlaybackStatus::Playing, 2.0), None);
+    assert_eq!(player.position(), 2_000_000);
+    player.replace(state(PlaybackStatus::Playing, 2.0), None);
+    assert_eq!(player.position(), 2_000_000);
+}
+
+#[kithara::test]
+fn rate_above_maximum_clamps_into_advertised_range() {
+    let (tx, _) = mpsc::unbounded_channel();
+    let mut player = MprisPlayer::new(tx);
+    let mut fast = state(PlaybackStatus::Playing, 2.0);
+    fast.rate = 2.0;
+    player.replace(fast, None);
+    assert_eq!(player.rate(), player.maximum_rate());
+    assert!(player.rate() >= player.minimum_rate());
+    assert!(player.rate() <= player.maximum_rate());
 }

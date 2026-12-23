@@ -11,7 +11,6 @@ use kithara::platform::{
     CancelToken, thread,
     tokio::{
         self,
-        runtime::Handle,
         sync::{
             mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender},
             oneshot,
@@ -30,6 +29,7 @@ use super::{
     },
     mpris::{MprisPlayer, MprisRoot},
 };
+use crate::gui::LoopSpawner;
 
 mod consts {
     pub(super) const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
@@ -67,13 +67,14 @@ impl LinuxMprisAdapter {
     pub(crate) async fn new(
         remote: UnboundedSender<MediaRemoteEvent>,
         cancel: CancelToken,
-        runtime: Handle,
+        spawner: LoopSpawner,
     ) -> Result<Self, MediaAdapterError> {
         let (commands, command_rx) = tokio_mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), MediaAdapterError>>();
-        let thread = crate::engine::thread::spawn_dedicated(&runtime, "kithara-mpris", move || {
-            serve_mpris(remote, cancel, command_rx, ready_tx)
-        });
+        let thread = spawner(
+            "kithara-mpris",
+            Box::new(move || Box::pin(serve_mpris(remote, cancel, command_rx, ready_tx))),
+        );
         match ready_rx.await {
             Ok(Ok(())) => Ok(Self {
                 artwork: None,

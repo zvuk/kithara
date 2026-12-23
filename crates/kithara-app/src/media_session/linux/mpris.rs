@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use kithara::platform::{time::Instant, tokio::sync::mpsc::UnboundedSender};
+use kithara::platform::tokio::sync::mpsc::UnboundedSender;
 use num_traits::cast::AsPrimitive;
 use zbus::{
     ObjectPath, Variant,
@@ -55,7 +55,6 @@ impl MprisRoot {
 
 pub(super) struct MprisPlayer {
     pub(super) position_us: i64,
-    last_updated: Instant,
     album: Option<String>,
     art_url: Option<String>,
     artist: Option<String>,
@@ -75,7 +74,6 @@ impl MprisPlayer {
     pub(super) fn new(remote: UnboundedSender<MediaRemoteEvent>) -> Self {
         Self {
             position_us: 0,
-            last_updated: Instant::now(),
             album: None,
             art_url: None,
             artist: None,
@@ -91,13 +89,9 @@ impl MprisPlayer {
     }
 
     fn current_position_us(&self) -> i64 {
-        let pos = if self.playback_status == "Playing" && self.rate > 0.0 {
-            let dt = self.last_updated.elapsed().as_secs_f64();
-            secs_to_us(dt.mul_add(self.rate, us_to_secs(self.position_us)))
-        } else {
-            self.position_us
-        };
-        self.duration_us.map_or(pos, |dur| pos.min(dur)).max(0)
+        self.duration_us
+            .map_or(self.position_us, |dur| self.position_us.min(dur))
+            .max(0)
     }
 
     fn dispatch(&self, event: MediaRemoteEvent) -> fdo::Result<()> {
@@ -120,7 +114,6 @@ impl MprisPlayer {
         art_url: Option<String>,
     ) -> (bool, bool, bool, bool, bool) {
         const POSITION_JUMP_US: u64 = 1_500_000;
-        let now = Instant::now();
         let next_status = match state.status {
             PlaybackStatus::Playing => "Playing",
             PlaybackStatus::Paused | PlaybackStatus::Waiting => "Paused",
@@ -128,7 +121,10 @@ impl MprisPlayer {
         }
         .to_owned();
         let next_rate = if state.rate.is_finite() && state.rate > 0.0 {
-            state.rate
+            state.rate.clamp(
+                f64::from(TempoPercent::MIN.speed()),
+                f64::from(TempoPercent::MAX.speed()),
+            )
         } else {
             self.rate
         };
@@ -136,7 +132,7 @@ impl MprisPlayer {
         let expected_us = self.current_position_us();
         let next_track = state.track_key.map_or_else(
             || Self::NO_TRACK.to_owned(),
-            |(_, queue_rev, idx)| format_track_id(queue_rev, idx),
+            |(deck_tag, queue_rev, idx)| format_track_id(deck_tag, queue_rev, idx),
         );
         let next_has_track = state.track_key.is_some();
         let next_duration = state.metadata.duration_secs.map(secs_to_us);
@@ -165,7 +161,6 @@ impl MprisPlayer {
         self.art_url = art_url;
         self.seek_seq = state.seek_seq;
         self.track_key = state.track_key;
-        self.last_updated = now;
         changes
     }
 }
@@ -273,14 +268,14 @@ impl MprisPlayer {
         {
             return Ok(());
         }
-        let Some((deck_tag, _, _)) = self.track_key else {
+        if self.track_key.is_none() {
             return Ok(());
-        };
-        let Some((queue_rev, idx)) = parse_track_id(track_id.into_owned().as_str()) else {
+        }
+        let Some(anchor) = parse_track_id(track_id.into_owned().as_str()) else {
             return Ok(());
         };
         self.dispatch(MediaRemoteEvent::Seek {
-            anchor: Some((deck_tag, queue_rev, idx)),
+            anchor: Some(anchor),
             seconds: us_to_secs(position_us),
         })
     }

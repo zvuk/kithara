@@ -10,7 +10,7 @@ mod snapshot;
 #[cfg(all(test, feature = "mock", feature = "gui"))]
 mod tests;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod thread;
+mod thread;
 
 pub(crate) use build::build;
 pub use command::AppCmd;

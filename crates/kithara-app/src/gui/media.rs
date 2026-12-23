@@ -8,7 +8,7 @@ use kithara::platform::{
     },
 };
 
-use super::{FrontendError, frontend::Boot, wake::UiWake};
+use super::{FrontendError, desktop::LoopSpawner, frontend::Boot, wake::UiWake};
 use crate::{
     engine::{AppCmd, Command, Engine, EngineSnapshot, Envelope},
     media_session,
@@ -70,7 +70,7 @@ impl Session {
         self.snapshot_tx.clone()
     }
 
-    pub(super) fn start(&mut self, runtime: &Handle) {
+    pub(super) fn start(&mut self, runtime: &Handle, spawner: LoopSpawner) {
         let _guard = runtime.enter();
         self.task = Some(media_session::spawn(
             self.snapshots.clone(),
@@ -78,6 +78,7 @@ impl Session {
             self.wake.clone(),
             self.cancel.child(),
             runtime.clone(),
+            spawner,
         ));
     }
 }

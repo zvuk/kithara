@@ -24,6 +24,10 @@ use crate::{
     pools::AppHost,
 };
 
+pub type LoopJob =
+    Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
+pub type LoopSpawner = fn(&str, LoopJob) -> kithara::platform::thread::JoinHandle<()>;
+
 /// Which host draws the studio.
 ///
 /// The retained host is a build the `masonry` feature turns on; without it
@@ -67,6 +71,7 @@ pub fn run(
     host: Host,
     audio: AppHost,
     runtime: &Handle,
+    spawner: LoopSpawner,
 ) -> Result<(), FrontendError> {
     let owner = AppOwner {
         worker: config.base_worker.clone(),
@@ -108,7 +113,7 @@ pub fn run(
         receiver,
         shutdown.child(),
     )?;
-    media.start(runtime);
+    media.start(runtime, spawner);
     let result = match host {
         Host::Immediate => immediate(boot),
         #[cfg(feature = "masonry")]

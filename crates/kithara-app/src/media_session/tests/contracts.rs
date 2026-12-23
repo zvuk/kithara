@@ -382,23 +382,39 @@ fn project_state_and_linux_track_id_contracts() {
     let s = project_state(&snap, None, None).expect("deck");
     assert!(s.status == PlaybackStatus::Stopped && s.rate == 1.25);
 
-    let same_idx_rev1 = format_track_id(1, 0);
-    let same_idx_rev2 = format_track_id(2, 0);
-    let same_rev_idx1 = format_track_id(1, 1);
-    assert_eq!(same_idx_rev1, "/io/kithara/track/1/0");
-    assert_ne!(same_idx_rev1, same_idx_rev2);
-    assert_ne!(same_idx_rev1, same_rev_idx1);
-    assert_eq!(parse_track_id(&same_idx_rev1), Some((1, 0)));
-    assert_eq!(parse_track_id(&same_idx_rev2), Some((2, 0)));
-    assert_eq!(parse_track_id(&same_rev_idx1), Some((1, 1)));
+    let same_rev_idx = format_track_id(0x11, 1, 0);
+    let other_deck = format_track_id(0x22, 1, 0);
+    let higher_rev = format_track_id(0x11, 2, 0);
+    let other_idx = format_track_id(0x11, 1, 1);
+    assert_eq!(same_rev_idx, "/io/kithara/track/0000000000000011/1/0");
+    assert_ne!(same_rev_idx, other_deck);
+    assert_ne!(same_rev_idx, higher_rev);
+    assert_ne!(same_rev_idx, other_idx);
+    assert_eq!(parse_track_id(&same_rev_idx), Some((0x11, 1, 0)));
+    assert_eq!(parse_track_id(&other_deck), Some((0x22, 1, 0)));
+    assert_eq!(parse_track_id(&higher_rev), Some((0x11, 2, 0)));
+    assert_eq!(parse_track_id(&other_idx), Some((0x11, 1, 1)));
     assert_eq!(
         parse_track_id("/org/mpris/MediaPlayer2/TrackList/NoTrack"),
         None
     );
-    assert_eq!(parse_track_id("/org/kithara/track/1/0"), None);
-    assert_eq!(parse_track_id("/io/kithara/track/x/0"), None);
-    assert_eq!(parse_track_id("/io/kithara/track/1/x"), None);
-    assert_eq!(parse_track_id("/io/kithara/track/1/0/2"), None);
+    assert_eq!(
+        parse_track_id("/org/kithara/track/0000000000000011/1/0"),
+        None
+    );
+    assert_eq!(parse_track_id("/io/kithara/track/x/1/0"), None);
+    assert_eq!(
+        parse_track_id("/io/kithara/track/0000000000000011/x/0"),
+        None
+    );
+    assert_eq!(
+        parse_track_id("/io/kithara/track/0000000000000011/1/x"),
+        None
+    );
+    assert_eq!(
+        parse_track_id("/io/kithara/track/0000000000000011/1/0/2"),
+        None
+    );
 }
 
 #[kithara::test]
@@ -478,6 +494,27 @@ fn seek_with_stale_anchor_is_rejected_when_a_track_is_active() {
         &deck,
         &MediaRemoteEvent::Seek {
             anchor: Some((0xdead, 99, 0)),
+            seconds: 12.0,
+        },
+    );
+    assert_eq!(cmd, None);
+}
+
+#[kithara::test]
+fn stale_cross_deck_seek_is_rejected() {
+    let mut snap = EngineSnapshot::unpublished();
+    let mut deck = bare_deck("a");
+    deck.current_track_index = Some(0);
+    deck.media.queue_rev = 1;
+    snap.decks.push(deck);
+    let projected = project_state(&snap, None, None).expect("state");
+    let (deck_tag, queue_rev, idx) = projected.track_key.expect("track");
+    let other_tag = deck_tag.wrapping_add(1);
+    assert_ne!(other_tag, deck_tag);
+    let cmd = deck_cmd(
+        &snap.decks[0],
+        &MediaRemoteEvent::Seek {
+            anchor: Some((other_tag, queue_rev, idx)),
             seconds: 12.0,
         },
     );
