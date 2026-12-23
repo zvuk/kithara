@@ -339,3 +339,46 @@ fn production_cascade_prime_history_fits_residency_budget() {
         resident.history_frames
     );
 }
+
+#[kithara::test]
+#[case::source_one(1, 64, (3, 0))]
+#[case::source_two(2, 64, (2, 2))]
+#[case::source_three(3, 64, (2, 2))]
+#[case::output_one(8, 1, (3, 0))]
+#[case::output_two(8, 2, (2, 1))]
+#[case::output_three(8, 3, (2, 1))]
+#[case::full_packet(4, 8, (3, 3))]
+fn cascade_respects_prepared_frame_limits(
+    #[case] source: usize,
+    #[case] output: usize,
+    #[case] expected: (usize, usize),
+) {
+    let config = kithara_stretch::ElasticConfig::builder()
+        .backend(StretchKind::Signalsmith)
+        .pools(pools())
+        .sample_rate(48_000)
+        .channels(2)
+        .max_source_frames(source)
+        .max_output_frames(output)
+        .build()
+        .expect("prepared shape");
+    let capabilities = ElasticCapabilities::from_config(
+        &config,
+        ElasticLatency::new(1024, 1024),
+        StretchKind::Signalsmith.capabilities(),
+    );
+    let (stages, stretch) = cascade_for(capabilities, (20.0, 20.0), 0.05).expect("cascade");
+    let plans = stage_plans(capabilities.latency(), stages, stretch);
+    let mut frames = 1;
+    for (stage, plan) in plans[..stages].iter().enumerate() {
+        let produced = frames * plan.ratio;
+        let request = ElasticRequest::new(frames, produced).expect("stage request");
+        assert_eq!(
+            capabilities.validate(request, frames * 2, produced * 2),
+            Ok(()),
+            "stage {stage}, source limit {source}, output limit {output}"
+        );
+        frames = produced;
+    }
+    assert_eq!((stages, stretch), expected);
+}

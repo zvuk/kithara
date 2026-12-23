@@ -1,4 +1,4 @@
-use std::num::{NonZeroU64, NonZeroU128};
+use std::num::{NonZeroU64, NonZeroU128, NonZeroUsize};
 
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::{AudioChunk, AudioChunkInfo};
@@ -302,6 +302,27 @@ pub(super) fn mapped_signal(
         .continue_value()
         .expect("prepared input")
         .expect("rendered output")
+}
+
+#[kithara::test]
+#[case::one(1)]
+#[case::two(2)]
+#[case::three(3)]
+fn small_source_blocks_respect_prepared_frame_limits(#[case] source_block: usize) {
+    let mut renderer = renderer(
+        &WarpConfig::builder()
+            .backend(StretchKind::Signalsmith)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+            .source_block_frames(NonZeroUsize::new(source_block).expect("source block"))
+            .speed(0.05)
+            .build(),
+    );
+    let mut source = 0;
+    for _ in 0..8 {
+        let output = mapped_signal(&mut renderer, &mut source, 1, |_| 0.25);
+        assert_eq!(output.frames(), 1);
+        assert!(output.samples.iter().all(|sample| sample.is_finite()));
+    }
 }
 
 #[kithara::test]

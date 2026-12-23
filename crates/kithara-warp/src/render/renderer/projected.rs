@@ -145,6 +145,15 @@ pub(super) fn cascade_for(
         if lookahead > max_lookahead || prime_history > max_history {
             break;
         }
+        let mut frames = 1;
+        let fits = plans[..next_stages].iter().all(|plan| {
+            let source = frames;
+            frames *= plan.ratio;
+            source <= capabilities.max_source_frames() && frames <= capabilities.max_output_frames()
+        });
+        if !fits {
+            break;
+        }
         stages = next_stages;
         stretch_stages = next;
     }
