@@ -629,3 +629,32 @@ fn a_settled_rack_asks_for_no_frames() {
 
     assert_eq!(host.frames(), settled);
 }
+
+#[kithara::test]
+fn a_rail_over_a_full_width_field_takes_the_press() {
+    let rooted = r#"Scroll(id: "list", size: (w: Fill, h: Fill),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            Search(id: "query", size: (w: Fill, h: Fixed(26.0)),
+                read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
+            Spacer(id: "tail", size: Some((w: Fill, h: Fixed(2000.0)))),
+        ]))"#;
+    let resolver = page("app-bar", rooted, false);
+    let field = with_retained(&resolver, app(), |ui| laid(ui, "demo/query"));
+    let inside = centre(field);
+    for rail in [
+        pt(field.x + 2.0, inside.y),
+        pt(field.x + field.w - 2.0, inside.y),
+    ] {
+        assert_both(
+            &resolver,
+            &[
+                Step::Click(rail),
+                Step::Type("a", Code::KeyA),
+                Step::Click(inside),
+                Step::Type("b", Code::KeyB),
+            ],
+            &[query("b")],
+            "a rail press over a full-width field, then a press in the field",
+        );
+    }
+}

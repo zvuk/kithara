@@ -211,14 +211,16 @@ impl Window {
         else {
             return Outcome::IGNORED;
         };
-        let room = track.h - thumb.h;
-        if room <= 0.0 {
-            return Outcome::IGNORED;
-        }
-        let scale = travel / room;
+        let thumb_travel = track.h - thumb.h;
+        let drag_range = if thumb_travel > 0.0 {
+            thumb_travel
+        } else {
+            track.h
+        };
+        let scale = travel / drag_range;
         let beside = point.y < thumb.y || point.y > thumb.y + thumb.h;
         let outcome = if beside && !bar.rack() {
-            self.move_to((point.y - thumb.h / 2.0 - track.y).clamp(0.0, room) * scale)
+            self.move_to((point.y - thumb.h / 2.0 - track.y).clamp(0.0, drag_range) * scale)
         } else {
             Outcome::captured()
         };
@@ -569,6 +571,39 @@ mod tests {
         view.pointer(press(PointerPhase::Up, 2.0, 100.0), &hit, rack());
         assert_eq!(view.cursor(&beside, rack()), CursorShape::None);
         assert_eq!(view.cursor(&hit, rack()), CursorShape::ResizeV);
+    }
+
+    #[kithara::test]
+    #[case::shorter_than_min_thumb(12.0, 40.0, 2.0, 8.0)]
+    #[case::no_taller_than_min_thumb(18.0, 40.0, 4.0, 13.0)]
+    #[case::thumb_rounds_to_the_full_track(100.0, 100.5, 10.0, 60.0)]
+    fn an_overflowing_rack_keeps_mouse_drag_when_the_thumb_fills_the_track(
+        #[case] extent: f32,
+        #[case] content: f32,
+        #[case] press_y: f32,
+        #[case] drag_y: f32,
+    ) {
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 200.0,
+            h: extent,
+        };
+        let mut view = viewport(content, extent);
+        let hit = Hit::new(Some(Pt { x: 2.0, y: press_y }), area);
+
+        let pressed = view.pointer(press(PointerPhase::Down, 2.0, press_y), &hit, rack());
+        assert!(pressed.is_captured());
+        assert_eq!(pressed.ownership(), PointerOwnership::Claim);
+        let moved = view.pointer(press(PointerPhase::Move, 2.0, drag_y), &hit, rack());
+        assert!(moved.has_value());
+        assert_eq!(view.measured(content, extent), (content - extent) / 2.0);
+        let released = view.pointer(press(PointerPhase::Up, 2.0, drag_y), &hit, rack());
+        assert_eq!(released.ownership(), PointerOwnership::Release);
+        assert_eq!(
+            view.pointer(press(PointerPhase::Move, 2.0, press_y), &hit, rack()),
+            Outcome::IGNORED,
+        );
     }
 
     /// A rack with nothing hidden keeps its ticks and draws no indicator.

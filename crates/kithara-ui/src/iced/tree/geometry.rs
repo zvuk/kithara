@@ -16,6 +16,7 @@ use crate::{
     hosts::{
         hosted::{HostedControlPlan, Resolving},
         picker::picker_hits,
+        scroll::Bar,
         solve,
     },
     iced::{
@@ -198,6 +199,9 @@ pub(super) enum HostedLayout {
     /// `scrollable` itself is the window, and it keeps a layout node of its own
     /// for the content it offsets, so that content sits exactly one level down.
     Scroll {
+        /// Width of each rail that hides content from the pointer. A plain
+        /// window and a placed child keep zero.
+        rail: f32,
         child: Box<Self>,
     },
     Control(Option<HostedControl>),
@@ -307,11 +311,14 @@ impl HostedLayout {
                 },
                 child: Some(Box::new(Self::new(child, ctx, skin))),
             },
-            ExpandedNode::Placed { child, .. } | ExpandedNode::Scroll { child, .. } => {
-                Self::Scroll {
-                    child: Box::new(Self::new(child, ctx, skin)),
-                }
-            }
+            ExpandedNode::Placed { child, .. } => Self::Scroll {
+                rail: 0.0,
+                child: Box::new(Self::new(child, ctx, skin)),
+            },
+            ExpandedNode::Scroll { id, child, .. } => Self::Scroll {
+                rail: Bar::new(skin.at(ctx.ui.resolve(*id))).rail(),
+                child: Box::new(Self::new(child, ctx, skin)),
+            },
         }
     }
 
@@ -469,11 +476,17 @@ impl HostedLayout {
                     child.append_targets(layout, cursor, engine, targets);
                 }
             }
-            Self::Scroll { child } => {
+            Self::Scroll { rail, child } => {
+                let bounds = layout.bounds();
+                let shown = Rectangle {
+                    x: bounds.x + *rail,
+                    width: (bounds.width - *rail * 2.0).max(0.0),
+                    ..bounds
+                };
                 let cursor = if engine.is_some_and(Engine::captures_pointer) {
                     cursor
                 } else {
-                    clipped(cursor, layout.bounds())
+                    clipped(cursor, shown)
                 };
                 let Some(layout) = first_child(layout) else {
                     return;
