@@ -90,6 +90,10 @@ pub(crate) struct LanesArgs {
     /// comparison selects every path-gated lane rather than none.
     #[arg(long)]
     pub(crate) base: Option<String>,
+    /// Print one Ready clock-lane filter. Empty output keeps the full suite.
+    /// GitLab jobs have no `jq`.
+    #[arg(long)]
+    pub(crate) print_narrow: Option<String>,
     #[arg(skip)]
     pub(crate) changed_paths: Option<Vec<String>>,
 }
@@ -112,6 +116,9 @@ pub(crate) struct Entry {
     pub(crate) runner: Option<String>,
     /// The enabled pool the lane runs on.
     pub(crate) os: String,
+    /// Ready clock-lane nextest filter. Absent when the lane stays full.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) narrow: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -254,6 +261,7 @@ pub(crate) fn render(
                 queue: lane.queue.clone(),
                 runner: assigned_runner(lane, args, os),
                 os: os.to_owned(),
+                narrow: None,
             });
         }
     }
@@ -523,6 +531,9 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
     let mut args = args.clone();
+    if let Some(lane) = &args.print_narrow {
+        args.only = vec![lane.clone()];
+    }
     args.changed_paths = args
         .base
         .as_deref()
@@ -532,9 +543,50 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
             .into_iter()
             .collect();
     }
-    let selection = render(&ext.ci.lanes, &args)?;
+    let mut selection = render(&ext.ci.lanes, &args)?;
+    bind_ready_narrow(&mut selection, ctx, &ext.ci, &args);
+    if let Some(lane) = args.print_narrow.as_deref() {
+        println!("{}", printed_narrow(&selection, lane).unwrap_or(""));
+        return Ok(());
+    }
     println!("{}", field(&selection, args.field)?);
     Ok(())
+}
+
+/// Bind Ready clock-lane filters onto the rendered matrix.
+///
+/// Graph unreadability keeps the full suite. Binding needs `--base`.
+fn bind_ready_narrow(
+    selection: &mut Selection,
+    ctx: &Ctx,
+    ci: &crate::config::CiProjectConfig,
+    args: &LanesArgs,
+) {
+    if args.only.iter().any(|name| name == "all") {
+        return;
+    }
+    let Some(base) = args.base.as_deref() else {
+        return;
+    };
+    for entry in &mut selection.matrix {
+        entry.narrow = crate::affected::ready_clock_filter(
+            &ctx.root,
+            &ctx.config,
+            ci,
+            &entry.lane,
+            args.kind,
+            base,
+            args.changed_paths.as_deref(),
+        );
+    }
+}
+
+fn printed_narrow<'a>(selection: &'a Selection, lane: &str) -> Option<&'a str> {
+    selection
+        .matrix
+        .iter()
+        .find(|entry| entry.lane == lane)
+        .and_then(|entry| entry.narrow.as_deref())
 }
 
 #[cfg(test)]
@@ -799,6 +851,7 @@ mod tests {
             pools: vec!["linux".to_owned()],
             field: None,
             base: None,
+            print_narrow: None,
             changed_paths: None,
         }
     }

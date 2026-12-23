@@ -18,6 +18,13 @@ pub(crate) fn admission_variable(name: &str) -> String {
     )
 }
 
+fn narrow_variable(name: &str) -> String {
+    format!(
+        "KITHARA_NARROW_{}",
+        name.replace('-', "_").to_ascii_uppercase()
+    )
+}
+
 pub(super) fn compact_projection(resolved: &Value) -> Result<Value> {
     let provider = resolved["provider"]
         .as_str()
@@ -29,6 +36,16 @@ pub(super) fn compact_projection(resolved: &Value) -> Result<Value> {
         .iter()
         .map(|entry| entry["check"].clone())
         .collect();
+    let narrow = plan["checks"]
+        .as_object()
+        .context("projection missing checks")?
+        .iter()
+        .filter_map(|(id, check)| {
+            check["narrow"]
+                .as_str()
+                .map(|filter| (id.clone(), Value::String(filter.to_owned())))
+        })
+        .collect::<serde_json::Map<_, _>>();
     Ok(json!({
         "provider": provider,
         "plan": {
@@ -43,6 +60,7 @@ pub(super) fn compact_projection(resolved: &Value) -> Result<Value> {
             "providers": {
                 "github": github_checks,
             },
+            "narrow": narrow,
         },
         "admission": resolved["admission"],
     }))
@@ -110,6 +128,28 @@ pub(super) fn verify_gitlab_vars(resolved: &Value, vars: &BTreeMap<String, Strin
         actual_narrow == want_narrow,
         "KITHARA_NARROW does not match the resolved plan"
     );
+    for (key, value) in expected {
+        if !key.starts_with("KITHARA_NARROW_") {
+            continue;
+        }
+        let want = value
+            .as_str()
+            .with_context(|| format!("GitLab projection variable {key} must be a string"))?;
+        let actual = vars
+            .get(key)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+            .with_context(|| format!("missing frozen narrow flag: {key}"))?;
+        ensure!(actual == want, "{key} does not match the resolved plan");
+    }
+    for key in vars.keys() {
+        if key.starts_with("KITHARA_NARROW_") {
+            ensure!(
+                expected.contains_key(key),
+                "unexpected frozen narrow flag: {key}"
+            );
+        }
+    }
     let want_pr_tests = expected
         .get("KITHARA_PR_TESTS")
         .and_then(Value::as_str)
@@ -243,6 +283,18 @@ fn native_variables(
     if let Some(narrow) = &plan.request.narrow {
         variables.insert("KITHARA_NARROW".to_owned(), narrow.clone());
     }
+    if provider == Fleet::Gitlab {
+        for check in plan.checks.values() {
+            if !admitted.contains(check.id.as_str())
+                || !crate::affected::READY_CLOCK_LANES.contains(&check.definition.as_str())
+            {
+                continue;
+            }
+            if let Some(filter) = &check.narrow {
+                variables.insert(narrow_variable(&check.definition), filter.clone());
+            }
+        }
+    }
     for name in catalog.checks.keys() {
         let claims = plan
             .checks
@@ -344,7 +396,7 @@ fn github_waves(
             .map(|artifact| artifact.name.clone())
             .collect::<Vec<_>>();
         let runner = github_runner(lane, plan.request.kind, priority);
-        waves[level].push(json!({"lane":check.definition,"claim":id,"tree":check.expected_tree,"kind":plan.request.kind,"narrow":plan.request.narrow,"draft_tests":plan.request.draft_tests,"timeout":check.timeout_minutes,"history":lane.history,"artifact":lane.artifact,"runner":runner,"os":check.platform.os,"download":download,"needs":check.needs}));
+        waves[level].push(json!({"lane":check.definition,"claim":id,"tree":check.expected_tree,"kind":plan.request.kind,"narrow":check.narrow,"draft_tests":plan.request.draft_tests,"timeout":check.timeout_minutes,"history":lane.history,"artifact":lane.artifact,"runner":runner,"os":check.platform.os,"download":download,"needs":check.needs}));
     }
     Ok(waves)
 }

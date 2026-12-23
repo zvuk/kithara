@@ -60,21 +60,23 @@ struct Plan {
 }
 
 #[derive(Serialize)]
-struct Planned {
-    configuration: String,
-    decision: Decision,
-    reason: String,
+pub(super) struct Planned {
+    pub(super) configuration: String,
+    pub(super) decision: Decision,
+    pub(super) reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<Invocation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     targets: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     full_target_count: Option<usize>,
+    #[serde(skip)]
+    pub(super) filter: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Decision {
+pub(super) enum Decision {
     Full,
     Selected,
     Skip,
@@ -89,24 +91,25 @@ impl Planned {
             command: Some(entry.runner),
             targets: Vec::new(),
             full_target_count: None,
+            filter: None,
         }
     }
 }
 
-struct PlanContext<'a> {
-    root: &'a Path,
-    pins: &'a toml::Value,
-    base: &'a str,
-    requested: &'a str,
-    kind: PipelineKind,
-    base_renderer: Option<&'a Path>,
+pub(super) struct PlanContext<'a> {
+    pub(super) root: &'a Path,
+    pub(super) pins: &'a toml::Value,
+    pub(super) base: &'a str,
+    pub(super) requested: &'a str,
+    pub(super) kind: PipelineKind,
+    pub(super) base_renderer: Option<&'a Path>,
 }
 
 #[derive(Clone, Copy)]
-struct CatalogSpec<'a> {
-    requested: &'a str,
-    kind: PipelineKind,
-    needs_graphs: bool,
+pub(super) struct CatalogSpec<'a> {
+    pub(super) requested: &'a str,
+    pub(super) kind: PipelineKind,
+    pub(super) needs_graphs: bool,
 }
 
 struct RenderComparison {
@@ -115,7 +118,7 @@ struct RenderComparison {
     just_environment: Option<(serde_json::Value, serde_json::Value)>,
 }
 
-fn catalog_entries(
+pub(super) fn catalog_entries(
     root: &Path,
     project: &ProjectConfig,
     ci: &CiProjectConfig,
@@ -325,7 +328,7 @@ struct EntryContext<'a> {
     base_catalog: Option<&'a BTreeMap<String, Entry>>,
 }
 
-fn plan_changes(
+pub(super) fn plan_changes(
     context: &PlanContext<'_>,
     paths: &BTreeSet<String>,
     catalog: BTreeMap<String, Entry>,
@@ -512,6 +515,7 @@ fn plan_entry(
             command: None,
             targets: Vec::new(),
             full_target_count: Some(graph.targets().len()),
+            filter: None,
         });
     }
     let reason = reason.context("selected targets must have an input witness")?;
@@ -584,6 +588,7 @@ fn plan_selected(
         command: Some(Invocation::from_command(&command)),
         targets,
         full_target_count: Some(graph.targets().len()),
+        filter: Some(filter),
     })
 }
 
