@@ -417,12 +417,6 @@ pub(crate) const AUDIT_BODY_LIMIT: u64 = 1 << 20;
 pub(crate) const ENTRY_HASH: &str =
     "abc0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc";
 
-/// Keys nextest reads on a profile. Inside a `junit` table it drops them
-/// with a warning, which is how `[profile.ci.junit]` swallowed two of them.
-#[cfg(test)]
-pub(crate) const PROFILE_KEYS: &[&str] =
-    &["fail-fast", "leak-timeout", "slow-timeout", "test-threads"];
-
 /// The integration suite opens far more files across its cache and segment
 /// fixtures than the 256 descriptor soft limit a macOS session starts
 /// with. The lane raises its own ceiling so every executor gets the same
@@ -653,36 +647,6 @@ pub(crate) const FREE_NORMAL: u64 = 100;
 #[cfg(test)]
 pub(crate) const FREE_AGGRESSIVE: u64 = 20;
 
-/// Verbatim from the host while the macOS runner was crash-looping.
-#[cfg(test)]
-pub(crate) const CRASH_LOOP_LISTING: &str = "\
-82778\t0\tcom.zvuk.kithara-ci.gitlab-runner
--\t0\tcom.zvuk.kithara-ci.health
--\t1\tcom.zvuk.kithara-ci.macos-runner
--\t0\tcom.zvuk.kithara-ci.cleanup
-54543\t0\tcom.zvuk.kithara-ci.colima
-";
-
-/// Shape produced by `diskutil apfs list` on the CI host: every field line
-/// carries the container's `|` tree guides.
-#[cfg(test)]
-pub(crate) const APFS_LIST: &str = "\
-|   +-> Volume disk3s6 4E1F0D1A-0000-0000-0000-000000000000\n\
-|   |   ---------------------------------------------------\n\
-|   |   APFS Volume Disk (Role):   disk3s6 (VM)\n\
-|   |   Name:                      VM (Case-insensitive)\n\
-|   |   Capacity Consumed:         2147504128 B (2.1 GB)\n\
-|   |\n\
-|   +-> Volume disk3s7 07077B7C-0000-0000-0000-000000000000\n\
-|       ---------------------------------------------------\n\
-|       APFS Volume Disk (Role):   disk3s7 (No specific role)\n\
-|       Name:                      KitharaCI (Case-sensitive)\n\
-|       Mount Point:               /Volumes/KitharaCI\n\
-|       Capacity Consumed:         28917514240 B (28.9 GB)\n\
-|       Capacity Reserve:          None\n\
-|       Capacity Quota:            300000002048 B (300.0 GB) (9.6% reached)\n\
-|       Sealed:                    No\n";
-
 /// Env var where `ci lane` tells later steps the timing-report path. Set only
 /// when the build wrote a report.
 pub(crate) const LANE_TIMINGS_ENV: &str = "KITHARA_LANE_TIMINGS";
@@ -795,12 +759,6 @@ pub(crate) const SIMCTL_INVALID_DEVICE: &str = "Invalid device";
 
 pub(crate) const SIMCTL_INVALID_DEVICE_EXIT: i32 = 148;
 
-/// Lanes no pipeline schedules and no fleet claims. Empty membership declares
-/// that each lane runs only by name. Listing them here catches lanes that only
-/// forgot their membership.
-#[cfg(test)]
-pub(crate) const BY_NAME_ONLY: [&str; 1] = ["deep-ui"];
-
 /// Current default linker for Linux CI jobs, as target-scoped Cargo variables.
 ///
 /// Cargo timing shows builds dominate the test lane, without splitting codegen
@@ -832,10 +790,6 @@ pub(crate) const LINUX_LINKER_RUSTFLAGS: &str = "-Clink-arg=-fuse-ld=lld";
 /// restart.
 pub(crate) const SCCACHE_IDLE_TIMEOUT: &str = "0";
 
-/// How many `main` runs the journal keeps. One is not enough: a 25% flaky test
-/// would block a branch whenever that single run was green.
-pub(crate) const REMEMBERED_RUNS: usize = 5;
-
 /// Where the verdict expects every lane to leave what it produced. Artifacts
 /// travel at their own paths, so one directory keeps simulator and container
 /// reports comparable.
@@ -856,22 +810,6 @@ pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
 pub(crate) const IOS_RUST_REPORT: &str = "apple-ios-test-rust";
 pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";
 
-/// The pipeline kinds a lane can name. Kept beside cache groups, which the
-/// catalog validates by name for the same reason. The executor enum lives in
-/// `ci::run`, and config load rejects unknown kinds early. `lane_config.rs`
-/// pins the two lists together.
-pub(crate) const PIPELINE_KINDS: [&str; 9] = [
-    "bench",
-    "branch",
-    "platforms",
-    "merge-request",
-    "quarantine",
-    "main",
-    "nightly",
-    "weekly",
-    "release",
-];
-
 /// Pairs of `(kinds_github, kinds_gitlab)` that fire together on the same PR
 /// event: a lane in both would check one pull request twice. Standalone GitLab
 /// MRs (`kinds_gitlab = ["merge-request"]`) have no backing GitHub run, so
@@ -881,13 +819,6 @@ pub(crate) const PAIRED_REVIEW_KINDS: [(&str, &str); 3] = [
     ("merge-request", "quarantine"),
     ("quarantine", "quarantine"),
 ];
-
-/// The `KITHARA_PIPELINE_KIND` values whose runs the GitLab catalog treats as
-/// review.
-pub(crate) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
-/// The committed GitLab lane catalog that `ci::lane::gitlab` renders and
-/// drift-checks.
-pub(crate) const GITLAB_CATALOG_OUTPUT: &str = ".gitlab/ci/catalog.yml";
 
 pub(crate) const LANE_ROLES: [&str; 6] =
     ["gate", "platforms", "deep", "mutants", "quality", "release"];

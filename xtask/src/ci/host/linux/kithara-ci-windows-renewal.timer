@@ -1,0 +1,9 @@
+[Unit]
+Description=Kithara CI Windows guest renewal
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

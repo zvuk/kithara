@@ -14,7 +14,7 @@ host:provision:
   timeout: 180 minutes
   needs: []
   rules:
-    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION
+    - if: $KITHARA_ONLY
       when: never
     - if: $KITHARA_PIPELINE_KIND == "provision"
   script:
@@ -33,7 +33,7 @@ host:replace-binary:
   interruptible: false
   needs: []
   rules:
-    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION
+    - if: $KITHARA_ONLY
       when: never
     - if: $KITHARA_PIPELINE_KIND == "main"
       changes:

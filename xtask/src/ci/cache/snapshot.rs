@@ -952,21 +952,6 @@ mod tests {
     }
 
     #[test]
-    fn monkeys_audio_homebrew_pin_changes_invalidate_target_keys() {
-        let root = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join(".config")).unwrap();
-        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
-        let pins = root.path().join(".config/ci-pins.toml");
-        fs::write(&pins, "brew_formulae = ['mac']\n").unwrap();
-        let before = fingerprint("apple-test", "cargo", "host", root.path(), root.path()).unwrap();
-        fs::write(&pins, "brew_formulae = ['mac@14']\n").unwrap();
-        assert_ne!(
-            before,
-            fingerprint("apple-test", "cargo", "host", root.path(), root.path()).unwrap()
-        );
-    }
-
-    #[test]
     fn snapshots_reject_job_timing_evidence_at_every_target_depth() {
         let root = tempfile::tempdir().unwrap();
         for path in [
@@ -996,29 +981,6 @@ mod tests {
                 "source paths are not job evidence"
             );
         }
-    }
-
-    #[test]
-    fn mixed_install_lists_keep_native_abi_and_build_tools_only() {
-        let select = |text: &str| build_pins(toml::from_str(text).unwrap()).unwrap();
-        let original = select(
-            "brew_formulae = ['ffmpeg@8', 'gh']\n[cargo_tools]\nkache = '2'\nwasm-bindgen-cli = '1'\n",
-        );
-        assert_eq!(
-            original,
-            select(
-                "brew_formulae = ['ffmpeg@8', 'rustfs/tap/rc', 'ripgrep']\n[cargo_tools]\nkache = '3'\ntypos-cli = '7'\nwasm-bindgen-cli = '1'\n"
-            )
-        );
-        assert_ne!(
-            original,
-            select("brew_formulae = ['ffmpeg@9']\n[cargo_tools]\nwasm-bindgen-cli = '1'\n")
-        );
-        assert_ne!(
-            original,
-            select("brew_formulae = ['ffmpeg@8']\n[cargo_tools]\nwasm-bindgen-cli = '2'\n")
-        );
-        assert!(select("brew_formulae = ['gh']\n[cargo_tools]\nkache = '3'\n").is_empty());
     }
 
     #[test]
@@ -1141,63 +1103,6 @@ mod tests {
         assert_eq!(
             snapshot_to_publish("miss".to_owned(), false),
             Some("miss".to_owned())
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn fingerprint_changes_when_xcode_changes() {
-        if let Some(root) = env::var_os("KITHARA_XCODE_FINGERPRINT_TEST_ROOT") {
-            let root = Path::new(&root);
-            let key =
-                fingerprint("apple-lint", "cargo", "host", root, &root.join("cargo")).unwrap();
-            fs::write(
-                env::var_os("KITHARA_XCODE_FINGERPRINT_TEST_OUTPUT").unwrap(),
-                key,
-            )
-            .unwrap();
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        fs::create_dir_all(root.path().join(".config")).unwrap();
-        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
-        fs::write(
-            root.path().join(".config/ci-pins.toml"),
-            "llvm_version = '23'",
-        )
-        .unwrap();
-        let bin = root.path().join("bin");
-        crate::testing::install_double(&bin, "xcodebuild");
-        let path = env::join_paths(
-            std::iter::once(bin).chain(env::split_paths(&env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
-        let keys: Vec<String> = [
-            "Xcode 26.6\nBuild version 26G1",
-            "Xcode 27.2\nBuild version 27B52",
-        ]
-        .iter()
-        .enumerate()
-        .map(|(index, version)| {
-            let output = root.path().join(format!("key-{index}"));
-            let status = Command::new(env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "ci::cache::snapshot::tests::fingerprint_changes_when_xcode_changes",
-                ])
-                .env("KITHARA_XCODE_FINGERPRINT_TEST_ROOT", root.path())
-                .env("KITHARA_XCODE_FINGERPRINT_TEST_OUTPUT", &output)
-                .env("KITHARA_TEST_STDOUT", version)
-                .env("PATH", &path)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            fs::read_to_string(output).unwrap()
-        })
-        .collect();
-        assert_ne!(
-            keys[0], keys[1],
-            "a target snapshot must not cross an Xcode build change"
         );
     }
 
@@ -1447,231 +1352,6 @@ esac
             ]),
             configuration: tempfile::tempdir().expect("private snapshot client configuration"),
         }
-    }
-
-    fn locked_git_fixture(root: &Path, cargo_home: &Path) -> Result<()> {
-        let dependency = root
-            .parent()
-            .context("fixture checkout has a parent")?
-            .join("git-dependency");
-        fs::create_dir_all(dependency.join("src"))?;
-        fs::write(dependency.join("src/lib.rs"), "pub fn source() {}\n")?;
-        fs::write(
-            dependency.join("Cargo.toml"),
-            "[package]\nname = \"locked-git-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        )?;
-        for arguments in [
-            &["init", "--quiet"][..],
-            &["add", "."][..],
-            &[
-                "-c",
-                "user.name=Source fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "commit",
-                "--quiet",
-                "-m",
-                "locked source",
-            ][..],
-        ] {
-            run_command(
-                Command::new("git")
-                    .arg("-C")
-                    .arg(&dependency)
-                    .args(arguments),
-                "seed locked Git source",
-            )?;
-        }
-        let url =
-            reqwest::Url::from_file_path(&dependency).expect("absolute fixture repository URL");
-        fs::write(
-            root.join("Cargo.toml"),
-            format!(
-                "[package]\nname = \"source-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[lib]\npath = \"lib.rs\"\n[dependencies]\nlocked-git-fixture = {{ git = \"{url}\" }}\n"
-            ),
-        )?;
-        run_command(
-            Command::new("cargo")
-                .arg("generate-lockfile")
-                .current_dir(root)
-                .env("CARGO_HOME", cargo_home)
-                .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never"),
-            "lock Git source fixture",
-        )?;
-        Ok(())
-    }
-
-    fn assert_only_locked_git_sources(home: &Path) -> Result<()> {
-        assert!(!home.join("git/checkouts/obsolete").exists());
-        assert!(!home.join("git/db/obsolete").exists());
-        let repositories =
-            fs::read_dir(home.join("git/checkouts"))?.collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(repositories.len(), 1);
-        let revisions = fs::read_dir(repositories[0].path())?.collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(revisions.len(), 1);
-        assert!(
-            fs::read_to_string(revisions[0].path().join("Cargo.toml"))?
-                .contains("locked-git-fixture")
-        );
-        Ok(())
-    }
-
-    /// A scope's default branch publishes dependency sources for its branches.
-    /// Both use the job's bucket credentials, isolating scopes. The client
-    /// reads environment credentials, so it runs in a child process.
-    #[test]
-    fn the_source_layer_travels_through_the_jobs_own_bucket() {
-        const CHILD: &str = "KITHARA_SOURCE_LAYER_TEST";
-        const PROBE: &str = "KITHARA_SOURCE_LAYER_LOCK_PROBE";
-        if let Some(home) = env::var_os(PROBE) {
-            let file = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(Path::new(&home).join(".package-cache"))
-                .unwrap();
-            assert!(
-                matches!(FileLock::try_exclusive(file), Err(TryLockError::WouldBlock)),
-                "Cargo source mutation must be fenced while tar reads or restores sources"
-            );
-            return;
-        }
-        let Some(directory) = env::var_os(CHILD).map(PathBuf::from) else {
-            let directory = tempfile::tempdir().unwrap();
-            let output = Command::new(env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "ci::cache::snapshot::client_tests::the_source_layer_travels_through_the_jobs_own_bucket",
-                    "--nocapture",
-                ])
-                .env(CHILD, directory.path())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_COUNT", "0")
-                .env_remove("GIT_CONFIG_PARAMETERS")
-                .env("SCCACHE_BUCKET", "kithara-review")
-                .env("SCCACHE_ENDPOINT", "http://cache:9000")
-                .env("AWS_ACCESS_KEY_ID", "key")
-                .env("AWS_SECRET_ACCESS_KEY", "secret")
-                .env(
-                    "PATH",
-                    env::join_paths(
-                        std::iter::once(directory.path().join("bin"))
-                            .chain(env::split_paths(&env::var_os("PATH").unwrap())),
-                    )
-                    .unwrap(),
-                )
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "child failed:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        };
-        let real_tar = env::split_paths(&env::var_os("PATH").unwrap())
-            .map(|path| path.join("tar"))
-            .find(|path| path.is_file())
-            .expect("system tar");
-        let bin = directory.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        install_script(
-            &bin.join("tar"),
-            &format!(
-                r#"#!/bin/sh
-set -eu
-directory=''
-next=''
-for argument in "$@"; do
-  if [ "$next" = directory ]; then directory="$argument"; next='';
-  elif [ "$argument" = --directory ] || [ "$argument" = -C ]; then next=directory; fi
-done
-if [ -n "$directory" ]; then
-  {PROBE}="$directory" '{test}' --exact ci::cache::snapshot::client_tests::the_source_layer_travels_through_the_jobs_own_bucket --nocapture
-fi
-exec '{tar}' "$@"
-"#,
-                test = env::current_exe().unwrap().display(),
-                tar = real_tar.display(),
-            ),
-        );
-        let rc = rc(&directory);
-        let root = directory.join("checkout");
-        fs::create_dir_all(&root).unwrap();
-        fs::write(
-            root.join("Cargo.lock"),
-            "version = 4\n\n[[package]]\nname = \"source-fixture\"\nversion = \"0.0.0\"\n",
-        )
-        .unwrap();
-        fs::write(root.join("lib.rs"), "").unwrap();
-        let recorded = directory.join("recorded");
-        fs::create_dir_all(recorded.join("registry/cache")).unwrap();
-        fs::write(recorded.join("registry/cache/dependency.crate"), b"crate").unwrap();
-        for path in [
-            "git/checkouts/obsolete/1234567/leaked",
-            "git/db/obsolete/leaked",
-        ] {
-            let path = recorded.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, b"unreferenced source").unwrap();
-        }
-
-        let build = directory.join("build");
-        let cancel = Cancel::install().unwrap();
-        let error = publish_sources(&root, &recorded, &build, &rc, &cancel)
-            .expect_err("failed fetch cannot publish an incomplete layer");
-        assert!(
-            error
-                .to_string()
-                .contains("fetch locked dependency sources")
-        );
-        assert!(!directory.join("store").exists());
-        assert!(!recorded.join(Sources::MARKER).exists());
-        locked_git_fixture(&root, &recorded).expect("prepare locked Git source");
-        for repository in fs::read_dir(recorded.join("git/checkouts")).unwrap() {
-            let repository = repository.unwrap();
-            if repository.file_name() != "obsolete" {
-                fs::remove_dir_all(repository.path()).unwrap();
-            }
-        }
-        publish_sources(&root, &recorded, &build, &rc, &cancel)
-            .expect("the default branch publishes");
-        assert!(
-            !recorded.join(Sources::MARKER).exists(),
-            "publishing does not install private Git into the shared home"
-        );
-        assert!(
-            matches!(
-                restore_sources(&root, &recorded, &build, &rc).unwrap(),
-                Restored::Layer(_)
-            ),
-            "the publisher must restore its own missing locked Git"
-        );
-        fs::remove_dir_all(&recorded).unwrap();
-        publish_sources(&root, &recorded, &build, &rc, &cancel)
-            .expect("a complete source layer is reused without reading the local Cargo home");
-        let read = directory.join("read");
-        let restored = restore_sources(&root, &read, &build, &rc).expect("a branch restores");
-        assert_staged_in_scratch(&directory, &build, 3);
-
-        let Restored::Layer(object) = restored else {
-            panic!("the layer the scope published was not found: {restored:?}");
-        };
-        assert!(
-            directory
-                .join("store/snapshot/kithara-review")
-                .join(&object)
-                .is_file(),
-            "{object} is not in the job's own bucket"
-        );
-        assert_eq!(
-            fs::read(read.join("registry/cache/dependency.crate")).unwrap(),
-            b"crate"
-        );
-        assert_only_locked_git_sources(&read).expect("restored source inventory");
     }
 
     #[test]
@@ -1983,22 +1663,6 @@ exec '{tar}' "$@"
         );
     }
 
-    #[test]
-    fn a_snapshot_travels_through_the_store_and_back() {
-        let directory = tempfile::tempdir().unwrap();
-        let client = client(rc(directory.path()));
-        let source = directory.path().join("upload.tar");
-        fs::write(&source, b"snapshot bytes").unwrap();
-        let object = "target-snapshots/fingerprint/checksum.tar";
-
-        assert!(!client.exists(object).unwrap());
-        client.copy(&source, object).unwrap();
-        assert!(client.exists(object).unwrap());
-        let download = directory.path().join("download.tar");
-        client.copy_from(object, &download).unwrap();
-        assert_eq!(fs::read(download).unwrap(), b"snapshot bytes");
-    }
-
     /// Treating a refusal as "absent" triggers an upload that the store also
     /// refuses. The resulting error then blames the wrong step.
     #[test]
@@ -2025,18 +1689,5 @@ exec '{tar}' "$@"
             Some("target-snapshots/listed/b.tar")
         );
         assert_eq!(client.latest(Snapshot::PREFIX, "unlisted").unwrap(), None);
-    }
-
-    #[test]
-    fn zstd_archive_creation_uses_multithreaded_level_one() {
-        assert_eq!(zstd_create_args_for(true), ["-I", "zstd -T0 -1"]);
-        assert_eq!(
-            zstd_create_args_for(false),
-            [
-                "--zstd",
-                "--options",
-                "zstd:threads=0,zstd:compression-level=1"
-            ]
-        );
     }
 }

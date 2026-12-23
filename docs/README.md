@@ -30,6 +30,7 @@ and reusable agent assets. Load them only when relevant.
 | `guides/cancel-policy.md` | changing cancellation |
 | `guides/agent-hooks.md` | tool adapters, hook behavior, or command routing |
 | `guides/review-validation.md` | finalizing a PR, handoff, or validation summary |
+| `guides/ci-checks.md` | local CI checks and runner acceptance |
 | `guides/ci-host.md` | the dedicated CI host and `xtask ci` ownership |
 | `guides/ci-linux-host.md` | Linux native provider profiles, Docker workers, or host deployment |
 | `guides/ci-bridge.md` | repo sync, PR check projection, bridge deployment, or CI verdicts |

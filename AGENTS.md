@@ -99,7 +99,12 @@ lanes, and virtual-clock defaults stay consistent.
 
 ## Definition Of Done
 
-- Behavior changes have a contract test that fails before the fix and passes after.
+- If code behavior changes, add a contract test that fails before the fix and
+  passes after.
+- CI tests check behavior and policy. Do not copy fleet values, command text,
+  or YAML order into tests. A valid deployment setting must not require a
+  change to the test source. Check deployment changes on the target runner.
+  See [CI checks](docs/guides/ci-checks.md).
 - `just lint fast` passes with zero suppressions or baseline growth. Run
   `just lint gate` before handoff or merge.
 - The relevant acceptance target (`just test` or scoped suite) passes and cites

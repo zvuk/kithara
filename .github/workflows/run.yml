@@ -11,18 +11,6 @@ on:
         description: Explicit manual validation scope, independent of automatic placement.
         type: boolean
         default: false
-      plan-generation:
-        description: Expected generation of the native admission snapshot.
-        type: string
-        default: ""
-      plan-request:
-        description: Frozen request supplied by the orchestration owner after qualification.
-        type: string
-        default: ""
-      plan-policy:
-        description: Trusted placement snapshot matching the frozen request.
-        type: string
-        default: ""
       role:
         description: >-
           Which group of lanes to schedule: gate, platforms, deep, quality or
@@ -154,9 +142,6 @@ jobs:
           ROLE: ${{ inputs.role }}
           PRIORITY: ${{ inputs.priority }}
           KIND: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
-          PLAN_GENERATION: ${{ inputs.plan-generation }}
-          PLAN_REQUEST: ${{ inputs.plan-request }}
-          PLAN_POLICY: ${{ inputs.plan-policy }}
           ONLY: ${{ inputs.only }}
           MANUAL_SCOPE: ${{ inputs.manual-scope }}
           BASE_SHA: ${{ inputs.base-sha }}
@@ -177,28 +162,8 @@ jobs:
             priority_flag=--priority
           fi
           # Assignment preserves selector failure before publishing an output.
-          if [ -n "$PLAN_REQUEST" ] || [ -n "$PLAN_POLICY" ] || [ -n "$PLAN_GENERATION" ]; then
-            if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_GENERATION" ]; then
-              echo "frozen plan requires plan-request, plan-policy, and plan-generation together" >&2
-              exit 1
-            fi
-            mkdir -p .ci-artifacts/plan
-            printf '%s' "$PLAN_REQUEST" > .ci-artifacts/plan/request.json
-            printf '%s' "$PLAN_POLICY" > .ci-artifacts/plan/policy.json
-            selection=$(just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --role "$ROLE" --generation "$PLAN_GENERATION" ${priority_flag:+"$priority_flag"})
-            printf '%s' "$selection" > .ci-artifacts/plan/frontend.json
-          else
-            selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@" ${priority_flag:+"$priority_flag"})
-          fi
+          selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@" ${priority_flag:+"$priority_flag"})
           echo "selection=$selection" >> "$GITHUB_OUTPUT"
-
-      - name: Retain the resolved native plan
-        if: ${{ inputs.plan-request != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: plan-${{ inputs.role }}
-          path: .ci-artifacts/plan/frontend.json
-          include-hidden-files: true
 
       # A block the runner would reject fails the run here, before any lane
       # builds, naming what is wrong with it.
@@ -232,8 +197,7 @@ jobs:
     uses: ./.github/workflows/lane.yml
     with:
       lane: ${{ matrix.lane }}
-      kind: ${{ matrix.kind || (inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind) }}
-      expected-tree: ${{ matrix.tree || '' }}
+      kind: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
       timeout-minutes: ${{ matrix.timeout }}
       history: ${{ matrix.history }}
       artifact-name: ${{ matrix.artifact.name || '' }}
@@ -243,7 +207,7 @@ jobs:
       runner: ${{ matrix.runner || '' }}
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
-      narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
+      narrow: ${{ inputs.narrow }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}
@@ -251,7 +215,7 @@ jobs:
       bench_mode: ${{ inputs.bench_mode }}
       bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
       bench_preflight: ${{ inputs.bench_preflight }}
-      pr-tests: ${{ inputs.plan-request == '' && inputs.pr-tests || matrix.draft_tests || '' }}
+      pr-tests: ${{ inputs.pr-tests }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
@@ -272,8 +236,7 @@ jobs:
     uses: ./.github/workflows/lane.yml
     with:
       lane: ${{ matrix.lane }}
-      kind: ${{ matrix.kind || (inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind) }}
-      expected-tree: ${{ matrix.tree || '' }}
+      kind: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
       timeout-minutes: ${{ matrix.timeout }}
       history: ${{ matrix.history }}
       download: ${{ join(matrix.download, '|') }}
@@ -284,14 +247,14 @@ jobs:
       runner: ${{ matrix.runner || '' }}
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
-      narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
+      narrow: ${{ inputs.narrow }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}
       bench_base_ref: ${{ inputs.bench_base_ref }}
       bench_mode: ${{ inputs.bench_mode }}
       bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
-      pr-tests: ${{ inputs.plan-request == '' && inputs.pr-tests || matrix.draft_tests || '' }}
+      pr-tests: ${{ inputs.pr-tests }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
@@ -310,8 +273,7 @@ jobs:
     uses: ./.github/workflows/lane.yml
     with:
       lane: ${{ matrix.lane }}
-      kind: ${{ matrix.kind || (inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind) }}
-      expected-tree: ${{ matrix.tree || '' }}
+      kind: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
       timeout-minutes: ${{ matrix.timeout }}
       history: ${{ matrix.history }}
       download: ${{ join(matrix.download, '|') }}
@@ -322,14 +284,14 @@ jobs:
       runner: ${{ matrix.runner || '' }}
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
-      narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
+      narrow: ${{ inputs.narrow }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}
       bench_base_ref: ${{ inputs.bench_base_ref }}
       bench_mode: ${{ inputs.bench_mode }}
       bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
-      pr-tests: ${{ inputs.plan-request == '' && inputs.pr-tests || matrix.draft_tests || '' }}
+      pr-tests: ${{ inputs.pr-tests }}
     secrets:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}

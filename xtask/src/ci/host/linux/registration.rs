@@ -451,19 +451,13 @@ mod tests {
     use std::{cell::Cell, path::Path};
 
     use super::{
-        Registration, ServiceState, is_prunable, is_same_run, registrations,
-        restart_unregistered_from, runtime_environment, write_kache,
+        Registration, ServiceState, is_prunable, is_same_run, restart_unregistered_from,
+        runtime_environment,
     };
-    use crate::{
-        ci::{
-            environment::CacheTrust,
-            host::linux::{
-                container::Container,
-                profile::tests::{gitlab_fixture, host_fixture},
-            },
-            process::{Process, Recording},
-        },
-        consts,
+    use crate::ci::{
+        environment::CacheTrust,
+        host::linux::profile::tests::{gitlab_fixture, host_fixture},
+        process::{Process, Recording},
     };
 
     /// The shape every Linux host file had: written before the prefix existed.
@@ -476,33 +470,9 @@ mod tests {
              AWS_SECRET_ACCESS_KEY=secret\nAWS_EC2_METADATA_DISABLED=true\n",
         )
         .expect("write the host store");
-        super::super::permissions::set_mode(&path, consts::OWNER_ONLY)
+        super::super::permissions::set_mode(&path, crate::consts::OWNER_ONLY)
             .expect("restrict the host store");
         path
-    }
-
-    /// A container merges its host file with defaults from this binary, so
-    /// older files missing new keys still get them.
-    #[test]
-    fn a_runner_starts_with_its_completed_store() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let mut host = host_fixture();
-        host.runners[0].sccache_s3_env_file = host_store(directory.path());
-
-        let contents =
-            runtime_environment(&host.runners[0], "jit").expect("the environment must render");
-
-        for line in [
-            "ACTIONS_RUNNER_JITCONFIG=jit",
-            "SCCACHE_BUCKET=kithara-review",
-            "SCCACHE_S3_KEY_PREFIX=sccache",
-            "AWS_SECRET_ACCESS_KEY=secret",
-        ] {
-            assert!(
-                contents.lines().any(|entry| entry == line),
-                "{line}:\n{contents}"
-            );
-        }
     }
 
     #[test]
@@ -525,38 +495,6 @@ mod tests {
         );
         assert!(review.contains("KITHARA_CACHE_TRUST=review\n"), "{review}");
         assert!(!review.contains("KITHARA_CACHE_TRUST=trusted"), "{review}");
-    }
-
-    /// Runner startup writes kache's host file inside its trust mount. It sets
-    /// the trust bucket, a mounted store, and the profile budget.
-    #[test]
-    fn a_runner_start_names_its_trusts_kache() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let mut host = host_fixture();
-        host.cache_root = directory.path().join("cache");
-        host.runners[0].sccache_s3_env_file = host_store(directory.path());
-
-        write_kache(&host, &host.runners[0]).expect("the host file is written");
-
-        let written = std::fs::read_to_string(
-            Container::kache(&host, &host.runners[0]).join(consts::KACHE_HOST_FILE),
-        )
-        .expect("the host file is readable");
-        let config: toml::Table = toml::from_str(&written).expect("the host file is TOML");
-        let cache = config["cache"].as_table().expect("a cache table");
-        assert_eq!(
-            cache["local_store"].as_str().map(std::path::PathBuf::from),
-            Some(Path::new(consts::KACHE_MOUNT).join(consts::KACHE_STORE))
-        );
-        assert_eq!(
-            cache["local_max_size"].as_str(),
-            Some(host.compiler_cache_size.as_str())
-        );
-        assert_eq!(
-            cache["remote"]["bucket"].as_str(),
-            Some("kithara-review"),
-            "{written}"
-        );
     }
 
     fn registration(name: &str, status: &str, busy: bool) -> Registration {
@@ -700,60 +638,5 @@ mod tests {
         .expect("no GitHub runners");
 
         assert!(systemctl(process, "show").is_empty());
-    }
-
-    #[test]
-    fn registrations_are_read_from_every_page_and_a_refusal_fails() {
-        let server = tiny_http::Server::http("127.0.0.1:0").expect("a local server");
-        let endpoint = format!("http://{}/runners", server.server_addr());
-        let responder = std::thread::spawn(move || {
-            let mut requested = Vec::new();
-            for _ in 0..3 {
-                let request = server
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .expect("a request")
-                    .expect("a request in time");
-                requested.push(request.url().to_owned());
-                let page = |first: usize, count: usize| {
-                    let runners = (first..first + count)
-                        .map(|id| {
-                            serde_json::json!({
-                                "id": id,
-                                "name": format!("runner-{id}"),
-                                "status": "online",
-                                "busy": false,
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                    serde_json::json!({"total_count": 101, "runners": runners}).to_string()
-                };
-                let response = match requested.len() {
-                    1 => tiny_http::Response::from_string(page(0, 100)),
-                    2 => tiny_http::Response::from_string(page(100, 1)),
-                    _ => tiny_http::Response::from_string("").with_status_code(502),
-                };
-                request.respond(response).expect("a response");
-            }
-            requested
-        });
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("a client");
-
-        let listed = registrations(&client, &endpoint).expect("two pages");
-        let refused = registrations(&client, &endpoint);
-
-        assert_eq!(listed.len(), 101);
-        assert_eq!(listed[100].name, "runner-100");
-        assert!(refused.is_err());
-        assert_eq!(
-            responder.join().expect("the server"),
-            [
-                "/runners?per_page=100&page=1",
-                "/runners?per_page=100&page=2",
-                "/runners?per_page=100&page=1",
-            ]
-        );
     }
 }

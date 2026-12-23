@@ -12,7 +12,6 @@ apple:net-units:
     - !reference [.catalog-apple-net-units, rules]
   extends:
     - .apple-job
-    - .judged
     - .rules-verify
   needs:
     - job: catalog:manual
@@ -147,7 +146,6 @@ apple:test:
     - !reference [.catalog-apple-test, rules]
   extends:
     - .apple-job
-    - .judged
     - .rules-verify
     - .measured-on-mac
   needs:
@@ -209,7 +207,6 @@ apple:test-flash-off:
     - !reference [.catalog-apple-test-flash-off, rules]
   extends:
     - .macos-job
-    - .judged
     - .rules-integration
     - .measured-on-mac
   stage: apple
@@ -237,7 +234,6 @@ apple:swift-test:
   extends:
     - .macos-job
     - .rules-integration
-    - .judged
   stage: apple
   timeout: 60 minutes
   needs:

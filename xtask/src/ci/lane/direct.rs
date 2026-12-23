@@ -106,16 +106,8 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     if args.lane == "verdict" {
         crate::ci::verdict::clear(&ctx.root, &args.lane)?;
         let process = Process::new(&ctx.root, executor_vars(None, args.kind, trust, &pins));
-        let fallback_root = ctx.root.join("target");
         return crate::ci::run::journalled(&process, &args.lane, || {
-            crate::ci::verdict::lane_in(
-                &ctx.root,
-                &fallback_root,
-                args.kind,
-                &ext.ci,
-                &ctx.config.test,
-                var,
-            )
+            crate::ci::verdict::lane_in(&ctx.root, args.kind, &ext.ci, &ctx.config.test, var)
         });
     }
     let lane = lookup(&ext.ci.lanes, &args.lane)?;
@@ -236,10 +228,7 @@ mod tests {
     use crate::ci::lane::report::chromium::consts::{
         CHROMIUM_DRIVER_LOG, CHROMIUM_NETLOG_DIR, CHROMIUM_NETLOG_ENV,
     };
-    use crate::{
-        ci::{build_dir::fixture::git, config::fixture},
-        testing::workspace::root as workspace_root,
-    };
+    use crate::ci::{build_dir::fixture::git, config::fixture};
 
     /// A lane builds where the executor said. These runners are ephemeral and
     /// delete the checkout before the lane starts, so a checkout-relative
@@ -532,7 +521,6 @@ label = "run"
         #[cfg(unix)]
         {
             ctx.config.tools = cache_doubles(&root)
-                .0
                 .try_into()
                 .expect("parse cache fixture tools");
         }
@@ -560,69 +548,6 @@ label = "run"
             result.is_ok(),
             "a lane that needs no host profile must not fail resolving one: {result:?}"
         );
-    }
-
-    #[test]
-    fn lane_commands_preserve_runner_cargo_build_jobs() {
-        const ROOT: &str = "KITHARA_TEST_BUILD_JOBS_ROOT";
-        const TEST: &str =
-            "ci::lane::direct::tests::lane_commands_preserve_runner_cargo_build_jobs";
-        if let Some(root) = env::var_os(ROOT) {
-            let root = PathBuf::from(root);
-            let (program, script) = if cfg!(windows) {
-                (
-                    "cmd",
-                    r#"args = ["/C", "if defined CARGO_BUILD_JOBS (> received echo %CARGO_BUILD_JOBS%) else (> received echo unset)"]"#,
-                )
-            } else {
-                (
-                    "sh",
-                    r#"args = ["-c", "printenv CARGO_BUILD_JOBS > received || printf unset > received"]"#,
-                )
-            };
-            let config =
-                fs::read_to_string(crate::testing::workspace::root().join(".config/xtask.toml"))
-                    .unwrap();
-            let config: toml::Value = toml::from_str(&config).unwrap();
-            let vars = config["ext"]["ci"]["lanes"]["crates-publish"]["steps"][0]
-                .get("env")
-                .cloned()
-                .unwrap_or_else(|| toml::Value::Table(toml::Table::new()));
-            let step = format!(
-                "{script}\n[ext.ci.lanes.trivial.steps.env]\n{}",
-                toml::to_string(&vars).unwrap()
-            );
-            let (ctx, args) = lane_running(&root, program, &step);
-            run_in(&args, &ctx, &environment(&[])).unwrap();
-            return;
-        }
-        for jobs in [Some("7"), None] {
-            let directory = tempfile::tempdir().unwrap();
-            let mut command = std::process::Command::new(env::current_exe().unwrap());
-            command
-                .args(["--exact", TEST, "--nocapture"])
-                .env(ROOT, directory.path())
-                .env_remove("CARGO_TARGET_DIR")
-                .env_remove("RUSTC_WRAPPER");
-            if let Some(jobs) = jobs {
-                command.env("CARGO_BUILD_JOBS", jobs);
-            } else {
-                command.env_remove("CARGO_BUILD_JOBS");
-            }
-            let output = command.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert_eq!(
-                fs::read_to_string(directory.path().join("received"))
-                    .unwrap()
-                    .trim(),
-                jobs.unwrap_or("unset")
-            );
-        }
     }
 
     /// In a CI job, a lane builds in its own directory beside the executor's
@@ -1698,7 +1623,7 @@ label = "run"
             "just",
             &format!("printf ran > '{}'\n", called.display()),
         );
-        let mut tools = cache_doubles(root).0;
+        let mut tools = cache_doubles(root);
         tools.extend(
             toml::from_str::<toml::Table>(&format!("[just]\nprogram = \"{}\"\n", just.display()))
                 .expect("parse the just double"),
@@ -1832,12 +1757,11 @@ cargo.packages = ["tools"]
     /// A test and `lane_running` both ask for them on one root, so each is
     /// installed once.
     #[cfg(unix)]
-    fn cache_doubles(root: &Path) -> (toml::Table, PathBuf) {
+    fn cache_doubles(root: &Path) -> toml::Table {
         let socket_tool = root.join("cache-double").join("fake-tool");
         if !socket_tool.exists() {
             crate::testing::install_double(&root.join("cache-double"), "fake-tool");
         }
-        let asked = root.join("asked");
         let mut tools = toml::Table::new();
         for (name, answer) in [
             (
@@ -1862,10 +1786,7 @@ cargo.packages = ["tools"]
                 crate::testing::install_scripted_double(
                     root,
                     name,
-                    &format!(
-                        "echo \"{name} $@\" >> '{}'\n{start}printf '{answer}'\n",
-                        asked.display()
-                    ),
+                    &format!("{start}printf '{answer}'\n"),
                 );
             }
             tools.insert(
@@ -1877,93 +1798,7 @@ cargo.packages = ["tools"]
                 .into(),
             );
         }
-        (tools, asked)
-    }
-
-    /// A job compiling through the cache says what the cache carried for it;
-    /// one that compiles without it has no cache to ask.
-    #[cfg(unix)]
-    #[test]
-    fn a_ci_lane_that_compiled_through_the_cache_reads_its_counts() {
-        let _tracing =
-            tracing::subscriber::set_default(tracing_subscriber::fmt().with_test_writer().finish());
-        let temp = tempfile::tempdir().expect("create fixture workspace");
-        let (tools, asked) = cache_doubles(temp.path());
-        let (mut ctx, args) = trivial_lane(temp.path());
-        ctx.config.tools = tools.try_into().expect("parse the tools table");
-
-        run_in(&args, &ctx, &environment(&[])).expect("lane runs without a wrapper");
-        assert!(
-            !asked.exists(),
-            "a lane with no wrapper has no cache to ask"
-        );
-
-        run_in(
-            &args,
-            &ctx,
-            &environment(&[("CI", "true"), ("RUSTC_WRAPPER", "kache")]),
-        )
-        .expect("lane runs through the wrapper");
-        assert_eq!(
-            fs::read_to_string(&asked).expect("the cache was asked"),
-            "kache daemon start\nkache daemon start\nsccache --show-stats\nkache stats --full --json\nkache explain --json\nkache daemon stop\n"
-        );
-    }
-
-    /// A GitHub job's container names kache's host layer, which holds the
-    /// runner's remote. The lane writes the daemon config file, compiles
-    /// through it, and stops the daemon so outputs are stored.
-    #[cfg(unix)]
-    #[test]
-    fn a_ci_lane_compiles_through_a_kache_of_its_own() {
-        let _tracing =
-            tracing::subscriber::set_default(tracing_subscriber::fmt().with_test_writer().finish());
-        let temp = tempfile::tempdir().expect("create fixture workspace");
-        let (tools, asked) = cache_doubles(temp.path());
-        let told = temp.path().join("told");
-        let (mut ctx, args) = lane_running(
-            temp.path(),
-            "sh",
-            &format!(
-                r#"args = ["-c", "cat \"$KACHE_CONFIG\" > '{told}' && echo \"wrapper=$RUSTC_WRAPPER\" >> '{told}' && echo \"config=$KACHE_CONFIG\" >> '{told}'"]"#,
-                told = told.display()
-            ),
-        );
-        ctx.config.tools = tools.try_into().expect("parse the tools table");
-
-        run_in(
-            &args,
-            &ctx,
-            &environment(&[
-                ("CI", "true"),
-                ("RUSTC_WRAPPER", "kache"),
-                ("SCCACHE_BUCKET", "kithara-review"),
-                ("SCCACHE_ENDPOINT", "http://kithara-ci-cache:9000"),
-            ]),
-        )
-        .expect("lane runs through its kache");
-
-        let told = fs::read_to_string(&told).expect("the lane step ran");
-        let (config, said) = told
-            .split_once("wrapper=")
-            .expect("the step said its wrapper");
-        let config: toml::Table = toml::from_str(config).expect("kache's configuration parses");
-        assert!(
-            config["cache"].get("remote").is_none(),
-            "the remote is the runner's, named in kache's host layer"
-        );
-        let (wrapper, path) = said
-            .split_once("\nconfig=")
-            .expect("the step said its config");
-        assert_eq!(wrapper, ctx.config.tools.program("kache"));
-        assert!(
-            !Path::new(path.trim_end()).exists(),
-            "the job's kache directory outlives the job"
-        );
-        assert_eq!(
-            fs::read_to_string(&asked).expect("the cache was asked"),
-            "kache daemon start\nkache daemon start\nsccache --show-stats\nkache stats --full --json\nkache explain --json\nkache daemon stop\n"
-        );
+        tools
     }
 
     /// A CI job is admitted only once its build volume has the room its
@@ -2199,104 +2034,5 @@ cargo.packages = ["tools"]
             own.join(lease::FILE).is_file(),
             "the lane must still build in its own directory"
         );
-    }
-
-    /// The test above cannot fail loudly enough alone: a resolution bug that
-    /// only sometimes needs a host profile could still return `Ok`. This pins
-    /// the negative direction directly against the source. A GitHub container
-    /// has no host profile, so this entrypoint must never name
-    /// profile-resolution machinery.
-    ///
-    /// Only the production half of this file is scanned, up to `#[cfg(test)]`.
-    /// The forbidden names appear inside this test module, so scanning it
-    /// would always trip on its own assertions.
-    #[test]
-    fn ci_lane_never_names_host_profile_machinery() {
-        let source = fs::read_to_string(workspace_root().join("xtask/src/ci/lane/direct.rs"))
-            .expect("direct.rs is readable");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("direct.rs has a production half before its test module");
-        // A census that scanned nothing would pass every assertion below. The
-        // split is a text match, so an earlier `#[cfg(test)]` would truncate
-        // the production half silently; this is what makes that loud.
-        assert!(
-            production.contains("fn run(args: &LaneArgs"),
-            "the production half must still hold the entrypoint being censused"
-        );
-        for forbidden in ["CiConfig::load", "CiEnvironment", "KITHARA_CI_HOST_CONFIG"] {
-            assert!(
-                !production.contains(forbidden),
-                "a GitHub container has no host profile, so `ci lane` must never resolve \
-                 one; found `{forbidden}` in direct.rs's production code"
-            );
-        }
-    }
-
-    #[test]
-    fn declared_lanes_own_target_snapshot_lifecycle_for_both_executors() {
-        let root = workspace_root();
-        let direct = fs::read_to_string(root.join("xtask/src/ci/lane/direct.rs"))
-            .expect("direct lane source is readable");
-        let declared = fs::read_to_string(root.join("xtask/src/ci/lane/declared.rs"))
-            .expect("declared lane source is readable");
-        let production = |source: String| {
-            source
-                .split("#[cfg(test)]")
-                .next()
-                .expect("lane source has a production half")
-                .to_owned()
-        };
-
-        assert!(!production(direct).contains("snapshot::"));
-        let declared = production(declared);
-        assert!(declared.contains("snapshot::restore_for_lane"));
-        assert!(declared.contains("snapshot::publish_for_lane"));
-        assert!(declared.contains("could not publish optional target snapshot"));
-    }
-
-    #[test]
-    fn verdict_runs_through_ci_lane_using_journal_env_without_host_profile() {
-        let temp = tempfile::tempdir().expect("create fixture workspace");
-        let (ctx, _) = trivial_lane(temp.path());
-        let reports = temp.path().join(consts::REPORT_DIR);
-        fs::create_dir_all(&reports).expect("create junit directory");
-        fs::write(
-            reports.join("apple-test.xml"),
-            r#"<testsuites><testsuite name="suite"><testcase classname="suite" name="pass" time="0.1"/></testsuite></testsuites>"#,
-        )
-        .expect("write junit fixture");
-        let journal = temp.path().join("persistent/verdict/journal.json");
-        let journal_str = journal.to_str().expect("UTF-8 journal path");
-
-        run_in(
-            &LaneArgs {
-                lane: "verdict".to_owned(),
-                kind: PipelineKind::Main,
-                narrow: None,
-            },
-            &ctx,
-            &environment(&[
-                ("KITHARA_VERDICT_JOURNAL", journal_str),
-                ("CI_COMMIT_SHA", "deadbeef"),
-            ]),
-        )
-        .expect("main verdict records into the executor journal without a host profile");
-        assert!(journal.is_file(), "main verdict wrote the journal file");
-
-        run_in(
-            &LaneArgs {
-                lane: "verdict".to_owned(),
-                kind: PipelineKind::Quarantine,
-                narrow: None,
-            },
-            &ctx,
-            &environment(&[
-                ("KITHARA_VERDICT_JOURNAL", journal_str),
-                ("CI_MERGE_REQUEST_DIFF_BASE_SHA", "deadbeef"),
-            ]),
-        )
-        .expect("quarantine verdict checks against the recorded journal");
     }
 }

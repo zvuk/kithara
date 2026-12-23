@@ -106,6 +106,5 @@ just lint fix crates/kithara-devtools-style
 
 ## Native CI projections
 
-- `just ci gitlab` derives `.gitlab/ci/catalog.yml` from `.config/xtask.toml` (`just ci gitlab --check` detects drift). Native jobs keep checkout, commands, artifacts, reporting. Web/API uses `KITHARA_ONLY` (`all` or lane names); unavailable lanes stay in `gitlab.unavailable`. No publication/signing.
-- `just ci plan --request <request.json> --policy <policy.json> --frontend github|gitlab`: projects frozen plan to admission, matrices, GitLab vars. Orchestrator supplies matching snapshots. Hosted gates resolve first; bootstrap reads resolver output only. Adapters never install workers, activate hosts, or publish bridge results.
+- Edit GitLab job rules in `.gitlab/ci/catalog.yml`. Use `KITHARA_ONLY` for manual validation.
 - Add `--write-graph <graph.md>` for the readable admission graph. Verified GitHub plans add it to the job summary; GitLab exposes it as an artifact. It shows dependencies, delegation, unused definitions and frozen pools. It does not prove execution. A blocked plan fails before graph publication.

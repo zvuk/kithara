@@ -125,8 +125,6 @@ impl SccachePaths {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct CiEnvironment {
-    #[field(get, vis = "pub(crate)")]
-    shared_root: PathBuf,
     pub(crate) cache_root: PathBuf,
     pub(crate) swiftpm_cache: PathBuf,
     pub(crate) temp: PathBuf,
@@ -308,7 +306,6 @@ impl CiEnvironment {
         }
 
         Ok(Self {
-            shared_root,
             cache_root,
             swiftpm_cache,
             temp,

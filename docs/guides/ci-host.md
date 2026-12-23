@@ -15,7 +15,12 @@ Profiles live outside repo (`xtask/tests/fixtures/ci-mac-host.toml`, `ci-linux-h
 
 `ci host provision` idempotently deploys its commit (macOS: services, config, agents; Linux: images, cache mounts, units). Never on push: GitLab `host:provision` needs default branch + `KITHARA_PROVISION=1`; GitHub uses manual `Host`. Unreviewed/quarantine refs never provision shared hosts.
 
-One-time prerequisites: non-ephemeral Linux runner (`KITHARA_HOST_RUNNER_LABEL`, Docker, `systemctl`); passwordless `sudo -n` (macOS runs `toolchains/shared-bin/kithara-ci`, never per-generation xtask cache); Rust toolchain.
+Use a persistent Linux runner with Docker and `systemctl`.
+Set the runner label in the repository variables for the [Host workflow](../../.github/workflows/host.yml).
+Install the Rust toolchain.
+Configure `sudo -n` to run without a password.
+On macOS, use `toolchains/shared-bin/kithara-ci`.
+Do not use the xtask cache for a specific generation.
 
 Exact rule (no wildcard) in `/etc/sudoers.d/kithara-ci` (`sudo visudo -cf /etc/sudoers.d/kithara-ci`):
 
@@ -54,8 +59,8 @@ If SIP/Developer Mode/entitlements block it, fix policy; never skip or use traci
 ## Pipeline scheduling
 
 - Dispatch waits for child verdict (no host resource group).
-- Measured jobs hold `kithara-suite-<job>`. `apple:ios-test` holds `kithara-mac-measured` (`apple:ios-test-build` does not; `apple:test`, `apple:test-flash-off`, `apple:safari` still compile inside). Each job owns checkout/cache slot; journal locks read-modify-write.
-- `kithara-macos`: native lint, tests, verdict, frameworks (bindings, staging, DerivedData stay per checkout). Simulator/server holds `kithara-apple-device` through shutdown/deletion.
+- Measured jobs hold `kithara-suite-<job>`. `apple:ios-test` holds `kithara-mac-measured` (`apple:ios-test-build` does not; `apple:test`, `apple:test-flash-off`, `apple:safari` still compile inside). Each job has a separate checkout and cache slot.
+- `kithara-macos`: native lint, tests, frameworks (bindings, staging, DerivedData stay per checkout). Simulator/server holds `kithara-apple-device` through shutdown/deletion.
 - Host-shell registrations run preflight before fetch; job gate waits, reclaims, decides room. Provisioning installs binary, profile, pins together.
 - Network compiles and Stress units use Linux room gate (Stress passes subject build after lease). Reclaim uses source-aware walk; ignores build aliases.
 - Superseded branch/MR children cancel interruptible checks (iOS/e2e included). Main/scheduled/release/platform runs keep policy. Unique quarantine refs retire old tries.
@@ -68,9 +73,9 @@ If SIP/Developer Mode/entitlements block it, fix policy; never skip or use traci
 
 See [CI bridge and verdict](ci-bridge.md#repository-bridge).
 
-## The verdict
+## Job results
 
-See [CI bridge and verdict](ci-bridge.md#the-verdict).
+See [Job results](ci-bridge.md#job-results).
 
 ## Object cache service
 

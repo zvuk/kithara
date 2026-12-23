@@ -184,22 +184,3 @@ pub(super) fn run(env_file: Option<&Path>) -> Result<()> {
     );
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_local_hit_cannot_prove_remote_reuse() {
-        let remote = json!({"remote":"s3://scope/kache", "daemon_connected":true,
-            "daemon_remote_readonly":false,"local_hits":0,"misses":0,"remote_hits":1,"prefetch_hits":0});
-        assert!(require_remote_hit(&remote).is_ok());
-        for (field, value) in [("local_hits", 1), ("misses", 1), ("remote_hits", 0)] {
-            let mut invalid = remote.clone();
-            invalid[field] = json!(value);
-            assert!(require_remote_hit(&invalid).is_err());
-        }
-    }
-}

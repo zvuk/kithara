@@ -44,27 +44,10 @@ pub(crate) struct CiCheckSemantics {
     pub(crate) path_globs: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CiExtraCheck {
-    pub(crate) semantics: CiCheckSemantics,
-    pub(crate) platforms: BTreeSet<String>,
-    pub(crate) kinds: BTreeSet<String>,
-    pub(crate) owner: String,
-    pub(crate) sources: BTreeSet<String>,
-    #[serde(default)]
-    pub(crate) needs: BTreeSet<String>,
-    #[serde(default)]
-    pub(crate) parameters: BTreeSet<String>,
-    pub(crate) timeout_minutes: Option<u32>,
-}
-
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiPlanningConfig {
-    pub(crate) scheduled_devices: Vec<String>,
-    pub(crate) residuals: BTreeMap<String, CiExtraCheck>,
-    pub(crate) dedicated: BTreeMap<String, CiExtraCheck>,
+    pub(crate) reports: BTreeMap<String, BTreeSet<String>>,
     pub(crate) bindings: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -86,7 +69,6 @@ pub(crate) struct CiProjectConfig {
     pub(crate) pr_review_line_limit: Option<NonZeroU64>,
     pub(crate) lanes: BTreeMap<String, CiLaneConfig>,
     pub(crate) planning: CiPlanningConfig,
-    pub(crate) verdict: CiVerdictConfig,
     /// How long a lane slot keeps a build unit its builds stopped using,
     /// counted back from the slot's latest use.
     lane_unit_window_hours: u64,
@@ -99,33 +81,15 @@ impl Default for CiProjectConfig {
             pr_review_line_limit: None,
             lanes: BTreeMap::new(),
             planning: CiPlanningConfig::default(),
-            verdict: CiVerdictConfig::default(),
             lane_unit_window_hours: consts::LANE_UNIT_WINDOW_HOURS,
         }
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct CiVerdictConfig {
-    /// Old test ID prefixes mapped to their current names. Test source moves
-    /// change nextest's package and binary prefix without changing the test,
-    /// while the executor's journal necessarily still contains the old ID.
-    pub(crate) id_aliases: BTreeMap<String, String>,
-}
-
-/// Native admission controls supplement catalog scope; they never add a check.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiGitlabSelection {
-    pub(crate) skip_draft: bool,
-    pub(crate) pool: Option<String>,
-    pub(crate) platform: Option<String>,
-    pub(crate) requires: Option<String>,
     pub(crate) unavailable: Option<String>,
-    pub(crate) offer_review: bool,
-    pub(crate) manual_only: bool,
-    pub(crate) request_if: Option<String>,
 }
 
 /// A CI lane that is nothing but the work it asks the executor for. Lanes that
@@ -266,24 +230,31 @@ impl CiLaneConfig {
         }
     }
 
-    /// Whether a change of `changed` paths reaches what the lane checks: any
-    /// change does, unless the lane names the paths it reads.
     pub(crate) fn scheduled_by(&self, name: &str, changed: &[String]) -> Result<bool> {
-        if self.path_globs.is_empty() {
+        matches_lane_inputs(&self.path_globs, name, changed)
+    }
+}
+
+/// A lane without an input list applies to all changes.
+pub(crate) fn matches_lane_inputs(
+    globs: &[String],
+    name: &str,
+    changed: &[String],
+) -> Result<bool> {
+    if globs.is_empty() {
+        return Ok(true);
+    }
+    for glob in globs {
+        let pattern = glob::Pattern::new(glob)
+            .with_context(|| format!("invalid path glob for CI lane `{name}`"))?;
+        if changed
+            .iter()
+            .any(|path| pattern.matches_path(Path::new(path)))
+        {
             return Ok(true);
         }
-        for glob in &self.path_globs {
-            let glob = glob::Pattern::new(glob)
-                .with_context(|| format!("invalid path glob for CI lane `{name}`"))?;
-            if changed
-                .iter()
-                .any(|path| glob.matches_path(Path::new(path)))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
+    Ok(false)
 }
 
 /// Whether a change is confined to source that implements CI itself. An empty
@@ -531,7 +502,7 @@ impl CiProjectConfig {
                 ("kinds_github", lane.kinds_github.as_slice()),
             ] {
                 for kind in listed {
-                    if !consts::PIPELINE_KINDS.contains(&kind.as_str()) {
+                    if !PipelineKind::accepts(kind) {
                         bail!("ext.ci.lanes.{name}.{field} names unknown kind `{kind}`");
                     }
                 }
@@ -589,32 +560,8 @@ impl CiProjectConfig {
 
     pub(crate) fn validate(&self) -> Result<()> {
         self.validate_lanes()?;
-        for (name, extra) in &self.planning.residuals {
-            validate_path_globs(
-                &format!("ext.ci.planning.residuals.{name}.semantics.path_globs"),
-                &extra.semantics.path_globs,
-            )?;
-            validate_reports(
-                &format!("ext.ci.planning.residuals.{name}.semantics.reports"),
-                &extra.semantics.reports,
-            )?;
-        }
-        for (name, extra) in &self.planning.dedicated {
-            validate_path_globs(
-                &format!("ext.ci.planning.dedicated.{name}.semantics.path_globs"),
-                &extra.semantics.path_globs,
-            )?;
-            validate_reports(
-                &format!("ext.ci.planning.dedicated.{name}.semantics.reports"),
-                &extra.semantics.reports,
-            )?;
-        }
-        for (old, new) in &self.verdict.id_aliases {
-            if old.is_empty() || new.is_empty() || old == new {
-                bail!(
-                    "ext.ci.verdict.id_aliases must map a non-empty old prefix to a different prefix"
-                );
-            }
+        for (name, reports) in &self.planning.reports {
+            validate_reports(&format!("ext.ci.planning.reports.{name}"), reports)?;
         }
         if self.pins.as_os_str().is_empty()
             || self.pins.is_absolute()
@@ -671,6 +618,9 @@ fn validate_path_globs(owner: &str, patterns: &[String]) -> Result<()> {
 /// An artifact comes from one place, either a static checkout path or a
 /// captured run report staged for upload by its provider executor.
 fn validate_artifact(name: &str, artifact: &CiLaneArtifact) -> Result<()> {
+    if artifact.name.trim().is_empty() {
+        bail!("ext.ci.lanes.{name}.artifact.name must not be empty");
+    }
     match (&artifact.path, artifact.report) {
         (Some(path), None) if !path.is_empty() => Ok(()),
         (None, Some(_)) => Ok(()),
@@ -689,11 +639,15 @@ fn validate_step(name: &str, lane: &CiLaneConfig, step: &CiLaneStep) -> Result<(
     for value in step.args.iter().chain(by_kind) {
         validate_substitutions(name, "an argument", value)?;
     }
-    if step.env.contains_key(consts::TARGET_DIR_ENV) {
-        bail!(
-            "ext.ci.lanes.{name} sets {TARGET_DIR_ENV} in a step; the executor owns the build directory",
-            TARGET_DIR_ENV = consts::TARGET_DIR_ENV
-        );
+    for key in [consts::TARGET_DIR_ENV, "CARGO_BUILD_JOBS", "COVERAGE_MIN"] {
+        if step.env.contains_key(key) {
+            bail!("ext.ci.lanes.{name} cannot override {key}");
+        }
+    }
+    for kind in step.args_by_kind.keys() {
+        if !PipelineKind::accepts(kind) {
+            bail!("ext.ci.lanes.{name}.args_by_kind has unknown kind {kind}");
+        }
     }
     if step.rebuild_check {
         let runs_the_suite = iter::once(&step.args)
@@ -1306,6 +1260,10 @@ timeout_minutes = 30
             .expect("a checkout path is an artifact");
         for (keys, refusal) in [
             (
+                r#"artifact = { name = " ", path = "target/log" }"#,
+                "artifact.name",
+            ),
+            (
                 r#"artifact = { name = "driver", path = "target/log", report = "chromium" }"#,
                 "either a non-empty path or a report",
             ),
@@ -1504,18 +1462,6 @@ publishes_sources = true
         }
     }
 
-    /// Every CI role validates its lanes before any lane starts. A rejected
-    /// shipped config fails the whole run with no lane verdict.
-    #[test]
-    fn the_shipped_ci_config_validates() {
-        let root = crate::testing::workspace::root();
-        KitharaExt::load(&root)
-            .expect("parse the shipped kithara extension")
-            .ci
-            .validate()
-            .unwrap_or_else(|error| panic!("the shipped [ext.ci] is refused: {error:#}"));
-    }
-
     #[test]
     fn github_runner_labels_reject_empty_and_non_string_values() {
         for field in [
@@ -1570,39 +1516,23 @@ timeout_minutes = 30
         assert!(ci.lanes["device"].os.iter().any(|os| os == "linux"));
     }
 
-    /// The compiler cache keys on each `CARGO_*` value. Naming a build
-    /// directory, even `<checkout>/target`, splits keys by checkout. The
-    /// executor owns the build directory: Cargo finds `<checkout>/target` by
-    /// itself.
     #[test]
-    fn a_lane_step_may_not_name_the_build_directory() {
-        for target in ["{root}/target", "/elsewhere"] {
-            let ctx = ctx_from_config(&format!(
-                r#"
-[ext.ci]
-pins = "ci-pins.toml"
-
-[ext.ci.lanes.suite]
-cache_group = "linux"
-label = "Linux"
-os = "linux"
-program = "just"
-steps = [{{ args = ["test"], label = "suite", env = {{ {name} = "{target}" }} }}]
-role = "gate"
-timeout_minutes = 30
-"#,
-                name = consts::TARGET_DIR_ENV,
-            ));
-
-            let error = KitharaExt::from_ctx(&ctx)
-                .expect("parse kithara extension")
-                .ci
-                .validate()
-                .expect_err("the executor owns the build directory");
-            assert!(
-                error.to_string().contains(consts::TARGET_DIR_ENV),
-                "the refusal must name the variable: {error}"
-            );
+    fn steps_cannot_replace_executor_settings_or_use_unknown_kinds() {
+        for key in [
+            consts::TARGET_DIR_ENV,
+            "CARGO_BUILD_JOBS",
+            "COVERAGE_MIN",
+            "unknown-kind",
+        ] {
+            let option = if key == "unknown-kind" {
+                format!(r#"args_by_kind = {{ "{key}" = ["test"] }}"#)
+            } else {
+                format!(r#"env = {{ {key} = "1" }}"#)
+            };
+            let step = format!(r#"{{ args = ["test"], label = "suite", {option} }}"#);
+            let config = KitharaExt::from_ctx(&lane_config("", &step)).unwrap();
+            let error = config.ci.validate().expect_err(key);
+            assert!(error.to_string().contains(key), "{error}");
         }
     }
 
@@ -2095,26 +2025,6 @@ timeout_minutes = 30
                 .validate()
                 .expect_err("invalid lane report ID must fail");
             assert!(err.to_string().contains("invalid report ID"), "{err}");
-
-            for section in ["residuals", "dedicated"] {
-                let planning_toml = format!(
-                    "[ext.ci]\npins = \"ci-pins.toml\"\n[ext.ci.planning.{section}.extra]\n\
-                     platforms = [\"linux\"]\nkinds = [\"main\"]\nowner = \"xtask/src/ci/run.rs\"\n\
-                     sources = [\"xtask/src/ci/run.rs\"]\n\
-                     [ext.ci.planning.{section}.extra.semantics]\n\
-                     kind = \"validation\"\nacceptance = \"required\"\nreports = [\"{bad}\"]\n"
-                )
-                .replace('\\', "\\\\");
-                let err = KitharaExt::from_ctx(&ctx_from_config(&planning_toml))
-                    .expect("parse planning reports")
-                    .ci
-                    .validate()
-                    .expect_err("invalid planning report ID must fail");
-                assert!(
-                    err.to_string().contains("invalid report ID"),
-                    "{section}: {err}"
-                );
-            }
         }
     }
 

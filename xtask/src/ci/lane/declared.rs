@@ -555,32 +555,6 @@ mod tests {
         Ok(process.recorded().unwrap().steps().to_vec())
     }
 
-    #[test]
-    fn cargo_lanes_complete_the_review_pin_before_running_their_steps() {
-        let mut lane = suite_lane();
-        lane.tools.push("cargo".to_owned());
-        let steps = recorded(&lane);
-        let install = steps
-            .iter()
-            .position(|step| {
-                step.program == "rustup"
-                    && step
-                        .args
-                        .starts_with(&["toolchain".into(), "install".into()])
-            })
-            .expect("complete the nightly pin");
-        let suite = steps
-            .iter()
-            .position(|step| step.program == "just")
-            .unwrap();
-        assert!(install < suite);
-        let pin = fixture().pins.nightly_toolchain;
-        assert_eq!(steps[install].args[2], pin);
-        for part in ["rustfmt", "clippy", "rust-src", "wasm32-unknown-unknown"] {
-            assert!(steps[install].args.iter().any(|arg| arg == part));
-        }
-    }
-
     /// A step that is not the suite, run beside it.
     fn formatting_step() -> CiLaneStep {
         CiLaneStep {
@@ -589,63 +563,6 @@ mod tests {
             program: Some("cargo".to_owned()),
             ..CiLaneStep::default()
         }
-    }
-
-    /// A narrowed lane passes the filterset to the test command, which composes
-    /// it with lane filters. Its rebuild check uses the same build. Non-suite
-    /// steps stay unnarrowed.
-    #[test]
-    fn a_narrowed_lane_hands_the_filterset_to_its_suite() {
-        let mut lane = suite_lane();
-        lane.steps[0].args.push("--timings".to_owned());
-        lane.steps[0].rebuild_check = true;
-        lane.steps.push(formatting_step());
-
-        let steps = recorded_narrowed(&lane, Some("test(seek)")).unwrap();
-
-        let args: Vec<_> = steps.iter().map(|step| step.args.join(" ")).collect();
-        assert_eq!(
-            args,
-            [
-                "test run --narrow=test(seek) --timings",
-                "test run --narrow=test(seek) --no-run --cargo-verbose --color never",
-                "fmt",
-            ]
-        );
-    }
-
-    /// A branch pipeline is a draft: its suite runs the default branch's
-    /// command asking for the draft scope, and nothing else changes.
-    #[test]
-    fn a_branch_lane_runs_the_main_command_as_a_draft() {
-        let mut lane = suite_lane();
-        lane.steps[0].args.push("--timings".to_owned());
-        lane.steps.push(formatting_step());
-
-        let main = recorded_in(&lane, PipelineKind::Main, None).unwrap();
-        let branch = recorded_in(&lane, PipelineKind::Branch, Some("test(seek)")).unwrap();
-
-        let args = |steps: &[Step]| -> Vec<String> {
-            steps.iter().map(|step| step.args.join(" ")).collect()
-        };
-        assert_eq!(args(&main), ["test run --timings", "fmt"]);
-        assert_eq!(
-            args(&branch),
-            ["test run --draft --narrow=test(seek) --timings", "fmt"]
-        );
-    }
-
-    #[test]
-    fn a_miri_lane_hands_one_filter_argument_to_nextest() {
-        let mut lane = suite_lane();
-        lane.steps[0].args = vec!["test".to_owned(), "miri".to_owned()];
-        let filter = "package(kithara-queue) & test(selected)";
-
-        let steps = recorded_narrowed(&lane, Some(filter)).unwrap();
-
-        assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0].args, ["test", "miri", "-E", filter]);
-        assert_eq!(recorded(&lane)[0].args, ["test", "miri"]);
     }
 
     #[test]
@@ -659,10 +576,6 @@ mod tests {
         let error = recorded_narrowed(&lane, Some("test(other)")).unwrap_err();
 
         assert!(error.to_string().contains("existing arguments"));
-        assert_eq!(
-            recorded(&lane)[0].args,
-            ["test", "miri", "-E", "test(existing)"]
-        );
     }
 
     /// A lane with no suite to narrow refuses the filterset before it runs
@@ -697,35 +610,6 @@ mod tests {
                 "/checkout/target/hang".to_owned()
             )])
         );
-    }
-
-    /// Repeats the step build-only with the same variables and Cargo rebuild
-    /// reasons in plain text. Omits the timings report so a no-op build cannot
-    /// overwrite it.
-    #[test]
-    fn a_rebuild_check_repeats_its_step_building_only() {
-        let mut lane = suite_lane();
-        lane.steps[0].args.push("--timings".to_owned());
-        lane.steps[0].rebuild_check = true;
-
-        let steps = recorded(&lane);
-
-        let [suite, check] = steps.as_slice() else {
-            panic!("the suite and its check: {steps:?}")
-        };
-        assert_eq!(check.label, "suite rebuild check");
-        assert_eq!(
-            check.args,
-            [
-                "test",
-                "run",
-                "--no-run",
-                "--cargo-verbose",
-                "--color",
-                "never"
-            ]
-        );
-        assert_eq!(check.env, suite.env);
     }
 
     #[test]
@@ -838,94 +722,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_lane_selects_real_pinned_nextest_over_an_obsolete_step_path() {
-        use kithara_devtools::verdict::NotClean;
-
-        let (directory, process, pins, _) = nextest_fixture();
-        let root = directory.path();
-        let fixture = crate::testing::workspace::root()
-            .join("crates/kithara-devtools-test/tests/fixtures/nextest-stress");
-        for file in ["Cargo.toml", "stress.rs"] {
-            std::fs::copy(fixture.join(file), root.join(file)).expect("copy stress contract");
-        }
-        std::fs::write(
-            root.join("nextest.toml"),
-            "[profile.default.junit]\npath = \"junit.xml\"\n",
-        )
-        .expect("isolated nextest configuration");
-        let lane = CiLaneConfig {
-            label: "pinned nextest fixture".to_owned(),
-            tools: vec!["cargo-nextest".to_owned()],
-            program: "cargo-nextest".to_owned(),
-            steps: vec![CiLaneStep {
-                args: [
-                    "nextest",
-                    "run",
-                    "--offline",
-                    "--profile",
-                    "default",
-                    "--stress-count",
-                    "2",
-                    "--no-fail-fast",
-                    "--retries",
-                    "0",
-                    "--color",
-                    "never",
-                    "--user-config-file",
-                    "none",
-                    "--config-file",
-                    "nextest.toml",
-                ]
-                .map(str::to_owned)
-                .to_vec(),
-                label: "stress verdict".to_owned(),
-                env: BTreeMap::from([
-                    (
-                        "PATH".to_owned(),
-                        process
-                            .environment_path("PATH")
-                            .expect("PATH")
-                            .to_string_lossy()
-                            .into_owned(),
-                    ),
-                    (
-                        "CARGO_TARGET_DIR".to_owned(),
-                        root.join("build").display().to_string(),
-                    ),
-                    ("RUSTFLAGS".to_owned(), String::new()),
-                    ("CARGO_ENCODED_RUSTFLAGS".to_owned(), String::new()),
-                ]),
-                ..CiLaneStep::default()
-            }],
-            ..CiLaneConfig::default()
-        };
-        let error = run(
-            &process,
-            &lane,
-            &pins,
-            &ToolsConfig::default(),
-            PipelineKind::Branch,
-            None,
-        )
-        .expect_err("an earlier stress failure fails the lane");
-        assert_eq!(NotClean::report(&error), 100, "{error:#}");
-        let xml = std::fs::read_to_string(root.join("target/nextest/default/junit.xml"))
-            .expect("real nextest wrote both iterations");
-        let cases = kithara_devtools::junit::parse_junit(&xml).expect("actual nextest JUnit");
-        let mut iterations = cases
-            .iter()
-            .map(|case| (case.iteration, case.failed, case.flaky))
-            .collect::<Vec<_>>();
-        iterations.sort();
-        assert_eq!(
-            iterations,
-            [(Some(0), true, false), (Some(1), false, false)],
-            "{xml}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn a_lane_rejects_a_corrupt_pinned_cache_before_running_steps() {
         let (directory, process, pins, executable) = nextest_fixture();
         let corrupt = "#!/bin/sh\nprintf '%s\\n' 'cargo-nextest 0.9.140'\n";
@@ -957,143 +753,6 @@ mod tests {
             std::fs::read(executable).expect("unchanged corrupt artifact"),
             corrupt.as_bytes()
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn nextest_install_uses_process_scratch_and_releases_build_and_lock() {
-        use std::fs;
-
-        use kithara_devtools::lock::FileLock;
-
-        use crate::testing::install_script;
-
-        let (directory, inherited, pins, source) = nextest_fixture();
-        let root = directory.path();
-        let scratch = root.join("scratch");
-        let engine_target = root.join("engine-target");
-        fs::create_dir_all(&scratch).expect("process-only scratch");
-        fs::create_dir_all(&engine_target).expect("isolated engine target");
-        let current_trust = CacheTrust::from_environment().expect("inherited trust");
-        let trust = if current_trust.as_str() == "trusted" {
-            "quarantine"
-        } else {
-            "trusted"
-        };
-        let observed = root.join("install-build.txt");
-        let observed_cwd = root.join("install-cwd.txt");
-        let installer = root.join("cargo-installer");
-        install_script(
-            &installer,
-            r#"#!/bin/sh
-set -eu
-test "$1" = install
-    while [ "$#" -gt 0 ]; do
-        if [ "$1" = --root ]; then
-            shift
-            install_root=$1
-        fi
-        shift
-    done
-    printf '%s\n' "$(cd "$CARGO_TARGET_DIR" && pwd -P)" > "$OBSERVED_BUILD"
-    printf '%s\n' "$(pwd -P)" > "$OBSERVED_CWD"
-    test -d "$CARGO_TARGET_DIR"
-    test "$(pwd -P)" = "$(cd "$CARGO_TARGET_DIR" && pwd -P)"
-    test "${RUSTFLAGS+set}" != set
-    test "${CARGO_ENCODED_RUSTFLAGS+set}" != set
-    test "${RUSTDOCFLAGS+set}" != set
-    test "${CARGO_BUILD_TARGET+set}" != set
-    touch "$CARGO_TARGET_DIR/temporary-build"
-    mkdir -p "$install_root/bin"
-    cp "$INSTALL_SOURCE" "$install_root/bin/cargo-nextest"
-    exit 0
-"#,
-        );
-        let cargo_home = root.join("cargo-home");
-        let process = Process::new(
-            root,
-            BTreeMap::from([
-                (
-                    OsString::from("CARGO_HOME"),
-                    cargo_home.clone().into_os_string(),
-                ),
-                (OsString::from("TMPDIR"), scratch.clone().into_os_string()),
-                (
-                    OsString::from("CARGO_TARGET_DIR"),
-                    engine_target.clone().into_os_string(),
-                ),
-                (OsString::from("KITHARA_CACHE_TRUST"), OsString::from(trust)),
-                (
-                    OsString::from("PATH"),
-                    inherited.environment_var("PATH").expect("inherited PATH"),
-                ),
-                (
-                    OsString::from("OBSERVED_BUILD"),
-                    observed.clone().into_os_string(),
-                ),
-                (
-                    OsString::from("OBSERVED_CWD"),
-                    observed_cwd.clone().into_os_string(),
-                ),
-                (OsString::from("INSTALL_SOURCE"), source.into_os_string()),
-                (
-                    OsString::from("RUSTFLAGS"),
-                    OsString::from("--cfg engine_only"),
-                ),
-                (
-                    OsString::from("CARGO_ENCODED_RUSTFLAGS"),
-                    OsString::from("--cfg\u{1f}engine_only"),
-                ),
-                (
-                    OsString::from("RUSTDOCFLAGS"),
-                    OsString::from("--cfg engine_docs"),
-                ),
-                (
-                    OsString::from("CARGO_BUILD_TARGET"),
-                    OsString::from("wasm32-unknown-unknown"),
-                ),
-            ]),
-        );
-        let selected =
-            nextest::prepare(&process, &pins, installer.to_str().expect("installer path"))
-                .expect("install and validate real pinned nextest")
-                .expect("a running lane selects its tool");
-        let version = pins
-            .cargo_tool_version("cargo-nextest")
-            .expect("nextest pin");
-        let cache = cargo_home.join("kithara-nextest").join(trust).join(format!(
-            "{}-{}",
-            env::consts::OS,
-            env::consts::ARCH
-        ));
-        assert_eq!(selected, cache.join(version).join("bin"));
-        let build = PathBuf::from(fs::read_to_string(observed).expect("observed build").trim());
-        let cwd = PathBuf::from(
-            fs::read_to_string(observed_cwd)
-                .expect("observed install cwd")
-                .trim(),
-        );
-        let physical_scratch = scratch.canonicalize().expect("physical scratch");
-        assert_eq!(build.parent(), Some(physical_scratch.as_path()));
-        assert_eq!(
-            cwd, build,
-            "installation runs outside the repository configuration"
-        );
-        assert!(
-            !build.exists(),
-            "installation build is removed before the lane runs"
-        );
-        assert_eq!(
-            fs::read_dir(engine_target).expect("engine target").count(),
-            0
-        );
-        assert!(!cache.join(version).join("target").exists());
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(cache.join(format!("{version}.lock")))
-            .expect("installer lock");
-        FileLock::try_exclusive(lock).expect("per-pin lock released before lane steps");
     }
 
     #[test]

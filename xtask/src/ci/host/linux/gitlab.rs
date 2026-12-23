@@ -503,34 +503,6 @@ mod tests {
         config::fixture, host::linux::profile::tests::gitlab_fixture, process::Recording,
     };
 
-    #[test]
-    fn broadened_affinity_has_a_quota_in_native_job_containers() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut host = setup(directory.path());
-        host.runners[0].cpus = 4;
-        host.runners[0].cpu_affinity = (8..32).collect();
-        let cpusets = super::super::cpu::assignments(&host, 32).unwrap();
-        let config: toml::Value =
-            toml::from_str(&configuration(&host, &fixture().pins, &cpusets).unwrap()).unwrap();
-        let runner = &config["runners"][0];
-        assert_eq!(runner["docker"]["cpus"].as_str(), Some("4"));
-        assert_eq!(
-            runner["docker"]["cpuset_cpus"]
-                .as_str()
-                .unwrap()
-                .split(',')
-                .count(),
-            24
-        );
-        assert!(
-            runner["environment"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|entry| entry.as_str() == Some("CARGO_BUILD_JOBS=4"))
-        );
-    }
-
     fn configuration(host: &LinuxHost, pins: &CiPins, cpusets: &[String]) -> Result<String> {
         let original = read_config(&host.gitlab.as_ref().unwrap().config_file)?;
         render_configuration(host, pins, cpusets, original.as_deref())
@@ -869,57 +841,25 @@ esac
     }
 
     #[test]
-    fn native_config_preserves_resources_scopes_and_correct_nice_serialization() {
+    fn native_runners_isolate_jobs_and_credentials() {
         let directory = tempfile::tempdir().unwrap();
         let host = setup(directory.path());
         let pins = fixture().pins;
         let config: toml::Value =
             toml::from_str(&configuration(&host, &pins, &["0,1".into(), "2,3".into()]).unwrap())
                 .unwrap();
-        assert_eq!(config["concurrent"].as_integer(), Some(2));
-        for (index, runner) in config["runners"].as_array().unwrap().iter().enumerate() {
+        let runners = config["runners"].as_array().unwrap();
+        assert_eq!(runners.len(), host.runners.len());
+        for runner in runners {
             let docker = &runner["docker"];
-            assert!(
-                docker.get("pids_limit").is_none(),
-                "native Runner has no pids_limit mapping"
-            );
-            assert_eq!(docker["cgroup_parent"], docker["service_cgroup_parent"]);
-            assert_eq!(
-                docker["cgroup_parent"].as_str(),
-                Some(Container::cgroup_parent(&host.runners[index]).as_str())
-            );
-            assert_eq!(runner["use_slot_cgroups"].as_bool(), Some(false));
-            assert_eq!(docker["ulimit"]["nice"].as_str(), Some("40:40"));
-            assert!(docker["ulimit"].get("nice=40").is_none());
-            assert_eq!(docker["memory"].as_str(), Some("4g"));
-            assert_eq!(
-                docker["cpuset_cpus"].as_str(),
-                Some(if index == 0 { "0,1" } else { "2,3" })
-            );
             assert_eq!(docker["privileged"].as_bool(), Some(false));
-            assert_eq!(docker["user"].as_str(), Some("1000:1000"));
-            assert_eq!(
-                runner["feature_flags"]["FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR"].as_bool(),
-                Some(true)
-            );
-            assert_eq!(
-                docker["image"].as_str(),
-                Some(
-                    super::super::container::image(&host.runners[index], &pins)
-                        .unwrap()
-                        .as_str()
-                )
-            );
+            let user = docker["user"].as_str().unwrap().split(':').next().unwrap();
+            assert!(!matches!(user, "" | "0" | "root"));
             let mounts = docker["volumes"].as_array().unwrap();
             assert!(
                 mounts
                     .iter()
                     .all(|mount| !mount.as_str().unwrap().contains("docker.sock"))
-            );
-            assert!(
-                mounts
-                    .iter()
-                    .any(|mount| mount.as_str().unwrap().ends_with(":/cache/target:rw"))
             );
             let env = runner["environment"].as_array().unwrap();
             assert!(

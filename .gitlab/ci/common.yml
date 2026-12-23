@@ -65,7 +65,7 @@
   rules:
     - if: $KITHARA_LINUX_POOL == "off"
       when: never
-    - if: $KITHARA_CI_PROFILE == "github-only" && ($KITHARA_ONLY == null || $KITHARA_ONLY == "") && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == "")
+    - if: $KITHARA_CI_PROFILE == "github-only" && ($KITHARA_ONLY == null || $KITHARA_ONLY == "")
       when: never
 
 # A ready verification that follows its draft's passed run of the same merge
@@ -90,15 +90,6 @@
 # Mac lanes run on the Mac host, the Linux lanes whose `kinds_gitlab` place
 # them on GitLab run on the Linux pool, and the Linux lanes GitHub keeps run on
 # its own fleet. Android and Windows are opted into through KITHARA_PLATFORMS.
-# A lane the verdict judges does not gate on its own: it reports, and the
-# verdict decides by comparing what failed here with what the default branch is
-# already failing. Gating on each lane means gating on a suite that is not
-# green, which holds every change behind accumulated red rather than behind its
-# own. A failure here is still not free — it reaches the verdict as a report or,
-# for a lane that can name no test, as a marker carrying the lane's name.
-.judged:
-  allow_failure: true
-
 .platform-android:
   rules:
     - if: $KITHARA_PLATFORMS !~ /(^|,)\s*android\s*(,|$)/

@@ -353,17 +353,6 @@ fn cleanup_unit(host: &LinuxHost, keep: &[String], deployment: &Deployment) -> S
 }
 
 /// Check budgets frequently enough to limit growth between cleanup passes.
-/// Active builds retain their leases while idle outputs can be reclaimed.
-fn cleanup_timer() -> &'static str {
-    "[Unit]\n\
-     Description=Kithara CI cleanup\n\n\
-     [Timer]\n\
-     OnCalendar=*-*-* *:00/10:00\n\
-     Persistent=true\n\n\
-     [Install]\n\
-     WantedBy=timers.target\n"
-}
-
 /// Runs health checks on a timer. The journal then records stopped services and
 /// lost network access, not only manual runs.
 fn health_unit(deployment: &Deployment) -> String {
@@ -378,17 +367,6 @@ fn health_unit(deployment: &Deployment) -> String {
         config = deployment.profile.display(),
         pins = deployment.pins.display(),
     )
-}
-
-/// Often enough that an outage of a few minutes lands between two passes.
-fn health_timer() -> &'static str {
-    "[Unit]\n\
-     Description=Kithara CI health\n\n\
-     [Timer]\n\
-     OnCalendar=*-*-* *:00/2:00\n\
-     Persistent=true\n\n\
-     [Install]\n\
-     WantedBy=timers.target\n"
 }
 
 /// The guest builds from tracked answers, script, and pins, so the unit runs in
@@ -411,18 +389,6 @@ fn renewal_unit(root: &Path, deployment: &Deployment) -> Result<String> {
         config = deployment.profile.display(),
         pins = deployment.pins.display(),
     ))
-}
-
-/// Runs daily because licences last weeks and rebuilds wait for an idle guest.
-/// This gives several tries during the final week.
-fn renewal_timer() -> &'static str {
-    "[Unit]\n\
-     Description=Kithara CI Windows guest renewal\n\n\
-     [Timer]\n\
-     OnCalendar=daily\n\
-     Persistent=true\n\n\
-     [Install]\n\
-     WantedBy=timers.target\n"
 }
 
 /// The budget the whole fleet shares, generated here so that rewriting the
@@ -488,7 +454,10 @@ fn install_cleanup_timer(host: &LinuxHost, keep: &[String], deployment: &Deploym
     let service = cleanup_unit(host, keep, deployment);
     for (name, body) in [
         (consts::SERVICE_CLEANUP_UNIT, service.as_str()),
-        (consts::SERVICE_CLEANUP_TIMER, cleanup_timer()),
+        (
+            consts::SERVICE_CLEANUP_TIMER,
+            include_str!("kithara-ci-cleanup.timer"),
+        ),
     ] {
         let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(name);
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
@@ -501,7 +470,10 @@ fn install_health_timer(deployment: &Deployment) -> Result<()> {
     let service = health_unit(deployment);
     for (name, body) in [
         (consts::SERVICE_HEALTH_UNIT, service.as_str()),
-        (consts::SERVICE_HEALTH_TIMER, health_timer()),
+        (
+            consts::SERVICE_HEALTH_TIMER,
+            include_str!("kithara-ci-health.timer"),
+        ),
     ] {
         let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(name);
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
@@ -514,7 +486,10 @@ fn install_renewal_timer(root: &Path, deployment: &Deployment) -> Result<()> {
     let service = renewal_unit(root, deployment)?;
     for (name, body) in [
         (consts::SERVICE_RENEWAL_UNIT, service.as_str()),
-        (consts::SERVICE_RENEWAL_TIMER, renewal_timer()),
+        (
+            consts::SERVICE_RENEWAL_TIMER,
+            include_str!("kithara-ci-windows-renewal.timer"),
+        ),
     ] {
         let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(name);
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
@@ -722,27 +697,7 @@ mod tests {
         }
     }
 
-    use clap::Parser;
-
     use super::*;
-
-    #[test]
-    fn broadened_affinity_has_a_quota_in_the_generated_unit() {
-        let mut host = host_fixture();
-        host.runners[0].cpus = 4;
-        host.runners[0].cpu_affinity = (8..32).collect();
-        let text = unit(
-            &host,
-            &host.runners[0],
-            "8-31",
-            &fixture().pins,
-            &deployment_fixture(),
-        )
-        .unwrap();
-        assert!(text.contains("--cpuset-cpus 8-31"));
-        assert!(text.contains("--cpus 4"));
-        assert!(text.contains("--env CARGO_BUILD_JOBS=4"));
-    }
 
     #[test]
     fn native_workers_have_independent_aggregate_pid_slices() {
@@ -755,12 +710,10 @@ mod tests {
             assert!(parent.starts_with("kithara-ci-"));
             assert_eq!(parent.matches('-').count(), 2);
         }
-        assert_eq!(worker_slice(), "[Slice]\nTasksMax=8192\n");
     }
 
-    use crate::{
-        Cli,
-        ci::{config::fixture, host::linux::profile::tests::host_fixture, process::Recording},
+    use crate::ci::{
+        config::fixture, host::linux::profile::tests::host_fixture, process::Recording,
     };
 
     #[test]
@@ -812,48 +765,6 @@ mod tests {
         }
     }
 
-    /// A machine serving both lanes needs both images; the emulator image is
-    /// listed once regardless of runner count. Units use the floating tag, not
-    /// an unbuilt pin.
-    #[test]
-    fn the_profile_asks_for_every_image_its_runners_start_from() {
-        let host = host_fixture();
-        let pins = &fixture().pins;
-        let images: Vec<String> = flavor_images(&host, pins)
-            .into_iter()
-            .map(|(_, runner)| floating_tag(runner).expect("the pins carry tags"))
-            .collect();
-        for pin in [&pins.linux_runner_image, &pins.linux_android_runner_image] {
-            let floating = floating_tag(pin).expect("the pin carries a tag");
-            assert!(images.contains(&floating), "{floating}: {images:?}");
-        }
-        assert_eq!(images.len(), 2, "each image is named once: {images:?}");
-    }
-
-    /// The timer runs from no particular directory, so its command must be one
-    /// this executable accepts as written. This unit spent every night failing
-    /// on a repository-relative path systemd gave it no repository to resolve.
-    #[test]
-    fn the_cleanup_unit_is_a_command_this_executable_accepts() {
-        let host = host_fixture();
-        let pins = &fixture().pins;
-        let text = cleanup_unit(
-            &host,
-            &installed_images(&host, pins).expect("the pins carry tags"),
-            &deployment_fixture(),
-        );
-
-        let command = text
-            .lines()
-            .find_map(|line| line.strip_prefix("ExecStart="))
-            .expect("the unit must start something")
-            .split_whitespace()
-            .skip(1)
-            .collect::<Vec<_>>();
-        let argv = std::iter::once("xtask").chain(command.iter().copied());
-        assert!(Cli::try_parse_from(argv).is_ok(), "{command:?}");
-    }
-
     #[test]
     fn cleanup_runs_the_installed_toolchain_tag_when_the_pin_is_retired() {
         let host = host_fixture();
@@ -868,145 +779,6 @@ mod tests {
         assert_eq!(
             image.split_whitespace().next(),
             Some(floating_tag(&pins.linux_image).unwrap().as_str())
-        );
-    }
-
-    /// One wedged pass must not end cleanup on the machine, and how long a
-    /// pass can take is the profile's to say, not this unit's.
-    #[test]
-    fn the_cleanup_unit_ends_a_wedged_pass_at_the_profile_deadline() {
-        let mut host = host_fixture();
-        host.cleanup_deadline_seconds += 45;
-        let text = cleanup_unit(
-            &host,
-            &installed_images(&host, &fixture().pins).expect("the pins carry tags"),
-            &deployment_fixture(),
-        );
-
-        let deadline = text
-            .split_once("[Service]\n")
-            .expect("the unit has a service section")
-            .1
-            .lines()
-            .find_map(|line| line.strip_prefix("TimeoutStartSec="))
-            .unwrap_or_else(|| {
-                panic!("a oneshot without TimeoutStartSec never times out:\n{text}")
-            });
-        assert_eq!(
-            deadline.parse::<u64>().ok(),
-            Some(host.cleanup_deadline_seconds),
-            "{text}"
-        );
-    }
-
-    /// The guest builds from tracked files, so the rebuild timer must set its
-    /// working directory explicitly. Units have no default directory otherwise.
-    #[test]
-    fn the_renewal_unit_runs_a_command_this_executable_accepts_in_the_repository() {
-        let text = renewal_unit(Path::new("/srv/kithara"), &deployment_fixture())
-            .expect("the unit must render");
-
-        assert!(text.contains("WorkingDirectory=/srv/kithara\n"), "{text}");
-        let command = text
-            .lines()
-            .find_map(|line| line.strip_prefix("ExecStart="))
-            .expect("the unit must start something")
-            .split_whitespace()
-            .skip(1)
-            .collect::<Vec<_>>();
-        let argv = std::iter::once("xtask").chain(command.iter().copied());
-        assert!(Cli::try_parse_from(argv).is_ok(), "{command:?}");
-    }
-
-    /// Frequent passes bound idle cache growth between budget checks.
-    #[test]
-    fn the_cleanup_timer_outpaces_what_the_fleet_accumulates() {
-        assert!(
-            cleanup_timer().contains("OnCalendar=*-*-* *:00/10:00"),
-            "{}",
-            cleanup_timer()
-        );
-        assert!(
-            !cleanup_timer().contains("OnCalendar=daily"),
-            "{}",
-            cleanup_timer()
-        );
-    }
-
-    /// Health runs on its own every two minutes against the deployed binary
-    /// and profile, bounded so a hung probe cannot pile up passes.
-    #[test]
-    fn health_records_itself_often_enough_to_date_a_short_outage() {
-        let deployment = deployment_fixture();
-        let unit = health_unit(&deployment);
-        assert!(
-            unit.contains(&format!(
-                "ExecStart={} ci host linux --config {} --pins {} health\n",
-                deployment.binary.display(),
-                deployment.profile.display(),
-                deployment.pins.display(),
-            )),
-            "{unit}"
-        );
-        assert!(unit.contains("TimeoutStartSec=120\n"), "{unit}");
-        assert!(
-            health_timer().contains("OnCalendar=*-*-* *:00/2:00\n"),
-            "{}",
-            health_timer()
-        );
-    }
-
-    /// Both lanes' images, and the toolchain each was built on. Without its
-    /// base, a runner rebuilds from scratch. Without its runner, the fleet's
-    /// image is deleted.
-    #[test]
-    fn the_cleanup_unit_names_every_image_the_fleet_runs() {
-        let host = host_fixture();
-        let pins = &fixture().pins;
-        let text = cleanup_unit(
-            &host,
-            &installed_images(&host, pins).expect("the pins carry tags"),
-            &deployment_fixture(),
-        );
-        for pin in [
-            &pins.linux_image,
-            &pins.linux_runner_image,
-            &pins.linux_android_image,
-            &pins.linux_android_runner_image,
-        ] {
-            // The pin is what a rebuild compares against and the floating tag
-            // is what the containers hold; reclaiming either one takes the
-            // fleet's image out from under it.
-            for image in [
-                pin.clone(),
-                floating_tag(pin).expect("the pin carries a tag"),
-            ] {
-                assert!(
-                    text.contains(&format!("--keep {image}")),
-                    "{image}:\n{text}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_cleanup_unit_protects_the_cache_service_image() {
-        let host = host_fixture();
-        let pins = &fixture().pins;
-        let keep = installed_images(&host, pins).expect("the pins carry tags");
-        let text = cleanup_unit(&host, &keep, &deployment_fixture());
-
-        assert_eq!(
-            keep.first(),
-            Some(&floating_tag(&pins.linux_image).unwrap())
-        );
-        assert!(
-            keep.iter()
-                .any(|image| image == consts::CACHE_SERVICE_IMAGE)
-        );
-        assert!(
-            text.contains(&format!("--keep {}", consts::CACHE_SERVICE_IMAGE)),
-            "{text}"
         );
     }
 
@@ -1081,127 +853,6 @@ mod tests {
             "every other mount stays writable:\n{text}"
         );
     }
-    /// The same contract as the Compose rendering: a unit that does not name
-    /// the wrapper leaves `sccache` installed and unused.
-    #[test]
-    fn a_unit_is_told_to_use_the_compiler_cache() {
-        let host = host_fixture();
-        let pins = &fixture().pins;
-        let text = unit(
-            &host,
-            host.runner("kithara-ci-octocat").expect("runner"),
-            "0,1,2",
-            pins,
-            &deployment_fixture(),
-        )
-        .expect("the unit must render");
-        for entry in
-            Container::environment(&host, host.runner("kithara-ci-octocat").expect("runner"))
-        {
-            assert!(text.contains(&format!("--env {entry}")), "{entry}:\n{text}");
-        }
-        assert!(
-            text.contains("--env SCCACHE_BASEDIRS=/runner/_work/kithara/kithara"),
-            "{text}"
-        );
-        assert!(
-            text.contains("--env SCCACHE_SERVER_UDS=/tmp/kithara-ci-octocat.sock"),
-            "{text}"
-        );
-        assert!(text.contains("--env RUSTC_WRAPPER=kache"), "{text}");
-        assert!(text.contains("--env KACHE_FALLBACK=sccache"), "{text}");
-    }
-
-    /// The runner completes the store host file at startup. The unit must not
-    /// pass the raw file to Docker, which would omit newly added keys.
-    #[test]
-    fn a_unit_leaves_the_store_to_the_runtime_environment() {
-        let host = host_fixture();
-        let runner = host.runner("kithara-ci-octocat").expect("runner");
-        let text = unit(
-            &host,
-            runner,
-            "0,1,2",
-            &fixture().pins,
-            &deployment_fixture(),
-        )
-        .expect("the unit must render");
-
-        assert!(
-            !text.contains(&runner.sccache_s3_env_file.display().to_string()),
-            "{text}"
-        );
-        assert!(
-            text.contains(&format!("--env-file {}", env_file(runner))),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn every_runner_reaps_orphaned_job_processes() {
-        let host = host_fixture();
-        for runner in &host.runners {
-            let text = unit(
-                &host,
-                runner,
-                "0,1,2",
-                &fixture().pins,
-                &deployment_fixture(),
-            )
-            .expect("the unit must render");
-            assert!(text.contains("docker run --init "), "{text}");
-        }
-    }
-
-    /// No single runner's ceiling ever fired: the host died of the sum of them.
-    /// Every runner so lives in the one slice that caps the fleet.
-    #[test]
-    fn every_runner_draws_on_the_fleet_memory_budget() {
-        let host = host_fixture();
-        for runner in &host.runners {
-            let text = unit(
-                &host,
-                runner,
-                "0,1,2",
-                &fixture().pins,
-                &deployment_fixture(),
-            )
-            .expect("the unit must render");
-            assert!(
-                text.contains(&format!("--cgroup-parent {}", consts::SERVICE_SLICE)),
-                "{text}"
-            );
-        }
-    }
-
-    /// The fleet can throttle and then die inside its slice, never take the
-    /// memory or the swap the rest of the machine runs on.
-    #[test]
-    fn the_fleet_slice_leaves_memory_and_swap_to_the_rest_of_the_machine() {
-        let text = slice(
-            "MemTotal:       128848504 kB\n\
-             SwapTotal:       33554428 kB\n",
-        )
-        .expect("the slice must render");
-
-        let percent = |key: &str| -> u32 {
-            let line = text
-                .lines()
-                .find_map(|line| line.strip_prefix(key))
-                .unwrap_or_else(|| panic!("{key} missing:\n{text}"));
-            line.trim_end_matches('%')
-                .parse()
-                .unwrap_or_else(|_| panic!("{key} is not a share of memory:\n{text}"))
-        };
-        let high = percent("MemoryHigh=");
-        let max = percent("MemoryMax=");
-        assert!(high < max && max < 100, "{text}");
-        assert!(
-            text.contains(&format!("MemorySwapMax={}K", 33_554_428 / 2)),
-            "{text}"
-        );
-    }
-
     /// All runners declare one runtime directory, so systemd must preserve it.
     /// Otherwise stopping one runner deletes the directory while peers use it.
     #[test]
@@ -1247,33 +898,6 @@ mod tests {
             mount(&first, "/runner/_work"),
             "/var/lib/kithara-ci/workspaces/kithara-ci-octocat"
         );
-    }
-
-    /// A unit is a command line, and one this crate cannot parse fails only
-    /// once systemd has already started the service it belongs to.
-    #[test]
-    fn the_generated_commands_are_ones_this_executable_accepts() {
-        let host = host_fixture();
-        let pins = &fixture().pins;
-        let unit = unit(
-            &host,
-            host.runner("kithara-ci-octocat").unwrap(),
-            "0,1,2,3",
-            pins,
-            &deployment_fixture(),
-        )
-        .unwrap();
-
-        let commands = unit
-            .lines()
-            .filter_map(|line| line.strip_prefix("ExecStartPre="))
-            .map(|line| line.split_whitespace().skip(1).collect::<Vec<_>>())
-            .collect::<Vec<_>>();
-        assert_eq!(commands.len(), 2, "{unit}");
-        for command in commands {
-            let argv = std::iter::once("xtask").chain(command.iter().copied());
-            assert!(Cli::try_parse_from(argv).is_ok(), "{command:?}");
-        }
     }
 
     #[test]

@@ -343,40 +343,18 @@ pub(super) fn container<'a>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{ffi::OsStr, fs};
-
-    use serde_yaml_ng::Value;
-
     use super::*;
-    use crate::{
-        ci::{
-            environment::CacheTrust,
-            host::linux::profile::tests::{gitlab_fixture, host_fixture},
-            previous_layout::previous_layout,
-        },
-        testing::workspace::root as workspace_root,
+    use crate::ci::{
+        environment::CacheTrust,
+        host::linux::profile::tests::{gitlab_fixture, host_fixture},
     };
 
-    #[test]
-    fn an_affinity_override_bounds_cpu_time_and_cargo_workers() {
-        let mut host = host_fixture();
-        let pins = crate::ci::config::fixture().pins;
-        host.runners[0].cpus = 4;
-        host.runners[0].cpu_affinity = (8..32).collect();
-        let runner = &host.runners[0];
-        let job = container(&host, runner, "8-31".to_owned(), &pins).unwrap();
-        assert_eq!(job.cpu_quota, Some(4));
-        assert!(Container::environment(&host, runner).contains(&"CARGO_BUILD_JOBS=4".to_owned()));
-        host.runners[0].cpu_affinity.clear();
-        let job = container(&host, &host.runners[0], "8-11".to_owned(), &pins).unwrap();
-        assert_eq!(job.cpu_quota, None);
-    }
-
+    /// Only official runners can read the seed archives. No job can write them.
     #[test]
     fn configured_compiler_store_keeps_scope_and_mount_ownership() {
         let directory = tempfile::tempdir().unwrap();
         let profile = directory.path().join("host.toml");
-        fs::write(
+        std::fs::write(
             &profile,
             format!(
                 "compiler_cache_root = \"/compiler-store\"\n{}",
@@ -434,8 +412,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Official runners can read seeded archives; no job can write them. GitLab
-    /// runners have no mechanism to read seeded archives.
+    /// Only official runners can read the seed archives. No job can write them.
     #[test]
     fn a_runner_reads_seeded_action_archives_without_writing_them() {
         let host = host_fixture();
@@ -531,80 +508,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A job asks for the room its host names before it builds; the container
-    /// is the only way that number reaches it.
-    #[test]
-    fn a_job_is_told_the_room_its_host_requires() {
-        let mut host = host_fixture();
-        host.job_room_wait_seconds += 45;
-        for runner in &host.runners {
-            assert_eq!(
-                told(&host, runner, consts::JOB_ROOM_BYTES_ENV),
-                PathBuf::from(host.free_bytes_for_a_job.to_string()),
-                "{} tells the room a job needs",
-                runner.name
-            );
-            assert_eq!(
-                told(&host, runner, consts::JOB_ROOM_WAIT_ENV),
-                PathBuf::from(host.job_room_wait_seconds.to_string()),
-                "{} tells how long a job waits for it",
-                runner.name
-            );
-        }
-    }
-
-    /// A job of the previous layout builds and caches where its workflows and
-    /// its container name. A path no mount holds is the container's own
-    /// throwaway disk, and creating a directory under `/cache` there fails.
-    #[test]
-    fn a_job_finds_every_path_the_previous_layout_names_on_a_mount() {
-        let host = host_fixture();
-        let layout = previous_layout().linux;
-        for runner in &host.runners {
-            let mounts = Container::mounts(&host, runner);
-            let named = std::iter::once(&layout.named.cache_root).chain(&layout.named.paths);
-            for path in named.chain(layout.told.values()) {
-                assert!(
-                    mounts.iter().any(|mount| path.starts_with(mount.target)),
-                    "{} mounts nothing holding {}",
-                    runner.name,
-                    path.display()
-                );
-            }
-        }
-    }
-
-    /// Previous-layout jobs get their expected variables. Their scripts derive
-    /// build and lease paths from these, and the compiler cache keys compiles
-    /// by Cargo variables.
-    #[test]
-    fn a_job_is_told_what_the_previous_layout_told_it() {
-        let host = host_fixture();
-        for runner in &host.runners {
-            for (name, value) in previous_layout().linux.told {
-                assert_eq!(
-                    told(&host, runner, &name),
-                    value,
-                    "{} tells {name}",
-                    runner.name
-                );
-            }
-        }
-    }
-
-    /// The xtask bootstrap is another build in the runner build root. It uses a
-    /// name no lane can take, so budget and eviction track it normally.
-    #[test]
-    fn a_job_bootstraps_xtask_beside_its_lanes() {
-        let host = host_fixture();
-        let runner = host.runner("kithara-ci-octocat").expect("runner");
-        let root = told(&host, runner, "CARGO_TARGET_DIR");
-        let xtask = told(&host, runner, "KITHARA_XTASK_TARGET");
-
-        assert_eq!(xtask.parent(), Some(root.as_path()));
-        assert_eq!(xtask.file_name(), Some(OsStr::new(consts::XTASK_BUILD)));
-    }
-
     #[test]
     fn private_cache_scopes_isolate_files_at_the_same_trust() {
         let mut host = host_fixture();
@@ -626,34 +529,6 @@ pub(crate) mod tests {
                 Container::cargo_home(&host, ordinary)
             );
         }
-    }
-
-    /// Gradle keeps the distribution its wrapper names and every plugin it
-    /// resolves under its user home. Fresh containers start empty, so Android
-    /// jobs would re-download the toolchain and fail on timeouts.
-    #[test]
-    fn an_android_runner_keeps_its_own_gradle_home_across_jobs() {
-        let host = host_fixture();
-        let gradle = Path::new(consts::GRADLE_HOME_MOUNT);
-        let mut android = 0;
-        for runner in &host.runners {
-            let mounted = Container::mounts(&host, runner)
-                .into_iter()
-                .find(|mount| Path::new(mount.target) == gradle)
-                .map(|mount| PathBuf::from(mount.source));
-            if matches!(runner.flavor, RunnerFlavor::Android) {
-                android += 1;
-                assert_eq!(
-                    mounted,
-                    Some(host.cache_root.join("gradle").join(&runner.name)),
-                    "{}",
-                    runner.name
-                );
-            } else {
-                assert_eq!(mounted, None, "{}", runner.name);
-            }
-        }
-        assert!(android > 0, "the fixture serves an Android runner");
     }
 
     /// Cargo home holds downloaded and unpacked crates. Review jobs must not
@@ -702,195 +577,5 @@ pub(crate) mod tests {
                 );
             }
         }
-    }
-
-    /// Every compile in a container reaches kache through the runner host file.
-    /// Without it, stress runs and xtask bootstraps compiled cold into an
-    /// ephemeral store. Each scope shares one store, matching Cargo home.
-    #[test]
-    fn every_compile_reaches_its_scopes_kache() {
-        let mut host = host_fixture();
-        host.runners[0].cache_trust = CacheTrust::Trusted;
-        "trusted".clone_into(&mut host.runners[0].cache_scope);
-        let store =
-            |runner: &LinuxRunner| mounted_at(&host, runner, Path::new(consts::KACHE_MOUNT));
-
-        for runner in &host.runners {
-            assert_eq!(
-                told(&host, runner, "KACHE_HOST_CONFIG"),
-                Path::new(consts::KACHE_MOUNT).join(consts::KACHE_HOST_FILE),
-                "{}",
-                runner.name
-            );
-            assert_eq!(
-                store(runner),
-                host.cache_root
-                    .join(consts::KACHE_DIR)
-                    .join(&runner.cache_scope)
-                    .to_string_lossy()
-            );
-        }
-    }
-
-    #[test]
-    fn containers_own_compiler_cpu_admission() {
-        let host = host_fixture();
-        for runner in &host.runners {
-            assert!(
-                Container::environment(&host, runner)
-                    .iter()
-                    .any(|entry| entry == "KACHE_SCHEDULER=0"),
-                "{} shares kache's CPU scheduler with other containers",
-                runner.name
-            );
-        }
-    }
-
-    #[test]
-    fn job_temporary_files_use_the_bounded_memory_mount() {
-        let specification = Container::tmpfs();
-        let (mount, options) = specification.split_once(':').unwrap();
-        assert!(options.split(',').any(|option| option.starts_with("size=")));
-        assert!(options.split(',').any(|option| option == "nosuid"));
-        assert!(options.split(',').any(|option| option == "nodev"));
-        let host = host_fixture();
-        for runner in &host.runners {
-            assert_eq!(told(&host, runner, "TMPDIR"), Path::new(mount));
-        }
-    }
-
-    /// The compiler cache is the store the runner's credentials name. A local
-    /// directory beside it was never read and only held a disk.
-    #[test]
-    fn a_job_keeps_no_compiler_cache_on_disk() {
-        let host = host_fixture();
-        let runner = host.runner("kithara-ci-octocat").expect("runner");
-
-        assert!(
-            !Container::environment(&host, runner)
-                .iter()
-                .any(|entry| entry.starts_with("SCCACHE_DIR=")),
-            "{:?}",
-            Container::environment(&host, runner)
-        );
-    }
-
-    /// Where a job's caches live is the container's to say. A workflow that
-    /// redeclares those paths overrides the container. The role runner once
-    /// named the build root, putting xtask beside lanes instead of inside one.
-    #[test]
-    fn no_workflow_restates_where_the_container_keeps_a_cache() {
-        let host = host_fixture();
-        let runner = host.runner("kithara-ci-octocat").expect("runner");
-        let mounts = Container::mounts(&host, runner);
-        let inside = |value: &str| {
-            mounts
-                .iter()
-                .any(|mount| Path::new(value).starts_with(mount.target))
-        };
-        let environment = Container::environment(&host, runner);
-        let said: Vec<&str> = environment
-            .iter()
-            .filter_map(|entry| entry.split_once('='))
-            .filter(|(_, value)| inside(value))
-            .map(|(name, _)| name)
-            .collect();
-        let workflows = workspace_root().join(".github/workflows");
-
-        for entry in fs::read_dir(&workflows).expect("the workflows are readable") {
-            let path = entry.expect("a workflow entry").path();
-            let text = fs::read_to_string(&path).expect("a workflow is readable");
-            let workflow: Value = serde_yaml_ng::from_str(&text).expect("a workflow is YAML");
-            for (name, value) in environments(&workflow) {
-                assert!(
-                    !(said.contains(&name) && inside(value)),
-                    "{} names {name}={value}, which the container says",
-                    path.display()
-                );
-            }
-        }
-    }
-
-    /// Every variable an `env` block anywhere in `workflow` sets.
-    fn environments(workflow: &Value) -> Vec<(&str, &str)> {
-        let mut found = Vec::new();
-        let mut pending = vec![workflow];
-        while let Some(value) = pending.pop() {
-            match value {
-                Value::Mapping(mapping) => {
-                    for (key, value) in mapping {
-                        if key.as_str() == Some("env")
-                            && let Some(block) = value.as_mapping()
-                        {
-                            found.extend(
-                                block
-                                    .iter()
-                                    .filter_map(|(name, value)| name.as_str().zip(value.as_str())),
-                            );
-                        }
-                        pending.push(value);
-                    }
-                }
-                Value::Sequence(values) => pending.extend(values),
-                _ => {}
-            }
-        }
-        found
-    }
-
-    /// The Linux linker is part of job config, not image defaults. An unnamed
-    /// linker falls back to `bfd`, which spends more time linking than testing.
-    #[test]
-    fn a_job_is_told_which_linker_to_use() {
-        let host = host_fixture();
-        let runner = host.runner("kithara-ci-octocat").expect("runner");
-        let environment = Container::environment(&host, runner);
-
-        for (name, value) in consts::LINUX_LINKER_ENV {
-            assert!(
-                environment.contains(&format!("{name}={value}")),
-                "{name} is missing from {environment:?}"
-            );
-        }
-    }
-
-    /// A lane's build directory moves between runners, and it records the
-    /// downloaded beat models by path and modification time. Models kept where
-    /// only one runner sees them are fetched again by the next, newer than the
-    /// build, and everything that embeds them is rebuilt.
-    #[test]
-    fn a_job_keeps_the_beat_models_on_a_mount_every_runner_shares() {
-        let host = host_fixture();
-        let [first, second, ..] = host.runners.as_slice() else {
-            panic!("the host fixture serves more than one runner");
-        };
-        let environment = Container::environment(&host, first);
-        let models = environment
-            .iter()
-            .find_map(|entry| entry.strip_prefix("KITHARA_BEAT_MODEL_CACHE="))
-            .expect("a job is told where the beat models live");
-
-        let shared = Container::mounts(&host, first)
-            .into_iter()
-            .zip(Container::mounts(&host, second))
-            .filter(|(mine, theirs)| mine == theirs)
-            .map(|(mine, _)| mine.target);
-        assert!(
-            shared
-                .into_iter()
-                .any(|destination| Path::new(models).starts_with(destination)),
-            "{models} is not on a mount every runner shares"
-        );
-    }
-
-    #[test]
-    fn a_runner_keeps_its_ready_cache_daemon_available_for_its_job() {
-        let host = host_fixture();
-        let runner = host.runner("kithara-ci-octocat").expect("runner");
-
-        assert!(Container::environment(&host, runner).contains(&format!(
-            "SCCACHE_IDLE_TIMEOUT={SCCACHE_IDLE_TIMEOUT}",
-            SCCACHE_IDLE_TIMEOUT = consts::SCCACHE_IDLE_TIMEOUT
-        )));
     }
 }

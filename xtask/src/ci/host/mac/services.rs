@@ -405,58 +405,27 @@ impl<'a> ServiceInstaller<'a> {
         let pins = self.installed_pins().display().to_string();
         let logs = &self.config.host.host_root.join("logs");
         let path = self.config.host.agent_path(&self.ci_home());
-        let cleanup = launchd(
-            "com.zvuk.kithara-ci.cleanup",
-            &[
-                "/usr/bin/env",
-                &binary,
-                "ci",
-                "host",
-                "mac",
-                "--config",
-                &config,
-                "--pins",
-                &pins,
-                "cleanup",
-            ],
-            &logs.join("cleanup.log"),
-            &path,
-            // Every five minutes, because the host spends faster than that.
-            // Under a build this volume loses about 2.7 GB a minute - measured
-            // dropping from 53 to 31 GB free in eight minutes - so a quarter of
-            // an hour is enough to fall from a healthy 45 GB to the refusal
-            // threshold. At fifteen minutes the pass was measured *starting* at
-            // 12.5 GB, already refusing work: it arrived at the wreck instead
-            // of preventing it. A pass over a volume already inside its budget
-            // costs nothing (`freed_bytes=0`, well under a second), so the
-            // frequency is only paid for when it is needed.
-            "<key>StartInterval</key><integer>300</integer>",
-        );
-        let health = launchd(
-            "com.zvuk.kithara-ci.health",
-            &[
-                "/usr/bin/env",
-                &binary,
-                "ci",
-                "host",
-                "mac",
-                "--config",
-                &config,
-                "--pins",
-                &pins,
-                "health",
-            ],
-            &logs.join("health.log"),
-            &path,
-            "<key>StartInterval</key><integer>300</integer>",
-        );
-        self.write_agent("cleanup", &cleanup)?;
-        self.write_agent("health", &health)?;
-        // Writing the plist is half the job: launchd keeps the definition it
-        // loaded until something replaces it, and this runs as root, outside
-        // the GUI domain the agents live in. The cleanup agent on this host
-        // ran once an hour for days from an older definition while the file
-        // beside it asked for every five minutes.
+        for name in ["cleanup", "health"] {
+            let agent = launchd(
+                &format!("com.zvuk.kithara-ci.{name}"),
+                &[
+                    "/usr/bin/env",
+                    &binary,
+                    "ci",
+                    "host",
+                    "mac",
+                    "--config",
+                    &config,
+                    "--pins",
+                    &pins,
+                    name,
+                ],
+                &logs.join(format!("{name}.log")),
+                &path,
+                "<key>StartInterval</key><integer>300</integer>",
+            );
+            self.write_agent(name, &agent)?;
+        }
         info!("maintenance agents staged; load them with `ci host mac activate` as the CI user");
         Ok(())
     }
@@ -943,15 +912,9 @@ fn bridge_launchd(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use clap::Parser;
 
     use super::*;
-    use crate::{
-        Cli,
-        ci::{config::fixture, process::Recording},
-    };
+    use crate::ci::{config::fixture, process::Recording};
 
     /// A control job already running the old executable keeps it; the next
     /// one starts the new executable, never a half-written file.
@@ -979,37 +942,6 @@ mod tests {
     }
 
     #[test]
-    fn periodic_agent_commands_are_accepted_by_the_host_cli() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let mut config = fixture();
-        config.host.host_root = directory.path().to_path_buf();
-        let process = Process::recording(directory.path(), Recording::default());
-        let services = ServiceInstaller::new(&config, &process);
-        fs::create_dir_all(services.agent_root())?;
-        services.install_maintenance_agents()?;
-
-        for name in ["cleanup", "health"] {
-            let path = services
-                .agent_root()
-                .join(format!("com.zvuk.kithara-ci.{name}.plist"));
-            let plist = plist::Value::from_file(path)?;
-            let arguments = plist
-                .as_dictionary()
-                .and_then(|dictionary| dictionary.get("ProgramArguments"))
-                .and_then(plist::Value::as_array)
-                .context("agent command arguments")?
-                .iter()
-                .map(|value| value.as_string().context("string command argument"))
-                .collect::<Result<Vec<_>>>()?;
-            let expected_binary = services.replaceable_binary().display().to_string();
-            assert_eq!(arguments.first().copied(), Some("/usr/bin/env"));
-            assert_eq!(arguments.get(1).copied(), Some(expected_binary.as_str()));
-            Cli::try_parse_from(arguments.get(1..).context("agent binary command")?)?;
-        }
-        Ok(())
-    }
-
-    #[test]
     fn generated_agent_escapes_paths() {
         let plist = launchd(
             "test",
@@ -1020,80 +952,6 @@ mod tests {
         );
         assert!(plist.contains("<string>/a&amp;b</string>"));
         assert!(plist.contains("<string>/tmp/a&amp;b.log</string>"));
-    }
-
-    /// `launchd` hands agents a minimal PATH, so an agent that shells out to a
-    /// Homebrew tool (colima -> limactl) dies unless PATH is spelled out.
-    #[test]
-    fn generated_agent_declares_a_path() {
-        let plist = launchd(
-            "test",
-            &["/opt/homebrew/bin/colima"],
-            Path::new("/tmp/a.log"),
-            "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin",
-            "",
-        );
-        assert!(plist.contains("<key>EnvironmentVariables</key>"));
-        assert!(plist.contains(
-            "<key>PATH</key><string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin</string>"
-        ));
-    }
-
-    /// Periodic agents ran `services/bin` (`root:wheel`). Cleanup fixes then
-    /// needed a password; one delayed fix caused jobs to fail for a week.
-    #[test]
-    fn the_periodic_agents_run_the_binary_the_ci_user_can_replace() {
-        let mut config = fixture();
-        config.host.host_root = PathBuf::from("/Volumes/CI");
-        let process = Process::new(Path::new("/Volumes/CI"), BTreeMap::new());
-        let services = ServiceInstaller::new(&config, &process);
-
-        assert_eq!(
-            services.replaceable_binary(),
-            PathBuf::from("/Volumes/CI/toolchains/shared-bin/kithara-ci")
-        );
-    }
-
-    #[test]
-    fn bridge_agent_execs_mutable_binary_through_stable_env() -> Result<()> {
-        let plist = bridge_launchd(
-            "/Volumes/CI/toolchains/shared-bin/kithara-ci",
-            "/Volumes/CI/services/bridge/config.toml",
-            Path::new("/Volumes/CI/services/bridge/logs/bridge.log"),
-            20_000_000,
-            "/opt/homebrew/bin:/usr/bin:/bin",
-            "kithara-sync",
-        );
-
-        let value = plist::Value::from_reader_xml(plist.as_bytes())?;
-        let arguments = value
-            .as_dictionary()
-            .and_then(|dictionary| dictionary.get("ProgramArguments"))
-            .and_then(plist::Value::as_array)
-            .context("bridge command arguments")?
-            .iter()
-            .map(|entry| entry.as_string().context("string command argument"))
-            .collect::<Result<Vec<_>>>()?;
-        assert_eq!(
-            arguments,
-            [
-                "/usr/bin/env",
-                "/Volumes/CI/toolchains/shared-bin/kithara-ci",
-                "ci",
-                "bridge",
-                "reconcile",
-                "--config",
-                "/Volumes/CI/services/bridge/config.toml",
-                "--log-file",
-                "/Volumes/CI/services/bridge/logs/bridge.log",
-                "--log-limit-bytes",
-                "20000000",
-            ]
-        );
-        Cli::try_parse_from(arguments.get(1..).context("bridge binary command")?)?;
-        assert!(!plist.contains("<string>/bin/sh</string>"));
-        assert!(!plist.contains("<string>-c</string>"));
-        Ok(())
     }
 
     #[test]

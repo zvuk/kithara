@@ -1,0 +1,9 @@
+[Unit]
+Description=Kithara CI health
+
+[Timer]
+OnCalendar=*-*-* *:00/2:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

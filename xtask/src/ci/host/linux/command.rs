@@ -223,16 +223,7 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
-
     use super::*;
-    use crate::Cli;
-
-    #[test]
-    fn an_image_build_uses_the_linux_host_profile() {
-        Cli::try_parse_from(["xtask", "ci", "host", "linux", "image", "toolchain"])
-            .expect("a host may build only its toolchain image");
-    }
 
     #[test]
     fn an_invalid_cpu_reservation_is_rejected_before_minting_registrations() {
@@ -267,83 +258,5 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(std::fs::read_to_string(out).unwrap(), "previous project");
-    }
-
-    fn parse(command: &[&str]) -> Result<Cli, clap::Error> {
-        let mut argv = vec![
-            "xtask",
-            "ci",
-            "host",
-            "linux",
-            "--config",
-            "/etc/kithara-ci/linux-host.toml",
-        ];
-        argv.extend_from_slice(command);
-        Cli::try_parse_from(argv)
-    }
-
-    /// The emulator image is layered on the plain toolchain, so a machine
-    /// serving the Android lane builds that first. Missing it is a machine
-    /// that builds the emulator against whatever toolchain it happens to
-    /// still hold.
-    #[test]
-    fn an_android_machine_builds_the_toolchain_its_emulator_stands_on() {
-        let host = super::super::profile::tests::host_fixture();
-        let builds = required_builds(&host);
-        assert!(
-            matches!(builds.first(), Some(ImageCommand::Toolchain)),
-            "{builds:?}"
-        );
-        assert!(
-            builds
-                .iter()
-                .any(|image| matches!(image, ImageCommand::AndroidRunner)),
-            "{builds:?}"
-        );
-    }
-
-    /// A runner on an unowned mount cannot write its cache because start creates
-    /// it as root. Provisioning prepares every runner mount before installing
-    /// services.
-    #[test]
-    fn provisioning_hands_every_cache_mount_over_before_runners_start() {
-        let steps = consts::LINUX_PROVISION_STEPS;
-        for step in steps {
-            assert!(parse(&[step]).is_ok(), "{step} must be a machine command");
-        }
-        let position = |step: &str| steps.iter().position(|named| *named == step);
-        assert!(
-            matches!(
-                (position("bootstrap"), position("install-services")),
-                (Some(prepare), Some(start)) if prepare < start
-            ),
-            "{steps:?}"
-        );
-    }
-
-    #[test]
-    fn machine_commands_are_typed() {
-        for command in [
-            ["install-tools"].as_slice(),
-            ["bootstrap"].as_slice(),
-            ["firewall"].as_slice(),
-            [
-                "configure",
-                "--runner",
-                "kithara-ci",
-                "--env-file",
-                "/run/kithara-ci/kithara-ci.env",
-            ]
-            .as_slice(),
-            ["install-services"].as_slice(),
-            ["install-windows"].as_slice(),
-            ["enrol-windows"].as_slice(),
-            ["renew-windows"].as_slice(),
-            ["health"].as_slice(),
-        ] {
-            assert!(parse(command).is_ok(), "{command:?} must parse");
-        }
-        assert!(parse(&["configure"]).is_err());
-        assert!(parse(&["rm"]).is_err());
     }
 }

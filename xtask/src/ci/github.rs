@@ -1,4 +1,4 @@
-use std::{env, fs::OpenOptions, io, io::Write};
+use std::{collections::BTreeMap, env, fs::OpenOptions, io, io::Write};
 
 use serde_json::Value;
 
@@ -10,7 +10,6 @@ struct AuthorizeRequest<'a> {
     labels: &'a str,
     head_sha: &'a str,
     expected_sha: &'a str,
-    plan: &'a str,
 }
 
 /// Evaluate a hosted CI gate using the workflow's environment.
@@ -26,7 +25,6 @@ pub fn run(mode: &str) -> io::Result<()> {
             labels: &input("RUNNER_LABELS")?,
             head_sha: &input("GITHUB_SHA")?,
             expected_sha: &input("EXPECTED_SHA")?,
-            plan: &verified_plan()?,
         }),
         "kind" => publish_kind(
             &input("PULLS")?,
@@ -37,7 +35,6 @@ pub fn run(mode: &str) -> io::Result<()> {
             &input("RESULTS")?,
             &input("REQUIRED_LANES")?,
             &input("READY_UI_REQUIRED")?,
-            &verified_plan()?,
         ),
         _ => Err(io::Error::other(
             "expected GitHub gate authorize, kind or required",
@@ -47,16 +44,6 @@ pub fn run(mode: &str) -> io::Result<()> {
 
 fn input(name: &str) -> io::Result<String> {
     env::var(name).map_err(|error| io::Error::other(format!("{name}: {error}")))
-}
-
-/// Only the hosted request/policy resolver writes this file. Workflow inputs
-/// never become admission authority in the bootstrap gate.
-fn verified_plan() -> io::Result<String> {
-    let path = env::var("KITHARA_VERIFIED_PLAN").unwrap_or_default();
-    if path.is_empty() {
-        return Ok(String::new());
-    }
-    std::fs::read_to_string(path)
 }
 
 fn is_sha(value: &str) -> bool {
@@ -96,14 +83,6 @@ fn authorize(request: AuthorizeRequest<'_>) -> io::Result<()> {
             )));
         }
     }
-    let plan = native_plan(request.plan)?;
-    if plan.as_ref().is_some_and(|plan| {
-        plan["plan"]["providers"]["github"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-    }) {
-        return Ok(());
-    }
     let labels: Vec<String> = serde_json::from_str(request.labels)
         .map_err(|error| io::Error::other(format!("KITHARA_RUNNER_LABELS: {error}")))?;
     if labels.is_empty() || labels.iter().any(String::is_empty) {
@@ -114,43 +93,29 @@ fn authorize(request: AuthorizeRequest<'_>) -> io::Result<()> {
     Ok(())
 }
 
-fn native_plan(raw: &str) -> io::Result<Option<Value>> {
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    let plan: Value = serde_json::from_str(raw).map_err(io::Error::other)?;
-    if plan["provider"] != "github"
-        || !plan["admission"].is_object()
-        || !plan["plan"]["providers"]["github"].is_array()
-        || !plan["plan"]["generation"].as_str().is_some_and(|value| {
-            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
-    {
-        return Err(io::Error::other("a frozen GitHub projection is required"));
-    }
-    Ok(Some(plan))
-}
-
-fn required(results: &str, lanes: &str, ready_ui: &str, raw_plan: &str) -> io::Result<()> {
+fn required(results: &str, lanes: &str, ready_ui: &str) -> io::Result<()> {
     let results: serde_json::Map<String, Value> = serde_json::from_str(results)
         .map_err(|error| io::Error::other(format!("RESULTS: {error}")))?;
     let lanes: Vec<&str> = lanes.split_whitespace().collect();
     let ui = lanes.contains(&"all") || lanes.contains(&"deep-ui") || ready_ui == "true";
     let android = lanes.contains(&"all") || lanes.contains(&"android-test");
-    let plan = native_plan(raw_plan)?;
-    if let Some(plan) = &plan {
-        for (binding, admitted) in plan["admission"].as_object().into_iter().flatten() {
-            if let Some(job) = binding.strip_prefix(".github/workflows/ci.yml::")
-                && admitted == true
-                && !results.contains_key(job)
-            {
-                return Err(io::Error::other(format!(
-                    "missing declared CI result {job}"
-                )));
-            }
-        }
-        if !results.contains_key("authorize") {
-            return Err(io::Error::other("missing hosted authorization result"));
+    if !results.contains_key("authorize") {
+        return Err(io::Error::other("missing hosted authorization result"));
+    }
+    let required_jobs = [
+        ("lanes", true),
+        ("deep", !lanes.is_empty()),
+        ("platforms", !lanes.is_empty()),
+        ("quality", !lanes.is_empty()),
+        ("ui", ui),
+        ("android", android),
+    ];
+    let admission = BTreeMap::from(required_jobs);
+    for (job, required) in &admission {
+        if *required && !results.contains_key(*job) {
+            return Err(io::Error::other(format!(
+                "missing declared CI result {job}"
+            )));
         }
     }
     let mut incomplete = Vec::new();
@@ -158,18 +123,7 @@ fn required(results: &str, lanes: &str, ready_ui: &str, raw_plan: &str) -> io::R
         let result = job["result"]
             .as_str()
             .ok_or_else(|| io::Error::other(format!("missing result for CI job {name}")))?;
-        let optional = if name != "authorize"
-            && let Some(plan) = &plan
-        {
-            plan["admission"][format!(".github/workflows/ci.yml::{name}")].as_bool() == Some(false)
-        } else {
-            match name.as_str() {
-                "deep" | "platforms" | "quality" => lanes.is_empty(),
-                "ui" => !ui,
-                "android" => !android,
-                _ => false,
-            }
-        };
+        let optional = admission.get(name.as_str()) == Some(&false);
         if result != "success" && !(result == "skipped" && optional) {
             incomplete.push(format!("{name}={result}"));
         }
@@ -287,43 +241,6 @@ fn publish_kind(pulls: &str, upstream: &str, output: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn delegated_execution_still_requires_successful_hosted_authorization() {
-        let plan = serde_json::json!({"provider":"github", "admission":{
-            ".github/workflows/ci.yml::lanes":false,
-            ".github/workflows/ci.yml::deep":true
-        }, "plan":{"generation":"a".repeat(64), "providers":{"github":[]}}})
-        .to_string();
-        let authorized = AuthorizeRequest {
-            event: "workflow_dispatch",
-            actor: "owner",
-            owner: "owner",
-            labels: "",
-            head_sha: "a",
-            expected_sha: "",
-            plan: &plan,
-        };
-        assert!(authorize(authorized).is_ok());
-        assert!(
-            authorize(AuthorizeRequest {
-                actor: "stranger",
-                ..authorized
-            })
-            .is_err()
-        );
-        let results = serde_json::json!({"authorize":{"result":"success"}, "lanes":{"result":"skipped"}, "deep":{"result":"success"}});
-        assert!(required(&results.to_string(), "all", "true", &plan).is_ok());
-        for status in ["skipped", "failure", "cancelled"] {
-            let mut failed = results.clone();
-            failed["authorize"]["result"] = status.into();
-            assert!(required(&failed.to_string(), "all", "true", &plan).is_err());
-        }
-        let mut missing = results;
-        missing.as_object_mut().unwrap().remove("authorize");
-        assert!(required(&missing.to_string(), "all", "true", &plan).is_err());
-        assert!(native_plan("{}").is_err());
-    }
 
     #[test]
     fn a_description_without_a_block_names_nothing() {

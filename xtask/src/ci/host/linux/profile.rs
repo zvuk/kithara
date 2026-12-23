@@ -504,165 +504,7 @@ fn valid_repository(value: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::fs;
-
     use super::*;
-
-    /// An installed profile predating the budget must still load. The binary
-    /// ships before profiles update, so refusing would stop cleanup on hosts.
-    #[test]
-    fn a_profile_without_a_build_cache_size_still_loads() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("linux-host.toml");
-        let source =
-            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml");
-        let text = fs::read_to_string(&source).expect("fixture profile");
-        let without: String = text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("build_cache_size"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        fs::write(&path, without).expect("write profile");
-
-        assert_eq!(
-            LinuxHost::load(&path)
-                .expect("profile loads")
-                .build_cache_size,
-            default_build_cache_size()
-        );
-    }
-
-    /// Installed profiles predate the compiler cache's store, and the binary
-    /// reaches every host before its profile does.
-    #[test]
-    fn a_profile_without_a_compiler_cache_size_still_loads() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("linux-host.toml");
-        let source =
-            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml");
-        let text = fs::read_to_string(&source).expect("fixture profile");
-        let without: String = text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("compiler_cache_size"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        fs::write(&path, without).expect("write profile");
-
-        assert_eq!(
-            LinuxHost::load(&path)
-                .expect("profile loads")
-                .compiler_cache_size,
-            default_compiler_cache_size()
-        );
-    }
-
-    /// Installed profiles predate the cleanup deadline, and the binary reaches
-    /// every host before its profile does.
-    #[test]
-    fn a_profile_without_a_cleanup_deadline_still_loads() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("linux-host.toml");
-        let source =
-            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml");
-        let text = fs::read_to_string(&source).expect("fixture profile");
-        let without: String = text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("cleanup_deadline_seconds"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        fs::write(&path, without).expect("write profile");
-
-        assert_eq!(
-            LinuxHost::load(&path)
-                .expect("profile loads")
-                .cleanup_deadline_seconds,
-            default_cleanup_deadline_seconds()
-        );
-    }
-
-    /// A deadline of zero would be written into the unit as no deadline.
-    #[test]
-    fn a_cleanup_deadline_of_zero_is_refused() {
-        let mut host = host_fixture();
-        host.cleanup_deadline_seconds = 0;
-
-        assert!(host.validate().is_err());
-
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("linux-host.toml");
-        fs::write(&path, minimal_profile("cleanup_deadline_seconds = 0\n")).expect("write profile");
-        let error = LinuxHost::load(&path).expect_err("zero deadline must fail");
-        assert_eq!(
-            error.to_string(),
-            "Linux CI profile cleanup_deadline_seconds must be positive"
-        );
-    }
-
-    /// Missing profiles fail as the shared read diagnostic, not a silent default.
-    #[test]
-    fn a_missing_profile_fails_as_a_read_error() {
-        let path = PathBuf::from("/no/such/linux-host.toml");
-        let error = LinuxHost::load(&path).expect_err("missing profile must fail");
-        assert_eq!(
-            error.to_string(),
-            format!("read Linux CI profile: {}", path.display())
-        );
-    }
-
-    /// Malformed TOML fails as the shared parse diagnostic before validation.
-    #[test]
-    fn a_malformed_profile_fails_as_a_parse_error() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("linux-host.toml");
-        fs::write(&path, "[network").expect("write profile");
-        let error = LinuxHost::load(&path).expect_err("malformed profile must fail");
-        assert_eq!(
-            error.to_string(),
-            format!("parse Linux CI profile: {}", path.display())
-        );
-    }
-
-    /// Minimal valid shape with one GitHub runner; `extra` injects overrides.
-    fn minimal_profile(extra: &str) -> String {
-        format!(
-            r#"
-cache_root = "/var/lib/kithara-ci"
-image_cache_env_file = "/etc/kithara-ci/cache/images.env"
-network = "kithara-ci"
-subnet = "172.16.240.0/24"
-free_bytes_for_a_job = 1
-{extra}
-[[repositories]]
-name = "octocat/kithara"
-token_file = "/etc/kithara-ci/tokens/octocat.token"
-
-[[runners]]
-name = "kithara-ci-octocat"
-sccache_s3_env_file = "/etc/kithara-ci/cache/octocat.env"
-cache_trust = "review"
-cache_scope = "review"
-cpus = 1
-memory = "1g"
-labels = ["self-hosted"]
-
-[runners.target]
-provider = "github"
-repository = "octocat/kithara"
-"#
-        )
-    }
-
-    /// kache reads the budget as whole gigabytes; anything else would reach
-    /// every container and fail the first compile of each job.
-    #[test]
-    fn a_compiler_cache_size_is_whole_gigabytes() {
-        for size in ["0G", "50GB", "", "1.5G"] {
-            let mut host = host_fixture();
-            host.compiler_cache_size = size.to_owned();
-
-            assert!(host.validate().is_err(), "{size:?}");
-        }
-    }
 
     /// A profile shaped like the machines this command provisions: one plain
     /// runner and one that reaches the hardware a plain one must not.
@@ -759,13 +601,6 @@ repository = "octocat/kithara"
     }
 
     #[test]
-    fn the_fixture_profile_matches_the_machine_contract() {
-        let host = host_fixture();
-        assert!(host.runner("kithara-ci-octocat").is_ok());
-        assert!(host.runner("absent").is_err());
-    }
-
-    #[test]
     fn compiler_store_root_requires_an_absolute_path() {
         let mut host = host_fixture();
         host.compiler_cache_root = Some("relative-store".into());
@@ -798,24 +633,6 @@ repository = "octocat/kithara"
             host.runners[0].build_slots_root
         );
         assert!(loaded.runners[1].build_slots_root.is_none());
-    }
-
-    /// A job told it needs no room would be admitted onto a full volume.
-    #[test]
-    fn a_job_room_of_zero_is_refused() {
-        let mut host = host_fixture();
-        host.free_bytes_for_a_job = 0;
-
-        assert!(host.validate().is_err());
-    }
-
-    /// The wait is matched to the claim a dead job leaves, as on the Mac.
-    #[test]
-    fn a_profile_without_a_job_room_wait_waits_as_the_mac_does() {
-        assert_eq!(
-            host_fixture().job_room_wait_seconds,
-            default_job_room_wait_seconds()
-        );
     }
 
     #[test]

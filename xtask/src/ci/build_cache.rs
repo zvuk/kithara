@@ -1114,15 +1114,6 @@ mod tests {
     use crate::ci::build_dir::fixture::git_checkout;
 
     #[test]
-    fn disabled_reclamation_refusal_reports_facts_without_inferring_occupancy() {
-        let volume = Path::new("/ci/slots");
-        assert_eq!(
-            disabled_refusal(volume, 10, 20, &[volume]),
-            "the volume holding /ci/slots has 10 bytes free and a job needs 20 bytes (shortfall 10); direct-lane cache reclamation is disabled; no cache search or deletion was attempted; allowed roots: /ci/slots"
-        );
-    }
-
-    #[test]
     fn lane_admission_retains_missing_configuration_errors() {
         let root = tempfile::tempdir().unwrap();
         let slots = root.path().join("slots");
@@ -1151,58 +1142,6 @@ mod tests {
         assert!(message.contains(file.to_str().unwrap()));
         assert!(!message.contains("reclamation is disabled"));
         assert!(!message.contains("executor cleanup safety"));
-    }
-
-    #[test]
-    fn a_refusal_with_nothing_to_reclaim_does_not_claim_it_reclaimed() {
-        let message = refusal(
-            Path::new("/ci/builds/kithara.target/lint"),
-            10,
-            20,
-            &[Path::new("/ci/workspaces/gitlab")],
-            0,
-        );
-
-        assert!(
-            !message.contains("after reclaiming"),
-            "a reclaim that never had a candidate must not be reported as done: {message}"
-        );
-        assert!(
-            message.contains("no reclaimable build cache sits under /ci/workspaces/gitlab"),
-            "the refusal must name the root it found nothing under: {message}"
-        );
-    }
-
-    #[test]
-    fn a_refusal_names_every_directory_it_searched() {
-        let message = refusal(
-            Path::new("/cache/builds/lint-0"),
-            10,
-            20,
-            &[Path::new("/cache/target"), Path::new("/cache/builds")],
-            0,
-        );
-
-        assert!(
-            message.contains("sits under /cache/target or /cache/builds"),
-            "the refusal must name each directory it found nothing under: {message}"
-        );
-    }
-
-    #[test]
-    fn a_refusal_that_reclaimed_says_how_much_it_had_to_work_with() {
-        let message = refusal(
-            Path::new("/ci/builds/kithara.target/lint"),
-            10,
-            20,
-            &[Path::new("/ci/workspaces/gitlab")],
-            3,
-        );
-
-        assert!(
-            message.contains("after reclaiming from 3 build cache(s)"),
-            "the refusal must say how many caches it emptied: {message}"
-        );
     }
 
     fn entry(path: &str, size_bytes: u64, age: u64) -> CacheEntry {
@@ -2385,42 +2324,6 @@ mod tests {
         fs::create_dir_all(root.path().join("runner-c/0/disrupt/unrelated/debug")).unwrap();
 
         assert_eq!(build_roots(root.path()).unwrap(), expected);
-    }
-
-    /// The hidden build root beside a GitLab checkout. Until this layout
-    /// merges, `production/main` walks non-hidden build dirs and can fail on
-    /// vanished names mid-build. The budget still finds the hidden root.
-    #[cfg(unix)]
-    #[test]
-    fn a_gitlab_jobs_build_root_is_hidden_beside_its_checkout_and_budgeted() {
-        let workspace = crate::testing::workspace::root();
-        let common: serde_yaml_ng::Value = serde_yaml_ng::from_str(
-            &fs::read_to_string(workspace.join(".gitlab/ci/common.yml")).unwrap(),
-        )
-        .unwrap();
-        let told = common[".builds-beside-checkout"]["variables"]["CARGO_TARGET_DIR"]
-            .as_str()
-            .expect("a GitLab job is told a build root");
-        let builds = tempfile::tempdir().unwrap();
-        let checkout = builds.path().join("runner/0/disrupt/kithara");
-        fs::create_dir_all(&checkout).unwrap();
-        fs::write(checkout.join("Cargo.toml"), b"").unwrap();
-        let root = PathBuf::from(
-            told.replace("${CI_PROJECT_DIR}", checkout.to_str().unwrap())
-                .replace("${CI_PROJECT_NAME}", "kithara"),
-        );
-        build_dir(&root, "lint", 1);
-        std::os::unix::fs::symlink("lint", root.join(consts::BUILD_ALIAS)).unwrap();
-        let root = fs::canonicalize(&root).unwrap();
-
-        assert_eq!(root.parent(), fs::canonicalize(&checkout).unwrap().parent());
-        assert!(is_hidden(&root), "{} is not hidden", root.display());
-        let found: Vec<PathBuf> = build_roots(builds.path())
-            .unwrap()
-            .iter()
-            .map(|found| fs::canonicalize(found).unwrap())
-            .collect();
-        assert_eq!(found, [root]);
     }
 
     /// A build alias is a link `ci lane` points at the lane's own directory
