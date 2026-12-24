@@ -4,7 +4,7 @@ use kithara_bufpool::PoolRegion;
 use num_traits::{AsPrimitive, ToPrimitive};
 
 use crate::{
-    DeckEffect, FxParamDescriptor, FxParamUnit, FxPrepareError, FxSlot, FxSlotParam,
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError, FxSlot, FxSlotParam,
     switch::{Cell, Switched, enabled},
 };
 
@@ -13,7 +13,7 @@ use crate::{
 #[non_exhaustive]
 pub enum MasterFx {
     Sub,
-    /// The three-band label EQ.
+    /// Three gentle bands. The menu shows it as EQ.
     Tone,
     Glue,
     Drive,
@@ -40,6 +40,17 @@ impl FxChoices {
             (choice, range)
         });
         Self(ranges.collect())
+    }
+
+    /// The value cell `change.index` takes while the selector holds
+    /// `selector`. An empty slot stays off, so the next choice starts off.
+    #[must_use]
+    pub fn admit(selector: f64, change: FxParamChange) -> f64 {
+        if change.index == Self::ENABLED && selector == 0.0 {
+            0.0
+        } else {
+            change.value
+        }
     }
 
     /// The choice the selector value `selector` stands for, if any.

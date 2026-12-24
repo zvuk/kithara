@@ -1,5 +1,6 @@
 use kithara_effects::{
-    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxSlotParam,
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxSlot, FxSlotParam,
+    MasterFx, MasterSlot, tone::ToneConfig,
 };
 use kithara_platform::sync::{Arc, Mutex};
 
@@ -7,8 +8,9 @@ use super::{filter::bits, *};
 use crate::{
     bridge::{
         CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckProtocol, FxCellChange,
-        FxRackSnapshot, FxSlotAddress::Rack, FxSlotChange, FxSlotRefusal, FxTarget,
-        ParameterCurveError, ParameterKnot, RouteKnob,
+        FxRackSnapshot,
+        FxSlotAddress::{Master, Rack},
+        FxSlotChange, FxSlotRefusal, FxTarget, ParameterCurveError, ParameterKnot, RouteKnob,
     },
     mock::mixer_with_shape,
     rt::{
@@ -372,6 +374,20 @@ fn negotiated_defaults_must_restate_the_declared_schema() {
     assert_eq!(
         rack.validate_defaults(&extra),
         Err(FxSlotRefusal::NegotiatedMismatch { slot: Rack(1) })
+    );
+
+    let menu = |[first, second]: [MasterFx; 2]| {
+        let tone = || ToneConfig::default();
+        let slot = MasterSlot::<()>::new(first).offer(first, tone());
+        let slot = slot.offer(second, tone());
+        FxRackSnapshot::new([], [(FxSlot::parameters(&slot), slot.choices())])
+    };
+    let reordered = menu([MasterFx::Glue, MasterFx::Drive])
+        .validate_defaults(&menu([MasterFx::Drive, MasterFx::Glue]));
+    assert_eq!(
+        reordered,
+        Err(FxSlotRefusal::NegotiatedMismatch { slot: Master(0) }),
+        "the same cells for another menu"
     );
 }
 

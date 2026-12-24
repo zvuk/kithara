@@ -1104,6 +1104,12 @@ mod slot_params_and_production_rack {
         assert_eq!(shown(&refilled, 2), (Some(Glue), vec![0.2, 0.0]));
 
         let cleared = vec![select(second, None)];
+        let _ = edit(cleared.clone()).await;
+        let _ = edit(vec![switch(second, true)]).await;
+        let (filled, heard) = edit(vec![select(second, Some(Tone))]).await;
+        assert_eq!(shown(&filled, 1), shown(&refilled, 1), "EMPTY stays off");
+        assert_level(&heard, 1.0);
+
         let _ = edit(cleared).await;
         let (at_once, heard) = edit(vec![switch(second, true), select(second, Some(Tone))]).await;
         assert_eq!(

@@ -174,6 +174,7 @@ fn each_band_states_its_gain_at_every_rate(#[case] band: Band) {
     let gains = [
         (band.range, Side::Left),
         (-band.range, Side::Right),
+        (3.0, Side::Left),
         (0.25, Side::Right),
         (0.0, Side::Left),
     ];
@@ -242,5 +243,54 @@ fn a_rate_change_keeps_the_level_of_a_raised_band(#[case] band: Band) {
     for sample in play(&mut *effect, Side::Left, &[0.1; BLOCK]) {
         let drift = (f64::from(sample) - risen).abs();
         assert!(drift <= 1e-5, "{sample} for {risen}");
+    }
+}
+
+/// A Tone knob moves a steady level from the frame of its edit without a step.
+/// Back at the centre each sample passes bit for bit, a signed zero too. A
+/// rate change before the edits leaves no trace.
+#[kithara::test]
+#[case::as_prepared(48_000, 48_000)]
+#[case::raised_rate(44_100, 192_000)]
+#[case::lowered_rate(192_000, 44_100)]
+fn a_tone_knob_glides_and_returns_to_its_exact_centre(#[case] prepared: u32, #[case] played: u32) {
+    let [prepared, played] =
+        [prepared, played].map(|rate| NonZeroU32::new(rate).expect("a nonzero rate"));
+    let glide = (played.get() / 8).to_usize().expect("frames");
+    let steady = vec![0.4_f32; glide];
+    let signed: Vec<_> = [-0.0_f32, 0.25, 0.0, -0.25]
+        .into_iter()
+        .cycle()
+        .take(BLOCK)
+        .collect();
+    let bits = |plane: &[f32]| plane.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+    for index in 0..3 {
+        for end in [0.51, 1.9] {
+            let turned = |prepared| {
+                let slot = ToneConfig::default();
+                let mut effect = slot
+                    .prepare(prepared, prepared.max(played), &pools())
+                    .expect("prepared");
+                effect.update_sample_rate(played);
+                let mut heard = play(&mut *effect, Side::Left, &steady[..1]);
+                for value in [end, 1.0] {
+                    effect.set(FxParamChange { index, value });
+                    heard.extend(play(&mut *effect, Side::Left, &steady));
+                }
+                let centred = play(&mut *effect, Side::Left, &signed);
+                assert_eq!(bits(&centred), bits(&signed), "the exact centre");
+                heard
+            };
+            let heard = turned(prepared);
+            assert_ne!(heard[1..9], steady[..8], "a glide from the edit");
+            let steps = heard.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+            let step = steps.fold(0.0, f32::max);
+            assert!(step <= 0.002, "band {index}: a sample moved by {step}");
+            assert_eq!(
+                bits(&heard),
+                bits(&turned(played)),
+                "a trace of {prepared} Hz"
+            );
+        }
     }
 }

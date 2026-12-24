@@ -46,8 +46,7 @@ pub enum FxSlotEdit {
     /// occupied slot stays on or off as it is. An emptied slot is off. Every
     /// choice keeps its values.
     Select(Option<MasterFx>),
-    /// Switches an assignable slot on or off. An empty slot passes its input
-    /// either way.
+    /// Switches an assignable slot on or off. An empty slot stays off.
     Switch(bool),
     /// Sets a native parameter of one choice of an assignable slot, also
     /// while another processor stands there.
@@ -112,10 +111,17 @@ pub struct FxSlotSnapshot {
     #[field(get)]
     cells: Box<[FxSlotParamSnapshot]>,
     /// The layout of an assignable slot, also of one that offers nothing.
-    choices: Option<FxChoices>,
+    pub(crate) choices: Option<FxChoices>,
 }
 
 impl FxSlotSnapshot {
+    fn admit(&self, change: FxParamChange) -> f64 {
+        match (&self.choices, self.cells.get(FxChoices::SELECTOR)) {
+            (Some(_), Some(selector)) => FxChoices::admit(selector.value, change),
+            _ => change.value,
+        }
+    }
+
     /// The processor that stands in the slot. A slot with a fixed processor
     /// or none in it answers `None`.
     #[must_use]
@@ -198,7 +204,8 @@ impl FxSlotSnapshot {
         let within = |(d, n): (&FxSlotParamSnapshot, &FxSlotParamSnapshot)| {
             d.descriptor == n.descriptor && d.descriptor.contains(n.value)
         };
-        self.cells.len() == negotiated.cells.len()
+        self.choices == negotiated.choices
+            && self.cells.len() == negotiated.cells.len()
             && self.cells.iter().zip(&negotiated.cells).all(within)
     }
 }
@@ -237,8 +244,12 @@ impl FxRackSnapshot {
             FxSlotAddress::Rack(index) => self.rack.get_mut(index),
             FxSlotAddress::Master(index) => self.master.get_mut(index),
         };
-        if let Some(cell) = slot.and_then(|slot| slot.cells.get_mut(change.index)) {
-            (cell.value, cell.authority) = (change.value, authority);
+        let Some(slot) = slot else {
+            return;
+        };
+        let value = slot.admit(change);
+        if let Some(cell) = slot.cells.get_mut(change.index) {
+            (cell.value, cell.authority) = (value, authority);
         }
     }
 
@@ -267,7 +278,8 @@ impl FxRackSnapshot {
 
     /// Checks a whole batch of edits and resolves it to cells.
     ///
-    /// The last edit of a cell wins.
+    /// The last edit of a cell wins. The cells come in index order, so a
+    /// selection precedes the switch of its slot.
     ///
     /// # Errors
     /// Returns [`FxSlotRefusal`] when a slot, choice or parameter is missing
@@ -288,6 +300,7 @@ impl FxRackSnapshot {
                 }
             }
         }
+        cells.sort_by_key(|cell| cell.change.index);
         Ok(cells)
     }
 
@@ -295,12 +308,13 @@ impl FxRackSnapshot {
     /// against the declared schema.
     ///
     /// Each target must restate its declared slots in order.
-    /// Each slot must restate its parameters with matching descriptors and in-domain values.
+    /// Each slot must restate its choices, and its parameters with matching
+    /// descriptors and in-domain values.
     ///
     /// # Errors
     /// Returns [`FxSlotRefusal::NegotiatedMismatch`] for the first slot that has
-    /// no counterpart, or whose negotiated parameters differ in count or
-    /// descriptor, or start outside their declared domain.
+    /// no counterpart, or whose negotiated choices or parameters differ, or
+    /// start outside their declared domain.
     pub fn validate_defaults(&self, defaults: &Self) -> Result<(), FxSlotRefusal> {
         restated(&self.rack, &defaults.rack, FxSlotAddress::Rack)?;
         restated(&self.master, &defaults.master, FxSlotAddress::Master)
