@@ -172,11 +172,11 @@ fn take(slots: &Path, lane: &str) -> Result<(PathBuf, FileLock)> {
 /// Points `alias` at `build`. The new link is staged under a hidden name and
 /// renamed over the old one, so a reader sees one link or the other.
 fn point(alias: &Path, build: &Path) -> Result<()> {
+    let parent = alias.parent().context("build alias has no parent")?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("creating build alias directory {}", parent.display()))?;
     match fs::symlink_metadata(alias) {
         Ok(metadata) if metadata.file_type().is_symlink() => {}
-        // Cargo made a build here for a job that named the alias as its
-        // directory without entering one. The root's directories are the
-        // build cache's, so it leaves the way an evicted build does.
         Ok(_) => {
             let aside = build_cache::aside(alias)?;
             fs::rename(alias, &aside)
@@ -319,18 +319,20 @@ mod tests {
     #[test]
     fn a_held_slot_sends_the_next_job_of_the_lane_to_the_next_slot() {
         let slots = tempfile::tempdir().unwrap();
-        let [first, second, third] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let roots = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let [first, second, third] = roots.each_ref().map(|root| root.path().join("review"));
+        assert!([&first, &second, &third].iter().all(|path| !path.exists()));
 
-        let (held, _checkout) = enter_in(&alias(first.path()), slots.path(), "lint").unwrap();
-        let (beside, _beside) = enter_in(&alias(second.path()), slots.path(), "lint").unwrap();
+        let (held, _checkout) = enter_in(&alias(&first), slots.path(), "lint").unwrap();
+        let (beside, _beside) = enter_in(&alias(&second), slots.path(), "lint").unwrap();
 
         assert_eq!(held.path(), &slots.path().join("lint-0"));
         assert_eq!(beside.path(), &slots.path().join("lint-1"));
-        assert_eq!(fs::read_link(alias(first.path())).unwrap(), *held.path());
-        assert_eq!(fs::read_link(alias(second.path())).unwrap(), *beside.path());
+        assert_eq!(fs::read_link(alias(&first)).unwrap(), *held.path());
+        assert_eq!(fs::read_link(alias(&second)).unwrap(), *beside.path());
 
         drop(held);
-        let (again, _again) = enter_in(&alias(third.path()), slots.path(), "lint").unwrap();
+        let (again, _again) = enter_in(&alias(&third), slots.path(), "lint").unwrap();
         assert_eq!(again.path(), &slots.path().join("lint-0"));
     }
 
