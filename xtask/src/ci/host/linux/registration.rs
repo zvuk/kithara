@@ -124,9 +124,8 @@ fn runtime_environment(runner: &LinuxRunner, jit_config: &str) -> Result<String>
 /// Write kache's host file for `runner`'s cache scope on every start. This
 /// passes updated bucket or budget settings to the next job.
 ///
-/// Every runner of a scope writes the same file, and they start together.
-/// The staged file gets the world-readable mode before the rename, so a
-/// container never reads half of one or a root-only file.
+/// Every runner of a scope writes the same file, and they start together, so
+/// it is replaced whole: a container never reads half of one.
 pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> {
     let store = client_environment(&runner.sccache_s3_env_file).with_context(|| {
         format!(
@@ -145,15 +144,23 @@ pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> 
         let slots = Container::build_slots(host, runner);
         fs::create_dir_all(&slots).with_context(|| format!("creating {}", slots.display()))?;
     }
-    let mut staged = tempfile::NamedTempFile::new_in(&directory)
-        .with_context(|| format!("staging kache's host file in {}", directory.display()))?;
-    std::io::Write::write_all(&mut staged, contents.as_bytes())?;
-    super::permissions::set_mode(staged.path(), consts::WORLD_READABLE)?;
     let path = directory.join(consts::KACHE_HOST_FILE);
-    staged
+    staged_host_file(&directory, &contents)?
         .persist(&path)
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(())
+}
+
+/// Stage kache's host file in `directory`, ready for its rename.
+///
+/// The staged file gets the world-readable mode before the rename, so a
+/// container never reads a root-only file.
+fn staged_host_file(directory: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
+    let mut staged = tempfile::NamedTempFile::new_in(directory)
+        .with_context(|| format!("staging kache's host file in {}", directory.display()))?;
+    std::io::Write::write_all(&mut staged, contents.as_bytes())?;
+    super::permissions::set_mode(staged.path(), consts::WORLD_READABLE)?;
+    Ok(staged)
 }
 
 /// Mint the token a machine registers itself with, once.
@@ -531,25 +538,44 @@ mod tests {
     /// the trust bucket, a mounted store, and the profile budget.
     #[test]
     fn a_runner_start_names_its_trusts_kache() {
+        #[cfg(unix)]
+        fn mode(path: &Path) -> u32 {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::metadata(path)
+                .expect("the host file metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        }
         let directory = tempfile::tempdir().expect("temporary directory");
         let mut host = host_fixture();
         host.cache_root = directory.path().join("cache");
         host.runners[0].sccache_s3_env_file = host_store(directory.path());
+        let kache = Container::kache(&host, &host.runners[0]);
+
+        // The staged file is world-readable before its rename. A job container
+        // that starts during the write never meets a root-only host file.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(&kache).expect("the kache mount");
+            let staged = staged_host_file(&kache, "staged\n").expect("the host file stages");
+            assert_eq!(
+                mode(staged.path()),
+                consts::WORLD_READABLE,
+                "the staged file is world-readable before the rename"
+            );
+        }
 
         write_kache(&host, &host.runners[0]).expect("the host file is written");
 
-        let host_file = Container::kache(&host, &host.runners[0]).join(consts::KACHE_HOST_FILE);
+        let host_file = kache.join(consts::KACHE_HOST_FILE);
         let written = std::fs::read_to_string(&host_file).expect("the host file is readable");
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(
-                std::fs::metadata(&host_file)
-                    .expect("the host file metadata")
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                consts::WORLD_READABLE
+                mode(&host_file),
+                consts::WORLD_READABLE,
+                "the published file is world-readable"
             );
         }
         let config: toml::Table = toml::from_str(&written).expect("the host file is TOML");
