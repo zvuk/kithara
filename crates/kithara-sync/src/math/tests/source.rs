@@ -461,10 +461,10 @@ fn a_renewal_from_the_planned_position_continues_the_unbounded_plan() {
     }
 }
 
+/// Analytical source clock: 48 kHz, media origin zero, 256 beats. Only the
+/// published nanosecond rounding may depart from 127.14 BPM.
 #[kithara::test]
 fn steady_lattice_clock_rounding_has_one_source_interval() {
-    // Analytical source clock: 48 kHz, media origin zero, 256 beats.
-    // Only the published nanosecond rounding may depart from 127.14 BPM.
     let period = 60.0 / 127.14;
     let make = |changed: bool| {
         let beats = (0..256_i32)
@@ -502,10 +502,10 @@ fn steady_lattice_clock_rounding_has_one_source_interval() {
     assert!(changed.interval_at(0.0).expect("piecewise law").1.is_some());
 }
 
+/// Fixture: rate 48 kHz, stated BPM 1e-300, three markers. Later lattice frames
+/// overflow, so the source keeps both measured slopes.
 #[kithara::test]
 fn overflowed_stated_lattice_keeps_piecewise_source_geometry() {
-    // Fixture: rate 48 kHz, stated BPM 1e-300, three markers.
-    // Later lattice frames overflow, so the source keeps both measured slopes.
     let beats = vec![
         TrackBeat {
             at: 0.0,

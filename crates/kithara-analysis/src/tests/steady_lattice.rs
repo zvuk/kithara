@@ -1,11 +1,3 @@
-//! Immutable analytical fixtures for the public steady-lattice contract.
-//! No detector, audio, or model runs. Provenance: token `steady-lattice-v1`,
-//! revision 11, fingerprint `steady-lattice-fixture:v1`, source axis 48 kHz
-//! raw frames, media zero at frame 0, first onset at 2 s. Coverage spans the
-//! extent. Observed markers are 50 fps quantized unless a test names another
-//! source. Held-out true onsets stay off the detector. Thresholds: 15 ms
-//! onset, lattice step 2 ns, 10 ms drift over 32 beats, constant host 120 BPM.
-
 use std::num::{NonZeroU16, NonZeroU32};
 
 use kithara_beat::{BeatGridModel, GridBeat};
@@ -35,6 +27,13 @@ const PHASE_LIMIT_BEATS: f64 = 1e-3;
 const DETECTOR_GAP_SHORT: f64 = 0.46;
 const DETECTOR_GAP_LONG: f64 = 0.48;
 
+/// Source rate of the analytical fixtures for the public steady-lattice
+/// contract. No detector, audio, or model runs. Provenance: token
+/// `steady-lattice-v1`, revision 11, fingerprint `steady-lattice-fixture:v1`,
+/// media zero at frame 0, first onset at 2 s. Coverage spans the extent.
+/// Observed markers are 50 fps quantized unless a test names another source.
+/// Held-out true onsets stay off the detector. Thresholds: 15 ms onset, lattice
+/// step 2 ns, 10 ms drift over 32 beats, constant host 120 BPM.
 fn rate() -> NonZeroU32 {
     NonZeroU32::new(RATE).expect("invariant: fixture rate is nonzero")
 }
@@ -206,9 +205,9 @@ fn quantized_127_14_markers_keep_detector_gaps_before_the_fit() {
     );
 }
 
+/// The final 32 source observations never enter the artifact or fitter.
 #[kithara::test]
 fn quantized_127_14_fit_stays_on_one_lattice_with_held_out_onsets() {
-    // The final 32 source observations never enter the artifact or fitter.
     let training_count = BEAT_COUNT - 32;
     let marks = quantized_marks(training_count, Some(1.0));
     let analysis = publication(
@@ -523,13 +522,50 @@ fn none_confidence_markers_do_not_confirm_or_shift_the_fitted_lattice() {
     );
 }
 
+/// A repeated marker of one beat adds no window evidence, so the source keeps
+/// one constant law.
+#[kithara::test]
+fn a_repeated_marker_keeps_one_constant_source_law() {
+    let mut marks = quantized_marks(BEAT_COUNT, Some(1.0));
+    let first = marks[0].0;
+    marks.insert(1, (first + 1, Some(1.0)));
+    let analysis = publication(
+        "steady-lattice-v1",
+        STEADY_BPM,
+        marks,
+        quantized_extent(BEAT_COUNT),
+    );
+    let model = published_grid(&analysis);
+    let source = source_grid(model);
+    let last = i64::from(BEAT_COUNT - 1);
+    let mut tempos: Vec<f64> = Vec::new();
+    for beat in &model.as_raw().beats {
+        if (0..=last).contains(&beat.ordinal) {
+            tempos.push(
+                source
+                    .bpm_at_frame(beat.at * f64::from(RATE))
+                    .expect("source tempo on a listed beat"),
+            );
+        }
+    }
+    assert_eq!(
+        tempos.len(),
+        usize::try_from(BEAT_COUNT).expect("count fits usize")
+    );
+    assert!(
+        tempos.iter().all(|bpm| *bpm == tempos[0]),
+        "a repeated marker must not split the constant source law: {tempos:?}"
+    );
+}
+
+/// Builds the immutable 48 kHz fixture: first onset at 2 s, 24,000-frame
+/// intervals, with exactly 24 extra frames per interval in the declared
+/// ordinal range.
 fn window_shift(
     count: u32,
     changed: std::ops::Range<u32>,
     grid: Option<BeatGridModel>,
 ) -> TrackAnalysis {
-    // Immutable 48 kHz fixture: first onset at 2 s, 24,000-frame intervals,
-    // with exactly 24 extra frames per interval in the declared ordinal range.
     let mut frame = 2 * u64::from(RATE);
     let marks: Vec<_> = (0..count)
         .map(|ordinal| {
@@ -564,10 +600,10 @@ fn assert_variable_source_law(analysis: &TrackAnalysis) {
     );
 }
 
+/// Both extreme windows are 8 ms from this averaged line, but they disagree
+/// with each other by 16 ms over 32 beat intervals.
 #[kithara::test]
 fn window_to_window_drift_rejects_a_global_average_lattice() {
-    // Both extreme windows are 8 ms from this averaged line, but they
-    // disagree with each other by 16 ms over 32 beat intervals.
     let period = 0.50025;
     let grid = BeatGridModel::try_from(RawBeatGrid {
         state: BeatGridState::Final,

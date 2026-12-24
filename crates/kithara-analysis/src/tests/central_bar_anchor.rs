@@ -1,9 +1,3 @@
-//! Analytical fixture `central-bar-anchor:v1` uses 64 measured beats at 120 BPM.
-//! Source frames use 44.1 or 48 kHz. Media zero is at source time 3 s.
-//! The first beat is at media time 2 s. Coverage includes the full source extent.
-//! No detector or model runs. Beat and downbeat confidence is 1.0.
-//! Time error is at most one source frame. Period error is at most 2 ns.
-
 use std::num::NonZeroU32;
 
 use kithara_beat::BeatGridModel;
@@ -12,6 +6,11 @@ use kithara_test_utils::kithara;
 
 use crate::{AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis};
 
+/// Builds analytical fixture `central-bar-anchor:v1`: 64 measured beats at 120
+/// BPM. Source frames use 44.1 or 48 kHz, media zero is at source time 3 s, and
+/// the first beat is at media time 2 s. Coverage includes the full source
+/// extent. No detector or model runs. Beat and downbeat confidence is 1.0. Time
+/// error is at most one source frame. Period error is at most 2 ns.
 fn publication(rate: u32, downbeats: &[u32], revision: u64) -> TrackAnalysis {
     let frame = |ordinal: u32| (5 * u64::from(rate)) + u64::from(ordinal) * u64::from(rate) / 2;
     let extent = frame(64);
@@ -57,12 +56,12 @@ fn anchor(model: &BeatGridModel) -> Option<i64> {
     })
 }
 
+/// The central class supplies the anchor, and the listed bar lines stay on it.
 #[kithara::test]
 fn central_bar_anchor_uses_supported_window_instead_of_the_first_phase_match() {
     let analysis = publication(48_000, &[1, 5, 24, 28, 32, 36, 40], 11);
     let model = grid(&analysis);
     assert_eq!(anchor(model), Some(24));
-    // Phrase ordinals follow the central class, not the early false bar lines.
     let downbeats: Vec<i64> = model
         .geometry()
         .downbeats()
@@ -96,9 +95,9 @@ fn central_bar_anchor_duplicate_does_not_replace_a_missing_bar_start() {
     assert_eq!(anchor(grid(&complete)), Some(0));
 }
 
+/// Windows 22..38 and 26..42 have equal distance from midpoint beat 31.5.
 #[kithara::test]
 fn central_bar_anchor_breaks_equal_distance_ties_by_the_earlier_window() {
-    // Windows 22..38 and 26..42 have equal distance from midpoint beat 31.5.
     let analysis = publication(48_000, &[22, 26, 30, 34, 38], 11);
     assert_eq!(anchor(grid(&analysis)), Some(22));
 }

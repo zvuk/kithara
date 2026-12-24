@@ -6,10 +6,10 @@ use num_traits::ToPrimitive;
 
 pub use super::support_lattice::GridSupportClass;
 use super::{
-    fit::{TempoLine, maximum_window_drift},
+    fit::{TempoLine, maximum_window_drift, window_drift_seconds},
     support_lattice::{
         classify, collect_window_periods, continues_measured_run, lattice_residual_seconds, median,
-        selected_period_seconds, selected_phase_seconds,
+        repeats_lattice_beat, selected_period_seconds, selected_phase_seconds,
     },
 };
 use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, consts};
@@ -160,6 +160,7 @@ impl TrackAnalysis {
                 .and_then(|offset| offset.to_f64())
                 .map(|offset| offset / rate);
             if let Some(observed_at) = observed_at {
+                let nearest_ordinal = nearest(self, observed_at).map(|beat| beat.ordinal);
                 let broken = last_measured_frame.is_some_and(|previous| {
                     previous >= frame
                         || !measured(self, &(previous..end))
@@ -170,6 +171,11 @@ impl TrackAnalysis {
                                 support.period_seconds,
                             )
                         })
+                        || measured_observations
+                            .last()
+                            .is_some_and(|(_, _, previous)| {
+                                repeats_lattice_beat(*previous, nearest_ordinal)
+                            })
                 });
                 if broken {
                     finish_measured_run(
@@ -181,7 +187,6 @@ impl TrackAnalysis {
                 }
                 measured_run.push((frame, observed_at));
                 last_measured_frame = Some(frame);
-                let nearest_ordinal = nearest(self, observed_at).map(|beat| beat.ordinal);
                 measured_observations.push((frame, observed_at, nearest_ordinal));
             }
             let placed = origin
@@ -281,14 +286,12 @@ impl GridSupport<'_> {
             self.rms_residual_seconds =
                 (count > 0.0 && sum_sq.is_finite()).then_some((sum_sq / count).sqrt());
         }
-        if let (Some(period), Some(window_beats)) =
-            (self.period_seconds, consts::DRIFT_WINDOW_BEATS.to_f64())
-        {
+        if let Some(period) = self.period_seconds {
             self.max_window_drift_seconds =
                 maximum_window_drift(window_periods.iter().copied(), period);
             let mut drifts: Vec<_> = window_periods
                 .iter()
-                .map(|window| (window - period).abs() * window_beats)
+                .filter_map(|window| window_drift_seconds(*window, period))
                 .collect();
             self.median_window_drift_seconds = median(&mut drifts);
         }

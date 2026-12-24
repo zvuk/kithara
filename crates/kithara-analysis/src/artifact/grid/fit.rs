@@ -386,6 +386,8 @@ fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
     correction.filter(|(_, delta)| delta.abs() > STEADY_WINDOW_DRIFT_SECONDS)
 }
 
+/// Windows of a supported run. Two markers that name the same lattice beat
+/// end the run, so a repeated marker adds no window evidence.
 fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize, f64)> {
     let window = consts::DRIFT_WINDOW_BEATS;
     let step = consts::DRIFT_STEP_BEATS;
@@ -394,11 +396,15 @@ fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize
     let mut previous: Option<f64> = None;
     for (index, (_, beat)) in markers.iter().enumerate() {
         let supports = line.supports(beat.at);
+        let lattice_beat = line.coordinate(beat.at).round();
         let broken = previous.is_some_and(|at| {
             let gap = beat.at - at;
             !gap.is_finite() || gap <= 0.0 || gap > line.period * 1.5
         });
-        if !supports || broken {
+        let repeated = run
+            .last()
+            .is_some_and(|(_, at)| line.coordinate(*at).round() == lattice_beat);
+        if !supports || broken || repeated {
             push_run_windows(&run, window, step, &mut windows);
             run.clear();
         }
@@ -421,7 +427,7 @@ fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut 
     let mut times = [0.0; consts::DRIFT_WINDOW_BEATS + 1];
     for start in (0..=last)
         .step_by(step)
-        .chain((last % step != 0).then_some(last))
+        .chain((!last.is_multiple_of(step)).then_some(last))
     {
         for (slot, (_, at)) in times.iter_mut().zip(&run[start..=start + window]) {
             *slot = *at;
@@ -432,11 +438,17 @@ fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut 
     }
 }
 
-fn window_drift_seconds(window_period: f64, period: f64) -> Option<f64> {
-    let drift = consts::DRIFT_WINDOW_BEATS.to_f64()? * (window_period - period).abs();
+/// Drift between two window periods over `DRIFT_WINDOW_BEATS`, rounded to
+/// nanoseconds so a drift at the stated limit equals the limit.
+pub(super) fn window_drift_seconds(window_period: f64, period: f64) -> Option<f64> {
+    let drift = TempoLine::round_nanos(
+        consts::DRIFT_WINDOW_BEATS.to_f64()? * (window_period - period).abs(),
+    );
     drift.is_finite().then_some(drift)
 }
 
+/// Largest drift between the extremes of the measured window periods and the
+/// selected period.
 pub(super) fn maximum_window_drift(
     periods: impl IntoIterator<Item = f64>,
     selected_period: f64,
@@ -454,27 +466,30 @@ pub(super) fn maximum_window_drift(
             ))
         },
     )?;
-    observed.then_some((maximum - minimum) * consts::DRIFT_WINDOW_BEATS.to_f64()?)
+    if !observed {
+        return None;
+    }
+    window_drift_seconds(maximum, minimum)
 }
 
+/// The first window that drifts from the opening window states the split. A
+/// window start with fewer than `MIN_STEADY_BEATS` markers on either side falls
+/// back to the middle of the stretch.
 fn period_change_split(markers: &[(u64, GridBeat)], windows: &[(usize, f64)]) -> Option<usize> {
     let min = consts::MIN_STEADY_BEATS;
     if markers.len() < min.saturating_mul(2) {
         return None;
     }
     let opening = windows.first()?.1;
-    let split = windows
-        .iter()
-        .skip(1)
-        .find(|(_, period)| {
-            window_drift_seconds(*period, opening)
-                .is_some_and(|drift| drift > STEADY_WINDOW_DRIFT_SECONDS)
-        })
-        .map(|(start, _)| *start)
-        .unwrap_or(markers.len() / 2);
-    (min..=markers.len() - min)
-        .contains(&split)
-        .then_some(split)
+    let legal = min..=markers.len() - min;
+    let changed = windows.iter().skip(1).find(|(_, period)| {
+        window_drift_seconds(*period, opening)
+            .is_some_and(|drift| drift > STEADY_WINDOW_DRIFT_SECONDS)
+    });
+    let split = changed
+        .filter(|(start, _)| legal.contains(start))
+        .map_or(markers.len() / 2, |(start, _)| *start);
+    Some(split)
 }
 
 /// Split a stretch that drifts. The result is `None` when the search budget
@@ -653,6 +668,15 @@ mod tests {
             .collect();
         let period = window_ols_period(&times, 32).expect("measured window period");
         assert!((period - 0.5).abs() < 1e-12);
+    }
+
+    #[kithara::test]
+    fn window_drift_at_the_limit_equals_the_limit() {
+        assert_eq!(window_drift_seconds(0.500_312_5, 0.5), Some(0.010));
+        assert_eq!(
+            maximum_window_drift([0.500_312_5, 0.5], 0.500_156_25),
+            Some(0.010)
+        );
     }
 
     #[kithara::test]

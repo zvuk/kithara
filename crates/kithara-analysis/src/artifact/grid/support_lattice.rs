@@ -56,7 +56,7 @@ pub(super) fn collect_window_periods(
     let last = observations.len() - 1 - window_beats;
     let starts = (0..=last)
         .step_by(step_beats)
-        .chain((last % step_beats != 0).then_some(last));
+        .chain((!last.is_multiple_of(step_beats)).then_some(last));
     let mut times = [0.0; consts::DRIFT_WINDOW_BEATS + 1];
     for start in starts {
         for (slot, (_, at)) in times
@@ -117,4 +117,12 @@ pub(super) fn continues_measured_run(
         return false;
     }
     period_seconds.is_none_or(|period| gap <= period * 1.5)
+}
+
+/// Two measured observations name the same lattice beat when their nearest
+/// ordinals are equal.
+pub(super) fn repeats_lattice_beat(previous: Option<i64>, ordinal: Option<i64>) -> bool {
+    previous
+        .zip(ordinal)
+        .is_some_and(|(previous, ordinal)| previous == ordinal)
 }

@@ -543,10 +543,48 @@ fn selected_lattice_publishes_period_phase_residuals_and_supported_bounds() {
     round_trip(&analysis);
 }
 
+/// A second observation of beat 0 adds no window evidence, so the lattice
+/// stays steady.
+#[kithara::test]
+fn a_near_duplicate_observation_keeps_a_steady_lattice_steady() {
+    let mut observations = marks(33);
+    observations.insert(1, (ORIGIN + 1, Some(1.0)));
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(33));
+    let support = analysis.grid_support();
+    assert_eq!(support.observed_beats(), 34);
+    assert_eq!(support.classification(), GridSupportClass::Steady);
+    round_trip(&analysis);
+}
+
+/// 65 markers sit 24,015 frames apart, or one frame more. Against the 120 BPM
+/// lattice the drift over 32 beats is exactly 10 ms, or one frame beyond it.
+#[kithara::test]
+fn window_drift_at_exactly_ten_milliseconds_stays_steady() {
+    let mut drifts = Vec::new();
+    for (interval, class) in [
+        (24_015, GridSupportClass::Steady),
+        (24_016, GridSupportClass::NonSteady),
+    ] {
+        let observations: Vec<(u64, Option<f32>)> = (0..65_u32)
+            .map(|i| (ORIGIN + u64::from(i) * interval, Some(1.0)))
+            .collect();
+        let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+        let support = analysis.grid_support();
+        assert_eq!(
+            support.classification(),
+            class,
+            "{interval}-frame intervals"
+        );
+        drifts.push(support.max_window_drift_seconds());
+        round_trip(&analysis);
+    }
+    assert_eq!(drifts, [Some(0.010), Some(0.010_666_667)]);
+}
+
+/// One listed beat sits at the largest finite media time, with one observation
+/// at media zero.
 #[kithara::test]
 fn a_residual_too_large_for_nanoseconds_stays_finite() {
-    // One listed beat at the largest finite media time, one observation at
-    // media zero.
     let geometry = vec![GridBeat {
         at: f64::MAX,
         ordinal: 0,
@@ -654,10 +692,10 @@ fn synthetic_markers_without_confidence_cannot_confirm_a_steady_fit() {
     round_trip(&analysis);
 }
 
+/// 65 markers sit on the 120 BPM lattice. A later 16-beat stretch has a 1 ms
+/// longer period, and the earlier windows stay flat.
 #[kithara::test]
 fn a_minority_changed_window_cannot_hide_behind_zero_median_drift() {
-    // Immutable analytical fixture: 65 markers at 120 BPM. One later
-    // 16-beat stretch has a 1 ms longer period. Earlier windows stay flat.
     let mut observations = marks(65);
     for (index, (frame, _)) in observations.iter_mut().enumerate() {
         if index >= 48 {
@@ -671,11 +709,11 @@ fn a_minority_changed_window_cannot_hide_behind_zero_median_drift() {
     round_trip(&analysis);
 }
 
+/// A phase-shifted island keeps most interval periods but does not support the
+/// declared global phase. Confidence cannot admit this island.
 #[kithara::test]
 fn constant_window_period_does_not_hide_global_phase_outliers() {
     let mut observations = marks(65);
-    // A phase-shifted island preserves most interval periods but does not
-    // support the declared global phase. Confidence cannot admit this island.
     for (frame, _) in &mut observations[16..48] {
         *frame += 4_800;
     }

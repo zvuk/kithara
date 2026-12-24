@@ -1209,6 +1209,8 @@ fn central_four_bar_anchor_rejects_truncated_fourth_bar() {
     );
 }
 
+/// Sparse later observations establish the global vote without another
+/// complete window.
 #[kithara::test(native)]
 fn central_four_bar_anchor_rejects_contradictory_half_vote_window() {
     let check = |bs: &[u64], dbs: &[u64], end: u64| {
@@ -1216,7 +1218,6 @@ fn central_four_bar_anchor_rejects_contradictory_half_vote_window() {
         meter_pair(&grid48(bs, &frames, Some(end * consts::PERIOD_48)))
     };
 
-    // Sparse later observations establish the global vote without another complete window.
     let split: Vec<u64> = steady_frames(0..16)
         .into_iter()
         .chain((20..56).step_by(4).map(|beat| beat * consts::PERIOD_48))
@@ -1271,8 +1272,11 @@ fn globally_contradictory_downbeats_do_not_promote_minority_midpoint_run() {
     assert_eq!(meter_pair(&grid48(&steady_frames(0..80), &dbs, None)), None);
 }
 
+/// Steady tempos extrapolate the full 32-beat horizon. The last 32 markers of
+/// the second fixture run 3,072/31 frames longer per interval, a tempo step the
+/// fit resolves, so its outro also keeps the full horizon at the resolved tempo.
 #[kithara::test(native)]
-fn extrapolation_horizon_shortens_with_period_uncertainty_across_tempos() {
+fn extrapolation_keeps_the_full_horizon_at_steady_and_resolved_tempos() {
     for (bpm, period) in [(90.0_f64, 32_000_u64), (144.0_f64, 20_000_u64)] {
         let beats: Vec<(u64, Option<f32>)> = (0..64u64).map(|i| (i * period, Some(0.9))).collect();
         let steady = artifact_analysis(
@@ -1306,22 +1310,24 @@ fn extrapolation_horizon_shortens_with_period_uncertainty_across_tempos() {
             (frame, Some(0.9))
         })
         .collect();
-    let uncertain = artifact_analysis(
+    let stepped = artifact_analysis(
         consts::RATE_48,
         BeatArtifact::new(90.0, ramped_beats, Vec::new()),
         Some(140 * period),
         BeatState::Final,
     );
-    assert_eq!(uncertain.grid_support().inlier_beats(), Some(96));
-    let evidence = uncertain
+    assert_eq!(stepped.grid_support().inlier_beats(), Some(96));
+    let evidence = stepped
         .beat()
         .and_then(BeatSnapshot::evidence)
         .expect("outro extrapolated");
-    let range = &evidence.extrapolated()[0];
-    assert_eq!(range.start, 96);
+    assert_eq!(evidence.extrapolated(), std::slice::from_ref(&(96..128)));
+    let model = BeatGridModel::try_from(&stepped).expect("the pass states a grid");
+    let rate = f64::from(consts::RATE_48);
+    let closing_period = (period.to_f64().expect("period fits f64") + 3_072.0 / 31.0) / rate;
     assert!(
-        (1..32).contains(&(range.end - range.start)),
-        "expected shortened horizon under OLS period uncertainty, got {range:?}"
+        (tempos(&model).last().expect("closing tempo") - 60.0 / closing_period).abs() < 0.05,
+        "the outro follows the resolved closing tempo"
     );
 }
 
@@ -1488,4 +1494,68 @@ fn a_small_tempo_island_cannot_hide_behind_agreeing_edge_windows() {
     assert!(local.iter().any(|bpm| (*bpm - 60.0 / 0.501).abs() < 0.1));
     assert!((local[0] - 120.0).abs() < 0.1);
     assert!((local.last().expect("closing tempo") - 120.0).abs() < 0.1);
+}
+
+/// A tempo change inside the first 16 markers of a 41-marker stretch still
+/// splits the stretch, because the split falls back to the middle.
+#[kithara::test(native)]
+fn an_early_tempo_change_in_a_short_stretch_still_splits() {
+    let mut frame = 0_u64;
+    let beats: Vec<u64> = (0..41)
+        .map(|beat| {
+            let current = frame;
+            frame += if beat < 20 { 24_000 } else { 24_096 };
+            current
+        })
+        .collect();
+    let model = grid(&analysis(
+        consts::RATE_48,
+        &beats,
+        &[],
+        None,
+        BeatState::Final,
+    ));
+    assert!(
+        off_global_lattice(&model.as_raw().beats),
+        "an early tempo change must not stay on one lattice"
+    );
+    let local = tempos(&model);
+    assert!((local[0] - 120.0).abs() < 0.1);
+    assert!((local.last().expect("closing tempo") - 60.0 / 0.502).abs() < 0.1);
+}
+
+/// A window drift of exactly 10 ms over 32 beats keeps one lattice. One more
+/// frame per interval splits the stretch.
+#[kithara::test(native)]
+fn window_drift_at_ten_milliseconds_splits_only_beyond_the_limit() {
+    for (interval, splits) in [(24_015, false), (24_016, true)] {
+        let mut frame = 0_u64;
+        let beats: Vec<u64> = (0..128)
+            .map(|beat| {
+                let current = frame;
+                frame += if beat < 64 { 24_000 } else { interval };
+                current
+            })
+            .collect();
+        let model = grid(&analysis(
+            consts::RATE_48,
+            &beats,
+            &[],
+            None,
+            BeatState::Final,
+        ));
+        let local = tempos(&model);
+        let spread = (local[0] - local.last().expect("closing tempo")).abs();
+        if splits {
+            assert!(
+                spread > 0.05,
+                "{interval}-frame intervals must split, spread {spread}"
+            );
+        } else {
+            assert!(
+                spread < 0.01,
+                "{interval}-frame intervals keep one lattice, spread {spread}"
+            );
+        }
+    }
 }
