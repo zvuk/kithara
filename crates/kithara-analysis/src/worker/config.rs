@@ -49,7 +49,8 @@ where
     /// Threshold for reporting a slow analysis tick.
     #[config(value, builder(default = Duration::from_millis(10)))]
     pub(crate) slow_tick_threshold: Duration,
-    /// Park duration while analysis is waiting on decoded input.
+    /// Park duration while analysis is waiting on decoded input. An upstream-only
+    /// stall parks on [`idle_timeout`](Self::idle_timeout) instead.
     #[config(value, builder(default = Duration::from_millis(10)))]
     pub(crate) wait_timeout: Duration,
     /// Fixed source duration covered by one progressive schedule chunk.

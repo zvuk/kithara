@@ -366,10 +366,9 @@ pub(super) fn park_after_outcome(
 /// Park cadence for a pass that produced no progress.
 ///
 /// An `UpstreamPending` pass cannot progress until upstream signals this
-/// waiter, so it parks at the idle cadence. Polling it at the active cadence
-/// makes the engine owe the poller a stop at every deadline, so a long virtual
-/// wait costs one quiescence round per active poll and its real cost tracks
-/// host scheduling latency.
+/// waiter, so it parks at the idle cadence. At the active cadence the engine
+/// owes the poller a stop at every deadline, so a long virtual wait costs one
+/// quiescence round per poll.
 fn stall_park_timeout(budgets: &DispatcherConfig, report: &PassReport) -> Duration {
     if report.outcome == PassOutcome::UpstreamPending {
         budgets.idle_timeout

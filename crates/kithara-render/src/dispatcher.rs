@@ -523,9 +523,9 @@ mod panic_tests;
 
 /// Rank the lanes of one pass into the outcome the scheduler parks on.
 ///
-/// A backpressured lane outranks an upstream wait: it only refills when a pass
-/// reclaims the packet its reader returned, so hiding it behind an upstream wait
-/// would park that refill on the slower upstream cadence.
+/// A backpressured lane outranks an upstream wait. It only refills when a pass
+/// reclaims the packet its reader returned, so an upstream wait must not park
+/// that refill on the slower cadence.
 fn rank_outcome(progress: bool, waiting: bool, backpressured: bool, upstream: bool) -> TickResult {
     match (progress, waiting, backpressured, upstream) {
         (true, ..) => TickResult::Progress,
