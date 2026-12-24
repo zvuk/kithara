@@ -473,7 +473,6 @@ fn render_configuration(
                 .context("installed native runner has no declared replacement")?
                 .as_table_mut()
                 .context("native runner must be a table")?;
-            // The issued credential enrolls a worker; the native manager owns token rotation.
             for field in ["token", "token_obtained_at", "token_expires_at"] {
                 if let Some(value) = existing.get(field) {
                     replacement.insert(field.to_owned(), value.clone());
@@ -672,9 +671,19 @@ mod tests {
 
     #[test]
     fn publish_rejects_configuration_drift_after_preparation() {
-        for (active, staged, previous_backup) in [
-            ("concurrent update", "replacement", None),
-            ("initial", "changed staged content", Some("existing backup")),
+        for (active, staged, previous_backup, rejection) in [
+            (
+                "concurrent update",
+                "replacement",
+                None,
+                "native configuration changed during preparation; candidate was not applied",
+            ),
+            (
+                "initial",
+                "changed staged content",
+                Some("existing backup"),
+                "staged native configuration changed before publication; candidate was not applied",
+            ),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let installed = directory.path().join("installed.toml");
@@ -691,7 +700,8 @@ mod tests {
             if let Some(previous) = previous_backup {
                 write_secret(&backup, previous).unwrap();
             }
-            assert!(candidate.publish(&backup).is_err());
+            let error = candidate.publish(&backup).unwrap_err();
+            assert_eq!(error.to_string(), rejection);
             assert_eq!(fs::read_to_string(&installed).unwrap(), active);
             if let Some(previous) = previous_backup {
                 assert_eq!(fs::read_to_string(&backup).unwrap(), previous);

@@ -149,19 +149,46 @@ fn transaction(host: &LinuxHost, existing: &BTreeMap<&str, String>) -> Result<St
 
 #[cfg(test)]
 mod tests {
+    use std::{ffi::OsString, fs};
+
     use super::*;
-    use crate::ci::{host::linux::profile::tests::gitlab_fixture, process::Recording};
+    use crate::{ci::host::linux::profile::tests::gitlab_fixture, testing::install_double};
 
     #[test]
     fn missing_or_disabled_bridge_filtering_cannot_mutate_firewall() {
-        for answer in ["", "0"] {
-            let process = Process::recording(
-                std::path::Path::new("."),
-                Recording::default()
-                    .with_reply(&["sysctl", "-n", consts::HOST_BRIDGE_IPV4_FILTER], answer),
+        for (failure, answer) in [("sysctl:*:*=1", ""), ("", "0\n")] {
+            let directory = tempfile::tempdir().unwrap();
+            let bin = directory.path().join("bin");
+            for program in ["sysctl", "iptables", "iptables-restore"] {
+                install_double(&bin, program);
+            }
+            let trace = directory.path().join("trace");
+            let process = Process::new(
+                directory.path(),
+                BTreeMap::from([
+                    (OsString::from("PATH"), bin.into_os_string()),
+                    (
+                        OsString::from("KITHARA_TEST_TRACE"),
+                        trace.clone().into_os_string(),
+                    ),
+                    (OsString::from("KITHARA_TEST_RULES"), failure.into()),
+                    (OsString::from("KITHARA_TEST_STDOUT"), answer.into()),
+                ]),
             );
-            assert!(apply(&process, &gitlab_fixture()).is_err());
-            assert_eq!(process.recorded().unwrap().steps().len(), 1);
+            let probe = process.capture(
+                "sysctl",
+                &["-n", consts::HOST_BRIDGE_IPV4_FILTER],
+                "verify bridge fixture",
+            );
+            assert_eq!(probe.is_err(), !failure.is_empty());
+            if failure.is_empty() {
+                assert_eq!(probe.unwrap(), "0");
+            }
+            let read_only = fs::read_to_string(&trace).unwrap();
+            assert!(!read_only.is_empty());
+            let result = apply(&process, &gitlab_fixture());
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(fs::read_to_string(trace).unwrap(), read_only.repeat(2));
         }
     }
 
