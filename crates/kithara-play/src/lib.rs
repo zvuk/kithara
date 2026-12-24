@@ -63,6 +63,7 @@ pub use kithara_render::{
         StreamShape,
     },
 };
+pub use kithara_source::ResolveError;
 pub use kithara_sync::{MIN_SPEED, TempoTrajectory};
 pub use kithara_warp::{
     BeatGrid, BeatGridId, BeatGridSnapshot, Pitch, PitchStep, Semitones, StretchKind, WarpControls,

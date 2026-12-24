@@ -11,10 +11,30 @@ categories = ["multimedia::audio", "network-programming"]
 
 [features]
 default = ["client-reqwest", "tls-rustls"]
-client-reqwest = ["kithara-download/client-reqwest", "kithara-file/client-reqwest", "kithara-hls/client-reqwest", "kithara-net/client-reqwest"]
-client-wreq = ["kithara-download/client-wreq", "kithara-file/client-wreq", "kithara-hls/client-wreq", "kithara-net/client-wreq"]
-tls-rustls = ["kithara-download/tls-rustls", "kithara-file/tls-rustls", "kithara-hls/tls-rustls", "kithara-net/tls-rustls"]
-tls-native = ["kithara-download/tls-native", "kithara-file/tls-native", "kithara-hls/tls-native", "kithara-net/tls-native"]
+client-reqwest = [
+    "kithara-download/client-reqwest",
+    "kithara-file/client-reqwest",
+    "kithara-hls/client-reqwest",
+    "kithara-net/client-reqwest",
+]
+client-wreq = [
+    "kithara-download/client-wreq",
+    "kithara-file/client-wreq",
+    "kithara-hls/client-wreq",
+    "kithara-net/client-wreq",
+]
+tls-rustls = [
+    "kithara-download/tls-rustls",
+    "kithara-file/tls-rustls",
+    "kithara-hls/tls-rustls",
+    "kithara-net/tls-rustls",
+]
+tls-native = [
+    "kithara-download/tls-native",
+    "kithara-file/tls-native",
+    "kithara-hls/tls-native",
+    "kithara-net/tls-native",
+]
 
 [dependencies]
 kithara-bufpool = { workspace = true }
@@ -36,6 +56,7 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 
 [dev-dependencies]
 kithara-test-utils = { workspace = true, features = ["test"] }
+wasm-bindgen-test = { workspace = true }
 
 [lints]
 workspace = true

@@ -39,7 +39,7 @@ fn playlist_marker_classification(#[case] bytes: &[u8], #[case] expected: bool) 
 }
 
 /// A drive letter parses as a URL scheme.
-/// Reading a Windows path as a URL first made an unkeyable remote source.
+/// A Windows path read as a URL stays a local file.
 #[kithara::test(native, platform = windows)]
 fn a_drive_letter_path_is_a_local_file() {
     assert_eq!(
@@ -86,6 +86,7 @@ fn detect_invalid_relative_path() {
         "local"
     );
 }
+
 #[kithara::test]
 fn probe_failure_keeps_its_typed_network_cause() {
     let error = network_error(NetError::Timeout);

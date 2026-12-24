@@ -6924,6 +6924,7 @@ dependencies = [
  "kithara-workspace-hack",
  "thiserror 2.0.21",
  "url",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

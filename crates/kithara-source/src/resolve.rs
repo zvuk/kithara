@@ -9,7 +9,25 @@ use kithara_net::NetError;
 use kithara_platform::{CancelScope, sync::Arc, tokio::sync::watch};
 use url::Url;
 
-use crate::{PROBE_PREFIX_BYTES, ResolveError};
+/// Maximum bytes inspected to classify an HTTP source.
+pub const PROBE_PREFIX_BYTES: usize = 512;
+
+/// Failure before decoder construction starts.
+#[derive(Debug, thiserror::Error)]
+pub enum ResolveError {
+    /// Invalid source input or an oversized entry playlist.
+    #[error("Invalid data: {detail}")]
+    InvalidData { detail: &'static str },
+    /// Source transport failed.
+    #[error("IO error: {source}")]
+    Io {
+        #[source]
+        source: std::io::Error,
+    },
+    /// The file owner could not reserve the source session.
+    #[error("source reservation failed: {0}")]
+    Reservation(#[source] kithara_stream::SourceError),
+}
 
 /// Source of an audio resource: either a URL or a local file path.
 #[derive(Clone, Debug, derive_more::Display, derive_more::From, PartialEq, Eq)]
@@ -81,8 +99,8 @@ impl SourceType {
     ///
     /// # Errors
     ///
-    /// Returns `ResolveError` if detection fails (now never - kept for
-    /// API symmetry with future format probes).
+    /// Returns `ResolveError` to keep the signature of later format probes.
+    /// Detection of a path or a URL never fails.
     pub fn detect(src: &ResourceSrc) -> Result<Self, ResolveError> {
         match src {
             ResourceSrc::Path(path) => Ok(Self::LocalFile(path.clone())),
@@ -431,7 +449,7 @@ where
 {
     let Some(downloader) = config.file.downloader().as_ref() else {
         let error = ResolveError::InvalidData {
-            detail: "a remote ResourceConfig requires a Downloader",
+            detail: "a remote file source requires a Downloader",
         };
         return Err(fail_probe(reservation.as_ref(), classification_tx, error));
     };
