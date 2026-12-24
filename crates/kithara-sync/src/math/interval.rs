@@ -9,6 +9,10 @@ use crate::TrackGrid;
 pub(super) struct Interval {
     pub(super) frames: RangeInclusive<f64>,
     pub(super) beats: RangeInclusive<f64>,
+    /// Frames per beat when the interval is a coalesced lattice. That lattice
+    /// maps by the stated tempo from its first beat. `None` maps between the
+    /// measured ends.
+    pub(super) lattice: Option<f64>,
 }
 
 impl Interval {
@@ -26,11 +30,17 @@ impl Interval {
         Ok(Self {
             frames: start.0..=end.0,
             beats: start.1..=end.1,
+            lattice: None,
         })
     }
 
     pub(super) fn beat_at(&self, frame: f64) -> Option<f64> {
-        interpolate(frame, &self.frames, &self.beats)
+        match self.lattice {
+            Some(beat_frames) => closed(frame, &self.frames, &self.beats, |offset| {
+                offset / beat_frames + *self.beats.start()
+            }),
+            None => interpolate(frame, &self.frames, &self.beats),
+        }
     }
 
     pub(super) fn bpm(&self, rate: NonZeroU32) -> Option<f64> {
@@ -41,14 +51,23 @@ impl Interval {
     }
 
     pub(super) fn frame_at(&self, beat: f64) -> Option<f64> {
-        interpolate(beat, &self.beats, &self.frames)
+        match self.lattice {
+            Some(beat_frames) => closed(beat, &self.beats, &self.frames, |offset| {
+                beat_frames.mul_add(offset, *self.frames.start())
+            }),
+            None => interpolate(beat, &self.beats, &self.frames),
+        }
     }
 }
 
-fn interpolate(
+/// Maps `value` across one pair of closed ranges. Each end maps to its exact
+/// counterpart. The interior maps by `interior` on the offset from the start
+/// of `input`.
+fn closed(
     value: f64,
     input: &RangeInclusive<f64>,
     output: &RangeInclusive<f64>,
+    interior: impl FnOnce(f64) -> f64,
 ) -> Option<f64> {
     if !input.contains(&value) {
         return None;
@@ -59,9 +78,19 @@ fn interpolate(
     if value == *input.end() {
         return Some(*output.end());
     }
-    let fraction = (value - input.start()) / (input.end() - input.start());
-    let result = (output.end() - output.start()).mul_add(fraction, *output.start());
+    let result = interior(value - *input.start());
     result.is_finite().then_some(result)
+}
+
+fn interpolate(
+    value: f64,
+    input: &RangeInclusive<f64>,
+    output: &RangeInclusive<f64>,
+) -> Option<f64> {
+    closed(value, input, output, |offset| {
+        let fraction = offset / (input.end() - input.start());
+        (output.end() - output.start()).mul_add(fraction, *output.start())
+    })
 }
 
 fn ordinal(value: i64) -> Option<f64> {
@@ -167,6 +196,7 @@ pub(super) fn prepare(
     let first = anchors[0];
     let last = anchors[anchors.len() - 1];
     let mut intervals: Vec<Interval> = Vec::new();
+    let pickup = usize::from(first.0 != 0.0);
     if first.0 != 0.0 {
         let initial = first
             .1
@@ -187,18 +217,27 @@ pub(super) fn prepare(
             ordinal(pair[1].1).ok_or(SourceGridError::InexactEndOrdinal { ordinal: pair[1].1 })?;
         intervals.push(Interval::new((pair[0].0, start), (pair[1].0, end))?);
     }
+    let listed = pickup..intervals.len();
     extend_intervals(&mut intervals, grid, scale, decoded_end, beat_frames, last)?;
     validate_intervals(&intervals, rate, decoded_end)?;
-    coalesce_lattice(&mut intervals, scale, beat_frames);
+    if let Some(merged) =
+        coalesced_lattice(&intervals[listed.start..listed.end], scale, beat_frames)
+    {
+        intervals[listed.start] = merged;
+        intervals.drain(listed.start + 1..listed.end);
+    }
     Ok(intervals)
 }
 
-/// Collapse only geometry that follows the stated tempo to clock precision.
+/// The listed beats as one interval when they follow the stated tempo to clock
+/// precision. The lead-in and the stated-tempo tail stay separate intervals.
 /// Check every endpoint against one anchor so local rounding cannot accumulate.
-/// Allow nanosecond media rounding and native frame arithmetic error.
-fn coalesce_lattice(intervals: &mut Vec<Interval>, scale: f64, beat_frames: f64) {
+/// Allow nanosecond media rounding and native frame arithmetic error. The
+/// merged interval maps by that tempo. A whole beat then returns from its
+/// frame when the lattice frames are exact.
+fn coalesced_lattice(intervals: &[Interval], scale: f64, beat_frames: f64) -> Option<Interval> {
     let (Some(first), Some(last)) = (intervals.first(), intervals.last()) else {
-        return;
+        return None;
     };
     let frame = *first.frames.start();
     let beat = *first.beats.start();
@@ -217,12 +256,11 @@ fn coalesce_lattice(intervals: &mut Vec<Interval>, scale: f64, beat_frames: f64)
         follows(*interval.frames.start(), *interval.beats.start())
             && follows(*interval.frames.end(), *interval.beats.end())
     }) {
-        return;
+        return None;
     }
-    let merged = Interval {
+    Some(Interval {
         frames: frame..=*last.frames.end(),
         beats: beat..=*last.beats.end(),
-    };
-    intervals.clear();
-    intervals.push(merged);
+        lattice: Some(beat_frames),
+    })
 }

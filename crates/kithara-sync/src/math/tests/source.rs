@@ -193,10 +193,12 @@ fn an_uncovered_gap_ends_the_connected_source_law() {
             Interval {
                 frames: 0.0..=1.0,
                 beats: 0.0..=1.0,
+                lattice: None,
             },
             Interval {
                 frames: 2.0..=3.0,
                 beats: 2.0..=3.0,
+                lattice: None,
             },
         ],
         rate: NonZeroU32::MIN,
@@ -528,4 +530,58 @@ fn overflowed_stated_lattice_keeps_piecewise_source_geometry() {
         source.intervals.len() > 1,
         "overflowed lattice frames keep distinct measured tempos"
     );
+}
+
+/// A stated-tempo tail stays its own source interval. Two decoded extents of
+/// the same listed beats then map every listed beat to the same frame.
+#[kithara::test]
+fn a_stated_tempo_tail_stays_a_separate_source_interval() {
+    let beats: Vec<_> = (0..24)
+        .map(|ordinal| TrackBeat {
+            at: f64::from(ordinal) * 0.5,
+            ordinal: i64::from(ordinal),
+        })
+        .collect();
+    let grid =
+        TrackGrid::new(beats, Vec::new(), None, 120.0, Some(12.0)).expect("synthetic lattice grid");
+    let rate = NonZeroU32::new(RATE).expect("rate");
+    let full = SourceGrid::new(&grid, rate, Some(12 * 48_000), false).expect("full axis source");
+    let trimmed =
+        SourceGrid::new(&grid, rate, Some(23 * 24_000), false).expect("trimmed axis source");
+    assert_eq!(full.intervals.len(), 2);
+    assert_eq!(trimmed.intervals.len(), 1);
+    for beat in [0.0, 6.5, 13.25, 23.0] {
+        assert_eq!(
+            full.frame_at_beat(beat),
+            trimmed.frame_at_beat(beat),
+            "beat {beat} must map to one frame on both axes"
+        );
+    }
+}
+
+/// A coalesced lattice maps each whole listed beat back from its own frame.
+/// A chord through both ends of 23 beats maps the frame of beat 13 one unit
+/// below 13.
+#[kithara::test]
+fn a_coalesced_lattice_returns_each_whole_beat_from_its_frame() {
+    let beats: Vec<_> = (0..24)
+        .map(|ordinal| TrackBeat {
+            at: f64::from(ordinal) * 0.5,
+            ordinal: i64::from(ordinal),
+        })
+        .collect();
+    let grid =
+        TrackGrid::new(beats, Vec::new(), None, 120.0, Some(12.0)).expect("synthetic lattice grid");
+    let source = SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+        .expect("source lattice");
+    for ordinal in 0..24_i32 {
+        let beat = f64::from(ordinal);
+        let frame = beat * 24_000.0;
+        assert_eq!(source.frame_at_beat(beat), Some(frame), "beat {beat}");
+        assert_eq!(
+            source.beat_at_frame(frame),
+            Some(beat),
+            "frame {frame} of beat {beat}"
+        );
+    }
 }
