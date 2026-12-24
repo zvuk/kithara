@@ -221,21 +221,19 @@ impl Gitlab {
             pipeline,
         }) = run.repeat
         {
-            let covered = pipeline.map_or_else(
+            let covered: Result<bool> = pipeline.map_or_else(
                 || Ok(false),
                 |id| {
-                    self.pipeline_variables(id).and_then(|variables| {
-                        if !failed_reuse_source_matches(run.scope, head_sha, from, &variables)? {
-                            return Ok(false);
-                        }
-                        self.downstream_jobs(id).and_then(|previous| {
-                            Ok(!jobs.is_empty()
-                                && previous
-                                    .unpassed(jobs)?
-                                    .iter()
-                                    .all(|job| jobs.contains(job)))
-                        })
-                    })
+                    let variables = self.pipeline_variables(id)?;
+                    if !failed_reuse_source_matches(run.scope, head_sha, from, &variables)? {
+                        return Ok(false);
+                    }
+                    let previous = self.downstream_jobs(id)?;
+                    Ok(!jobs.is_empty()
+                        && previous
+                            .unpassed(jobs)?
+                            .iter()
+                            .all(|job| jobs.contains(job)))
                 },
             );
             if matches!(covered, Ok(true)) {
@@ -738,11 +736,7 @@ fn draft_reuse_variables_match(run: Run<'_>, variables: &Value) -> Result<bool> 
     ))
 }
 
-/// Whether a Failed source pipeline proves a whole-plan run of this head.
-///
-/// The source must name the expected head and the source base from
-/// `Repeat::Failed.from`. It must pin an empty job list, keep reuse off, and
-/// pin the current Full or Draft scope. Unknown or partial evidence is false.
+/// Require a whole-plan source with the same head, source base, and scope.
 fn failed_reuse_source_matches(
     scope: Scope,
     head_sha: &str,
@@ -752,23 +746,19 @@ fn failed_reuse_source_matches(
     let Some((source_head, source_base)) = from.split_once(':') else {
         return Ok(false);
     };
-    if source_head != head_sha {
-        return Ok(false);
-    }
-    if verification_variables(variables, head_sha, source_base).is_err() {
+    if source_head != head_sha || verification_variables(variables, head_sha, source_base).is_err()
+    {
         return Ok(false);
     }
     let variables = variables
         .as_array()
         .context("GitLab pipeline variables response was not an array")?;
-    if optional_variable(variables, consts::QUARANTINE_JOBS_ENV)? != Some("") {
-        return Ok(false);
-    }
-    if optional_variable(variables, consts::QUARANTINE_REUSED_ENV)? == Some("1") {
-        return Ok(false);
-    }
     let expected_draft = if scope == Scope::Draft { "1" } else { "" };
-    Ok(optional_variable(variables, "KITHARA_QUARANTINE_DRAFT")? == Some(expected_draft))
+    Ok(
+        optional_variable(variables, consts::QUARANTINE_JOBS_ENV)? == Some("")
+            && optional_variable(variables, consts::QUARANTINE_REUSED_ENV)? != Some("1")
+            && optional_variable(variables, "KITHARA_QUARANTINE_DRAFT")? == Some(expected_draft),
+    )
 }
 
 fn optional_variable<'a>(variables: &'a [Value], key: &str) -> Result<Option<&'a str>> {
@@ -1352,7 +1342,12 @@ mod tests {
 
     #[test]
     fn only_a_full_run_names_what_an_earlier_run_answered_for() {
-        let variables = |run, answered: &[String]| {
+        let variables = |scope, repeat, answered: &[String]| {
+            let run = Run {
+                scope,
+                repeat: Some(repeat),
+                ..Run::default()
+            };
             pipeline_form("ref", "head", "base", run, answered)[1..]
                 .chunks(2)
                 .map(|pair| (pair[0].1.clone(), pair[1].1.clone()))
@@ -1371,13 +1366,7 @@ mod tests {
         };
 
         assert_eq!(
-            variables(
-                Run {
-                    repeat: Some(&rest),
-                    ..Run::default()
-                },
-                &answered,
-            ),
+            variables(Scope::Full, &rest, &answered),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
@@ -1392,13 +1381,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            variables(
-                Run {
-                    repeat: Some(&rest),
-                    ..Run::default()
-                },
-                &[],
-            ),
+            variables(Scope::Full, &rest, &[]),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
@@ -1410,13 +1393,7 @@ mod tests {
             "unknown draft evidence keeps the full ready plan"
         );
         assert_eq!(
-            variables(
-                Run {
-                    repeat: Some(&failed),
-                    ..Run::default()
-                },
-                &[],
-            ),
+            variables(Scope::Full, &failed, &[]),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
@@ -1427,14 +1404,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            variables(
-                Run {
-                    scope: Scope::Draft,
-                    repeat: Some(&rest),
-                    ..Run::default()
-                },
-                &answered,
-            ),
+            variables(Scope::Draft, &rest, &answered),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
@@ -1447,14 +1417,7 @@ mod tests {
             "a draft leaves nothing out"
         );
         assert_eq!(
-            variables(
-                Run {
-                    scope: Scope::Draft,
-                    repeat: Some(&failed),
-                    ..Run::default()
-                },
-                &[],
-            ),
+            variables(Scope::Draft, &failed, &[]),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
