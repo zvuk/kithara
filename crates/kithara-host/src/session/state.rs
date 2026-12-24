@@ -71,18 +71,14 @@ impl Taps {
     }
 }
 
-/// The Host's session grid, which its transport publishes into.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct HostRoot {
-    /// The session grid the transport last committed.
     #[field(get, vis = "pub(crate)")]
     grid: BeatGridSnapshot,
 }
 
 impl HostRoot {
-    /// A root `id` with no deck, its grid not yet live on a session axis at
-    /// `sample_rate`.
     pub(crate) fn new(id: BeatGridId, sample_rate: NonZeroU32) -> Self {
         Self {
             grid: BeatGridSnapshot::unavailable(
@@ -97,14 +93,10 @@ impl HostRoot {
         self.grid.id()
     }
 
-    /// Takes the session grid the transport committed.
     pub(crate) fn publish(&mut self, grid: BeatGridSnapshot) {
         self.grid = grid;
     }
 
-    /// Takes a route boundary grid for the later revision `stamp` names,
-    /// on `epoch`'s axis at `sample_rate`. Leaves geometry empty until the
-    /// transport commits one.
     pub(crate) fn publish_unavailable(
         &mut self,
         stamp: BeatGridStamp,
@@ -120,7 +112,6 @@ impl HostRoot {
 }
 
 struct RootSnapshot {
-    /// Completion fence unavailable until mailbox posts expose their ticket sequence.
     applied: Option<Seq>,
     decks: Box<[BeatGridId]>,
     fx: FxRackSnapshot,
@@ -129,13 +120,10 @@ struct RootSnapshot {
     settings: HostSettings,
 }
 
-/// What the session last published: its decks, grid and settings, and the
-/// output its decks read.
 #[derive(Clone)]
 pub(crate) struct RootView {
     root: Arc<ArcSwap<RootSnapshot>>,
     pub(crate) output: SessionOutputView,
-    /// The deepest reduction of the session limiter since the last read.
     reduction: LimiterReduction,
 }
 
@@ -155,8 +143,6 @@ impl RootView {
         }
     }
 
-    /// The deepest gain reduction the session limiter applied since the last
-    /// read, in positive decibels; zero when it applied none or is off.
     pub(crate) fn take_limiter_reduction(&self) -> f32 {
         self.reduction.take()
     }
@@ -165,12 +151,10 @@ impl RootView {
         self.root.load().output_device.clone()
     }
 
-    /// Whether the deck `grid_id` is in the session.
     pub(crate) fn holds(&self, grid_id: BeatGridId) -> bool {
         self.root.load().decks.contains(&grid_id)
     }
 
-    /// Whether the session holds no deck.
     pub(crate) fn is_empty(&self) -> bool {
         self.root.load().decks.is_empty()
     }
@@ -263,7 +247,6 @@ pub(crate) type DeviceBackend = Box<super::native_engine::NativeStream>;
 #[cfg(target_arch = "wasm32")]
 pub(crate) type DeviceBackend = super::web_output::WebOutput;
 
-/// The output lifecycle, including a stopped idle route that retains its graph.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OutputPhase {
     Idle,
@@ -317,11 +300,8 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) pending_route_change: Option<PendingRouteChange>,
     pub(crate) pending_fallback: bool,
     pub(crate) pending_selection_rollback: Option<PendingSelectionRollback>,
-    /// The single clock read and delivery leads for the current owner pass.
     pub(crate) iteration_clock: Option<crate::PassClock>,
-    /// Wall-time delivery lead, absent for a runtime that drains before rendering.
     pub(crate) delivery_delay: Option<Duration>,
-    /// Graph node identities; deck state remains with the deck's owner.
     pub(crate) deck_nodes: Vec<DeckNode>,
     pub(crate) retired_decks: Vec<RetiredDeck>,
     pub(crate) channel_config: ScopedConfig,
@@ -329,37 +309,25 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) output: SessionOutput<S>,
     pub(crate) fx_values: FxRackSnapshot,
     pub(crate) fx_defaults_initialized: bool,
-    /// The slot parameters the user set before the defaults settled.
     pub(crate) fx_user_set: Vec<(FxSlotAddress, usize)>,
     pub(crate) session_metronome_node_id: Option<NodeID>,
     pub(crate) ctx: Option<SessionGraph>,
-    /// Detached contexts awaiting the return of their backend processor.
     pub(super) retired_contexts: Vec<SessionGraph>,
     pub(crate) taps: Taps,
-    /// The pause/resume fade length the session asks Firewheel for, in frames.
-    /// `None` leaves Firewheel's own default in place.
     pub(crate) requested_declick_frames: Option<NonZeroU32>,
     pub(crate) requested_max_block_frames: Option<NonZeroU32>,
     pub(crate) reserved_session_grid: Option<SessionGridGeneration>,
     pub(crate) session_limiter_node_id: Option<NodeID>,
     pub(crate) session_output_node_id: Option<NodeID>,
-    /// The shared send of each rack slot, in slot order, returning into the output.
     pub(crate) session_send_node_ids: Vec<NodeID>,
     pub(crate) stream: Option<SessionStream<T>>,
-    /// The root and deck scopes of the session's command channel.
     pub(crate) channel: Option<ScopedSender<HostProtocol, DeckProtocol>>,
-    /// What the running transport last committed.
     pub(crate) transport_observation: Option<Output<TransportObservation>>,
     pub(crate) root_view: RootView,
-    /// The Host settings as the render graph confirmed them, with the
-    /// changes still on their way to it.
     pub(crate) settings: Live<HostSettings, HostProtocol>,
-    /// The tempo map the Host accepted and the accepted changes in flight.
     pub(crate) timeline: SessionTimeline,
     pub(crate) tempo_admission: super::tempo::TempoAdmission,
     pub(crate) start_stream_fn: StartStreamFn<T>,
-    /// Set when the output device is taken once and cannot be rebuilt, so
-    /// an idle session must keep it rather than release it.
     pub(crate) retains_output: bool,
     pub(crate) output_phase: OutputPhase,
     pub(crate) stream_activity: StreamActivity,
@@ -380,8 +348,6 @@ impl<T, S> Drop for SessionState<T, S> {
 }
 
 impl<T, S> SessionState<T, S> {
-    /// Creates session state with its own musical-grid topology, asking for
-    /// the output at the sample rate its settings name.
     #[must_use]
     pub(crate) fn new<F, E>(
         root: HostRoot,
@@ -471,7 +437,6 @@ impl<T, S> SessionState<T, S> {
         self.iteration_clock = now.map(|now| self.clock_at(now));
     }
 
-    /// Rejects a timed change that cannot reach the render executor in this pass.
     pub(crate) fn check_when(&self, when: When<SessionFrame>) -> Result<(), PlayError> {
         match when {
             When::Next => Ok(()),
@@ -489,7 +454,6 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
-    /// The pass clock at `now`, with the delivery leads the session has now.
     pub(crate) fn clock_at(&self, now: SessionFrame) -> crate::PassClock {
         crate::PassClock {
             now,
@@ -498,7 +462,6 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
-    /// The owner pump allowance plus one output block: deck parts wake no worker.
     pub(crate) fn deck_delivery(&self) -> FrameCount {
         self.delivery_within(
             self.delivery_delay
@@ -507,7 +470,6 @@ impl<T, S> SessionState<T, S> {
         )
     }
 
-    /// The configured owner pump and worker wake allowances, plus one output block.
     pub(crate) fn delivery(&self) -> FrameCount {
         self.delivery_within(self.delivery_delay.unwrap_or_default())
     }
@@ -618,7 +580,6 @@ impl<T, S> SessionState<T, S> {
         );
     }
 
-    /// Puts every batch the owner staged on the transport's ring.
     pub(crate) fn publish_staged(&mut self) {
         if let Some(channel) = &mut self.channel {
             match channel.publish() {
@@ -630,9 +591,6 @@ impl<T, S> SessionState<T, S> {
     }
 }
 
-/// Adds a node to the graph, turning the rejection Firewheel now reports into
-/// the session's own graph error. A node the graph refuses is a wiring bug, not
-/// a runtime condition the session can route around.
 pub(crate) fn add_graph_node<N: AudioNode + 'static>(
     ctx: &mut SessionGraph,
     node: N,
@@ -668,13 +626,6 @@ fn build_fx_activation_init<S: 'static>(
     })
 }
 
-/// Settles `defaults` negotiated by the rack at the stream rate into
-/// `base`. Keeps every value set by the user or confirmed by a root batch.
-///
-/// # Errors
-///
-/// Returns [`FxSlotRefusal`] without touching `base` when `defaults` does not
-/// restate the declared schema.
 fn merge_fx_defaults(
     base: &mut FxRackSnapshot,
     defaults: &FxRackSnapshot,
@@ -709,8 +660,6 @@ fn ensure_stream_ready<T, S: 'static>(state: &mut SessionState<T, S>) -> Result<
     Ok(())
 }
 
-/// Converts the fade through `Duration` rather than casting directly, since Firewheel takes the
-/// fade in seconds while the frame count is the session's own unit.
 fn create_firewheel_context<T, S: 'static>(
     state: &mut SessionState<T, S>,
 ) -> Result<(), SessionError> {
@@ -864,11 +813,6 @@ where
     Ok(())
 }
 
-/// Adds the output chain to `ctx`, recording each node in `added` as it
-/// lands. Connects it to graph output, routes each send in `sends` to the
-/// chain head, and compiles the graph. The mix passes through `chain` in
-/// order ahead of the ducking master. Returns head, limiter, metronome,
-/// and send nodes in slot order.
 fn build_session_output<S>(
     ctx: &mut SessionGraph,
     limiter: LimiterNode<S, SessionLimiter>,
@@ -1309,10 +1253,6 @@ mod tests {
             .build()
     }
 
-    /// A region without room for the limiter's lookahead makes the graph
-    /// reject the output chain. None of the chain's nodes can stay behind.
-    /// A node flagged as built without a processor gets scheduled by the
-    /// next compile and breaks the render.
     #[kithara::test]
     fn a_rejected_output_chain_leaves_none_of_its_nodes_behind() {
         let mut state = test_state(crate::session::offline::mock::start);
@@ -1362,11 +1302,6 @@ mod tests {
         render_block(&mut state, 0);
     }
 
-    /// Firewheel builds processors of nodes added to a stopped context on
-    /// next activation, where rollback cannot reach them. The output chain
-    /// waits for a running context. Until then, no deck can join and
-    /// undersized regions cannot break activation. Once running, the chain
-    /// builds whole or fails whole.
     #[kithara::test]
     fn the_output_chain_waits_for_a_running_context() {
         let rate = NonZeroU32::new(48_000).expect("fixture rate");

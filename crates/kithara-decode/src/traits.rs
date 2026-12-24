@@ -83,7 +83,6 @@ pub enum DecoderSeekOutcome {
 /// input condition that must change before preparation can continue.
 #[derive(Debug)]
 pub enum DecoderChunkOutcome {
-    /// Decoded PCM chunk.
     Chunk(Box<AudioChunk>),
     /// Input or buffered codec work advanced without PCM. Prepare the next chunk
     /// again instead of waiting for an input operation to complete.
@@ -176,9 +175,6 @@ pub trait DecoderInput: Read + Seek + Send + Sync {
 
 impl<T: Read + Seek + Send + Sync + ?Sized> DecoderInput for T {}
 
-/// Boxed [`DecoderInput`] alias used by demuxer constructors. The factory
-/// dispatch path materialises the input as a `BoxedSource` so concrete
-/// demuxers do not have to be generic over the byte source.
 pub(crate) type BoxedSource = Box<dyn DecoderInput>;
 
 /// Waiting policy of one front-side preparation or seek settlement.
@@ -402,7 +398,6 @@ pub trait Decoder: Send + 'static {
         })
     }
 
-    /// Get the decoded audio output specification.
     fn spec(&self) -> AudioSpec;
 
     /// Number of frames between a packet's timestamp and the audio this decoder

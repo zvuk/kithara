@@ -338,7 +338,6 @@ mod tests {
         assert!(config.validate().is_ok());
     }
 
-    /// Documents are parsed with `serde_yaml_ng`, a native-only dev-dependency.
     #[cfg(not(target_arch = "wasm32"))]
     mod native {
         use kithara_test_utils::kithara;

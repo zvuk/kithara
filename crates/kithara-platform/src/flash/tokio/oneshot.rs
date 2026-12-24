@@ -22,7 +22,6 @@ use crate::{
 /// A distinct type from `tokio`'s (whose field is private, so it cannot be
 /// constructed here); callers only ever map it away, never name it.
 pub mod error {
-    /// The sender half dropped without sending a value.
     #[derive(Debug, Clone, Copy, derive_more::Display, PartialEq, Eq)]
     #[display("oneshot channel closed without a value")]
     #[derive(derive_more::Error)]
@@ -63,14 +62,11 @@ struct Shared<T> {
     inner: Mutex<Inner<T>>,
 }
 
-/// How the [`Receiver`] future parked, so re-poll and `Drop` use the matching
-/// teardown - engine cancel compared to clearing the stored real waker.
 enum Parked {
     Engine(system::AsyncHandle),
     Real,
 }
 
-/// Create a one-shot channel.
 #[must_use]
 #[track_caller]
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
@@ -100,7 +96,6 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     )
 }
 
-/// Sending half (consumed by [`send`](Sender::send)).
 pub struct Sender<T> {
     shared: Option<Arc<Shared<T>>>,
 }
@@ -139,7 +134,6 @@ impl<T> Sender<T> {
 }
 
 impl<T> Drop for Sender<T> {
-    /// Wakes the receiver so its next poll observes the sender as dropped.
     fn drop(&mut self) {
         if let Some(shared) = self.shared.take() {
             let mut inner = shared.inner.lock();
@@ -159,7 +153,6 @@ impl<T> Drop for Sender<T> {
     }
 }
 
-/// Receiving half (a future resolving to the sent value or [`RecvError`]).
 pub struct Receiver<T> {
     shared: Arc<Shared<T>>,
     pending: Option<Parked>,
@@ -223,8 +216,6 @@ impl<T> Future for Receiver<T> {
 }
 
 impl<T> Drop for Receiver<T> {
-    /// Drops the stored waker on a real park exit so a late `send` cannot wake
-    /// a dropped future. The slot holds at most this receiver's waker.
     fn drop(&mut self) {
         let mut inner = self.shared.inner.lock();
         inner.receiver_alive = false;
@@ -266,11 +257,6 @@ mod tests {
         assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
     }
 
-    /// The exact download-stack handoff: a spawned task does (here, trivial)
-    /// work then `send`s the result on a oneshot; an awaiter parks on the
-    /// receiver. A lost wakeup would leave the awaiter parked forever (engine
-    /// deadlock, real-time hang). Many concurrent rounds across worker threads
-    /// stress the register-under-lock compared to send race.
     #[kithara::test(tokio, multi_thread)]
     async fn round_trip_no_lost_wakeup() {
         flash::reset();
@@ -286,8 +272,6 @@ mod tests {
         assert_eq!(sum, (0..consts::ROUNDS).map(|r| r * 2).sum::<usize>());
     }
 
-    /// A sender dropped without sending must resolve the receiver with
-    /// [`RecvError`], never park it forever.
     #[kithara::test(tokio, multi_thread)]
     async fn dropped_sender_resolves_recv_error() {
         flash::reset();

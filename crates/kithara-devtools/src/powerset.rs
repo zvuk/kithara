@@ -45,6 +45,11 @@ pub(crate) fn run(args: &PowersetArgs, ctx: &Ctx) -> Result<()> {
 /// separately with that invariant applied. Workspace-wide `--at-least-one-of`
 /// would drop combinations from crates without those features and reduce
 /// coverage.
+///
+/// Each command takes `--locked` only while the dev-dependencies stay in the
+/// manifests. Without them, cargo-hack removes the dev-dependencies from each
+/// workspace manifest, so Cargo must prune `Cargo.lock`. cargo-hack restores
+/// the lock file when the run ends.
 fn plan(
     ctx: &Ctx,
     no_dev_deps: bool,
@@ -58,13 +63,14 @@ fn plan(
         let mut args = vec![
             "hack".to_owned(),
             "check".to_owned(),
-            "--locked".to_owned(),
             "--feature-powerset".to_owned(),
             "--depth".to_owned(),
             kithara_devtools_context::consts::DEPTH.to_owned(),
         ];
         if no_dev_deps {
             args.push("--no-dev-deps".to_owned());
+        } else {
+            args.push("--locked".to_owned());
         }
         args.extend(extra.iter().map(|arg| (*arg).to_owned()));
         args
@@ -261,9 +267,9 @@ always = ["codec"]
     fn parts_preserve_every_ordered_check_and_invariant_in_both_dev_modes() -> Result<()> {
         let (_root, ctx) = workspace()?;
         let expected = [
-            "hack check --locked --feature-powerset --depth 2 --workspace --exclude excluded --exclude alpha --exclude dual",
-            "hack check --locked --feature-powerset --depth 2 -p alpha --at-least-one-of transport,transport-other --at-least-one-of secure,secure-other",
-            "hack check --locked --feature-powerset --depth 2 -p dual --at-least-one-of transport,transport-other --at-least-one-of secure,secure-other --features codec",
+            "hack check --feature-powerset --depth 2 --workspace --exclude excluded --exclude alpha --exclude dual",
+            "hack check --feature-powerset --depth 2 -p alpha --at-least-one-of transport,transport-other --at-least-one-of secure,secure-other",
+            "hack check --feature-powerset --depth 2 -p dual --at-least-one-of transport,transport-other --at-least-one-of secure,secure-other --features codec",
         ]
         .map(|command| {
             command
@@ -273,20 +279,17 @@ always = ["codec"]
         });
         for no_dev_deps in [false, true] {
             let mut expected = expected.to_vec();
-            if no_dev_deps {
-                for command in &mut expected {
-                    command.insert(6, "--no-dev-deps".to_owned());
-                }
+            let flag = if no_dev_deps {
+                "--no-dev-deps"
+            } else {
+                "--locked"
+            };
+            for command in &mut expected {
+                command.insert(5, flag.to_owned());
             }
             let full = plan(&ctx, no_dev_deps, Part::Full, None)?;
             let workspace = plan(&ctx, no_dev_deps, Part::Workspace, None)?;
             let invariants = plan(&ctx, no_dev_deps, Part::Invariants, None)?;
-            for command in &full {
-                assert!(
-                    command.iter().any(|arg| arg == "--locked"),
-                    "powerset keeps Cargo.lock unchanged: {command:?}"
-                );
-            }
             assert_eq!(full, expected);
             assert_eq!(workspace, full[..1]);
             assert_eq!(invariants, full[1..]);

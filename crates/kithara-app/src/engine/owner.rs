@@ -410,7 +410,6 @@ pub(crate) mod mock {
         render_into(rig, frames, &mut crate::mock::Discard);
     }
 
-    /// Renders the rig's next `frames` into `sink` once its device is due.
     pub(crate) fn render_into<S: RenderSink>(rig: &mut Rig, frames: u64, sink: &mut S) {
         let host = crate::deck::mock::host(&mut rig.engine.session);
         let start = rig.rendered_frames;

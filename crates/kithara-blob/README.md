@@ -53,24 +53,6 @@ fn main() -> Result<(), BlobError> {
 }
 ```
 
-## Key Types
-
-<table>
-
-<tr><th>Type</th><th>Role</th></tr>
-
-<tr><td><code>Blob</code></td><td>An artifact with a versioned body encoding</td></tr>
-
-<tr><td><code>Reader</code></td><td>Cursor that reads a body and refuses an untrusted length</td></tr>
-
-<tr><td><code>Writer</code></td><td>Append-only little-endian writer over caller storage</td></tr>
-
-<tr><td><code>BlobError</code></td><td>Version, fingerprint, size, allocation, or corruption failure</td></tr>
-
-<tr><td><code>MAX_PREALLOC</code></td><td>Cap on speculative preallocation from a length prefix</td></tr>
-
-</table>
-
 ## Integration
 
 Artifact owners implement `Blob` beside the value they encode. The domain

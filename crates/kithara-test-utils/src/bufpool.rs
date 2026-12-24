@@ -2,7 +2,6 @@ use kithara_bufpool::{Pool, PoolConfig, PoolSlot};
 
 use crate::consts;
 
-/// Byte and sample pools available to one isolated test harness.
 #[derive(Pool)]
 pub struct TestPools {
     bytes: PoolSlot<u8>,
@@ -10,8 +9,6 @@ pub struct TestPools {
 }
 
 impl TestPools {
-    /// Build one byte-and-sample pool facade for an isolated test harness.
-    ///
     /// # Errors
     /// Returns an error when either pool config or eager allocation is invalid.
     pub fn region(
@@ -26,23 +23,18 @@ impl TestPools {
     }
 }
 
-/// Concrete pool facade shared by workspace test harnesses.
 pub type Pools = kithara_bufpool::PoolRegion<TestPools>;
 
-/// Build one application-shaped test pool facade.
 #[must_use]
 pub fn pools() -> Pools {
     pools_with_budget(consts::DEFAULT_OVERALL_BYTES)
 }
 
-/// Build one application-shaped test pool facade with a custom hard budget.
 #[must_use]
 pub fn pools_with_budget(overall_bytes: usize) -> Pools {
     pools_with(overall_bytes, byte_config(), sample_config())
 }
 
-/// Build one test pool facade with explicit per-pool policies.
-///
 /// # Panics
 ///
 /// Panics when the region cannot satisfy the requested initial allocation.
@@ -56,8 +48,6 @@ pub fn pools_with(overall_bytes: usize, bytes: PoolConfig, samples: PoolConfig) 
     .unwrap_or_else(|error| panic!("test pool region: {error}"))
 }
 
-/// Copy sample values into a buffer from the supplied facade.
-///
 /// # Panics
 ///
 /// Panics when the region budget cannot accommodate `values`.
@@ -70,7 +60,6 @@ pub fn sample_buffer(pools: &Pools, values: &[f32]) -> kithara_bufpool::SampleBu
     buffer
 }
 
-/// Get an empty byte buffer from the supplied facade.
 #[must_use]
 pub fn byte_buffer(pools: &Pools) -> kithara_bufpool::ByteBuffer {
     pools.get::<u8>()

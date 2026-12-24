@@ -25,13 +25,11 @@ pub struct PendingTask {
 }
 
 impl PendingTask {
-    /// Context available before task construction and submission.
     #[must_use]
     pub const fn context(&self) -> &TaskContext {
         &self.context
     }
 
-    /// Stable task identifier assigned with the reservation.
     #[must_use]
     pub const fn id(&self) -> TaskId {
         self.id

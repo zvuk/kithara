@@ -32,26 +32,21 @@ impl Band {
     }
 }
 
-/// One cell of a split, as its host mounts it.
 #[non_exhaustive]
 pub struct SplitMount<T> {
-    /// The room this cell stands in.
     pub band: Band,
     /// What the document reads to know this cell is hidden, when the cell is a
     /// block at all. A host that mounts a hidden cell keeps the binding and
     /// reads it again; one that leaves it out never sees the cell.
     pub block: Option<Binding>,
-    /// The box it composes to.
     pub size: SizeSpec,
     pub output: T,
     /// Its share of the room among the cells standing beside it.
     pub weight: f32,
 }
 
-/// One child of a stage, as its host mounts it.
 #[non_exhaustive]
 pub struct StageMount<T> {
-    /// What the document reads to know this child is hidden.
     pub block: Option<Binding>,
     /// Whether it stands above the stage rather than in it, taking no room
     /// there.
@@ -59,13 +54,9 @@ pub struct StageMount<T> {
     pub output: T,
 }
 
-/// One child of a row or column, as its host mounts it.
 #[non_exhaustive]
 pub struct GroupMount<T> {
-    /// The room this child stands in.
     pub band: Band,
-    /// What the document reads to know this child is hidden, when the child is
-    /// a block at all.
     pub block: Option<Binding>,
     /// What it needs on the flow's own axis, when it names a floor.
     pub minimum: Option<f32>,
@@ -86,9 +77,7 @@ pub struct GroupMount<T> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Measured {
-    /// The axis whose room decides.
     pub axis: MeasureAxis,
-    /// The box the node itself asks for.
     pub size: SizeSpec,
     /// The room each branch after the first stands from, in document order.
     pub steps: Vec<f32>,

@@ -16,8 +16,6 @@ pub enum HlsFailure {
     /// Codec / container probing or validation failure.
     #[display("codec: {_0}")]
     Codec(String),
-    /// Anything else not covered above, with the typed network cause
-    /// behind a refused fetch when there was one.
     #[display("other: {_0}")]
     Other(OtherFailure),
 }
@@ -29,15 +27,11 @@ pub enum HlsFailure {
 #[derive(Debug, Clone, derive_more::Display)]
 #[display("{message}")]
 pub struct OtherFailure {
-    /// The reason the fetch failed, as the layer saw it.
     pub message: String,
-    /// The typed network failure behind the reason, when the segment fetch
-    /// was refused over HTTP.
     pub cause: Option<Box<NetError>>,
 }
 
 impl OtherFailure {
-    /// A message carrying the typed network failure behind it.
     #[must_use]
     pub fn net<S: Into<String>>(message: S, cause: NetError) -> Self {
         Self {

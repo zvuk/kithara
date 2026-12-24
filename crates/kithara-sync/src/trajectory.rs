@@ -9,12 +9,10 @@ use crate::{SessionAnchor, SessionBeat, Tempo, TrajectoryError};
 #[fieldwork(opt_in, get)]
 pub struct TempoTrajectory {
     steps: Vec<SessionAnchor>,
-    /// Returns the canonical meter used when admitting musical intervals.
     #[field(get, copy)]
     beats_per_bar: NonZeroU16,
 }
 
-/// One tempo change and the beat reached when it takes effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TempoStep {
     pub frame: SessionFrame,
@@ -45,7 +43,6 @@ impl TempoTrajectory {
         }
     }
 
-    /// The accepted transport law governing this frame and following frames.
     #[must_use]
     pub fn anchor_at(&self, frame: SessionFrame) -> SessionAnchor {
         let index = self
@@ -67,12 +64,10 @@ impl TempoTrajectory {
         }
     }
 
-    /// Beat lines on or after `from`, while their frames are representable.
     pub fn beats(&self, from: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
         self.markers(from, 1.0)
     }
 
-    /// Accepted target frames whose laws depend on an earlier change.
     pub fn changes_after(&self, frame: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
         self.steps
             .iter()
@@ -80,7 +75,6 @@ impl TempoTrajectory {
             .filter(move |at| *at > frame)
     }
 
-    /// Bar lines on or after `from`, while their frames are representable.
     pub fn downbeats(&self, from: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
         self.markers(from, f64::from(self.beats_per_bar.get()))
     }
@@ -177,13 +171,11 @@ impl TempoTrajectory {
         }
     }
 
-    /// Reanchors the trajectory on observed session geometry and tempo.
     pub fn reaxis_observed(&mut self, anchor: SessionAnchor) {
         self.steps.clear();
         self.steps.push(anchor);
     }
 
-    /// The output sample rate used for beat and frame conversion.
     #[must_use]
     pub fn sample_rate(&self) -> NonZeroU32 {
         self.steps[0].sample_rate()
@@ -199,7 +191,6 @@ impl TempoTrajectory {
             .unwrap_or_else(|error| panic!("reached session tempo is not representable: {error}"))
     }
 
-    /// The output frame at `beat`, or `None` outside the representable axis.
     #[must_use]
     pub fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
         let index = self
@@ -209,7 +200,6 @@ impl TempoTrajectory {
         self.steps[index].frame_at(beat).ok()
     }
 
-    /// Removes a refused step, retaining the initial anchor and continuous beats.
     pub fn withdraw(&mut self, frame: SessionFrame) {
         if let Some(index) = self.steps.iter().position(|step| step.frame() == frame)
             && index != 0

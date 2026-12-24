@@ -111,9 +111,6 @@ async fn render_and_collect(
     WindowStats::new(silent_blocks, blocks, window_start_sample)
 }
 
-/// Drain pending bus events without blocking. Keeps the bounded broadcast bus
-/// from lagging while the render loop parks on the virtual clock; a lagged
-/// receiver would otherwise wedge later `try_recv` reads.
 fn drain_events(events: &mut EventReceiver<TestEvent>) {
     while let Ok(_) | Err(TryRecvError::Lagged(_)) = events.try_recv() {}
 }

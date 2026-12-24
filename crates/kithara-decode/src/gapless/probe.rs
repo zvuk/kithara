@@ -98,8 +98,6 @@ where
     }
 }
 
-/// Leading `ID3v2` tags can push the LAME fields past the probe window.
-/// Seek past tags until the window holds those fields without buffering cover art.
 fn read_mp3_probe_prefix<S>(
     source: &mut dyn DecoderInput,
     pools: &PoolRegion<S>,
@@ -178,8 +176,6 @@ mod tests {
     use super::*;
     use crate::test_pools::pools;
 
-    /// An `ID3v2` tag of `payload_len` bytes followed by one MPEG sync word,
-    /// so a probe that stops inside the tag yields no frame at all.
     fn mp3_behind_id3(payload_len: usize) -> Vec<u8> {
         let mut data = vec![0u8; 10 + payload_len];
         data[..3].copy_from_slice(b"ID3");

@@ -70,10 +70,9 @@ impl DriverIo for MmapDriver {
         Some(&self.config.path)
     }
 
-    /// Leaves an already-active mapping alone as long as its file still exists; otherwise
-    /// re-downloads into a fresh temp file, dropping any stale temp a cancelled rewrite left, while
-    /// keeping the committed snapshot published so in-flight readers keep serving the prior
-    /// generation zero-copy.
+    /// Keeps an active mapping, or a leased pending mapping, while the backing
+    /// path exists; otherwise writes a new temp file and keeps the prior
+    /// committed snapshot published for readers.
     fn reactivate(&self) -> StorageResult<()> {
         let mut mmap_guard = self.mmap.lock();
 

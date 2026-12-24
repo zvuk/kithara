@@ -183,7 +183,6 @@ impl Biquad {
         Ok(run.end)
     }
 
-    /// Clears section history without changing coefficients or allocating.
     pub fn reset(&mut self) {
         self.cascade.reset();
         self.quiet = 0;

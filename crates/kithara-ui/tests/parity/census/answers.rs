@@ -16,8 +16,6 @@ use crate::immediate::Immediate;
 
 const TRAVEL: f32 = 24.0;
 
-/// The retained host with one row mounted and its observed state: what the
-/// document published, and the last drawn picture.
 struct Retained<'a> {
     ui: Ui<'a, Census<'a>>,
     counted: usize,
@@ -55,7 +53,6 @@ impl<'a> Retained<'a> {
         )
     }
 
-    /// A press and its release at one point.
     fn click(&mut self, at: Pt, clicks: u8) -> Answer {
         let down = self.pointer(at, PointerPhase::Down, clicks);
         down.or(self.pointer(at, PointerPhase::Up, clicks))
@@ -136,8 +133,6 @@ impl<'a> Retained<'a> {
     }
 }
 
-/// What the retained host draws now, as one stream of the scene's path and
-/// draw data and the transforms placing them.
 fn picture(ui: &mut Ui<'_, Census<'_>>) -> Vec<u32> {
     let frame = ui
         .render()
@@ -160,13 +155,7 @@ fn picture(ui: &mut Ui<'_, Census<'_>>) -> Vec<u32> {
         .collect()
 }
 
-/// Drives one gesture at the box the retained host laid the control into.
 fn retained(named: Named, control: &str, skin: &Skin) -> Answer {
-    /// The interior of a box, in fractions of its own width and height.
-    ///
-    /// Controls are not uniformly live: strips answer on crumbs and tables on
-    /// rows. One aim checks position, not behavior. Each point gets its own
-    /// host so any hit counts.
     const AIMS: &[f32] = &[0.25, 0.5, 0.75];
 
     let fixture = Fixture::new(control);
@@ -251,16 +240,10 @@ fn played(named: Named, host: &mut Immediate<'_, Census<'_>>, at: Pt) -> Answer 
 /// differences as gesture bugs. This sweeps the window instead, and any hit
 /// counts.
 fn driven_immediate(named: Named, control: &str, skin: &Skin) -> Answer {
-    /// How far apart the points the immediate census drives are.
-    ///
-    /// Four pixels is under the smallest box any control in the census was
-    /// laid out into, so a control that answers anywhere is reached.
     const SWEEP: f32 = 4.0;
 
     let ui = Fixture::new(control).compiled();
     let (width, height): (f32, f32) = (WIDTH.as_(), HEIGHT.as_());
-    // A drag pressed nearer the right edge than its travel ends outside the
-    // window, and the hand leaving the window is answered by any control.
     let reach = match named {
         Named::Drag => TRAVEL,
         Named::Press | Named::Wheel | Named::DoubleClick | Named::Keyboard => 0.0,
@@ -281,11 +264,6 @@ fn driven_immediate(named: Named, control: &str, skin: &Skin) -> Answer {
     Answer::default()
 }
 
-/// Drives, on the retained host, the pointer gesture each control names.
-///
-/// The census beside this one compares the two hosts' declarations. Declaring
-/// a gesture is not answering it: a host can drop moves while words match.
-/// This mounts each control alone, finds its box, and sends real input.
 #[kithara::test]
 fn every_control_answers_the_pointer_gesture_it_names_on_the_retained_host() {
     let skin = skin();
@@ -313,11 +291,6 @@ fn every_control_answers_the_pointer_gesture_it_names_on_the_retained_host() {
     );
 }
 
-/// Drives, on the immediate host, the pointer gesture each control names.
-///
-/// The twin of the census above. The hosts route pointers differently: one
-/// reads kept tree boxes, the other walks rebuilt iced trees. A silent
-/// control draws the same picture. Driving both from one table exposes that.
 #[kithara::test(timeout(Long))]
 fn every_control_answers_the_pointer_gesture_it_names_on_the_immediate_host() {
     let skin = skin();

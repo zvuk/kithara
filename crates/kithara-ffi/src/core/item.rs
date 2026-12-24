@@ -352,13 +352,9 @@ mod wasm {
 /// exclusive.
 #[derive(Debug, Clone, Copy)]
 enum LoadingState {
-    /// Not playable yet and not failed.
     Pending,
-    /// Metadata resolved (through `load()` or early stream open); awaiting queue `Loaded`.
     MetadataReady { duration_sec: Option<f64> },
-    /// Playable in queue; `duration_sec` is known once metadata answers.
     Ready { duration_sec: Option<f64> },
-    /// Terminal failure - sticky, carries no duration.
     Failed,
 }
 
@@ -419,8 +415,6 @@ impl ItemView {
         }
     }
 
-    /// Folds the state an event carries into the view before observers
-    /// see the event.
     pub(crate) fn absorb(&mut self, event: &FfiItemEvent) {
         match event {
             FfiItemEvent::TrackMetadataChanged { metadata } => self.metadata = metadata.clone(),
@@ -445,7 +439,6 @@ impl ItemView {
         }
     }
 
-    /// Whether metadata or playback readiness has settled.
     pub(crate) const fn is_ready(&self) -> bool {
         matches!(
             self.loading,
@@ -532,7 +525,6 @@ impl ItemView {
 
     delegate::delegate! {
         to self {
-            /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
             #[expr($.unwrap_or(0.0))]
             #[call(duration)]
             fn duration_sec(&self) -> f64;
@@ -552,8 +544,6 @@ pub(crate) fn notify_load_waiters(
     }
 }
 
-/// Absorb `event` into `state`, emit it to `observer`, and wake any `load()`
-/// waiters once metadata or readiness settles.
 pub(crate) fn deliver_event(
     state: &Mutex<ItemView>,
     observer: &dyn ItemObserver,
@@ -626,8 +616,6 @@ pub struct AudioPlayerItem {
     pub(crate) inserted: Mutex<bool>,
     config: FfiItemConfig,
     beat_grid: Result<Option<BeatGridSource>, crate::core::grid::GridSourceError>,
-    /// Per-item queue wiring (scoped bus, event bridge, and admission
-    /// generation) owned by native queue admission/retirement.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) event_bridge: Mutex<native::QueueWiring>,
     observers: Arc<ObserverSet>,
@@ -641,9 +629,7 @@ pub struct AudioPlayerItem {
         doc = "Returns the strongly typed queue routing id."
     ))]
     queue_id: TrackId,
-    /// Caller-facing content id returned by [`Self::audio_id`].
     audio_id: TrackId,
-    /// Caller-facing queue-item uuid returned by [`Self::uuid_i64`].
     uuid_i64: i64,
 }
 
@@ -792,7 +778,6 @@ impl AudioPlayerItem {
         self.queue_id
     }
 
-    /// Unsubscribes the observer registered under `id`.
     pub fn remove_observer(&self, id: u64) {
         self.observers.remove(id);
     }
@@ -827,8 +812,6 @@ impl AudioPlayerItem {
 
 /// Internal methods not exported across FFI.
 impl AudioPlayerItem {
-    /// The one place a queue-level track status reaches item state and
-    /// item observers, on every platform.
     pub(crate) fn apply_track_status(&self, status: &FfiTrackStatus) {
         match status {
             FfiTrackStatus::Loading => {
@@ -891,19 +874,14 @@ impl AudioPlayerItem {
         notify_load_waiters(waiters, result);
     }
 
-    /// The one entry for item events on every platform: folds `event`
-    /// into item state, then delivers it to every registered observer.
     pub(crate) fn deliver(&self, event: FfiItemEvent) {
         deliver_event(&self.state, self.observers.as_ref(), event);
     }
 
-    /// The observer set as one trait object, for bridges that own their
-    /// sink.
     fn observer(&self) -> Arc<dyn ItemObserver> {
         Arc::clone(&self.observers) as Arc<dyn ItemObserver>
     }
 
-    /// [`settle_failed`] for this item's own state and observers.
     pub(crate) fn settle_failed(&self, failure: FfiSourceFailure) {
         settle_failed(&self.state, self.observers.as_ref(), failure);
     }
@@ -1244,8 +1222,6 @@ mod tests {
         assert_eq!(view.duration_sec(), 0.0);
     }
 
-    /// Both the protocol bridge and queue settle a failed item, asking the view
-    /// who emits the pair. Only the transition itself can answer yes.
     #[kithara::test]
     fn item_view_mark_failed_reports_only_the_first_transition() {
         let mut view = ItemView::new(false);

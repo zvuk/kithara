@@ -27,35 +27,23 @@ pub struct AppPools {
     samples: PoolSlot<f32>,
 }
 
-/// Concrete buffer-pool facade used by the desktop application.
 pub type Pools = PoolRegion<AppPools>;
-
-/// App-owned asset-store shape.
 pub type AppStore = AssetStore<AppPools>;
 
 /// App-owned session owner: the host core with deck sync on top.
 pub type AppHostOwner = LinkedHost<AppPools, HostCore<AppPools, LinkedHostDeck<AppPools>>>;
 
-/// App-owned audio host shape.
 pub type AppHost = Host<AppPools, AppHostOwner>;
-
-/// App-owned playback worker shape.
 pub type AppWorker = PlayWorker<AppPools>;
-
-/// App-owned resource configuration shape.
 pub type AppResourceConfig<B = PlaybackResamplerBackend> = ResourceConfig<AppPools, B>;
 
 /// App-owned queue shape: every track can follow the host tempo.
 pub type AppQueue = Queue<AppPools, LinkedFactory<PlayerFactory>>;
 
-/// App-owned queue control shape.
 pub type AppQueueControl = QueueControl<AppPools>;
-
-/// App-owned track-source shape.
 pub type AppTrackSource = TrackSource<AppPools>;
 
 /// Builds the application's audio host.
-///
 /// # Errors
 /// Returns [`PlayError`] when the host rejects `config` or cannot start.
 pub fn host(config: HostConfig<AppPools>) -> Result<AppHost, PlayError> {
@@ -64,7 +52,6 @@ pub fn host(config: HostConfig<AppPools>) -> Result<AppHost, PlayError> {
     })
 }
 
-/// The track factory of a deck queue on a host running `settings`.
 #[cfg(feature = "gui")]
 pub(crate) fn factory(settings: HostSettings) -> LinkedFactory<PlayerFactory> {
     LinkedFactory::new(
@@ -139,8 +126,6 @@ pub(crate) mod tests {
             .build()
     }
 
-    /// `kithara-bufpool` owns `PoolConfig` and pins the value itself. This test
-    /// checks routing: a named pool's settings reach only that pool.
     #[kithara::test(native)]
     fn a_pools_document_reaches_the_pool_it_names_and_no_other() {
         let section: PoolsSection = serde_yaml_ng::from_str("bytes:\n  max_buffers: 64\n")

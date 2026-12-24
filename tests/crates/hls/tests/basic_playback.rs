@@ -25,13 +25,6 @@ use kithara_test_utils::{TestTempDir, cancel_token, temp_dir};
 use tracing::info;
 use url::Url;
 
-/// Basic integration test for HLS playback functionality.
-/// This test checks that:
-/// 1. HLS session can be opened
-/// 2. Audio source can be got
-/// 3. Rodio decoder can be created from the stream
-///
-/// Note: This test uses a local test server.
 #[kithara::test(
     tokio,
     browser,
@@ -130,7 +123,6 @@ async fn hls_stream_options_open(
     Ok(())
 }
 
-/// Test HLS session error handling with invalid URLs.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 #[case("http://127.0.0.1:0/master.m3u8")]
 #[case("not-a-valid-url")]
@@ -164,8 +156,6 @@ async fn test_hls_invalid_url_handling(
     Ok(())
 }
 
-/// Test that INIT segment comes first in byte stream (offset 0).
-/// This is critical for fMP4 HLS where decoder needs moov box before mdat.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 async fn test_init_segment_at_stream_start(
     temp_dir: TestTempDir,

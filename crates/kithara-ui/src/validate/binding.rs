@@ -97,20 +97,12 @@ pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
     )
 }
 
-/// The endpoint one binding addresses: the vocabulary it belongs to, its name,
-/// and the scopes the document filled in.
 pub(super) type BindingParts<'a> = (
     EndpointCategory,
     &'a EndpointId,
     &'a BTreeMap<String, String>,
 );
 
-/// The endpoint one binding addresses, or nothing when it addresses no
-/// endpoint at all.
-///
-/// A [`BindingRef::View`] and a [`BindingRef::Page`] name state the view keeps
-/// for itself, which no application declares and no registry can answer for, so
-/// they have no parts of this shape.
 pub(super) const fn binding_parts(binding: &BindingRef) -> Option<BindingParts<'_>> {
     match binding {
         BindingRef::Command { id, with } => Some((EndpointCategory::Command, id, with)),
@@ -121,10 +113,6 @@ pub(super) const fn binding_parts(binding: &BindingRef) -> Option<BindingParts<'
     }
 }
 
-/// A view binding names no endpoint, so what is checked is the side it sits on:
-/// state reads as a bool, whether it is a flag standing on or a page the state
-/// stands at, and is written by a press. A page state named without a page
-/// reads as the text of the page it stands at, and a write to it is refused.
 fn check_view(
     id: &StateId,
     binding: &BindingRef,
@@ -219,8 +207,6 @@ pub(super) fn check_binding(
     check_scopes(id, with, endpoint, path, origin)
 }
 
-/// Resolves a read-side endpoint binding, refusing view state and write-only
-/// categories with the same diagnostics the slot checks raise.
 pub(super) fn validate_read_endpoint<'a>(
     binding: &'a BindingRef,
     path: &str,
@@ -248,8 +234,6 @@ pub(super) fn validate_read_endpoint<'a>(
     Ok((category, id, with))
 }
 
-/// The refusal of a write declared on a control that makes no gesture: the
-/// census records a write only for a gesture, so nothing would ever deliver it.
 pub(super) fn gestureless_write(
     binding: &BindingRef,
     path: &str,

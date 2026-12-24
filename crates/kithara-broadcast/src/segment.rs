@@ -33,9 +33,7 @@ pub struct Segmenter {
 
 impl Segmenter {
     /// Open a segmenter for validated, ADTS-representable audio.
-    ///
     /// # Errors
-    ///
     /// Returns an error for invalid configuration or unsupported ADTS audio.
     pub fn new<S>(config: &BroadcastConfig<S>) -> BroadcastResult<Self> {
         config.validate()?;
@@ -91,9 +89,7 @@ impl Segmenter {
     }
 
     /// Append an access unit and close the segment once it reaches the target.
-    ///
     /// # Errors
-    ///
     /// Returns an error for an oversized ADTS frame or segment duration.
     pub fn push(&mut self, unit: &EncodedAccessUnit) -> BroadcastResult<Option<Segment>> {
         let duration_ts = self.duration_ts.checked_add(unit.duration).ok_or_else(|| {

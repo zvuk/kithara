@@ -104,7 +104,6 @@ pub(crate) fn layer_ranges(list: &DrawList) -> Vec<Range<usize>> {
     ranges
 }
 
-/// Replays one slice of a validated [`DrawList`] into `frame` in order.
 pub(crate) fn replay_slice_ordered_in(
     commands: &[DrawCmd],
     frame: &mut Frame,
@@ -340,9 +339,6 @@ pub(crate) const fn font(family: FontFamily, weight: FontWeight) -> Font {
     }
 }
 
-/// One paint as iced spells it, or nothing when iced has no way to spell it. A
-/// ramp's ends are already in the same pixels as the shape, which is the space
-/// an iced linear gradient reads them in.
 fn style(paint: Paint) -> Option<fill::Style> {
     match paint {
         Paint::Linear { from, stops, to } => {
@@ -360,8 +356,6 @@ fn style(paint: Paint) -> Option<fill::Style> {
     }
 }
 
-/// How a shape decides its own interior. Only an authored outline can ask for
-/// anything but the default.
 fn rule(geom: &Geom) -> Rule {
     match geom {
         Geom::Path(path) => match path.rule() {

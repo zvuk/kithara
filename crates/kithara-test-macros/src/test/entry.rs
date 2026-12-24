@@ -200,7 +200,6 @@ fn resolve_platform(
     ))
 }
 
-/// The function parts every emitted test shares.
 struct Variant<'a> {
     func: &'a ItemFn,
     params: &'a [ParamInfo],
@@ -234,7 +233,6 @@ impl Variant<'_> {
     }
 }
 
-/// The compile-time condition a declared platform requires.
 fn platform_cfg(selector: PlatformSelector) -> TokenStream2 {
     let platform = match selector {
         PlatformSelector::Only(platform) | PlatformSelector::Not(platform) => platform,
@@ -268,7 +266,6 @@ fn generate_branch(ctx: &GenCtx<'_>) -> TokenStream2 {
     generate_default(ctx)
 }
 
-/// Shared context of one emitted test.
 pub(crate) struct GenCtx<'a> {
     pub(crate) fn_name: &'a Ident,
     pub(crate) ret_type: &'a ReturnType,
@@ -281,8 +278,6 @@ pub(crate) struct GenCtx<'a> {
     pub(crate) is_async: bool,
 }
 
-/// wasm-only: `cfg(wasm32)` + `wasm_bindgen_test`, no native counterpart.
-/// Each enabled variant carries its dedicated-worker configuration.
 fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let name = ctx.fn_name;
     let preamble = make_preamble(ctx.params, ctx.case_values);
@@ -313,7 +308,6 @@ fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     }
 }
 
-/// native-only (without browser): `cfg(not(wasm32))` + `#[test]` or `#[tokio::test]`.
 fn generate_native_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let native_is_async = ctx.is_async || ctx.args.flags().contains(TestFlags::TOKIO);
     let serial_attr = make_serial_attr(ctx.args);
@@ -368,7 +362,6 @@ fn generate_browser(ctx: &GenCtx<'_>) -> TokenStream2 {
     )
 }
 
-/// Default branch: sync native + WASM, or single-platform when async.
 fn generate_default(ctx: &GenCtx<'_>) -> TokenStream2 {
     let preamble = make_preamble(ctx.params, ctx.case_values);
     emit_one_test(
@@ -1306,9 +1299,6 @@ mod tests {
             .collect())
     }
 
-    /// Whether an emitted test restricts its target: a `target_os` predicate
-    /// among its attributes. The body is not searched, because every deadline
-    /// pages the binary in with a Linux-only statement.
     fn restricts_target(source: &str) -> bool {
         let function = syn::parse_str::<syn::ItemFn>(source).expect("emitted function");
         function

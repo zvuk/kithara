@@ -37,8 +37,6 @@ pub struct Stops {
 }
 
 impl Stops {
-    /// Checks and keeps a ramp.
-    ///
     /// # Errors
     /// Returns [`StopsError`] for too few or too many stops. Also fails if an
     /// offset is non-numeric, outside `0..=1`, or out of order.

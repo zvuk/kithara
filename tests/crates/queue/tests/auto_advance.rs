@@ -82,8 +82,6 @@ async fn gapless_two_track_queue(
     (harness, queue, id_a, id_b)
 }
 
-/// Average absolute amplitude over a window of `frames` frames starting at
-/// `frame_offset`. Returns `None` if the window does not fit.
 fn mean_abs_window(pcm: &[f32], frame_offset: usize, frames: usize) -> Option<f32> {
     let channels = usize::from(CHANNELS);
     let start = frame_offset.checked_mul(channels)?;
@@ -106,8 +104,6 @@ fn first_onset_frame(pcm: &[f32], threshold: f32) -> Option<usize> {
         .position(|frame| frame.iter().any(|s| s.abs() > threshold))
 }
 
-/// Render until either EOF count or block budget is reached. Returns the
-/// concatenated stereo-interleaved PCM.
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn render_loop(
     queue: &QueueControl<TestPools>,
@@ -307,9 +303,6 @@ async fn repeat_one_natural_advance_keeps_current_track() {
     harness.close().await;
 }
 
-/// Picking a track is itself a request to hear it. The queue starts stopped
-/// and first-load autoplay is off, so the only thing that can open the
-/// transport is the explicit selection.
 #[kithara::test(tokio, platform = all)]
 async fn selecting_a_loaded_track_starts_playback_from_a_stopped_transport() {
     let harness = offline_harness(0.0, false).await;
@@ -370,9 +363,6 @@ async fn repeat_all_natural_advance_wraps_last_track_to_first() {
     harness.close().await;
 }
 
-/// cf=0: queue.tick must drive `process_notifications`.
-/// The audio thread arena handover at EOF promotes the armed next track.
-/// The second track's PCM signal must replace the first.
 #[kithara::test(tokio, platform = all)]
 async fn cf_zero_queue_tick_advances_to_second_track_audio() {
     const TRACK_SECS: f64 = 0.4;
@@ -425,9 +415,6 @@ async fn cf_zero_queue_tick_advances_to_second_track_audio() {
     harness.close().await;
 }
 
-/// The Host ticks the decks it holds.
-/// A queue moves to its next track, announces it, and sounds it while
-/// the Host renders without a caller ticking it.
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_queue_the_host_holds_moves_on_with_no_caller_ticking_it() {
@@ -479,13 +466,9 @@ async fn a_queue_the_host_holds_moves_on_with_no_caller_ticking_it() {
     harness.close().await;
 }
 
-/// A gapless queue hands the next track to the deck before the current
-/// track ends. Its first frame follows the last frame with no silence.
-/// It becomes current at the natural end, never by a crossfade.
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_gapless_queue_meets_its_next_track_without_a_gap() {
-    /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
     const TRACK_FRAMES: usize = 66_150;
     const SILENCE: f32 = 0.005;
     /// Between A's level (≈0.1) and B's (≈0.8).
@@ -579,13 +562,9 @@ async fn a_gapless_queue_meets_its_next_track_without_a_gap() {
     harness.close().await;
 }
 
-/// A successor the deck has no room for is not armed.
-/// Its resource went with the refused attach. The queue reloads it, and it
-/// still meets the current track without a gap.
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_successor_the_deck_had_no_room_for_reloads_and_meets_its_predecessor() {
-    /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
     const TRACK_FRAMES: usize = 66_150;
     const SILENCE: f32 = 0.005;
     /// Between A's level (≈0.1) and B's (≈0.8).
@@ -595,7 +574,6 @@ async fn a_successor_the_deck_had_no_room_for_reloads_and_meets_its_predecessor(
     /// Blocks A plays before its end comes inside the lead: ≈0.93 s of its
     /// 1.5 s.
     const OUTSIDE_LEAD_BLOCKS: usize = 80;
-    /// More batches than the deck's command ring holds.
     const FLOOD: usize = 64;
 
     let harness = offline_harness(0.0, true).await;
@@ -618,8 +596,6 @@ async fn a_successor_the_deck_had_no_room_for_reloads_and_meets_its_predecessor(
     let id_b = append_loaded(&harness, &queue, &b).await;
     select_track(&harness, &queue, id_a).await;
 
-    // The Host ticks the deck ahead of every block it renders; A is far from
-    // its end for these, so nothing is armed yet.
     let mut pcm = Vec::new();
     for _ in 0..OUTSIDE_LEAD_BLOCKS {
         pcm.extend(harness.render(BLOCK_FRAMES).await);
@@ -685,12 +661,8 @@ async fn a_successor_the_deck_had_no_room_for_reloads_and_meets_its_predecessor(
     hang_reset!();
 }
 
-/// Blocks rendered with ticks after a gapless queue starts its first track,
-/// long enough for the queue to arm the next one behind it.
 const ARMING_BLOCKS: usize = 16;
 
-/// A gapless queue playing `constant_wav_quiet_1_5s` with
-/// `constant_wav_loud_1_5s` armed behind it.
 async fn gapless_queue_with_an_armed_successor()
 -> (OfflinePlayer, QueueControl<TestPools>, TrackId, TrackId) {
     let a = assets::constant_wav_quiet_1_5s();
@@ -719,13 +691,9 @@ async fn render_through_the_stitch(harness: &OfflinePlayer, block_budget: usize)
     panic!("the deck must stitch in its successor within {block_budget} blocks");
 }
 
-/// Asking the queue to pause at the current track's end takes effect at once.
-/// The deck stops at that end even with no prior tick. It does not stitch
-/// in the armed gapless successor.
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn pausing_at_the_end_takes_back_the_armed_successor_at_once() {
-    /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
     const TRACK_FRAMES: usize = 66_150;
     /// Between A's level (≈0.1) and B's (≈0.8).
     const TRACK_B_LEVEL: f32 = 0.45;
@@ -759,7 +727,6 @@ async fn pausing_at_the_end_takes_back_the_armed_successor_at_once() {
 
 #[kithara::test(tokio, platform = all)]
 async fn a_pause_after_the_deck_stitches_in_the_successor_leaves_the_queue_on_it() {
-    /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
     const TRACK_FRAMES: usize = 66_150;
 
     let (harness, queue, _id_a, id_b) = gapless_queue_with_an_armed_successor().await;
@@ -789,7 +756,6 @@ async fn a_pause_after_the_deck_stitches_in_the_successor_leaves_the_queue_on_it
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn removing_a_successor_the_deck_already_stitched_in_advances_past_it() {
-    /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
     const TRACK_FRAMES: usize = 66_150;
 
     let (harness, queue, _id_a, id_b) = gapless_queue_with_an_armed_successor().await;
@@ -829,12 +795,9 @@ async fn removing_a_successor_the_deck_already_stitched_in_advances_past_it() {
     harness.close().await;
 }
 
-/// A track inserted after the playing track follows it even without a tick
-/// before the end. The insert removes the displaced successor from the deck.
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_track_inserted_after_the_playing_one_follows_it_without_a_tick_before_the_end() {
-    /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
     const TRACK_FRAMES: usize = 66_150;
 
     let (harness, queue, id_a, id_b) = gapless_queue_with_an_armed_successor().await;
@@ -868,8 +831,6 @@ async fn a_track_inserted_after_the_playing_one_follows_it_without_a_tick_before
     harness.close().await;
 }
 
-/// Selecting the track that already plays leaves the successor armed behind
-/// it where it is.
 #[kithara::test(tokio, platform = all)]
 async fn reselecting_the_playing_track_keeps_its_successor_armed() {
     let (harness, queue, id_a, id_b) = gapless_queue_with_an_armed_successor().await;
@@ -890,14 +851,11 @@ async fn reselecting_the_playing_track_keeps_its_successor_armed() {
     harness.close().await;
 }
 
-/// A track inserted after the playing one while a successor is armed is the
-/// one that follows it; the successor it displaced plays after it.
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_track_inserted_after_the_playing_one_follows_it_before_the_armed_successor() {
     use kithara::{platform::tokio::sync::broadcast::error::TryRecvError, queue::QueueEvent};
 
-    /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
     const TRACK_FRAMES: usize = 66_150;
     /// Between A's level (≈0.1) and C's (≈0.4).
     const AFTER_A: f32 = 0.25;
@@ -961,9 +919,6 @@ async fn a_track_inserted_after_the_playing_one_follows_it_before_the_armed_succ
     hang_reset!();
 }
 
-/// cf>0: queue.tick sees the crossfade window open and commits the successor.
-/// The two tracks overlap in the crossfade window. PCM mid-track-B must show
-/// track B's value.
 #[kithara::test(tokio, platform = all)]
 async fn cf_nonzero_queue_tick_crossfades_to_second_track_audio() {
     const TRACK_SECS: f64 = 1.5;
@@ -1035,8 +990,6 @@ async fn a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end
     const SPEED: f32 = 2.0;
     const CROSSFADE_SECS: f32 = 0.3;
     const TRACK_A_VALUE: f32 = 0.10;
-    /// Two blocks of tick lateness, plus the fade's first 5 % before the incoming
-    /// track clears the outgoing level by half.
     const TOLERANCE_FRAMES: usize = 2 * BLOCK_FRAMES + 662;
 
     let harness = offline_harness(CROSSFADE_SECS, true).await;
@@ -1093,10 +1046,6 @@ async fn a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end
     harness.close().await;
 }
 
-/// Sanity guard: if `Queue::tick` regresses to skipping
-/// `process_notifications`, this test must fail. The audio thread's end of
-/// the first track reaches the bus during a cf>0 cycle - purely event-level,
-/// but pinned to the real `Queue::tick` path.
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
@@ -1154,10 +1103,6 @@ async fn queue_tick_pumps_audio_thread_notifications_to_bus() {
     harness.close().await;
 }
 
-/// The lead is how long a reload has before the successor is needed.
-/// That time passes on the session clock. At double speed, a consumed
-/// successor reloads at `lead` session seconds left, or twice `lead` in
-/// media seconds.
 #[kithara::test(tokio, platform = all, timeout(Long))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() {
@@ -1306,8 +1251,6 @@ async fn cf_zero_replay_after_full_playthrough_still_advances() {
     harness.close().await;
 }
 
-/// When the last track finishes, the live playback snapshot must become inactive
-/// so the UI sees a stopped state even though transport intent remains unchanged.
 #[kithara::test(tokio, platform = all)]
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
@@ -1385,16 +1328,12 @@ async fn a_middle_track_is_heard_in_the_middle_of_its_own_span() {
     let _ = append_loaded(&harness, &queue, &b).await;
     let c = assets::constant_wav_four_1_5s();
     let _ = append_loaded(&harness, &queue, &c).await;
-    // The app starts a catalog row exactly this way, with no fade into the
-    // first track.
     select_track(&harness, &queue, id_a).await;
 
     let pcm = render_loop(&queue, &harness, MAX_BLOCKS).await;
 
     let onset = first_onset_frame(&pcm, 0.005)
         .expect("track A must produce non-silence within the render budget");
-    // A track is left one crossfade before its own end, so that is how far
-    // apart the seams stand and how long each track owns the output.
     let stride_frames = num_traits::cast::<f64, usize>(
         (TRACK_SECS - f64::from(CROSSFADE_SECS)) * f64::from(SAMPLE_RATE),
     )
@@ -1542,8 +1481,6 @@ async fn autoplay_first_appended_track_plays_first_even_when_loaded_last() {
     harness.close().await;
 }
 
-/// A short autoplayed track opens its prefetch lead at once; the reload it
-/// prompts must not arm slot 0 against the decoder already playing it.
 #[kithara::test(tokio, platform = all)]
 async fn autoplay_first_track_does_not_self_arm_and_kill_its_own_decoder() {
     const TRACK_SECS: f64 = 0.4;
@@ -1553,7 +1490,6 @@ async fn autoplay_first_track_does_not_self_arm_and_kill_its_own_decoder() {
     let solo = assets::constant_wav_three_0_4s();
     let id = append_loaded(&harness, &queue, &solo).await;
 
-    // Only re-arming the consumed solo track announces Pending.
     let mut reloads: EventReceiver<QueueEvent> = queue.subscribe();
     let pcm = render_committed_queue(&queue, &harness, MAX_BLOCKS, (id, 0)).await;
 

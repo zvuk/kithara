@@ -8,8 +8,6 @@ use jni::{
 
 use crate::error::AndroidBackendError;
 
-/// Keeps the published application context reference alive, and claims the
-/// single write to the platform global.
 static CONTEXT: OnceLock<Global<JObject<'static>>> = OnceLock::new();
 
 /// Publish the host runtime handle and application context so every reader of
@@ -33,8 +31,6 @@ pub fn initialize(vm: &JavaVM, context: Global<JObject<'static>>) {
     }
 }
 
-/// Attach the calling thread to the host runtime for the rest of its life.
-///
 /// # Errors
 ///
 /// Returns [`AndroidBackendError::NotInitialized`] when nothing published the
@@ -44,7 +40,6 @@ pub fn attach_current_thread() -> Result<(), AndroidBackendError> {
     with_attached_env(|_env| Ok(()))
 }
 
-/// Run `call` with an [`Env`], leaving the calling thread attached to the host runtime.
 pub(crate) fn with_attached_env<T, F>(call: F) -> Result<T, AndroidBackendError>
 where
     F: FnOnce(&mut Env<'_>) -> Result<T, AndroidBackendError>,

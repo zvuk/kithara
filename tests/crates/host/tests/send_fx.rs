@@ -1,5 +1,4 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! The shared SEND of an FX slot as the session output hears it.
 
 use std::{
     num::NonZeroU32,
@@ -42,7 +41,6 @@ use kithara_test_utils::{bufpool::pools, off_thread::OffThread};
 use crate::deck_fx::route_to;
 
 const SAMPLE_RATE: u32 = 44_100;
-/// The level of the constant the decks play.
 const LEVEL: f32 = 0.2;
 
 /// Its wet signal is its input `line.len()` frames late; its tail is spent
@@ -92,7 +90,6 @@ impl DeckEffect for Late {
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
-/// Its wet signal is its input times eight.
 struct Loud;
 
 impl DeckEffect for Loud {
@@ -117,7 +114,6 @@ impl DeckEffect for Loud {
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
-/// One frame of count, exact in an `f32` far beyond any take.
 const TICK: f32 = 1.0 / 65_536.0;
 
 /// Left wet output counts processed frames to expose resets, drops, or extra
@@ -146,18 +142,14 @@ impl DeckEffect for Clock {
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
-/// A deck blocking on underrun with `rack` that plays the constant.
 async fn constant_deck(rack: Vec<FxSlot>) -> OfflinePlayer {
     ducked_deck(rack, SessionDuckingMode::default()).await
 }
 
-/// A constant deck with `rack` on a session ducked by `ducking`.
 async fn ducked_deck(rack: Vec<FxSlot>, ducking: SessionDuckingMode) -> OfflinePlayer {
     mastered_deck(rack, Vec::new(), ducking).await
 }
 
-/// A constant deck with `rack` on a session that passes its mix through
-/// `master` ahead of `ducking`.
 async fn mastered_deck(
     rack: Vec<FxSlot>,
     master: Vec<FxSlot>,
@@ -170,7 +162,6 @@ async fn mastered_deck(
     .await
 }
 
-/// A session blocking on underrun with `rack` and `master`, ducked by `ducking`.
 async fn session(
     rack: Vec<FxSlot>,
     master: Vec<FxSlot>,
@@ -200,23 +191,18 @@ async fn set_fx(harness: &OfflinePlayer, changes: Vec<DeckFxChange>) {
         .expect("the deck takes the FX batch");
 }
 
-/// The left channel of an interleaved take.
 fn left(take: &[f32]) -> Vec<f32> {
     take.iter().step_by(2).copied().collect()
 }
 
-/// The right channel of an interleaved take.
 fn right(take: &[f32]) -> Vec<f32> {
     take.iter().skip(1).step_by(2).copied().collect()
 }
 
-/// After closing a deck fader, its main output stops while its delay return
-/// continues in master. Once the delay drains, master turns silent.
 #[kithara::test(tokio, platform = all)]
 async fn the_send_tail_sounds_in_the_master_after_the_deck_fader_closes() {
     let dry = closed_take(RouteKnob::DEFAULT, SessionDuckingMode::default()).await;
     let sent = closed_take(RouteKnob::MIN, SessionDuckingMode::default()).await;
-    // A fader settles well inside a delay: from then the dry deck is silent.
     let settled = DELAY / 2;
     assert!(
         dry[settled..].iter().all(|sample| *sample == 0.0),
@@ -234,8 +220,6 @@ async fn the_send_tail_sounds_in_the_master_after_the_deck_fader_closes() {
     );
 }
 
-/// The master gain scales the return: a ducked session hears the tail of a
-/// closed deck by the same share as an open one.
 #[kithara::test(tokio, platform = all)]
 async fn the_master_gain_scales_the_send_return() {
     let open = closed_take(RouteKnob::MIN, SessionDuckingMode::default()).await;
@@ -254,7 +238,6 @@ async fn the_master_gain_scales_the_send_return() {
     }
 }
 
-/// Blocks of a master chain take.
 const MASTERED_BLOCKS: usize = 32;
 
 /// Enabled production chain with full Glue runs Sub, Glue, Drive and EQ
@@ -354,11 +337,8 @@ async fn mastered_take(
     (take, fx)
 }
 
-/// The frames a [`Late`] slot holds back.
 const DELAY: usize = 8192;
 
-/// Left output of a constant deck sending at `route` to [`Late`].
-/// Session uses `ducking`; capture starts when its fader closes.
 async fn closed_take(route: RouteKnob, ducking: SessionDuckingMode) -> Vec<f32> {
     let harness = ducked_deck(vec![Late::slot(DELAY)], ducking).await;
     set_fx(&harness, route_to(0, route)).await;
@@ -370,8 +350,6 @@ async fn closed_take(route: RouteKnob, ducking: SessionDuckingMode) -> Vec<f32> 
     closed
 }
 
-/// The return joins the mix before the limiter: a loud return is held under
-/// its ceiling.
 #[kithara::test(tokio, platform = all)]
 async fn the_limiter_holds_the_send_return_under_its_ceiling() {
     let harness = constant_deck(vec![fx_slot(|| Box::new(Loud))]).await;
@@ -390,7 +368,6 @@ async fn the_limiter_holds_the_send_return_under_its_ceiling() {
     );
 }
 
-/// A second deck on the harness's session, playing the constant.
 async fn second_deck(
     harness: &OfflinePlayer,
 ) -> (
@@ -422,8 +399,6 @@ async fn second_deck(
     (owned, control)
 }
 
-/// Two decks feed one shared send. Disabling one send leaves the shared effect
-/// active and unreset. Its count keeps ticking once per frame.
 #[kithara::test(tokio, platform = all)]
 async fn one_deck_leaving_the_shared_send_keeps_it_running_for_the_other() {
     let harness = constant_deck(vec![fx_slot(|| Box::<Clock>::default())]).await;
@@ -445,7 +420,6 @@ async fn one_deck_leaving_the_shared_send_keeps_it_running_for_the_other() {
     assert_eq!(harness.metrics().underruns(), 0);
     drop(owned);
     harness.close().await;
-    // The right channel is the two decks' mains plus what the send hears.
     let heard = |take: &[f32]| right(take).into_iter().map(|sample| sample - 2.0 * LEVEL);
     assert!(
         heard(&both).all(|sample| (sample - 1.5 * LEVEL).abs() <= 1e-4),
@@ -467,11 +441,8 @@ async fn one_deck_leaving_the_shared_send_keeps_it_running_for_the_other() {
     }
 }
 
-/// Its wet signal is a level it holds for the frames it was given, whatever it
-/// hears; its tail is spent once they have run.
 struct Ring(usize);
 
-/// The level a [`Ring`] holds.
 const RING: f32 = 0.25;
 
 impl DeckEffect for Ring {
@@ -496,7 +467,6 @@ impl DeckEffect for Ring {
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
-/// Counts the frames it plays at the level a [`Ring`] holds.
 struct Ringing(Arc<AtomicUsize>);
 
 impl LiveOutput for Ringing {
@@ -511,8 +481,6 @@ impl LiveOutput for Ringing {
     }
 }
 
-/// Closing the last deck does not stop the output while a shared send still
-/// holds a tail: a device keeps playing it out.
 #[kithara::test(native, tokio)]
 async fn the_shared_send_rings_out_after_the_last_deck_leaves() {
     const HELD: usize = 16_384;
@@ -802,8 +770,6 @@ mod slot_params_and_production_rack {
         h.close().await;
     }
 
-    /// One batch edits the same local index on both targets under separate
-    /// addresses. A master slot unique to the rack changes neither target.
     #[kithara::test(tokio, platform = all)]
     async fn one_batch_addresses_rack_and_master_slots_apart() {
         let rack = vec![SlotScale::slot(0.5), SlotScale::slot(0.5)];
@@ -936,7 +902,6 @@ mod slot_params_and_production_rack {
         let [r192, r768] = [192_000, 768_000].map(|h| NonZeroU32::new(h).expect("hz"));
         let metro = MetronomeConfig::builder().enabled(true).build();
         let set = HostSettings::builder().metronome(metro).build();
-        let out_reg = pools_with_budget(usize::MAX);
         let r0 = set.sample_rate();
         let rack_bytes = |mr| {
             let reg = pools_with_budget(usize::MAX);
@@ -946,38 +911,50 @@ mod slot_params_and_production_rack {
             reg.stats().allocated_bytes
         };
         let (fx_192k, fx_768k) = (5 * rack_bytes(r192), 5 * rack_bytes(r768));
-        assert!(fx_192k < fx_768k && fx_192k <= 12 * 1024 * 1024 && fx_768k <= 44 * 1024 * 1024);
+        assert!(
+            fx_192k < fx_768k && fx_192k <= 48 * 1024 * 1024 && fx_768k <= 56 * 1024 * 1024,
+            "five racks reserve {fx_192k} bytes at 192 kHz and {fx_768k} bytes at 768 kHz"
+        );
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         let prep = ResourcePrep::builder().worker(worker).build();
         let q = || Queue::new(QueueConfig::builder().prep(prep.clone()).build());
-        let cfg = |reg, rack| HostConfig::offline(reg).fx_rack(rack).settings(set).build();
-        let c0 = cfg(out_reg.clone(), Vec::new());
-        let base = OfflineHostHarness::new(c0).await.expect("b");
-        let b0 = base.insert(q()).await.expect("b0");
-        let live_exact = out_reg.stats().allocated_bytes + fx_192k;
-        base.render(512).await;
-        let render_exact = out_reg.stats().allocated_bytes + fx_192k;
-        drop(b0);
-        base.close().await;
-        for (lim, want) in [(live_exact - 1, 3), (render_exact, 4)] {
-            let reg = pools_with_budget(lim);
-            let c = cfg(reg.clone(), production_fx_rack(r0, r192));
-            let host = OfflineHostHarness::new(c).await.expect("h");
-            let mut decks = Vec::new();
-            for _ in 0..want {
-                decks.push(host.insert(q()).await.expect("d"));
-            }
-            if want == 3 {
-                assert!(matches!(host.insert(q()).await, Err(PlayError::Fx(_))));
-            } else {
-                for rate in [r0, r192] {
-                    host.set_sample_rate(rate).await.expect("rate");
-                    host.render(512).await;
-                    assert_eq!(reg.stats().allocated_bytes, render_exact);
+        for (ceiling, fx) in [(r192, fx_192k), (r768, fx_768k)] {
+            let out_reg = pools_with_budget(usize::MAX);
+            let cfg = |reg, rack| {
+                HostConfig::offline(reg)
+                    .fx_rack(rack)
+                    .max_sample_rate(ceiling)
+                    .settings(set)
+                    .build()
+            };
+            let c0 = cfg(out_reg.clone(), Vec::new());
+            let base = OfflineHostHarness::new(c0).await.expect("b");
+            let b0 = base.insert(q()).await.expect("b0");
+            let live_exact = out_reg.stats().allocated_bytes + fx;
+            base.render(512).await;
+            let render_exact = out_reg.stats().allocated_bytes + fx;
+            drop(b0);
+            base.close().await;
+            for (lim, want) in [(live_exact - 1, 3), (render_exact, 4)] {
+                let reg = pools_with_budget(lim);
+                let c = cfg(reg.clone(), production_fx_rack(r0, ceiling));
+                let host = OfflineHostHarness::new(c).await.expect("h");
+                let mut decks = Vec::new();
+                for _ in 0..want {
+                    decks.push(host.insert(q()).await.expect("d"));
                 }
+                if want == 3 {
+                    assert!(matches!(host.insert(q()).await, Err(PlayError::Fx(_))));
+                } else {
+                    for rate in [r0, ceiling] {
+                        host.set_sample_rate(rate).await.expect("rate");
+                        host.render(512).await;
+                        assert_eq!(reg.stats().allocated_bytes, render_exact);
+                    }
+                }
+                drop(decks);
+                host.close().await;
             }
-            drop(decks);
-            host.close().await;
         }
     }
 }

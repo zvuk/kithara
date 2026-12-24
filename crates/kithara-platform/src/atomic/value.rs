@@ -15,16 +15,12 @@ mod sealed {
 
 /// A primitive with an atomic storage representation.
 pub trait AtomicPrimitive: Copy + sealed::Sealed {
-    /// Backend-selected atomic storage.
     type Atomic;
 
-    /// Creates the backing atomic.
     fn new(value: Self) -> Self::Atomic;
 
-    /// Loads a primitive value from the backing atomic.
     fn load(atomic: &Self::Atomic, order: Ordering) -> Self;
 
-    /// Stores a primitive value in the backing atomic.
     fn store(atomic: &Self::Atomic, value: Self, order: Ordering);
 }
 
@@ -97,21 +93,18 @@ impl<T: AtomicPrimitive, R: ReadOrder, W: WriteOrder> AtomicValue<T, R, W> {
         }
     }
 
-    /// Loads the current value with the type's read ordering.
     #[must_use]
     #[inline]
     pub fn load(&self) -> T {
         T::load(&self.atomic, R::ORDERING)
     }
 
-    /// Stores a value with the type's write ordering.
     #[inline]
     pub fn store(&self, value: T) {
         T::store(&self.atomic, value, W::ORDERING);
     }
 }
 
-/// Portable atomics back every value outside a Loom model.
 #[cfg(not(all(feature = "loom", not(target_arch = "wasm32"))))]
 mod backend {
     use core::marker::PhantomData;
@@ -121,7 +114,6 @@ mod backend {
     use super::{AtomicValue, ReadOrder, WriteOrder};
 
     impl<R: ReadOrder, W: WriteOrder> AtomicValue<bool, R, W> {
-        /// Creates a boolean atomic value.
         #[must_use]
         pub const fn new(value: bool) -> Self {
             Self {
@@ -132,7 +124,6 @@ mod backend {
     }
 
     impl<R: ReadOrder, W: WriteOrder> AtomicValue<f32, R, W> {
-        /// Creates a floating-point atomic value.
         #[must_use]
         pub const fn new(value: f32) -> Self {
             Self {
@@ -143,7 +134,6 @@ mod backend {
     }
 
     impl<R: ReadOrder, W: WriteOrder> AtomicValue<f64, R, W> {
-        /// Creates a floating-point atomic value.
         #[must_use]
         pub const fn new(value: f64) -> Self {
             Self {
@@ -154,7 +144,6 @@ mod backend {
     }
 
     impl<R: ReadOrder, W: WriteOrder> AtomicValue<u32, R, W> {
-        /// Creates an unsigned atomic value.
         #[must_use]
         pub const fn new(value: u32) -> Self {
             Self {
@@ -165,14 +154,12 @@ mod backend {
     }
 }
 
-/// Loom atomics back every value inside a Loom model.
 #[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
 mod backend {
     use super::{AtomicValue, ReadOrder, WriteOrder};
     pub(super) use crate::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
     impl<R: ReadOrder, W: WriteOrder> AtomicValue<bool, R, W> {
-        /// Creates a boolean atomic value inside a Loom model.
         #[must_use]
         pub fn new(value: bool) -> Self {
             Self::construct(value)
@@ -180,7 +167,6 @@ mod backend {
     }
 
     impl<R: ReadOrder, W: WriteOrder> AtomicValue<f32, R, W> {
-        /// Creates a floating-point atomic value inside a Loom model.
         #[must_use]
         pub fn new(value: f32) -> Self {
             Self::construct(value)
@@ -188,7 +174,6 @@ mod backend {
     }
 
     impl<R: ReadOrder, W: WriteOrder> AtomicValue<f64, R, W> {
-        /// Creates a floating-point atomic value inside a Loom model.
         #[must_use]
         pub fn new(value: f64) -> Self {
             Self::construct(value)
@@ -196,7 +181,6 @@ mod backend {
     }
 
     impl<R: ReadOrder, W: WriteOrder> AtomicValue<u32, R, W> {
-        /// Creates an unsigned atomic value inside a Loom model.
         #[must_use]
         pub fn new(value: u32) -> Self {
             Self::construct(value)
@@ -227,7 +211,6 @@ impl<T: AtomicPrimitive + fmt::Debug, R: ReadOrder, W: WriteOrder> fmt::Debug
     }
 }
 
-/// Floating-point atomic value using relaxed loads and stores.
 pub type RelaxedAtomicF32 = AtomicValue<f32, Relaxed, Relaxed>;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

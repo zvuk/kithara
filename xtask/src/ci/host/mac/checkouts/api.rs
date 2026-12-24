@@ -18,7 +18,7 @@ use tracing::{info, warn};
 
 use super::{
     super::read_secret,
-    owner::Control,
+    owner::{Control, checkout_retention},
     state::{BridgeBody, JobBody, PipelineBody, ProjectBody, Qualified, TokenBody, qualify},
 };
 use crate::{ci::config::CiConfig, consts};
@@ -134,7 +134,8 @@ impl Gitlab {
         &mut self,
         project_id: u64,
         pipeline_id: u64,
-        retention: Duration,
+        path: &Path,
+        under_pressure: bool,
     ) -> Result<Qualified, Control> {
         let pipeline: PipelineBody = self.get(
             &format!("/api/v4/projects/{project_id}/pipelines/{pipeline_id}"),
@@ -157,6 +158,15 @@ impl Gitlab {
             note_keep(pipeline_id, "server_clock");
             Control::Keep
         })?;
+        let retention =
+            checkout_retention(path, &jobs, under_pressure, self.deadline).map_err(|error| {
+                warn!(
+                    pipeline = pipeline_id,
+                    %error,
+                    "retaining checkout with unreadable handoff state"
+                );
+                Control::Keep
+            })?;
         qualify(
             project_id,
             pipeline_id,

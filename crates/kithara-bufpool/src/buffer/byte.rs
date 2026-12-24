@@ -29,15 +29,11 @@ impl ByteBuffer {
 
     delegate::delegate! {
         to self.0 {
-            /// Return the allocated element capacity.
             #[must_use]
             pub fn capacity(&self) -> usize;
-            /// Remove every byte while retaining capacity.
             pub fn clear(&mut self);
             /// Grow to at least `min_len` zeroed bytes under the region budget.
-            ///
             /// # Errors
-            ///
             /// Returns an error when the requested capacity overflows, exceeds the
             /// region budget, or cannot be allocated.
             pub fn ensure_len(&mut self, min_len: usize) -> Result<(), PoolError>;
@@ -45,12 +41,9 @@ impl ByteBuffer {
             pub fn renew(&mut self);
             /// Clear this guard and apply its configured retention policy in place.
             pub fn normalize(&mut self);
-            /// Shorten the buffer without changing its capacity.
             pub fn truncate(&mut self, len: usize);
             /// Append bytes under the region budget.
-            ///
             /// # Errors
-            ///
             /// Returns an error when the resulting capacity overflows, exceeds the
             /// region budget, or cannot be allocated.
             pub fn try_extend_from_slice(&mut self, values: &[u8]) -> Result<(), PoolError>;

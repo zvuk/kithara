@@ -26,31 +26,17 @@ pub struct HangDetector<C: HangDump = NoContext> {
     ctx: Option<C>,
     #[field(with, option_set_some)]
     dump_dir: Option<PathBuf>,
-    /// Source location of the most recent reset - the last observed progress.
     last_progress: Option<(&'static str, u32)>,
-    /// Source location of the most recent tick - where the loop stalled.
     last_tick: Option<(&'static str, u32)>,
-    /// Clock at the first sampled tick since construction or the last
-    /// [`reset`](Self::reset). `None` until the first sample, so the common
-    /// fast path never reads the clock.
     started_ms: Option<f64>,
     _marker: PhantomData<C>,
     fired: bool,
-    /// Ticks observed since the last reset (spin depth before the deadline).
     spins_since_progress: u32,
-    /// `tick()` calls since the last clock sample; gates clock reads to once
-    /// per [`Self::CLOCK_SAMPLE_TICKS`].
     ticks: u32,
 }
 
 impl<C: HangDump> HangDetector<C> {
-    /// Read the clock once per this many `tick()` calls. On wasm, each clock
-    /// read crosses the JS boundary and is too costly per tick in
-    /// `AudioWorkletGlobalScope`. Short-lived detectors never read the clock.
-    /// Stuck loops pass the threshold quickly and are caught within timeouts.
     const CLOCK_SAMPLE_TICKS: u32 = 64;
-
-    /// Milliseconds in a second.
     const MS_PER_SECOND: f64 = 1000.0;
 
     #[must_use]
@@ -70,8 +56,6 @@ impl<C: HangDump> HangDetector<C> {
         }
     }
 
-    /// Human-readable account of the stall: where it stuck, where it last made
-    /// progress, and the spin depth. Carried in the dump/console report.
     fn diagnostic(&self) -> String {
         let fmt = |loc: Option<(&'static str, u32)>| {
             loc.map_or_else(
@@ -120,7 +104,6 @@ impl<C: HangDump> HangDetector<C> {
         self.reset_from(loc.file(), loc.line());
     }
 
-    /// `reset` with an explicit source location, forwarded by `hang_reset!`.
     pub fn reset_from(&mut self, file: &'static str, line: u32) {
         self.started_ms = None;
         self.ticks = 0;
@@ -140,8 +123,6 @@ impl<C: HangDump> HangDetector<C> {
         self.reset_from(loc.file(), loc.line());
     }
 
-    /// `reset_with` with an explicit source location, forwarded by
-    /// `hang_reset!($ctx)`.
     pub fn reset_with_from<F: FnOnce() -> C>(&mut self, ctx_fn: F, file: &'static str, line: u32) {
         self.ctx = Some(ctx_fn());
         self.reset_from(file, line);
@@ -157,9 +138,6 @@ impl<C: HangDump> HangDetector<C> {
         self.tick_from(loc.file(), loc.line());
     }
 
-    /// `tick` with an explicit source location, forwarded by `hang_tick!`/
-    /// `hang_park!`. Records the location (cheap, no clock read) so a fired
-    /// watchdog reports the spinning line.
     pub fn tick_from(&mut self, file: &'static str, line: u32) {
         self.last_tick = Some((file, line));
         self.spins_since_progress = self.spins_since_progress.saturating_add(1);
@@ -178,8 +156,6 @@ impl<C: HangDump> HangDetector<C> {
             return;
         }
         self.fire_dump();
-        // Re-anchor so a still-stuck loop reports again only after another
-        // timeout rather than on every sampled tick.
         self.started_ms = None;
     }
 
@@ -193,7 +169,6 @@ impl<C: HangDump> HangDetector<C> {
         self.tick_from(loc.file(), loc.line());
     }
 
-    /// `tick_with` with an explicit source location, forwarded by `hang_tick!`.
     pub fn tick_with_from<F: FnOnce() -> C>(&mut self, ctx_fn: F, file: &'static str, line: u32) {
         self.ctx = Some(ctx_fn());
         self.tick_from(file, line);

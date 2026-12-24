@@ -34,28 +34,17 @@ pub struct OfflinePinRequest {
 }
 
 /// Observable offline state for one pin key.
-///
-/// `Downloading` byte counts are the manifest's reserved or committed totals.
-/// `AvailableOffline` does not repeat the byte count; that stays on the record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OfflineDownloadStatus {
     /// No durable row exists for this key.
     NotPinned,
     /// Bytes reserved or committed, with the full size when it is known.
-    Downloading {
-        /// Committed or reserved payload bytes.
-        bytes: u64,
-        /// Full payload size once the transfer knows it.
-        total: Option<u64>,
-    },
+    Downloading { bytes: u64, total: Option<u64> },
     /// Every required resource is committed in the shared store.
     AvailableOffline,
     /// The transfer stopped with a reason and left committed bytes in place.
-    Failed {
-        /// Why the transfer stopped.
-        reason: String,
-    },
+    Failed { reason: String },
 }
 
 /// Manifest row returned by [`OfflineDownloadManager::list`].
@@ -335,7 +324,6 @@ where
     }
 }
 
-/// A consumed or closed completion receipt remains finished on later checks.
 fn slot_finished<S>(slot: &mut Slot<S>) -> bool
 where
     S: HasPool<u8> + Send + Sync + 'static,

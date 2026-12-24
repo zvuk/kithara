@@ -470,7 +470,6 @@ mod tests {
             };
             bar_start + bar_width
         ];
-        // 35 buckets before bar_start: inside the 41-bucket lookback, outside a shrunk 22-bucket trail.
         buckets[bar_start - 35] = WaveBucket {
             left: [51, 51, 51, 51],
             right: [51, 51, 51, 51],

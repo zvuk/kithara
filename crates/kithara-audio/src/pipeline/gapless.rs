@@ -6,7 +6,6 @@ use kithara_platform::time::Duration;
 use kithara_signal::AudioChunk;
 use kithara_stream::AudioCodec;
 
-/// Iterator over one pending gapless output batch.
 type GaplessOutputIter = <GaplessOutput as IntoIterator>::IntoIter;
 
 /// Adapts gapless trimming to the worker's one-chunk-at-a-time decode loop.
@@ -16,16 +15,13 @@ type GaplessOutputIter = <GaplessOutput as IntoIterator>::IntoIter;
 /// that burst local and lets `StreamAudioSource` pull one ready chunk per
 /// worker step without putting gapless into the user effect chain.
 pub(crate) struct GaplessStage {
-    /// Owns the per-track leading/trailing trim contract.
     trimmer: GaplessTrimmer,
-    /// Remaining chunks from the current trimmer output batch.
     pending: Option<GaplessOutputIter>,
     /// An exhausted batch can own heap storage; the deferred shell drops it.
     retired_pending: Vec<GaplessOutputIter>,
 }
 
 impl GaplessStage {
-    /// Builds one per-generation trimmer from immutable decoder facts.
     #[must_use]
     pub(crate) fn build(
         profile: GaplessProfile,
@@ -40,7 +36,6 @@ impl GaplessStage {
         }
     }
 
-    /// Release any trimmer-held tail at decoder EOF.
     pub(crate) fn flush(&mut self) -> DecodeResult<()> {
         let output = self.trimmer.flush()?;
         self.replace_pending(output);
@@ -54,7 +49,6 @@ impl GaplessStage {
             .is_some_and(|pending| pending.len() != 0)
     }
 
-    /// Return the next trimmed chunk from the current output batch.
     #[must_use]
     pub(crate) fn next(&mut self) -> Option<AudioChunk> {
         let pending = self.pending.as_mut()?;
@@ -77,7 +71,6 @@ impl GaplessStage {
         self.retired_pending.clear();
     }
 
-    /// Feed one decoded chunk into the trimmer.
     pub(crate) fn push(&mut self, chunk: AudioChunk) -> DecodeResult<()> {
         let output = self.trimmer.push(chunk)?;
         self.replace_pending(output);
@@ -94,7 +87,6 @@ impl GaplessStage {
             .refresh_initial(configured_trimmer(profile, mode, codec));
     }
 
-    /// Install a new trimmer output batch after the previous one is drained.
     fn replace_pending(&mut self, output: GaplessOutput) {
         debug_assert!(
             self.pending
@@ -138,7 +130,6 @@ fn tail_compensation(
         .filter(|_| !codec.is_some_and(AudioCodec::transform_padded))
 }
 
-/// Original visible PCM position when the configured leading trim is exact.
 pub(crate) fn visible_origin(
     raw: Duration,
     profile: GaplessProfile,
@@ -214,7 +205,6 @@ fn trimmed_media_end(
     end.checked_sub(profile.spec().duration_for(trailing).ok()?)
 }
 
-/// Projects declared or measured source geometry into the logical media endpoint.
 pub(crate) fn media_end(
     declared: Option<DecoderDuration>,
     profile: GaplessProfile,

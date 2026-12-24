@@ -7,39 +7,28 @@ use crate::{
     playlist::parse::{MediaPlaylist, VariantStream},
 };
 
-/// Per-segment parsed data (from media playlist).
 #[derive(Debug, Clone)]
 pub struct SegmentState {
-    /// Duration of the segment.
     pub duration: Duration,
-    /// Byte length from `#EXT-X-BYTERANGE`, when present.
     pub byte_range_len: Option<u64>,
-    /// Absolute URL of the segment.
     pub url: Url,
 }
 
-/// Per-variant parsed data.
 #[derive(Debug)]
 pub struct VariantState {
     pub has_end_list: bool,
-    /// Audio codec (parsed from CODECS attribute).
     pub codec: Option<AudioCodec>,
-    /// Container format (detected from segment URIs).
     pub container: Option<ContainerFormat>,
-    /// Absolute URL of the init segment (fMP4 only).
     pub init_url: Option<Url>,
-    /// Parsed segments from the media playlist.
     pub segments: Vec<SegmentState>,
 }
 
-/// Holds parsed playlist data.
 pub struct PlaylistState {
     bandwidths_bps: Vec<Option<u64>>,
     variants: Vec<RwLock<VariantState>>,
 }
 
 impl PlaylistState {
-    /// Create a new playlist state from parsed variants.
     #[must_use]
     pub fn new(variants: Vec<VariantState>) -> Self {
         let bandwidths_bps = vec![None; variants.len()];
@@ -54,8 +43,6 @@ impl PlaylistState {
     }
 }
 
-/// Build the live [`PlaylistState`] from parsed master variants + media
-/// playlists.
 impl FromWithParams<&[VariantStream], &[MediaPlaylist]> for PlaylistState {
     /// Each entry in `media_playlists` corresponds to the variant at the same
     /// index in `variants`. Segment URIs are resolved against the media
@@ -119,7 +106,6 @@ impl PlaylistState {
         state.init_url.clone()
     }
 
-    /// Number of segments in a variant's media playlist.
     #[must_use]
     pub fn num_segments(&self, variant: VariantIndex) -> Option<usize> {
         let lock = self.variants.get(variant)?;
@@ -160,20 +146,16 @@ impl PlaylistState {
             .max()
     }
 
-    /// Advertised variant bandwidth from the master playlist, in bits per
-    /// second.
     pub(crate) fn variant_bandwidth_bps(&self, variant: VariantIndex) -> Option<u64> {
         self.bandwidths_bps.get(variant).copied().flatten()
     }
 
-    /// Audio codec for a variant.
     pub(crate) fn variant_codec(&self, variant: VariantIndex) -> Option<AudioCodec> {
         let lock = self.variants.get(variant)?;
         let state = lock.read();
         state.codec
     }
 
-    /// Container format for a variant.
     pub(crate) fn variant_container(&self, variant: VariantIndex) -> Option<ContainerFormat> {
         let lock = self.variants.get(variant)?;
         let state = lock.read();
@@ -183,7 +165,6 @@ impl PlaylistState {
 
 #[cfg(test)]
 impl PlaylistState {
-    /// Number of variants in the master playlist.
     fn num_variants(&self) -> usize {
         self.variants.len()
     }

@@ -34,8 +34,6 @@ use crate::underrun::Underruns;
 
 const CALLBACK_FRAMES: usize = 64;
 
-/// Deck program issued during a false-mode starvation window while its segment
-/// gate stays closed: program to admit, target parameter, and final knot value.
 pub(crate) struct ProgramPlan {
     pub(crate) program: DeckProgram,
     pub(crate) parameter: DeckParameter,
@@ -51,8 +49,6 @@ async fn render_unpaced_window(harness: &OfflinePlayer, frames: usize) -> Vec<f3
     output
 }
 
-/// Render an empty 512-frame window through the withheld deck. The caller
-/// records program admission and the window in one live probe scope.
 async fn empty_callback(harness: &OfflinePlayer) {
     let before = harness.host().position();
     let silence = render_unpaced_window(harness, 512).await;
@@ -95,9 +91,6 @@ fn assert_active(
     (field.program(), field.authority())
 }
 
-/// Drive the three withheld-segment windows in `withheld` on `harness`.
-/// Issues any program returned by `on_window`. Then checks recovery,
-/// pause/play, and seek before closing the player.
 pub(crate) async fn run_withheld_windows<F>(
     harness: OfflinePlayer,
     config: ResourceConfig<TestPools>,
@@ -149,15 +142,12 @@ pub(crate) async fn run_withheld_windows<F>(
     harness.close().await;
 }
 
-/// The endpoint and owner of the program a window issued, carried across the
-/// three windows so recovery re-checks them unchanged.
 #[derive(Clone, Copy)]
 struct ActiveProgram {
     endpoint: (DeckParameter, f64),
     owner: (Option<Seq>, Option<Seq>),
 }
 
-/// End of the admitted PCM after rendering blocks on the withheld input.
 fn blocked_pcm_frontier(withheld: usize, segment: SegmentId) -> Option<usize> {
     let wait = usdt_trace::last("decoder_input_pending")?;
     if wait.field("waiting_for_input")? != 1
@@ -223,8 +213,6 @@ fn ready_frames(slot: &SlotSnapshot, boundary: Option<usize>) -> (usize, bool) {
     (ready, through)
 }
 
-/// Next render size that stays behind the producer: ready PCM in whole
-/// callbacks, or one callback when unbound or past withheld `boundary`.
 async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<usize>) -> usize {
     let mut next = CALLBACK_FRAMES;
     wait_until(
@@ -269,8 +257,6 @@ async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<us
     next
 }
 
-/// Render until window `expected` reports an underrun. Stops before withheld
-/// input so unpaced renders cannot starve on producer lag.
 async fn exhaust_ready_pcm(harness: &OfflinePlayer, item: TrackId, segment: usize, expected: u64) {
     for _ in 0..1024 * 512 / CALLBACK_FRAMES {
         let frames = next_render(harness, item, Some(segment)).await;
@@ -402,8 +388,6 @@ fn require_starvation_boundary(
     Ok(())
 }
 
-/// Exhaust ready PCM on one withheld segment and issue any window program.
-/// Checks that the empty callback returns under a closed gate with zero wait.
 async fn starve_window<F>(
     harness: &OfflinePlayer,
     item: TrackId,
@@ -494,8 +478,6 @@ async fn starve_window<F>(
     assert_eq!(slot.state, SlotState::Playing);
 }
 
-/// Release the segment gate and check recovery: audio resumes, the item stays
-/// active, one underrun occurred, and program endpoint and owner survived.
 async fn recover_window(
     harness: &OfflinePlayer,
     item: TrackId,
@@ -541,8 +523,6 @@ async fn recover_window(
     }
 }
 
-/// Check pause/play and seek keep the same item bound and audible, and that no
-/// decode error, event overflow, or eviction tainted the run.
 async fn verify_transport(
     harness: &OfflinePlayer,
     item: TrackId,

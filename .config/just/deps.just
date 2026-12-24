@@ -39,8 +39,9 @@ hack:
     just _xtask powerset --no-dev-deps
     just deps _hack-context
 
-hack-workspace:
-    just _xtask powerset --no-dev-deps --part workspace
+[positional-arguments]
+hack-workspace *ARGS:
+    just _xtask powerset --no-dev-deps --part workspace "$@"
 
 hack-invariants:
     just deps hack-invariants-part

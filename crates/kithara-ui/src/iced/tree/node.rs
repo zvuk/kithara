@@ -197,9 +197,6 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         }
     }
 
-    /// A placement is its own widget rather than a padded container: the
-    /// pointer has to reach the child where it stands, and a container would
-    /// have to take the whole scene to offer that room.
     fn placed(&mut self, placement: PlacedMount<'_>, child: Self::Output) -> Self::Output {
         placed(
             self.ctx.ui.resolve(placement.path).to_owned(),
@@ -369,8 +366,6 @@ fn stage<'a>(
         .into()
 }
 
-/// The lengths a node hands the toolkit: its declared box where it has one,
-/// and the whole room where it has none.
 fn content_size(size: Option<SizeSpec>) -> (Length, Length) {
     size.map_or((Length::Fill, Length::Fill), |size| {
         (
@@ -437,8 +432,6 @@ mod tests {
     };
 
     mod consts {
-        /// The box each child of the stage asks for. The stage itself is taller,
-        /// which is the only way a child being stretched to it shows up at all.
         pub(super) const CHILD: f32 = 96.0;
     }
 
@@ -455,10 +448,6 @@ mod tests {
         );
     }
 
-    /// The boxes a stage lays the children a document wrote into.
-    ///
-    /// Read from the end, so this says nothing about what a stage may put
-    /// underneath them and measures only what the document asked for.
     fn document_children(count: usize) -> Vec<Size> {
         let children = (0..count)
             .map(|_| StageMount {
@@ -494,9 +483,6 @@ mod tests {
         boxes[boxes.len() - count..].to_vec()
     }
 
-    /// The toolkit offers a stack's first layer the stack's own box tightly and
-    /// every later one loosely, which would otherwise stretch whichever child a
-    /// document happened to write first.
     #[kithara::test]
     fn a_stage_lays_two_children_that_asked_for_one_box_into_the_same_box() {
         let boxes = document_children(2);
@@ -512,8 +498,6 @@ mod tests {
         );
     }
 
-    /// A stage with one child has no sibling to disagree with, so this is the
-    /// only place the stretch shows as itself.
     #[kithara::test]
     fn a_stages_only_child_keeps_the_box_it_asked_for() {
         assert_eq!(
@@ -522,12 +506,6 @@ mod tests {
         );
     }
 
-    /// A viewport is a window, and a window's first row is at its own top.
-    ///
-    /// Sized through a container instead, a scrollable shorter than its
-    /// declared box is centred in what is left over, and the page it holds
-    /// starts halfway down a gap nobody wrote — which is neither what the
-    /// document says nor what the retained host does.
     #[kithara::test]
     fn a_viewport_puts_its_content_at_its_own_top() {
         struct Silent;

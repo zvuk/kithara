@@ -67,34 +67,6 @@ fn main() -> Result<(), PoolError> {
 }
 ```
 
-## Key Types
-
-<table>
-
-<tr><th>Type</th><th>Role</th></tr>
-
-<tr><td><code>PoolRegion&lt;S&gt;</code></td><td>Cloneable facade over one closed schema and shared hard budget</td></tr>
-
-<tr><td><code>#[derive(Pool)]</code></td><td>Turns a struct of private <code>PoolSlot&lt;K&gt;</code> fields into a closed schema with a module-private typestate builder</td></tr>
-
-<tr><td><code>PoolSlot&lt;K&gt;</code></td><td>Opaque storage for one registered key; only the derived builder creates it</td></tr>
-
-<tr><td><code>PoolConfig</code></td><td>Retention and initial allocation policy</td></tr>
-
-<tr><td><code>ByteBuffer</code> / <code>SampleBuffer</code></td><td>Checked RAII guards returned to their typed pool on drop</td></tr>
-
-<tr><td><code>RingProd</code> / <code>RingCons</code></td><td>Halves of an SPSC ring whose slots are one pooled buffer, from <code>PoolRegion::ring</code></td></tr>
-
-<tr><td><code>VecKey</code> / <code>StringKey</code></td><td>Safe registered storage shapes for crate-owned aliases</td></tr>
-
-<tr><td><code>PooledVec</code> / <code>PooledString</code></td><td>Checked guards for registered vector and UTF-8 storage</td></tr>
-
-<tr><td><code>OverallBudget</code></td><td>Region hard cap shared by every pool</td></tr>
-
-<tr><td><code>PoolError</code></td><td>Typed construction, capacity, allocation, and budget failure</td></tr>
-
-</table>
-
 ## Features
 
 - `perf` - enables `hotpath` instrumentation on pool hot paths.

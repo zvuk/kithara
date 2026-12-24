@@ -23,7 +23,6 @@ use crate::{
     session::{HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask},
 };
 
-/// The control endpoint of a deck held exclusively by a Host owner.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct HostOwned<D: DeckControl> {
@@ -43,7 +42,6 @@ impl<D: DeckControl> Deref for HostOwned<D> {
     }
 }
 
-/// Posts owner commands to a Host's session from another task.
 pub struct HostPoster<C> {
     dispatcher: Arc<dyn HostDispatcher<C>>,
 }
@@ -66,7 +64,6 @@ impl<C> HostPoster<C> {
     }
 }
 
-/// A handle whose session drives one canonical owner, optionally decorated.
 pub struct Host<S: 'static, O: HostOwner<S> = HostCore<S>> {
     pub(in crate::host) dispatcher: Arc<dyn HostDispatcher<O::Command>>,
     pub(in crate::host) id: BeatGridId,
@@ -208,7 +205,6 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         self.ask(HostCommand::SetOutputDevice(selection))
     }
 
-    /// Whether the session is driven by offline render requests.
     #[must_use]
     pub const fn is_offline(&self) -> bool {
         match &self._session {
@@ -233,7 +229,6 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         }
     }
 
-    /// A poster for tasks that hold no handle to this Host.
     #[must_use]
     pub fn poster(&self) -> HostPoster<O::Command> {
         HostPoster {
@@ -287,16 +282,12 @@ impl<S, O: HostOwner<S>> Host<S, O> {
 
     delegate::delegate! {
         to self.root_view {
-            /// Published parameter values and domains of the session FX slots.
             #[must_use]
             pub fn fx_snapshot(&self) -> FxRackSnapshot;
-            /// Whether the session holds no deck.
             #[must_use]
             pub fn is_empty(&self) -> bool;
-            /// The last output route published by the owner.
             #[must_use]
             pub fn output_device(&self) -> crate::OutputDeviceSnapshot;
-            /// The measured output rate and the settings' requested rate.
             #[must_use]
             #[call(sample_rate)]
             pub fn output_sample_rate(&self) -> SessionSampleRate;

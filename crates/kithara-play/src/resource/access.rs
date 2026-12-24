@@ -30,23 +30,19 @@ where
         ArtifactFetch::new(self)
     }
 
-    /// Where this track's encoded cover image is read from, when it has one.
     #[must_use]
     pub const fn artwork(&self) -> Option<&ResourceSrc> {
         self.artwork.as_ref()
     }
 
     /// Mint a layout-owned key for a playback or derived resource.
-    ///
     /// # Errors
-    ///
     /// Returns an error when source detection or layout validation fails.
     pub fn asset_key(&self, resource: &AssetResource) -> Result<ResourceKey, DecodeError> {
         self.asset_key_for_source(resource, &SourceType::detect(&self.src)?)
     }
 
     /// Mint a key using a protocol already resolved by the active source owner.
-    ///
     /// # Errors
     /// Returns an error when the selected layout rejects the resource.
     pub fn asset_key_for_source(
@@ -78,19 +74,16 @@ where
         self.beat_grid.as_ref()
     }
 
-    /// Event bus attached to this resource, when one was configured.
     #[must_use]
     pub const fn bus(&self) -> Option<&EventBus> {
         self.bus.as_ref()
     }
 
-    /// Per-track parent cancel token, when one was configured.
     #[must_use]
     pub const fn cancel(&self) -> Option<&CancelToken> {
         self.cancel.as_ref()
     }
 
-    /// Optional cache discriminator.
     #[must_use]
     pub fn discriminator(&self) -> Option<&str> {
         self.discriminator.as_deref()
@@ -102,17 +95,14 @@ where
         self.metadata.as_ref()
     }
 
-    /// Replace where this track's encoded cover image is read from.
     pub fn set_artwork(&mut self, artwork: ResourceSrc) {
         self.artwork = Some(artwork);
     }
 
-    /// Replace the event bus attached to this resource.
     pub fn set_bus(&mut self, bus: EventBus) {
         self.bus = Some(bus);
     }
 
-    /// Replace the parent cancel token for this resource.
     pub fn set_cancel(&mut self, cancel: CancelToken) {
         self.cancel = Some(cancel);
     }
@@ -122,18 +112,15 @@ where
         self.host_sample_rate = Some(sample_rate);
     }
 
-    /// Replace caller-known metadata used ahead of decoder tags.
     pub fn set_metadata(&mut self, metadata: TrackMetadata) {
         self.metadata = Some(metadata);
     }
 
-    /// Source parsed for this resource.
     #[must_use]
     pub const fn source(&self) -> &ResourceSrc {
         &self.src
     }
 
-    /// Shared asset store for this resource.
     #[must_use]
     pub const fn store(&self) -> &AssetStore<S> {
         &self.store

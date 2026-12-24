@@ -144,14 +144,23 @@ pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> 
         let slots = Container::build_slots(host, runner);
         fs::create_dir_all(&slots).with_context(|| format!("creating {}", slots.display()))?;
     }
-    let mut staged = tempfile::NamedTempFile::new_in(&directory)
-        .with_context(|| format!("staging kache's host file in {}", directory.display()))?;
-    std::io::Write::write_all(&mut staged, contents.as_bytes())?;
     let path = directory.join(consts::KACHE_HOST_FILE);
-    staged
+    staged_host_file(&directory, &contents)?
         .persist(&path)
         .with_context(|| format!("writing {}", path.display()))?;
-    super::permissions::set_mode(&path, consts::WORLD_READABLE)
+    Ok(())
+}
+
+/// Stage kache's host file in `directory`, ready for its rename.
+///
+/// The staged file gets the world-readable mode before the rename, so a
+/// container never reads a root-only file.
+fn staged_host_file(directory: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
+    let mut staged = tempfile::NamedTempFile::new_in(directory)
+        .with_context(|| format!("staging kache's host file in {}", directory.display()))?;
+    std::io::Write::write_all(&mut staged, contents.as_bytes())?;
+    super::permissions::set_mode(staged.path(), consts::WORLD_READABLE)?;
+    Ok(staged)
 }
 
 /// Mint the token a machine registers itself with, once.
@@ -533,5 +542,21 @@ mod tests {
         assert!(!is_same_run("4f2a", &state("active", "")));
         assert!(!is_same_run("4f2a", &state("inactive", "")));
         assert!(!is_same_run("4f2a", &state("deactivating", "4f2a")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_host_file_sets_read_access_before_publication() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let staged = super::staged_host_file(root.path(), "host configuration").unwrap();
+        assert_eq!(
+            std::fs::metadata(staged.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            crate::consts::WORLD_READABLE
+        );
     }
 }

@@ -32,11 +32,9 @@ use crate::{
     },
 };
 
-/// Demuxer adapter over Symphonia's [`FormatReader`].
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub(crate) struct SymphoniaDemuxer {
-    /// Native parameters retain PCM storage width, endianness and ADPCM dialect.
     #[cfg(any(feature = "symphonia", feature = "android"))]
     pub(crate) native_params: AudioCodecParameters,
     format_reader: Packets,
@@ -51,10 +49,7 @@ pub(crate) struct SymphoniaDemuxer {
     /// readers in unit tests.
     byte_pos_handle: Option<Arc<AtomicU64>>,
     pending_seek: Option<CodecPriming>,
-    /// Time base used to translate packet timestamps into wall-clock
-    /// [`std::time::Duration`].
     time_base: TimeBase,
-    /// Declared native origin translated to the public raw PCM basis.
     timestamp_origin: Timestamp,
     seek_start: Timestamp,
     media_origin: Option<Duration>,
@@ -384,7 +379,6 @@ impl SymphoniaDemuxer {
         }
     }
 
-    /// Set encoder trim got from container metadata.
     pub(crate) const fn set_gapless(&mut self, gapless: Option<crate::gapless::DeclaredGapless>) {
         self.track_info.gapless = gapless;
     }
@@ -454,8 +448,6 @@ mod tests {
 
     use super::*;
 
-    /// Models a reader with an exact length that refuses seeks past it. This
-    /// matches the HLS session reader once every segment size is known.
     struct PublishedEndSource {
         bytes: Vec<u8>,
         pos: u64,
@@ -514,9 +506,6 @@ mod tests {
     }
 
     fn wav_demuxer(tone_wav: &[u8]) -> SymphoniaDemuxer {
-        /// Withholds tail bytes from the WAV fixture so published length is
-        /// shorter than the header count. Matches a variant with some exact
-        /// segments.
         const WITHHELD_TAIL_BYTES: usize = 4 * 1024;
 
         let mut bytes = tone_wav.to_vec();

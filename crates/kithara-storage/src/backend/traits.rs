@@ -36,7 +36,6 @@ pub trait DriverIo: Send + Sync + 'static {
     /// snapshot. Mutually consistent with [`read_committed`](Self::read_committed).
     fn committed_len(&self) -> Option<u64>;
 
-    /// Filesystem path, if any.
     fn path(&self) -> Option<&Path>;
 
     /// Reopen for writing (for example mmap: reopen as read-write; memory: no-op).
@@ -85,7 +84,6 @@ pub trait DriverIo: Send + Sync + 'static {
         Ok(())
     }
 
-    /// Physical storage length (for `read_at` clamping).
     fn storage_len(&self) -> u64;
 
     /// Returns the valid data window for ring buffer drivers.
@@ -117,11 +115,8 @@ pub trait DriverIo: Send + Sync + 'static {
 /// initializer sites canonical.
 #[derive(Default)]
 pub struct DriverState {
-    /// Known final length (if committed).
     pub final_len: Option<u64>,
-    /// Pre-populated available byte ranges.
     pub available: RangeSet<u64>,
-    /// Whether the resource starts as committed.
     pub is_committed: bool,
 }
 
@@ -129,7 +124,6 @@ pub struct DriverState {
 /// Public associated Options selects the driver for generic `Resource::open`; named option re-exports
 /// remain the canonical constructor types callers use.
 pub trait Driver: DriverIo {
-    /// Configuration needed to open/create a driver instance.
     type Options: Send;
 
     /// Open or create a new driver from options.
@@ -164,7 +158,6 @@ pub trait AvailabilityObserver: Send + Sync {
     /// Observers can then drop ranges without a live writer.
     fn on_discard(&self) {}
 
-    /// Record that `range` has just become available.
     fn on_write(&self, range: Range<u64>);
 }
 

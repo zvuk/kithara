@@ -41,7 +41,6 @@ pub(super) fn elapsed_since(sample_rate: NonZeroU32, origin: Duration, time: Dur
         .unwrap_or_else(|| time.saturating_sub(origin))
 }
 
-/// The whole frame `timestamp` represents within nanosecond precision.
 pub(super) fn frame_on_grid(sample_rate: NonZeroU32, timestamp: Duration) -> Option<u64> {
     let frame = frame_at(sample_rate, timestamp).ok()?;
     let frame_time = duration_for(sample_rate, frame).ok()?;

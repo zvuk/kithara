@@ -22,11 +22,8 @@ use super::{
 };
 use crate::consts;
 
-/// A device flow's confirmed token, or the fault that ended it; none when
-/// the code expired.
 type Outcome = Result<AccessToken, Option<AccountError>>;
 
-/// The single writer of the account's row and token.
 pub(super) struct Task<N> {
     pub(super) auth: Auth<N>,
     pub(super) secrets: Secrets,
@@ -35,9 +32,7 @@ pub(super) struct Task<N> {
     pub(super) cancel: CancelToken,
     pub(super) row: watch::Sender<Row>,
     pub(super) token: watch::Sender<Option<AccessToken>>,
-    /// The device flow in progress; dropping it ends the sign-in.
     pub(super) flow: Option<BoxFuture<'static, Outcome>>,
-    /// The profile name of a token.
     pub(super) label: Option<BoxFuture<'static, (AccessToken, Option<String>)>>,
 }
 
@@ -99,7 +94,6 @@ where
         self.forget().await;
     }
 
-    /// Deletes the stored token; a failure shows on the signed-out row.
     async fn forget(&mut self) {
         if let Err(fault) = self
             .store(|secrets| secrets.delete(consts::STORE_KEY))
@@ -109,12 +103,10 @@ where
         }
     }
 
-    /// Whether the account publishes `token`.
     fn holds(&self, token: &AccessToken) -> bool {
         self.token.borrow().as_ref() == Some(token)
     }
 
-    /// Fetches the profile name of `token`.
     fn label(&mut self, token: AccessToken) {
         let auth = self.auth.clone();
         self.label = Some(Box::pin(async move {
@@ -146,7 +138,6 @@ where
         }
     }
 
-    /// Asks Zvuk to revoke `token` while the account runs.
     fn revoke(&self, token: AccessToken) {
         let auth = self.auth.clone();
         let cancel = self.cancel.clone();
@@ -186,7 +177,6 @@ where
         }
     }
 
-    /// Runs a secret store call off the async workers.
     fn store<T, F>(&self, call: F) -> impl Future<Output = Result<T, AccountError>> + use<N, T, F>
     where
         T: Send + 'static,
@@ -203,8 +193,6 @@ where
     }
 }
 
-/// The output of the future in `slot`, which then empties; an empty slot
-/// never yields.
 async fn next<T>(slot: &mut Option<BoxFuture<'static, T>>) -> T {
     let Some(future) = slot else {
         return future::pending().await;
@@ -214,8 +202,6 @@ async fn next<T>(slot: &mut Option<BoxFuture<'static, T>>) -> T {
     output
 }
 
-/// Starts a device authorization, opens its page and polls until the code
-/// is confirmed or expires.
 #[kithara::flash(true)]
 async fn sign_in<N: Net>(auth: &Auth<N>, open: Arc<dyn Opener>) -> Outcome {
     let session = auth.session().await.ok_or(AccountError::Session)?;

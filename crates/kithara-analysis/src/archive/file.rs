@@ -53,19 +53,16 @@ impl AnalysisFileSpec {
         Ok(spec)
     }
 
-    /// Fixed analysis chunk size in source frames.
     #[must_use]
     pub const fn chunk_frames(&self) -> NonZeroU64 {
         self.chunk_frames
     }
 
-    /// Stable source extent used to size the fixed index.
     #[must_use]
     pub const fn extent(&self) -> u64 {
         self.extent
     }
 
-    /// Exact active analyzer fingerprints.
     #[must_use]
     pub const fn fingerprint(&self) -> &AnalysisFingerprint {
         &self.fingerprint
@@ -119,7 +116,6 @@ impl AnalysisFileSpec {
             == u128::from(self.source_sample_rate.get()) * duration.as_nanos()
     }
 
-    /// Source-frame axis of every payload in the file.
     #[must_use]
     pub const fn source_sample_rate(&self) -> NonZeroU32 {
         self.source_sample_rate
@@ -149,7 +145,6 @@ impl AnalysisFile {
         build_update(spec, None, progress)
     }
 
-    /// Latest full analysis snapshot stored in the file.
     #[must_use]
     pub const fn latest(&self) -> &AnalysisProgress {
         &self.latest
@@ -247,7 +242,6 @@ impl AnalysisFile {
         Ok(latest)
     }
 
-    /// Immutable file identity used during parse and update.
     #[must_use]
     pub const fn spec(&self) -> &AnalysisFileSpec {
         &self.spec
@@ -654,9 +648,6 @@ fn index_entry_offset(layout: Layout, id: u64) -> Result<u64, AnalysisFileError>
         .ok_or(AnalysisFileError::TooLarge)
 }
 
-/// Whether a file made under the `stored` tags serves where `active` is in
-/// force: a pass opened for part of what `active` produces. At least one tag
-/// is present, and each present tag equals the active one.
 fn serves(stored: &AnalysisFingerprint, active: &AnalysisFingerprint) -> bool {
     let tags = [
         (stored.beat(), active.beat()),

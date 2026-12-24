@@ -33,13 +33,11 @@ pub(crate) fn ceil_to_frames(scaled: f64) -> usize {
     frames.to_usize().unwrap_or(usize::MAX)
 }
 
-/// Standalone planar audio resampler.
 pub trait Resampler: Send + 'static {
     fn capabilities(&self) -> ResamplerCapabilities;
 
     fn channels(&self) -> NonZeroUsize;
 
-    /// Return optional real-time controls advertised by this backend.
     fn control_mut(&mut self) -> Option<&mut dyn ResamplerControl> {
         None
     }
@@ -101,7 +99,6 @@ pub trait Resampler: Send + 'static {
     fn reset(&mut self);
 }
 
-/// Optional real-time controls for variable-ratio resamplers.
 pub trait ResamplerControl: Resampler {
     /// Glide from the current ratio to the target over a fixed output-frame
     /// duration.

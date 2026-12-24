@@ -79,12 +79,6 @@ assert_eq!(Share::checked(101), None);
 assert_eq!(u8::from(Share::default()), 100);
 ```
 
-`checked` and `Deserialize` always refuse invalid values. Only `clamp` adds
-`From<primitive>`; it requires `default`, which receives a floating-point NaN.
-Without `default`, neither `DEFAULT` nor `Default` exists. The inverse `From`
-always unwraps the value. Declaring crates must depend on `serde`; `Serialize`
-is never generated.
-
 ### Events
 
 `Event` implements the event marker for a concrete struct or enum. It refuses
@@ -108,11 +102,6 @@ enum ObserverEvent {
 let event = ObserverEvent::from(PlaybackEvent::Started);
 assert!(matches!(event, ObserverEvent::Playback(PlaybackEvent::Started)));
 ```
-
-Both expansions require a direct `kithara-events` dependency. `EventSet` emits
-its own `From` implementations: do not also derive `derive_more::From`. Variant
-order determines receive priority; closed channels do not block live members,
-and lag is returned to the caller.
 
 ### Buffer-Pool Schemas
 

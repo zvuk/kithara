@@ -1,15 +1,12 @@
 use ringbuf::traits::{Consumer, Observer, Producer};
 
-/// Planar stereo channel count used by RT intake rings.
 pub const STEREO_CHANNELS: usize = 2;
 
-/// Whether `channels` matches the live stereo intake channel count.
 #[must_use]
 pub fn is_stereo_channels(channels: u16) -> bool {
     usize::from(channels) == STEREO_CHANNELS
 }
 
-/// Convert frame capacities into interleaved stereo sample capacities.
 #[must_use]
 pub fn stereo_sample_capacities(
     buffer_frames: usize,
@@ -47,9 +44,6 @@ where
     (pushed, dropped)
 }
 
-/// Pop an even stereo sample count into `scratch`.
-///
-/// Returns the number of interleaved samples written.
 pub fn pop_stereo_scratch<C>(ring: &mut C, scratch: &mut [f32]) -> usize
 where
     C: Consumer<Item = f32> + Observer,

@@ -162,9 +162,7 @@ unsafe impl Send for AudioConverter {}
 
 impl AudioConverter {
     /// Creates an `AudioToolbox` converter for the two stream formats.
-    ///
     /// # Errors
-    ///
     /// Returns an `AudioToolbox` error when the converter cannot be created.
     pub fn new(
         source_format: &AudioStreamBasicDescription,

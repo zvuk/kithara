@@ -32,8 +32,6 @@ pub struct ResourcePrep<S> {
     pub bus: EventBus,
     #[patch(skip)]
     pub cancel: Option<CancelToken>,
-    /// The renderer every track starts from; a track starts it at its own
-    /// settings.
     #[builder(default = WarpConfig::builder().build())]
     #[patch(skip)]
     pub warp: WarpConfig,

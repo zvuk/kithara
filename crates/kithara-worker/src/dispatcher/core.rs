@@ -353,13 +353,27 @@ pub(super) fn park_after_outcome(
             if let Some(recheck) = report.backpressure_recheck {
                 wait_for_backpressure(wake, budgets, &report, recheck);
             } else {
-                wake.wait_timeout(budgets.wait_timeout);
+                wake.wait_timeout(stall_park_timeout(budgets, &report));
             }
         }
         PassOutcome::Idle => {
             *progress_streak = 0;
             wake.wait_timeout(budgets.idle_timeout);
         }
+    }
+}
+
+/// Park cadence for a pass that produced no progress.
+///
+/// An `UpstreamPending` pass cannot progress until upstream signals this
+/// waiter, so it parks at the idle cadence. At the active cadence the engine
+/// owes the poller a stop at every deadline, so a long virtual wait costs one
+/// quiescence round per poll.
+fn stall_park_timeout(budgets: &DispatcherConfig, report: &PassReport) -> Duration {
+    if report.outcome == PassOutcome::UpstreamPending {
+        budgets.idle_timeout
+    } else {
+        budgets.wait_timeout
     }
 }
 

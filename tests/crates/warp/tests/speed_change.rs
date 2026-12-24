@@ -1,6 +1,3 @@
-//! A deck that changes speed mid-play, key-locked or varispeed. Every beat
-//! sounds once at the new step. The ring stays fed, and source opens once.
-
 use std::num::NonZeroU32;
 
 use kithara::{
@@ -27,16 +24,10 @@ use num_traits::ToPrimitive;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 const BLOCK_FRAMES: usize = 512;
-/// Blocks before the capture counts underruns: the ring fills after the start.
 const WARMUP_BLOCKS: usize = 48;
-/// The deck's first speed: the renderer passes the source through at unity.
 const START_SPEED: f32 = 1.0;
-/// Each change: the block it is sent before and the speed it sets. The first
-/// leaves unity, the second changes a speed already off it.
 const CHANGES: [(usize, f32); 2] = [(188, 1.07), (469, 0.94)];
 const BEATS_PER_BAR: usize = 4;
-/// Output frames a change can take to reach the device: the ring the worker
-/// renders ahead plus one block.
 const CHANGE_REACH_FRAMES: usize = 48_000;
 
 pub(super) struct Onset {
@@ -47,12 +38,10 @@ pub(super) struct Onset {
 struct Take {
     master: Vec<f32>,
     underruns: u64,
-    /// Sources the deck opened from the load to its last block.
     opened: usize,
 }
 
 fn session() -> HostConfig<TestPools> {
-    /// Device level of the Host metronome over the deck, undamped.
     const METRONOME_LEVEL: f32 = 0.5;
     const NO_DUCK: f32 = 0.0;
 
@@ -139,7 +128,6 @@ pub(super) async fn playing_deck(
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Take {
-    /// Blocks the deck plays.
     const TOTAL_BLOCKS: usize = 844;
 
     let trace = usdt_trace::scope();
@@ -219,14 +207,9 @@ async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Ta
 }
 
 pub(super) fn onsets(master: &[f32]) -> Vec<Onset> {
-    /// A beat the pulse's onset crosses: a fifth of the quieter beat's peak.
     const ONSET_LEVEL: f32 = 0.06;
-    /// Frames after an onset no other onset starts: well past a 40 ms pulse and
-    /// well short of the shortest beat.
     const REFRACTORY_FRAMES: usize = 12_000;
-    /// Frames of a pulse its level is read over: its 40 ms.
     const PULSE_FRAMES: usize = 1_920;
-    /// A downbeat pulse sounds 1.4 times louder than a beat.
     const DOWNBEAT_RATIO: f32 = 1.2;
     /// Onsets on each side a pulse is weighed against: any five consecutive
     /// onsets hold at most two downbeats, so their median is a beat.
@@ -269,14 +252,11 @@ pub(super) fn onsets(master: &[f32]) -> Vec<Onset> {
 }
 
 fn step(speed: f32) -> f64 {
-    /// Source frames between two beats of the 120 BPM pulse track.
     const BEAT_FRAMES: f64 = 24_000.0;
 
     BEAT_FRAMES / f64::from(speed)
 }
 
-/// The speed in force at output `frame`, unless a change can still be on its
-/// way to the device there.
 fn settled_speed(frame: usize) -> Option<f32> {
     let mut speed = START_SPEED;
     for (block, next) in CHANGES {
@@ -290,11 +270,7 @@ fn settled_speed(frame: usize) -> Option<f32> {
     Some(speed)
 }
 
-/// Ways onsets break the beat: settled intervals off their speed's step,
-/// cross-change intervals outside the joined steps, or downbeats off bar.
 fn beat_failures(onsets: &[Onset]) -> Vec<String> {
-    /// Slack on an onset interval: the engine places a smeared attack within a
-    /// few milliseconds.
     const INTERVAL_TOLERANCE: f64 = 480.0;
 
     let mut failures = Vec::new();

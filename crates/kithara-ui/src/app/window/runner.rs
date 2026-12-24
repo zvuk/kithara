@@ -46,8 +46,7 @@ use crate::{
 /// window closes.
 ///
 /// # Errors
-/// Returns [`RunError`] when the document does not compile, or when the window
-/// and its GPU surface cannot be brought up.
+/// Returns [`RunError`] if the event loop cannot be built or fails.
 pub fn run<Application>(
     mut app: Application,
     config: Config<'_>,
@@ -75,7 +74,6 @@ where
         .map_err(|error| RunError::Host(error.to_string()))
 }
 
-/// The window and its GPU surface, with the UI mounted in it.
 struct Live<'config, Application> {
     /// Drops before the window whose display handle it borrows.
     clipboard: Option<Clipboard>,
@@ -103,13 +101,6 @@ pub(super) enum SurfaceRecovery {
     Stop,
 }
 
-/// The wall clock the document is advanced against.
-///
-/// A redraw arrives whenever the window is woken - by a hand, by the idle
-/// period, or by the frame before it - so the gap between two of them is not a
-/// constant. Told a fixed step instead, a document's own time would run at
-/// whatever rate the window happened to be woken at, which is to say at the
-/// rate a hand was moving over it.
 pub(super) struct FrameClock {
     last: WallInstant,
 }
@@ -119,7 +110,6 @@ impl FrameClock {
         Self { last: now }
     }
 
-    /// How long it has been since the frame before this one.
     pub(super) fn step(&mut self, now: WallInstant) -> Duration {
         let elapsed = now.saturating_duration_since(self.last);
         self.last = now;
@@ -167,8 +157,6 @@ pub(super) struct Clicks {
 }
 
 impl Clicks {
-    /// How long after a press a second one still counts as the same
-    /// multi-click, and how far the pointer may drift between them.
     const SLOP: f64 = 5.0;
     const WINDOW: Duration = Duration::from_millis(500);
 
@@ -327,8 +315,6 @@ fn alpha_mode(context: &RenderContext, surface: &RenderSurface<'_>) -> Option<Co
     .find(|mode| modes.contains(mode))
 }
 
-/// Carries out what the document asked its window to do. With the system frame
-/// off, this is the only way the window can be moved, resized, or closed at all.
 const fn resize_direction(edge: WindowEdge) -> ResizeDirection {
     match edge {
         WindowEdge::North => ResizeDirection::North,
@@ -497,8 +483,6 @@ where
         self.request_redraw();
     }
 
-    /// Carries out what the document asked its window to do: the cursor to
-    /// show, then any window command. Says whether it asked to be closed.
     fn obey(&mut self, _event_loop: &ActiveEventLoop) -> bool {
         if let Some(cursor) = self.ui.take_cursor() {
             self.window.set_cursor(cursor);
@@ -683,7 +667,6 @@ where
         self.request_redraw();
     }
 
-    /// One wheel notch, in whichever units the platform reports it.
     fn wheel(&mut self, delta: MouseScrollDelta) {
         self.ui.input(Input::Wheel(match delta {
             MouseScrollDelta::LineDelta(x, y) => Scroll::Lines { x, y },
@@ -717,8 +700,6 @@ fn portable_key(key: &WinitKey, physical: PhysicalKey) -> Key<'_> {
     }
 }
 
-/// The Latin letter printed on a physical key, which names it for shortcuts
-/// whatever the active layout types.
 fn letter(physical: PhysicalKey) -> Option<char> {
     const LETTERS: [(KeyCode, char); 26] = crate::interact::letters!(KeyCode);
     let PhysicalKey::Code(code) = physical else {

@@ -21,11 +21,7 @@ use kithara_integration_tests::{
 };
 use kithara_test_utils::{TestTempDir, temp_dir};
 
-/// Wide enough that the first segments are wanted immediately, so the outage is
-/// observed on the very first fetches rather than after a cached prefix.
 const LOOK_AHEAD_BYTES: u64 = 1024 * 1024;
-/// Any audible progress proves the track started; the point is that it started
-/// at all, not how far it ran.
 const MIN_FIRST_SOUND_SECS: f64 = 1.0;
 
 struct NetworkRestore<'a>(&'a PrivateTestServer);
@@ -140,9 +136,6 @@ async fn first_sound_arrives_after_an_outage_before_playback(
 
     server.set_network_mode(NetworkMode::Online);
 
-    // What the recovery did with the track, kept for the failure message: a load
-    // that never succeeded and a load that succeeded into silence are different
-    // defects, and the position alone cannot tell them apart.
     let history = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let recorder = {
         let history = Arc::clone(&history);

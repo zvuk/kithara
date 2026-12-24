@@ -24,17 +24,11 @@ use crate::{
 pub(crate) struct RenderPass {
     trim_value: f32,
     mix: DeckMixSettings,
-    /// The deck's trim, ramped to each new target from the frame it is set on.
     trim: SmoothedParam,
     control_buffers: [SampleBuffer; DeckParameter::CHANNELS],
-    /// The deck's equaliser, after its trim.
     eq: StereoEq,
-    /// The deck's FX units, after its equaliser; built from the deck's
-    /// effects once the stream is prepared.
     pub(super) units: Box<[FxUnit]>,
-    /// The deck filter, after the FX units; transparent at its center.
     filter: FilterEffect,
-    /// The gated input and the wet signal of the unit running now.
     pub(super) fx: FxBuffers,
     /// The units that wrote their send pair in this block, one bit each.
     pub(super) sent: u64,
@@ -42,7 +36,6 @@ pub(crate) struct RenderPass {
     output: SmoothedParam,
     output_current: f32,
     output_owners: [Option<Seq>; DeckParameter::CHANNELS],
-    /// Set until the first range renders, which moves every ramp to its target at once.
     priming: bool,
 }
 
@@ -101,8 +94,6 @@ impl RenderPass {
         })
     }
 
-    /// Move programs and the knob glide across frames that sounded nothing.
-    /// The filter holds no history then, so a program's last position is taken at once.
     pub(in crate::rt) fn advance(
         &mut self,
         frames: usize,
@@ -164,7 +155,6 @@ impl RenderPass {
         ]
     }
 
-    /// Whether the filter or an effect, open or closed, still holds a tail.
     pub(in crate::rt) fn has_tail(&self) -> bool {
         !self.filter.tail_exhausted() || self.units.iter().any(FxUnit::has_tail)
     }
@@ -176,7 +166,6 @@ impl RenderPass {
         self.output_current = self.output.target_value();
     }
 
-    /// Program entry snaps the remainder to manual targets; release folds held factors.
     fn prepare_output(&mut self, programs: Option<&DeckPrograms>) {
         let mut owners = [None; DeckParameter::CHANNELS];
         for (index, parameter) in [
@@ -221,7 +210,6 @@ impl RenderPass {
         self.output_current = current[0];
     }
 
-    /// Pass a stereo chunk through the chain under its prepared controls.
     pub(in crate::rt) fn run(
         &mut self,
         left: &mut [f32],
@@ -315,7 +303,6 @@ impl RenderPass {
             .set_value(output_target(self.mix, self.output_owners));
     }
 
-    /// Whether this is the first range the deck renders; every ramp moves to its target.
     pub(crate) fn take_priming(&mut self) -> bool {
         let priming = std::mem::take(&mut self.priming);
         if priming {
@@ -324,8 +311,6 @@ impl RenderPass {
         priming
     }
 
-    /// Retune the deck's chain, with every effect its units hold, to
-    /// `sample_rate`. A ramp in flight goes on toward its target at the new rate.
     pub(crate) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
         retune(&mut self.trim, sample_rate);
         retune(&mut self.output, sample_rate);
@@ -344,7 +329,6 @@ impl RenderPass {
             pub(crate) fn eq_killed(&self, band: usize) -> Option<bool>;
             #[call(band_count)]
             pub(crate) fn eq_bands(&self) -> usize;
-            /// Ramp `band` of the deck's equaliser to `gain` from the next frame rendered.
             #[call(set_gain)]
             pub(crate) fn set_eq_gain(&mut self, band: usize, gain: GainDb);
             #[call(set_kill)]
@@ -353,15 +337,12 @@ impl RenderPass {
             pub(crate) fn reset_eq(&mut self);
             #[call(accepts_gain_program)]
             pub(crate) fn accepts_eq_program(&self, band: usize) -> bool;
-            /// Cross the deck's equaliser over to `layout`, answering the layout it displaced.
             #[call(take_layout)]
             pub(crate) fn take_eq_layout(&mut self, layout: Box<EqLayout>) -> Option<Box<EqLayout>>;
         }
         to self.filter {
-            /// Glide the deck filter knob to `knob` from the position it runs at.
             #[call(configure)]
             pub(crate) fn set_filter_knob(&mut self, knob: FilterKnob);
-            /// The knob position the deck filter runs at.
             #[call(knob)]
             pub(crate) fn filter_knob(&self) -> f64;
         }
@@ -524,7 +505,6 @@ mod tests {
         }
     }
 
-    /// A constant wet signal recording each prepared sample rate.
     struct Tuned(Arc<Mutex<Vec<u32>>>, f32);
 
     impl DeckEffect for Tuned {
@@ -549,7 +529,6 @@ mod tests {
         }
     }
 
-    /// A constant wet signal recording the first sample each block sends it.
     struct Heard(Arc<Mutex<Vec<f32>>>, f32);
 
     impl DeckEffect for Heard {
@@ -575,7 +554,6 @@ mod tests {
         fn update_sample_rate(&mut self, _: NonZeroU32) {}
     }
 
-    /// A deck chain at `trim`, with no equaliser band, effect or filter move.
     fn chain(trim: Trim) -> RenderPass {
         let rate = NonZeroU32::new(48_000).expect("rate");
         let mix = DeckMixSettings::builder().trim(trim).build();
@@ -836,8 +814,6 @@ mod tests {
         assert_ne!(actual_left, [0.25, -0.5, 0.75, -1.0]);
     }
 
-    /// A ramp caught by a sample-rate change continues at the new rate.
-    /// One ramp later, the deck sounds settled and its unit stops ringing.
     #[kithara::test]
     fn a_ramp_caught_by_a_sample_rate_change_settles_on_its_target() {
         const BLOCK: usize = 512;
@@ -862,8 +838,6 @@ mod tests {
                 .expect("manual gain rows");
             [left, right]
         };
-        // With the coefficient of the old rate, ramps up after a fall in rate
-        // converge short of their targets, and ramps down after a rise past them.
         for (from, to, [level_from, level_to], [mix_from, mix_to]) in [
             (48_000, 44_100, [0.5, 1.0], [0.0, 0.5]),
             (44_100, 48_000, [1.0, 0.5], [1.0, 0.5]),

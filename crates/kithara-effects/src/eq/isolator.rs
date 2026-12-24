@@ -45,9 +45,7 @@ pub struct IsolatorEq<const CHANNELS: usize = 1> {
 
 impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
     /// Build an isolator over `bands`.
-    ///
     /// # Errors
-    ///
     /// Returns [`EqError`] when the crossover design is invalid or the region
     /// cannot hand out the filter states and gain bank this isolator runs on.
     pub fn new<S>(
@@ -168,7 +166,6 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
             && self.bypass.first_gain_target() >= 0.99999
     }
 
-    /// Runs the common prefix of the channel planes, at most one EQ block, and returns it.
     pub(super) fn process_block(&mut self, input: [&[f32]; CHANNELS]) -> [&mut [f32]; CHANNELS] {
         let frames = input
             .iter()
@@ -289,7 +286,6 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
     }
 
     /// Retunes the crossover and smoothers, clearing filter history.
-    ///
     /// # Panics
     /// Panics if the before validated crossover cannot be retuned.
     pub fn update_sample_rate(&mut self, sample_rate: u32) {
@@ -329,7 +325,6 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
     }
 }
 
-/// One pooled EQ plane per channel with `len` samples.
 fn channel_planes<S, const CHANNELS: usize>(
     config: &EqConfig<S>,
     len: usize,
@@ -513,9 +508,6 @@ mod tests {
         assert_eq!(denormals, 0, "impulse tail leaked {denormals} denormals");
     }
 
-    /// Gain moves from unity ramp at sample rate. Output steps never exceed
-    /// tone slope plus the smoother's per-sample share. That share is the
-    /// smoothing filter's first step over the whole gain range.
     #[kithara::test]
     fn a_gain_move_from_unity_never_steps() {
         const SAMPLE_RATE: u32 = 48_000;

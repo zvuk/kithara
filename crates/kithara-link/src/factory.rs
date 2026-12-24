@@ -17,7 +17,6 @@ pub struct LinkedFactory<F> {
 }
 
 impl<F> LinkedFactory<F> {
-    /// Decorates a track factory with synchronization initially off.
     #[must_use]
     pub fn new(config: LinkedConfig<F>) -> Self {
         let LinkedConfig {
@@ -33,12 +32,10 @@ impl<F> LinkedFactory<F> {
         }
     }
 
-    /// Sets the planned trajectory inherited by subsequent tracks.
     pub fn set_trajectory(&mut self, trajectory: &TempoTrajectory) {
         self.host = trajectory.clone();
     }
 
-    /// Whether subsequent tracks inherit synchronization.
     #[must_use]
     pub fn synced(&self) -> bool {
         self.synced

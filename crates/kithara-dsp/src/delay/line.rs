@@ -34,7 +34,6 @@ impl std::fmt::Debug for DelayLine {
     }
 }
 
-/// A read position validated against one line's capacity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tap {
     whole: usize,
@@ -52,7 +51,6 @@ impl Tap {
         }
     }
 
-    /// Whole frames of the delay; also the longest span it reads.
     #[must_use]
     pub const fn whole(self) -> usize {
         self.whole
@@ -82,8 +80,6 @@ impl DelayLine {
         })
     }
 
-    /// Slot of the frame written `delay` frames before the next write, for
-    /// `delay` in `1..=capacity + 1`.
     fn behind(&self, delay: usize) -> usize {
         let capacity = self.capacity.get();
         wrap(
@@ -94,7 +90,6 @@ impl DelayLine {
         )
     }
 
-    /// Longest readable delay in frames.
     #[must_use]
     pub const fn capacity(&self) -> NonZeroUsize {
         self.capacity
@@ -168,7 +163,6 @@ impl DelayLine {
         Ok(())
     }
 
-    /// Returns every frame to silence without allocating.
     pub fn reset(&mut self) {
         self.samples.fill(0.0);
         self.cursor = 0;

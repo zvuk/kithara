@@ -190,10 +190,8 @@ impl AsRef<Self> for TrackSnapshot {
     }
 }
 
-/// Where the track's media lies on its source's raw clock.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Extent {
-    /// End of the track on the media clock.
     pub(super) duration: Option<Duration>,
     /// Raw source time of content zero.
     pub(super) media_origin: Option<Duration>,
@@ -323,7 +321,6 @@ pub(super) struct Loading {
 pub(super) struct LaneOperation {
     pub(super) seq: Seq,
     pub(super) basis: Vec<(LaneTarget, Option<Seq>)>,
-    /// Position inside the native batch.
     pub(super) ordinal: usize,
     pub(super) when: When<LaneFrame>,
     pub(super) segment: SegmentId,

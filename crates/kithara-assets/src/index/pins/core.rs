@@ -25,10 +25,6 @@ pub enum PinDurability {
     Local,
 }
 
-/// Per-root pin refcounts, split by what each pin has to outlive.
-///
-/// Fields are open to `disk`, which picks the persisted subset by `durable`
-/// and seeds hydrated roots.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PinCounts {
     pub(super) durable: u32,
@@ -40,7 +36,6 @@ impl PinCounts {
         self.durable > 0 || self.local > 0
     }
 
-    /// Add one pin; `true` when the durable count went 0->1.
     const fn pin(&mut self, durability: PinDurability) -> bool {
         match durability {
             PinDurability::Durable => {
@@ -54,7 +49,6 @@ impl PinCounts {
         }
     }
 
-    /// Drop one pin; `true` when the durable count went 1->0.
     const fn unpin(&mut self, durability: PinDurability) -> bool {
         match durability {
             PinDurability::Durable => {
@@ -79,7 +73,6 @@ pub struct PinsIndex {
     pub(super) inner: Arc<IndexCell<DashMap<String, PinCounts>>>,
 }
 
-/// Only durable pins reach disk, and as bare set membership.
 impl IndexState for DashMap<String, PinCounts> {
     const NAME: &'static str = "pins";
 }
@@ -131,16 +124,10 @@ impl PinsIndex {
         Ok(newly_pinned)
     }
 
-    /// Bind this index to a [`FlushHub`] for coordinated flushing.
-    /// Called once per index instance; subsequent calls are no-ops.
     pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {
         self.inner.attach_to(hub);
     }
 
-    /// Construct an ephemeral index (mem backend mode).
-    ///
-    /// State lives only as long as this `Arc` is reachable; nothing
-    /// is written to disk.
     pub(crate) fn ephemeral() -> Self {
         Self {
             inner: Arc::new(IndexCell::new(DashMap::new())),
@@ -454,8 +441,6 @@ mod tests {
         assert!(!idx.inner.state.contains_key("from_first"));
     }
 
-    /// Current membership of `pins.bin`, read straight off disk. The stress
-    /// loop runs this thousands of times without opening a second index.
     fn on_disk_contains(path: &std::path::Path, root: &str) -> bool {
         let Ok(bytes) = fs::read(path) else {
             return false;

@@ -5,7 +5,8 @@ use kithara_dsp::filter::FilterError;
 
 use crate::{
     DeckEffect, FxParamDescriptor, chorus::ChorusError, glue_compressor::GlueCompressorError,
-    phaser::PhaserError, reverb::ReverbError, saturator::SaturatorError, sub_mono::SubMonoError,
+    phaser::PhaserError, reverb::ReverbError, saturator::SaturatorError,
+    spectral::SpectralDelayError, sub_mono::SubMonoError,
 };
 
 /// One declared parameter of a rack slot: its immutable domain and initial value.
@@ -13,10 +14,8 @@ use crate::{
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct FxSlotParam {
-    /// The parameter's immutable native domain.
     #[field(get)]
     descriptor: FxParamDescriptor,
-    /// The parameter's starting value from the slot definition.
     #[field(get, copy)]
     initial: f64,
 }
@@ -93,6 +92,17 @@ pub enum FxPrepareError {
     GlueCompressor(#[from] GlueCompressorError),
     #[error(transparent)]
     Filter(#[from] FilterError),
+    #[error(transparent)]
+    SpectralDelay(SpectralDelayError),
+}
+
+impl From<SpectralDelayError> for FxPrepareError {
+    fn from(error: SpectralDelayError) -> Self {
+        match error {
+            SpectralDelayError::Pool(pool) => Self::Pool(pool),
+            other => Self::SpectralDelay(other),
+        }
+    }
 }
 
 impl From<ReverbError> for FxPrepareError {

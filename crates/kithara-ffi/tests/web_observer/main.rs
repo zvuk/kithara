@@ -22,22 +22,41 @@ use kithara_test_utils::{test::OutputStartupProbe, wait_until};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
 
+#[path = "../../src/web/decode/mod.rs"]
 mod decode;
+#[path = "../../src/web/decode_item/mod.rs"]
 mod decode_item;
+#[path = "../../src/web/observer/decode_item_values.rs"]
 mod decode_item_values;
+#[path = "../../src/web/observer/encode.rs"]
 mod encode;
+#[path = "../../src/web/observer/encode_item.rs"]
 mod encode_item;
+#[path = "../../src/web/observer/enums.rs"]
 mod enums;
+#[path = "../../src/web/observer/marshal.rs"]
 mod marshal;
+
+mod assertions;
+mod item_assertions;
+mod item_cases;
+mod player_assertions;
+mod player_cases;
 
 mod types {
     pub(crate) use kithara_ffi::types::*;
 }
 
 use types::{
-    FfiDecodeErrorKind, FfiError, FfiItemConfig, FfiItemEvent, FfiKeySource, FfiPlayerEvent,
-    FfiSourceFailure, FfiSourceFailureKind, FfiStretchBackendKind, FfiTrackFailureKind,
-    FfiTrackMetadata, FfiTrackStatus,
+    FfiActionAtItemEnd, FfiAdvanceReason, FfiAudioCodecKind, FfiCancelReason, FfiContainerKind,
+    FfiCrossfadeCurve, FfiCrossfadeLength, FfiCrossfadeSettings, FfiDecodeErrorClass,
+    FfiDecodeErrorKind, FfiDecoderBackend, FfiDecoderChangeCause, FfiError, FfiEvictReason,
+    FfiFrameDomain, FfiItemConfig, FfiItemEvent, FfiItemStatus, FfiKeyFailureStage, FfiKeySource,
+    FfiPlaybackOrder, FfiPlaybackResamplerKind, FfiPlayerEvent, FfiPlayerStatus, FfiRepeatMode,
+    FfiResamplerKind, FfiRouteChangeReason, FfiSourceFailure, FfiSourceFailureKind,
+    FfiStretchBackendKind, FfiSyncSnapshot, FfiSyncStatus, FfiTimeControlStatus, FfiTimeRange,
+    FfiTotalBytesSource, FfiTrackFailureKind, FfiTrackMetadata, FfiTrackStatus, FfiTrackSync,
+    FfiVariant,
 };
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -380,8 +399,8 @@ async fn surface_settings_follow_owner_publication_and_report_refusal() {
     assert_eq!(player.snapshot().duration, None);
 }
 
-/// Requires the browser main thread and real clock (`flash=off`): `QueueBridge`,
-/// DOM click dispatch, and live `WebAudio` cannot run in a dedicated worker.
+/// This test needs the browser main thread and a real clock (`flash=off`).
+/// `QueueBridge`, DOM click dispatch, and live `WebAudio` cannot run in a dedicated worker.
 #[wasm_bindgen_test]
 async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
     assert!(thread::is_main_thread());
@@ -621,12 +640,12 @@ fn stretch_backend_event_preserves_kind_and_backend() {
         }) if (beats_per_minute - 128.5).abs() < f64::EPSILON
     ));
 
-    let sync_state = types::FfiSyncSnapshot {
+    let sync_state = FfiSyncSnapshot {
         requested: true,
         key_lock: Some(true),
-        tracks: vec![types::FfiTrackSync {
+        tracks: vec![FfiTrackSync {
             item: TrackId(MAX_SAFE_INTEGER),
-            status: types::FfiSyncStatus::WaitingForGrid,
+            status: FfiSyncStatus::WaitingForGrid,
             reason: Some("loading".to_owned()),
         }],
     };
@@ -794,11 +813,36 @@ fn track_failure_preserves_kind_offset_and_epoch() {
     }
 }
 
+#[wasm_bindgen_test]
+fn every_player_event_round_trips() {
+    let mut cases = player_cases::player_transport_event_cases();
+    cases.extend(player_cases::player_queue_event_cases());
+    cases.extend(player_cases::player_session_event_cases());
+    for (event, required) in cases {
+        assertions::player_round_trip(&event, required);
+    }
+}
+
+#[wasm_bindgen_test]
+fn every_item_event_round_trips() {
+    let mut cases = item_cases::item_timeline_event_cases();
+    cases.extend(item_cases::item_decoder_event_cases());
+    cases.extend(item_cases::item_health_download_event_cases());
+    cases.extend(item_cases::item_file_drm_event_cases());
+    for (event, required) in cases {
+        assertions::item_round_trip(&event, required);
+    }
+}
+
 fn source_failure(kind: FfiSourceFailureKind, detail: &str) -> FfiSourceFailure {
     FfiSourceFailure {
         kind,
         detail: detail.to_owned(),
     }
+}
+
+fn distinct_failure() -> FfiSourceFailure {
+    source_failure(FfiSourceFailureKind::Forbidden, "blocked")
 }
 
 /// Failure events encode `failure` as `{ kind, detail }` and
@@ -852,7 +896,7 @@ fn assert_source_failure_round_trip(failure: &FfiSourceFailure) {
     ));
 }
 
-/// The failure a decoded player failure event carries.
+/// Returns the failure from a decoded player failure event.
 fn decoded_failure(encoded: &JsValue) -> Option<FfiSourceFailure> {
     match decode::decode(encoded) {
         Some(FfiPlayerEvent::ItemDidFail { failure, .. })

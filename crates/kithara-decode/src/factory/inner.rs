@@ -82,7 +82,6 @@ pub enum DecoderBackend {
 pub struct DecoderFactory;
 
 impl DecoderFactory {
-    /// Create a decoder with the single selected backend.
     pub(crate) fn create<R, B, S>(
         source: R,
         hint: &ProbeHint,

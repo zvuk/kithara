@@ -1,35 +1,26 @@
 use bon::Builder;
 
-/// Container format type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerFormat {
     /// Standard MP4 (ISO/IEC 14496-12)
     Mp4,
     /// Fragmented MP4 (fMP4) - common for HLS
     Fmp4,
-    /// MPEG Transport Stream
     MpegTs,
-    /// MPEG Audio (MP3 without container)
     MpegAudio,
-    /// AAC ADTS (raw AAC with ADTS framing)
     Adts,
-    /// FLAC (native FLAC stream)
     Flac,
-    /// RIFF WAVE
     Wav,
     /// Audio Interchange File Format, including AIFF-C.
     Aiff,
     /// Monkey's Audio stream.
     Ape,
-    /// Ogg container
     Ogg,
-    /// CAF (Core Audio Format)
     Caf,
     /// Matroska/WebM
     Mkv,
 }
 
-/// Audio codec type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioCodec {
     /// AAC Low Complexity (mp4a.40.2)
@@ -40,17 +31,11 @@ pub enum AudioCodec {
     AacHeV2,
     /// MP3 (mp4a.40.34 or audio/mpeg)
     Mp3,
-    /// FLAC
     Flac,
-    /// Vorbis
     Vorbis,
-    /// Opus
     Opus,
-    /// ALAC (Apple Lossless)
     Alac,
-    /// PCM
     Pcm,
-    /// ADPCM
     Adpcm,
     /// Monkey's Audio lossless codec.
     Ape,
@@ -112,13 +97,10 @@ impl ContainerFormat {
 #[builder(const)]
 #[non_exhaustive]
 pub struct MediaInfo {
-    /// Number of audio channels
     pub channels: Option<u16>,
-    /// Audio codec
     pub codec: Option<AudioCodec>,
     /// Container format (for example fMP4 or MPEG-TS).
     pub container: Option<ContainerFormat>,
-    /// Sample rate in Hz
     pub sample_rate: Option<u32>,
     /// Variant index (for ABR streams).
     /// Different variants have different init segments (ftyp/moov),
@@ -129,8 +111,6 @@ pub struct MediaInfo {
 impl TryFrom<&[u8]> for MediaInfo {
     type Error = CodecMagicError;
 
-    /// Identify only facts carried by an encoded-media prefix.
-    /// Container signatures do not identify the codec inside MP4, Ogg or CAF.
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
         let container = match bytes {
             [b'O', b'g', b'g', b'S', ..] => Some(ContainerFormat::Ogg),
@@ -367,10 +347,7 @@ pub enum CodecMagicError {
     /// Buffer is shorter than 4 bytes - not enough to hold any of the
     /// known magic sequences.
     #[error("magic prefix needs at least 4 bytes, got {got}")]
-    TooShort {
-        /// Length of the supplied buffer in bytes.
-        got: usize,
-    },
+    TooShort { got: usize },
     /// The first bytes did not match any codec we can identify by magic.
     /// Callers must surface this as a probe failure rather than
     /// guessing.

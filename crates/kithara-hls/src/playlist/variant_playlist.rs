@@ -44,9 +44,6 @@ where
         })
     }
 
-    /// Fetch + parse this variant's media playlist (deduped + disk-cached through
-    /// the `PlaylistCache`).
-    ///
     /// # Errors
     /// Returns an error when fetching or parsing fails.
     pub(crate) async fn load(&self) -> HlsResult<MediaPlaylist> {

@@ -17,14 +17,12 @@ use crate::{
     backend::traits::{AvailabilityObserver, Driver, DriverIo, DriverState},
 };
 
-/// Common state tracked by `Resource<D>`.
 pub(super) struct CommonState {
     pub(super) failed: Option<String>,
     pub(super) final_len: Option<u64>,
     pub(super) committed: bool,
 }
 
-/// Shared inner storage.
 pub(super) struct Inner<D: DriverIo> {
     pub(super) available: ArcSwap<RangeSet<u64>>,
     /// Lock-free lifecycle flag: `true` while committed, `false` after `reactivate`.
@@ -72,14 +70,7 @@ impl<D: DriverIo> Inner<D> {
     }
 }
 
-/// Generic storage resource state machine, parameterized by backend driver.
-///
-/// Owns the common state machine (range tracking, committed/failed flags,
-/// condvar wait coordination, cancellation) and delegates backend-specific
-/// I/O to `D`. This is the shared backing for the typed handles
-/// [`Resource<Active, D>`](crate::Resource), [`Resource<Committed, D>`] and
-/// [`ReadHandle<D>`](crate::ReadHandle); it is crate-internal and never exposed
-/// directly.
+/// Shared backing state machine for `Resource` and its `ResourceReader` handle.
 #[derive_where::derive_where(Clone; D: DriverIo)]
 pub(crate) struct ResourceCore<D: DriverIo> {
     pub(super) inner: Arc<Inner<D>>,
@@ -169,7 +160,6 @@ impl<D: DriverIo>
 }
 
 impl<D: DriverIo> ResourceCore<D> {
-    /// Check if the resource is cancelled or failed, returning error if so.
     pub(super) fn check_health(&self) -> StorageResult<()> {
         if self.inner.cancel.is_cancelled() {
             return Err(StorageError::Cancelled);

@@ -25,7 +25,6 @@ pub struct AudioPlayer {
     pub(crate) inner: Inner,
 }
 
-/// Methods exported across the FFI boundary.
 #[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), uniffi::export)]
 impl AudioPlayer {
     pub fn action_at_item_end(&self) -> FfiActionAtItemEnd {
@@ -145,7 +144,6 @@ impl AudioPlayer {
     }
 
     /// Remove an item from the queue.
-    ///
     /// # Errors
     ///
     /// Returns [`FfiError::InvalidArgument`] if the item is not in the
@@ -158,7 +156,6 @@ impl AudioPlayer {
         self.inner.remove_all_items();
     }
 
-    /// Current queue repeat mode.
     #[must_use]
     pub fn repeat_mode(&self) -> FfiRepeatMode {
         self.inner.repeat_mode()
@@ -292,7 +289,6 @@ impl AudioPlayer {
         self.inner.setup_network(auth_token);
     }
 
-    /// Return a snapshot of the player's current state.
     #[must_use]
     pub fn snapshot(&self) -> FfiPlayerSnapshot {
         self.inner.snapshot()
@@ -330,7 +326,6 @@ mod native {
     use super::AudioPlayer;
     use crate::{Inner, config::FfiPlayerConfig, meter::FfiOutputMeter, types::FfiError};
 
-    /// Methods exported across the FFI boundary on the native targets.
     #[cfg_attr(feature = "uniffi", uniffi::export)]
     impl AudioPlayer {
         #[cfg_attr(feature = "uniffi", uniffi::constructor)]
@@ -373,9 +368,6 @@ mod tests {
         }
     }
 
-    /// Blocks on the fact rather than on a deadline: the observer runs on the
-    /// event-bridge thread, so a local timeout would race it. A mode change
-    /// that never arrives is a hang, and the harness bounds hangs.
     #[kithara::allow_block]
     fn received_repeat_mode(receiver: &Receiver<FfiPlayerEvent>, expected: FfiRepeatMode) -> bool {
         while let Ok(event) = receiver.recv() {

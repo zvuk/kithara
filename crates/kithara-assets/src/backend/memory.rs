@@ -55,7 +55,6 @@ pub struct MemAssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Weak cache of active resources to make sure sharing.
     #[debug("{:?}", self.active_resources.len())]
     active_resources: Arc<DashMap<MemCacheKey, Weak<StorageResource>>>,
     /// Single canonical removal channel. Synchronises in-memory
@@ -111,9 +110,6 @@ impl AssetDeleter for MemAssetDeleter {
     }
 }
 
-/// Setup for [`MemAssetStore::with_availability_and_deleter`]: the `cancel`
-/// token, optional `mem_resource_capacity`, the shared `availability` index,
-/// the `active_resources` map, and the canonical `deleter`.
 pub(crate) struct MemStoreSetup<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -129,8 +125,6 @@ impl<S> MemAssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Create a new in-memory asset store with its own unshared
-    /// [`AvailabilityIndex`].
     #[must_use]
     pub fn new(
         cancel: CancelToken,
@@ -149,8 +143,6 @@ where
         ScopedAvailabilityObserver::new(key.clone(), self.availability.clone())
     }
 
-    /// Like [`MemAssetStore::new`] but shares the given aggregate
-    /// availability handle.
     pub(crate) fn with_availability(
         cancel: CancelToken,
         mem_resource_capacity: Option<usize>,
@@ -182,9 +174,6 @@ where
         })
     }
 
-    /// Like [`Self::with_availability`] but accepts a pre-built
-    /// [`AssetDeleter`] so the production builder can share the same
-    /// deleter instance with the LRU evictor (`EvictAssets`).
     pub(crate) fn with_availability_and_deleter(setup: MemStoreSetup<S>) -> Self {
         let MemStoreSetup {
             active_resources,

@@ -79,7 +79,6 @@ mod tests {
         let probe = OutputStartupProbe::new()?;
         assert_ne!(property(&global, "AudioContext")?, audio);
         assert_ne!(property(&locks, "request")?, request);
-        // Restoration is required even when the bounded query cannot complete.
         drop(probe.snapshot().await);
         assert_eq!(property(&global, "AudioContext")?, audio);
         assert_eq!(property(&global, "AudioWorkletNode")?, node);

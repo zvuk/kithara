@@ -664,9 +664,6 @@ async fn an_unsupported_codec_fails_before_select(#[by_ref] worker_owner: &Worke
     dir.finish().await;
 }
 
-/// A refused background open settles the track and its failure event with the
-/// kind its typed cause classifies as. Authorization failures end the load
-/// there: they are never causes a later ask can answer.
 #[kithara::test(tokio)]
 #[case::unsupported_codec(
     LoadRefusal::Open(DecodeError::UnsupportedCodec { codec: AudioCodec::AacLc }),
@@ -709,7 +706,6 @@ async fn a_refused_background_open_settles_the_typed_failure_kind(
     dir.finish().await;
 }
 
-/// An open the server refused with `status`, wrapped the way a reader reports it.
 fn http(status: u16, retry_after_secs: Option<u64>) -> LoadRefusal {
     LoadRefusal::Open(DecodeError::Io {
         source: IoError::other(NetError::Status {
@@ -721,9 +717,6 @@ fn http(status: u16, retry_after_secs: Option<u64>) -> LoadRefusal {
     })
 }
 
-/// A rate-limited selected track settles with its hint instead of retrying.
-/// A 429 is an answer, not an outage.
-/// Reopening against `Retry-After` hammers the server without end.
 #[kithara::test(tokio)]
 async fn a_rate_limited_selected_open_settles_with_the_hint(#[by_ref] worker_owner: &WorkerOwner) {
     let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
@@ -751,7 +744,6 @@ async fn a_rate_limited_selected_open_settles_with_the_hint(#[by_ref] worker_own
     dir.finish().await;
 }
 
-/// An open whose key request the license server refused.
 fn drm_refusal() -> LoadRefusal {
     LoadRefusal::Open(DecodeError::Io {
         source: IoError::other(StreamSourceError::KeyProcessing(

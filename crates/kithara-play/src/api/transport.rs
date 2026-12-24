@@ -3,28 +3,22 @@ use kithara_sync::{SessionAnchor, SessionBeat};
 pub use kithara_sync::{Tempo, TempoError};
 use kithara_warp::{BeatGridSnapshot, BeatGridStamp};
 
-/// The last session transport position processed by the audio graph.
 #[derive(Clone, Copy, Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(get)]
 #[non_exhaustive]
 pub struct SessionTransportSnapshot {
-    /// Returns the exact session-grid identity and geometry revision.
     #[field(get, copy)]
     session_grid_stamp: BeatGridStamp,
-    /// Session-clock relation used to construct the public session-grid view.
     #[field(skip)]
     anchor: SessionAnchor,
-    /// Returns the processed position on the session beat grid.
     #[field(get, copy)]
     position: SessionBeat,
-    /// Returns the session-grid generation defining the live frame axis.
     #[field(get, copy)]
     session_epoch: SessionEpoch,
     /// Returns the committed tempo target. The session grid reports the
     /// instantaneous tempo while the committed trajectory approaches it.
     #[field(get, copy)]
     tempo: Tempo,
-    /// Returns the monotonic revision of the committed transport configuration.
     #[field(get, copy)]
     revision: TransportRevision,
 }
@@ -49,7 +43,6 @@ impl SessionTransportSnapshot {
         }
     }
 
-    /// Returns the exact session-clock anchor carried by this observation.
     #[doc(hidden)]
     #[must_use]
     pub const fn anchor(self) -> SessionAnchor {

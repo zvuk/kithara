@@ -109,8 +109,6 @@ impl SeqAnchorCell {
         }
     }
 
-    /// Coherent iff `active` still equals the snapshotted `generation` after the read; generations
-    /// are monotonic, so there is no ABA.
     pub(in crate::variant) fn load(&self) -> Option<AnchorEntry> {
         loop {
             let generation = self.slot.active.load(Ordering::Acquire);
@@ -134,7 +132,6 @@ impl SeqAnchorCell {
         }
     }
 
-    /// Rebase under the same writer serialization as SET, preserving concurrent clears.
     fn rebase(&self, entry: AnchorEntry) {
         if self.slot.active.load(Ordering::Acquire) != entry.generation {
             return;
@@ -177,9 +174,7 @@ impl SeqAnchorCell {
 /// Layout publication serializes base writes to [`SeqAnchorCell`].
 /// `exact_anchor` resolves off-RT with a base generation tag, preventing stale attachments.
 pub(in crate::variant) struct AtomicSeekAlias {
-    /// Resolved exact anchor (`u64::MAX` = none).
     exact_anchor: AtomicU64,
-    /// Base generation `exact_anchor` belongs to (0 = none).
     exact_gen: AtomicU64,
     base: SeqAnchorCell,
 }
@@ -226,8 +221,6 @@ impl AtomicSeekAlias {
         true
     }
 
-    /// Accepts `exact_anchor` only when its tag matches the live base generation; a stale
-    /// resolver's mismatching tag is ignored.
     pub(in crate::variant) fn load(&self) -> Option<AliasSnapshot> {
         let base = self.base.load()?;
         let exact_anchor = if self.exact_gen.load(Ordering::Acquire) == base.generation {
@@ -254,9 +247,6 @@ impl AtomicSeekAlias {
         });
     }
 
-    /// Off-RT: attach a resolved exact anchor to the matching base demand. A
-    /// no-op if the base no longer matches; the generation tag makes a stale
-    /// store harmless (the reader rejects a mismatching tag).
     pub(in crate::variant) fn resolve(&self, segment: u32, anchor: u64, exact_anchor: u64) {
         let Some(base) = self.base.load() else {
             return;
@@ -268,8 +258,6 @@ impl AtomicSeekAlias {
         self.exact_gen.store(base.generation, Ordering::Release);
     }
 
-    /// Publish under layout metadata serialization; clears any prior exact
-    /// anchor before the new generation goes live.
     pub(in crate::variant) fn set(&self, anchor: u64, segment: u32) {
         self.exact_gen.store(0, Ordering::Release);
         self.exact_anchor
@@ -286,7 +274,6 @@ pub(in crate::variant) struct AtomicOptU64 {
 }
 
 impl AtomicOptU64 {
-    /// Reserved `None` marker (see the struct doc above).
     const NONE_VALUE: u64 = u64::MAX;
 
     pub(in crate::variant) fn clear_if(&self, expected: u64) -> bool {

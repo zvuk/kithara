@@ -85,14 +85,12 @@ pub fn yield_runnable() {
     std::thread::yield_now();
 }
 
-/// Returns `false` on native targets.
 #[inline]
 #[must_use]
 pub fn is_worker_thread() -> bool {
     false
 }
 
-/// Returns `true` on native targets.
 #[inline]
 #[must_use]
 pub fn is_main_thread() -> bool {
@@ -109,7 +107,6 @@ pub fn assert_not_main_thread(_label: &str) {}
 
 pub type JoinHandle<T> = std::thread::JoinHandle<T>;
 
-/// Get a handle to the current thread.
 #[inline]
 #[must_use]
 pub fn current() -> Thread {
@@ -152,9 +149,7 @@ where
 ///
 /// Sets the OS thread name and tracks the thread in [`active_named_thread_count`].
 /// The counter is decremented automatically when `f` returns.
-///
 /// # Panics
-///
 /// Panics if the OS refuses to create the thread.
 pub fn spawn_named<F, T, N: Into<String>>(name: N, f: F) -> JoinHandle<T>
 where
@@ -222,7 +217,6 @@ pub fn current_thread_id() -> u64 {
     thread_id_hash(current().id())
 }
 
-/// Returns the number of hardware threads available.
 #[inline]
 #[must_use]
 pub fn available_parallelism() -> Option<std::num::NonZeroUsize> {

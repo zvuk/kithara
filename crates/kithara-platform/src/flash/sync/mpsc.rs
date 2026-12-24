@@ -24,10 +24,7 @@ impl<T> Default for QueueState<T> {
 }
 
 struct Chan<T> {
-    /// Cleared on `Receiver` drop so a later `send` reports `SendError`.
     receiver_alive: AtomicBool,
-    /// Live `Sender` count. Reaching 0 means "disconnected": a blocked
-    /// `recv` returns [`RecvError`], `try_recv` returns `Disconnected`.
     senders: AtomicUsize,
     cv: Condvar,
     queue: Mutex<QueueState<T>>,
@@ -36,7 +33,6 @@ struct Chan<T> {
 pub struct Sender<T>(Arc<Chan<T>>);
 pub struct Receiver<T>(Arc<Chan<T>>);
 
-/// Create a new unbounded channel.
 #[must_use]
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let chan = Arc::new(Chan {
@@ -80,8 +76,6 @@ impl<T> Clone for Sender<T> {
 }
 
 impl<T> Drop for Sender<T> {
-    /// Disconnect wakes registered receivers. A queued value has already
-    /// notified the sole waiter, so it needs no second wake.
     fn drop(&mut self) {
         if self.0.senders.fetch_sub(1, Ordering::AcqRel) == 1 {
             let guard = self.0.queue.lock();
@@ -152,8 +146,6 @@ impl<T> Receiver<T> {
         }
     }
 
-    /// Try to receive without blocking.
-    ///
     /// # Errors
     ///
     /// Returns [`TryRecvError`] if no value is available or senders are dropped.
@@ -168,11 +160,9 @@ impl<T> Receiver<T> {
 
     delegate::delegate! {
         to self {
-            /// Iterate over received values, blocking until all senders disconnect.
             #[expr(std::iter::from_fn(move || $.ok()))]
             #[call(recv)]
             pub fn iter(&self) -> impl Iterator<Item = T> + '_;
-            /// Iterate over available values without blocking.
             #[expr(std::iter::from_fn(move || $.ok()))]
             #[call(try_recv)]
             pub fn try_iter(&self) -> impl Iterator<Item = T> + '_;

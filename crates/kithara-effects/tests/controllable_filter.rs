@@ -25,7 +25,6 @@ fn cutoff(hz: f64) -> Cutoff {
     Cutoff::checked(hz).expect("admitted cutoff")
 }
 
-/// Settings with the `kind` side running from `edge` to `extreme`.
 fn range(kind: Kind, edge: Cutoff, extreme: Cutoff, q: Q) -> FilterSettings {
     let low = kind == Kind::LowPass;
     FilterSettings::builder()
@@ -38,7 +37,6 @@ fn range(kind: Kind, edge: Cutoff, extreme: Cutoff, q: Q) -> FilterSettings {
         .expect("valid filter range")
 }
 
-/// Settings whose end of the `kind` side sits exactly at `hz`.
 fn end_at(kind: Kind, hz: f64) -> FilterSettings {
     let edge = if kind == Kind::LowPass {
         cutoff(20_000.0)
@@ -48,7 +46,6 @@ fn end_at(kind: Kind, hz: f64) -> FilterSettings {
     range(kind, edge, cutoff(hz), Q::default())
 }
 
-/// The knob end of the `kind` side.
 fn end(kind: Kind) -> f64 {
     match kind {
         Kind::LowPass => -1.0,
@@ -60,7 +57,6 @@ fn filter(settings: FilterSettings) -> FilterEffect {
     FilterEffect::new(rate(), settings)
 }
 
-/// Both stereo planes of interleaved `input`.
 fn planes_of(input: &[f32]) -> [Vec<f32>; 2] {
     assert_eq!(input.len() % 2, 0, "fixture contains whole frames");
     [0, 1].map(|channel| input.iter().skip(channel).step_by(2).copied().collect())
@@ -74,22 +70,18 @@ fn interleaved(planes: &[Vec<f32>; 2]) -> Vec<f32> {
         .collect()
 }
 
-/// The left plane of a dual-mono run, after checking the right one matches.
 fn mono(planes: [Vec<f32>; 2]) -> Vec<f32> {
     let [left, right] = planes;
     assert_eq!(bits(&left), bits(&right), "dual mono stays identical");
     left
 }
 
-/// Runs mono `input` on both stereo planes under the manual knob.
 fn processed(filter: &mut FilterEffect, input: &[f32]) -> Result<Vec<f32>, FilterError> {
     let mut planes = [input.to_vec(), input.to_vec()];
     filter.process(&mut planes, 0..input.len())?;
     Ok(mono(planes))
 }
 
-/// Runs mono `input` on both stereo planes under a program of one knob value
-/// per frame.
 fn programmed(filter: &mut FilterEffect, input: &[f32], knobs: &[f64]) -> Vec<f32> {
     let mut planes = [input.to_vec(), input.to_vec()];
     filter
@@ -98,7 +90,6 @@ fn programmed(filter: &mut FilterEffect, input: &[f32], knobs: &[f64]) -> Vec<f3
     mono(planes)
 }
 
-/// Runs mono `input` under a program holding `value` on every frame.
 fn held(filter: &mut FilterEffect, input: &[f32], value: f64) -> Vec<f32> {
     programmed(filter, input, &vec![value; input.len()])
 }
@@ -107,7 +98,6 @@ fn bits(samples: &[f32]) -> Vec<u32> {
     samples.iter().map(|sample| sample.to_bits()).collect()
 }
 
-/// The kernel response and cutoff the settings give `value`.
 fn response(settings: &FilterSettings, value: f64) -> (Response, f64) {
     let (kind, hz) = settings.response(rate(), value).expect("off center");
     let response = match kind {
@@ -117,7 +107,6 @@ fn response(settings: &FilterSettings, value: f64) -> (Response, f64) {
     (response, hz)
 }
 
-/// A manual glide is the program of the knob values it passes, in any block size.
 #[kithara::test]
 fn a_manual_glide_equals_the_program_of_its_knob_values_across_odd_blocks(eq_sine_1000: Vec<f32>) {
     let settings = FilterSettings::default();
@@ -236,8 +225,6 @@ fn program_blocks_are_bit_identical_under_two_partitions() {
     assert_eq!(bits(&interleaved(&parts)), bits(&interleaved(&planes)));
 }
 
-/// A minute-long sweep is an ordinary program: the filter is stable for any
-/// knob motion, so nothing about its length is checked or refused.
 #[kithara::test]
 fn a_sixty_second_sweep_from_200_to_8000_hz_is_accepted_and_stays_finite() {
     let rate = 48_000_u32;
@@ -365,8 +352,6 @@ fn filter_keeps_history_across_odd_blocks_and_reset_clears_it() {
     assert_eq!(bits(&replay), bits(&expected));
 }
 
-/// The mono 44.1 kHz fixture pins the Butterworth cutoff within 0.5 dB after
-/// discarding 4096 samples of startup history.
 #[kithara::test]
 #[case(Kind::HighPass)]
 #[case(Kind::LowPass)]
@@ -380,7 +365,6 @@ fn filter_matches_declared_corner_response(eq_sine_1000: Vec<f32>, #[case] kind:
     );
 }
 
-/// The DC group delay of a second-order Butterworth LP is 1/(2 Q tan(pi fc/fs)).
 #[kithara::test]
 fn low_pass_impulse_has_the_declared_causal_delay() {
     let hz = 200.0;
@@ -430,8 +414,6 @@ fn refused_plane_geometry_leaves_history_untouched() {
     assert_eq!(bits(&actual), bits(&expected));
 }
 
-/// Below 44.1 kHz, the map caps cutoffs under 0.45 of the rate.
-/// Filter runs at both ends; center stays transparent.
 #[kithara::test]
 #[case(32_000)]
 #[case(1_000)]
@@ -472,8 +454,6 @@ fn low_rates_hold_the_cutoff_below_nyquist(#[case] rate: u32) {
     }
 }
 
-/// At 44.1 and 48 kHz, no default cutoff hits the limit.
-/// Deck filter matches the unclamped geometric map bit for bit.
 #[kithara::test]
 #[case(44_100)]
 #[case(48_000)]
@@ -507,8 +487,6 @@ fn the_limit_leaves_44_1_and_48_khz_unchanged(#[case] rate: u32) {
     }
 }
 
-/// A rate change off center keeps the knob and its history; the next frames
-/// use the map at the new rate.
 #[kithara::test]
 fn a_rate_change_off_center_keeps_the_knob_and_remaps_the_cutoff() {
     let low = NonZeroU32::new(32_000).expect("rate");
@@ -522,7 +500,6 @@ fn a_rate_change_off_center_keeps_the_knob_and_remaps_the_cutoff() {
     assert!(output.iter().all(|sample| sample.is_finite()));
 }
 
-/// Compare settled fixture RMS against the bilinear Butterworth magnitude.
 #[kithara::test]
 #[case(Kind::LowPass, 40.0, eq_sine_40())]
 #[case(Kind::LowPass, 10_000.0, eq_sine_10000())]

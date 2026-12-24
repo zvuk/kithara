@@ -19,7 +19,6 @@ pub struct ExponentialApproach {
 }
 
 impl ExponentialApproach {
-    /// Validates finite positive rates and a finite nonnegative time constant.
     #[must_use]
     pub fn new(initial: f64, target: f64, time_constant: f64) -> Option<Self> {
         if !initial.is_finite()
@@ -39,7 +38,6 @@ impl ExponentialApproach {
         })
     }
 
-    /// The integrated advance from zero through a finite nonnegative time.
     #[must_use]
     pub fn advance(self, elapsed: f64) -> Option<f64> {
         self.advance_between(0.0, elapsed)
@@ -75,25 +73,21 @@ impl ExponentialApproach {
         (advance.is_finite() && advance >= 0.0).then_some(advance)
     }
 
-    /// The course from its own beginning.
     #[must_use]
     pub(crate) const fn course(self) -> Self {
         Self { phase: 0, ..self }
     }
 
-    /// The rate at the beginning of the course.
     #[must_use]
     pub fn initial(self) -> f64 {
         self.initial.into_inner()
     }
 
-    /// The units of the course already elapsed when this approach begins.
     #[must_use]
     pub fn phase(self) -> u64 {
         self.phase
     }
 
-    /// The instantaneous rate at a finite nonnegative elapsed time.
     #[must_use]
     pub fn rate_at(self, elapsed: f64) -> Option<f64> {
         if !elapsed.is_finite() || elapsed < 0.0 {
@@ -124,7 +118,6 @@ impl ExponentialApproach {
         })
     }
 
-    /// Scales both rates by a finite positive factor, preserving the time axis.
     #[must_use]
     pub fn scaled(self, factor: f64) -> Option<Self> {
         if !factor.is_finite() || factor <= 0.0 {
@@ -140,19 +133,16 @@ impl ExponentialApproach {
         })
     }
 
-    /// The limiting rate, or the immediate rate for a zero time constant.
     #[must_use]
     pub fn target(self) -> f64 {
         self.target.into_inner()
     }
 
-    /// The time constant in the units used by elapsed inputs.
     #[must_use]
     pub fn time_constant(self) -> f64 {
         self.time_constant.into_inner()
     }
 
-    /// The bounded signed contribution beyond the target's linear advance.
     pub(crate) fn transient_advance(self, elapsed: f64) -> Option<f64> {
         if !elapsed.is_finite() || elapsed < 0.0 {
             return None;

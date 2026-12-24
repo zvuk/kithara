@@ -13,13 +13,11 @@ use crate::{
 pub struct Priority(u32);
 
 impl Priority {
-    /// Create a numeric priority.
     #[must_use]
     pub const fn new(value: u32) -> Self {
         Self(value)
     }
 
-    /// Return the numeric priority value.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -35,7 +33,6 @@ impl TaskId {
         Self(value)
     }
 
-    /// Return the numeric identifier.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
@@ -49,6 +46,7 @@ pub enum TickResult {
     Progress,
     Waiting,
     Backpressured,
+    /// The task waits on upstream input, which signals its waiter when it lands.
     UpstreamPending,
     Done,
 }

@@ -28,9 +28,7 @@ impl<T> Mutex<T> {
     delegate::delegate! {
         to self.0 {
             /// Try to get the lock without blocking.
-            ///
             /// # Errors
-            ///
             /// Returns [`NotAvailable`] if the mutex is already held.
             #[inline]
             #[expr($.map(MutexGuard).map_err(|_| NotAvailable))]

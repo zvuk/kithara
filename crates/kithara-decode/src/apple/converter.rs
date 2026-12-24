@@ -15,15 +15,11 @@ use crate::{
 
 pub(crate) type ConverterInputState = AudioConverterPacketInput;
 
-/// Rate the codec's embedded `AudioConverter` must emit at, given the conversion the
-/// caller asked for.
 #[cfg(feature = "apple-codec-embedded-resampler")]
 pub(crate) fn embedded_target_output_rate(requested: Option<NonZeroU32>) -> Option<u32> {
     requested.map(NonZeroU32::get)
 }
 
-/// Without the embedded converter the codec decodes at the source rate and
-/// conversion stays with the standalone resampler in `crate::resampled`.
 #[cfg(not(feature = "apple-codec-embedded-resampler"))]
 pub(crate) const fn embedded_target_output_rate(_requested: Option<NonZeroU32>) -> Option<u32> {
     None
@@ -56,9 +52,6 @@ pub(crate) fn gapless_info_from_prime_info(info: AudioConverterPrimeInfo) -> Opt
     })
 }
 
-/// Emit a `kithara::gapless` debug record describing one `PrimeInfo`
-/// observation. `stage` distinguishes the init query from the post-first-
-/// chunk refresh.
 pub(crate) fn log_gapless_prime_info(
     stage: &'static str,
     prime_info: Option<AudioConverterPrimeInfo>,
@@ -90,7 +83,6 @@ pub(crate) fn log_gapless_prime_info(
     }
 }
 
-/// Resolve the richest AAC layer described by an Apple ESDS magic cookie.
 pub(super) fn derive_aac_asbd_from_esds(esds: &[u8]) -> DecodeResult<AudioStreamBasicDescription> {
     let cookie_size = u32::try_from(esds.len())?;
     let format_info = AudioFormatInfo {

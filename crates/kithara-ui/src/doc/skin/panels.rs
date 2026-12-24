@@ -29,11 +29,8 @@ pub struct WaveSkin {
     pub played_color: ColorRole,
     pub trough_color: ColorRole,
     pub frame: FrameSkin,
-    /// `WaveStyle::Default`.
     pub default_size: SizeSpec,
-    /// `WaveStyle::Micro`.
     pub micro_size: SizeSpec,
-    /// `WaveStyle::Hero`.
     pub size: SizeSpec,
     pub cue_badge_text: TextRoleSkin,
     pub overlay: WaveOverlaySkin,
@@ -73,7 +70,6 @@ pub struct WaveSkin {
     pub transient_rise: f32,
 }
 
-/// What a skin can restate of [`WaveSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -185,7 +181,6 @@ pub struct DeckSkin {
     pub time_padding_y: f32,
 }
 
-/// What a skin can restate of [`DeckSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -211,7 +206,6 @@ pub struct DeckPatch {
 }
 
 impl DeckSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: DeckPatch) {
         super::patch::patch_field(&mut self.clock_background, patch.clock_background);
         super::patch::patch_field(&mut self.panel_color, patch.panel_color);
@@ -271,7 +265,6 @@ pub struct GlobalBarSkin {
     pub settings_padding: f32,
 }
 
-/// What a skin can restate of [`GlobalBarSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -308,7 +301,6 @@ pub struct GlobalBarPatch {
 }
 
 impl GlobalBarSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: GlobalBarPatch) {
         super::patch::patch_field(&mut self.brand_text, patch.brand_text);
         super::patch::patch_field(&mut self.chip_text, patch.chip_text);
@@ -357,7 +349,6 @@ pub struct MeterSkin {
     pub size: SizeSpec,
 }
 
-/// What a skin can restate of [`MeterSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -369,7 +360,6 @@ pub struct MeterPatch {
 }
 
 impl MeterSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: MeterPatch) {
         super::patch::patch_field(&mut self.background, patch.background);
         super::patch::patch_field(&mut self.fill, patch.fill);
@@ -378,7 +368,6 @@ impl MeterSkin {
     }
 }
 
-/// Hairline between adjacent cells or control sections.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -387,7 +376,6 @@ pub struct DividerSkin {
     pub width: f32,
 }
 
-/// What a skin can restate of [`DividerSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -397,7 +385,6 @@ pub struct DividerPatch {
 }
 
 impl DividerSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: DividerPatch) {
         super::patch::patch_field(&mut self.color, patch.color);
         super::patch::patch_field(&mut self.width, patch.width);
@@ -417,7 +404,6 @@ pub struct DragSkin {
     pub width: f32,
 }
 
-/// What a skin can restate of [`DragSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -431,7 +417,6 @@ pub struct DragPatch {
 }
 
 impl DragSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: DragPatch) {
         super::patch::patch_field(&mut self.background, patch.background);
         super::patch::patch_field(&mut self.frame, patch.frame);
@@ -454,7 +439,6 @@ pub struct PopSkin {
     pub cap_height: f32,
 }
 
-/// What a skin can restate of [`PopSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -467,7 +451,6 @@ pub struct PopPatch {
 }
 
 impl PopSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: PopPatch) {
         super::patch::patch_field(&mut self.background, patch.background);
         super::patch::patch_field(&mut self.cap_color, patch.cap_color);
@@ -490,7 +473,6 @@ pub struct ModalSkin {
     pub scrim_alpha: f32,
 }
 
-/// What a skin can restate of [`ModalSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -503,7 +485,6 @@ pub struct ModalPatch {
 }
 
 impl ModalSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: ModalPatch) {
         super::patch::patch_field(&mut self.background, patch.background);
         super::patch::patch_field(&mut self.scrim, patch.scrim);
@@ -529,7 +510,6 @@ pub struct TelemetrySkin {
     pub scalar_precision: usize,
 }
 
-/// What a skin can restate of [`TelemetrySkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -547,7 +527,6 @@ pub struct TelemetryPatch {
 }
 
 impl TelemetrySkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: TelemetryPatch) {
         super::patch::patch_field(&mut self.inset_color, patch.inset_color);
         super::patch::patch_field(&mut self.text, patch.text);
@@ -629,7 +608,6 @@ pub struct TreeSkin {
     pub search_padding_x: f32,
 }
 
-/// What a skin can restate of [`TreeSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -696,7 +674,6 @@ pub struct TreePatch {
 }
 
 impl TreeSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: TreePatch) {
         super::patch::patch_field(&mut self.context_background, patch.context_background);
         super::patch::patch_field(&mut self.context_icon_color, patch.context_icon_color);
@@ -819,7 +796,6 @@ pub struct TableSkin {
     pub scrollbar_width: f32,
 }
 
-/// What a skin can restate of [`TableSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -869,7 +845,6 @@ pub struct TablePatch {
 }
 
 impl TableSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: TablePatch) {
         super::patch::patch_field(&mut self.grid_color, patch.grid_color);
         super::patch::patch_field(&mut self.header_fill, patch.header_fill);
@@ -925,7 +900,6 @@ pub struct LayoutPreviewSkin {
     pub module_inset: f32,
 }
 
-/// What a skin can restate of [`LayoutPreviewSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -936,7 +910,6 @@ pub struct LayoutPreviewPatch {
 }
 
 impl LayoutPreviewSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: LayoutPreviewPatch) {
         super::patch::patch_field(&mut self.height, patch.height);
         super::patch::patch_field(&mut self.line_width, patch.line_width);

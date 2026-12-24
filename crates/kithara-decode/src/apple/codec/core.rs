@@ -45,22 +45,10 @@ pub(crate) struct AppleCodec {
     converter: AudioConverter,
     spec: AudioSpec,
     input_state: Box<ConverterInputState>,
-    /// Decoder-owned playback contract. Populated with the captured
-    /// [`crate::GaplessInfo`] when `gapless` was requested in
-    /// [`AppleCodec::open_with_config`].
     track_info: DecoderTrackInfo,
-    /// Last `kAudioConverterPrimeInfo` snapshot. Used to detect when
-    /// the post-first-chunk refresh changes from the init query (AAC
-    /// reports priming only after consuming one input packet).
     last_prime_info: Option<AudioConverterPrimeInfo>,
-    /// True once the converter has emitted the remaining PCM after source EOF.
     eof_drained: bool,
-    /// Whether gapless capture was requested in
-    /// [`AppleCodec::open_with_config`].
     gapless_enabled: bool,
-    /// Set to `true` when `gapless_enabled` is on and the init query
-    /// did not yet yield priming numbers; cleared after the first
-    /// post-decode refresh.
     prime_info_refresh_pending: bool,
     tail_compensation_enabled: bool,
     /// `AudioConverter`'s expected output packets-per-callback. Used to
@@ -73,8 +61,6 @@ pub(crate) struct AppleCodec {
     /// `decode_frame` uses this to size `AudioConverter` output when the
     /// demuxer batched more than one packet into one `Frame`.
     input_bytes_per_packet: u32,
-    /// Source-domain sample rate from `TrackInfo`; `spec.sample_rate`
-    /// is the actual output/device-domain rate.
     source_sample_rate: u32,
     codec_sample_rate: NonZeroU32,
     source_frames_seen: u64,
@@ -441,7 +427,6 @@ impl AppleCodec {
 }
 
 impl FrameCodec for AppleCodec {
-    /// Equal-rate AAC already emits complete packets; conversion and other codecs need a tail drain.
     fn needs_eof_drain(&self, _source_rate: u32) -> bool {
         self.spec.sample_rate.get() != self.source_sample_rate
             || !matches!(
@@ -972,11 +957,6 @@ mod aac_lc_decode_tests {
         panic!("Apple AAC-LC EOF drain did not finish");
     }
 
-    /// RED (device repro): the Apple AAC-LC decoder must turn real fMP4
-    /// access units into finite PCM with no symphonia fallback compiled in.
-    /// This matches the decode path that the size-reduced iOS framework runs.
-    /// The module lives under the `apple` + macOS/iOS gate, so no per-item
-    /// `cfg` is needed.
     #[kithara::test(platform = apple)]
     fn apple_aac_lc_decode_produces_finite_pcm(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
         let init_bytes = aac_init;

@@ -86,7 +86,6 @@ impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> SampleSlice<'a, T, P> {
         Ok(Self(samples))
     }
 
-    /// Return a zero-copy read-only view of the underlying raw elements.
     #[must_use]
     #[inline]
     pub const fn as_raw(self) -> &'a [T::Raw] {
@@ -121,7 +120,6 @@ impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
         Ok(Self(samples))
     }
 
-    /// Reborrow as an immutable [`SampleSlice`].
     #[must_use]
     #[inline]
     pub const fn as_slice(&self) -> SampleSlice<'_, T, P> {
@@ -145,7 +143,6 @@ impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
         })
     }
 
-    /// Fill every element in this view with `value`.
     #[inline]
     pub fn fill(&mut self, value: Sample<T, P>) {
         for slot in &mut *self.0 {
@@ -205,7 +202,6 @@ impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
         Ok(Self(samples))
     }
 
-    /// Return a zero-copy read-only view of the underlying raw elements.
     #[must_use]
     #[inline]
     pub const fn as_raw(&self) -> &[T::Raw] {

@@ -35,7 +35,6 @@ pub struct Notify {
 }
 
 impl Notify {
-    /// Creates a new `Notify` with no stored permit or waiting tasks.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -47,8 +46,6 @@ impl Notify {
         }
     }
 
-    /// Returns a future that completes when notified by [`Notify::notify_one`]
-    /// or [`Notify::notify_waiters`].
     pub fn notified(&self) -> Notified<'_> {
         let generation = self.inner.lock().generation;
         Notified {

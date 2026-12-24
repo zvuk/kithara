@@ -176,7 +176,6 @@ pub(super) fn track(slot: Slot) -> Track {
     track
 }
 
-/// The seat of a track the deck attached in `slot` on frame 0.
 pub(super) fn seated(slot: Slot) -> Seat {
     let (mut sender, _inbox) = channel::<DeckProtocol>(ChannelConfig::builder().build());
     let seq = sender
@@ -298,20 +297,17 @@ pub(super) fn prepared_track() -> (Track, Inbox<LaneProtocol>) {
     (track, inbox)
 }
 
-/// A prepared track that already sounds from `position` on its current segment.
 pub(super) fn playing_prepared(position: Duration) -> (Track, Inbox<LaneProtocol>) {
     let (mut track, inbox) = prepared_track();
     arm_playing(&mut track, position);
     (track, inbox)
 }
 
-/// Marks `track` as playing from session frame 0 at `position`.
 pub(super) fn arm_playing(track: &mut Track, position: Duration) {
     track.status = TrackStatus::Playing { since: frame(0) };
     track.mark = Some(playing_mark(track.segment.id, position));
 }
 
-/// A session-zero mark on `segment` at `position`.
 pub(super) fn playing_mark(segment: SegmentId, position: Duration) -> SlotMark {
     SlotMark {
         position,
@@ -341,7 +337,6 @@ pub(super) fn in_pass<R>(
     in_deck_pass(rig, now, &deck, run)
 }
 
-/// Runs `run` in a deck pass that observes `deck`.
 pub(super) fn in_deck_pass<R>(
     rig: &mut Rig,
     now: SessionFrame,
@@ -1990,7 +1985,6 @@ fn an_epoch_adopted_before_it_is_published_reports_the_audio_thread() {
     );
 }
 
-/// What the dispatcher opens for a track of `src`.
 pub(super) async fn opened_fixture(rig: &mut Rig, src: &str) -> Loaded<OpenedTrack> {
     let dir = TestTempDir::new();
     let path = dir.path().join("track.wav");
@@ -2041,7 +2035,6 @@ pub(super) fn open_at_position(
     (receipt, position)
 }
 
-/// The commands the lane takes in its next block, in order.
 pub(super) fn lane_commands(inbox: &mut Inbox<LaneProtocol>) -> Vec<LaneCommand> {
     inbox.drain();
     let mut commands = Vec::new();
@@ -2058,7 +2051,6 @@ pub(super) fn lane_commands(inbox: &mut Inbox<LaneProtocol>) -> Vec<LaneCommand>
     commands
 }
 
-/// Hands every receipt to `track`, in order, and returns what it reported.
 pub(super) fn settle(track: &mut Track, rig: &mut Rig, receipts: &mut [Answer]) -> Vec<Settled> {
     receipts
         .iter_mut()
@@ -2078,7 +2070,6 @@ pub(super) fn settle(track: &mut Track, rig: &mut Rig, receipts: &mut [Answer]) 
         .collect()
 }
 
-/// Asks the dispatcher to open a track that stands at `position` once attached.
 pub(super) fn load(track: &mut Track, rig: &mut Rig, position: Position) -> Seq {
     rig.with_outbox(|out| {
         track.apply(
@@ -2094,7 +2085,6 @@ pub(super) fn load(track: &mut Track, rig: &mut Rig, position: Position) -> Seq 
     .expect("a load goes out on its own")
 }
 
-/// A track of `src` in `slot`, its consumer attached on frame 0.
 pub(super) async fn loaded(rig: &mut Rig, slot: Slot, src: &str) -> (Track, Inbox<LaneProtocol>) {
     loaded_with_item(rig, slot, src, item()).await
 }
@@ -2318,7 +2308,6 @@ fn a_refused_open_leaves_the_track_idle() {
     );
 }
 
-/// A pitch change to the pitch a track already has never reaches the lane.
 #[kithara::test]
 fn a_pitch_change_that_moves_nothing_never_reaches_the_lane() {
     let mut rig = rig();
@@ -3588,7 +3577,6 @@ pub(super) fn with_mixer<R>(
     run(&mut out)
 }
 
-/// A real WAV lane of `frames` stereo frames at the deck rate, opened through the dispatcher.
 fn repeat_wav_load(
     dir: &TestTempDir,
     frames: usize,

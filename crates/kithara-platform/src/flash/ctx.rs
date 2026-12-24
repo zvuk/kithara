@@ -34,7 +34,6 @@ pub(in crate::flash) enum Credit {
     Parked,
 }
 
-/// The single flash thread-local (see the module doc).
 struct ThreadCtx {
     credit: Cell<Credit>,
     /// Identity (`active_async` slot id + spawn site) of the task on top of
@@ -145,45 +144,34 @@ pub(in crate::flash) fn restore_mode(snap: ModeSnapshot) {
     });
 }
 
-/// Read this thread's quiescence credit.
 pub(in crate::flash) fn credit() -> Credit {
     CTX.with(|c| c.credit.get())
 }
 
-/// Set this thread's quiescence credit (credit functions only; never touches
-/// the other fields).
 pub(in crate::flash) fn set_credit(v: Credit) {
     CTX.with(|c| c.credit.set(v));
 }
 
-/// Read this thread's async-poll nesting depth.
 pub(in crate::flash) fn poll_depth() -> u32 {
     CTX.with(|c| c.poll_depth.get())
 }
 
-/// Set this thread's async-poll nesting depth (`AsyncPollGuard` only).
 pub(in crate::flash) fn set_poll_depth(v: u32) {
     CTX.with(|c| c.poll_depth.set(v));
 }
 
-/// Read this thread's dedicated-pacer flag.
 pub(in crate::flash) fn dedicated() -> bool {
     CTX.with(|c| c.dedicated.get())
 }
 
-/// Set this thread's dedicated-pacer flag (credit functions only).
 pub(in crate::flash) fn set_dedicated(v: bool) {
     CTX.with(|c| c.dedicated.set(v));
 }
 
-/// Identity of the task whose poll is on top of this thread's poll stack, if
-/// any (for the bridged-wait holder bookkeeping -`AsyncPollGuard` only).
 pub(in crate::flash) fn cur_async() -> Option<(u64, &'static Location<'static>)> {
     CTX.with(|c| c.cur_async.get())
 }
 
-/// Set the top-of-stack task identity, returning the previous value to restore
-/// on poll exit (LIFO save/restore -`AsyncPollGuard` only).
 pub(in crate::flash) fn swap_cur_async(
     v: Option<(u64, &'static Location<'static>)>,
 ) -> Option<(u64, &'static Location<'static>)> {

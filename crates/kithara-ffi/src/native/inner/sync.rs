@@ -14,7 +14,6 @@ use crate::{
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl AudioPlayer {
     /// The Host's confirmed tempo target in BPM.
-    ///
     /// # Errors
     /// Returns a retired session.
     pub fn session_tempo(&self) -> Result<f64, FfiError> {
@@ -22,7 +21,6 @@ impl AudioPlayer {
     }
 
     /// Sets pitch holding for current and later tracks through the queue.
-    ///
     /// # Errors
     /// Returns unsupported renderer controls or the queue's refusal.
     pub fn set_key_lock(&self, enabled: bool) -> Result<(), FfiError> {
@@ -31,7 +29,6 @@ impl AudioPlayer {
     }
 
     /// Changes the shared Host tempo through the existing transport owner.
-    ///
     /// # Errors
     /// Refuses an invalid tempo or a rejected Host command.
     pub fn set_session_tempo(&self, beats_per_minute: f64) -> Result<(), FfiError> {
@@ -42,7 +39,6 @@ impl AudioPlayer {
     }
 
     /// Requests alignment on this queue, preserving other queues' policies.
-    ///
     /// # Errors
     /// Returns the linked owner's refusal or a retired session.
     pub fn set_sync(&self, enabled: bool) -> Result<(), FfiError> {

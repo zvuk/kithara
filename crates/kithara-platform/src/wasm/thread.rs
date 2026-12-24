@@ -110,12 +110,9 @@ pub(crate) fn gate_instant(backend: &GateBackend) -> crate::time::Instant {
 #[inline]
 pub fn yield_now() {}
 
-/// The fairness yield of a loop that still has work. A no-op, as
-/// [`yield_now`] is.
 #[inline]
 pub fn yield_runnable() {}
 
-/// Returns `true` when running inside a Web Worker.
 #[inline]
 #[must_use]
 pub fn is_worker_thread() -> bool {
@@ -124,14 +121,12 @@ pub fn is_worker_thread() -> bool {
         .is_ok()
 }
 
-/// Returns `true` when running on the browser main thread.
 #[inline]
 #[must_use]
 pub fn is_main_thread() -> bool {
     !is_worker_thread()
 }
 
-/// Panic if called from a non-main thread on wasm32.
 #[inline]
 pub fn assert_main_thread(_label: &str) {
     if !is_main_thread() {
@@ -139,7 +134,6 @@ pub fn assert_main_thread(_label: &str) {
     }
 }
 
-/// Panic if called from the wasm main thread.
 #[inline]
 pub fn assert_not_main_thread(_label: &str) {
     if is_main_thread() {
@@ -149,7 +143,6 @@ pub fn assert_not_main_thread(_label: &str) {
 
 pub type JoinHandle<T> = wasm_safe_thread::JoinHandle<T>;
 
-/// Get a handle to the current thread.
 #[inline]
 #[must_use]
 pub fn current() -> Thread {
@@ -211,19 +204,16 @@ pub fn park() {
     wasm_safe_thread::park();
 }
 
-/// Block until unparked or until `duration` elapses.
 #[inline]
 pub fn park_timeout(duration: Duration) {
     wasm_safe_thread::park_timeout(duration);
 }
 
-/// Unpark a thread parked in [`park_timeout`] (wasm runtime park slot).
 #[inline]
 pub fn unpark(t: &Thread) {
     t.unpark();
 }
 
-/// Hash of the current thread's ID, usable for shard indexing.
 #[inline]
 #[must_use]
 pub fn current_thread_id() -> u64 {
@@ -253,8 +243,6 @@ mod tests {
     mod consts {
         use super::Duration;
 
-        /// Enough workers bootstrapping at once that a browser losing one of
-        /// several concurrent module loads drops a thread on most runs.
         pub(super) const WORKERS: usize = 8;
         pub(super) const TICK: Duration = Duration::from_millis(10);
         pub(super) const NAME: &str = "kithara-named-worker";

@@ -31,7 +31,6 @@ use crate::{
     retained::Retained,
 };
 
-/// One run per sweep step, each named by the value it swept to.
 impl Page {
     fn open(&self, ui: &mut Ui<'_, PageApp>) {
         if self.own.is_some() {
@@ -148,12 +147,6 @@ enum Host {
     Retained,
 }
 
-/// One run of one page: warm up, fingerprint, measure under a guard,
-/// fingerprint again.
-///
-/// Nothing here judges. Every number is printed. Assertions only check that
-/// the run did its work, because an empty run otherwise reports a clean
-/// number for nothing.
 fn measure(
     fixture: Rc<Fixture>,
     page: &'static Page,
@@ -162,8 +155,6 @@ fn measure(
     gpu: &'static Mutex<Gpu>,
     fenced: bool,
 ) -> Outcome<'static> {
-    /// Frames discarded before measuring. The first carries the mount, the layout,
-    /// the shaping caches and every pipeline either host compiles lazily.
     const WARMUP: usize = 3;
 
     let mut driver = page_driver(fixture, page, run, gpu);
@@ -230,7 +221,6 @@ fn frames(driver: &mut dyn PageHost, page: &Page, run: Run, fence: bool) -> Tall
     tally
 }
 
-/// Check the declared frame, input, motion and completion evidence.
 fn prove(label: &str, outcome: &Outcome<'_>, baseline: Option<u64>) {
     let page = outcome.page;
     let run = outcome.run.label();
@@ -266,8 +256,6 @@ fn prove(label: &str, outcome: &Outcome<'_>, baseline: Option<u64>) {
             page.name, natives.vis, natives.shaders, outcome.expected.vis, outcome.expected.shaders
         );
     }
-    // A dragged page's reading is still until a hand is on it, so its undriven
-    // run is a baseline rather than a failed animation.
     let driven = matches!(page.program, Program::Drag(_));
     if page.moving.is_some() && (!driven || outcome.run.moves() > 0) {
         assert_ne!(
@@ -284,9 +272,6 @@ fn prove(label: &str, outcome: &Outcome<'_>, baseline: Option<u64>) {
         );
     }
     match outcome.run {
-        // The wheel-less run is the baseline the others are read against, and
-        // whether its own picture moved is evidence about the page, not a
-        // failure: a page with a caret or a visualiser moves on its own.
         Run::Wheels(0) => println!(
             "{label} {}: with no wheel the page's {} {}",
             page.name,
@@ -311,8 +296,6 @@ fn prove(label: &str, outcome: &Outcome<'_>, baseline: Option<u64>) {
                 page.name
             );
         }
-        // Same shape as the wheel: the undriven run is the control, and whether
-        // it moved on its own is evidence rather than a failure.
         Run::Moves(0) => println!(
             "{label} {}: with no drag the page's {} {}",
             page.name,
@@ -348,17 +331,9 @@ fn prove(label: &str, outcome: &Outcome<'_>, baseline: Option<u64>) {
     }
 }
 
-/// Pins the measured table to the gallery's own list of pages.
-///
-/// A page that quietly left the table is not reported fast, it is not
-/// reported at all. Unmeasured pages are printed rather than asserted away
-/// because choosing them is a decision. The test asserts only that every
-/// measured page exists in the gallery or harness and compiles.
 fn the_page_table_is_pinned_to_the_gallery() {
     let fixture = Fixture::default();
     let tabs = sections::pages();
-    // The modules page turns a second state of its own, so its demos are pages
-    // of the gallery as much as the tabs are, and are counted with them.
     let demos = sections::modules();
     let unmeasured: Vec<&str> = tabs
         .iter()

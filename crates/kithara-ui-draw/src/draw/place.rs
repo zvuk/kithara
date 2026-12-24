@@ -8,11 +8,6 @@ use super::{
 };
 use crate::geom::{Pt, Rect, Transform};
 
-/// The upright rectangle that holds this one after the transform.
-///
-/// Exact while the transform keeps the axes - which is the only case a caller
-/// is allowed to keep a `Rect` for. It also bounds turned rectangles for
-/// clips and image destinations, since neither carries a matrix.
 pub(super) fn bounds(rect: Rect, by: Transform) -> Rect {
     let corners = [
         by.apply(Pt {
@@ -48,11 +43,6 @@ pub(super) fn bounds(rect: Rect, by: Transform) -> Rect {
     }
 }
 
-/// The box a picture lands in, and how far it is turned inside it.
-///
-/// Pictures stay rectangular rather than flattening into outlines. Both
-/// rasterisers draw into a box and rotate about its centre. Exact for move,
-/// turn, and scale transforms.
 pub(super) fn turned(rect: Rect, by: Transform) -> (Rect, f32) {
     let centre = by.apply(Pt {
         x: rect.x + rect.w / 2.0,
@@ -72,7 +62,6 @@ pub(super) fn turned(rect: Rect, by: Transform) -> (Rect, f32) {
     )
 }
 
-/// The upright rectangle a turned picture reaches into.
 pub(super) fn turned_ink(rect: Rect, turn: f32) -> Rect {
     if turn == 0.0 {
         return rect;
@@ -134,8 +123,6 @@ fn geom_ink(geom: &Geom) -> Option<Rect> {
     Some(rect)
 }
 
-/// An outline covers the points it names. An empty path (for example, an icon
-/// without art) covers nothing, not everything.
 fn path_ink(path: &Path) -> Option<Rect> {
     path.verbs()
         .iter()
@@ -145,7 +132,6 @@ fn path_ink(path: &Path) -> Option<Rect> {
         .reduce(union)
 }
 
-/// The points a verb names, in the order it draws them.
 const fn points(verb: Verb) -> [Option<Pt>; 3] {
     match verb {
         Verb::Close => [None, None, None],
@@ -263,8 +249,6 @@ const fn moved(verb: Verb, by: Transform) -> Verb {
 }
 
 fn flatten(shape: &impl Shape, by: Transform) -> Vec<Verb> {
-    /// How closely a flattened curve follows the one it replaces, in logical
-    /// pixels. A tenth of a pixel is under what either rasteriser resolves.
     const TOLERANCE: f64 = 0.1;
 
     shape
@@ -330,8 +314,6 @@ mod tests {
         );
     }
 
-    /// A mirror is a scale by a negative factor, and a rectangle has no
-    /// negative extent to hand a backend.
     #[kithara::test]
     fn a_mirrored_rectangle_is_normalised() {
         let mirrored = bounds(consts::BOX, Transform::scale(Pt { x: -1.0, y: 1.0 }));
@@ -353,9 +335,6 @@ mod tests {
         assert_eq!(verbs.last(), Some(&Verb::Close));
     }
 
-    /// A quarter turn sends the near corner `(10, 5)` to `(-5, 10)`. `f32`
-    /// lacks exact `sin_cos` for quarter turns, so corners check at pixel
-    /// resolution rather than exact bits.
     #[kithara::test]
     fn a_quarter_turn_puts_the_first_corner_where_the_rotation_sends_it() {
         let verbs = rect_verbs(consts::BOX, Transform::rotate(core::f32::consts::FRAC_PI_2));
@@ -385,8 +364,6 @@ mod tests {
         assert_eq!(ink(&list.finish()), Some(consts::BOX));
     }
 
-    /// Half a pen sits either side of the line it draws, so a stroked shape
-    /// covers more than the shape does.
     #[kithara::test]
     fn a_stroke_inks_half_its_pen_past_the_shape() {
         let mut list = DrawListBuilder::default();
@@ -398,8 +375,6 @@ mod tests {
         assert_eq!(inked.x, consts::BOX.x - 2.0);
     }
 
-    /// A pose moved the drawing outside its original box. The bounds must
-    /// follow the drawing instead of stopping at the box.
     #[kithara::test]
     fn a_transformed_list_inks_where_the_transform_put_it() {
         let mut list = DrawListBuilder::default();
@@ -459,8 +434,6 @@ mod tests {
         );
     }
 
-    /// Turned pictures stay rotated rather than flattened. Their extent grows
-    /// wider than the source box, so hosts must not clip to it.
     #[kithara::test]
     fn a_turned_picture_reaches_outside_its_own_box() {
         let reached = turned_ink(consts::BOX, std::f32::consts::FRAC_PI_4);
@@ -491,8 +464,6 @@ mod tests {
             .expect("one opaque pixel is a picture")
     }
 
-    /// One opaque colour, because these tests are about where ink lands and
-    /// never about what colour it is.
     const fn paint() -> Rgba {
         Rgba {
             a: 1.0,

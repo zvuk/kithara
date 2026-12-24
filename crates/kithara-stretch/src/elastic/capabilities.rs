@@ -40,7 +40,6 @@ impl ElasticCapabilities {
         }
     }
 
-    /// Validate caller-owned interleaved storage and return its frame capacity.
     #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
     pub(crate) fn output_capacity(self, output_samples: usize) -> Result<usize, ElasticError> {
         if output_samples == 0 {
@@ -57,7 +56,6 @@ impl ElasticCapabilities {
         Ok(output_samples / channels)
     }
 
-    /// Interleaved sample count of a frame span at the prepared channel count.
     pub(crate) fn samples(self, frames: usize) -> Result<usize, ElasticError> {
         frames
             .checked_mul(self.channels())
@@ -92,7 +90,6 @@ impl ElasticCapabilities {
         self.validate_spans(request, source_samples, output_samples)
     }
 
-    /// Priming uses the declared latency rather than the ordinary block limits.
     #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
     pub(crate) fn validate_prime(
         self,
@@ -154,9 +151,6 @@ impl ElasticCapabilities {
         Ok(())
     }
 
-    /// Buffer shape and rate checks shared by rendering and priming. Priming
-    /// spans use the declared latency instead of block limits, so these
-    /// checks skip the limit checks.
     pub(crate) fn validate_spans(
         self,
         request: ElasticRequest,

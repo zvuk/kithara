@@ -1,5 +1,3 @@
-//! Open scalar PCM representation trait and built-in implementations.
-
 use ordered_float::NotNan;
 
 use crate::{
@@ -11,14 +9,10 @@ pub(crate) mod sealed {
     pub trait Sealed {}
 }
 
-/// Numeric domain of a [`SampleRepr`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SampleDomain {
-    /// IEEE floating-point PCM centered at `+0.0`.
     Float,
-    /// Two's-complement signed linear integer PCM centered at `0`.
     SignedInt,
-    /// Offset-binary unsigned linear integer PCM centered at `1 << (BIT_DEPTH - 1)`.
     UnsignedInt,
 }
 
@@ -28,15 +22,10 @@ pub enum SampleDomain {
 /// custom formats (such as `I20`, `f16`, or packed `[u8; 3]`) into [`crate::Sample`]
 /// and [`crate::SampleSlice`].
 pub trait SampleRepr: Sized + Copy + 'static {
-    /// External / wire representation type.
     type Raw: Copy + core::fmt::Debug;
-    /// Internal invariant-enforced storage carrier.
     type Storage: Copy;
-    /// Default range policy for `Sample<Self>`.
     type DefaultPolicy: SamplePolicy<Self>;
-    /// Numeric domain of the representation.
     const DOMAIN: SampleDomain;
-    /// Nominal bit depth (`8`, `16`, `24`, `32`, `64`, or custom).
     const BIT_DEPTH: u16;
     /// Physical silence value (midpoint for unsigned PCM, zero for signed/float).
     const EQUILIBRIUM: Self::Storage;
@@ -51,14 +40,11 @@ pub trait SampleRepr: Sized + Copy + 'static {
     /// [`SampleError::InvalidRawCarrier`] for invalid raw carriers.
     fn try_from_raw(raw: Self::Raw) -> Result<Self::Storage, SampleError>;
 
-    /// Extract the raw value from a validated storage carrier.
     fn to_raw(storage: Self::Storage) -> Self::Raw;
 
-    /// Sanitize an arbitrary raw value into a valid storage carrier without failing.
     fn sanitize_raw(raw: Self::Raw) -> Self::Storage;
 }
 
-/// Sanitize a raw sample value for representation `T`.
 #[must_use]
 #[inline]
 pub fn sanitize<T: SampleRepr>(raw: T::Raw) -> T::Raw {

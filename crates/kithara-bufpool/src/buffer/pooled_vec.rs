@@ -27,10 +27,8 @@ impl<T, const SHARDS: usize> PooledVec<T, SHARDS> {
 
     delegate::delegate! {
         to self.0 {
-            /// Return the allocated element capacity.
             #[must_use]
             pub fn capacity(&self) -> usize;
-            /// Remove every element while retaining capacity.
             pub fn clear(&mut self);
             /// Append one element under the region budget.
             ///
@@ -45,8 +43,7 @@ impl<T, const SHARDS: usize> PooledVec<T, SHARDS> {
             ///
             /// Returns an error if capacity overflows or exceeds the pool budget.
             pub fn try_reserve(&mut self, additional: usize) -> Result<(), PoolError>;
-            /// Grow to at least `min_len` default elements under the region budget.
-            ///
+            /// Grow to at least `min_len` default elements.
             /// # Errors
             ///
             /// Returns an error when capacity overflows, exceeds the region budget,

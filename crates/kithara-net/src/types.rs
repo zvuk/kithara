@@ -275,7 +275,6 @@ impl RetryPolicy {
         min(exponential_delay, self.max_delay)
     }
 
-    /// Whether `attempt` can be retried: budget left and the error is transient.
     #[must_use]
     pub fn should_retry(&self, error: &NetError, attempt: u32) -> bool {
         if attempt >= self.max_retries {

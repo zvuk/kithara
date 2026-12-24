@@ -2,12 +2,9 @@
 
 use serde_yaml_ng::{Mapping, Value};
 
-/// What the settings window asks the preferences owner to write.
 #[derive(Clone, Debug)]
 pub(crate) enum Edit {
-    /// The value the document holds for a key.
     Set(Value),
-    /// No value at all, which leaves the key to the layers below it.
     Clear,
 }
 
@@ -49,7 +46,6 @@ pub(crate) fn edit_path(tree: &mut Value, path: &str, value: Option<Value>) {
     }
 }
 
-/// The value a dotted `path` holds in a document tree.
 pub(crate) fn read_path<'a>(tree: &'a Value, path: &str) -> Option<&'a Value> {
     let (head, tail) = path.split_once('.').unwrap_or((path, ""));
     let child = tree.as_mapping()?.get(Value::String(head.to_string()))?;

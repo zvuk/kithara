@@ -46,7 +46,6 @@ pub trait Target: Copy {
     fn index(self) -> usize;
 }
 
-/// A protocol whose batches shift no time names no target.
 impl Target for Infallible {
     fn index(self) -> usize {
         match self {}

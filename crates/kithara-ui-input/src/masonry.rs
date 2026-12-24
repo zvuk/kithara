@@ -103,8 +103,6 @@ pub fn masonry_text_event(input: Input<'_>) -> Option<TextEvent> {
     }
 }
 
-/// Whether the event only says which modifiers are held, the way
-/// [`masonry_text_event`] carries a modifier change.
 #[must_use]
 pub fn changes_modifiers(event: &TextEvent) -> bool {
     let TextEvent::Keyboard(keyboard) = event else {
@@ -163,8 +161,6 @@ fn masonry_key(key: Key<'_>) -> MasonryKey {
     }
 }
 
-/// The physical key a neutral key names for shortcuts, so the key survives the
-/// trip through masonry's event and back.
 fn masonry_code(key: Key<'_>) -> Code {
     let Key::Character {
         latin: Some(latin), ..
@@ -258,7 +254,6 @@ pub fn portable_pointer_id(event: &PointerEvent) -> PointerId {
     }
 }
 
-/// The pointer that produced `event`, whatever the event says it did.
 #[must_use]
 pub const fn pointer_info(event: &PointerEvent) -> &PointerInfo {
     let (PointerEvent::Down(PointerButtonEvent { pointer, .. })
@@ -314,7 +309,6 @@ pub fn pointer_button(button: MasonryPointerButton) -> PointerButton {
     }
 }
 
-/// The cursor masonry shows for a neutral cursor shape.
 #[must_use]
 pub const fn cursor_icon(shape: CursorShape) -> CursorIcon {
     match shape {

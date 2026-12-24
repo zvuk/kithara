@@ -15,30 +15,19 @@ const CONTROL_QUANTUM: usize = 64;
 const SAMPLE_RATE: u32 = 48_000;
 
 mod consts {
-    /// Source frames from the cue to the first kick.
     pub(super) const LEAD_FRAMES: usize = 4_800;
-    /// Source frames between kicks, wider than any engine's window.
     pub(super) const KICK_SPACING: usize = 24_000;
     pub(super) const KICKS: usize = 8;
-    /// Frames of the mean-magnitude envelope an onset is read from.
     pub(super) const ENVELOPE_FRAMES: usize = 32;
-    /// An onset crosses this fraction of its kick's envelope peak.
     pub(super) const ONSET_FRACTION: f32 = 0.5;
-    /// A kick onset can land 5 ms off its projected output frame.
     pub(super) const TOLERANCE_FRAMES: f64 = 240.0;
-    /// Half the window an onset is searched in around its projected frame,
-    /// inside the output spacing of kicks at the fastest rate.
     pub(super) const ONSET_WINDOW_FRAMES: usize = 6_000;
-    /// Output frames the ramp profile spends going from its first to its last rate.
     pub(super) const RAMP_FRAMES: usize = 96_000;
-    /// Output frames between the ride profile's tempo steps, off the kick grid.
     pub(super) const RIDE_STEP_FRAMES: usize = 17_000;
-    /// The ride profile's rates, stepped like a Host tempo retarget.
     pub(super) const RIDE: [f64; 6] = [0.8, 1.25, 0.7, 1.5, 1.0, 1.6];
     pub(super) const MAX_FRAMES: usize = 65_536;
 }
 
-/// Engine-dependent silent history followed by the prepared stereo kick body.
 fn kick_train(history: usize) -> Vec<f32> {
     let body = kithara_test_fixtures::unit_fixtures::stretch_kick_body();
     let mut pcm = vec![0.0; history * CHANNELS];
@@ -46,8 +35,6 @@ fn kick_train(history: usize) -> Vec<f32> {
     pcm
 }
 
-/// The first frame of each kick window whose envelope crosses
-/// [`consts::ONSET_FRACTION`] of that window's peak.
 fn onsets(interleaved: &[f32], expected: &[f64]) -> Vec<Option<f64>> {
     let mono: Vec<f32> = interleaved
         .as_chunks::<CHANNELS>()
@@ -76,12 +63,8 @@ fn onsets(interleaved: &[f32], expected: &[f64]) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// A rate trajectory: source frames per output frame at an output frame.
 type Profile = fn(usize) -> f64;
 
-/// Rate trajectories where every engine must place kicks alike. Covers
-/// constant rates across the envelope, a steady ramp, and retargeting
-/// Host tempo steps.
 fn profiles() -> [(&'static str, Profile); 7] {
     [
         ("constant 0.6", |_| 0.6),
@@ -100,8 +83,6 @@ fn profiles() -> [(&'static str, Profile); 7] {
     ]
 }
 
-/// Source frames the first `output` output frames of `profile` advance,
-/// extending the per-frame running sum in `advance` as far as asked.
 fn advance_at(advance: &mut Vec<f64>, profile: Profile, output: usize) -> f64 {
     while advance.len() <= output {
         let frame = advance.len() - 1;
@@ -114,10 +95,6 @@ fn whole(frames: f64) -> usize {
     frames.floor().to_usize().expect("advance fits usize")
 }
 
-/// Kick onsets of `backend` output along `profile`, fed like Warp feeds
-/// projected engines. Primes at the cue and advances in [`CONTROL_QUANTUM`]
-/// frames. Admits source one latency ahead and compares against projected
-/// audible output frames.
 fn misplaced_kicks(backend: StretchKind, name: &str, profile: Profile) -> Vec<String> {
     let config = ElasticConfig::builder()
         .backend(backend)
@@ -137,12 +114,10 @@ fn misplaced_kicks(backend: StretchKind, name: &str, profile: Profile) -> Vec<St
     let train = kick_train(history);
     let frames = train.len() / CHANNELS;
     let mut advance = vec![0.0];
-    // The admitted source runs one output latency ahead of the audible source.
     let input_start = |advance: &mut Vec<f64>, output: usize| {
         history * 2 + whole(advance_at(advance, profile, output + lead))
     };
     let mut cursor = input_start(&mut advance, 0);
-    // A zero-latency engine has nothing to warm, so the product never primes it.
     if lead > 0 {
         let warmup = ElasticRequest::new(cursor - history * 2, lead).expect("warmup request");
         let mut discarded = vec![0.0; lead * CHANNELS];

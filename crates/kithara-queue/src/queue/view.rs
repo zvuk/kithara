@@ -44,7 +44,6 @@ where
     pub current: Option<TrackId>,
     /// Sum of known track durations, maintained by the track store.
     pub total_duration: Duration,
-    /// Longest known track duration.
     pub max_duration: Option<Duration>,
     pub(super) upcoming: Option<TrackId>,
     pub track: Option<TrackSnapshot>,
@@ -80,7 +79,6 @@ where
     }
 }
 
-/// Handles only read this snapshot; the queue is its sole publisher.
 #[derive_where::derive_where(Clone)]
 pub(crate) struct QueueView<S>(Arc<ArcSwap<QueueSnapshot<S>>>)
 where
@@ -242,7 +240,6 @@ where
             .collect()
     }
 
-    /// The transition target, or the track navigation advances to.
     fn upcoming(&mut self) -> Option<TrackId> {
         self.target.map(|target| target.to).or_else(|| {
             let ids = self.selectable_ids();
@@ -364,7 +361,6 @@ where
         self.view.read().deck.mix
     }
 
-    /// Latest complete window from the current meter activation.
     pub(super) fn output_window(&self) -> Option<kithara_play::OutputMeterReport> {
         let view = self.view.read();
         let report = view.deck.mixer.output_meter?;

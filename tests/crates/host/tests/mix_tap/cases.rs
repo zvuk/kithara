@@ -24,7 +24,6 @@ const BLOCKS: usize = 20;
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
 async fn deck_eq_processes_the_crossfade_sum() {
-    /// Bands of the deck's default equalizer layout.
     const DECK_EQ_BANDS: usize = 10;
 
     use std::num::NonZeroU32;
@@ -71,8 +70,6 @@ async fn deck_eq_processes_the_crossfade_sum() {
     );
 }
 
-/// Plays one constant, manually crossfades to a second, and captures everything the
-/// deck sounded from its first block, with `cut` on the deck's lowest band.
 async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
     use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -141,7 +138,6 @@ async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
     take
 }
 
-/// Advance one callback period between reads instead of draining an offline burst.
 #[kithara::flash(true)]
 pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize) -> Vec<f32> {
     use kithara::platform::time::{self, Duration};
@@ -423,7 +419,6 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
 }
 
 fn steady(take: &[f32]) -> bool {
-    /// The level of the constant the effect decks play.
     const LEVEL: f32 = 0.2;
 
     take.iter()
@@ -434,11 +429,8 @@ fn sounds(take: &[f32]) -> bool {
     take.iter().all(|sample| sample.is_finite()) && take.iter().any(|sample| *sample != 0.0)
 }
 
-/// Frames the effect decks are called back in.
 const EFFECT_CALLBACK_FRAMES: u32 = 64;
 
-/// Frames to render after a route change before reading its target signal.
-/// Equals the 5 ms route transition rounded up, plus one callback margin.
 async fn route_transition_frames(harness: &OfflinePlayer) -> usize {
     let callback = usize::try_from(EFFECT_CALLBACK_FRAMES).expect("a callback fits usize");
     let rate = harness.host().spec().await.sample_rate.get();
@@ -461,8 +453,6 @@ async fn set_slot_fx(harness: &OfflinePlayer, changes: Vec<FxSlotChange>, what: 
     harness.host().fx(When::Next, changes).await.expect(what);
 }
 
-/// A deck blocking on underrun that plays the constant through `effect` in
-/// unit 0, closed, after its first block.
 async fn constant_deck(effect: FxSlot) -> OfflinePlayer {
     play_source(
         OfflinePlayer::with_fx_rack(
@@ -478,7 +468,6 @@ async fn constant_deck(effect: FxSlot) -> OfflinePlayer {
     .await
 }
 
-/// Close unit 0 and check the deck sounds the constant dry without underruns.
 async fn close_and_assert_dry(harness: OfflinePlayer) {
     set_fx(&harness, route_to(0, RouteKnob::DEFAULT), "close the unit").await;
     let _ = render_blocks(&harness, 1).await;
@@ -490,9 +479,6 @@ async fn close_and_assert_dry(harness: OfflinePlayer) {
     harness.close().await;
 }
 
-/// Opens the feedback delay the deck was built with, changes its time and
-/// feedback, retargets and closes it while the deck plays. Under the realtime
-/// sanitizer the callback must neither allocate nor free.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_delay_open_change_retarget_and_close_during_playback() {
     use kithara::effects::delay::{Feedback, FeedbackHighPass};
@@ -541,9 +527,6 @@ async fn deck_fx_delay_open_change_retarget_and_close_during_playback() {
     close_and_assert_dry(harness).await;
 }
 
-/// Opens the reverb the deck was built with, moves decay and damping to both
-/// extremes and closes it while the deck plays. Under the realtime
-/// sanitizer the callback must neither allocate nor free.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_reverb_open_change_and_close_during_playback() {
     use kithara::effects::reverb::{Damping, Decay, ReverbConfig};
@@ -574,9 +557,6 @@ async fn deck_fx_reverb_open_change_and_close_during_playback() {
     close_and_assert_dry(harness).await;
 }
 
-/// Opens the chorus, sweeps rate and depth to both extremes, switches rate to
-/// 48 kHz, and closes it during playback. Under `RTSan`, callbacks must not
-/// allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     use std::num::{NonZeroU32, NonZeroUsize};
@@ -683,9 +663,6 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     harness.close().await;
 }
 
-/// Opens the phaser, sweeps depth and feedback to both extremes, switches rate
-/// to 48 kHz, and closes it during playback. Under `RTSan`, callbacks must not
-/// allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {
     use std::num::{NonZeroU32, NonZeroUsize};
@@ -762,6 +739,113 @@ async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {
     // The INSERT mix moves over its 5 ms transition. On this non-blocking deck
     // that window can be a short read, all zeros, which is not a dry deck.
     // Settle it, as the chorus case does, then read the signal after.
+    let settle = render_effect_window(&harness, route_transition_frames(&harness).await).await;
+    assert!(
+        settle.iter().all(|sample| sample.is_finite()),
+        "the deck stays finite across the route transition"
+    );
+    let dry_after = render_effect_window(&harness, 1024).await;
+    assert!(
+        dry_after.iter().all(|sample| sample.is_finite()),
+        "the deck with its unit closed stays finite"
+    );
+    assert!(
+        dry_after.iter().any(|sample| *sample != 0.0),
+        "the deck with its unit closed keeps sounding dry ({} underruns so far)",
+        harness.metrics().underruns()
+    );
+    underruns.checkpoint(harness.metrics(), true, "dry deck playback");
+    harness.close().await;
+}
+
+/// Opens the spectral delay, sweeps longest delay, tilt and feedback to both
+/// extremes, switches rate to `48 kHz`, and closes it during playback. Under
+/// `RTSan`, callbacks must not allocate, free, or block.
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_spectral_delay_install_sweep_and_clear_during_playback() {
+    use std::num::{NonZeroU32, NonZeroUsize};
+
+    use kithara::{
+        effects::{
+            delay::Feedback,
+            spectral::{Longest, SpectralDelayConfig, Tilt},
+        },
+        warp::WarpConfig,
+    };
+
+    let harness = OfflinePlayer::with_fx_rack(
+        vec![Arc::new(SpectralDelayConfig::default())],
+        OfflinePlayerOptions::builder()
+            .block_on_underrun(false)
+            .output_block_frames(NonZeroU32::new(64).expect("nonzero callback size"))
+            .warp(
+                WarpConfig::builder()
+                    .render_quantum_frames(NonZeroUsize::new(64).expect("nonzero quantum"))
+                    .build(),
+            )
+            .build(),
+        SAMPLE_RATE,
+    )
+    .await;
+    let mut underruns = underrun::Underruns::new(&harness);
+    let harness = load_source(
+        harness,
+        asset_source(&assets::signal_wav_sine440_1s()).into(),
+    )
+    .await;
+    let _ = render_effect_window(&harness, 2048).await;
+    underruns.checkpoint(harness.metrics(), true, "initial ready playback");
+
+    set_fx(
+        &harness,
+        route_to(0, RouteKnob::MAX),
+        "open the spectral delay",
+    )
+    .await;
+    assert!(
+        sounds(&render_effect_window(&harness, 16_384).await),
+        "the open spectral delay outputs audio"
+    );
+
+    for (longest, tilt, feedback) in [
+        (Longest::MAX, Tilt::MAX, Feedback::MAX),
+        (Longest::MIN, Tilt::MIN, Feedback::MIN),
+    ] {
+        set_slot_fx(
+            &harness,
+            vec![
+                param(0, f64::from(longest)),
+                param(1, f64::from(f32::from(tilt))),
+                param(2, f64::from(f32::from(feedback))),
+            ],
+            "sweep spectral delay longest, tilt and feedback",
+        )
+        .await;
+        assert!(
+            sounds(&render_effect_window(&harness, 4096).await),
+            "the spectral delay keeps sounding across parameter updates"
+        );
+    }
+
+    harness
+        .host()
+        .set_sample_rate(NonZeroU32::new(48_000).expect("nonzero target rate"))
+        .await
+        .expect("Host accepts the new rate");
+    let _ = render_effect_window(&harness, 64).await;
+    underruns.checkpoint(
+        harness.metrics(),
+        false,
+        "first 64 frames after spectral delay rate switch",
+    );
+    assert_eq!(harness.host().spec().await.sample_rate.get(), 48_000);
+    assert!(
+        sounds(&render_effect_window(&harness, 16_384).await),
+        "the spectral delay continues cleanly at 48 kHz"
+    );
+    underruns.checkpoint(harness.metrics(), true, "continued playback at 48 kHz");
+
+    set_fx(&harness, route_to(0, RouteKnob::DEFAULT), "close the unit").await;
     let settle = render_effect_window(&harness, route_transition_frames(&harness).await).await;
     assert!(
         settle.iter().all(|sample| sample.is_finite()),
@@ -996,7 +1080,7 @@ async fn the_master_and_output_taps_run_together() {
     harness.close().await;
 }
 
-const PRODUCTION_FX_PROCESSORS: usize = 20;
+const PRODUCTION_FX_PROCESSORS: usize = 25;
 
 struct ProcessorCounters {
     next: std::sync::atomic::AtomicUsize,
@@ -1163,7 +1247,7 @@ async fn assert_idle_production_rack(h: &OfflinePlayer, rate_hz: u32) {
 
     let rack = h.host().fx_snapshot().await;
     let counts: Vec<_> = rack.rack().iter().map(|slot| slot.params().len()).collect();
-    assert_eq!(counts, vec![3, 3, 4, 4]);
+    assert_eq!(counts, vec![3, 3, 4, 4, 3]);
     assert_eq!(
         rack.value(Rack(1), 0),
         Some((f64::from(rate_hz) * 0.375).round())
@@ -1205,7 +1289,7 @@ async fn play_companion_decks(
 
 async fn route_decks(h: &OfflinePlayer, controls: &[StressControl], knob: RouteKnob, what: &str) {
     for control in controls {
-        let routed = (0..4)
+        let routed = (0..5)
             .map(|unit| DeckFxChange::Route { unit, value: knob })
             .collect::<Vec<_>>();
         h.run(control, move |queue| queue.fx(When::Next, routed))
@@ -1282,7 +1366,7 @@ async fn sample_loaded_rack(
     assert_eq!(
         counters.active_count(),
         PRODUCTION_FX_PROCESSORS,
-        "all 4 SEND and 16 INSERT processors must execute simultaneously in the measured block"
+        "all 5 SEND and 20 INSERT processors must execute simultaneously in the measured block"
     );
     assert!(finite_and_sounds(&first_chunk));
     let mut loaded_callbacks = Vec::with_capacity(6);
@@ -1383,7 +1467,7 @@ async fn run_production_group_fx_rack_stress(
     assert_eq!(
         counters.prepared(),
         PRODUCTION_FX_PROCESSORS,
-        "4 SEND plus 16 INSERT processors must be prepared"
+        "5 SEND plus 20 INSERT processors must be prepared"
     );
     let send = RouteKnob::checked(-0.65).expect("k");
     let insert = RouteKnob::checked(0.65).expect("k");
@@ -1392,9 +1476,15 @@ async fn run_production_group_fx_rack_stress(
     assert!(finite_and_sounds(&prefill));
     tick_decks(&h, &controls).await;
     arm_delay_feedback(&h, block_frames).await;
-    let updates = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
-        .map(|(slot, index, value)| FxSlotChange::new(Rack(slot), index, value));
-    set_slot_fx(&h, updates.to_vec(), "update all four production slots").await;
+    let updates = [
+        (0, 0, 2.4),
+        (1, 0, 2_400.0),
+        (2, 1, 1.8),
+        (3, 0, 1.5),
+        (4, 0, 0.05),
+    ]
+    .map(|(slot, index, value)| FxSlotChange::new(Rack(slot), index, value));
+    set_slot_fx(&h, updates.to_vec(), "update all five production slots").await;
     route_decks(&h, &controls, insert, "insert").await;
     let phase_medians = sample_loaded_rack(&h, &controls, &counters, frames).await;
     if enforce_deadline {

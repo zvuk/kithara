@@ -27,8 +27,6 @@ pub(super) struct Flex<'a> {
     axis: Axis,
     height: Length,
     width: Length,
-    /// The axis whose room decides which children stand, when they come and go
-    /// with the room at all.
     measure: Option<MeasureAxis>,
     padding: Padding,
     child_layouts: Vec<ChildLayout>,
@@ -53,7 +51,6 @@ struct ChildLayout {
 #[derive(Default)]
 struct State {
     shown: Vec<bool>,
-    /// Which child each item the solver asks about is.
     slots: Vec<usize>,
 }
 
@@ -80,7 +77,6 @@ impl<'a> Flex<'a> {
         self
     }
 
-    /// Names the axis whose room decides which children stand.
     pub(super) const fn measure(mut self, axis: Option<MeasureAxis>) -> Self {
         self.measure = axis;
         self
@@ -201,11 +197,7 @@ impl<'a> Flex<'a> {
     }
 }
 
-/// What a flow remembers between passes, and how it reads it back. Views rebuild
-/// flows from documents, so storage lives in tree state.
 impl<'a> Flex<'a> {
-    /// Refills what this flow keeps between passes: which children the room
-    /// reached, and which child each item the solver asks about is.
     fn record(&self, limits: &layout::Limits, state: &mut State) {
         self.stand(limits, &mut state.shown);
         state.slots.clear();
@@ -219,8 +211,6 @@ impl<'a> Flex<'a> {
         );
     }
 
-    /// The children that stood the last time this flow was laid out, beside
-    /// their state and their box.
     fn shown<'t>(
         &'t self,
         tree: &'t Tree,
@@ -256,8 +246,6 @@ impl<'a> Flex<'a> {
             })
     }
 
-    /// Records in `into` which children stand in the room this flow turned out
-    /// to have. A flow that measures nothing stands all of them.
     fn stand(&self, limits: &layout::Limits, into: &mut Vec<bool>) {
         into.clear();
         let Some(axis) = self.measure else {
@@ -276,7 +264,6 @@ impl<'a> Flex<'a> {
     }
 }
 
-/// The padding a box of this room can spend.
 fn fitted_padding(padding: Padding, room: Size) -> Padding {
     let left = padding.left.min(room.width);
     let top = padding.top.min(room.height);
@@ -540,8 +527,6 @@ struct IcedMeasure<'a, 'element> {
     child_layouts: &'a [ChildLayout],
     children: &'a mut [Element<'element, Published>],
     trees: &'a mut [Tree],
-    /// Which child each item the solver asks about is: the solver sees
-    /// only the cells that stand.
     slots: &'a [usize],
     nodes: Vec<layout::Node>,
 }
@@ -808,8 +793,6 @@ mod tests {
             .into()
     }
 
-    /// The bar main calibrated its thresholds against: a strip that always
-    /// stands, a cell from 440, and one from 350.
     fn bar() -> Flex<'static> {
         Flex::row([
             mounted(cell(10.0), Band::ALWAYS),
@@ -831,7 +814,6 @@ mod tests {
         }
     }
 
-    /// Where each child sits on the flow's own axis, and how much of it it took.
     fn lay_out(flex: &mut Flex<'_>, tree: &mut Tree, room: f32) -> (Size, Vec<(f32, f32)>) {
         let node = flex.layout(
             tree,
@@ -976,9 +958,6 @@ mod tests {
         assert_eq!(reached, vec![(0.0, 0.0), (0.0, 30.0)], "350 is the wave");
     }
 
-    /// Thresholds compare against the flow's outer box, before subtracting
-    /// padding. `render/masonry/flex.rs`
-    /// reads the same number, so a document means one thing on both hosts.
     #[kithara::test]
     fn a_threshold_is_read_against_the_declared_box() {
         let mut flex = bar().padding(Padding::ZERO.left(30.0).right(30.0));
@@ -1003,8 +982,6 @@ mod tests {
         )
     }
 
-    /// The room a branch is picked from is the one its plan names; the other
-    /// axis has no say in it.
     #[kithara::test]
     fn the_room_picks_the_branch_by_its_own_axis() {
         let wide = Size::new(250.0, 10.0);

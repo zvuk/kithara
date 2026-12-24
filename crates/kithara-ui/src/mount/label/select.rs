@@ -1,4 +1,3 @@
-/// A labelled picker the document opens.
 #[derive(kithara_derive::Control)]
 #[control(size = skin.select.size)]
 pub(crate) struct Select;

@@ -60,7 +60,6 @@ impl DeckParameter {
         Self::EQ_START.saturating_add(band)
     }
 
-    /// The index of a control every deck has, whatever its layouts.
     pub(crate) const fn fixed(self) -> Option<usize> {
         match self {
             Self::Trim => Some(Self::TRIM),

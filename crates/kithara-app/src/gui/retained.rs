@@ -21,11 +21,6 @@ use super::{
     update,
 };
 
-/// The studio driven by the retained host.
-///
-/// Everything below the surface is the studio the immediate host shows: the
-/// same state, the same reads, the same translation of what the document
-/// published. Only the shell differs.
 pub(crate) struct Studio {
     state: Kithara,
     ui_config: UiConfig,
@@ -45,8 +40,6 @@ impl App for Studio {
         self.state.ui.package.document(self.state.ui.cache.layout())
     }
 
-    /// The studio answers its endpoints by walking its own state, so the walk
-    /// borrows the studio and lives no longer than this call.
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
         let root = ReadRoot::new(&self.state);
         with(&Walk::new(&root))
@@ -90,8 +83,7 @@ impl App for Studio {
 /// Opens the studio window and runs it under the retained host.
 ///
 /// # Errors
-/// Returns [`RunError`] when the studio document does not compile, or when the
-/// window and its GPU surface cannot be brought up.
+/// Returns [`RunError`] if the event loop cannot be built or fails.
 pub(crate) fn run(app: Studio) -> Result<(), RunError> {
     let package = Rc::clone(&app.state.ui.package);
     let (size, min_size) = (window_size(), window_min(app.state.ui.window_min()));
@@ -133,9 +125,6 @@ mod tests {
 
     use super::{App, Config, Rc, Skin, ui, ui::package::Package};
 
-    /// A studio with nothing loaded: every control falls back to what the
-    /// document and the skin say, which is the hardest case for a host that
-    /// only draws what it was told.
     struct Empty {
         package: Rc<Package>,
     }
@@ -162,9 +151,6 @@ mod tests {
         fn update(&mut self, _event: ::kithara::ui::render::UiEvent) {}
     }
 
-    /// The studio's own documents draw under the retained host. The control
-    /// census answers for one control at a time; this answers for the page the
-    /// application actually ships, mounted the way the window mounts it.
     #[kithara::test]
     fn the_studio_draws_under_the_retained_host() {
         let package = crate::gui::test_fixture::package(None)

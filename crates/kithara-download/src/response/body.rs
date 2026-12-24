@@ -46,7 +46,6 @@ impl BodyStream {
         Ok(buf.freeze())
     }
 
-    /// Empty body (for HEAD responses).
     pub(crate) fn empty() -> Self {
         Self {
             inner: Box::pin(stream::empty()),
@@ -99,7 +98,6 @@ impl Stream for BodyStream {
     }
 }
 
-/// State for the cancel body stream wrapper.
 struct WrapState {
     stream: ByteStream,
     cancel: CancelGroup,
@@ -108,9 +106,6 @@ struct WrapState {
     done: bool,
 }
 
-/// Wrap a [`ByteStream`] with per-chunk cancellation and the request's byte
-/// limit. The net crate's resilient body owns idle/stall timeouts and
-/// retry/resume. Here only per-fetch cancel races the body.
 fn wrap_with_cancel(byte_stream: ByteStream, cancel: CancelGroup, limit: Option<u64>) -> HttpBody {
     Box::pin(stream::unfold(
         WrapState {

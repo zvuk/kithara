@@ -25,7 +25,6 @@ use url::Url;
 const VARIANT_COUNT: usize = 3;
 const SEGMENT_COUNT: usize = 40;
 
-/// Cold-cache seek into a far segment over the offline backend.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
@@ -94,7 +93,6 @@ async fn cold_seek_far_segment_hls_offline(
         .expect("track never played past 1.5s");
     eprintln!("[offline] pre-seek pos={pos_before:.3}s");
 
-    // Subscribe before seeking so no post-seek playback-progress event is missed.
     let mut events = queue.subscribe();
 
     let seek_target = 120.0;

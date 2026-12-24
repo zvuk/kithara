@@ -21,10 +21,8 @@ use crate::{BroadcastError, BroadcastResult, consts};
 #[non_exhaustive]
 #[derive_where::derive_where(Clone)]
 pub struct BroadcastConfig<S> {
-    /// Shared worker used to schedule the packager task.
     #[config(skip = "runtime worker handle", builder(start_fn), patch(skip))]
     pub worker: Worker,
-    /// Typed pool facade used for bounded packager scratch.
     #[config(skip = "runtime pool handle", builder(start_fn), patch(skip))]
     pub pools: PoolRegion<S>,
     /// Codec emitted into HLS media segments. Not a document key:
@@ -36,43 +34,30 @@ pub struct BroadcastConfig<S> {
     /// same reason [`Self::codec`] is not.
     #[config(builder(default = ContainerFormat::Adts), patch(skip))]
     pub container: ContainerFormat,
-    /// Dispatcher park duration when the broadcast has no work.
     #[config(builder(default = Duration::from_millis(100)), patch(humantime))]
     pub idle_timeout: Duration,
-    /// Media duration a segment is cut at.
     #[config(builder(default = Duration::from_secs(4)), patch(humantime))]
     pub segment_target: Duration,
-    /// Threshold for reporting a slow packager tick.
     #[config(builder(default = Duration::from_millis(10)), patch(humantime))]
     pub slow_tick_threshold: Duration,
-    /// Maximum time a graceful stop waits for the bounded PCM tail.
     #[config(builder(default = Duration::from_secs(10)), patch(humantime))]
     pub stop_timeout: Duration,
-    /// Dispatcher wait duration between deferred RT wakes.
     #[config(builder(default = Duration::from_millis(2)), patch(humantime))]
     pub wait_timeout: Duration,
-    /// Consecutive progress passes before the dispatcher yields.
     #[config(builder(default = consts::FAIRNESS_YIELD_INTERVAL))]
     pub fairness_yield_interval: NonZeroU32,
-    /// Maximum consecutive packager ticks in one dispatcher visit.
     #[config(builder(default = NonZeroU32::MIN))]
     pub task_burst: NonZeroU32,
-    /// Maximum stereo PCM frames waiting between RT and the packager worker.
     #[config(builder(default = consts::BUFFER_FRAMES))]
     pub buffer_frames: NonZeroUsize,
-    /// Maximum tasks admitted to the broadcast dispatcher.
     #[config(builder(default = NonZeroUsize::MIN))]
     pub dispatcher_capacity: NonZeroUsize,
-    /// Maximum queued master-format generations waiting for the packager.
     #[config(builder(default = consts::GENERATION_CAPACITY))]
     pub generation_capacity: NonZeroUsize,
-    /// Maximum compute jobs admitted for the packager task.
     #[config(builder(default = NonZeroUsize::MIN))]
     pub max_compute_tasks: NonZeroUsize,
-    /// Maximum stereo PCM frames packaged during one worker tick.
     #[config(builder(default = consts::TICK_FRAMES))]
     pub tick_frames: NonZeroUsize,
-    /// Optional cancellation parent for the broadcast lifetime.
     #[config(skip = "composed into the broadcast cancel scope", patch(skip))]
     pub cancel: Option<CancelToken>,
     /// Packager task priority. Not a document key: `Priority` has no
@@ -80,10 +65,8 @@ pub struct BroadcastConfig<S> {
     /// for an unrequested knob.
     #[config(builder(default = Priority::new(0)), patch(skip))]
     pub priority: Priority,
-    /// Loopback on an ephemeral port.
     #[config(builder(default = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)))]
     pub bind: SocketAddr,
-    /// Channel count of the mix.
     #[config(builder(default = 2))]
     pub channels: u16,
     /// Sample rate of the mix. Not a document key: the packager overwrites it
@@ -91,13 +74,10 @@ pub struct BroadcastConfig<S> {
     /// the first format change.
     #[config(builder(default = 48_000), patch(skip))]
     pub sample_rate: u32,
-    /// AAC-LC bit rate the encoder targets.
     #[config(builder(default = 128_000))]
     pub bit_rate: u64,
-    /// Segments kept fetchable past the playlist window.
     #[config(builder(default = 3))]
     pub grace: usize,
-    /// Segments a client sees in the playlist.
     #[config(builder(default = 6))]
     pub window: usize,
 }
@@ -194,7 +174,6 @@ impl<S> BroadcastConfig<S> {
         Ok(())
     }
 
-    /// Copy this configuration with the measured master sample rate.
     #[must_use]
     pub fn with_sample_rate(&self, sample_rate: u32) -> Self {
         Self {

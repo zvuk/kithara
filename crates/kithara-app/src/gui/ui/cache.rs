@@ -93,7 +93,6 @@ impl DeckLayout {
         }
     }
 
-    /// The letters of the decks a layout shows, in the order it shows them.
     pub(in crate::gui) const fn letters(self) -> &'static [&'static str] {
         match self {
             Self::Single => DeckSet::LETTERS.split_at(1).0,

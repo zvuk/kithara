@@ -19,15 +19,12 @@ pub struct DownloaderConfig {
         patch(skip)
     )]
     pub(crate) client: HttpClient,
-    /// Settings for the shared ABR controller owned by the Downloader.
     #[config(
         skip = "transferred to the ABR controller",
         builder(default),
         patch(nested)
     )]
     pub(crate) abr_settings: AbrSettings,
-    /// Throttle delay for demand (low-priority) processing.
-    /// Gives urgent work a chance to preempt before demand batch runs.
     #[config(builder(default = Duration::ZERO), patch(humantime))]
     pub(crate) demand_throttle: Duration,
     /// Soft timeout. When a fetch has not produced a response within
@@ -42,11 +39,9 @@ pub struct DownloaderConfig {
     /// `CancelScope` seam lives in [`Downloader::new`](super::Downloader::new).
     #[config(skip = "composed into the downloader cancel scope", patch(skip))]
     pub(crate) cancel: Option<CancelToken>,
-    /// Tokio runtime on which the download loop runs.
     #[cfg(not(target_arch = "wasm32"))]
     #[config(skip = "runtime resource retained by the downloader", patch(skip))]
     pub(crate) runtime: kithara_platform::tokio::runtime::Handle,
-    /// Maximum number of concurrent in-flight fetch commands.
     #[config(builder(default = 5))]
     pub(crate) max_concurrent: usize,
     /// Number of concurrency slots reserved for `High`-priority (demand /
@@ -56,10 +51,6 @@ pub struct DownloaderConfig {
     /// at dispatch time so `max_concurrent = 1` never deadlocks.
     #[config(builder(default = 1))]
     pub(crate) urgent_slot_reserve: usize,
-    /// Capacity of the per-peer bounded command channel. Filling it
-    /// backpressures the peer's producer, bounding how far one peer can queue
-    /// ahead of the fetcher. The default fits a planning burst without
-    /// blocking, yet stops producers if the fetcher stalls.
     #[config(builder(default = 32))]
     pub(crate) peer_cmd_channel_capacity: usize,
 }

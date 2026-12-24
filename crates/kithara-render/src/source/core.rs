@@ -22,8 +22,6 @@ use crate::{
 pub(super) enum DrainState {
     Open,
     LiveWarp,
-    /// The outgoing source drains to its physical end before the stage adopts
-    /// the decoder's source clock change.
     Cut,
     Warp,
     Exhausted,
@@ -34,7 +32,6 @@ pub(super) struct PendingInput {
     pub(super) consumed_frames: usize,
 }
 
-/// The sole producer-side Warp stage before the play output ring.
 pub struct WarpSource<T, S> {
     pub(super) spec: AudioSpec,
     pub(super) drain_state: DrainState,
@@ -57,8 +54,6 @@ where
     T: AudioSource<Chunk = AudioChunk>,
     S: HasPool<f32>,
 {
-    /// Builds the stage over a decoded source and its Warp renderer; `lane`
-    /// brings the lane commands it runs at frames of its output.
     pub fn new(
         source: T,
         warp: kithara_warp::WarpRenderer<S>,
@@ -93,7 +88,6 @@ where
         self.prepared_frames = None;
     }
 
-    /// Output frames of this lane's Jump ramp at its current sample rate.
     #[must_use]
     pub fn declick_frames(&self) -> FrameCount {
         self.lane.declick_frames(self.spec.sample_rate)
@@ -105,7 +99,6 @@ where
         self.quantum_failed = false;
     }
 
-    /// Exact output latency of the prepared engine.
     #[must_use]
     pub fn engine_latency(&self) -> FrameCount {
         self.warp.engine_latency()
@@ -236,23 +229,17 @@ where
 
     delegate::delegate! {
         to self.lane {
-            /// Current segment-relative output frame.
             #[must_use]
             pub const fn cursor(&self) -> LaneFrame;
-            /// Exact source position represented by the lane output cursor, when established.
             #[must_use]
             pub const fn position(&self) -> Option<Duration>;
-            /// Checks the first PCM against its pending lane entry before publication.
             pub(crate) fn check_admission(&self, meta: &AudioChunkInfo) -> Result<(), TrackFailureKind>;
             pub(crate) fn reject_preparation(&mut self, failure: TrackFailureKind);
-            /// Records successful admission of the current segment's chunk.
             pub fn admitted(&mut self);
             pub(crate) fn upstream_parked(&mut self);
             pub(crate) fn finish_preload(&mut self);
-            /// Whether admission has made the current segment ready for playback.
             #[must_use]
             pub fn is_preloaded(&self) -> bool;
-            /// Registers the owning task's wake for lane command arrivals.
             pub fn poll_commands(&mut self, context: &mut Context<'_>) -> Poll<()>;
         }
     }
@@ -510,7 +497,6 @@ where
         self.drain_state = DrainState::Warp;
     }
 
-    /// The decoder's stamp when it changes the source clock from the adopted one.
     fn clock_change(&self) -> Option<SourceDiscontinuity> {
         self.source
             .discontinuity()
@@ -589,7 +575,6 @@ where
         self.emit_output(data, Some(source_end))
     }
 
-    /// Plans a numeric source window at the lane cursor, bounded by its schedule.
     fn prepare_quantum(
         &mut self,
         meta: AudioChunkInfo,
@@ -757,9 +742,6 @@ where
         self.warp.reset();
     }
 
-    /// Drains the outgoing source to its end, one bounded packet per step,
-    /// before adopting the new decoder source clock.
-    /// The incoming revision starts at the phase left past that end.
     fn step_cut(&mut self) -> Option<TrackStep<AudioChunk>> {
         let Some(next) = self.clock_change() else {
             if matches!(self.drain_state, DrainState::Cut) {

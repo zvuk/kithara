@@ -36,10 +36,8 @@ pub const REFRESH_ENV: &str = "KITHARA_FIXTURE_REFRESH";
 /// that rebuilds one anyway, without retiring the whole cache revision.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub enum Refresh {
-    /// Reuse every prepared entry.
     #[default]
     Nothing,
-    /// Rebuild the whole revision.
     Everything,
     /// Rebuild these names: an accessor `{func}_{case}`, or a producing
     /// function `{func}`, which stands for every case it registers.
@@ -75,10 +73,6 @@ impl Refresh {
         Self::parse(&raw)
     }
 
-    /// Whether the entry `func` registers as `name` must be produced again.
-    ///
-    /// A producing function names its whole family.
-    /// Each format has one version for its assets, so its cases go stale together.
     #[must_use]
     pub fn selects(&self, func: &str, name: &str) -> bool {
         match self {
@@ -104,12 +98,7 @@ pub fn asset_id(func: &str, case: &str) -> String {
     hex::encode(&hasher.finalize()[..consts::ASSET_ID_BYTES])
 }
 
-/// Identity of a case stored in an output format:
 /// `sha2-256(func || 0x00 || case || 0x00 || format)`.
-///
-/// `format` is a sample the current code writes in that format. A format
-/// change alters the sample and so re-addresses every case, while a build
-/// still on the old format keeps reading its own entries.
 #[must_use]
 pub fn formatted_asset_id(func: &str, case: &str, format: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -153,25 +142,18 @@ pub fn runtime_root() -> io::Result<&'static Path> {
     Ok(ROOT.get_or_init(|| root))
 }
 
-/// Exact store files selected for relocation to another executor.
 #[derive(Debug, Serialize)]
 pub struct StoreManifest {
-    /// Explicit revision containing the selected files.
     pub revision: &'static str,
-    /// Absolute runtime store root selected by this process.
     pub root: PathBuf,
     /// Sorted files, excluding producer locks and temporary writes.
     pub files: Vec<StoreFile>,
 }
 
-/// One immutable file's content identity and root-relative location.
 #[derive(Debug, Serialize)]
 pub struct StoreFile {
-    /// Path relative to `StoreManifest::root`, including its revision.
     pub path: PathBuf,
-    /// Lowercase SHA-256 digest of the complete file.
     pub sha256: String,
-    /// Number of bytes covered by the digest.
     pub bytes: u64,
 }
 
@@ -237,40 +219,9 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<StoreFile>) -> i
         if kind.is_dir() {
             collect_files(root, &path, files)?;
         } else if kind.is_file() {
-            let name = entry.file_name();
-            let name = name.to_str().ok_or_else(|| {
-                Error::new(ErrorKind::InvalidData, "fixture filename is not UTF-8")
-            })?;
-            if name.ends_with(".lock") || name.contains(".tmp.") {
-                continue;
+            if let Some(file) = collect_file(root, &entry)? {
+                files.push(file);
             }
-            let relative = path.strip_prefix(root).map_err(Error::other)?;
-            if !relative
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-            {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "fixture path escapes its store",
-                ));
-            }
-            let mut input = File::open(&path)?;
-            let mut digest = Sha256::new();
-            let mut bytes = 0_u64;
-            let mut buffer = [0_u8; 64 * 1024];
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                digest.update(&buffer[..count]);
-                bytes += count as u64;
-            }
-            files.push(StoreFile {
-                bytes,
-                path: relative.to_path_buf(),
-                sha256: hex::encode(digest.finalize()),
-            });
         } else {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -284,19 +235,54 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<StoreFile>) -> i
     Ok(())
 }
 
-/// Directory holding every entry of one explicit cache revision.
+fn collect_file(root: &Path, entry: &fs::DirEntry) -> io::Result<Option<StoreFile>> {
+    let path = entry.path();
+    let name = entry.file_name();
+    let name = name
+        .to_str()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "fixture filename is not UTF-8"))?;
+    if name.ends_with(".lock") || name.contains(".tmp.") {
+        return Ok(None);
+    }
+    let relative = path.strip_prefix(root).map_err(Error::other)?;
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "fixture path escapes its store",
+        ));
+    }
+    let mut input = File::open(&path)?;
+    let mut digest = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+        bytes += count as u64;
+    }
+    Ok(Some(StoreFile {
+        bytes,
+        path: relative.to_path_buf(),
+        sha256: hex::encode(digest.finalize()),
+    }))
+}
+
 #[must_use]
 pub fn namespace(root: &Path, fingerprint: &str) -> PathBuf {
     root.join(fingerprint)
 }
 
-/// Path of one single-file entry inside a namespace.
 #[must_use]
 pub fn entry_path(namespace: &Path, id: &str, ext: &str) -> PathBuf {
     namespace.join(format!("{id}.{ext}"))
 }
 
-/// Whether a complete entry is already present without reading its contents.
 #[must_use]
 pub fn has_entry(namespace: &Path, id: &str, ext: &str) -> bool {
     fs::metadata(entry_path(namespace, id, ext))
@@ -338,7 +324,6 @@ pub fn write_entry(namespace: &Path, id: &str, ext: &str, bytes: &[u8]) -> io::R
     Ok(final_path)
 }
 
-/// The instant every entry and stamp is dated to.
 fn written_at() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(consts::WRITTEN_AT_SECS)
 }
@@ -360,7 +345,6 @@ pub fn write_stamp(namespace: &Path, fingerprint: &str) -> io::Result<PathBuf> {
     Ok(stamp)
 }
 
-/// Held while one entry is produced; serializes producers across processes.
 #[must_use = "the lock must be held while the entry is produced"]
 pub struct EntryLock {
     _file: File,
@@ -513,8 +497,6 @@ mod tests {
         assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
     }
 
-    /// A build script watches entries and the stamp by date.
-    /// Dating every write to one instant prevents spurious changes; rewrites change only bytes.
     #[kithara::test(native)]
     fn entries_and_the_stamp_keep_one_date_across_rewrites() {
         let dir = TempDir::new().expect("temp dir");

@@ -9,7 +9,6 @@ use crate::{FrameCount, Revision};
 pub struct SessionFrame(i64);
 
 impl SessionFrame {
-    /// Creates a signed session-frame coordinate.
     #[must_use]
     pub const fn new(value: i64) -> Self {
         Self(value)
@@ -52,7 +51,6 @@ pub enum Bound {
     AtOrBefore(SessionFrame),
 }
 
-/// Monotonic generation of the live session-frame axis.
 #[derive(
     Clone,
     Copy,
@@ -71,7 +69,6 @@ pub enum Bound {
 pub struct SessionEpoch(u64);
 
 impl SessionEpoch {
-    /// Creates a session epoch.
     #[must_use]
     pub const fn new(value: u64) -> Self {
         Self(value)
@@ -92,15 +89,11 @@ pub type TransportRevision = Revision<TransportRevisionTag>;
 #[fieldwork(get)]
 #[non_exhaustive]
 pub struct OutputContext {
-    /// The sample rate defining [`Self::output_frames`].
     #[field(get, copy)]
     sample_rate: NonZeroU32,
-    /// The committed transport revision.
     #[field(get, copy)]
     transport_revision: Option<TransportRevision>,
-    /// The exact half-open session-output frame range.
     output_frames: Range<SessionFrame>,
-    /// The generation of the session frame axis.
     #[field(get, copy)]
     session_epoch: SessionEpoch,
 }

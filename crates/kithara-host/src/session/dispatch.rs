@@ -21,7 +21,6 @@ pub(crate) fn run_host_cmd<S, O: HostOwner<S>>(
     owner.apply(command)
 }
 
-/// Only membership release waits for an executor receipt.
 #[derive(Default)]
 pub(crate) struct OwnerPosts {
     closing: Vec<(DeckId, Answer<PlayError>)>,
@@ -149,9 +148,6 @@ impl From<RestartError> for SessionError {
     }
 }
 
-/// One pump of the session on its own interval: a deferred or dead stream
-/// restarts, the graph updates, and the transport's commits and receipts
-/// settle.
 pub(crate) fn tick_session<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
     if state.output_phase == OutputPhase::Starting {
         if let Err(err) = restart_stream_inner(state) {
@@ -186,8 +182,6 @@ fn update_failed(err: &GraphError) -> SessionError {
     SessionError::Graph(format!("{err:?}"))
 }
 
-/// Only an output the owner expects to be running can be lost.
-/// A planned pending restart is handled before this observation.
 pub(super) fn stream_died<T, S>(state: &SessionState<T, S>) -> bool {
     state.reserved_session_grid.is_none_or(|reserved| {
         state
@@ -370,7 +364,6 @@ fn reopen_output_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Resta
     restart_stream_inner(state)
 }
 
-/// Restarts the output at the rate the settings ask for.
 pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
     restart_stream_inner(state).map_err(SessionError::from)
 }
@@ -394,9 +387,6 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
     restart_prepared_output(state, sample_rate)
 }
 
-/// Finishes a web output that is already starting at the requested rate.
-///
-/// Returns whether it handled the restart.
 #[cfg(target_arch = "wasm32")]
 fn finish_starting_output<T, S>(
     state: &mut SessionState<T, S>,
@@ -440,7 +430,6 @@ fn finish_starting_output<T, S>(
     Ok(false)
 }
 
-/// Starts the output on the route whose previous stream has stopped.
 fn restart_prepared_output<T, S>(
     state: &mut SessionState<T, S>,
     sample_rate: u32,
@@ -488,7 +477,6 @@ fn restart_prepared_output<T, S>(
     Ok(())
 }
 
-/// Commits or withdraws a pending fallback once the restarted route started.
 fn settle_restarted_fallback<T, S>(
     state: &mut SessionState<T, S>,
     starting: bool,
@@ -509,7 +497,6 @@ fn settle_restarted_fallback<T, S>(
     }
 }
 
-/// Publishes the restarted route only after its output has become ready.
 fn publish_restarted_output<T, S>(state: &mut SessionState<T, S>, starting: bool) {
     if !starting {
         state.reserved_session_grid = None;
@@ -527,7 +514,6 @@ fn publish_restarted_output<T, S>(state: &mut SessionState<T, S>, starting: bool
     state.publish_root();
 }
 
-/// Starts the output on the graph with the requested sample rate.
 #[kithara::probe(sample_rate = sample_rate)]
 pub(super) fn start_stream<T>(
     start: &mut StartStreamFn<T>,

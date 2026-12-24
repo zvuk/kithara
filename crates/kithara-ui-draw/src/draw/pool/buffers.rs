@@ -28,7 +28,6 @@ pub(crate) struct DrawSchema {
     text: PoolSlot<TextKey>,
 }
 
-/// Shared reusable storage for retained commands, paths, and text.
 #[derive(Clone, Debug)]
 pub struct DrawBuffers {
     limits: DrawPoolLimits,
@@ -36,8 +35,6 @@ pub struct DrawBuffers {
 }
 
 impl DrawBuffers {
-    /// Builds the registered draw-buffer family under one shared hard budget.
-    ///
     /// # Panics
     ///
     /// Panics if the internally generated schema configuration is invalid. This
@@ -60,13 +57,11 @@ impl DrawBuffers {
         self.limits
     }
 
-    /// Starts an empty command list backed by this buffer family.
     #[must_use]
     pub fn list(&self) -> DrawListBuilder {
         DrawListBuilder::pooled(self)
     }
 
-    /// Copies path verbs into a buffer that returns here when unused.
     #[must_use]
     pub fn path<Verbs>(&self, rule: FillRule, verbs: Verbs) -> PoolPath
     where
@@ -97,14 +92,11 @@ impl DrawBuffers {
         total
     }
 
-    /// Copies UTF-8 content into a buffer that returns here when unused.
     #[must_use]
     pub fn text(&self, content: &str) -> PoolText {
         PoolText::pooled(content, self.region.get::<TextKey>())
     }
 
-    /// Builds the registered draw-buffer family under one shared hard budget.
-    ///
     /// # Errors
     /// Returns the [`PoolError`] the generated schema configuration failed
     /// with -- reachable once `limits` comes from a configuration document

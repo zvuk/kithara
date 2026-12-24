@@ -811,7 +811,11 @@ pub(crate) const IOS_BUILD_RETENTION_MARKER: &str = ".kithara-ios-build-retained
 /// after it takes both leases. Unclaimed builds expire after 24 hours.
 /// Reclamation preserves this handoff even under admission pressure.
 pub(crate) const IOS_BUILD_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long a native or Safari producer checkout stays after the pipeline ends.
+/// How long a live native or Safari receipt stays after the pipeline ends.
+///
+/// The lease lasts while a consumer job of that suite is not success, failed,
+/// or canceled. A finished consumer, or a missing consumer job, adds no lease.
+/// Soft disk pressure drops this lease on a terminal pipeline.
 pub(crate) const PREBUILT_TEST_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) const APPLE_DERIVED_DATA_DIR: &str = "apple-derived-data";
 pub(crate) const APPLE_DERIVED_DATA_ROOT_MARKER: &str = ".kithara-derived-data-root";
@@ -1155,6 +1159,9 @@ pub(crate) const APPLE_SAFARI_SUITE_DIR: &str = "apple-safari";
 pub(crate) const APPLE_TEST_PRODUCER_JOB: &str = "apple:test-build";
 pub(crate) const APPLE_TEST_FLASH_OFF_PRODUCER_JOB: &str = "apple:test-flash-off-build";
 pub(crate) const APPLE_SAFARI_PRODUCER_JOB: &str = "apple:safari-build";
+pub(crate) const APPLE_TEST_CONSUMER_JOB: &str = "apple:test";
+pub(crate) const APPLE_TEST_FLASH_OFF_CONSUMER_JOB: &str = "apple:test-flash-off";
+pub(crate) const APPLE_SAFARI_CONSUMER_JOB: &str = "apple:safari";
 pub(crate) const PIPELINE_RETIRING_PREFIX: &str = ".retiring-";
 pub(crate) const PIPELINE_LSOF_OUTPUT_LIMIT: usize = 1024 * 1024;
 pub(crate) const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [

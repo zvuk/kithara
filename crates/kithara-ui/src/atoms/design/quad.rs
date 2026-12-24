@@ -4,7 +4,6 @@ use crate::{
     skin::FrameSkin,
 };
 
-/// The filled, framed box almost every control is built on.
 pub(crate) fn quad(
     list: &mut DrawListBuilder,
     bounds: Rect,
@@ -60,8 +59,6 @@ pub(crate) fn rule(list: &mut DrawListBuilder, bounds: Rect, x: f32, width: f32,
     );
 }
 
-/// Where a run sits when it is centred down the box but placed across it by
-/// the caller.
 pub(crate) fn center_y(bounds: Rect, run: &GlyphRun) -> f32 {
     bounds.y + (bounds.h - run.height()) / 2.0
 }
@@ -76,11 +73,9 @@ mod tests {
         skin::{ColorRole, FrameSkin},
     };
 
-    /// The boxes and the ink the checks below are drawn with.
     mod consts {
         use super::{Rect, Rgba};
 
-        /// The box both frame checks draw into.
         pub(super) const BOX: Rect = Rect {
             h: 20.0,
             w: 40.0,
@@ -88,7 +83,6 @@ mod tests {
             y: 6.0,
         };
 
-        /// The box every rule below runs down.
         pub(super) const COLUMN: Rect = Rect {
             h: 60.0,
             w: 300.0,
@@ -96,7 +90,6 @@ mod tests {
             y: 12.0,
         };
 
-        /// The colour every mark is asked for in.
         pub(super) const INK: Rgba = Rgba {
             a: 1.0,
             b: 1.0,
@@ -113,8 +106,6 @@ mod tests {
         }
     }
 
-    /// A frame with its own corner radius. This keeps the skin's roundness
-    /// distinct from the box's roundness.
     const fn rounded(border_width: f32, radius: f32) -> FrameSkin {
         FrameSkin {
             border_width,
@@ -123,15 +114,12 @@ mod tests {
         }
     }
 
-    /// The commands a frame draws, read out of a list the frame wrote into.
     fn framed_commands(border_width: f32, radius: f32, color: Rgba) -> Vec<DrawCmd> {
         let mut list = DrawListBuilder::default();
         border(&mut list, consts::BOX, rounded(border_width, radius), color);
         list.finish().commands().to_vec()
     }
 
-    /// A frame drawn on the edge of the box bleeds half its width outside, which
-    /// makes neighbouring controls overlap. It has to be inset instead.
     #[kithara::test]
     fn a_border_sits_inside_the_box_it_frames() {
         let mut list = DrawListBuilder::default();
@@ -152,22 +140,16 @@ mod tests {
         ));
     }
 
-    /// A skin that asks for no frame draws no frame at all, rather than a
-    /// hairline nobody asked for.
     #[kithara::test]
     fn a_border_of_no_width_draws_nothing() {
         assert!(framed_commands(0.0, 0.0, consts::INK).is_empty());
     }
 
-    /// A width below zero is not a thinner frame, it is no frame: a pen
-    /// cannot be drawn with a negative width.
     #[kithara::test]
     fn a_border_of_negative_width_draws_nothing() {
         assert!(framed_commands(-2.0, 0.0, consts::INK).is_empty());
     }
 
-    /// If a frame is wider than its box, its inner edges collapse to the center
-    /// instead of inverting.
     #[kithara::test]
     fn a_border_wider_than_its_box_clamps_the_inner_edges() {
         let commands = framed_commands(64.0, 0.0, consts::INK);
@@ -187,8 +169,6 @@ mod tests {
         ));
     }
 
-    /// The roundness a skin asks for is the roundness of the frame, and a frame
-    /// with no radius is a plain rectangle.
     #[kithara::test]
     fn a_border_keeps_the_radius_the_skin_gives_it() {
         let commands = framed_commands(2.0, 6.0, consts::INK);
@@ -210,8 +190,6 @@ mod tests {
         ));
     }
 
-    /// The frame is drawn in the colour the caller names, not in one the
-    /// primitive picks.
     #[kithara::test]
     fn a_border_is_drawn_in_the_colour_the_caller_names() {
         let asked = Rgba {
@@ -228,8 +206,6 @@ mod tests {
         ));
     }
 
-    /// A skin can ask for no frame at all, and then the control must not draw a
-    /// hairline nobody asked for.
     #[kithara::test]
     fn a_quad_without_a_border_draws_only_its_fill() {
         let mut list = DrawListBuilder::default();
@@ -259,8 +235,6 @@ mod tests {
         }
     }
 
-    /// A hairline centred on its own coordinate lands half on each side of it,
-    /// which the two rasterisers resolve differently. It has to cover a column.
     #[kithara::test]
     fn a_rule_between_two_columns_covers_the_one_it_falls_in() {
         let drawn = ruled(10.3, 1.0);

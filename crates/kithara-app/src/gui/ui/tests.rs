@@ -121,8 +121,6 @@ fn each_node(ui: &CompiledUi, visit: &mut impl FnMut(&ExpandedNode)) {
     });
 }
 
-/// Every addressed node in the compiled UI, as
-/// `(path, scoped binding keys)`.
 fn controls(ui: &CompiledUi) -> Vec<(&str, Vec<&str>)> {
     let mut out = Vec::new();
     each_node(ui, &mut |node| match node {
@@ -162,7 +160,6 @@ fn control_paths(ui: &CompiledUi) -> Vec<&str> {
     controls(ui).into_iter().map(|(path, _)| path).collect()
 }
 
-/// Containers that catch the wheel, as `(path, scoped write key)`.
 fn surfaces(ui: &CompiledUi) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
     each_node(ui, &mut |node| {
@@ -181,7 +178,6 @@ fn surfaces(ui: &CompiledUi) -> Vec<(&str, &str)> {
     out
 }
 
-/// Every module that takes drops, as `(instance, scoped keys its drop zone writes)`.
 fn drop_targets(ui: &CompiledUi) -> Vec<(&str, Vec<String>)> {
     let mut out = Vec::new();
     for_each_compiled(&ui.root, |node| {
@@ -411,11 +407,7 @@ fn module_root<'a>(ui: &'a CompiledUi, instance: &str) -> &'a ExpandedNode {
     root
 }
 
-/// The room a cell stands in: from a threshold, and below a ceiling when one
-/// is set.
 type Band = (f32, Option<f32>);
-
-/// A test's rewrite of one shipped package file's text.
 type Edit = fn(&str) -> String;
 
 fn cells(node: &ExpandedNode, axis: MeasureAxis) -> Vec<(Band, &ExpandedNode)> {
@@ -628,8 +620,6 @@ fn the_cpu_cell_reads_engine_load_as_a_bar_and_a_number() {
     }
 }
 
-/// The bar cell that takes the mix on air: one press target on the toggle,
-/// and a dot that reads whether the stream is serving.
 #[kithara::test]
 fn the_bar_carries_the_broadcast_cell() {
     for layout in LAYOUTS {
@@ -707,8 +697,6 @@ const EQ_KNOBS: [&str; 7] = [
     "low-4",
 ];
 
-/// The controls one channel strip carries, named by their leaf id: a knob bank
-/// reaches the strip through an include, so the path carries that segment too.
 fn strip_controls<'a>(paths: &[&'a str], letter: &str) -> Vec<&'a str> {
     let prefix = format!("mixer/{letter}/");
     paths
@@ -1023,8 +1011,6 @@ fn the_app_hides_controls_outside_the_supported_playback_contract() {
     }
 }
 
-/// Each deck's key lock chip presses, lights, resets and hides from its own
-/// deck, and its transpose steps beside it hide with it.
 #[kithara::test]
 fn every_keylock_chip_binds_to_its_deck() {
     for layout in LAYOUTS {
@@ -1186,7 +1172,6 @@ fn a_layout_addresses_only_the_decks_it_lays_out() {
             }
         }
 
-        // A mixer strip needs both decks, so only the dual layout addresses one.
         if layout == DeckLayout::Dual {
             for letter in layout.letters() {
                 let path = format!("mixer/{letter}/volume");
@@ -1591,7 +1576,6 @@ fn pressables(ui: &CompiledUi) -> Vec<(&str, &str)> {
     out
 }
 
-/// Press targets that render only while `key` reads false.
 fn guarded_by<'a>(ui: &'a CompiledUi, key: &str) -> Vec<&'a str> {
     fn walk<'a>(
         node: &'a ExpandedNode,
@@ -1652,7 +1636,6 @@ fn guarded_by<'a>(ui: &'a CompiledUi, key: &str) -> Vec<&'a str> {
     out
 }
 
-/// Layout panes that render only while a `key`-prefixed read is false.
 fn optional_modules<'a>(ui: &'a CompiledUi, key: &str) -> Vec<(&'a str, &'a str)> {
     fn walk<'a>(
         node: &'a CompiledNode,
@@ -1696,8 +1679,6 @@ fn optional_modules<'a>(ui: &'a CompiledUi, key: &str) -> Vec<(&'a str, &'a str)
     out
 }
 
-/// One cell per module the app can lay out without, and the pane it names
-/// leaves the layout while the cell is off.
 #[kithara::test]
 fn every_module_cell_switches_the_pane_it_names() {
     for layout in LAYOUTS {
@@ -1752,8 +1733,6 @@ fn every_module_cell_switches_the_pane_it_names() {
     }
 }
 
-/// A build without a packager has nothing for the air controls to command, so
-/// the app must not draw them at all.
 #[kithara::test]
 fn every_air_control_hides_with_the_packager() {
     for layout in LAYOUTS {
@@ -1811,9 +1790,6 @@ fn every_window_control_hides_with_the_chrome() {
     }
 }
 
-/// The burger the bar carries as its first cell: one press target per command
-/// the menu offers, plus the surface it opens - which costs the application no
-/// endpoint at all, because whether a menu stands open is not its business.
 #[kithara::test]
 fn the_bar_carries_the_app_menu() {
     for layout in LAYOUTS {
@@ -1851,8 +1827,6 @@ fn the_bar_carries_the_app_menu() {
     }
 }
 
-/// The app menu is a panel of switches: several of them are turned in one
-/// opening, so a write it delivers leaves it standing.
 #[kithara::test]
 fn a_write_from_inside_the_app_menu_leaves_it_open() {
     for layout in LAYOUTS {
@@ -1982,9 +1956,6 @@ fn a_quality_choice_shuts_the_menu_it_was_picked_from() {
     }
 }
 
-/// The package this application ships is read from disk the way a release
-/// reads it, so drift between the documents on disk and what the build
-/// embeds cannot hide behind the embedded copy.
 #[kithara::test]
 fn the_shipped_package_compiles_from_disk() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui");
@@ -2088,7 +2059,6 @@ fn a_fill_of_a_collection_no_slot_shows_fails_loading_the_package() {
     );
 }
 
-/// A refused screen names each required write no control on it declares.
 #[kithara::test]
 fn a_write_the_screen_does_not_declare_is_named() {
     let ui = compile_ui(DeckLayout::Dual).expect("the shipped screen must compile");
@@ -2113,8 +2083,6 @@ fn a_write_the_screen_does_not_declare_is_named() {
     );
 }
 
-/// Nothing laid out is not a defect: the documents this build carries draw,
-/// which is what a developer running from a build directory sees.
 #[kithara::test]
 fn a_package_path_that_was_never_laid_out_leaves_the_built_in_documents_drawing() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui-that-was-never-laid-out");
@@ -2126,9 +2094,6 @@ fn a_package_path_that_was_never_laid_out_leaves_the_built_in_documents_drawing(
     );
 }
 
-/// A package dresses the pages it ships: the skin its manifest names is the
-/// one every page is compiled and painted against, which is what lets a
-/// package change how the application looks without a rebuild.
 #[kithara::test]
 fn the_skin_the_manifest_names_is_the_one_the_pages_wear() {
     let root = temp_package(
@@ -2154,8 +2119,6 @@ fn the_skin_the_manifest_names_is_the_one_the_pages_wear() {
     );
 }
 
-/// A package that names no skin wears the built-in one rather than refusing to
-/// load, so a package may carry pages and nothing else.
 #[kithara::test]
 fn a_package_naming_no_skin_wears_the_built_in_one() {
     let root = temp_package(
@@ -2179,8 +2142,6 @@ fn a_package_naming_no_skin_wears_the_built_in_one() {
     );
 }
 
-/// What the disk says about a role wins over what the build embeds: a manifest
-/// laid out beside the executable is the one that answers.
 #[kithara::test]
 fn a_manifest_on_disk_answers_before_the_one_this_build_embeds() {
     let root = temp_package(
@@ -2539,7 +2500,6 @@ mod answered {
         let module = scope.get("module");
         let shown = module.map(|module| state.ui.cache.modules.is_on(module));
 
-        // Row 1 is selected at mount and opens nothing; row 2 does both.
         let value = match id {
             "library.select" | "library.toggle" => WriteValue::Index(2),
             _ => value,
@@ -2769,8 +2729,6 @@ fn custom_search_source() -> Registration {
     .fill(PAGES, page)
 }
 
-/// A gesture on a source's page reaches that source through the app's write
-/// dispatch, and the read root answers the source's read under the same scope.
 #[kithara::test]
 fn a_source_page_gesture_reaches_its_source_through_the_app_dispatch() {
     let runtime = test_fixture::runtime();
@@ -2850,7 +2808,6 @@ fn strip_knobs_inherit_the_28px_skin_size_without_document_overrides() {
     let expected = SizeSpec::new(Dim::Fixed(28.0), Dim::Fixed(39.0));
     assert_eq!(builtin::skin_doc().knob.size, expected);
 
-    // The mixer strip stands only where both decks are laid out.
     let layout = DeckLayout::Dual;
     let ui = compile_ui(layout).unwrap();
     let mut seen = 0_usize;
@@ -2887,7 +2844,6 @@ fn strip_knobs_inherit_the_28px_skin_size_without_document_overrides() {
 
 #[kithara::test(timeout(Long))]
 fn strip_seats_a_gain_knob_and_binds_the_fader_once_per_deck() {
-    // The mixer strip stands only where both decks are laid out.
     let layout = DeckLayout::Dual;
     let ui = compile_ui(layout).unwrap();
     let paths = control_paths(&ui);
@@ -3866,7 +3822,6 @@ mod stage_visibility {
                 .is_some_and(|read| ui.resolve(read.id) == "deck.track.title");
             if let ControlSpec::Wave { style, .. } = spec {
                 track = true;
-                // Hero is the zoomed editing view; Micro and Default show the same overview.
                 let kind = if *style == WaveStyle::Hero {
                     "detail"
                 } else {

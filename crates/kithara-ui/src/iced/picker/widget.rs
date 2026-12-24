@@ -67,8 +67,6 @@ struct PickerWidget<'a> {
 }
 
 impl PickerWidget<'_> {
-    /// The part of the strip the picker answers for, in the window's own
-    /// coordinates.
     fn face_bounds(&self, bounds: Rectangle) -> Rectangle {
         let face = (self.face)(bounds.into());
         Rectangle {
@@ -374,9 +372,6 @@ mod tests {
         })
     }
 
-    /// The picker listens on the strip's reported face. Its local engine drives
-    /// the menu: press opens, arrows move highlight, and Enter selects. None of that reaches the strip's
-    /// painter, which only draws the face where this says it is.
     #[kithara::test(timeout(Long))]
     fn a_leaf_picker_opens_navigates_and_selects_over_the_face_it_was_given() {
         let skin = builtin::skin();
@@ -489,9 +484,6 @@ mod tests {
         );
     }
 
-    /// Shared local update for the leaf and menu. Dispatches input to the local
-    /// engine, refreshes the cached snapshot, and publishes emitted events. The flag it returns is what says
-    /// the cached snapshot changed.
     #[kithara::test]
     fn the_local_update_dispatches_refreshes_and_publishes_in_one_step() {
         let skin = builtin::skin();
@@ -580,8 +572,6 @@ mod tests {
         );
     }
 
-    /// The engine-owned picker calls the same local update without a local
-    /// engine. The cached snapshot and document stay unchanged.
     #[kithara::test]
     fn the_local_update_is_inert_for_an_engine_owned_picker() {
         let mut state = PickerState::new("library/context", 2, Some(0), InputOwner::Engine);

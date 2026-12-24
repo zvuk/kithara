@@ -13,8 +13,6 @@ use crate::{
     render::{OsFileEvent, UiEvent},
 };
 
-/// The document is told how long it has really been, so its own time runs
-/// at the rate the world does rather than the rate the window is woken at.
 #[kithara::test]
 fn the_frame_clock_reports_the_gap_between_two_wakes() {
     let start = WallInstant::now();
@@ -42,8 +40,6 @@ fn idle_clock_wakes_once_per_period() {
     assert!(clock.wake(start + IdleClock::PERIOD * 2));
 }
 
-/// A double click is two presses close in time and place. Nothing below the
-/// window sees presses, so if this does not count them no control can.
 #[kithara::test]
 fn two_quick_presses_in_the_same_place_are_one_double_click() {
     let mut clicks = Clicks::default();
@@ -55,8 +51,6 @@ fn two_quick_presses_in_the_same_place_are_one_double_click() {
     assert_eq!(clicks.press(at, start + Duration::from_millis(240)), 3);
 }
 
-/// A run ends when the hand pauses or moves away, otherwise every later
-/// press in a session would read as a deeper multi-click.
 #[kithara::test]
 fn a_pause_or_a_move_starts_the_count_again() {
     let mut clicks = Clicks::default();

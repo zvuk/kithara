@@ -482,6 +482,57 @@ fn a_deadline_less_waiter_of_a_parked_task_is_not_marked_as_pinning() {
     assert!(!dump.contains("pins_clock"), "{dump}");
 }
 
+#[kithara::test(native, flash(false))]
+fn the_dump_lists_timed_waiters_before_indefinite_ones() {
+    let flash = FlashInner::new_arc();
+    let coordinator = flash.test_hold();
+    let timed = {
+        let flash = Arc::clone(&flash);
+        thread::spawn(move || bracketed_on(&flash, || flash.park_for(Duration::from_secs(5))))
+    };
+    let cvid = flash.next_condvar_id();
+    let indef = {
+        let flash = Arc::clone(&flash);
+        thread::spawn(move || {
+            bracketed_on(&flash, || {
+                let (token, adv, wait) = flash.register_condvar_untimed(cvid);
+                adv.fire();
+                token.wait();
+                wait.resume();
+            });
+        })
+    };
+
+    while flash.timed_count() != 1 || flash.indef_count() != 1 {
+        thread::yield_now();
+    }
+
+    let dump = flash.to_string();
+    drop(coordinator);
+    flash.signal_condvar(cvid, true);
+    timed.join().expect("timed waiter panicked");
+    indef.join().expect("indefinite waiter panicked");
+
+    let timed_at = dump
+        .find("timed id=")
+        .expect("dump must list the timed waiter");
+    let indef_at = dump
+        .find("indef id=")
+        .expect("dump must list the indefinite waiter");
+    let timed_line = dump[timed_at..]
+        .lines()
+        .next()
+        .expect("timed waiter line must be present");
+    assert!(
+        timed_line.contains("deadline_in_ns="),
+        "timed waiter line must carry deadline_in_ns=\n{dump}"
+    );
+    assert!(
+        timed_at < indef_at,
+        "timed waiters must appear before indefinite waiters\n{dump}"
+    );
+}
+
 /// A task woken `RUNNABLE` keeps its slot until re-polled. On a
 /// `current_thread` runtime, only the `block_on` thread can re-poll it, and
 /// an inner wait blocks that thread. The bridged branch frees the blocking

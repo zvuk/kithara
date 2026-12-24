@@ -14,14 +14,9 @@ use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 /// `len - 1`. Ahead slots hold prior block minimums; a full block folds once
 /// from its end, folding under `n + len` stored targets.
 pub struct MinimumWindow {
-    /// The current block's targets, then the previous block's minimums to its end, in the
-    /// first `span` slots.
     older: SampleBuffer,
-    /// Older targets of each window: its length minus one.
     span: usize,
-    /// Targets of the current block in `older`.
     filled: usize,
-    /// Oldest smallest target of the current block; `+inf` before its first.
     newer: f32,
 }
 
@@ -49,7 +44,6 @@ impl std::fmt::Debug for MinimumWindow {
 impl MinimumWindow {
     /// Windows of `capacity` targets over unity history, the older targets of the longest
     /// held in storage taken from `pools`.
-    ///
     /// # Errors
     /// [`PoolError`] when `capacity - 1` targets do not fit the region.
     pub fn new<S>(capacity: NonZeroUsize, pools: &PoolRegion<S>) -> Result<Self, PoolError>
@@ -67,7 +61,6 @@ impl MinimumWindow {
         Ok(window)
     }
 
-    /// Turn the full block into its minimums from each slot to its end and open the next.
     fn fold(&mut self) {
         let mut newer = f32::INFINITY;
         for slot in self.older.iter_mut().take(self.span).rev() {
@@ -122,7 +115,6 @@ impl MinimumWindow {
     }
 
     /// Restart from unity history with windows of `len` targets, keeping the storage.
-    ///
     /// # Errors
     /// [`WindowTooLong`] when `len` exceeds the capacity given to [`new`](Self::new); the
     /// window keeps its length and its history.
@@ -154,7 +146,6 @@ mod tests {
         MinimumWindow::new(NonZeroUsize::new(len).unwrap(), &pools()).unwrap()
     }
 
-    /// The window law spelled out: fold oldest to newest over unity history.
     fn oracle(len: usize, inputs: &[f32]) -> Vec<f32> {
         let history: Vec<f32> = std::iter::repeat_n(1.0, len.checked_sub(1).unwrap())
             .chain(inputs.iter().copied())
@@ -199,7 +190,6 @@ mod tests {
             .collect()
     }
 
-    /// Targets on every `u16` level, so the minimum of a long window moves often.
     fn levels(count: usize, seed: u64) -> Vec<f32> {
         let mut random = Xorshift64::new(seed);
         (0..count)

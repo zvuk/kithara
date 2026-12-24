@@ -6,7 +6,6 @@ use super::{
 };
 use crate::{Outcome, Participant, Protocol, Receipt, Rejection, Seq, Target, When};
 
-/// An executor's view of one command level, with its own ledger and capacity.
 pub struct LevelInbox<'inbox, P: Protocol> {
     pub(in crate::channel) docket: &'inbox mut Docket<P>,
     pub(in crate::channel) sink: Sink<'inbox, P>,
@@ -49,7 +48,6 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         }
     }
 
-    /// Whether this scope's Close has been drained; always false for the root.
     #[must_use]
     pub fn is_closing(&self) -> bool {
         self.lifecycle
@@ -57,17 +55,14 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             .is_some_and(|lifecycle| lifecycle.closing)
     }
 
-    /// Takes an arrival without judging its basis.
     pub fn next_deferred(&mut self) -> Option<Deferred<'_, P>> {
         self.reborrow().take_deferred()
     }
 
-    /// Yields the next due batch, answering Late or Stale batches along the way.
     pub fn next_due(&mut self, start: P::Clock, frames: usize) -> Option<Due<'_, P>> {
         self.reborrow().take_due(start, frames)
     }
 
-    /// Borrows batches held by the executor for a later firing moment.
     pub fn parked_batches(&self) -> impl Iterator<Item = &[P::Command]> {
         self.docket
             .parked
@@ -127,13 +122,10 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         self.sink.reply(receipt, self.answered);
     }
 
-    /// Resumes a parked batch at `at`, judging it again and measuring its offset from `start`.
     pub fn resume(&mut self, seq: Seq, start: P::Clock, at: P::Clock) -> Option<Due<'_, P>> {
         self.reborrow().take_parked(seq, start, at)
     }
 
-    /// Returns leftovers whole, clears the ledger, advances generation and answers Closed last.
-    ///
     /// # Panics
     /// Debug builds assert that only a closing scope is retired.
     pub fn retire(mut self) {
@@ -193,7 +185,6 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         }
     }
 
-    /// Retires every scheduled, parked, or deferred batch that `later` replaces.
     fn retire_replaced(&mut self, later: &Sent<P>) {
         while let Some(earlier) = self.take_replaced(later) {
             self.retarget(earlier.seq, &earlier.batch.basis, later.seq, later.when);
@@ -201,8 +192,6 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         }
     }
 
-    /// Drops `sent` when a later batch replaces it, after retargeting dependents.
-    /// Returns `sent` when it is still the batch to run.
     fn admit(&mut self, sent: Sent<P>) -> Option<Sent<P>> {
         self.retire_replaced(&sent);
         if let Some((later_seq, later_when)) = self.later_replacement(&sent) {
@@ -308,22 +297,16 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
 
     delegate::delegate! {
         to self.docket {
-            /// Frames until the earliest Next or At batch; deferred and parked batches are excluded.
             #[must_use]
             pub fn frames_until_due(&self, start: P::Clock) -> Option<u64>;
-            /// Whether a deferred batch is awaiting executor intake.
             #[must_use]
             pub fn has_deferred(&self) -> bool;
-            /// Whether a committed batch is awaiting completion.
             #[must_use]
             pub fn has_committed(&self) -> bool;
-            /// Whether this level still holds the parked batch.
             #[must_use]
             pub fn is_parked(&self, seq: Seq) -> bool;
-            /// Borrows one committed batch without changing its custody.
             #[must_use]
             pub fn committed(&self, seq: Seq) -> Option<&[P::Command]>;
-            /// Edits a committed batch in place without taking it out of this level.
             pub fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]>;
         }
     }

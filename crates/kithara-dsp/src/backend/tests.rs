@@ -31,7 +31,6 @@ const SIZES: [usize; 19] = [
 const OFFSETS: [usize; 2] = [0, 1];
 const RATE: u32 = 48_000;
 const UNWRITTEN: f32 = -1.0;
-/// A signaling `NaN`: a plain copy keeps its quiet bit clear.
 const SIGNALING_NAN: u32 = 0x7f80_0001;
 const SPECIALS: [f32; 9] = [
     0.0,
@@ -156,14 +155,12 @@ fn scalar_gain_matches_ieee_multiplication_at_every_level() {
 type Diffuse = fn(&mut [f32], &[f32], f32, &mut [f32]) -> usize;
 type DelayBlend = fn(&[f32], &[f32], f32, &mut [f32]) -> usize;
 
-/// Measured diffuser forms and the fallback parity reference.
 fn diffusers() -> impl Iterator<Item = (&'static str, Diffuse)> {
     let fallback: Diffuse =
         |x, d, g, w| dispatch!(Level::fallback(), simd => delay::diffuse_kernel(simd, x, d, g, w));
     route::table::delay_diffuse::routes().chain([("fallback", fallback)])
 }
 
-/// Measured delay blend forms and the fallback parity reference.
 fn delay_blends() -> impl Iterator<Item = (&'static str, DelayBlend)> {
     let fallback: DelayBlend =
         |x, d, f, y| dispatch!(Level::fallback(), simd => delay::blend_kernel(simd, x, d, f, y));
@@ -284,7 +281,6 @@ type DeinterleavePair = fn(&[f32], &mut [f32], &mut [f32]) -> usize;
 type DownmixPair = fn(&[f32], &mut [f32]) -> usize;
 type InterleavePair = fn(&[f32], &[f32], &mut [f32]) -> usize;
 
-/// One backend's pair kernels, so every check runs the same matrix on each.
 struct Pairs {
     name: &'static str,
     deinterleave_pair: DeinterleavePair,
@@ -577,7 +573,6 @@ fn a_short_side_bounds_the_strided_copies() {
     assert_eq!(bits(&plane), bits(&[1.0, 2.0, 3.0, UNWRITTEN]));
 }
 
-/// Scalar reference for the kernels: index arithmetic instead of lanes.
 mod oracle {
     use std::num::NonZeroUsize;
 
@@ -646,11 +641,8 @@ mod oracle {
     }
 }
 
-/// Largest error of a cascade against the `f64` oracle, relative to the
-/// oracle's peak: -100 dB.
 const PARITY: f64 = 1.0e-5;
 
-/// Section coefficients per half of the stream: the second half retunes.
 fn halves(sections: usize) -> [Vec<[f32; 5]>; 2] {
     const CUTOFFS: [[f64; 4]; 2] = [
         [1_000.0, 2_000.0, 4_000.0, 8_000.0],
@@ -684,7 +676,6 @@ fn tones(channels: usize) -> Vec<Vec<f32>> {
         .collect()
 }
 
-/// Direct form I in `f64` over the same `f32` coefficients.
 fn oracle(input: &[Vec<f32>], halves: &[Vec<[f32; 5]>; 2]) -> Vec<Vec<f64>> {
     input
         .iter()
@@ -718,8 +709,6 @@ fn oracle(input: &[Vec<f32>], halves: &[Vec<[f32; 5]>; 2]) -> Vec<Vec<f64>> {
 
 type RunCascade = fn(&mut [Vec<f32>], &[Vec<[f32; 5]>; 2]);
 
-/// Drives a cascade like glide does. Clears stale state with `reset`, then
-/// runs the second half on a retuned twin holding the state.
 macro_rules! handover_run {
     ($cascade:ty) => {
         |planes: &mut [Vec<f32>], halves: &[Vec<[f32; 5]>; 2]| {
@@ -749,7 +738,6 @@ macro_rules! handover_run {
     };
 }
 
-/// Retunes the live state in place through the kernel at `Level::fallback()`.
 fn portable_fallback_run(planes: &mut [Vec<f32>], halves: &[Vec<[f32; 5]>; 2]) {
     let channels = NonZeroUsize::new(planes.len()).expect("channels");
     let sections = NonZeroUsize::new(halves[0].len()).expect("sections");
@@ -784,7 +772,6 @@ fn cascade_runs() -> Vec<(&'static str, RunCascade)> {
     ])
 }
 
-/// The Accelerate rows of each backend matrix; the backend exists only on Apple.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple {
     use std::num::NonZeroUsize;
@@ -916,8 +903,6 @@ type ScaleAdd = fn(&[f32], f32, &mut [f32]) -> usize;
 type MulAdd = fn(&[f32], &[f32], &mut [f32]) -> usize;
 type Accumulate = fn(&[f32], &mut [f32]) -> usize;
 
-/// One backend's element-wise kernels, so every check runs the same matrix
-/// on each.
 struct Vectors {
     name: &'static str,
     #[cfg(feature = "spectrum")]
@@ -973,20 +958,17 @@ fn vectors() -> Vec<Vectors> {
     rows
 }
 
-/// Measured ramp forms and the fallback parity reference.
 fn ramps() -> impl Iterator<Item = (&'static str, WithScalars)> {
     let fallback: WithScalars = |output, start, step| dispatch!(Level::fallback(), simd => simd::ramp_kernel(simd, output, start, step));
     route::table::ramp::routes().chain([("fallback", fallback)])
 }
 
-/// Measured multiply-add forms and the fallback parity reference.
 fn mul_adds() -> impl Iterator<Item = (&'static str, MulAdd)> {
     let fallback: MulAdd =
         |x, y, acc| dispatch!(Level::fallback(), simd => simd::mul_add_kernel(simd, x, y, acc));
     route::table::mul_add::routes().chain([("fallback", fallback)])
 }
 
-/// Equal bits, or both `NaN`: a `NaN` payload is the backend's to choose.
 fn same(got: f32, want: f32) -> bool {
     got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan())
 }
@@ -1057,8 +1039,6 @@ fn sum_squares_tracks_the_f64_sum_on_every_backend(#[case] rows: fn() -> Vec<Vec
     }
 }
 
-/// Largest interpolation error against the `f64` oracle, relative to the
-/// window peak: four `f32` epsilons.
 const INTERP_PARITY: f64 = 4.768_371_582_031_25e-7;
 const INTERP_METHODS: [Interpolation; 4] = [
     Interpolation::Linear,
@@ -1069,7 +1049,6 @@ const INTERP_METHODS: [Interpolation; 4] = [
 
 type Interp = fn(Interpolation, &[f32], &[f32], &mut [f32]) -> Result<usize, InterpError>;
 
-/// The textbook formulas in `f64` over the same `f32` samples and positions.
 fn interp_oracle(method: Interpolation, window: &[f32], position: f32) -> f64 {
     let p = f64::from(position);
     let base = p.floor();
@@ -1151,8 +1130,6 @@ fn every_interpolation_backend_tracks_the_f64_oracle() {
     }
 }
 
-/// Neighbours of opposite sign cancel in the Catmull-Rom coefficients; `f32`
-/// arithmetic there loses more than the four epsilons the contract allows.
 const CANCELLING_WINDOW: [f32; 4] = [-0.573_767_2, 0.718_489_6, -0.533_961_2, 0.338_097_85];
 
 #[kithara::test]
@@ -1186,7 +1163,6 @@ fn every_interpolation_backend_rounds_once_on_a_cancelling_window() {
     }
 }
 
-/// `got` within `ulps` steps of the exact `want`, or both `NaN`.
 fn within_ulps(got: f32, want: f64, ulps: usize) -> bool {
     let (mut low, mut high) = (got, got);
     for _ in 0..ulps {
@@ -1195,24 +1171,18 @@ fn within_ulps(got: f32, want: f64, ulps: usize) -> bool {
     (got.is_nan() && want.is_nan()) || (f64::from(low)..=f64::from(high)).contains(&want)
 }
 
-/// `values` with the special-value table shifted by one slot, so a binary
-/// kernel meets every special against its neighbour, not against itself.
 fn shifted(mut values: Vec<f32>) -> Vec<f32> {
     let shift = values.len().min(1);
     values.rotate_left(shift);
     values
 }
 
-/// `size` signal slots followed by two `UNWRITTEN` slots, so a kernel
-/// that writes past its prefix shows.
 fn padded_signal(size: usize, prepared: &[f32]) -> Vec<f32> {
     let mut values = signal(size, prepared);
     values.extend([UNWRITTEN; 2]);
     values
 }
 
-/// Asserts the returned count, every value of the prefix through `holds`,
-/// and the untouched slots past it.
 fn assert_prefix(
     context: &str,
     count: usize,
@@ -1275,7 +1245,6 @@ fn pin_rate_ramp_route(
     );
 }
 
-/// Same-host SIMD, scalar, and fallback forms keep the positions prefix contract.
 #[kithara::test]
 fn rate_ramp_positions_match_every_backend() {
     const LENGTHS: [usize; 14] = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 64, 129];
@@ -1329,7 +1298,6 @@ fn rate_ramp_positions_match_every_backend() {
     }
 }
 
-/// Integer ramps are exact at every level, from every special start.
 #[kithara::test]
 fn ramp_counts_exactly_at_every_level() {
     for (name, ramp) in ramps() {
@@ -1768,7 +1736,6 @@ fn crossfade_linear_preserves_identity_and_integer_frame_gains() {
     }
 }
 
-/// A target shorter than its inputs bounds the prefix on every backend.
 #[kithara::test]
 #[case::routed(vectors)]
 fn a_short_target_bounds_every_elementwise_kernel(#[case] rows: fn() -> Vec<Vectors>) {
@@ -1811,8 +1778,6 @@ fn a_short_target_bounds_every_elementwise_kernel(#[case] rows: fn() -> Vec<Vect
     }
 }
 
-/// Edges first, then a band just below the incoming edge where the cosine
-/// side tends to zero, then an even grid over `[-1/8, 9/8]`.
 fn fade_positions() -> Vec<f32> {
     const GRID: u16 = 4_096;
     let start = 0.000_01_f32;
@@ -1838,8 +1803,6 @@ fn fade_positions() -> Vec<f32> {
     edges.into_iter().chain(band).chain(grid).collect()
 }
 
-/// `(outgoing, incoming)` of `curve` at `u` in `f64`, at the angle firewheel
-/// rounds to `f32`.
 fn exact_gains(curve: FadeCurve, u: f32) -> (f64, f64) {
     let angle = f64::from(core::f32::consts::FRAC_PI_2 * u);
     let u = f64::from(u);
@@ -1851,10 +1814,7 @@ fn exact_gains(curve: FadeCurve, u: f32) -> (f64, f64) {
     }
 }
 
-/// Whether `got` is the outgoing (or incoming) gain of `curve` at `u`:
-/// exact at the edges, within the curve's level between them.
 fn gain_holds(curve: FadeCurve, outgoing: bool, u: f32, got: f32) -> bool {
-    // At an edge, whether this side is the one at full level.
     let full = if u <= 0.000_01 {
         Some(outgoing)
     } else if u >= 0.999_99 {
@@ -1871,7 +1831,6 @@ fn gain_holds(curve: FadeCurve, outgoing: bool, u: f32, got: f32) -> bool {
     )
 }
 
-/// The spec's precision level per curve: 2 ulp for sin/cos, 1 for the rest.
 fn gain_ulps(curve: FadeCurve) -> usize {
     match curve {
         FadeCurve::EqualPower3dB | FadeCurve::EqualPower6dB => 2,

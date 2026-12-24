@@ -48,16 +48,12 @@ impl TryFrom<f64> for SessionBeat {
 #[fieldwork(get)]
 #[non_exhaustive]
 pub struct SessionAnchor {
-    /// Returns the session sample rate this anchor counts frames in.
     #[field(get, copy)]
     sample_rate: NonZeroU32,
-    /// Returns the session beat playing at [`Self::frame`].
     #[field(get, copy)]
     beat: SessionBeat,
-    /// Returns the frame this anchor was established on.
     #[field(get, copy)]
     frame: SessionFrame,
-    /// Returns the committed scalar tempo approach.
     #[field(get, copy)]
     approach: ExponentialApproach,
 }
@@ -65,7 +61,6 @@ pub struct SessionAnchor {
 impl SessionAnchor {
     const INVERSION_EPSILON: f64 = 1e-15;
     const INVERSION_STEPS: usize = 64;
-    /// Beat arithmetic noise, in frames, that still lands on a midpoint tie.
     const MIDPOINT_NOISE_FRAMES: f64 = 1e-6;
 
     /// Pins `beat` to `frame` at `beats_per_second`.
@@ -130,8 +125,6 @@ impl SessionAnchor {
         self.beats_per_second() / f64::from(self.sample_rate.get())
     }
 
-    /// Seconds from this anchor to a later `frame` while a target is still
-    /// approached; frames before the anchor play its starting tempo.
     fn elapsed_seconds(self, frame: SessionFrame) -> Option<f64> {
         if !self.approaching() {
             return None;
@@ -163,9 +156,6 @@ impl SessionAnchor {
             .ok_or(CoordinateError::NonFinite)
     }
 
-    /// Inverts the monotonic beat integral with bracketed Newton steps.
-    /// The endpoint tempos bound the solution; bisection keeps a falling
-    /// trajectory's Newton step inside the positive elapsed-time interval.
     fn ramped_frame_at(self, beats: f64) -> Result<SessionFrame, CoordinateError> {
         if !beats.is_finite() {
             return Err(CoordinateError::NonFinite);
@@ -254,8 +244,6 @@ impl SessionAnchor {
         self.retarget(frame, beats_per_second, crate::consts::SMOOTH_SECONDS)
     }
 
-    /// Rounds to the nearest frame; a sample-clock midpoint tie within beat
-    /// arithmetic noise selects the preceding frame.
     fn round_ramped_frame(
         self,
         beats: f64,
@@ -438,8 +426,6 @@ mod tests {
 
         let advanced = beat_value(ramp, frames) - beat_value(ramp, 0);
 
-        // The bound is the trapezoid error on the exponential, not a product
-        // tolerance: 1e-7 beat is five microns of a frame at this tempo.
         assert!(
             (advanced - integrated).abs() < 1e-7,
             "beat advance {advanced} must equal the integrated tempo {integrated}"

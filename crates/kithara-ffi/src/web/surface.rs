@@ -17,7 +17,6 @@ use crate::{
 };
 
 mod consts {
-    /// Milliseconds per second.
     pub(super) const MS_PER_SECOND: f64 = 1000.0;
 }
 
@@ -237,7 +236,6 @@ impl AudioPlayer {
         .to_owned()
     }
 
-    /// The playback rate published by the queue owner.
     #[wasm_bindgen(js_name = playingRate)]
     #[must_use]
     pub fn playing_rate_js(&self) -> f32 {
@@ -274,7 +272,6 @@ impl AudioPlayer {
     }
 
     /// Remove a track by id.
-    ///
     /// # Errors
     /// Returns a JS error if the id is not in the queue.
     #[wasm_bindgen(js_name = remove)]
@@ -301,7 +298,6 @@ impl AudioPlayer {
     }
 
     /// Reset every EQ band to 0 dB.
-    ///
     /// # Errors
     /// Returns a JS error if the engine rejects the change.
     #[wasm_bindgen(js_name = resetEq)]

@@ -9,49 +9,34 @@ use kithara_warp::{Pitch, WarpConfig, WarpControls, WarpControlsChange};
 use super::{doubles::*, *};
 
 const RATE: u32 = 44_100;
-/// Sample rate of an incoming source whose decoder changed the format too.
 const FASTER_RATE: u32 = 48_000;
-/// First frame of the incoming source, far from the outgoing coordinates.
 const NEXT: u64 = 50_000;
-/// First frame of a third source after a second clock change.
 const LATER: u64 = 90_000;
 const INCOMING_FRAMES: u32 = 16_384;
 /// Outgoing frames of the interleaving lanes.
 /// At 1.25, the prior output is 102.5 and the next is 103.75 in quantum one.
 const OUTGOING_FRAMES: u64 = 103;
 const QUANTUM: usize = 128;
-/// Lane frame of a command that lands between two packets of a keylocked cut.
 const MID_DRAIN: u64 = 256;
-/// A value no ramp below reaches, on the last real outgoing frame.
 const IMPULSE: f32 = -30_000.0;
 
-/// Common denominator of every output interval below.
 const SCALE: u128 = 8;
 
-/// Outgoing frames left when the decoder changes its source clock.
 #[derive(Clone, Copy, Debug)]
 enum Staged {
-    /// The lane fed its last quantum whole.
     None,
-    /// The prepared quantum lacks this many frames.
     ShortOf(usize),
-    /// Exactly this many frames.
     Exactly(usize),
 }
 
-/// One decoded source in the order the lane renders it.
 #[derive(Clone, Copy, Debug)]
 struct Source {
     start: u64,
-    /// Frames before the next clock change; the last source runs on.
     frames: Option<u64>,
-    /// Output interval in source frames, as `step / SCALE`.
     step: u128,
-    /// Whether its first output keeps the phase the previous source left.
     carries: bool,
 }
 
-/// What the outgoing source holds on its last real frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tail {
     Ramp,
@@ -70,7 +55,6 @@ fn ramp_value(frame: u64) -> f32 {
     f32::from(u16::try_from(frame % 4096).expect("ramp value"))
 }
 
-/// Stereo PCM of source frames `frame..frame + frames` under `revision`.
 fn pcm(
     pools: &PoolRegion<TestPools>,
     (revision, spec): (u64, AudioSpec),
@@ -90,13 +74,10 @@ fn pcm(
     chunk
 }
 
-/// Stereo ramp of source frames `frame..frame + frames` under `revision`.
 fn ramp(pools: &PoolRegion<TestPools>, revision: u64, frame: u64, frames: u64) -> AudioChunk {
     pcm(pools, (revision, stereo()), frame, frames, ramp_value)
 }
 
-/// A decoder whose source clock changes with its stamp revision; it prepares
-/// the format of its latest stamp ahead of the render and can end.
 struct ClockSource {
     stamp: SourceDiscontinuity,
     chunks: VecDeque<AudioChunk>,
@@ -140,13 +121,11 @@ impl AudioSource for ClockSource {
     }
 }
 
-/// One emitted lane packet.
 struct Output {
     meta: AudioChunkInfo,
     samples: Vec<f32>,
 }
 
-/// What one lane step did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     Emitted,
@@ -197,12 +176,10 @@ impl Lane {
         self.source.source.chunks.push_back(chunk);
     }
 
-    /// The decoder publishes `revision` before any of its PCM.
     fn publish(&mut self, revision: u64, spec: AudioSpec) {
         self.source.source.stamp = SourceDiscontinuity::new(revision, spec);
     }
 
-    /// The decoder moves to `revision`, whose source starts at `start`.
     fn change_clock(&mut self, pools: &PoolRegion<TestPools>, revision: u64, start: u64) {
         self.publish(revision, stereo());
         self.push(ramp(pools, revision, start, u64::from(INCOMING_FRAMES)));
@@ -239,7 +216,6 @@ impl Lane {
         self.emitted.iter().map(|output| &output.meta)
     }
 
-    /// Every sample `revision` emitted, in order.
     fn samples(&self, revision: u64) -> Vec<f32> {
         self.emitted
             .iter()
@@ -248,8 +224,6 @@ impl Lane {
             .collect()
     }
 
-    /// One lane step under a scheduler that prepares deferred decoder work
-    /// after each of them; every packet continues its lane segment.
     fn step(&mut self) -> Result<Step, TrackFailureKind> {
         let step = match self.source.step_track() {
             TrackStep::Produced(Fetch::Data { data, .. }) => {
@@ -288,7 +262,6 @@ impl Lane {
     }
 }
 
-/// Steps `lane` until it ends or blocks twice in a row.
 #[kithara::hang_watchdog]
 fn run(lane: &mut Lane) -> Result<(), TrackFailureKind> {
     let mut blocked = 0;
@@ -312,7 +285,6 @@ fn run(lane: &mut Lane) -> Result<(), TrackFailureKind> {
     panic!("the lane never blocked");
 }
 
-/// Steps `lane` until it emitted `outputs` frames in all or blocks.
 #[kithara::hang_watchdog]
 fn run_until(lane: &mut Lane, outputs: usize) -> Result<(), TrackFailureKind> {
     for _ in 0..64 {
@@ -324,7 +296,6 @@ fn run_until(lane: &mut Lane, outputs: usize) -> Result<(), TrackFailureKind> {
     Ok(())
 }
 
-/// Exact source position of every output frame of `metas`, reduced.
 fn positions<'a>(metas: impl IntoIterator<Item = &'a AudioChunkInfo>) -> Vec<(u128, u128)> {
     metas
         .into_iter()
@@ -347,9 +318,6 @@ fn reduced(numerator: u128, denominator: u128) -> (u128, u128) {
     (numerator / a, denominator / a)
 }
 
-/// Positions of the first `outputs` frames over `sources`.
-/// Each source emits all outputs before its end.
-/// The next starts at the carried phase, or its first frame without a carry.
 fn law(sources: &[Source], outputs: usize) -> Vec<(u128, u128)> {
     let mut phase = 0;
     let mut positions = Vec::new();
@@ -369,7 +337,6 @@ fn law(sources: &[Source], outputs: usize) -> Vec<(u128, u128)> {
     positions
 }
 
-/// Outputs `source` emits before its end.
 fn outputs_of(source: Source) -> usize {
     law(
         &[Source {
@@ -381,7 +348,6 @@ fn outputs_of(source: Source) -> usize {
     .len()
 }
 
-/// At most `count` scaled positions from `from` by `step`, all below `end`.
 fn walk(from: u128, step: u128, end: Option<u128>, count: usize) -> Vec<u128> {
     (0..)
         .map(|output| from + output * step)
@@ -411,8 +377,6 @@ fn bits(samples: &[f32]) -> Vec<u32> {
     samples.iter().map(|sample| sample.to_bits()).collect()
 }
 
-/// A lane holding `staged` of its outgoing source, whose last real frame
-/// carries `tail`; returns it with that source's physical end.
 fn outgoing_lane(
     pools: &PoolRegion<TestPools>,
     (speed, keylock, quantum): (f32, bool, usize),
@@ -565,8 +529,6 @@ fn a_source_cut_renders_the_terminal_pcm_and_leaks_nothing_into_the_incoming_sou
     );
 }
 
-/// The lane change a player sends after the outgoing tail and before the
-/// decoder's incoming source is adopted.
 #[derive(Clone, Copy, Debug)]
 enum Between {
     HostRate,
@@ -638,25 +600,18 @@ fn a_lane_change_between_the_tail_and_the_adoption_keeps_the_clock_law(#[case] b
     assert_law(&lane, outcome, &expected);
 }
 
-/// Where a command reaches a source cut.
 #[derive(Clone, Copy, Debug)]
 enum Point {
-    /// Between two outgoing packets of a long keylocked cut.
     MidDrain,
-    /// After the adoption, before the first incoming window.
     AfterAdoption,
 }
 
-/// The command a player sends at that point.
 #[derive(Clone, Copy, Debug)]
 enum During {
-    /// A host rate change whose decoder keeps the published stamp.
     HostRate,
-    /// A host rate change whose decoder publishes its own revision later.
     LateHostRate,
     Segment,
     Jump,
-    /// A speed control, as an output interval in `1 / SCALE` frames.
     Speed(u8),
 }
 
@@ -858,9 +813,6 @@ fn repeated_clock_changes_carry_each_tail_phase(#[case] second: u64) {
     assert_law(&lane, outcome, &expected);
 }
 
-/// A carried half frame on keylocked unity.
-/// The 129-frame incoming window holds one output past its 128-output quantum.
-/// The next cut finds no staged frame but still owes that output.
 #[kithara::test]
 fn a_keylocked_unity_cut_emits_the_output_its_half_phase_leaves() {
     const WHOLE: u64 = 129;
@@ -901,8 +853,6 @@ fn a_keylocked_unity_cut_emits_the_output_its_half_phase_leaves() {
     assert_law(&lane, outcome, &expected);
 }
 
-/// An approach law crossing a segment boundary mid-cut ends the outgoing source.
-/// If the decoder raises its sample rate, it starts at that phase on its clock.
 #[kithara::test]
 #[case::short(Staged::ShortOf(3))]
 #[case::zero_staged(Staged::None)]
@@ -977,7 +927,6 @@ fn an_approach_cut_crosses_its_segment_boundary_into_a_faster_clock(#[case] stag
     assert_law(&lane, outcome, &expected);
 }
 
-/// Exact source position of output `k` of a handover.
 type Handover = fn(u128) -> (u128, u128);
 
 /// Source position of output `k` for a 1.25 -> 1.0 handover over 8 outputs

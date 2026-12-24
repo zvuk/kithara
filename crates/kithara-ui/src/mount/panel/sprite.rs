@@ -53,8 +53,6 @@ pub(crate) mod host {
         sheet.frame(frame_at(seconds, pass, sheet.len())).cloned()
     }
 
-    /// What a reading turns into, measured through the mapping the control
-    /// itself uses rather than through the arithmetic under it.
     #[cfg(test)]
     mod tests {
         use kithara_test_utils::kithara;
@@ -66,7 +64,6 @@ pub(crate) mod host {
         };
 
         mod consts {
-            /// The pass a document would give a spinner: long enough to read.
             pub(super) const PASS: f32 = 1.6;
         }
 
@@ -80,15 +77,11 @@ pub(crate) mod host {
             assert_ne!(at(0.0), at(consts::PASS / 2.0));
         }
 
-        /// The whole point of a sheet: a clock that keeps running keeps
-        /// playing, rather than stopping on the last frame it reached.
         #[kithara::test]
         fn a_reading_a_whole_pass_later_comes_back_to_the_same_frame() {
             assert_eq!(at(0.0), at(consts::PASS));
         }
 
-        /// A document naming a picture the worn skin does not carry draws
-        /// nothing, rather than a picture it never asked for.
         #[kithara::test]
         fn a_picture_the_skin_does_not_carry_draws_nothing() {
             assert_eq!(
@@ -97,8 +90,6 @@ pub(crate) mod host {
             );
         }
 
-        /// The picture carries its pixels, so a rasteriser is handed everything
-        /// it needs without a registry reaching across the seam behind it.
         #[kithara::test]
         fn the_frame_a_reading_picks_carries_its_pixels() {
             assert!(
@@ -153,8 +144,6 @@ pub(crate) mod host {
             assert_eq!(frame_at(1.99, 2.0, 8), 7);
         }
 
-        /// A pass of no length is a document defect, and the answer to it is the
-        /// first frame rather than a division by nothing.
         #[kithara::test]
         fn a_pass_of_no_length_holds_the_first_frame() {
             assert_eq!(frame_at(3.0, 0.0, 8), 0);

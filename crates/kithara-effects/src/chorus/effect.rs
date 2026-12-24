@@ -10,7 +10,6 @@ use num_traits::ToPrimitive;
 use super::{BaseDelay, ChorusConfig, Depth, Rate, StereoPhase, math, parameters::ChorusParam};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, consts, delay::delay_ramp_frames};
 
-/// Why a chorus could not be prepared or a buffer shape or parameter was refused.
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChorusError {
@@ -34,7 +33,6 @@ struct Cross {
     done: usize,
 }
 
-/// Prepared stereo wet chorus with a sample-clocked LFO and bounded delay line.
 #[derive(Debug)]
 pub struct Chorus {
     line: DelayLine,
@@ -118,7 +116,6 @@ impl Chorus {
         })
     }
 
-    /// Prepared native domains in base delay, rate, depth and stereo phase order.
     #[must_use]
     pub fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
@@ -251,7 +248,6 @@ impl Chorus {
         retarget_voice(self, cfg)
     }
 
-    /// Whether the delayed tail has completely drained since the last loud input.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
         self.tail_age >= active_tail_bound(self.voice, self.cross)

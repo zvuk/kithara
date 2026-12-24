@@ -62,7 +62,6 @@ fn audio_headers() -> Headers {
     headers
 }
 
-/// A track whose audio is read with its own credentials.
 fn track(audio: ResourceSrc, store: AssetStore<TestPools>) -> ResourceConfig<TestPools> {
     ResourceConfig::for_src(audio)
         .store(store)
@@ -347,15 +346,12 @@ async fn a_grid_redirect_cannot_forward_an_origin_credential() {
     );
 }
 
-/// A source the tests point an artifact at, written into the scratch
-/// directory the harness owns.
 fn file(name: &str, bytes: &[u8]) -> PathBuf {
     let path = std::env::temp_dir().join(format!("kithara-artifact-{name}"));
     fs::write(&path, bytes).expect("BUG: scratch write");
     path
 }
 
-/// Every request a [`Served`] document received, with its headers.
 #[derive(Clone, Default)]
 struct Requests(Arc<Mutex<Vec<HeaderMap>>>);
 
@@ -369,7 +365,6 @@ impl Requests {
     }
 }
 
-/// A one-way signal the tests and the served routes give each other.
 #[derive(Clone)]
 struct Latch(watch::Sender<bool>);
 
@@ -391,13 +386,10 @@ impl Latch {
     }
 }
 
-/// One document served at `/doc` for as long as the server lives.
 struct Served {
     server: TestHttpServer,
     requests: Requests,
-    /// Opens once the first request is in.
     arrived: Latch,
-    /// Lets a held first request answer.
     release: Latch,
 }
 
@@ -406,12 +398,10 @@ impl Served {
         Self::serve(body, StatusCode::OK, false).await
     }
 
-    /// Wait until the first request is in.
     async fn arrived(&self) {
         self.arrived.opened().await;
     }
 
-    /// Serve `body`, holding the first request until [`Self::release`].
     async fn holding_first(body: Vec<u8>) -> Self {
         Self::serve(body, StatusCode::OK, true).await
     }
@@ -460,8 +450,6 @@ impl Served {
     }
 }
 
-/// A document is read whole on its own terms: a snapshot an analysis server
-/// wrote decodes as the analysis it holds.
 #[kithara::test]
 fn an_analysis_document_decodes_the_snapshot_it_holds() {
     let read = <TrackAnalysis as ArtifactDocument>::decode(document())
@@ -486,8 +474,6 @@ fn an_analysis_document_of_a_foreign_version_is_refused() {
     assert!(error.contains("version"), "{error}");
 }
 
-/// A request names its own credentials. The audio's never go with it, even
-/// though the track is read with them.
 #[kithara::test(tokio)]
 async fn a_request_on_another_host_is_downloaded_with_its_own_headers_only() {
     let served = Served::new(document()).await;
@@ -516,7 +502,6 @@ async fn a_request_on_another_host_is_downloaded_with_its_own_headers_only() {
     );
 }
 
-/// A request that names no headers sends none, even to the audio's own host.
 #[kithara::test(tokio)]
 async fn a_request_without_headers_is_downloaded_without_them() {
     let served = Served::new(document()).await;
@@ -535,8 +520,6 @@ async fn a_request_without_headers_is_downloaded_without_them() {
     );
 }
 
-/// The cover keeps the audio-host rule: the audio's credentials follow it to
-/// the audio host only.
 #[kithara::test(tokio)]
 async fn a_cover_sends_the_audio_credentials_to_the_audio_host_only() {
     let served = Served::new(b"cover".to_vec()).await;
@@ -579,8 +562,6 @@ async fn a_requested_path_is_read_from_its_file() {
     assert_eq!(read.revision(), 3);
 }
 
-/// A document the store already holds needs no network.
-/// Store `bytes` as the document `url` names in `config`'s track scope.
 fn store_document(config: &ResourceConfig<TestPools>, url: &Url, bytes: &[u8]) {
     let key = config
         .asset_key(&AssetResource::Url(url.clone()))
@@ -619,7 +600,6 @@ async fn a_stored_document_is_read_without_a_request(temp_dir: TestTempDir) {
     );
 }
 
-/// A missing document is downloaded once and stored, and a restart finds it.
 #[kithara::test(native, tokio)]
 async fn a_missing_document_is_downloaded_once_and_outlives_a_restart(temp_dir: TestTempDir) {
     let served = Served::new(document()).await;
@@ -642,9 +622,6 @@ async fn a_missing_document_is_downloaded_once_and_outlives_a_restart(temp_dir: 
     );
 }
 
-/// Two reads of one request at once make one download, and both decode. The
-/// second read enters on its first poll, while the first read's download
-/// still holds the writer, so it joins that download.
 #[kithara::test(native, tokio)]
 async fn concurrent_reads_of_one_request_share_one_download(temp_dir: TestTempDir) {
     let served = Served::holding_first(document()).await;
@@ -668,8 +645,6 @@ async fn concurrent_reads_of_one_request_share_one_download(temp_dir: TestTempDi
     assert_eq!(served.requests.count(), 1);
 }
 
-/// A read that joined another read's download, which is then cancelled,
-/// tries again, downloads itself and decodes.
 #[kithara::test(native, tokio)]
 async fn a_read_joining_a_cancelled_download_acquires_again(temp_dir: TestTempDir) {
     let served = Served::holding_first(document()).await;
@@ -698,8 +673,6 @@ async fn a_read_joining_a_cancelled_download_acquires_again(temp_dir: TestTempDi
     assert_eq!(served.requests.count(), 2);
 }
 
-/// A read waiting on another read's download holds no blocking thread: with
-/// a single one, the download still stores its document and both decode.
 #[kithara::test(native, flash(false))]
 fn a_read_waiting_on_a_download_holds_no_blocking_thread() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -735,8 +708,6 @@ fn a_read_waiting_on_a_download_holds_no_blocking_thread() {
     });
 }
 
-/// The document type of a read that is cancelled while its document is
-/// decoded, after the download and before the store keeps it.
 struct CancelsItsRead;
 
 static DECODE_CANCELS: OnceLock<CancelToken> = OnceLock::new();
@@ -753,7 +724,6 @@ impl ArtifactDocument for CancelsItsRead {
     }
 }
 
-/// A read cancelled once its document is downloaded stores nothing.
 #[kithara::test(native, tokio)]
 async fn a_read_cancelled_before_its_document_is_stored_stores_nothing(temp_dir: TestTempDir) {
     let served = Served::new(document()).await;
@@ -790,8 +760,6 @@ fn foreign_document() -> Vec<u8> {
     bytes
 }
 
-/// A stored document this build does not read is removed by the read that
-/// finds it, so the next read downloads the document again.
 #[kithara::test(native, tokio)]
 #[case::foreign_version(foreign_document())]
 #[case::legacy_v9(0x4b41_0009_u32.to_le_bytes().to_vec())]
@@ -834,7 +802,6 @@ async fn a_stored_document_that_does_not_read_is_downloaded_again(
     assert_eq!(served.requests.count(), 1);
 }
 
-/// What a read leaves in the store when its document never reads.
 async fn nothing_stored(served: &Served, temp_dir: &TestTempDir) -> ArtifactLoadError {
     let config = track(audio(), disk_store(temp_dir));
     let error = config
@@ -888,8 +855,6 @@ async fn a_document_past_the_cap_is_not_stored(temp_dir: TestTempDir) {
     );
 }
 
-/// The request URL names the document: another address is another document,
-/// downloaded even while the track's old one is stored.
 #[kithara::test(native, tokio)]
 async fn a_new_address_is_downloaded_beside_a_stored_one(temp_dir: TestTempDir) {
     let served = Served::new(document()).await;
@@ -941,7 +906,6 @@ async fn a_file_past_the_cap_is_refused_unread() {
     );
 }
 
-/// A body that declares no length is held to the cap while it streams.
 #[kithara::test(tokio)]
 async fn a_streamed_body_past_the_cap_is_refused() {
     const CHUNK: usize = 64 * 1024;
@@ -983,7 +947,6 @@ async fn a_scheme_no_artifact_is_read_over_is_refused() {
     assert!(matches!(error, ArtifactLoadError::Scheme { .. }), "{error}");
 }
 
-/// A read whose token is over before it starts reads nothing.
 #[kithara::test(tokio)]
 async fn a_cancelled_read_reports_itself_cancelled() {
     let served = Served::new(document()).await;

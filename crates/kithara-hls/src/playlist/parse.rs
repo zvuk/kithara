@@ -116,11 +116,8 @@ pub struct VariantId(pub usize);
 /// Codec/container information extracted from playlist attributes (best-effort).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecInfo {
-    /// Parsed audio codec from the CODECS string.
     pub audio_codec: Option<AudioCodec>,
-    /// The raw `CODECS="..."` string from the playlist.
     pub codecs: Option<String>,
-    /// A best-effort guess at the container format.
     pub container: Option<ContainerFormat>,
 }
 
@@ -138,89 +135,63 @@ pub enum EncryptionMethod {
 /// A parsed `#EXT-X-KEY` (playlist-level metadata).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyInfo {
-    /// The encryption method to be used.
     pub method: EncryptionMethod,
-    /// The initialization vector (IV), if specified.
     pub iv: Option<[u8; consts::IV_LEN]>,
-    /// The URI of the encryption key. Can be relative to the playlist.
     pub uri: Option<String>,
 }
 
 /// The effective encryption key for a specific segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentKey {
-    /// The encryption method that applies to this segment.
     pub method: EncryptionMethod,
-    /// Full key information (if available).
     pub key_info: Option<KeyInfo>,
 }
 
-/// Parsed master playlist.
 #[derive(Debug, Clone)]
 pub struct ParsedMaster {
-    /// List of available variants (renditions).
     pub variants: Vec<VariantStream>,
 }
 
 /// One variant stream entry from a master playlist.
 #[derive(Debug, Clone)]
 pub struct VariantStream {
-    /// Optional advertised bandwidth in bits per second.
     pub bandwidth: Option<u64>,
-    /// Codec and format information for this variant.
     pub codec: Option<CodecInfo>,
-    /// Optional human-readable name.
     pub name: Option<String>,
-    /// Absolute or relative URL of the media playlist for this variant.
     pub uri: String,
-    /// Variant identifier (stable for this parsed master playlist).
     pub id: VariantId,
 }
 
 /// Parsed init segment information (for fMP4 streams).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitSegment {
-    /// Optional encryption information effective for this init segment.
     pub key: Option<SegmentKey>,
-    /// URL of the initialization segment (absolute or relative to playlist URI).
     pub uri: String,
 }
 
-/// Parsed media playlist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaPlaylist {
-    /// Whether ENDLIST closes the media timeline.
     pub has_end_list: bool,
     /// Maximum segment duration advertised by the producer.
     pub target_duration: Duration,
-    /// Container format detected from segment/init URIs.
     pub detected_container: Option<ContainerFormat>,
-    /// Optional initialization segment (for fMP4 streams).
     pub init_segment: Option<InitSegment>,
-    /// Absolute URL of the media playlist itself (the `.m3u8`).
     pub url: Url,
-    /// List of segments in the order they appear.
     pub segments: Vec<MediaSegment>,
 }
 
-/// One media segment entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaSegment {
     /// Absolute first-sample timestamp advertised by the producer.
     pub program_date_time: Option<OffsetDateTime>,
-    /// Duration of the segment if known.
     pub duration: Duration,
     /// Resource byte range from `#EXT-X-BYTERANGE`.
     pub byte_range: Option<Range<u64>>,
-    /// Optional encryption information effective for this segment.
     pub key: Option<SegmentKey>,
-    /// URL of the segment (absolute or relative to playlist URI).
     pub uri: String,
-    /// Sequence number of the segment (media-sequence + index in playlist).
     pub sequence: u64,
 }
 
-/// Detect container format from URI extension.
 fn detect_container_from_uri(uri: &str) -> Option<ContainerFormat> {
     let path = uri.split('?').next().unwrap_or(uri);
     let ext = path.rsplit('.').next()?.to_lowercase();
@@ -643,8 +614,6 @@ mod tests {
         }
     }
 
-    /// A server's playlist is untrusted: a quoted string it never closes is
-    /// a parse error, not a crash.
     #[kithara::test]
     fn an_unclosed_quoted_string_is_a_parse_error() {
         assert!(matches!(

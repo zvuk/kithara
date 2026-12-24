@@ -42,12 +42,9 @@ use masonry::{
     },
 };
 
-/// Inside the 40 by 40 custom widget the fixture lays out at the window's left.
 const INSIDE: (f64, f64) = (10.0, 50.0);
-/// Well clear of the custom widget.
 const OUTSIDE: (f64, f64) = (150.0, 50.0);
 
-/// The consumer's own action, carrying a payload the host must not touch.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Probe {
     Pressed { by: PointerId, label: String },
@@ -60,8 +57,6 @@ pub(super) enum Out {
     Probe(Probe),
 }
 
-/// A press recognizer that owns one pointer from Down to its end, and only
-/// lets that pointer finish what it started.
 struct Presser {
     seen: Rc<RefCell<Vec<PointerInput>>>,
     owner: Option<PointerId>,
@@ -91,7 +86,6 @@ impl CustomWidget for Presser {
     type Action = Probe;
 
     fn frame(&mut self, elapsed: Duration) -> Option<Probe> {
-        /// How long a press is held before the probe reports it as a long press.
         const LONG_PRESS: Duration = Duration::from_millis(500);
 
         let by = self.owner?;
@@ -156,8 +150,6 @@ impl CustomWidget for Presser {
     }
 }
 
-/// The one endpoint the fixture reads: how far a driven object has travelled
-/// toward its far pose.
 const SQUASH: &str = "fixture.squash";
 
 #[derive(Default)]
@@ -181,12 +173,9 @@ fn ctx<'a>(ui: &'a CompiledUi, reads: &'a Squash) -> Ctx<'a, 'a> {
     )
 }
 
-/// The custom widget's slot, standing at the window's left edge.
 pub(super) const SLOT: &str =
     r#"Spacer(id: "custom", size: Some((w: Fixed(40.0), h: Fixed(40.0))))"#;
 
-/// A module whose one row holds `custom`, the document node the widget mounts
-/// in place of.
 pub(super) fn document(custom: &str) -> CompiledUi {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -437,9 +426,6 @@ fn buttons_and_click_counts_arrive_as_the_platform_reported_them() {
     );
 }
 
-/// The widget that claimed a pointer keeps it until cancel. A second pointer
-/// cannot end that press. Once cancel ends capture, input elsewhere stops
-/// reaching the widget.
 #[kithara::test]
 fn a_cancelled_capture_ends_and_no_other_pointer_completes_it() {
     let (ui, skin) = (document(SLOT), skin());
@@ -501,7 +487,6 @@ fn a_held_press_reports_its_long_press_from_the_frame_loop() {
 /// its one 40 by 40 child in the window's 120-pixel height.
 const ORIGIN: Pt = Pt { x: 0.0, y: 40.0 };
 
-/// Records where, in its own space, the widget was pressed.
 struct Spot {
     pressed: Rc<RefCell<Vec<Pt>>>,
 }
@@ -562,9 +547,6 @@ fn pose(position: (f32, f32), anchor: (f32, f32), scale: (f32, f32), rotation: f
     pose
 }
 
-/// A point painted at `local` is pressed at its posed screen position. Routing
-/// follows the document pose and hands `local` back. The moved case lands wholly outside the box the
-/// row laid out, which only reaches the widget if routing follows the pose.
 #[kithara::test]
 #[case::unposed(pose((0.0, 0.0), (0.0, 0.0), (1.0, 1.0), 0.0))]
 #[case::moved(pose((60.0, -20.0), (0.0, 0.0), (1.0, 1.0), 0.0))]
@@ -601,9 +583,6 @@ fn a_posed_widget_is_hit_where_it_was_painted(#[case] pose: Pose) {
     );
 }
 
-/// A pose that flattens the widget onto a line has no inverse: no point on
-/// screen names one point of the widget. The host says so rather than handing
-/// the widget a point it did not paint.
 #[kithara::test]
 fn a_pose_without_an_inverse_is_refused_rather_than_hit() {
     let flat = pose((0.0, 0.0), (20.0, 20.0), (0.0, 1.0), 0.0);
@@ -638,9 +617,6 @@ fn a_pose_without_an_inverse_is_refused_rather_than_hit() {
     );
 }
 
-/// The pose can also go flat under a gesture already held. The widget never
-/// gets a pointer through a degenerate transform. Its gesture cancels, and
-/// capture ends.
 #[kithara::test]
 fn a_held_gesture_is_cancelled_when_its_pose_goes_flat() {
     let (ui, skin) = (

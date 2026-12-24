@@ -84,17 +84,11 @@ pub(crate) struct PaintKey<Painter, Data> {
     visual: Visual,
 }
 
-/// The key a painted control keeps between frames.
 pub(crate) type ControlKey<Painter> = PaintKey<Painter, <Painter as ControlPainter>::Data>;
-
 type ControlState<Painter> = PaintState<ControlKey<Painter>, Painter>;
-
-/// The same key made of borrows, which is what a frame asks with.
 type ControlProbe<'a, Painter> = PaintKey<&'a Painter, &'a <Painter as ControlPainter>::Data>;
 
 impl<Painter, Data> PaintKey<Painter, Data> {
-    /// This kept key seen as a probe, so that both sides of the comparison are
-    /// the same type and can derive their equality.
     fn probe(&self) -> PaintKey<&Painter, &Data> {
         PaintKey {
             bounds: self.bounds,
@@ -231,7 +225,6 @@ where
         });
     }
 
-    /// The shaping context this widget keeps between frames, made on first ask.
     pub(crate) fn shaped<T>(
         &self,
         resources: &TextResources,
@@ -300,7 +293,6 @@ where
         })
     }
 
-    /// The part of the box the pointer works, as the painter carves it.
     fn grip_bounds(&self, bounds: Rect) -> Rect {
         self.painter.grip_bounds(&self.data, bounds)
     }
@@ -335,14 +327,11 @@ where
         }
     }
 
-    /// The box the painter asks for, in the toolkit's own words.
     fn length(&self) -> (Length, Length) {
         let size = PainterLength::length(&self.painter);
         (size.width.into(), size.height.into())
     }
 
-    /// The box the toolkit settles on: what the painter asks for, resolved
-    /// against the room it is offered and the size it measures for itself.
     fn node(&self, state: &ControlState<Painter>, limits: &layout::Limits) -> Node {
         let (width, height) = self.length();
         let mut text = state.text.borrow_mut();
@@ -531,10 +520,7 @@ where
     }
 }
 
-/// A painted control that also answers a gesture.
-///
-/// Pressing and dragging differ only in what the pointer means, so one wrapper
-/// carries both rather than two near-identical canvases.
+/// Painted control wrapper that also handles press, drag, index, or span gestures.
 pub(crate) struct Gesture<'skin, Painter>
 where
     Painter: PainterLength,
@@ -544,8 +530,6 @@ where
     path: String,
 }
 
-/// What the pointer means to a control: a press it activates on, or a drag
-/// along one axis that sets a scalar.
 enum Recognize<Data> {
     Press,
     Drag(Box<Dragging>),
@@ -565,8 +549,6 @@ struct Dragging {
     recognizer: Scalar,
 }
 
-/// What a gesturing canvas keeps between frames: the gesture, and the shaping
-/// context the painter draws through.
 #[derive_where::derive_where(Default)]
 pub(crate) struct GestureState<Painter>
 where
@@ -596,8 +578,6 @@ where
         }
     }
 
-    /// The gesture is measured against the part of the box the painter says the
-    /// pointer works, which for most controls is all of it.
     fn gripped(&self, hit: Hit) -> Hit {
         Hit::new(hit.at(), self.paint.grip_bounds(hit.area()))
     }
@@ -633,10 +613,7 @@ where
         Indexing::new(&self.paint.data, &self.path, map).on_input(&mut state.index, input, index)
     }
 
-    /// What one input means to this control, and whether the picture moved.
-    ///
-    /// Split out of the toolkit's `update` so the gesture can be exercised
-    /// without a shell.
+    /// Processes one input event without a shell; returns an action or a redraw request.
     pub(crate) fn on_input(
         &self,
         state: &mut GestureState<Painter>,
@@ -1095,8 +1072,6 @@ mod tests {
         }
     }
 
-    /// The switch is the first control using the shared generic adapter on both
-    /// hosts. This checks that the adapter adds and drops nothing.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_switch() {
         let skin = builtin::skin();
@@ -1132,8 +1107,6 @@ mod tests {
         }
     }
 
-    /// A meter with no endpoint behind it is an empty track under both hosts,
-    /// not an empty box under one of them.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_meter() {
         let skin = builtin::skin();
@@ -1210,8 +1183,6 @@ mod tests {
         }
     }
 
-    /// Both kinds of icon, on both hosts. Authored icons once bypassed the draw
-    /// list for an iced widget, leaving retained hosts blank.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_nav_item() {
         let skin = builtin::skin();
@@ -1244,9 +1215,6 @@ mod tests {
         }
     }
 
-    /// Every style the document can ask for, in both states, through both
-    /// hosts. The button is the one control whose picture also moves with the
-    /// pointer, so each style is checked in every visual state as well.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_button() {
         let skin = builtin::skin();
@@ -1314,8 +1282,6 @@ mod tests {
         }
     }
 
-    /// Both states, and both kinds of art. Authored art once bypassed the draw
-    /// list for an iced widget, leaving retained hosts blank.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_glyph() {
         let skin = builtin::skin();
@@ -1335,8 +1301,6 @@ mod tests {
         }
     }
 
-    /// Covers both looks, including the captioned one. The caption shifts the
-    /// rail sideways, so missing either one offsets pointer travel.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_fader() {
         let skin = builtin::skin();
@@ -1389,8 +1353,6 @@ mod tests {
         }
     }
 
-    /// Covers with and without a caption. The caption shifts the dial up inside
-    /// the box, so missing either one offsets the knob.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_knob() {
         let skin = builtin::skin();
@@ -1678,10 +1640,6 @@ mod indexed {
         assert_eq!(state.index.visual().pressed_origin, None);
     }
 
-    /// The one-pixel seam the chips are painted apart used to be listed here.
-    /// It is not padding. On a two-chip selector, it is the exact centre where
-    /// users and `Scenario::press` click. This test named that a contract; it was the
-    /// defect, written down.
     #[kithara::test]
     fn preset_padding_and_the_outside_are_not_interactive() {
         let map = mount::Preset.index_event();
@@ -1756,8 +1714,6 @@ mod indexed {
         }
     }
 
-    /// The seam is a target. The atom defines which chip owns the boundary.
-    /// Here, the middle of the control must accept the pointer.
     #[kithara::test]
     fn the_seam_between_two_preset_chips_is_a_target() {
         let skin = skin();
@@ -1837,7 +1793,6 @@ mod indexed {
     }
 }
 
-/// What a press on the shared adapter means, for every control that grips one.
 #[cfg(test)]
 mod pressed {
     use iced::{Point, event::Status, mouse, window::RedrawRequest};
@@ -1855,8 +1810,6 @@ mod pressed {
         render::ControlAction,
     };
 
-    /// One pin for every `Grip::Press` control rather than one per control:
-    /// what a press publishes is the adapter's answer, not the painter's.
     #[kithara::test]
     fn a_press_inside_the_bounds_publishes_an_activation() {
         let skin = builtin::skin();
@@ -1901,9 +1854,6 @@ mod pressed {
         );
     }
 
-    /// Only a painter that says it reads the pointer gets one. Buttons are the
-    /// only example today. Releasing a button must repaint despite publishing
-    /// nothing.
     #[kithara::test]
     fn releasing_a_pressed_button_repaints_without_publishing() {
         let skin = builtin::skin();
@@ -1930,9 +1880,6 @@ mod pressed {
         assert_eq!(action.into_inner().0, None);
     }
 
-    /// The pointer changes the picture, and only for the painters that asked
-    /// for it. A control that does not read the pointer draws the same list
-    /// under the hand as away from it.
     #[kithara::test]
     fn a_button_draws_a_different_list_while_it_is_pressed() {
         let skin = builtin::skin();
@@ -1979,7 +1926,6 @@ mod pressed {
     }
 }
 
-/// What a drag on the shared adapter means, for every control that grips one.
 #[cfg(test)]
 mod dragged {
     use iced::{Point, mouse};
@@ -2000,8 +1946,6 @@ mod dragged {
         pub(super) const RANGE: f32 = 100.0;
     }
 
-    /// Pins every `Grip::Drag` control together. Each named track sets the
-    /// travel bounds, and arming a relative drag publishes nothing alone.
     #[kithara::test]
     fn a_relative_drag_publishes_the_value_it_walked_to() {
         let skin = builtin::skin();
@@ -2067,8 +2011,6 @@ mod dragged {
         );
     }
 
-    /// A fader's pointer works the rail, not the whole box. The caption sits
-    /// outside travel, so measuring the whole box shifts zero under it.
     #[kithara::test]
     fn a_fader_press_seeks_to_the_fraction_of_the_rail_it_landed_on() {
         let step = builtin::skin().fader.step;
@@ -2083,13 +2025,9 @@ mod dragged {
         }
     }
 
-    /// And what it publishes walks in the step the skin names. A rail is
-    /// hundreds of pixels wide, so a fader that answered every one of them
-    /// would never land on a round number.
     #[kithara::test]
     fn a_fader_publishes_a_multiple_of_the_step_its_skin_names() {
         let step = builtin::skin().fader.step;
-        // A third of the way along, which no whole number of steps reaches.
         let steps = fader_press(1.0 / 3.0) / step;
 
         assert!(
@@ -2098,7 +2036,6 @@ mod dragged {
         );
     }
 
-    /// What a captioned fader publishes for a press at `fraction` of its rail.
     fn fader_press(fraction: f32) -> f64 {
         let skin = builtin::skin();
         let control = mount::scalar::fader::host::Fader::builder()
@@ -2141,12 +2078,6 @@ mod dragged {
         value
     }
 
-    /// The other half of the vocabulary: an absolute track seeks, so the press
-    /// goes straight to the fraction of the rail it landed on.
-    ///
-    /// Reads the drag from the control directly. This pins that crossfaders
-    /// still declare one, because retained hosts delegate drags to the engine
-    /// plan.
     #[kithara::test]
     fn an_absolute_drag_seeks_to_the_fraction_the_press_landed_on() {
         let skin = builtin::skin();
@@ -2194,8 +2125,6 @@ mod dragged {
     }
 }
 
-/// What a control asks its row for, which is the one length a document cannot
-/// state.
 #[cfg(test)]
 mod lengths {
     use iced::advanced::{layout::Limits, widget::Tree};
@@ -2228,9 +2157,6 @@ mod lengths {
         )
     }
 
-    /// The transport row is weighted: its primary button is wider than the rest
-    /// by a factor the skin names. `Fill` would divide the row evenly and the
-    /// row would be wrong, so the share has to survive the shared adapter.
     #[kithara::test]
     fn a_transport_button_keeps_its_share_of_the_row() {
         let skin = builtin::skin();
@@ -2245,7 +2171,6 @@ mod lengths {
         );
     }
 
-    /// A button with no share is as wide as the skin says.
     #[kithara::test]
     fn a_fixed_button_takes_the_width_its_skin_names() {
         let skin = builtin::skin();
@@ -2260,8 +2185,6 @@ mod lengths {
         );
     }
 
-    /// A button without a skin width or share uses the box handed by its row.
-    /// Measuring its own text would paint it too narrow.
     #[kithara::test]
     fn a_default_button_fills_the_box_it_is_given() {
         assert_eq!(
@@ -2270,9 +2193,6 @@ mod lengths {
         );
     }
 
-    /// A tab is the one control whose width is neither fixed nor a share: it is
-    /// as wide as the word it shows. That number has to survive the adapter, or
-    /// a strip of tabs stops being a row of headings.
     #[kithara::test]
     fn a_tab_is_as_wide_as_its_word() {
         let skin = builtin::skin();
@@ -2303,10 +2223,6 @@ mod lengths {
         assert_eq!(node.size().height, skin.tab_large.height);
     }
 
-    /// The retained host is told a control's box while it is still walking the
-    /// document, and the immediate one reads it off the built widget. Both read
-    /// the painter's own answer now, so this is the pin that the two routes
-    /// cannot drift apart.
     #[cfg(feature = "masonry")]
     mod masonry_host {
         use super::*;
@@ -2336,8 +2252,6 @@ mod lengths {
             );
         }
 
-        /// A document-stated dimension overrides the control's requested box. A
-        /// bound keeps the requested box on skin-sized axes.
         #[kithara::test]
         fn an_override_answers_over_the_control_owners_box() {
             let skin = builtin::skin();
@@ -2350,8 +2264,6 @@ mod lengths {
             );
         }
 
-        /// The retained host is told a tab's length before it holds a painter, so
-        /// the two answers have to come from one place.
         #[kithara::test]
         fn both_hosts_ask_for_the_same_tab_box() {
             let skin = builtin::skin();
@@ -2364,8 +2276,6 @@ mod lengths {
         }
     }
 
-    /// Returning the length is not enough. It must reach the mounted canvas, or
-    /// the row divides evenly and drops the share.
     #[kithara::test]
     fn a_painted_canvas_is_sized_from_its_painter() {
         let skin = builtin::skin();
@@ -2380,8 +2290,6 @@ mod lengths {
         );
     }
 
-    /// Applies equally to canvases that handle presses. That is a second call
-    /// site where the share could be lost.
     #[kithara::test]
     fn a_gesturing_canvas_is_sized_from_its_painter() {
         let skin = builtin::skin();
@@ -2398,7 +2306,6 @@ mod lengths {
     }
 }
 
-/// What the cache is allowed to keep, and what it must drop.
 #[cfg(test)]
 mod cached {
     use kithara_test_utils::kithara;
@@ -2420,8 +2327,6 @@ mod cached {
         };
     }
 
-    /// One frame of the immediate-mode host: the element is built afresh, and
-    /// the canvas state is the one thing that survived the last frame.
     fn frame<Painter>(
         state: &ControlState<Painter>,
         painter: Painter,
@@ -2439,9 +2344,6 @@ mod cached {
         )
     }
 
-    /// The host rebuilds the element tree every frame. Without a key, every
-    /// control redraws whenever any control updates. Untouched controls must
-    /// cost nothing.
     #[kithara::test]
     fn an_unchanged_control_is_not_drawn_again() {
         let skin = builtin::skin();
@@ -2455,8 +2357,6 @@ mod cached {
         );
     }
 
-    /// The other half of the same contract: what a control drew must not
-    /// outlive the value it was drawn from.
     #[kithara::test]
     fn a_control_whose_value_moved_draws_again() {
         let skin = builtin::skin();
@@ -2470,7 +2370,6 @@ mod cached {
         );
     }
 
-    /// The same value in a different box is a different picture.
     #[kithara::test]
     fn a_control_that_was_resized_draws_again() {
         let skin = builtin::skin();
@@ -2484,10 +2383,6 @@ mod cached {
         assert_eq!(frame(&state, Meter::new(skin), 0.5, wider), Marked::Changed);
     }
 
-    /// Canvas state belongs to a tree slot, not a control. Putting another
-    /// control in that slot must produce a different picture. Keying on what a painter *reads* would miss this: a switch and
-    /// a checkbox are one painter type and read the same `false`. The painter
-    /// itself is part of the key for exactly this reason.
     #[kithara::test]
     fn a_control_replaced_by_another_does_not_keep_its_picture() {
         let skin = builtin::skin();

@@ -7,8 +7,6 @@ const PEER_PACKETS: usize = 4;
 const STALE: usize = 4;
 const CHECKED: usize = 40;
 
-/// One `copy_samples` call at the feeder read boundary: the segment of the
-/// packet it read and the output and source ranges it copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Read {
     segment: u64,

@@ -26,7 +26,6 @@ use crate::{
 
 pub type DeckReply = (Seq, Outcome<DeckProtocol>, Vec<DeckPart>);
 
-/// Applies one admitted deck batch without rendering PCM or advancing its position.
 #[must_use]
 pub fn apply_initial_batch<E: SessionInbox>(
     mixer: &mut DeckMixer<E>,
@@ -45,8 +44,6 @@ pub fn apply_initial_batch<E: SessionInbox>(
     true
 }
 
-/// Returns the fixture's fixed sample rate and block size.
-///
 /// # Panics
 /// Panics if either fixed geometry value is zero.
 #[must_use]
@@ -90,8 +87,6 @@ pub fn mixer_with_config(config: DeckMixerConfig, capacity: usize) -> (TestMixer
     mixer_with_shape(config, Vec::new(), capacity, shape())
 }
 
-/// Creates a mixer and command ends with the supplied geometry.
-///
 /// # Panics
 /// Panics if capacity is zero, the scope cannot open, or mixer pool allocation fails.
 #[must_use]
@@ -123,8 +118,6 @@ pub fn mixer_with_shape(
     )
 }
 
-/// Creates a PCM resource containing the samples and optional end-of-track packet.
-///
 /// # Panics
 /// Panics if duration is invalid or the fixture pools cannot allocate the PCM resource.
 #[must_use]
@@ -156,8 +149,6 @@ pub fn send(ring: &mut TestEnds, when: When<SessionFrame>, parts: Vec<DeckPart>)
     send_on(ring, when, &[], parts)
 }
 
-/// Admits and publishes a batch with the supplied slot basis.
-///
 /// # Panics
 /// Panics if the scope is not live or the batch cannot be admitted or published.
 pub fn send_on(
@@ -199,8 +190,6 @@ pub fn receipts(ends: &mut TestEnds) -> Vec<DeckReply> {
     receipts
 }
 
-/// Finds the verdict for the specified sequence.
-///
 /// # Panics
 /// Panics if no receipt answers the sequence.
 #[must_use]
@@ -211,8 +200,6 @@ pub fn outcome_of(receipts: &[DeckReply], seq: Seq) -> &Outcome<DeckProtocol> {
         .expect("the batch is answered")
 }
 
-/// Checks an applied verdict at the exact session frame.
-///
 /// # Panics
 /// Panics if the outcome is not applied at the specified frame.
 pub fn assert_applied_at(outcome: &Outcome<DeckProtocol>, frame: usize) {

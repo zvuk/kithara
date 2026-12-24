@@ -29,7 +29,6 @@ pub struct Screens {
 }
 
 impl Screens {
-    /// Keeps one compiled screen, as the one a host is showing.
     #[must_use]
     pub const fn new(limit: usize, shown: CompiledUi) -> Self {
         Self {
@@ -72,7 +71,6 @@ impl Screens {
         Ok(true)
     }
 
-    /// The screen a host is showing.
     #[must_use]
     pub const fn shown(&self) -> &CompiledUi {
         &self.shown

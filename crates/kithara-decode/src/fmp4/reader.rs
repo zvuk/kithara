@@ -50,10 +50,8 @@ pub(super) fn read_publication_boundary(source: &mut BoxedSource) -> DecodeResul
     }
 }
 
-/// Status returned by [`fill_segment_buffer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FillStatus {
-    /// Buffer fully populated.
     Ready,
     /// Source signalled a typed pending reason - caller must
     /// surface this as `DecoderChunkOutcome::Pending(reason)` and
@@ -252,9 +250,6 @@ mod tests {
     use super::*;
     use crate::{test_pools::pools, traits::BoxedSource};
 
-    /// Fixed multi-segment layout whose `segment_at_index` returns each
-    /// segment's byte range unchanged -`fill_segment_buffer`'s live
-    /// re-resolve is a no-op, isolating the buffer-capacity behaviour.
     struct FixedLayout {
         segments: Vec<Range<u64>>,
     }
@@ -302,10 +297,6 @@ mod tests {
         }
     }
 
-    /// R-fmp4buf: segment buffers come from the typed pool and return on drop,
-    /// avoiding per-segment `malloc`. After warm-up sizes one buffer to the
-    /// max segment, later segments reuse it. `alloc_misses` stays flat and
-    /// capacity holds.
     #[kithara::test]
     fn pooled_segment_buffer_recycles_without_per_segment_malloc() {
         let max_size = 400usize;
@@ -439,9 +430,6 @@ mod tests {
         }
     }
 
-    /// Single-segment layout whose end shrinks after `shrink_after` polls of
-    /// `segment_at_index`. Models post-decrypt PKCS7 shrinking (`S0 -> S0'`)
-    /// between the two `refresh_range` calls of one fill iteration.
     struct ShrinkingLayout {
         polls: AtomicUsize,
         full_end: u64,
@@ -497,11 +485,6 @@ mod tests {
         }
     }
 
-    /// R-fmp4shrink: when PKCS7 trims a DRM segment mid-fill, the read prefix
-    /// `[0, filled)` stays valid. `refresh_range` keeps `state.filled`, so the
-    /// prefix MUST survive resize. Guards against the `fill_segment_buffer` bug
-    /// where `buffer.clear()` zeroed the prefix, causing `re_mp4` to fail with
-    /// box size 0.
     #[kithara::test]
     #[case::ready(None, false)]
     #[case::read_retired(Some(InputFault::Reason(PendingReason::SessionRetired)), false)]
@@ -518,7 +501,6 @@ mod tests {
     ) {
         let full = 16usize;
         let shrunk = 12usize;
-        // Distinct non-zero payload so a zeroed prefix is unambiguous.
         let blob: Vec<u8> = (1..=u8::try_from(full).unwrap_or(0)).collect();
         let reads = std::sync::Arc::new(Mutex::new(Vec::new()));
         let mut source: BoxedSource = Box::new(ChunkSource {
@@ -529,8 +511,6 @@ mod tests {
             fault_on_seek,
             reads: std::sync::Arc::clone(&reads),
         });
-        // Shrink on the 4th poll: it is the post-seek `refresh_range` of the
-        // second iteration, after 6 bytes are already buffered.
         let layout = ShrinkingLayout {
             full_end: full as u64,
             shrunk_end: shrunk as u64,

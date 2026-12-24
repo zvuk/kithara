@@ -56,7 +56,6 @@ pub(crate) struct SegmentSlotState {
 }
 
 impl SegmentSlotState {
-    /// A newer live window either keeps the resource available for publication or expires it.
     pub(crate) fn apply_publication(&self, advertised: bool) -> bool {
         let next = if advertised {
             SlotFlags::empty()
@@ -74,8 +73,6 @@ impl SegmentSlotState {
             && advertised
     }
 
-    /// Forget the get failures: the resource opened, so whatever was in
-    /// the way is gone and the next obstruction starts its own budget.
     pub(crate) fn clear_acquire_failures(&self) {
         self.acquire_failures.store(0, Ordering::Release);
     }
@@ -84,7 +81,6 @@ impl SegmentSlotState {
         SlotFlags::from_bits_truncate(self.flags.load(Ordering::Acquire))
     }
 
-    /// True while a parked read needs the current in-flight fetch's bytes.
     pub(crate) fn is_reader_demanded(&self) -> bool {
         self.is_downloading() && self.reader_demand.load(Ordering::Acquire)
     }
@@ -114,8 +110,6 @@ impl SegmentSlotState {
         self.settle(SlotFlags::FAILED);
     }
 
-    /// The typed fetch cause this slot settled terminally with.
-    /// A refused request names its HTTP status, replacing an untyped absence.
     pub(crate) fn failure_cause(&self) -> Option<&NetError> {
         self.failure_cause.get()
     }
@@ -217,8 +211,6 @@ impl SegmentSlotState {
             #[expr($.contains(SlotFlags::DOWNLOADING))]
             #[call(flags)]
             pub(crate) fn is_downloading(&self) -> bool;
-            /// Terminal-failure probe. A `Failed` slot will never load (the
-            /// downloader gave up); readers surface a terminal error on it.
             #[expr($.contains(SlotFlags::FAILED))]
             #[call(flags)]
             pub(crate) fn is_failed(&self) -> bool;
@@ -228,8 +220,6 @@ impl SegmentSlotState {
             #[expr($.contains(SlotFlags::UNPUBLISHED))]
             #[call(flags)]
             pub(crate) fn is_unpublished(&self) -> bool;
-            /// True while the current in-flight fetch has crossed `soft_timeout`
-            /// without settling. Meaningful only together with [`Self::is_downloading`].
             #[expr($.contains(SlotFlags::SLOW))]
             #[call(flags)]
             pub(crate) fn is_slow(&self) -> bool;
@@ -254,7 +244,6 @@ where
     type Data;
 }
 
-/// In-flight: claimed through a `Missing -> Downloading` CAS, fetch pending.
 #[derive(kithara_derive::Phase)]
 #[phase(
     trait = SegmentPhase,
@@ -265,7 +254,6 @@ where
 )]
 pub(crate) struct Downloading;
 
-/// Committed on disk; carries the resolved `final_len`.
 #[derive(kithara_derive::Phase)]
 #[phase(
     trait = SegmentPhase,
@@ -276,7 +264,6 @@ pub(crate) struct Downloading;
 )]
 pub(crate) struct Loaded;
 
-/// Returned to the dispatch pool (recoverable failure / cancel / evict).
 #[derive(kithara_derive::Phase)]
 #[phase(
     trait = SegmentPhase,
@@ -287,7 +274,6 @@ pub(crate) struct Loaded;
 )]
 pub(crate) struct Missing;
 
-/// Announced live media whose body is not published yet; a newer playlist owns rearming it.
 #[derive(kithara_derive::Phase)]
 #[phase(
     trait = SegmentPhase,

@@ -51,9 +51,6 @@ use crate::{
     symphonia::{SymphoniaCodec, SymphoniaConfig},
 };
 
-/// Fixed-layout in-memory test source built from init+segment fixtures.
-/// Records every absolute byte offset hit by `Read::read` so tests can
-/// assert no-prefix-read invariants.
 struct InstrumentedSource {
     reads: Arc<Mutex<Vec<Range<u64>>>>,
     record: Arc<AtomicBool>,
@@ -297,7 +294,6 @@ fn make_decoder_from_source(
     )
 }
 
-/// Segment zero is still reported at its padded size until its plaintext commits.
 struct EstimatedSegmentLayout {
     inner: FakeSegmented,
     committed: AtomicBool,
@@ -431,7 +427,6 @@ fn source_intervals(chunks: &[AudioChunkInfo]) -> Vec<(AudioChunkInfo, SourceSpa
         identity.timestamp = Duration::ZERO;
         identity.end_timestamp = Duration::ZERO;
         identity.source_span = None;
-        // Native decode-call byte charges do not define a PCM presentation interval.
         identity.source_bytes = 0;
         if let Some((previous, geometry)) = intervals.last_mut()
             && *previous == identity
@@ -653,8 +648,6 @@ fn next_chunk_yields_pcm_from_init_plus_segment_zero(aac_one: (Vec<u8>, FakeSegm
     assert!(chunk.spec().channels() >= 1);
 }
 
-/// Helper used by the RED scaffolds below: pull one PCM chunk from the
-/// decoder, returning `None` on EOF or after exhausting the retry budget.
 fn pull_one_chunk(
     decoder: &mut ComposedDecoder<Fmp4SegmentDemuxer<TestPools>, TestCodec, TestPools>,
 ) -> Option<AudioChunk> {
@@ -668,8 +661,6 @@ fn pull_one_chunk(
     None
 }
 
-/// An HLS variant after playlist load and before segment settle. It counts
-/// segments and gives its extent, but describes no segment yet.
 struct PublishedButUndescribed {
     init_range: Range<u64>,
     count: u32,
@@ -707,11 +698,6 @@ impl ByteMap for PublishedButUndescribed {
     }
 }
 
-/// A segment the layout has not described yet is a segment still owed, not
-/// the end of the stream. Run 33752112563 failed
-/// `packaged_abr_switch_keeps_player_continuity` on the other reading. The
-/// incoming variant reported EOF on chunk one, `abort_intent` dropped the
-/// transition, and playback never switched.
 #[kithara::test]
 fn an_undescribed_segment_is_not_the_end_of_the_stream(aac_three: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_three;
@@ -792,7 +778,6 @@ fn red_open_always_starts_at_layout_seg_0(aac_three: (Vec<u8>, FakeSegmented)) {
     let (mut decoder, _reads, _record) = make_decoder(blob, segmented);
 
     let chunk = pull_one_chunk(&mut decoder).expect("BUG: at least one PCM chunk from seg-0");
-    // WHY: 50ms cap = codec-strip frame + warm-up packet ≈ 2 × 23.22 ms ≈ 46 ms, plus margin.
     let max_strip_time = Duration::from_micros(50_000);
     assert!(
         chunk.meta.timestamp <= max_strip_time,
@@ -821,10 +806,6 @@ fn red_cursor_byte_range_freezes_when_layout_size_grows() {
     panic!("RED scaffold — see doc comment");
 }
 
-/// A boundary seek for an SBR codec backs up into the prior segment.
-/// AAC pre-roll makes `Fmp4SegmentDemuxer::seek` land at `target - warmup`.
-/// That segment runs decode-and-discard warm-up before `target`. Reads stay
-/// inside the pre-roll and target segments, never walking from seg-0.
 #[kithara::test]
 fn seek_backs_up_one_segment_for_aac_preroll(aac_five: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_five;
@@ -833,7 +814,6 @@ fn seek_backs_up_one_segment_for_aac_preroll(aac_five: (Vec<u8>, FakeSegmented))
     reads.lock().expect("BUG: clear").clear();
     record.store(true, Ordering::Release);
 
-    // WHY: 18s = seg-2/seg-3 boundary; AAC SBR warm-up backs the seek into seg-2.
     let target = Duration::from_secs(18);
     let outcome = decoder.seek(target).expect("BUG: seek");
     let DecoderSeekOutcome::Landed {
@@ -932,11 +912,6 @@ fn seek_emits_notneeded_for_first_segment_flac(flac_three: (Vec<u8>, FakeSegment
     );
 }
 
-/// A seek into the middle of a segment starts just ahead of the target, not
-/// at the segment's first frame. Starting at segment start forced decoding
-/// and dropping every frame up to the target. That stalled a blocked
-/// consumer during wasted work. `seek_warmup_access_units` bounds run-up to
-/// a few access units before the target.
 #[kithara::test]
 fn seek_starts_just_ahead_of_the_target(aac_five: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_five;
@@ -945,7 +920,6 @@ fn seek_starts_just_ahead_of_the_target(aac_five: (Vec<u8>, FakeSegmented)) {
     let mut demuxer =
         Fmp4SegmentDemuxer::open(source, layout, pools(), None).expect("BUG: demuxer");
 
-    // WHY: 16s sits inside seg-2 (12s..18s), four seconds past its first frame.
     let target = Duration::from_secs(16);
     demuxer
         .seek(target, CodecPriming::default())
@@ -971,10 +945,6 @@ fn seek_starts_just_ahead_of_the_target(aac_five: (Vec<u8>, FakeSegmented)) {
     );
 }
 
-/// EXTINF is rounded, so its running sum drifts from the segments' own decode
-/// times. The playlist's segment for a target can start after it. A seek
-/// landing there lost the audio between target and segment start.
-/// The first PCM after a seek is the target's, whatever the playlist rounded.
 #[kithara::test]
 #[case::inside_a_drifted_segment(Duration::from_millis(11_900))]
 #[case::at_a_drifted_segment_start(Duration::from_millis(11_800))]
@@ -1057,10 +1027,6 @@ fn seek_into_a_segment_the_playlist_places_early_keeps_the_target(
 #[cfg(feature = "symphonia")]
 type AacFrameHarness = (SymphoniaCodec, Vec<u8>, Vec<(usize, usize)>);
 
-/// Build a `SymphoniaCodec` from the AAC init segment plus the raw AAC
-/// access units in segment 0. Mirrors `Fmp4SegmentDemuxer::build_track_info`
-/// so the codec is opened with the same `TrackInfo` the real demuxer would
-/// produce, then returns the per-frame `(offset, size)` access-unit ranges.
 #[cfg(feature = "symphonia")]
 fn aac_codec_and_frames(aac_init: &[u8], aac_segment: &[u8]) -> AacFrameHarness {
     let init_bytes = aac_init;
@@ -1275,14 +1241,6 @@ fn symphonia_aac_warm_decode_keeps_pool_bytes_stable(aac_init: Vec<u8>, aac_segm
     assert_eq!(pools.stats().allocated_bytes, warm_bytes);
 }
 
-/// The fdk-aac adapter drops `stream_info.outputDelay`, 1685 frames on this
-/// fixture, from the head of the PCM it emits. That delay is lookahead latency,
-/// not stripped signal: the first emitted frame is the first packet's first
-/// frame. The codec clock labels each chunk from the first packet's frame
-/// plus prior emitted frames. It rounds once and models no timestamp bias.
-///
-/// Adding dropped frames to packet time put this backend 1685 frames late.
-/// An exact variant splice then cut at that wrong offset.
 #[cfg(feature = "fdk-aac")]
 #[kithara::test]
 fn aac_head_strip_exceeds_the_bias_the_timeline_models(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
@@ -1290,7 +1248,6 @@ fn aac_head_strip_exceeds_the_bias_the_timeline_models(aac_init: Vec<u8>, aac_se
     let (mut codec, seg, ranges) = aac_codec_and_frames(&aac_init, &aac_segment);
     let access_unit = u64::from(access_unit_frames(AudioCodec::AacLc));
     let supplied = ranges.len() as u64 * access_unit;
-    // A first packet off the nanosecond grid: its time is already rounded.
     let first_frame = u64::from(codec.spec().sample_rate.get()) / 4 + 1;
     let mut emitted = 0_u64;
 
@@ -1542,7 +1499,6 @@ fn seek_preroll_reaches_before_target_across_segment_boundaries(
     }
 }
 
-/// Rewrite the `mdhd` media timescale of the init segment at the start of `blob`.
 fn set_media_timescale(blob: &mut [u8], timescale: u32) {
     let mdhd = blob
         .windows(4)

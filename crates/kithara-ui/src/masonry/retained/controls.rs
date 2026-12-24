@@ -47,16 +47,12 @@ pub(crate) trait MasonryControl {
         CursorShape::None
     }
 
-    /// Draws into a box-local list.
     fn draw_list(&mut self, bounds: Rect) -> DrawList;
 
-    /// Draws into a box-local list at the host's device scale factor.
     fn draw_list_at(&mut self, bounds: Rect, _scale: f32) -> DrawList {
         self.draw_list(bounds)
     }
 
-    /// Takes the hover edge the host observed and reports whether the control
-    /// now draws differently.
     fn hover(&mut self, _hovered: bool) -> bool {
         false
     }
@@ -202,12 +198,6 @@ mod flags {
         render::{ReadValue, Skin},
     };
 
-    /// Every control whose picture is decided by a flag. A control that ctx a
-    /// flag and cannot be told the flag changed can only catch up by being
-    /// rebuilt, and a rebuild throws away the gesture the hand is in the middle
-    /// of, the pointer capture feeding it, and the run of clicks that makes a
-    /// double click. So each one here must answer `set_read` and draw
-    /// differently for it.
     #[kithara::test]
     fn a_flag_bound_control_redraws_when_its_endpoint_flips() {
         let skin = builtin::skin();
@@ -294,7 +284,6 @@ mod flags {
     }
 }
 
-/// What a wave does when its track's shape finally arrives.
 #[cfg(test)]
 mod analysed {
     use kithara_test_utils::kithara;
@@ -316,9 +305,6 @@ mod analysed {
         }
     }
 
-    /// A deck mounts its wave before the track has been analysed, and the shape
-    /// arrives later. A retained wave that could not be told would show an
-    /// empty frame until something unrelated rebuilt it.
     #[kithara::test]
     fn a_wave_draws_the_shape_that_arrives_after_it_mounted() {
         let skin = builtin::skin();
@@ -368,7 +354,6 @@ mod analysed {
     }
 }
 
-/// What a drag on a retained control counts its travel from.
 #[cfg(test)]
 mod dragged {
     use std::rc::Rc;
@@ -387,7 +372,6 @@ mod dragged {
     };
 
     mod consts {
-        /// How far up the hand walks the knob, as a fraction of its travel.
         pub(super) const STEP: f32 = 0.05;
     }
 
@@ -400,10 +384,6 @@ mod dragged {
         }
     }
 
-    /// A relative track counts travel from the value its recognizer was built
-    /// with. A retained control is built once and told its new values, so a
-    /// recognizer left holding the mounted value walks the knob back to it the
-    /// next time a hand touches it.
     #[kithara::test]
     fn a_knob_drags_on_from_the_value_its_endpoint_last_reported() {
         let mut knob = mounted(0.5);
@@ -451,7 +431,6 @@ mod dragged {
         )
     }
 
-    /// What the knob publishes when the hand walks it one step up from `from`.
     fn dragged(knob: &mut Painted<Knob>, from: f32) -> f64 {
         let to = from - builtin::skin().knob.drag_range * consts::STEP;
         knob.input(moved(to), &at(to))
@@ -606,7 +585,6 @@ impl Retained for VerticalVu {
     }
 }
 
-/// Takes a flag off an endpoint.
 pub(crate) fn set_bool(data: &mut bool, value: &ReadValue<'_>) -> bool {
     let ReadValue::Bool(active) = value else {
         return false;
@@ -614,8 +592,6 @@ pub(crate) fn set_bool(data: &mut bool, value: &ReadValue<'_>) -> bool {
     std::mem::replace(data, *active) != *active
 }
 
-/// Takes a fraction off an endpoint, clamped to the unit range every painter
-/// draws in.
 pub(crate) fn set_scalar(data: &mut f32, value: &ReadValue<'_>) -> bool {
     let ReadValue::Scalar(value) = value else {
         return false;
@@ -624,8 +600,6 @@ pub(crate) fn set_scalar(data: &mut f32, value: &ReadValue<'_>) -> bool {
     std::mem::replace(data, value) != value
 }
 
-/// A meter shows the levels it ctx; the scalar it publishes while dragged is
-/// its volume, which is the one part of those levels a hand can set.
 pub(crate) fn set_levels(data: &mut StereoLevels, value: &ReadValue<'_>) -> bool {
     let levels = match value {
         ReadValue::Stereo(levels) => *levels,
@@ -638,8 +612,6 @@ pub(crate) fn set_levels(data: &mut StereoLevels, value: &ReadValue<'_>) -> bool
     std::mem::replace(data, levels) != levels
 }
 
-/// A word and a state: the flag decides the picture, and a text endpoint may
-/// supply the word.
 pub(crate) fn set_labelled(data: &mut Labelled, value: &ReadValue<'_>) -> bool {
     match value {
         ReadValue::Bool(active) => set_bool(&mut data.active, value) || *active != data.active,
@@ -662,8 +634,6 @@ impl Retained for Wave {
     }
 }
 
-/// The strip follows the path its own endpoint reports; the scope beside it is
-/// the document's list and lands on rebuild.
 impl Retained for Context {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
         let ReadValue::Text(breadcrumb) = value else {
@@ -673,9 +643,6 @@ impl Retained for Context {
     }
 }
 
-/// The map is redrawn from the whole snapshot the host reports, because a
-/// target list is not a value that can be moved one field at a time: a portal
-/// leaving the set and another arriving is one read.
 impl Retained for PortalMap {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
         let ReadValue::PortalMap(view) = value else {
@@ -695,8 +662,6 @@ impl Retained for Range {
     }
 }
 
-/// A readout shows what its endpoint last reported; the value is a word by the
-/// time it reaches the painter, so a new one is a new word.
 impl Retained for Readout {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
         let next = match value {
@@ -708,8 +673,6 @@ impl Retained for Readout {
     }
 }
 
-/// A reading is the number its endpoint reports; the painter is what turns it
-/// into digits, so a new number is all this has to take.
 impl Retained for Telemetry {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
         let ReadValue::Scalar(value) = value else {
@@ -719,8 +682,6 @@ impl Retained for Telemetry {
     }
 }
 
-/// A clock moves with the track it ctx, and the position is what its own
-/// endpoint reports; the duration comes from a sibling and lands on rebuild.
 impl Retained for Clock {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
         let ReadValue::Scalar(position) = value else {
@@ -730,7 +691,6 @@ impl Retained for Clock {
     }
 }
 
-/// The picked cell moves with the reading, rounded to a whole cell.
 impl Retained for Segmented {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
         let ReadValue::Scalar(value) = value else {

@@ -20,7 +20,6 @@ use kithara_ui::{
 use super::press::trigger;
 use crate::immediate::Immediate;
 
-/// The window both hosts open the page in.
 pub(super) const WINDOW: (u32, u32) = (480, 320);
 
 /// The page: a knob and a search field in a strip along the top and a
@@ -38,7 +37,6 @@ const PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, child
         child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
 ])"#;
 
-/// A page whose layout mounts one module, `demo`, with `root` as its root.
 pub(super) fn page(module_id: &str, root: &str, resize_edges: bool) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -58,7 +56,6 @@ pub(super) fn page(module_id: &str, root: &str, resize_edges: bool) -> MemResolv
     resolver
 }
 
-/// A column holding `children` above the page pressable.
 fn over_page(children: &str) -> String {
     format!(
         r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
@@ -69,7 +66,6 @@ fn over_page(children: &str) -> String {
     )
 }
 
-/// A modal over the page, its content a quiet strip above a pressable row.
 pub(super) fn modal(width: f32, height: f32) -> String {
     format!(
         r#"Modal(id: "settings", open: Model(id: "fixture.open"),
@@ -83,8 +79,6 @@ pub(super) fn modal(width: f32, height: f32) -> String {
     )
 }
 
-/// A modal whose content is a header that shuts it above a list taller
-/// than the box it scrolls in.
 const LISTING: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
     close: Command(id: "fixture.close"),
     content: Column(id: "surface", size: (w: Fixed(200.0), h: Fixed(100.0)),
@@ -106,8 +100,6 @@ const LISTING: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
                 ])),
         ])),"#;
 
-/// The listing modal with a button between the header and the list, the kind
-/// of control an engine drives in a hosted module.
 fn hosted_listing() -> String {
     LISTING
         .replace("h: Fixed(100.0)", "h: Fixed(126.0)")
@@ -117,8 +109,6 @@ fn hosted_listing() -> String {
         )
 }
 
-/// Page variants: no modal, a sized content modal, or the listing modal. The
-/// last runs in an engine-owned module.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Holds {
     Nothing,
@@ -146,8 +136,6 @@ impl Holds {
     }
 }
 
-/// The geometry a 100x60 content column takes in the window: one frame pixel
-/// around it, the whole surface centred.
 mod small {
     use super::Rect;
 
@@ -165,8 +153,6 @@ mod small {
     };
 }
 
-/// Shrunk geometry for content larger than the window: window size minus
-/// shadow reach on all sides, keeping the shadow inside.
 mod oversize {
     use super::Rect;
 
@@ -184,8 +170,6 @@ mod oversize {
     };
 }
 
-/// The modal's look in the dark skin, as the settings window of the design
-/// canon draws it.
 mod look {
     pub(super) const SCRIM_ALPHA: f32 = 0.72;
     pub(super) const SHADOW_ALPHA: f32 = 0.55;
@@ -207,12 +191,9 @@ fn faded(role_: ColorRole, alpha: f32) -> Rgba {
     }
 }
 
-/// The application: it answers the modal's flag and keeps every event the
-/// document publishes, so what a gesture reached is what it published.
 #[derive(Default)]
 pub(super) struct Page {
     pub(super) open: bool,
-    /// Whether the close the modal writes, or its header's press, shuts it.
     pub(super) shuts: bool,
     pub(super) published: Vec<UiEvent>,
     pub(super) query: String,
@@ -343,20 +324,14 @@ pub(super) fn centre(rect: Rect) -> Pt {
     }
 }
 
-/// One step of a gesture, played the same way on both hosts.
 #[derive(Clone, Copy)]
 pub(super) enum Step {
     Click(Pt),
-    /// Presses at the first point, travels to the second and lets go there.
     Drag(Pt, Pt),
     Escape,
-    /// Types one character, the key that types it named for the immediate host.
     Type(&'static str, iced::keyboard::key::Code),
-    /// An input method commits text, as a paste reaches a field.
     Commit(&'static str),
-    /// Notches of the wheel over a point, the pointer arriving there first.
     Wheel(Pt, f32),
-    /// Shift comes to be held.
     Shift,
     /// One key pressed and let go, named for the immediate host as well.
     Key(
@@ -372,7 +347,6 @@ pub(super) enum Step {
     Resize((u32, u32)),
 }
 
-/// Mounts the page on the retained host and hands it to the check.
 pub(super) fn with_retained<R>(
     resolver: &MemResolver,
     app: Page,
@@ -547,7 +521,6 @@ fn play_immediate(resolver: &MemResolver, app: Page, steps: &[Step]) -> Vec<UiEv
     host.app().published.clone()
 }
 
-/// What each host published for the gesture, retained first.
 pub(super) fn both(
     resolver: &MemResolver,
     app: impl Fn() -> Page,
@@ -560,7 +533,6 @@ pub(super) fn both(
     [retained, play_immediate(resolver, app(), steps)]
 }
 
-/// Both hosts published `expected` for the gesture.
 fn assert_both(
     resolver: &MemResolver,
     open: bool,
@@ -573,8 +545,6 @@ fn assert_both(
     assert_eq!(immediate, expected, "the immediate host: {what}");
 }
 
-/// Where the page's controls stand on the retained host, with nothing over
-/// them.
 fn page_points() -> (Pt, Pt) {
     with_retained(&Holds::Nothing.documents(), Page::default(), |ui| {
         let face = laid(ui, "demo/page-face");
@@ -586,7 +556,6 @@ fn page_points() -> (Pt, Pt) {
     })
 }
 
-/// The quads the immediate host draws for the page.
 fn immediate_quads(holds: Holds, open: bool) -> Vec<(Rectangle, Quad, Background)> {
     let ui = compiled(&holds.documents());
     let mut host = Immediate::mount(Page::with(open), &ui, builtin::skin(), WINDOW);
@@ -599,8 +568,6 @@ fn filled(quads: &[(Rectangle, Quad, Background)], bounds: Rect, color: Rgba) ->
     })
 }
 
-/// The four bars of the two corner ticks a surface carries, top-left and
-/// bottom-right, each lying over the frame.
 fn ticks(surface: Rect) -> [Rect; 4] {
     let (size, width) = (look::TICK_SIZE, look::TICK_WIDTH);
     let right = surface.x + surface.w;
@@ -633,7 +600,6 @@ fn ticks(surface: Rect) -> [Rect; 4] {
     ]
 }
 
-/// Where the shadow of a surface inks: offset down and spread by its blur.
 fn shadow_ink(surface: Rect) -> Rect {
     Rect {
         x: surface.x - look::SHADOW_BLUR,
@@ -650,7 +616,6 @@ fn covers(outer: Rect, inner: Rect) -> bool {
         && inner.y + inner.h <= outer.y + outer.h
 }
 
-/// The surface quad the immediate host drew, carrying frame and shadow.
 fn surface_quad(quads: &[(Rectangle, Quad, Background)], surface: Rect) -> (Rect, Quad) {
     quads
         .iter()
@@ -716,7 +681,6 @@ fn packed(color: Rgba) -> u32 {
     paint_color(color).premultiply().to_rgba8().to_u32()
 }
 
-/// The colour words of the retained host's picture.
 fn drawn(ui: &mut Ui<'_, Page>) -> Vec<u32> {
     ui.scene()
         .unwrap_or_else(|error| panic!("the retained host must draw: {error}"))
@@ -725,7 +689,6 @@ fn drawn(ui: &mut Ui<'_, Page>) -> Vec<u32> {
         .clone()
 }
 
-/// How many times the retained host's picture names one colour.
 fn painted(ui: &mut Ui<'_, Page>, color: Rgba) -> usize {
     let word = packed(color);
     drawn(ui).iter().filter(|drawn| **drawn == word).count()
@@ -762,8 +725,6 @@ fn assert_retained_draws(holds: Holds, content: Rect) {
     });
 }
 
-/// A shown modal centers its surface on the window. It draws the scrim, frame,
-/// corner ticks, and shadow identically on both hosts.
 #[kithara::test]
 fn a_shown_modal_draws_its_scrim_surface_ticks_and_shadow_on_the_immediate_host() {
     assert_immediate_draws(Holds::SMALL, small::SURFACE, true);
@@ -774,16 +735,12 @@ fn a_shown_modal_draws_its_scrim_surface_ticks_and_shadow_on_the_retained_host()
     assert_retained_draws(Holds::SMALL, small::CONTENT);
 }
 
-/// Content larger than the window shrinks to the window less the modal's edge
-/// margin, staying centred inside the window on both hosts.
 #[kithara::test]
 fn oversize_content_shrinks_to_the_window_with_its_shadow_whole() {
     assert_immediate_draws(Holds::OVERSIZE, oversize::SURFACE, false);
     assert_retained_draws(Holds::OVERSIZE, oversize::CONTENT);
 }
 
-/// A scrim gesture hits nothing below and keeps the modal open in plain and
-/// engine-owned modules. When shut, each gesture hits the underlying control.
 #[kithara::test]
 fn a_gesture_on_the_scrim_reaches_nothing_under_it() {
     let (face, dial) = page_points();
@@ -816,7 +773,6 @@ fn a_gesture_on_the_scrim_reaches_nothing_under_it() {
     }
 }
 
-/// Escape writes the close binding wherever the pointer rests.
 #[kithara::test]
 fn escape_closes_the_modal() {
     assert_both(
@@ -828,8 +784,6 @@ fn escape_closes_the_modal() {
     );
 }
 
-/// A press inside content stays with content. Quiet areas write nothing; the
-/// pressable row fires its binding.
 #[kithara::test]
 fn a_press_inside_the_modal_reaches_its_content_and_never_closes_it() {
     let resolver = Holds::SMALL.documents();
@@ -849,9 +803,6 @@ fn a_press_inside_the_modal_reaches_its_content_and_never_closes_it() {
     );
 }
 
-/// Header presses publish their own write, not close. Engine buttons publish
-/// their own writes. Wheel notches scroll the list so a later row moves to
-/// the top. Checked in plain and hosted modules.
 #[kithara::test]
 fn presses_and_the_wheel_inside_the_modal_reach_its_content() {
     for (holds, button) in [(Holds::Listing, false), (Holds::HostedListing, true)] {
@@ -907,8 +858,6 @@ fn presses_and_the_wheel_inside_the_modal_reach_its_content() {
     }
 }
 
-/// A shut modal draws nothing, takes no room, and blocks no press. The page
-/// matches one with no modal.
 #[kithara::test]
 fn a_hidden_modal_leaves_the_page_as_if_it_were_not_there() {
     let (face, _) = page_points();
@@ -937,8 +886,6 @@ fn a_hidden_modal_leaves_the_page_as_if_it_were_not_there() {
     );
 }
 
-/// Keys and IME-committed text go to the modal even if an underlying field
-/// holds focus. That prior field accepts nothing further.
 #[kithara::test(timeout(Long))]
 fn a_standing_modal_keeps_keys_and_commits_from_the_field_under_it() {
     use iced::keyboard::key::Code;
@@ -968,8 +915,6 @@ fn a_standing_modal_keeps_keys_and_commits_from_the_field_under_it() {
     );
 }
 
-/// Cursor shown by each host at a point, retained first: the retained window
-/// request and the immediate tree answer.
 fn cursors(resolver: &MemResolver, open: bool, at: Pt) -> (String, String) {
     let retained = with_retained(resolver, Page::with(open), |ui| {
         pointer(ui, PointerPhase::Move, at);
@@ -981,8 +926,6 @@ fn cursors(resolver: &MemResolver, open: bool, at: Pt) -> (String, String) {
     (retained, format!("{:?}", host.hand()))
 }
 
-/// Hover over the scrim hits nothing below. Over the knob and search field,
-/// both hosts show the scrim cursor instead of the underlying control cursor.
 #[kithara::test(timeout(Long))]
 fn hover_over_the_scrim_shows_nothing_of_the_controls_under_it() {
     let (face, dial) = page_points();
@@ -1007,8 +950,6 @@ fn hover_over_the_scrim_shows_nothing_of_the_controls_under_it() {
     }
 }
 
-/// A finger on the scrim leaves the modal open as a press there does, and a
-/// finger inside the content belongs to the content.
 #[kithara::test]
 fn a_touch_on_the_scrim_leaves_the_modal_open_on_the_immediate_host() {
     let (face, _) = page_points();
@@ -1029,7 +970,6 @@ fn a_touch_on_the_scrim_leaves_the_modal_open_on_the_immediate_host() {
     assert_eq!(host.app().published, []);
 }
 
-/// Where a modal stands in the strip of the flow page.
 #[derive(Clone, Copy, Debug)]
 enum Among {
     Nowhere,
@@ -1037,8 +977,6 @@ enum Among {
     Last,
 }
 
-/// Two boxes ten apart, `{between}` and `{last}` placing a modal, and a third
-/// box after the row. A modal charging a gap would move the third box.
 const FLOW: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, align: Start, children: [
     Row(id: "line", gap: 0.0, pad: 0.0, align: Start, children: [
         Row(id: "strip", size: (w: Shrink, h: Fixed(20.0)), gap: 10.0, pad: 0.0, align: Start,
@@ -1068,8 +1006,6 @@ fn flow(among: Among) -> MemResolver {
     )
 }
 
-/// Where the danger box and the success box of a page stand on each host,
-/// retained first.
 fn laid_boxes(resolver: &MemResolver, open: bool) -> [[Rect; 2]; 2] {
     let retained = with_retained(resolver, Page::with(open), |ui| {
         [laid(ui, "demo/b-face"), laid(ui, "demo/c-face")]
@@ -1095,8 +1031,6 @@ fn laid_boxes(resolver: &MemResolver, open: bool) -> [[Rect; 2]; 2] {
     [retained, immediate]
 }
 
-/// A modal takes no flow room or gap, shown or shut. Boxes after it stay in
-/// place.
 #[kithara::test]
 fn a_modal_takes_no_room_and_no_gap_in_a_flow() {
     let [retained, immediate] = laid_boxes(&flow(Among::Nowhere), false);
@@ -1116,8 +1050,6 @@ fn a_modal_takes_no_room_and_no_gap_in_a_flow() {
     }
 }
 
-/// The window's resize edges answer before the modal: a press on one under
-/// the scrim resizes the window and leaves the modal standing.
 #[kithara::test]
 fn a_resize_edge_answers_before_the_modal() {
     let edge = Pt { x: 1.0, y: 250.0 };
@@ -1144,15 +1076,12 @@ fn a_resize_edge_answers_before_the_modal() {
     );
 }
 
-/// Where the modal stands in the document against the title strip.
 #[derive(Clone, Copy, Debug)]
 enum Titled {
     Before,
     After,
 }
 
-/// A page whose document draws its own title strip: window controls and a
-/// title bar along the top, the modal before or after them.
 fn titled(order: Titled) -> MemResolver {
     let strip = r#"Row(size: (w: Fill, h: Fixed(32.0)), gap: 0.0, pad: 0.0, children: [
             WindowControls(id: "controls", style: Standard),
@@ -1166,9 +1095,6 @@ fn titled(order: Titled) -> MemResolver {
     page("page", &over_page(&children), false)
 }
 
-/// Document title bars and window controls lie under the scrim regardless of
-/// order. Retained paints them first. Presses do nothing, and hover shows the
-/// quiet scrim cursor.
 #[kithara::test]
 fn a_drawn_title_strip_lies_under_the_modal_whatever_its_order() {
     let title_ink = packed(role(builtin::skin().window.titlebar_text.color));
@@ -1214,8 +1140,6 @@ fn a_drawn_title_strip_lies_under_the_modal_whatever_its_order() {
     }
 }
 
-/// A menu after the modal in the document still lies under it. Presses on the
-/// menu row do nothing and leave the modal open. Hover shows the scrim cursor.
 #[kithara::test]
 fn a_menu_after_the_modal_lies_under_it() {
     let menu = r#"Popover(id: "menu", open: Model(id: "fixture.open"), align: Start,
@@ -1240,9 +1164,6 @@ fn a_menu_after_the_modal_lies_under_it() {
     );
 }
 
-/// An unsized stage holding a box, a `{modal}` placed before it, and a box
-/// after the stage. The stage takes the box's room, keeping the following box
-/// steady.
 const STAGED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, align: Start, children: [
     Stage(id: "stage", children: [
         {modal}
@@ -1262,9 +1183,6 @@ fn staged(modal_first: bool) -> MemResolver {
     page("page", &STAGED.replace("{modal}", &modal), false)
 }
 
-/// An unsized stage takes the room of its first flow child. A modal before
-/// that child changes nothing: shown or shut, both boxes keep their positions
-/// on both hosts.
 #[kithara::test]
 fn an_unsized_stage_takes_the_room_of_its_first_child_in_the_flow() {
     let [retained, immediate] = laid_boxes(&staged(false), false);
@@ -1282,9 +1200,6 @@ fn an_unsized_stage_takes_the_room_of_its_first_child_in_the_flow() {
     }
 }
 
-/// A modifier pressed while a modal is open still reaches the page because it
-/// types nothing. After closing the modal, shift-press before typing selects
-/// and replaces prior field text.
 #[kithara::test]
 fn a_modifier_held_under_the_modal_reaches_the_page_once_it_shuts() {
     use iced::keyboard::key::Code;

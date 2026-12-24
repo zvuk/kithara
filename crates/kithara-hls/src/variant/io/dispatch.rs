@@ -35,9 +35,7 @@ type DispatchClaim<S> = (
 /// What a dispatch-side get failure does to the slot.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum AcquireSettle {
-    /// Back onto the plan, so `dispatch_from` tries this segment again.
     Requeue,
-    /// Terminal, which is what surfaces `SegmentUnavailable` to the reader.
     Fail,
 }
 
@@ -342,8 +340,6 @@ where
             .map(|descriptor| descriptor.byte_range.start)
     }
 
-    /// Settle a claim whose resource could not be got, per
-    /// [`settle_for`].
     fn settle_unacquirable(
         &self,
         ctx: &PlanCtx<S>,
@@ -495,8 +491,6 @@ mod tests {
         AssetsError::Io(io::Error::from(io::ErrorKind::IsADirectory))
     }
 
-    /// The holder of a claimed tmp always settles and releases it, so this
-    /// retry resolves on its own but long it takes.
     #[kithara::test]
     fn a_claimed_tmp_requeues_without_a_budget() {
         for failures in [1, consts::BUDGET, u8::MAX] {
@@ -508,8 +502,6 @@ mod tests {
         }
     }
 
-    /// Every other error gets retried, because the momentary ones are
-    /// indistinguishable from the standing ones at the point of failure.
     #[kithara::test]
     fn another_error_retries_inside_the_budget() {
         for failures in 1..consts::BUDGET {
@@ -522,8 +514,6 @@ mod tests {
         }
     }
 
-    /// And is given up on once the budget is spent, so a standing obstruction
-    /// reaches the reader instead of parking the decode gate for good.
     #[kithara::test]
     fn another_error_fails_the_slot_once_the_budget_is_spent() {
         assert_eq!(
@@ -532,8 +522,6 @@ mod tests {
         );
     }
 
-    /// Saturating the counter must not wrap back under the budget and hand a
-    /// standing obstruction a fresh set of retries.
     #[kithara::test]
     fn a_saturated_counter_stays_terminal() {
         assert_eq!(
@@ -542,8 +530,6 @@ mod tests {
         );
     }
 
-    /// The budget is a config field, not a constant.
-    /// Callers can raise it for extra rounds or zero it to settle on the first failure.
     #[kithara::test]
     fn the_budget_comes_from_the_caller() {
         assert_eq!(

@@ -27,7 +27,6 @@ pub(crate) struct Resumed {
     pub(crate) skip: u64,
 }
 
-/// Per-stream state threaded through the `unfold`.
 struct State {
     inner: Option<ByteStream>,
     cancel: CancelToken,
@@ -39,11 +38,8 @@ struct State {
     policy: RetryPolicy,
     resource: Url,
     partial: bool,
-    /// Resume tries charged against `policy.max_retries`.
     resumes: u32,
     consumed: u64,
-    /// Leading bytes of the current (post-resume) body to discard before
-    /// yielding - the already-consumed prefix a non-range server re-sent.
     to_skip: u64,
 }
 
@@ -103,7 +99,6 @@ impl State {
                 .map_or(self.partial, |_| !self.body_complete())
     }
 
-    /// Re-establish from the consumed offset, charging each try to the same budget.
     async fn resume(&mut self, mut cause: NetError) -> Result<(), NetError> {
         drop(self.inner.take());
         loop {
@@ -167,7 +162,6 @@ impl State {
     }
 }
 
-/// Bound each chunk's inactivity and route transient failure through the resume owner.
 async fn next_chunk(st: &mut State) -> Option<Result<Bytes, NetError>> {
     if st.body_complete() {
         return None;
@@ -291,8 +285,6 @@ mod tests {
         pub(super) const TWO_RETRIES: u32 = 2;
     }
 
-    /// Fires once, on the `at`-th stall. Which stall matters: only the second
-    /// one onwards is followed by a real backoff wait.
     struct StallSignal {
         seen: AtomicU64,
         signal: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -371,7 +363,6 @@ mod tests {
         ByteStream::with_partial(headers, Box::pin(inner), true)
     }
 
-    /// A body that never yields (server holds the connection open, no bytes).
     fn withheld() -> ByteStream {
         ByteStream::new(Headers::default(), Box::pin(stream::pending()))
     }
@@ -441,15 +432,12 @@ mod tests {
             matches!(result, Err(NetError::RetryExhausted { .. })),
             "withheld body must terminate with RetryExhausted, got {result:?}"
         );
-        // 3 stalls (initial + 2 retries) at 40ms = ~120ms virtual; never hangs.
         assert!(
             elapsed < Duration::from_secs(5),
             "must be bounded ({elapsed:?})"
         );
     }
 
-    /// Slow-but-live body (chunks arrive within the stall window) -> all bytes,
-    /// no retry, no error.
     #[kithara::test(tokio, timeout(Long))]
     async fn live_body_passes_through() {
         let refetch: Refetch =
@@ -472,13 +460,10 @@ mod tests {
         assert_eq!(out, b"abcdef");
     }
 
-    /// First try yields one chunk then stalls. Resume from the consumed offset
-    /// yields the rest, giving the full body, and `refetch` gets that offset.
     #[kithara::test(tokio, timeout(Long))]
     async fn resumes_from_consumed_offset() {
         let resume_off = Arc::new(AtomicU64::new(u64::MAX));
         let seen = Arc::clone(&resume_off);
-        // 206-style resume: server honoured the range, body starts at offset 3.
         let refetch: Refetch = Box::new(move |off| {
             seen.store(off, Ordering::SeqCst);
             Box::pin(async move {
@@ -493,7 +478,6 @@ mod tests {
                 ))
             })
         });
-        // First yields "abc" then stalls (pending) -> resume from offset 3.
         let first = ByteStream::new(
             Headers::default(),
             Box::pin(
@@ -892,9 +876,6 @@ mod tests {
         assert_eq!(out, b"abcdef");
     }
 
-    /// A clean EOF before the promised content-length is a broken transfer, not
-    /// a complete body. Treat it like a transient body failure and resume from
-    /// the consumed offset.
     #[kithara::test(tokio, timeout(Long))]
     async fn early_eof_before_content_length_resumes() {
         let resume_off = Arc::new(AtomicU64::new(u64::MAX));
@@ -929,12 +910,8 @@ mod tests {
         assert_eq!(resume_off.load(Ordering::SeqCst), 3);
     }
 
-    /// Non-range server: the resume re-fetch returns the FULL body from zero
-    /// (`200`, `skip = consumed`). The already-consumed prefix is dropped, so
-    /// the consumer sees one continuous, non-duplicated stream.
     #[kithara::test(tokio, timeout(Long))]
     async fn non_range_server_skips_prefix_no_duplication() {
-        // Resume yields the WHOLE body "abcdef" again, with skip = 3 (consumed).
         let refetch: Refetch = Box::new(|off| {
             Box::pin(async move {
                 Ok(resumed(
@@ -943,8 +920,6 @@ mod tests {
                 ))
             })
         });
-        // First yields "abc" then stalls -> resume; the full re-stream's "abc"
-        // prefix is skipped, leaving "def".
         let first = ByteStream::new(
             Headers::default(),
             Box::pin(

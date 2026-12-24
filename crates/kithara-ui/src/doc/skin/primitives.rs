@@ -119,7 +119,6 @@ pub struct LayoutSkin {
     pub grid_pad: f32,
 }
 
-/// What a skin can restate of [`LayoutSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -130,7 +129,6 @@ pub struct LayoutPatch {
 }
 
 impl LayoutSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: LayoutPatch) {
         super::patch::patch_field(&mut self.page_background, patch.page_background);
         super::patch::patch_field(&mut self.grid_gap, patch.grid_gap);
@@ -179,7 +177,6 @@ pub enum ScrollStyle {
     Rack,
 }
 
-/// What a skin can restate of [`ScrollSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -193,7 +190,6 @@ pub struct ScrollPatch {
 }
 
 impl ScrollSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: ScrollPatch) {
         super::patch::patch_field(&mut self.style, patch.style);
         super::patch::patch_field(&mut self.thumb, patch.thumb);
@@ -265,7 +261,6 @@ pub struct ChromeSkin {
     pub inner_line_width: f32,
 }
 
-/// What a skin can restate of [`ChromeSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -303,7 +298,6 @@ pub struct ChromePatch {
 }
 
 impl ChromeSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: ChromePatch) {
         super::patch::patch_field(&mut self.chevron_color, patch.chevron_color);
         super::patch::patch_field(&mut self.chip_background, patch.chip_background);
@@ -357,7 +351,6 @@ pub struct WindowSkin {
     pub titlebar_padding_x: f32,
 }
 
-/// What a skin can restate of [`WindowSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -377,7 +370,6 @@ pub struct WindowPatch {
 }
 
 impl WindowSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: WindowPatch) {
         super::patch::patch_field(&mut self.icon_color, patch.icon_color);
         super::patch::patch_field(&mut self.icon_hover_color, patch.icon_hover_color);

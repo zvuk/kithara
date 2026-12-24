@@ -32,12 +32,8 @@ bitflags::bitflags! {
 /// carried in these types, not behind a runtime `is_readable()` probe; storage
 /// lifecycle `status()` stays a runtime facade on the reader.
 pub trait Assets: Clone + Send + Sync + 'static {
-    /// Writer (Pending) phase returned by `acquire_resource*`.
     type ActiveRes: WriteSide<Reader = Self::ReadyRes>;
-    /// Context type for resource processing. Use `()` for no context.
     type Context: Clone + Send + Sync + Debug + 'static;
-    /// Reader (Ready) phase returned by `open_resource*` and by the `Ready`
-    /// arm of `acquire_resource*`.
     type ReadyRes: ReadSide<Writer = Self::ActiveRes>;
 
     /// Get a resource for mutation (no identity, no context).
@@ -63,7 +59,6 @@ pub trait Assets: Clone + Send + Sync + 'static {
         ctx: Option<Self::Context>,
     ) -> AssetsResult<AcquisitionResult<Self::ActiveRes, Self::ReadyRes>>;
 
-    /// Decorator capabilities supported by this backend.
     #[must_use]
     fn capabilities(&self) -> Capabilities {
         Capabilities::all()
@@ -112,6 +107,5 @@ pub trait Assets: Clone + Send + Sync + 'static {
     /// Returns `AssetsError` if the resource cannot be inspected.
     fn resource_state(&self, key: &ResourceKey) -> AssetsResult<AssetResourceState>;
 
-    /// Return the root directory for disk-backed implementations.
     fn root_dir(&self) -> &Path;
 }

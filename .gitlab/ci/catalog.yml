@@ -458,6 +458,18 @@
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
     - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
 
+.catalog-deps-features-invariants-tail:
+  rules:
+    - !reference [.linux-pool, rules]
+    - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_DEPS_FEATURES_INVARIANTS_TAIL == "1"', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
+    - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])deps-features-invariants-tail([[:space:]]|$)/', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_ONLY', when: never}
+    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
+    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
+
 .catalog-deps-features-workspace:
   rules:
     - !reference [.linux-pool, rules]
@@ -465,6 +477,18 @@
     - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])deps-features-workspace([[:space:]]|$)/', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_ONLY', when: never}
+    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
+    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
+
+.catalog-deps-features-workspace-rest:
+  rules:
+    - !reference [.linux-pool, rules]
+    - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_DEPS_FEATURES_WORKSPACE_REST == "1"', interruptible: true, allow_failure: false}
+    - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
+    - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])deps-features-workspace-rest([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}

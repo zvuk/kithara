@@ -57,7 +57,6 @@ where
 {
     /// Fetch and parse the master and variant playlists to resolve duration
     /// and encryption status without prefetching keys or media segments.
-    ///
     /// # Errors
     /// Returns a source error when playlist loading or parsing fails.
     pub async fn probe_metadata(config: HlsConfig<S>) -> Result<HlsMetadata, SourceError> {
@@ -306,8 +305,6 @@ where
     }
 }
 
-/// Build the playlist cache and load the master plus every variant media
-/// playlist (master order).
 async fn load_playlists<S>(
     stream_peer: &StreamPeer<S>,
     bus: &EventBus,
@@ -499,7 +496,6 @@ mod tests {
         assert_live_memory_store_preserves_max_bytes(store);
     }
 
-    /// A disk store needs a native temporary directory.
     #[cfg(not(target_arch = "wasm32"))]
     mod native {
         use super::*;

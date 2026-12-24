@@ -44,17 +44,6 @@ fn main() -> Result<(), kithara_encode::EncodeError> {
 }
 ```
 
-## Key Types
-
-- `EncodeConfig` - `bon` configuration; defaults to PCM/WAV float32.
-- `EncoderSession` - portable continuous interleaved-f32 encoder.
-- `ContainerSession` / `ContainerWrite` - portable container state and absolute, storage-neutral byte writes.
-- `StreamEncoder` - native streaming AAC-LC encoder; interleaved f32 in, access units out.
-- `EncoderFactory` - entry point; encodes to complete bytes or to packaged access units.
-- `BytesEncodeRequest` / `BytesEncodeTarget` - byte-encoding inputs.
-- `PackagedEncodeRequest` - packaged access-unit encoding input.
-- `EncodedBytes` / `EncodedTrack` - encoded outputs (complete bytes and packaged access units).
-
 ## Integration
 
 Consumes canonical media types from `kithara-stream`. Unsupported codec/container profiles fail explicitly; they are never substituted. The portable PCM/WAV path is available with no native encoder features, while FFmpeg and fdk-aac remain optional native backends. The streaming path feeds live broadcast; the packaged and byte paths generate encoded fixtures and packaged tracks for the integration harness.

@@ -13,7 +13,6 @@ pub struct RootReservation<P: Protocol> {
 }
 
 impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
-    /// Returns an unsent reservation's credit on the owner.
     pub fn cancel_root(&mut self, reserved: RootReservation<R>) {
         self.root.cancel(reserved.seq);
         drop(reserved);

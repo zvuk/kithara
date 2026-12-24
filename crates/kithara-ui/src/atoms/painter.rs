@@ -32,8 +32,6 @@ pub(crate) struct IndexedVisual {
 /// needs to be told when that data changes — see the `Retained` half of the
 /// contract, which only such a host implements.
 pub(crate) trait ControlPainter: Clone + PartialEq {
-    /// What the host hands the painter each frame: a word for most, the pair a
-    /// button swaps between while active, a value for a meter.
     type Data: Clone + PartialEq;
 
     /// Whether the pointer resting on or pressing the control changes what it
@@ -63,7 +61,6 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
         self.draw(list, text, data, bounds, state);
     }
 
-    /// Draws adapter-owned indexed state; ordinary painters keep normal drawing.
     fn draw_indexed(
         &self,
         list: &mut DrawListBuilder,
@@ -85,7 +82,6 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
         bounds
     }
 
-    /// Resolves the painted cell under the pointer.
     fn index_at(&self, _data: &Self::Data, hit: &Hit, count: usize) -> Option<usize> {
         hit.uniform_horizontal_index(count)
     }
@@ -101,19 +97,12 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
     }
 }
 
-/// What a control that shows one word and a state is handed each frame.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Labelled {
     pub(crate) label: String,
     pub(crate) active: bool,
 }
 
-/// What a nav item is handed each frame: its word, its state, and the mark it
-/// shows beside them.
-///
-/// The mark travels with the word rather than with the skin because reading an
-/// authored icon can fail, and a control whose art cannot be read draws nothing
-/// at all rather than a row with a hole in it.
 #[derive(Clone, PartialEq)]
 pub(crate) struct NavData {
     pub(crate) mark: Mark,
@@ -141,7 +130,6 @@ impl ControlPainter for TabLarge {
     }
 }
 
-/// What a control that sets one fraction and captions it is handed each frame.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Captioned {
     pub(crate) label: Option<String>,
@@ -167,8 +155,6 @@ impl ControlPainter for Fader {
     }
 }
 
-/// What a button is handed each frame: the word for each of its states, and
-/// which state it is in.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ButtonData {
     pub(crate) label: ButtonLabel<String>,
@@ -218,14 +204,11 @@ impl ControlPainter for StatusDot {
         self.paint_with_state(list, text, &data.label, bounds, data.active);
     }
 
-    /// Only the width: a dot fills the height of the row it sits in.
     fn measure(&self, text: &mut TextContext, data: &StatusDotData) -> Size {
         Size::new(self.intrinsic_width(text, &data.label), 0.0)
     }
 }
 
-/// What a cell is handed each frame: its caption, and whether it is the one
-/// picked out.
 #[derive(Clone, PartialEq)]
 pub(crate) struct CellData {
     pub(crate) label: Option<String>,
@@ -264,8 +247,6 @@ impl ControlPainter for Preset {
     }
 }
 
-/// The naming panel steps aside while the pointer is on the waveform, so the
-/// hand can see the shape it is about to scrub.
 impl ControlPainter for Wave {
     type Data = Drawn;
 
@@ -316,7 +297,6 @@ impl ControlPainter for Summary {
         self.paint(list, text, data, bounds);
     }
 
-    /// Only the width: a headline fills the height of the panel it sits in.
     fn measure(&self, text: &mut TextContext, data: &Self::Data) -> Size {
         Size::new(self.intrinsic_width(text, data), 0.0)
     }
@@ -336,7 +316,6 @@ impl ControlPainter for Telemetry {
         self.paint(list, text, &self.format(*data), bounds);
     }
 
-    /// Only the width: a reading fills the height of the row it sits in.
     fn measure(&self, text: &mut TextContext, data: &Self::Data) -> Size {
         Size::new(self.intrinsic_width(text, &self.format(*data)), 0.0)
     }

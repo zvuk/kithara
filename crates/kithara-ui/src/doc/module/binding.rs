@@ -54,7 +54,6 @@ pub enum BindingRef {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum ViewSet {
-    /// Leaves the state at whichever of its two values it was not.
     #[default]
     Toggle,
     On,

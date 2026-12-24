@@ -30,13 +30,9 @@ impl EnergyMap {
     /// Channel of the lowest measured band. Channel zero is broadband.
     pub const LOW_BAND_CHANNEL: usize = 1;
 
-    /// Validate frame geometry, finite increasing dB limits and measured source ranges.
-    /// `layout` is the pass's source layout, unknown until a range was admitted.
-    ///
     /// # Errors
-    /// Returns corruption for invalid geometry or coverage, or measured ranges
-    /// without a measured layout. Also fails for band counts outside four or
-    /// five, values in unmeasured slots, or oversized arrays.
+    /// Returns [`BlobError::Corrupt`] on invalid geometry, coverage, layout, or band
+    /// count, and [`BlobError::TooLarge`] when `values` exceeds the decoded-size limit.
     pub fn new(
         rate: NonZeroU32,
         layout: Option<ChannelLayout>,
@@ -96,7 +92,6 @@ impl EnergyMap {
         Some(self.db.start + f32::from(sample) / 255.0 * (self.db.end - self.db.start))
     }
 
-    /// Bands measured after the broadband channel: four or five.
     #[must_use]
     pub const fn bands(&self) -> usize {
         self.bands
@@ -107,8 +102,6 @@ impl EnergyMap {
         self.layout
     }
 
-    /// Native source layout the powers describe, or `None` before any admitted range.
-    /// Broadband plus the measured bands.
     #[must_use]
     pub const fn channels(&self) -> usize {
         self.bands + 1
@@ -158,15 +151,12 @@ impl EnergyMap {
             .collect()
     }
 
-    /// Whether measured bin `index` holds the source's first frame. Its first
-    /// window has no pre-roll to settle the band filters, so its band powers
-    /// are lower bounds, unlike every later bin.
+    /// True when measured bin `index` holds the source's first frame (no filter pre-roll).
     #[must_use]
     pub fn is_context_limited(&self, index: usize) -> bool {
         index == 0 && self.band_db(0, 0).is_some()
     }
 
-    /// Average linear power over covered source time, then return one dB level per channel.
     #[must_use]
     pub fn mean_db_in_range(&self, seconds: Range<f64>) -> Option<Vec<f32>> {
         let (range, bins) = self.query_range(seconds)?;
@@ -206,12 +196,10 @@ impl EnergyMap {
             .collect()
     }
 
-    /// Whether the shared stereo window pass measures every channel of `layout`.
     pub(crate) const fn measures(layout: ChannelLayout) -> bool {
         matches!(layout.channels(), 1 | 2)
     }
 
-    /// Validate seconds and map them to source frames and intersecting stored bins.
     fn query_range(&self, seconds: Range<f64>) -> Option<(Range<u64>, Range<usize>)> {
         if !seconds.start.is_finite()
             || !seconds.end.is_finite()

@@ -11,7 +11,6 @@ mod kithara {
     pub(crate) use kithara_test_macros::mock;
 }
 
-/// Decoded-audio data-plane operations.
 #[kithara::mock(api = AudioReadMock)]
 pub trait AudioRead {
     /// Cached span: the timestamp up to which the source's bytes are on disk
@@ -40,7 +39,6 @@ pub trait AudioRead {
         })
     }
 
-    /// Get current playback position.
     fn position(&self) -> Duration;
 
     /// Read interleaved samples, driving the source on its owning thread and copying available PCM.
@@ -65,11 +63,9 @@ pub trait AudioRead {
         output: &'a mut [&'a mut [f32]],
     ) -> Result<ReadOutcome, AudioReadError>;
 
-    /// Get the current decoded-audio specification.
     fn spec(&self) -> AudioSpec;
 }
 
-/// Decoded-audio track and session introspection.
 #[kithara::mock(api = AudioSessionMock)]
 pub trait AudioSession {
     /// Runtime ABR handle for the underlying stream.
@@ -81,10 +77,8 @@ pub trait AudioSession {
         None
     }
 
-    /// Get total duration (if known).
     fn duration(&self) -> Option<Duration>;
 
-    /// Access the unified event bus for subscribing to all pipeline events.
     fn event_bus(&self) -> &EventBus;
 
     /// Whether initial preparation was requested for this reader.
@@ -97,7 +91,6 @@ pub trait AudioSession {
         None
     }
 
-    /// Get track metadata.
     fn metadata(&self) -> &TrackMetadata;
 
     /// Original raw coordinate of the first visible PCM frame.
@@ -106,7 +99,6 @@ pub trait AudioSession {
     }
 }
 
-/// Decoded-audio control operations and runtime knobs.
 #[kithara::mock(api = AudioControlMock)]
 pub trait AudioControl {
     /// Prepare initial input on the chain's owning thread.

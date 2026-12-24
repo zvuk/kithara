@@ -33,9 +33,7 @@ pub struct Resource<S: ResourcePhase, D: DriverIo> {
     data: S::Data<D>,
 }
 
-/// The writable, single-owner resource handle.
 pub type ResourceWriter<D> = Resource<Active, D>;
-/// A cloneable read-only resource view.
 pub type ResourceReader<D> = Resource<Reader, D>;
 
 impl<D: DriverIo> From<ResourceCore<D>> for Resource<Active, D> {
@@ -114,23 +112,12 @@ impl<D: DriverIo> Resource<Active, D> {
 
     delegate::delegate! {
         to self.data.core {
-            /// Commit without consuming, for a decorator that rewrites in place.
-            ///
-            /// # Errors
-            /// Returns error if the resource is cancelled, failed, or the backend
-            /// cannot finalize.
             #[call(commit_inner)]
             pub(crate) fn commit_in_place(&self, final_len: Option<u64>) -> StorageResult<()>;
-            /// Notify the original observer after publishing the canonical
-            /// backing resource and releasing the decorator's handover lock.
             #[call(notify_commit_inner)]
             pub(crate) fn notify_commit_in_place(&self, final_len: Option<u64>);
-            /// Stage a reopened readable snapshot until its original observer
-            /// has recorded the commit, without reactivating its backing store.
             #[call(stage_commit_inner)]
             pub(crate) fn stage_commit_in_place(&self);
-            /// Publish readiness and wake waiters after the original observer
-            /// has recorded the successfully published backing resource.
             #[call(publish_commit_inner)]
             pub(crate) fn publish_commit_in_place(&self, final_len: Option<u64>);
             /// Release this writer without failing the shared core or poisoning a successor's writes.
@@ -138,23 +125,12 @@ impl<D: DriverIo> Resource<Active, D> {
             /// Readers remain waiting until that replacement supplies bytes.
             #[call(abandon_inner)]
             pub fn abandon(&self);
-            /// Mark the resource as failed, consuming the writer.
             #[call(fail_inner)]
             pub fn fail(self, reason: String);
-            /// Mark failed without consuming, for a decorator that owns the writer.
             #[call(fail_inner)]
             pub(crate) fn fail_in_place(&self, reason: String);
-            /// Drop the driver's handles on its path, for a decorator that is
-            /// about to replace the file underneath it.
-            ///
-            /// # Errors
-            /// Returns error if pending bytes cannot be flushed first.
             #[call(release_backing_inner)]
             pub(crate) fn release_backing_in_place(&self, final_len: Option<u64>) -> StorageResult<()>;
-            /// Reactivate without consuming, for a decorator that rewrites in place.
-            ///
-            /// # Errors
-            /// Returns error if the resource is cancelled or the backend cannot reopen.
             #[call(reactivate_inner)]
             pub(crate) fn reactivate_in_place(&self) -> StorageResult<()>;
             /// Write data at the given offset.
@@ -168,7 +144,6 @@ impl<D: DriverIo> Resource<Active, D> {
 }
 
 impl<D: DriverIo> Resource<Committed, D> {
-    /// Committed length, if known.
     #[must_use]
     pub fn final_len(&self) -> Option<u64> {
         self.data.core.len_inner()
@@ -188,7 +163,6 @@ impl<D: DriverIo> Resource<Committed, D> {
         })
     }
 
-    /// Mint a cloneable read-only view.
     #[must_use]
     pub fn reader(&self) -> Resource<Reader, D> {
         Resource {
@@ -219,13 +193,11 @@ pub trait ResourceRead: sealed::Sealed + MaybeSend + MaybeSync {
         self.len() == Some(0)
     }
 
-    /// Committed length, if known.
     fn len(&self) -> Option<u64>;
 
     /// First gap in available data starting at `from`, up to `limit`.
     fn next_gap(&self, from: u64, limit: u64) -> Option<Range<u64>>;
 
-    /// Backing file path, if any.
     fn path(&self) -> Option<&Path>;
 
     /// Read data at the given offset into `buf`; returns bytes read.
@@ -263,8 +235,6 @@ pub trait ResourceRead: sealed::Sealed + MaybeSend + MaybeSync {
         Ok(n)
     }
 
-    /// Runtime lifecycle observation (the resource mutates under concurrent
-    /// readers, so this is genuinely runtime state, not a type fact).
     fn status(&self) -> ResourceStatus;
 
     /// Wait until the given byte range is available.

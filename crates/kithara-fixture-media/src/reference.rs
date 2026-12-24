@@ -7,9 +7,7 @@ use std::{
 /// Header and exact frame count of a persisted [`AudioReference`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioReferenceHeader {
-    /// Native samples per second.
     pub sample_rate: u32,
-    /// Interleaved channels per frame.
     pub channels: u16,
     /// Exact declared presentation frame count, when the source gives one.
     pub presentation_frames: Option<NonZeroU64>,
@@ -22,9 +20,7 @@ pub struct AudioReferenceHeader {
 pub struct AudioReference {
     /// Interleaved native PCM, including samples outside presentation trimming.
     pub samples: Vec<f32>,
-    /// Native samples per second.
     pub sample_rate: u32,
-    /// Interleaved channels per frame.
     pub channels: u16,
     /// Exact declared presentation frame count, when the source gives one.
     pub presentation_frames: Option<NonZeroU64>,
@@ -58,7 +54,6 @@ impl AudioReference {
     }
 
     /// Read a prepared reference without invoking a decoder.
-    ///
     /// # Errors
     /// Returns an error for an incompatible header or invalid PCM payload.
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
@@ -72,7 +67,6 @@ impl AudioReference {
     }
 
     /// Read a selected frame range of a prepared reference from a seekable reader.
-    ///
     /// # Errors
     /// Returns an error for an incompatible header, invalid payload size, out-of-bounds range, or non-finite samples.
     pub fn from_reader_range<R, F>(reader: &mut R, select: F) -> io::Result<Self>
@@ -170,10 +164,6 @@ impl AudioReference {
 impl TryFrom<&AudioReference> for Vec<u8> {
     type Error = Error;
 
-    /// Serialize a validated reference in the portable fixture format.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid audio spec or PCM payload.
     fn try_from(reference: &AudioReference) -> Result<Self, Self::Error> {
         reference.validate()?;
         let mut bytes =

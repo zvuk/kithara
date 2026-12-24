@@ -162,7 +162,6 @@ async fn startup_issues_no_eager_size_probe_storm(
     let storm_bound =
         u64::try_from(VARIANT_COUNT * SEGMENTS_PER_VARIANT).expect("small fixture size");
 
-    // NOTE: no all-variant storm.
     assert!(
         total < storm_bound,
         "eager size-probe storm: server saw {total} size-probes before first audio \
@@ -179,7 +178,6 @@ async fn startup_issues_no_eager_size_probe_storm(
          (active variant {ACTIVE_VARIANT} = {active}, non-active = {non_active:?})",
     );
 
-    // NOTE: non-active variants must never be probed at startup.
     let non_active_total: u64 = non_active.iter().sum();
     assert_eq!(
         non_active_total, 0,

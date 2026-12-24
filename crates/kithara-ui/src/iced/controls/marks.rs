@@ -25,17 +25,13 @@ pub(crate) enum Marked {
 /// Both sides of the comparison are probes. Implementors can derive equality
 /// instead of writing a manual check that can miss a field.
 pub(crate) trait Probe {
-    /// What the cache keeps when this probe misses.
     type Key: PartialEq;
 
-    /// Whether the kept key is the one this probe stands for.
     fn holds(&self, key: &Self::Key) -> bool;
 
-    /// This probe made into a key that outlives the frame.
     fn keep(self) -> Self::Key;
 }
 
-/// A key cheap enough to own is probed by reference.
 impl<Key> Probe for &Key
 where
     Key: Clone + PartialEq,
@@ -85,14 +81,11 @@ impl<Key> Marks<Key>
 where
     Key: PartialEq,
 {
-    /// The kept picture and the geometry drawn from it, for as long as it takes
-    /// to replay them. Nothing at all before the first [`Self::mark`].
     pub(crate) fn drawn<T>(&self, with: impl FnOnce(&Cache, &DrawList) -> T) -> Option<T> {
         let kept = self.kept.borrow();
         kept.value().map(|list| with(&self.geometry, list))
     }
 
-    /// The kept picture and its primary plus overflow layer caches.
     pub(crate) fn drawn_layers<T>(
         &self,
         with: impl FnOnce(&Cache, &RefCell<Vec<Cache>>, &DrawList) -> T,
@@ -134,7 +127,6 @@ where
 }
 
 impl Marks<()> {
-    /// Retains an already-built picture without cloning a drawing key or value.
     pub(crate) fn picture(&self, picture: DrawList) -> Marked {
         let mut kept = self.kept.borrow_mut();
         if kept.value() == Some(&picture) {
@@ -155,7 +147,6 @@ mod tests {
     use super::{Marked, Marks, Probe};
     use crate::draw::{DrawList, DrawListBuilder, Rect, Rgba};
 
-    /// One of two pictures a frame apart: the fill is all red, or none of it.
     fn filled(red: f32) -> DrawList {
         let mut builder = DrawListBuilder::default();
         builder.fill_rect(
@@ -182,8 +173,6 @@ mod tests {
         assert_eq!(marks.mark(&1_u8, || filled(1.0)), Marked::Changed);
     }
 
-    /// The whole point of the key: a control nothing touched must not be drawn
-    /// from again, but cheap the drawing would have been.
     #[kithara::test]
     fn a_key_that_held_builds_nothing() {
         let marks = Marks::default();
@@ -195,8 +184,6 @@ mod tests {
         );
     }
 
-    /// A key the frame never owns. A probe standing for the kept key answers
-    /// equality checks and refuses conversion to an owned key.
     struct Costly(u8);
 
     impl Probe for Costly {
@@ -211,8 +198,6 @@ mod tests {
         }
     }
 
-    /// A hit reads the kept key in place and copies nothing. This saves the
-    /// cost of owning the key on unchanged frames.
     #[kithara::test]
     fn a_key_that_held_is_never_paid_for() {
         let marks = Marks::default();
@@ -221,9 +206,6 @@ mod tests {
         assert_eq!(marks.mark(Costly(1), || filled(1.0)), Marked::Kept);
     }
 
-    /// The second stage checks whether the picture changed. A key can change
-    /// without altering the picture, and comparing lists skips needless
-    /// tessellation.
     #[kithara::test]
     fn a_key_that_moved_onto_the_same_picture_keeps_it() {
         let marks = Marks::default();
@@ -240,8 +222,6 @@ mod tests {
         assert_eq!(marks.mark(&2, || filled(0.0)), Marked::Changed);
     }
 
-    /// A key that moved takes its picture with it, or the next frame would
-    /// answer for a key it no longer holds.
     #[kithara::test]
     fn a_key_that_moved_is_the_one_the_next_frame_is_asked_about() {
         let marks = Marks::default();

@@ -87,8 +87,6 @@ async fn build_fixture_url(kind: LocalSource, helper: &TestServerHelper) -> Url 
     }
 }
 
-/// Drain buffered events without advancing virtual time and return the most
-/// recent PCM-read position in seconds.
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 fn drain_latest_position(rx: &mut EventReceiver<TestEvent>) -> Option<f64> {
     let mut latest: Option<f64> = None;
@@ -129,7 +127,6 @@ async fn receive_progress(rx: &mut EventReceiver<TestEvent>) -> Result<(), Strin
     }
 }
 
-/// Wait for a PCM-read notification, allowing the offline worker to advance.
 async fn wait_for_progress(
     rx: &mut EventReceiver<TestEvent>,
     deadline: Duration,
@@ -139,7 +136,6 @@ async fn wait_for_progress(
         .map_err(|_| format!("no PlaybackProgress within {deadline:?}"))?
 }
 
-/// Sample the current queue position after each PCM-read notification.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn sample_positions_via_progress(
     rx: &mut EventReceiver<TestEvent>,
@@ -339,8 +335,6 @@ async fn local_track_plays_end_to_end(
     // from before the seek landed.
     let _ = drain_latest_position(&mut rx);
 
-    // Audio progress reports source admission; playback position comes from
-    // the queue's confirmed render snapshot, sampled with the render cursor.
     wait_for_progress(&mut rx, Duration::from_secs(10))
         .await
         .unwrap_or_else(|e| panic!("window start anchor [{label}]: {e}"));

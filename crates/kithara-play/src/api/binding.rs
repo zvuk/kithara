@@ -29,15 +29,11 @@ pub enum SyncUnavailable {
 #[fieldwork(get)]
 #[non_exhaustive]
 pub struct TrackBinding {
-    /// Immutable asset-grid snapshot used by every binding calculation.
     snapshot: BeatGridSnapshot,
-    /// Track beat anchoring this binding.
     #[field(get, copy)]
     track_anchor: MapPoint<Beat>,
-    /// Audible direction encoded by this binding.
     #[field(get, copy)]
     direction: PlaybackDirection,
-    /// Session beat anchoring this binding.
     #[field(get, copy)]
     session_anchor: SessionBeat,
 }
@@ -79,7 +75,6 @@ impl TrackBinding {
         Ok(self.snapshot.position_at(self.track_beat_at(session_beat)?))
     }
 
-    /// Returns the stamped asset-grid beat corresponding to this session beat.
     pub fn track_beat_at(
         &self,
         session_beat: SessionBeat,

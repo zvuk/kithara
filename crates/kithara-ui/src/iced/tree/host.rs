@@ -803,8 +803,6 @@ mod tests {
         view,
     };
 
-    /// The document as the application renders it, with one hosted engine
-    /// child taken out before the host wraps it.
     mod hosting {
         use std::ptr;
 
@@ -830,7 +828,6 @@ mod tests {
 
         type Output<'a> = iced::Element<'a, Published>;
 
-        /// Renders a whole document the way the application does.
         pub(super) fn render_compiled<'a>(
             node: &CompiledNode,
             ctx: Ctx<'a, '_>,
@@ -839,8 +836,6 @@ mod tests {
             render(node, ctx, IcedHost::new(ctx, skin))
         }
 
-        /// Renders `document` the way the application does and returns the
-        /// engine child the document hosts at `target`.
         pub(super) fn hosted_child<'a>(
             document: &CompiledNode,
             target: &ExpandedNode,
@@ -1009,8 +1004,6 @@ mod tests {
         dispatch(element, tree, node, renderer, viewport, &event, point)
     }
 
-    /// Routes one event to the overlay first and to the base unless the
-    /// overlay captured it or stands under the cursor.
     fn dispatch(
         element: &mut Element<'_, Published>,
         tree: &mut Tree,
@@ -1241,8 +1234,6 @@ mod tests {
         }
     }
 
-    /// What the host hands the document for one frame, built from a fixture
-    /// reader so a test drives the clock rather than waiting for one.
     fn ctx<'a>(ui: &'a CompiledUi, reads: &'a dyn Reads) -> Ctx<'a, 'a> {
         Ctx::new(
             ui,
@@ -1253,7 +1244,6 @@ mod tests {
         )
     }
 
-    /// Compiles a fixture document against the host test registry.
     fn compile_resolved(entry: &str, resolver: &MemResolver, label: &str) -> CompiledUi {
         compile(
             entry,
@@ -1267,7 +1257,6 @@ mod tests {
         .unwrap_or_else(|error| panic!("{label}: {error}"))
     }
 
-    /// Lays out `element` once into a widget tree and a layout node.
     fn layout_tree(
         element: &mut Element<'_, Published>,
         renderer: &Renderer,
@@ -1281,7 +1270,6 @@ mod tests {
         (tree, node)
     }
 
-    /// Renders the document and wraps the hosted child the fixture names.
     fn hosted_element<'a>(
         ui: &'a CompiledUi,
         root: &'a ExpandedNode,
@@ -1493,7 +1481,6 @@ mod tests {
         )
     }
 
-    /// A gallery tab hosted as a single module page.
     fn compiled_tab_module(instance: &str, file: &str, source: &str, label: &str) -> CompiledUi {
         let mut resolver = MemResolver::default();
         let layout = format!(
@@ -1541,12 +1528,6 @@ mod tests {
         )
     }
 
-    /// A layout that stands `node` inside a `Tabs` offering `pages`.
-    ///
-    /// A control naming a page no `Tabs` offers is refused, so a module the
-    /// gallery reaches through the screen's own tabs is looked at through one
-    /// here too. Every page stands the same node, which is the one this looks
-    /// at.
     fn tabs_over(state: &str, node: &str, pages: &[&str]) -> String {
         let offered: String = pages
             .iter()
@@ -1581,7 +1562,6 @@ mod tests {
     }
 
     fn compiled_gallery_nav() -> CompiledUi {
-        /// Every page the gallery's nav turns to, in the order it lists them.
         const NAV_PAGES: &[&str] = &[
             "atoms",
             "buttons",
@@ -1643,9 +1623,6 @@ mod tests {
         )
     }
 
-    /// A nav item outside any hosted subtree. Every one the repository ships is
-    /// inside one, so this is the only way the item's own grip is what answers
-    /// a press.
     fn compiled_leaf_nav_item() -> CompiledUi {
         let mut resolver = MemResolver::default();
         resolver.insert(
@@ -1670,12 +1647,6 @@ mod tests {
         )
     }
 
-    /// Four rows in a box one row tall, and nothing under that box. Three of
-    /// the rows are past the fold: the window shows blank where their layout
-    /// still puts them, which is what makes a press there answerable by exactly
-    /// one thing — the cut, or the row the box hid.
-    /// Four rows in a box one row tall, in a module the document mounts on the
-    /// engine host.
     fn compiled_clipped_scroll() -> CompiledUi {
         let mut resolver = MemResolver::default();
         resolver.insert(
@@ -1710,14 +1681,6 @@ mod tests {
         )
     }
 
-    /// A meter taller than the box it scrolls in, and a knob below that box.
-    ///
-    /// The meter seeks to wherever the pointer is rather than to how far it has
-    /// travelled, so it is the control a cut can silence mid-drag: it reads the
-    /// position out of the hit it is handed, and a cut hit carries none. Where
-    /// the pointer ends up there is the knob, which must stay silent while the
-    /// meter owns the gesture. The module is one the document mounts on the
-    /// engine host.
     fn compiled_clipped_drag() -> CompiledUi {
         let mut resolver = MemResolver::default();
         resolver.insert(
@@ -1752,7 +1715,6 @@ mod tests {
         )
     }
 
-    /// A deck whose whole module is one hero wave reading its zoom.
     fn compiled_hero_wave() -> CompiledUi {
         let mut resolver = MemResolver::default();
         resolver.insert(
@@ -2594,8 +2556,6 @@ mod tests {
         );
     }
 
-    /// A skin that says one named fader moves in quarters, and says it about
-    /// that fader alone.
     fn stepped_faders(path: &str) -> Skin {
         let origin = crate::ids::SourceUri("stepped.kskin.ron".to_owned());
         let text = format!(
@@ -2614,8 +2574,6 @@ mod tests {
             .expect("the stepped document resolves")
     }
 
-    /// The step the first hosted fader was dressed with, under a skin that
-    /// dresses `path`.
     fn hosted_fader_step(path: &str) -> Option<f64> {
         let ui = compiled_gallery_faders();
         let reads = FixtureReads::default();
@@ -2631,9 +2589,6 @@ mod tests {
         *drag_step
     }
 
-    /// An override has to reach the engine, not only the paint: the plan is
-    /// what the pointer is answered from, so a fader dressed to move in
-    /// quarters must drag in quarters.
     #[kithara::test]
     fn a_fader_the_skin_dresses_by_path_drags_by_the_step_it_was_dressed_with() {
         assert_eq!(hosted_fader_step("faders/default"), Some(0.25));
@@ -4440,9 +4395,6 @@ mod tests {
         );
     }
 
-    /// Outside a hosted subtree the item answers for itself, through the grip
-    /// it declares. Nothing else reaches that arm: every nav item the
-    /// repository ships is hosted, so the engine answers all of them.
     #[kithara::test]
     fn a_leaf_nav_item_publishes_an_activation_of_its_own() {
         let ui = compiled_leaf_nav_item();
@@ -4527,10 +4479,6 @@ mod tests {
         }
     }
 
-    /// Mounts one compiled fixture in a window and hands the caller the mounted
-    /// tree. Every press in these tests goes through the host the window runs,
-    /// rather than through the target list alone, because what is under test is
-    /// what answers.
     fn mounted<T>(
         ui: &CompiledUi,
         viewport: Size,
@@ -4555,14 +4503,10 @@ mod tests {
         act(&mut element, &mut tree, &node, &renderer, viewport, &hosted)
     }
 
-    /// The window the clipped fixtures are mounted in: far taller than the box
-    /// either of them scrolls in, so what the box cuts away still has window
-    /// under it.
     fn clipped_window() -> Size {
         Size::new(198.0, 400.0)
     }
 
-    /// The box one target publishes, wherever the layout put it.
     fn box_of(targets: &[Target<'_>], path: &str) -> Rect {
         targets
             .iter()
@@ -4572,15 +4516,11 @@ mod tests {
             .area()
     }
 
-    /// The centre of that box, which is where these tests point.
     fn centre_of(targets: &[Target<'_>], path: &str) -> Point {
         let area = box_of(targets, path);
         Point::new(area.x + area.w / 2.0, area.y + area.h / 2.0)
     }
 
-    /// A press on the blank window below a scrolling box reaches nothing: the
-    /// rows the box cut away are not under that point, whatever their layout
-    /// still says.
     #[kithara::test]
     fn a_press_below_a_scrolling_box_is_not_seen_by_the_rows_it_clipped() {
         let (published, at) = mounted(
@@ -4608,8 +4548,6 @@ mod tests {
         );
     }
 
-    /// The other direction, so the cut is not merely deafness: inside the box
-    /// the row under the pointer still answers.
     #[kithara::test]
     fn a_press_inside_a_scrolling_box_still_reaches_the_row_under_it() {
         let (published, at) = mounted(
@@ -4637,24 +4575,14 @@ mod tests {
         );
     }
 
-    /// What one drag out of a scrolling box did.
     struct DraggedOut {
-        /// Where the pointer ended up.
         at: Point,
-        /// The meter's own box, which reaches past the box that scrolls it.
         held: Rect,
-        /// The box of the knob below the scrolling one, which is what the
-        /// pointer ended up over.
         other: Rect,
-        /// What that move published.
         published: Vec<Published>,
-        /// Whether the press inside the box armed the meter there. Without this
-        /// the move that follows measures nothing.
         armed: bool,
     }
 
-    /// Presses the meter inside the scrolling box, then drags the pointer down
-    /// out of that box, onto the knob below it.
     fn dragged_out_of_the_box() -> DraggedOut {
         mounted(
             &compiled_clipped_drag(),
@@ -4710,9 +4638,6 @@ mod tests {
         )
     }
 
-    /// A drag that starts inside a box and leaves it keeps reaching the control
-    /// that owns it: a gesture already in flight is the one thing the cut lets
-    /// through.
     #[kithara::test]
     fn a_drag_that_leaves_the_box_it_started_in_still_reaches_its_owner() {
         let dragged = dragged_out_of_the_box();
@@ -4742,8 +4667,6 @@ mod tests {
         );
     }
 
-    /// The subtree the pointer ends up over never sees that drag: while one
-    /// control owns the pointer, what happens to be under it does not answer.
     #[kithara::test]
     fn a_subtree_the_drag_passes_over_never_answers_it() {
         let dragged = dragged_out_of_the_box();
@@ -5451,7 +5374,6 @@ mod tests {
                 );
             }
 
-            /// The window renders the document afresh on every event.
             fn refresh(&mut self, _ui: &CompiledUi, _reads: &DropReads) {}
         }
 

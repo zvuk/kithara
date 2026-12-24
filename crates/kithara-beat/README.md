@@ -49,23 +49,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Key Types
-
-- `BeatThis::builder()` - load models from bytes (caller chooses embed vs file
-  vs download), inject a sample-capable pool facade, and pick the decoding policy.
-- `BeatThis::analyze(&mono_22050)` - run the mel, inference and peak-pick pipeline.
-- `BeatBackend` - `Cpu` (default) or, with `cuda`, `Cuda { device_id }`.
-- `BeatConfig` - backend, ONNX Runtime library path, peak threshold, and
-  peak-picking widths. The defaults are what the golden fixtures are held to.
-- `RawBeats { beats, downbeats }` - pooled output positions in seconds, sorted
-  and deduplicated.
-- `BeatDetector` - one window of mono audio in, beat marks out. Both
-  backends implement it and a caller can supply its own; `mock` exposes
-  `BeatDetectorMock`.
-- `RawBeatGrid` / `BeatGridModel` - a beat grid as received and as
-  validated; `BeatGridModel` is only built through `TryFrom<RawBeatGrid>`
-  (serde included), and needs none of the detector code.
-
 ## Features
 
 - `nn` - the neural-network detector on RTen (CPU).

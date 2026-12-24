@@ -115,7 +115,6 @@ impl DedicatedSlot {
         }
     }
 
-    /// Claim an unnamed platform thread's reservation.
     pub(crate) fn claim_thread(self) -> Participant {
         debug_assert!(!self.named, "claim_thread on a named slot");
         let origin = self.origin;
@@ -127,7 +126,6 @@ impl DedicatedSlot {
         }
     }
 
-    /// Associate queued work's reservation with its existing join owner.
     pub(crate) fn joined(mut self, join: Option<Arc<Join>>) -> Self {
         debug_assert!(!self.named, "named reservation cannot carry a pool join");
         self.join = join;
@@ -206,7 +204,6 @@ pub(crate) struct PoolParticipant {
 }
 
 impl PoolParticipant {
-    /// Bracket uncounted pooled work with the same exit lifecycle and TLS restoration.
     pub(crate) fn unreserved(join: Option<Arc<Join>>) -> Self {
         Self {
             join,
@@ -361,8 +358,6 @@ impl WaitGuard<'_> {
         ctx::set_credit(Credit::Running);
     }
 
-    /// Settle the firer's `active` bump per this thread's credit class -
-    /// see [`FlashInner::resume_after_wait`].
     #[track_caller]
     pub(crate) fn resume(self) {
         let flash = self.flash;

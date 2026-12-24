@@ -34,7 +34,7 @@ pub(crate) mod wake;
 mod zvuk_tests;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use desktop::{Host, run};
+pub use desktop::{Host, LoopJob, LoopSpawner, run};
 pub use frontend::FrontendError;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use frontend::{Boot, immediate};

@@ -17,7 +17,6 @@ pub struct MixSidecarWriter<W: RecordingSink> {
 }
 
 impl<W: RecordingSink> MixSidecarWriter<W> {
-    /// Pair a sidecar specification with a transactional destination sink.
     #[must_use]
     pub fn new(spec: MixSidecarSpec, sink: W) -> Self {
         Self {
@@ -112,7 +111,6 @@ impl<S: RecordingSink> RecordingCore<S> {
         })
     }
 
-    /// Bytes accepted by the sink for this part.
     #[must_use]
     pub(crate) fn bytes_written(&self) -> u64 {
         self.bytes_written
@@ -148,7 +146,6 @@ impl<S: RecordingSink> RecordingCore<S> {
         Ok((output, timing))
     }
 
-    /// Flush, publish, and return the committed container length.
     pub(crate) fn finish_with_len(self) -> RecordingResult<(S::Output, u64), S::Error> {
         let (output, _, final_len) = self.finish_inner()?;
         Ok((output, final_len))

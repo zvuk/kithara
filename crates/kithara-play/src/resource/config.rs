@@ -26,7 +26,6 @@ pub struct ResourceConfig<S, B: Default = PlaybackResamplerBackend>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Audio resource source (URL or local path).
     #[config(skip = "consumed to select the resource", builder(start_fn))]
     pub(crate) src: ResourceSrc,
     /// Caller-known track metadata, held for the track's owner. The resource
@@ -34,56 +33,30 @@ where
     /// them and takes from the tags only what these leave unset.
     #[config(skip = "kept by the track's owner ahead of decoder tags")]
     pub(crate) metadata: Option<TrackMetadata>,
-    /// Initial ABR mode passed to the HLS stream.
     #[config(value, builder(default))]
     pub(crate) initial_abr_mode: AbrMode,
-    /// File session claimed during source resolution and transferred to playback.
     #[config(skip = "transferred once to the file stream")]
     pub(crate) file_reservation: Option<kithara_file::FileReservation<S>>,
-    /// Shared asset store used by playback and derived resources.
     #[config(skip = "transferred to the selected stream")]
     pub(crate) store: AssetStore<S>,
-    /// What a configuration document says about the [`AudioConfig`] this
-    /// resource builds, carried as a patch for the same reason [`Self::hls`]
-    /// is. A document's live spelling is its own top-level `audio:` section.
-    ///
-    /// [`AudioConfig`]: kithara_audio::AudioConfig
     #[config(skip = "applied to the audio pipeline", builder(default))]
     pub(crate) audio: AudioConfigPatch,
-    /// Decoder construction settings: backend selection, gapless mode, and
-    /// decoder-side resampling.
     #[config(skip = "transferred to decoder dependencies", builder(default))]
     pub(crate) decoder: AudioDecoderConfig<B>,
-    /// What a configuration document says about the [`FileConfig`] this
-    /// resource builds, carried as a patch for the same reason [`Self::hls`]
-    /// is. A document's live spelling is its own top-level `file:` section.
-    ///
-    /// [`FileConfig`]: kithara_file::FileConfig
     #[config(skip = "applied to the file stream", builder(default))]
     pub(crate) file: FileConfigPatch,
-    /// Configuration document patch for the [`HlsConfig`] this resource builds.
-    /// It stays a patch until the track's URL and store exist.
-    /// A document's live spelling is its own top-level `hls:` section.
-    ///
-    /// [`HlsConfig`]: kithara_hls::HlsConfig
     #[config(skip = "applied to the HLS stream", builder(default))]
     pub(crate) hls: HlsConfigPatch,
-    /// Encryption key handling configuration.
     #[config(skip = "transferred to the key resolver", builder(default))]
     pub(crate) keys: KeyOptions,
-    /// Where this track's encoded cover image is read from. The cover is an
-    /// artifact of the track, read over [`Self::artifact_fetch`] beside the
-    /// audio, which never waits for it.
     #[config(skip = "read as the track's cover artifact")]
     pub(crate) artwork: Option<ResourceSrc>,
     /// Where this track's analysis document is read from and the headers its
     /// download sends. The audio's headers never go with it.
     #[config(skip = "read as the track's analysis document")]
     pub(crate) analysis: Option<ArtifactRequest>,
-    /// Prepared synchronization geometry, read independently of audio decoding.
     #[config(skip = "read as the track's prepared beat grid")]
     pub(crate) beat_grid: Option<BeatGridSource>,
-    /// Unified event bus for streaming, decode, and audio events.
     #[config(skip = "transferred to the event bus", builder(name = events))]
     pub(crate) bus: Option<EventBus>,
     /// Per-track parent cancel. The atomic flag reaches the HLS coord's
@@ -92,13 +65,11 @@ where
     /// standalone scope (see [`CancelScope::new`](kithara_platform::CancelScope)).
     #[config(skip = "composed into the resource cancel scope")]
     pub(crate) cancel: Option<CancelToken>,
-    /// Optional cache discriminator mixed into the asset root.
     #[config(skip = "transferred to the asset key")]
     pub(crate) discriminator: Option<String>,
     /// Required for URL sources; the file or HLS owner refuses one without it.
     #[config(skip = "transferred to the selected stream")]
     pub(crate) downloader: Option<Downloader>,
-    /// More HTTP headers to include in all network requests.
     #[config(skip = "transferred to network requests")]
     pub(crate) headers: Option<Headers>,
     /// Optional format hint (file extension like "mp3", "wav"). Per-call input
@@ -106,20 +77,12 @@ where
     /// and both branches pass it to the decoder as a format hint.
     #[config(skip = "transferred to decoder and file construction")]
     pub(crate) hint: Option<String>,
-    /// Base URL for resolving relative HLS playlist/segment URLs.
     #[config(skip = "transferred to HLS URL resolution")]
     pub(crate) hls_base_url: Option<Url>,
-    /// Desired decoded sample rate. Playback preparation binds it to the
-    /// session's output rate; direct readers can request it independently.
     #[config(skip = "transferred to the audio host-rate owner")]
     pub(crate) host_sample_rate: Option<NonZeroU32>,
-    /// Final rendered chunks required before the lane reports readiness.
-    /// An unset value uses the lane configuration's default.
     #[config(skip = "transferred to the render lane's preload quota")]
     pub(crate) preload_chunks: Option<NonZeroUsize>,
-    /// Rendered lead of each lane behind its reader's packet, in render
-    /// quanta counted in frames. An unset value uses the lane configuration's
-    /// default.
     #[config(skip = "transferred to the render lane's packet rings")]
     pub(crate) audio_buffer_chunks: Option<NonZeroUsize>,
 }
@@ -413,9 +376,6 @@ mod tests {
         );
     }
 
-    /// Defaults for a resource opened without a document.
-    /// It carries runtime-owned audio capabilities and three empty patches
-    /// that keep each crate's own defaults.
     #[kithara::test]
     fn defaults_match_the_documented_values() {
         let config = test_config("https://example.com/song.mp3").expect("valid config");

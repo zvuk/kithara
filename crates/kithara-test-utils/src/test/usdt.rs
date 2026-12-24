@@ -277,8 +277,6 @@ impl Scope {
         last(probe)
     }
 
-    /// Describe a wait that ran out of budget: which probes it did see, so
-    /// the failure names the missing firing.
     fn unsatisfied_wait() -> String {
         let (events, overflowed) = recorded();
         let mut counts: Vec<(&'static str, usize, ProbeEvent)> = Vec::new();

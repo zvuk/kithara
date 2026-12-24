@@ -20,7 +20,6 @@ pub(crate) fn active_tone(
     on.then_some(active).flatten().or(base)
 }
 
-/// The role one tone names in a control's own tone set.
 pub(crate) const fn tone_color(tone: Tone, tones: ToneColors) -> ColorRole {
     match tone {
         Tone::Accent => tones.accent,
@@ -56,8 +55,6 @@ impl Skin {
         }
     }
 
-    /// Resolves one state of a [`StateColors`]: a state naming no role paints
-    /// nothing.
     pub(crate) fn tint(&self, role: Option<ColorRole>) -> Rgba {
         role.map_or(TRANSPARENT, |role| self.rgba(role))
     }
@@ -127,7 +124,6 @@ impl TextRoleSkin {
 macro_rules! define_text_role {
     ($($(#[$attr:meta])* $field:ident => $role:ident),* $(,)?) => {
         impl TextSkin {
-            /// The entry this skin gives one typographic role.
             pub(crate) fn role(&self, style: TextStyle) -> TextRoleSkin {
                 match style {
                     $(TextStyle::$role => self.$field,)*

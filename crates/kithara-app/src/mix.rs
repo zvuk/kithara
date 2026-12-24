@@ -21,7 +21,6 @@ pub struct MixStrip {
 }
 
 impl MixStrip {
-    /// Half the knob's deadzone around its middle, in knob travel.
     const DETENT: f64 = 0.02;
 
     /// Deck 0 -> A, deck 1 -> B, anything further (or a lone deck) -> `Bypass`.
@@ -117,7 +116,6 @@ impl MixState {
 
     /// The level each strip passes: its gain times its fader squared times its
     /// crossfader gain.
-    ///
     /// # Errors
     /// Returns [`PlayError::MixPosition`] for a position outside `0.0..=1.0` and
     /// [`PlayError::MixLevel`] for a gain that is not a number.
@@ -183,7 +181,6 @@ mod tests {
             ..MixState::default()
         };
 
-        // Deck 0: -6 dB * fader 1.0 squared * A-gain 1.0 * master 0.5. Deck 1: muted.
         strips[0].gain = -6.0;
         strips[1].muted = true;
 
@@ -233,18 +230,15 @@ mod tests {
     fn the_gain_knob_detent_snaps_to_zero_without_a_jump_or_a_lost_gain() {
         let detent = MixStrip::DETENT;
 
-        // The deadzone rests on 0 dB, edges included.
         for knob in [0.5, 0.5 + detent * 0.5, 0.5 + detent, 0.5 - detent] {
             assert_eq!(MixStrip::gain_at_knob(knob), 0.0, "knob {knob} is detented");
         }
 
-        // One hair past an edge the gain is still next to 0 dB: no step.
         for knob in [0.5 + detent + 1e-4, 0.5 - detent - 1e-4] {
             let gain = MixStrip::gain_at_knob(knob);
             assert!(gain.abs() < 0.01, "knob {knob} leaves the detent at {gain}");
         }
 
-        // Every gain survives a round trip through its knob.
         for db in [-GAIN_DB, -0.25, 0.0, 0.25, GAIN_DB] {
             let strip = MixStrip {
                 gain: db,

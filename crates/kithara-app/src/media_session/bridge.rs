@@ -87,6 +87,15 @@ pub(crate) type MediaAdapterError = String;
 
 pub(crate) trait MediaSessionAdapter: Send {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError>;
+
+    /// Refreshes the observed consumer position without emitting an OS update.
+    ///
+    /// Only MPRIS needs this: its clients read `Position` directly, while macOS
+    /// `NowPlaying` and Windows SMTC timelines advance from elapsed time and rate.
+    fn refresh_position(&mut self, _position_secs: f64) -> Result<(), MediaAdapterError> {
+        Ok(())
+    }
+
     fn shutdown(&mut self) -> Option<tokio::task::JoinHandle<()>>;
 }
 
@@ -157,6 +166,8 @@ pub(crate) struct MediaSessionBridge<A> {
     published: Option<ProjectedMediaState>,
     #[builder(skip)]
     published_at: Option<Instant>,
+    #[builder(skip)]
+    refreshed_position: Option<f64>,
     snapshots: watch::Receiver<Arc<EngineSnapshot>>,
     ui_wake: UiWake,
     remote_rx: UnboundedReceiver<MediaRemoteEvent>,
@@ -204,8 +215,14 @@ impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
             if let Err(error) = self.adapter.publish(&next) {
                 warn!(%error, "media session publish failed");
             } else {
+                self.refreshed_position = Some(next.position_secs);
                 self.published = Some(next);
                 self.published_at = Some(Instant::now());
+            }
+        } else if self.refreshed_position != Some(next.position_secs) {
+            match self.adapter.refresh_position(next.position_secs) {
+                Ok(()) => self.refreshed_position = Some(next.position_secs),
+                Err(error) => warn!(%error, "media session position refresh failed"),
             }
         }
         if snapshot.remote_seq != self.acked_remote_seq {
@@ -328,6 +345,10 @@ pub(super) fn deck_cmd(deck: &DeckSnapshot, event: &MediaRemoteEvent) -> Option<
 impl MediaSessionAdapter for Box<dyn MediaSessionAdapter> {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
         (**self).publish(state)
+    }
+
+    fn refresh_position(&mut self, position_secs: f64) -> Result<(), MediaAdapterError> {
+        (**self).refresh_position(position_secs)
     }
 
     fn shutdown(&mut self) -> Option<tokio::task::JoinHandle<()>> {

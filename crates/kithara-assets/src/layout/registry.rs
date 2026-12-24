@@ -15,7 +15,6 @@ pub struct AssetLayoutRegistry {
 }
 
 impl AssetLayoutRegistry {
-    /// Create a registry with a caller-given default layout.
     #[must_use]
     pub fn new(default: Arc<dyn AssetLayout>) -> Self {
         Self {
@@ -41,7 +40,6 @@ impl AssetLayoutRegistry {
         self.overrides.insert(TypeId::of::<T>(), layout)
     }
 
-    /// Register a layout for marker `T` and return the registry.
     #[must_use]
     pub fn with<T: 'static>(mut self, layout: Arc<dyn AssetLayout>) -> Self {
         drop(self.register::<T>(layout));

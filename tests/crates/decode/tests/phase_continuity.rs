@@ -913,8 +913,6 @@ async fn phase_continuity_file(
     run_case(asset, backend, ephemeral, seek_count).await;
 }
 
-/// Build an ephemeral AAC sine [`LaneAudio`] over a file source. Shared by the
-/// deterministic seek-to-0 warm-up repro below.
 async fn build_aac_sine_audio(
     backend: DecoderBackend,
     url: Url,
@@ -948,10 +946,6 @@ async fn build_aac_sine_audio(
         .expect("create Audio<Stream<File>>")
 }
 
-/// Read forward until a scan window's fitted amplitude clears
-/// [`MIN_SIGNAL_AMP`]. Return its measured sine phase and absolute frame
-/// index. Drives the decoder offline like the production scan harness
-/// (`read_block` semantics).
 fn first_signal_window_phase(
     audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>,
     chan: usize,
@@ -1018,7 +1012,6 @@ async fn seek_to_zero_decoder_warmup_is_deterministic(
     let mut seeked = build_aac_sine_audio(backend, url).await;
 
     let (cold_phase, seek_phase) = spawn_blocking(move || {
-        // Ground truth: cold-start first signal window phase at frame 0.
         let (cold_frame, cold_phase) = first_signal_window_phase(&mut cold, chan, delta);
 
         // Warm the fdk overlap state well past the encoder priming, then
@@ -1049,8 +1042,6 @@ async fn seek_to_zero_decoder_warmup_is_deterministic(
             .expect("seek to zero must succeed");
         let (seek_frame, seek_phase) = first_signal_window_phase(&mut seeked, chan, delta);
 
-        // The first signal window must land at the same absolute frame in
-        // both paths; otherwise the phase comparison is meaningless.
         assert_eq!(
             cold_frame, seek_frame,
             "first signal window landed at different frames: cold={cold_frame} seek={seek_frame}",

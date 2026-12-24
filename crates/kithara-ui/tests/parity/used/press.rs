@@ -14,11 +14,6 @@ use kithara_ui::{
 
 use crate::immediate::Immediate;
 
-/// A burger menu hanging over a control of the page.
-///
-/// The surface a menu opens is drawn above the document, and the document goes
-/// on laying controls out under it. The page control sits directly under a
-/// menu row, mirroring both shipped menus (burger and quality picker).
 const OVER_THE_PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
     Popover(id: "menu", open: View(id: "menu"), align: Start,
         anchor: Pressable(id: "burger", press: View(id: "menu"),
@@ -29,22 +24,15 @@ const OVER_THE_PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0
         child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
 ])"#;
 
-/// The window both hosts open the document in.
 const WINDOW: (u32, u32) = (240, 160);
-
-/// The state the document names for the menu it opens and shuts.
 const MENU: &str = "demo/menu";
 
-/// What one gesture left behind: where each press landed, what the document
-/// published, and whether the menu stands open at the end of it.
 struct Played {
     points: Vec<Pt>,
     published: Vec<UiEvent>,
     open: bool,
 }
 
-/// An application that answers nothing and records published events. What a
-/// press reaches is the host's doing.
 #[derive(Default)]
 pub(super) struct Menu {
     pub(super) published: Vec<UiEvent>,
@@ -95,7 +83,6 @@ impl EndpointRegistry for Commands {
     }
 }
 
-/// The document, in the layout and module both hosts open it through.
 fn documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -121,11 +108,6 @@ pub(super) fn trigger(key: &str) -> UiEvent {
     }
 }
 
-/// Plays the gesture through the retained host, answering with the point each
-/// press landed on and what it published.
-///
-/// Only this host can report where a control stands. Reusing those points
-/// compares both answers; the rect corpus checks layout agreement separately.
 fn retained(steps: &[&str]) -> Played {
     let (endpoints, resolver) = (Commands::default(), documents());
     let mut ui = Ui::new(
@@ -166,7 +148,6 @@ fn retained(steps: &[&str]) -> Played {
     }
 }
 
-/// Plays the same gesture, point for point, through the immediate host.
 fn immediate(points: &[Pt]) -> Played {
     let (endpoints, resolver) = (Commands::default(), documents());
     let ui = compile(
@@ -190,9 +171,6 @@ fn immediate(points: &[Pt]) -> Played {
     }
 }
 
-/// A menu is opened by pressing its burger and a row of it by pressing the row.
-/// Both hosts draw the surface over a control of the page, and a host that
-/// answers with the page underneath leaves the whole menu inert.
 #[kithara::test]
 fn both_hosts_answer_a_press_in_an_open_menu_with_the_row_it_landed_on() {
     let retained = retained(&["demo/anchor", "demo/item-face"]);
@@ -206,7 +184,6 @@ fn both_hosts_answer_a_press_in_an_open_menu_with_the_row_it_landed_on() {
     );
 }
 
-/// The row under the press is the row that activates, whichever host is asked.
 #[kithara::test]
 fn a_press_in_an_open_menu_activates_the_row_it_landed_on() {
     let retained = retained(&["demo/anchor", "demo/item-face"]);
@@ -219,8 +196,6 @@ fn a_press_in_an_open_menu_activates_the_row_it_landed_on() {
     );
 }
 
-/// The control that opens a surface is the control that shuts it, whichever
-/// way each host routes the second press.
 #[kithara::test]
 fn both_hosts_shut_the_menu_when_the_burger_is_pressed_again() {
     let retained = retained(&["demo/anchor", "demo/anchor"]);
@@ -233,7 +208,6 @@ fn both_hosts_shut_the_menu_when_the_burger_is_pressed_again() {
     );
 }
 
-/// A second press on the burger shuts the menu it opened.
 #[kithara::test(timeout(Long))]
 fn a_second_press_on_the_burger_shuts_the_menu() {
     let retained = retained(&["demo/anchor", "demo/anchor"]);
@@ -245,7 +219,6 @@ fn a_second_press_on_the_burger_shuts_the_menu() {
     );
 }
 
-/// A press on the page, with nothing standing over it, is the page's own.
 #[kithara::test]
 fn both_hosts_answer_a_press_on_the_bare_page_with_the_page_control() {
     let retained = retained(&["demo/page-face"]);

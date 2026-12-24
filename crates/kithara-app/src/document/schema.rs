@@ -41,9 +41,6 @@ pub(crate) struct Document {
     pub(crate) beat: BeatAnalysisConfigPatch,
     #[cfg(feature = "broadcast")]
     pub(crate) broadcast: BroadcastConfigPatch,
-    /// Thread budgets the app builds its background dispatchers with. The
-    /// thread name is not among them: a dispatcher is named where it is
-    /// built.
     pub(crate) dispatcher: DispatcherConfigPatch,
     pub(crate) downloader: DownloaderConfigPatch,
     /// Draw-pool retention limits `UiConfig::draw_buffers` is built from.
@@ -56,13 +53,10 @@ pub(crate) struct Document {
     pub(crate) flush: FlushPolicyPatch,
     pub(crate) hls: HlsConfigPatch,
     pub(crate) net: NetOptionsPatch,
-    /// Thread budgets of the one playback worker every deck shares.
     pub(crate) play_worker: PlayWorkerConfigPatch,
     pub(crate) playlist: Playlist,
     pub(crate) pools: PoolsSection,
     pub(crate) queue: QueueConfigPatch,
-    /// Library sources by id. Each source reads its own entry; a null or
-    /// absent entry mounts no source.
     pub(crate) sources: BTreeMap<String, Value>,
     /// The toolkit's own tunables -- arena bytes and node limits, read by
     /// both hosts, plus `screen_cache`, which only the retained host reads
@@ -164,7 +158,6 @@ pub(crate) struct DrmProvider {
     pub(crate) domains: Vec<String>,
 }
 
-/// Shape of the per-request `X-Encrypted-Key` salt.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SeedSpec {

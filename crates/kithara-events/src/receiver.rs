@@ -36,9 +36,7 @@ impl<E: Event> TopicReceiver<E> {
     }
 
     /// Waits for the next event.
-    ///
     /// # Errors
-    ///
     /// Returns `Lagged(n)` when the receiver fell `n` events behind and those
     /// events are gone, and `Closed` when the owning scope is gone.
     pub async fn recv(&mut self) -> Result<Envelope<E>, RecvError> {
@@ -50,9 +48,7 @@ impl<E: Event> TopicReceiver<E> {
     }
 
     /// Takes the next event if one is already queued.
-    ///
     /// # Errors
-    ///
     /// Returns `Empty` when nothing is queued, `Lagged(n)` when the receiver
     /// fell `n` events behind, and `Closed` when the owning scope is gone.
     pub fn try_recv(&mut self) -> Result<Envelope<E>, TryRecvError> {
@@ -78,7 +74,6 @@ impl<S: EventSet> EventReceiver<S> {
 
     /// Waits for the next event from any member of the set, preferring the
     /// earlier-declared member when several have one queued.
-    ///
     /// # Errors
     /// Returns lag information or `Closed` when all members close.
     pub async fn recv(&mut self) -> Result<Envelope<S>, RecvError> {
@@ -87,7 +82,6 @@ impl<S: EventSet> EventReceiver<S> {
 
     /// Takes the next queued event from any member of the set, preferring the
     /// earlier-declared member when several have one queued.
-    ///
     /// # Errors
     /// Returns `Empty`, lag information, or `Closed` when all members close.
     pub fn try_recv(&mut self) -> Result<Envelope<S>, TryRecvError> {

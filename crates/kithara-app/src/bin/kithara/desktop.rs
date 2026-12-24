@@ -6,7 +6,11 @@ use kithara::{
     platform::{CancelToken, tokio},
 };
 use kithara_app::{
-    config::AppConfig, document::Config, gui, logging::init_tracing, memory, plugins, pools,
+    config::AppConfig,
+    document::Config,
+    gui::{self, LoopJob},
+    logging::init_tracing,
+    memory, plugins, pools,
 };
 use kithara_app_library::{Environment, Secrets};
 
@@ -73,6 +77,18 @@ fn or_exit<T>(result: Result<T, impl std::fmt::Display>) -> T {
 
 type AppError = Box<dyn std::error::Error + Send + Sync>;
 pub(super) type AppResult<T = ()> = Result<T, AppError>;
+
+fn spawn_single_thread_loop(name: &str, job: LoopJob) -> kithara::platform::thread::JoinHandle<()> {
+    kithara::platform::thread::spawn_named(name, move || {
+        match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(job(Ok(()))),
+            Err(error) => drop(job(Err(error))),
+        }
+    })
+}
 
 pub(super) fn main(shutdown: CancelToken) -> AppResult {
     let args = Args::parse();
@@ -154,6 +170,7 @@ pub(super) fn main(shutdown: CancelToken) -> AppResult {
         args.host,
         host,
         runtime.handle(),
+        spawn_single_thread_loop,
     )?;
 
     Ok(())

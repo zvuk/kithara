@@ -152,7 +152,6 @@ async fn test_abr_variant_switch_no_byte_glitches(
     Ok(())
 }
 
-/// Simpler test without ABR - just check basic multi-segment reading works
 #[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), tracing("info"))]
 async fn test_basic_multi_segment_reading(
     temp_dir: TestTempDir,

@@ -31,9 +31,7 @@ mod consts {
 
     use kithara_platform::time::Duration;
 
-    /// Tone of a beat click.
     pub(super) const BEAT_HZ: f64 = 1_760.0;
-    /// Tone of a downbeat click.
     pub(super) const DOWNBEAT_HZ: f64 = 2_200.0;
     /// Rise of a click and its duck from silence to peak. A
     /// raised-cosine rise and fall keep both band-limited.
@@ -45,13 +43,9 @@ mod consts {
     /// <0.001 dB to 16 kHz. Peaks stay <0.01 dB to 20 kHz, <0.04 dB to
     /// 21 kHz, and ~3.7 dB at 22 kHz.
     pub(super) const ATTACK_SECONDS: f64 = 0.002;
-    /// Peak of a beat click relative to a downbeat click.
     pub(super) const BEAT_RATIO: f64 = 0.625;
-    /// The metronome stays silent until switched on.
     pub(super) const DEFAULT_ENABLED: bool = false;
-    /// A downbeat click peaks at the limiter ceiling.
     pub(super) const DEFAULT_LEVEL: f32 = 1.0;
-    /// The duck mutes the mix under every click.
     pub(super) const DEFAULT_DUCK: f32 = 1.0;
     pub(super) const DEFAULT_DECAY: Duration = Duration::from_millis(35);
     pub(super) const DEFAULT_HOLD: Duration = Duration::from_millis(20);
@@ -61,16 +55,11 @@ mod consts {
     pub(super) const MAX_HOLD: Duration = Duration::from_secs(1);
     pub(super) const MIN_RELEASE: Duration = Duration::from_millis(8);
     pub(super) const MAX_RELEASE: Duration = Duration::from_secs(1);
-    /// Frames of pairs the delay takes per write; its storage holds this many
-    /// beyond the longest lookahead.
     pub(super) const DELAY_CHUNK_FRAMES: usize = 256;
-    /// Planes of the metronome's delay: the duck's gain and the click.
     pub(super) const PAIR: NonZeroUsize = match NonZeroUsize::new(2) {
         Some(value) => value,
         None => unreachable!(),
     };
-    /// A pair that leaves the mix untouched: unity gain and a click that adds
-    /// nothing, not even to the sign of a silent sample.
     pub(super) const IDENTITY_GAIN: [f32; DELAY_CHUNK_FRAMES] = [1.0; DELAY_CHUNK_FRAMES];
     pub(super) const IDENTITY_CLICK: [f32; DELAY_CHUNK_FRAMES] = [-0.0; DELAY_CHUNK_FRAMES];
 }
@@ -96,7 +85,6 @@ mod consts {
 )]
 #[non_exhaustive]
 pub struct MetronomeConfig {
-    /// Whether a click sounds on every session beat.
     #[config(live, builder(default = consts::DEFAULT_ENABLED))]
     enabled: bool,
     /// Peak of a downbeat click as a share of the limiter ceiling, above
@@ -148,8 +136,6 @@ impl MetronomeConfig {
     }
 }
 
-/// `field` if it is `valid`, or the refusal naming the parameter and its
-/// value.
 fn bounded<T>(valid: bool, name: &str, value: f32, field: T) -> Result<T, PlayError> {
     if valid {
         Ok(field)
@@ -161,7 +147,6 @@ fn bounded<T>(valid: bool, name: &str, value: f32, field: T) -> Result<T, PlayEr
     }
 }
 
-/// The duck's depth and the click's fall, hold and release in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
     depth: f64,
@@ -192,16 +177,12 @@ impl Shape {
 #[derive_where::derive_where(Clone, Debug)]
 pub(crate) struct MetronomeNode<S> {
     shape: Shape,
-    /// The limiter the metronome follows: its ceiling and its lookahead.
     limiter: LimiterConfig,
     max_rate: NonZeroU32,
     pools: PoolRegion<S>,
 }
 
 impl<S> MetronomeNode<S> {
-    /// A metronome clicking under `limiter`'s ceiling and trailing by its
-    /// lookahead. A processor takes its delay storage for every stream rate up
-    /// to `max_rate` from `pools` once, when it is built.
     pub(crate) fn new(
         config: MetronomeConfig,
         limiter: LimiterConfig,
@@ -217,7 +198,6 @@ impl<S> MetronomeNode<S> {
     }
 }
 
-/// A click's rise, fall, hold and release in frames at one rate.
 struct Envelope {
     attack: f64,
     decay: f64,
@@ -235,10 +215,6 @@ impl Envelope {
         }
     }
 
-    /// The tone's and the duck's envelope `elapsed` frames into a click
-    /// whose duck rises from `from`. The duck rises with the tone and never
-    /// under it, holds full through the tone's fall and the hold, then
-    /// releases.
     fn at(&self, elapsed: f64, from: f64) -> (f64, f64) {
         let fallen = elapsed - self.attack;
         let released = fallen - self.decay - self.hold;
@@ -256,28 +232,22 @@ impl Envelope {
         }
     }
 
-    /// Frames from a click's start to the end of its duck's release.
     fn frames(&self) -> f64 {
         self.attack + self.decay + self.hold + self.release
     }
 }
 
-/// One sounding click: a sine tone under its envelope, ducking the mix by
-/// the duck's envelope.
 #[derive(Clone, Copy, Debug)]
 struct Click {
     elapsed: f64,
     rate: f64,
     hz: f64,
     peak: f64,
-    /// The duck the click takes over from the click it cuts off.
     from: f64,
     shape: Shape,
 }
 
 impl Click {
-    /// A click peaking at `level` of the ceiling it leaves under; level one
-    /// reaches the ceiling exactly.
     fn new(downbeat: bool, sample_rate: NonZeroU32, level: f32, shape: Shape, from: f64) -> Self {
         let peak = f64::from(level);
         let (hz, peak) = if downbeat {
@@ -295,16 +265,12 @@ impl Click {
         }
     }
 
-    /// The duck on the click's next frame.
     fn duck(&self) -> f64 {
         Envelope::new(self.shape, self.rate)
             .at(self.elapsed, self.from)
             .1
     }
 
-    /// Writes the duck under the click into `gain` and the click into `click`,
-    /// leaving the frames after it as they are. Returns whether the click still
-    /// sounds or ducks after these frames.
     fn render(&mut self, gain: &mut [f32], click: &mut [f32]) -> bool {
         let envelope = Envelope::new(self.shape, self.rate);
         let frames = envelope.frames();
@@ -324,7 +290,6 @@ impl Click {
         self.elapsed < frames
     }
 
-    /// Keeps the click's elapsed time, not its frame count, across a rate change.
     fn retune(&mut self, sample_rate: NonZeroU32) {
         let rate = f64::from(sample_rate.get());
         self.elapsed *= rate / self.rate;
@@ -347,8 +312,6 @@ struct Metronome {
 }
 
 impl Metronome {
-    /// Carries the sounding click and its duck into `gain`/`click`; with
-    /// none, they stay as they are.
     fn continue_click(&mut self, gain: &mut [f32], click: &mut [f32]) {
         if let Some(sounding) = self.click.as_mut()
             && !sounding.render(gain, click)
@@ -357,15 +320,6 @@ impl Metronome {
         }
     }
 
-    /// Renders the duck and click of one block from session frame `start`
-    /// into `gain` and `click`. First it advances the sounding click.
-    /// Then it starts a click at `beats`' level for each owed beat of its
-    /// trajectory before block end, taking over the cut-off duck.
-    ///
-    /// A block continuing the last owes beats from its owed beat. If a
-    /// restart rounded one behind the block, it clicks on the first frame.
-    /// Other blocks owe beats from `start`. Returns whether the block was
-    /// touched.
     fn render(
         &mut self,
         beats: Option<(SessionAnchor, f32)>,
@@ -486,17 +440,10 @@ where
 struct MetronomeProcessor {
     shape: Shape,
     metronome: Metronome,
-    /// The limiter ceiling over the output frame leaving next, moving as the
-    /// limiter's own.
     ceiling: CeilingGlide,
-    /// The limiter whose lookahead the duck and the click trail by.
     limiter: LimiterConfig,
-    /// Gain and click pairs on their way to the mix; absent when the highest
-    /// rate has no lookahead.
     delay: Option<DelayLine>,
-    /// Frames the pairs trail the session at the current rate.
     latency: usize,
-    /// Output frames still owed a pair the delay holds.
     unpaid: usize,
     /// Set while the stream rate needs more lookahead than the delay holds.
     /// The limiter silences the mix and click until a stream fits, while
@@ -505,9 +452,6 @@ struct MetronomeProcessor {
 }
 
 impl MetronomeProcessor {
-    /// Creates a processor at `sample_rate` clicking in `shape` under
-    /// `limiter`'s ceiling and lookahead. Delay storage for stream rates
-    /// up to `max_rate` comes from `pools` once.
     fn new<S: HasPool<f32>>(
         shape: Shape,
         limiter: LimiterConfig,
@@ -538,7 +482,6 @@ impl MetronomeProcessor {
         Ok(processor)
     }
 
-    /// Replaces `gain` and `click` with the pairs the lookahead earlier.
     fn delay(&mut self, gain: &mut [f32], click: &mut [f32]) {
         let latency = self.latency;
         let Some(delay) = self.delay.as_mut().filter(|_| latency > 0) else {
@@ -560,8 +503,6 @@ impl MetronomeProcessor {
         );
     }
 
-    /// Trails by the limiter's lookahead at `sample_rate` from a delay of identity pairs, in
-    /// the storage the processor was built with.
     fn retune(&mut self, sample_rate: NonZeroU32) {
         self.metronome.retune(sample_rate);
         self.ceiling.retune(sample_rate);
@@ -584,9 +525,6 @@ impl MetronomeProcessor {
         }
     }
 
-    /// Moves the ceiling over `frames` frames to each span's ceiling in
-    /// `spans` from its first frame on. Scales each frame of `click`, if
-    /// present, by the ceiling it leaves under.
     fn follow(
         &mut self,
         spans: Option<impl Iterator<Item = (Range<usize>, Span)>>,
@@ -603,8 +541,6 @@ impl MetronomeProcessor {
         }
     }
 
-    /// Moves the ceiling over the frames of `range`, scaling them in `click`,
-    /// if any.
     fn glide(&mut self, range: Range<usize>, click: Option<&mut [f32]>) {
         match click.and_then(|click| click.get_mut(range.clone())) {
             Some(click) => match self.ceiling.settled() {
@@ -625,7 +561,6 @@ impl MetronomeProcessor {
     }
 }
 
-/// Lays the duck and the click over the mix: each sample under its gain, plus its click.
 fn lay(mix: &mut [f32], gain: &[f32], click: &[f32]) {
     for ((sample, gain), click) in mix.iter_mut().zip(gain).zip(click) {
         *sample = sample.mul_add(*gain, *click);
@@ -633,7 +568,6 @@ fn lay(mix: &mut [f32], gain: &[f32], click: &[f32]) {
 }
 
 impl AudioNodeProcessor for MetronomeProcessor {
-    /// Retunes in the storage the processor was built with; never takes from the region.
     fn new_stream(&mut self, stream_info: &StreamInfo, _context: &mut ProcStreamCtx) {
         self.retune(stream_info.sample_rate);
     }
@@ -754,7 +688,6 @@ mod tests {
         NonZeroU32::new(44_100).expect("test rate")
     }
 
-    /// The default limiter ceiling a Host's metronome clicks under.
     fn ceiling() -> f32 {
         f32::from(LimiterConfig::default().ceiling())
     }
@@ -763,8 +696,6 @@ mod tests {
         MetronomeConfig::builder().level(level).duck(duck).build()
     }
 
-    /// Lays what `render` writes into an identity duck and click over `left`
-    /// and `right` under `ceiling`, as the processor does.
     fn laid<R>(
         left: &mut [f32],
         right: &mut [f32],
@@ -787,9 +718,6 @@ mod tests {
         const CEILING: f32 = 0.25;
         const FRAMES: usize = 8_192;
 
-        // WHY: A full duck under a click at the ceiling, the shallowest duck
-        // that keeps a level under the ceiling, and a click rising in the
-        // release of the last.
         for (level, duck) in [(1.0, 1.0), (0.8, 0.8)] {
             let shape = Shape::new(config(level, duck));
             for from in [0.0, 0.5] {
@@ -819,14 +747,9 @@ mod tests {
 
     #[kithara::test(timeout(Long))]
     fn a_click_holds_the_true_peak_to_the_documented_bound() {
-        // WHY: The overshoot documented on `consts::ATTACK_SECONDS` for mix
-        // content up to 16 kHz. Under a full duck a mix held at the ceiling
-        // reconstructs about a ten-thousandth of a decibel over it.
         const DOCUMENTED_OVER_DB: f32 = 0.001;
         const ONSET: usize = 1_024;
         let held = kithara_test_fixtures::portable::host_metronome_held().to_vec();
-        // WHY: A moving mix under a full-depth duck, far enough under Nyquist
-        // that the duck's modulation folds nothing back over the ceiling.
         let tone = kithara_test_fixtures::portable::host_metronome_tone().to_vec();
         let sharpest = MetronomeConfig::builder()
             .decay(Duration::from_millis(8))
@@ -862,8 +785,6 @@ mod tests {
         }
     }
 
-    /// A 120 BPM transport at 44.1 kHz playing session beat `beat` on
-    /// session frame `frame`: a beat every 22 050 frames.
     fn transport(frame: i64, beat: f64) -> SessionAnchor {
         const BEATS_PER_SECOND: f64 = 2.0;
         SessionAnchor::new(
@@ -875,9 +796,6 @@ mod tests {
         .expect("a positive tempo")
     }
 
-    /// A metronome that clicked session beat 1 and rendered its click and
-    /// its duck out: one block of silence around the beat. Returns the frame
-    /// after it.
     fn past_beat_one(metronome: &mut Metronome, shape: Shape) -> i64 {
         const LEAD: i64 = 256;
         const FRAMES: usize = 8_192;
@@ -984,8 +902,6 @@ mod tests {
         let loud = render(0.5);
         let soft = render(0.25);
 
-        // WHY: Both mixes carry the same clicks, so their difference over the
-        // difference of the mixes is the gain the duck leaves the mix.
         let gains: Vec<f32> = loud
             .iter()
             .zip(&soft)
@@ -1126,7 +1042,6 @@ mod tests {
 
     #[kithara::test]
     fn a_ceiling_set_while_silent_holds_from_the_next_stream_that_fits() {
-        // 0.25 ms trails by 12 frames at the prepared 48 kHz and by 24 at 96 kHz.
         let prepared = NonZeroU32::new(48_000).expect("rate");
         let limiter = LimiterConfig::builder()
             .lookahead_ms(LookaheadMs::try_from(0.25).expect("lookahead"))

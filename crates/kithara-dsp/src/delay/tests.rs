@@ -16,13 +16,11 @@ fn line(capacity: NonZeroUsize) -> DelayLine {
     DelayLine::new(TWO, capacity, &pools()).expect("small line fits")
 }
 
-/// Stereo input whose channels never coincide, so a crossed channel shows.
 fn input(frame: usize) -> [f32; 2] {
     let base = f32::from(u16::try_from(frame % 97).expect("small index"));
     [base.mul_add(0.01, 0.1), base.mul_add(-0.02, -0.3)]
 }
 
-/// One channel of [`input`].
 fn sample(frame: usize, channel: usize) -> f32 {
     *input(frame).get(channel).expect("stereo channel")
 }
@@ -31,7 +29,6 @@ fn delay(frames: usize) -> f64 {
     f64::from(u32::try_from(frames).expect("small delay"))
 }
 
-/// Writes one stereo frame.
 fn push(line: &mut DelayLine, frame: [f32; 2]) {
     line.write(&[&frame[..1], &frame[1..]], 0..1)
         .expect("planes match");
@@ -46,11 +43,6 @@ fn read_frame(line: &DelayLine, tap: super::Tap) -> [f32; 2] {
     frame
 }
 
-/// Independent scalar model of [`DelayLine::read_modulated`]: each frame `i`
-/// reads the chord at `delays[i]` frames behind its write slot. After `written`
-/// frames, output frame `i` writes at `written + i`. It reads
-/// `written + i - whole` (newer) and one older frame from write history.
-/// silence.
 fn modulated_reference(
     history: &[[f32; 2]],
     channel: usize,
@@ -115,8 +107,6 @@ fn a_fractional_tap_is_the_chord_toward_the_older_frame() {
     }
 }
 
-/// `y[n] = x[n] + g·y[n − d]` run in spans of every length up to `d`, against
-/// a plain history vector, so spans cross the wrap at every offset.
 #[kithara::test]
 fn a_feedback_recurrence_in_spans_matches_the_scalar_reference() {
     let gain = 0.75_f32;
@@ -256,8 +246,6 @@ fn the_line_takes_exactly_channels_times_capacity_samples() {
         .expect("a region of exactly the line's samples holds it");
 }
 
-/// The storage of a dropped line goes back to the region with its history;
-/// the next line drawn from it still starts silent.
 #[kithara::test]
 fn a_line_from_reused_storage_starts_silent() {
     let region = pools();
@@ -295,8 +283,6 @@ fn a_tap_reaching_past_a_shorter_line_is_refused_untouched() {
         .expect("tap within the short line");
 }
 
-/// Checks fractional taps in spans up to their whole delay against a plain
-/// history vector across wraps. Includes taps hitting the oldest frame.
 #[kithara::test]
 #[case::short(1.5, 0.5)]
 #[case::quarter(2.25, 0.25)]
@@ -358,8 +344,6 @@ fn reset_returns_to_silence_and_the_first_cursor() {
     }
 }
 
-/// Writes a pure delay of `lookahead` frames in irregular blocks across wraps.
-/// Reads back at `block + lookahead`, including zero lookahead.
 #[kithara::test]
 #[case::no_lookahead(0)]
 #[case::three_frames(3)]
@@ -404,9 +388,6 @@ fn debug_names_the_shape_without_the_history() {
     );
 }
 
-/// Checks modulated reads against scalar history across wraps. Covers a
-/// constant fractional delay (matching [`DelayLine::read`]), a sweep over
-/// `[1.5..=capacity - 0.5]`, and near-capacity boundaries.
 #[kithara::test]
 fn modulated_reads_match_scalar_chord_across_wraps_and_constant_delay() {
     for capacity in [FIVE, NonZeroUsize::new(64).expect("nonzero")] {
@@ -488,8 +469,6 @@ fn modulated_reads_match_scalar_chord_across_wraps_and_constant_delay() {
     }
 }
 
-/// `read_modulated` refuses out-of-range and malformed delays without touching
-/// the output slice.
 #[kithara::test]
 fn modulated_read_refuses_out_of_range_and_bad_shapes_untouched() {
     let mut line = line(FIVE);

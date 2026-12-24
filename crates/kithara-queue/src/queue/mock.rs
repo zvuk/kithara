@@ -91,10 +91,6 @@ pub(crate) fn seed_fixture(store: &AssetStore<TestPools>, uri: &str, bytes: &[u8
         .expect("commit prepared fixture");
 }
 
-/// Runs a queue operation with the fixture's deck scope and dispatcher.
-///
-/// # Panics
-/// Panics if the fixture's deck scope is absent or the operation panics.
 pub(crate) fn with_outbox<Value, Run>(
     queue: &mut Queue<TestPools>,
     rig: &mut DeckRig<TestPools>,
@@ -120,10 +116,6 @@ where
     run(queue, &mut out)
 }
 
-/// Creates two queued fixture tracks with the first selection awaiting its load.
-///
-/// # Panics
-/// Panics if fixture creation, path conversion, or command admission fails.
 #[must_use]
 pub(crate) fn pending_selection(
     worker: &Worker,
@@ -164,24 +156,16 @@ pub(crate) fn pending_selection(
     (queue, first, second, rig, dir)
 }
 
-/// Frames in the prepared fixture WAV.
 const FIXTURE_FRAMES: u64 = 1_024;
-/// Frames Warp renders per fixture chunk.
 const FIXTURE_QUANTUM: u64 = 256;
 
-/// Where a hosted test's opened track comes from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FixtureSource {
-    /// The prepared WAV, decoded and rendered through Warp on the fixture worker.
     Decoded,
     /// In-memory PCM with the decoded fixture's first-chunk facts; no decoder or Warp runs.
     Synthetic,
 }
 
-/// Source facts of the first chunk Warp renders from the prepared fixture WAV.
-///
-/// # Panics
-/// Panics if the fixture geometry has no source span.
 #[must_use]
 pub(crate) fn fixture_chunk() -> AudioChunkInfo {
     let rate = mock::SAMPLE_RATE;
@@ -213,13 +197,6 @@ fn fixture_prep(worker: PlayWorker<TestPools>) -> ResourcePrep<TestPools> {
     ResourcePrep::builder().worker(worker).warp(warp).build()
 }
 
-/// Opens the fixture source for the owner's load `seq` from `source`.
-///
-/// A decoded fixture opens through the retained decoder dispatcher, whose lane
-/// identity is its own; a synthetic one answers on the lane `seq` admits.
-///
-/// # Panics
-/// Panics if fixture preparation or opening fails, or opening makes no progress.
 pub(crate) async fn loaded_fixture(
     worker: &PlayWorker<TestPools>,
     rig: &mut DeckRig<TestPools>,
@@ -276,11 +253,6 @@ async fn decoded_fixture(
     }
 }
 
-/// Answers load `seq` of `src` with one in-memory chunk carrying `source`'s
-/// facts, returning the producer that can feed it more.
-///
-/// # Panics
-/// Panics for invalid chunk geometry or exhausted fixture pools.
 pub(crate) fn synthetic_loaded(
     seq: Seq,
     src: &str,
@@ -309,10 +281,6 @@ pub(crate) fn synthetic_loaded(
     (kithara_render::mock::loaded(seq, opened), packets)
 }
 
-/// Opens and settles the queue's pending fixture load.
-///
-/// # Panics
-/// Panics if the fixture cannot open or the pending dispatcher command cannot settle.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) async fn answer_load(
     queue: &mut Queue<TestPools>,
@@ -327,10 +295,6 @@ pub(crate) async fn answer_load(
     answer_loaded(queue, rig, loaded);
 }
 
-/// The sequence of the load the owner holds for its selection target.
-///
-/// # Panics
-/// Panics if the selection target is not loading.
 pub(crate) fn selected_load_seq(queue: &Queue<TestPools>) -> Seq {
     queue
         .target
@@ -341,10 +305,6 @@ pub(crate) fn selected_load_seq(queue: &Queue<TestPools>) -> Seq {
         .seq()
 }
 
-/// The sequence of the load the owner holds for track `id`.
-///
-/// # Panics
-/// Panics if the track has no load.
 pub(crate) fn load_seq(queue: &Queue<TestPools>, id: TrackId) -> Seq {
     queue
         .active
@@ -362,10 +322,6 @@ pub(crate) fn load_seq(queue: &Queue<TestPools>, id: TrackId) -> Seq {
         .seq()
 }
 
-/// The load request the owner dispatched for `seq`, taken from its lane inbox.
-///
-/// # Panics
-/// Panics if the requested load is missing or stalls.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) fn requested_load(
     rig: &mut DeckRig<TestPools>,
@@ -386,11 +342,6 @@ pub(crate) fn requested_load(
     *request
 }
 
-/// Opens the owner's requested source from `source`; a decoded open retains
-/// its lane inbox on the fixture worker.
-///
-/// # Panics
-/// Panics if the requested load is missing, refused, or stalls.
 #[kithara::flash(io)]
 pub(crate) async fn loaded_request(
     queue: &Queue<TestPools>,
@@ -409,10 +360,6 @@ pub(crate) async fn loaded_request(
     }
 }
 
-/// Takes the owner's request `seq` and answers it in memory with `source`'s facts.
-///
-/// # Panics
-/// Panics if the requested load or its track source is missing.
 pub(crate) fn synthetic_request(
     queue: &Queue<TestPools>,
     rig: &mut DeckRig<TestPools>,
@@ -427,7 +374,6 @@ pub(crate) fn synthetic_request(
     synthetic_loaded(seq, &load_src(queue, seq), source)
 }
 
-/// The resource source the owner's load `seq` opens, as its opener names it.
 fn load_src(queue: &Queue<TestPools>, seq: Seq) -> String {
     let id = queue
         .active
@@ -448,10 +394,6 @@ fn load_src(queue: &Queue<TestPools>, seq: Seq) -> String {
     }
 }
 
-/// Settles pending dispatcher commands through the first fixture load.
-///
-/// # Panics
-/// Panics if a command, fixture, or receipt is missing, unsupported, or stalls.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) fn answer_loaded(
     queue: &mut Queue<TestPools>,
@@ -462,11 +404,6 @@ pub(crate) fn answer_loaded(
     answer_open(queue, rig, wanted, loaded);
 }
 
-/// Settles the owner's load `wanted` with `opened`, after the dispatcher's
-/// maintenance commands queued before it.
-///
-/// # Panics
-/// Panics if a command, fixture, or receipt is missing, unsupported, or stalls.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) fn answer_open(
     queue: &mut Queue<TestPools>,
@@ -515,10 +452,6 @@ pub(crate) fn answer_open(
     hang_reset!();
 }
 
-/// Applies and settles the pending deck entry, returning its sequence.
-///
-/// # Panics
-/// Panics if publication, deck scope, entry batch, or receipt is missing or invalid.
 pub(crate) fn answer_deck(
     queue: &mut Queue<TestPools>,
     rig: &mut DeckRig<TestPools>,
@@ -557,20 +490,11 @@ pub(crate) fn answer_deck(
     seq
 }
 
-/// Creates an empty queue, command rig, and temporary PCM fixture.
-///
-/// # Panics
-/// Panics if the PCM fixture cannot be written or the command rig cannot be created.
 #[must_use]
 pub(crate) fn empty_queue(worker: &Worker) -> (Queue<TestPools>, DeckRig<TestPools>, QueueFixture) {
     queue_with_load_settings(worker, NonZeroUsize::new(3).expect("default cap"), false)
 }
 
-/// Creates an empty queue with the given loader cap and autoplay setting, its
-/// command rig, and a temporary PCM fixture.
-///
-/// # Panics
-/// Panics if the PCM fixture cannot be written or the command rig cannot be created.
 #[must_use]
 pub(crate) fn queue_with_load_settings(
     worker: &Worker,
@@ -602,10 +526,6 @@ pub(crate) fn queue_with_load_settings(
     (queue, rig, dir)
 }
 
-/// Settles fixture events and ticks the queue at frame zero.
-///
-/// # Panics
-/// Panics if the fixture's deck scope is absent or event settlement stalls.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) fn tick_fixture(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestPools>) {
     let events = rig.events.drain();
@@ -632,10 +552,6 @@ pub(crate) fn tick_fixture(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestP
     HostedDeck::tick(queue, pass, &mut out);
 }
 
-/// Applies the fixture deck block and settles its receipts at the supplied frame.
-///
-/// # Panics
-/// Panics if the deck block fails, its scope is absent, or receipt settlement stalls.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) fn settle(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestPools>, at: SessionFrame) {
     for receipt in rig.block(at, 0.0).expect("deck block") {
@@ -657,10 +573,6 @@ pub(crate) fn settle(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestPools>,
     }
 }
 
-/// Settles the fixture's three entry blocks without changing their frame positions.
-///
-/// # Panics
-/// Panics if a fixture deck block or its receipt settlement fails or stalls.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) fn finish(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestPools>) {
     for at in [0, 128, 256] {
@@ -670,10 +582,6 @@ pub(crate) fn finish(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestPools>)
     }
 }
 
-/// Creates a queue whose first fixture track has completed selection.
-///
-/// # Panics
-/// Panics if fixture creation, load admission, or deck entry fails or stalls.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) async fn selected(
     worker: &Worker,

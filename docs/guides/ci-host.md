@@ -130,7 +130,7 @@ docker inspect kithara-ci-cache \
 
 ## GitLab project settings
 
-Protect `develop`, release tags, `release` env, runner/release/bridge credentials. Keep publish manual, maintainer-only. Set nightly/weekly kind var for `.gitlab-ci.yml`. Terminal checkouts without iOS retention marker need no age lease (still need unchanged API snapshots, lease fence, idle tree). Published handoffs keep server-clock retention; active jobs, lease holders, uncertain evidence stay protected.
+Protect `develop`, release tags, `release` env, runner/release/bridge credentials. Keep publish manual, maintainer-only. Set nightly/weekly kind var for `.gitlab-ci.yml`. Terminal checkouts without iOS retention marker need no age lease (still need unchanged API snapshots, lease fence, idle tree). Published iOS handoffs keep server-clock retention. A native or Safari receipt keeps that retention only while its consumer is unfinished. Soft pressure drops that receipt lease on a terminal pipeline. Active jobs, lease holders, and uncertain evidence stay protected.
 
 ### Renaming the default branch
 

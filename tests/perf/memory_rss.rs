@@ -87,7 +87,6 @@ enum DrainEnd {
     },
 }
 
-/// RSS along one read of a stream to its end, and how that read finished.
 struct Drain {
     samples: Vec<(usize, usize)>,
     reads: usize,

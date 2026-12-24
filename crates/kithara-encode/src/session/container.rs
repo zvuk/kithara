@@ -13,9 +13,7 @@ use crate::{
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContainerWrite {
-    /// Bytes to write at `offset`.
     pub bytes: Vec<u8>,
-    /// Absolute byte offset in the output resource.
     pub offset: u64,
 }
 
@@ -23,9 +21,7 @@ pub struct ContainerWrite {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContainerFinish {
-    /// Final writes produced after the payload length is known.
     pub writes: Vec<ContainerWrite>,
-    /// Complete container length in bytes.
     pub final_len: u64,
 }
 
@@ -72,7 +68,6 @@ impl ContainerSession {
     }
 
     /// Place one access unit in the container.
-    ///
     /// # Errors
     ///
     /// Rejects discontinuous timestamps, malformed access units, and data

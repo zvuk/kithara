@@ -9,7 +9,10 @@ use kithara_command::Seq;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use web_sys::{BroadcastChannel, MessageEvent, console};
 
-use super::{decode::decode, decode_item::decode_item_event, marshal::get_id_req};
+use super::{
+    super::{decode::decode, decode_item::decode_item_event},
+    marshal::get_id_req,
+};
 use crate::{
     item::AudioPlayerItem,
     observer::PlayerObserver,

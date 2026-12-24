@@ -17,7 +17,6 @@ use super::{
 };
 use crate::{DecoderInput, consts};
 
-/// MP4 metadata parsing error.
 #[derive(Debug, Error)]
 pub(crate) enum Mp4MetadataError {
     #[error("I/O error: {0}")]
@@ -229,10 +228,6 @@ where
         Ok(())
     }
 
-    /// Iterate child boxes until `end`, invoking `visit` for each. The reader
-    /// is positioned at the start of the next sibling after each invocation.
-    /// If `visit` returns `Break`, the walk stops immediately and propagates
-    /// `Break` to the caller.
     fn walk_children<F>(
         &mut self,
         end: u64,
@@ -330,7 +325,6 @@ where
     }
 }
 
-/// Audio sample entries understood by the decoder factory.
 pub(crate) const fn codec_from_mp4_fourcc(fourcc: [u8; 4]) -> Option<AudioCodec> {
     match &fourcc {
         b"mp4a" => Some(AudioCodec::AacLc),

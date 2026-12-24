@@ -20,8 +20,6 @@ use kithara_test_utils::{TestTempDir, temp_dir};
 
 const CAPTIVE_PORTAL_HTML: &str = "<html><body>VPN required to access this resource</body></html>";
 
-/// Walk `root` recursively and collect every file that is not inside the
-/// `_index` directory.
 fn collect_cache_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];

@@ -156,10 +156,6 @@ impl Trajectory {
         Ok((position.numerator, position.denominator))
     }
 
-    /// Projects an output boundary through the renderer's exact source law.
-    ///
-    /// # Errors
-    /// Returns an error for unrepresentable source or output coordinates.
     pub(in crate::render) fn at_offset(
         &self,
         start: u64,

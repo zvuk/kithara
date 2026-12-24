@@ -4,16 +4,12 @@ use kithara_ui::{
     module::{Easing, Motion, Pose, Repeat},
 };
 
-/// The clock is beside the point in every one of these: what is measured is
-/// the arithmetic that turns its seconds into a phase.
 fn motion(duration: f32, repeat: Repeat, easing: Easing) -> Motion<()> {
     let text =
         format!("(clock: (), duration: {duration:?}, repeat: {repeat:?}, easing: {easing:?})");
     ron::from_str(&text).unwrap_or_else(|error| panic!("`{text}` must be a motion: {error}"))
 }
 
-/// A pose written the way a document writes one, every field left out taking
-/// its default.
 fn pose(text: &str) -> Pose {
     ron::from_str(text).unwrap_or_else(|error| panic!("`{text}` must be a pose: {error}"))
 }
@@ -37,8 +33,6 @@ fn a_motion_that_runs_once_arrives_at_its_duration() {
     assert_eq!(linear(Repeat::Once).phase_at(4.0), 1.0);
 }
 
-/// Not only clamped for a moment: a clock that runs on for hours leaves
-/// the object exactly where the document said it would end.
 #[kithara::test]
 fn a_motion_that_ran_once_stays_where_it_arrived() {
     assert_eq!(linear(Repeat::Once).phase_at(4_000.0), 1.0);
@@ -54,8 +48,6 @@ fn a_looping_motion_is_halfway_again_in_its_second_pass() {
     assert_eq!(linear(Repeat::Loop).phase_at(6.0), 0.5);
 }
 
-/// The return leg separates this from a loop. After one pass, a loop is at the
-/// near pose while this stands at the far pose.
 #[kithara::test]
 fn a_ping_pong_motion_turns_round_at_the_far_pose() {
     assert_eq!(linear(Repeat::PingPong).phase_at(4.0), 1.0);
@@ -71,8 +63,6 @@ fn a_ping_pong_motion_is_home_after_two_passes() {
     assert_eq!(linear(Repeat::PingPong).phase_at(8.0), 0.0);
 }
 
-/// An unstarted clock, or one reset past its origin, leaves the object at the
-/// authored pose.
 #[kithara::test]
 fn a_clock_before_the_start_holds_the_near_pose() {
     assert_eq!(linear(Repeat::Loop).phase_at(-3.0), 0.0);
@@ -83,8 +73,6 @@ fn a_motion_with_no_length_is_already_over() {
     assert_eq!(motion(0.0, Repeat::Once, Easing::Linear).phase_at(0.0), 1.0);
 }
 
-/// Measures the declared cost of a repeating motion. No clock time makes it
-/// stand still, so the host keeps paying for frames.
 #[kithara::test]
 fn a_looping_motion_is_still_moving_a_thousand_passes_later() {
     let motion = linear(Repeat::Loop);
@@ -128,8 +116,6 @@ fn every_curve_arrives_at_the_far_pose() {
     }
 }
 
-/// The whole reason a curve is worth having: the same phase is a different
-/// distance travelled, and a slow start is behind an even one.
 #[kithara::test]
 fn a_curve_that_leaves_slowly_is_behind_an_even_one_early() {
     assert!(Easing::In.at(0.25) < Easing::Linear.at(0.25));
@@ -140,8 +126,6 @@ fn a_curve_that_arrives_slowly_is_ahead_of_an_even_one_early() {
     assert!(Easing::Out.at(0.25) > Easing::Linear.at(0.25));
 }
 
-/// Slow at both ends is quick in between, so the middle is the one place
-/// this curve and an even one agree.
 #[kithara::test]
 fn a_curve_slow_at_both_ends_meets_an_even_one_in_the_middle() {
     assert!((Easing::InOut.at(0.5) - 0.5).abs() < 1e-4);
@@ -157,8 +141,6 @@ fn a_curve_never_goes_backwards() {
     }
 }
 
-/// The curve is what the phase travels, not a second track: an even curve
-/// hands back exactly what it was given.
 #[kithara::test]
 fn an_even_curve_is_the_phase_itself() {
     assert_eq!(Easing::Linear.at(0.3), 0.3);
@@ -174,8 +156,6 @@ fn a_scale_of_one_is_the_unscaled_default() {
     assert_eq!(Pose::default().scale, (1.0, 1.0));
 }
 
-/// The anchor stays put. A turn around it leaves the anchor in place instead
-/// of swinging it about the box corner.
 #[kithara::test]
 fn a_turn_leaves_the_anchor_where_it_was() {
     let turned = pose("(anchor: (20.0, 10.0), rotation: 90.0)");
@@ -215,8 +195,6 @@ fn halfway_along_a_full_turn_is_half_a_turn() {
     assert_eq!(from.between(&to, 0.5).rotation, 180.0);
 }
 
-/// A model that runs past the end settles at the end, rather than carrying
-/// the object off the page.
 #[kithara::test]
 fn a_phase_past_the_end_settles_at_the_end() {
     let from = Pose::default();

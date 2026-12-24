@@ -20,9 +20,6 @@ An mp4 index needs box headers, not payload. The walk reads each header and seek
 
 ## Usage
 
-Reading `"track.m4a"` from disk requires a local media file, so the `Fmp4Layout`
-example below is marked `no_run`:
-
 ```rust,no_run
 use std::io;
 

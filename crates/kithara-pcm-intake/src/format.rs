@@ -23,7 +23,6 @@ impl<C> FormatQueue<C>
 where
     C: Consumer<Item = FormatChange>,
 {
-    /// Create a queue with no pending format change.
     #[must_use]
     pub fn new(formats: C) -> Self {
         Self {
@@ -32,7 +31,6 @@ where
         }
     }
 
-    /// Discard the pending change after it has been applied.
     pub fn clear(&mut self) {
         self.pending = None;
     }
@@ -78,9 +76,7 @@ where
 /// Overflow handling when a format-change ring rejects a push.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconfigurePolicy {
-    /// Stop accepting and request finish.
     Finish,
-    /// Stop accepting without requesting finish.
     StopAccepting,
 }
 

@@ -34,24 +34,4 @@ assert_eq!(cons.pop_slice(&mut out), 2);
 assert_eq!(out, [1.0, 2.0]);
 ```
 
-## Key Types
-
-<table>
-
-<tr><th>Type</th><th>Role</th></tr>
-
-<tr><td><code>split</code></td><td>Turns a non-empty owner into the producer and consumer halves</td></tr>
-
-<tr><td><code>RingProd</code> / <code>RingCons</code></td><td>Halves of the shared ring; either can drop first</td></tr>
-
-<tr><td><code>OwnedSlice</code></td><td>Ring storage that keeps the owner alive and addresses its slice in place</td></tr>
-
-</table>
-
-## Integration
-
-`kithara-bufpool` builds pooled rings on top of this crate, so a ring's slots
-count against the pool budget. The crate carries no domain; it only fixes the
-owner in place for the ring's lifetime.
-
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ring) for detailed contracts, invariants, and internals.

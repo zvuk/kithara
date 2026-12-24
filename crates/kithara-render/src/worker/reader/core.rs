@@ -80,13 +80,10 @@ impl PcmProducer {
         }
     }
 
-    /// A whole quantum no longer fits the lead.
     pub(in crate::worker) fn is_full(&self) -> bool {
         self.forward.is_full() || !self.lead.admits_quantum(self.forward.occupied_len())
     }
 
-    /// Admit one packet into the lead, or hand it back while the lead or the
-    /// ring is full.
     pub(in crate::worker) fn push(&mut self, packet: PcmPacket) -> Result<(), PcmPacket> {
         let frames = packet.lead_frames();
         let queued = self.forward.occupied_len();
@@ -98,7 +95,6 @@ impl PcmProducer {
         Ok(())
     }
 
-    /// Take back one packet the reader returned.
     pub(in crate::worker) fn reclaim(&mut self) -> Option<PcmPacket> {
         let packet = self.reverse.try_pop()?;
         self.lead.count_return();
@@ -113,14 +109,12 @@ impl PcmProducer {
     }
 }
 
-/// Receiver of rendered PCM; every packet is returned to the owning lane.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub struct PcmReceiver {
     pub(super) forward: HeapCons<PcmPacket>,
     pub(super) reverse: HeapProd<PcmPacket>,
     pub(super) playing: Input<bool>,
-    /// The producer and active off-RT waiters own the signal.
     pub(super) ready: Option<Weak<ThreadGate>>,
     pub(super) wake: Wake,
     pub(super) spec: AudioSpec,
@@ -150,7 +144,6 @@ impl PcmReceiver {
         !self.forward.write_is_held() && self.forward.try_peek().is_none()
     }
 
-    /// Immutable metadata of the next admitted producer packet.
     #[must_use]
     pub fn next_chunk_info(&self) -> Option<kithara_signal::AudioChunkInfo> {
         match self.forward.try_peek()? {
@@ -172,7 +165,6 @@ impl PcmReceiver {
         packet
     }
 
-    /// Try to take one packet without waiting, regardless of blocking policy.
     pub fn pop(&mut self) -> Option<PcmPacket> {
         let packet = self.take_packet();
         self.request_refill();
@@ -184,8 +176,6 @@ impl PcmReceiver {
         self.position
     }
 
-    /// Return a packet for off-RT reclamation, retaining it on a full ring.
-    ///
     /// # Errors
     /// Returns the original packet when the reverse ring is full.
     pub fn recycle(&mut self, packet: PcmPacket) -> Result<(), PcmPacket> {
@@ -194,7 +184,6 @@ impl PcmReceiver {
         result
     }
 
-    /// Advance a private incoming cursor without losing custody on the audio thread.
     pub(crate) fn recycle_head(&mut self) -> bool {
         if self.reverse.is_full() {
             return false;
@@ -212,7 +201,6 @@ impl PcmReceiver {
         self.wake.defer();
     }
 
-    /// Publish transport activity through the ring's deferred wake path.
     pub fn set_playing(&mut self, playing: bool) {
         self.playing.write(playing);
         self.wake.defer();
@@ -251,12 +239,10 @@ impl PcmReceiver {
 
     delegate::delegate! {
         to self {
-            /// Raw coordinate of track-media zero from the next immutable PCM packet.
             #[must_use]
             #[expr($?.media_origin)]
             #[call(next_chunk_info)]
             pub fn media_origin(&self) -> Option<Duration>;
-            /// Original visible source position published by the decoded-source owner.
             #[must_use]
             #[expr($?.visible_origin)]
             #[call(next_chunk_info)]

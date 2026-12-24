@@ -30,7 +30,6 @@ macro_rules! opt_label {
     };
 }
 
-/// A container node has no spec of its own; the caller keeps walking it.
 pub(super) fn control_spec(
     context: &Context<'_>,
     control: &ControlNode,
@@ -339,8 +338,6 @@ fn caption_spec(
     Ok(Some(spec))
 }
 
-/// The artwork a document names, the one a press shows instead, and the flag
-/// that says which of them stands.
 fn lottie_spec(
     context: &Context<'_>,
     machine: &mut Expander<'_, '_>,
@@ -371,8 +368,6 @@ fn lottie_spec(
     })
 }
 
-/// Specs for controls that need no context; the match stays exhaustive so a new
-/// `ControlNode` has to be classified here rather than falling through silently.
 fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
     match control {
         ControlNode::DeckSummary { style, .. } => Some(ControlSpec::DeckSummary { style: *style }),

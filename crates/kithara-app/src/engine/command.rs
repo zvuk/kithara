@@ -82,8 +82,6 @@ pub enum AppCmd {
     SetOutputDevice(kithara::host::OutputDeviceSelection),
     RefreshOutputDevices,
     SetEqMode(EqMode),
-    /// Applies a mode the settings window's RESET returned to, without
-    /// recording it as a preference.
     ResetEqMode(EqMode),
     SetTempo(Tempo),
     StepTempo(f32),

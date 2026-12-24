@@ -60,7 +60,6 @@ impl<S> crate::FxSlot<S> for GlueCompressorConfig {
 
 impl GlueCompressor {
     /// Prepares fixed-size state for rates through `max_rate`.
-    ///
     /// # Errors
     /// Refuses a maximum below `rate`, an invalid native parameter domain, or
     /// a rate whose make-up coefficient cannot be represented below unity.
@@ -95,7 +94,6 @@ impl GlueCompressor {
     }
 
     /// Retargets effective amount without a step in gain.
-    ///
     /// # Errors
     /// Refuses undeclared indices or non-finite/out-of-range amounts unchanged.
     pub fn set(&mut self, change: FxParamChange) -> Result<(), GlueCompressorError> {
@@ -119,7 +117,6 @@ impl GlueCompressor {
     }
 
     /// Retunes timing while preserving the envelope, make-up history and Amount target.
-    ///
     /// # Errors
     /// Refuses rates above the prepared maximum or unrepresentable filter
     /// coefficients without changing state.
@@ -134,7 +131,6 @@ impl GlueCompressor {
 
     /// Writes linked stereo compression. Non-finite detector inputs independently
     /// count as zero; the shared gain applies to the original samples.
-    ///
     /// # Errors
     /// Refuses unequal lengths before changing output or timing.
     pub fn process(

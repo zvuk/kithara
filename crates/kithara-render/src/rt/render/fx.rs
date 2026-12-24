@@ -11,16 +11,11 @@ use crate::{
     rt::command::DeckPrograms,
 };
 
-/// The prepared stereo buffers a unit runs its effect through.
 pub(super) struct FxBuffers {
-    /// The effect's input under the unit's input gate.
     pub(super) input: [SampleBuffer; MIN_STEREO],
-    /// The effect's wet signal.
     pub(super) wet: [SampleBuffer; MIN_STEREO],
 }
 
-/// A coefficient moving in equal linear steps from the value it last carried
-/// to its target, which it carries exactly on its last step.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Ramp {
     from: f32,
@@ -39,7 +34,6 @@ impl Ramp {
         }
     }
 
-    /// The value of the next frame.
     pub(super) fn next(&mut self) -> f32 {
         self.step = (self.step + 1).min(self.steps);
         self.value()
@@ -49,9 +43,6 @@ impl Ramp {
         self.steps.saturating_sub(self.step)
     }
 
-    /// Head for a new target from the last carried value. An already
-    /// reached target settles immediately. Repeating an in-flight target
-    /// leaves the ramp as it is.
     pub(super) fn retarget(&mut self, to: f32, steps: usize) {
         let from = self.value();
         if from == to {
@@ -66,7 +57,6 @@ impl Ramp {
         }
     }
 
-    /// Go on toward the target over `steps` frames from the value last carried.
     pub(super) fn retune(&mut self, steps: usize) {
         if !self.settled() {
             *self = Self {
@@ -82,7 +72,6 @@ impl Ramp {
         self.step >= self.steps
     }
 
-    /// Move `frames` along without carrying them.
     pub(super) fn skip(&mut self, frames: usize) {
         self.step = self.step.saturating_add(frames).min(self.steps);
     }
@@ -98,26 +87,17 @@ impl Ramp {
     }
 }
 
-/// One FX unit: the effect it holds for the deck's lifetime, its route and
-/// the transitions that carry the route out.
 pub(super) struct FxUnit {
     effect: Box<dyn DeckEffect>,
-    /// The route as set: the last manual target or programmed value.
     route: f64,
-    /// The share of the effect's wet signal in the unit's output.
     mix: Ramp,
-    /// The factor on the effect's input: one while the INSERT is open.
     gate: Ramp,
-    /// The level the deck's post-fader output goes to the slot's send at.
     pub(super) send: SendLevel,
-    /// Frames a transition takes at the deck's sample rate.
     steps: usize,
-    /// The value last delivered to each parameter the effect declares.
     delivered: Box<[Option<f64>]>,
 }
 
 impl RenderPass {
-    /// Apply `change` to its unit from the next frame.
     pub(crate) fn change_fx(&mut self, change: &DeckFxChange) {
         let Some(unit) = self.units.get_mut(change.unit()) else {
             return;
@@ -127,22 +107,18 @@ impl RenderPass {
         }
     }
 
-    /// The value `unit` last delivered to effect parameter `index`.
     pub(in crate::rt) fn fx_delivered(&self, unit: usize, index: usize) -> Option<f64> {
         self.units
             .get(unit)
             .and_then(|unit| unit.delivered.get(index).copied().flatten())
     }
 
-    /// The descriptor of parameter `index` of the effect `unit` holds.
     pub(in crate::rt) fn fx_param(&self, unit: usize, index: usize) -> Option<&FxParamDescriptor> {
         self.units
             .get(unit)
             .and_then(|unit| unit.effect.parameters().get(index))
     }
 
-    /// Build one unit for each of `fx`, in order, each effect tuned to
-    /// `sample_rate` and closed.
     pub(in crate::rt) fn hold_fx(&mut self, fx: Vec<Box<dyn DeckEffect>>, sample_rate: NonZeroU32) {
         self.units = fx
             .into_iter()
@@ -161,7 +137,6 @@ impl RenderPass {
             .collect();
     }
 
-    /// A route transition already running or about to start in this block.
     pub(in crate::rt) fn route_transition(
         &self,
         programs: Option<&DeckPrograms>,
@@ -186,7 +161,6 @@ impl RenderPass {
         }
     }
 
-    /// Deliver effective rack slot values to every unit parameter in manual mode.
     pub(in crate::rt) fn sync_fx_slots(
         &mut self,
         store: &crate::rt::FxSlotStore,
@@ -209,7 +183,6 @@ impl RenderPass {
         to self.units {
             #[call(len)]
             pub(in crate::rt) fn fx_units(&self) -> usize;
-            /// The route each unit is set to, in unit order.
             #[call(iter)]
             #[expr($.map(|unit| unit.route))]
             pub(in crate::rt) fn fx_routes(&self) -> impl Iterator<Item = f64> + '_;
@@ -217,13 +190,10 @@ impl RenderPass {
     }
 }
 
-/// Whether a route opens the INSERT: a positive value does, zero or a
-/// negative one closes it.
 fn opens(route: f64) -> bool {
     route > 0.0
 }
 
-/// Frames a route transition takes at `sample_rate`, rounded up.
 fn transition_steps(sample_rate: NonZeroU32) -> usize {
     (u64::from(sample_rate.get()) * ROUTE_TRANSITION_MS)
         .div_ceil(1000)
@@ -231,7 +201,6 @@ fn transition_steps(sample_rate: NonZeroU32) -> usize {
 }
 
 impl FxUnit {
-    /// Apply the last prepared values after advancing an idle block.
     pub(super) fn advance(&mut self, rows: &DeckPrograms, unit: usize, frames: usize) {
         self.send.skip(frames);
         if let Some(value) = rows.route_values(unit, frames).and_then(<[f64]>::last) {
@@ -242,8 +211,6 @@ impl FxUnit {
         }
     }
 
-    /// Whether a program prepared a parameter value for `frame` that differs
-    /// from the last one delivered.
     fn changes_at(&self, rows: &DeckPrograms, unit: usize, frame: usize, frames: usize) -> bool {
         self.delivered.iter().enumerate().any(|(index, last)| {
             rows.param_values(unit, index, frames)
@@ -252,8 +219,6 @@ impl FxUnit {
         })
     }
 
-    /// Deliver to the effect each parameter value a program prepared for
-    /// `frame` that differs from the last one delivered.
     fn deliver(&mut self, rows: &DeckPrograms, unit: usize, frame: usize, frames: usize) {
         for index in 0..self.delivered.len() {
             if let Some(&value) = rows
@@ -265,7 +230,6 @@ impl FxUnit {
         }
     }
 
-    /// Single delivery point writing `value` into parameter `index` when its bits changed.
     fn deliver_value(&mut self, index: usize, value: f64) {
         if let Some(last) = self.delivered.get_mut(index)
             && Some(value.to_bits()) != last.map(f64::to_bits)
@@ -275,8 +239,6 @@ impl FxUnit {
         }
     }
 
-    /// Run the effect on the input under the gate, its wet signal left in
-    /// `buffers`.
     fn feed(&mut self, [left, right]: [&[f32]; 2], buffers: &mut FxBuffers) {
         let frames = left.len().min(right.len());
         let [wet_left, wet_right] = &mut buffers.wet;
@@ -315,8 +277,6 @@ impl FxUnit {
         self.effect.process([input_left, input_right], wet);
     }
 
-    /// Take the programmed `value`: the mix follows it at once, and the gate
-    /// starts a transition only when `value` crosses zero.
     fn follow(&mut self, value: f64) {
         if opens(value) != opens(self.route) {
             self.gate.retarget(f32::from(opens(value)), self.steps);
@@ -330,7 +290,6 @@ impl FxUnit {
         !self.effect.tail_exhausted()
     }
 
-    /// Mix the `wet` signal into the frames by the programmed or manual mix.
     fn mix_in(
         &mut self,
         [left, right]: [&mut [f32]; 2],
@@ -479,7 +438,6 @@ impl FxUnit {
         }
     }
 
-    /// Keep processing spans together until the route crosses zero or a parameter changes.
     fn run_timed(
         &mut self,
         unit: usize,
@@ -518,8 +476,6 @@ impl FxUnit {
         }
     }
 
-    /// Retune the effect and the transition length to `sample_rate`; a
-    /// transition in flight goes on from where it is.
     pub(super) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
         self.steps = transition_steps(sample_rate);
         self.mix.retune(self.steps);

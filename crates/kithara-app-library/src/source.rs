@@ -83,10 +83,8 @@ pub trait LibrarySource {
 /// Where a source's page stands; the shell words its typed state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageStatus {
-    /// It lists at least one row.
     Ready,
     Loading,
-    /// It has no row to list.
     Empty,
     Fault(SourceFault),
 }

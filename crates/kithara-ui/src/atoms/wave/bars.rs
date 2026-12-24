@@ -8,7 +8,6 @@ use crate::{
     skin::WaveSkin,
 };
 
-/// Column pitch: one bar plus the gap after it.
 pub(crate) fn step(metrics: WaveSkin) -> f32 {
     metrics.bar_width + metrics.bar_gap
 }
@@ -84,7 +83,6 @@ pub(crate) fn composite(over: Rgba, under: Rgba) -> Rgba {
     }
 }
 
-/// Colors the coverage layer resolves from the skin once per frame.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct CoveragePalette {
     /// Rails and region boundaries.
@@ -145,12 +143,6 @@ where
         .flatten()
 }
 
-/// Draw what the analysis has covered and what it has not.
-///
-/// A covered stretch keeps a continuous baseline, so an unbroken axis with no
-/// bars reads as analysed silence. An unready stretch gets rails, stubs at the
-/// bar pitch, and a boundary only where it meets covered audio. Every part is
-/// its own rectangle, so nothing is clipped and no gradient mesh is cut.
 pub(crate) fn draw_coverage<F>(
     list: &mut DrawListBuilder,
     bounds: Rect,
@@ -171,7 +163,6 @@ pub(crate) fn draw_coverage<F>(
     }
 }
 
-/// The axis of a covered stretch, drawn whatever the bands read.
 fn draw_baseline(
     list: &mut DrawListBuilder,
     bounds: Rect,
@@ -194,8 +185,6 @@ fn draw_baseline(
     );
 }
 
-/// One unready region: edge rails, a stub per column, and a boundary on each
-/// side that meets covered audio.
 fn draw_unready(
     list: &mut DrawListBuilder,
     bounds: Rect,
@@ -314,9 +303,6 @@ mod tests {
             .collect()
     }
 
-    /// The count picks which track slice each column summarizes. Two hosts with
-    /// tiny layout differences must draw the same waveform, not resampled
-    /// versions.
     #[kithara::test]
     fn a_sub_pixel_wider_box_holds_the_same_columns() {
         let metrics = builtin::skin().wave;
@@ -333,8 +319,6 @@ mod tests {
         assert_eq!(narrow, columns(box_of(264.0), metrics));
     }
 
-    /// The level is a measurement, not a grid. Quantising it would collapse
-    /// quiet parts to the same height as nearby loud parts.
     #[kithara::test]
     fn the_height_is_left_off_the_grid() {
         let rects = column_rects();
@@ -373,9 +357,6 @@ mod tests {
         );
     }
 
-    /// Nothing uncovered leaves one unbroken covered stretch: an axis with no
-    /// bars is analysed silence, which is what keeps silence from reading as
-    /// absence.
     #[kithara::test]
     fn a_fully_covered_lane_is_one_covered_span() {
         assert!(
@@ -384,8 +365,6 @@ mod tests {
         );
     }
 
-    /// A hole between two covered runs breaks the baseline exactly where the
-    /// data stops, and takes a boundary on both sides it meets.
     #[kithara::test]
     fn a_hole_breaks_the_baseline_and_takes_both_boundaries() {
         assert!(
@@ -397,8 +376,6 @@ mod tests {
         );
     }
 
-    /// A region that runs to an end of the track has no covered audio to meet
-    /// there, so that side takes no boundary.
     #[kithara::test]
     fn a_region_at_the_edge_drops_the_boundary_it_does_not_meet() {
         assert!(
@@ -410,8 +387,6 @@ mod tests {
         );
     }
 
-    /// A gap that lands between pixels rounds outward, so a column that is
-    /// part covered reads unready rather than claiming audio nothing decoded.
     #[kithara::test]
     fn a_gap_off_the_pixel_grid_rounds_outward() {
         assert!(
@@ -423,8 +398,6 @@ mod tests {
         );
     }
 
-    /// A region outside the window contributes nothing, so a zoomed view is
-    /// not told about track it cannot show.
     #[kithara::test]
     fn a_region_outside_the_view_is_dropped() {
         assert!(
@@ -433,8 +406,6 @@ mod tests {
         );
     }
 
-    /// Stubs sit on the grid the real columns tile from, not on the region's
-    /// own origin, so the two read as one lane.
     #[kithara::test]
     fn stubs_land_on_the_column_grid() {
         let stubs: Vec<f32> = stub_positions([5.0, 20.0], 4.0).collect();

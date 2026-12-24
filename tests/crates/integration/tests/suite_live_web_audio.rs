@@ -56,14 +56,9 @@ fn init_diagnostics() {
 
 const RATE: NonZeroU32 = NonZeroU32::new(44_100).unwrap();
 const CHANNELS: usize = 2;
-/// Eight seconds of stereo headroom, so a frame that arrives late still finds
-/// the ring with room.
 const TAP_CAPACITY: usize = 8 * 44_100 * CHANNELS;
-/// The cadence the main-thread driver pumps the browser session at.
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
-/// The cadence the product Worker ticks its queue at.
 const WORKER_TICK: Duration = Duration::from_millis(100);
-/// How long the tap can take to carry its second of audio.
 const AUDIO_BUDGET_MS: f64 = 15_000.0;
 const AUDIBLE_THRESHOLD: f32 = 0.01;
 const TONE_HZ: f64 = 440.0;
@@ -94,9 +89,6 @@ fn stage_name(stage: u64) -> &'static str {
         .unwrap_or("an unknown stage")
 }
 
-/// One player on the fixture sine, owned by the Worker the wasm Host requires
-/// for insertion. It keeps ticking until the test signals teardown or the Host
-/// closes.
 fn spawn_player_worker(
     sender: wasm::HostSender<TestPools>,
     stage: Arc<AtomicU64>,
@@ -178,7 +170,6 @@ async fn finish_worker(
     panic!("the Worker did not finish cleaning up before the deadline");
 }
 
-/// Append what the tap holds, starting the window at the first audible frame.
 fn collect_tap(tap: &mut HeapCons<f32>, window: &mut Vec<f32>) -> usize {
     let drained: Vec<f32> = tap.pop_iter().collect();
     if window.is_empty() {
@@ -203,7 +194,6 @@ fn session_is_live(host: &Host<TestPools>) -> bool {
     rates.measured == Some(rates.requested)
 }
 
-/// Dominant frequency of a mono window, taken from its rising zero crossings.
 fn zero_crossing_hz(mono: &[f32], sample_rate: f64) -> f64 {
     let rising: Vec<usize> = mono
         .windows(2)
@@ -629,8 +619,6 @@ fn diagnostic_probe_message() -> String {
     message
 }
 
-/// Reached from inside an `AudioWorkletGlobalScope`, the scope the audio render
-/// pass runs in, through the bindgen module the worklet imports.
 #[wasm_bindgen]
 pub fn kithara_worklet_diagnostic_probe() {
     kithara::platform::logging::log_error(&diagnostic_probe_message());

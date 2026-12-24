@@ -100,8 +100,6 @@ macro_rules! define_skin_doc {
             pub id: DocId,
             #[skin(skip_frames, skip_roles)]
             pub palette: PaletteDoc,
-            /// The pictures this skin carries, which is the whole set a
-            /// document can name.
             #[skin(skip_frames, skip_roles)]
             pub pictures: PictureDoc,
             /// Named Lottie JSON sources owned by this skin.
@@ -145,10 +143,6 @@ macro_rules! define_skin_doc {
         }
 
         impl SkinLayer {
-            /// Takes everything this layer restates, keeping the rest.
-            ///
-            /// A blanket comes before the sections it reaches, so a skin that
-            /// rounds every frame and then names one square control gets both.
             pub(crate) fn apply(self, doc: &mut SkinDoc) {
                 if let Some(frames) = self.frames {
                     doc.each_frame(&mut |frame| frames.apply(frame));
@@ -175,14 +169,10 @@ macro_rules! define_skin_doc {
             pub id: DocId,
             pub schema: String,
             pub version: u32,
-            /// Extensions this skin dresses differently from the ones it
-            /// inherits, setting by setting.
             #[serde(default)]
             pub custom: Option<CustomPatch>,
             #[serde(default)]
             pub palette: Option<PalettePatch>,
-            /// Pictures this skin draws instead of the ones it inherits, by
-            /// name.
             #[serde(default)]
             pub pictures: Option<PicturePatch>,
             #[serde(default)]
@@ -205,7 +195,6 @@ macro_rules! define_skin_doc {
         }
 
         impl SkinDoc {
-            /// Takes everything the patch restates, keeping the rest.
             pub(crate) fn apply(&mut self, patch: SkinPatch) {
                 self.id = patch.id;
                 self.schema = patch.schema;
@@ -318,7 +307,6 @@ impl SkinDoc {
     }
 }
 
-/// Reads only the skin a document is written over, before its body is known.
 #[derive(Debug, Deserialize)]
 struct SkinLineage {
     #[serde(default)]

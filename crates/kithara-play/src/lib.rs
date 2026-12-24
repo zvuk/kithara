@@ -16,6 +16,7 @@ pub mod player;
 pub mod policy;
 pub mod resource;
 pub mod session;
+pub mod signal_path;
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
@@ -84,6 +85,11 @@ pub use resource::{
     ResourcePrepPatch, ResourceSrc, SourceProtocol, SourceType,
 };
 pub use session::{OutputSnapshot, PlayerId, SessionError, SessionOutputView, SessionSampleRate};
+pub use signal_path::{
+    AlterationReason, AppliedDither, ConversionPreservation, DeviceStage, OutputMode, PathEvidence,
+    PathInputs, PathStage, PcmRepresentation, ResamplerStage, SignalPathSnapshot, SignalPathStage,
+    SignalPathVerdict, StageEvidence, TransportOrigin, verdict,
+};
 mod consts;
 
 #[cfg(doctest)]

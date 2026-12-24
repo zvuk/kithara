@@ -20,11 +20,8 @@ use crate::{ActionAtItemEnd, PlaybackOrder, consts};
 #[derive(Clone, Copy, Debug, PartialEq, Config, Patch)]
 #[config(default, fields(value, get(copy)), patch(fallible))]
 pub struct QueueSettings {
-    /// How one track hands over to the next.
     #[config(live, builder(default), patch(nested, fallible))]
     crossfade: CrossfadeSettings,
-    /// Whether the next track starts on the frame after the current one ends
-    /// instead of crossfading into it.
     #[config(live, builder(default = false))]
     gapless: bool,
 }
@@ -43,7 +40,6 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Builds every track this queue plays.
     #[config(
         skip = "injected track factory",
         builder(start_fn),
@@ -52,12 +48,9 @@ where
     )]
     pub(crate) factory: F,
 
-    /// The deck's mixer: its owner builds it from this when it registers the
-    /// queue; the queue reads its slot count and fade lengths here.
     #[config(builder(default), patch(nested, fallible), debug(skip))]
     pub(crate) mixer: DeckMixerConfig,
 
-    /// The live fields the queue runs itself.
     #[config(builder(default), patch(nested, fallible), debug(skip))]
     pub(crate) settings: QueueSettings,
 
@@ -66,11 +59,9 @@ where
     #[config(builder(default = consts::DEFAULT_PRELOAD_LEAD), patch(skip), debug(skip))]
     pub(crate) preload_lead: Duration,
 
-    /// The settings a new track starts with; a track change moves them.
     #[config(builder(default), patch(nested, fallible), debug(skip), get(copy))]
     pub(crate) track: TrackSettings,
 
-    /// What every track the queue loads opens with: the worker and playback policy.
     #[config(skip = "injected by the deck's owner", builder(required, with = Some), patch(skip), debug(skip))]
     pub(crate) prep: Option<ResourcePrep<S>>,
 
@@ -81,12 +72,9 @@ where
     #[config(skip = "injected cancellation resource", patch(skip), debug(skip))]
     pub(crate) cancel: Option<CancelToken>,
 
-    /// Shared store used for bare URI track sources; unset, the queue builds one
-    /// from its prep worker's pools.
     #[config(skip = "injected asset store", patch(skip), debug(skip))]
     pub(crate) store: Option<AssetStore<S>>,
 
-    /// Shared downloader for bare URI tracks; caller-built configs keep their own.
     #[config(skip = "injected downloader", patch(skip), debug(skip))]
     pub(crate) downloader: Option<Downloader>,
 
@@ -110,18 +98,12 @@ where
     #[config(sdk, builder(default = false), patch(skip))]
     pub(crate) should_autoplay: bool,
 
-    /// Entries the navigation history keeps. Only explicit selections and
-    /// auto-advances land there, so the default is a listening session's
-    /// worth of back-steps; the queue's own track list is unbounded.
     #[config(sdk, builder(default = 100))]
     pub(crate) max_history_size: usize,
 
-    /// Initial queue traversal order; subsequent changes belong to navigation.
     #[config(sdk, builder(default))]
     pub(crate) playback_order: PlaybackOrder,
 
-    /// Initial action when the current item ends; subsequent changes belong
-    /// to the queue.
     #[config(sdk, builder(default))]
     pub(crate) action_at_item_end: ActionAtItemEnd,
 }
@@ -131,7 +113,6 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// The deck's renderer controls, absent on a backend without keylock.
     pub(crate) fn warp_controls(&self) -> Option<WarpControls> {
         let prep = self.prep.as_ref()?;
         prep.warp.available_controls(self.track.controls())
@@ -237,8 +218,6 @@ mod document_tests {
         );
     }
 
-    /// `concurrent_load_cap` is neither a real key nor a substring of one,
-    /// so the refusal cannot pass off serde's list of valid names.
     #[kithara::test(native)]
     fn an_unknown_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<QueueConfigPatch>("concurrent_load_cap: 5\n")

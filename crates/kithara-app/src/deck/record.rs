@@ -43,7 +43,6 @@ impl DeckRecord {
         media_seq::bump_queue_rev(&mut self.media_seq);
     }
 
-    /// `None` when the gains do not fit `current`.
     pub(super) fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
         let Some(gains) = current.remap(next, &self.eq_bands) else {
             error!(
@@ -76,10 +75,6 @@ impl DeckRecord {
         Ok(())
     }
 
-    /// Registers a new queue with the Host.
-    ///
-    /// # Errors
-    /// Returns [`PlayError`] when the Host rejects the new deck.
     pub(super) fn open(
         letter: &'static str,
         strip: MixStrip,
@@ -149,7 +144,6 @@ impl DeckRecord {
         self.controller.refresh_continuous();
     }
 
-    /// Seeks by the queue's own duration: the UI copy lags a tick behind.
     pub(super) fn seek(&mut self, fraction: f64) {
         if !fraction.is_finite() {
             return;
@@ -212,7 +206,6 @@ impl DeckRecord {
         }
     }
 
-    /// True when the queue took `layout`.
     pub(super) fn set_eq_layout(&self, layout: &[EqBandConfig]) -> bool {
         self.queue()
             .set_eq_layout(layout.to_vec())
@@ -253,7 +246,6 @@ impl DeckRecord {
         self.controller.mutate(|state| state.abr_mode = mode);
     }
 
-    /// Keeps `tempo` only once the deck took its speed.
     pub(super) fn set_tempo(&mut self, tempo: TempoPercent) {
         match self
             .queue()
@@ -264,8 +256,6 @@ impl DeckRecord {
         }
     }
 
-    /// The SYNC state the deck shows: whether the host drives the current
-    /// track, or the accepted SYNC state while the deck is empty.
     pub(super) fn shows_sync(&self) -> bool {
         self.queue().follows_host().unwrap_or(self.synced)
     }
@@ -307,8 +297,6 @@ impl DeckRecord {
         }
     }
 
-    /// Keeps the SYNC state the host accepted. Turned off, the deck takes the
-    /// speed its track plays at as its tempo.
     pub(super) fn sync_landed(&mut self, on: bool) {
         self.synced = on;
         if !on {

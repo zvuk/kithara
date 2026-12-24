@@ -110,7 +110,6 @@ impl Beat {
 pub struct BeatOrdinal(i64);
 
 impl BeatOrdinal {
-    /// Creates an exact musical ordinal. Negative ordinals are valid.
     #[must_use]
     pub const fn new(value: i64) -> Self {
         Self(value)
@@ -165,10 +164,8 @@ pub enum AssetExtent {
 #[fieldwork(get)]
 #[non_exhaustive]
 pub struct AssetAxis {
-    /// Returns how far the decoded asset is known to run.
     #[field(get, copy)]
     extent: AssetExtent,
-    /// Returns the sample rate defining asset frames.
     #[field(get, copy)]
     sample_rate: NonZeroU32,
 }
@@ -215,16 +212,13 @@ impl AssetAxis {
 #[fieldwork(get)]
 #[non_exhaustive]
 pub struct SessionAxis {
-    /// Returns the output sample rate defining session frames.
     #[field(get, copy)]
     sample_rate: NonZeroU32,
-    /// Returns the generation of the signed session-frame axis.
     #[field(get, copy)]
     epoch: SessionEpoch,
 }
 
 impl SessionAxis {
-    /// Creates a signed live session coordinate axis.
     #[must_use]
     pub const fn new(sample_rate: NonZeroU32, epoch: SessionEpoch) -> Self {
         Self { sample_rate, epoch }
@@ -249,7 +243,6 @@ impl MapAxis {
         }
     }
 
-    /// Returns the sample rate defining this grid-native frame axis.
     #[must_use]
     pub const fn sample_rate(self) -> NonZeroU32 {
         match self {
@@ -327,16 +320,13 @@ impl PartialOrd for MapPosition {
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct MapPoint<T> {
-    /// Returns the grid identity and revision carried by this point.
     #[field(get, copy)]
     stamp: BeatGridStamp,
-    /// Returns the stamped value.
     #[field(get)]
     value: T,
 }
 
 impl<T> MapPoint<T> {
-    /// Stamps `value` for use with one immutable grid snapshot.
     #[must_use]
     pub const fn new(stamp: BeatGridStamp, value: T) -> Self {
         Self { stamp, value }
@@ -411,16 +401,13 @@ mod tests {
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct BeatAlignment {
-    /// Returns the point on the grid being aligned.
     #[field(get, copy)]
     source: MapPoint<Beat>,
-    /// Returns the corresponding point on the target grid.
     #[field(get, copy)]
     target: MapPoint<Beat>,
 }
 
 impl BeatAlignment {
-    /// Creates one directionally explicit alignment edge.
     #[must_use]
     pub const fn new(source: MapPoint<Beat>, target: MapPoint<Beat>) -> Self {
         Self { source, target }

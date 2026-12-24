@@ -155,7 +155,6 @@ macro_rules! impl_deck_effect {
 
 pub(crate) use impl_deck_effect;
 
-/// Validates matching planar stereo lengths and runs `process_span` over `CHUNK`-sized spans.
 #[inline]
 pub(crate) fn process_stereo_chunks<const CHUNK: usize, E>(
     input: [&[f32]; 2],
@@ -177,7 +176,6 @@ pub(crate) fn process_stereo_chunks<const CHUNK: usize, E>(
     Ok(())
 }
 
-/// Checks ordered `(range, unit, mapping)` entries into one fixed descriptor array.
 pub(crate) fn checked_domains<const N: usize>(
     domains: [(RangeInclusive<f64>, FxParamUnit, FxParamMapping); N],
 ) -> Option<[FxParamDescriptor; N]> {
@@ -188,7 +186,6 @@ pub(crate) fn checked_domains<const N: usize>(
     Some(checked.map(|slot| slot.expect("every domain slot populated by the loop above")))
 }
 
-/// Shared stereo plane length when `input` and `wet` agree, otherwise `None`.
 #[inline]
 pub(crate) fn stereo_frame_count(input: [&[f32]; 2], wet: &[&mut [f32]; 2]) -> Option<usize> {
     let [first, second] = input;

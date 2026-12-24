@@ -514,8 +514,6 @@ mod tests {
         }
     }
 
-    /// The waveform read is where a renderer learns what the analysis has not
-    /// covered; a snapshot that holds the whole track leaves it empty.
     #[kithara::test]
     fn the_waveform_read_carries_what_the_snapshot_has_not_covered() {
         let mut fixture = Fixture::new(["+0.0%", "+0.0%"]);
@@ -629,8 +627,6 @@ mod tests {
             }
         });
         let synthesized = DERIVED.into_iter().map(|id| format!("{id}@deck=b"));
-        // A mode-scoped endpoint is answered only by the mode that draws it,
-        // so ownership is a claim about the modes together.
         let mut unowned: Vec<String> = documented.chain(synthesized).collect();
         for mut fixture in [covered, fixture_in(EqMode::FourBand)] {
             fixture.library.set_column_width("startup", "artist", 200.0);

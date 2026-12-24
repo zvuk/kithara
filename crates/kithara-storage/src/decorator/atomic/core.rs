@@ -28,8 +28,6 @@ pub struct Atomic<D: DriverIo> {
 }
 
 impl<D: Driver> Atomic<D> {
-    /// Open a resource whose readers remain inside this decorator's handover.
-    ///
     /// # Errors
     /// Returns an error if the backing resource cannot be opened.
     pub fn open(cancel: CancelToken, opts: D::Options) -> StorageResult<Self> {
@@ -41,7 +39,6 @@ impl<D: Driver> Atomic<D> {
 }
 
 impl<D: DriverIo> Atomic<D> {
-    /// Returns `true` if the resource has been committed with zero length.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == Some(0)
@@ -94,42 +91,29 @@ impl<D: DriverIo> Atomic<D> {
 
     delegate::delegate! {
         to self.inner {
-            /// Whether the given range is fully covered by available data.
             #[must_use]
             #[expr({ let _handover = self.handover.read(); $ })]
             pub fn contains_range(&self, range: Range<u64>) -> bool;
-            /// Committed length, if known.
             #[must_use]
             #[expr({ let _handover = self.handover.read(); $ })]
             pub fn len(&self) -> Option<u64>;
-            /// Backing file path, if any.
             #[must_use]
             pub fn path(&self) -> Option<&Path>;
-            /// Read data at the given offset into `buf`.
-            ///
             /// # Errors
             /// Returns error if the resource is cancelled, failed, or the read fails.
             #[expr({ let _handover = self.handover.read(); $ })]
             pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> StorageResult<usize>;
-            /// Read the entire resource into a caller buffer; returns bytes read.
-            ///
             /// # Errors
             /// Returns error if the resource is cancelled, failed, or the read fails.
             #[expr({ let _handover = self.handover.read(); $ })]
             pub fn read_into(&self, buf: &mut Vec<u8>) -> StorageResult<usize>;
-            /// Runtime status of the inner resource.
             #[must_use]
             #[expr({ let _handover = self.handover.read(); $ })]
             pub fn status(&self) -> ResourceStatus;
-            /// Wait until the given byte range is available.
-            ///
             /// # Errors
             /// Returns error if the range is invalid, the resource is cancelled, or the
             /// resource has failed.
             pub fn wait_range(&self, range: Range<u64>) -> StorageResult<WaitOutcome>;
-            /// Wait until the range is available, interrupting only this wait
-            /// when `cancel` fires.
-            ///
             /// # Errors
             /// Returns error if the range is invalid, either cancellation token
             /// fires, or the resource has failed.

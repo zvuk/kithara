@@ -29,7 +29,6 @@ mod consts {
     pub(super) const RADIUS: usize = 8;
     pub(super) const TAPS: usize = 2 * RADIUS;
     pub(super) const HISTORY: usize = TAPS - 1;
-    /// Fractional positions between samples that, with the samples, make 4x.
     pub(super) const PHASES: [f64; 3] = [0.25, 0.5, 0.75];
 }
 
@@ -38,16 +37,13 @@ use consts::{HISTORY, PHASES, TAPS};
 /// BS.1770-4 gated loudness and 4x true peak over position-addressed PCM,
 /// measured per 100 ms source segment whatever order the source arrives in.
 pub(crate) struct LoudnessAnalyzer {
-    /// Raw interleaved PCM a later measurement still needs, by first frame.
     retained: BTreeMap<u64, Vec<f32>>,
     segments: BTreeMap<u64, Segment>,
     layout: Option<ChannelLayout>,
     run: Option<Run>,
-    /// Frames whose powers are in `segments`.
     measured: RangeSet<u64>,
     true_peak: TruePeak,
     k_weighting: [Coefficients<f64>; 2],
-    /// Whether this meter owns the pass's active bounds.
     bounds: bool,
     sample_rate: NonZeroU32,
     weighted: Option<WeightedStream>,
@@ -55,7 +51,6 @@ pub(crate) struct LoudnessAnalyzer {
     prepared_lead: Vec<f32>,
 }
 
-/// Power sums of the measured frames of one segment.
 #[derive(Default)]
 struct Segment {
     k_power: f64,
@@ -63,7 +58,6 @@ struct Segment {
     frames: u32,
 }
 
-/// The K-weighting filters as they stand at source frame `next`.
 struct Run {
     filter: Biquad,
     next: u64,
@@ -119,13 +113,10 @@ impl LoudnessAnalyzer {
         stream.snapshot(layout).map(Some)
     }
 
-    /// Whether a range in `layout` fits the pass: it has channels and matches a fixed layout.
     pub(crate) fn accepts(&self, layout: ChannelLayout) -> bool {
         layout.channels() > 0 && self.layout.is_none_or(|fixed| fixed == layout)
     }
 
-    /// Add the powers of planes from source frame `from` over `start..end` to
-    /// their segments.
     fn accumulate(
         &mut self,
         planes: &[&mut [f32]],
@@ -156,7 +147,6 @@ impl LoudnessAnalyzer {
         Ok(())
     }
 
-    /// K-weighting filters at rest.
     fn filter(&self, lanes: NonZeroUsize) -> Result<Biquad, FilterError> {
         let mut filter = Biquad::new(lanes, NonZeroUsize::MIN.saturating_add(1))?;
         for (section, coefficients) in self.k_weighting.iter().enumerate() {
@@ -165,7 +155,6 @@ impl LoudnessAnalyzer {
         Ok(filter)
     }
 
-    /// Copy retained frames `start..end` into interleaved `out`.
     fn gather(
         &self,
         Range { start, end }: Range<u64>,
@@ -203,7 +192,6 @@ impl LoudnessAnalyzer {
         }
     }
 
-    /// Fix the pass layout once a range in it was admitted.
     pub(crate) fn latch(&mut self, layout: ChannelLayout) {
         self.layout.get_or_insert(layout);
     }
@@ -497,7 +485,6 @@ impl LoudnessAnalyzer {
 
 /// Retained range-local context seeds filters when a run starts after a source gap.
 impl LoudnessAnalyzer {
-    /// Retained frames `span` as one plane per channel in `out`.
     fn read<S>(
         &self,
         pools: &PoolRegion<S>,
@@ -558,7 +545,6 @@ impl LoudnessAnalyzer {
 
 /// Gated summaries, active bounds and resume state of the measured frames.
 impl LoudnessAnalyzer {
-    /// Short-term blocks span thirty 100 ms segments.
     const SHORT_TERM_SEGMENTS: usize = 30;
 
     /// First and last measured frames of the segments whose unweighted mean
@@ -598,7 +584,6 @@ impl LoudnessAnalyzer {
             .transpose()
     }
 
-    /// Mean powers of `len` consecutive complete segments, one per segment.
     fn blocks(&self, len: usize) -> impl Iterator<Item = f64> + '_ {
         let rate = u64::from(self.sample_rate.get());
         let mut ring = [(0.0, 0_u32); Self::SHORT_TERM_SEGMENTS];
@@ -675,7 +660,6 @@ impl LoudnessAnalyzer {
     where
         S: HasPool<f32>,
     {
-        /// Gating blocks span four 100 ms segments.
         const MOMENTARY_SEGMENTS: usize = 4;
         const INTEGRATED_RELATIVE_LU: f64 = -10.0;
         const RANGE_RELATIVE_LU: f64 = -20.0;
@@ -790,8 +774,6 @@ impl Default for TruePeak {
 }
 
 impl TruePeak {
-    /// Raise the peak over samples `measured..` of `planes` and over the
-    /// windows ending there, reading at most a window of history before them.
     fn scan<S>(
         &mut self,
         pools: &PoolRegion<S>,

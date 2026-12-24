@@ -21,7 +21,6 @@ const SLOW_TARGET_SEGMENT_DELAY_MS: u64 = 600;
 const COLD_TARGET_SEGMENT_DELAY_MS: u64 = 300;
 const OBSERVATION_FRAMES: usize = SAMPLE_RATE as usize * 2;
 const CAPTURE_FRAME: usize = SAMPLE_RATE as usize;
-/// The target segment the switch at [`CAPTURE_FRAME`] lands on.
 const TARGET_SWITCH_SEGMENT: usize = 1;
 const MAX_EXTRA_SILENT_FRAMES: usize = 2;
 const AAC_TO_FLAC: Transition = Transition::new("aac-to-flac", AAC_HIGH, FLAC);
@@ -31,16 +30,13 @@ struct Render {
     capture_frame: i64,
     samples: Vec<f32>,
     blocks: Vec<CaptureBlock>,
-    /// Capture frames the variant transition owned, `None` without a switch.
     transition: Option<Range<usize>>,
 }
 
-/// What one paced capture observed.
 struct PacedCapture {
     samples: Vec<f32>,
     decoder_events: Vec<DecoderObservation>,
     blocks: Vec<CaptureBlock>,
-    /// Start of the first block after which the decoder announced a transition hold.
     hold_start: Option<usize>,
 }
 
@@ -55,7 +51,6 @@ struct CaptureBlock {
     item_events: Vec<ItemEvent>,
     event_error: Option<String>,
     refill_probes: Vec<kithara_test_utils::test::usdt::ProbeEvent>,
-    /// The end of the last packet each segment admitted, read before `after`.
     admitted: Vec<(u64, u64)>,
 }
 
@@ -209,7 +204,6 @@ fn capture_window_uses_monotonic_time_when_calendar_time_moves_backwards() {
     assert_eq!(window, started..=later);
 }
 
-/// A steady capture of `frames` frames started at `started`, silent over `gap`.
 fn steady_render(started: WallInstant, frames: usize, gap: Range<usize>) -> Render {
     let channels = usize::from(CHANNELS);
     let mut samples = vec![0.5; frames * channels];
@@ -539,7 +533,6 @@ async fn capture_paced(prepared: &mut PreparedPlayer) -> PacedCapture {
     }
 }
 
-/// The end of the last packet each segment admitted so far.
 fn extend_admitted_ends(
     ends: &mut Vec<(u64, u64)>,
     admissions: &[kithara_test_utils::test::usdt::ProbeEvent],
@@ -861,9 +854,6 @@ async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     );
 }
 
-/// Decks render full lane packets regardless of AAC chunking.
-/// FDK splits AAC frames into 363 and 661 frames, yet packets stay quantum-sized.
-/// Lead never exceeds the shipped ring.
 #[kithara::test(
     tokio,
     multi_thread,
@@ -938,7 +928,6 @@ async fn aac_lane_packets_carry_the_render_quantum(
     }
 }
 
-/// The lane ring depth of a resource that leaves `audio_buffer_chunks` unset.
 fn shipped_ring_chunks() -> u64 {
     let stream =
         kithara::file::FileConfig::for_src(kithara::file::FileSrc::Local("ring-depth.m4a".into()))
@@ -965,8 +954,6 @@ async fn aac_source() -> (TestServerHelper, CreatedHls) {
     (server, created)
 }
 
-/// Switched capture must not be quieter than the concurrent control over
-/// `window`, the frames owned by the transition.
 fn cold_switch_failures(
     transition: Transition,
     window: Range<usize>,

@@ -41,7 +41,6 @@ where
     pub(super) bus: EventBus,
 }
 
-/// A deck whose track list, navigation and active tracks have one owner.
 pub struct Queue<S, F = PlayerFactory>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -72,7 +71,6 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Builds the owner; its host checks registration before driving it.
     #[must_use]
     pub fn new(mut config: QueueConfig<S, F>) -> Self {
         let shutdown = CancelScope::new(config.cancel.clone()).token();
@@ -140,13 +138,11 @@ where
         self.active.position(|active| active.role == Role::Current)
     }
 
-    /// Records the tracks' earlier changes before the owner's next event.
     pub(super) fn announce(&mut self, event: QueueEvent) {
         self.events.extend(self.tracks.drain_events());
         self.events.push(event);
     }
 
-    /// The handle reaches this owner's mailbox, never a track implementation.
     #[must_use]
     pub fn control(&self) -> QueueControl<S> {
         QueueControl {
@@ -156,7 +152,6 @@ where
         }
     }
 
-    /// The sounding track, chosen only when its transition applies.
     #[must_use]
     pub fn current_track(&self) -> Option<&F::Track> {
         self.active
@@ -207,7 +202,6 @@ where
         self.target.map(|target| target.to).or(self.current)
     }
 
-    /// Publishes before announcing, so an event's reader sees its state.
     pub(super) fn publish(&mut self) {
         self.settle_held_position();
         self.events.extend(self.tracks.drain_events());
@@ -325,10 +319,8 @@ where
             pub fn tracks_active(&self) -> impl Iterator<Item = &F::Track>;
         }
         to self.config {
-            /// The factory a track decorator configures for subsequent loads.
             #[field(&mut factory)]
             pub fn factory_mut(&mut self) -> &mut F;
-            /// The factory whose configuration subsequent tracks inherit.
             #[must_use]
             #[field(&factory)]
             pub fn factory(&self) -> &F;
@@ -402,16 +394,12 @@ pub(crate) mod tests {
         WorkerOwner(Worker::new(config))
     }
 
-    /// Queue unit tests use memory storage so their fixture also works under Miri.
     pub(in crate::queue) fn make_store() -> AssetStore<TestPools> {
         AssetStore::builder(pools())
             .backend(StorageBackend::Memory)
             .build()
     }
 
-    /// A queue the mock session holds, seated the way a Host's insert seats it.
-    /// A queue its Host has seated on a deck slot, with the mock that answers
-    /// as the slot's audio thread.
     pub(in crate::queue) fn make_queue(worker: &Worker) -> (Queue<TestPools>, DeckRig<TestPools>) {
         let mut queue = Queue::new(queue_config(worker));
         queue.clock = Some((SessionFrame::new(0), FrameCount::new(128)));
@@ -576,7 +564,6 @@ pub(crate) mod tests {
                 if refused == deck_id));
     }
 
-    /// A holder's waker that reports each wake.
     struct Wakes(mpsc::Sender<()>);
 
     impl Wake for Wakes {
@@ -636,7 +623,6 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A holder's waker that reports each wake to an async waiter.
     struct WakesTask(UnboundedSender<()>);
 
     impl Wake for WakesTask {
@@ -645,8 +631,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A load's transitions reach its track on the queue's owner.
-    /// The track keeps the owner's status until the queue executor drains them.
     #[kithara::test(tokio)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     async fn a_load_reaches_its_track_only_when_the_holder_drains_the_queue(
@@ -776,10 +760,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Each Next press enters the track the queue announced as upcoming,
-    /// across a shuffle cycle boundary, for several seeds. The deck's four
-    /// slots hold the first track and three presses: the fixture never
-    /// retires an outgoing tail.
     #[kithara::test(tokio)]
     async fn under_shuffle_next_enters_the_announced_upcoming_track(
         #[by_ref] worker_owner: &WorkerOwner,
@@ -849,8 +829,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Turning repeat on at the last track makes the first track upcoming.
-    /// The queue emits this event so the deck follows it, even unchanged.
     #[kithara::test(tokio)]
     async fn turning_repeat_on_announces_the_new_upcoming_track(
         #[by_ref] worker_owner: &WorkerOwner,
@@ -894,8 +872,6 @@ pub(crate) mod tests {
         dir.finish().await;
     }
 
-    /// Each queue event arrives in change order with the view that shows it.
-    /// A handle that hears a track change reads that change.
     #[kithara::test]
     fn a_current_item_event_is_published_with_its_committed_queue_view(
         #[by_ref] worker_owner: &WorkerOwner,

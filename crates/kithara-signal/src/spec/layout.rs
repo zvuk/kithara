@@ -34,14 +34,11 @@ enum Layout {
 }
 
 impl ChannelLayout {
-    /// One front-center channel.
     pub const MONO: Self = Self(Layout::Positioned(Speakers::FRONT_CENTER));
-    /// Front left followed by front right.
     pub const STEREO: Self = Self(Layout::Positioned(
         Speakers::FRONT_LEFT.union(Speakers::FRONT_RIGHT),
     ));
 
-    /// Derived positioned count or the explicitly unspecified count.
     #[must_use]
     pub const fn channels(self) -> u16 {
         match self.0 {
@@ -79,7 +76,6 @@ impl ChannelLayout {
         Ok(Self(Layout::Positioned(set)))
     }
 
-    /// Speaker set whose iteration follows PCM order, or `None` when unspecified.
     #[must_use]
     pub const fn speakers(self) -> Option<Speakers> {
         match self.0 {

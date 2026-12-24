@@ -22,25 +22,15 @@ use super::{
 };
 use crate::gui::{app::Kithara, message::Message, reads::ReadRoot};
 
-/// The compiled UI plus the host-owned view state it reads back. Both
-/// deck layouts are compiled once; the top bar picks which one renders.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub(crate) struct AppUi {
     pub(crate) cache: ViewCache,
-    /// Decodes the decks' covers off the UI thread.
     pub(in crate::gui) runtime: Handle,
-    /// The package every page here was read, dressed and worded by. A host
-    /// that has to build its own window reads it from here rather than
-    /// loading a second copy.
     pub(in crate::gui) package: Rc<Package>,
-    /// This host's own reading of time, advanced once per tick so a document
-    /// bound to it animates without the application keeping a timer of its own.
     clock: Clock,
     dual: CompiledUi,
     single: CompiledUi,
-    /// State the documents keep for themselves, which no endpoint of this
-    /// application declares or answers.
     #[field(get, vis = "pub(in crate::gui)")]
     view: ViewState,
 }
@@ -63,7 +53,6 @@ impl AppUi {
         })
     }
 
-    /// Moves this host's clock on by one tick of `step`.
     pub(crate) fn advance(&mut self, step: Duration) {
         self.clock = self.clock.advance(step);
     }
@@ -143,7 +132,6 @@ impl AppUi {
     }
 }
 
-/// The bar's width reveals and hidden block are the visibility authority for CPU.
 fn cpu_visible(node: &CompiledNode, ctx: Ctx<'_, '_>, width: f32) -> bool {
     match node {
         CompiledNode::Split { children, .. } => children

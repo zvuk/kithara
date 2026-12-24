@@ -34,7 +34,8 @@ pub struct PlayWorkerConfig<S> {
     #[config(value, builder(default = Duration::from_millis(10)), patch(humantime))]
     #[field(get, copy)]
     pub(crate) slow_tick_threshold: Duration,
-    /// Park duration while live playback tasks are waiting.
+    /// Park duration while live playback tasks are waiting. An upstream-only
+    /// stall parks on [`idle_timeout`](Self::idle_timeout) instead.
     #[config(value, builder(default = consts::ACTIVE_WAIT_TIMEOUT), patch(humantime))]
     #[field(get, copy)]
     pub(crate) wait_timeout: Duration,

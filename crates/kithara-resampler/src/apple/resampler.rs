@@ -160,12 +160,10 @@ impl Resampler for AppleResampler {
         self.fill_output(output)
     }
 
-    /// Caller-facing adapter quantum; `CoreAudio` pulls input through the callback.
     fn input_frames_max(&self) -> usize {
         self.chunk_size
     }
 
-    /// Caller-facing adapter quantum; `CoreAudio` pulls input through the callback.
     fn input_frames_next(&self) -> usize {
         self.chunk_size
     }

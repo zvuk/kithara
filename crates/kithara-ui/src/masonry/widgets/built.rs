@@ -54,7 +54,6 @@ impl BlockState {
 
     delegate::delegate! {
         to self.hidden {
-            /// Whether the document hides the block right now.
             #[call(get)]
             pub(crate) fn is_hidden(&self) -> bool;
         }
@@ -92,7 +91,6 @@ impl StageSize {
         Self { size, children }
     }
 
-    /// Whether each child is shown and takes room in the stage.
     pub(crate) fn in_flow(&self) -> impl Iterator<Item = bool> + '_ {
         self.children
             .iter()
@@ -129,7 +127,6 @@ impl Enclosing {
     }
 }
 
-/// One registration and the blocks it stands inside.
 pub(crate) struct Within<T> {
     pub(crate) item: T,
     pub(crate) within: Enclosing,
@@ -201,10 +198,7 @@ impl Registrations {
     }
 }
 
-/// One block the tree mounted, and what a root needs to keep it in step with
-/// the document it came from.
 pub(crate) struct BlockRegistration {
-    /// What the document reads to know the block is hidden.
     pub(crate) hidden: Binding,
     pub(crate) state: Rc<BlockState>,
     /// The flow that hides it, which is the node whose layout has to run again
@@ -219,7 +213,6 @@ pub(crate) struct BlockRegistration {
 /// The flag sits beside it because opening controls visibility of the
 /// whole surface, not an internal value.
 pub(crate) struct PopoverRegistration {
-    /// What the document reads to know whether the surface stands open.
     pub(crate) flag: Binding,
     pub(crate) dismiss: Rc<dyn Fn() -> HostAction>,
     pub(crate) state: Rc<PopoverState>,
@@ -231,9 +224,7 @@ pub(crate) struct PopoverRegistration {
     /// includes its anchor, because a wide surface can cover the control
     /// that closes it.
     pub(crate) controls: Vec<WidgetId>,
-    /// The node the surface opens from.
     pub(crate) anchor: WidgetId,
-    /// The layer the surface is drawn in.
     pub(crate) layer: WidgetId,
 }
 
@@ -245,8 +236,6 @@ impl PopoverRegistration {
     }
 }
 
-/// The window layer one tree mounted, and what a root needs to keep it in step
-/// with the document it came from.
 pub(crate) struct WindowTracker {
     pub(crate) layer: Option<WidgetId>,
     pub(crate) pointer: Rc<Cell<Option<Pt>>>,
@@ -261,7 +250,6 @@ pub(crate) enum ColorTarget {
     Text { active_uses_base: bool },
 }
 
-/// A document colour binding retained only by the widget that declares it.
 pub(crate) struct BoundColor {
     source: ColorSpec,
     flag: Option<Binding>,
@@ -362,8 +350,7 @@ impl Watched {
     }
 }
 
-/// Edits node `id` with `show`, returning change and box-move flags.
-/// A moved box requests a layout; any other change requests a repaint.
+/// Applies `show` to `id`; returns whether the node changed. Moves trigger layout.
 fn show_node(
     root: &mut RenderRoot,
     id: WidgetId,
@@ -450,7 +437,6 @@ pub struct MasonryNode<Action> {
     action: PhantomData<fn() -> Action>,
     layers: Vec<NewWidget<dyn Widget>>,
     registrations: Registrations,
-    /// The block this node is, registered with the flow that takes it in.
     block: Option<(Binding, Rc<BlockState>)>,
     /// The cell holding this node's box, allocated on first ask. Only
     /// interactive nodes need one. One node can back many surfaces, so they
@@ -801,13 +787,10 @@ impl<Action> MasonryNode<Action> {
 
     delegate::delegate! {
         to self.widget.widget {
-            /// What this node runs when it is pressed.
             pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
-            /// The stepping surface this flow carries over itself.
             pub(crate) fn set_detent(&mut self, detent: Detent);
             pub(crate) fn set_faces(&mut self, faces: Faces);
             pub(crate) fn set_hint(&mut self, hint: String);
-            /// Where this placement of a stage stands, and what carries it.
             pub(crate) fn set_spot(&mut self, spot: Spot);
         }
         to self.layers {

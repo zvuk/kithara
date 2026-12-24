@@ -519,7 +519,9 @@ impl<'a> HostStorage<'a> {
 
     fn prune_pipeline_checkouts(&self, pressure: Pressure) {
         if self.config.host.pipeline_checkout_cleanup.is_some() {
-            if let Err(error) = checkouts::prune(self.config, self.process) {
+            if let Err(error) =
+                checkouts::prune(self.config, self.process, pressure >= Pressure::Soft)
+            {
                 warn!(%error, "pipeline checkouts retained; continuing ordinary storage cleanup");
             }
             return;

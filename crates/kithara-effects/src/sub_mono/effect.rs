@@ -85,7 +85,6 @@ impl<S> FxSlot<S> for SubMonoConfig {
 
 impl SubMono {
     /// Prepares a sub-mono processor that runs at every rate up to `max_rate`.
-    ///
     /// # Errors
     /// Refuses a maximum rate below `rate`, a failed filter design, or invalid
     /// parameter domains.
@@ -117,7 +116,6 @@ impl SubMono {
         })
     }
 
-    /// High-passes the side plane at the gliding crossover, then at the settled design.
     fn filter_side(&mut self, side: &mut [f32]) -> Result<(), SubMonoError> {
         let count = side.len();
         if self.frequency.has_settled() {
@@ -163,7 +161,6 @@ impl SubMono {
     }
 
     /// Writes the stereo output across arbitrary block partitions.
-    ///
     /// # Errors
     /// [`SubMonoError::Shape`] when frame counts differ; no signal or state is
     /// modified on refusal.
@@ -223,7 +220,6 @@ impl SubMono {
     }
 
     /// Moves the running processor to `sample_rate`, keeping history and the crossover.
-    ///
     /// # Errors
     /// [`SubMonoError::SampleRate`] when `sample_rate` exceeds the prepared
     /// maximum, leaving tuning and history unchanged.
@@ -244,7 +240,6 @@ impl SubMono {
     }
 
     /// Applies a native crossover frequency from the next frame along a glide.
-    ///
     /// # Errors
     /// Refuses undeclared indices or values outside the ranged frequency domain
     /// without altering the running configuration.

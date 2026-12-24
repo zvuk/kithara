@@ -22,35 +22,23 @@ use crate::{
 pub enum Message {
     Tick,
     Ui(Published),
-    /// Move to the next page to photograph, or finish and exit.
     CaptureNext,
-    /// The page is on screen; ask the window for its pixels.
     CaptureShoot(Shot),
-    /// Write one page to disk.
     CaptureSave(Shot, window::Screenshot),
 }
 
 pub struct Gallery {
-    /// This host's clock, advanced by the tick subscription step. Documents
-    /// bound to it move with the page.
     pub clock: Clock,
-    /// The extensions this application registers, offered to whichever host
-    /// draws the page that names one.
     pub kinds: CustomKinds,
     pub reads: DemoReads,
-    /// How far that clock moves in one frame.
     pub step: Duration,
     pub window_id: Id,
     pub capture: Option<Capture>,
-    /// The screen the gallery shows, and the pages of it compiled before.
     pub screens: Screens,
-    /// State the documents keep for themselves, which no endpoint of this
-    /// application answers.
     pub view: ViewState,
 }
 
 impl Gallery {
-    /// Selects the next page and lets one frame render before the shot.
     fn capture_next(&mut self) -> Task<Message> {
         let Some(capture) = self.capture.as_mut() else {
             return Task::none();
@@ -79,10 +67,7 @@ impl Gallery {
         self.screens.shown()
     }
 
-    /// Compiles every page again against the skin the gallery has turned to.
-    ///
-    /// A document is compiled against a skin, not only painted with it. Page
-    /// metrics come from skin numbers, so changing skins rebuilds the pages.
+    /// Recompiles the shown screen against the active skin and drops cached pages.
     pub fn dress(&mut self) {
         let resolver = resolver();
         let endpoints = crate::demo::registry();
@@ -136,8 +121,6 @@ impl Gallery {
         self.turn();
     }
 
-    /// Settles what the page published: the screen's own state turns, and the
-    /// write the page declares reaches the demo model.
     fn settle(&mut self, published: Published) -> Task<Message> {
         let Self {
             screens,
@@ -161,22 +144,16 @@ impl Gallery {
         }
     }
 
-    /// The skin the gallery is dressed in, read off the same state every page
-    /// is read from, so turning a page cannot undress it.
     #[must_use]
     pub fn skin(&self) -> &'static Skin {
         self.reads.skin()
     }
 
-    /// One frame of the gallery's own time: the clock a document binds to,
-    /// and the application's own reading of how far along it is.
     pub fn tick(&mut self) {
         self.clock = self.clock.advance(self.step);
         self.reads.tick();
     }
 
-    /// Shows the page set in screen state and notifies the demo model. Fed
-    /// pages receive updates only while shown.
     fn turn(&mut self) {
         let Self {
             reads,
@@ -249,7 +226,6 @@ pub fn view(state: &Gallery, _window: Id) -> Element<'_, Message> {
     .into()
 }
 
-/// The gallery's screen as it stands for `view`.
 fn compiled(
     resolver: &Resolver,
     endpoints: &dyn EndpointRegistry,

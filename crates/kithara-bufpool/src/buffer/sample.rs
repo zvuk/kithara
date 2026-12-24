@@ -51,10 +51,8 @@ impl SampleBuffer {
 
     delegate::delegate! {
         to self.0 {
-            /// Return the allocated element capacity.
             #[must_use]
             pub fn capacity(&self) -> usize;
-            /// Remove every sample while retaining capacity.
             pub fn clear(&mut self);
             /// Remove consecutive duplicate samples without growing the buffer.
             pub fn dedup(&mut self);

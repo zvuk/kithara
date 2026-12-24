@@ -34,7 +34,6 @@ pub(crate) struct ModuleChrome<'a, Content> {
     #[builder(default)]
     style: ChromeStyle,
     content: Content,
-    /// The window corners this module stands at.
     #[builder(default = FrameCorners::EMPTY)]
     round: FrameCorners,
     #[builder(default)]
@@ -87,8 +86,6 @@ where
     }
 }
 
-/// How a module that takes drops outlines itself while a carried row is over
-/// it.
 pub(crate) fn drop_outline(skin: &Skin) -> Border {
     Border::default()
         .color(skin.color(skin.chrome.drop_zone_color))
@@ -210,8 +207,6 @@ fn header<'a>(
         .into()
 }
 
-/// The radius each corner of a box takes: the window's own where the box stands
-/// at it, and nothing anywhere else.
 pub(crate) fn corner_radius(round: FrameCorners, skin: &Skin) -> Radius {
     let radius = skin.chrome.frame.radius;
     let pick = |rounded: bool| if rounded { radius } else { 0.0 };
@@ -305,7 +300,6 @@ where
 #[derive(Clone, Copy, PartialEq)]
 struct FrameChrome {
     frame_color: Color,
-    /// The window corners the framed box stands at, and the radius they take.
     round: FrameCorners,
     sides: FrameSides,
     corners: Option<CornerTicks>,
@@ -344,8 +338,6 @@ impl CornerTicks {
     }
 }
 
-/// The drawn chrome and the shape it was drawn for, kept between frames so an
-/// unchanged window border is not tessellated again on every redraw.
 struct ChromeState {
     cache: Cache,
     painted: Cell<Option<(FrameChrome, Rectangle)>>,
@@ -417,8 +409,6 @@ impl<Message> canvas::Program<Message> for FrameChrome {
 }
 
 impl FrameChrome {
-    /// A frame with rounded window corners. Cuts the inner outline from the
-    /// box's outer outline and trims to the sides drawn by layout.
     fn rounded(&self, frame: &mut Frame, bounds: Rectangle) {
         let box_ = Rect {
             h: bounds.height,

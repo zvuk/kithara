@@ -10,18 +10,14 @@ use crate::{KeyAccess, LibrarySource};
 /// A document a source brings into the package.
 #[derive(Clone, Copy)]
 pub struct Document {
-    /// The package-relative path the document is named by.
     pub path: &'static str,
     pub text: &'static str,
 }
 
 /// Source id, UI endpoints, and caption catalogs.
 pub struct SourcePage {
-    /// Names the source; its page reads and writes are scoped by it.
     pub id: &'static str,
-    /// Reads and writes the source's page declares.
     pub endpoints: Vec<Endpoint>,
-    /// Caption catalogs laid over the package's own.
     pub texts: Vec<Document>,
 }
 
@@ -36,7 +32,6 @@ pub struct Endpoint {
     pub value: ValueKind,
 }
 
-/// Builds a registered source from the package's text catalog.
 type Build = Box<dyn FnOnce(&TextDoc) -> Result<Box<dyn LibrarySource>, UiDocError>>;
 
 /// Source metadata, UI fills, and a builder using the package text catalog.
@@ -75,7 +70,6 @@ impl Registration {
         self
     }
 
-    /// Collection addresses and documents in registration order.
     pub fn fills(&self) -> impl Iterator<Item = (&str, &FillDocument)> {
         self.fills
             .iter()

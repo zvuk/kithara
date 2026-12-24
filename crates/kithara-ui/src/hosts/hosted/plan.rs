@@ -30,8 +30,6 @@ use crate::{
     shaping::TextContext,
 };
 
-/// What a control plan is resolved against: the compiled document that names
-/// things, the model that answers a reading, and the skin that sizes it.
 #[derive(Clone, Copy)]
 pub(crate) struct Resolving<'a> {
     pub(crate) skin: &'a Skin,
@@ -121,8 +119,6 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
     },
     HeroWave {
         path: String,
-        /// Where the deck this wave belongs to answers from, kept so the window
-        /// below can be re-read once the tree is standing.
         scope: String,
         zoom: Option<Binding>,
         window: Cell<HeroWindow>,
@@ -157,7 +153,6 @@ impl HeroWindow {
         )
     }
 
-    /// What the deck at `scope` is showing this frame.
     fn read(scope: &str, zoom: Option<&Binding>, ctx: Ctx<'_, '_>) -> Self {
         let progress = match ctx.get(&derived("deck.playback.position_normalized", scope)) {
             Some(ReadValue::Scalar(value)) => value.as_(),
@@ -201,7 +196,6 @@ pub(crate) struct TablePlan<S: HostedState> {
     pub(crate) state: S::Table,
 }
 
-/// Paths a table publishes for its scroll axes and row hits.
 #[derive(Clone, Copy)]
 pub(crate) struct TableFramePaths<'a> {
     pub(crate) horizontal: &'a str,
@@ -209,7 +203,6 @@ pub(crate) struct TableFramePaths<'a> {
     pub(crate) rows: &'a str,
 }
 
-/// What both hosts need to place a table's scroll, body, and row targets.
 #[derive(Clone, Copy)]
 pub(crate) struct TableFrameView<'a> {
     pub(crate) bounds: Rect,
@@ -222,7 +215,6 @@ pub(crate) struct TableFrameView<'a> {
     pub(crate) vertical: f32,
 }
 
-/// Scroll, body, and row targets shared by both table hosts.
 pub(crate) fn append_table_frame_targets<'a>(
     paths: TableFramePaths<'a>,
     view: TableFrameView<'_>,
@@ -260,7 +252,6 @@ pub(crate) fn append_table_frame_targets<'a>(
     }
 }
 
-/// A window scale a host can keep: finite and strictly positive.
 #[cfg(feature = "iced")]
 pub(crate) fn finite_scale(scale: f32) -> Option<f32> {
     (scale.is_finite() && scale > 0.0).then_some(scale)

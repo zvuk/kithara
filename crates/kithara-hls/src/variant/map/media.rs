@@ -49,9 +49,6 @@ where
             })
     }
 
-    /// Committed on-disk length for media segment `seg_idx` when its resource
-    /// is `Committed` with a known `final_len` - the skip-fetch guard's size
-    /// source. `None` when the index is out of range.
     pub(in crate::variant) fn committed_final_len(&self, seg_idx: u32) -> Option<u64> {
         self.segments()
             .segment(seg_idx as usize)?
@@ -71,8 +68,6 @@ where
         end
     }
 
-    /// Clamped segment index whose decode-time window contains `t`, or
-    /// `None` when the variant has no segments.
     pub(in crate::variant) fn index_at_time(&self, t: Duration) -> Option<usize> {
         let catalogue = self.segments();
         if catalogue.is_empty() {
@@ -105,8 +100,6 @@ where
         Some((u32::try_from(idx).ok()?, start, end))
     }
 
-    /// Whether every byte in `range` is already present on disk for media
-    /// segment `seg_idx` - routed through the [`Segment`] cascade.
     pub(in crate::variant) fn segment_contains(&self, seg_idx: u32, range: Range<u64>) -> bool {
         self.segments()
             .segment(seg_idx as usize)
@@ -128,8 +121,6 @@ where
             .is_some_and(|s| s.state().is_failed())
     }
 
-    /// The typed fetch cause segment `seg_idx` settled with, when it failed on
-    /// one - a refused request names its HTTP status for the reader.
     pub(in crate::variant) fn segment_fetch_cause(&self, seg_idx: u32) -> Option<NetError> {
         self.segments()
             .segment(seg_idx as usize)
@@ -140,7 +131,6 @@ where
         seg.state().is_loaded() || seg.committed_len(&self.resources.scope).is_some()
     }
 
-    /// Whether media segment `seg_idx` is fully on disk.
     pub(in crate::variant) fn segment_loaded(&self, seg_idx: u32) -> bool {
         self.segments()
             .segment(seg_idx as usize)

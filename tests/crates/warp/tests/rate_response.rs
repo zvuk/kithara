@@ -121,10 +121,6 @@ async fn capture_command_boundary(
     );
 }
 
-/// Sends the case's burst of alternating rates, then its target rate, and
-/// returns the frame the target is sent at. A burst the deck has no room for
-/// stops at its refusal; the next block answers the burst and returns the
-/// room the target needs.
 async fn send_target_rate(
     harness: &OfflinePlayer,
     queue: &HostOwned<Queue<TestPools, RampedFactory>>,
@@ -328,8 +324,6 @@ fn revision_probe<'a>(
         .find(|event| event.probe == name && event.field(field) == Some(revision))
 }
 
-/// `acknowledged` spans the output frames from `set_rate` to the block that
-/// applied it.
 fn assert_response(
     backend: StretchKind,
     case: ResponseCase,
@@ -463,9 +457,6 @@ async fn run_case(
     hang_tick!();
 }
 
-/// Gap arithmetic must name every uncovered frame and invent no gaps at
-/// touching spans. Otherwise its precondition passes zero-fill or rejects
-/// continuous capture.
 #[kithara::test]
 fn unrendered_frames_counts_exactly_the_output_no_span_covers() {
     assert_eq!(unrendered_frames(&[(0, 32), (32, 64)], 0, 64), 0);
@@ -685,9 +676,6 @@ async fn live_rate_change_reaches_presented_pcm_within_response_budget(
     run_strict_case(&temp_dir, backend, backends, case, response_source).await;
 }
 
-/// The fixture submits a rate step as an explicit output-frame ramp. No
-/// block moves the multiplier past the ramp's worst-case step. The renderer
-/// applies intermediate ratios and settles at the target.
 #[kithara::test(tokio, multi_thread, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case::signalsmith_ramp(StretchKind::Signalsmith, response_backends(), RAMP)]
 async fn rate_multiplier_step_is_ramped_across_blocks(

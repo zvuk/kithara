@@ -26,7 +26,6 @@ pub(crate) struct FilePeer<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// The fetch this peer has in flight, if any.
     transfer: Arc<Transfer>,
     session_cancel: CancelToken,
     source_cancel: CancelToken,
@@ -34,7 +33,6 @@ where
     _source_cancel_wake: CancelWakerGuard,
     initial_fetch: Mutex<Option<super::initial::InitialFetch>>,
     initial_response: Mutex<Option<kithara_download::InitialResponseSlot>>,
-    /// Current single-writer election handle, if this consumer owns it.
     writer: Mutex<Option<WriterHandle<S>>>,
     inner: Weak<FileInner<S>>,
 }
@@ -44,13 +42,9 @@ struct Transfer {
     settled: Notify,
 }
 
-/// The fetch a peer is streaming.
 struct Inflight {
-    /// Cancels exactly this fetch.
     cancel: CancelToken,
-    /// End of the span this fetch was planned to deliver, if bounded.
     end_exclusive: Option<u64>,
-    /// Where this fetch started streaming; it lands bytes forward from here.
     start: u64,
 }
 
@@ -346,7 +340,6 @@ where
         })
     }
 
-    /// Cancel a running fetch when uncached demand leaves its immediate forward path.
     fn park_on_running_fetch(&self, inner: &Arc<FileInner<S>>) -> bool {
         let Some((cancel, end_exclusive, start)) = self
             .transfer
@@ -455,8 +448,6 @@ where
         .or_else(|| reader.next_gap(0, upper))
 }
 
-/// How far a fetch streaming forward from `start` has landed bytes.
-/// Returns the first missing byte at or after `start`, or the span end.
 fn landed_frontier<S>(reader: &AssetReader<S>, start: u64, end_exclusive: Option<u64>) -> u64
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -741,7 +732,6 @@ mod tests {
     use super::*;
     use crate::{FileError, FileEvent, FileIoError, session::FileSource, test_pools::pools};
 
-    /// A worker wake that parks the worker on `entered` until the test releases it.
     #[cfg(not(target_arch = "wasm32"))]
     mod native {
         use std::sync::Barrier;
@@ -974,8 +964,6 @@ mod tests {
         #[kithara::test]
         fn unknown_total_partial_bodies_wait_for_confirmed_eof() {
             let (store, key, inner, writer) = fresh_session(None);
-            // The continuation asks for the gap, which only an origin that
-            // serves byte ranges can answer.
             inner.source.coord.note_accepts_ranges();
             let epoch = writer.epoch();
             assert!(
@@ -1219,10 +1207,6 @@ mod tests {
             }
         }
 
-        /// A prefix an earlier writer left is the successor's first request
-        /// offset when that writer saw the origin serve byte ranges. Without
-        /// that knowledge a range request could go unanswered, so the
-        /// successor reads the body from zero.
         #[kithara::test]
         #[case::range_origin(None, true, 6, Some(RangeSpec::new(6, None)))]
         #[case::unproven_origin(None, false, 0, None)]
@@ -1320,8 +1304,6 @@ mod tests {
             ));
         }
 
-        /// A refused fetch settles the session with the typed network cause, including `Retry-After`.
-        /// A failure classifier reads the kind from the cause, never from the formatted reason.
         #[kithara::test]
         #[case::auth_expired(401, None)]
         #[case::rate_limited(429, Some(30))]
@@ -1728,8 +1710,6 @@ mod tests {
         ) {
             let (store, key, first, first_writer) = fresh_session(look_ahead);
             first.source.coord.set_total_bytes(Some(total));
-            // The first session's response showed byte ranges, so a successor
-            // resumes at the gap instead of reading an unknown extent from zero.
             first
                 .resource_lease
                 .as_ref()
@@ -2097,7 +2077,6 @@ mod tests {
         use super::*;
         use crate::coord::FileCoord;
 
-        /// An origin that has answered with its length and shown it serves byte ranges.
         fn serve_ranges(coord: &FileCoord) {
             coord.set_total_bytes(Some(4096));
             coord.note_accepts_ranges();
@@ -2352,10 +2331,6 @@ mod tests {
             assert_eq!(plan.end_exclusive, Some(4096));
         }
 
-        /// A forward seek moves the reader cursor past everything already stored. The
-        /// next fetch has to start there. That is what a range request buys: the
-        /// listener waits for the bytes under the cursor, not for the span they
-        /// skipped over.
         #[kithara::test]
         fn a_forward_seek_fetches_from_the_new_cursor() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2377,8 +2352,6 @@ mod tests {
             assert_eq!(plan.start, 3072);
         }
 
-        /// Everything ahead of the cursor is stored.
-        /// The peer has nothing to serve the listener, so it fills the skipped span.
         #[kithara::test]
         fn a_cursor_with_no_gap_ahead_backfills_the_skipped_span() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2400,9 +2373,6 @@ mod tests {
             assert_eq!(plan.start, 0);
         }
 
-        /// A running fetch streams forward from its start.
-        /// A seek past its write cursor would wait for the whole skipped span.
-        /// The peer cancels it instead.
         #[kithara::test]
         fn a_seek_past_the_download_cursor_cancels_the_running_fetch() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2424,9 +2394,6 @@ mod tests {
             assert!(running.is_cancelled());
         }
 
-        /// An origin that has not shown it serves byte ranges could only answer a
-        /// range request with its whole body, which a resumed fetch refuses. A seek
-        /// past the download cursor waits for the sequential body instead.
         #[kithara::test]
         fn a_seek_without_range_support_keeps_the_sequential_fetch() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2478,8 +2445,6 @@ mod tests {
             assert_eq!(plan.end_exclusive, Some(4096));
         }
 
-        /// The peer parks on its own waker while a fetch runs.
-        /// Only the completion that clears the in-flight slot can wake it to plan the replacement.
         #[kithara::test]
         fn a_settled_fetch_wakes_the_parked_peer() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2506,9 +2471,6 @@ mod tests {
             assert!(wake.count() > parked);
         }
 
-        /// The published write offset lags landed bytes: storage wakes the reader inside `write_at`, then stores the offset.
-        /// A reader that consumed those bytes sits ahead of the offset, not the fetch.
-        /// The fetch is not overtaken and must keep running.
         #[kithara::test]
         fn a_reader_consuming_landed_bytes_does_not_cancel_the_fetch() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2535,9 +2497,6 @@ mod tests {
             assert!(!running.is_cancelled());
         }
 
-        /// A cancelled fetch relinquishes without committing; its replacement plans from the remaining resource.
-        /// If everything landed already, the plan finds no gap.
-        /// The writer commits instead of parking, so consumers do not wait on a complete resource.
         #[kithara::test]
         fn a_writer_with_nothing_left_to_fetch_commits() {
             let (store, key, inner, writer) = fresh_session(None);
@@ -2554,9 +2513,6 @@ mod tests {
             assert_ready_bytes(&store, &key, b"done");
         }
 
-        /// A plan bounded by the demand watermark can run out of gaps while bytes
-        /// beyond it are still missing. That is a wait for demand, not a complete
-        /// resource: committing there would truncate it.
         #[kithara::test]
         fn a_plan_bounded_by_demand_does_not_commit_a_partial_resource() {
             let (store, key, inner, writer) = fresh_session(Some(512));
@@ -2579,9 +2535,6 @@ mod tests {
             ));
         }
 
-        /// A backfill fetch starts behind the cursor by construction - it fills what an
-        /// earlier seek skipped. The cursor being ahead of it is the normal case, not a
-        /// reason to cancel it, or the peer would kill every backfill it starts.
         #[kithara::test]
         fn a_backfill_fetch_survives_a_cursor_ahead_of_it() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2609,8 +2562,6 @@ mod tests {
             assert!(!backfill.is_cancelled());
         }
 
-        /// A chunked response without `Content-Length` interrupted after partial delivery resumes from the contiguous cached frontier.
-        /// It resumes when the origin advertises byte ranges, and restarts from zero otherwise.
         #[kithara::test]
         #[case::range_capable(true, 512, Some(RangeSpec::new(512, None)))]
         #[case::without_ranges(false, 0, None)]
@@ -2634,9 +2585,6 @@ mod tests {
             initial.take_on_response().expect("on_response callback")(&headers);
             let mut write = initial.take_writer().expect("writer callback");
             write(&[7_u8; 512]).expect("write partial chunked body");
-            // A superseded fetch settles as cancelled and leaves the prefix for
-            // the recovery asserted below. An errored drop of an unknown-length
-            // body is terminal instead and is asserted in the next test.
             initial.take_on_complete().expect("on_complete callback")(
                 512,
                 Some(&headers),
@@ -2653,9 +2601,6 @@ mod tests {
             assert_eq!(fetch_range(plan.start, plan.end_exclusive), expected_range);
         }
 
-        /// An errored drop of an unknown-length body is terminal.
-        /// The fetch spent its transport retries and cannot resume an unconfirmed extent.
-        /// The peer schedules nothing afterwards.
         #[kithara::test]
         fn an_errored_unknown_length_drop_fails_instead_of_rescheduling() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2684,9 +2629,6 @@ mod tests {
             assert!(matches!(peer.next_action(&inner, lease), PeerAction::Done));
         }
 
-        /// Before the first response gives the resource length, a past-end cursor matches an in-bounds one.
-        /// Anchoring a fetch there can ask for nonexistent bytes and replace the length-reporting request.
-        /// So the cursor stays out of it.
         #[kithara::test]
         #[case::range_origin(true, 512)]
         #[case::unproven_origin(false, 0)]
@@ -2715,8 +2657,6 @@ mod tests {
             assert_eq!(plan.start, expected_start);
         }
 
-        /// A cursor past a known extent has no bytes to request.
-        /// It steers nothing, and the peer keeps filling the existing resource.
         #[kithara::test]
         fn a_cursor_past_the_known_extent_does_not_steer() {
             let (_store, _key, inner, writer) = fresh_session(None);
@@ -2738,8 +2678,6 @@ mod tests {
             assert_eq!(plan.start, 512);
         }
 
-        /// The fetch that establishes the extent must survive a cursor that cannot steer.
-        /// Cancelling it would pass the replacement the same anchor, so the length would never arrive.
         #[kithara::test]
         fn a_fetch_of_unknown_extent_survives_a_seek() {
             let (_store, _key, inner, writer) = fresh_session(None);

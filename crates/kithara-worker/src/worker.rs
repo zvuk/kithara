@@ -48,7 +48,6 @@ impl Worker {
     /// Supplied compute pools remain owned by their caller.
     ///
     /// Called on one of the worker's own threads, it joins every other one.
-    ///
     /// # Panics
     /// Panics when blocking is forbidden in an async poll.
     pub fn shutdown(&self) {

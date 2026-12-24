@@ -69,7 +69,6 @@ impl WaveformAnalyzer {
     }
 
     /// Build the shared window pass without allocating display columns.
-    ///
     /// # Errors
     /// Invalid filter parameters or exhausted pooled scratch storage.
     pub fn power_only<S>(
@@ -87,7 +86,6 @@ impl WaveformAnalyzer {
 
     /// Accepts complete interleaved frames at absolute source position `at`.
     /// Mono fills both sides; multichannel input contributes its first two channels.
-    ///
     /// # Errors
     /// Nonfinite input, failed window filtering, or exhausted partial-window storage.
     pub fn push<S>(
@@ -136,7 +134,6 @@ impl WaveformAnalyzer {
 
     /// Accept PCM and emit each completed window's source range and stereo powers.
     /// The same filter operation also produces display columns when enabled.
-    ///
     /// # Errors
     /// Nonfinite input, failed filtering or exhausted partial-window storage.
     pub fn push_with_power<S, F>(
@@ -395,8 +392,6 @@ mod tests {
             )
         }
 
-        /// The resume record this pass would hand its successor, rebuilt from
-        /// the state itself so a test can bend one field at a time.
         fn resume(&self) -> WaveformResume {
             WaveformResume {
                 columns: self
@@ -421,8 +416,6 @@ mod tests {
         }
     }
 
-    /// A pass stopped mid-window: enough PCM to reduce some windows and leave
-    /// one partial behind, which is the only state worth resuming.
     fn interrupted_pass(pcm: &[f32]) -> Pass {
         let mut pass = Pass::new(flat!());
         let head = pcm.len() / 2;
@@ -551,8 +544,6 @@ mod tests {
         let start = held.index * stopped.analyzer.hop();
         let span = start..start + stopped.analyzer.size();
         let mut written = RangeSet::new();
-        // The window's last frame is inside the window: coverage that ends
-        // exactly where the window ends is a held window, not a corrupt one.
         written.insert(span.end.saturating_sub(1)..span.end);
         held.written = written;
 
@@ -709,7 +700,6 @@ mod tests {
 
     #[kithara::test]
     fn a_factor_counts_native_columns(waveform_tone: Vec<f32>) {
-        // A source span spanning several pre-rolled windows.
         let samples = 4096 + 1024 * 9;
         let pcm = &waveform_tone[..samples];
 
@@ -737,8 +727,6 @@ mod tests {
         let pcm = waveform_tone;
         let whole = Pass::new(flat!()).whole(&pcm, 1, 1);
 
-        // Split at 1500 frames: no boundary lands on a window edge, so every
-        // window is assembled from two blocks.
         let mut split = Pass::new(flat!());
         for (index, part) in pcm.chunks(1500).enumerate() {
             let at = u64::try_from(index * 1500).unwrap_or(0);
@@ -821,8 +809,6 @@ mod tests {
 
     #[kithara::test]
     fn partial_windows_are_capped(waveform_half: Vec<f32>) {
-        // Isolated single-frame blocks complete no window, so each one only
-        // opens the windows that contain it.
         let mut pass = Pass::new(flat!());
         for block in 0..300_u64 {
             pass.push(&waveform_half[..1], 1, block * 100_000);
@@ -947,8 +933,6 @@ mod tests {
         let mut pass = Pass::new(flat!());
         let hop = pass.analyzer.hop();
         let size = pass.analyzer.size();
-        // Start off the hop grid and end on it: both ends of the reached range
-        // have to be computed, and the window starting at `end` touches nothing.
         let at = size * windows_in + hop / 2;
         let end = (at + size * 2).div_ceil(hop) * hop;
         let span = end - at;

@@ -24,17 +24,11 @@ use crate::{
     settings::{HostSettingsChange, HostSettingsExec},
 };
 
-/// One command the session transport applies.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum HostPart {
-    /// A change of one Host setting.
     Settings(HostSettingsChange),
-    /// A manual parameter change on one session FX slot.
     Fx(FxSlotChange),
-    TempoProposal {
-        value: Tempo,
-        epoch: SessionEpoch,
-    },
+    TempoProposal { value: Tempo, epoch: SessionEpoch },
 }
 
 impl HostPart {
@@ -54,7 +48,6 @@ impl HostPart {
     }
 }
 
-/// What the session owner and the session transport say to each other.
 #[derive(Debug)]
 pub(crate) enum HostProtocol {}
 
@@ -90,9 +83,6 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
     type At = When<SessionFrame>;
     type Output = Result<Option<Seq>, PlayError>;
 
-    /// Without a render graph a change applies at once, since no clock runs
-    /// to place a frame on. With one, the Host accepts it and the transport
-    /// applies it on its frame.
     fn exec_live(
         &mut self,
         change: HostSettingsChange,
@@ -111,9 +101,6 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
         self.place(None, change, at)
     }
 
-    /// The owner restarts the output route at the new rate; the render graph
-    /// never sees it, so no frame can carry a rate change. A restart that
-    /// fails keeps the rate, and the next restart starts the output at it.
     fn exec_sample_rate(&mut self, value: NonZeroU32, at: Self::At, _cx: &mut ()) -> Self::Output {
         if at != When::Next {
             return Err(PlayError::Untimed);
@@ -129,8 +116,6 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
             .map_err(PlayError::from)
     }
 
-    /// The transport re-anchors the session beats on the frame the tempo
-    /// changes on.
     fn exec_tempo(&mut self, value: Tempo, at: Self::At, cx: &mut ()) -> Self::Output {
         self.exec_live(HostSettingsChange::Tempo(value), at, cx)
     }
@@ -368,8 +353,6 @@ pub(crate) fn settle_receipt<T, S>(
     answer(state, &accepted, outcome, settled.change, settled.when);
 }
 
-/// Places every moved change again as the same accepted change on the next
-/// legal frame, unless a newer change of its setting decides it.
 pub(crate) fn place_moved<T, S>(state: &mut SessionState<T, S>, moved: Vec<Moved>) {
     for Moved {
         accepted,
@@ -412,8 +395,6 @@ pub(crate) fn place_moved<T, S>(state: &mut SessionState<T, S>, moved: Vec<Moved
     }
 }
 
-/// Gives the caller of `accepted` its one answer and reports a change that
-/// was not applied.
 fn answer<T, S>(
     state: &mut SessionState<T, S>,
     accepted: &Accepted,

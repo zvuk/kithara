@@ -83,7 +83,6 @@ fn wait_set(cv: &Condvar, mut woken: MutexGuard<'_, bool>) {
 /// `signal_condvar` collect these and fire them AFTER releasing the engine
 /// `core` lock.
 pub(crate) enum Wake {
-    /// A blocked OS thread (`park_timeout`, `Condvar`): wake through the `Token`.
     Sync(Arc<Token>),
     /// An async grant is published under core with one retained credit. Its
     /// unique AsyncHandle settles the creating task or untracked engine owner.
@@ -118,8 +117,6 @@ impl Wake {
         }
     }
 
-    /// Creating task identity for grant accounting and the dump. None for a
-    /// sync waiter or when registration captured no task context.
     pub(crate) fn task(&self) -> Option<(u64, &'static Location<'static>)> {
         match self {
             Self::Task { task, .. } => *task,

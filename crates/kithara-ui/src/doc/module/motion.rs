@@ -112,7 +112,6 @@ pub enum Repeat {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum Easing {
-    /// Even travel: the phase is the curve.
     #[default]
     Linear,
     /// Leaves slowly and arrives at speed.
@@ -140,7 +139,6 @@ impl Easing {
     }
 }
 
-/// One axis of a cubic Bézier running `0.0` to `1.0`, at parameter `t`.
 fn curve(first: f32, second: f32, t: f32) -> f32 {
     let rest = 1.0 - t;
     3.0 * rest * rest * t * first + 3.0 * rest * t * t * second + t * t * t
@@ -182,10 +180,8 @@ fn parameter_at(phase: f32, x1: f32, x2: f32) -> f32 {
 pub struct Motion<B> {
     /// The endpoint answering with the seconds this motion has been running.
     pub clock: B,
-    /// The curve travelled, rather than the pace.
     #[serde(default)]
     pub easing: Easing,
-    /// What happens at the far end.
     #[serde(default)]
     pub repeat: Repeat,
     /// How long one pass along the track takes, in seconds.

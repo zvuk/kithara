@@ -15,7 +15,6 @@ use kithara_ui::{
     source::MemResolver,
 };
 
-/// Two rows a press picks between, each dressed by a flag of its own.
 fn documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -70,8 +69,6 @@ impl EndpointRegistry for Endpoints {
     }
 }
 
-/// An application that keeps which row stands picked, and answers each row's
-/// flag from it. Nothing else about the document moves.
 #[derive(Default)]
 struct Picked {
     second: bool,
@@ -111,7 +108,6 @@ impl App for Picked {
     }
 }
 
-/// The document mounted in this host, in a window tall enough for both rows.
 fn mounted<'a>(endpoints: &'a Endpoints, resolver: &'a MemResolver) -> Ui<'a, Picked> {
     Ui::new(
         Picked::default(),
@@ -126,7 +122,6 @@ fn mounted<'a>(endpoints: &'a Endpoints, resolver: &'a MemResolver) -> Ui<'a, Pi
     .unwrap_or_else(|error| panic!("the pick fixture must mount: {error}"))
 }
 
-/// The colour each row's label is written in, first row then second.
 fn inks(ui: &Ui<'_, Picked>) -> (Rgba, Rgba) {
     let ink = |path: &str| {
         ui.ink_of(path)
@@ -135,7 +130,6 @@ fn inks(ui: &Ui<'_, Picked>) -> (Rgba, Rgba) {
     (ink("demo/one-label"), ink("demo/two-label"))
 }
 
-/// Presses the second row, through the pointer route a person uses.
 fn pick_second(ui: &mut Ui<'_, Picked>) {
     let row = ui
         .rect_of("demo/two-label")
@@ -155,8 +149,6 @@ fn pick_second(ui: &mut Ui<'_, Picked>) {
     }
 }
 
-/// The fixture is worth running: the two faces differ, so a row that never
-/// followed its flag would be visible.
 #[kithara::test]
 fn the_document_dresses_a_picked_row_apart_from_the_rest() {
     let (endpoints, resolver) = (Endpoints::default(), documents());
@@ -170,7 +162,6 @@ fn the_document_dresses_a_picked_row_apart_from_the_rest() {
     );
 }
 
-/// The row a press picks is dressed as the picked one.
 #[kithara::test]
 fn the_row_a_press_picks_takes_the_picked_face() {
     let (endpoints, resolver) = (Endpoints::default(), documents());
@@ -186,7 +177,6 @@ fn the_row_a_press_picks_takes_the_picked_face() {
     );
 }
 
-/// And the row it leaves goes back to the face of a row that stands unpicked.
 #[kithara::test]
 fn the_row_a_press_leaves_takes_the_unpicked_face() {
     let (endpoints, resolver) = (Endpoints::default(), documents());

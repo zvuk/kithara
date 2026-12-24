@@ -10,10 +10,10 @@ use crate::types::{
     FfiTrackFailureKind,
 };
 
-pub(super) struct ItemDecode;
+pub(crate) struct ItemDecode;
 
 impl ItemDecode {
-    pub(super) fn decode_audio_codec_kind(value: Option<String>) -> FfiAudioCodecKind {
+    pub(crate) fn decode_audio_codec_kind(value: Option<String>) -> FfiAudioCodecKind {
         match value.as_deref() {
             Some("AacLc") => FfiAudioCodecKind::AacLc,
             Some("AacHe") => FfiAudioCodecKind::AacHe,
@@ -30,7 +30,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_cancel_reason(value: Option<String>) -> Option<FfiCancelReason> {
+    pub(crate) fn decode_cancel_reason(value: Option<String>) -> Option<FfiCancelReason> {
         match value.as_deref() {
             Some("EpochCancel") => Some(FfiCancelReason::EpochCancel),
             Some("PeerCancel") => Some(FfiCancelReason::PeerCancel),
@@ -40,7 +40,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_container_kind(value: Option<String>) -> FfiContainerKind {
+    pub(crate) fn decode_container_kind(value: Option<String>) -> FfiContainerKind {
         match value.as_deref() {
             Some("Mp4") => FfiContainerKind::Mp4,
             Some("Fmp4") => FfiContainerKind::Fmp4,
@@ -58,7 +58,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_decode_error_class(value: Option<String>) -> FfiDecodeErrorClass {
+    pub(crate) fn decode_decode_error_class(value: Option<String>) -> FfiDecodeErrorClass {
         match value.as_deref() {
             Some("Interrupted") => FfiDecodeErrorClass::Interrupted,
             Some("VariantChange") => FfiDecodeErrorClass::VariantChange,
@@ -67,7 +67,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_decode_error_kind(data: &JsValue) -> Option<FfiDecodeErrorKind> {
+    pub(crate) fn decode_decode_error_kind(data: &JsValue) -> Option<FfiDecodeErrorKind> {
         let value = get_str(data, "decode_kind");
         Some(match value.as_deref() {
             Some("Io") => FfiDecodeErrorKind::Io,
@@ -91,7 +91,7 @@ impl ItemDecode {
         })
     }
 
-    pub(super) fn decode_decoder_backend(value: Option<String>) -> FfiDecoderBackend {
+    pub(crate) fn decode_decoder_backend(value: Option<String>) -> FfiDecoderBackend {
         match value.as_deref() {
             Some("Symphonia") => FfiDecoderBackend::Symphonia,
             Some("Apple") => FfiDecoderBackend::Apple,
@@ -100,7 +100,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_decoder_change_cause(value: Option<String>) -> FfiDecoderChangeCause {
+    pub(crate) fn decode_decoder_change_cause(value: Option<String>) -> FfiDecoderChangeCause {
         match value.as_deref() {
             Some("Initial") => FfiDecoderChangeCause::Initial,
             Some("VariantSwitch") => FfiDecoderChangeCause::VariantSwitch,
@@ -110,7 +110,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_frame_domain(value: Option<String>) -> FfiFrameDomain {
+    pub(crate) fn decode_frame_domain(value: Option<String>) -> FfiFrameDomain {
         match value.as_deref() {
             Some("Source") => FfiFrameDomain::Source,
             Some("Output") => FfiFrameDomain::Output,
@@ -118,7 +118,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_item_status(code: f64) -> FfiItemStatus {
+    pub(crate) fn decode_item_status(code: f64) -> FfiItemStatus {
         match discriminant(code) {
             1 => FfiItemStatus::ReadyToPlay,
             2 => FfiItemStatus::Failed,
@@ -126,7 +126,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_key_failure_stage(value: Option<String>) -> FfiKeyFailureStage {
+    pub(crate) fn decode_key_failure_stage(value: Option<String>) -> FfiKeyFailureStage {
         match value.as_deref() {
             Some("Network") => FfiKeyFailureStage::Network,
             Some("BodyCollect") => FfiKeyFailureStage::BodyCollect,
@@ -136,7 +136,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_key_source(value: Option<String>) -> FfiKeySource {
+    pub(crate) fn decode_key_source(value: Option<String>) -> FfiKeySource {
         match value.as_deref() {
             Some("Network") => FfiKeySource::Network,
             Some("DiskCache") => FfiKeySource::DiskCache,
@@ -145,7 +145,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_playback_resampler_kind(
+    pub(crate) fn decode_playback_resampler_kind(
         value: Option<String>,
     ) -> FfiPlaybackResamplerKind {
         match value.as_deref() {
@@ -156,7 +156,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_resampler_kind(value: Option<String>) -> FfiResamplerKind {
+    pub(crate) fn decode_resampler_kind(value: Option<String>) -> FfiResamplerKind {
         match value.as_deref() {
             Some("Rubato") => FfiResamplerKind::Rubato,
             Some("Apple") => FfiResamplerKind::Apple,
@@ -166,7 +166,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_total_bytes_source(value: Option<String>) -> FfiTotalBytesSource {
+    pub(crate) fn decode_total_bytes_source(value: Option<String>) -> FfiTotalBytesSource {
         match value.as_deref() {
             Some("CommittedLen") => FfiTotalBytesSource::CommittedLen,
             Some("ContentLength") => FfiTotalBytesSource::ContentLength,
@@ -174,7 +174,7 @@ impl ItemDecode {
         }
     }
 
-    pub(super) fn decode_track_failure_kind(data: &JsValue) -> Option<FfiTrackFailureKind> {
+    pub(crate) fn decode_track_failure_kind(data: &JsValue) -> Option<FfiTrackFailureKind> {
         let value = get_str(data, "reason");
         Some(match value.as_deref() {
             Some("Decode") => FfiTrackFailureKind::Decode {
@@ -191,15 +191,15 @@ impl ItemDecode {
         })
     }
 
-    pub(super) fn narrow_u16(value: f64) -> u16 {
+    pub(crate) fn narrow_u16(value: f64) -> u16 {
         num_traits::cast(value).unwrap_or(0)
     }
 
-    pub(super) fn narrow_u32(value: f64) -> u32 {
+    pub(crate) fn narrow_u32(value: f64) -> u32 {
         num_traits::cast(value).unwrap_or(0)
     }
 
-    pub(super) fn narrow_u64(value: f64) -> u64 {
+    pub(crate) fn narrow_u64(value: f64) -> u64 {
         num_traits::cast(value.max(0.0)).unwrap_or(0)
     }
 }

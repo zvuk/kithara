@@ -32,8 +32,6 @@ fn table_resolver(module: &str) -> MemResolver {
     resolver
 }
 
-/// Same shape, but the layout hands the module a column list, so the module
-/// body reads `columns: "$columns"`.
 fn parameterised_table_resolver(columns: &str) -> MemResolver {
     let mut resolver = MemResolver::default();
     let columns = columns.replace('"', "\\\"");
@@ -2510,8 +2508,6 @@ fn a_layout_box_may_not_be_smaller_than_the_node_standing_in_it() {
     }
 }
 
-/// A window split into three stacked modules: a window corner belongs to the
-/// module at one end of the split, and to nothing standing between the ends.
 fn stacked_resolver() -> MemResolver {
     let mut resolver = block_resolver(
         r#"(schema: "kithara.module", version: 1, id: "mixer",
@@ -2529,8 +2525,6 @@ fn stacked_resolver() -> MemResolver {
     resolver
 }
 
-/// The window corners the module in cell `index` of the stacked layout stands
-/// at.
 fn stacked_round(index: usize) -> FrameCorners {
     let ui = compile_blocks(&stacked_resolver(), "stacked.klayout.ron")
         .expect("the stacked fixture compiles");
@@ -2543,8 +2537,6 @@ fn stacked_round(index: usize) -> FrameCorners {
     *round
 }
 
-/// A module of a stacked split takes the window corners at its end of the
-/// stack, and a module between the ends stands at none.
 #[kithara::test]
 #[case::top(0, FrameCorners::ALL.top())]
 #[case::middle(1, FrameCorners::EMPTY)]
@@ -2571,8 +2563,6 @@ fn a_layout_of_one_module_gives_it_every_window_corner() {
     assert_eq!(*round, FrameCorners::ALL);
 }
 
-/// The pools live on the configuration, so the document a host compiles draws
-/// from the family the host handed it rather than from one of its own.
 #[kithara::test]
 fn a_document_draws_from_the_pools_its_configuration_carries() {
     let config = UiConfig::default();
@@ -2592,9 +2582,6 @@ fn a_document_draws_from_the_pools_its_configuration_carries() {
     assert_eq!(ui.draw_pool_stats(), config.draw_buffers.stats());
 }
 
-/// A host compiles a second screen, and compiles the first one again whenever
-/// it is redressed. Every one of those joins the family already in use instead
-/// of starting an empty one.
 #[kithara::test]
 fn a_document_compiled_after_the_first_joins_the_same_family() {
     let config = UiConfig::default();
@@ -2618,8 +2605,6 @@ fn a_document_compiled_after_the_first_joins_the_same_family() {
     assert_eq!(second.draw_pool_stats(), config.draw_buffers.stats());
 }
 
-/// A stage whose children the caller writes, so a test says only what it is
-/// about: what the placements of one scene declare.
 fn stage_resolver(children: &str) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -2660,8 +2645,6 @@ fn compile_stage(children: &str) -> Result<CompiledUi, UiDocError> {
     )
 }
 
-/// The point of a carried placement is the application's, so one that publishes
-/// a drag has to read the point back or it stands still while the model moves.
 #[kithara::test]
 fn a_placement_that_writes_without_reading_is_rejected() {
     let error = compile_stage(
@@ -2677,8 +2660,6 @@ fn a_placement_that_writes_without_reading_is_rejected() {
     );
 }
 
-/// A magnet pulls where a drag ends, so a placement no pointer carries never
-/// has an occasion to snap.
 #[kithara::test]
 fn a_magnet_on_a_placement_nobody_carries_is_rejected() {
     let error = compile_stage(
@@ -2695,8 +2676,6 @@ fn a_magnet_on_a_placement_nobody_carries_is_rejected() {
     );
 }
 
-/// A magnet names placements of its own stage; anything else names nothing that
-/// stands anywhere.
 #[kithara::test]
 fn a_magnet_naming_no_placement_of_the_stage_is_rejected() {
     let error = compile_stage(
@@ -2715,8 +2694,6 @@ fn a_magnet_naming_no_placement_of_the_stage_is_rejected() {
     );
 }
 
-/// A reach no distance is under is a magnet that never pulls, whichever way the
-/// document wrote it.
 #[kithara::test]
 fn a_magnet_reach_no_distance_is_under_is_rejected() {
     for within in ["0.0", "-1.0"] {
@@ -2737,8 +2714,6 @@ fn a_magnet_reach_no_distance_is_under_is_rejected() {
     }
 }
 
-/// A placement is a point inside a scene, so it means nothing under a container
-/// that puts its children where it likes.
 #[kithara::test]
 fn a_placement_outside_a_stage_is_rejected() {
     let mut resolver = MemResolver::default();
@@ -2763,8 +2738,6 @@ fn a_placement_outside_a_stage_is_rejected() {
     );
 }
 
-/// A `Tabs` and the presses that turn it, with the layout's own text under the
-/// caller's control so one fixture serves every way of getting it wrong.
 fn tabbed(tabs: &str) -> MemResolver {
     let mut resolver = builtin::resolver();
     resolver.insert(
@@ -2816,8 +2789,6 @@ fn tabbed_error(tabs: &str) -> UiDocError {
     .expect_err("the invalid tabs fixture is rejected")
 }
 
-/// A nav in one module turns a `Tabs` in another, which the two can only do
-/// through the screen's own state: neither instance holds the other.
 #[kithara::test]
 fn a_tabs_compiles_the_page_it_stands_at() {
     let ui = compile(
@@ -2852,9 +2823,6 @@ fn a_tabs_compiles_the_page_it_stands_at() {
     );
 }
 
-/// The page a `Tabs` calls initial is the page it shows before anything is
-/// pressed, so a name that is not one of its pages is a screen that could never
-/// be drawn.
 #[kithara::test]
 fn a_tabs_refuses_an_initial_page_it_does_not_offer() {
     let error = tabbed_error(
@@ -2872,9 +2840,6 @@ fn a_tabs_refuses_an_initial_page_it_does_not_offer() {
     );
 }
 
-/// A press naming a page no `Tabs` offers leaves the state standing where no
-/// document can show it. The name is refused where it is written rather than
-/// answered with some other page.
 #[kithara::test]
 fn a_press_refuses_a_page_no_tabs_offers() {
     let error = tabbed_error(
@@ -2889,8 +2854,6 @@ fn a_press_refuses_a_page_no_tabs_offers() {
     );
 }
 
-/// A press naming a state no `Tabs` follows turns nothing at all, which is a
-/// misspelt name rather than a screen.
 #[kithara::test]
 fn a_press_refuses_a_state_no_tabs_follows() {
     let error = tabbed_error(
@@ -2908,9 +2871,6 @@ fn a_press_refuses_a_state_no_tabs_follows() {
     );
 }
 
-/// A nav item lights the page standing: the read side of a `Page` binding
-/// answers whether the page it names is the one the screen shows, so the light
-/// under a tab costs the application no endpoint either.
 #[kithara::test]
 fn a_page_binding_reads_whether_its_page_stands() {
     let ui = compile(
@@ -2954,8 +2914,6 @@ fn a_page_binding_reads_whether_its_page_stands() {
     );
 }
 
-/// An application that answers nothing at all, so a tab lit below is lit by the
-/// screen's own state rather than something the test quietly supplied.
 struct Silent;
 
 impl Reads for Silent {
@@ -2964,10 +2922,6 @@ impl Reads for Silent {
     }
 }
 
-/// A page is a layout of its own rather than one module: a page that is a split
-/// of several modules stands exactly where a page that is one module stands.
-/// A screen is rarely one module, so a `Tabs` that could only offer one would
-/// send every richer page back to code that swaps whole documents.
 #[kithara::test]
 fn a_page_may_be_a_split_of_modules() {
     let ui = compile(
@@ -3003,9 +2957,6 @@ fn a_page_may_be_a_split_of_modules() {
     );
 }
 
-/// Two pages never stand at once, so both may name the same instance. Refusing
-/// that would make a document rename what a page calls its body for no reason
-/// a reader could see.
 #[kithara::test]
 fn two_pages_may_name_the_same_instance() {
     compile(

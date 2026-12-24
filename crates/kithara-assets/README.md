@@ -57,20 +57,6 @@ let resource = store.acquire_resource(&key, None).expect("acquire");
 assert!(matches!(resource, AcquisitionResult::Pending(_)));
 ```
 
-## Key Types
-
-- `AssetStore<S>` - the unified shared handle over `Disk` or `Memory` storage.
-- `AssetStore::builder(pools)` - requires the application-owned `PoolRegion<S>` and configures the store and its immutable layout registry.
-- `AssetLayout` / `AssetLayoutRegistry` - own cache-root and resource-path policy, with optional overrides selected by protocol marker type.
-- `AssetSource` / `AssetResource` - semantic input to the selected layout.
-- `AssetScope` / `ResourceKey` - validated output used by cache operations.
-- `AssetStore::attach_pending_resource(&key, read_pos, look_ahead)` - joins or creates the canonical pending-resource acquisition used by protocol crates.
-- `ResourceAcquisition` - the Pending/Ready `AcquisitionResult<AssetWriter, AssetReader>` surfaced by the facade.
-
-### Public contract
-
-The public storage contract is `AssetStore<S>` plus the source/resource/layout/key types used to mint validated keys. Decorator and backend implementation types are not configuration alternatives. Define the closed pool schema at the application boundary, build its `PoolRegion<S>` once, and construct `AssetStore::builder(pools)`. Pass cheap clones of the store and region to consumers that share the hard budget.
-
 ## Features
 
 - `client-reqwest` / `client-wreq` and `tls-rustls` / `tls-native` - forward network backend selection to storage/test-utils dependencies.

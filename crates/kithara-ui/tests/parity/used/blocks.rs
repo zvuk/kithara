@@ -20,20 +20,13 @@ use num_traits::cast::AsPrimitive;
 
 use crate::shared::{Endpoints, collect_rows, renderer};
 
-/// The shape of the documents below, and the window both hosts are given.
 mod consts {
-    /// The room the window leaves, wide and tall enough for every block.
     pub(super) const CASE: (u32, u32) = (300, 240);
-    /// Every leaf in layout order: a flow row, the hidden block in that flow,
-    /// the following row, and the hidden split cell beside them.
     pub(super) const FLOW_LEAVES: [&str; 4] =
         ["flow/head", "flow/body", "flow/tail", "aside/aside"];
-    /// The same three leaves of the slot document, the middle one held by a
-    /// slot rather than by the column itself.
     pub(super) const SLOT_LEAVES: [&str; 3] = ["well/head", "well/body", "well/tail"];
 }
 
-/// One document, and the leaves it lays out in the order it holds them.
 #[derive(Clone, Copy)]
 struct Case {
     leaves: &'static [&'static str],
@@ -41,12 +34,10 @@ struct Case {
 }
 
 impl Case {
-    /// A block held by the flow that draws it, and one held by a split.
     const FLOW: Self = Self {
         document: "blocks.klayout.ron",
         leaves: &consts::FLOW_LEAVES,
     };
-    /// A block held by a slot, which is a flow the facade used to speak for.
     const SLOT: Self = Self {
         document: "slot.klayout.ron",
         leaves: &consts::SLOT_LEAVES,
@@ -132,14 +123,12 @@ fn documents() -> MemResolver {
     resolver
 }
 
-/// Hides the `fixture.hidden` blocks until a press, then the `fixture.menu` one.
 struct Blocks {
     document: &'static str,
     shown: bool,
 }
 
 impl Blocks {
-    /// The application as a window first shows it: every block hidden.
     const fn hidden(case: Case) -> Self {
         Self {
             document: case.document,
@@ -273,11 +262,6 @@ fn layout_neutral(ui: &kithara_ui::compile::CompiledUi, reads: &Blocks) -> Vec<R
     rows
 }
 
-/// The boxes the retained host laid the document's leaves into once a press
-/// has shown the blocks.
-///
-/// Pressing the named row shows the blocks. These boxes match what a user sees
-/// after interaction, not a test-declared state.
 fn retained(case: Case) -> Vec<Rect> {
     let endpoints = Endpoints::default();
     let resolver = documents();
@@ -295,11 +279,6 @@ fn retained(case: Case) -> Vec<Rect> {
     visible_leaves(&ui, case.leaves)
 }
 
-/// The boxes the immediate host laid the same leaves into, reading the flag the
-/// press on the other host set.
-///
-/// This host has no pointer here. It builds the whole tree from that reading,
-/// making any unmounted block invisible.
 fn neutral(case: Case) -> Vec<Rect> {
     let ui = compile_blocks(case.document);
     layout_neutral(
@@ -311,11 +290,6 @@ fn neutral(case: Case) -> Vec<Rect> {
     )
 }
 
-/// A block shown by a press stands in the same box on both hosts.
-///
-/// The immediate host builds the block when it becomes visible. The retained
-/// host must mount it while hidden and show it in place, because missing
-/// blocks cannot return.
 #[kithara::test(timeout(Long))]
 fn both_hosts_lay_a_shown_block_out_the_same_way() {
     assert_eq!(

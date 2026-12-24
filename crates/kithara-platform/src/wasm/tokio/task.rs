@@ -15,8 +15,6 @@ pub use super::backend::task::*;
 use super::{backend::task as tww_task, runtime::Handle};
 use crate::maybe_send::MaybeSend;
 
-/// Forward a `tokio_with_wasm` `JoinHandle` into our own oneshot-backed
-/// channel, collapsing an abort and a tww join error into our `JoinError`.
 fn forward_tww_handle<H, T>(tx: oneshot::Sender<Result<T, JoinError>>, handle: H)
 where
     H: Future<Output = Result<Result<T, Aborted>, tww_task::JoinError>> + 'static,

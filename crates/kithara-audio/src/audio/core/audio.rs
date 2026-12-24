@@ -71,37 +71,31 @@ impl<S> Audio<S> {
         }
     }
 
-    /// Adaptive bitrate control for this open source.
     #[must_use]
     pub fn abr_handle(&self) -> Option<kithara_abr::AbrHandle> {
         self.abr.clone()
     }
 
-    /// Read-only loader-priority snapshot.
     #[must_use]
     pub fn activity(&self) -> Activity {
         self.activity.clone()
     }
 
-    /// Selected adaptive variant.
     #[must_use]
     pub fn current_variant(&self) -> Option<kithara_abr::VariantInfo> {
         self.abr.as_ref()?.current_variant()
     }
 
-    /// Whether initial input preparation was requested.
     #[must_use]
     pub const fn is_preloaded(&self) -> bool {
         self.preloaded
     }
 
-    /// Track metadata captured at open.
     #[must_use]
     pub const fn metadata(&self) -> &TrackMetadata {
         &self.metadata
     }
 
-    /// Current decoded output format.
     #[must_use]
     pub fn spec(&self) -> AudioSpec {
         self.cursor.spec()
@@ -125,13 +119,10 @@ impl<S> Audio<S> {
             pub fn visible_origin(&self) -> Option<Duration>;
         }
         to self.playhead {
-            /// Current committed source position.
             #[must_use]
             pub fn position(&self) -> Duration;
-            /// Total content duration, when known.
             #[must_use]
             pub fn duration(&self) -> Option<Duration>;
-            /// Read-only source playback and cache metadata.
             #[must_use]
             #[call(clone)]
             pub fn playhead_read(&self) -> Arc<dyn PlayheadRead>;
@@ -264,8 +255,6 @@ impl<S> Audio<S> {
         Ok(())
     }
 
-    /// The end of the track is the throttle's trailing edge: observers always
-    /// see the final committed position.
     fn publish_final_progress(&mut self) {
         let position_ms = self.position_ms();
         if self.last_progress_emit != Some(position_ms) {
@@ -841,8 +830,6 @@ mod tests {
         audio.finish_deferred();
         let duration = audio.duration().expect("WAV duration");
         let chunk = first.meta.end_timestamp - first.meta.timestamp;
-        // WHY: one and a half chunks before the end puts the last two
-        // commits inside one throttle window.
         let target = duration - chunk * 3 / 2;
         assert!(matches!(
             AudioSource::seek(&mut audio, target),

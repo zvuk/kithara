@@ -36,7 +36,6 @@ impl Secrets {
     }
 
     /// Removes the value under `key`; a missing value is already removed.
-    ///
     /// # Errors
     /// Returns [`SecretError`] when the store refuses the removal.
     pub fn delete(&self, key: &str) -> Result<(), SecretError> {
@@ -52,7 +51,6 @@ impl Secrets {
     }
 
     /// The value stored under `key`, if any.
-    ///
     /// # Errors
     /// Returns [`SecretError`] when the store cannot be read.
     pub fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
@@ -72,7 +70,6 @@ impl Secrets {
     }
 
     /// Stores `value` under `key`, replacing a previous value.
-    ///
     /// # Errors
     /// Returns [`SecretError`] when the store refuses the write.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
@@ -80,7 +77,6 @@ impl Secrets {
     }
 }
 
-/// The host's own credential store, opened once per build.
 mod platform {
     use std::path::Path;
 
@@ -162,8 +158,6 @@ mod tests {
 
     use super::*;
 
-    /// A store that failed to open, or a host without one, fails every call
-    /// with that error.
     #[kithara::test]
     fn a_missing_store_fails_every_call_with_its_error() {
         let refused = Secrets::new(Err::<Arc<Store>, _>(Error::NoStorageAccess(Box::new(

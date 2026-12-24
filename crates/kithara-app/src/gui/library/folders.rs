@@ -6,7 +6,6 @@ use tracing::debug;
 
 use super::explorer::Found;
 
-/// The folders added to Music Folders, in the order added.
 #[derive(Default, fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub(super) struct MusicFolders {
@@ -22,7 +21,6 @@ impl MusicFolders {
     }
 }
 
-/// Asks for a folder to add; Explorer takes the answer on a later tick.
 #[derive(Clone)]
 pub(in crate::gui) struct FolderPicker {
     found: UnboundedSender<Found>,

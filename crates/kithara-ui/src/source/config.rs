@@ -82,11 +82,6 @@ mod document_tests {
     #[cfg(any(feature = "render", feature = "vello"))]
     use crate::draw::DrawBuffers;
 
-    /// `deny_unknown_fields` arrives through `#[patch(attribute(...))]`,
-    /// which emits its token stream verbatim -- only a bogus key proves the
-    /// attribute survived generation. `limits`, `max_arena_bytes` and
-    /// `screen_cache` are `UiConfigPatch`'s only declared fields, and
-    /// `palette` is neither a substring of any of them nor contains one.
     #[kithara::test(native)]
     fn an_unknown_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<UiConfigPatch>("palette: dark\n")
@@ -95,9 +90,6 @@ mod document_tests {
         assert!(error.to_string().contains("palette"), "{error}");
     }
 
-    /// `custom_kinds` exists on `UiConfig` but must stay unreachable from
-    /// documents. Registering a kind requires code, not config. Document
-    /// values would fail builds without that registration.
     #[kithara::test(native)]
     fn the_code_owned_custom_kinds_field_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<UiConfigPatch>("custom_kinds: [gallery]\n")
@@ -106,10 +98,6 @@ mod document_tests {
         assert!(error.to_string().contains("custom_kinds"), "{error}");
     }
 
-    /// `draw_buffers` exists on `UiConfig` but must stay unreachable from
-    /// documents. It is built from [`DrawPoolLimits`], set by its own
-    /// top-level section (`Config::ui` in `kithara-app`). Document values
-    /// would be overwritten before compiling.
     #[cfg(any(feature = "render", feature = "vello"))]
     #[kithara::test(native)]
     fn the_built_draw_buffers_field_is_not_a_document_key() {
@@ -123,9 +111,6 @@ mod document_tests {
     fn the_arena_byte_cap_lands_without_moving_the_screen_cache() {
         let patch: UiConfigPatch =
             serde_yaml_ng::from_str("max_arena_bytes: 131072\n").expect("the document types");
-        // Seeded off a value the default does not produce, so a whole-struct
-        // `apply` that rebuilt every unnamed field from `Default` cannot pass
-        // this assertion by coincidence.
         let mut config = UiConfig {
             screen_cache: 3,
             ..UiConfig::default()
@@ -156,9 +141,6 @@ mod document_tests {
         );
     }
 
-    /// `LimitsPatch` rejects unknown keys independent of `UiConfigPatch`.
-    /// Its only fields are `max_bytes`, `max_depth`, and `max_nodes`.
-    /// `ceiling` shares no substring with them.
     #[kithara::test(native)]
     fn an_unknown_limits_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<LimitsPatch>("ceiling: 4\n")
@@ -167,11 +149,6 @@ mod document_tests {
         assert!(error.to_string().contains("ceiling"), "{error}");
     }
 
-    /// `DrawPoolLimitsPatch` rejects unknown keys on its own. Its fields
-    /// are `max_bytes`, `max_buffers`, `command_capacity`,
-    /// `path_capacity`, and `text_capacity`. `cushion` shares no substring
-    /// with them. `max_bytes` also exists on `Limits` (256 `KiB`, not 64
-    /// `MiB`), so it would not distinguish structs.
     #[kithara::test(native)]
     fn an_unknown_draw_pool_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<DrawPoolLimitsPatch>("cushion: 4\n")
@@ -180,19 +157,12 @@ mod document_tests {
         assert!(error.to_string().contains("cushion"), "{error}");
     }
 
-    /// The path this task exists for: a `DrawPoolLimits` a document names
-    /// reaches the `DrawBuffers` a `UiConfig` is built with. `max_buffers`
-    /// names `DrawPoolLimits`, not `Limits.max_bytes` (256 `KiB` default) --
-    /// this struct's own `max_bytes` default is 64 `MiB`.
     #[cfg(any(feature = "render", feature = "vello"))]
     #[kithara::test(native)]
     fn a_draw_pool_limits_document_reaches_the_draw_buffers_a_ui_config_is_built_with() {
         let patch: DrawPoolLimitsPatch =
             serde_yaml_ng::from_str("max_buffers: 4\n").expect("the document types");
         let mut limits = DrawPoolLimits::default();
-        // Seeded off a value the default does not produce, so an `apply`
-        // that rebuilt every unnamed field from `Default` cannot pass this
-        // assertion by coincidence.
         limits.command_capacity = 7;
 
         limits.apply(patch);

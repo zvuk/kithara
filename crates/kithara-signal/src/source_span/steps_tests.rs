@@ -330,17 +330,9 @@ fn oracle_parity_smoke(#[case] span: SourceSpan) {
 }
 
 enum BoundaryExpectation {
-    /// B1: prepared step ratio or common denominator overflows `u128` in
-    /// `SourceSteps::new`, returning `None` upfront while the oracle constructs.
     ApproachNewNone,
-    /// B2/B3: prepared stepping avoids a spurious intermediate `u128` overflow
-    /// in `Ratio`, yielding exact `Some` while the oracle returns `None`.
     ApproachStepSomeOverOracleNone { expected: (u64, u64, u64) },
-    /// B4: `delta_q * S_n` overflows `u128` without per-frame GCD pre-cancel,
-    /// returning `None` while the oracle returns `Some`.
     ApproachStepNoneOverOracleSome,
-    /// B5: `RationalSteps` with `denominator > (u128::MAX / 2) + 1` where
-    /// `rest + step_rest >= 2^128` carries cleanly without panic or wrap.
     RationalExactCarry { steps: usize },
 }
 
@@ -1392,7 +1384,6 @@ fn rational_headroom_shrinking_property() {
             let mut high = 0u128;
             let mut low = origin;
             for _ in 0..16 {
-                // Two limbs retain the full position; 2^128 == 1 modulo u128::MAX.
                 let (reduced, carry) = low.overflowing_add(high);
                 let (whole, rest) = if carry {
                     (high + 1, reduced + 1)

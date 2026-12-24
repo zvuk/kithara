@@ -380,8 +380,6 @@ mod tests {
         path
     }
 
-    /// Answers exactly the references the baked document names, so success-path
-    /// tests do not depend on the ambient process environment.
     fn env(name: &str) -> Option<String> {
         match name {
             "KITHARA_DRM_PROD_KEY"
@@ -502,11 +500,6 @@ mod tests {
         );
     }
 
-    /// `network` moved `compression` to `net`: the overlay's value must reach
-    /// the options the application builds, not the crate's own
-    /// `NetOptions::compression` default (`Compression::all()`). `ZSTD` alone
-    /// cannot come from that default. A regression that falls back to default
-    /// fails here instead of matching by chance.
     #[kithara::test(native)]
     fn the_net_section_compression_reaches_the_options_the_app_builds() {
         let dir = tempdir();
@@ -528,12 +521,6 @@ mod tests {
         );
     }
 
-    /// The worker's two keys survive the load pipeline and stay distinct:
-    /// `max_compute_tasks` and `pool` reach the application in one patch.
-    /// `WorkerConfig`'s fields are `pub(crate)`, so the app sees only the
-    /// accessor output. `kithara-worker` checks patch writes and pool
-    /// conversion in `a_patch_writes_only_the_field_it_names` and
-    /// `a_pool_section_carries_the_documents_thread_count_and_name`.
     #[kithara::test(native)]
     fn the_worker_keys_survive_the_load_pipeline() {
         let dir = tempdir();
@@ -553,9 +540,6 @@ mod tests {
         );
     }
 
-    /// A document's `queue` key reaches the accessor unchanged, and a knob it
-    /// never names stays absent so the crate default that built `QueueConfig`
-    /// stands.
     #[kithara::test(native)]
     fn the_queue_section_survives_the_load_pipeline() {
         let dir = tempdir();
@@ -578,11 +562,6 @@ mod tests {
         );
     }
 
-    /// The downloader's own keys and the ABR controller nested under them both
-    /// survive the load pipeline. `DownloaderConfig`'s fields are `pub(crate)`,
-    /// so the app sees only the accessor output. `kithara-stream` checks writes
-    /// and nested settings in `a_patch_writes_only_the_concurrency_it_names`
-    /// and `a_nested_abr_patch_reaches_the_downloader`.
     #[kithara::test(native)]
     fn the_downloader_section_carries_its_nested_abr_settings() {
         let dir = tempdir();
@@ -607,8 +586,6 @@ mod tests {
         );
     }
 
-    /// A document's `flush` key reaches the policy the asset store's hub is
-    /// built with, and a knob it never names keeps the crate default.
     #[kithara::test(native)]
     fn the_flush_section_reaches_the_policy_the_app_builds() {
         let dir = tempdir();
@@ -627,9 +604,6 @@ mod tests {
         );
     }
 
-    /// The three sections a track is opened with each carry their own patch,
-    /// and the baked `hls.size_probe_method` an overlay never names survives
-    /// alongside them.
     #[kithara::test(native)]
     fn the_audio_hls_and_file_sections_each_reach_their_own_patch() {
         let dir = tempdir();
@@ -650,9 +624,6 @@ mod tests {
         );
     }
 
-    /// Both sections must compose one built `UiConfig`. This default-based fixture
-    /// pins composition; only a separately seeded owner test can distinguish a
-    /// whole-struct reset from retention of a pre-existing unnamed value.
     #[cfg(feature = "gui")]
     #[kithara::test(native)]
     fn the_ui_and_draw_pool_sections_compose_one_ui_config() {
@@ -680,9 +651,6 @@ mod tests {
         );
     }
 
-    /// The document's `beat:` section reaches the analyzer configuration the
-    /// application hands the analysis service. `22_050` is the crate's own
-    /// detector rate, so the overlay names one it cannot produce by accident.
     #[kithara::test(native)]
     fn the_beat_section_reaches_the_analyzer_configuration() {
         let dir = tempdir();
@@ -700,8 +668,6 @@ mod tests {
         );
     }
 
-    /// A tempo band the periodicity comb never scores stops launch under its
-    /// own key. It is not clamped into a searchable band.
     #[cfg(feature = "beat-dsp")]
     #[kithara::test(native)]
     fn a_beat_section_the_detector_refuses_names_the_key_that_carried_it() {
@@ -793,11 +759,6 @@ mod tests {
         assert_eq!(config.assets_store().backend, Some(StorageBackend::Memory));
     }
 
-    /// The Host owns output rate, and `Deck::build` reads it back from Host
-    /// settings. So `PlayerConfig::sample_rate` uses `#[patch(skip)]`, and the
-    /// document names it once under `app`. `HostConfig` is an enum with no
-    /// patch, so `main` forwards the key from `AppConfig`. Seeded off 44100 so
-    /// a missing key cannot pass.
     #[kithara::test(native)]
     fn a_document_names_the_output_rate_on_the_app_section() {
         let dir = tempdir();
@@ -871,7 +832,6 @@ mod tests {
         shutdown.cancel();
     }
 
-    /// A registered plugin's grant reaches the key requests of its provider.
     #[kithara::test(native, tokio)]
     async fn a_plugin_grant_reaches_the_assembled_key_requests() {
         let dir = tempdir();
@@ -913,10 +873,6 @@ mod tests {
         shutdown.cancel();
     }
 
-    /// Proves the section is gone, not only unread: `network` no longer exists
-    /// on `Document` (`size_probe_method` moved to `hls`, `compression` to
-    /// `net`). Naming `network` at top level fails `deny_unknown_fields` instead
-    /// of being ignored.
     #[kithara::test(native)]
     fn a_network_section_is_rejected() {
         let dir = tempdir();
@@ -1154,8 +1110,6 @@ mod tests {
         );
     }
 
-    /// The overlay's `secrets` section belongs to the secret store: it is no
-    /// configuration, and neither a dump nor a debug render shows it.
     #[kithara::test(native)]
     fn the_overlay_secrets_section_stays_out_of_the_configuration() {
         let dir = tempdir();

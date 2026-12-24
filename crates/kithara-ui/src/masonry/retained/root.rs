@@ -71,19 +71,8 @@ pub struct MasonryRoot<Action> {
     #[field(with, vis = "pub")]
     animates: bool,
     drag: DragSession,
-    /// Whether the press the window last reported was a second one, so the
-    /// release that follows it is a double click rather than a plain one.
     double_click: bool,
-    /// The last refresh moved the picture without an event having asked it to.
-    ///
-    /// A document showing values the application keeps changing draws a new
-    /// picture whenever those values move, and nothing in the tree knows that
-    /// the next one will differ again. So a frame that moved asks for the one
-    /// after it, and a document that has come to rest stops asking after a
-    /// single frame that moved nothing.
     moved: bool,
-    /// What the window last said its scale is, which is what turns a wheel's
-    /// physical delta into the distance a control scrolls.
     scale: f64,
 }
 
@@ -160,12 +149,6 @@ where
         Ok(this)
     }
 
-    /// Where the node a surface hangs on stands, or nothing when it stands
-    /// nowhere.
-    ///
-    /// A node the room did not reach is stashed rather than left out of the
-    /// tree, and a stashed node keeps the box it last had, so the box alone
-    /// cannot say whether it is still in the picture.
     fn anchor_box(&self, anchor: WidgetId) -> Option<MasonryRect> {
         let widget = self.root.get_widget(anchor)?;
         (!widget.ctx().is_stashed()).then(|| widget.ctx().bounding_rect())
@@ -180,8 +163,6 @@ where
         animation || self.animates || std::mem::take(&mut self.moved)
     }
 
-    /// Whether the widget holding the keyboard takes text input, so a paste
-    /// the window reads belongs to it.
     pub(crate) fn editing_text(&self) -> bool {
         self.root
             .focused_widget()
@@ -259,13 +240,10 @@ where
         Ok(handled)
     }
 
-    /// The hint text attached to the node `id`, when it declares one.
     pub(crate) fn hint_of(&self, id: WidgetId) -> Option<String> {
         self.read_widget(id, |node: &Node| node.hint().map(str::to_owned))
     }
 
-    /// The hint text and anchor box of the hovered widget among `candidates`,
-    /// when one is visible and hovered.
     pub(crate) fn hovered_hint(&self, candidates: &[WidgetId]) -> Option<(String, Rect)> {
         candidates.iter().rev().find_map(|id| {
             let widget = self.root.get_widget(*id)?.downcast::<Node>()?;
@@ -284,7 +262,6 @@ where
         })
     }
 
-    /// The colour the node `id` writes its text in right now.
     #[cfg(feature = "capture")]
     pub(crate) fn ink_of(&self, id: WidgetId) -> Option<Rgba> {
         self.read_widget(id, Node::ink)
@@ -491,15 +468,6 @@ where
     }
 }
 
-/// How a pointer event finds the control that answers it.
-///
-/// The tree delivers a pointer to the one widget whose box is under it, and
-/// that answer is wrong three times over: a menu is drawn in a layer no box
-/// covers, a gesture that has left its box is still the gesture the hand is
-/// making, and an item pulled out of a list has to be heard both by the list
-/// it came from and by whatever it is dropped on. So the routers the document
-/// mounted are asked first, and the tree hears the event only when none of
-/// them took it.
 impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -525,11 +493,6 @@ where
         }
     }
 
-    /// The open surface this point lands in, when one covers it.
-    ///
-    /// A surface floats above the document, so the room it covers is its own.
-    /// The topmost one wins, the same order a press outside them is dismissed
-    /// in, and an engine that already holds the pointer keeps it either way.
     fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {
         let at = at?;
         let point = Point::new(at.x.into(), at.y.into());
@@ -638,8 +601,6 @@ where
         Ok(handled)
     }
 
-    /// A press an engine took never reaches the tree, where a press elsewhere
-    /// ends the keyboard focus, so it ends here.
     fn leave_focus(&mut self, owner: WidgetId) {
         if self
             .root
@@ -682,9 +643,6 @@ where
         }
     }
 
-    /// Whether the pointer reaches this engine past the surface that covers
-    /// the point, if one does: an engine holding the pointer keeps it, and
-    /// otherwise only the controls the surface answers for are reached.
     fn reaches(&self, engine: &HostedEngine, covered: Option<usize>) -> bool {
         engine.captures_pointer()
             || covered
@@ -763,11 +721,6 @@ where
         });
     }
 
-    /// Says what the hand is doing, from the router that owns it.
-    ///
-    /// The tree asks whatever sits under the pointer, and by the time a track
-    /// is over the deck that is the deck, which knows nothing about the drag.
-    /// The list that started it does, so its answer is the last word.
     fn show_cursor(&mut self, point: Pt) {
         let covered = self.covering_surface(Some(point));
         let shape = self
@@ -813,11 +766,6 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    /// Shows what the pointer is carrying now.
-    ///
-    /// The ghost is a value the window layer draws, not shape the layer was
-    /// mounted with: the layer stands for the life of the window, and what the
-    /// pointer carries changes under it.
     fn carry_ghost(&mut self) -> bool {
         let Some(window) = &mut self.window else {
             return false;
@@ -875,11 +823,6 @@ where
         }
     }
 
-    /// Walks the document again for the poses alone, and moves whatever the
-    /// walk now puts somewhere else.
-    ///
-    /// Nothing is watched this way unless the document declares an object an
-    /// endpoint drives, so a page that never moves pays for none of this.
     fn place_objects(&mut self, ctx: Ctx<'_, '_>) -> bool {
         if !ctx.ui.driven {
             return false;
@@ -923,12 +866,6 @@ where
         self.moved = shown || placed || carried;
     }
 
-    /// Carries the frame just read into the gestures already mounted.
-    ///
-    /// A control answers a hand against what it is showing, and what it is
-    /// showing changes without the tree changing shape. The immediate host
-    /// resolves that afresh every frame because it rebuilds; this one re-reads
-    /// it in place.
     fn reread_plans(&mut self, ctx: Ctx<'_, '_>) {
         for engine in self.engines.iter().filter(|engine| engine.within.shown()) {
             engine.item.reread(ctx);

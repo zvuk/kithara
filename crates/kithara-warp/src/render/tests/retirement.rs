@@ -12,19 +12,11 @@ use num_traits::ToPrimitive;
 use super::{exact::mapped_signal, renderer, spec};
 use crate::{Pitch, PitchStep, WarpConfig, WarpControls, WarpControlsChange};
 
-/// Output frames at which a script presses.
 const PRESSES: [usize; 2] = [22_050, 66_150];
-
-/// Output quantum the lane renders with.
 const PRESS_BUDGET: usize = 128;
-
-/// Output frames a script plays after its last press.
 const PRESS_TAIL: usize = 22_050;
-
-/// Distance of a press that lands inside the previous press's fade.
 const IN_FADE: usize = 512;
 
-/// A lane control a press applies.
 #[derive(Clone, Copy, Debug)]
 enum Control {
     ToggleKeylock,
@@ -32,15 +24,12 @@ enum Control {
     Curve(ExponentialApproach),
 }
 
-/// Controls the lane applies as one batch at an output frame. Presses at one
-/// frame run as consecutive batches with no render between them.
 #[derive(Debug)]
 struct Press {
     frame: usize,
     batch: Vec<Control>,
 }
 
-/// A scripted lane run on a steady tone.
 #[derive(Debug)]
 struct Scenario {
     backend: StretchKind,
@@ -50,8 +39,6 @@ struct Scenario {
 }
 
 impl Scenario {
-    /// Left channel of `tone` this script plays up to `PRESS_TAIL` frames
-    /// after its last press.
     fn played(&self, tone: &[f32]) -> Vec<f32> {
         let frames = self.presses.last().map_or(0, |press| press.frame) + PRESS_TAIL;
         let config = config(self.backend, self.keylock, self.speed);
@@ -70,9 +57,6 @@ fn config(backend: StretchKind, keylock: bool, speed: f32) -> WarpConfig {
         .build()
 }
 
-/// Left channel of `tone` rendered for `frames` output frames quantum by
-/// quantum like the render lane. Applies each press as a batch at its
-/// frame.
 #[kithara::hang_watchdog]
 fn render(
     config: &WarpConfig,
@@ -124,7 +108,6 @@ fn render(
     mono
 }
 
-/// Steps between adjacent frames.
 fn steps(mono: &[f32]) -> impl Iterator<Item = f32> + '_ {
     mono.windows(2).map(|pair| (pair[1] - pair[0]).abs())
 }
@@ -140,7 +123,6 @@ fn twin_step(
     frames: usize,
     tone: &[f32],
 ) -> f32 {
-    /// Chunk size used to render steady reference twins cleanly up to `frames`.
     const STEADY_BUDGET: usize = 4_096;
 
     let required = frames.next_multiple_of(PRESS_BUDGET);
@@ -164,9 +146,6 @@ fn twin_step(
     steps(&twins[index].1[from..required]).fold(0.0, f32::max)
 }
 
-/// From the first press on, steps stay within the steepest steady step
-/// plus the shortest keylock fade slope. Sides cover reachable keylock
-/// states and distinct speeds; equal sides match.
 fn assert_continuous(tone: &[f32], scenario: &Scenario, twins: &mut SteadyTwins) {
     let mut speeds = vec![scenario.speed];
     let mut add_speed = |speed: f32| {
@@ -226,9 +205,6 @@ fn assert_continuous(tone: &[f32], scenario: &Scenario, twins: &mut SteadyTwins)
     }
 }
 
-/// Every retirement from a lane press fades cleanly without clicks. Covers
-/// keylock toggles, press-release inside a fade, keylock off during a
-/// speed fade, and keylocked unity entry or exit.
 #[kithara::test(timeout(Long))]
 #[case::signalsmith_00(StretchKind::Signalsmith, 0; cfg(feature = "stretch-signalsmith"))]
 #[case::signalsmith_01(StretchKind::Signalsmith, 1; cfg(feature = "stretch-signalsmith"))]
@@ -492,9 +468,6 @@ fn retirement_scripts(backend: StretchKind) -> Vec<Scenario> {
     scenarios
 }
 
-/// Batches applied before one render sound like their net batch. Covers
-/// leaving and reentering a keylock speed, and speed change then keylock
-/// on from vinyl unity.
 #[kithara::test]
 fn batches_before_a_render_sound_as_their_net_batch(warp_sine: Vec<f32>) {
     let backends: Vec<_> = StretchKind::supporting(BackendCapabilities::KEYLOCK).collect();

@@ -72,7 +72,6 @@ impl<Raw: RawNet> RetryClient<Raw> {
     }
 
     /// # Errors
-    ///
     /// Returns [`NetError`] on HTTP failure, timeout, or network error.
     pub async fn get_bytes(&self, url: Url, headers: Option<Headers>) -> NetResult<Bytes> {
         let observer = self.observer.as_ref();
@@ -86,7 +85,6 @@ impl<Raw: RawNet> RetryClient<Raw> {
     }
 
     /// # Errors
-    ///
     /// Returns [`NetError`] on HTTP failure or network error.
     pub async fn get_range(
         &self,
@@ -105,7 +103,6 @@ impl<Raw: RawNet> RetryClient<Raw> {
     }
 
     /// # Errors
-    ///
     /// Returns [`NetError`] on HTTP failure or network error.
     pub async fn head(&self, url: Url, headers: Option<Headers>) -> NetResult<Headers> {
         let observer = self.observer.as_ref();
@@ -119,7 +116,6 @@ impl<Raw: RawNet> RetryClient<Raw> {
     }
 
     /// # Errors
-    ///
     /// Returns [`NetError`] on HTTP failure, timeout, or network error.
     pub async fn post_bytes(
         &self,
@@ -138,7 +134,6 @@ impl<Raw: RawNet> RetryClient<Raw> {
     }
 
     /// # Errors
-    ///
     /// Returns [`NetError`] on HTTP failure or network error.
     pub async fn stream(&self, url: Url, headers: Option<Headers>) -> NetResult<ByteStream> {
         let observer = self.observer.as_ref();

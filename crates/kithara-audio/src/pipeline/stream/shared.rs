@@ -17,11 +17,6 @@ use kithara_stream::{
 
 use super::offset::OffsetReader;
 
-/// Shared stream wrapper for format change detection.
-///
-/// Wraps Stream in `Arc<Mutex>` to allow:
-/// - Decoder to read through Read + Seek
-/// - `StreamAudioSource` to check `media_info()` for format changes
 #[derive_where::derive_where(Clone; T: StreamType)]
 pub(crate) struct SharedStream<T: StreamType> {
     inner: Arc<Mutex<Stream<T>>>,
@@ -30,12 +25,7 @@ pub(crate) struct SharedStream<T: StreamType> {
     /// across waits (for example a construction reader in `Stream::read` or a
     /// consumer query). A contended lock blocks the forbid-blocking produce core.
     probe: Arc<dyn SourceProbe>,
-    /// Fixed-at-open handles the produce core reaches without `inner`;
-    /// resolved once in [`Self::new`] before the stream enters the mutex.
     abr: Option<AbrHandle>,
-    /// Construction mode for one decoder reader. Coordinator clones carry no
-    /// gate; every opened reader receives a fresh gate so an off-RT rebuild
-    /// cannot switch the active decoder to blocking I/O.
     construction_gate: Option<ConstructionGate>,
     reader_control: Option<ReaderControl>,
     cancel: Option<CancelToken>,
@@ -62,9 +52,6 @@ impl<T: StreamType> SharedStream<T> {
         }
     }
 
-    /// Header byte range for decoder recreate after a format change - through
-    /// the fixed variant-control handle; same answer as
-    /// [`Stream::format_change_segment_range`].
     pub(crate) fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
         format_change_segment_range(self.variants.as_deref())
     }
@@ -171,26 +158,16 @@ impl<T: StreamType> SharedStream<T> {
     delegate! {
         to self.probe {
             pub(crate) fn phase(&self) -> kithara_stream::SourcePhase;
-            /// Current read position - the source's atomic cursor.
             pub(crate) fn position(&self) -> u64;
-            /// Absolute byte cursor set - forwards to the inner source's
-            /// atomic, used post-seek when the audio FSM lands at a known
-            /// byte position.
             pub(crate) fn set_position(&self, pos: u64);
-            /// Total length if known.
             pub(crate) fn len(&self) -> Option<u64>;
-            /// Optional byte-map handle; the decoder factory uses it to
-            /// activate the segment-by-segment fMP4 path.
             pub(crate) fn byte_map(&self) -> Option<Arc<dyn ByteMap>>;
         }
         to self.abr {
-            /// Runtime ABR handle -`Some` for adaptive sources (HLS).
             #[call(clone)]
             pub(crate) fn abr_handle(&self) -> Option<AbrHandle>;
         }
         to self.peer_wake {
-            /// The reader->peer wake handle -`Some` for segmented sources
-            /// (HLS) that push a downloader peer.
             #[call(clone)]
             pub(crate) fn peer_wake(&self) -> Option<Arc<DeferredWake>>;
         }
@@ -200,9 +177,7 @@ impl<T: StreamType> SharedStream<T> {
         to self.inner.lock() {
             pub(crate) fn media_info(&self) -> Option<MediaInfo>;
             pub(crate) fn seek_time_anchor(&self, position: kithara_platform::time::Duration) -> Result<Option<SourceSeekAnchor>, Error>;
-            /// Build a fresh reader-side event-sink instance from the inner source.
             pub(crate) fn take_reader_event_sink(&self) -> Option<kithara_stream::BoxedEventSink>;
-            /// Narrow mutating playhead handle.
             pub(crate) fn playhead_write(&self) -> Arc<dyn PlayheadWrite>;
 
         }

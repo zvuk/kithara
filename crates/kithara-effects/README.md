@@ -66,44 +66,23 @@ eq.process(&mut left, &mut right);
 assert!(left.iter().chain(&right).all(|s| s.is_finite()));
 ```
 
-## Key Types
+### Spectral delay
 
-<table>
+`spectral::SpectralDelay` uses the DSP `ShortTime` kernel
+with a quarter-window hop. Its wet output has one window of
+latency plus each bin's delay. The longest delay and tilt set
+a straight delay line on the logarithmic frequency axis.
+Feedback repeats each bin at its own delay.
+At zero-hop depth, the repeats coincide with gain `1 / (1 - feedback)`.
 
-<tr><th>Type</th><th>Role</th></tr>
-
-<tr><td><code>DeckEffect</code></td><td>Contract of the effect a deck FX unit holds: planar stereo wet signal, parameter changes, reset, tail exhaustion, sample-rate retune</td></tr>
-
-<tr><td><code>FxParamChange</code></td><td>An effect parameter index and native-unit value, admitted by render before the batch applies</td></tr>
-
-<tr><td><code>FxParamDescriptor</code></td><td>A checked native range, unit and optional linear/log mapping; no mapping declares integer steps</td></tr>
-
-<tr><td><code>FeedbackDelay</code></td><td>Stereo feedback delay composing DSP history and a fixed high-pass; owns its comb policy and takes history from the pools</td></tr>
-
-<tr><td><code>IsolatorEq</code></td><td>DJ isolator built on crossover filters</td></tr>
-
-<tr><td><code>PeakLimiter</code></td><td>Linked peak limiter holding a ceiling; a lookahead delays its output by the frames it reports</td></tr>
-
-<tr><td><code>chorus::Chorus</code></td><td>Bounded stereo deck chorus with ranged BaseDelay, Rate, Depth, and StereoPhase; storage reserved up to constructor maximum rate, retune preserving history</td></tr>
-
-<tr><td><code>phaser::Phaser</code></td><td>Wet stereo phaser over six DSP all-pass stages per channel with ranged Rate, Depth, Center, and PhaserFeedback. A quadrature LFO sweeps two octaves around the center below 0.45 of the rate. Retune keeps history. The tail retires on the first silent frame whose residual energy reaches -120 dBFS</td></tr>
-
-<tr><td><code>reverb::Reverb</code></td><td>Bounded stereo deck reverb with ranged RT60 decay, damping and width; rings are reserved through the constructor's maximum rate and retune preserves their history</td></tr>
-
-<tr><td><code>GainDb</code></td><td>Band gain in dB, clamped to a fixed range</td></tr>
-
-<tr><td><code>StereoEq</code></td><td>Stereo equaliser crossing over between band layouts built off the audio thread</td></tr>
-
-<tr><td><code>LimiterNode</code></td><td>Firewheel node putting the limiter on a session bus</td></tr>
-
-</table>
-
-### Feedback delay
-
-The effect owns its feedback comb, time-cross/pending policy and tail detector.
-It composes the DSP delay line, fixed SVF and vector kernels; nothing after
-construction allocates. Only the design cutoff saturates at the DSP limit:
-the requested 20..=4000 Hz setting remains readable and returns at higher rates.
+Preparation reserves history for `max_delay` at `max_rate`.
+For `H` history hops and `B` bins, stereo history uses
+`4 * H * B * size_of::<f32>()` bytes. A `2048`-frame window
+and two seconds at `48 kHz` need about `3 MiB`, plus kernel
+and depth storage. The caller can reduce the maximum delay
+to reduce this cost. `SpectralDelayConfig::max_delay_fitting` gives
+the longest delay whose history fits a byte budget, but never less
+than `Longest::MIN`, which takes at least one hop of history.
 
 ## Features
 

@@ -80,11 +80,8 @@ impl fmt::Debug for EqLayout {
     }
 }
 
-/// A layout a stereo EQ was handed and does not sound.
 enum LayoutUpdate {
-    /// Crossed over to once the crossover in progress settles.
     Pending(Box<EqLayout>),
-    /// Retired by the last crossover; handed back with the next layout taken.
     Retired(Box<EqLayout>),
 }
 
@@ -134,7 +131,6 @@ impl StereoEq {
                 .is_some_and(|layout| band < layout.band_count())
     }
 
-    /// Crosses over to a waiting layout once the crossover in progress settled.
     fn advance(&mut self) {
         if !self.crossover.has_settled() {
             return;

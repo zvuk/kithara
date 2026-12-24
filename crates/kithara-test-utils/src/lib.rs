@@ -5,7 +5,6 @@ extern crate self as kithara_test_utils;
 #[cfg(all(test, target_arch = "wasm32"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
-/// Device test images carry the JNI transport entry points through the runtime.
 #[cfg(all(feature = "android", target_os = "android"))]
 use kithara_android as _;
 /// Re-export of `kithara-platform` so the `#[kithara::test]` macro can reach the
@@ -15,7 +14,6 @@ use kithara_android as _;
 /// `::kithara_test_utils::kithara_platform::flash::…` for its body-injected
 /// flash wrapping.
 pub use kithara_platform;
-/// Native serialization runtime used by generated test wrappers.
 #[cfg(not(target_arch = "wasm32"))]
 pub use serial_test;
 /// Re-exported for the platform-independent USDT tracing backend emitted by

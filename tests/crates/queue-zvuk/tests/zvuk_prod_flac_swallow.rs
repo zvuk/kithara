@@ -65,7 +65,6 @@ async fn zvuk_prod_flac_no_swallow(#[case] backend: DecoderBackend) {
     /// Play long enough to cover the "skip recurs every ~30 s" window observed
     /// in production (app.log 2026-05-27).
     const PLAY_SECS: f64 = 90.0;
-    /// Wall time the queue gets to commit the loaded track as current.
     const COMMIT_DEADLINE: Duration = Duration::from_secs(10);
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -115,8 +114,6 @@ async fn zvuk_prod_flac_no_swallow(#[case] backend: DecoderBackend) {
         panic!("expected an HLS config source for {PROD_TRACK}");
     };
 
-    // Capture `write_playhead` USDT firings: each carries the committed
-    // playhead in nanoseconds.
     let trace = usdt_trace::scope();
 
     let player = OfflinePlayer::new(

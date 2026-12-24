@@ -17,13 +17,11 @@ use crate::{
     consts,
 };
 
-/// The LAME tag is an extension to the Xing/Info tag.
 pub(crate) struct LameTag {
     pub(crate) enc_delay: u32,
     pub(crate) enc_padding: u32,
 }
 
-/// Timing information from a Xing/Info tag in an MP3 file.
 pub(crate) struct XingInfoTag {
     pub(crate) is_cbr: bool,
     pub(crate) lame: Option<LameTag>,
@@ -37,7 +35,6 @@ struct LameExtension {
     trim: LameTag,
 }
 
-/// Try to read a Xing/Info tag from the given MPEG frame.
 pub(crate) fn try_read_info_tag(buf: &[u8], header: &FrameHeader) -> Option<XingInfoTag> {
     try_read_info_tag_inner(buf, header).ok().flatten()
 }
@@ -172,7 +169,6 @@ fn read_lame_trailer<B: ReadBytes + FiniteStream>(
     header: &FrameHeader,
     encoder: &[u8; consts::LAME_LAYOUT_ENCODER_LEN],
 ) -> Result<Option<u16>> {
-    /// The full LAME extension size.
     const LAME_EXT_LEN: u64 = 36;
 
     if reader.inner().bytes_available() >= LAME_EXT_LEN - consts::LAME_LAYOUT_MIN_EXT_LEN {
@@ -196,8 +192,6 @@ fn read_lame_trailer<B: ReadBytes + FiniteStream>(
     Ok(None)
 }
 
-/// Run a fast check for a Xing/Info tag in the packet. If true, parse the
-/// packet fully to confirm it is a tag.
 pub(crate) fn is_maybe_info_tag(buf: &[u8], header: &FrameHeader) -> bool {
     const MIN_XING_TAG_LEN: usize = 8;
 
@@ -220,12 +214,10 @@ pub(crate) fn is_maybe_info_tag(buf: &[u8], header: &FrameHeader) -> bool {
     !buf[consts::MPEG_HEADER_LEN..offset].iter().any(|&b| b != 0)
 }
 
-/// The contents of a VBRI tag.
 pub(crate) struct VbriTag {
     pub(crate) num_mpeg_frames: u32,
 }
 
-/// Try to read a VBRI tag from the given MPEG frame.
 pub(crate) fn try_read_vbri_tag(buf: &[u8], header: &FrameHeader) -> Option<VbriTag> {
     try_read_vbri_tag_inner(buf, header).ok().flatten()
 }
@@ -260,8 +252,6 @@ fn try_read_vbri_tag_inner(buf: &[u8], header: &FrameHeader) -> Result<Option<Vb
     Ok(Some(VbriTag { num_mpeg_frames }))
 }
 
-/// Run a fast check for a VBRI tag in the packet. If true, parse the
-/// packet fully to confirm it is a tag.
 pub(crate) fn is_maybe_vbri_tag(buf: &[u8], header: &FrameHeader) -> bool {
     const MIN_VBRI_TAG_LEN: usize = 26;
     if header.layer != MpegLayer::Layer3 {

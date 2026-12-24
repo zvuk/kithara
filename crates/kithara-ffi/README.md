@@ -35,10 +35,6 @@ KITHARA_FFI_FEATURES=standard,analysis just platform android aar
 KITHARA_FFI_FEATURES=ui-iced just platform wasm build
 ```
 
-The crate features are the source of truth for available capabilities. Platform
-features select only their platform backend and do not implicitly enable
-analysis or UI. UI backends keep their own target support constraints.
-
 ### Player setup
 
 The Rust example below is marked `no_run` because `AudioPlayer::new` boots the

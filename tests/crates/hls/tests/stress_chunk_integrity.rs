@@ -85,7 +85,6 @@ fn detect_chunk_direction(chunk: &AudioChunk) -> Direction {
     detect_direction(&chunk.samples, channels)
 }
 
-/// Format chunk metadata for diagnostic output.
 fn format_meta(meta: &AudioChunkInfo, pcm_len: usize) -> String {
     format!(
         "frame_offset={}, samples={}, segment={:?}, variant={:?}, epoch={}",
@@ -97,8 +96,6 @@ fn format_meta(meta: &AudioChunkInfo, pcm_len: usize) -> String {
     )
 }
 
-/// Check saw-tooth continuity within a single chunk.
-/// Returns the number of breaks found.
 fn intra_chunk_breaks(chunk: &AudioChunk) -> usize {
     let channels = chunk.meta.spec.channels() as usize;
     let frames = chunk.frames();

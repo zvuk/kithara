@@ -40,7 +40,6 @@ unsafe impl Sync for Decoder {}
 
 impl Decoder {
     /// Creates a decoder from MPEG-4 `AudioSpecificConfig` bytes.
-    ///
     /// # Errors
     /// Returns an error if allocation fails, the configuration is too large, or FDK rejects it.
     pub fn new(extra: &[u8]) -> Result<Self, Error> {
@@ -65,7 +64,6 @@ impl Decoder {
     }
 
     /// Decodes one frame, or flushes delayed native PCM when `draining` is true.
-    ///
     /// # Errors
     /// Returns an error if the output capacity is too large or FDK fails to decode a frame.
     pub fn decode_frame(&mut self, pcm: &mut [i16], draining: bool) -> Result<(), Error> {
@@ -79,7 +77,6 @@ impl Decoder {
     }
 
     /// Supplies one complete raw AAC packet to the native decoder.
-    ///
     /// # Errors
     /// Returns an error if the packet is too large or FDK cannot consume it completely.
     pub fn fill(&mut self, bytes: &[u8]) -> Result<(), Error> {
@@ -97,7 +94,6 @@ impl Decoder {
     }
 
     /// Reads channel types and sub-indices for the actual interleaved output buffer.
-    ///
     /// # Errors
     /// Returns an error if native output metadata is absent or invalid.
     pub fn output_channels(
@@ -116,7 +112,6 @@ impl Decoder {
     }
 
     /// Borrows the native stream metadata until the next decoder mutation.
-    ///
     /// # Errors
     /// Returns an error if the native decoder has no stream metadata.
     pub fn stream_info(&self) -> Result<&StreamInfo, Error> {

@@ -5,73 +5,16 @@ on its [wiki page](https://github.com/zvuk/kithara/wiki/kithara).
 
 ## Layers
 
-Bytes enter at the bottom, PCM leaves at the top. Each box is a crate
-(`kithara-` prefix omitted); arrows point from a crate to what it uses.
+Bytes enter at the bottom; PCM leaves at the top.
 
-```mermaid
-flowchart BT
-    subgraph io["Bytes"]
-        net --> storage
-        assets --> storage
-        download --> net
-    end
-    subgraph src["Sources"]
-        file
-        hls --> drm
-        hls --> abr
-        stream
-    end
-    subgraph dec["Decoding"]
-        decode
-        audio --> decode
-        resampler
-    end
-    subgraph pb["Playback"]
-        warp --> stretch
-        render --> warp
-        render --> effects
-        play --> render
-        queue --> play
-        host --> play
-        link --> host
-        link --> queue
-    end
-
-    file --> download
-    file --> assets
-    hls --> download
-    hls --> assets
-    file --> stream
-    hls --> stream
-    decode --> stream
-    decode --> resampler
-    audio --> stream
-    render --> audio
-    play --> file
-    play --> hls
-```
-
-- **Bytes.** `net` is the HTTP client, and `download` schedules requests for all
-  sources. `storage` holds file- or memory-backed resources, and `assets` adds
-  the on-disk cache with eviction.
-- **Sources.** `file` (progressive) and `hls` implement the `stream` source
-  contract, so a decoder reads both through one `Read + Seek` interface. `abr`
-  picks the HLS variant; `drm` decrypts AES-128 segments.
-- **Decoding.** `decode` turns bytes into PCM (Symphonia, AudioToolbox,
-  MediaCodec); `audio` owns the decoder lifecycle and sample-rate conversion
-  through `resampler`.
-- **Playback.** `warp` changes tempo with or without key lock (`stretch`
-  engines). `render` runs a deck's tracks and `effects` on the audio thread.
-  `play` is the player, `queue` is a playlist deck, `host` mixes decks, and
-  `link` syncs deck tempo.
-
-Shared foundations used everywhere: `platform` (sync, time, threads,
-cancellation), `bufpool` (preallocated buffers under one budget), and `signal`
-(decoded-audio values). Also `events` (typed event bus), `worker` (prioritized
-task scheduling), and `config` (configuration derives).
-
-Analysis runs beside playback: `analysis` computes the `waveform` and `beat`
-grid from the same decoded audio; `sync` holds the beat-matching math.
+| Layer | Crates and dependencies |
+| --- | --- |
+| Playback | `link` -> `host`, `queue`; `host` -> `play`; `queue` -> `play`; `play` -> `render`, `file`, `hls`; `render` -> `warp`, `effects`, `audio`; `warp` -> `stretch` |
+| Decoding | `audio` -> `decode`, `stream`; `decode` -> `stream`, `resampler` |
+| Sources | `hls` -> `drm`, `abr`, `download`, `assets`, `stream`; `file` -> `download`, `assets`, `stream` |
+| Bytes | `download` -> `net`; `net` -> `storage`; `assets` -> `storage` |
+| Foundations | `platform`, `bufpool`, `signal`, `events`, `worker`, `config` |
+| Analysis | `analysis` (`waveform`, `beat`); `sync` (beat-matching math) |
 
 ## Threads
 

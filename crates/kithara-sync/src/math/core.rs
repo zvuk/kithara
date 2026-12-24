@@ -35,15 +35,9 @@ impl PhaseError {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SlewCause {
     /// A tempo command follows the new Host law, retaining its bounded phase nudge.
-    Commanded {
-        /// Speed the deck plays at when the slew starts.
-        from: f64,
-    },
+    Commanded { from: f64 },
     /// Phase drift: the slew starts at the deck's current speed.
-    Drift {
-        /// Speed the deck plays at when the slew starts.
-        from: f64,
-    },
+    Drift { from: f64 },
 }
 
 /// How a sounding deck closes its source beat phase.
@@ -51,11 +45,8 @@ pub enum SlewCause {
 pub enum Slew {
     /// Bounded speed steps correct phase within the planned window.
     Corrects {
-        /// Speed law from the correction start.
         curve: SpeedCurve,
-        /// Frames from the correction start to the end of this correction window.
         frames: u64,
-        /// How far the law follows the source grid.
         coverage: Coverage,
     },
     /// The planned window needs source geometry that is not available yet.
@@ -89,7 +80,6 @@ fn phase_axes(host: &TempoTrajectory, grid: &SourceGrid, position: f64) -> Optio
     Some((origin, f64::from(period)))
 }
 
-/// The cue's phase on the lattice shared by source and Host meter.
 fn phase_at(host: &TempoTrajectory, grid: &SourceGrid, position: f64) -> Option<(f64, f64)> {
     let beat = grid.beat_at(position)?;
     let (origin, stride) = phase_axes(host, grid, position)?;
@@ -128,13 +118,9 @@ pub fn speed_curve(
         .map(|(curve, _, coverage)| (curve, coverage))
 }
 
-/// What a slew starts from at its frame.
 struct SlewStart {
-    /// Speed that holds the Host tempo at the position.
     reference: f64,
-    /// Speed steps from the slew's start speed to the reference.
     plan: CorrectionPlan,
-    /// Source phase ahead of the Host at the position.
     error: PhaseError,
 }
 
@@ -325,7 +311,6 @@ fn nominal_slew(
     close_slew(host, grid, position, span, epsilon, cause, &start)
 }
 
-/// The speed law correcting phase from `start` within its source geometry.
 fn close_slew(
     host: &TempoTrajectory,
     grid: &SourceGrid,

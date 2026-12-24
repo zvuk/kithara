@@ -20,9 +20,6 @@ master limiter.
 
 ## Usage
 
-`crossfader_gain` evaluates the equal-power deck gain law without opening an
-audio device:
-
 ```rust
 use kithara_host::{CrossfaderBus, crossfader_gain};
 

@@ -25,13 +25,11 @@ pub(in crate::flash) enum PrimKind {
     OnceCell,
 }
 
-/// A thread blocked trying to get a lock.
 struct AcquireRec {
     at: &'static Location<'static>,
     thread: ThreadDesc,
 }
 
-/// The current holder of a lock (the write side, for `RwLock`).
 struct HolderRec {
     at: &'static Location<'static>,
     thread: ThreadDesc,
@@ -68,9 +66,6 @@ pub(in crate::flash) struct PrimEntry {
 }
 
 impl PrimEntry {
-    /// Record that the current thread now holds this lock, clearing any pending
-    /// record for it. Used by both `lock()` (after [`Self::enter_pending`]) and a
-    /// successful `try_lock()` (directly).
     pub(in crate::flash) fn acquired(&self, at: &'static Location<'static>) {
         let thread = ThreadDesc::current();
         let key = thread.key;
@@ -79,8 +74,6 @@ impl PrimEntry {
         s.holder = Some(HolderRec { at, thread });
     }
 
-    /// Record that the current thread is blocked trying to get this lock
-    /// (call before blocking). Cleared by [`Self::acquired`].
     pub(in crate::flash) fn enter_pending(&self, at: &'static Location<'static>) {
         let thread = ThreadDesc::current();
         let key = thread.key;
@@ -101,8 +94,6 @@ impl PrimEntry {
             .is_ok_and(|s| (s.holder.is_some() || !s.readers.is_empty()) && !s.pending.is_empty())
     }
 
-    /// Record that the current thread now holds a read lock (`RwLock::read`),
-    /// clearing any pending record. Re-entrant reads bump a per-thread count.
     pub(in crate::flash) fn read_acquired(&self, at: &'static Location<'static>) {
         let thread = ThreadDesc::current();
         let key = thread.key;
@@ -118,8 +109,6 @@ impl PrimEntry {
             });
     }
 
-    /// Record that the current thread dropped a read guard; remove its reader
-    /// record once its last read guard is gone.
     pub(in crate::flash) fn read_released(&self) {
         let key = ThreadDesc::current().key;
         let mut s = self.state.lock();
@@ -131,8 +120,6 @@ impl PrimEntry {
         }
     }
 
-    /// Record that the holder released this lock (guard dropped, or the unlocked
-    /// window of [`Condvar`](crate::sync::Condvar) wait).
     pub(in crate::flash) fn released(&self) {
         self.state.lock().holder = None;
     }
@@ -195,8 +182,6 @@ pub(in crate::flash) fn register(
     super::trace_enabled().then(|| build(kind, cvid, created_at))
 }
 
-/// Build + insert an entry unconditionally (the toggle-free core of
-/// [`register`], also the deterministic seam for unit tests).
 fn build(
     kind: PrimKind,
     cvid: Option<u64>,
@@ -258,10 +243,6 @@ mod tests {
 
     use super::{PrimKind, build, snapshot};
 
-    /// `build` is the toggle-free core, so these tests are deterministic without
-    /// touching the process-wide `KITHARA_FLASH_SYNC_TRACE` env. Assertions key
-    /// on this entry's id tag, not global counts. They hold even when tests
-    /// share a process under cargo test threads.
     #[kithara::test(native)]
     fn registers_holder_and_prunes_on_drop() {
         let loc: &'static Location<'static> = Location::caller();

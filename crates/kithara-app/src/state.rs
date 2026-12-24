@@ -54,7 +54,6 @@ pub struct UiState {
     pub(crate) analysis: Option<TrackArtifacts>,
 }
 
-/// Sends one deck's grid answers to the host that holds it.
 #[derive(Clone)]
 pub(crate) struct GridPost {
     deck: DeckId,
@@ -183,15 +182,12 @@ fn frames_to_fractions(frames: &[u64], total: u64) -> Arc<[f32]> {
     Arc::from_iter(frames.iter().map(|&frame| fraction(frame, total_f)))
 }
 
-/// Where a deck paints its beat and bar lines, as fractions of the track.
 #[derive(Default)]
 struct Marks {
     beats: Arc<[f32]>,
     downbeats: Arc<[f32]>,
 }
 
-/// Media-second positions as fractions of a track that runs `total` seconds.
-/// A track of unknown length has no fraction to place anything at.
 fn seconds_to_fractions<I: Iterator<Item = f64>>(seconds: I, total: f64) -> Arc<[f32]> {
     if !(total.is_finite() && total > 0.0) {
         return empty_marks();
@@ -223,8 +219,6 @@ fn ranges_to_fractions(ranges: &[Range<u64>], total: u64) -> Arc<[[f32; 2]]> {
 use kithara::analysis::RangeSet;
 
 mod consts {
-    /// Timescale the deck stamps a beat position with: the grid states seconds,
-    /// and the DJ surface carries them as a rational media time.
     pub(super) const MEDIA_TIMESCALE: i32 = 600;
 }
 
@@ -310,9 +304,8 @@ impl StateController {
         f(&self.state.lock())
     }
 
-    /// Pull the continuous values (position, duration, volume, tracks,
-    /// active variant) from the queue. Event-driven mirrors keep the
-    /// rest in sync.
+    /// Refreshes continuous values (position, duration, volume, current track,
+    /// active variant) from the queue.
     pub fn refresh_continuous(&self) {
         let position = self.queue.position_seconds().unwrap_or(0.0);
         let duration = self.queue.duration_seconds().unwrap_or(0.0);
@@ -348,8 +341,6 @@ impl StateController {
 pub(crate) mod test_fixture {
     use super::*;
 
-    /// A controller over a state someone else writes into - the listener task,
-    /// as the running deck has it.
     pub(crate) fn controller_on(
         queue: AppQueueControl,
         cancel: CancelToken,
@@ -366,7 +357,6 @@ pub(crate) mod test_fixture {
 
 #[derive(Debug, Default)]
 struct BeatClockState {
-    /// The ordinal of the last beat announced, as the grid names it.
     last_beat_number: Option<i64>,
     published_track: Option<usize>,
 }
@@ -499,7 +489,6 @@ pub(crate) async fn listen(
     }
 }
 
-/// The current track's publication channel, and the loaded upcoming track's.
 struct HeldAnalysis {
     analysis: AnalysisHandle,
     queue: AppQueueControl,
@@ -508,13 +497,11 @@ struct HeldAnalysis {
     grids: GridPost,
 }
 
-/// A track the deck observes and the publication channel it was answered on.
 struct Held {
     track: TrackId,
     channel: Option<Channel>,
 }
 
-/// A publication channel with the axis it was answered for.
 struct Channel {
     axis: NonZeroU32,
     rx: watch::Receiver<Option<TrackArtifacts>>,
@@ -546,7 +533,6 @@ impl Held {
     }
 }
 
-/// Which held channel closed.
 #[derive(Clone, Copy)]
 enum Closed {
     Neither,
@@ -562,7 +548,6 @@ async fn changed(held: Option<&mut Held>) -> bool {
 }
 
 impl HeldAnalysis {
-    /// Answers `held` on `axis`, keeping a channel already answered there.
     async fn attach(&self, mut held: Held, axis: Option<NonZeroU32>) -> Held {
         if held.channel.as_ref().map(|channel| channel.axis) == axis {
             return held;
@@ -679,8 +664,6 @@ fn same_revision(shown: Option<&TrackArtifacts>, next: Option<&TrackArtifacts>) 
     }
 }
 
-/// The channel fader writes the deck's volume, so `PlayerEvent::VolumeChanged` follows it into
-/// `st.volume`.
 pub(crate) fn apply_event(event: &AnalysisEvent, queue: &AppQueueControl, state: &Mutex<UiState>) {
     match *event {
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
@@ -721,7 +704,6 @@ fn apply_list(queue: &AppQueueControl, state: &Mutex<UiState>) {
         .unwrap_or_default();
 }
 
-/// A track's caption: its title when one is known, else its display name.
 fn caption(track: &TrackEntry) -> String {
     track.metadata().title.clone().unwrap_or_else(|| {
         std::path::Path::new(&track.name)
@@ -918,9 +900,6 @@ mod tests {
         host.close().await;
     }
 
-    /// A current-track announcement or an engine start for the track the deck
-    /// already observes on the engine's axis changes nothing it asked for, so
-    /// the deck keeps the channel it was answered on rather than asking again.
     #[kithara::test(native, tokio)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(2))]
     async fn a_repeated_follow_for_the_same_track_keeps_the_publication_channel() {
@@ -1141,9 +1120,6 @@ mod tests {
         );
     }
 
-    /// The deck announces the first beat where the grid puts it on the media
-    /// timeline, not where a proportion of whatever length the engine reports
-    /// would land.
     #[kithara::test(native)]
     fn a_published_tempo_names_the_first_beat_in_media_seconds() {
         let info = published(&analysed(vec![(22_050, Some(0.9)), (44_100, Some(0.9))]));
@@ -1164,9 +1140,6 @@ mod tests {
             .revision(revision)
             .source_sample_rate(NonZeroU32::new(44_100).expect("a positive rate"))
             .extent(220_500)
-            // Settled as a publication either way: what a revision changes for
-            // the deck is the state of the grid the pass states, not whether
-            // the pass has more source to read.
             .settled(true)
             .coverage(coverage)
             .beat(BeatSnapshot::new(
@@ -1202,10 +1175,6 @@ mod tests {
             .collect()
     }
 
-    /// End to end over the deck's own plumbing: what a pass publishes reaches
-    /// the listener, the listener puts it in the deck's state, and the deck
-    /// announces the tempo and the beats from the grid that publication
-    /// states - including the revision that follows the first.
     #[kithara::test(native, tokio)]
     async fn the_deck_follows_the_grid_each_publication_states(tone_mp3: String) {
         let (host, queue) = queue_off().await;
@@ -1286,7 +1255,6 @@ mod tests {
         assert!((got[1] - 0.5).abs() < 1e-6, "midpoint 0.5: {got:?}");
         assert!((got[2] - 1.0).abs() < 1e-6, "end at 1.0: {got:?}");
 
-        // An out-of-range frame clamps to 1.0 and order is preserved.
         let clamped = frames_to_fractions(&[2_000, 50_000], 10_000);
         assert!((clamped[0] - 0.2).abs() < 1e-6, "{clamped:?}");
         assert!(

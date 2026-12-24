@@ -30,7 +30,6 @@ mod consts {
     pub(super) const WAIT_REPORTED: Duration = Duration::from_secs(1);
 }
 
-/// Rejects two cases that would produce one accessor, before either is written.
 fn resolve(defs: &[&'static AssetDef]) -> Vec<(String, String, &'static AssetDef)> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut resolved = Vec::with_capacity(defs.len());

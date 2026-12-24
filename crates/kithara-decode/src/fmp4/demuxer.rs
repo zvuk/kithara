@@ -42,7 +42,6 @@ struct DecodedFrames {
     next_index: usize,
 }
 
-/// fMP4 segment-aware demuxer.
 pub(crate) struct Fmp4SegmentDemuxer<S> {
     segments: Arc<dyn ByteMap>,
     source: BoxedSource,
@@ -214,8 +213,6 @@ where
 
 enum EnsureCursor {
     Ready,
-    /// The layout has not described this index yet and has not published a
-    /// final extent, so the segment after it is still owed.
     Pending(PendingReason),
     Eof,
 }
@@ -381,8 +378,6 @@ where
         self.prepare_selected_seek().map(Some)
     }
 
-    /// The seek target backs off by the SBR/PS pre-roll warmup before locating the covering
-    /// segment.
     fn seek(&mut self, target: Duration, priming: CodecPriming) -> DecodeResult<DemuxSeekOutcome> {
         self.seek_with_wait(target, priming, PrepareWait::Poll)
     }
@@ -451,9 +446,6 @@ impl<S: HasPool<u8>> Fmp4SegmentDemuxer<S> {
     }
 }
 
-/// Where a seek landed relative to its target: the requested `target`
-/// time, the `landed_at` time reached, and the `segment_index`
-/// it landed in. Inputs to [`compute_preroll_byte`].
 struct PrerollProbe {
     landed_at: Duration,
     target: Duration,

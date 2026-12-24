@@ -53,22 +53,6 @@ assert_eq!(written, [dir.join("home.png")]);
 let _ = std::fs::remove_dir_all(&dir);
 ```
 
-## Key Types
-
-<table>
-
-<tr><th>Type</th><th>Role</th></tr>
-
-<tr><td><code>Stage</code></td><td>One host, turned to a page at a time and rasterised</td></tr>
-
-<tr><td><code>Film</code> / <code>shoot_set</code></td><td>Which pages a set photographs, how often, and the walk that writes them</td></tr>
-
-<tr><td><code>Locate</code> / <code>shoot_part</code></td><td>Cuts the region one control was laid out over out of a photograph</td></tr>
-
-<tr><td><code>diff::compare</code></td><td>Compares two sets page by page and judges them against a budget</td></tr>
-
-</table>
-
 ## Integration
 
 `kithara-ui` depends on this crate under its `capture` feature and adds

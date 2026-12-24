@@ -1,6 +1,3 @@
-/// What a native transport yields: the body stream, the refetch a resumed
-/// body re-issues through, and whether a retained `content-encoding` still
-/// describes the bytes.
 #[cfg(not(target_arch = "wasm32"))]
 mod target {
     use std::pin::Pin;
@@ -30,9 +27,6 @@ mod target {
     }
 }
 
-/// What the browser transport yields: the body stream, the refetch a resumed
-/// body re-issues through, and whether a retained `content-encoding` still
-/// describes the bytes.
 #[cfg(target_arch = "wasm32")]
 mod target {
     use std::pin::Pin;

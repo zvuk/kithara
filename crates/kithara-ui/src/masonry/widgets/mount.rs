@@ -65,8 +65,6 @@ pub(crate) trait NodeControl {
     }
 }
 
-/// What a control is handed when it mounts: the box it was given, the endpoint
-/// behind it, and who owns the pointer over it.
 pub(crate) struct Cx<'a> {
     /// The skin this instance wears, which is the host's own unless the skin
     /// names this path.
@@ -275,7 +273,6 @@ impl Viewport {
 pub(crate) enum NodeLayout {
     Leaf(Leaf),
     Flex(Flex),
-    /// Branches of which the room picks one.
     Measured(Measured),
     Scroll(Viewport),
     Stack,
@@ -335,7 +332,6 @@ impl NodeLayout {
         }
     }
 
-    /// Whether the leaf this node holds draws differently under the pointer.
     pub(crate) fn reads_pointer(&self) -> bool {
         matches!(self, Self::Leaf(leaf) if leaf.reads_pointer())
     }
@@ -475,8 +471,6 @@ pub(crate) fn pointer_owner(owner: InputOwner, spec: &ControlSpec) -> InputOwner
     }
 }
 
-/// Whether this control reaches Vello as a painted leaf that can own the
-/// pointer itself, rather than as an empty box the engine drives.
 const fn leaf_paints(spec: &ControlSpec) -> bool {
     matches!(
         spec,
@@ -503,7 +497,6 @@ pub(crate) const fn activates(spec: &ControlSpec) -> bool {
     )
 }
 
-/// Mounts a control that draws itself, adding nothing to the picture.
 pub(crate) fn painted<Control, A>(
     control: &Control,
     host: &MasonryHost<'_, A>,
@@ -589,7 +582,6 @@ impl NodeControl for ContextBar<'_> {
     }
 }
 
-/// Which controls this host lets answer the pointer themselves.
 #[cfg(test)]
 mod owns {
     use kithara_test_utils::kithara;
@@ -597,9 +589,6 @@ mod owns {
     use super::{ControlSpec, InputOwner, pointer_owner};
     use crate::module::{KnobStyle, VuVerticalStyle};
 
-    /// A control this host still mounts as an empty box has an engine plan
-    /// behind it. Handing its leaf a gesture as well would put two recognizers
-    /// on one pointer, and the document cannot see the difference to say so.
     #[kithara::test]
     fn a_control_this_host_does_not_paint_is_left_to_the_engine() {
         assert_eq!(
@@ -632,8 +621,6 @@ mod owns {
         );
     }
 
-    /// And a document that kept the pointer for the engine keeps it, whatever
-    /// this host can paint.
     #[kithara::test]
     fn an_engine_owned_control_stays_engine_owned() {
         assert_eq!(

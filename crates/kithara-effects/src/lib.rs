@@ -24,6 +24,8 @@ pub mod reverb;
 /// Prepared stereo saturator and its ranged control.
 pub mod saturator;
 mod slot;
+/// Prepared stereo spectral delay and its ranged controls.
+pub mod spectral;
 /// Prepared stereo sub-bass mono processor and its ranged control.
 pub mod sub_mono;
 mod switch;
@@ -39,6 +41,8 @@ pub use limiter::{
 pub use slot::{FxPrepareError, FxSlot, FxSlotParam};
 pub use switch::Switch;
 mod consts;
+#[cfg(test)]
+mod spectral_delay_tests;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

@@ -24,7 +24,6 @@ pub enum Refused<R> {
     Unanswered,
 }
 
-/// Who runs the posts a mailbox takes.
 enum Holder {
     Nobody,
     Executor(Waker),
@@ -37,7 +36,6 @@ struct State<C, R> {
     next: Seq,
 }
 
-/// Creates a mailbox for an owner and the first postbox that reaches it.
 #[must_use]
 pub fn mailbox<C, R>() -> (Postbox<C, R>, Mailbox<C, R>) {
     let state = Arc::new(Mutex::new(State {
@@ -68,7 +66,6 @@ impl<C, R> Clone for Postbox<C, R> {
 }
 
 impl<C, R> Postbox<C, R> {
-    /// Whether the owner dropped its mailbox, so a post reaches no one.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         matches!(self.state.lock().holder, Holder::Gone)
@@ -113,7 +110,6 @@ pub struct Ticket<R> {
 }
 
 impl<R> Ticket<R> {
-    /// Number of the post this ticket answers.
     #[must_use]
     pub fn seq(&self) -> Seq {
         self.seq
@@ -156,11 +152,8 @@ impl<R> Ticket<R> {
     }
 }
 
-/// One command an owner drained, with the answer its poster waits for.
 pub struct Post<C, R> {
-    /// The command to run.
     pub command: C,
-    /// The answer to give once it ran.
     pub answer: Answer<R>,
 }
 
@@ -169,20 +162,16 @@ pub struct Post<C, R> {
 pub struct Answer<R>(mpsc::Sender<Result<(), R>>);
 
 impl<R> Answer<R> {
-    /// Answers the post: `Ok` when it applied, the owner's refusal otherwise.
-    /// A poster that gave its ticket up loses only the answer.
     pub fn answer(self, outcome: Result<(), R>) {
         let _ = self.0.send(outcome);
     }
 }
 
-/// Receiving half of a mailbox, kept by the owner its commands are for.
 pub struct Mailbox<C, R> {
     state: Arc<Mutex<State<C, R>>>,
 }
 
 impl<C, R> Mailbox<C, R> {
-    /// Takes every post queued so far, in the order they were posted.
     pub fn drain(&mut self) -> impl Iterator<Item = Post<C, R>> + use<C, R> {
         mem::take(&mut self.state.lock().posts).into_iter()
     }
@@ -194,20 +183,16 @@ impl<C, R> Mailbox<C, R> {
         self.state.lock().holder = Holder::Executor(waker);
     }
 
-    /// Whether the mailbox has no queued posts.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.state.lock().posts.is_empty()
     }
 
-    /// Stops waking the executor; posts wait for the next holder.
     pub fn release(&mut self) {
         self.state.lock().holder = Holder::Nobody;
     }
 }
 
-/// Drops the posts not drained yet, so each reads unanswered, and refuses
-/// every later post.
 impl<C, R> Drop for Mailbox<C, R> {
     fn drop(&mut self) {
         let posts = {
@@ -453,7 +438,6 @@ mod tests {
         assert!(postbox.is_closed());
     }
 
-    /// Drains `mailbox` and gives back the commands, unanswered.
     fn commands(mailbox: &mut super::Mailbox<u32, ()>) -> Vec<u32> {
         mailbox.drain().map(|post| post.command).collect()
     }

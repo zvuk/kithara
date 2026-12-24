@@ -69,41 +69,28 @@ use kithara_test_utils::wait_until_blocking;
 
 mod consts {
     pub(super) const BLOCK_FRAMES: u32 = 128;
-    /// Longer than each warm-up and measured window, up to 22 000 blocks of
-    /// 128 frames at 48 kHz (about 58.7 s). Every measured crossfade block
-    /// mixes through the fade law.
     pub(super) const CROSSFADE_SECONDS: f32 = 120.0;
     pub(super) const CROSSFADE_DEPTH: f32 = 0.7;
     pub(super) const CROSSFADE_POSITION: f32 = 0.3;
     /// The highest rate a Host accepts. Its master limiter reserves the
     /// lookahead line for this rate, so the bench limiter does as well.
     pub(super) const HOST_RATE_BOUND: u32 = 768_000;
-    /// Measures each lane and track count at each lookahead in turn. Covers
-    /// none (no delay line) and 5 ms (240 frames at 48 kHz).
     pub(super) const LOOKAHEAD_MS: [f32; 2] = [0.0, 5.0];
     pub(super) const MEASURED_BLOCKS: usize = 20_000;
     pub(super) const SAMPLE_RATE: u32 = 48_000;
     pub(super) const TRACK_COUNTS: [usize; 3] = [1, 2, 4];
     pub(super) const TRACK_SECONDS: f64 = 600.0;
     pub(super) const WARMUP_BLOCKS: usize = 2_000;
-    /// EQ bands of the automation lanes, the deck program capacity.
     pub(super) const EQ_BANDS: usize = 16;
     pub(super) const EQ_GAINS_DB: [f32; 3] = [-12.0, 3.0, -6.0];
-    /// Blocks rendered between preparing the automated stages and their programs.
     pub(super) const SETTLE_BLOCKS: usize = 4;
 }
 
-/// What the tracks of a lane mix through on every measured block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Lane {
-    /// A declick that settles before the warm-up ends: a unity mix.
     Settled,
-    /// A settled output gain of 0.5.
     Gain,
-    /// One equal-power crossfade that spans every warm-up and measured block.
     Crossfade,
-    /// An EQ layout, with `filter` deck filter knob programs and `eq` band
-    /// gain programs moving on every warm-up and measured frame.
     Automation {
         filter: usize,
         eq: usize,
@@ -178,9 +165,6 @@ impl SessionInbox for BenchInbox {
     }
 }
 
-/// A session limiter running as a Host does with no scheduled change.
-/// Controls apply from each block's first frame, and reports go to the
-/// readable cell.
 #[derive(Clone, Debug)]
 struct SteadyLimiter {
     ceiling: Ceiling,
@@ -516,9 +500,6 @@ fn linear(start: i64, end: i64, from: f64, to: f64) -> Vec<ParameterKnot> {
     ]
 }
 
-/// Installs an EQ layout, then programs that keep moving through every
-/// warm-up and measured frame. The knob program stays in the low-pass half,
-/// so the deck filter runs on every frame.
 fn automate(
     mixer: &mut BenchMixer,
     filter: usize,
@@ -571,7 +552,6 @@ fn automate(
             .expect("bench EQ program"),
         });
     }
-    // A program's batch is due on its first knot.
     send_parts(mixer, When::At(SessionFrame::new(start)), parts);
     for _ in 0..consts::SETTLE_BLOCKS {
         render_block(mixer, out_l, out_r);
@@ -653,9 +633,6 @@ fn prepare_eq_window(
     }
 }
 
-/// Appends public deck API results for an EQ lane's settled window: active
-/// band gains, start block, and invalidating counters. Only baseline runs
-/// read this back; the lane never does.
 fn observe_eq_baseline(
     label: &str,
     gains_db: &[f32],
@@ -709,8 +686,6 @@ fn observe_eq_baseline(
         .expect("terminate EQ baseline observation");
 }
 
-/// Whether every live slot's envelope sits strictly between silence and
-/// unity, so its last mixed frame went through the fade law.
 fn every_slot_fading(mixer: &mut BenchMixer) -> bool {
     mixer
         .deck
@@ -896,7 +871,6 @@ fn bench_blocks(c: &mut Criterion) {
             b.iter_custom(|mut blocks| {
                 let mut elapsed = Duration::ZERO;
                 let limit = u64::try_from(consts::MEASURED_BLOCKS).expect("window blocks fit u64");
-                // Reset before the crossfade or automation can finish.
                 while blocks > 0 {
                     let batch = blocks.min(limit);
                     elapsed += measure(

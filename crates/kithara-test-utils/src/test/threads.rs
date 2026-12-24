@@ -3,7 +3,6 @@ mod os {
     use std::{io, mem::MaybeUninit};
 
     /// Count every native thread in this process, including third-party pools.
-    ///
     /// # Errors
     /// Returns an error when the OS snapshot is unavailable or incomplete.
     pub fn native_thread_count() -> io::Result<usize> {
@@ -36,7 +35,6 @@ mod os {
     use std::io;
 
     /// Count every native thread in this process, including third-party pools.
-    ///
     /// # Errors
     /// Returns an error when the process task directory cannot be read.
     pub fn native_thread_count() -> io::Result<usize> {

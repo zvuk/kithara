@@ -3,7 +3,6 @@ use std::sync::atomic::Ordering;
 use super::{AbrDecision, AbrState};
 use crate::{AbrMode, AbrReason, VariantIndex};
 
-/// Identity of one accepted ABR switch request.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct AbrTicket(u64);
 
@@ -13,19 +12,14 @@ impl AbrTicket {
     }
 }
 
-/// Observable state of the exact pending ABR claim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum PendingAbrClaim {
-    /// No switch intent exists for the current audible variant.
     Absent,
-    /// The intent exists but ABR publication is temporarily locked.
     Locked(PendingAbrDecision),
-    /// The exact intent can be prepared or committed.
     Ready(PendingAbrDecision),
 }
 
-/// Read-only claim of one exact pending ABR decision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct PendingAbrDecision {
@@ -38,13 +32,11 @@ impl PendingAbrDecision {
         Self { decision, ticket }
     }
 
-    /// Return the decision captured by this claim.
     #[must_use]
     pub const fn decision(self) -> AbrDecision {
         self.decision
     }
 
-    /// Return the identity of the claimed request.
     #[must_use]
     pub const fn ticket(self) -> AbrTicket {
         self.ticket
@@ -82,9 +74,6 @@ impl PendingState {
     }
 }
 
-/// Captured intent of a pending switch. Holds the target variant index and
-/// the reason the caller (controller, manual UI, scheduler) records once the
-/// boundary commit lands.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PendingApply {
     pub(super) reason: AbrReason,
@@ -155,8 +144,6 @@ impl AbrState {
         }
     }
 
-    /// Observe whether an exact pending intent is absent, temporarily locked,
-    /// or ready to claim.
     #[must_use]
     pub fn pending_claim(&self, current: VariantIndex) -> PendingAbrClaim {
         let state = self.pending.lock();

@@ -26,8 +26,6 @@ struct ReaderState {
     retired_seek: AtomicBool,
 }
 
-/// Cancellation and readiness of one opened decoder input.
-/// Nonblocking custom inputs signal readiness after publishing new bytes.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ReaderControl {
@@ -45,7 +43,6 @@ impl fmt::Debug for ReaderControl {
 }
 
 impl ReaderControl {
-    /// Derive an independent reader lifetime from its source owner.
     #[must_use]
     pub fn new(parent: Option<CancelToken>) -> Self {
         Self {
@@ -61,39 +58,32 @@ impl ReaderControl {
         }
     }
 
-    /// Let the contract-origin seek land after this reader has been cancelled.
     pub fn begin_retired_seek(&self) {
         self.state.retired_seek.store(true, Ordering::Release);
     }
 
-    /// Retire only this reader, leaving its source and siblings live.
     pub fn cancel(&self) {
         self.state.cancel.cancel();
         self.notify();
     }
 
-    /// Drop a restore flag the parser never took.
     pub fn clear_parser_restore(&self) {
         *self.state.parser_restore.lock() = None;
     }
 
-    /// Clear a condition after source progress without manufacturing a readiness edge.
     pub fn clear_pending(&self) {
         self.state.readiness.lock().pending = None;
     }
 
-    /// End the window in which a cancelled reader can still seek.
     pub fn end_retired_seek(&self) {
         self.state.retired_seek.store(false, Ordering::Release);
     }
 
-    /// Native parser input always waits off-core, independently of caller preparation policy.
     #[must_use]
     pub fn is_blocking(&self) -> bool {
         self.state.native.get().is_some()
     }
 
-    /// Publish availability after bytes or a terminal input result changed.
     pub fn notify(&self) {
         {
             let mut readiness = self.state.readiness.lock();
@@ -103,41 +93,34 @@ impl ReaderControl {
         self.state.readiness.notify_all();
     }
 
-    /// Notify the owning lane and asynchronous preparation waiter after parser progress.
     pub fn notify_progress(&self) {
         self.state.progress.notify_one();
         self.wake_lane();
     }
 
-    /// Transfer this input to a persistent native parser before its first operation.
     pub fn require_blocking(&self) {
         let _ = self.state.native.set(());
     }
 
-    /// Whether a cancelled seek is the contract-origin restore.
     #[must_use]
     pub fn retired_seek(&self) -> bool {
         self.state.retired_seek.load(Ordering::Acquire)
     }
 
-    /// Retain a source's typed condition without ending its parser operation.
     pub fn set_pending(&self, reason: PendingReason) {
         self.state.readiness.lock().pending = Some(reason);
         self.wake_lane();
     }
 
-    /// Bind the owning audio lane's completion wake before starting parser work.
     pub fn set_worker_wake(&self, wake: Arc<dyn WorkerWake>) {
         let _ = self.state.wake.set(wake);
     }
 
-    /// Take the restore flag for the parser that owns the source.
     #[must_use]
     pub fn take_parser_restore(&self) -> Option<Arc<AtomicBool>> {
         self.state.parser_restore.lock().take()
     }
 
-    /// Remember the open's restore flag until the parser copies it.
     pub fn track_parser_restore(&self, flag: Arc<AtomicBool>) {
         *self.state.parser_restore.lock() = Some(flag);
     }
@@ -177,21 +160,17 @@ impl ReaderControl {
 
     delegate::delegate! {
         to self.state.cancel {
-            /// Cancellation observed by this reader's actual I/O waits.
             #[must_use]
             #[call(token)]
             pub fn cancel_token(&self) -> CancelToken;
-            /// Whether the reader has been retired.
             #[must_use]
             pub fn is_cancelled(&self) -> bool;
         }
         to self.state.readiness {
-            /// Observe the readiness edge before trying a read.
             #[must_use]
             #[expr($.revision)]
             #[call(lock)]
             pub fn revision(&self) -> u64;
-            /// Exact availability condition encountered by an operation still in flight.
             #[must_use]
             #[expr($.pending)]
             #[call(lock)]

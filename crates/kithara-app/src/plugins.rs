@@ -17,7 +17,6 @@ mod consts {
     ];
 }
 
-/// Where a registered plugin keeps the settings it owns.
 mod platform {
     use std::path::PathBuf;
 
@@ -69,10 +68,6 @@ pub fn mount(
     )
 }
 
-/// Registers each factory whose entry is present and non-null.
-///
-/// # Errors
-/// Returns the first registration a plugin refuses, named by its id.
 fn configured(
     factories: &[Factory],
     sections: &BTreeMap<String, Value>,
@@ -99,7 +94,6 @@ fn configured(
         .collect()
 }
 
-/// The key access the registered plugins grant.
 #[must_use]
 pub fn grants(registered: &[Registration]) -> Vec<KeyAccess> {
     registered

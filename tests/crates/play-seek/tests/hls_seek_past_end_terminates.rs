@@ -27,10 +27,7 @@ mod consts {
     pub(super) const SAMPLE_RATE: u32 = shared::SAMPLE_RATE;
     pub(super) const BLOCK_FRAMES: usize = 512;
     pub(super) const PRE_SEEK_RENDER_SECS: f64 = 1.5;
-    /// Warm-up success gate: the decoder has demonstrably produced PCM.
     pub(super) const PRE_SEEK_MIN_POSITION_SECS: f64 = 0.25;
-    /// No-progress watchdog budget for the warm-up render (same sizing as
-    /// the `hls_seek_middle_stress` warm-up over the same packaged server).
     pub(super) const PRE_SEEK_WALL_MS: u64 = 1_500;
     pub(super) const POST_SEEK_RENDER_SECS: f64 = 6.0;
     /// Far past the 12 s fixture duration. The decoder must reject this

@@ -91,20 +91,16 @@ impl<B: Default + ResamplerBackend, S> DecoderDeps<B, S> {
 }
 
 impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
-    /// Returns the unified source and decoder event bus.
     #[must_use]
     pub fn event_bus(&self) -> &EventBus {
         AudioSession::event_bus(self)
     }
 
-    /// Subscribes to source and decoder events.
     #[must_use]
     pub fn events<E: EventSet>(&self) -> EventReceiver<E> {
         self.event_bus().subscribe()
     }
 
-    /// Open the complete decoded source for transfer to its owning lane.
-    ///
     /// # Errors
     /// Returns a source, decoder, or buffer-pool setup failure.
     pub async fn prepare<B, S>(
@@ -157,7 +153,6 @@ impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
         let visible_origin = initial.initial_pcm_origin().and_then(|origin| {
             crate::pipeline::gapless::visible_origin(origin.position(), profile, mode)
         });
-        // A decoder that declares no duration leaves the stream's measured extent in place.
         if let Some(duration) = initial.duration().and_then(|declared| {
             visible_duration(
                 Some(declared),
@@ -354,9 +349,6 @@ where
         .unwrap_or_default()
 }
 
-/// Fill the caller's unset fields from what the source reports. The caller's
-/// declaration wins: they know the bytes, the source only knows what its
-/// container or playlist claims about them.
 const fn merge_media_info(mut user: MediaInfo, stream: &MediaInfo) -> MediaInfo {
     if user.codec.is_none() {
         user.codec = stream.codec;

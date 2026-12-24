@@ -9,15 +9,11 @@ use thiserror::Error;
 #[derive(Clone, Debug, Builder)]
 #[non_exhaustive]
 pub struct OfflineRenderRequest {
-    /// Output signal format expected by the caller and sink.
     spec: AudioSpec,
-    /// Absolute half-open output-frame range.
     frames: Range<u64>,
 }
 
 impl OfflineRenderRequest {
-    /// Exact number of requested frames.
-    ///
     /// # Errors
     /// Returns an invalid-range error when the end precedes the start.
     pub fn frame_count(&self) -> Result<u64, OfflineRenderError> {
@@ -30,13 +26,11 @@ impl OfflineRenderRequest {
             })
     }
 
-    /// Absolute half-open output-frame range.
     #[must_use]
     pub const fn frames(&self) -> &Range<u64> {
         &self.frames
     }
 
-    /// Expected output signal format.
     #[must_use]
     pub const fn spec(&self) -> AudioSpec {
         self.spec
@@ -46,7 +40,6 @@ impl OfflineRenderRequest {
 /// Receiver for rendered interleaved `f32` blocks.
 pub trait RenderSink {
     /// Consume one complete block.
-    ///
     /// # Errors
     /// Returns a destination or encoding failure. The renderer stops without
     /// sending later frames.
@@ -72,12 +65,10 @@ pub trait OfflineRenderer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OfflineRenderReport {
-    /// Frames delivered to the sink.
     pub frames: u64,
 }
 
 impl OfflineRenderReport {
-    /// Construct a successful report.
     #[must_use]
     pub const fn new(frames: u64) -> Self {
         Self { frames }
@@ -92,7 +83,6 @@ pub struct RenderSinkError {
 }
 
 impl RenderSinkError {
-    /// Preserve a concrete sink failure behind the protocol boundary.
     #[must_use]
     pub fn new<E>(error: E) -> Self
     where
@@ -108,59 +98,33 @@ impl RenderSinkError {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum OfflineRenderError {
-    /// The selected Host session is not an offline renderer.
     #[error("Host session is not configured for offline rendering")]
     SessionModeUnavailable,
-    /// The half-open frame range is reversed.
     #[error("offline render range {start}..{end} is invalid")]
-    InvalidRange {
-        /// Requested first frame.
-        start: u64,
-        /// Requested exclusive end frame.
-        end: u64,
-    },
-    /// The renderer cannot rewind an already consumed timeline.
+    InvalidRange { start: u64, end: u64 },
     #[error("offline render starts at frame {requested}, but the renderer is already at {current}")]
-    RangeUnavailable {
-        /// Requested first frame.
-        requested: u64,
-        /// Current renderer frame.
-        current: u64,
-    },
-    /// Caller and renderer disagree on signal format.
+    RangeUnavailable { requested: u64, current: u64 },
     #[error("offline render expected {expected}, got {actual}")]
     SpecMismatch {
-        /// Renderer-owned format.
         expected: AudioSpec,
-        /// Request format.
         actual: AudioSpec,
     },
-    /// Cancellation stopped the render before atomic publication.
     #[error("offline render cancelled after {rendered_frames} frames")]
-    Cancelled {
-        /// Frames already delivered to the sink.
-        rendered_frames: u64,
-    },
-    /// Host/backend graph processing failed.
+    Cancelled { rendered_frames: u64 },
     #[error("offline render backend failed: {source}")]
     Backend {
-        /// Backend failure.
         #[source]
         source: Box<dyn StdError + Send + Sync>,
     },
-    /// Sink rejected a rendered block.
     #[error("offline render sink failed after {rendered_frames} frames: {source}")]
     Sink {
-        /// Frames delivered before the failed block.
         rendered_frames: u64,
-        /// Sink failure.
         #[source]
         source: RenderSinkError,
     },
 }
 
 impl OfflineRenderError {
-    /// Wrap a concrete Host/backend failure.
     #[must_use]
     pub fn backend<E>(error: E) -> Self
     where
@@ -171,7 +135,6 @@ impl OfflineRenderError {
         }
     }
 
-    /// Construct a sink failure with the delivered-frame count.
     #[must_use]
     pub fn sink(rendered_frames: u64, source: RenderSinkError) -> Self {
         Self::Sink {

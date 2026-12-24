@@ -97,7 +97,6 @@ impl CompiledUi {
         })
     }
 
-    /// Where each press of this screen writes its own state.
     #[must_use]
     pub const fn views(&self) -> &ViewWrites {
         &self.views
@@ -105,7 +104,6 @@ impl CompiledUi {
 
     delegate::delegate! {
         to self.arena {
-            /// Resolves a string interned by this compiled UI.
             #[must_use]
             pub fn resolve(&self, id: InternId) -> &str;
         }
@@ -130,7 +128,6 @@ pub(crate) enum Address<'a> {
 }
 
 impl Address<'_> {
-    /// The address one step further down, at `index` among this node's children.
     pub(crate) const fn child(&self, index: usize) -> Address<'_> {
         Address::Child {
             index,
@@ -138,7 +135,6 @@ impl Address<'_> {
         }
     }
 
-    /// Whether this address names `path`, compared from the leaf upward.
     fn names(&self, path: &[usize]) -> bool {
         let mut node = self;
         let mut rest = path;
@@ -161,10 +157,8 @@ impl Address<'_> {
 pub enum CompiledNode {
     Split {
         axis: Axis,
-        /// The axis the split reads to decide which of its cells stand.
         measure: Option<MeasureAxis>,
         children: Vec<SplitCell>,
-        /// The box the layout declares for the split.
         size: Option<SizeSpec>,
         /// What its cells compose to, which is the box it shows its parent
         /// while it declares none of its own.
@@ -203,7 +197,6 @@ pub enum CompiledNode {
     },
 }
 
-/// One split cell: its node, its share of space among siblings, and its band.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SplitCell {
@@ -330,8 +323,6 @@ fn round_corners(node: &mut CompiledNode, corners: FrameCorners) {
     }
 }
 
-/// Corners inherited by one split cell: both cross-axis corners, plus
-/// along-axis corners only at matching ends.
 const fn cell_corners(
     axis: Axis,
     corners: FrameCorners,
@@ -350,8 +341,6 @@ const fn cell_corners(
     }
 }
 
-/// Where one module stands in a layout: the same placement whether the
-/// document named the module itself or a page of a `Tabs`.
 #[derive(Clone, Copy)]
 struct ModuleAt<'a> {
     with: &'a BTreeMap<String, String>,

@@ -13,7 +13,6 @@ use kithara_test_utils::{bufpool::TestPools, kithara};
 use support::{Test, resource, source};
 use tempfile::tempdir;
 
-/// Stream `data` through a Pending writer and commit it.
 fn write_commit<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8]) {
     let AcquisitionResult::Pending(w) = acq else {
         panic!("expected a Pending writer");
@@ -22,7 +21,6 @@ fn write_commit<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8])
     drop(w.commit(Some(data.len() as u64)).expect("commit"));
 }
 
-/// Extract the Pending writer or panic.
 fn pending<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>) -> W {
     let AcquisitionResult::Pending(w) = acq else {
         panic!("expected a Pending writer");
@@ -54,10 +52,6 @@ fn segment_path(root: &Path, scope: &TestAssetScope, key: &ResourceKey) -> std::
         .join(key.rel_path().expect("relative test key"))
 }
 
-/// Write a complete segment + flush every index file. Uses an
-/// explicit `checkpoint()` so the on-disk state matches what a clean
-/// shutdown would produce. The closure runs *after* checkpoint and
-/// before drop - the place to inject a "crash" by mangling files.
 fn seed_clean_state_then(dir: &Path, mangle: impl FnOnce(&Path, &TestAssetScope, &ResourceKey)) {
     let store = AssetStore::builder(support::pools())
         .backend(StorageBackend::Disk { root: (dir).into() })

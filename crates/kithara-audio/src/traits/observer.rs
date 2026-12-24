@@ -12,10 +12,8 @@ mod kithara {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AudioObserveError {
-    /// The observer's bounded input is full.
     #[error("decoded PCM observer input is full")]
     Full,
-    /// The observer's consumer is no longer available.
     #[error("decoded PCM observer is closed")]
     Closed,
     /// The observer is bound to a different sample-rate axis.
@@ -53,12 +51,10 @@ pub struct AudioObserverSlot {
 }
 
 impl AudioObserverSlot {
-    /// Make `observer` the next one adopted by the decoder.
     pub fn attach(&self, observer: Box<dyn AudioObserver>) {
         drop(self.pending.force_push(observer));
     }
 
-    /// Create a decoder-side relay over this persistent slot.
     #[must_use]
     pub fn relay(&self) -> AudioObserverRelay {
         AudioObserverRelay {

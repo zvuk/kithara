@@ -50,17 +50,11 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     abr: Arc<AbrState>,
-    /// Narrow activity handle. Used by `priority()` to check whether
-    /// the track is playing.
     activity: Activity,
-    /// Reader->peer wake channel.
-    /// The HLS `Source` fires this on cursor advance or seek completion so `poll_next` runs without waiting.
-    /// Owned here rather than on `HlsCoord` because waking belongs to the peer.
     reader_advanced: Arc<DeferredWake>,
     reader_segment: Arc<AtomicU32>,
     state: Mutex<Option<HlsTrackState<S>>>,
     cancel: CancelToken,
-    /// Resume a downloader poll made before track activation.
     pending_waker: Mutex<Option<Waker>>,
     /// Single source of truth for variant metadata visible to ABR
     /// controller through [`Abr::variants()`] and to UI/FFI through
@@ -92,7 +86,6 @@ where
         Arc::clone(&self.abr)
     }
 
-    /// Activate track planning and forward reader notifications to the downloader.
     pub(crate) fn activate(
         self: &Arc<Self>,
         coord: Arc<HlsCoord<S>>,
@@ -134,7 +127,6 @@ where
         }
     }
 
-    /// Reader progress resumes `poll_next` through the peer's current off-core task waker.
     pub(crate) fn reader_wake(&self) -> Arc<DeferredWake> {
         Arc::clone(&self.reader_advanced)
     }
@@ -143,14 +135,11 @@ where
         *self.variants.lock() = variants;
     }
 
-    /// Release the coordinator and eviction receiver retained by the peer.
     pub(crate) fn teardown(&self) {
         let state = self.state.lock().take();
         drop(state);
     }
 
-    /// A wake with no waker is silently dropped.
-    /// The caller cannot distinguish it from a wake that produced nothing.
     fn wake_poll(&self) {
         let waker = self
             .state
@@ -191,8 +180,6 @@ where
         self.variants.lock().clone()
     }
 
-    /// The ABR controller runs off the real-time produce core.
-    /// The peer owns fetch dispatch while the audio worker plans the incoming session, so publishing wakes both.
     fn wake(&self) {
         let signal = self.state.lock().as_ref().map(|state| state.coord.signal());
         self.reader_advanced.notify_now();
@@ -207,8 +194,6 @@ impl<S> Peer for HlsPeer<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// The active session feeds the speaker while the incoming session only prepares.
-    /// Active fetches go first and one slot stays reserved, so switches never starve playing audio.
     #[kithara::probe]
     fn poll_next(&self, cx: &mut Context<'_>, budget: usize) -> Poll<Option<Vec<FetchCmd>>> {
         let outcome = match self.poll_state_phase(cx) {
@@ -248,8 +233,6 @@ where
     }
 }
 
-/// Outcome of [`HlsPeer::poll_state_phase`].
-/// Separates `Pending` (pre-activation), `Ready(None)` (stopped or cancelled), and normal continuation for `poll_next`.
 enum PollPhase<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -263,8 +246,6 @@ impl<S> HlsPeer<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// The track state reconciles while guarded; ABR reevaluation runs after
-    /// the guard drops, since it reads peer progress.
     fn poll_state_phase(&self, cx: &mut Context<'_>) -> PollPhase<S> {
         let mut guard = self.state.lock();
         let Some(state) = guard.as_mut() else {

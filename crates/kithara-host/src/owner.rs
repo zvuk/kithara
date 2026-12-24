@@ -11,9 +11,7 @@ use crate::{HostSettingsChange, HostSettingsExec};
 /// The existing identity used for decks and their beat grids.
 pub type DeckId = kithara_warp::BeatGridId;
 
-/// A visit to one held deck during its owner's current pass.
 type DeckVisit<'a, D> = &'a mut (dyn FnMut(&mut D, &mut Outbox<'_>, DeckPass<'_>) + 'a);
-/// A visit that also receives the held deck's identity.
 type EachDeckVisit<'a, D> = &'a mut (dyn FnMut(DeckId, &mut D, &mut Outbox<'_>, DeckPass<'_>) + 'a);
 
 /// The clock one owner pass reads once: its frame and delivery leads.

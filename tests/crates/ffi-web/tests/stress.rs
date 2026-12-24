@@ -66,10 +66,7 @@ async fn create_stress_source(jitter: bool) -> (TestServerHelper, Url) {
 }
 
 fn stress_pipeline_config(url: Url) -> (PlayWorker<TestPools>, AudioConfig<Hls<TestPools>>) {
-    /// Every segment of the stress fixture plus its init resource, so a random
-    /// seek reads what an earlier one downloaded.
     const STRESS_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
-
     const EVENT_BUS_CAPACITY: usize = 4096;
     let bus = EventBus::new(EVENT_BUS_CAPACITY);
     let pools = pools();
@@ -407,7 +404,6 @@ async fn yield_macrotask() {
         .expect("message turn resolves");
 }
 
-/// Yield to event loop so async I/O and Web Workers can progress.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn yield_ms(ms: u32) {
@@ -886,18 +882,6 @@ async fn stress_rapid_seeks_must_not_stall(#[future(awt)] stress_source: (TestSe
     );
 }
 
-/// Seek-to-zero after heavy pressure: makes sure the beginning of the track
-/// is still accessible after thousands of operations.
-///
-/// Catches the bug where seeking back to position 0 produces no data
-/// because first segments were evicted or the pipeline entered a bad state.
-///
-/// Strategy:
-/// - Warmup: read 20 chunks
-/// - Stress: 500 random seeks (prime the pipeline, exercise eviction)
-/// - Reset: seek to 0
-/// - Check: read at least 50 chunks from the beginning, all valid
-/// - Position must be near 0 after seeking, then advance monotonically
 #[kithara::test(wasm, serial, timeout(Long), hang_timeout_secs(1))]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn stress_seek_to_zero_after_pressure(#[future(awt)] stress_source: (TestServerHelper, Url)) {
@@ -1061,8 +1045,6 @@ async fn stress_seek_to_zero_after_pressure(#[future(awt)] stress_source: (TestS
     );
 }
 
-/// Regression: after long playback from the middle, seek near start (but not 0)
-/// must land inside segment 0, not at segment 1 boundary.
 #[kithara::test(wasm, serial, timeout(Long), hang_timeout_secs(1))]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn stress_seek_near_start_after_mid_playback_must_land_inside_first_segment(
@@ -1164,9 +1146,6 @@ async fn stress_seek_near_start_after_mid_playback_must_land_inside_first_segmen
     );
 }
 
-/// TestEvent-level regression guard for browser seeks. One seek command
-/// must emit one seek-complete, and progress after it must advance without
-/// extra backward resets.
 #[kithara::test(wasm, serial, timeout(Long), hang_timeout_secs(1))]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn stress_seek_events_single_reset_and_monotonic_progress(

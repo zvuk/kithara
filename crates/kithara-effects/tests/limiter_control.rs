@@ -18,26 +18,16 @@ use kithara_test_fixtures::unit_fixtures::{
 use kithara_test_utils::{bufpool::pools, kithara};
 
 const RATE: u32 = 48_000;
-/// 5 ms at [`RATE`]: the frames a control takes to reach its target.
 const TRANSITION_FRAMES: usize = 240;
-/// The lookahead the delayed runs use, in milliseconds and in frames at [`RATE`].
 const LOOKAHEAD_MS: f32 = 5.0;
 const LOOKAHEAD_FRAMES: usize = 240;
 const HIGH: f32 = 0.98;
-/// A constant the limiter always cuts: its output over its input is the gain applied.
 const DRIVE: f32 = 2.0;
-/// The true-peak margin over the ceiling in force.
 const TOLERANCE_DB: f32 = 0.1;
-/// Caller blocks of uneven lengths, down to a single frame.
 const BLOCKS: [usize; 8] = [7, 64, 1, 128, 100, 333, 256, 512];
-/// Caller blocks of callback lengths. Without lookahead, the detector cannot
-/// see past seams; shorter blocks leak more. Seams this far apart stay within
-/// tolerance.
 const CALLBACK_BLOCKS: [usize; 6] = [64, 128, 100, 333, 256, 512];
-/// Frames the reconstruction of the last samples cannot see past.
 const TAIL: usize = 32;
 
-/// Three decibels under [`HIGH`].
 fn low() -> f32 {
     HIGH * 10.0_f32.powf(-3.0 / 20.0)
 }
@@ -66,7 +56,6 @@ fn limiter(lookahead_ms: f32) -> PeakLimiter {
     .expect("a stereo limiter fits the detector and the test region")
 }
 
-/// The delayed runs and the frames they trail by.
 fn lookaheads() -> [(f32, usize); 2] {
     [(0.0, 0), (LOOKAHEAD_MS, LOOKAHEAD_FRAMES)]
 }
@@ -77,8 +66,6 @@ enum Control {
     Enabled(bool),
 }
 
-/// Runs both planes through `limiter` in [`BLOCKS`]; each control is set from
-/// its frame of the block it falls in.
 fn run(
     limiter: &mut PeakLimiter,
     left: &mut [f32],
@@ -88,7 +75,6 @@ fn run(
     run_in(&BLOCKS, limiter, left, right, controls);
 }
 
-/// [`run`] in caller blocks of the `blocks` lengths in turn.
 fn run_in(
     blocks: &[usize],
     limiter: &mut PeakLimiter,
@@ -122,7 +108,6 @@ fn run_in(
     }
 }
 
-/// The ceiling over each of `frames` output frames of a run with `controls`.
 fn ceilings(frames: usize, controls: &[(usize, Control)]) -> Vec<f32> {
     let rate = NonZeroU32::new(RATE).expect("rate is non-zero");
     let mut glide = CeilingGlide::new(ceiling(HIGH), rate);
@@ -139,9 +124,6 @@ fn ceilings(frames: usize, controls: &[(usize, Control)]) -> Vec<f32> {
         .collect()
 }
 
-/// Finds the first frame in `frames` whose true peak (up to the next frame)
-/// exceeds either ceiling by over [`TOLERANCE_DB`]. Returns frame, peak, and
-/// ceiling.
 fn over_ceiling(
     plane: &[f32],
     ceilings: &[f32],
@@ -155,8 +137,6 @@ fn over_ceiling(
         .find(|(_, peak, ceiling)| *peak > ceiling * margin)
 }
 
-/// Loud mix with inter-sample true peaks: a 997 Hz tone plus a quarter-rate
-/// tone shifted an eighth cycle.
 fn loud_mix(frames: usize, scale: f32, phase: f32) -> Vec<f32> {
     let rate = usize::try_from(RATE).expect("the rate fits usize");
     let turn = |hz: usize, frame: usize| {
@@ -175,14 +155,10 @@ fn loud_mix(frames: usize, scale: f32, phase: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The largest reconstructed magnitude over the intervals after the samples
-/// of `range`.
 fn true_peak(samples: &[f32], range: Range<usize>) -> f32 {
     reconstructed_peaks(samples, range).fold(0.0, f32::max)
 }
 
-/// Runs a constant `drive` on both planes for `frames` frames; returns the
-/// lowest gain the output shows.
 fn process(limiter: &mut PeakLimiter, drive: f32, frames: usize) -> f32 {
     let (mut left, mut right) = (vec![drive; frames], vec![drive; frames]);
     limiter.process_planar(&mut [&mut left, &mut right], []);
@@ -191,7 +167,6 @@ fn process(limiter: &mut PeakLimiter, drive: f32, frames: usize) -> f32 {
         .fold(1.0_f32, f32::min)
 }
 
-/// The largest change between neighbouring values of `values`.
 fn steepest(values: &[f32]) -> f32 {
     values
         .windows(2)
@@ -286,8 +261,6 @@ fn limiter_control_a_ceiling_step_reaches_its_target_in_5_ms_without_a_click() {
     }
 }
 
-/// Low-ceiling steps glide as smoothly and long as full-scale steps.
-/// A constant input always stays with its true peak below each frame ceiling.
 #[kithara::test(native)]
 fn limiter_control_a_step_near_the_lowest_ceiling_glides_over_5_ms() {
     const DOWN: usize = 4_837;
@@ -344,9 +317,6 @@ fn limiter_control_a_step_near_the_lowest_ceiling_glides_over_5_ms() {
     }
 }
 
-/// Each output frame keeps its true peak under its own ceiling (any block
-/// with lookahead, callback blocks without). Single-frame blocks without
-/// lookahead only bound samples.
 #[kithara::test(native)]
 fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_a_loud_mix() {
     const DOWN: usize = 4_837;
@@ -400,9 +370,6 @@ fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_a_loud_mix() {
     }
 }
 
-/// Lookahead stress corpus under a falling and rising ceiling. Includes
-/// inter-sample peaks, overloaded sine, uneven tones, and one-channel
-/// transients.
 #[kithara::test(native)]
 fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_the_stress_corpus(
     limiter_intersample: Vec<f32>,
@@ -459,8 +426,6 @@ fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_the_stress_corpus(
     }
 }
 
-/// A control holds from its frame clamped into the block. Earlier frames
-/// clamp to the prior control; past-end frames apply first next block.
 #[kithara::test(native)]
 fn limiter_control_controls_out_of_order_or_past_the_block_clamp_into_it() {
     const BLOCK: usize = 128;
@@ -790,8 +755,6 @@ fn limiter_control_resting_off_inside_a_block_ends_the_interval_there() {
     );
 }
 
-/// Turning the switch off during retune or reset ends the reported interval,
-/// matching resting off inside a block.
 #[kithara::test(native)]
 fn limiter_control_a_switch_brought_to_rest_off_ends_the_interval() {
     const BLOCK: usize = 512;

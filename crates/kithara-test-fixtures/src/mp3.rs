@@ -36,7 +36,6 @@ impl Mp3Shape {
     }
 }
 
-/// First audio byte, per the `ID3v2` tag's own syncsafe length.
 fn audio_start(data: &[u8]) -> usize {
     if data.len() < 10 || &data[..3] != b"ID3" {
         return 0;
@@ -48,11 +47,6 @@ fn audio_start(data: &[u8]) -> usize {
     10 + usize::try_from(size).expect("ID3v2 tag length fits usize")
 }
 
-/// On-disk length of the MPEG-1 Layer III frame at `offset`, and the offset of
-/// its Xing/Info identifier.
-///
-/// The Xing/Info tag sits right after the header and the side-info block, whose size depends only
-/// on the channel mode.
 fn frame_len_and_tag(data: &[u8], offset: usize) -> (usize, usize) {
     let header: [u8; 4] = data
         .get(offset..offset + 4)

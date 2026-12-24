@@ -31,24 +31,4 @@ bus.publish(Progress(42));
 assert_eq!(rx.try_recv().expect("event").event.0, 42);
 ```
 
-## Key Types
-
-| Type | Role |
-| --- | --- |
-| `EventBus` | Scoped typed publisher |
-| `BusScope` | Hierarchical scope and inherited labels |
-| `Envelope` | Event value with publication metadata |
-| `EventReceiver` | Receiver for an `EventSet` |
-| `DeferredBus` | Fixed-capacity deferred publisher |
-| `Event` | Marker trait and derive for event values |
-| `EventSet` | Consumer-owned set and derive |
-| `SlotId` | Bus identity for a player slot |
-| `TrackId` | Bus identity for a queue item |
-
-## Features
-
-None.
-
-## Integration
-
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-events) for detailed contracts and ownership rules.

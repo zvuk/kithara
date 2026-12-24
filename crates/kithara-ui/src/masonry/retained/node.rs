@@ -47,16 +47,12 @@ use crate::{
     render::{ReadValue, document::Ctx},
 };
 
-/// One face a flow shows: what it fills itself with, and what it draws around
-/// itself.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Face {
     pub(crate) background: Option<Rgba>,
     pub(crate) frame: Option<(FrameSides, Rgba, f32)>,
 }
 
-/// The two faces a flow shows, where the document named a flag to choose
-/// between them.
 #[derive(Clone, Copy)]
 pub(crate) struct Faces {
     pub(crate) idle: Face,
@@ -69,8 +65,6 @@ pub(crate) struct Node {
     round: FrameCorners,
     layout: NodeLayout,
     background: Option<Rgba>,
-    /// The stepping surface this flow declares over itself, where it declares
-    /// one.
     detent: Option<Detent>,
     engine: Option<Rc<HostedEngine>>,
     frame: Option<(FrameSides, Rgba, f32)>,
@@ -82,20 +76,14 @@ pub(crate) struct Node {
     /// The columns that the rails of the window around this node leave clear.
     /// `None` when the node is not the content of a window.
     clear: Option<Range<f32>>,
-    /// The face this flow shows while the flag it named reads true, beside the
-    /// one it shows otherwise. A flow that named no flag has one face and keeps
-    /// none of this.
     lit: Option<Faces>,
     pointer: Option<(Pt, Pt)>,
     primary: Option<Box<dyn Fn() -> HostAction>>,
-    /// Where this node stands in the stage that holds it, when it is one of
-    /// its placements.
     spot: Option<Spot>,
     declared: Size<solve::Length>,
     transform: Transform,
     children: Vec<WidgetPod<Self>>,
     double_click: bool,
-    /// Whether this node's leaf took the pointer and is still holding it.
     leaf_holds: bool,
     radius: f32,
 }
@@ -132,16 +120,12 @@ impl Node {
         }
     }
 
-    /// Offers the input to the grip a placement carries, answering whether
-    /// the grip took it.
     fn carry_spot(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         self.spot
             .as_mut()
             .is_some_and(|spot| spot.carry(ctx, input, hit))
     }
 
-    /// The point a child of a stage is laid out at: its own, when the child
-    /// is a placement, and the stage's origin otherwise.
     pub(crate) fn child_spot(ctx: &mut LayoutCtx<'_>, child: &mut WidgetPod<Self>) -> Option<Pt> {
         let (node, _raw) = ctx.get_raw_mut(child);
         node.spot_at()
@@ -151,7 +135,6 @@ impl Node {
         self.detent.as_ref().is_some_and(Detent::declares_entry)
     }
 
-    /// Offers a key to the number field this flow has open.
     fn detent_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
         let size = ctx.size();
         self.detent
@@ -187,7 +170,6 @@ impl Node {
         }
     }
 
-    /// The colour this node writes its text in right now, where it writes any.
     #[cfg(feature = "capture")]
     pub(crate) fn ink(&self) -> Option<Rgba> {
         match &self.layout {
@@ -436,8 +418,6 @@ impl Node {
         ctx.get_raw_mut(child).0.clear = Some(clear);
     }
 
-    /// Keeps the two faces this flow chooses between, so the flag can be read
-    /// again into a tree already standing.
     pub(crate) const fn set_faces(&mut self, faces: Faces) {
         self.lit = Some(faces);
     }
@@ -455,8 +435,6 @@ impl Node {
         self.layout.leaf().is_some_and(|leaf| leaf.set_read(value))
     }
 
-    /// Offers the input to the stepping surface this flow declares, answering
-    /// whether the surface took it.
     fn step_surface(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         self.detent
             .as_mut()
@@ -503,7 +481,6 @@ impl Node {
 /// What the render root reads from a node after paint to declare to
 /// the host. Includes its shader target, Vis frame, and device pictures.
 impl Node {
-    /// The device pictures this node's last paint drew, each once.
     pub(crate) fn external_images(&self) -> &[ExternalImageDeclaration] {
         match &self.layout {
             NodeLayout::Leaf(leaf) => leaf.external_images(),
@@ -551,8 +528,6 @@ impl Node {
 /// the tree builder and render root call them. Keeping them separate
 /// from widget behaviour marks that boundary.
 impl Node {
-    /// Repaints the node for state only the application can see, and keeps
-    /// framing its leaf while the leaf asks for frames.
     pub(crate) fn invalidate(mut widget: WidgetMut<'_, dyn Widget>) {
         let mut node = widget.downcast::<Self>();
         node.ctx.request_paint_only();
@@ -575,8 +550,6 @@ impl Node {
         )
     }
 
-    /// Moves a placement to the point its endpoint now answers, saying whether
-    /// that is somewhere else than it stood.
     pub(crate) fn move_spot(&mut self, at: Pt) -> bool {
         self.spot.as_mut().is_some_and(|spot| spot.move_to(at))
     }
@@ -591,7 +564,6 @@ impl Node {
         moved
     }
 
-    /// The stepping surface this flow is asked to carry over itself.
     pub(crate) fn set_detent(&mut self, detent: Detent) {
         self.detent = Some(detent);
     }
@@ -600,25 +572,19 @@ impl Node {
         self.engine = Some(engine);
     }
 
-    /// What this node runs when it is pressed.
     pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>) {
         self.primary = Some(primary);
     }
 
-    /// Which of this node's corners are the window's own, and how far they are
-    /// rounded. Both come from the mount: the corners from where the layout
-    /// puts the node, the radius from the skin.
     pub(crate) const fn set_round(&mut self, round: FrameCorners, radius: f32) {
         self.round = round;
         self.radius = radius;
     }
 
-    /// Where this placement of a stage stands, and what carries it.
     pub(crate) fn set_spot(&mut self, spot: Spot) {
         self.spot = Some(spot);
     }
 
-    /// The point the stage lays this node out at, when it is a placement.
     pub(crate) fn spot_at(&self) -> Option<Pt> {
         self.spot.as_ref().map(Spot::at)
     }
@@ -916,7 +882,6 @@ impl Widget for Node {
     }
 }
 
-/// The node's own box in its local space: origin at zero, the size layout gave it.
 fn own_box(size: MasonrySize) -> Rect {
     Rect {
         x: 0.0,
@@ -1056,8 +1021,6 @@ mod tests {
         );
     }
 
-    /// At a window corner the ground is one path and not a rectangle: a
-    /// rectangle has no corner to take off.
     #[kithara::test]
     fn a_node_at_a_window_corner_lays_its_ground_down_as_a_path() {
         let commands = painted(&at_a_window_corner(), |node, list| {
@@ -1076,8 +1039,6 @@ mod tests {
         );
     }
 
-    /// The frame at a window corner is one band that follows the corner round,
-    /// not the four straight sides a square box is framed with.
     #[kithara::test]
     fn a_node_at_a_window_corner_draws_its_frame_as_one_band() {
         let commands = painted(&at_a_window_corner(), |node, list| {
@@ -1090,8 +1051,6 @@ mod tests {
         );
     }
 
-    /// A rounded node away from any window corner uses the same four-sided
-    /// frame as any other box.
     #[kithara::test]
     fn a_radius_alone_does_not_round_a_node_away_from_the_window_corner() {
         let mut node = framed();

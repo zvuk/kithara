@@ -89,7 +89,6 @@ fn freeze_active_variant(abr: &AbrHandle) -> usize {
 
 type HlsAudio = LaneAudio<Stream<Hls<TestPools>>, TestPools>;
 
-/// Phase 1: read until the saw changes direction, the ABR switch.
 fn warmup_until_switch(audio: &mut HlsAudio, buf: &mut [f32], channels: usize) {
     info!("Phase 1: warmup - reading until ABR switch");
     let mut initial_direction = Direction::Unknown;
@@ -119,8 +118,6 @@ fn warmup_until_switch(audio: &mut HlsAudio, buf: &mut [f32], channels: usize) {
     warn!("ABR switch not detected during warmup - continuing anyway");
 }
 
-/// Where a rapid seek lands: a tenth near the start, a tenth near the end,
-/// the rest anywhere.
 fn seek_target(rng: &mut Xorshift64, max_seek_secs: f64) -> f64 {
     let r = rng.next_f64();
     if r < 0.1 {
@@ -132,7 +129,6 @@ fn seek_target(rng: &mut Xorshift64, max_seek_secs: f64) -> f64 {
     }
 }
 
-/// What the rapid seeks ran into.
 #[derive(Debug, Default)]
 struct SeekStress {
     dead_seeks: u64,
@@ -143,8 +139,6 @@ struct SeekStress {
 }
 
 impl SeekStress {
-    /// Count a chunk with a sample outside `[-1, 1]`, or with stereo channels
-    /// that differ, once each.
     fn check_chunk(&mut self, iteration: usize, pos_secs: f64, chunk: &[f32], channels: usize) {
         if let Some((offset, sample)) = first_invalid_sample(chunk) {
             self.integrity_errors += 1;
@@ -157,7 +151,6 @@ impl SeekStress {
         }
     }
 
-    /// Seek to `pos_secs`, read one chunk, and count what the pair ran into.
     fn seek_and_read(
         &mut self,
         audio: &mut HlsAudio,
@@ -195,8 +188,6 @@ impl SeekStress {
     }
 }
 
-/// Phase 2: rapid random seeks each produce sound data, and at most one in a
-/// hundred produces none.
 fn rapid_random_seeks(audio: &mut HlsAudio, buf: &mut [f32], channels: usize, max_seek_secs: f64) {
     info!(
         "Phase 2: {} rapid random seeks",
@@ -233,8 +224,6 @@ fn rapid_random_seeks(audio: &mut HlsAudio, buf: &mut [f32], channels: usize, ma
     );
 }
 
-/// Panic on the first sample outside `[-1, 1]`, or the first stereo frame
-/// whose channels differ, naming its frame in the whole read.
 fn assert_chunk_sound(chunk: &[f32], channels: usize, start_frame: u64) {
     if let Some((j, sample)) = first_invalid_sample(chunk) {
         panic!(
@@ -252,7 +241,6 @@ fn assert_chunk_sound(chunk: &[f32], channels: usize, start_frame: u64) {
     }
 }
 
-/// Saw continuity across a whole read, chunk after chunk.
 #[derive(Debug, Default)]
 struct SawContinuity {
     breaks: u64,
@@ -261,8 +249,6 @@ struct SawContinuity {
 }
 
 impl SawContinuity {
-    /// Count a step that moves the saw by other than one frame, keeping the
-    /// first few sites for the panic message.
     fn check(&mut self, kind: &str, frame: u64, prev: usize, curr: usize) {
         /// Break sites carried into the continuity panic message.
         ///
@@ -283,8 +269,6 @@ impl SawContinuity {
         }
     }
 
-    /// Check a chunk that starts at `start_frame`: its first frame against the
-    /// previous chunk's last, and every frame against the one before it.
     fn record(&mut self, chunk: &[f32], channels: usize, start_frame: u64) {
         let first_phase = signal::phase::units(chunk[0]);
         if let Some(prev) = self.last_phase {
@@ -299,8 +283,6 @@ impl SawContinuity {
     }
 }
 
-/// Phase 3: from zero, the whole track reads back intact on one pinned
-/// variant.
 fn full_track_integrity(audio: &mut HlsAudio, buf: &mut [f32], channels: usize) {
     info!("Phase 3: seek to 0 - full track integrity verification");
 
@@ -389,8 +371,6 @@ fn full_track_integrity(audio: &mut HlsAudio, buf: &mut [f32], channels: usize) 
     );
 }
 
-/// Aggressive lifecycle stress test with 3 ABR variants, 2000 seeks,
-/// and full-track integrity verification after seek-to-zero.
 #[kithara::fixture]
 async fn audio_server(
     hls_header_forty: Vec<u8>,

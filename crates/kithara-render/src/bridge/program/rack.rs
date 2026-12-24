@@ -90,8 +90,6 @@ impl FxSlotSnapshot {
         self.params.get(index)
     }
 
-    /// Whether `negotiated` restates every declared parameter in order, each
-    /// with an equal descriptor and a value inside it.
     fn restated_by(&self, negotiated: &Self) -> bool {
         let within = |(d, n): (&FxSlotParamSnapshot, &FxSlotParamSnapshot)| {
             d.descriptor == n.descriptor && d.descriptor.contains(n.value)
@@ -107,10 +105,8 @@ impl FxSlotSnapshot {
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct FxRackSnapshot {
-    /// The rack slots, in rack order.
     #[field(get)]
     rack: Box<[FxSlotSnapshot]>,
-    /// The master chain slots, in signal order.
     #[field(get)]
     master: Box<[FxSlotSnapshot]>,
 }
@@ -164,7 +160,6 @@ impl FxRackSnapshot {
     }
 
     /// Validates a whole batch of slot parameter changes against declared domains.
-    ///
     /// # Errors
     /// Returns [`FxSlotRefusal`] when a slot or parameter is missing or out of domain.
     pub fn validate(&self, changes: &[FxSlotChange]) -> Result<(), FxSlotRefusal> {
@@ -203,8 +198,6 @@ impl FxRackSnapshot {
     }
 }
 
-/// Refuses the first of the `declared` slots of one target, each found at
-/// `address`, that `negotiated` does not restate.
 fn restated(
     declared: &[FxSlotSnapshot],
     negotiated: &[FxSlotSnapshot],

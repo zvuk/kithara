@@ -359,8 +359,6 @@ pub struct MixerRig {
 }
 
 impl MixerRig {
-    /// Builds the same processor store and output shape a host supplies.
-    ///
     /// # Errors
     /// Returns command, pool, or output geometry failures.
     pub fn new<S>(
@@ -552,8 +550,6 @@ impl MixerRig {
         Ok(())
     }
 
-    /// Admits one deck part on the requested session frame.
-    ///
     /// # Errors
     /// Returns a closed or full scoped command channel.
     pub fn send(
@@ -591,14 +587,10 @@ pub struct DeckRig<S> {
     observation: kithara_render::bridge::DeckSnapshot,
 }
 
-/// The end of a lane channel the rig keeps open for its lifetime, as a deck
-/// keeps a lane live while it plays.
 enum HeldLane {
-    /// The rig opened the lane; the worker holds its inbox.
     Sender {
         _sender: Sender<kithara_render::LaneProtocol>,
     },
-    /// The owner opened the lane; the rig holds its inbox in place of a running lane.
     Inbox {
         _inbox: Inbox<kithara_render::LaneProtocol>,
     },
@@ -757,8 +749,6 @@ impl<S> DeckRig<S>
 where
     S: kithara_bufpool::HasPool<u8> + kithara_bufpool::HasPool<f32> + Send + Sync + 'static,
 {
-    /// Opens a fixture on the worker shared by this rig's prepared resources.
-    ///
     /// # Errors
     /// Returns the source, lane, or dispatcher admission failure.
     #[kithara::flash(true)]
@@ -790,8 +780,6 @@ where
         Ok(loaded)
     }
 
-    /// Opens an owner's request on this rig's worker, retaining its source and inbox.
-    ///
     /// # Errors
     /// Returns source, lane, or dispatcher admission failure.
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]

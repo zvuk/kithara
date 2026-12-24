@@ -12,25 +12,13 @@ pub const WAVEFORM_BYTES_VERSION: u32 = 1;
 /// when native columns would exceed this format limit.
 pub const MAX_BUCKETS: usize = 1 << 19;
 
-/// Why a caller-supplied waveform is not one this crate will hold.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum WaveformError {
-    /// A band height is not finite, or lies outside the normalized `[0, 1]`
-    /// range every consumer paints against.
     #[error("bucket {index} carries band height {value}, which is not inside [0, 1]")]
-    Band {
-        /// Position of the offending bucket.
-        index: usize,
-        /// The height as supplied.
-        value: f32,
-    },
-    /// More buckets than [`MAX_BUCKETS`].
+    Band { index: usize, value: f32 },
     #[error("waveform carries {buckets} buckets, more than the {MAX_BUCKETS} this format holds")]
-    TooLarge {
-        /// The bucket count as supplied.
-        buckets: usize,
-    },
+    TooLarge { buckets: usize },
 }
 
 /// Four absolute companded band heights per side, in frequency order.
@@ -65,7 +53,6 @@ impl From<[u8; 8]> for Bucket {
 #[non_exhaustive]
 pub struct Waveform {
     buckets: Arc<[[u8; 8]]>,
-    /// Source frames between consecutive bucket starts.
     #[field(get, copy)]
     span_frames: NonZeroU64,
 }
@@ -78,12 +65,10 @@ impl Waveform {
         }
     }
 
-    /// Decodes heights lazily without allocating another column store.
     pub fn buckets(&self) -> impl ExactSizeIterator<Item = Bucket> + DoubleEndedIterator + '_ {
         self.buckets.iter().copied().map(Bucket::from)
     }
 
-    /// Stored band heights, left then right, each side in frequency order.
     #[must_use]
     pub fn quantized_buckets(&self) -> &[[u8; 8]] {
         &self.buckets
@@ -119,7 +104,6 @@ impl Waveform {
         Ok(Self::analysed(quantized, span_frames))
     }
 
-    /// Append the versioned waveform encoding to caller-owned storage.
     pub fn write_to(&self, out: &mut Vec<u8>) {
         kithara_blob::write_to(self, out);
     }

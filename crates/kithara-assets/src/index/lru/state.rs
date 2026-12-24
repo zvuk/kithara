@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 
 use super::core::EvictConfig;
 
-/// In-memory state of the LRU index.
 #[derive(Clone, Debug, Default)]
 pub(super) struct LruState {
     by_root: HashMap<String, LruEntry>,
@@ -70,7 +69,6 @@ impl LruState {
         self.by_root.values().filter_map(|e| e.bytes).sum()
     }
 
-    /// Touch an asset in-memory.
     pub(super) fn touch(&mut self, asset_root: &str, bytes_hint: Option<u64>) -> bool {
         self.clock = self.clock.saturating_add(1);
 
@@ -108,7 +106,6 @@ impl LruState {
     delegate::delegate! {
         to self.by_root {
             pub(super) fn len(&self) -> usize;
-            /// Returns `true` if the entry was present and removed.
             #[expr($.is_some())]
             pub(super) fn remove(&mut self, asset_root: &str) -> bool;
         }
@@ -121,7 +118,6 @@ struct LruEntry {
     last_touch: u64,
 }
 
-/// Conversions to and from the persisted record, which exists only off wasm.
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::collections::{BTreeMap, HashMap};

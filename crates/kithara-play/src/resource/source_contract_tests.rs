@@ -41,12 +41,20 @@ type Requests = Arc<Mutex<BTreeMap<(String, String), usize>>>;
 
 fn config(url: url::Url) -> ResourceConfig<TestPools> {
     ResourceConfig::for_src(ResourceSrc::Url(url))
-        .store(AssetStore::builder(pools()).backend(StorageBackend::Memory).build())
+        .store(
+            AssetStore::builder(pools())
+                .backend(StorageBackend::Memory)
+                .build(),
+        )
         .downloader(Downloader::new(
-            DownloaderConfig::for_client(HttpClient::new(NetOptions::default(), pools(), CancelToken::never()))
-                // The initial response must not require a second admission slot.
-                .max_concurrent(1)
-                .runtime(kithara_platform::tokio::runtime::Handle::current()).build(),
+            DownloaderConfig::for_client(HttpClient::new(
+                NetOptions::default(),
+                pools(),
+                CancelToken::never(),
+            ))
+            .max_concurrent(1)
+            .runtime(kithara_platform::tokio::runtime::Handle::current())
+            .build(),
         ))
         .build()
 }
@@ -386,8 +394,6 @@ fn assert_no_credentials(request: &Request<Body>) {
     assert_eq!(request.headers()["x-source-test"], "retained");
 }
 
-/// The inclusive interval a `bytes=start-end` or `bytes=start-` request asks
-/// of a `total`-byte body, served the way an origin that honors ranges does.
 fn byte_range(header: &str, total: u64) -> (u64, u64) {
     let (start, end) = header
         .strip_prefix("bytes=")
@@ -447,8 +453,6 @@ async fn cross_origin_hls_redirect_drops_credentials_on_followup_requests() {
     assert_eq!(media_requests.load(Ordering::SeqCst), 1);
 }
 
-/// A known progressive resource uses its existing file session, even when
-/// opening a network request would fail. Both paths use the configured hint.
 #[kithara::test(native, tokio)]
 #[case::active(false)]
 #[case::committed(true)]
@@ -492,8 +496,6 @@ async fn a_cached_file_resolves_without_a_network_probe(#[case] committed: bool)
     assert_eq!(requests.load(Ordering::SeqCst), 0);
 }
 
-/// Hold the first GET before its headers so a second file opener enters the
-/// exact window between source classification and progressive-file creation.
 #[kithara::test(native, tokio)]
 #[case::file("file")]
 #[case::hls("hls")]
@@ -855,8 +857,6 @@ async fn initial_file_obeys_watermark_and_replays_the_unread_chunk_tail() {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
-/// A queue prefetch resolves an HTTP candidate before it claims storage.
-/// An HLS delivery stays out of the file store and still plays as HLS.
 #[kithara::test(native, tokio)]
 async fn a_prefetch_leaves_an_hls_delivery_to_its_own_path() {
     let (server, requests) = playlist_server("application/vnd.apple.mpegurl", false, false).await;
@@ -896,8 +896,6 @@ async fn a_prefetch_leaves_an_hls_delivery_to_its_own_path() {
     );
 }
 
-/// The session a prefetch resolves was claimed with playback's bounded demand.
-/// The cache still reads the whole file, with no reader to move that demand.
 #[kithara::test(native, tokio)]
 async fn a_prefetch_caches_the_whole_file_under_a_bounded_session() {
     const BODY: usize = 4096;
@@ -946,15 +944,10 @@ async fn a_prefetch_caches_the_whole_file_under_a_bounded_session() {
 
 #[derive(Clone, Copy)]
 enum PlaybackArrival {
-    /// Playback resolves while the cancelled prefetch still owns the session.
     BehindTheWriter,
-    /// Playback resolves once the cancelled prefetch has left its prefix.
     AfterTheWriterLeft,
 }
 
-/// Open the prefetched session the way playback does once its source is
-/// resolved. A successor probes only when the session it finds carries no
-/// verdict to follow.
 async fn attach_playback_after_prefetch(
     mut input: ResourceConfig<TestPools>,
     elected_writer: bool,
@@ -988,10 +981,6 @@ async fn attach_playback_after_prefetch(
         .expect("playback attaches to the prefetched session")
 }
 
-/// A prefetch keeps the session it resolved and hands it to playback.
-/// The successor reads the writer's verdict instead of sending a new probe.
-/// It resumes at the retained prefix as a follower or next writer,
-/// even after a redirect moves the entry URL.
 #[kithara::test(native, tokio)]
 #[case::direct(false, PlaybackArrival::BehindTheWriter)]
 #[case::direct_after_leave(false, PlaybackArrival::AfterTheWriterLeft)]
@@ -1169,10 +1158,6 @@ async fn a_prefetched_file_hands_its_session_to_playback_without_a_second_probe(
     drop((lease, source, origin));
 }
 
-/// Playback takes a track over while the queue is still resolving that
-/// track's prefetch, so it joins the session the probe is about to classify.
-/// Cancelling the prefetch interrupts that probe, and playback, left with no
-/// verdict to follow, resolves the source afresh as the session's writer.
 #[kithara::test(native, tokio)]
 async fn a_prefetch_cancelled_during_its_probe_leaves_playback_to_resolve_afresh() {
     const BODY: u64 = 4096;
@@ -1254,9 +1239,6 @@ async fn a_prefetch_cancelled_during_its_probe_leaves_playback_to_resolve_afresh
     drop(source);
 }
 
-/// A probe that never answers must not outlive the prefetch that sent it.
-/// Cancelling the prefetch interrupts the probe without any answer from the
-/// origin, frees the caller, and leaves playback to resolve the source afresh.
 #[kithara::test(native, tokio)]
 async fn a_cancelled_prefetch_abandons_its_stalled_probe() {
     const BODY: u64 = 4096;

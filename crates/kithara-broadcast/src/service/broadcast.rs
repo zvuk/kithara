@@ -33,29 +33,21 @@ mod consts {
 
 pub(crate) use kithara_pcm_intake::FormatChange;
 
-/// Current public state of a broadcast.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BroadcastStatus {
-    /// Master playlist URL.
     pub url: Arc<str>,
     /// The stream is still taking audio; `false` once the tail is a VOD
     /// playlist.
     pub is_live: bool,
-    /// Interleaved PCM samples dropped at the bounded RT intake.
     pub dropped_samples: u64,
-    /// Closed media segments published by the packager.
     pub segments: u64,
     /// Leading decoded PCM frames before this encoder's first input frame.
     /// The value comes from the native encoder and is refreshed on reconfigure.
     pub encoder_delay_frames: Option<u32>,
-    /// Address the origin socket was bound to.
     pub bind_addr: SocketAddr,
-    /// Distinct peers that fetched the origin inside the listener window.
     pub active_listeners: u32,
-    /// Playlist and segment responses served since start.
     pub served_requests: u64,
-    /// Latest origin or packager fault, when one has been recorded.
     pub last_error: Option<Arc<str>>,
 }
 
@@ -77,7 +69,6 @@ pub(crate) struct Counters {
     pub(crate) segments: AtomicU64,
 }
 
-/// RT endpoint installed in the Host master-output group.
 pub struct BroadcastOutput {
     control: Arc<Control>,
     spec: AudioSpec,
@@ -145,13 +136,9 @@ impl Drop for BroadcastOutput {
     }
 }
 
-/// Live HLS origin entry point.
 pub struct Broadcast;
 
 impl Broadcast {
-    /// Start one configured bounded packager and bind the origin before
-    /// returning its output and handle.
-    ///
     /// # Errors
     ///
     /// Returns an error when configuration, encoding, binding, or worker
@@ -273,7 +260,6 @@ impl Broadcast {
     }
 }
 
-/// Handle owning a live broadcast and its worker/origin lifecycle.
 pub struct BroadcastHandle {
     control: Arc<Control>,
     counters: Arc<Counters>,
@@ -290,7 +276,6 @@ pub struct BroadcastHandle {
 }
 
 impl BroadcastHandle {
-    /// What the origin is serving right now.
     #[must_use]
     pub fn status(&self) -> BroadcastStatus {
         let snapshot = self.origin.snapshot.load();
@@ -335,19 +320,16 @@ impl BroadcastHandle {
         }
     }
 
-    /// Cancel token the broadcast's worker and origin run under.
     #[must_use]
     pub fn token(&self) -> CancelToken {
         self.scope.token()
     }
 
-    /// Master playlist URL a player joins the stream at.
     #[must_use]
     pub fn url(&self) -> &str {
         &self.url
     }
 
-    /// Address the origin socket was bound to.
     #[must_use]
     pub fn bind_addr(&self) -> SocketAddr {
         self.bind_addr

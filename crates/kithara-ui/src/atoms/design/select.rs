@@ -7,11 +7,9 @@ use crate::{
 };
 
 mod consts {
-    /// The chevron a select shows on its closing edge.
     pub(super) const CHEVRON: &str = "\u{2304}";
 }
 
-/// A framed box with a word on one edge and a chevron on the other.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Select {
     background: Rgba,
@@ -118,9 +116,6 @@ mod tests {
         };
     }
 
-    /// The word starts inside the padding on the opening edge and the chevron
-    /// ends inside it on the closing one, so a long word cannot push the
-    /// chevron out of the box.
     #[kithara::test]
     fn the_word_and_the_chevron_each_clear_the_padding_on_their_own_edge() {
         let skin = builtin::skin();

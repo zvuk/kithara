@@ -28,8 +28,6 @@ use crate::{
     queue::types::TargetBound,
 };
 
-/// The session frame of a shared tempo child: far enough ahead that its lane
-/// holds the custody until the test applies it.
 const CUSTODY: i64 = 1_000_000;
 
 fn lane_at(frame: i64) -> LaneFrame {
@@ -39,12 +37,9 @@ fn lane_at(frame: i64) -> LaneFrame {
     }
 }
 
-/// The lane of the sounding track, idle here where a worker would run it.
 struct HeldLane(Inbox<LaneProtocol>);
 
 impl HeldLane {
-    /// Applies the next batch the lane holds at its frame.
-    /// That batch is a published child or one left for the next block.
     fn apply(&mut self, at: i64) {
         self.0
             .next_due(lane_at(at), 1)
@@ -56,13 +51,11 @@ impl HeldLane {
             });
     }
 
-    /// Lets the lane judge its proposals, as a worker does before a block.
     fn judge(&mut self) -> bool {
         self.0.prepare_timed(lane_at(0), |_| Ok(()))
     }
 }
 
-/// A queue whose first fixture track sounds; the test holds that track's lane.
 struct Custody {
     queue: Queue<TestPools>,
     deck: mock::DeckRig<TestPools>,
@@ -89,7 +82,6 @@ impl Custody {
         directory.finish().await;
     }
 
-    /// Batches the track's lane still takes.
     fn lane_room(&mut self, id: TrackId) -> usize {
         self.with_track(id, |track, _| track.snapshot().as_ref().lane_room)
     }
@@ -116,8 +108,6 @@ impl Custody {
         run(&mut self.queue, &mut out)
     }
 
-    /// Loads the successor until it holds its media on the deck, ahead of the
-    /// current track.
     fn preload(&mut self) {
         let second = self.second;
         self.preload_id(second);
@@ -135,7 +125,6 @@ impl Custody {
         });
     }
 
-    /// Loads `id` until it holds its media on the deck.
     fn preload_id(&mut self, id: TrackId) {
         let output = mock::output(None).get();
         self.pass(|queue, out| queue.load_track(id, Role::Preloaded, Some(&output), out))
@@ -143,7 +132,6 @@ impl Custody {
         self.open_loaded(id);
     }
 
-    /// Appends a fixture item named `name` and returns its identity.
     fn append_named(&mut self, name: &str) -> TrackId {
         let id = TrackId::allocate();
         let source = fixture_uri(self.directory.path(), name);
@@ -156,7 +144,6 @@ impl Custody {
         id
     }
 
-    /// Completes the open load for `id` until its media is on the deck.
     fn open_loaded(&mut self, id: TrackId) {
         let seq = load_seq(&self.queue, id);
         let (loaded, _packets) =
@@ -165,7 +152,6 @@ impl Custody {
         finish(&mut self.queue, &mut self.deck);
     }
 
-    /// Appends `name`, opens it, and removes the prior successor so it parks next.
     fn park_opened_successor(&mut self, name: &str) -> TrackId {
         let id = self.append_named(name);
         self.open_loaded(id);
@@ -175,14 +161,10 @@ impl Custody {
         id
     }
 
-    /// The speed a track built now inherits: an accepted child shows here
-    /// before its lane applies it.
     fn projected_speed(&mut self, id: TrackId) -> f32 {
         self.with_track(id, |track, _| track.projected().speed())
     }
 
-    /// Proposes the Host's shared tempo child on the sounding track, as its
-    /// deck does for a root tempo.
     fn propose(&mut self) -> (Publication, Seq) {
         let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
         let participant = votes.pop().expect("the track's lane vote");
@@ -202,8 +184,6 @@ impl Custody {
         (owner, seq)
     }
 
-    /// The lane votes and the operation owner publishes: the track holds its
-    /// child until the lane's receipt.
     fn publish(&mut self, owner: &mut Publication) {
         assert!(self.lane.judge(), "the lane voted");
         assert_eq!(owner.state(), PublicationState::Ready);
@@ -212,15 +192,12 @@ impl Custody {
         assert_eq!(self.projected_speed(self.first), 2.0);
     }
 
-    /// The lane votes and the operation owner publishes, without the sounding
-    /// track's next turn: the published child stands until that turn accepts it.
     fn publish_before_turn(&mut self, owner: &mut Publication) {
         assert!(self.lane.judge(), "the lane voted");
         assert_eq!(owner.state(), PublicationState::Ready);
         owner.publish().expect("the vote published the child");
     }
 
-    /// The lane applies the child on its frame and the track takes the receipt.
     fn release(&mut self) {
         self.lane.apply(CUSTODY);
         self.tick(self.first);
@@ -284,8 +261,6 @@ impl Custody {
         })
     }
 
-    /// Admits an exact crossfade of the preloaded successor. No tempo child is
-    /// published. The returned handover is that fade.
     fn arm_exact_crossfade(&mut self, frame: SessionFrame) -> Seq {
         let entered = self
             .apply(QueueCommand::Next {
@@ -306,7 +281,6 @@ impl Custody {
         entered
     }
 
-    /// The manual exact crossfade `fade` is still the pending handover.
     fn expect_pending_crossfade(&mut self, frame: SessionFrame, fade: Seq) {
         let successor = self.second;
         self.pass(move |queue, _| {
@@ -333,7 +307,6 @@ impl Custody {
     }
 }
 
-/// How a request reaches a held successor.
 #[derive(Clone, Copy, Debug)]
 enum Press {
     Next,
@@ -473,8 +446,6 @@ async fn navigation_cancels_an_unpublished_tempo_child(
         PublicationState::Aborted,
         "the conflicting command returned the operation its vote"
     );
-    // A Seek posts its own segment batch on the sounding track's lane, and
-    // that batch holds a credit until the lane takes it.
     let posted = usize::from(matches!(conflict, Conflict::Seek));
     assert_eq!(
         custody.lane_room(custody.first),
@@ -759,9 +730,6 @@ async fn an_exact_entry_refuses_over_an_armed_automatic(#[by_ref] worker_owner: 
     let (mut owner, _child) = custody.propose();
     custody.publish(&mut owner);
 
-    // The automatic end-of-track transition is armed for the successor and
-    // cannot enter over the published child. Its crossfade keeps it from
-    // chaining onto the successor, which never reaches the sounding track.
     let output = mock::output(None).get();
     custody
         .pass(|queue, out| {
@@ -929,8 +897,6 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
             "the successor waits off the deck"
         );
     });
-    // The sounding track holds a published child, so the exact entry over the
-    // parked successor is refused before it takes a seat.
     let (mut owner, _child) = custody.propose();
     custody.publish(&mut owner);
 
@@ -982,8 +948,6 @@ async fn an_exact_entry_is_refused_before_the_sounding_track_takes_its_turn(
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
     let third = custody.park_opened_successor("third.wav");
-    // The votes published the child and the sounding track has not taken its
-    // turn to accept it: its custody stands all the same.
     let (mut owner, _child) = custody.propose();
     custody.publish_before_turn(&mut owner);
 
@@ -1043,7 +1007,6 @@ async fn an_exact_entry_withdraws_an_unpublished_child_before_it_commits(
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
     let third = custody.park_opened_successor("third.wav");
-    // The proposal stands unpublished: its lane has not voted yet.
     let (mut owner, _child) = custody.propose();
 
     let frame = SessionFrame::new(4_096);
@@ -1054,8 +1017,6 @@ async fn an_exact_entry_withdraws_an_unpublished_child_before_it_commits(
         })
         .expect("the entry withdraws the unpublished child and commits");
 
-    // The lane votes after the entry committed: the decision the entry
-    // withdrew can no longer publish behind it.
     let _ = custody.lane.judge();
     assert_eq!(
         owner.state(),
@@ -1087,8 +1048,6 @@ async fn an_exact_entry_refuses_a_successor_that_cannot_enter(
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
     let second = custody.second;
-    // No published child stands in the way here: the ended successor is the
-    // only reason the exact entry cannot proceed.
     custody
         .apply(QueueCommand::SetActionAtItemEnd(ActionAtItemEnd::None))
         .expect("the queue holds the ended successor");
@@ -1135,8 +1094,6 @@ async fn an_exact_entry_refuses_over_a_waiting_standing_transition(
     custody.preload();
     let second = custody.second;
     let third = custody.append_named("third.wav");
-    // The sounding track holds a published child, so the pressed Next is
-    // accepted and waits: it stands as the transition an exact entry meets.
     let (mut owner, _child) = custody.propose();
     custody.publish(&mut owner);
     assert!(
@@ -1231,8 +1188,6 @@ async fn an_exact_entry_is_refused_over_a_chained_automatic_it_would_withdraw(
     custody.preload();
     let second = custody.second;
 
-    // The automatic end-of-track transition chains onto the successor and
-    // enters at once, so its handover stands in flight.
     let output = mock::output(None).get();
     custody
         .pass(|queue, out| {
@@ -1345,9 +1300,6 @@ async fn a_refused_pause_or_seek_keeps_a_staged_source_change(
 async fn a_same_frame_hard_cut_replaces_a_pending_manual_crossfade(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
-    // Two items and no published tempo child. The exact crossfade is the
-    // manual handover of the successor. A hard cut at that same frame replaces
-    // it: the fade is answered stale, then the hard cut enters on that frame.
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
     let second = custody.second;

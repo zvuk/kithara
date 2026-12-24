@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::RawKey;
 
-/// One of the twelve pitch classes, counted in semitones up from C.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PitchClass {
     C,
@@ -21,7 +20,6 @@ pub enum PitchClass {
     B,
 }
 
-/// The scale of a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -29,7 +27,6 @@ pub enum Mode {
     Minor,
 }
 
-/// One of the 24 keys: a tonic and a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(try_from = "RawKey", into = "RawKey")]
 pub struct MusicalKey {
@@ -37,7 +34,6 @@ pub struct MusicalKey {
     pub tonic: PitchClass,
 }
 
-/// A label that is not an exact Camelot or Open Key code.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("invalid Camelot or Open Key notation")]
 pub struct KeyParseError;
@@ -66,15 +62,12 @@ impl PitchClass {
         Self::B,
     ];
 
-    /// Semitones above C, `0..12`.
     #[must_use]
     pub const fn semitone(self) -> u8 {
         self as u8
     }
 }
 
-/// The pitch class `semitone` semitones above C; past `11` the semitone comes
-/// back as the error.
 impl TryFrom<u8> for PitchClass {
     type Error = u8;
 
@@ -87,7 +80,6 @@ impl TryFrom<u8> for PitchClass {
 }
 
 impl MusicalKey {
-    /// Camelot, Open Key and display labels in semitone order, major then minor.
     const NOTATIONS: [[&str; 3]; 24] = [
         ["8B", "1d", "C major"],
         ["3B", "8d", "C# major"],
@@ -115,16 +107,12 @@ impl MusicalKey {
         ["10A", "3m", "B minor"],
     ];
 
-    /// Parse an exact, case-sensitive Camelot label.
-    ///
     /// # Errors
     /// Returns [`KeyParseError`] for anything outside `1A`..`12A` and `1B`..`12B`.
     pub fn from_camelot(label: &str) -> Result<Self, KeyParseError> {
         Self::parse(label, |labels| labels[0])
     }
 
-    /// Parse an exact, case-sensitive Open Key label.
-    ///
     /// # Errors
     /// Returns [`KeyParseError`] for anything outside `1d`..`12d` and `1m`..`12m`.
     pub fn from_open_key(label: &str) -> Result<Self, KeyParseError> {
@@ -139,7 +127,6 @@ impl MusicalKey {
         &Self::NOTATIONS[offset + self.tonic.semitone() as usize]
     }
 
-    /// Zero-based position of this key on the Open Key wheel, from C major or A minor.
     #[must_use]
     pub const fn open_key_index(self) -> usize {
         const FIFTH: usize = 7;
@@ -166,7 +153,6 @@ impl MusicalKey {
             .ok_or(KeyParseError)
     }
 
-    /// This key moved by `semitones`, keeping its mode.
     #[must_use]
     pub fn transposed(self, semitones: i8) -> Self {
         let step = semitones.rem_euclid(12).unsigned_abs();
@@ -179,12 +165,10 @@ impl MusicalKey {
 
     delegate::delegate! {
         to self {
-            /// Open Key label (`1d`..`12d` for major, `1m`..`12m` for minor) on the wheel of fifths.
             #[must_use]
             #[expr($[1])]
             #[call(notation)]
             pub const fn open_key(self) -> &'static str;
-            /// Camelot label (`1B`..`12B` for major, `1A`..`12A` for minor).
             #[must_use]
             #[expr($[0])]
             #[call(notation)]
@@ -193,7 +177,6 @@ impl MusicalKey {
     }
 }
 
-/// A pitch-class name with a sharp when needed, followed by `major` or `minor`.
 impl fmt::Display for MusicalKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.notation()[2])
@@ -201,7 +184,6 @@ impl fmt::Display for MusicalKey {
 }
 
 impl KeyEstimate {
-    /// `key` at `strength`, when the strength is finite and at most 1.
     #[must_use]
     pub fn new(key: MusicalKey, strength: f32) -> Option<Self> {
         (strength.is_finite() && strength <= 1.0).then_some(Self { key, strength })

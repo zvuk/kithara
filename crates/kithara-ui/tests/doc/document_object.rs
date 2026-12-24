@@ -20,7 +20,6 @@ use kithara_ui::{
 
 use crate::mount::{flatten, pass_through_mounts};
 
-/// One control, and where the document put what it draws.
 #[derive(Debug, PartialEq)]
 struct Placed {
     path: String,
@@ -73,13 +72,10 @@ impl Host for Spy<'_> {
         content.unwrap_or_default()
     }
 
-    /// A placement carries no pose of its own: it moves the box its child is
-    /// laid out in, which this counts nothing of.
     fn placed(&mut self, _placement: PlacedMount<'_>, child: Self::Output) -> Self::Output {
         child
     }
 
-    /// Counts what the document shows, so a shut surface contributes nothing.
     fn popover(
         &mut self,
         popover: Popover<'_>,
@@ -107,9 +103,6 @@ impl Host for Spy<'_> {
     pass_through_mounts!();
 }
 
-/// One scalar the document can be driven by, standing in for whatever the app
-/// advances between frames. Both endpoints return the same number. Documents
-/// asking for seconds or a phase differ only in the request.
 struct Phase(Option<f64>);
 
 impl Reads for Phase {
@@ -211,8 +204,6 @@ fn nested_objects_compose_into_one_offset() {
     assert_eq!(moved, Transform::translate(Pt { x: 10.0, y: 4.0 }));
 }
 
-/// A move shifts every box in a subtree by the same vector. Two siblings
-/// under one object carry equal offsets, not shares.
 #[kithara::test]
 fn two_controls_under_one_moved_object_carry_the_same_offset() {
     let placed = placed(
@@ -245,8 +236,6 @@ fn the_end_of_a_track_puts_the_control_at_the_far_pose() {
     );
 }
 
-/// The whole point of resolving the pose per frame: the same compiled document
-/// draws in a different place when the endpoint behind it moves.
 #[kithara::test]
 fn moving_the_endpoint_moves_the_control() {
     assert_ne!(
@@ -255,15 +244,11 @@ fn moving_the_endpoint_moves_the_control() {
     );
 }
 
-/// A track with no driver is not half-applied. The object stays at its
-/// authored pose, just as with no track.
 #[kithara::test]
 fn a_track_with_no_answer_sits_at_its_written_pose() {
     assert!(only(TRACK, &STILL).is_identity());
 }
 
-/// The same journey as the phase above, expressed in time. Four seconds span
-/// end to end; the endpoint gives time and the document computes progress.
 const RUN: &str = r#"Object(id: "travel",
     to: (position: (100.0, 0.0)),
     motion: (clock: Model(id: "gallery.clock"), duration: 4.0),
@@ -274,8 +259,6 @@ fn a_motion_starts_where_the_document_wrote_it() {
     assert!(only(RUN, &Phase(Some(0.0))).is_identity());
 }
 
-/// The whole contribution of a motion. The endpoint gives one second, and the
-/// document (not the app) resolves that to a quarter.
 #[kithara::test]
 fn a_motion_turns_seconds_into_the_distance_travelled() {
     assert_eq!(
@@ -292,8 +275,6 @@ fn a_motion_that_runs_once_arrives_at_its_duration() {
     );
 }
 
-/// Checks settle in the rendered result, not arithmetic. An hour-long clock
-/// leaves the object at its endpoint, matching the four-second frame.
 #[kithara::test]
 fn a_motion_that_arrived_never_moves_again() {
     assert_eq!(
@@ -307,8 +288,6 @@ fn a_motion_with_no_clock_answer_sits_at_its_written_pose() {
     assert!(only(RUN, &STILL).is_identity());
 }
 
-/// Checks frame stability from a host's view. A motionless document keeps the
-/// same offsets at any clock value, so it never triggers repaints.
 #[kithara::test]
 fn a_document_with_no_motion_mounts_the_same_at_any_time() {
     const STILL_PAGE: &str = r#"Row(children: [
@@ -322,8 +301,6 @@ fn a_document_with_no_motion_mounts_the_same_at_any_time() {
     );
 }
 
-/// The same page with motion changes over time. That makes the test above a
-/// real measurement instead of a harness tautology.
 #[kithara::test]
 fn a_document_with_a_motion_mounts_differently_as_the_clock_runs() {
     assert_ne!(
@@ -332,8 +309,6 @@ fn a_document_with_a_motion_mounts_differently_as_the_clock_runs() {
     );
 }
 
-/// What a retained host asks the compiled document. On a page with no motion,
-/// it can leave poses untouched.
 #[kithara::test]
 fn a_document_that_places_nothing_off_an_endpoint_is_not_driven() {
     assert!(
@@ -344,8 +319,6 @@ fn a_document_that_places_nothing_off_an_endpoint_is_not_driven() {
     );
 }
 
-/// A far pose with no driver is not motion. Motion needs both ends and a
-/// driver; any two leave the object at its authored pose.
 #[kithara::test]
 fn a_far_pose_with_nothing_driving_it_is_not_driven() {
     assert!(
@@ -364,14 +337,11 @@ fn a_document_with_a_motion_is_driven() {
     assert!(document(RUN).driven);
 }
 
-/// The host's own clock, which no application declares and none has to answer.
 const HOSTED: &str = r#"Object(id: "travel",
     to: (position: (100.0, 0.0)),
     motion: (clock: Model(id: "ui.clock.seconds"), duration: 4.0),
     child: Text(id: "leaf"))"#;
 
-/// An application that answers nothing at all, so whatever moves below is the
-/// host's clock rather than something the test quietly supplied.
 struct Silent;
 
 impl Reads for Silent {
@@ -393,8 +363,6 @@ fn at(clock: Clock) -> Transform {
     one.transform
 }
 
-/// `registry()` declares only the gallery's own endpoints. Compiling a document
-/// that binds to the host's clock is where the host's own declaration is proved.
 #[kithara::test]
 fn a_document_binds_to_the_host_clock_without_the_application_declaring_it() {
     let _ = document(HOSTED);
@@ -413,16 +381,12 @@ fn running_the_host_clock_moves_an_object_the_application_knows_nothing_about() 
     );
 }
 
-/// Checks determinism. The pose depends only on the clock, so the same reading
-/// twice draws the same frame.
 #[kithara::test]
 fn the_same_clock_twice_puts_the_object_at_the_same_pose() {
     let clock = Clock::new(90, Duration::from_millis(1500));
     assert_eq!(at(clock), at(clock));
 }
 
-/// Two hosts counting frames differently must still agree, because what the
-/// document reads is the elapsed time and not the count beside it.
 #[kithara::test]
 fn the_frame_count_does_not_reach_the_document() {
     let elapsed = Duration::from_millis(1500);

@@ -725,15 +725,11 @@ async fn prod_tracks_sequential_startup_latency() {
     );
 }
 
-/// The outgoing track's own timeline, seen at the seam.
 struct Seam {
     left_at: f64,
     reason: Option<AdvanceReason>,
 }
 
-/// Follow `outgoing` until the queue leaves it and return its clock.
-/// Takes the earliest exit signal (crossfade start or advance), when listeners
-/// first hear the track leave.
 async fn seam_out_of(
     queue: &QueueControl<AppPools>,
     rx: &mut EventReceiver<TestEvent>,
@@ -783,7 +779,6 @@ async fn seam_out_of(
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
 async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) {
-    /// Range-capable catalogue MP3.
     const MPEG_URL: &str = "https://cdn-edge.zvq.me/track/streamhq?id=160997949";
     const CROSSFADE_SECS: f32 = 2.0;
     /// Covers the 50 ms sampling grid and the per-segment gapless trim

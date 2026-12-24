@@ -1731,7 +1731,7 @@ mod tests {
             .filter(|(_, lane)| lane.kinds_gitlab.is_empty())
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.len(), 5);
         let full = feature_lanes
             .iter()
             .filter(|(_, lane)| !lane.kinds_gitlab.is_empty())

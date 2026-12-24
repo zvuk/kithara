@@ -350,6 +350,7 @@ where
                 .then_with(|| left.id.cmp(&right.id))
         });
         let mut waiting = false;
+        let mut backpressured = false;
         let mut upstream = !self.opening.is_empty();
         let mut index = 0;
         while index < self.lanes.len() {
@@ -377,6 +378,7 @@ where
             };
             progress |= result == TickResult::Progress;
             waiting |= result == TickResult::Waiting;
+            backpressured |= result == TickResult::Backpressured;
             upstream |= result == TickResult::UpstreamPending;
             match preload {
                 Some(Ok(true)) => {
@@ -400,15 +402,7 @@ where
             }
             index += 1;
         }
-        self.outcome = if progress {
-            TickResult::Progress
-        } else if waiting {
-            TickResult::Waiting
-        } else if upstream {
-            TickResult::UpstreamPending
-        } else {
-            TickResult::Backpressured
-        };
+        self.outcome = rank_outcome(progress, waiting, backpressured, upstream);
         if progress {
             cx.waker().wake_by_ref();
         }
@@ -526,6 +520,21 @@ where
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "dispatcher_panic_tests.rs"]
 mod panic_tests;
+
+/// Rank the lanes of one pass into the outcome the scheduler parks on.
+///
+/// A backpressured lane outranks an upstream wait. It only refills when a pass
+/// reclaims the packet its reader returned, so an upstream wait must not park
+/// that refill on the slower cadence.
+fn rank_outcome(progress: bool, waiting: bool, backpressured: bool, upstream: bool) -> TickResult {
+    match (progress, waiting, backpressured, upstream) {
+        (true, ..) => TickResult::Progress,
+        (_, true, ..) => TickResult::Waiting,
+        (_, _, true, _) => TickResult::Backpressured,
+        (_, _, _, true) => TickResult::UpstreamPending,
+        _ => TickResult::Backpressured,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1182,5 +1191,37 @@ mod tests {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rank_tests {
+    use kithara_test_utils::kithara;
+
+    use super::{TickResult, rank_outcome};
+
+    /// A backpressured lane must outrank an upstream wait, or the pass parks on
+    /// the slower upstream cadence and that lane's refill waits with it.
+    #[kithara::test]
+    fn a_backpressured_lane_outranks_an_upstream_wait() {
+        assert_eq!(
+            rank_outcome(false, false, true, true),
+            TickResult::Backpressured
+        );
+        assert_eq!(
+            rank_outcome(false, false, false, true),
+            TickResult::UpstreamPending
+        );
+        assert_eq!(
+            rank_outcome(false, false, false, false),
+            TickResult::Backpressured
+        );
+    }
+
+    /// Progress and waiting still outrank both.
+    #[kithara::test]
+    fn progress_and_waiting_outrank_backpressure_and_upstream() {
+        assert_eq!(rank_outcome(true, true, true, true), TickResult::Progress);
+        assert_eq!(rank_outcome(false, true, true, true), TickResult::Waiting);
     }
 }

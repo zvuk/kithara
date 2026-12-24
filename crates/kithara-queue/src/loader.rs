@@ -25,9 +25,6 @@ use crate::{
     track::TrackSource,
 };
 
-/// What the queue uses to open each track.
-/// Sources become prepared configs, and side tasks report slow transfers or covers
-/// to the queue's mailbox. The open goes through the track to the deck owner's dispatcher.
 pub(crate) struct Loader<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -36,9 +33,7 @@ where
     prep: ResourcePrep<S>,
     store: AssetStore<S>,
     downloader: Option<Downloader>,
-    /// Where the tasks beside each load run; `None` fails every load.
     runtime: Option<RuntimeHandle>,
-    /// Where a task beside a load reports to the queue.
     postbox: QueuePostbox<S>,
 }
 
@@ -176,16 +171,8 @@ where
         Some(crate::queue::prefetch::PrefetchTarget { key, store, config })
     }
 
-    /// Build a [`ResourceConfig`] for the given [`TrackSource`].
-    ///
-    /// - [`TrackSource::Uri`] uses the queue store and downloader; other options
-    ///   keep their defaults. Callers wanting custom behavior build a
-    ///   configured [`ResourceConfig`] and pass it through
-    ///   [`TrackSource::Config`].
-    /// - [`TrackSource::Config`] is passed through untouched (DRM keys,
-    ///   headers, format hints preserved).
-    ///
-    /// Both paths use the deck's preparation owner and a bus labelled with the track.
+    /// Build [`ResourceConfig`]. `TrackSource::Config` keeps its fields; a
+    /// missing bus is filled with the track label.
     pub(crate) fn prepare_source(
         &self,
         id: TrackId,
@@ -199,9 +186,6 @@ where
             .map_err(QueueError::from)
     }
 
-    /// Read the track's cover beside its audio using the load transport and token.
-    /// Report it to the queue, which places it while the token lives.
-    /// Audio never waits for the cover, and a missing cover leaves the load intact.
     fn read_cover(
         &self,
         runtime: &RuntimeHandle,
@@ -231,9 +215,6 @@ where
         }));
     }
 
-    /// The open of `id` from `source`, its decoder reaching `observer`, and
-    /// the load that owns its token. The cover read and the slow-transfer
-    /// watch start beside it.
     pub(crate) fn start(
         &self,
         id: TrackId,
@@ -250,8 +231,6 @@ where
         Ok((item, load))
     }
 
-    /// Watch the load's protocol channel and report its resolved protocol while
-    /// the load lives.
     fn watch_for_protocol(
         &self,
         runtime: &RuntimeHandle,
@@ -293,8 +272,6 @@ where
     }
 }
 
-/// Post `report` to the queue. A queue that is gone has no track left to
-/// report on.
 fn report<S>(postbox: &QueuePostbox<S>, report: LoadReport)
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -814,8 +791,6 @@ mod tests {
         }
     }
 
-    /// A spent budget over a refusal keeps the resource askable.
-    /// The load repeats while selected, so a track starts once connectivity returns.
     #[kithara::test]
     fn a_refused_host_can_answer_later() {
         let refused = NetError::RetryExhausted {
@@ -827,13 +802,9 @@ mod tests {
                 retry_after_secs: None,
             }),
         };
-        // `io::Error` hides its payload from the source chain; the classifier looks inside.
         assert!(can_answer_later(&Error::other(refused)));
     }
 
-    /// A rate limit is an answer, not an outage.
-    /// Retrying at once ignores `Retry-After`.
-    /// The settled failure carries that hint for later callers.
     #[kithara::test]
     fn a_rate_limit_is_not_asked_again() {
         let limited = |retry_after_secs| NetError::Status {
@@ -851,16 +822,12 @@ mod tests {
         assert!(!can_answer_later(&Error::other(exhausted)));
     }
 
-    /// A vanished transport is the same answer: nothing was reached, so the whole
-    /// load is worth asking for again.
     #[kithara::test]
     fn a_vanished_host_can_answer_later() {
         let gone = NetError::Network("connection closed".to_string());
         assert!(can_answer_later(&Error::other(gone)));
     }
 
-    /// A transfer that starts and then stalls is the net layer's own verdict.
-    /// Repeating it spins instead of notifying the user (`stalled_master_playlist_fails_load`).
     #[kithara::test]
     fn a_stalled_transfer_is_not_asked_again() {
         let stalled = NetError::RetryExhausted {
@@ -870,7 +837,6 @@ mod tests {
         assert!(!can_answer_later(&Error::other(stalled)));
     }
 
-    /// A missing resource answers the same but long one waits.
     #[kithara::test]
     fn a_missing_resource_is_not_asked_again() {
         let missing = NetError::Status {
@@ -882,15 +848,12 @@ mod tests {
         assert!(!can_answer_later(&Error::other(missing)));
     }
 
-    /// A failure the network had no part in - an unparseable container, a codec
-    /// the build does not carry - is not a connectivity question.
     #[kithara::test]
     fn a_failure_with_no_network_cause_is_not_asked_again() {
         let local = Error::other("unsupported container");
         assert!(!can_answer_later(&local));
     }
 
-    /// A cancelled open is the track's own decision, not an outage.
     #[kithara::test]
     fn a_cancelled_open_is_not_asked_again() {
         assert!(!asks_again(&LoadRefusal::Cancelled));

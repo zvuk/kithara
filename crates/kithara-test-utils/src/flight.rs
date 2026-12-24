@@ -46,24 +46,11 @@ mod consts {
     /// eager formatting's exact truncation point.
     pub(super) const MAX_CAPTURE_BYTES: usize = MAX_EVENT_BYTES + 4;
 
-    /// How far back a repeat folds into an entry already in the ring.
     pub(super) const DEDUP_WINDOW: usize = 16;
-
-    /// Inline text storage per ring entry; fits probe names and short messages
-    /// without heap allocation while spilling longer payloads to a boxed slice.
     pub(super) const INLINE_TEXT_BYTES: usize = 64;
-
-    /// Inline field storage per ring entry; fits all `#[kithara::probe]` events
-    /// without heap allocation.
     pub(super) const INLINE_FIELDS: usize = 8;
-
-    /// Stack field capacity during event capture (matches `tracing`'s 32-field limit).
     pub(super) const MAX_CAPTURE_FIELDS: usize = 32;
-
-    /// Stack span capacity during event capture.
     pub(super) const MAX_CAPTURE_SPANS: usize = 16;
-
-    /// Prune exited thread lanes when live registry exceeds this count.
     pub(super) const PRUNE_THRESHOLD: usize = 32;
 
     /// Fields a repeat is allowed to differ in and still fold.
@@ -406,10 +393,8 @@ enum RawValue {
     },
 }
 
-/// One recorded structured event and how many times it repeated inside the window.
 struct Entry {
     first_ns: u128,
-    /// Hash of the counter-filtered thread, span, and event fields.
     key: u64,
     last_ns: u128,
     order: u64,
@@ -421,8 +406,6 @@ struct Entry {
     text: TextStore,
 }
 
-/// Stack-allocated scratchpad populated during `on_event` so folded events
-/// never touch the heap and formatting is deferred until `tail()`/`probes_tail()`.
 struct CapturedEvent {
     level: Level,
     target: &'static str,

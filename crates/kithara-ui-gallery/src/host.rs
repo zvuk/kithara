@@ -81,7 +81,6 @@ mod tests {
     use super::{App, Gallery, Shot, ViewState, demo, sections};
     use crate::{custom, fixture::resolver};
 
-    /// Pressing a row on the skins page dresses the gallery in that skin.
     #[kithara::test]
     fn choosing_a_skin_dresses_the_gallery_in_it() {
         let mut gallery = Gallery::default();
@@ -92,8 +91,6 @@ mod tests {
         assert_eq!(gallery.skin().id(), "kithara-neon");
     }
 
-    /// The skin outlives the page where it was chosen. Every widget in the
-    /// gallery renders in it.
     #[kithara::test]
     fn turning_the_page_keeps_the_skin_it_was_chosen_in() {
         let mut gallery = Gallery::default();
@@ -135,9 +132,6 @@ mod tests {
         gallery.update(event.unwrap_or_else(|| panic!("{path} must declare a write")));
     }
 
-    /// Presses where the nav reads BUTTONS and expects the gallery to turn to
-    /// that page. This is the whole chain the window depends on: pointer, leaf,
-    /// action, application, rebuilt document.
     #[kithara::test]
     fn pressing_a_nav_item_turns_the_page() {
         for scale in [1.0, 2.0] {
@@ -145,8 +139,6 @@ mod tests {
         }
     }
 
-    /// The window runs at whatever the display reports, so the same logical
-    /// press has to land on the same control at any scale.
     fn turns_the_page_at(scale: f64) {
         let endpoints = demo::registry();
         let resolver = resolver();
@@ -203,11 +195,6 @@ mod fills {
     use super::{Gallery, demo};
     use crate::{custom, fixture::resolver};
 
-    /// The document must fill the surface it was handed, at any display scale.
-    ///
-    /// A window bug hid behind this twice. Headless captures always get their
-    /// size, but scale confusion shrinks windows to a quarter. Rasterising and
-    /// checking the far corner catches that.
     #[kithara::test(timeout(Long))]
     fn the_document_reaches_the_far_corner_at_any_scale() {
         for scale in [1.0, 2.0] {
@@ -230,9 +217,6 @@ mod fills {
                 .unwrap_or_else(|error| panic!("the gallery must draw at {scale}x: {error}"));
             let mut off = Offscreen::new(width, height)
                 .unwrap_or_else(|error| panic!("offscreen at {scale}x: {error}"));
-            // Black, not the skin's page colour: a corner that only shows what
-            // the host cleared to would read as painted whatever the document
-            // did, and the question here is whether the document reached it.
             let mut rgba = Vec::new();
             off.rasterise(&frame, scale, Color::BLACK, &mut rgba)
                 .unwrap_or_else(|error| panic!("rasterise at {scale}x: {error}"));

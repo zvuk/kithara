@@ -72,9 +72,7 @@ pub(crate) enum Leaf {
     Vis(VisLeaf),
 }
 
-/// The two leaves that need nothing but the size they were declared at.
 impl<Action> MasonryNode<Action> {
-    /// A leaf that paints and handles the pointer itself.
     pub(crate) fn control_leaf(
         control: impl MasonryControl + 'static,
         declared: Size<Length>,
@@ -89,7 +87,6 @@ impl<Action> MasonryNode<Action> {
         )
     }
 
-    /// A leaf that occupies its declared size and paints nothing.
     pub(crate) fn empty(declared: Size<Length>) -> Self {
         Self::document(
             NodeLayout::Leaf(Leaf::Empty),
@@ -140,7 +137,6 @@ impl Leaf {
         }
     }
 
-    /// The device pictures this leaf's last paint drew, each once.
     pub(crate) fn external_images(&self) -> &[ExternalImageDeclaration] {
         if let Self::Custom { pictures, .. } = self {
             pictures
@@ -169,7 +165,6 @@ impl Leaf {
         }
     }
 
-    /// The colour this leaf writes its text in right now, where it writes any.
     #[cfg(feature = "capture")]
     pub(crate) const fn ink(&self) -> Option<Rgba> {
         match self {
@@ -309,7 +304,6 @@ impl Leaf {
         }
     }
 
-    /// Whether this leaf draws differently while the pointer rests on it.
     pub(crate) fn reads_pointer(&self) -> bool {
         matches!(self, Self::Control(control) if control.reads_pointer())
     }
@@ -405,16 +399,12 @@ impl Leaf {
     }
 }
 
-/// One face a run of text shows: the role it is dressed in, and the colour that
-/// role resolves to.
 #[derive(Clone, Copy)]
 pub(crate) struct TextFace {
     pub(crate) color: Rgba,
     pub(crate) role: TextRoleSkin,
 }
 
-/// The two faces a run of text shows, where the document named a flag to choose
-/// between them.
 #[derive(Clone, Copy)]
 pub(crate) struct TextFaces {
     pub(crate) idle: TextFace,
@@ -432,7 +422,6 @@ fn text_x(align: TextAlign, bounds: Rect, width: f32, padding_x: f32) -> f32 {
         }
 }
 
-/// Replays a draw list into `scratch` and appends it at `bounds` on `scene`.
 pub(super) fn replay_and_append(
     scratch: &mut Scene,
     scene: &mut Scene,

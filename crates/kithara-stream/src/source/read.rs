@@ -8,18 +8,12 @@ use std::num::NonZeroUsize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum SourcePhase {
-    /// Cancelled - terminal, source will not produce more data.
     Cancelled,
-    /// End of stream reached.
     Eof,
-    /// Requested range is available for non-blocking read.
     Ready,
-    /// Default: data not yet available, no specific sub-state.
     #[default]
     Waiting,
-    /// On-demand request is queued or already in flight for this reader.
     WaitingDemand,
-    /// Metadata lookup needed before data can be requested.
     WaitingMetadata,
 }
 
@@ -64,7 +58,6 @@ pub enum PendingReason {
 #[derive(Debug, Clone, Copy, derive_more::Display, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NotReadyCause {
-    /// An operation is still running; its completion wakes the caller.
     #[display("operation still in flight")]
     OperationPending,
     /// `wait_range` returned `WaitBudgetExceeded` for `MAX_WAIT_SPINS`
@@ -91,12 +84,7 @@ pub enum NotReadyCause {
 /// `Pending` carries an explicit [`PendingReason`]; `Eof` is terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadOutcome {
-    /// Source produced `count` bytes (`count > 0` by construction).
     Bytes(NonZeroUsize),
-    /// Source did not make progress this call. See [`PendingReason`]
-    /// for the precise cause and required caller action.
     Pending(PendingReason),
-    /// Natural end of stream - no more bytes will ever come from this
-    /// source at this offset.
     Eof,
 }

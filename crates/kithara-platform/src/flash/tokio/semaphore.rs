@@ -28,8 +28,6 @@ use crate::{
 pub struct AcquireError;
 
 struct Inner {
-    /// Real-wake slots for acquirers parked on permits (off the flash path);
-    /// each woken (and drained) per freed permit. Empty on the engine path.
     wakers: Vec<Waker>,
     permits: usize,
 }
@@ -99,8 +97,6 @@ impl Semaphore {
     }
 }
 
-/// How an [`AcquireOwned`] parked, so re-poll and `Drop` use the matching
-/// teardown. `Real` carries the waker clone for exact-entry removal on `Drop`.
 enum Parked {
     Engine(system::AsyncHandle),
     Real(Waker),
@@ -201,10 +197,6 @@ mod tests {
         pub(super) const TASKS: usize = 16;
     }
 
-    /// Many tasks contend for a few permits; each gets one, yields (forcing
-    /// others to park), then drops the permit. Every task must get a permit.
-    /// A lost wakeup strands a waiter forever on untimed waiters, causing a
-    /// hang caught by the harness timeout.
     #[kithara::test(tokio, multi_thread)]
     async fn contention_no_lost_wakeup() {
         flash::reset();
@@ -228,8 +220,6 @@ mod tests {
         assert_eq!(done.load(Ordering::SeqCst), consts::TASKS);
     }
 
-    /// A permit dropped while an acquirer is parked must wake it. Hold the sole
-    /// permit, park a second acquirer, then release so it proceeds.
     #[kithara::test(tokio, multi_thread)]
     async fn release_wakes_parked_acquirer() {
         flash::reset();

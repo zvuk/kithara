@@ -23,23 +23,19 @@ pub enum OpenMode {
 /// Outcome of waiting for a byte range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitOutcome {
-    /// The requested range is available for reading.
     Ready,
-    /// The resource has been committed and the requested range starts at/after EOF.
     Eof,
     /// A seek or flush interrupted the wait. The caller must abort the current
     /// read and check for pending seeks.
     Interrupted,
 }
 
-/// Status of a resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResourceStatus {
-    /// Resource is open for writing (streaming in progress).
     Active,
-    /// Resource has been committed (all data written).
-    Committed { final_len: Option<u64> },
-    /// Resource encountered an error.
+    Committed {
+        final_len: Option<u64>,
+    },
     Failed(String),
     /// Resource's cancellation token has fired and the data
     /// lifecycle has not progressed past `Active` (no committed
@@ -51,7 +47,6 @@ pub enum ResourceStatus {
     Cancelled,
 }
 
-/// Check if the `available` range set fully covers `range`.
 pub(crate) fn range_covered_by(available: &RangeSet<u64>, range: &Range<u64>) -> bool {
     if range.is_empty() {
         return true;

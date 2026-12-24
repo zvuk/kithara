@@ -18,9 +18,6 @@ HTTP client with retry, timeout, and streaming. Wraps the selected backend (`req
 
 ## Usage
 
-Running HTTP requests requires a reachable server, so this snippet is marked
-`no_run`:
-
 ```rust,no_run
 use bytes::Bytes;
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};

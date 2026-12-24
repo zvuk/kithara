@@ -31,7 +31,6 @@ pub struct DeckSet {
 }
 
 impl DeckSet {
-    /// Letters the engine gives its decks, in build order.
     pub(crate) const LETTERS: [&'static str; 2] = ["a", "b"];
 
     /// Opens one deck per letter.
@@ -80,7 +79,6 @@ impl DeckSet {
         Ok(set)
     }
 
-    /// Applies `cmd` to deck `id`.
     pub(crate) fn apply(&mut self, id: DeckId, cmd: DeckCmd, eq_mode: EqMode, config: &AppConfig) {
         let Some(record) = self.records.iter_mut().find(|record| record.id() == id) else {
             return;
@@ -143,11 +141,6 @@ impl DeckSet {
         }
     }
 
-    /// Applies `mix` and the strips `edit` returns; stores them only when every
-    /// deck accepts.
-    ///
-    /// # Errors
-    /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
     fn commit(
         &mut self,
         mix: MixState,
@@ -310,7 +303,6 @@ impl DeckSet {
         })
     }
 
-    /// Waits for the host's answer; the deck keeps the change only once accepted.
     fn toggle_sync(host: &AppHost, record: &mut DeckRecord) {
         let deck = record.id();
         let on = !record.shows_sync();
@@ -486,7 +478,6 @@ mod tests {
                 }
             }
 
-            // Only accepted if they share one session (a foreign one is rejected).
             set.send_levels().expect("all decks share one session");
         })
         .await;
@@ -523,7 +514,6 @@ mod tests {
     const DECK_B: f32 = 0.1;
     const TOL: f32 = 1e-3;
 
-    /// The value every sample of `block` holds, if they hold one.
     fn plateau(block: &[f32]) -> Option<f32> {
         let (first, rest) = block.split_first()?;
         rest.iter()
@@ -574,8 +564,6 @@ mod tests {
             }
         }
 
-        /// Renders until a block holds `expected`; a block holding one of
-        /// `wrong` fails.
         fn sounds(&mut self, what: &str, expected: f32, wrong: &[f32]) {
             let deadline = WallInstant::now() + Rig::DEADLINE;
 
@@ -631,11 +619,8 @@ mod tests {
         constant_fifth_wav: String,
         constant_tenth_wav: String,
     ) {
-        /// The share of a bus the crossfader centre passes: -3 dB.
         const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
-        /// -12 dB, the bottom of the gain knob.
         const GAIN: f32 = -12.0;
-        // The linear trim `Trim::at_db` sends for `GAIN`.
         let amplitude = f32::from(Trim::at_db(GAIN).expect("the knob's bottom"));
 
         let decks = playing(constant_fifth_wav, constant_tenth_wav).await;

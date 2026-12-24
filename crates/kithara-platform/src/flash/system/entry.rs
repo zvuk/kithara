@@ -3,18 +3,13 @@ use std::backtrace::Backtrace;
 use super::{CvId, credit, wake::Wake};
 use crate::flash::{diag, ids::ThreadKey};
 
-/// What kind of waiter an [`Entry`] is, so a signal targets the right group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WaitKind {
     /// A timed waiter with no early-wake channel: woken solely by the engine
     /// crossing its deadline. Used by the test harness `park_for` and by the
     /// async `sleep` future (`register_sleep_async`).
     Timed,
-    /// An unparkable thread park (`park_timeout`): woken by the deadline OR by
-    /// [`FlashInner::unpark`] targeting this thread id.
     Thread(ThreadKey),
-    /// A condvar waiter: woken by the deadline (when timed) OR by
-    /// [`FlashInner::signal_condvar`] for this condvar id.
     Condvar(CvId),
 }
 
@@ -45,11 +40,8 @@ impl Parked {
     }
 }
 
-/// What a timed park's deadline MEANS to the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::flash) enum ParkRole {
-    /// The deadline is the event: nothing else releases this waiter on time,
-    /// so the clock owes it a stop.
     Deadline,
     /// The deadline is a backstop under a [`WaitGate`](crate::sync::WaitGate)
     /// edge. The waiter expects a signal; the timeout only prevents a missed
@@ -65,8 +57,6 @@ pub(in crate::flash) enum ParkRole {
 }
 
 impl ParkRole {
-    /// Whether the clock owes this park a stop at its deadline, given the
-    /// current [`Clock::posts`] count.
     pub(super) fn owes_stop(self, posts: u64) -> bool {
         match self {
             Self::Deadline => true,
@@ -76,9 +66,7 @@ impl ParkRole {
     }
 }
 
-/// A parked waiter's wake handle plus the group it belongs to.
 pub(super) struct Entry {
-    /// `Some` for deadline-less waiters only. See [`Parked`].
     pub(super) parked: Option<Parked>,
     /// What this entry's deadline means. An entry that owes no stop
     /// ([`ParkRole::owes_stop`]) never becomes the advance target while some
@@ -100,8 +88,6 @@ impl Entry {
         }
     }
 
-    /// A waiter the engine itself will release by crossing its deadline, so no
-    /// parking site is recorded.
     pub(super) fn timed(kind: WaitKind, wake: Wake) -> Self {
         Self {
             kind,
@@ -111,7 +97,6 @@ impl Entry {
         }
     }
 
-    /// A timed waiter whose deadline means `role`.
     pub(super) fn with_role(kind: WaitKind, wake: Wake, role: ParkRole) -> Self {
         Self {
             kind,

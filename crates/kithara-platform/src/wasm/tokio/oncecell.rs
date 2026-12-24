@@ -23,7 +23,6 @@ pub struct OnceCell<T> {
 }
 
 impl<T> OnceCell<T> {
-    /// Creates an empty, statically initializable cell.
     #[must_use]
     pub const fn const_new() -> Self {
         Self {
@@ -46,13 +45,11 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Returns a shared reference to the initialized value, if present.
     #[must_use]
     pub fn get(&self) -> Option<&T> {
         self.value.get()
     }
 
-    /// Returns the stored value, initializing it asynchronously with `f` if empty.
     pub async fn get_or_init<F, Fut>(&self, f: F) -> &T
     where
         F: FnOnce() -> Fut,

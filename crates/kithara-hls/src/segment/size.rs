@@ -3,13 +3,8 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use bitflags::bitflags;
 
 bitflags! {
-    /// Validity flags for a [`SegmentSize`], packed into one `AtomicU8`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct SizeFlags: u8 {
-        /// Set iff the segment's byte length has been established (HEAD-seeded
-        /// with a positive estimate, a byterange seed, or a committed
-        /// `final_len`). Non-exact placeholders can still carry a non-zero byte
-        /// count for routing, so completeness is the flag, not `bytes > 0`.
         const EXACT = 1 << 0;
     }
 }
@@ -29,7 +24,6 @@ pub(crate) struct SegmentSize {
 }
 
 impl Default for SegmentSize {
-    /// Empty/unknown: no route or read length, no flags.
     fn default() -> Self {
         Self {
             route_bytes: AtomicU64::new(0),
@@ -40,27 +34,20 @@ impl Default for SegmentSize {
 }
 
 impl SegmentSize {
-    /// Route byte value (seed or placeholder). Used for offset / total math.
     pub(crate) fn get(&self) -> u64 {
         self.route_bytes.load(Ordering::Acquire)
     }
 
-    /// Whether the byte length is known and can be used for readiness/EOF.
     pub(crate) fn is_exact(&self) -> bool {
         SizeFlags::from_bits_truncate(self.flags.load(Ordering::Acquire)).contains(SizeFlags::EXACT)
     }
 
-    /// Seed a routeable size that is not yet exact. Used by segment-aware
-    /// containers whose final size will be learned from the body commit.
     pub(crate) fn placeholder(n: u64) -> Self {
         let size = Self::default();
         size.route_bytes.store(n, Ordering::Release);
         size
     }
 
-    /// Read byte value. Before exact resolution this mirrors the route value
-    /// so descriptors are still routeable; after resolution it reports the
-    /// committed/probed byte length.
     pub(crate) fn read_len(&self) -> u64 {
         if self.is_exact() {
             self.read_bytes.load(Ordering::Acquire)
@@ -92,7 +79,6 @@ impl SegmentSize {
         self.flags.store(SizeFlags::EXACT.bits(), Ordering::Release);
     }
 
-    /// Store a probe-resolved exact size only while no exact value exists.
     pub(crate) fn set_exact_if_unknown(&self, n: u64) -> bool {
         if n == 0 || self.is_exact() {
             return false;

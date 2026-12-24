@@ -29,7 +29,6 @@ pub enum SendError<P: Protocol> {
     Closed(Batch<P>),
 }
 
-/// A batch on its way to the executor, numbered at send.
 pub(super) struct Sent<P: Protocol> {
     pub(super) batch: Batch<P>,
     pub(super) seq: Seq,
@@ -50,7 +49,6 @@ impl<P: Protocol> Sent<P> {
         }
     }
 
-    /// Execution order: earlier moments first, then send order.
     pub(super) fn key(&self) -> (When<P::Clock>, Seq) {
         (self.when, self.seq)
     }
@@ -63,7 +61,6 @@ pub struct Sender<P: Protocol> {
     /// Declared after `commands`. The sender drops its ring end before ringing
     /// the final doorbell, so the woken executor sees the channel closed.
     doorbell: Doorbell,
-    /// Rung by the executor with each receipt; wakes `holder` while one holds.
     answered: Arc<AtomicWaker>,
     holder: Option<Waker>,
     gate: Arc<Gate>,
@@ -71,7 +68,6 @@ pub struct Sender<P: Protocol> {
     book: Book<P>,
 }
 
-/// The executor's waker, rung by each send and once more as the sender drops.
 pub(super) struct Doorbell(pub(super) Arc<AtomicWaker>);
 
 impl Deref for Doorbell {
@@ -190,7 +186,6 @@ impl<P: Protocol> Sender<P> {
         Ok(seq)
     }
 
-    /// Spends a credit and a number on `batch` and pushes it into the ring.
     fn push(
         &mut self,
         when: When<P::Clock>,

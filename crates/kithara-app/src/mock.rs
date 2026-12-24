@@ -25,7 +25,6 @@ impl RenderSink for Discard {
     }
 }
 
-/// Keeps every sample it is handed.
 #[cfg(all(test, feature = "gui"))]
 #[derive(Default, fieldwork::Fieldwork)]
 #[fieldwork(get, vis = "pub(crate)")]
@@ -42,7 +41,6 @@ impl RenderSink for Capture {
 }
 
 /// Apply an exact output range to an offline application host.
-///
 /// # Errors
 /// Returns the host's offline rendering failure.
 pub fn render_host(

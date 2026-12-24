@@ -52,20 +52,10 @@ pub struct Ui<'config, Application> {
     pointers: Pointers,
     size: PhysicalSize<u32>,
     screens: Screens,
-    /// What every document of this host is compiled against, built once so
-    /// that the draw pools inside it outlive a redress. Compiling one per
-    /// rebuild would hand each new document an empty pool family and throw the
-    /// filled one away with the document it came from.
     doc: UiConfig,
     commands: Vec<WindowCommand>,
-    /// The state the shown screen keeps for itself. It is this host's, not the
-    /// application's: nothing is asked for it and nothing declares it.
     view: ViewState,
     scale: f64,
-    /// The document and the skin the standing tree was built from. The
-    /// application turns to others whenever it likes — in answer to a press,
-    /// on a tick, or between frames from outside — and the host follows by
-    /// comparing against these.
     built_from: (String, String),
 }
 
@@ -227,9 +217,9 @@ where
     /// rasterises the Vello scene, then sends native declarations through
     /// [`crate::masonry::vis::VisPass`] on the same target.
     ///
-    /// The document is laid out and painted in logical units. This method scales
-    /// the Vello scene; the host gives that same scale and its physical target
-    /// size to the native pass.
+    /// The caller runs [`crate::masonry::shader::ShaderPass`], binds
+    /// [`Frame::external_images`], rasterizes the scene, and runs
+    /// [`crate::masonry::vis::VisPass`] on the target.
     ///
     /// # Errors
     /// Returns [`RunError`] when the paint pass fails.
@@ -339,8 +329,6 @@ where
     }
 }
 
-/// Where the mounted document stands: the boxes its layout gave the document
-/// nodes a harness names by path.
 impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
@@ -443,12 +431,6 @@ where
         LayoutGeometry::new(viewport, areas)
     }
 
-    /// The widget a path names on screen right now.
-    ///
-    /// The branches of an adaptive block share the paths of the controls they
-    /// both hold, and only the branch the room reaches stands; the others are
-    /// stashed. A path whose every widget is stashed names the last one
-    /// mounted, as it did before.
     fn visible_widget_id(&self, path: &str) -> Option<WidgetId> {
         self.state
             .widget_ids(path)
@@ -464,16 +446,10 @@ where
     }
 }
 
-/// How the screen this host shows follows the application and the state the
-/// document keeps for itself.
 impl<Application> Ui<'_, Application>
 where
     Application: App,
 {
-    /// Mounts the screen the cache is showing, in place of the tree standing.
-    ///
-    /// Drops state the newly shown screen does not name, rather than keeping it to answer for a
-    /// state this document does not have.
     fn mount_shown(&mut self) -> Result<(), RunError> {
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
@@ -507,13 +483,6 @@ where
         });
     }
 
-    /// Compiles the application's document again and mounts what it produced,
-    /// in place of what this host is showing.
-    ///
-    /// The tree a host mounts is retained: its shape is settled where it is
-    /// built, so a document that now compiles to another shape - because the
-    /// application moved on, or because another skin measures it differently -
-    /// reaches the screen only by being built again.
     fn remount(&mut self) -> Result<(), RunError> {
         self.built_from = (
             self.app.document().to_owned(),
@@ -636,12 +605,6 @@ where
         self.turn().map(|_| ())
     }
 
-    /// Shows the page the screen's own state now stands at, and answers whether
-    /// the shape on screen changed.
-    ///
-    /// A page is a document of its own, so turning to one is a tree built
-    /// again rather than a tree read again. What was shown is kept: turning
-    /// back to it costs no compile at all.
     fn turn(&mut self) -> Result<bool, RunError> {
         let Self {
             app,
@@ -687,8 +650,6 @@ where
     )?)
 }
 
-/// The frame context both this host's passes read, carrying whatever the
-/// application registered.
 fn frame_ctx<'a, 'r>(
     ui: &'a CompiledUi,
     reads: &'r dyn Reads,

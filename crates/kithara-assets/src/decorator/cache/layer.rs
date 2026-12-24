@@ -30,7 +30,6 @@ impl From<&[u8]> for CtxIdentity {
     }
 }
 
-/// Projects a processing context to its [`CtxIdentity`] cache discriminator.
 pub(crate) trait CacheIdentity {
     fn cache_identity(&self) -> CtxIdentity;
 }
@@ -223,8 +222,6 @@ where
         committed
     }
 
-    /// A committed resource of unknown length counts as unbounded, so it cannot stay in a
-    /// byte-bounded cache.
     fn committed_bytes(entry: &CacheEntry<A::ReadyRes>) -> Option<u64> {
         let ResourceStatus::Committed { final_len } = entry.reader.status() else {
             return None;
@@ -350,7 +347,6 @@ where
         }
     }
 
-    /// Wrap an [`AcquisitionResult`] from the inner store in cache wrappers.
     fn wrap_acq(
         &self,
         key: &ResourceKey,
@@ -366,7 +362,6 @@ where
         }
     }
 
-    /// Wrap a reader of the generation `writer` watches.
     fn wrap_joined(
         &self,
         key: &ResourceKey,
@@ -436,9 +431,6 @@ where
     type Context = A::Context;
     type ReadyRes = CachedReader<A::ReadyRes>;
 
-    /// A live writer stays the only writer of its generation, so a second party joins as a reader.
-    /// A slot without one mints a fresh-generation writer, and its current-generation reader view
-    /// is cached so concurrent opens block on the new generation's gate.
     fn acquire_resource_with_ctx(
         &self,
         key: &ResourceKey,
@@ -638,7 +630,6 @@ mod tests {
         resource::{BaseReader, BaseWriter},
     };
 
-    /// Stream `data` through a Pending writer and commit it.
     fn commit_writer<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8]) {
         let AcquisitionResult::Pending(w) = acq else {
             panic!("expected a Pending writer");
@@ -649,7 +640,6 @@ mod tests {
             .expect("invariant: pending test writer commits its complete payload");
     }
 
-    /// Extract the Pending writer or panic.
     fn pending<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>) -> W {
         match acq {
             AcquisitionResult::Pending(w) => w,
@@ -659,24 +649,18 @@ mod tests {
         }
     }
 
-    /// The base stores (`DiskAssetStore` / `MemAssetStore`) carry `Context =
-    /// ()`: no processing, so every entry shares one empty identity.
     impl CacheIdentity for () {
         fn cache_identity(&self) -> CtxIdentity {
             [].as_slice().into()
         }
     }
 
-    /// Exact-byte cache identity for the `u8` mock context: the single byte
-    /// is its own discriminator, so two distinct ctx values key separately.
     impl CacheIdentity for u8 {
         fn cache_identity(&self) -> CtxIdentity {
             [*self].as_slice().into()
         }
     }
 
-    /// The identity bytes can be AES `key||iv`; `Debug` must never print them,
-    /// neither directly nor through `CacheKey`'s derived `Debug`.
     #[kithara::test(native)]
     fn debug_redacts_identity_bytes() {
         let key = [0xab_u8; 16];
@@ -755,9 +739,6 @@ mod tests {
         CachedAssets::new(disk, capacity, None, false)
     }
 
-    /// A `CachePolicy` with runtime-adjustable capacity and byte limits. Tests
-    /// can turn on byte limits after seeding committed entries without trimming
-    /// during setup.
     #[derive(Clone)]
     struct MockCachePolicy {
         capacity: Arc<Mutex<NonZeroUsize>>,
@@ -853,8 +834,6 @@ mod tests {
             commit_writer(cached.acquire_resource(key, None).unwrap(), b"data");
         }
 
-        // The oldest handle was displaced from the 2-slot in-memory LRU,
-        // but its bytes survive on disk, so no invalidation must fire.
         assert_eq!(cached.cache.lock().len(), 2);
         let invalidated = drained(&mut invalidations);
         assert!(
@@ -887,8 +866,6 @@ mod tests {
             commit_writer(cached.acquire_resource(key, None).unwrap(), b"data");
         }
 
-        // Ephemeral backing frees bytes when the last handle drops, so
-        // displacement is real data loss and must invalidate the key.
         assert_eq!(cached.cache.lock().len(), 2);
         assert_eq!(
             drained(&mut invalidations),
@@ -1032,7 +1009,6 @@ mod tests {
         assert_eq!(writer.reader().path(), joined.path());
     }
 
-    /// Counts disk opens and gets so a test can see a cache hit skip the store.
     #[derive(Clone, Debug)]
     struct CountingDiskStore {
         inner: DiskAssetStore,
@@ -1092,9 +1068,6 @@ mod tests {
         );
         let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg.m4s");
 
-        // Committing through the cache replaces the abandoned slot, so abandon
-        // the generation the cache still holds. The file stays on disk and the
-        // cached reader is no longer a committed generation.
         let writer = pending(cached.acquire_resource(&key, None).unwrap());
         writer
             .write_at(0, b"data")
@@ -1119,8 +1092,6 @@ mod tests {
         assert_eq!(&buf, b"data");
     }
 
-    /// Gets the key the moment it is woken and records what the store
-    /// handed out then.
     struct AcquireOnWake {
         cached: CachedAssets<DiskAssetStore>,
         key: ResourceKey,
@@ -1142,9 +1113,6 @@ mod tests {
         }
     }
 
-    /// A reader that joined a writer wakes only after the writer exits. A get
-    /// then sees the stored resource after commit, or a fresh writer after
-    /// failure. It never sees the ended generation.
     #[kithara::test(timeout(Long))]
     #[case::committed(true)]
     #[case::failed(false)]
@@ -1348,10 +1316,6 @@ mod tests {
     type ObservedInvalidation = (ResourceKey, Vec<ResourceKey>);
     type ObservedInvalidations = Arc<Mutex<Vec<ObservedInvalidation>>>;
 
-    /// Cache whose invalidation callback queries the owner reentrantly. For
-    /// each notified key, it records the key and held key set. Locking the cache from the callback proves
-    /// the guard was dropped before completion ran; a held guard would
-    /// deadlock and trip the test timeout.
     fn observing_cached<A>(
         inner: Arc<A>,
         capacity: NonZeroUsize,
@@ -1416,8 +1380,6 @@ mod tests {
             .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
 
-        // Seed committed files on disk, then wrap the store in a 2-slot,
-        // 2-byte cache.
         for (key, data) in [
             (&keys[0], &b"a"[..]),
             (&keys[1], &b"b"[..]),
@@ -1431,8 +1393,6 @@ mod tests {
         cached.open_resource(&keys[0], None).unwrap();
         cached.open_resource(&keys[1], None).unwrap();
 
-        // Opening the 2-byte key2 first displaces key0 from the LRU and then
-        // pushes retained bytes past the limit, so enforcement trims key1.
         cached.open_resource(&keys[2], None).unwrap();
 
         let observed = log.lock().clone();
@@ -1469,12 +1429,9 @@ mod tests {
 
         let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
 
-        // Arm byte enforcement below the retained 4 bytes before joining so an
-        // accidental completion or enforcement on the join path trims and invalidates.
         let writer = pending(cached.acquire_resource(&key, None).unwrap());
         policy.set_max_bytes(Some(2));
 
-        // A live writer is joined, not re-inserted.
         let AcquisitionResult::Joined(_) = cached.acquire_resource(&key, None).unwrap() else {
             panic!("a second acquire must join the live writer");
         };
@@ -1487,13 +1444,10 @@ mod tests {
             "join must not trim retained entries"
         );
 
-        // A committed entry is a cache hit, not an insertion.
         policy.set_max_bytes(Some(u64::MAX));
         writer.write_at(0, b"data").unwrap();
         drop(writer.commit(Some(4)).unwrap());
 
-        // Arm byte enforcement below the retained bytes so any accidental
-        // completion or enforcement on the hit path trims and invalidates.
         policy.set_max_bytes(Some(2));
 
         let AcquisitionResult::Ready(_) = cached.acquire_resource(&key, None).unwrap() else {
@@ -1526,12 +1480,9 @@ mod tests {
         let policy = MockCachePolicy::new(NonZeroUsize::new(1).unwrap(), Some(u64::MAX));
         let cached = CachedAssets::with_policy(mem, policy.clone(), Some(cb), true);
 
-        // Seed a committed entry so an accidental cache insertion (or its
-        // enforcement) must displace or trim it and fire an invalidation.
         let seeded = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seeded.m4s");
         commit_writer(cached.acquire_resource(&seeded, None).unwrap(), b"data");
 
-        // Arm byte enforcement below the retained 4 bytes.
         policy.set_max_bytes(Some(2));
 
         let key = ResourceKey::absolute(&path).unwrap();
@@ -1569,7 +1520,6 @@ mod tests {
 
         let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "dead.m4s");
 
-        // A failed writer leaves a dead cache entry.
         let writer = pending(cached.acquire_resource(&key, None).unwrap());
         writer.fail("the download ended".to_owned());
 

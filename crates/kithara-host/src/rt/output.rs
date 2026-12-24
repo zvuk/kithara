@@ -10,6 +10,7 @@ use kithara_effects::{
     phaser::PhaserConfig,
     reverb::ReverbConfig,
     saturator::SaturatorConfig,
+    spectral::{Longest, SpectralDelayConfig},
     sub_mono::SubMonoConfig,
 };
 use kithara_platform::sync::Arc;
@@ -19,7 +20,6 @@ use num_traits::AsPrimitive;
 use super::{LimiterNode, LimiterReduction, MetronomeNode, SessionLimiter};
 use crate::{HostSettings, PlayError, consts};
 
-/// Session FX definitions: one per slot, in slot order.
 pub type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
 
 struct ProductionDelaySlot {
@@ -64,8 +64,10 @@ impl<S: HasPool<f32>> FxSlot<S> for ProductionDelaySlot {
     }
 }
 
-/// Builds the canonical 4-slot production FX rack (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`)
-/// tuned to `sample_rate` with delay storage sized for sample rates up to `max_sample_rate`.
+/// Builds the canonical 5-slot production FX rack
+/// (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`, `SpectralDelay`)
+/// tuned to `sample_rate`, with delay storage and spectral history sized for
+/// sample rates up to `max_sample_rate`.
 ///
 /// # Panics
 /// Panics only if an internal compile-time delay bound invariant is broken.
@@ -92,7 +94,29 @@ pub fn production_fx_rack<S: HasPool<f32> + 'static>(
         Arc::new(delay),
         Arc::new(ChorusConfig::default()),
         Arc::new(PhaserConfig::default()),
+        Arc::new(production_spectral_slot(max_sample_rate)),
     ]
+}
+
+/// Builds the spectral slot with the history budget that `max_sample_rate` allows.
+fn production_spectral_slot(max_sample_rate: NonZeroU32) -> SpectralDelayConfig {
+    let budget = consts::PRODUCTION_SPECTRAL_BYTES;
+    let share = u64::try_from(budget)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(u64::from(consts::DEFAULT_MAX_SAMPLE_RATE.get()))
+        / u64::from(max_sample_rate.get());
+    let bytes = usize::try_from(share).unwrap_or(usize::MAX).min(budget);
+    let max_delay = SpectralDelayConfig::max_delay_fitting(bytes, max_sample_rate);
+    let longest = if max_delay < Longest::DEFAULT {
+        max_delay
+    } else {
+        Longest::DEFAULT
+    };
+    SpectralDelayConfig::builder()
+        .max_delay(max_delay)
+        .longest(longest)
+        .build()
+        .expect("invariant: a fitted history is a valid configuration")
 }
 
 /// Builds the fixed production master chain: sub-mono, glue compressor,
@@ -127,7 +151,6 @@ pub(crate) struct SessionOutput<S> {
 }
 
 impl<S> SessionOutput<S> {
-    /// The output chain a session starts with, storing into the pool region.
     pub(crate) fn new(
         limiter: LimiterConfig,
         fx_rack: FxRack<S>,
@@ -157,7 +180,6 @@ impl<S> SessionOutput<S> {
         Ok(output)
     }
 
-    /// Checks a requested rate against the maximum this output chain serves.
     pub(crate) fn check_sample_rate(&self, sample_rate: NonZeroU32) -> Result<(), PlayError> {
         if sample_rate <= self.max_sample_rate {
             Ok(())
@@ -171,25 +193,19 @@ impl<S> SessionOutput<S> {
 
     delegate::delegate! {
         to self.fx_rack {
-            /// The number of rack slots.
             #[call(len)]
             pub(crate) fn fx_slots(&self) -> usize;
         }
     }
 
-    /// Clones the rack and master slot handles so first activation can
-    /// resolve rate-dependent defaults.
     pub(crate) fn fx_definitions(&self) -> (FxRack<S>, FxRack<S>) {
         (self.fx_rack.clone(), self.master_fx.clone())
     }
 
-    /// Initial parameter snapshot and declared domains of the session FX slots.
     pub(crate) fn fx_snapshot(&self) -> FxRackSnapshot {
         self.fx_snapshot.clone()
     }
 
-    /// One processor per rack slot, in slot order, prepared at `rate`; see
-    /// [`Self::prepare_slots`].
     pub(crate) fn prepare_fx(
         &self,
         rate: NonZeroU32,
@@ -200,8 +216,6 @@ impl<S> SessionOutput<S> {
         self.prepare_slots(&self.fx_rack, self.fx_snapshot.rack(), rate)
     }
 
-    /// One processor per master slot, in signal order, prepared at `rate`;
-    /// see [`Self::prepare_slots`].
     pub(crate) fn prepare_master_fx(
         &self,
         rate: NonZeroU32,
@@ -212,9 +226,6 @@ impl<S> SessionOutput<S> {
         self.prepare_slots(&self.master_fx, self.fx_snapshot.master(), rate)
     }
 
-    /// One processor per definition, prepared at `rate` with storage for
-    /// every rate a session serves and checked against the `declared`
-    /// parameter domains of its slot.
     fn prepare_slots(
         &self,
         definitions: &FxRack<S>,
@@ -244,9 +255,6 @@ impl<S> SessionOutput<S> {
             .collect()
     }
 
-    /// Builds the limiter at `settings`' ceiling and on state, reporting
-    /// gain into `reduction`. Lookahead storage for every rate a session
-    /// serves is taken once when built.
     pub(crate) fn limiter(
         &self,
         settings: HostSettings,
@@ -261,9 +269,6 @@ impl<S> SessionOutput<S> {
         )
     }
 
-    /// Builds the metronome with `settings`' shape, under the limiter's
-    /// ceiling and trailing by its lookahead. Delay storage for every rate
-    /// a session serves is taken once when built.
     pub(crate) fn metronome(&self, settings: HostSettings) -> MetronomeNode<S> {
         MetronomeNode::new(
             settings.metronome(),
@@ -273,7 +278,6 @@ impl<S> SessionOutput<S> {
         )
     }
 
-    /// The limiter definition with the ceiling of `settings`.
     fn limiter_at(&self, settings: HostSettings) -> LimiterConfig {
         LimiterConfig::builder()
             .ceiling(settings.limiter_ceiling())

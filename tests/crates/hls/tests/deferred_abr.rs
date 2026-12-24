@@ -9,7 +9,6 @@ use kithara_integration_tests::{
 use kithara_test_utils::{TestTempDir, cancel_token, temp_dir};
 use tracing::info;
 
-/// Get variant from data by parsing prefix "V{n}-SEG-".
 fn variant_from_data(data: &[u8]) -> Option<usize> {
     if data.len() < 2 || data[0] != b'V' {
         return None;
@@ -22,9 +21,6 @@ fn variant_from_data(data: &[u8]) -> Option<usize> {
     }
 }
 
-/// Test: Manual variant switch with fixed ABR, check data comes from correct variant.
-///
-/// This tests the basic variant selection without ABR auto-switching.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 #[case(0)]
 #[case(1)]
@@ -62,10 +58,6 @@ async fn manual_variant_returns_correct_data(
     );
 }
 
-/// Test: Reading across segment boundaries maintains variant consistency.
-///
-/// When reading sequentially across more than one segment, all data must
-/// come from the same variant (no unexpected switches).
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 async fn sequential_read_across_segments_maintains_variant(
     #[future(awt)] test_pattern_hls: CreatedHls,
@@ -123,10 +115,6 @@ async fn sequential_read_across_segments_maintains_variant(
     info!("Read {} bytes total from variant 1", result.len());
 }
 
-/// Test: After seek, variant is maintained for subsequent sequential reads.
-///
-/// Once we seek and commit to a variant, sequential reads must
-/// continue from that variant.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 async fn after_seek_sequential_reads_maintain_variant(
     #[future(awt)] test_pattern_hls: CreatedHls,
@@ -168,10 +156,6 @@ async fn after_seek_sequential_reads_maintain_variant(
     }
 }
 
-/// Test: More than one seek does not cause variant confusion.
-///
-/// Rapidly seeking back and forth must maintain correct variant tracking.
-/// Note: We first read all data to make sure segments are fetched, then seek.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 async fn multiple_seeks_maintain_correct_variant(
     #[future(awt)] test_pattern_hls: CreatedHls,
@@ -246,8 +230,6 @@ async fn multiple_seeks_maintain_correct_variant(
     );
 }
 
-/// Test: Seek to exact segment boundary reads correct segment prefix.
-/// Note: With 200KB segments, we only read the first 26 bytes to check the segment.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 #[case(0)]
 #[case(200_000)]

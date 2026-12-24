@@ -30,7 +30,6 @@ use crate::{
 };
 
 mod consts {
-    /// What a dead owner left in the tmp a successor reclaims.
     pub(super) const DEAD_OWNERS_BYTES: &[u8] = b"stale-from-previous-process";
     pub(super) const PUBLISHED_PAYLOAD: &[u8] = b"published-generation";
     pub(super) const SUCCESSOR_TMP_BYTES: &[u8] = b"successor-tmp-sentinel";
@@ -349,9 +348,6 @@ fn reactivation_preserves_a_successors_temporary_claim() {
     assert_eq!(fs::read(canonical).unwrap(), b"successor");
 }
 
-/// A tmp nobody holds is an orphan: its owner is gone, so nothing will ever
-/// commit or clean it. Rejecting it would make the canonical path
-/// permanently unwritable — the segment stays unfetchable for good.
 #[kithara::test(timeout(Long))]
 fn open_reclaims_a_stale_tmp_no_live_writer_holds() {
     let dir = TempDir::new().unwrap();
@@ -411,9 +407,6 @@ fn a_reclaimed_tmp_offers_none_of_its_dead_owner_as_payload() {
     );
 }
 
-/// Since the claim is a lock rather than a file, it has to be released when
-/// the writer settles — otherwise a rewrite of the same canonical path would
-/// see `TmpClaimed` from a holder that is done.
 #[kithara::test(timeout(Long))]
 fn a_settled_claim_frees_the_tmp_for_a_successor() {
     let dir = TempDir::new().unwrap();

@@ -1,4 +1,3 @@
-//! The library tree of sources beside the selected source's page.
 #[cfg(not(target_arch = "wasm32"))]
 mod explorer;
 #[cfg(not(target_arch = "wasm32"))]
