@@ -731,7 +731,7 @@ mod tests {
     use std::{fs, path::Path};
 
     use super::*;
-    use crate::ci::process::Recording;
+    use crate::ci::process::{Recording, Step};
 
     #[test]
     fn slot_volume_trial_keeps_old_roots_in_the_budget() {
@@ -878,7 +878,7 @@ mod tests {
         reclaim_compiler_stores(&process, &host, "installed:reviewed").unwrap();
         let calls = fs::read_to_string(trace).unwrap();
         assert_eq!(calls.lines().count(), expected.len());
-        for store in expected {
+        for store in &expected {
             assert!(calls.contains(&format!("{}:/store:rw", store.display())));
         }
         for call in calls.lines() {
@@ -890,6 +890,87 @@ mod tests {
             assert!(call.contains("installed:reviewed"));
             assert!(call.ends_with("kache gc"));
             assert!(!call.contains("AWS_"));
+        }
+
+        // Docker maps each host `ps` row back to the container through a PID
+        // column. A container that shares a store and runs kache defers it.
+        let stores = expected
+            .iter()
+            .map(|store| store.canonicalize().unwrap())
+            .collect::<BTreeSet<_>>();
+        let live = stores.first().unwrap();
+        let mounts = format!(r#"[{{"Source":"{}"}}]"#, live.display());
+        let others = stores
+            .iter()
+            .filter(|store| store != &live)
+            .map(PathBuf::from)
+            .collect::<BTreeSet<PathBuf>>();
+        let collected = |steps: &[Step]| -> BTreeSet<PathBuf> {
+            steps
+                .iter()
+                .filter(|step| {
+                    step.program == "docker" && step.args.first().is_some_and(|arg| arg == "run")
+                })
+                .filter_map(|step| {
+                    step.args
+                        .iter()
+                        .find(|arg| arg.ends_with(":/store:rw"))
+                        .map(|arg| PathBuf::from(arg.trim_end_matches(":/store:rw")))
+                })
+                .collect()
+        };
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_reply(&["docker", "container", "ls"], "busy\nidle\n")
+                .with_reply(&["docker", "container", "inspect"], &mounts)
+                .with_reply(
+                    &["docker", "top", "busy"],
+                    "UID PID COMMAND\n0 4242 kache\n",
+                )
+                .with_reply(&["docker", "top", "idle"], "UID PID COMMAND\n0 4243 sh\n"),
+        );
+        reclaim_compiler_stores(&process, &host, "installed:reviewed").unwrap();
+        let recorded = process.recorded().unwrap();
+        let tops = recorded
+            .steps()
+            .iter()
+            .filter(|step| {
+                step.program == "docker" && step.args.first().is_some_and(|arg| arg == "top")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tops.len(), 1, "the first live client ends the search");
+        assert_eq!(
+            tops[0].args.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["top", "busy", "-eo", "uid,pid,comm"]
+        );
+        assert_eq!(
+            collected(recorded.steps()),
+            others,
+            "a live kache defers its store"
+        );
+
+        // A table without a header or without a COMMAND column keeps the store.
+        for (table, reason) in [
+            ("", "client table has no header"),
+            ("UID PID\n0 4242\n", "client table has no COMMAND column"),
+        ] {
+            let process = Process::recording(
+                directory.path(),
+                Recording::default()
+                    .with_reply(&["docker", "container", "ls"], "busy\n")
+                    .with_reply(&["docker", "container", "inspect"], &mounts)
+                    .with_reply(&["docker", "top", "busy"], table),
+            );
+            let error = reclaim_compiler_stores(&process, &host, "installed:reviewed")
+                .expect_err("an unreadable client table keeps the store");
+            let text = format!("{error:#}");
+            assert!(
+                text.contains(reason) && text.contains(&live.display().to_string()),
+                "{text}"
+            );
+            let recorded = process.recorded().unwrap();
+            assert_eq!(collected(recorded.steps()), others, "{text}");
         }
     }
 
