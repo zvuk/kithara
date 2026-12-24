@@ -140,7 +140,7 @@ fn music(length: usize) -> [Vec<f32>; 2] {
 
 fn log_position(hz: f64) -> f64 {
     let span = (LOG_HIGH_HZ / LOG_LOW_HZ).ln();
-    ((hz.max(LOG_LOW_HZ).min(LOG_HIGH_HZ) / LOG_LOW_HZ).ln() / span).clamp(0.0, 1.0)
+    ((hz.clamp(LOG_LOW_HZ, LOG_HIGH_HZ) / LOG_LOW_HZ).ln() / span).clamp(0.0, 1.0)
 }
 
 fn delay_seconds(hz: f64, longest_s: f64, tilt_v: f32) -> f64 {
