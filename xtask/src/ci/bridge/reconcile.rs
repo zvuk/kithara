@@ -885,6 +885,44 @@ fn preserved_disjoint_valid<B: PullBridge>(
     )
 }
 
+/// Reopen a partial legacy row unless its pipeline proves the whole plan.
+fn restart_partial<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    head_sha: &str,
+    base_sha: &str,
+    entry: &LedgerEntry,
+) -> Result<bool> {
+    if entry
+        .repeats
+        .as_ref()
+        .is_some_and(Repeat::needs_full_restart)
+    {
+        let whole = match entry.pipeline_id {
+            Some(pipeline_id) => bridge.has_full_scope(pipeline_id)?,
+            None => false,
+        };
+        if let (true, Some(pipeline_id)) = (whole, entry.pipeline_id) {
+            ledger.clear_repeats(head_sha, base_sha, entry.attempt, pipeline_id)?;
+        } else {
+            if entry.state == VerificationState::Verified {
+                ledger.retry(head_sha, base_sha)?;
+            } else {
+                ledger.restart_unproven(head_sha, base_sha, entry.attempt)?;
+            }
+            bridge.report_status(
+                head_sha,
+                "pending",
+                "Partial verification cannot answer the current plan; starting a full run",
+                None,
+            )?;
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
 fn verify_pull<B: PullBridge>(
     bridge: &B,
     ledger: &Ledger,
@@ -940,31 +978,8 @@ fn verify_pull<B: PullBridge>(
         |repository, branch, expected_sha| bridge.dispatch_ci(repository, branch, expected_sha),
     )?;
 
-    if entry
-        .repeats
-        .as_ref()
-        .is_some_and(Repeat::needs_full_restart)
-    {
-        let whole = match entry.pipeline_id {
-            Some(pipeline_id) => bridge.has_full_scope(pipeline_id)?,
-            None => false,
-        };
-        if let (true, Some(pipeline_id)) = (whole, entry.pipeline_id) {
-            ledger.clear_repeats(&pull.head_sha, base_sha, entry.attempt, pipeline_id)?;
-        } else {
-            if entry.state == VerificationState::Verified {
-                ledger.retry(&pull.head_sha, base_sha)?;
-            } else {
-                ledger.restart_unproven(&pull.head_sha, base_sha, entry.attempt)?;
-            }
-            bridge.report_status(
-                &pull.head_sha,
-                "pending",
-                "Partial verification cannot answer the current plan; starting a full run",
-                None,
-            )?;
-            return Ok(());
-        }
+    if restart_partial(bridge, ledger, &pull.head_sha, base_sha, &entry)? {
+        return Ok(());
     }
 
     let entry = ledger
@@ -4049,6 +4064,7 @@ mod tests {
 
     type RecordedStatus = (String, String, Option<String>);
     type StatusLogEntry = (String, RecordedStatus);
+    type RecordedPullCheck = (String, GitlabTarget, Scope, Option<Repeat>);
 
     struct FakeBridge {
         config: BridgeConfig,
@@ -4063,7 +4079,7 @@ mod tests {
         success_attempts: RefCell<Vec<String>>,
         statuses: RefCell<BTreeMap<String, RecordedStatus>>,
         status_log: RefCell<Vec<StatusLogEntry>>,
-        pull_checks: RefCell<Vec<(String, GitlabTarget, Scope, Option<Repeat>)>>,
+        pull_checks: RefCell<Vec<RecordedPullCheck>>,
         pushes: RefCell<Vec<(String, String)>>,
         dispatches: RefCell<Vec<(String, String, String)>>,
         created_pipelines: RefCell<Vec<(String, String, String)>>,
