@@ -56,7 +56,7 @@ pub(super) fn download_body_resumed(data: &JsValue) -> Option<FfiItemEvent> {
     })
 }
 
-pub(super) fn download_retrying(data: &JsValue) -> Option<FfiItemEvent> {
+pub(super) fn download_backoff_scheduled(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::DownloadRetrying {
         request_id: ItemDecode::narrow_u64(get_f64(data, "request_id")?),
         attempt: ItemDecode::narrow_u32(get_f64(data, "attempt")?),
@@ -66,7 +66,7 @@ pub(super) fn download_retrying(data: &JsValue) -> Option<FfiItemEvent> {
     })
 }
 
-pub(super) fn download_retry_exhausted(data: &JsValue) -> Option<FfiItemEvent> {
+pub(super) fn download_budget_exhausted(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::DownloadRetryExhausted {
         request_id: ItemDecode::narrow_u64(get_f64(data, "request_id")?),
         max_retries: ItemDecode::narrow_u32(get_f64(data, "max_retries")?),
