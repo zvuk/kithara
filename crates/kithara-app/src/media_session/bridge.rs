@@ -213,9 +213,9 @@ impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
             if let Err(error) = self.adapter.publish(&next) {
                 warn!(%error, "media session publish failed");
             } else {
+                self.refreshed_position = Some(next.position_secs);
                 self.published = Some(next);
                 self.published_at = Some(Instant::now());
-                self.refreshed_position = None;
             }
         } else if self.refreshed_position != Some(next.position_secs) {
             match self.adapter.refresh_position(next.position_secs) {

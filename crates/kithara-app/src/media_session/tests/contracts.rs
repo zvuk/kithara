@@ -261,6 +261,7 @@ async fn bridge_forwards_idempotent_play_pause_and_seek_without_polling() {
     let ui_wake = UiWake::new();
     let adapter = MockMediaAdapter::default();
     let (published, shutdowns) = (Arc::clone(&adapter.0), Arc::clone(&adapter.1));
+    let refreshed = Arc::clone(&adapter.2);
     let mut bridge = MediaSessionBridge::builder()
         .adapter(adapter)
         .snapshots(snap_rx)
@@ -291,6 +292,7 @@ async fn bridge_forwards_idempotent_play_pause_and_seek_without_polling() {
     let _ = snap_tx.send(Arc::new(snap.clone()));
     time::timeout(budget, armed).await.expect("snapshot wake");
     assert_eq!(published.lock().len(), before);
+    assert!(refreshed.lock().is_empty());
     assert!(cmd_rx.try_recv().is_err());
 
     for cmd in [DeckCmd::Play, DeckCmd::Play] {
