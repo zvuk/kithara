@@ -113,3 +113,22 @@ fn budgets(settings: &str) -> Result<BTreeMap<String, String>> {
     }
     Ok(environment)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_budgets_are_refused() {
+        assert!(budgets("CACHE_SCOPES=sample\nCACHE_BUCKET_QUOTA=1GB").is_ok());
+        for settings in [
+            "CACHE_SCOPES=sample",
+            "CACHE_BUCKET_QUOTA=1GB",
+            "CACHE_SCOPES=sample\nCACHE_BUCKET_QUOTA=",
+            "CACHE_SCOPES=sample\nCACHE_BUCKET_QUOTA=1GB\nCACHE_BUCKET_QUOTA=2GB",
+            "CACHE_SCOPES=sample\nCACHE_BUCKET_QUOTA=\"1GB",
+        ] {
+            assert!(budgets(settings).is_err(), "{settings:?}");
+        }
+    }
+}

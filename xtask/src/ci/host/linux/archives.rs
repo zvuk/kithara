@@ -175,6 +175,33 @@ mod tests {
 
     use super::{super::container::Container, unix::*};
 
+    #[test]
+    fn github_runners_require_a_trusted_seed_and_other_runners_do_not() {
+        use super::super::profile::{
+            RunnerTarget,
+            tests::{host, runner},
+        };
+
+        let mut profile = host(Vec::new());
+        assert!(!reads_seeded_archives(&profile));
+        assert!(require_trusted_seed(&profile).is_ok());
+        let mut worker = runner("synthetic", 1, &[]);
+        worker.target = RunnerTarget::Gitlab {
+            url: "https://ci.example".to_owned(),
+            project: 1,
+            token_file: "/synthetic/token".into(),
+            ca_file: None,
+        };
+        profile.runners.push(worker);
+        assert!(!reads_seeded_archives(&profile));
+        assert!(require_trusted_seed(&profile).is_ok());
+        profile.runners.push(runner("github", 1, &[]));
+        assert!(reads_seeded_archives(&profile));
+
+        let directory = tempfile::tempdir().unwrap();
+        assert!(require_trusted_tree(&directory.path().join("absent")).is_err());
+    }
+
     /// What a seeded tree must be, proven on values a lane can hold without
     /// owning a root-owned file.
     #[test]
