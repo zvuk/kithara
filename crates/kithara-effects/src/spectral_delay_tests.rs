@@ -1,6 +1,7 @@
 use std::{f64::consts::TAU, num::NonZeroU32};
 
 use kithara_dsp::spectrum::FftLen;
+use kithara_test_fixtures::signal::{Wave, goertzel_magnitude};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
@@ -111,12 +112,13 @@ fn click(length: usize) -> [Vec<f32>; 2] {
 }
 
 fn burst(length: usize, hz: f64, burst_frames: usize) -> [Vec<f32>; 2] {
+    let wave = Wave::Sine { hz, peak: 16_384 };
     let plane: Vec<f32> = (0..length)
         .map(|frame| {
             if frame >= burst_frames {
                 return 0.0;
             }
-            sample(0.5 * (TAU * hz * index_f64(frame) / f64::from(RATE)).sin())
+            f32::from(wave.sample(frame, RATE)) / 32_768.0
         })
         .collect();
     [plane.clone(), plane]
@@ -157,19 +159,6 @@ fn delay_frames(hz: f64, longest_s: f64, tilt_v: f32) -> usize {
     hops.to_usize().expect("a hop count fits usize") * HOP
 }
 
-fn goertzel(samples: impl IntoIterator<Item = f64>, hz: f64) -> f64 {
-    let omega = TAU * hz / f64::from(RATE);
-    let coeff = 2.0 * omega.cos();
-    let mut s1 = 0.0;
-    let mut s2 = 0.0;
-    for sample in samples {
-        let s0 = sample + coeff * s1 - s2;
-        s2 = s1;
-        s1 = s0;
-    }
-    (s1.mul_add(s1, s2 * s2) - coeff * s1 * s2).sqrt()
-}
-
 fn band_peak_frame(samples: &[f32], hz: f64) -> usize {
     let window = FFT;
     let step = HOP / 2;
@@ -177,15 +166,15 @@ fn band_peak_frame(samples: &[f32], hz: f64) -> usize {
     let (frame, energy) = (0..=last)
         .step_by(step)
         .map(|start| {
-            let weighted =
-                samples[start..start + window]
-                    .iter()
-                    .enumerate()
-                    .map(|(index, sample)| {
-                        let hann = 0.5 * (1.0 - (TAU * index_f64(index) / index_f64(window)).cos());
-                        f64::from(*sample) * hann
-                    });
-            let energy = goertzel(weighted, hz);
+            let weighted: Vec<f32> = samples[start..start + window]
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    let hann = 0.5 * (1.0 - (TAU * index_f64(index) / index_f64(window)).cos());
+                    sample(f64::from(*value) * hann)
+                })
+                .collect();
+            let energy = goertzel_magnitude(&weighted, hz, RATE);
             (start + window / 2, energy)
         })
         .max_by(|(_, left), (_, right)| left.total_cmp(right))
@@ -201,10 +190,7 @@ fn window_energy(samples: &[f32], centre: usize, hz: f64) -> f64 {
     let half = FFT / 2;
     let start = centre.saturating_sub(half);
     let end = (centre + half).min(samples.len());
-    goertzel(
-        samples[start..end].iter().map(|sample| f64::from(*sample)),
-        hz,
-    )
+    goertzel_magnitude(&samples[start..end], hz, RATE)
 }
 
 fn render_blocks(
@@ -787,4 +773,24 @@ fn reset_clears_history_and_shape_errors_leave_the_wet_planes() {
                 && (refused_value == value || (refused_value.is_nan() && value.is_nan()))
         ));
     }
+}
+
+#[kithara::test]
+fn reset_matches_a_fresh_effect_for_the_next_signal() {
+    let input = music(FFT * 4);
+    let mut used = effect(0.05, 0.05, TILT_HIGHS_LAST, FEEDBACK_HALF);
+    let primed = process_stereo(&mut used, &input[0], &input[1]);
+    assert!(
+        primed
+            .iter()
+            .flatten()
+            .any(|sample| sample.to_bits() != 0.0_f32.to_bits()),
+        "the first pass writes non-zero history"
+    );
+    used.reset();
+    let after_reset = process_stereo(&mut used, &input[0], &input[1]);
+    let mut fresh = effect(0.05, 0.05, TILT_HIGHS_LAST, FEEDBACK_HALF);
+    let expected = process_stereo(&mut fresh, &input[0], &input[1]);
+    assert_eq!(bits(&after_reset[0]), bits(&expected[0]));
+    assert_eq!(bits(&after_reset[1]), bits(&expected[1]));
 }
