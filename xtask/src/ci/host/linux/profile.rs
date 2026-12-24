@@ -600,6 +600,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn gitlab_runners_cannot_share_a_credential_file() {
+        let mut host = gitlab_fixture();
+        for runner in &mut host.runners {
+            let RunnerTarget::Gitlab { token_file, .. } = &mut runner.target else {
+                panic!("GitLab fixture");
+            };
+            *token_file = PathBuf::from("/credentials/shared.json");
+        }
+        let error = host
+            .validate()
+            .expect_err("each GitLab runner must use a separate credential file");
+        assert!(
+            error
+                .to_string()
+                .contains("cannot share a runner credential file"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
     fn a_cache_scope_cannot_bind_different_credentials_or_trust() {
         for trust_mismatch in [false, true] {
             let mut host = host_fixture();

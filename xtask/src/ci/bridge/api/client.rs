@@ -1448,13 +1448,16 @@ mod tests {
 
     #[test]
     fn ready_reuse_requires_matching_draft_pipeline_variables() {
+        fn run(repeat: &Repeat) -> Run<'_> {
+            Run {
+                repeat: Some(repeat),
+                ..Run::default()
+            }
+        }
+
         let rest = |tests: Option<&str>| Repeat::RestOfDraft {
             tests: tests.map(str::to_owned),
             pipeline: Some(41),
-        };
-        let run = |repeat: &Repeat| Run {
-            repeat: Some(repeat),
-            ..Run::default()
         };
         let vars = |block: Option<&str>| {
             let mut variables = vec![
