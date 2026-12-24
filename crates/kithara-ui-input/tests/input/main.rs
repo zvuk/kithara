@@ -12,6 +12,7 @@ mod item;
 #[cfg(feature = "masonry")]
 mod masonry;
 mod outcome;
+mod pointer;
 mod scalar;
 mod span;
 mod stepper;

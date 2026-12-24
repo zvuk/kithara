@@ -21,7 +21,7 @@ pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod variant;
 
 pub use config::{HlsConfig, HlsConfigPatch, KeyOptions, SizeProbeMethod};
-pub use error::{HlsError, HlsResult};
+pub use error::{HlsError, HlsResult, RegisteredKeyAuth};
 pub use event::{DrmEvent, HlsEvent, HlsFailure, KeyFailureStage, KeySource, OtherFailure};
 pub use ids::VariantIndex;
 pub use kithara_abr::AbrMode;

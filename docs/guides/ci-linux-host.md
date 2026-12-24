@@ -4,7 +4,18 @@ Common storage, cache service, and room-admission policy live in [Dedicated CI h
 
 ## Profiles and runner targets
 
-- `compiler_cache_root` places scoped compiler stores on a separate volume from build outputs (default: `cache_root/kache`).
+- `compiler_cache_root` holds scoped compiler stores and default lane slots (default: `cache_root/kache`).
+- Each scope uses one container mount for its store and slots. A separate `build_slots_root` keeps an explicit separate slot volume.
+- Each scope has sibling `store/` and `builds/` directories. Host store GC mounts only `store/`.
+- Host and job configs disable daemon target cleanup. Host cleanup owns build budgets and respects slot leases.
+- Default slots move from `cache_root/builds/<scope>` to the scope's `builds/` child. Existing default compiler-store paths stay fixed.
+- Equal compiler and cache roots use `scope/<scope>` for every slot configuration. An older explicit-slot profile can need an offline store move.
+- Before rollout, drain the affected runners and stop host cleanup. Move retained slots to the new path while no slot lease is held.
+- Before a compiler-store move, stop all daemons for that scope. Move the complete store directory; do not copy live SQLite files.
+- Keep the previous service deployment for rollback. Drain runners and stop host cleanup and all scope daemons before rollback.
+- Move retained slots back. If rollout moved a compiler store, move the complete store back before restoring the old deployment. Do not copy live SQLite files.
+- After merge, deploy through `host.yml` or `install-services` with affected runners drained. Existing containers keep their mounts until replaced.
+- Old slot paths remain in the cleanup budget. Without migration, the next job starts cold and restores from the cache.
 - Every Linux runner requires an explicit `[runners.target]` (no default provider):
   - GitHub: `provider = "github"` and `repository`.
   - GitLab: `provider = "gitlab"`, `url`, numeric `project`, and `token_file`.

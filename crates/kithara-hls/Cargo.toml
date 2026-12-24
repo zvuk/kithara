@@ -95,6 +95,7 @@ wasm-bindgen-test = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 axum = { workspace = true }
 serde_yaml_ng = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 kithara-net = { workspace = true, default-features = false, features = [

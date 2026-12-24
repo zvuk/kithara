@@ -45,6 +45,7 @@ derive_more = { workspace = true }
 fieldwork = { workspace = true }
 
 rangemap = { workspace = true }
+same-file = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 unimock = { workspace = true, optional = true }

@@ -158,8 +158,12 @@ impl ScrollState {
                 self.move_to(grab.offset + (along - grab.origin) * grab.scale, now);
                 Some(Outcome::captured())
             }
-            PointerPhase::Up | PointerPhase::Cancel | PointerPhase::DoubleClick => {
+            PointerPhase::Up | PointerPhase::DoubleClick => {
                 self.grab.take().map(|_| Outcome::captured())
+            }
+            PointerPhase::Cancel => {
+                self.grab = None;
+                None
             }
             PointerPhase::Down | PointerPhase::Leave | PointerPhase::LongPress => None,
         }
@@ -404,6 +408,19 @@ mod tests {
         state.handle_at(pointer(PointerPhase::Down, lane_point(5.0)), &hit, now);
         state.handle_at(pointer(PointerPhase::Up, lane_point(5.0)), &hit, now);
 
+        assert!(!state.held());
+    }
+
+    /// Other controls hear a lost focus too, so the list passes it on.
+    #[kithara::test]
+    fn a_cancel_lets_the_thumb_go_and_is_not_captured() {
+        let mut state = state();
+        let hit = Hit::new(Some(lane_point(5.0)), area());
+        let now = Instant::now();
+        state.handle_at(pointer(PointerPhase::Down, lane_point(5.0)), &hit, now);
+        let cancel = state.handle_at(Input::Pointer(PointerInput::cancel_every()), &hit, now);
+
+        assert!(!cancel.is_captured());
         assert!(!state.held());
     }
 

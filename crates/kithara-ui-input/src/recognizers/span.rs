@@ -89,13 +89,15 @@ impl Span {
                     .map_or_else(Outcome::captured, |value| Outcome::set((edge, value)))
             }
             Input::Pointer(pointer)
-                if matches!(
-                    pointer.phase,
-                    PointerPhase::Cancel | PointerPhase::Leave | PointerPhase::Up
-                ) && state.held.is_some() =>
+                if matches!(pointer.phase, PointerPhase::Leave | PointerPhase::Up)
+                    && state.held.is_some() =>
             {
                 state.held = None;
                 Outcome::captured()
+            }
+            Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {
+                state.held = None;
+                Outcome::IGNORED
             }
             crate::unhandled_input!() => Outcome::IGNORED,
         }

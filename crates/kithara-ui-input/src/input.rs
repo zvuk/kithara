@@ -56,6 +56,8 @@ pub enum Key<'a> {
     Enter,
     Escape,
     Home,
+    PageDown,
+    PageUp,
     Space,
     /// A key that types `text` in the active layout. Shortcuts match on
     /// `latin`: the typed character when it is one Latin-script character,

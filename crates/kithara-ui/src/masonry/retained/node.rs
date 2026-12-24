@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use kithara_platform::time::Duration;
 use masonry::{
@@ -7,7 +7,7 @@ use masonry::{
         AccessCtx, AllowRawMut, BoxConstraints, ChildrenIds, ComposeCtx, CursorIcon, EventCtx,
         LayoutCtx, PaintCtx, PointerButton as MasonryPointerButton, PointerEvent, PropertiesMut,
         PropertiesRef, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget, WidgetId,
-        WidgetMut, WidgetPod,
+        WidgetMut, WidgetPod, WidgetRef, find_widget_under_pointer,
     },
     kurbo::{Point, Size as MasonrySize},
     vello::Scene,
@@ -32,7 +32,7 @@ use crate::{
         vis::VisFrame,
     },
     interact::{
-        CursorShape, Hit, Input, PointerInput, PointerOwnership, PointerPhase,
+        CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         masonry::{
             cursor_icon, pointer_button, pointer_info, pointer_position, portable_modifiers,
             portable_pointer_id, portable_scroll, portable_text_input,
@@ -79,6 +79,9 @@ pub(crate) struct Node {
     #[field(get(copy), vis = "pub(crate)")]
     hovered: bool,
     limits: Option<Limits>,
+    /// The columns that the rails of the window around this node leave clear.
+    /// `None` when the node is not the content of a window.
+    clear: Option<Range<f32>>,
     /// The face this flow shows while the flag it named reads true, beside the
     /// one it shows otherwise. A flow that named no flag has one face and keeps
     /// none of this.
@@ -114,6 +117,7 @@ impl Node {
             hint: None,
             hovered: false,
             limits: None,
+            clear: None,
             primary: None,
             round: FrameCorners::EMPTY,
             radius: 0.0,
@@ -382,6 +386,35 @@ impl Node {
         self.engine_text_input(ctx, input);
     }
 
+    /// Offers this rack a key, and answers whether the rack took it.
+    pub(crate) fn take_key(this: &mut WidgetMut<'_, Self>, key: Input<'_>) -> bool {
+        let hit = Hit::new(None, own_box(this.ctx.size()));
+        let outcome = this.widget.layout.scroll(key, &hit);
+        if outcome.has_value() {
+            this.ctx.request_layout();
+        }
+        outcome.is_captured()
+    }
+
+    /// Offers this node's viewport an input, and answers whether it took it.
+    fn scroll_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
+        let outcome = self.layout.scroll(input, hit);
+        let ownership = outcome.ownership();
+        if matches!(ownership, PointerOwnership::Claim) {
+            ctx.capture_pointer();
+        }
+        if outcome.has_value() {
+            ctx.request_layout();
+        }
+        if outcome.has_value() || !matches!(ownership, PointerOwnership::Unchanged) {
+            ctx.request_anim_frame();
+        }
+        if outcome.is_captured() {
+            ctx.set_handled();
+        }
+        outcome != Outcome::IGNORED
+    }
+
     pub(crate) fn set_child_limits(
         ctx: &mut LayoutCtx<'_>,
         child: &mut WidgetPod<Self>,
@@ -392,6 +425,15 @@ impl Node {
             node.limits = Some(limits);
             raw.request_layout();
         }
+    }
+
+    /// Tells the content of a window which columns its rails leave clear.
+    pub(crate) fn set_clear(
+        ctx: &mut LayoutCtx<'_>,
+        child: &mut WidgetPod<Self>,
+        clear: Range<f32>,
+    ) {
+        ctx.get_raw_mut(child).0.clear = Some(clear);
     }
 
     /// Keeps the two faces this flow chooses between, so the flag can be read
@@ -582,6 +624,18 @@ impl Node {
     }
 }
 
+/// Where a point of the window is in the box of a widget.
+fn local_hit(ctx: &QueryCtx<'_>, at: Point) -> Hit {
+    let local = ctx.window_transform().inverse() * at;
+    Hit::new(
+        Some(Pt {
+            x: local.x.as_(),
+            y: local.y.as_(),
+        }),
+        own_box(ctx.size()),
+    )
+}
+
 impl AllowRawMut for Node {}
 
 impl Widget for Node {
@@ -641,16 +695,26 @@ impl Widget for Node {
         }
     }
 
+    /// The rails of a rack lie over its content, so the pointer finds the rack
+    /// there and not the content.
+    fn find_widget_under_pointer<'ctx>(
+        &'ctx self,
+        ctx: QueryCtx<'ctx>,
+        pos: Point,
+    ) -> Option<WidgetRef<'ctx, dyn Widget>> {
+        let at = local_hit(&ctx, pos).at()?;
+        if self
+            .clear
+            .as_ref()
+            .is_some_and(|clear| !clear.contains(&at.x))
+        {
+            return None;
+        }
+        find_widget_under_pointer(self, ctx, pos)
+    }
+
     fn get_cursor(&self, ctx: &QueryCtx<'_>, pos: Point) -> CursorIcon {
-        let local = ctx.window_transform().inverse() * pos;
-        let size = ctx.size();
-        let hit = Hit::new(
-            Some(Pt {
-                x: local.x.as_(),
-                y: local.y.as_(),
-            }),
-            own_box(size),
-        );
+        let hit = local_hit(ctx, pos);
         if let Some(spot) = &self.spot
             && spot.grips()
             && hit.over()
@@ -662,9 +726,9 @@ impl Widget for Node {
         }
         let leaf = match &self.layout {
             NodeLayout::Leaf(leaf) => leaf.cursor(&hit),
+            NodeLayout::Scroll(viewport) => viewport.cursor(&hit),
             NodeLayout::Flex(_)
             | NodeLayout::Measured(_)
-            | NodeLayout::Scroll(_)
             | NodeLayout::Stack
             | NodeLayout::Stage(_) => CursorShape::None,
         };
@@ -738,23 +802,7 @@ impl Widget for Node {
             self.queue_pointer(ctx, event);
             return;
         };
-        if self.layout.thumb_pointer(input, &hit) {
-            ctx.set_handled();
-            ctx.request_layout();
-            ctx.request_anim_frame();
-            if self.layout.thumb_held() {
-                if matches!(event, PointerEvent::Down(_)) {
-                    ctx.capture_pointer();
-                }
-            } else if matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
-                ctx.release_pointer();
-            }
-            return;
-        }
-        if self.layout.wheel(input) {
-            ctx.set_handled();
-            ctx.request_layout();
-            ctx.request_anim_frame();
+        if self.scroll_input(ctx, input, &hit) {
             return;
         }
         if self.carry_spot(ctx, input, &hit) {

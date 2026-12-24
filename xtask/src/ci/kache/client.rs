@@ -80,8 +80,8 @@ impl Drop for MaintenanceDaemon {
 ///
 /// The job writes its config, socket, and events in a private directory. kache
 /// reads the remote from the runner host layer for that scope. Job keys
-/// override that layer only where specified. Job files turn off daemon index
-/// maintenance and auto GC, so a job cannot restore those defaults.
+/// override that layer only where specified. Job files disable daemon index
+/// maintenance, auto GC and target cleanup.
 pub(crate) struct KacheJob {
     directory: tempfile::TempDir,
 }
@@ -207,6 +207,7 @@ pub(crate) fn require_remote(stats: &str) -> Result<()> {
 
 /// Collect every local compiler store of the host, and account for what each
 /// one holds beside the target it is configured with.
+/// Guest locks do not exclude host writers on the shared volume.
 pub(crate) fn reclaim_local_stores(
     config: &CiConfig,
     process: &Process,
@@ -233,7 +234,6 @@ pub(crate) fn reclaim_local_stores(
             "cache scope is a symlink: {}",
             scope.display()
         );
-        // Guest locks do not exclude host writers on the shared volume.
         let native = scope.join(&platform);
         ensure!(
             !native.is_symlink(),
@@ -360,9 +360,8 @@ fn reclaim_store(
 /// keys selectively, keeping custom stores on this remote. Credentials stay in
 /// the inherited environment.
 ///
-/// The host file turns off daemon index maintenance and auto GC. Per-job
-/// daemons otherwise heal or compact the shared index while other jobs write.
-/// Host cleanup owns the size budget.
+/// Disable daemon index maintenance, auto GC and target cleanup.
+/// Host cleanup owns size budgets and respects build leases.
 pub(crate) fn host_config(
     environment: &BTreeMap<String, String>,
     store: &Path,
@@ -401,6 +400,9 @@ fn path_value(path: &Path) -> Result<toml::Value> {
 fn disable_shared_store_maintenance(cache: &mut toml::Table) {
     cache.insert("index_auto_compact".into(), false.into());
     cache.insert("auto_gc".into(), false.into());
+    cache.insert("auto_clean_orphaned_targets".into(), false.into());
+    cache.insert("auto_clean_unused_units_days".into(), 0.into());
+    cache.insert("auto_clean_outdated_units".into(), false.into());
 }
 
 #[cfg(test)]

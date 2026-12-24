@@ -2,10 +2,61 @@ use kithara_ui_draw::Pt;
 
 /// Stable identity of one pointer for the duration of its gesture.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct PointerId(pub u64);
+pub struct PointerId(pub(crate) Kind);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Kind {
+    Mouse,
+    Finger(u64),
+    Every,
+}
+
+impl PointerId {
+    /// All pointers at once. See [`PointerInput::cancel_every`].
+    const EVERY: Self = Self(Kind::Every);
+
+    /// The identity of the finger that a host numbers from zero.
+    ///
+    /// Each host number names one finger. No finger is the [`MOUSE`], and
+    /// none is the cancel identity.
+    #[must_use]
+    pub const fn finger(number: u64) -> Self {
+        Self(Kind::Finger(number))
+    }
+}
 
 /// Identity used by hosts that expose one mouse pointer.
-pub const MOUSE: PointerId = PointerId(0);
+pub const MOUSE: PointerId = PointerId(Kind::Mouse);
+
+/// The one pointer that a document follows.
+///
+/// The first pointer to go down leads until it lifts or is lost, and the
+/// document hears no other pointer in the meantime. A host asks this once,
+/// where pointer events enter the document. No control below has to tell two
+/// pointers apart.
+#[derive(Debug, Default)]
+pub struct LeadPointer(Option<PointerId>);
+
+impl LeadPointer {
+    /// Whether the document hears this event.
+    pub fn admits(&mut self, input: PointerInput) -> bool {
+        if self
+            .0
+            .is_some_and(|lead| input.id != lead && input.id != PointerId::EVERY)
+        {
+            return false;
+        }
+        match input.phase {
+            PointerPhase::Down => self.0 = Some(input.id),
+            PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel => self.0 = None,
+            PointerPhase::Move
+            | PointerPhase::Leave
+            | PointerPhase::LongPress
+            | PointerPhase::MoveLongPress => {}
+        }
+        true
+    }
+}
 
 /// Toolkit-neutral pointer button.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,7 +86,8 @@ pub enum PointerPhase {
     Up,
     /// The pointer left the host surface.
     Leave,
-    /// The host cancelled the gesture.
+    /// The host cancelled the gesture. No component captures this event, because
+    /// it also tells those that hold nothing that the window lost the focus.
     Cancel,
     /// A completed click was recognized as the second click of a pair. This is
     /// the terminal phase for that press; consumers release or reset retained
@@ -79,6 +131,14 @@ impl PointerInput {
             phase,
             clicks,
         }
+    }
+
+    /// Ends the gesture of whichever pointer has one. A host sends this when it
+    /// loses its pointers, for example with the window focus or to a drag of the
+    /// window.
+    #[must_use]
+    pub const fn cancel_every() -> Self {
+        Self::new(PointerId::EVERY, None, PointerPhase::Cancel, None, 0)
     }
 
     /// Whether this event presses the primary button. A host that reports no

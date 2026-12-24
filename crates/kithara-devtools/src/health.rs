@@ -2,8 +2,10 @@ use std::{
     fmt::Write,
     fs,
     fs::File,
+    io,
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -332,13 +334,28 @@ fn run_stage(idx: usize, stage: &Stage, logs_dir: &Path, ctx: &Ctx) -> StageResu
         }
     };
     let start = Instant::now();
-    let status_result = Command::new(program)
-        .args(&stage.args)
-        .current_dir(&ctx.root)
-        .env_remove("CARGO_PKG_NAME")
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(stderr_file))
-        .status();
+    let status_result = if stage.name == "hack-feature-powerset" {
+        match File::open(&log_path) {
+            Ok(reader) => run_tailed_stage(program, stage, ctx, log_file, stderr_file, reader),
+            Err(e) => {
+                return StageResult {
+                    cmdline,
+                    name: stage.name,
+                    status: Status::Fail,
+                    note: Some(format!("failed to open log reader: {e}")),
+                    duration: Duration::ZERO,
+                };
+            }
+        }
+    } else {
+        Command::new(program)
+            .args(&stage.args)
+            .current_dir(&ctx.root)
+            .env_remove("CARGO_PKG_NAME")
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(stderr_file))
+            .status()
+    };
     let duration = start.elapsed();
 
     match status_result {
@@ -371,7 +388,7 @@ fn run_stage(idx: usize, stage: &Stage, logs_dir: &Path, ctx: &Ctx) -> StageResu
         }
         Err(e) => {
             let kind = e.kind();
-            let is_missing = matches!(kind, std::io::ErrorKind::NotFound);
+            let is_missing = matches!(kind, io::ErrorKind::NotFound);
             StageResult {
                 cmdline,
                 duration,
@@ -384,6 +401,63 @@ fn run_stage(idx: usize, stage: &Stage, logs_dir: &Path, ctx: &Ctx) -> StageResu
                 note: Some(format!("{kind}: {e}")),
             }
         }
+    }
+}
+
+/// Copies the powerset log to stdout while the child runs.
+///
+/// The child writes stdout and stderr to the shared log. A second handle reads
+/// that file from the start. Other stages stay silent until they finish.
+fn run_tailed_stage(
+    program: &str,
+    stage: &Stage,
+    ctx: &Ctx,
+    log_file: File,
+    stderr_file: File,
+    mut reader: File,
+) -> io::Result<ExitStatus> {
+    let mut child = Command::new(program)
+        .args(&stage.args)
+        .current_dir(&ctx.root)
+        .env_remove("CARGO_PKG_NAME")
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(stderr_file))
+        .spawn()?;
+    match tail_log_until_exit(&mut child, &mut reader, &mut io::stdout()) {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
+}
+
+fn tail_log_until_exit(
+    child: &mut std::process::Child,
+    reader: &mut File,
+    stdout: &mut impl io::Write,
+) -> io::Result<ExitStatus> {
+    let started = Instant::now();
+    let mut last_progress = started;
+    loop {
+        if io::copy(reader, &mut *stdout)? > 0 {
+            last_progress = Instant::now();
+        } else if last_progress.elapsed() >= Duration::from_secs(60) {
+            writeln!(
+                stdout,
+                "powerset: still running after {}",
+                format_duration(started.elapsed())
+            )?;
+            last_progress = Instant::now();
+        }
+        stdout.flush()?;
+        if let Some(status) = child.try_wait()? {
+            io::copy(reader, &mut *stdout)?;
+            stdout.flush()?;
+            return Ok(status);
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -638,6 +712,76 @@ mod tests {
                     panic!("invalid assessment stage '{}': {error}", stage.audit_name())
                 });
         }
+    }
+
+    struct LiveOutput {
+        bytes: Vec<u8>,
+        release: PathBuf,
+    }
+
+    impl io::Write for LiveOutput {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            if self
+                .bytes
+                .windows(b"streamed-out".len())
+                .any(|part| part == b"streamed-out")
+            {
+                fs::write(&self.release, b"observed")?;
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn powerset_stage_copies_the_log_before_the_child_exits() {
+        let dir = tempdir().expect("temp dir");
+        let log_path = dir.path().join("powerset.log");
+        let log = File::create(&log_path).expect("stage log");
+        let mut reader = File::open(&log_path).expect("independent reader");
+        let release = dir.path().join("observed");
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "printf 'streamed-out\\n'; printf 'streamed-err\\n' >&2; \
+                 for attempt in 1 2 3 4 5; do test -f \"$1\" && exit 0; sleep 1; done; exit 1",
+                "powerset-test",
+            ])
+            .arg(&release)
+            .stdout(Stdio::from(log.try_clone().expect("stdout log")))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .expect("stage child");
+        let mut output = LiveOutput {
+            bytes: Vec::new(),
+            release,
+        };
+        let status =
+            tail_log_until_exit(&mut child, &mut reader, &mut output).expect("tail stage output");
+        assert!(
+            status.success(),
+            "output must be visible before the child exits"
+        );
+        let console = String::from_utf8(output.bytes).expect("console output");
+        let log = fs::read_to_string(log_path).expect("stage log");
+        assert_eq!(console, log);
+        assert!(console.contains("streamed-out"), "{console}");
+        assert!(console.contains("streamed-err"), "{console}");
+    }
+
+    #[test]
+    fn health_powerset_stage_keeps_the_full_plan_command() {
+        let stages = build_stages_with(&Resolved::default());
+        let stage = stages
+            .iter()
+            .find(|stage| stage.name == "hack-feature-powerset")
+            .expect("hack-feature-powerset stage exists");
+        assert_eq!(stage.program, "cargo");
+        assert_eq!(stage.args, ["xtask", "powerset"]);
     }
 
     #[test]

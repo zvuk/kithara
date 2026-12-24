@@ -49,19 +49,16 @@ struct JitRequest<'a> {
     work_folder: &'a str,
 }
 
-/// Mint one just-in-time configuration and leave it where the runner's service
-/// will read it.
+/// Mint one just-in-time configuration for the runner service.
 ///
-/// A just-in-time configuration carries its own credentials, is accepted once,
-/// and expires with the job it serves. The token that mints it stays on the
-/// host: only the generated configuration reaches the container.
+/// The configuration has credentials, works once and expires with its job.
+/// The minting token stays on the host. Reject writable archive seeds before
+/// reading secrets, pruning registrations or writing configuration.
+/// A process id keeps restarts distinct while earlier registrations still exist.
 pub(super) fn configure(host: &LinuxHost, runner: &LinuxRunner, env_file: &Path) -> Result<()> {
     let RunnerTarget::Github { repository } = &runner.target else {
         bail!("GitLab workers require native manager configuration");
     };
-    // Before this prunes a runner, mints a configuration or writes a secret: a
-    // unit starts a runner on every job, and a machine whose seeded archives a
-    // job could write must not start one at all.
     super::archives::require_trusted_seed(host)?;
     let credential = host.credential(repository)?;
     let token = read_token(&credential.token_file)?;
@@ -71,9 +68,6 @@ pub(super) fn configure(host: &LinuxHost, runner: &LinuxRunner, env_file: &Path)
     prune_offline(&client, &endpoint, &runner.name)?;
 
     let request = JitRequest {
-        // A name is claimed until its runner is removed, and an ephemeral
-        // runner is removed only after it has served a job. The process id
-        // keeps a restart from colliding with the registration it replaces.
         name: format!("{}-{}", runner.name, process::id()),
         runner_group_id: 1,
         labels: &runner.labels,
@@ -146,7 +140,7 @@ pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> 
     )?;
     let directory = Container::kache(host, runner);
     fs::create_dir_all(&directory).with_context(|| format!("creating {}", directory.display()))?;
-    if Container::uses_scope_bind(host, runner) {
+    if Container::uses_scope_bind(runner) {
         let slots = Container::build_slots(host, runner);
         fs::create_dir_all(&slots).with_context(|| format!("creating {}", slots.display()))?;
     }

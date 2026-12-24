@@ -10,7 +10,10 @@ use kithara_platform::{
     sync::mpsc,
     thread::{assert_not_main_thread, spawn_named},
     time::Duration,
-    tokio::task::spawn as task_spawn,
+    tokio::{
+        sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        task::spawn as task_spawn,
+    },
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
 use num_traits::ToPrimitive;
@@ -169,11 +172,11 @@ enum HostError {
     BufferSize { frames: u32, channels: u32 },
 }
 
-pub(crate) fn spawn_host<S>(pools: PoolRegion<S>) -> mpsc::Sender<HostCmd>
+pub(crate) fn spawn_host<S>(pools: PoolRegion<S>) -> UnboundedSender<HostCmd>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    let (cmd, cmd_rx) = mpsc::channel();
+    let (cmd, cmd_rx) = unbounded_channel();
     let worker = spawn_named("kithara-webcodecs-host", move || {
         host_main(cmd_rx, pools);
     });
@@ -181,14 +184,19 @@ where
     cmd
 }
 
-fn host_main<S>(cmd_rx: mpsc::Receiver<HostCmd>, pools: PoolRegion<S>)
+fn host_main<S>(cmd_rx: UnboundedReceiver<HostCmd>, pools: PoolRegion<S>)
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
     task_spawn(run_host(cmd_rx, pools));
 }
 
-async fn run_host<S>(cmd_rx: mpsc::Receiver<HostCmd>, pools: PoolRegion<S>)
+/// Runs commands until every sender drops, then closes the decoders.
+///
+/// The channel must report its close to a parked host. `sync::mpsc` can lose
+/// that wakeup, so the host uses the platform `tokio` channel. It registers the
+/// receiver under the same lock as the last sender drop.
+async fn run_host<S>(mut cmd_rx: UnboundedReceiver<HostCmd>, pools: PoolRegion<S>)
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
@@ -196,7 +204,7 @@ where
 
     let mut decoders = HashMap::new();
 
-    while let Ok(cmd) = cmd_rx.recv_async().await {
+    while let Some(cmd) = cmd_rx.recv().await {
         dispatch(cmd, &mut decoders, &pools).await;
     }
 
@@ -667,7 +675,10 @@ fn send_error(out_tx: &mpsc::Sender<HostOut>, err: &DecodeError, generation: u64
 
 #[cfg(test)]
 mod tests {
-    use kithara_platform::time::{self, Duration, Instant};
+    use kithara_platform::{
+        thread::JoinHandle,
+        time::{self, Duration, Instant},
+    };
     use kithara_test_utils::kithara;
     use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -677,7 +688,7 @@ mod tests {
         webcodecs::protocol::{HostCmd, HostOut},
     };
 
-    fn open_host() -> (mpsc::Sender<HostCmd>, mpsc::Receiver<HostOut>) {
+    fn open_host() -> (UnboundedSender<HostCmd>, mpsc::Receiver<HostOut>) {
         let cmd = spawn_host(pools());
         let (reply_tx, out) = mpsc::channel();
         cmd.send(HostCmd::Open { reply_tx, id: 1 })
@@ -709,9 +720,29 @@ export function restoreHostTimers() {
         fn restore_host_timers();
     }
 
+    fn spawn_timerless_host(
+        name: &'static str,
+        cmd_rx: UnboundedReceiver<HostCmd>,
+    ) -> JoinHandle<()> {
+        spawn_named(name, move || {
+            task_spawn(async move {
+                disable_host_timers();
+                run_host(cmd_rx, pools()).await;
+                restore_host_timers();
+            });
+        })
+    }
+
+    async fn join_timerless_host(worker: JoinHandle<()>) {
+        time::timeout(Duration::from_secs(5), worker.join_async())
+            .await
+            .expect("host worker must stop after the command channel closes")
+            .expect("host worker must exit successfully");
+    }
+
     #[kithara::test(wasm, timeout(Long))]
     async fn host_receives_commands_without_browser_timers() {
-        let (cmd, cmd_rx) = mpsc::channel();
+        let (cmd, cmd_rx) = unbounded_channel();
         let worker = spawn_named("webcodecs-host-without-timers", move || {
             task_spawn(async move {
                 disable_host_timers();
@@ -748,6 +779,88 @@ export function restoreHostTimers() {
             .await
             .expect("host worker must terminate after the command channel closes")
             .expect("host worker must exit successfully");
+    }
+
+    #[kithara::test(wasm, timeout(Long))]
+    async fn host_worker_stops_when_channel_closes_before_first_command() {
+        let (cmd, cmd_rx) = unbounded_channel();
+        let worker = spawn_timerless_host("webcodecs-host-close-before-recv", cmd_rx);
+        drop(cmd);
+        join_timerless_host(worker).await;
+    }
+
+    /// A closed channel must not skip commands that were already queued.
+    #[kithara::test(wasm, timeout(Long))]
+    async fn host_worker_drains_queued_commands_before_it_stops() {
+        let (cmd, cmd_rx) = unbounded_channel();
+        let worker = spawn_timerless_host("webcodecs-host-close-with-queue", cmd_rx);
+        let (reply_tx, out) = mpsc::channel();
+        cmd.send(HostCmd::Open { reply_tx, id: 1 })
+            .expect("open host");
+        cmd.send(HostCmd::Configure {
+            decoder_id: 1,
+            codec_string: "mp3".to_owned(),
+            description: None,
+            sample_rate: 44_100,
+            channels: 2,
+            generation: 0,
+        })
+        .expect("configure host");
+        cmd.send(HostCmd::Flush {
+            decoder_id: 1,
+            generation: 0,
+        })
+        .expect("flush host");
+        drop(cmd);
+        join_timerless_host(worker).await;
+        let output = time::timeout(Duration::from_secs(5), out.recv_async())
+            .await
+            .expect("host must answer the queued flush")
+            .expect("host reply");
+        assert!(matches!(output, HostOut::Flushed { generation: 0 }));
+    }
+
+    #[kithara::test(wasm, timeout(Long))]
+    async fn host_worker_stops_only_after_the_last_sender_drops() {
+        let (cmd, cmd_rx) = unbounded_channel();
+        let worker = spawn_timerless_host("webcodecs-host-last-sender", cmd_rx);
+        let cmd_clone = cmd.clone();
+        let (reply_tx, out) = mpsc::channel();
+        cmd.send(HostCmd::Open { reply_tx, id: 1 })
+            .expect("open host");
+        cmd.send(HostCmd::Configure {
+            decoder_id: 1,
+            codec_string: "mp3".to_owned(),
+            description: None,
+            sample_rate: 44_100,
+            channels: 2,
+            generation: 0,
+        })
+        .expect("configure host");
+        cmd.send(HostCmd::Flush {
+            decoder_id: 1,
+            generation: 0,
+        })
+        .expect("flush host");
+        let output = time::timeout(Duration::from_secs(5), out.recv_async())
+            .await
+            .expect("host must wake without a browser timer")
+            .expect("host reply");
+        assert!(matches!(output, HostOut::Flushed { generation: 0 }));
+        drop(cmd);
+        cmd_clone
+            .send(HostCmd::Flush {
+                decoder_id: 1,
+                generation: 0,
+            })
+            .expect("clone must keep the host alive");
+        let output = time::timeout(Duration::from_secs(5), out.recv_async())
+            .await
+            .expect("host must wake without a browser timer")
+            .expect("host reply");
+        assert!(matches!(output, HostOut::Flushed { generation: 0 }));
+        drop(cmd_clone);
+        join_timerless_host(worker).await;
     }
 
     #[kithara::test(wasm, timeout(Long))]

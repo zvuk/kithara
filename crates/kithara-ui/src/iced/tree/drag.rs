@@ -21,7 +21,8 @@ use crate::{
         window::DragGhost,
     },
     iced::{layer::draw_host_layer, table::carried},
-    render::{Published, Skin},
+    interact::{Input, LeadPointer, PointerInput, iced as iced_interact},
+    render::{Published, Skin, UiEvent},
     shaping::TextContext,
 };
 
@@ -41,10 +42,21 @@ pub(super) struct Root {
     pub(super) session: DragSession,
     ghost: DragGhost,
     hovered: Option<String>,
+    lead: LeadPointer,
     text: RefCell<Option<TextContext>>,
 }
 
 impl Root {
+    /// Whether the document hears this event. The tree and the surfaces above
+    /// it ask the same lead, so a pointer that one of them follows is the only
+    /// one for all.
+    fn hears(&mut self, event: &Event) -> bool {
+        match iced_interact::input(event) {
+            Some(Input::Pointer(pointer)) => self.lead.admits(pointer),
+            _ => true,
+        }
+    }
+
     fn follow(
         &mut self,
         shell: &mut Shell<'_, Published>,
@@ -57,6 +69,10 @@ impl Root {
         super::host::absorb_shell(shell, &local);
         let mut followed = false;
         for event in published {
+            if matches!(&event, Published::Host(UiEvent::Window(command)) if command.takes_pointer())
+            {
+                self.lead.admits(PointerInput::cancel_every());
+            }
             if !matches!(event, Published::Carry { .. }) {
                 shell.publish(event);
                 continue;
@@ -110,6 +126,10 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
     ) {
+        if !self.root.hears(event) {
+            shell.capture_event();
+            return;
+        }
         let overlay = RefCell::new(&mut self.overlay);
         self.root.follow(
             shell,
@@ -326,6 +346,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             session: DragSession::default(),
             ghost: DragGhost::new(None, self.skin),
             hovered: None,
+            lead: LeadPointer::default(),
             text: RefCell::new(None),
         })
     }
@@ -349,6 +370,10 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             state, children, ..
         } = tree;
         let root = state.downcast_mut::<Root>();
+        if !root.hears(event) {
+            shell.capture_event();
+            return;
+        }
         if root.session.label().is_some()
             && matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
         {

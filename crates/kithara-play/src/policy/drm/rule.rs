@@ -12,6 +12,7 @@ use crate::policy::domain::DomainPattern;
 pub struct DomainKeyRule {
     key_request_factory: KeyRequestFactory,
     headers: Option<HashMap<String, String>>,
+    name: Option<String>,
     query_params: Option<HashMap<String, String>>,
     domains: Vec<DomainPattern>,
 }
@@ -22,6 +23,7 @@ impl fmt::Debug for DomainKeyRule {
             .field("domains", &self.domains)
             .field("header_names", &sorted_names(self.headers.as_ref()))
             .field("key_request_factory", &"<fn>")
+            .field("name", &self.name)
             .field(
                 "query_parameter_names",
                 &sorted_names(self.query_params.as_ref()),
@@ -61,6 +63,7 @@ impl DomainKeyRule {
                     .collect(),
                 headers: None,
                 key_request_factory: factory,
+                name: None,
                 query_params: None,
             },
         }
@@ -88,14 +91,18 @@ impl DomainKeyRule {
             }
         }
 
-        PreparedKeyRequest::new(
+        let prepared = PreparedKeyRequest::new(
             url,
             headers
                 .iter()
                 .map(|(name, value)| (name.to_owned(), value.to_owned()))
                 .collect(),
             request.processor,
-        )
+        );
+        match self.name.as_deref() {
+            Some(name) => prepared.with_provider(name),
+            None => prepared,
+        }
     }
 
     pub(super) fn resource_headers(&self) -> Option<Headers> {
@@ -132,6 +139,12 @@ impl DomainKeyRuleBuilder {
     /// Set static headers added before the per-request factory headers.
     pub fn headers(mut self, headers: HashMap<String, String>) -> Self {
         self.rule.headers = Some(headers);
+        self
+    }
+
+    /// Set the verified provider name copied onto prepared key requests.
+    pub fn name<N: Into<String>>(mut self, name: N) -> Self {
+        self.rule.name = Some(name.into());
         self
     }
 

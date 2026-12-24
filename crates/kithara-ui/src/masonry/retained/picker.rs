@@ -5,12 +5,15 @@ use std::{
 
 use kithara_platform::time::Instant;
 use masonry::{
-    core::{EventCtx, PointerEvent, WidgetId},
+    core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
 };
 use num_traits::cast::AsPrimitive;
 
-use super::{built::Within, custom::HostAction};
+use super::{
+    built::{NodeBox, Within},
+    custom::HostAction,
+};
 use crate::{
     atoms::{bar::context::Context, table::face::Drawn},
     draw::{Pt, Rect},
@@ -35,23 +38,21 @@ use crate::{
 /// One control an engine drives: what it is and where it sits.
 ///
 /// The box is a carrier, not a source of truth. The tree owns node
-/// positions, and the root fills this cell after every event.
+/// positions, and the root fills the box after every event.
 pub(crate) struct EngineTarget {
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
-    pub(crate) area: Rc<Cell<MasonryRect>>,
-    /// The widget that draws this control. It matches the engine node only
-    /// for self-hosted controls. A module owns one engine above all its
-    /// controls, and Masonry paints only the widget that requested paint.
-    pub(crate) node: WidgetId,
+    /// The box of the widget that draws this control. It matches the engine
+    /// node only for self-hosted controls. A module owns one engine above all
+    /// its controls, and Masonry paints only the widget that requested paint.
+    pub(crate) stood: Rc<NodeBox>,
 }
 
 impl EngineTarget {
     pub(crate) fn new(
-        node: WidgetId,
-        area: Rc<Cell<MasonryRect>>,
+        stood: Rc<NodeBox>,
         plan: HostedControlPlan<MasonryHostedState>,
     ) -> Option<Self> {
-        (!plan.descriptors().is_empty()).then_some(Self { plan, area, node })
+        (!plan.descriptors().is_empty()).then_some(Self { plan, stood })
     }
 }
 
@@ -93,6 +94,8 @@ pub(crate) struct HostedEngine {
     /// The layer sits outside this engine's tree, so nothing below marks
     /// it. The root checks this flag after each event and repaints it.
     menu: Cell<Option<WidgetId>>,
+    /// Where that layer drew the menu last.
+    menu_anchor: Cell<Option<Rect>>,
     menu_changed: Cell<bool>,
     engine: Rc<RefCell<Engine>>,
     map_event: Rc<dyn Fn(Published) -> HostAction>,
@@ -131,7 +134,7 @@ impl HostedEngine {
                 .iter()
                 .filter_map(|target| {
                     let projection = Rc::new(EngineProjection {
-                        area: Rc::clone(&target.item.area),
+                        area: Rc::clone(&target.item.stood.area),
                         engine: Rc::clone(&engine),
                         host: host.clone(),
                         pointer: Rc::clone(&pointer),
@@ -153,6 +156,7 @@ impl HostedEngine {
                 text_input,
                 engine: Rc::clone(&engine),
                 menu: Cell::new(None),
+                menu_anchor: Cell::new(None),
                 menu_changed: Cell::new(false),
                 pointer: Rc::clone(&pointer),
                 _projections: projections,
@@ -288,7 +292,7 @@ impl HostedEngine {
             .zip(&before)
             .zip(&after)
             .filter(|((_, before), after)| before != after)
-            .map(|((target, _), _)| target.node)
+            .map(|((target, _), _)| target.stood.node)
             .collect::<Vec<WidgetId>>();
         let Some(emission) = emission else {
             return Routed {
@@ -344,17 +348,27 @@ impl HostedEngine {
             .map(|target| &target.item)
     }
 
-    /// The layer to repaint, once, because the menu it draws has changed.
+    /// The layer to repaint, once, because the menu it draws has changed or
+    /// the control under the menu has moved.
     pub(crate) fn take_changed_menu(&self) -> Option<WidgetId> {
-        self.menu_changed.replace(false).then(|| self.menu.get())?
+        let anchor = self.open_picker().map(|open| open.anchor);
+        let moved = self.menu_anchor.replace(anchor) != anchor;
+        let changed = self.menu_changed.replace(false);
+        (changed || moved).then(|| self.menu.get())?
     }
 
+    /// The controls in target order. A control hears the point only where its
+    /// windows show it, except while a gesture holds it or its menu is open:
+    /// the menu stands in a layer of its own.
     fn targets<'a>(&'a self, engine: &Engine, point: Option<Pt>) -> Vec<Target<'a>> {
+        let held = engine.captures_pointer();
         let mut targets = Vec::new();
         for target in self.standing() {
+            let open = matches!(&target.plan, HostedControlPlan::Picker { path, .. }
+                if engine.picker_snapshot(path).is_some_and(|picker| picker.open));
             target.plan.append_targets(
-                draw_rect(target.area.get()),
-                point,
+                target_bounds(target),
+                point.filter(|at| held || open || target.stood.shows(*at)),
                 Some(engine),
                 &mut targets,
             );
@@ -430,7 +444,7 @@ fn menu_changed(before: &[Face], after: &[Face]) -> bool {
 }
 
 fn target_bounds(target: &EngineTarget) -> Rect {
-    draw_rect(target.area.get())
+    draw_rect(target.stood.area.get())
 }
 
 pub(crate) fn sync_ime_area(ctx: &mut EventCtx<'_>, engine: &HostedEngine) {
@@ -466,6 +480,14 @@ pub(crate) fn at(event: &PointerEvent) -> Option<Pt> {
         x: position.x.as_(),
         y: position.y.as_(),
     })
+}
+
+/// Where the primary button or a finger goes down, if this event says so.
+pub(crate) fn pressed_at(event: &PointerEvent) -> Option<Pt> {
+    let PointerEvent::Down(button) = event else {
+        return None;
+    };
+    matches!(button.button, Some(PointerButton::Primary) | None).then(|| at(event))?
 }
 
 /// One pointer event in the neutral vocabulary, and where the hand was when

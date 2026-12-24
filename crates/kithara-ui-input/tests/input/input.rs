@@ -7,7 +7,7 @@ use kithara_ui_input::{
 #[kithara::test]
 fn pointer_input_preserves_identity_button_phase_position_and_clicks() {
     let pointer = PointerInput::new(
-        PointerId(17),
+        PointerId::finger(17),
         Some(PointerButton::Secondary),
         PointerPhase::DoubleClick,
         Some(Pt { x: 13.0, y: 21.0 }),

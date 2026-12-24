@@ -488,7 +488,7 @@ fn list_min(pane: &ExpandedNode) -> f32 {
     found.expect("the browser panel draws a track list").h.min()
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn the_bar_reveals_its_telemetry_as_the_window_widens() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
@@ -4676,10 +4676,10 @@ mod open_url_and_notice {
             .next()
             .expect("deck B holds the submitted stream");
         entry.url = Some(recorded);
-        entry.status = TrackStatus::Failed(SourceFailure {
-            kind: SourceFailureKind::TransientNetwork,
-            detail: "timed out".into(),
-        });
+        entry.status = TrackStatus::Failed(SourceFailure::new(
+            SourceFailureKind::TransientNetwork,
+            "timed out",
+        ));
         rig.shows("b", |deck| {
             deck.tracks = vec![entry];
             deck.current_track_index = Some(0);

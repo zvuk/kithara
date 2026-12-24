@@ -1,8 +1,8 @@
 use js_sys::Uint8Array;
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{
-    sync::{OnceLock, mpsc},
-    tokio::task,
+    sync::OnceLock,
+    tokio::{sync::mpsc::UnboundedSender, task},
 };
 use kithara_stream::AudioCodec;
 use wasm_bindgen::JsCast;
@@ -11,8 +11,8 @@ use web_sys::{AudioDecoder, AudioDecoderConfig, AudioDecoderSupport};
 
 use super::{codec::codec_string, host::spawn_host, protocol::HostCmd};
 
-fn host_cmd() -> &'static OnceLock<mpsc::Sender<HostCmd>> {
-    static HOST_CMD: OnceLock<mpsc::Sender<HostCmd>> = OnceLock::new();
+fn host_cmd() -> &'static OnceLock<UnboundedSender<HostCmd>> {
+    static HOST_CMD: OnceLock<UnboundedSender<HostCmd>> = OnceLock::new();
     &HOST_CMD
 }
 
@@ -92,7 +92,7 @@ where
     }));
 }
 
-pub(crate) fn host_sender() -> Option<mpsc::Sender<HostCmd>> {
+pub(crate) fn host_sender() -> Option<UnboundedSender<HostCmd>> {
     host_cmd().get().cloned()
 }
 

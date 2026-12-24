@@ -1,19 +1,10 @@
-use std::collections::BTreeMap;
-
 use kithara_platform::{sync::Arc, time::Duration};
 use masonry::{
     app::{RenderRootOptions, RenderRootSignal, WindowSizePolicy},
     core::{CursorIcon, Handled, PointerEvent, TextEvent, WidgetId, WindowEvent},
-    dpi::{PhysicalPosition, PhysicalSize},
+    dpi::PhysicalSize,
     kurbo::Affine,
     theme::default_property_set,
-    ui_events::{
-        ScrollDelta,
-        pointer::{
-            PointerButton as MasonryPointerButton, PointerButtonEvent, PointerButtons, PointerId,
-            PointerInfo, PointerScrollEvent, PointerState, PointerType, PointerUpdate,
-        },
-    },
     vello::Scene,
 };
 use num_traits::cast::AsPrimitive;
@@ -21,6 +12,7 @@ use num_traits::cast::AsPrimitive;
 use super::{
     frame::Frame,
     neutral::{App, Config, RunError},
+    pointer::Pointers,
 };
 use crate::{
     backends::VelloBackend,
@@ -29,10 +21,7 @@ use crate::{
     draw::{DrawListBuilder, PoolStats, Pt, Rect, Rgba, Transform, replay},
     error::UiDocError,
     ids::SourceUri,
-    interact::{
-        Input, PointerButton, PointerInput, PointerPhase, ScrollAxis,
-        masonry::{masonry_pointer_id, masonry_text_event},
-    },
+    interact::{Input, PointerInput, masonry::masonry_text_event},
     masonry::retained::{MasonryHost, MasonryRoot, MasonryState},
     module::ViewSet,
     render::{
@@ -60,8 +49,7 @@ pub struct Ui<'config, Application> {
     config: Config<'config>,
     root: MasonryRoot<Published>,
     state: MasonryState,
-    pointer: PhysicalPosition<f64>,
-    buttons: BTreeMap<u64, PointerButtons>,
+    pointers: Pointers,
     size: PhysicalSize<u32>,
     screens: Screens,
     /// What every document of this host is compiled against, built once so
@@ -131,8 +119,7 @@ where
             state,
             view,
             commands: Vec::new(),
-            pointer: PhysicalPosition::new(0.0, 0.0),
-            buttons: BTreeMap::new(),
+            pointers: Pointers::default(),
         })
     }
 
@@ -194,32 +181,11 @@ where
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
         let handled = match input {
-            Input::Pointer(pointer) => {
-                if let Some(at) = pointer.at {
-                    self.pointer = PhysicalPosition::new(
-                        f64::from(at.x) * self.scale,
-                        f64::from(at.y) * self.scale,
-                    );
-                }
-                self.pointer_event(pointer)
-                    .map_or(Handled::No, |event| self.pointer_input(event))
-            }
-            Input::Wheel(scroll) => {
-                let (x, y) = (
-                    scroll.delta(ScrollAxis::Horizontal),
-                    scroll.delta(ScrollAxis::Vertical),
-                );
-                let delta = if scroll.is_pixels() {
-                    ScrollDelta::PixelDelta(PhysicalPosition::new(x.into(), y.into()))
-                } else {
-                    ScrollDelta::LineDelta(x, y)
-                };
-                self.pointer_input(PointerEvent::Scroll(PointerScrollEvent {
-                    delta,
-                    pointer: pointer_info(PointerId::PRIMARY),
-                    state: pointer_state(self.pointer, PointerButtons::new(), self.scale, 1),
-                }))
-            }
+            Input::Pointer(pointer) => self
+                .pointers
+                .event(pointer, self.scale)
+                .map_or(Handled::No, |event| self.pointer_input(event)),
+            Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
             Input::KeyPressed { .. }
             | Input::KeyReleased { .. }
             | Input::InputMethod(_)
@@ -244,63 +210,6 @@ where
             }
         }
         self.app.update(UiEvent::OsFile(event));
-    }
-
-    /// The pointer leaving the window ends every hover beneath it; without this the control it left
-    /// would keep drawing itself lit.
-    fn pointer_event(&mut self, input: PointerInput) -> Option<PointerEvent> {
-        let at = self.pointer;
-        let scale = self.scale;
-        let pointer = pointer_info(masonry_pointer_id(input.id)?);
-        let button = pointer_button(input.button);
-        let mut buttons = self.buttons.get(&input.id.0).copied().unwrap_or_default();
-        match input.phase {
-            PointerPhase::Down => {
-                if let Some(button) = button {
-                    buttons.insert(button);
-                }
-                self.buttons.insert(input.id.0, buttons);
-            }
-            PointerPhase::Up | PointerPhase::DoubleClick => {
-                if let Some(button) = button {
-                    buttons.remove(button);
-                }
-                if buttons.is_empty() {
-                    self.buttons.remove(&input.id.0);
-                } else {
-                    self.buttons.insert(input.id.0, buttons);
-                }
-            }
-            PointerPhase::Cancel => {
-                self.buttons.remove(&input.id.0);
-            }
-            _ => {}
-        }
-        match input.phase {
-            PointerPhase::Down => Some(PointerEvent::Down(PointerButtonEvent {
-                button,
-                pointer,
-                state: pointer_state(at, buttons, scale, input.clicks),
-            })),
-            PointerPhase::Up | PointerPhase::DoubleClick => {
-                Some(PointerEvent::Up(PointerButtonEvent {
-                    button,
-                    pointer,
-                    state: pointer_state(at, buttons, scale, input.clicks),
-                }))
-            }
-            PointerPhase::Move | PointerPhase::MoveLongPress => {
-                Some(PointerEvent::Move(PointerUpdate {
-                    pointer,
-                    current: pointer_state(at, buttons, scale, input.clicks),
-                    coalesced: Vec::new(),
-                    predicted: Vec::new(),
-                }))
-            }
-            PointerPhase::Leave => Some(PointerEvent::Leave(pointer)),
-            PointerPhase::Cancel => Some(PointerEvent::Cancel(pointer)),
-            PointerPhase::LongPress => None,
-        }
     }
 
     fn pointer_input(&mut self, event: PointerEvent) -> Handled {
@@ -382,6 +291,22 @@ where
     /// maximised or closed this way; a host with no window can ignore it.
     pub fn take_window_commands(&mut self) -> Vec<WindowCommand> {
         std::mem::take(&mut self.commands)
+    }
+
+    /// Tells the document that its window lost the focus.
+    pub fn blur(&mut self) {
+        self.text(TextEvent::WindowFocusChange(false));
+        self.lose_pointer();
+        self.settle();
+    }
+
+    /// Ends the gesture under way, because its pointer can lift where the
+    /// document cannot see.
+    fn lose_pointer(&mut self) {
+        let lost = PointerInput::cancel_every();
+        if let Some(event) = self.pointers.event(lost, self.scale) {
+            self.pointer_input(event);
+        }
     }
 
     fn text(&mut self, event: TextEvent) -> Handled {
@@ -655,6 +580,9 @@ where
                 continue;
             };
             if let UiEvent::Window(command) = event {
+                if command.takes_pointer() {
+                    self.lose_pointer();
+                }
                 self.commands.push(command);
             }
             self.app.update(event);
@@ -862,43 +790,5 @@ fn root_options(size: PhysicalSize<u32>, scale_factor: f64) -> RenderRootOptions
         use_system_fonts: false,
         size_policy: WindowSizePolicy::User,
         test_font: None,
-    }
-}
-
-fn pointer_info(id: PointerId) -> PointerInfo {
-    PointerInfo {
-        pointer_id: Some(id),
-        persistent_device_id: None,
-        pointer_type: if id.is_primary_pointer() {
-            PointerType::Mouse
-        } else {
-            PointerType::Unknown
-        },
-    }
-}
-
-fn pointer_button(button: Option<PointerButton>) -> Option<MasonryPointerButton> {
-    match button {
-        None | Some(PointerButton::Primary) => Some(MasonryPointerButton::Primary),
-        Some(PointerButton::Secondary) => Some(MasonryPointerButton::Secondary),
-        Some(PointerButton::Auxiliary) => Some(MasonryPointerButton::Auxiliary),
-        Some(PointerButton::Back) => Some(MasonryPointerButton::X1),
-        Some(PointerButton::Forward) => Some(MasonryPointerButton::X2),
-        Some(PointerButton::Other(_)) => None,
-    }
-}
-
-fn pointer_state(
-    at: PhysicalPosition<f64>,
-    buttons: PointerButtons,
-    scale: f64,
-    clicks: u8,
-) -> PointerState {
-    PointerState {
-        position: at,
-        buttons,
-        count: clicks.max(1),
-        scale_factor: scale,
-        ..PointerState::default()
     }
 }

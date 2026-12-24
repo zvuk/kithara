@@ -1,6 +1,6 @@
 use kithara_test_utils::kithara;
 use kithara_ui_input::{
-    MOUSE, PointerId,
+    MOUSE, PointerId, PointerInput,
     masonry::{masonry_pointer_id, portable_pointer_id},
 };
 use masonry::ui_events::pointer::{
@@ -16,10 +16,10 @@ fn cancel(pointer_id: Option<MasonryPointerId>) -> PointerEvent {
 }
 
 #[kithara::test]
-#[case::primary(1, PointerId(0))]
-#[case::second(2, PointerId(1))]
-#[case::touch(7, PointerId(6))]
-#[case::last(u64::MAX, PointerId(u64::MAX - 1))]
+#[case::primary(1, MOUSE)]
+#[case::second(2, PointerId::finger(0))]
+#[case::touch(7, PointerId::finger(5))]
+#[case::last(u64::MAX, PointerId::finger(u64::MAX - 2))]
 fn a_masonry_pointer_keeps_its_identity_both_ways(#[case] number: u64, #[case] neutral: PointerId) {
     let id = MasonryPointerId::new(number);
 
@@ -38,6 +38,12 @@ fn the_primary_pointer_and_an_unnamed_one_are_the_mouse() {
 }
 
 #[kithara::test]
-fn the_one_neutral_number_masonry_cannot_spell_has_no_masonry_identity() {
-    assert_eq!(masonry_pointer_id(PointerId(u64::MAX)), None);
+fn masonry_cannot_spell_the_last_fingers_or_every_pointer() {
+    for neutral in [
+        PointerId::finger(u64::MAX - 1),
+        PointerId::finger(u64::MAX),
+        PointerInput::cancel_every().id,
+    ] {
+        assert_eq!(masonry_pointer_id(neutral), None);
+    }
 }

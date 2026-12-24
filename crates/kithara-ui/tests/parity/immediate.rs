@@ -24,6 +24,7 @@ use kithara_ui::{
     app::App,
     compile::CompiledUi,
     draw::Pt,
+    interact::PointerPhase,
     render::{Clock, Ctx, Published, Skin, fonts::load_once, tree},
     view::ViewState,
 };
@@ -284,6 +285,23 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
+    /// One event of a finger.
+    pub(crate) fn finger_at(&mut self, finger: u64, phase: PointerPhase, at: Pt) -> bool {
+        let (id, position) = (touch::Finger(finger), Point::new(at.x, at.y));
+        let event = match phase {
+            PointerPhase::Down => touch::Event::FingerPressed { id, position },
+            PointerPhase::Move => touch::Event::FingerMoved { id, position },
+            PointerPhase::Up => touch::Event::FingerLifted { id, position },
+            _ => touch::Event::FingerLost { id, position },
+        };
+        self.play(position, &Event::Touch(event))
+    }
+
+    /// One event of the window itself, the pointer resting at one point.
+    pub(crate) fn window_at(&mut self, at: Pt, event: window::Event) -> bool {
+        self.play(Point::new(at.x, at.y), &Event::Window(event))
+    }
+
     /// Mounts the document, registering the toolkit's own faces with the font
     /// system this host shapes through the way a window does on the way up.
     pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
@@ -300,6 +318,17 @@ impl<'a, A: App> Immediate<'a, A> {
             state: State::Outdated,
             view: ViewState::default(),
         }
+    }
+
+    /// The window takes another size.
+    pub(crate) fn resize(&mut self, size: (u32, u32)) {
+        self.size = Size::new(size.0.as_(), size.1.as_());
+        self.deliver(Point::ORIGIN, &[]);
+    }
+
+    /// The document is drawn in another skin from now on.
+    pub(crate) fn wear(&mut self, skin: &'a Skin) {
+        self.skin = skin;
     }
 
     /// Hands the tree one event and tells the application what it published,

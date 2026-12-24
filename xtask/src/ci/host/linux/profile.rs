@@ -1,13 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, SocketAddrV4},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::common::project::load_config;
 use serde::{Deserialize, Serialize};
 
+use super::container::Container;
 use crate::ci::{
     cache::scope_bucket,
     config::{
@@ -33,7 +34,7 @@ pub(crate) struct LinuxHost {
     pub(crate) build_cache_size: String,
     /// Directory holding the caches jobs keep between runs.
     pub(crate) cache_root: PathBuf,
-    /// Separate compiler-store volume, keeping its journal away from target writes.
+    /// Volume for scoped compiler stores and default lane slots.
     #[serde(default)]
     pub(super) compiler_cache_root: Option<PathBuf>,
     /// Scoped credentials with an endpoint reachable from image builds.
@@ -213,6 +214,11 @@ impl LinuxHost {
         load_config(path, "Linux CI profile", Self::validate)
     }
 
+    /// Check host paths, budgets and runner trust bindings.
+    ///
+    /// Reject zero cleanup deadlines because systemd treats zero as no timeout.
+    /// Reject zero free-space budgets so full disks cannot admit work.
+    /// Reject cache layouts that expose a compiler store to build eviction.
     pub(crate) fn validate(&self) -> Result<()> {
         if self.build_cache_size.trim().is_empty() {
             bail!("Linux CI profile build_cache_size must not be empty");
@@ -223,19 +229,12 @@ impl LinuxHost {
                 "Linux CI profile compiler_cache_size must be a positive whole number followed by G"
             );
         }
-        // systemd reads a start timeout of zero as none at all.
         if self.cleanup_deadline_seconds == 0 {
             bail!("Linux CI profile cleanup_deadline_seconds must be positive");
         }
-        if !self.cache_root.is_absolute() {
-            bail!("Linux CI profile cache_root must be an absolute path");
-        }
-        if self
-            .compiler_cache_root
-            .as_ref()
-            .is_some_and(|root| !root.is_absolute())
-        {
-            bail!("Linux CI profile compiler_cache_root must be an absolute path");
+        require_absolute_cache_path(&self.cache_root, "cache_root")?;
+        if let Some(root) = &self.compiler_cache_root {
+            require_absolute_cache_path(root, "compiler_cache_root")?;
         }
         if !self.image_cache_env_file.is_absolute() {
             bail!("Linux CI image builds must name their S3 environment by absolute path");
@@ -251,7 +250,6 @@ impl LinuxHost {
         {
             bail!("private CI egress must name private IPv4 addresses and nonzero TCP ports");
         }
-        // A job needing no room would be admitted onto a full volume.
         if self.free_bytes_for_a_job == 0 {
             bail!("Linux CI profile free_bytes_for_a_job must be positive");
         }
@@ -339,7 +337,7 @@ impl LinuxHost {
                 );
             }
         }
-        Ok(())
+        Container::validate_cache_paths(self)
     }
 
     pub(crate) fn build_cache_budget_bytes(&self) -> Result<u64> {
@@ -415,6 +413,7 @@ impl RepositoryCredential {
 }
 
 impl WindowsGuest {
+    /// Check Windows 11 minimum resources and guest registration settings.
     fn validate(&self) -> Result<()> {
         if !self.sccache_s3_env_file.is_absolute() {
             bail!("the Windows guest must name its S3 cache environment by absolute path");
@@ -422,8 +421,6 @@ impl WindowsGuest {
         if !is_simple_token(&self.name) {
             bail!("Linux CI profile's Windows guest name is unusable");
         }
-        // Windows 11 refuses to install below these, and a guest that installs
-        // but cannot compile is worse than one that never started.
         if self.vcpus < 2 || self.memory_mib < 4096 || self.disk_gib < 64 {
             bail!("the Windows guest needs at least 2 vCPUs, 4 GiB, and 64 GiB");
         }
@@ -471,6 +468,13 @@ impl LinuxRunner {
             .is_some_and(|root| !root.is_absolute())
         {
             bail!("Linux CI runner build_slots_root must be an absolute path");
+        }
+        if self
+            .build_slots_root
+            .as_ref()
+            .is_some_and(|root| has_traversal(root))
+        {
+            bail!("Linux CI runner build_slots_root must not contain traversal");
         }
         scope_bucket(&self.cache_scope)
             .with_context(|| format!("Linux CI runner {} has an invalid cache scope", self.name))?;
@@ -532,6 +536,21 @@ fn valid_repository(value: &str) -> bool {
     value
         .split_once('/')
         .is_some_and(|(owner, name)| is_simple_token(owner) && is_simple_token(name))
+}
+
+fn has_traversal(path: &Path) -> bool {
+    path.components()
+        .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
+}
+
+fn require_absolute_cache_path(path: &Path, label: &str) -> Result<()> {
+    if !path.is_absolute() {
+        bail!("Linux CI profile {label} must be an absolute path");
+    }
+    if has_traversal(path) {
+        bail!("Linux CI profile {label} must not contain traversal");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ use crate::{
         solve::{Length as SolveLength, Size as SolveSize},
     },
     iced::{layer::draw_host_layer, tree::window as window_event},
-    interact::{Input, Outcome, PointerId, PointerOwnership, PointerPhase, iced as iced_interact},
+    interact::{Input, Outcome, PointerOwnership, PointerPhase, iced as iced_interact},
     render::Published,
     shaping::TextResources,
 };
@@ -68,10 +68,9 @@ where
         _viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Published, Theme, Renderer>> {
-        let state = tree.state.downcast_mut::<(P::State, Option<PointerId>)>();
-        let (state, pointer_owner) = state;
+        let (state, held) = tree.state.downcast_mut::<(P::State, bool)>();
         Some(overlay::Element::new(Box::new(WindowLayerOverlay {
-            pointer_owner,
+            held,
             state,
             bounds: (layout.bounds() + translation).into(),
             program: &self.program,
@@ -84,11 +83,11 @@ where
     }
 
     fn state(&self) -> State {
-        State::new((P::State::default(), None::<PointerId>))
+        State::new((P::State::default(), false))
     }
 
     fn tag(&self) -> Tag {
-        Tag::of::<(P::State, Option<PointerId>)>()
+        Tag::of::<(P::State, bool)>()
     }
 }
 
@@ -96,7 +95,8 @@ struct WindowLayerOverlay<'a, P>
 where
     P: IcedWindowLayerProgram,
 {
-    pointer_owner: &'a mut Option<PointerId>,
+    /// Whether the pointer keeps this layer until it lifts.
+    held: &'a mut bool,
     program: &'a P,
     state: &'a mut P::State,
     bounds: Rect,
@@ -152,38 +152,25 @@ where
         let Some(input) = iced_interact::input(event) else {
             return;
         };
-        let pointer_input = match input {
-            Input::Pointer(pointer) => Some(pointer),
+        let phase = match input {
+            Input::Pointer(pointer) => Some(pointer.phase),
             Input::KeyPressed { .. }
             | Input::KeyReleased { .. }
             | Input::InputMethod(_)
             | Input::ModifiersChanged(_)
             | Input::Wheel(_) => None,
         };
-        let retained = pointer_input.is_some_and(|pointer| *self.pointer_owner == Some(pointer.id));
+        let retained = *self.held && phase.is_some_and(|phase| phase != PointerPhase::Cancel);
         let pointer = pointer.position().map(Into::into);
         let layer = self.program.hit_layer(self.state, self.bounds);
         let (outcome, redraw) = self.program.update(self.state, input, &layer, pointer);
-        match (outcome.ownership(), pointer_input) {
-            (PointerOwnership::Claim, Some(pointer)) if pointer.phase == PointerPhase::Down => {
-                *self.pointer_owner = Some(pointer.id);
+        *self.held = match (outcome.ownership(), phase) {
+            (PointerOwnership::Claim, Some(PointerPhase::Down)) => true,
+            (PointerOwnership::Release, _) | (_, Some(PointerPhase::Up | PointerPhase::Cancel)) => {
+                false
             }
-            (PointerOwnership::Release, Some(pointer))
-                if *self.pointer_owner == Some(pointer.id) =>
-            {
-                *self.pointer_owner = None;
-            }
-            (
-                PointerOwnership::Unchanged | PointerOwnership::Claim | PointerOwnership::Release,
-                _,
-            ) => {}
-        }
-        if let Some(pointer) = pointer_input
-            && *self.pointer_owner == Some(pointer.id)
-            && matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel)
-        {
-            *self.pointer_owner = None;
-        }
+            _ => *self.held,
+        };
         if redraw {
             shell.request_redraw();
         }
@@ -395,7 +382,7 @@ mod tests {
     }
 
     #[kithara::test]
-    fn claimed_window_pointer_stays_exclusive_until_release_outside() {
+    fn claimed_window_pointer_stays_exclusive_until_a_release_or_a_lost_focus() {
         let mut element = window_layer(CaptureProgram);
         let renderer = FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)));
         let viewport = Size::new(100.0, 60.0);
@@ -437,25 +424,17 @@ mod tests {
             captured
         };
 
-        assert!(dispatch(
-            Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
-            inside,
-        ));
-        assert!(dispatch(
-            Event::Mouse(mouse::Event::CursorMoved {
-                position: Point::new(50.0, 30.0),
-            }),
-            outside,
-        ));
-        assert!(dispatch(
-            Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
-            outside,
-        ));
-        assert!(!dispatch(
-            Event::Mouse(mouse::Event::CursorMoved {
-                position: Point::new(50.0, 30.0),
-            }),
-            outside,
-        ));
+        let press = Event::Mouse(mouse::Event::ButtonPressed(Button::Left));
+        let travel = Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(50.0, 30.0),
+        });
+        let release = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
+        let lost_focus = Event::Window(iced::window::Event::Unfocused);
+        for (end, captured) in [(release, true), (lost_focus, false)] {
+            assert!(dispatch(press.clone(), inside));
+            assert!(dispatch(travel.clone(), outside));
+            assert_eq!(dispatch(end, outside), captured);
+            assert!(!dispatch(travel.clone(), outside));
+        }
     }
 }

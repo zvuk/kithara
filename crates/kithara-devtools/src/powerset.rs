@@ -58,6 +58,7 @@ fn plan(
         let mut args = vec![
             "hack".to_owned(),
             "check".to_owned(),
+            "--locked".to_owned(),
             "--feature-powerset".to_owned(),
             "--depth".to_owned(),
             kithara_devtools_context::consts::DEPTH.to_owned(),
@@ -260,9 +261,9 @@ always = ["codec"]
     fn parts_preserve_every_ordered_check_and_invariant_in_both_dev_modes() -> Result<()> {
         let (_root, ctx) = workspace()?;
         let expected = [
-            "hack check --feature-powerset --depth 2 --workspace --exclude excluded --exclude alpha --exclude dual",
-            "hack check --feature-powerset --depth 2 -p alpha --at-least-one-of transport,transport-other --at-least-one-of secure,secure-other",
-            "hack check --feature-powerset --depth 2 -p dual --at-least-one-of transport,transport-other --at-least-one-of secure,secure-other --features codec",
+            "hack check --locked --feature-powerset --depth 2 --workspace --exclude excluded --exclude alpha --exclude dual",
+            "hack check --locked --feature-powerset --depth 2 -p alpha --at-least-one-of transport,transport-other --at-least-one-of secure,secure-other",
+            "hack check --locked --feature-powerset --depth 2 -p dual --at-least-one-of transport,transport-other --at-least-one-of secure,secure-other --features codec",
         ]
         .map(|command| {
             command
@@ -274,12 +275,18 @@ always = ["codec"]
             let mut expected = expected.to_vec();
             if no_dev_deps {
                 for command in &mut expected {
-                    command.insert(5, "--no-dev-deps".to_owned());
+                    command.insert(6, "--no-dev-deps".to_owned());
                 }
             }
             let full = plan(&ctx, no_dev_deps, Part::Full, None)?;
             let workspace = plan(&ctx, no_dev_deps, Part::Workspace, None)?;
             let invariants = plan(&ctx, no_dev_deps, Part::Invariants, None)?;
+            for command in &full {
+                assert!(
+                    command.iter().any(|arg| arg == "--locked"),
+                    "powerset keeps Cargo.lock unchanged: {command:?}"
+                );
+            }
             assert_eq!(full, expected);
             assert_eq!(workspace, full[..1]);
             assert_eq!(invariants, full[1..]);
