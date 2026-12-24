@@ -77,9 +77,8 @@ pub const DEFAULT_MAX_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(192_000) {
 };
 
 /// Pool bytes of one production spectral delay history at `DEFAULT_MAX_SAMPLE_RATE`.
-/// A higher session ceiling shrinks the budget in proportion. The budget
-/// shrinks more slowly than the delay storage grows, so the rack reserve
-/// rises with the ceiling.
+/// A higher session ceiling shrinks the budget in proportion. The rack reserve
+/// is smaller at `DEFAULT_MAX_SAMPLE_RATE` than at `MAX_SAMPLE_RATE_CEILING`.
 pub(crate) const PRODUCTION_SPECTRAL_BYTES: usize = 6 * 1024 * 1024;
 
 pub(crate) const DEFAULT_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
