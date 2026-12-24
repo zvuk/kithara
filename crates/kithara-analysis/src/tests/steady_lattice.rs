@@ -523,7 +523,7 @@ fn none_confidence_markers_do_not_confirm_or_shift_the_fitted_lattice() {
 }
 
 /// A repeated marker of one beat adds no window evidence, so the source keeps
-/// one constant law with the repeated marker after beat 0 or after beat 40.
+/// one constant law. The repeated marker sits after beat 0 or after beat 40.
 /// The law is constant to within 1e-6 BPM, the nanosecond rounding of the
 /// listed beats.
 #[kithara::test]

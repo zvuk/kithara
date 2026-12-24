@@ -360,9 +360,9 @@ pub(super) fn window_ols_period(times: &[f64], window_beats: usize) -> Option<f6
     )
 }
 
-/// One large interval correction between equal periods changes phase, not tempo.
-/// Repeated interval changes remain measured tempo evidence.
-fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
+/// The period a window's intervals correct around: the median of its first,
+/// middle and last interval.
+fn reference_period(times: &[f64]) -> Option<f64> {
     let intervals = times.len().checked_sub(1)?;
     if intervals < 2 {
         return None;
@@ -370,7 +370,12 @@ fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
     let mut candidates =
         [0, intervals / 2, intervals - 1].map(|index| times[index + 1] - times[index]);
     candidates.sort_by(f64::total_cmp);
-    let period = candidates[1];
+    Some(candidates[1])
+}
+
+/// One large interval correction between equal periods changes phase, not tempo.
+fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
+    let period = reference_period(times)?;
     let mut correction = None;
     for (index, pair) in times.windows(2).enumerate() {
         let delta = pair[1] - pair[0] - period;
@@ -384,6 +389,20 @@ fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
         correction = Some((index + 1, delta));
     }
     correction.filter(|(_, delta)| delta.abs() > STEADY_WINDOW_DRIFT_SECONDS)
+}
+
+/// Two or more large interval corrections state the detector's frame grid. A
+/// steady tempo between two frames repeats them at moving places, so the
+/// window measures no tempo.
+fn repeated_corrections(times: &[f64]) -> bool {
+    let Some(period) = reference_period(times) else {
+        return false;
+    };
+    times
+        .windows(2)
+        .filter(|pair| (pair[1] - pair[0] - period).abs() > STEADY_WINDOW_DRIFT_SECONDS)
+        .count()
+        > 1
 }
 
 /// Windows of a supported run. A marker that names the same lattice beat as
@@ -417,7 +436,8 @@ fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize
 }
 
 /// Appends the period of each window of a supported run. A window wider than
-/// `DRIFT_WINDOW_BEATS` measures nothing.
+/// `DRIFT_WINDOW_BEATS` measures nothing. A window with repeated large
+/// corrections measures no tempo.
 fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut Vec<(usize, f64)>) {
     if run.len() <= window || step == 0 || window > consts::DRIFT_WINDOW_BEATS {
         return;
@@ -431,7 +451,10 @@ fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut 
         for (slot, (_, at)) in times.iter_mut().zip(&run[start..=start + window]) {
             *slot = *at;
         }
-        if let Some(period) = window_ols_period(&times[..=window], window) {
+        let times = &times[..=window];
+        if let Some(period) = window_ols_period(times, window)
+            && !repeated_corrections(times)
+        {
             out.push((run[start].0, period));
         }
     }

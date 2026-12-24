@@ -1273,8 +1273,8 @@ fn globally_contradictory_downbeats_do_not_promote_minority_midpoint_run() {
 }
 
 /// Steady tempos extrapolate the full 32-beat horizon. The last 32 markers of
-/// the second fixture run 3,072/31 frames longer per interval, a tempo step the
-/// fit resolves, so its outro also keeps the full horizon at the resolved tempo.
+/// the second fixture run 3,072/31 frames longer per interval. The fit resolves
+/// that tempo step, so its outro also keeps the full horizon at that tempo.
 #[kithara::test(native)]
 fn extrapolation_keeps_the_full_horizon_at_steady_and_resolved_tempos() {
     for (bpm, period) in [(90.0_f64, 32_000_u64), (144.0_f64, 20_000_u64)] {
@@ -1393,6 +1393,54 @@ fn quantized_127_14_markers_snap_to_one_lattice() {
         assert!(
             (tempo - 125.0).abs() > 1.0 && (tempo - 130.434_782_608_7).abs() > 1.0,
             "local rate {tempo} latched to a detector gap"
+        );
+    }
+}
+
+/// A detector reads beats on its own frame clock, and onsets of 0 to 40 ms
+/// move each frame correction. A 32-beat window then holds two or three
+/// corrections at changing places. They are quantization: the track stays on
+/// one lattice.
+#[kithara::test(native)]
+fn moving_frame_corrections_keep_a_steady_track_on_one_lattice() {
+    const DETECTOR_FPS: f64 = 50.0;
+    const TEMPO: f64 = 130.0;
+    let beats: Vec<u64> = (0..320_u32)
+        .map(|beat| {
+            let onset = f64::from(beat * 37 % 11) * 0.004;
+            let at = 0.12 + f64::from(beat) * 60.0 / TEMPO + onset;
+            let rounded = (at * DETECTOR_FPS).round() / DETECTOR_FPS;
+            (rounded * f64::from(consts::RATE_48))
+                .round()
+                .to_u64()
+                .expect("a beat before the media end is a frame")
+        })
+        .collect();
+    let model = grid(&artifact_analysis(
+        consts::RATE_48,
+        BeatArtifact::new(
+            TEMPO,
+            beats.iter().map(|frame| (*frame, Some(1.0))).collect(),
+            Vec::new(),
+        ),
+        beats
+            .last()
+            .map(|frame| *frame + u64::from(consts::RATE_48)),
+        BeatState::Final,
+    ));
+    let kept = &model.as_raw().beats;
+    assert!(
+        kept.len() >= beats.len(),
+        "quantized steady markers stay on the grid"
+    );
+    assert!(
+        !off_global_lattice(kept),
+        "moving frame corrections must stay on one lattice"
+    );
+    for tempo in tempos(&model) {
+        assert!(
+            (tempo - TEMPO).abs() < 0.2,
+            "local rate {tempo} inherited detector-frame modulation"
         );
     }
 }
