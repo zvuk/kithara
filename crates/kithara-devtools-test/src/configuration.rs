@@ -92,7 +92,7 @@ impl Configuration {
         environment.append(&mut lane.env);
         lane.env = environment;
         let lane = build_scope::narrow(lane, &request, test, root, scan_platform)?;
-        let runner_args = runner_passthrough(&lane, request.passthrough);
+        let runner_args = runner_passthrough(&lane, request.execution_args());
         let cargo_args = graph_options(&lane, &runner_args)?;
         Ok(Self {
             lane,
@@ -325,8 +325,24 @@ mod tests {
             "-E",
             "test(=one)",
         ]);
+        let automatic = resolve(&[
+            "--lane=tooling",
+            "--execution-filter=package(=kithara-devtools-test)",
+            "--filter-origin=automatic",
+            "-E",
+            "test(=one)",
+        ]);
         assert_eq!(full.cargo_args, selected.cargo_args);
+        assert_eq!(full.cargo_args, automatic.cargo_args);
         assert_eq!(full.lane.cargo, selected.lane.cargo);
+        assert_eq!(full.lane.cargo, automatic.lane.cargo);
+        assert!(
+            automatic
+                .command(None, &root)
+                .unwrap()
+                .get_args()
+                .any(|arg| arg == "--no-tests=pass")
+        );
         let run = selected.command(None, &root).unwrap();
         let args = run
             .get_args()

@@ -14,7 +14,7 @@ use kithara_devtools::{
 use toml::Value;
 use tracing::warn;
 
-use super::{bench, nextest, tools::Tool};
+use super::{NarrowOrigin, bench, nextest, tools::Tool};
 use crate::{
     ci::{
         cache::snapshot, config::CiPins, environment::CacheTrust, partial, process::Process,
@@ -36,13 +36,13 @@ pub(crate) fn run(
     pins: &CiPins,
     tools: &ToolsConfig,
     kind: PipelineKind,
-    narrow: Option<&str>,
+    narrow: Option<(&str, NarrowOrigin)>,
 ) -> Result<()> {
     let share = share_flag(lane, kind);
     let execution_only = lane.affected_tests
         && matches!(kind, PipelineKind::MergeRequest | PipelineKind::Quarantine);
     let kind = kind_name(kind);
-    admit(lane, &kind, narrow)?;
+    admit(lane, &kind, narrow.map(|(filter, _)| filter))?;
     if !lane.os.is_empty() {
         process.require_os(&lane.os, &lane.label)?;
     }
@@ -187,19 +187,26 @@ fn select_tests(
     lane: &CiLaneConfig,
     step: &CiLaneStep,
     declared: &[String],
-    narrow: Option<&str>,
+    narrow: Option<(&str, NarrowOrigin)>,
     share: Option<&str>,
     execution_only: bool,
 ) {
     if let Some(request) = step.suite_request(lane, declared) {
         let at = declared.len() - request.len();
-        if let Some(filterset) = narrow
+        if let Some((filterset, origin)) = narrow
             && step.suite_execution_request(lane, declared).is_some()
         {
             if execution_only {
                 args.insert(at, format!("--execution-filter={filterset}"));
                 if share.is_none() {
-                    args.insert(at, "--no-tests=fail".to_owned());
+                    match origin {
+                        NarrowOrigin::Automatic => {
+                            args.insert(at, "--filter-origin=automatic".to_owned());
+                        }
+                        NarrowOrigin::Explicit => {
+                            args.insert(at, "--no-tests=fail".to_owned());
+                        }
+                    }
                 }
             } else {
                 args.insert(at, format!("--narrow={filterset}"));
@@ -208,7 +215,7 @@ fn select_tests(
         if let Some(flag) = share {
             args.insert(at, flag.to_owned());
         }
-    } else if let Some(filterset) = narrow
+    } else if let Some((filterset, _)) = narrow
         && step.miri_request(lane, declared).is_some()
     {
         args.extend(["-E".to_owned(), filterset.to_owned()]);
@@ -592,6 +599,15 @@ mod tests {
         kind: PipelineKind,
         narrow: Option<&str>,
     ) -> Result<Vec<Step>> {
+        recorded_origin(lane, kind, narrow, NarrowOrigin::Explicit)
+    }
+
+    fn recorded_origin(
+        lane: &CiLaneConfig,
+        kind: PipelineKind,
+        narrow: Option<&str>,
+        origin: NarrowOrigin,
+    ) -> Result<Vec<Step>> {
         let process = Process::recording(Path::new("/checkout"), Recording::default());
         run(
             &process,
@@ -599,7 +615,7 @@ mod tests {
             &fixture().pins,
             &ToolsConfig::default(),
             kind,
-            narrow,
+            narrow.map(|filter| (filter, origin)),
         )?;
         Ok(process.recorded().unwrap().steps().to_vec())
     }
@@ -692,6 +708,22 @@ mod tests {
                 [
                     "test run --no-tests=fail --execution-filter=test(seek) --timings",
                     "test run --no-tests=fail --execution-filter=test(seek) --no-run --cargo-verbose --color never",
+                    "fmt",
+                    "test run --no-run",
+                ],
+                "{kind:?}"
+            );
+            let automatic =
+                recorded_origin(&lane, kind, Some("test(seek)"), NarrowOrigin::Automatic)
+                    .unwrap()
+                    .into_iter()
+                    .map(|step| step.args.join(" "))
+                    .collect::<Vec<_>>();
+            assert_eq!(
+                automatic,
+                [
+                    "test run --filter-origin=automatic --execution-filter=test(seek) --timings",
+                    "test run --filter-origin=automatic --execution-filter=test(seek) --no-run --cargo-verbose --color never",
                     "fmt",
                     "test run --no-run",
                 ],

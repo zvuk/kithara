@@ -11,7 +11,7 @@ use super::{
 use crate::{
     affected::{ready_clock_filter, ready_paths},
     ci::{
-        lane::{declared, select::Fleet},
+        lane::{NarrowOrigin, declared, select::Fleet},
         run::PipelineKind,
     },
     config::CiProjectConfig,
@@ -30,6 +30,7 @@ pub(super) struct Check {
     pub(super) contract: Value,
     pub(super) digest: String,
     pub(super) narrow: Option<String>,
+    pub(super) narrow_origin: Option<NarrowOrigin>,
 }
 
 #[derive(Serialize)]
@@ -118,7 +119,9 @@ pub(super) fn bind_ready_narrow(
             continue;
         };
         check.narrow = Some(filter.clone());
+        check.narrow_origin = Some(NarrowOrigin::Automatic);
         check.contract["selection"]["narrow"] = json!(filter);
+        check.contract["selection"]["narrow_origin"] = json!(NarrowOrigin::Automatic);
         check.digest = canonical_digest(&check.contract)?;
     }
     plan.contract_digest = canonical_digest(&json!({"request":plan.request,"checks":plan.checks}))?;
@@ -360,7 +363,8 @@ fn instantiate_checks(
                     contract["steps"] = commands(lane, normalize_kind(request.kind.name()));
                 }
                 let narrow = request.narrow.clone();
-                let contract = json!({"definition":contract,"parameters":request.parameters.get(id),"verification":request.identity,"context":request.kind,"test_and_build_digest":test_and_build_digest,"pins_digest":pins_digest,"selection":{"narrow":narrow,"draft_tests":request.draft_tests},"job_retries":0,"timeout_minutes":timeout_minutes,"purpose":purpose,"platform":platform,"tree":tree});
+                let narrow_origin = narrow.as_ref().map(|_| NarrowOrigin::Explicit);
+                let contract = json!({"definition":contract,"parameters":request.parameters.get(id),"verification":request.identity,"context":request.kind,"test_and_build_digest":test_and_build_digest,"pins_digest":pins_digest,"selection":{"narrow":narrow,"narrow_origin":narrow_origin,"draft_tests":request.draft_tests},"job_retries":0,"timeout_minutes":timeout_minutes,"purpose":purpose,"platform":platform,"tree":tree});
                 let needs = definition.needs.intersection(selected).cloned().collect();
                 let check = Check {
                     id: key.clone(),
@@ -374,6 +378,7 @@ fn instantiate_checks(
                     digest: canonical_digest(&contract)?,
                     contract,
                     narrow,
+                    narrow_origin,
                 };
                 checks.insert(key, check);
             }

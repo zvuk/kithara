@@ -119,6 +119,9 @@ pub(crate) struct Entry {
     /// Ready clock-lane nextest filter. Absent when the lane stays full.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) narrow: Option<String>,
+    /// Origin of [`Self::narrow`]. Ready bind writes automatic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) narrow_origin: Option<super::NarrowOrigin>,
 }
 
 #[derive(Debug, Serialize)]
@@ -267,6 +270,7 @@ pub(crate) fn render(
                 runner: assigned_runner(lane, args, os),
                 os: os.to_owned(),
                 narrow: None,
+                narrow_origin: None,
             });
         }
     }
@@ -599,6 +603,10 @@ fn bind_ready_narrow(
             base,
             &paths,
         );
+        entry.narrow_origin = entry
+            .narrow
+            .as_ref()
+            .map(|_| super::NarrowOrigin::Automatic);
         true
     });
     skipped
@@ -889,6 +897,7 @@ mod tests {
             runner: None,
             os: "linux".to_owned(),
             narrow: None,
+            narrow_origin: None,
         }
     }
 

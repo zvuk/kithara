@@ -410,6 +410,10 @@ linux:test-simulated-clock:
     - |
       lane=linux-test-simulated-clock
       narrow="${KITHARA_NARROW_LINUX_TEST_SIMULATED_CLOCK:-${KITHARA_NARROW:-}}"
+      origin="${KITHARA_NARROW_ORIGIN_LINUX_TEST_SIMULATED_CLOCK:-}"
+      if [ -z "$origin" ] && [ -n "${KITHARA_NARROW:-}" ]; then
+        origin=explicit
+      fi
     - &run-clock-suite |
       base=""
       case "${KITHARA_PIPELINE_KIND:-}" in
@@ -422,9 +426,16 @@ linux:test-simulated-clock:
           echo "No test inputs changed for $lane."
           exit 0
         fi
+        if [ -n "$narrow" ]; then
+          origin=automatic
+        fi
       fi
       if [ -n "$narrow" ]; then
-        just ci lane "$lane" --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow"
+        if [ -n "$origin" ]; then
+          just ci lane "$lane" --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow" --narrow-origin "$origin"
+        else
+          just ci lane "$lane" --kind "$KITHARA_PIPELINE_KIND" --narrow "$narrow"
+        fi
       else
         just ci lane "$lane" --kind "$KITHARA_PIPELINE_KIND"
       fi
@@ -660,6 +671,10 @@ linux:test-real-clock:
     - |
       lane=linux-test-real-clock
       narrow="${KITHARA_NARROW_LINUX_TEST_REAL_CLOCK:-${KITHARA_NARROW:-}}"
+      origin="${KITHARA_NARROW_ORIGIN_LINUX_TEST_REAL_CLOCK:-}"
+      if [ -z "$origin" ] && [ -n "${KITHARA_NARROW:-}" ]; then
+        origin=explicit
+      fi
     - *run-clock-suite
   artifacts:
     when: always

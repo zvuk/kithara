@@ -10,7 +10,7 @@ use kithara_devtools::{Ctx, io::remove_file_if_exists};
 use tracing::{info, warn};
 
 use super::{
-    declared,
+    NarrowOrigin, declared,
     report::{Capture, announce},
 };
 use crate::{
@@ -44,6 +44,10 @@ pub(crate) struct LaneArgs {
     /// A nextest filterset the lane's test suite is narrowed to.
     #[arg(long, env = "KITHARA_NARROW")]
     narrow: Option<String>,
+    /// Origin of `narrow`. `--narrow` and `KITHARA_NARROW` stay explicit when
+    /// this is absent.
+    #[arg(long, env = "KITHARA_NARROW_ORIGIN", value_enum, requires = "narrow")]
+    narrow_origin: Option<NarrowOrigin>,
 }
 
 fn lookup<'a>(lanes: &'a BTreeMap<String, CiLaneConfig>, name: &str) -> Result<&'a CiLaneConfig> {
@@ -120,6 +124,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     }
     let lane = lookup(&ext.ci.lanes, &args.lane)?;
     let narrow = args.narrow.as_deref();
+    let origin = args.narrow_origin.unwrap_or(NarrowOrigin::Explicit);
     let pr_tests =
         var(kithara_devtools::test::PR_TESTS_ENV).and_then(|block| block.into_string().ok());
     if !declared::runs_anything(
@@ -194,7 +199,14 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
             if let Some(kache) = &kache {
                 kache.verify_remote(process, &ctx.config.tools)?;
             }
-            declared::run(process, lane, &pins, &ctx.config.tools, args.kind, narrow)?;
+            declared::run(
+                process,
+                lane,
+                &pins,
+                &ctx.config.tools,
+                args.kind,
+                narrow.map(|filter| (filter, origin)),
+            )?;
             if let Some(fingerprint) = layer.as_deref() {
                 declared::publish_target_layer(process, &ctx.config.tools, fingerprint)?;
             }
@@ -563,6 +575,7 @@ label = "run"
             lane: "trivial".to_owned(),
             kind: PipelineKind::Branch,
             narrow: None,
+            narrow_origin: None,
         };
         (ctx, args)
     }
@@ -2332,6 +2345,7 @@ cargo.packages = ["tools"]
                 lane: "verdict".to_owned(),
                 kind: PipelineKind::Main,
                 narrow: None,
+                narrow_origin: None,
             },
             &ctx,
             &environment(&[
@@ -2347,6 +2361,7 @@ cargo.packages = ["tools"]
                 lane: "verdict".to_owned(),
                 kind: PipelineKind::Quarantine,
                 narrow: None,
+                narrow_origin: None,
             },
             &ctx,
             &environment(&[

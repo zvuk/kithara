@@ -39,6 +39,8 @@ pub struct TestArgs {
     /// - `--lane=<configured-name>`, `--flash=true|false|on|off`, `--no-flash`.
     /// - `--loom=true|false|on|off`, `--no-loom`, `--no-block=true|false|on|off`.
     /// - `--load=true|false|on|off`, `--net-backend=<configured-name>`, `--narrow=<filterset>`.
+    /// - `--execution-filter=<filterset>`: keep original Cargo targets.
+    /// - `--filter-origin=automatic|explicit`: Ready automatic selection can run zero tests.
     /// - `--platform=<configured-name>`: only tests declared for that platform.
     /// - `--draft`: required packages and the PR's `KITHARA_PR_TESTS` block.
     ///   Admitted Cargo suites keep native selection.
@@ -287,7 +289,8 @@ pub(super) fn run_lane(
     if matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
         return readme::run(test, root, &lane);
     }
-    let mut command = lane.command(NextestAction::Run, &request.passthrough)?;
+    let passthrough = request.execution_args();
+    let mut command = lane.command(NextestAction::Run, &passthrough)?;
     let _selenium_dist = if lane_name == "selenium-firefox" {
         prebuild_selenium_firefox(root, &mut command)?
     } else {

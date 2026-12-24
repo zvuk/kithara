@@ -105,6 +105,12 @@ The planner reads the original Cargo graph.
 The test harness applies the filter to test execution only.
 Compile-only steps keep all targets.
 
+CI records whether the filter comes from affected selection or an explicit request.
+An automatic filter can leave no eligible cases after the default nextest filter.
+Cargo keeps the original build scope in this case.
+An empty selection contributes no passing test cases.
+Explicit filters fail on empty results by default.
+
 GitLab supplies `KITHARA_MERGE_REQUEST_BASE_SHA` for merge requests.
 The bridge supplies `KITHARA_QUARANTINE_BASE_SHA` for imported pull requests.
 A fixed plan or an explicit filter takes precedence.

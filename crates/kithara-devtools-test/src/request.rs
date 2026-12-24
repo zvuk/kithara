@@ -2,6 +2,12 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FilterOrigin {
+    Explicit,
+    Automatic,
+}
+
 #[derive(Debug)]
 pub(super) struct TestRequest {
     pub(super) flash: Option<bool>,
@@ -18,6 +24,8 @@ pub(super) struct TestRequest {
     pub(super) narrow: Option<String>,
     /// Keep the original Cargo targets for an execution filter.
     pub(super) execution_only: bool,
+    /// Origin of the requested filter.
+    filter_origin: Option<FilterOrigin>,
     /// A configured platform the run is restricted to: only the tests
     /// declared for it, intersected with every other selection.
     pub(super) platform: Option<String>,
@@ -59,6 +67,7 @@ impl TestRequest {
             loom: None,
             narrow: None,
             execution_only: false,
+            filter_origin: None,
             platform: None,
             expected_tests: None,
             selection_output: None,
@@ -160,6 +169,12 @@ impl TestRequest {
                 _ if arg.starts_with("--execution-filter=") => {
                     request.set_filter(arg.strip_prefix("--execution-filter="), true)?;
                 }
+                "--filter-origin" => {
+                    request.set_origin(iter.next().map(String::as_str))?;
+                }
+                _ if arg.starts_with("--filter-origin=") => {
+                    request.set_origin(arg.strip_prefix("--filter-origin="))?;
+                }
                 _ if arg.starts_with("--platform=") => {
                     request.restrict_to(arg.strip_prefix("--platform="))?;
                 }
@@ -191,7 +206,42 @@ impl TestRequest {
         if request.expected_tests.is_some() {
             request.validate_expected_selection()?;
         }
+        if request.filter_origin.is_some() && request.narrow.is_none() {
+            bail!("--filter-origin needs --narrow or --execution-filter");
+        }
+        if request.filter_origin == Some(FilterOrigin::Automatic) && !request.execution_only {
+            bail!("--filter-origin=automatic requires --execution-filter");
+        }
         Ok(request)
+    }
+
+    pub(super) fn execution_args(&self) -> Vec<String> {
+        let mut args = self.passthrough.clone();
+        let explicit = args
+            .iter()
+            .any(|arg| arg == "--no-tests" || arg.starts_with("--no-tests="));
+        if self.filter_origin == Some(FilterOrigin::Automatic) && !explicit {
+            args.push("--no-tests=pass".to_owned());
+        }
+        args
+    }
+
+    fn set_origin(&mut self, value: Option<&str>) -> Result<()> {
+        if self.filter_origin.is_some() {
+            bail!("supply --filter-origin only once");
+        }
+        match value.filter(|value| !value.trim().is_empty()) {
+            Some("automatic") => {
+                self.filter_origin = Some(FilterOrigin::Automatic);
+                Ok(())
+            }
+            Some("explicit") => {
+                self.filter_origin = Some(FilterOrigin::Explicit);
+                Ok(())
+            }
+            Some(other) => bail!("unsupported filter origin: {other}"),
+            None => bail!("--filter-origin needs automatic or explicit"),
+        }
     }
 
     fn set_filter(&mut self, value: Option<&str>, execution_only: bool) -> Result<()> {
@@ -469,6 +519,32 @@ mod tests {
             );
             assert_eq!(request.passthrough, ["--profile", "ci"]);
         }
+    }
+
+    #[test]
+    fn automatic_filter_origin_requires_an_execution_filter() {
+        let automatic = TestRequest::parse(&[
+            "--execution-filter=binary_id(=subject::excluded)".to_owned(),
+            "--filter-origin=automatic".to_owned(),
+        ])
+        .unwrap();
+        assert!(automatic.execution_only);
+        assert_eq!(automatic.filter_origin, Some(FilterOrigin::Automatic));
+        let explicit = TestRequest::parse(&[
+            "--execution-filter=binary_id(=subject::excluded)".to_owned(),
+            "--filter-origin=explicit".to_owned(),
+        ])
+        .unwrap();
+        assert!(explicit.execution_only);
+        assert_eq!(explicit.filter_origin, Some(FilterOrigin::Explicit));
+        assert!(
+            TestRequest::parse(&[
+                "--narrow=binary_id(=subject::excluded)".to_owned(),
+                "--filter-origin=automatic".to_owned(),
+            ])
+            .is_err()
+        );
+        assert!(TestRequest::parse(&["--filter-origin=automatic".to_owned()]).is_err());
     }
 
     #[test]
