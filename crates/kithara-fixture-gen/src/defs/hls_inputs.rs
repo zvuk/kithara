@@ -2,7 +2,13 @@
 
 use kithara_test_macros as kithara;
 
-use crate::signal::{self, Pcm, Wave};
+use crate::{
+    signal::{self, Pcm, Wave},
+    variant_input::{
+        TWO_DECK_ALIGNMENT_CHANNELS, TWO_DECK_ALIGNMENT_FRAMES, TWO_DECK_ALIGNMENT_SAMPLE_RATE,
+        two_deck_alignment_signal,
+    },
+};
 
 #[kithara::asset(ext = "wav", content_type = "audio/wav")]
 #[case::six(6)]
@@ -54,4 +60,15 @@ fn hls_sized_wav(segments: usize) -> Vec<u8> {
 #[case::web_jitter(48 * 180_000 / 4)]
 fn hls_raw_wav(frames: usize) -> Vec<u8> {
     signal::wav(44_100, 2, frames, Wave::Sawtooth)
+}
+
+#[kithara::asset(ext = "pcm", content_type = "application/octet-stream")]
+#[case::click_track()]
+fn hls_alignment_truth() -> Vec<u8> {
+    Vec::from(Pcm::new(
+        TWO_DECK_ALIGNMENT_SAMPLE_RATE,
+        TWO_DECK_ALIGNMENT_CHANNELS,
+        TWO_DECK_ALIGNMENT_FRAMES,
+        two_deck_alignment_signal(),
+    ))
 }
