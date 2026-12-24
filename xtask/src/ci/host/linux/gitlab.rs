@@ -580,14 +580,94 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn unprotected_native_credentials_cannot_publish_to_trusted_cache() {
+    fn staging_rejects_a_dangling_active_link_without_materializing_its_target() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let pins = fixture().pins;
+        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let target = directory.path().join("future/active.toml");
+        std::os::unix::fs::symlink(&target, &installed).unwrap();
+        assert!(!target.exists());
+        let before = fs::symlink_metadata(&installed).unwrap();
+        let process = Process::recording(directory.path(), Recording::default());
+        let error = prepare(
+            &process,
+            &host,
+            &pins,
+            &["0,1".into(), "2,3".into()],
+            &target,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("dangling symbolic link"));
+        assert!(!target.exists());
+        assert!(!target.parent().unwrap().exists());
+        assert_eq!(fs::read_link(&installed).unwrap(), target);
+        let after = fs::symlink_metadata(&installed).unwrap();
+        assert_eq!(
+            (
+                before.ino(),
+                before.mode(),
+                before.mtime(),
+                before.mtime_nsec(),
+                before.ctime(),
+                before.ctime_nsec()
+            ),
+            (
+                after.ino(),
+                after.mode(),
+                after.mtime(),
+                after.mtime_nsec(),
+                after.ctime(),
+                after.ctime_nsec()
+            )
+        );
+    }
+
+    #[test]
+    fn native_configuration_rejects_unprotected_or_foreign_workers() {
         let directory = tempfile::tempdir().unwrap();
         let mut host = setup(directory.path());
         for runner in &mut host.runners {
             runner.cache_trust = crate::ci::environment::CacheTrust::Trusted;
         }
-        assert!(configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).is_err());
+        let error =
+            configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).unwrap_err();
+        assert!(error.to_string().contains("protected native runner"));
+
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let RunnerTarget::Gitlab {
+            project,
+            token_file,
+            ..
+        } = &host.runners[0].target
+        else {
+            panic!("GitLab fixture");
+        };
+        let mut credential: serde_json::Value =
+            serde_json::from_slice(&fs::read(token_file).unwrap()).unwrap();
+        credential["project"] = json!(*project + 1);
+        write_secret(token_file, &credential.to_string()).unwrap();
+        let error =
+            configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).unwrap_err();
+        assert!(error.to_string().contains("another project or server"));
+
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let RunnerTarget::Gitlab { url, .. } = &host.runners[0].target else {
+            panic!("GitLab fixture");
+        };
+        let foreign = format!("[[runners]]\nurl = {url:?}\nid = 99\ntoken = 'foreign-token'\n");
+        write_secret(&installed, &foreign).unwrap();
+        let error =
+            configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).unwrap_err();
+        assert!(error.to_string().contains("workers outside this profile"));
+        assert_eq!(fs::read_to_string(&installed).unwrap(), foreign);
     }
 
     #[test]

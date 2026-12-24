@@ -937,6 +937,100 @@ mod tests {
         );
     }
 
+    #[test]
+    fn incomplete_inventory_fails_distinctly_and_issues_no_removals() {
+        let directory = tempfile::tempdir().unwrap();
+        let cases = [
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:one\n")
+                    .with_reply(&["docker", "image", "inspect"], "not-json"),
+                "malformed image inspect output",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:missing\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:other","RepoTags":[],"Config":{"Labels":{}}}]"#,
+                    ),
+                "missing metadata for image sha256:missing",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:missing-tags\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:missing-tags","Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    ),
+                "missing RepoTags for image sha256:missing-tags",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:bad-tags\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:bad-tags","RepoTags":"not-an-array","Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    ),
+                "malformed image inspect output",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:blank-tag\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:blank-tag","RepoTags":[""],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    ),
+                "blank RepoTags entry for image sha256:blank-tag",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:unused\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:unused","RepoTags":["kithara-ci:stale"],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    )
+                    .with_reply(&["docker", "container", "ls"], "cid\n")
+                    .with_reply(&["docker", "container", "inspect"], "not-json"),
+                "malformed container inspect output",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:unused\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:unused","RepoTags":["kithara-ci:stale"],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    )
+                    .with_reply(&["docker", "container", "ls"], "cid-missing\n")
+                    .with_reply(
+                        &["docker", "container", "inspect"],
+                        r#"[{"Id":"other","Image":"sha256:img","Config":{"Image":"kithara-ci:linux"}}]"#,
+                    ),
+                "missing metadata for container cid-missing",
+            ),
+        ];
+        for (recording, detail) in cases {
+            let process = Process::recording(directory.path(), recording);
+            let error = reclaim_images(&process, &keep(&[])).expect_err(detail);
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("incomplete Docker image inventory"),
+                "{message}"
+            );
+            assert!(message.contains(detail), "{message}");
+            assert!(
+                process
+                    .recorded()
+                    .unwrap()
+                    .steps()
+                    .iter()
+                    .all(|step| step.program != "docker"
+                        || step.args.first().is_none_or(|arg| arg != "rmi")),
+                "{detail} issued removals"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinked_runner_temp_is_rejected_without_deleting_target() {

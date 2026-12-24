@@ -150,7 +150,20 @@ fn transaction(host: &LinuxHost, existing: &BTreeMap<&str, String>) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ci::host::linux::profile::tests::gitlab_fixture;
+    use crate::ci::{host::linux::profile::tests::gitlab_fixture, process::Recording};
+
+    #[test]
+    fn missing_or_disabled_bridge_filtering_cannot_mutate_firewall() {
+        for answer in ["", "0"] {
+            let process = Process::recording(
+                std::path::Path::new("."),
+                Recording::default()
+                    .with_reply(&["sysctl", "-n", consts::HOST_BRIDGE_IPV4_FILTER], answer),
+            );
+            assert!(apply(&process, &gitlab_fixture()).is_err());
+            assert_eq!(process.recorded().unwrap().steps().len(), 1);
+        }
+    }
 
     fn first_verdict<'a>(
         policy: &'a [Vec<String>],
