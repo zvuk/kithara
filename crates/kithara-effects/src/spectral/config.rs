@@ -42,12 +42,12 @@ impl SpectralDelayConfig {
         Ok(self)
     }
 
-    /// The longest `max_delay` whose stereo history stays within `bytes` at `max_rate`.
+    /// Returns a `max_delay` in the `Longest` range for `bytes` and `max_rate`.
+    /// The result is never below `Longest::MIN`.
+    /// A budget below the minimum history can be exceeded.
     ///
     /// The count uses the default analysis window. Each hop of history stores
-    /// four `f32` planes: real and imaginary values of both channels. The
-    /// result is never below `Longest::MIN`, so a smaller budget still takes
-    /// one hop of history.
+    /// four `f32` planes: real and imaginary values of both channels.
     ///
     /// # Panics
     /// Panics only if an internal delay range invariant is broken.
