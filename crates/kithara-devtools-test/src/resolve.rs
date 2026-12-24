@@ -142,8 +142,12 @@ impl ResolvedLane {
         if !matches!(self.runner, TestRunner::Nextest(_)) {
             bail!("test lane `{}` cannot consume a nextest archive", self.lane);
         }
-        let mut command = self.render(action, caller, false)?;
+        let (runner, binary) = split_at_separator(caller);
+        let mut command = self.render(action, runner, false)?;
         command.arg("--archive-file").arg(archive);
+        if runner.len() != caller.len() {
+            command.arg("--").args(binary);
+        }
         Ok(command)
     }
 
