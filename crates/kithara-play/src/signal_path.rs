@@ -732,12 +732,14 @@ fn rates_match(inputs: &PathInputs) -> bool {
 
 /// Published channel count. An explicit non-positive count stays unknown.
 fn published_channel_count(explicit: Option<u16>, layout: Option<ChannelLayout>) -> Option<u16> {
-    match explicit {
-        Some(count) => (count > 0).then_some(count),
-        None => layout
-            .map(ChannelLayout::channels)
-            .filter(|count| *count > 0),
-    }
+    explicit.map_or_else(
+        || {
+            layout
+                .map(ChannelLayout::channels)
+                .filter(|count| *count > 0)
+        },
+        |count| (count > 0).then_some(count),
+    )
 }
 
 fn channels_match(inputs: &PathInputs) -> bool {
