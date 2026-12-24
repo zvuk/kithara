@@ -855,3 +855,72 @@ fn support_takes_its_phase_from_the_stretch_that_supplies_the_period() {
     );
     assert_eq!(support.classification(), crate::GridSupportClass::NonSteady);
 }
+
+/// 80 intervals of 24,000 frames, 80 of 24,028, then 80 of 24,000, from frame
+/// 96,000. The first seam beat sits on the lattice of the opening stretch.
+fn seam_beat_publication() -> TrackAnalysis {
+    let mut frame = 96_000_u64;
+    let marks: Vec<(u64, Option<f32>)> = (0..241_u32)
+        .map(|ordinal| {
+            let marker = (frame, Some(1.0));
+            frame += if (80..160).contains(&ordinal) {
+                24_028
+            } else {
+                24_000
+            };
+            marker
+        })
+        .collect();
+    publication("steady-lattice-v1", 120.0, marks, frame)
+}
+
+/// Three stretches meet at two seams. The first seam beat lies on the lattice
+/// of the opening stretch and on its own. The published times alone cannot say
+/// which stretch placed it. The support reads its phase from the first beat of
+/// the stretch that supplies the period.
+#[kithara::test]
+fn a_seam_beat_on_two_lattices_does_not_move_the_support_phase() {
+    let analysis = seam_beat_publication();
+    let support = analysis.grid_support();
+    let period = support.period_seconds().expect("selected period");
+    assert!(
+        (period - 0.5).abs() < 1e-12,
+        "the closing stretch supplies the period: {period}"
+    );
+    let phase = support.phase_seconds().expect("selected phase");
+    assert!(
+        (phase - 2.046_666_667).abs() <= 1e-9,
+        "the phase is the closing stretch's, not the opening stretch's: {phase}"
+    );
+    assert_eq!(
+        support.supported_bounds(),
+        Some(&(2_304_336..5_858_241)),
+        "ordinals 92 to 240 support the selected lattice"
+    );
+    assert_eq!(support.classification(), crate::GridSupportClass::NonSteady);
+}
+
+/// The anchor is provenance of the publication. An archive keeps it, so a
+/// publication read back reports the same support.
+#[kithara::test]
+fn an_archive_keeps_the_anchor_and_the_support_it_selects() {
+    let analysis = seam_beat_publication();
+    let anchor = |doc: &TrackAnalysis| {
+        doc.beat()
+            .and_then(BeatSnapshot::evidence)
+            .and_then(crate::artifact::BeatEvidence::anchor)
+    };
+    assert_eq!(
+        anchor(&analysis),
+        Some(160),
+        "the closing stretch starts at ordinal 160"
+    );
+    let mut bytes = Vec::new();
+    analysis
+        .write_to(&mut bytes)
+        .expect("the publication encodes");
+    let decoded = TrackAnalysis::try_from(bytes.as_slice()).expect("the publication decodes");
+    assert_eq!(anchor(&decoded), Some(160));
+    assert_eq!(decoded.grid(), analysis.grid());
+    assert_eq!(decoded.grid_support(), analysis.grid_support());
+}

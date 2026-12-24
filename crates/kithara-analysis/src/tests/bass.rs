@@ -637,6 +637,7 @@ fn extrapolated_downbeats_leave_only_measured_bars_and_keep_windows() {
     snapshot.set_evidence(Some(crate::artifact::BeatEvidence::new(
         vec![0..4, 9..13],
         None,
+        None,
     )));
     let measured_coverage = coverage(std::iter::once(0..700));
     let analysis = TrackAnalysis::builder()

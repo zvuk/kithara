@@ -1051,7 +1051,17 @@ fn drifted_edge_exceeding_one_bar_does_not_extrapolate() {
         model.as_raw().beats.last().map(|beat| beat.ordinal),
         Some(53)
     );
-    assert_eq!(analysis.beat().and_then(|beat| beat.evidence()), None);
+    assert!(
+        analysis
+            .beat()
+            .and_then(BeatSnapshot::evidence)
+            .is_some_and(states_only_anchor)
+    );
+}
+
+/// The publication states no provenance beyond the anchor of its lattice.
+fn states_only_anchor(evidence: &crate::artifact::BeatEvidence) -> bool {
+    evidence.extrapolated().is_empty() && evidence.period_witness().is_none()
 }
 
 #[kithara::test(native)]
@@ -1135,7 +1145,12 @@ fn assert_gap_blocks_extrapolation(
         gap_boundary_cases(gap.start * p, gap.end * p, extent_beats * p)
     {
         let a = gap_test_analysis(beats.to_vec(), cov, unanalysed, regions, extent_beats * p);
-        assert_eq!(a.beat().and_then(BeatSnapshot::evidence), None, "{label}");
+        assert!(
+            a.beat()
+                .and_then(BeatSnapshot::evidence)
+                .is_some_and(states_only_anchor),
+            "{label}"
+        );
         let model = grid(&a);
         let beats = &model.as_raw().beats;
         let edge = if is_intro {
@@ -1180,7 +1195,12 @@ fn empty_coverage_blocks_extrapolation_and_central_four_meter() {
         .extent(64 * consts::PERIOD_48)
         .revision(7)
         .build();
-    assert_eq!(analysis.beat().and_then(BeatSnapshot::evidence), None);
+    assert!(
+        analysis
+            .beat()
+            .and_then(BeatSnapshot::evidence)
+            .is_some_and(states_only_anchor)
+    );
     let model = grid(&analysis);
     assert_eq!(model.as_raw().beats.len(), 40);
     assert_eq!(model.as_raw().meter, None);

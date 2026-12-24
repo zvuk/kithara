@@ -26,6 +26,9 @@ pub(super) struct Placement {
     pub(super) measured: Vec<(u64, GridBeat)>,
     pub(super) stretches: Vec<PlacedStretch>,
     pub(super) bpm: f64,
+    /// Ordinal of the first published beat of the longest stretch. That
+    /// stretch states `bpm`.
+    pub(super) anchor: Option<i64>,
     pub(super) archive_witness_eligible: bool,
 }
 
@@ -587,12 +590,16 @@ pub(super) fn place(
     let mut placed_stretches: Vec<PlacedStretch> = Vec::with_capacity(pieces.len());
     let mut longest = 0;
     let mut tempo = bpm;
+    let mut anchor = None;
     for (markers, line) in pieces {
         if let Some(stretch) = append(markers, line, duration, &mut measured) {
             let count = stretch.range.len();
             if count > longest {
                 longest = count;
                 tempo = consts::SECONDS_PER_MINUTE / stretch.line.period();
+                anchor = measured
+                    .get(stretch.range.start)
+                    .map(|(_, beat)| beat.ordinal);
             }
             placed_stretches.push(stretch);
         }
@@ -601,6 +608,7 @@ pub(super) fn place(
         measured,
         stretches: placed_stretches,
         bpm: tempo,
+        anchor,
         archive_witness_eligible: !search_budget.exceeded,
     })
 }

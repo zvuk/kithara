@@ -30,7 +30,7 @@ pub const ORDINAL_TOLERANCE_BEATS: f64 = 0.25;
 
 pub(crate) struct ProjectedBeat {
     pub(crate) grid: BeatGridModel,
-    pub(crate) evidence: Option<BeatEvidence>,
+    pub(crate) evidence: BeatEvidence,
 }
 
 /// Why a pass states no grid a player could follow.
@@ -128,8 +128,7 @@ fn project_inner(
         rate,
     };
     let (beats, extrapolated) = extrapolate_edges(&extrapolate_ctx);
-    let evidence = (!extrapolated.is_empty() || period_witness.is_some())
-        .then(|| BeatEvidence::new(extrapolated, period_witness));
+    let evidence = BeatEvidence::new(extrapolated, period_witness, placement.anchor);
 
     let grid = BeatGridModel::try_from(RawBeatGrid {
         duration,
