@@ -494,6 +494,11 @@ mod tests {
                     .filter(|labels| !labels.is_empty())
             })
             .expect("the shell step declares required runner labels");
+        let script = format!("jq() {{ return 0; }}\n{script}");
+        let bash = env::split_paths(&env::var_os("PATH").expect("Bash requires PATH"))
+            .map(|directory| directory.join("bash"))
+            .find(|path| path.is_file())
+            .expect("Bash is installed");
         let directory = tempfile::tempdir().unwrap();
         let output_path = directory.path().join("output");
         let owner = "owner";
@@ -505,10 +510,10 @@ mod tests {
             (owner, owner, "true", "true", true),
         ] {
             std::fs::write(&output_path, []).unwrap();
-            let output = std::process::Command::new("bash")
-                .args(["-c", script])
+            let output = std::process::Command::new(&bash)
+                .args(["-c", script.as_str()])
                 .env_clear()
-                .env("PATH", env::var_os("PATH").expect("bash and jq need PATH"))
+                .env("PATH", directory.path())
                 .envs([
                     ("ACTOR", actor),
                     ("TRIGGERING_ACTOR", rerunner),
