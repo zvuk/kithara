@@ -8,7 +8,7 @@ enum FilterOrigin {
     Automatic,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct TestRequest {
     pub(super) flash: Option<bool>,
     pub(super) loom: Option<bool>,
@@ -59,25 +59,7 @@ impl TestRequest {
     }
 
     pub(super) fn parse(args: &[String]) -> Result<Self> {
-        let mut request = Self {
-            lanes: Vec::new(),
-            net_backend: None,
-            no_block: None,
-            load: None,
-            loom: None,
-            narrow: None,
-            execution_only: false,
-            filter_origin: None,
-            platform: None,
-            expected_tests: None,
-            selection_output: None,
-            archive_output: None,
-            replay_archive: None,
-            passthrough: Vec::new(),
-            flash: None,
-            draft: false,
-            rest_of_draft: false,
-        };
+        let mut request = Self::default();
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
