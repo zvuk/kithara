@@ -81,7 +81,8 @@ For `H` history hops and `B` bins, stereo history uses
 and two seconds at `48 kHz` need about `3 MiB`, plus kernel
 and depth storage. The caller can reduce the maximum delay
 to reduce this cost. `SpectralDelayConfig::max_delay_fitting` gives
-the longest delay whose history fits a byte budget.
+the longest delay whose history fits a byte budget, but never less
+than `Longest::MIN`, which takes at least one hop of history.
 
 ## Features
 
