@@ -12,41 +12,68 @@
 
 use std::{fs, path::PathBuf};
 
+use toml::Value;
+
+const WASM_DEPENDENCIES: &str = "cfg(target_arch = \"wasm32\")";
+
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn entry<'a>(manifest: &'a str, key: &str) -> &'a str {
-    manifest
-        .lines()
-        .find(|line| line.trim_start().starts_with(key))
-        .unwrap_or_else(|| panic!("manifest declares {key}"))
+fn manifest(relative: &str) -> Value {
+    let raw = fs::read_to_string(workspace_root().join(relative)).expect("manifest");
+    toml::from_str(&raw).expect("parsed manifest")
+}
+
+fn table<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
+    let mut current = value;
+    for key in path {
+        current = &current[key];
+    }
+    current
+}
+
+fn strings(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|item| item.as_str().expect("string"))
+        .collect()
 }
 
 #[test]
-fn parking_lot_core_0_9_carries_nightly() {
-    let root = fs::read_to_string(workspace_root().join("Cargo.toml")).expect("workspace manifest");
-    let declared = entry(&root, "parking_lot_core_0_9");
-    assert!(
-        declared.contains("package = \"parking_lot_core\""),
-        "{declared}"
+fn the_workspace_declares_nightly_on_parking_lot_core_0_9() {
+    let root = manifest("Cargo.toml");
+    let entry = table(
+        &root,
+        &["workspace", "dependencies", "parking_lot_core_0_9"],
     );
-    assert!(declared.contains("version = \"0.9\""), "{declared}");
-    assert!(declared.contains("\"nightly\""), "{declared}");
+    assert_eq!(entry["package"].as_str(), Some("parking_lot_core"));
+    assert_eq!(entry["version"].as_str(), Some("0.9"));
+    assert_eq!(strings(&entry["features"]), ["nightly"]);
 }
 
 #[test]
-fn kithara_platform_depends_on_parking_lot_core_0_9() {
-    let manifest = fs::read_to_string(workspace_root().join("crates/kithara-platform/Cargo.toml"))
-        .expect("platform manifest");
-    let declared = entry(&manifest, "parking_lot_core_0_9");
-    assert!(declared.contains("workspace = true"), "{declared}");
+fn kithara_platform_enables_nightly_on_both_versions_for_wasm() {
+    let platform = manifest("crates/kithara-platform/Cargo.toml");
+    let wasm = table(&platform, &["target", WASM_DEPENDENCIES, "dependencies"]);
+    assert_eq!(strings(&wasm["parking_lot_core"]["features"]), ["nightly"]);
+    assert_eq!(
+        wasm["parking_lot_core_0_9"]["workspace"].as_bool(),
+        Some(true)
+    );
 }
 
 #[test]
-fn the_wasm_thread_module_links_parking_lot_core_0_9() {
+fn the_wasm_thread_module_imports_parking_lot_core_0_9() {
     let module =
         fs::read_to_string(workspace_root().join("crates/kithara-platform/src/wasm/thread.rs"))
             .expect("wasm thread module");
-    assert!(module.contains("use parking_lot_core_0_9 as _;"));
+    assert!(
+        module
+            .lines()
+            .any(|line| line.trim() == "use parking_lot_core_0_9 as _;"),
+        "the wasm module must import parking_lot_core 0.9"
+    );
 }
