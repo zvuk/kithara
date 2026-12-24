@@ -535,7 +535,8 @@ mod tests {
     }
 
     /// Runner startup writes kache's host file inside its trust mount. It sets
-    /// the trust bucket, a mounted store, and the profile budget.
+    /// the trust bucket, a mounted store, and the profile budget. The staged
+    /// file is world-readable before its rename.
     #[test]
     fn a_runner_start_names_its_trusts_kache() {
         #[cfg(unix)]
@@ -553,8 +554,6 @@ mod tests {
         host.runners[0].sccache_s3_env_file = host_store(directory.path());
         let kache = Container::kache(&host, &host.runners[0]);
 
-        // The staged file is world-readable before its rename. A job container
-        // that starts during the write never meets a root-only host file.
         #[cfg(unix)]
         {
             std::fs::create_dir_all(&kache).expect("the kache mount");

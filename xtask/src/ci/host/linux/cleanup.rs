@@ -844,6 +844,9 @@ mod tests {
             .collect()
     }
 
+    /// Cleanup collects each shared store once without the network. A container
+    /// that shares a store and runs kache defers that store. A client table
+    /// without a header or without a COMMAND column keeps the store.
     #[cfg(unix)]
     #[test]
     fn compiler_collection_covers_shared_stores_once_without_the_network() {
@@ -894,8 +897,6 @@ mod tests {
             assert!(!call.contains("AWS_"));
         }
 
-        // Docker maps each host `ps` row back to the container through a PID
-        // column. A container that shares a store and runs kache defers it.
         let stores = expected
             .iter()
             .map(|store| store.canonicalize().unwrap())
@@ -952,7 +953,6 @@ mod tests {
             "a live kache defers its store"
         );
 
-        // A table without a header or without a COMMAND column keeps the store.
         for (table, reason) in [
             ("", "client table has no header"),
             ("UID PID\n0 4242\n", "client table has no COMMAND column"),

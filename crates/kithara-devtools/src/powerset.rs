@@ -45,6 +45,11 @@ pub(crate) fn run(args: &PowersetArgs, ctx: &Ctx) -> Result<()> {
 /// separately with that invariant applied. Workspace-wide `--at-least-one-of`
 /// would drop combinations from crates without those features and reduce
 /// coverage.
+///
+/// Each command takes `--locked` only while the dev-dependencies stay in the
+/// manifests. Without them, cargo-hack removes the dev-dependencies from each
+/// workspace manifest, so Cargo must prune `Cargo.lock`. cargo-hack restores
+/// the lock file when the run ends.
 fn plan(
     ctx: &Ctx,
     no_dev_deps: bool,
@@ -62,9 +67,6 @@ fn plan(
             "--depth".to_owned(),
             kithara_devtools_context::consts::DEPTH.to_owned(),
         ];
-        // `--no-dev-deps` removes the dev-dependencies from each workspace
-        // manifest, so Cargo must prune `Cargo.lock`. `--locked` refuses that
-        // change. cargo-hack restores the lock file when it ends.
         if no_dev_deps {
             args.push("--no-dev-deps".to_owned());
         } else {
@@ -277,8 +279,6 @@ always = ["codec"]
         });
         for no_dev_deps in [false, true] {
             let mut expected = expected.to_vec();
-            // `--locked` holds `Cargo.lock` only while the manifests stay as
-            // committed. `--no-dev-deps` makes Cargo prune the lock file.
             let flag = if no_dev_deps {
                 "--no-dev-deps"
             } else {
