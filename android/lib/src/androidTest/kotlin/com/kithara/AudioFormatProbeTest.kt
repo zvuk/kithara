@@ -74,6 +74,26 @@ class AudioFormatProbeTest {
         }
     }
 
+    /**
+     * A closed player rejects [KitharaPlayer.items] as soon as [KitharaPlayer.close]
+     * returns, even while its native handle is still alive because an observer
+     * callback holds it.
+     */
+    @Test
+    fun aClosedPlayerRejectsItemsWhileItsNativeHandleIsStillAlive() {
+        val closedPlayers = mutableListOf<KitharaPlayer>()
+        try {
+            repeat(32) {
+                val player = KitharaPlayer()
+                closedPlayers += player
+                player.close()
+                assertThrows(IllegalStateException::class.java) { player.items }
+            }
+        } finally {
+            closedPlayers.forEach(KitharaPlayer::close)
+        }
+    }
+
     @Test
     fun closedPlayersDoNotConsumeHostSlots() {
         val closedPlayers = mutableListOf<KitharaPlayer>()
