@@ -30,11 +30,9 @@ pub enum GlueCompressorError {
 }
 
 /// Stereo bus compressor with a linked detector, a 30 ms attack, fixed 250 ms
-/// release and a 6 dB reduction cap. Automatic make-up is the average of the
-/// applied reduction, in which older reduction fades with a time constant of
-/// 1 s. After a reset it covers only the time since the first sound. Amount
-/// changes glide over 30 ms; exact bypass resumes once Amount is zero and both
-/// reduction and make-up are below 0.01 dB.
+/// release and a 6 dB reduction cap. Automatic make-up averages applied reduction
+/// over one second. Amount changes glide over 30 ms; exact bypass resumes once
+/// Amount is zero and both reduction and make-up are below 0.01 dB.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct GlueCompressor {
