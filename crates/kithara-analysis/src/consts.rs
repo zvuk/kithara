@@ -49,8 +49,8 @@ pub(crate) const NANOS_PER_SECOND_U128: u128 = 1_000_000_000;
 /// One frame of the 50 fps beat detector.
 pub(crate) const DETECTOR_FRAME_SECONDS: f64 = 0.02;
 
-/// How far a correction can sit from a whole number of detector frames and
-/// still count as one.
+/// How far a gap can sit from a whole number of detector frames and still
+/// count as on the grid.
 pub(crate) const DETECTOR_FRAME_TOLERANCE_SECONDS: f64 = 0.0002;
 
 /// How far a beat may sit from a steady tempo and still be read as that tempo:

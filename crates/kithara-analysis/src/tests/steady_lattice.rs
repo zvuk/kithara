@@ -714,16 +714,77 @@ fn short_tempo_island_keeps_the_161_marker_source_variable() {
     assert_variable_source_law(&analysis);
 }
 
-/// Observations sway by 6 ms, forward on even beats and back on odd beats, so
-/// each interval leaves its period by 12 ms. The period steps by 24 frames
-/// after beat 32. That sway is not made of detector frames, so the windows
-/// still disagree by 16 ms and the step keeps its own geometry.
+/// The observations sway forward on even beats and back on odd beats, by 6 ms
+/// at 288 frames or by 5 ms at 240 frames. Each interval then leaves its period
+/// by twice that. The period steps by 24 frames after beat 32. The sway keeps
+/// the gaps off the detector frame grid, so the windows still disagree by 16 ms
+/// and the step keeps its own geometry.
 #[kithara::test]
 fn a_tempo_step_under_swaying_observations_stays_variable() {
-    let analysis = window_shift(65, 32..64, 288, None);
-    assert_eq!(
-        analysis.grid_support().classification(),
-        crate::GridSupportClass::NonSteady
+    for sway in [288_u64, 240] {
+        let analysis = window_shift(65, 32..64, sway, None);
+        assert_eq!(
+            analysis.grid_support().classification(),
+            crate::GridSupportClass::NonSteady,
+            "sway {sway} keeps the tempo step non-steady"
+        );
+        assert_variable_source_law(&analysis);
+    }
+}
+
+/// A steady track on the detector frame grid carries one frame correction about
+/// every forty beats. One such correction inside a 32-beat window moves its
+/// period. The run keeps one lattice and the source keeps one constant law.
+#[kithara::test]
+fn a_steady_detector_frame_track_stays_on_one_lattice() {
+    let marks: Vec<(u64, Option<f32>)> = (0..97_u32)
+        .map(|ordinal| {
+            let at = 2.0011 + f64::from(ordinal) * 0.5005;
+            let quantized = (at * DETECTOR_FPS).round() / DETECTOR_FPS;
+            let frame = (quantized * f64::from(RATE))
+                .round()
+                .to_u64()
+                .expect("invariant: quantized marker is a source frame");
+            (frame, Some(1.0))
+        })
+        .collect();
+    let gaps: Vec<u64> = marks.windows(2).map(|pair| pair[1].0 - pair[0].0).collect();
+    let first_gap = *gaps.first().expect("invariant: the fixture has frame gaps");
+    for gap_frames in &gaps {
+        let gap_seconds =
+            gap_frames.to_f64().expect("invariant: frame gap fits f64") / f64::from(RATE);
+        let detector_frames = gap_seconds / 0.02;
+        assert!(
+            (detector_frames - detector_frames.round()).abs() <= 1e-6,
+            "gap of {gap_seconds} s is not a whole number of detector frames"
+        );
+    }
+    assert!(
+        gaps.iter().any(|gap| *gap != first_gap),
+        "the track carries a sparse detector frame correction"
     );
-    assert_variable_source_law(&analysis);
+    let bpm = 60.0 / 0.5005;
+    let extent = marks.last().expect("invariant: the fixture has marks").0 + u64::from(RATE);
+    let analysis = publication("steady-lattice-v1", bpm, marks, extent);
+    assert_preconditions(&analysis);
+    let model = published_grid(&analysis);
+    for tempo in local_bpms(&model.as_raw().beats) {
+        assert!(
+            (tempo - 60.0 / 0.5005).abs() <= LOCAL_BPM_LIMIT,
+            "local rate {tempo} left the steady detector-frame track"
+        );
+    }
+    let first = *model
+        .as_raw()
+        .beats
+        .iter()
+        .find(|beat| beat.ordinal == 0)
+        .expect("invariant: published beat 0");
+    let last = *model
+        .as_raw()
+        .beats
+        .iter()
+        .find(|beat| beat.ordinal == 96)
+        .expect("invariant: published beat 96");
+    constant_law(model, first, last);
 }

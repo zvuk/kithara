@@ -405,30 +405,19 @@ fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
     correction.filter(|(_, delta)| delta.abs() > STEADY_WINDOW_DRIFT_SECONDS)
 }
 
-/// Two or more corrections of whole detector frames state the detector's frame
-/// grid. A steady tempo between two frames repeats them at moving places, so
-/// the window measures no tempo. Any other large correction stays tempo
-/// evidence, as a real step under observation jitter shows.
-fn repeated_corrections(times: &[f64]) -> bool {
-    let Some(period) = reference_period(times) else {
-        return false;
-    };
-    times
-        .windows(2)
-        .filter(|pair| frame_correction((pair[1] - pair[0] - period).abs()))
-        .count()
-        > 1
-}
-
-/// A correction beyond the drift limit that is a whole number of detector
-/// frames, within `DETECTOR_FRAME_TOLERANCE_SECONDS` of one.
-fn frame_correction(delta: f64) -> bool {
-    if delta <= STEADY_WINDOW_DRIFT_SECONDS {
-        return false;
-    }
-    let frames = (delta / consts::DETECTOR_FRAME_SECONDS).round();
-    (delta - frames * consts::DETECTOR_FRAME_SECONDS).abs()
-        <= consts::DETECTOR_FRAME_TOLERANCE_SECONDS
+/// A detector reports beats on its frame grid. One frame inside a 32-beat
+/// window moves its period by 20 ms over those beats. That is twice the drift
+/// limit, so a run of whole-frame gaps carries no window tempo evidence. Its
+/// geometry follows the departure rule. A run with a gap off the grid keeps
+/// its measured periods, so a tempo step under observation jitter still
+/// splits.
+fn frame_quantized(run: &[(usize, f64)]) -> bool {
+    run.windows(2).all(|pair| {
+        let gap = pair[1].1 - pair[0].1;
+        let frames = (gap / consts::DETECTOR_FRAME_SECONDS).round();
+        (gap - frames * consts::DETECTOR_FRAME_SECONDS).abs()
+            <= consts::DETECTOR_FRAME_TOLERANCE_SECONDS
+    })
 }
 
 /// Windows of a supported run. A marker that names the same lattice beat as
@@ -462,10 +451,14 @@ fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize
 }
 
 /// Appends the period of each window of a supported run. A window wider than
-/// `DRIFT_WINDOW_BEATS` measures nothing. A window with repeated detector
-/// frame corrections measures no tempo.
+/// `DRIFT_WINDOW_BEATS` measures nothing. A run on the detector's frame grid
+/// measures no tempo.
 fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut Vec<(usize, f64)>) {
-    if run.len() <= window || step == 0 || window > consts::DRIFT_WINDOW_BEATS {
+    if run.len() <= window
+        || step == 0
+        || window > consts::DRIFT_WINDOW_BEATS
+        || frame_quantized(run)
+    {
         return;
     }
     let last = run.len() - 1 - window;
@@ -477,10 +470,7 @@ fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut 
         for (slot, (_, at)) in times.iter_mut().zip(&run[start..=start + window]) {
             *slot = *at;
         }
-        let times = &times[..=window];
-        if let Some(period) = window_ols_period(times, window)
-            && !repeated_corrections(times)
-        {
+        if let Some(period) = window_ols_period(&times[..=window], window) {
             out.push((run[start].0, period));
         }
     }
@@ -848,5 +838,28 @@ mod tests {
                 "ordinal {ordinal}"
             );
         }
+    }
+
+    /// Whole-frame gaps state the detector's frame grid, a refined gap
+    /// included. One gap off the grid leaves the run measured.
+    #[kithara::test]
+    fn a_run_of_whole_detector_frame_gaps_is_the_frame_grid() {
+        const QUANTIZED: [f64; 4] = [0.46, 0.48, 0.46, 0.48];
+        const REFINED: [f64; 3] = [0.46, 0.4799, 0.46];
+        const OFF_GRID: [f64; 4] = [0.49, 0.51, 0.49, 0.51];
+        const OFF_GRID_STEP: [f64; 3] = [0.5, 0.5, 0.5005];
+        let run = |gaps: &[f64]| {
+            let mut at = 0.0;
+            let mut run = Vec::with_capacity(gaps.len() + 1);
+            for (index, gap) in std::iter::once(&0.0).chain(gaps).enumerate() {
+                at += gap;
+                run.push((index, at));
+            }
+            run
+        };
+        assert!(frame_quantized(&run(&QUANTIZED)));
+        assert!(frame_quantized(&run(&REFINED)));
+        assert!(!frame_quantized(&run(&OFF_GRID)));
+        assert!(!frame_quantized(&run(&OFF_GRID_STEP)));
     }
 }
