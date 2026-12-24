@@ -346,13 +346,17 @@ fn apply_period_witness(
     ) {
         return None;
     }
+    let Some(stretch) = placement.stretches.first_mut() else {
+        return None;
+    };
+    let mut line = stretch.line;
+    line.set_period(new_period);
+    stretch.line = line.through(pin_ord, pin_at)?;
+    let line = stretch.line;
     for (_, beat) in &mut placement.measured[range] {
-        if let Some(new_at) = retimed_at(beat.ordinal, pin_ord, pin_at, new_period) {
+        if let Some(new_at) = line.at(beat.ordinal) {
             beat.at = new_at;
         }
-    }
-    if let Some(stretch) = placement.stretches.first_mut() {
-        stretch.line.set_period(new_period);
     }
     placement.bpm = consts::SECONDS_PER_MINUTE / new_period;
     Some(witness)

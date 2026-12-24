@@ -149,6 +149,55 @@ fn wrapped_phase(error: PhaseError) -> f64 {
     }
 }
 
+/// The measured beats at ordinal 0 and at the last measured ordinal.
+fn measured_span(model: &BeatGridModel) -> (GridBeat, GridBeat) {
+    let beat = |ordinal: i64| {
+        *model
+            .as_raw()
+            .beats
+            .iter()
+            .find(|beat| beat.ordinal == ordinal)
+            .expect("invariant: a measured beat is published")
+    };
+    (beat(0), beat(i64::from(BEAT_COUNT - 1)))
+}
+
+/// Asserts one constant source advance law from `first` to `last`, and returns
+/// its speed.
+fn constant_law(model: &BeatGridModel, first: GridBeat, last: GridBeat) -> f64 {
+    let source = source_grid(model);
+    let host = host();
+    let cue = media_duration(first.at);
+    let cue_bpm = source
+        .bpm_at_frame(first.at * f64::from(RATE))
+        .expect("source tempo at the cue");
+    let span_beats = (last.ordinal - first.ordinal)
+        .to_f64()
+        .expect("invariant: ordinal span fits f64");
+    let output_seconds = span_beats / (HOST_BPM / 60.0);
+    let horizon = (output_seconds * f64::from(RATE))
+        .round()
+        .to_u64()
+        .expect("invariant: full-span horizon is a frame count");
+    let (curve, _) = speed_curve(&host, &source, cue, SessionFrame::new(0), None, horizon)
+        .expect("full-span speed curve");
+    let speed = match curve {
+        SpeedCurve::Constant(speed) => f64::from(speed),
+        SpeedCurve::Approach(law) => {
+            assert_eq!(law.time_constant(), 0.0, "one constant analytic law");
+            assert_eq!(law.initial(), law.target());
+            law.target()
+        }
+        other => panic!("steady lattice must use one constant source advance, got {other:?}"),
+    };
+    let expected = (HOST_BPM / 60.0) * (60.0 / cue_bpm);
+    assert!(
+        (speed - expected).abs() < 1e-12,
+        "constant speed {speed} missed host/source ratio {expected}"
+    );
+    speed
+}
+
 fn assert_preconditions(analysis: &TrackAnalysis) {
     assert_eq!(analysis.token().as_str(), "steady-lattice-v1");
     assert_eq!(analysis.revision(), 11);
@@ -319,15 +368,8 @@ fn steady_lattice_uses_a_constant_source_law_over_the_full_span() {
     );
     assert_preconditions(&analysis);
     let model = published_grid(&analysis);
+    let (first, last) = measured_span(model);
     let beats = &model.as_raw().beats;
-    let first = *beats
-        .iter()
-        .find(|beat| beat.ordinal == 0)
-        .expect("first measured beat");
-    let last = *beats
-        .iter()
-        .find(|beat| beat.ordinal == i64::from(BEAT_COUNT - 1))
-        .expect("last measured beat");
     let source = source_grid(model);
     let host = host();
     let cue = media_duration(first.at);
@@ -363,22 +405,7 @@ fn steady_lattice_uses_a_constant_source_law_over_the_full_span() {
         .round()
         .to_u64()
         .expect("invariant: full-span horizon is a frame count");
-    let (curve, _) = speed_curve(&host, &source, cue, SessionFrame::new(0), None, horizon)
-        .expect("full-span speed curve");
-    let speed = match curve {
-        SpeedCurve::Constant(speed) => f64::from(speed),
-        SpeedCurve::Approach(law) => {
-            assert_eq!(law.time_constant(), 0.0, "one constant analytic law");
-            assert_eq!(law.initial(), law.target());
-            law.target()
-        }
-        other => panic!("steady lattice must use one constant source advance, got {other:?}"),
-    };
-    let expected = (HOST_BPM / 60.0) * (60.0 / cue_bpm);
-    assert!(
-        (speed - expected).abs() < 1e-12,
-        "constant speed {speed} missed host/source ratio {expected}"
-    );
+    let speed = constant_law(model, first, last);
 
     let end_session = SessionFrame::new(i64::try_from(horizon - 1).expect("horizon fits i64"));
     let consumed = speed * (output_seconds - 1.0 / f64::from(RATE));
@@ -561,7 +588,29 @@ fn a_repeated_marker_keeps_one_constant_source_law() {
             tempos.iter().all(|bpm| (*bpm - opening).abs() < 1e-6),
             "repeated after beat {after}: the source law must stay constant: {tempos:?}"
         );
+        let (first, last) = measured_span(model);
+        constant_law(model, first, last);
     }
+}
+
+/// Exact observations at a period of 24,001 frames keep every published beat
+/// within half a nanosecond of one lattice, intro and outro included.
+/// The source keeps one constant law from the first intro beat to the last
+/// outro beat.
+#[kithara::test]
+fn extrapolated_edges_keep_the_constant_law_of_exact_observations() {
+    const PERIOD: u64 = 24_001;
+    let marks: Vec<(u64, Option<f32>)> = (0..33_u32)
+        .map(|ordinal| (100_001 + u64::from(ordinal) * PERIOD, Some(1.0)))
+        .collect();
+    let analysis = publication("steady-lattice-v1", 120.0, marks, 100_001 + 48 * PERIOD);
+    let model = published_grid(&analysis);
+    let beats = &model.as_raw().beats;
+    let first = beats[0];
+    let last = *beats.last().expect("last published beat");
+    assert!(first.ordinal < 0, "the fixture states an intro");
+    assert!(last.ordinal > 32, "the fixture states an outro");
+    constant_law(model, first, last);
 }
 
 /// Builds the immutable 48 kHz fixture: first onset at 2 s, 24,000-frame

@@ -17,6 +17,7 @@ pub(super) struct TempoLine {
 }
 
 pub(in crate::artifact) struct PlacedStretch {
+    /// The lattice of the published beats, read in their published ordinals.
     pub(super) line: TempoLine,
     pub(in crate::artifact) range: Range<usize>,
 }
@@ -147,13 +148,26 @@ impl TempoLine {
         (at * consts::NANOS_PER_SECOND).round() / consts::NANOS_PER_SECOND
     }
 
+    /// The lattice time of a whole beat, rounded to nanoseconds.
+    pub(super) fn at(self, ordinal: i64) -> Option<f64> {
+        Some(Self::round_nanos(
+            self.intercept + ordinal.to_f64()? * self.period,
+        ))
+    }
+
+    /// The same period through the published beat `ordinal` at `at`.
+    pub(super) fn through(self, ordinal: i64, at: f64) -> Option<Self> {
+        let intercept = at - ordinal.to_f64()? * self.period;
+        intercept.is_finite().then_some(Self { intercept, ..self })
+    }
+
     fn snap(self, mut beat: GridBeat) -> Option<GridBeat> {
         let coordinate = self.coordinate(beat.at);
         if (coordinate - coordinate.round()).abs() > ORDINAL_TOLERANCE_BEATS {
             return None;
         }
         beat.ordinal = coordinate.round().to_i64()?;
-        beat.at = Self::round_nanos(self.intercept + coordinate.round() * self.period);
+        beat.at = self.at(beat.ordinal)?;
         (beat.at >= 0.0).then_some(beat)
     }
 
@@ -633,6 +647,7 @@ fn append(
         kept.push((frame, beat));
     }
     let end = kept.len();
+    let line = line.through(shift, line.intercept)?;
     (end > start).then_some(PlacedStretch {
         line,
         range: start..end,
@@ -739,5 +754,83 @@ mod tests {
         assert_eq!(placement.measured.len(), markers.len());
         let last = placement.stretches.last().expect("closing stretch");
         assert!((last.line.period - 2.0 / 3.0).abs() < 1e-6);
+    }
+
+    /// Later stretches start at published ordinals above zero. Each line reads
+    /// every published beat of its stretch and the next beat.
+    #[kithara::test]
+    fn a_placed_stretch_line_is_the_lattice_of_its_published_beats() {
+        let markers: Vec<_> = (0..96_u32)
+            .map(|beat| {
+                let frame = u64::from(beat) * 24_000 + u64::from(beat.saturating_sub(47)) * 48;
+                (
+                    frame,
+                    GridBeat {
+                        at: frame.to_f64().expect("frame fits f64") / 48_000.0,
+                        ordinal: 0,
+                    },
+                )
+            })
+            .collect();
+        let placement = place(&markers, 120.0, None, None).expect("placement");
+        let starts: Vec<_> = placement
+            .stretches
+            .iter()
+            .map(|stretch| placement.measured[stretch.range.start].1.ordinal)
+            .collect();
+        assert!(
+            starts.len() > 1,
+            "the tempo step splits the fixture: {starts:?}"
+        );
+        assert!(
+            starts.last().is_some_and(|&start| start > 0),
+            "a later stretch starts above zero: {starts:?}"
+        );
+        for (index, stretch) in placement.stretches.iter().enumerate() {
+            for (_, beat) in &placement.measured[stretch.range.clone()] {
+                let at = stretch.line.at(beat.ordinal).expect("lattice time");
+                assert!(
+                    (at - beat.at).abs() <= 1e-9,
+                    "stretch {index} reads beat {} at {at}, published {}",
+                    beat.ordinal,
+                    beat.at
+                );
+            }
+            let last = placement.measured[stretch.range.end - 1].1;
+            let next = stretch
+                .line
+                .at(last.ordinal + 1)
+                .expect("next lattice time");
+            assert!(
+                (next - last.at - stretch.line.period()).abs() <= 1e-9,
+                "stretch {index} continues past its last beat"
+            );
+        }
+    }
+
+    /// The period witness moves a stretch to a new period through one beat.
+    /// The anchored line reads that beat and every other ordinal of the new
+    /// lattice.
+    #[kithara::test]
+    fn a_line_through_a_published_beat_reads_the_retimed_lattice() {
+        let (pin_ord, period) = (16_i64, 0.500_02);
+        let pin_at = TempoLine::round_nanos(10.000_020_833);
+        let mut line = TempoLine {
+            intercept: 2.083_354_166_666_666,
+            period: 0.5,
+        };
+        line.set_period(period);
+        let line = line.through(pin_ord, pin_at).expect("the anchored line");
+        assert_eq!(line.at(pin_ord), Some(pin_at));
+        for ordinal in [pin_ord - 32, pin_ord + 1, pin_ord + 40] {
+            let delta = (ordinal - pin_ord)
+                .to_f64()
+                .expect("ordinal delta fits f64");
+            let expected = TempoLine::round_nanos(pin_at + delta * period);
+            assert!(
+                (line.at(ordinal).expect("lattice time") - expected).abs() <= 1e-9,
+                "ordinal {ordinal}"
+            );
+        }
     }
 }
