@@ -25,21 +25,15 @@ pub(crate) struct ReadSeekAdapter<R> {
     /// (prevents `IsoMp4Reader` from seeking to end looking for moov atom).
     seek_enabled: Arc<AtomicBool>,
     inner: R,
-    /// Physical byte exposed as logical zero to the demuxer.
     origin: u64,
-    /// MSS refills fit this bound; larger reads are direct packet demand.
     refill_limit: usize,
     range: Option<Range<u64>>,
-    /// The source error follows the consumed prefix already returned by this adapter.
     read_error: Option<Error>,
     #[field(with, option_set_some, vis = "pub(crate)")]
     control: Option<ReaderControl>,
 }
 
 impl<R: Seek> ReadSeekAdapter<R> {
-    /// Build the adapter. Pass `Some(shared_handle)` to share byte length
-    /// through an external cell instead of a new one. `seek_enabled` sets the
-    /// initial seek mode (toggled later through `seek_enabled_handle`).
     pub(crate) fn new(
         mut inner: R,
         shared_handle: Option<Arc<AtomicU64>>,
@@ -73,9 +67,6 @@ impl<R: Seek> ReadSeekAdapter<R> {
         Arc::clone(&self.byte_pos)
     }
 
-    /// Length of `reader` found by seeking to its end, with the cursor put
-    /// back. `None` leaves the length unknown with the cursor where it was; a
-    /// cursor that cannot be put back is the error.
     fn probe_byte_len(reader: &mut R) -> io::Result<Option<u64>> {
         let Ok(current) = reader.stream_position() else {
             return Ok(None);
@@ -88,9 +79,6 @@ impl<R: Seek> ReadSeekAdapter<R> {
         Ok(Some(end))
     }
 
-    /// Put `reader` back to `entry` after a failed seek. `Seek` can move the
-    /// cursor on failure. Seek back if it moved; return any failure. Leave an
-    /// unmoved cursor alone so sources refusing end seek stay openable.
     fn restore_entry(reader: &mut R, entry: u64) -> io::Result<()> {
         if reader
             .stream_position()
@@ -706,14 +694,10 @@ mod tests {
         assert_eq!(adapter.byte_len(), Some(2_000));
     }
 
-    /// How a source answers a seek measured from its end.
     #[derive(Clone, Copy)]
     enum EndSeek {
-        /// Fail before the cursor moves.
         Refused,
-        /// Move the cursor, then fail; a later seek can put it back.
         Moved,
-        /// Move the cursor, then fail; no later seek succeeds.
         Stranded,
     }
 

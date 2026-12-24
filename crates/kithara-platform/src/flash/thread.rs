@@ -60,7 +60,6 @@ impl<T> JoinHandle<T> {
     /// Wait for the thread to finish and take its result.
     ///
     /// # Errors
-    ///
     /// Returns the panic payload if the thread panicked.
     pub fn join(self) -> std::thread::Result<T> {
         let mut done = self.exit.done.lock();
@@ -79,7 +78,6 @@ impl<T> JoinHandle<T> {
     }
 }
 
-/// Wrap `f` to publish its exit to the [`Exit`] its [`JoinHandle`] waits on.
 fn signalling<F, T>(f: F) -> (impl FnOnce() -> T + Send + 'static, Arc<Exit>)
 where
     F: FnOnce() -> T + Send + 'static,
@@ -310,7 +308,6 @@ where
 /// The counter is decremented automatically when `f` returns.
 ///
 /// # Panics
-///
 /// Panics if the OS refuses to create the thread.
 #[track_caller]
 pub fn spawn_named<F, T, N: Into<String>>(name: N, f: F) -> JoinHandle<T>

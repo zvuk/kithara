@@ -15,7 +15,6 @@ macro_rules! cascade_forms {
 
 macro_rules! define_cascade_runner {
     ($vis:vis $(, $field:ident: $platform:ty)?) => {
-        /// Independent native cascade states and the public Biquad entry lifecycle.
         $vis struct CascadeRunner {
             $($field: $platform,)?
             simd: Cascade,
@@ -23,8 +22,6 @@ macro_rules! define_cascade_runner {
         }
 
         impl CascadeRunner {
-            /// Initializes every form with the same shape and coefficients.
-            ///
             /// # Errors
             /// Returns [`FilterError`] on refused shape, setup or coefficients.
             $vis fn new(
@@ -44,7 +41,6 @@ macro_rules! define_cascade_runner {
                 Ok(Self { $($field,)? simd, entry })
             }
 
-            /// Clears all held histories.
             $vis fn reset(&mut self) {
                 $(self.$field.reset();)?
                 self.simd.reset();
@@ -89,7 +85,6 @@ mod fft {
 
     macro_rules! define_fft_runner {
         ($vis:vis) => {
-            /// Prepared stateful DFT runner sharing one signature across available target forms and `entry`.
             $vis struct FftRunner {
                 dft: TargetDft,
                 work: TargetWork,
@@ -100,8 +95,6 @@ mod fft {
             }
 
             impl FftRunner {
-                /// Initializes target-available DFT forms and the public `Fft` entry from `pools`.
-                ///
                 /// # Errors
                 /// [`SpectrumError`] if backend DFT setup fails or `PoolRegion` cannot supply scratch planes.
                 $vis fn new<S: HasPool<f32>>(
@@ -145,7 +138,6 @@ mod fft {
                     Ok([re, im])
                 }
 
-                /// Runs public `Fft::forward` and borrows its spectrum without copying it.
                 pub(crate) fn run_entry(&mut self, frame: &[f32]) -> Result<[&[f32]; 2], SpectrumError> {
                     self.entry_fft.forward(frame, &mut self.entry_spectrum)?;
                     Ok([self.entry_spectrum.re(), self.entry_spectrum.im()])

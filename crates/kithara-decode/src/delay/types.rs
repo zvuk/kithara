@@ -157,7 +157,6 @@ impl EncoderDelays {
     /// Apply a settled delay or settle a prepared profile.
     ///
     /// Reports whether the record or the decoder's gapless presentation changed.
-    ///
     /// # Errors
     /// Returns presentation errors without replacing a pending decode failure.
     pub fn settle_prepared(&self, decoder: &mut dyn Decoder, variant: usize) -> DecodeResult<bool> {

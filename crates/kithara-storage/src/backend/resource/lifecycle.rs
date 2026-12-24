@@ -9,7 +9,6 @@ use crate::{
 };
 
 impl<D: DriverIo> ResourceCore<D> {
-    /// Release the writer without the anti-hang failure stamp. Idempotent.
     pub(super) fn abandon_inner(&self) {
         self.inner.stamp_on_drop.store(false, Ordering::Release);
         if let Some(observer) = self.inner.observer.as_ref() {
@@ -52,8 +51,6 @@ impl<D: DriverIo> ResourceCore<D> {
         self.inner.gate.notify_all();
     }
 
-    /// The committed snapshot stays published across `reactivate`.
-    /// Checks the lock-free lifecycle flag before trusting the snapshot length as final.
     pub(super) fn len_inner(&self) -> Option<u64> {
         if self.inner.committed.load(Ordering::Acquire)
             && let Some(committed_len) = self.inner.driver.committed_len()
@@ -124,8 +121,6 @@ impl<D: DriverIo> ResourceCore<D> {
         self.inner.gate.notify_all();
     }
 
-    /// A new write generation starts armed.
-    /// `abandon` waives the anti-hang stamp only for this refill's writer.
     pub(super) fn reactivate_inner(&self) -> StorageResult<()> {
         if self.inner.cancel.is_cancelled() {
             return Err(crate::StorageError::Cancelled);
@@ -145,15 +140,11 @@ impl<D: DriverIo> ResourceCore<D> {
         Ok(())
     }
 
-    /// Flush the final prefix without publishing readiness, then close the backing handles before
-    /// the decorator renames and reopens the canonical file.
     pub(super) fn release_backing_inner(&self, final_len: Option<u64>) -> StorageResult<()> {
         self.check_health()?;
         self.inner.driver.release_backing(final_len)
     }
 
-    /// Whether dropping an uncommitted writer marks the core failed.
-    /// `false` when committed, failed, cancelled (routine shutdown), or explicitly abandoned.
     pub(super) fn should_fail_on_drop(&self) -> bool {
         if self.inner.cancel.is_cancelled() || !self.inner.stamp_on_drop.load(Ordering::Acquire) {
             return false;
@@ -162,9 +153,6 @@ impl<D: DriverIo> ResourceCore<D> {
         !state.committed && state.failed.is_none()
     }
 
-    /// Hold a reopened driver's readable snapshot in an active lifecycle until
-    /// its original observer has recorded the commit. Unlike reactivation,
-    /// this leaves the backing store and available bytes untouched.
     pub(super) fn stage_commit_inner(&self) {
         self.inner.committed.store(false, Ordering::Release);
         let mut state = self.inner.gate.lock();

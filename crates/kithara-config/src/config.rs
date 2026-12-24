@@ -36,9 +36,7 @@ pub trait Config {
 /// struct Owner { inner: Settings }
 /// ```
 pub trait ConfigOwner {
-    /// The retained configuration type.
     type Config: Config;
 
-    /// The configuration used by this owner.
     fn config(&self) -> &Self::Config;
 }

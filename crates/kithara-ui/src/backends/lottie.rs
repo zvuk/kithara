@@ -57,9 +57,7 @@ fn seam(rasteriser: &mut Rasteriser, artwork: &Composition, frame: f64, scale: f
 /// evidence without local rasterisation.
 struct Apart {
     first: Option<(usize, [u8; 4], [u8; 4])>,
-    /// The largest single-channel difference anywhere.
     worst: u8,
-    /// How many of them are inside flat paint rather than on an edge.
     flat: usize,
     pixels: usize,
 }
@@ -83,7 +81,6 @@ impl Display for Apart {
 }
 
 impl Apart {
-    /// The artwork's own canvas, so nothing is scaled on the way to a pixel.
     const CANVAS: usize = 200;
 
     fn at(frame: f64) -> Self {
@@ -162,9 +159,6 @@ fn admitted_external_animation_preserves_the_reference_at_authored_checkpoints()
     }
 }
 
-/// In flat fills, nothing is part-covered, so both paths write identical bytes
-/// with no edge rounding. Mispaired contours, misplaced layer alpha, or
-/// reversed ramps fail here with zero slack.
 #[kithara::test]
 fn the_flat_paint_of_the_artwork_is_the_same_colour_in_both() {
     let apart = Apart::at(0.0);
@@ -183,8 +177,6 @@ fn no_pixel_of_the_artwork_is_off_by_more_than_the_target_can_hold() {
     assert!(apart.worst <= 1, "{apart}");
 }
 
-/// Halfway through, where a turned layer's own matrix is what the two have to
-/// agree about rather than the shapes alone.
 #[kithara::test]
 fn the_flat_paint_stays_the_same_colour_partway_through() {
     let apart = Apart::at(30.0);

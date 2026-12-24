@@ -26,8 +26,6 @@ const fn default_framed() -> bool {
     true
 }
 
-/// A row that says nothing centres its children across itself: a label and a
-/// chip of different heights in one row line up on their middles.
 const fn centred() -> TextAlign {
     TextAlign::Center
 }

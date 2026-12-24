@@ -41,9 +41,6 @@ const PROD_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/
 /// KITHARA_DRM_PROD_SP_ZV_TOKEN=... \
 ///     just test run --lane=network -E 'test(zvuk_prod_drm)'
 /// ```
-///
-/// Lives in `suite_network` because the upstream is VPN-gated and the creds
-/// rot.
 // Playback progression is observed against the external service in real time.
 #[kithara::test(tokio, flash(false), timeout(Network))]
 #[case::symphonia(DecoderBackend::Symphonia)]

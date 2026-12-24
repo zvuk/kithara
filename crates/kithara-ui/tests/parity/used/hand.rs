@@ -14,21 +14,14 @@ use masonry::core::CursorIcon;
 
 use crate::{immediate::Immediate, shared::Endpoints};
 
-/// The window both hosts are given, and the hand the surface owes.
 mod consts {
     use super::CursorShape;
 
-    /// A window with room below the surface, so a drag can walk off it without
-    /// walking off the window.
     pub(super) const CASE: (u32, u32) = (200, 120);
-    /// The hand a stepping surface asks for, on either host.
     pub(super) const HAND: CursorShape = CursorShape::ResizeV;
-    /// Well below the surface, which ends 40 down.
     pub(super) const OFF: f32 = 90.0;
 }
 
-/// A document whose top band is a row that names what it writes, with plain
-/// room under it.
 fn documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -50,7 +43,6 @@ fn documents() -> MemResolver {
     resolver
 }
 
-/// An application that reads nothing and keeps what it is told.
 #[derive(Default)]
 struct Tempo;
 
@@ -76,7 +68,6 @@ impl App for Tempo {
     fn update(&mut self, _event: UiEvent) {}
 }
 
-/// A retained host with the document mounted in it.
 fn mounted<'a>(endpoints: &'a Endpoints, resolver: &'a MemResolver) -> Ui<'a, Tempo> {
     Ui::new(
         Tempo,
@@ -91,7 +82,6 @@ fn mounted<'a>(endpoints: &'a Endpoints, resolver: &'a MemResolver) -> Ui<'a, Te
     .unwrap_or_else(|error| panic!("the tempo fixture must mount: {error}"))
 }
 
-/// The same document, compiled for a host that is handed one.
 fn compiled() -> CompiledUi {
     compile(
         "tempo.klayout.ron",
@@ -105,11 +95,6 @@ fn compiled() -> CompiledUi {
     .unwrap_or_else(|error| panic!("the tempo fixture must compile: {error}"))
 }
 
-/// A point on the surface, and one well below it.
-///
-/// Only the retained host can report surface location, and only leaves carry
-/// paths. A reading inside the row stands for the row. The rect corpus checks
-/// cross-host agreement.
 fn over_and_off() -> (Pt, Pt) {
     let (endpoints, resolver) = (Endpoints::default(), documents());
     let ui = mounted(&endpoints, &resolver);
@@ -129,8 +114,6 @@ fn over_and_off() -> (Pt, Pt) {
     )
 }
 
-/// The last hand the retained host asked its window for, after the pointer has
-/// walked the given path with the button held or not.
 fn retained_hand(steps: &[(PointerPhase, Pt)]) -> Option<CursorIcon> {
     let (endpoints, resolver) = (Endpoints::default(), documents());
     let mut ui = mounted(&endpoints, &resolver);
@@ -146,7 +129,6 @@ fn retained_hand(steps: &[(PointerPhase, Pt)]) -> Option<CursorIcon> {
     ui.take_cursor()
 }
 
-/// The hand the immediate host asks for after the same walk.
 fn immediate_hand(drag: bool) -> mouse::Interaction {
     let ui = compiled();
     let (at, off) = over_and_off();
@@ -161,7 +143,6 @@ fn immediate_hand(drag: bool) -> mouse::Interaction {
     host.hand()
 }
 
-/// The retained host reads a stepping surface as a thing that steps.
 #[kithara::test]
 fn the_retained_host_asks_for_the_stepping_hand_over_the_surface() {
     let (at, _) = over_and_off();
@@ -175,7 +156,6 @@ fn the_retained_host_asks_for_the_stepping_hand_over_the_surface() {
     );
 }
 
-/// And so does the immediate host, which is where the shape comes from.
 #[kithara::test]
 fn the_immediate_host_asks_for_the_stepping_hand_over_the_surface() {
     let ui = compiled();
@@ -191,8 +171,6 @@ fn the_immediate_host_asks_for_the_stepping_hand_over_the_surface() {
     );
 }
 
-/// A drag holds the hand after the pointer has left the surface, because the
-/// surface holds the pointer for as long as the drag lasts.
 #[kithara::test]
 fn the_retained_host_keeps_the_stepping_hand_when_a_drag_leaves_the_surface() {
     let (at, off) = over_and_off();
@@ -210,7 +188,6 @@ fn the_retained_host_keeps_the_stepping_hand_when_a_drag_leaves_the_surface() {
     );
 }
 
-/// The other host holds it for exactly as long.
 #[kithara::test]
 fn the_immediate_host_keeps_the_stepping_hand_when_a_drag_leaves_the_surface() {
     assert_eq!(
@@ -220,10 +197,6 @@ fn the_immediate_host_keeps_the_stepping_hand_when_a_drag_leaves_the_surface() {
     );
 }
 
-/// Off the surface with nothing held, the retained host drops the hand.
-///
-/// This is what makes the drag above worth pinning: the point it ends on is one
-/// the surface does not answer for.
 #[kithara::test]
 fn the_retained_host_drops_the_hand_off_the_surface() {
     let (at, off) = over_and_off();
@@ -237,7 +210,6 @@ fn the_retained_host_drops_the_hand_off_the_surface() {
     );
 }
 
-/// And so does the immediate host.
 #[kithara::test]
 fn the_immediate_host_drops_the_hand_off_the_surface() {
     assert_eq!(

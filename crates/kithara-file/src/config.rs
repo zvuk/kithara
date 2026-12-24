@@ -10,18 +10,12 @@ use kithara_net::Headers;
 use kithara_platform::{CancelToken, time::Duration};
 use url::Url;
 
-/// Source of a file stream: either a remote URL or a local path.
 #[derive(Clone, Debug, derive_more::From, PartialEq, Eq)]
 pub enum FileSrc {
-    /// Remote file accessed through HTTP(S).
     Remote(Url),
-    /// Local file accessed directly from disk.
     Local(PathBuf),
 }
 
-/// Configuration for file streaming.
-///
-/// Used with `Stream::<File<S>>::new(config)`.
 #[derive(Config, Patch)]
 #[config(owner_access, builder(on(String, into), start_fn = for_src))]
 #[non_exhaustive]
@@ -31,7 +25,6 @@ pub struct FileConfig<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// File source (remote URL or local path).
     #[config(
         skip = "retained source identity has no patch representation",
         builder(start_fn),
@@ -39,13 +32,10 @@ where
         get(ref)
     )]
     pub(crate) src: FileSrc,
-    /// Initial response transferred once from protocol detection.
     #[config(skip = "transferred once to the file peer", patch(skip), get(ref))]
     pub(crate) initial_response: Option<kithara_download::InitialResponseSlot>,
-    /// Pending file session transferred once from protocol detection.
     #[config(skip = "transferred once to the file session", patch(skip), get(ref))]
     pub(crate) reservation: Option<crate::FileReservation<S>>,
-    /// Shared asset store used by local and remote sources.
     #[config(
         skip = "retained asset store handle has no patch representation",
         patch(skip)
@@ -57,16 +47,12 @@ where
     /// spinning a tokio worker.
     #[config(value, builder(default = Duration::from_millis(10)), patch(humantime))]
     pub(crate) tmp_claim_poll_interval: Duration,
-    /// Event bus (optional - if not given, one is created internally).
     #[config(skip = "transferred to the file event bus", builder(name = events), patch(skip))]
     pub(crate) bus: Option<EventBus>,
-    /// Cancellation token for graceful shutdown.
     #[config(skip = "composed into the file cancel scope", patch(skip))]
     pub(crate) cancel: Option<CancelToken>,
-    /// Optional cache discriminator.
     #[config(skip = "transferred to the asset scope", patch(skip))]
     pub discriminator: Option<String>,
-    /// Required for remote sources; ignored for local files.
     #[config(
         skip = "retained downloader handle has no patch representation",
         patch(skip)
@@ -76,17 +62,14 @@ where
     /// Explicit source-extension hint used before the URL-path extension.
     #[config(skip = "consumed by the codec probe")]
     pub(crate) extension: Option<String>,
-    /// Other HTTP headers to include in all requests.
     #[config(
         skip = "retained request headers have no patch representation",
         patch(skip),
         get(ref)
     )]
     pub(crate) headers: Option<Headers>,
-    /// Max bytes the downloader can be ahead of the reader before it pauses.
     #[config(value)]
     pub(crate) look_ahead_bytes: Option<u64>,
-    /// Event bus channel capacity (used when `bus` is not given).
     #[config(value, builder(default = kithara_events::DEFAULT_EVENT_BUS_CAPACITY))]
     pub(crate) event_channel_capacity: usize,
     /// Ring depth for the decode-core to shell reader-event hand-off. A decode
@@ -229,7 +212,6 @@ mod tests {
         assert!(cloned.bus.is_some());
     }
 
-    /// Documents are parsed with `serde_yaml_ng`, a native-only dev-dependency.
     #[cfg(not(target_arch = "wasm32"))]
     mod native {
         use kithara_assets::{AssetStore, StorageBackend};
@@ -254,8 +236,6 @@ mod tests {
         fn a_document_sets_the_reader_capacity_and_leaves_the_poll_interval() {
             let patch: FileConfigPatch = serde_yaml_ng::from_str("reader_event_capacity: 512\n")
                 .expect("the document types");
-            // Seeded off the crate default so a merge that reset every unnamed
-            // field could not pass this by coincidence.
             let mut config = config();
             config.tmp_claim_poll_interval = Duration::from_millis(77);
 
@@ -269,9 +249,6 @@ mod tests {
             );
         }
 
-        /// `reader_event_capacity_bytes` contains a real field name for the
-        /// assertion. Serde's "expected one of" lists real keys, so a plain
-        /// `contains` would pass vacuously.
         #[kithara::test(native)]
         fn an_unknown_field_is_rejected_and_named() {
             let error =
@@ -306,8 +283,6 @@ mod tests {
             assert_eq!(config.extension.as_deref(), Some("wav"));
         }
 
-        /// The per-call wiring is not reachable from a document: naming it is
-        /// refused rather than parsed and dropped.
         #[kithara::test(native)]
         fn the_per_call_wiring_is_not_a_document_key() {
             let error = serde_yaml_ng::from_str::<FileConfigPatch>("discriminator: deck-0\n")

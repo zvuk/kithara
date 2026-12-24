@@ -55,7 +55,6 @@ mod preinit {
 
 #[cfg(rtsan)]
 thread_local! {
-    /// Nesting depth of live [`Permit`] guards on this thread.
     static PERMIT_DEPTH: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 

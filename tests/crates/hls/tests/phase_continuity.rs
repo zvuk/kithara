@@ -46,7 +46,6 @@ enum Codec {
 
 #[derive(Debug, Clone, Copy)]
 enum Fixture {
-    /// One codec across all variants.
     Single(Codec),
     /// AAC on the lower variants + FLAC lossless on the top variant, the same
     /// 440 Hz sine encoded into every variant. Mirrors production masters where
@@ -71,7 +70,6 @@ mod apple {
 
     use super::{Codec, Fixture, phase_server};
 
-    /// Single seek, no variant change (legacy `*_1seek` coverage).
     pub(super) fn one_seek() -> Vec<(AbrMode, f64)> {
         vec![(AbrMode::manual(0), 0.0), (AbrMode::manual(0), 0.5)]
     }
@@ -82,9 +80,6 @@ mod apple {
     }
 }
 
-/// Play the lower variant through the first half, then switch to the top
-/// variant and play to the end. On [`Fixture::AacWithFlacTop`] this is the
-/// production "switch to highest quality" AAC->FLAC change.
 fn switch_to_top_mid() -> Vec<(AbrMode, f64)> {
     vec![
         (AbrMode::manual(0), 0.0),
@@ -92,9 +87,6 @@ fn switch_to_top_mid() -> Vec<(AbrMode, f64)> {
     ]
 }
 
-/// Eight scripted seeks with variant switches at every step (increasing
-/// fractions partition the track, so total read ≈ one pass). Replaces the
-/// legacy `*_10seek` random cycling with a deterministic, switch-heavy script.
 fn multi_switch() -> Vec<(AbrMode, f64)> {
     vec![
         (AbrMode::manual(0), 0.05),
@@ -108,8 +100,6 @@ fn multi_switch() -> Vec<(AbrMode, f64)> {
     ]
 }
 
-/// Eight scripted seeks that keep `mode` constant (Auto stays Auto): replaces
-/// the legacy auto `*_10seek` which seeked without switching variants.
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
 fn seeks_no_switch(mode: AbrMode) -> Vec<(AbrMode, f64)> {
     (1..=8).map(|i| (mode, f64::from(i) * 0.11)).collect()
@@ -540,7 +530,6 @@ async fn phase_continuity_hls(
     run_case(fixture, backend, ephemeral, drm, scenario, server).await;
 }
 
-/// Compare undeclared seek phase with the same encoded ladder's declared control.
 #[kithara::test(native, tokio, timeout(Heavy), platform = not(android))]
 async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
     use kithara::{audio::Audio, platform::sync::Arc, stream::mock::NoopWorkerWake};

@@ -24,7 +24,6 @@ pub(crate) struct PassSize {
 }
 
 impl PassSize {
-    /// Returns `None` when either edge is empty.
     #[must_use]
     pub(crate) const fn new(width: u32, height: u32) -> Option<Self> {
         if width == 0 || height == 0 {
@@ -35,7 +34,6 @@ impl PassSize {
     }
 }
 
-/// How an offscreen target is labelled and which attachments it accepts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct TargetSpec {
     pub(crate) label: &'static str,

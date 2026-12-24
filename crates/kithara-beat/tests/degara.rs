@@ -8,11 +8,7 @@ use kithara_test_utils::{bufpool::pools, kithara};
 use num_traits::cast::ToPrimitive;
 
 const MIN_F: f64 = 0.85;
-
-/// How far a beat's confidence can move and still match its reference.
 const CONFIDENCE_TOLERANCE: f32 = 1e-3;
-
-/// Set to record the spectral references instead of checking them.
 const UPDATE_REFERENCE: &str = "KITHARA_BEAT_UPDATE_REFERENCE";
 
 struct Pass;
@@ -109,10 +105,7 @@ fn shown(value: Option<f64>, digits: usize) -> String {
 }
 
 fn offender(windows: &[Window], golden: &[f32]) -> Option<(f64, f64, f64)> {
-    /// Tempo ratios that put the grid on a metrical level of its own.
     const MULTIPLES: [f64; 6] = [0.5, 2.0 / 3.0, 0.75, 4.0 / 3.0, 1.5, 2.0];
-
-    /// How close to a ratio counts as being on that level.
     const NEAR: f64 = 0.05;
 
     let mut found = None;
@@ -172,9 +165,6 @@ fn parity(pcm: &[f32], name: &str, from_seconds: usize) {
     );
 }
 
-/// Checks every window's raw beats against `name`: positions bit for bit,
-/// confidence within [`CONFIDENCE_TOLERANCE`]. With [`UPDATE_REFERENCE`] set it
-/// records the reference instead.
 fn reference(pcm: &[f32], name: &str, from_seconds: usize) {
     let marks: Vec<Vec<(u32, f32)>> = windows(pcm, from_seconds * Pass::RATE)
         .into_iter()

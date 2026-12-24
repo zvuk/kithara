@@ -29,7 +29,6 @@ use crate::{
 mod consts {
     pub(super) const DRAIN_DEQUEUE_TIMEOUT_US: i64 = 1_000_000;
     pub(super) const INPUT_DEQUEUE_TIMEOUT_US: i64 = 10_000;
-    /// Wait for a free input buffer before the codec counts as stuck.
     pub(super) const INPUT_WAIT_BUDGET_US: i64 = 1_000_000;
     pub(super) const NO_WAIT_US: i64 = 0;
     pub(super) const OUTPUT_DEQUEUE_TIMEOUT_US: i64 = 10_000;
@@ -290,8 +289,6 @@ impl AndroidCodec {
         Ok(())
     }
 
-    /// The codec frees input only as its output pool drains, so each miss
-    /// takes the finished output before polling again.
     fn await_input_buffer(&mut self, out: &mut SampleBuffer) -> DecodeResult<InputBuffer> {
         let mut waited_us = 0;
         loop {
@@ -363,8 +360,6 @@ impl AndroidCodec {
         self.spec.duration_for(frame).map_err(DecodeError::backend)
     }
 
-    /// Publishes one format at a time while releasing every native output buffer.
-    /// A format barrier stages subsequent bytes until the caller returns old PCM.
     fn read_output(&mut self, out: &mut SampleBuffer, timeout_us: i64) -> DecodeResult<u32> {
         self.publish_queued(out)?;
         let staged_eos = matches!(

@@ -55,12 +55,10 @@ impl SessionHost {
 
 static HOST: OnceLock<Mutex<ProcessHost>> = OnceLock::new();
 
-/// Output backend selected for the process-wide realtime `Host`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, kithara_derive::Mirror)]
 #[mirror(into = RealtimeOutput)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FfiRealtimeOutput {
-    /// Platform audio output device.
     #[default]
     Device,
     /// Device-free realtime pacer that pulls audio blocks without opening hardware.
@@ -153,7 +151,6 @@ pub(crate) mod mock {
         render_into(frames, cancel, &mut Discard)
     }
 
-    /// Same offline pull as `render`, keeping the interleaved PCM.
     pub(crate) fn render_pcm(
         frames: std::ops::Range<u64>,
         cancel: &CancelToken,
@@ -263,8 +260,6 @@ where
     Ok(())
 }
 
-/// Platform audio-session signals the process Host answers: route changes
-/// and competing sounds.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl AudioPlayer {
     /// Notify the native player that the platform audio route changed.

@@ -21,7 +21,6 @@ pub(crate) fn canonical_source(url: &str) -> String {
     ResourceSrc::parse(url).map_or_else(|_| url.to_string(), |src| src.to_string())
 }
 
-/// Typed failure from loading or switching a catalogue track.
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
 pub enum CatalogError {
     #[from]
@@ -66,7 +65,6 @@ struct CatalogEntry {
     resolved: Option<ResolvedStream>,
 }
 
-/// Immutable catalogue descriptions of the tracks one deck has loaded.
 #[derive(Default)]
 pub struct Catalog {
     entries: BTreeMap<TrackId, CatalogEntry>,
@@ -108,8 +106,6 @@ impl Catalog {
         Ok(())
     }
 
-    /// The loaded entry standing for `track`: one carrying the same identity,
-    /// or the queue row whose URL is `track`'s canonical source.
     fn entry_for(&self, track: &Playable, queued: &[TrackEntry]) -> Option<TrackId> {
         track.identity.as_ref().map_or_else(
             || {
@@ -127,7 +123,6 @@ impl Catalog {
         )
     }
 
-    /// The stream `id` must switch to because it differs from the stored one.
     fn next_resolved(
         &self,
         id: TrackId,
@@ -147,8 +142,6 @@ impl Catalog {
         Ok(candidate.filter(|next| entry.resolved.as_ref() != Some(next)))
     }
 
-    /// Points the entry `id` at `track`, replacing its queue source only when
-    /// the resolved stream changed, and yields the entry's id.
     fn refresh_existing(
         &mut self,
         id: TrackId,
@@ -187,8 +180,6 @@ impl Catalog {
         Ok(next_id)
     }
 
-    /// Appends `track` as a fresh queue row, tracking an entry when the track
-    /// carries a choice list or an identity.
     fn append_new(
         &mut self,
         track: &Playable,
@@ -501,8 +492,6 @@ mod tests {
             assert_eq!(direct_err.open_calls.load(Ordering::SeqCst), 1);
         }
 
-        /// Runs `job` against a queue on the offline host in a dedicated
-        /// thread. Host calls block, while a test body is an async poll.
         async fn with_mounted_queue<J>(job: J)
         where
             J: FnOnce(&AppQueueControl, &AppConfig) + Send + 'static,

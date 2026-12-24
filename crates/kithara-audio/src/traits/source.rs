@@ -12,29 +12,22 @@ mod kithara {
     pub(crate) use kithara_test_macros::mock;
 }
 
-/// Decoded source driven exclusively by its chain owner.
 #[kithara::mock(api = AudioSourceMock, type Chunk = AudioChunk;)]
 pub trait AudioSource: Send + 'static {
     type Chunk: Send + 'static;
 
-    /// Commit the decoded-source boundary represented by admitted output.
     fn commit_source_end(&mut self, _source_end: SourceEnd, _meta: AudioChunkInfo) {}
 
-    /// Current decoder-format or frame-coordinate discontinuity.
     fn discontinuity(&self) -> Option<SourceDiscontinuity> {
         None
     }
 
-    /// Publish deferred reader demand and diagnostics.
     fn finish_deferred(&mut self) {}
 
-    /// Complete a segment after its final output has been admitted.
     fn finish_segment(&mut self) {}
 
-    /// Current host-rate value owned by the open source.
     fn host_sample_rate(&self) -> Option<NonZeroU32>;
 
-    /// Logical media endpoint owned by the current source generation.
     fn media_end(&self) -> Option<Duration> {
         None
     }
@@ -44,17 +37,14 @@ pub trait AudioSource: Send + 'static {
         None
     }
 
-    /// Native PCM facts of the current decoder generation before resume translation.
     fn native_pcm_basis(&self) -> Option<AudioChunkInfo> {
         None
     }
 
-    /// Prepare input and resolve the active output format.
     fn prepare_deferred(&mut self) -> Option<AudioSpec> {
         None
     }
 
-    /// Release a chunk discarded by the chain owner.
     fn retire_chunk(&self, chunk: Self::Chunk) {
         drop(chunk);
     }
@@ -81,10 +71,8 @@ pub trait AudioSource: Send + 'static {
         .into())
     }
 
-    /// Rebuild for a host-rate change on the owning thread.
     fn set_host_sample_rate(&mut self, rate: NonZeroU32);
 
-    /// Advance one decode step.
     fn step_track(&mut self) -> TrackStep<Self::Chunk>;
 
     /// Original raw coordinate of the first visible PCM frame.
@@ -92,7 +80,6 @@ pub trait AudioSource: Send + 'static {
         None
     }
 
-    /// Warm reader state on the execution thread.
     fn warm_up(&mut self) {}
 }
 
@@ -105,7 +92,6 @@ pub struct SourceDiscontinuity {
 }
 
 impl SourceDiscontinuity {
-    /// Construct a decoder-format or frame-coordinate reset stamp.
     #[must_use]
     pub const fn new(revision: u64, spec: AudioSpec) -> Self {
         Self { spec, revision }

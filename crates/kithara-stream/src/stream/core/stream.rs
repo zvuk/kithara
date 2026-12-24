@@ -24,9 +24,7 @@ pub struct Stream<T: StreamType> {
 
 impl<T: StreamType> Stream<T> {
     /// Create a new stream from configuration.
-    ///
     /// # Errors
-    ///
     /// Returns an error if the underlying stream source cannot be created.
     pub async fn new(config: T::Config) -> Result<Self, SourceError> {
         let source = T::create(config).await?;
@@ -34,9 +32,7 @@ impl<T: StreamType> Stream<T> {
     }
 
     /// Header byte range for decoder recreate after a format change.
-    ///
     /// # Errors
-    ///
     /// See [`format_change_segment_range`].
     pub fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
         format_change_segment_range(self.source.variant_control().as_deref())
@@ -49,9 +45,7 @@ impl<T: StreamType> Stream<T> {
     /// Resolve a deterministic time-based seek anchor.
     ///
     /// Returns `None` for sources without segmented time mapping.
-    ///
     /// # Errors
-    ///
     /// Returns an error when the source failed to resolve the anchor.
     pub fn seek_time_anchor(
         &mut self,
@@ -76,11 +70,9 @@ impl<T: StreamType> Stream<T> {
             /// Avoids the lock a shared stream wrapper puts around `Stream`.
             #[must_use]
             pub fn probe(&self) -> Arc<dyn crate::SourceProbe>;
-            /// Get current media info if known.
             pub fn media_info(&self) -> Option<MediaInfo>;
             /// Runtime ABR handle -`Some` for adaptive sources (HLS).
             pub fn abr_handle(&self) -> Option<kithara_abr::AbrHandle>;
-            /// Get total length if known.
             pub fn len(&self) -> Option<u64>;
             /// The reader->peer wake handle -`Some` for segmented sources (HLS)
             /// that push a downloader peer, `None` otherwise.
@@ -103,7 +95,6 @@ impl<T: StreamType> Stream<T> {
             /// Narrow mutating playhead handle - position + duration.
             #[must_use]
             pub fn playhead_write(&self) -> Arc<dyn PlayheadWrite>;
-            /// Get current read position.
             pub fn position(&self) -> u64;
             /// Optional HLS-only variant-coordination handle -`Some` for adaptive
             /// sources (HLS), `None` otherwise.

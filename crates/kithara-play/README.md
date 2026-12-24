@@ -65,20 +65,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-For a playlist with crossfade use `kithara-queue`, which drives a player.
-
-## Key Types
-
-- `PlayerImpl` / `PlayerConfig` - the player and its builder.
-- `PlayWorker` / `PlayWorkerConfig` - shared decode worker and its buffer pools.
-- `ResourceConfig` / `ResourceSrc` - one track: source, cache, network,
-  decoder options.
-- `Resource` - decoded PCM from one source through the `AudioReader`
-  read/seek interface.
-- `HostedDeck` / `DeckPass` - how a Host takes and returns a player's deck.
-- `PlayerEvent`, `EngineEvent`, `SessionEvent`, `DjEvent` - events on
-  `player.subscribe()` and the Host subscriptions.
-
 ## Features
 
 - `symphonia` (default), `apple`, `webcodecs`, `fdk-aac` - decoders.

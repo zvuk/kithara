@@ -71,17 +71,8 @@ just test fuzz-custody verify --manifest <envelope>/receipts/custody-<stamp>.jso
 just test fuzz-custody replay --manifest <envelope>/receipts/custody-<stamp>.json --retention-days 30 --finding <crash-id>
 ```
 
-`--retention-days` has no default. An expired, missing, corrupt, or version-mismatched envelope fails instead of passing empty. A replay whose settings or outcome differ from the record is rejected as a reproducer. The original finding stays retained either way.
-
-A deliberate failing fixture needs no product hook:
-
-```sh
-input=$(mktemp)
-printf 'kithara-fuzz-custody-failure' > "$input"
-just test fuzz --input "$input" invocation_control
-```
-
-A single positional file cannot retain findings. libFuzzer runs it without the artifact loop, so custody has no input to keep. Retaining a finding needs a corpus directory, as in the `deep-fuzz` lane's second step:
+Run the failing fixture acceptance loop (single `--input` files skip artifact
+retention; only a corpus directory retains findings):
 
 ```sh
 just test fuzz-custody acceptance

@@ -17,13 +17,9 @@ use super::state::Position;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Segment {
     pub(super) id: SegmentId,
-    /// The raw source position the segment starts from, once it is known.
     pub(super) origin: Option<Position>,
-    /// The raw origin inherits the owner's exact content entry.
     pub(super) load_entry: bool,
-    /// The speed the segment starts at.
     pub(super) speed: f32,
-    /// The lane's latest readiness report names this segment.
     pub(super) ready: bool,
     request: Option<SourceRequest>,
 }
@@ -56,8 +52,6 @@ impl Segment {
         }
     }
 
-    /// Records the lane's readiness report; a report for another segment
-    /// leaves this one unready.
     pub(super) fn report_ready(&mut self, ready: SegmentId) {
         self.ready = ready == self.id;
     }
@@ -76,12 +70,10 @@ impl Segment {
     }
 }
 
-/// One deck adoption of a segment, answered to `caller`.
 pub(super) struct Adoption {
     pub(super) seq: Seq,
     pub(super) caller: Seq,
     pub(super) segment: SegmentId,
-    /// The segment and position a repeat left, restored if it is cancelled.
     pub(super) parked: Option<(SegmentId, Position)>,
     pub(super) cancelled: bool,
 }
@@ -101,7 +93,6 @@ pub(super) struct Adoptions {
 }
 
 impl Adoptions {
-    /// A deck adoption of `segment` is in flight.
     pub(super) fn adopts(&self, segment: SegmentId) -> bool {
         self.inflight.iter().any(|adopt| adopt.segment == segment)
     }
@@ -130,7 +121,6 @@ impl Adoptions {
 
     delegate::delegate! {
         to self.inflight {
-            /// A cancelled repeat is still in flight; lane commands wait for it.
             #[expr($.any(|adopt| adopt.cancelled))]
             #[call(iter)]
             pub(super) fn cancelling(&self) -> bool;

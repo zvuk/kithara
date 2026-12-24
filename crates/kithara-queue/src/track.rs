@@ -19,7 +19,6 @@ use crate::{
     loading::{AnalysisRead, ArtifactClaim, BeatGridRead, LoadReport, TrackLoad},
 };
 
-/// Snapshot of a track entry in the queue.
 #[derive(Debug, Clone, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
@@ -27,31 +26,21 @@ pub struct TrackEntry {
     /// Canonical source location: a normalized URL or a file path.
     /// `None` only for a non-UTF-8 file path.
     pub url: Option<String>,
-    /// Display name derived from the URL or caller-supplied. Can be empty.
     pub name: String,
-    /// Lowercase search terms prepared when tags or the source change.
     pub search_text: String,
     /// The source's metadata, filled from decoder tags once the resource is admitted.
     /// The cover read from the source's artwork becomes its artwork.
     #[field(get)]
     metadata: TrackMetadata,
-    /// What the queue knows of the analysis document the source requests.
     #[field(get)]
     analysis: ArtifactState<TrackAnalysis>,
-    /// The prepared geometry or its refusal; absent until the read answers.
     #[field(get)]
     beat_grid: Option<Result<Arc<BeatGridModel>, String>>,
-    /// Whether this occurrence requests prepared geometry.
     pub beat_grid_requested: bool,
-    /// Stable identifier.
     pub id: TrackId,
-    /// Current loading status.
     pub status: TrackStatus,
-    /// A replacement source has not yet entered playback.
     pub source_changing: bool,
-    /// The most recent replacement source failed to load.
     pub source_failed: bool,
-    /// Resolved transport protocol of the active or most recent load.
     pub protocol: Option<SourceProtocol>,
 }
 
@@ -98,7 +87,6 @@ impl<S> TrackSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// The analysis document this source's settings request, if any.
     pub(crate) fn analysis(&self) -> Option<&ArtifactRequest> {
         match self {
             Self::Config(config) => config.analysis(),
@@ -163,10 +151,8 @@ where
     pub(crate) url: Option<String>,
     pub(crate) name: String,
     search_text: String,
-    /// Taken from the source at append; a load fills its unset fields.
     pub(crate) metadata: TrackMetadata,
     analysis: ArtifactState<TrackAnalysis>,
-    /// The analysis read the track holds now; answers for any other are dropped.
     analysis_read: Option<ArtifactClaim>,
     beat_grid: Option<Result<Arc<BeatGridModel>, String>>,
     beat_grid_read: Option<ArtifactClaim>,
@@ -232,7 +218,6 @@ where
         }
     }
 
-    /// Whether the track's load was cancelled since it began.
     fn load_cancelled(&self) -> bool {
         self.load
             .as_ref()
@@ -249,8 +234,6 @@ where
     previous_status: TrackStatus,
 }
 
-/// One track as the queue's handles read it: what [`TrackEntry`] shows, the
-/// source to rebuild it from, and the slot that reaches its decoder.
 pub(crate) struct TrackRow<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -274,16 +257,12 @@ pub(crate) struct Tracks<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Moves with every edit; equal revisions mean equal rows.
     #[field(get, vis = "pub(crate)", copy)]
     revision: u64,
-    /// Artifact reads started so far; each read is numbered by it.
     artifact_reads: u64,
     total_nanos: u128,
     durations: BTreeMap<Duration, usize>,
-    /// The changes made since the queue last took them, in order.
     events: Vec<QueueEvent>,
-    /// The records, in queue order.
     #[field(get, vis = "pub(crate)")]
     records: Vec<TrackRecord<S>>,
 }
@@ -292,7 +271,6 @@ impl<S> Tracks<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Sum of the durations known to this store.
     pub(crate) fn total_duration(&self) -> Duration {
         let seconds = self.total_nanos / 1_000_000_000;
         let nanos = self.total_nanos % 1_000_000_000;
@@ -343,7 +321,6 @@ where
         self.durations.clear();
     }
 
-    /// Apply what a task beside a track's load reported.
     pub(crate) fn apply_report(&mut self, report: LoadReport) {
         match report {
             LoadReport::Slow { id, watch } => {
@@ -504,7 +481,6 @@ where
 
     delegate::delegate! {
         to self {
-            /// The analysis document `id`'s source requests now.
             #[expr($.and_then(|record| record.source.analysis().cloned()))]
             #[call(find)]
             pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
@@ -519,8 +495,6 @@ impl<S> Tracks<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Attach decoded-audio observation to this track's decoder, or retain it
-    /// for the next load when loading has not started yet.
     #[cfg(test)]
     pub(crate) fn attach_observer(&self, id: TrackId, observer: Box<dyn AudioObserver>) {
         if let Some(record) = self.find(id) {
@@ -528,7 +502,6 @@ where
         }
     }
 
-    /// `id` loads under `load`: a load it replaces is cancelled.
     pub(crate) fn begin_load(&mut self, id: TrackId, load: TrackLoad) {
         let Some(record) = self.record_mut(id) else {
             return;
@@ -602,8 +575,6 @@ where
         true
     }
 
-    /// Take the changes recorded since the last take, in order, for the
-    /// queue to announce.
     pub(crate) fn drain_events(&mut self) -> vec::Drain<'_, QueueEvent> {
         self.events.drain(..)
     }
@@ -617,7 +588,6 @@ where
         failure
     }
 
-    /// Fail `id` with a failure its caller already classified.
     pub(crate) fn fail_with(&mut self, id: TrackId, failure: SourceFailure) {
         if let Some(mut load) = self.record_mut(id).and_then(|record| record.load.take()) {
             load.disarm();
@@ -636,8 +606,6 @@ where
         self.records.iter().find(|record| record.id == id)
     }
 
-    /// The end `id` shows: its source's own end once known, which then
-    /// replaces any end carried over from a previous source.
     pub(crate) fn known_duration(
         &mut self,
         id: TrackId,
@@ -742,7 +710,6 @@ where
         true
     }
 
-    /// The rows the queue publishes for its handles, in queue order.
     pub(crate) fn rows(&self) -> Arc<[TrackRow<S>]> {
         self.records
             .iter()
@@ -796,7 +763,6 @@ where
 
     delegate::delegate! {
         to self {
-            /// What reaches `id`'s decoder from the observers attached to it.
             #[expr($.map(|record| Box::new(record.observer.relay()) as Box<dyn AudioObserver>))]
             #[call(find)]
             pub(crate) fn observer(&self, id: TrackId) -> Option<Box<dyn AudioObserver>>;
@@ -989,7 +955,6 @@ mod tests {
         assert_eq!(src.uri(), Some("https://example.com/a.mp3"));
     }
 
-    /// The first track's status.
     fn status(tracks: &Tracks<TestPools>) -> TrackStatus {
         tracks.records()[0].status.clone()
     }
@@ -1002,8 +967,6 @@ mod tests {
         failure_of(&refusal(reason))
     }
 
-    /// An engine-classified failure keeps its kind and detail inside a queue error.
-    /// A text-only queue error classifies as unclassified.
     #[kithara::test]
     fn a_queue_error_yields_the_failure_it_carries() {
         let classified = SourceFailure::new(
@@ -1022,7 +985,6 @@ mod tests {
         assert_eq!(text.detail, "invalid URL or path: not a url");
     }
 
-    /// Begin a load for `id` and return the track's token.
     fn begin(tracks: &mut Tracks<TestPools>, id: TrackId) -> CancelToken {
         let token = CancelToken::never().child();
         let load = TrackLoad::new(&config("https://x/a.mp3", token.clone()))
@@ -1077,8 +1039,6 @@ mod tests {
         assert!(tracks.records().is_empty());
     }
 
-    /// Two queued tracks, each carrying its own source, so a lookup that
-    /// reaches the wrong record is visible rather than indistinguishable.
     fn two_tracks() -> Tracks<TestPools> {
         let mut tracks = Tracks::default();
         let records = tracks.records_mut();
@@ -1112,7 +1072,6 @@ mod tests {
         assert_eq!(tracks.known_duration(second, None), None);
     }
 
-    /// The slot a load of `id` hands its decoder.
     fn slot(tracks: &Tracks<TestPools>, id: TrackId) -> &AudioObserverSlot {
         &tracks.find(id).expect("the track is queued").observer
     }
@@ -1176,8 +1135,6 @@ mod tests {
         assert!(tracks.load_spec(TrackId(3)).is_none());
     }
 
-    /// Nobody waits for the load the network refused for now: its track fails
-    /// with the refusal, and the load is not asked again.
     #[kithara::test]
     fn an_unwanted_load_refused_for_now_fails_its_track() {
         let mut tracks = tracks_with(TrackId(1));
@@ -1196,8 +1153,6 @@ mod tests {
         );
     }
 
-    /// The queue still wants the track the network refused for now, so the
-    /// track keeps loading and the queue asks again.
     #[kithara::test]
     fn a_wanted_load_refused_for_now_is_asked_again() {
         let mut tracks = tracks_with(TrackId(1));
@@ -1214,7 +1169,6 @@ mod tests {
         assert!(!token.is_cancelled(), "the wanted load was cut off");
     }
 
-    /// A fresh load replaces the one in flight, which is cancelled.
     #[kithara::test]
     fn a_fresh_load_cancels_the_one_it_replaces() {
         let mut tracks = tracks_with(TrackId(1));
@@ -1226,8 +1180,6 @@ mod tests {
         assert_eq!(status(&tracks), TrackStatus::Loading);
     }
 
-    /// A track already standing in its slot has nothing left to load: a
-    /// refusal that arrives for it changes nothing.
     #[kithara::test]
     fn a_loaded_track_is_not_failed_by_a_late_refusal() {
         let mut tracks = tracks_with(TrackId(1));
@@ -1239,8 +1191,6 @@ mod tests {
         assert!(matches!(tracks.records()[0].status, TrackStatus::Loaded));
     }
 
-    /// A load that opened hands its token to the resource and leaves the
-    /// record free for the next load.
     #[kithara::test]
     fn an_opened_load_disarms_and_leaves_its_record_vacant() {
         let mut tracks = tracks_with(TrackId(1));
@@ -1252,8 +1202,6 @@ mod tests {
         assert!(tracks.records()[0].load.is_none());
     }
 
-    /// A load fills the metadata its caller left unset from the decoder's
-    /// tags, and keeps what the caller set.
     #[kithara::test]
     fn an_opened_load_fills_only_the_unset_metadata() {
         let mut tracks = tracks_with(TrackId(1));
@@ -1335,9 +1283,6 @@ mod tests {
         ));
     }
 
-    /// The caller's cancel reached the load's token while its open's answer
-    /// was on its way to the queue. The load is over, and its track says so
-    /// instead of loading forever.
     #[kithara::test]
     fn a_load_ended_by_its_cancel_leaves_its_track_cancelled() {
         let mut tracks = tracks_with(TrackId(1));
@@ -1349,8 +1294,6 @@ mod tests {
         assert_eq!(status(&tracks), TrackStatus::Cancelled);
     }
 
-    /// A track opened before cancel and settled afterward is not admitted.
-    /// The cancel is the last word on that load.
     #[kithara::test]
     fn a_track_whose_load_was_cancelled_is_not_admitted() {
         let mut tracks = tracks_with(TrackId(1));
@@ -1395,8 +1338,6 @@ mod tests {
         );
     }
 
-    /// A slow transfer is news only while its load runs: a report from a
-    /// load that ended since changes nothing.
     #[kithara::test]
     fn only_a_running_load_turns_its_track_slow() {
         let mut tracks = tracks_with(TrackId(1));

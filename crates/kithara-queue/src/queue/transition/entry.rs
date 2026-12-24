@@ -20,9 +20,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Arbitrates the same participants against the entry.
-    /// An unpublished candidate yields and cannot publish behind it.
-    /// A publication that won in between stands.
     fn arbitrate_exact_custody(&mut self, id: TrackId) -> bool {
         if let Some(index) = self.active.position(|active| active.role == Role::Current)
             && let Some(active) = self.active.get_mut(index)
@@ -68,8 +65,6 @@ where
         self.enter_seated_exact(target, standing, auto, output, out)
     }
 
-    /// Admits an exact entry a successor already on the deck can take, then
-    /// retires what the admitted entry replaced.
     fn enter_held_exact(
         &mut self,
         target: Target,
@@ -87,8 +82,6 @@ where
         Ok(Some(entered))
     }
 
-    /// Admits an exact entry a successor off the deck can take only once it is
-    /// seated; a refusal keeps its seat and its media.
     fn enter_seated_exact(
         &mut self,
         target: Target,
@@ -122,8 +115,6 @@ where
         }
     }
 
-    /// Whether the sounding track or the successor already holds a published
-    /// tempo child its lane has not answered.
     fn exact_custody_stands(&self, id: TrackId) -> bool {
         let sounding = self
             .active
@@ -147,8 +138,6 @@ where
             .any(Track::holds_tempo_custody)
     }
 
-    /// A successor seated by a refused exact entry keeps its seat and media.
-    /// It waits as an idle preload unless the armed transition still names it.
     fn hold_refused_seat(&mut self, id: TrackId, standing: Option<Target>) {
         if standing.is_some_and(|target| target.to == id) {
             return;
@@ -160,13 +149,11 @@ where
         }
     }
 
-    /// Whether the queue still holds a track for `id`, on the deck or off it.
     fn holds_a_track(&self, id: TrackId) -> bool {
         self.active.iter().any(|active| active.item == id)
             || self.active.parked_iter().any(|parked| parked.item == id)
     }
 
-    /// Whether `id` already holds the deck as a transition target.
     fn holds_on_deck(&self, id: TrackId) -> bool {
         self.active
             .position(|active| {
@@ -175,10 +162,6 @@ where
             .is_some()
     }
 
-    /// Refuses an exact entry against both participants' tempo custody before any change.
-    /// An existing custody refuses the entry and leaves state unchanged.
-    /// A candidate that could publish behind that reading is arbitrated:
-    /// it yields to the entry, or its winning publication refuses the entry.
     fn refuse_exact_under_custody(&mut self, id: TrackId) -> Result<(), PlayError> {
         if self.exact_custody_stands(id) || self.arbitrate_exact_custody(id) {
             return Err(PlayError::NotReady);
@@ -186,8 +169,6 @@ where
         Ok(())
     }
 
-    /// Releases the tracks loaded ahead of `keep` and waiting outside a
-    /// transition to it.
     pub(super) fn release_idle_preloads(
         &mut self,
         keep: TrackId,
@@ -268,8 +249,6 @@ where
             .map_err(Into::into)
     }
 
-    /// Retires what an admitted exact entry replaced: the transition armed
-    /// before it and the preloads it does not use.
     fn retire_replaced_by_exact(
         &mut self,
         standing: Option<Target>,

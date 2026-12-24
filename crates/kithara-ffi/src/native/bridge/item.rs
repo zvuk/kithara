@@ -18,8 +18,6 @@ use crate::{
     types::{FfiError, FfiItemEvent, FfiVariant},
 };
 
-/// Per-item state the event task owns: where events go, the item view they
-/// settle, and what the bus has reported so far.
 pub(crate) struct ItemTracker {
     duration_seconds: Option<f64>,
     observer: Arc<dyn ItemObserver>,
@@ -28,13 +26,8 @@ pub(crate) struct ItemTracker {
 }
 
 impl ItemTracker {
-    /// Milliseconds per second.
     const MS_PER_SECOND: f64 = 1000.0;
-
-    /// 2^32 for splitting u64 into two u32 halves for lossless f64 conversion.
     const U32_MAX_PLUS_ONE: f64 = 4_294_967_296.0;
-
-    /// Bit shift width for extracting the high 32 bits of a u64.
     const U64_HIGH_SHIFT: u32 = 32;
 
     pub(crate) fn new(observer: Arc<dyn ItemObserver>, state: Arc<Mutex<ItemView>>) -> Self {
@@ -46,8 +39,6 @@ impl ItemTracker {
         }
     }
 
-    /// Same contract as `AudioPlayerItem::deliver`: state settles before
-    /// observers see the event.
     fn deliver(&self, event: FfiItemEvent) {
         deliver_event(&self.state, self.observer.as_ref(), event);
     }
@@ -334,8 +325,6 @@ mod tests {
         ));
     }
 
-    /// A refused file fetch reaches FFI classified with `Retry-After` intact.
-    /// The first settlement sets and keeps the typed kind.
     #[kithara::test]
     #[case::auth_expired(401, None, FfiSourceFailureKind::AuthExpired)]
     #[case::rate_limited(
@@ -372,12 +361,6 @@ mod tests {
         );
     }
 
-    /// A 401/429 file refusal settles through the real fetch and bridge path.
-    /// Item state classifies from the typed cause and keeps `Retry-After`.
-    ///
-    /// A decoy track takes automatic first-track attachment. Rate-limited
-    /// wanted tracks retry instead of settling, so only an unwanted track
-    /// settles the failure.
     #[cfg(all(
         not(target_arch = "wasm32"),
         not(target_os = "ios"),
@@ -461,11 +444,8 @@ mod tests {
             .join("refused")
             .expect("join the refused route");
 
-        // The real load: the file fetch runs through the downloader and the
-        // loader settles the track with its classified failure.
         let region = pools();
         let bus = EventBus::new(64);
-        // Subscribe before the load: the bus broadcasts without replay.
         let mut file_events = bus.subscribe::<FileEvent>();
         let store = AssetStore::builder(region.clone())
             .backend(StorageBackend::Memory)
@@ -551,7 +531,6 @@ mod tests {
             }
         };
 
-        // The real item boundary: the bridge dispatch settles the item.
         let item = AudioPlayerItem::new(FfiItemConfig::for_test(url.as_str()));
         let observer = Arc::new(CollectingItemObserver::default());
         let mut tracker = ItemTracker::new(
@@ -587,7 +566,6 @@ mod tests {
             "the Retry-After hint must survive the real fetch into the kind"
         );
 
-        // First settlement owns the pair and the retained state.
         tracker.dispatch(&ItemBusEvent::File(FileEvent::Error { error }));
         assert!(
             observer.take_events().is_empty(),
@@ -600,9 +578,6 @@ mod tests {
         );
     }
 
-    /// The queue settles a failed track too, and reaches the same observer.
-    /// Whichever source gets there first owns the pair; a protocol error
-    /// arriving after it must not repeat what the item already reported.
     #[kithara::test]
     fn a_protocol_error_after_settlement_does_not_repeat_the_pair() {
         let observer_impl = Arc::new(CollectingItemObserver::default());
@@ -819,7 +794,6 @@ mod tests {
         ));
     }
 
-    /// Owned by the pump task alone, so its drop is that task's end.
     struct LoggedItemObserver(Arc<PumpLog<FfiItemEvent>>);
 
     impl ItemObserver for LoggedItemObserver {
@@ -834,8 +808,6 @@ mod tests {
         }
     }
 
-    /// One item-bus event the tracker forwards as a single observer event,
-    /// carrying its own identity in the applied variant index.
     fn applied_variant(index: usize) -> ItemBusEvent {
         ItemBusEvent::Abr(AbrEvent::VariantApplied {
             from: VariantIndex::new(0),
@@ -844,8 +816,6 @@ mod tests {
         })
     }
 
-    /// Spawn the real item bridge on `rx`, with a tracker of its own whose
-    /// observer records into `log` and reports the pump's end.
     fn pump_item(
         rx: EventReceiver<ItemBusEvent>,
         log: &Arc<PumpLog<FfiItemEvent>>,
@@ -865,8 +835,6 @@ mod tests {
             .collect()
     }
 
-    /// The item pump forwards every envelope to the tracker in order.
-    /// Each member channel reaches the observer as sent.
     #[kithara::test]
     fn the_item_pump_dispatches_in_publication_order() {
         let bus = EventBus::new(8);
@@ -882,8 +850,6 @@ mod tests {
         drop(bridge);
     }
 
-    /// A burst past item bus capacity drops oldest envelopes. The pump
-    /// continues past the lag gap and delivers kept envelopes in order.
     #[kithara::test]
     fn a_lagged_item_bus_still_reaches_the_retained_events() {
         const CAPACITY: usize = 2;
@@ -901,8 +867,6 @@ mod tests {
         drop(bridge);
     }
 
-    /// Cancelling the token ends the item pump: it releases the tracker, and
-    /// nothing published afterwards reaches the observer.
     #[kithara::test]
     fn a_cancelled_item_pump_stops_dispatching() {
         let bus = EventBus::new(8);
@@ -920,7 +884,6 @@ mod tests {
         drop(bridge);
     }
 
-    /// A closed item bus ends the pump and releases its tracker.
     #[kithara::test]
     fn a_closed_item_bus_ends_the_pump() {
         let bus = EventBus::new(8);

@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
 
 //! Public saturator contract.
-//!
-//! One Drive glides from an exact bypass to 12 dB into a soft curve. On the
-//! peaky mix, crest factor drops as Drive rises and sample peak never rises.
-//! At full Drive, fold-back of sines to 10 kHz stays 80 dB under fundamental.
 
 use std::{f64::consts::TAU, fmt::Debug, num::NonZeroU32};
 
@@ -20,88 +16,47 @@ const FS: u32 = 48_000;
 const REGULAR: [usize; 1] = [64];
 const IRREGULAR: [usize; 8] = [0, 1, 37, 64, 13, 50, 3, 257];
 const AMPLITUDE: f64 = 0.5;
-/// Three seconds of the reference mix: it repeats every second.
 const MIX_FRAMES: usize = 144_000;
-/// Two reference mix periods for the crest-factor sweep: one second to settle
-/// the 0.3 s power matcher, plus one measured cycle.
 const CREST_MIX_FRAMES: usize = 2 * FS as usize;
 const MIX_TONES: [f64; 4] = [80.0, 320.0, 997.0, 3_001.0];
-/// The cosines align every whole second; the render starts half a second
-/// before an alignment, where the mix is quiet.
 const MIX_START_SECONDS: f64 = 0.5;
 const SPECIFIED_DRIVES: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 const CREST_DROP_DB: f64 = 0.5;
-/// The reference mix plays this many frames at full level, then 18 dB lower.
 const LOUD_FRAMES: usize = 48_000;
 const QUIET_GAIN: f32 = 0.125_892_54;
-/// One and a half seconds after the drop the quiet mix is measured for half
-/// a second.
 const RECOVERED_AT: usize = 120_000;
 const RECOVERED_DB: f64 = 1.0;
-/// Divides every 100 Hz-grid sample rate into whole grid periods for settle
-/// and measurement windows.
 const ALIAS_WINDOWS_PER_SECOND: usize = 4;
-/// Width of the tone band each fold-back case sweeps.
 const ALIAS_BAND_HZ: u32 = 1_000;
 const GRID_HZ: u32 = 100;
 const TOP_TONE_HZ: u32 = 10_000;
 const BAND_LOW_HZ: u32 = 20;
 const BAND_HIGH_HZ: u32 = 20_000;
 const FOLD_BACK_DBC: f64 = -80.0;
-/// Full Drive leaves a third harmonic far above this on every in-band tone.
 const THIRD_HARMONIC_DBC: f64 = -30.0;
-/// Full Drive keeps a full-scale fundamental well above this amplitude.
 const MIN_FUNDAMENTAL: f64 = 0.1;
-/// Full-resolution transform of a quarter-second window, zero-padded.
 const FFT_FRAMES: usize = 16_384;
-/// Bins on each side of a harmonic hidden by the main lobe of the combined
-/// window.
 const HARMONIC_GUARD_BINS: usize = 12;
-/// Blackman-Harris four-term weights.
 const BLACKMAN_HARRIS: [f64; 4] = [0.358_75, 0.488_29, 0.141_28, 0.011_68];
-/// Drive this small leaves the curve linear while the signal still runs
-/// through both filters.
 const NEAR_ZERO_DRIVE: f64 = 1.0e-6;
-/// Small Drive leaves the curve nearly linear. Any steady Drive above zero
-/// plays shaped output only, never mixed with dry input.
 const SMALL_DRIVE: f64 = 1.0 / 128.0;
 const FLAT_TONES_HZ: [f64; 6] = [100.0, 1_000.0, 4_000.0, 10_000.0, 16_000.0, 18_000.0];
 const FLAT_DB: f64 = 0.25;
-/// Time for a full-to-zero Drive glide to settle into bypass. Includes
-/// 62 ms of glide and the 20 ms fade to input.
 const GLIDE_SECONDS: f64 = 0.082;
-/// A Drive already inside its settling step of zero fades into bypass within
-/// this time, without the 62 ms glide.
 const FADE_SECONDS: f64 = 0.021;
-/// Low tone for the click checks: its waveform changes so little per frame
-/// that a step in the output dominates the frame-to-frame difference.
 const CLICK_TONE_HZ: f64 = 80.0;
 const GLIDE_TOLERANCE_SECONDS: f64 = 0.0015;
 const ONSET_AT: usize = 256;
-/// The anti-alias filters carry the impulse peak at most this many frames late.
 const ONSET_PEAK_FRAMES: usize = 8;
-/// Silent frames within which the tail retires: the filters within
-/// milliseconds, the level matching back on the power floor within seconds.
 const TAIL_BUDGET: usize = 5 * 48_000;
-/// One second: a Drive glide settles in 62 ms.
 const RELAX: usize = 48_000;
 const WARMUP: usize = 4_800;
 const HOLD: usize = 9_600;
-/// Headroom of a stepped render's normalized second difference over the
-/// largest one any of its Drives renders when held from the start.
 const STEP_MARGIN: f64 = 1.25;
-/// Frames on each side of a sample that set its local peak: one period of
-/// the 997 Hz probe.
 const LOCAL_PEAK_FRAMES: usize = 48;
-/// Frames rendered while a full Drive glides to zero; the glide and fade
-/// settle well inside them.
 const SETTLE_RENDER: usize = 4_800;
-/// From this frame on every input sample is one of `SPECIAL_SAMPLES`.
 const SPECIAL_FROM: usize = 2_000;
-/// The last frames, long after the glide settles, pass the input bits.
 const SETTLED_TAIL: usize = 256;
-/// First-call lengths that put a call boundary at every offset of a
-/// 64-frame block.
 const LEADS: usize = 64;
 const SPECIAL_SAMPLES: [f32; 6] = [
     1.0e30,
@@ -158,7 +113,6 @@ fn loud_stereo(len: usize) -> [Vec<f32>; 2] {
     [sine(80.0, len, 0.9), sine(997.0, len, 0.7)]
 }
 
-/// Equal cosines that align, with a combined peak of one, every whole second.
 fn reference_mix(frames: usize) -> Vec<f32> {
     let share = MIX_TONES.len().to_f64().expect("four tones").recip();
     (0..frames)
@@ -255,13 +209,10 @@ fn rms(planes: &[Vec<f32>; 2]) -> f64 {
     (sum / count.to_f64().expect("small test count")).sqrt()
 }
 
-/// Peak-to-RMS ratio in decibels over both planes.
 fn crest_db(planes: &[Vec<f32>; 2]) -> f64 {
     decibels(peak(planes) / rms(planes))
 }
 
-/// Largest second difference relative to the local peak, from `start` on:
-/// a level change keeps it, a step in the waveform raises it.
 fn max_second_difference(plane: &[f32], start: usize) -> f64 {
     (start.max(LOCAL_PEAK_FRAMES)..plane.len().saturating_sub(LOCAL_PEAK_FRAMES))
         .map(|index| {
@@ -276,8 +227,6 @@ fn max_second_difference(plane: &[f32], start: usize) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Largest normalized second difference of the mono sine rendered at each
-/// held Drive.
 fn held_second_difference(drives: &[f64]) -> f64 {
     let input = sine(997.0, WARMUP + HOLD, AMPLITUDE);
     drives
@@ -358,8 +307,6 @@ fn fold_back(fs: u32, tone: u32) -> FoldBack {
     }
 }
 
-/// Worst in-band level relative to the fundamental over every bin of a
-/// full-resolution transform outside the guard around each harmonic.
 fn full_fold_back(fs: u32, tone: f64) -> FoldBack {
     let window = usize::try_from(fs).expect("rate fits usize") / ALIAS_WINDOWS_PER_SECOND;
     let input = sine_at(tone, fs, 2 * window, 1.0);
@@ -431,7 +378,6 @@ fn full_fold_back(fs: u32, tone: f64) -> FoldBack {
     }
 }
 
-/// Output-to-input level of a steady sine at `rate` with `value` Drive.
 fn sine_gain_db(rate: u32, hz: f64, value: f64) -> f64 {
     let window = usize::try_from(rate).expect("rate fits usize") / ALIAS_WINDOWS_PER_SECOND;
     let input = sine_at(hz, rate, 2 * window, AMPLITUDE);
@@ -476,7 +422,6 @@ fn run_saturator(
     wet
 }
 
-/// Mono sine output with Drive set to each value in turn for `HOLD` frames.
 fn render_steps(start: Drive, steps: &[f64]) -> Vec<f32> {
     let input = sine(997.0, WARMUP + HOLD * steps.len(), AMPLITUDE);
     let mut effect = prepare(start);
@@ -489,7 +434,6 @@ fn render_steps(start: Drive, steps: &[f64]) -> Vec<f32> {
     output
 }
 
-/// Feeds silence until the tail retires, within `TAIL_BUDGET` frames.
 fn retire(effect: &mut Saturator) {
     let mut frames = 0;
     let silence = [0.0_f32; 1024];
@@ -819,8 +763,6 @@ fn saturator_matches_loudness_again_soon_after_a_loud_passage_ends() {
     );
 }
 
-/// Sweeps one rate and 1 kHz band on the 100 Hz grid. Settles a quarter
-/// second before measuring a coherent quarter second.
 #[kithara::test]
 #[case(44_100, 0)]
 #[case(44_100, 1)]
@@ -874,7 +816,6 @@ fn saturator_full_drive_folds_back_at_least_80_db_under_sines_up_to_10_khz(
     }
 }
 
-/// Off-grid tones expose fold-back that lands between the 100 Hz bins.
 #[kithara::test]
 #[case(44_100, 107.0)]
 #[case(44_100, 2_997.0)]
@@ -954,8 +895,6 @@ fn saturator_retuned_glide_settles_in_the_same_time(#[case] rate: u32) {
     );
 }
 
-/// A stereo low tone held at one Drive for `WARMUP` frames, then glided to
-/// zero for `HOLD` frames.
 struct ZeroGlide {
     held_input: [Vec<f32>; 2],
     held: [Vec<f32>; 2],
@@ -978,7 +917,6 @@ fn render_to_zero(start: f64) -> ZeroGlide {
     }
 }
 
-/// Largest frame-to-frame change of the output minus the input.
 fn max_residual_step(output: &[f32], input: &[f32]) -> f64 {
     let residual: Vec<f64> = output
         .iter()
@@ -991,8 +929,6 @@ fn max_residual_step(output: &[f32], input: &[f32]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Fails when a glide from `start` Drive into bypass steps either output
-/// plane harder than the steady shaped output at `start` moves on its own.
 fn assert_no_click_into_bypass(start: f64) {
     let glide = render_to_zero(start);
     let planes = glide

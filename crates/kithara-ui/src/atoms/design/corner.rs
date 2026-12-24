@@ -3,7 +3,6 @@ use crate::{
     layout::{FrameCorners, FrameSides},
 };
 
-/// The moves that draw [`corner_path`], so a ring can hold two of them.
 pub(crate) fn corner_verbs(bounds: Rect, radius: f32, corners: FrameCorners) -> Vec<Verb> {
     /// How far a cubic control point sits along the tangent to draw a quarter
     /// circle. The classic circle-from-cubics constant.
@@ -153,8 +152,6 @@ mod tests {
         };
     }
 
-    /// A box with no rounded corner is the rectangle it started as: four sides
-    /// and no curve.
     #[kithara::test]
     fn a_box_with_no_rounded_corner_carries_no_curve() {
         let verbs = corner_verbs(consts::BOX, 8.0, FrameCorners::EMPTY);
@@ -166,8 +163,6 @@ mod tests {
         );
     }
 
-    /// One named corner is one curve: the others stay square even though the
-    /// radius reaches them.
     #[kithara::test]
     fn one_named_corner_is_one_curve() {
         let verbs = corner_verbs(
@@ -188,8 +183,6 @@ mod tests {
         );
     }
 
-    /// A radius wider than the box clamps to half the shorter side. This keeps
-    /// the outline inside the box without crossing itself.
     #[kithara::test]
     fn a_radius_wider_than_the_box_is_held_to_half_of_its_shorter_side() {
         let verbs = corner_verbs(consts::BOX, 400.0, FrameCorners::ALL);

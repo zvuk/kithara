@@ -33,24 +33,6 @@ let list = builder.finish();
 assert_eq!(list.commands().len(), 1);
 ```
 
-## Key Types
-
-<table>
-
-<tr><th>Type</th><th>Role</th></tr>
-
-<tr><td><code>Pt</code> / <code>Transform</code></td><td>Geometry a document's poses fold into, shared by expansion and drawing</td></tr>
-
-<tr><td><code>DrawList</code> / <code>DrawListBuilder</code> / <code>DrawCmd</code></td><td>The recorded picture and the builder that fills it</td></tr>
-
-<tr><td><code>DrawBuffers</code> / <code>DrawPoolLimits</code></td><td>The pooled buffers a list is built in, and the limits a document names for them</td></tr>
-
-<tr><td><code>Backend</code> / <code>Caps</code> / <code>replay</code></td><td>The contract a renderer implements and the capabilities it declares</td></tr>
-
-<tr><td><code>Path</code> / <code>Outline</code> / <code>outline</code></td><td>Vector outlines, and reading one from an SVG document</td></tr>
-
-</table>
-
 ## Features
 
 <table>

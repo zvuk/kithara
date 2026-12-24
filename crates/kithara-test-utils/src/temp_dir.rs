@@ -1,5 +1,3 @@
-//! Temporary directories for tests, one type on every target.
-
 use std::path::{Path, PathBuf};
 
 use crate::kithara;
@@ -15,8 +13,6 @@ pub struct TestTempDir {
 }
 
 impl TestTempDir {
-    /// Create a new temporary directory.
-    ///
     /// # Panics
     ///
     /// Panics when the native temporary directory cannot be created.
@@ -34,7 +30,6 @@ impl TestTempDir {
         }
     }
 
-    /// Get the path of the temporary directory.
     #[must_use]
     pub fn path(&self) -> &Path {
         #[cfg(not(target_arch = "wasm32"))]
@@ -47,11 +42,6 @@ impl TestTempDir {
         }
     }
 
-    /// Write `bytes` into this directory under `name` and return the path.
-    ///
-    /// Generated bodies live in the fixture store or binary. A test opening a
-    /// file by path needs them on a real filesystem first.
-    ///
     /// # Panics
     ///
     /// Panics when the file cannot be written.
@@ -71,8 +61,6 @@ impl Default for TestTempDir {
     }
 }
 
-/// Common fixture for a temporary directory.
-///
 /// # Panics
 ///
 /// Panics when the native temporary directory cannot be created.
@@ -82,8 +70,6 @@ pub fn temp_dir() -> TestTempDir {
     TestTempDir::new()
 }
 
-/// Fixture returning both `TestTempDir` and `PathBuf`.
-///
 /// # Panics
 ///
 /// Panics when the native temporary directory cannot be created.

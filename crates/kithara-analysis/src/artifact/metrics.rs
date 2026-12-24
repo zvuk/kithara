@@ -10,8 +10,6 @@ pub struct LoudnessSummary {
 }
 
 impl LoudnessSummary {
-    /// Validate finite levels and an optional nonnegative loudness range.
-    ///
     /// # Errors
     /// Returns corruption for nonfinite levels or an invalid loudness range.
     pub fn new(

@@ -807,8 +807,6 @@ mod tests {
         .expect("BUG: open test resource with hard-coded params must succeed")
     }
 
-    /// The growth factor is the caller's: at 1 a write past the mapping's end
-    /// grows it to exactly that end and nothing more.
     #[kithara::test(timeout(Quick))]
     fn a_growth_factor_of_one_grows_to_exactly_the_write() {
         let started = WallInstant::now();
@@ -832,8 +830,6 @@ mod tests {
         tracing::info!(operation = "directory_removed", elapsed = ?started.elapsed());
     }
 
-    /// Left unset, the default overshoots instead, so the same write leaves
-    /// room for the next one rather than re-mapping on every write.
     #[kithara::test(timeout(Quick))]
     fn the_default_growth_factor_overshoots_the_write() {
         let dir = TempDir::new().unwrap();

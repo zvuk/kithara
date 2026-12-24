@@ -43,11 +43,8 @@ where
     keys: Arc<DashMap<Url, Bytes>>,
     scope: AssetScope<S>,
     bus: EventBus,
-    /// Cache-first + downloader pipeline for HLS-AES / DRM key bodies.
     key_peer: KeyPeer<S>,
-    /// Cache-wide headers (typically equal to `HlsConfig::headers`).
     base_headers: Option<Headers>,
-    /// Source playlist URL whose origin owns sensitive `base_headers`.
     #[field(with = with_origin, option_set_some, vis = "pub")]
     source_url: Option<Url>,
     key_registry: Option<KeyProcessorRegistry>,
@@ -293,8 +290,6 @@ where
             .await
     }
 
-    /// Merge per-rule headers on top of origin-filtered base headers.
-    /// Rule-specific entries take precedence on key conflict.
     fn merged_headers(
         &self,
         target: &Url,
@@ -410,7 +405,6 @@ where
         Ok(Some(bytes))
     }
 
-    /// Convenience constructor from [`crate::config::KeyOptions`].
     #[must_use]
     pub fn with_options(
         downloader: PeerHandle,
@@ -970,7 +964,6 @@ mod tests {
         (server, original, wire, requests)
     }
 
-    /// The request crosses a real socket, so the bound is real time.
     #[kithara::flash(false)]
     async fn wait_for_key_request(seen: &Notify) {
         timeout(Duration::from_secs(2), seen.notified())

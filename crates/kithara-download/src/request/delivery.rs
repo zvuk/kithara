@@ -31,12 +31,7 @@ pub(crate) fn publish_cancelled(
     }
 }
 
-/// Compute pre-rounded bandwidth in bps. Guards against zero duration
-/// (cache hits / instant responses) so subscribers do not repeat the
-/// math or hit a div-by-zero.
 fn bandwidth_bps(bytes: u64, duration: Duration) -> u64 {
-    /// Bits per byte × milliseconds-per-second-power-of-ten conversion
-    /// for the bps formula `bytes * 8 * 1000 / duration_ms`.
     const BITS_TIMES_MS_PER_SEC: u64 = 8_000;
     let ms = u64::try_from(duration.as_millis())
         .unwrap_or(u64::MAX)
@@ -71,10 +66,6 @@ impl Cancellation<'_> {
     }
 }
 
-/// Per-fetch context for `deliver`: request ID, peer ID, ABR controller,
-/// and `started` timestamp. Also carries body sinks (writer and completion
-/// callback), telemetry `bus`, and nested cancel tokens (peer, epoch,
-/// downloader) for classifying cancellation reasons.
 pub(crate) struct DeliveryContext<'a> {
     pub(crate) cancellation: Cancellation<'a>,
     pub(crate) peer_id: AbrPeerId,
@@ -250,7 +241,6 @@ async fn pump_body(
     }
 }
 
-/// Capture the terminal event before handing completion work off.
 fn failure_or_cancel_event(
     request_id: RequestId,
     err: &NetError,

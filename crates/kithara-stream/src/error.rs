@@ -146,10 +146,6 @@ mod tests {
         assert!(err.to_string().contains("file missing"));
     }
 
-    /// A refused fetch reaches the decode boundary as an `io::Error` carrying
-    /// a `StreamError` whose `SourceError::Net` holds the typed response. The
-    /// walker recovers the status and `Retry-After` hint through every hop,
-    /// never from formatted text.
     #[kithara::test]
     fn net_refusal_recovers_the_status_through_the_io_chain() {
         let chain = || {

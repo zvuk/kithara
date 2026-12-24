@@ -132,9 +132,7 @@ impl TrackAnalysisRunner {
 
     /// Resume a validated checkpoint, preserving the same synchronous
     /// playback-producer handoff as a fresh pass.
-    ///
     /// # Errors
-    ///
     /// Returns an archive error when the checkpoint no longer matches the
     /// current analyzer configuration.
     pub fn resume<D>(

@@ -35,7 +35,6 @@ pub struct OnceCell<T> {
 }
 
 impl<T> OnceCell<T> {
-    /// Create a statically-initializable cell.
     #[must_use]
     pub const fn const_new() -> Self {
         Self {
@@ -67,7 +66,6 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Get the value, or run `f` to initialize it.
     pub async fn get_or_init<F, Fut>(&self, f: F) -> &T
     where
         F: FnOnce() -> Fut,
@@ -166,13 +164,9 @@ impl<T> std::fmt::Debug for OnceCell<T> {
     }
 }
 
-/// Decision taken under the init lock for one `get_or_try_init` turn.
 enum Claim {
-    /// The value is already set; re-loop to return it.
     Ready,
-    /// Another caller owns the init; park until it resolves.
     Wait,
-    /// We claimed the init (`in_progress` set); run `f`.
     Init,
 }
 
@@ -248,8 +242,6 @@ impl<T> Future for AwaitChange<'_, T> {
 }
 
 impl<T> Drop for AwaitChange<'_, T> {
-    /// Removes only its own waker on drop; leaving a stale one would just cost one spurious wake,
-    /// but exact removal keeps the waker list tight.
     fn drop(&mut self) {
         match self.pending.take() {
             Some(Parked::Real(waker)) => {
@@ -294,12 +286,6 @@ mod tests {
         tokio::task::{spawn, yield_now},
     };
 
-    /// Many tasks race `get_or_try_init` on a shared cell; the winning
-    /// initializer yields before producing the value, so the losers park on the
-    /// engine waiter. The init closure must run EXACTLY once and every caller
-    /// must observe the same value. A lost wakeup leaves a loser parked
-    /// forever. All tasks sit on untimed waiters, so the harness timeout
-    /// catches the hang.
     #[kithara::test(tokio, multi_thread)]
     async fn concurrent_init_runs_once_no_lost_wakeup() {
         const WAITERS: usize = 8;
@@ -328,9 +314,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    /// A failing initializer leaves the cell empty so a later call retries and
-    /// succeeds. The failure must wake the init slot instead of wedging later
-    /// callers.
     #[kithara::test(tokio, multi_thread)]
     async fn failed_init_retries() {
         flash::reset();

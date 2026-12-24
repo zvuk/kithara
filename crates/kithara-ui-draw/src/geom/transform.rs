@@ -126,7 +126,6 @@ impl Transform {
         }
     }
 
-    /// Creates a translation transform.
     #[must_use]
     pub const fn translate(offset: Pt) -> Self {
         Self {

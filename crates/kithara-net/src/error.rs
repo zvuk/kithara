@@ -6,8 +6,6 @@ use url::Url;
 
 pub type NetResult<T> = Result<T, NetError>;
 
-/// Keep at most 200 Unicode characters of an HTTP error body and append
-/// its original length with the backend's diagnostic ellipsis.
 pub(crate) fn truncate_error_body(mut body: String, ellipsis: &str) -> String {
     const MAX_ERROR_BODY_CHARS: usize = 200;
 
@@ -31,12 +29,8 @@ pub enum NetError {
     #[error("HTTP {status}: {body:?} for URL: {url:?}")]
     Status {
         status: NonZeroU16,
-        /// The request URL, boxed because `Url` is large and this error is
-        /// returned by value.
         url: Option<Box<Url>>,
         body: Option<String>,
-        /// The delay an HTTP 429 or 503 named in `Retry-After`, in whole
-        /// seconds.
         retry_after_secs: Option<u64>,
     },
     #[error("Timeout")]
@@ -74,16 +68,9 @@ pub enum Retryability {
 }
 
 impl NetError {
-    /// HTTP 408 Request Timeout.
     const HTTP_REQUEST_TIMEOUT: u16 = 408;
-
-    /// Minimum HTTP status code for server errors (5xx).
     const HTTP_SERVER_ERROR_MIN: u16 = 500;
-
-    /// HTTP 503 Service Unavailable.
     const HTTP_SERVICE_UNAVAILABLE: u16 = 503;
-
-    /// HTTP 429 Too Many Requests.
     const HTTP_TOO_MANY_REQUESTS: u16 = 429;
 
     /// Whether a later resource request can answer differently, distinct from retrying this request now.
@@ -110,7 +97,6 @@ impl NetError {
         }
     }
 
-    /// Extract optional `Retry-After` delay seconds for HTTP 429 and 503 responses.
     pub(crate) fn retry_after_for_status(
         status: u16,
         header_value: Option<&str>,
@@ -122,13 +108,11 @@ impl NetError {
         parse_retry_after(header_value?, now)
     }
 
-    /// Classifies the error for retry decisioning through its typed variant.
     #[must_use]
     pub fn retryability(&self) -> Retryability {
         self.into()
     }
 
-    /// Creates a timeout error.
     #[must_use]
     pub const fn timeout() -> Self {
         Self::Timeout
@@ -227,7 +211,6 @@ mod tests {
         assert_eq!(truncate_error_body(body, ellipsis), expected);
     }
 
-    /// A boxed request URL as the error carries it.
     fn test_url(raw: &str) -> Box<Url> {
         Box::new(Url::parse(raw).expect("BUG: hard-coded test URL is valid"))
     }
@@ -266,10 +249,6 @@ mod tests {
         assert_eq!(error.retryability(), expected);
     }
 
-    /// A spent budget says nothing about the resource. The question goes to
-    /// what the budget retried, no matter how often promotion applied. A
-    /// refusal or absent host can answer differently later; a stalled transfer,
-    /// missing resource, or cancel cannot.
     #[kithara::test(tokio)]
     #[case::refused(NetError::Status { status: nz(503), url: None, body: None, retry_after_secs: None }, true)]
     #[case::exhausted_on_refusal(NetError::RetryExhausted { max_retries: 3, source: Box::new(NetError::Status { status: nz(503), url: None, body: None, retry_after_secs: Some(15) }) }, true)]

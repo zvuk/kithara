@@ -113,10 +113,6 @@ where
         Ok(())
     }
 
-    /// Fetches for a session that owns a live reader.
-    ///
-    /// Bounded by that reader's own position and the peer's look-ahead, the
-    /// same way the audible session is bounded.
     pub(crate) fn dispatch(
         &self,
         ctx: &crate::variant::PlanCtx<S>,
@@ -346,9 +342,6 @@ where
         self.position.store(position, Ordering::SeqCst);
     }
 
-    /// Whether the reader's own consumption has made a deferred prefetch
-    /// decision stale. The session owns the byte cursor, so it is the session
-    /// that answers this; the variant only owns the threshold.
     pub(crate) fn take_prefetch_resume(&self) -> bool {
         self.variant
             .take_prefetch_resume_at(self.position.load(Ordering::SeqCst))

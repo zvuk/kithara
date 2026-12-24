@@ -25,9 +25,6 @@ EQ, beat sync, and key-locked tempo.
 
 </p>
 
-This is the facade crate: each engine layer is a module behind a feature of
-the same name (`kithara::hls`, `kithara::play`, `kithara::queue`, ...).
-
 ## Usage
 
 Play a list of tracks on the default audio device (features `queue` and the

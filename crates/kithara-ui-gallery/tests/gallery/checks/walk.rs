@@ -29,8 +29,6 @@ use crate::{
 /// here is asking forever rather than finishing late.
 const FRAMES: usize = 32;
 
-/// Toolkit name for reporting a page that never settles. The flag names the
-/// host; the failure names the drawing.
 fn toolkit(host: Host) -> &'static str {
     match host {
         Host::Immediate => "iced",
@@ -39,15 +37,11 @@ fn toolkit(host: Host) -> &'static str {
     }
 }
 
-/// What one page did when it was left alone.
 struct Walked {
-    /// Whether the page's document says it draws a different picture later.
     animates: bool,
-    /// Whether the window would still be drawing this page unprompted.
     asking: bool,
 }
 
-/// Steps one page on the named host with nothing touching it.
 fn walk(host: Host, page: Shot) -> Walked {
     match host {
         Host::Immediate => immediate::walk(page),
@@ -56,7 +50,6 @@ fn walk(host: Host, page: Shot) -> Walked {
     }
 }
 
-/// The immediate host, which is the one the gallery's own window runs.
 pub(super) mod immediate {
     use iced::theme::Base as _;
 
@@ -81,10 +74,6 @@ pub(super) mod immediate {
         let mut cache = Cache::default();
         let mut asking = true;
         for _ in 0..FRAMES {
-            // The window ticks only the pages that move, which is what the
-            // gallery's subscription does. A page ticked regardless would be
-            // measured moving on the strength of the harness rather than of
-            // the page.
             if gallery.moves() {
                 drop(crate::app::update(&mut gallery, Message::Tick));
             }
@@ -117,7 +106,6 @@ pub(super) mod immediate {
         Walked { animates, asking }
     }
 
-    /// A renderer with the gallery's own faces registered, drawing into memory.
     pub(in crate::checks) fn renderer() -> iced::Renderer {
         load_once().expect("load toolkit fonts");
 
@@ -125,7 +113,6 @@ pub(super) mod immediate {
     }
 }
 
-/// The retained host.
 #[cfg(feature = "masonry")]
 mod retained {
     use kithara_platform::time::Duration;
@@ -176,17 +163,10 @@ mod retained {
         }
     }
 
-    /// Steps one page with nothing touching it.
-    ///
-    /// Mirrors the window loop without a window. The window draws only when
-    /// the tree changes, and requests another frame only when asked. Missing
-    /// either keeps dead pages alive.
     pub(super) fn walk(page: Shot) -> Walked {
         walked(page, false)
     }
 
-    /// Steps one page with the application feeding it every frame, which is
-    /// what the window does.
     #[cfg(test)]
     pub(super) fn fed(page: Shot) -> Walked {
         walked(page, true)
@@ -206,9 +186,6 @@ mod retained {
             num_traits::cast::AsPrimitive::<u32>::as_(consts::WIDTH),
             num_traits::cast::AsPrimitive::<u32>::as_(consts::HEIGHT),
         );
-        // Read from the document rather than from the host, so the two sides of
-        // the comparison come from two places: what the page says, and what the
-        // window then does about it.
         let animates = compile(
             sections::entry(),
             &resolver,
@@ -228,9 +205,7 @@ mod retained {
             .unwrap_or_else(|error| panic!("page {} must mount: {error}", page));
         host::stand(&mut ui, page)
             .unwrap_or_else(|error| panic!("page {} must open: {error}", page));
-        // One frame at sixty a second, which is what the window tells the pass.
         let frame = Duration::from_millis(16);
-        // The window asks for the first frame itself, once the surface is up.
         let mut asking = true;
         for _ in 0..FRAMES {
             ui.frame(frame);
@@ -250,9 +225,6 @@ mod retained {
     }
 }
 
-/// Whether a widget asked iced's runtime to come back with another frame.
-/// Here the window chooses between redrawing and sleeping. That defines
-/// "still asking" on this host.
 fn redraw_asked(state: &State) -> bool {
     match state {
         State::Outdated
@@ -267,9 +239,6 @@ fn redraw_asked(state: &State) -> bool {
     }
 }
 
-/// Which hosts this build can walk. The immediate one is always compiled in -
-/// the gallery is an iced application - and the retained one only with the
-/// feature that brings it.
 const fn hosts() -> &'static [Host] {
     &[
         Host::Immediate,
@@ -278,7 +247,6 @@ const fn hosts() -> &'static [Host] {
     ]
 }
 
-/// The empty spin: the window never sleeps and nothing on the page moves.
 #[kithara::test(timeout(Long))]
 fn no_page_asks_for_frames_its_document_never_declared() {
     let spinning: Vec<String> = hosts()
@@ -298,12 +266,6 @@ fn no_page_asks_for_frames_its_document_never_declared() {
     );
 }
 
-/// The other way round from the empty spin: a page the application keeps
-/// feeding has to ask for the frame after it.
-///
-/// No document declares app-driven readings. A window honouring only
-/// declarations draws on unrelated events and freezes between them, moving
-/// only under a travelling mouse.
 #[cfg(feature = "masonry")]
 #[kithara::test(timeout(Long))]
 fn a_page_the_application_keeps_feeding_asks_for_the_frame_after_it() {
@@ -345,8 +307,6 @@ fn every_page_that_declares_motion_keeps_asking_for_frames() {
     );
 }
 
-/// Every page the gallery shows is walked, so a page added tomorrow is checked
-/// rather than only photographed.
 #[kithara::test]
 fn every_tab_the_gallery_shows_is_walked() {
     let walked: Vec<Page> = Shot::all().into_iter().map(|page| page.tab).collect();

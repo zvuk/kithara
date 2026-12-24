@@ -51,16 +51,12 @@ pub struct AudioConfig<T: StreamType, B = NoResamplerBackend> {
         get(ref)
     )]
     pub(crate) decoder: AudioDecoderConfig<B>,
-    /// Unified event bus (optional - if not given, one is created internally).
     #[config(skip = "transferred to the event bus", builder(name = events), patch(skip))]
     pub(crate) bus: Option<EventBus>,
-    /// Master cancel token for the audio pipeline.
     #[config(skip = "composed into the audio cancel scope", patch(skip))]
     pub(crate) cancel: Option<CancelToken>,
-    /// Optional format hint (file extension like "mp3", "wav")
     #[config(skip = "transferred to decoder construction", patch(skip))]
     pub(crate) hint: Option<String>,
-    /// Media info hint for format detection
     #[config(skip = "transferred to decoder construction", patch(skip))]
     pub(crate) media_info: Option<MediaInfo>,
     /// Optional bounded, nonblocking observer of decoder-output PCM.
@@ -75,25 +71,21 @@ where
     T: StreamType,
     B: ResamplerBackend,
 {
-    /// Return the configured event bus.
     #[must_use]
     pub const fn bus(&self) -> Option<&EventBus> {
         self.bus.as_ref()
     }
 
-    /// Return the configured cancellation token.
     #[must_use]
     pub const fn cancel(&self) -> Option<&CancelToken> {
         self.cancel.as_ref()
     }
 
-    /// Return the optional format hint.
     #[must_use]
     pub fn hint(&self) -> Option<&str> {
         self.hint.as_deref()
     }
 
-    /// Return the media information hint.
     #[must_use]
     pub const fn media_info(&self) -> Option<&MediaInfo> {
         self.media_info.as_ref()
@@ -107,8 +99,6 @@ mod document_tests {
 
     use super::AudioConfigPatch;
 
-    /// The decoder is a section of its own, and the backend object it
-    /// resamples through is not one of its keys.
     #[kithara::test(native)]
     fn the_decoder_section_names_the_backend_and_the_gapless_mode() {
         let backend = DecoderBackend::default();

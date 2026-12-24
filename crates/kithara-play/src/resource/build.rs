@@ -127,7 +127,6 @@ where
     B: Default + ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    /// Build an `AudioConfig<File<S>>` from this resource configuration.
     pub(crate) fn build_file_config(
         self,
         observer: Option<Box<dyn AudioObserver>>,
@@ -146,7 +145,6 @@ where
         audio_config
     }
 
-    /// Build an `AudioConfig<Hls<S>>` from this resource configuration.
     pub(crate) fn build_hls_config(
         self,
         pools: PoolRegion<S>,
@@ -165,8 +163,6 @@ where
         Ok(audio_config)
     }
 
-    /// Build an `HlsConfig<S>` from this resource configuration without
-    /// consuming decoder or audio settings.
     pub(crate) fn build_hls_stream_config(
         &self,
         pools: PoolRegion<S>,
@@ -231,10 +227,6 @@ mod tests {
             .build()
     }
 
-    /// `ResourceConfig` re-declared HLS knobs one by one and missed
-    /// `download_batch_size`, so `PlayerConfig` callers could not set it.
-    /// Carrying the HLS patch whole closes that gap for every knob the
-    /// crate declares, now and later.
     #[kithara::test(tokio)]
     async fn an_hls_knob_the_resource_never_declared_reaches_the_built_config() {
         let mut config = config("https://example.com/live.m3u8");
@@ -247,8 +239,6 @@ mod tests {
         assert_eq!(built.stream().values().download_batch_size, 6);
     }
 
-    /// The same for the file branch: `reader_event_capacity` is a
-    /// `kithara-file` knob `ResourceConfig` never mirrored.
     #[kithara::test(tokio)]
     async fn a_file_knob_the_resource_never_declared_reaches_the_built_config() {
         let mut config = config("https://example.com/song.mp3");
@@ -259,9 +249,6 @@ mod tests {
         assert_eq!(built.stream().values().reader_event_capacity, 512);
     }
 
-    /// The per-call `hint` still lands as the file source's extension.
-    /// It stays on `ResourceConfig` for the decoder and maps into
-    /// `FileConfig::extension` once here.
     #[kithara::test(tokio)]
     async fn the_per_call_hint_becomes_the_file_extension() {
         let mut config = config("https://example.com/track/stream");
@@ -272,8 +259,6 @@ mod tests {
         assert_eq!(built.hint(), Some("flac"));
     }
 
-    /// A document-named `extension` backs the per-call hint.
-    /// It stays useful when a URL carries no extension and no caller hint.
     #[kithara::test(tokio)]
     async fn a_document_extension_stands_when_nothing_more_specific_names_one() {
         let mut config = config("https://example.com/track/stream");
@@ -284,9 +269,6 @@ mod tests {
         assert_eq!(built.hint(), Some("wav"));
     }
 
-    /// The per-call hint describes this very track, so it outranks a
-    /// document's blanket `file.extension` rather than losing to whichever
-    /// merge ran last.
     #[kithara::test(tokio)]
     async fn the_per_call_hint_outranks_a_document_extension() {
         let mut config = config("https://example.com/track/stream");

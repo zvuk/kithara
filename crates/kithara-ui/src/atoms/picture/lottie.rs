@@ -8,10 +8,6 @@ use crate::{
     shaping::TextContext,
 };
 
-/// Which artwork stands at which of its own frames.
-///
-/// The artwork travels with the frame, not the painter. Documents select the
-/// artwork, and unknown names resolve to nothing.
 #[derive(Clone, Default)]
 pub(crate) struct Standing {
     pub(crate) artwork: Option<Arc<Artwork>>,
@@ -62,8 +58,6 @@ impl ControlPainter for Lottie {
     }
 }
 
-/// Centers the artwork box inside the given box at the largest fitting scale.
-/// Returns one transform for the neutral list to apply to points.
 fn fitted((natural_w, natural_h): (f64, f64), bounds: Rect) -> Transform {
     let (natural_w, natural_h): (f32, f32) = (natural_w.as_(), natural_h.as_());
     if natural_w <= 0.0 || natural_h <= 0.0 || bounds.w <= 0.0 || bounds.h <= 0.0 {
@@ -99,8 +93,6 @@ mod tests {
         };
     }
 
-    /// A square artwork of 200 in the wide box above, which is the case a
-    /// stretch would show.
     fn placed() -> Transform {
         fitted((200.0, 200.0), consts::BOX)
     }

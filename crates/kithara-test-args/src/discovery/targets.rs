@@ -18,8 +18,6 @@ use crate::{
     CaseArgs, DEFAULT_TEST_PLATFORMS, PlatformEntry, PlatformSelector, TestArgs, default_platforms,
 };
 
-/// Find the supplied Rust target roots declaring a test for the requested platform.
-///
 /// # Errors
 /// Returns an error when a reachable Rust source cannot be read or parsed.
 pub fn test_targets_for_platform(roots: &[&Path], platform: &str) -> Result<BTreeSet<PathBuf>> {
@@ -34,7 +32,6 @@ pub fn test_targets_for_platform(roots: &[&Path], platform: &str) -> Result<BTre
     )
 }
 
-/// Find Cargo target roots with Apple-specific source predicates.
 /// # Errors
 /// Returns an error when a reachable Rust source cannot be read or parsed.
 pub fn apple_cfg_targets(roots: &[&Path]) -> Result<BTreeSet<PathBuf>> {

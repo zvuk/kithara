@@ -76,8 +76,6 @@ pub struct Ctx<'a: 'r, 'r> {
     /// the same set was declared to `UiConfig`.
     #[field(with, option_set_some, vis = "pub")]
     pub kinds: Option<&'a CustomKinds>,
-    /// The state the screen keeps for itself, which the host owns and the
-    /// application is not asked for.
     view: &'r ViewState,
     reads: &'r dyn Reads,
     #[field(with, vis = "pub")]
@@ -282,15 +280,11 @@ impl<'a, 'r> Ctx<'a, 'r> {
     }
 }
 
-/// The document asks about room through the same context it asks about values:
-/// what a block hides, and what a measured binding reads to.
 impl Snapshot for Ctx<'_, '_> {
     fn hidden(&self, block: &BlockSpec) -> bool {
         self.flag(Some(&block.hidden))
     }
 
-    /// A measurement that is not a finite number is no measurement, so the
-    /// node falls back to the branch it draws with nothing read.
     fn measure(&self, measure: &Binding) -> Option<f32> {
         let Some(ReadValue::Scalar(value)) = self.read(measure) else {
             return None;
@@ -300,8 +294,6 @@ impl Snapshot for Ctx<'_, '_> {
     }
 }
 
-/// A context reads like any other source, so a helper that only wants values
-/// takes one without the application's own reader ever being reachable again.
 impl Reads for Ctx<'_, '_> {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         Self::get(*self, endpoint)

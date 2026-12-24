@@ -2,17 +2,14 @@ use std::{marker::PhantomData, num::NonZeroU32};
 
 use num_traits::ToPrimitive;
 
-/// A count tagged with its unit, without trait bounds on the unit marker.
 #[derive_where::derive_where(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Count<Unit>(
     usize,
     #[derive_where(skip(Debug))] PhantomData<fn() -> Unit>,
 );
 
-/// The unit marker for audio frames.
 pub enum Frames {}
 
-/// The unit marker for interleaved samples.
 pub enum Samples {}
 
 /// A count of audio frames, with one sample per channel in each frame.
@@ -25,17 +22,14 @@ pub enum Samples {}
 /// ```
 pub type FrameCount = Count<Frames>;
 
-/// A count of interleaved samples.
 pub type SampleCount = Count<Samples>;
 
 impl<Unit> Count<Unit> {
-    /// Creates a count in the tagged unit.
     #[must_use]
     pub const fn new(count: usize) -> Self {
         Self(count, PhantomData)
     }
 
-    /// Returns the number of units.
     #[must_use]
     pub const fn get(self) -> usize {
         self.0

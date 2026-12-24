@@ -50,7 +50,6 @@ pub struct SourceGrid {
 
 impl SourceGrid {
     /// Prepares checked geometry on its decoded clock without extending observed admission.
-    ///
     /// # Errors
     /// Refuses unrepresentable geometry, beats past decoded EOF, or completeness without EOF.
     pub fn new(
@@ -397,23 +396,16 @@ pub enum Coverage {
     GridEnd,
 }
 
-/// Where a curve starts, where it lands, and how far past its correction
-/// and landing it is planned.
 #[derive(Clone, Copy)]
 pub(super) struct Span {
     pub(super) start: SessionFrame,
     pub(super) landing: Option<(Duration, SessionFrame)>,
-    /// Output frames planned past the later of the correction end and the
-    /// landing.
     pub(super) horizon: u64,
 }
 
-/// Why a source curve could not be planned.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CurveError {
-    /// The curve needs source beats past the grid's end.
     PastGrid,
-    /// The grid has no speed law on the curve's span.
     NoLaw,
 }
 
@@ -511,8 +503,6 @@ fn curve_boundaries(
     })
 }
 
-/// The source interval the curve stands in at `frame`; past the first frame a
-/// missing interval lies past the grid's end.
 fn landed_interval(
     source: &SourceGrid,
     mut beat: f64,
@@ -754,8 +744,6 @@ fn speed_curve(laws: Vec<(u64, ExponentialApproach)>) -> Option<SpeedCurve> {
     }
 }
 
-/// Whether the plan, holding its law from `frame`, has reached its horizon:
-/// the horizon past the correction end and the landing.
 fn reached_horizon(
     frame: u64,
     terminal: Option<(u64, f64)>,

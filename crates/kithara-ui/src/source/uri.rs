@@ -13,7 +13,6 @@ pub struct LoadedSource {
     pub text: String,
 }
 
-/// A source that is not text: the bytes, and where they came from.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct LoadedBytes {
@@ -21,7 +20,6 @@ pub struct LoadedBytes {
     pub uri: SourceUri,
 }
 
-/// A module supplied as authored text or a ready document.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum ModuleSource {
@@ -29,7 +27,6 @@ pub enum ModuleSource {
     Document(Box<ModuleDoc>),
 }
 
-/// A module and its resolved source location.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct LoadedModule {
@@ -37,7 +34,6 @@ pub struct LoadedModule {
     pub source: ModuleSource,
 }
 
-/// Fill supplied as a parsed module or a path resolved through the package.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum FillDocument {
@@ -51,8 +47,6 @@ pub enum FillDocument {
 }
 
 impl FillDocument {
-    /// Parses a fill module with the given diagnostic and relative-path origin.
-    ///
     /// # Errors
     /// Returns [`UiDocError`] when `text` does not parse as a module.
     pub fn parse(text: &str, origin: SourceUri) -> Result<Self, UiDocError> {
@@ -86,14 +80,10 @@ pub trait SourceResolver {
     /// Registered fills in insertion order.
     fn fills(&self) -> Vec<&Fill>;
 
-    /// Loads `rel`, resolved against the directory containing `base`.
-    ///
     /// # Errors
     /// Returns [`UiDocError`] when the path escapes the root or is unavailable.
     fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError>;
 
-    /// Loads a module's text or a ready document at the same resolved path.
-    ///
     /// # Errors
     /// Returns [`UiDocError`] when the source is unavailable or escapes the root.
     fn module(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedModule, UiDocError> {

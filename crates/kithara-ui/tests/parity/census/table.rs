@@ -6,8 +6,6 @@ use kithara_ui::{
     },
 };
 
-/// Whether this host has a painter for a control, or still mounts it as a
-/// correctly-sized empty box.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Paints {
     Yes,
@@ -62,9 +60,6 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
         r#"WindowControls(id: "control")"#,
     ),
     (
-        // The placeholder names which stand-in a deck shows when no tempo was
-        // measured, not a word to display; `time` is the one the shipped decks
-        // ask for.
         "Bpm",
         Paints::Yes,
         r#"Bpm(id: "control", placeholder: Some("time"))"#,
@@ -100,16 +95,11 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
         r#"Lottie(id: "control", artwork: "pulse", seconds: 1.6, read: Model(id: "ui.clock.seconds"))"#,
     ),
     (
-        // Unlike `Vis`, a shader is not a second pass beside the scene: the
-        // retained host encodes the image draw into the Vello scene itself, and
-        // the GPU pass fills the very image that draw points at.
         "Shader",
         Paints::Yes,
         r#"Shader(id: "control", source: "census.wgsl", uniforms: { "level": Model(id: "deck.view.zoom") })"#,
     ),
     (
-        // What it draws is the application's, so this says only that the host
-        // reached the registered widget and replayed what it drew.
         "Custom",
         Paints::Yes,
         r#"Custom(id: "control", kind: "census-extension")"#,
@@ -130,9 +120,6 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
         r#"Search(id: "control", read: Model(id: "library.query"), write: Command(id: "library.query"))"#,
     ),
     (
-        // The path in view is the strip's own reading, and the fixture never
-        // bound one: a strip with no path names nothing, so it drew nothing
-        // for a reason that had nothing to do with this host.
         "ContextBar",
         Paints::Yes,
         r#"ContextBar(id: "control", read: Model(id: "library.breadcrumb"), scope_items: ["ALL", "MINE"], scope: Model(id: "library.scope"), write: Command(id: "library.select_scope"))"#,
@@ -250,12 +237,8 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
     ),
 ];
 
-/// The kind named in the census document. It is registered below so the
-/// `Custom` row draws its extension instead of the fallback empty box.
 pub(crate) const CENSUS_KIND: &str = "census-extension";
 
-/// A registered extension that paints, so the `Custom` row answers for the
-/// mount path rather than for a widget that chose to draw nothing.
 struct CensusExtension;
 
 impl CustomWidget for CensusExtension {
@@ -272,7 +255,6 @@ impl CustomWidget for CensusExtension {
         bounds: Rect,
         skin: &CustomSkin,
     ) {
-        /// Opaque, so an empty Vello scene cannot be mistaken for ink nothing can see.
         const CENSUS_INK: Rgba = Rgba {
             a: 1.0,
             b: 1.0,
@@ -292,8 +274,6 @@ pub(crate) fn census_kinds() -> CustomKinds {
     )
 }
 
-/// The sources the census table names beside the controls themselves. Only the
-/// shader row needs one; an entry nobody asks for costs the other rows nothing.
 pub(crate) const CENSUS_SOURCES: &[(&str, &str)] = &[(
     "census.wgsl",
     r"

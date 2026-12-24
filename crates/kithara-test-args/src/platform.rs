@@ -14,9 +14,7 @@ use self::TestPlatform::{Apple, Ios};
 /// A platform selector and its optional feature availability requirement.
 #[derive(Clone)]
 pub struct PlatformEntry {
-    /// Target selector and runner namespace.
     pub selector: PlatformSelector,
-    /// Cargo feature required only for this entry to match.
     pub feature: Option<LitStr>,
 }
 
@@ -152,7 +150,6 @@ pub fn default_platforms() -> syn::Result<&'static [PlatformSelector]> {
     Ok(DEFAULT_TEST_PLATFORMS)
 }
 
-/// Reads one selector or a non-empty list after `platform`.
 pub(crate) fn parse_platform(input: ParseStream<'_>) -> syn::Result<Vec<PlatformEntry>> {
     input.parse::<Token![=]>()?;
     if !input.peek(Bracket) {
@@ -199,18 +196,13 @@ fn validate_selectors(selectors: &[PlatformSelector], span: Span) -> syn::Result
 pub enum TestPlatform {
     /// macOS and iOS: Apple frameworks, decoders and system services.
     Apple,
-    /// iOS.
     Ios,
-    /// Android.
     Android,
-    /// Linux.
     Linux,
-    /// Windows.
     Windows,
 }
 
 impl TestPlatform {
-    /// Every platform a test can declare.
     pub const ALL: [Self; 5] = [
         Self::Apple,
         Self::Ios,
@@ -219,7 +211,6 @@ impl TestPlatform {
         Self::Windows,
     ];
 
-    /// The name a test attribute and a runner use for this platform.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -238,8 +229,6 @@ impl fmt::Display for TestPlatform {
     }
 }
 
-/// A `cfg` predicate, with `apple`, `android`, `wasm`, and `flash` naming
-/// the platform targets and the crate's `flash` feature.
 pub(crate) fn cfg_predicate(meta: &Meta) -> syn::Result<TokenStream> {
     match meta {
         Meta::Path(path) => Ok(match path.get_ident().map(Ident::to_string).as_deref() {

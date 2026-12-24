@@ -28,7 +28,6 @@ mod consts {
     pub(super) const SEGMENT_COUNT: usize = 4;
 }
 
-/// Create an HLS server; `abr_variants == 1` -> single variant, otherwise ABR.
 async fn create_hls_server(wav_data: Arc<Vec<u8>>, abr_variants: usize) -> CreatedHls {
     let ladder = HlsFixtureBuilder::new()
         .variant_count(abr_variants)
@@ -49,7 +48,6 @@ async fn create_hls_server(wav_data: Arc<Vec<u8>>, abr_variants: usize) -> Creat
         .expect("create HLS fixture")
 }
 
-/// Create an `Audio<Stream<Hls>>` for `abr` mode (Manual(0) or Auto(Some(0))).
 async fn create_hls_audio(
     server: &CreatedHls,
     cache_dir: &Path,
@@ -92,7 +90,6 @@ async fn create_hls_audio(
         .expect("create Audio<Stream<Hls>>")
 }
 
-/// Spawn `n` concurrent HLS readers and assert each reads non-zero samples.
 async fn run_concurrent_hls(
     concurrent_wav: &'static [u8],
     n: usize,

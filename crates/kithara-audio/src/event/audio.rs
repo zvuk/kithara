@@ -115,16 +115,10 @@ pub enum PlaybackResamplerKind {
 pub enum TrackFailureKind {
     /// A decoder failure with its concrete kind.
     #[error("decode failure: {kind:?}")]
-    Decode {
-        /// The decoder's classification.
-        kind: super::DecodeErrorKind,
-    },
+    Decode { kind: super::DecodeErrorKind },
     /// Decoder recreation failed at a source byte offset.
     #[error("decoder recreation failed at offset {offset}")]
-    RecreateFailed {
-        /// The source byte offset tried on recreate.
-        offset: u64,
-    },
+    RecreateFailed { offset: u64 },
     /// The source cancelled before natural EOF.
     #[error("source cancelled")]
     SourceCancelled,

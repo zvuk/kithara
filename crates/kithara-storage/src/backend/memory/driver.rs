@@ -19,29 +19,20 @@ use crate::{
     },
 };
 
-/// Options for creating a [`MemResource`].
 #[derive(Debug, Config)]
 #[config(construction)]
 #[non_exhaustive]
 pub struct MemOptions {
-    /// Pool-owned working buffer for this resource.
     #[config(skip = "transferred to the driver state")]
     pub buffer: ByteBuffer,
-    /// Pre-fill the resource with this data (committed on creation).
     #[config(skip = "consumed when the resource is opened")]
     pub initial_data: Option<Vec<u8>>,
-    /// Initial capacity hint in bytes.
-    /// The buffer starts with this capacity but grows as needed on writes.
-    /// Defaults to 0 (start empty, grow on demand).
     #[config(skip = "consumed to reserve the initial buffer", builder(default))]
     pub capacity: usize,
 }
 
-/// Internal state of the growable memory driver.
 pub(super) struct MemState {
-    /// Pool-managed byte buffer. Grows through `ensure_len()`.
     pub(super) buf: ByteBuffer,
-    /// Logical length: highest write extent across all writes.
     pub(super) len: u64,
 }
 
@@ -53,7 +44,6 @@ pub(super) struct MemState {
 ///
 /// `path()` returns `None`.
 pub struct MemDriver {
-    /// Immutable committed snapshot for the lock-free read fast path.
     pub(super) committed: ArcSwapOption<Vec<u8>>,
     pub(super) retired: Mutex<Retired<Vec<u8>>>,
     pub(super) state: Mutex<MemState>,
@@ -140,8 +130,6 @@ impl Driver for MemDriver {
 pub type MemResource = ResourceWriter<MemDriver>;
 
 impl MemResource {
-    /// Create a new empty in-memory resource.
-    ///
     /// # Panics
     ///
     /// Panics if `MemDriver::open` rejects the empty pooled buffer.

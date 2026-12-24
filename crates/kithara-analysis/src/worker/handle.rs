@@ -79,7 +79,6 @@ type AnalysisRun = (
 );
 
 impl AnalysisPass {
-    /// Returns the job-scoped cancellation token for opening this pass's reader.
     #[must_use]
     pub const fn cancel_token(&self) -> &CancelToken {
         &self.cancel
@@ -87,8 +86,6 @@ impl AnalysisPass {
 }
 
 impl AnalysisWorker {
-    /// Construct the analysis dispatcher used by independently admitted jobs.
-    ///
     pub fn new<B, S>(config: AnalysisWorkerConfig<B, S>) -> Self
     where
         B: ResamplerBackend,

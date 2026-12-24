@@ -1,7 +1,6 @@
 pub use crate::system::errors::mpsc::{RecvError, RecvTimeoutError, SendError, TryRecvError};
 use crate::time::Instant;
 
-/// Create a new unbounded channel.
 #[must_use]
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -12,8 +11,6 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 pub struct Sender<T>(std::sync::mpsc::Sender<T>);
 
 impl<T> Sender<T> {
-    /// Send a value synchronously.
-    ///
     /// # Errors
     ///
     /// Returns [`SendError`] if the receiver has been dropped.
@@ -25,8 +22,6 @@ impl<T> Sender<T> {
 pub struct Receiver<T>(std::sync::mpsc::Receiver<T>);
 
 impl<T> Receiver<T> {
-    /// Block until a value arrives.
-    ///
     /// # Errors
     ///
     /// Returns [`RecvError`] if all senders have been dropped.
@@ -36,8 +31,6 @@ impl<T> Receiver<T> {
         self.0.recv()
     }
 
-    /// Block until a value arrives or `deadline` elapses.
-    ///
     /// # Errors
     ///
     /// Returns [`RecvTimeoutError::Timeout`] when no value arrives before
@@ -53,12 +46,8 @@ impl<T> Receiver<T> {
 
     delegate::delegate! {
         to self.0 {
-            /// Iterate over received values, blocking until all senders disconnect.
             pub fn iter(&self) -> impl Iterator<Item = T> + '_;
-            /// Iterate over available values without blocking.
             pub fn try_iter(&self) -> impl Iterator<Item = T> + '_;
-            /// Try to receive without blocking.
-            ///
             /// # Errors
             ///
             /// Returns [`TryRecvError`] if no value is available or senders are dropped.

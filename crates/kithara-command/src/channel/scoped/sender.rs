@@ -39,7 +39,6 @@ pub struct ScopeSender<'sender, R: Protocol, M: Protocol> {
 
 impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
     /// Queues Close on the slot's reserved credit; normal batches cannot fill it.
-    ///
     /// # Errors
     /// Returns [`StaleScope`] unless this generation is open.
     pub fn close(&mut self, id: ScopeId) -> Result<(), StaleScope> {
@@ -66,7 +65,6 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
     }
 
     /// Opens a free slot, checking its target count before looking for room.
-    ///
     /// # Errors
     /// Returns [`OpenError::Targets`] before [`OpenError::Exhausted`].
     pub fn open(&mut self, targets: usize) -> Result<ScopeId, OpenError> {
@@ -89,7 +87,6 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
     }
 
     /// Publishes everything staged in this pass with one ring-index store, returning its item count.
-    ///
     /// # Errors
     /// On [`Closed`], discards unpublished batches on the owner thread.
     pub fn publish(&mut self) -> Result<usize, Closed> {

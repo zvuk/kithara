@@ -2,7 +2,6 @@ use kithara_config::Config;
 
 use crate::{LinkConfig, TempoTrajectory};
 
-/// Construction inputs for a synchronized track or track factory.
 #[derive(Config)]
 #[config(construction, debug)]
 #[non_exhaustive]
@@ -15,7 +14,6 @@ pub struct LinkedConfig<T> {
     pub(crate) trajectory: TempoTrajectory,
 }
 
-/// Construction inputs for the synchronized session owner.
 #[derive(Config)]
 #[config(construction, debug)]
 #[non_exhaustive]

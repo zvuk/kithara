@@ -33,9 +33,4 @@ assert_eq!(spec.channel_count().expect("non-zero channels").get(), 2);
 assert_eq!(spec.duration_for(48_000).expect("valid rate"), Duration::from_secs(1));
 ```
 
-Positioned layouts iterate speakers in front-left, front-right, front-center,
-LFE, back-left, back-right, side-left, side-right PCM order. Mono is front-center;
-stereo is front-left/front-right. `ChannelLayout::unspecified(count)` retains
-geometry without claiming roles and compares unequal to a positioned layout.
-
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-signal) for the ownership contract.

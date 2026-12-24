@@ -8,10 +8,6 @@ use crate::{
     skin::{CustomDoc, SettingDoc},
 };
 
-/// One value an extension reads from the skin, resolved.
-///
-/// Literal and palette-role colours share one representation here. Skin
-/// resolution picks the final colour, so extensions never resolve roles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Setting {
     Color(Rgba),
@@ -30,12 +26,10 @@ pub struct CustomSkin {
 }
 
 impl CustomSkin {
-    /// The dressing of a kind this skin says nothing about.
     pub(crate) const EMPTY: Self = Self {
         settings: BTreeMap::new(),
     };
 
-    /// The colour this skin wrote under `name`.
     #[must_use]
     pub fn color(&self, name: &str) -> Option<Rgba> {
         match self.settings.get(name)? {
@@ -44,7 +38,6 @@ impl CustomSkin {
         }
     }
 
-    /// The number this skin wrote under `name`.
     #[must_use]
     pub fn number(&self, name: &str) -> Option<f32> {
         match self.settings.get(name)? {
@@ -54,7 +47,6 @@ impl CustomSkin {
     }
 }
 
-/// Every extension this skin dresses, by kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CustomSkins {
     kinds: BTreeMap<String, CustomSkin>,

@@ -6,7 +6,6 @@ use crate::{
     types::{BytesEncodeRequest, EncodedBytes, EncodedTrack, PackagedEncodeRequest},
 };
 
-/// The finite encoders of the target: every request reaches the offline backends.
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use kithara_bufpool::{HasPool, PoolRegion};
@@ -42,8 +41,6 @@ mod platform {
     }
 }
 
-/// The finite encoders of the target: the browser has no encoder backend, so
-/// every request is refused.
 #[cfg(target_arch = "wasm32")]
 mod platform {
     use kithara_bufpool::{HasPool, PoolRegion};
@@ -85,18 +82,14 @@ pub struct EncoderFactory;
 
 impl EncoderFactory {
     /// Encode a finite PCM source into complete encoded bytes.
-    ///
     /// # Errors
-    ///
     /// Returns an error when the target codec/backend rejects the request.
     pub fn encode_bytes(request: &BytesEncodeRequest<'_>) -> EncodeResult<EncodedBytes> {
         platform::encode_bytes(request)
     }
 
     /// Encode a finite PCM source into packaged access units for downstream muxing.
-    ///
     /// # Errors
-    ///
     /// Returns an error when `request.media_info.codec` is missing or the codec/backend
     /// rejects the request.
     pub fn encode_packaged<S>(
@@ -110,9 +103,7 @@ impl EncoderFactory {
     }
 
     /// Return the natural frame size for packaged encoding of `codec`.
-    ///
     /// # Errors
-    ///
     /// Returns an error when the codec does not support packaged encoding.
     pub fn frame_samples(codec: AudioCodec) -> EncodeResult<usize> {
         platform::frame_samples(codec)

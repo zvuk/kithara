@@ -10,7 +10,6 @@ use crate::{
     index::persistence::{FlushHub, IndexCell, IndexState, flush_sync},
 };
 
-/// Eviction configuration for an assets store decorator.
 #[derive(Clone, Debug, Default, kithara_config::Config)]
 #[config(fields(value))]
 pub(crate) struct EvictConfig {
@@ -46,7 +45,6 @@ impl LruIndex {
         self.inner.attach_to(hub);
     }
 
-    /// Construct an ephemeral index (mem backend mode).
     pub(crate) fn ephemeral() -> Self {
         Self {
             inner: Arc::new(IndexCell::new(Mutex::default())),
@@ -84,7 +82,6 @@ impl LruIndex {
         Ok(())
     }
 
-    /// Return total bytes across all assets (best-effort).
     pub(crate) fn total_bytes_best_effort(&self) -> u64 {
         self.inner.state.lock().total_bytes()
     }

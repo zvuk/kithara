@@ -531,7 +531,6 @@ impl SourceSpan {
 impl TryFrom<(u128, u128, NonZeroU128, NonZeroU32, u64)> for SourceSpan {
     type Error = ();
 
-    /// Creates a checked affine mapping with a fractional source origin.
     fn try_from(value: (u128, u128, NonZeroU128, NonZeroU32, u64)) -> Result<Self, Self::Error> {
         let (start_numerator, step_numerator, denominator, sample_rate, output_frames) = value;
         Self::try_from((
@@ -548,7 +547,6 @@ impl TryFrom<(u128, u128, NonZeroU128, NonZeroU32, u64)> for SourceSpan {
 impl TryFrom<(u128, u128, i128, NonZeroU128, NonZeroU32, u64)> for SourceSpan {
     type Error = ();
 
-    /// Creates a checked arithmetic progression of source-frame advances.
     fn try_from(
         value: (u128, u128, i128, NonZeroU128, NonZeroU32, u64),
     ) -> Result<Self, Self::Error> {
@@ -601,7 +599,6 @@ fn read_ratio(words: &[u64]) -> Result<Ratio, ()> {
 }
 
 impl From<SourceSpan> for [u64; 24] {
-    /// Encodes exact native geometry for bounded telemetry, retaining its analytic basis.
     fn from(span: SourceSpan) -> Self {
         let mut words = [0; 24];
         words[0] = 1;
@@ -665,7 +662,6 @@ fn read_approach(words: &[u64; 24]) -> Result<Approach, ()> {
 impl TryFrom<[u64; 24]> for SourceSpan {
     type Error = ();
 
-    /// Rejects malformed telemetry before it can become source geometry.
     fn try_from(words: [u64; 24]) -> Result<Self, Self::Error> {
         if words[0] != 1 {
             return Err(());
@@ -940,7 +936,6 @@ mod tests {
             let mut nearest = (0..distances.len()).collect::<Vec<_>>();
             nearest.sort_by(|&first, &second| distances[first].compare(distances[second]));
             let mut ranks = vec![0; distances.len()];
-            // Stable sorting preserves the first boundary when exact distances tie.
             for (rank, frame) in nearest.into_iter().enumerate() {
                 ranks[frame] = rank;
             }
@@ -971,10 +966,6 @@ mod tests {
         );
     }
 
-    /// Both spans follow one `step / denominator` law.
-    /// Outgoing starts at 0 and incoming at 1024, matching boundaries at `consumed`.
-    /// The incoming origin can carry a sub-nanosecond residue on either side
-    /// of the outgoing position; the matching boundary is still the nearest.
     #[kithara::test]
     #[case::whole_frame(1, 1, 48_002, 49_025, 0, 0)]
     #[case::fractional_phase(5, 4, 48_001, 61_024, 0, 0)]

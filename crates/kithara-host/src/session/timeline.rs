@@ -8,41 +8,31 @@ use tracing::warn;
 
 use crate::{HostSettingsChange, HostSettled, api::Tempo};
 
-/// Where an accepted change waits for the transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Placed {
-    /// For the next block the transport renders.
     Next,
-    /// For `frame` on the axis of `epoch`.
     At {
         frame: SessionFrame,
         epoch: Option<SessionEpoch>,
     },
 }
 
-/// An accepted change the transport has not answered yet.
 #[derive(Clone, Copy, Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Accepted {
-    /// The Seq the caller got when the Host accepted the change.
     #[field(get, copy, vis = "pub(crate)")]
     caller: Seq,
-    /// The root batch that carries the change now.
     batch: Seq,
     change: HostSettingsChange,
-    /// Asked for as soon as possible: a refusal of its frame places it again.
     #[field(get, copy, vis = "pub(crate)")]
     asap: bool,
     placed: Placed,
-    /// A newer change took its place; its batch can still wait for an answer.
     #[field(get, copy, vis = "pub(crate)")]
     superseded: bool,
     pub(crate) shared: bool,
 }
 
 impl Accepted {
-    /// Whether this change, newer than `caller`, decides the setting `change`
-    /// assigns before `change` placed again at `when` could.
     fn decides(
         &self,
         caller: Seq,
@@ -71,8 +61,6 @@ impl Accepted {
         matches!(self.change, HostSettingsChange::Tempo(_)) && !self.superseded
     }
 
-    /// The caller's one answer: a superseded change reports its replacement
-    /// whatever its batch met.
     pub(crate) fn settled(
         &self,
         outcome: Result<SessionFrame, Rejection<PlayError>>,
@@ -88,7 +76,6 @@ impl Accepted {
         }
     }
 
-    /// The tempo step its batch puts on the map of `axis`.
     fn step(&self, axis: Option<SessionEpoch>) -> Option<(SessionFrame, Tempo)> {
         match (self.change, self.placed) {
             (HostSettingsChange::Tempo(tempo), Placed::At { frame, epoch })
@@ -100,9 +87,6 @@ impl Accepted {
         }
     }
 
-    /// Leaves the setting to `newer` if it is a later change to the same
-    /// setting applied after this change's refused frame. Re-placing this
-    /// change would undo it.
     pub(crate) fn yield_to(&mut self, newer: &Self) {
         if newer.caller > self.caller && same_setting(newer.change, self.change) {
             self.superseded = true;
@@ -110,13 +94,10 @@ impl Accepted {
     }
 }
 
-/// Whether a step placed on the axis of `epoch` stands on the map of `axis`;
-/// before the transport confirmed an axis, every step does.
 fn on_axis(epoch: Option<SessionEpoch>, axis: Option<SessionEpoch>) -> bool {
     axis.is_none() || epoch == axis
 }
 
-/// Whether two changes assign the same setting, so the later one decides it.
 fn same_setting(a: HostSettingsChange, b: HostSettingsChange) -> bool {
     match (a, b) {
         (HostSettingsChange::Metronome(a), HostSettingsChange::Metronome(b)) => {
@@ -126,29 +107,21 @@ fn same_setting(a: HostSettingsChange, b: HostSettingsChange) -> bool {
     }
 }
 
-/// Where an accepted change goes.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Placement {
     #[field(get, copy, vis = "pub(crate)")]
     when: When<SessionFrame>,
-    /// The caller of the accepted tempo it takes the place of.
     replaced: Option<Seq>,
     pub(crate) shared: bool,
 }
 
-/// The accepted tempo map of the session and the accepted changes in flight.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct SessionTimeline {
-    /// The tempo the transport ran: the confirmed anchor, which a tempo
-    /// placed without a frame moves, and the steps it applied.
     applied: TempoTrajectory,
-    /// The accepted tempo map: the ran tempo with the steps of the
-    /// accepted tempos still in flight.
     #[field(get, vis = "pub(crate)")]
     trajectory: TempoTrajectory,
-    /// The transport axis the map starts from, once the transport confirmed one.
     axis: Option<SessionEpoch>,
     entries: Vec<Accepted>,
 }
@@ -163,8 +136,6 @@ impl SessionTimeline {
         }
     }
 
-    /// Answers every accepted change whose executor the owner destroys: no
-    /// answer of it comes back.
     pub(crate) fn abandon(&mut self) -> impl Iterator<Item = HostSettled> + use<> {
         self.trajectory = self.applied.clone();
         mem::take(&mut self.entries)
@@ -172,8 +143,6 @@ impl SessionTimeline {
             .map(|entry| entry.settled(Err(Rejection::Unanswered)))
     }
 
-    /// Records a change the transport now carries in `batch`, placed by
-    /// `placement` on the axis of `epoch`.
     pub(crate) fn accept(
         &mut self,
         caller: Option<Seq>,
@@ -210,8 +179,6 @@ impl SessionTimeline {
         self.replan();
     }
 
-    /// Refuses a step the map cannot take on `frame`: the transport already
-    /// passed a frame at or before a ran step.
     fn check_step(&self, frame: SessionFrame, tempo: Tempo) -> Result<(), PlayError> {
         if self.applied.anchor_at(frame).frame() == frame
             || self.applied.changes_after(frame).next().is_some()
@@ -224,15 +191,10 @@ impl SessionTimeline {
             .map_err(|error| PlayError::Internal(error.to_string()))
     }
 
-    /// Whether the pass clock counts frames on the axis of `epoch`: the
-    /// transport rendered on it, or has confirmed no axis yet. A restarted
-    /// stream's clock reads the stopped one's count until its first block.
     pub(crate) fn confirms(&self, epoch: Option<SessionEpoch>) -> bool {
         on_axis(epoch, self.axis)
     }
 
-    /// Whether a live shared tempo still in flight steps after `at`: a shared
-    /// step at `at` would make its children stale before they apply.
     pub(crate) fn has_shared_after(&self, at: SessionFrame) -> bool {
         self.entries.iter().any(|entry| {
             entry.shared
@@ -249,7 +211,6 @@ impl SessionTimeline {
         self.trajectory.anchor_at(at).target_beats_per_second() == value.beats_per_second()
     }
 
-    /// Without a clock to place a frame on, a tempo moves the map's anchor.
     pub(crate) fn initial_tempo(&mut self, tempo: Tempo) {
         self.applied.initial_tempo(tempo);
         self.replan();
@@ -378,8 +339,6 @@ impl SessionTimeline {
         Ok(trajectory)
     }
 
-    /// Builds the accepted map again: the ran tempo with the step of
-    /// every accepted tempo in flight on the current axis.
     fn replan(&mut self) {
         let mut map = self.applied.clone();
         let mut steps: Vec<_> = self
@@ -395,9 +354,6 @@ impl SessionTimeline {
         self.trajectory = map;
     }
 
-    /// Takes the accepted change `batch` carries, whose answer arrived. An
-    /// applied tempo step stays on the map whatever replaced it; a refused
-    /// one leaves it. A repeated target keeps the active law unchanged.
     pub(crate) fn settle(&mut self, batch: Seq, applied: bool) -> Option<Accepted> {
         let index = self.entries.iter().position(|entry| entry.batch == batch)?;
         let entry = self.entries.remove(index);
@@ -409,9 +365,6 @@ impl SessionTimeline {
     }
 }
 
-/// Puts the step to `tempo` on `frame` in place of the one there. A step at
-/// or before the map's anchor is one the anchor the transport confirmed
-/// already carries.
 fn put_step(map: &mut TempoTrajectory, frame: SessionFrame, tempo: Tempo) {
     if map.anchor_at(frame).target_beats_per_second() == tempo.beats_per_second() {
         return;

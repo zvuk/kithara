@@ -8,25 +8,14 @@ pub(crate) const BLOCK_FRAMES: usize = 512;
 pub(crate) const WARM_UP_BLOCKS: usize = 24;
 pub(crate) const CHANNELS: u16 = 2;
 pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
-/// Minimum master tap capacity before reserving a complete take.
 pub(crate) const MASTER_TAP_SECONDS: usize = 2;
 pub(crate) const START_BPM: f64 = 120.0;
-/// The metronome over scenario music. The duck takes a fifth of the mix
-/// under a click so the beat keeps its attack. The click peaks at that
-/// fifth, the most the duck allows.
 pub(crate) const METRONOME_DUCK: f32 = 0.2;
-/// A deadline of ~85 ms at 48 kHz: many times what one player's ring holds
-/// at the bounded render quantum.
 pub(crate) const LOOSE_RESPONSE_BUDGET: usize = 4_096;
-/// The synthetic rhythm fixtures: 12 seconds at `START_BPM`, with the first
-/// audible downbeat one beat after zero.
 pub(crate) const SYNTHETIC_BEATS: u32 = 24;
 pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
-/// A start well inside every track, off its downbeat, for a case that needs
-/// no musical entry.
 pub(crate) const CUE: Start = Start::Seconds(3.25);
 
-/// The beat grid every synthetic rhythm fixture was rendered on.
 pub(crate) fn synthetic_grid() -> Arc<BeatGridModel> {
     let model =
         serde_json::from_slice(kithara_test_fixtures::assets::synthetic_grid_default().bytes())
@@ -191,12 +180,9 @@ pub(crate) struct SyncCase {
     pub(super) paused: bool,
     pub(super) ride: TempoRide,
     pub(super) updates_hz: u32,
-    /// Lanes the shared playback worker admits; `None` keeps its default.
     pub(super) capacity: Option<NonZeroUsize>,
-    /// Each deck's track carries its beat grid, so a group can prepare it.
     pub(super) gridded: bool,
     pub(super) defer_grid: bool,
-    /// Each player's control-to-audio deadline; `None` keeps it unbounded.
     pub(super) response_budget: Option<NonZeroUsize>,
 }
 
@@ -267,7 +253,6 @@ impl SyncCase {
         }
     }
 
-    /// Frames spanning six beats at this case's sample rate and final tempo.
     pub(super) fn six_beat_frames(self) -> usize {
         (f64::from(self.sample_rate) * 60.0 / self.ride.final_bpm() * 6.0)
             .round()
@@ -322,14 +307,12 @@ pub(crate) const TEMPO_DOWN_30: SyncCase =
         .ride(TempoRide::Down, 30);
 pub(crate) const ONE_DECK: SyncCase =
     SyncCase::running("one-deck-runtime", 1, 48_000, OperationOrder::PlaySyncSeek);
-/// [`ONE_DECK`] on a host whose rate differs from the fixtures' 48 kHz.
 pub(crate) const ONE_DECK_RESAMPLED: SyncCase = SyncCase::running(
     "one-deck-resampled",
     1,
     44_100,
     OperationOrder::PlaySyncSeek,
 );
-/// A paused deck on a host whose rate differs from the fixtures' 48 kHz.
 pub(crate) const STAGED_CUE: SyncCase =
     SyncCase::running("staged-cue", 1, 44_100, OperationOrder::SyncPlaySeek)
         .paused()
@@ -347,7 +330,6 @@ pub(crate) const STAGED_CUE_BESIDE_A_DECK: SyncCase = SyncCase::running(
 .paused()
 .hold(120.0)
 .gridded();
-/// A staged cue under a response deadline far looser than the lane's ring.
 pub(crate) const STAGED_UNDER_LOOSE_DEADLINE: SyncCase = SyncCase::running(
     "staged-under-loose-deadline",
     1,
@@ -358,7 +340,6 @@ pub(crate) const STAGED_UNDER_LOOSE_DEADLINE: SyncCase = SyncCase::running(
 .hold(120.0)
 .gridded()
 .response_budget(NonZeroUsize::new(LOOSE_RESPONSE_BUDGET).expect("loose budget is not zero"));
-/// A deck that keeps sounding while a lane is staged beside it.
 pub(crate) const STAGED_BESIDE_PLAYBACK: SyncCase = SyncCase::running(
     "staged-beside-playback",
     1,
@@ -367,8 +348,6 @@ pub(crate) const STAGED_BESIDE_PLAYBACK: SyncCase = SyncCase::running(
 )
 .hold(120.0)
 .gridded();
-/// [`STAGED_BESIDE_PLAYBACK`] with nothing staged: the PCM the sounding deck
-/// must keep.
 pub(crate) const STAGED_BESIDE_PLAYBACK_CONTROL: SyncCase = SyncCase::running(
     "staged-beside-playback-control",
     1,
@@ -377,7 +356,6 @@ pub(crate) const STAGED_BESIDE_PLAYBACK_CONTROL: SyncCase = SyncCase::running(
 )
 .hold(120.0)
 .gridded();
-/// A sounding deck whose worker has no slot left for a staged lane.
 pub(crate) const STAGED_WITHOUT_CAPACITY: SyncCase = SyncCase::running(
     "staged-without-capacity",
     1,
@@ -402,7 +380,6 @@ pub(crate) const SHARED_DEADLINE_CONTROL: SyncCase = SyncCase::running(
 )
 .ride(TempoRide::Up, 120);
 
-/// Two decks of one real track synced one after the other onto the Host grid.
 pub(crate) const REAL_TRACK_SYNC: SyncCase = SyncCase::running(
     "real-track-sequential-sync",
     2,
@@ -410,7 +387,6 @@ pub(crate) const REAL_TRACK_SYNC: SyncCase = SyncCase::running(
     OperationOrder::SequentialSync,
 )
 .gridded();
-/// Four decks of one real track, staggered, synced one after the other.
 pub(crate) const REAL_TRACK_FOUR_DECK_SYNC: SyncCase = SyncCase::running(
     "real-track-four-deck-sequential-sync",
     4,
@@ -466,13 +442,10 @@ pub(crate) const CROSS_STYLE: &[&str] = &[
     "rhythm_wav_house_124_aligned",
     "rhythm_wav_breakbeat_140_aligned",
 ];
-/// Richie Hawtin - The Tunnel, a straight-kick track with a steady grid.
 pub(crate) const TUNNEL: &[&str] = &["library_mp3_zvuk_27390231"];
-/// A straight 48 kHz techno track, the Tunnel's counterpart at the session rate.
 pub(crate) const ZVUK_176114086: &[&str] = &["library_flac_48k_zvuk_176114086"];
 /// Zvuk 176114086's grid states no bars: its detected downbeats disagree on the
 /// bar phase. Its second phrase, where the full groove enters, opens on
 /// analysed beat 64.
 pub(crate) const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
-/// The Tunnel's fifth bar: a cue well inside the track, on its kick.
 pub(crate) const TUNNEL_CUE: Start = Start::bar(4);

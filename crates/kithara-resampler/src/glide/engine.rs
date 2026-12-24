@@ -16,7 +16,6 @@ use crate::{ResamplerBuildError, ResamplerError, ResamplerMode, ResamplerSetting
 pub(in crate::glide) struct RenderRequest<'a, I, O> {
     pub(in crate::glide) input: &'a [I],
     pub(in crate::glide) output: &'a mut [O],
-    /// Peak rate of the block when the anti-alias filter runs.
     pub(in crate::glide) filter_ratio: Option<f64>,
     pub(in crate::glide) produced: usize,
     pub(in crate::glide) consumed: usize,
@@ -114,8 +113,6 @@ impl GlideEngine {
             .map_err(filter_error)
     }
 
-    /// Keeps the history in step with an unfiltered passthrough block; the
-    /// filter re-enters through `settle`.
     pub(in crate::glide) fn pass(&mut self, input: &[&[f32]], produced: usize) {
         if let Some(last) = produced.checked_sub(1) {
             for (window, input) in self.windows.iter_mut().zip(input) {
@@ -191,7 +188,6 @@ impl GlideEngine {
         self.tuned = None;
     }
 
-    /// Starts the history at the first input frame of a fresh stream.
     pub(in crate::glide) fn seed<I: Deref<Target = [f32]>>(&mut self, input: &[I]) {
         if self.seeded {
             return;
@@ -202,8 +198,6 @@ impl GlideEngine {
         self.seeded = true;
     }
 
-    /// Retunes both filters when the cutoff moves; entering filtering
-    /// settles the persistent filter on the history frame.
     fn tune(&mut self, ratio: f64) -> Result<(), ResamplerError> {
         let cutoff = low_pass_cutoff(self.sample_rate, ratio);
         if self.tuned == Some(cutoff) {
@@ -227,7 +221,6 @@ impl GlideEngine {
     }
 }
 
-/// The RBJ low-pass at `cutoff` Hz with the anti-alias quality.
 fn low_pass_design(sample_rate: f64, cutoff: f64) -> Result<Coefficients<f64>, Errors> {
     Coefficients::from_params(
         Type::LowPass,

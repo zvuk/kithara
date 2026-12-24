@@ -46,18 +46,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Key Types
-
-- `Arc<T>` / atomics / `Mutex<T>` / `RwLock<T>` / `Condvar` - synchronization primitives selected from the system, Loom, or wasm backend.
-- `atomic::AtomicValue<T, Read, Write>` - independent `bool`, `u32`, `f32`, or `f64` scalar with fixed load/store orderings and Loom-aware storage; relaxed aliases cover common cases.
-- `MaybeSend` / `MaybeSync` - conditional trait bounds (`Send`/`Sync` on native, blanket no-op on wasm32).
-- `thread::{spawn, spawn_named, is_main_thread, is_worker_thread, assert_main_thread, park_timeout, paced_backoff, unpark}` - thread primitives with thread-affinity helpers.
-- `tokio::task::{spawn, spawn_blocking, yield_now}` - runtime task primitives (native `tokio`, worker-aware on wasm).
-- `time::{sleep, timeout, Instant, Duration}` - timing helpers; the single timestamp source (`web_time` / `std::time` are banned outside this crate).
-- `flash::{real_io, reset}` - flash-only control helpers; inert through `flash::` when the feature is off.
-- `CancelToken` - the single workspace cancellation token; `CancelScope`, `CancelGroup`, `CancelToken::{root, never, child}`.
-- `flash` - off-by-default, native, test-only cargo feature that swaps the wall clock for a deterministic virtual timeline.
-
 ## Features
 
 - `flash` - native test-only virtual clock and flash-aware primitive wrappers.

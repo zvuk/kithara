@@ -29,16 +29,9 @@ pub struct PlaylistCache<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Cache-wide config (headers, master URL, base URL override). Held
-    /// behind `Arc<RwLock<...>>` so clones see the same builder
-    /// mutations.
     config: Arc<RwLock<PlaylistConfig>>,
     master: Arc<OnceCell<Bytes>>,
-    /// Per-variant media-playlist `OnceCell` buckets. `DashMap`
-    /// fine-grained locks keep parallel variants out of each other's
-    /// critical sections.
     media: Arc<DashMap<VariantId, Arc<OnceCell<MediaPlaylist>>>>,
-    /// Cache-first + downloader pipeline for `.m3u8` playlist bodies.
     fetch: PlaylistPeer<S>,
 }
 

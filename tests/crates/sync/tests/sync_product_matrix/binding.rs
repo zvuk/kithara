@@ -67,7 +67,6 @@ impl GridBinding {
     }
 }
 
-/// The default Linked plan horizon in `host` frames.
 fn plan_horizon(host: &TempoTrajectory) -> u64 {
     u64::try_from(
         LinkConfig::default().horizon().as_nanos() * u128::from(host.sample_rate().get())
@@ -102,8 +101,6 @@ pub(super) fn check(
     })
 }
 
-/// Local source/Host speed at `at`; slope changes count only inside the
-/// supplied source domain.
 fn binding_speed(
     source: &BeatGridSnapshot,
     host: &BeatGridSnapshot,
@@ -344,8 +341,6 @@ fn configured_speed_failures(
     configured_speed: f32,
     consumed: SessionFrame,
 ) -> Result<Vec<String>, String> {
-    // A bounded plan is renewed ahead of the consumed frame, so the published
-    // speed lies on a law confirmed from the one in force there onward.
     let confirmed = &curves[curves
         .iter()
         .rposition(|curve| curve.at <= consumed)
@@ -2516,7 +2511,6 @@ impl QueueLaw {
                     .ok_or_else(|| "Queue consumed span loses its exact mapping".to_owned())?
                     .with_mapping_revision(None)
                     .with_render_revision(0);
-                // Exact analytic bases prove every coordinate, including slice endpoints.
                 if observed != expected {
                     return Err(format!(
                         "Queue forward law over frames {cursor}..{end}: consumed {observed:?}, expected {expected:?}"
@@ -3175,7 +3169,6 @@ pub(super) fn relocation_request(
     }
 }
 
-/// Selects the nearest declared source position with the future Host phase.
 pub(super) fn select_nearest(
     model: &BeatGridModel,
     evaluation_rate: NonZeroU32,
@@ -3217,7 +3210,6 @@ pub(super) fn select_nearest(
     })
 }
 
-/// Binds the first declared strong beat at or after cue to the earliest Host entry.
 pub(super) fn select_entry(
     model: &BeatGridModel,
     evaluation_rate: NonZeroU32,
@@ -3648,8 +3640,6 @@ fn ordinary_source_spans_preserve_beat_sides_at_rounded_seams() {
     }
 }
 
-/// The grid with the beats nearest `seconds` moved onto them, for a geometry
-/// recorded across an interval change.
 fn with_beats_at(model: &BeatGridModel, seconds: &[f64]) -> BeatGridModel {
     let mut raw = model.as_raw().clone();
     for at in seconds {

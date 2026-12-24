@@ -6,7 +6,6 @@ use crate::{module::ViewSet, view::ViewWrite};
 /// own to hand a document.
 pub static EMPTY: ViewState = ViewState::new();
 
-/// Where one state stands.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Stands {
     Flag(bool),
@@ -25,7 +24,6 @@ pub struct ViewState {
 }
 
 impl ViewState {
-    /// A screen that has turned nothing yet.
     #[must_use]
     pub const fn new() -> Self {
         Self {

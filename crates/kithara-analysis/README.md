@@ -22,9 +22,6 @@ and applications own caching.
 
 ## Usage
 
-`audio` is a track opened with `kithara_audio::Audio::prepare`; the worker
-decodes it once and reports the analysis it was asked for.
-
 ```rust,no_run
 use kithara_analysis::{
     AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder,
@@ -64,41 +61,6 @@ without analyzer features:
 cargo run -p kithara-analysis --no-default-features --features analysis-energy,analysis-loudness,symphonia --example energy -- track.wav track.kta
 cargo run -p kithara-analysis --no-default-features --example read -- track.kta 0 30
 ```
-
-The writer needs a complete pass and keeps the decoder's original time mapping.
-The reader reports five dBFS channels in broadband, low, low-mid, high-mid, and
-high order; `None` means uncovered energy. Bar profiles need a stored grid and a
-known media origin. The writer requests native K windows without a grid, so bar
-queries need documents from beat passes.
-
-Examples build with analyzer dev-dependencies; check the engine-free graph in a
-separate consumer.
-
-## Key Types
-
-- `AnalyzerBuilder` / `AnalysisWorkerConfig` / `AnalysisWorker` - configure
-  analysis and run passes on a domain dispatcher. `with_key()` enables the key
-  estimate.
-- `AnalysisProducer` - non-blocking decoded-chunk ingress for an open pass.
-- `TrackAnalysis` - published snapshot with token, revision, source axis,
-  coverage, fingerprint, beat grid, raw markers, waveform, and key estimate.
-  `KeyEstimate` comes from `kithara-key` and settles with the snapshot.
-- `Waveform` / `BeatArtifact` - analysis artifacts with versioned byte codecs.
-- `EnergyMap` - five quantized raw-power channels with coverage and native
-  `ChannelLayout`. Only mono or stereo is measured; other layouts fail once set.
-  Channel zero is broadband; `1 + Band::idx()` matches waveform bands.
-  `mean_db_in_range` averages covered linear power; `energy_per_bar` joins bars
-  with `media_origin`. Queries need no engine.
-- `LoudnessSummary` / `ActiveBounds` - loudness, true peak, and active frame
-  bounds with engine-free codecs. Energy uses broadband windows at -48 dBFS;
-  loudness-only uses 100 ms segments. `with_loudness()` enables the summary.
-- `WeightedPreparation` / `WeightedLoudness` - bar bounds and immutable DeMan
-  mean-channel powers. Call
-  `with_weighted_loudness(WeightedPreparation::new(clock_revision, bars)?)`
-  before the pass. Retains un-gated 3 s windows every 100 ms; zero power has no
-  dB value. Accepts a prefix from zero; incomplete bars lack power.
-  `TrackAnalysis` supplies identity, axis, and coverage.
-- `BlobError` - format, corruption, and pooled restore errors.
 
 ## Features
 

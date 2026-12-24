@@ -58,13 +58,11 @@ pub enum ItemRole {
 }
 
 impl ItemRole {
-    /// The queue's identity for this item.
     #[must_use]
     pub const fn id(&self) -> TrackId {
         self.track().id
     }
 
-    /// The item this role is about.
     #[must_use]
     pub const fn track(&self) -> &TrackRef {
         match self {

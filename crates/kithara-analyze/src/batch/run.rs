@@ -62,9 +62,6 @@ impl Batch {
         result
     }
 
-    /// Analyze the validated batch and write each record as soon as it finishes.
-    /// Returns whether every emitted record settled, together with the writer.
-    ///
     /// # Errors
     /// Returns an error if configuration, task execution or output fails.
     pub async fn run<W: Write + Send + 'static>(

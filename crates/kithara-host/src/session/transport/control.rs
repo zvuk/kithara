@@ -15,8 +15,6 @@ pub(crate) enum RouteRestartStatus {
     Ready,
 }
 
-/// Publishes the route boundary on the host grid at the rate the settings ask
-/// the next stream for.
 pub(crate) fn prepare_route_restart<T, S>(
     state: &mut SessionState<T, S>,
 ) -> Result<RouteRestartStatus, SessionError> {
@@ -97,8 +95,6 @@ fn restart_target<T, S>(
     Ok(target)
 }
 
-/// Once the stopped stream's processor is back, converges its grid while
-/// settling applied root changes before seeding its settings from the owner.
 fn finish_route_restart<T, S>(
     state: &mut SessionState<T, S>,
     target: SessionGridGeneration,
@@ -178,7 +174,6 @@ pub(crate) fn observe_commits<T, S>(state: &mut SessionState<T, S>) {
     publish_committed(state, &observation);
 }
 
-/// Publishes the committed session grid as the Host grid; idempotent.
 fn publish_committed<T, S>(state: &mut SessionState<T, S>, observation: &TransportObservation) {
     if let Some(snapshot) = observation.snapshot()
         && state.root.grid().stamp() != snapshot.session_grid_stamp()

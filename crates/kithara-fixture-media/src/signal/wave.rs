@@ -2,19 +2,13 @@ use std::f64::consts::TAU;
 
 use num_traits::cast;
 
-/// Period of the saw-tooth in frames: one full 16-bit sweep.
 pub const SAW_PERIOD: usize = 65_536;
-
-/// The tone every generated WAV fixture carries unless it says otherwise.
 pub const TONE: Wave = Wave::sine(440.0);
 
-/// How a [`Wave::Sweep`] interpolates between its two frequencies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SweepMode {
-    /// Frequency rises by a constant number of Hz per second.
     Linear,
-    /// Frequency rises by a constant factor per second.
     Log,
 }
 
@@ -33,16 +27,14 @@ pub enum Wave {
         period_frames: usize,
         burst_frames: usize,
     },
-    /// Ascending saw-tooth: frame 0 is `i16::MIN`, frame 65535 is `i16::MAX`.
     Sawtooth,
-    /// Descending saw-tooth: frame 0 is `i16::MAX`, frame 65535 is `i16::MIN`.
     SawtoothDescending,
-    /// [`Self::Sawtooth`] offset by half a period.
     SawtoothShifted,
-    /// Digital silence.
     Silence,
-    /// Sine at `hz`, peaking at `peak`.
-    Sine { hz: f64, peak: i16 },
+    Sine {
+        hz: f64,
+        peak: i16,
+    },
     /// Phase-continuous chirp from `start_hz` to `end_hz` over `total_frames`,
     /// silent past its end. Build it with [`Wave::sweep`].
     #[non_exhaustive]
@@ -79,7 +71,6 @@ impl Wave {
         }
     }
 
-    /// One 16-bit sample of this waveform.
     #[must_use]
     pub fn sample(self, frame: usize, sample_rate: u32) -> i16 {
         match self {
@@ -168,13 +159,11 @@ impl Wave {
     }
 }
 
-/// Position of `frame` in seconds.
 fn seconds(frame: usize, sample_rate: u32) -> f64 {
     let frame = f64::from(u32::try_from(frame).expect("invariant: a fixture is under 2^32 frames"));
     frame / f64::from(sample_rate)
 }
 
-/// Scales a unit-range value to `peak` and rounds it into 16-bit.
 fn quantize(unit: f64, peak: i16) -> i16 {
     let scaled = (unit * f64::from(peak))
         .round()
@@ -182,15 +171,12 @@ fn quantize(unit: f64, peak: i16) -> i16 {
     cast(scaled).unwrap_or(0)
 }
 
-/// One frame of an ascending saw-tooth.
 fn saw(frame: usize) -> i16 {
     let step = i32::try_from(frame % SAW_PERIOD).expect("invariant: a saw period fits i32");
     let value = step + i32::from(i16::MIN);
     cast(value).expect("invariant: one saw period spans exactly the 16-bit range")
 }
 
-/// Accumulated phase of a chirp, integrated analytically so that reading a
-/// frame in isolation gives the same value as reading it in sequence.
 fn sweep_phase(at: f64, span: f64, start_hz: f64, end_hz: f64, mode: SweepMode) -> f64 {
     match mode {
         SweepMode::Linear => {

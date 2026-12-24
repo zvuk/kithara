@@ -166,7 +166,6 @@ pub(crate) struct ProductHarness {
     pub(crate) failures: Vec<String>,
     block_frames: usize,
     pub(crate) host: OfflineHostHarness<TestPools, LinkedOwner<TestPools>>,
-    /// The limited mix before the metronome: what the oracles read.
     master: TapProbe,
     output_frames: u64,
     provider: Provider,
@@ -178,12 +177,10 @@ pub(crate) struct ProductHarness {
     host_grids: Vec<(SessionFrame, kithara::warp::BeatGridSnapshot)>,
     pub(super) decoded: Vec<Arc<Mutex<super::control::DecodedRecorder>>>,
     source_uris: Vec<String>,
-    /// The second each deck's start opens it at, before its stagger.
     cues: Vec<f64>,
     decoder_backends: Vec<EventDecoderBackend>,
     decoder_rates: Vec<Option<(u32, u32)>>,
     track: Option<TrackSettings>,
-    /// Every rendered block as `graph_out` plays it, metronome included.
     #[cfg(not(target_os = "android"))]
     tap: Option<MetronomeTap>,
     #[cfg(not(target_os = "android"))]
@@ -383,7 +380,6 @@ fn native_start_at(
     })
 }
 
-/// Speed operation projected onto session frames for capture-stability checks.
 #[derive(Clone, Copy, Debug)]
 struct SpeedProjection {
     at: When<i64>,
@@ -391,7 +387,6 @@ struct SpeedProjection {
     landing: Option<i64>,
 }
 
-/// Take window checked for pending speed operations before playback is considered steady.
 #[derive(Clone, Copy, Debug)]
 enum CaptureWindow {
     AllPending,
@@ -447,8 +442,6 @@ fn project_speeds(observation: &LinkObservation, item: TrackId) -> Vec<SpeedProj
         .collect()
 }
 
-/// Earliest session frame from which playback is speed-stable through `window_end`,
-/// or `None` while a relevant speed operation is still pending.
 fn stable_capture_at(
     speeds: &[SpeedProjection],
     start: i64,
@@ -532,11 +525,9 @@ fn segment_custody(
     })
 }
 
-/// What every deck a harness builds starts with.
 #[derive(Default)]
 struct DeckSetup {
     track: Option<TrackSettings>,
-    /// Ordered session rack for all decks.
     fx: Vec<FxSlot>,
 }
 
@@ -594,12 +585,9 @@ fn warp_config(block_frames: usize) -> WarpConfig {
         .build()
 }
 
-/// Which decks a harness run hears.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Audible {
-    /// One deck solo; every other deck is muted.
     Deck(usize),
-    /// Every deck.
     Mix,
 }
 
@@ -620,16 +608,12 @@ impl Audible {
     }
 }
 
-/// Opt-in listening artifacts of desktop harness runs with the Host metronome.
-/// They encode through the app's recording stack, which no device build carries.
 #[cfg(not(target_os = "android"))]
 pub(super) mod artifact {
     use kithara_integration_tests::audio_artifact::{AudioArtifactTap, artifact_label};
 
     use super::{Audible, CHANNELS, Provider, SyncCase};
 
-    /// The artifact of one harness run, named by the running test, the case and
-    /// the decks it hears.
     pub(crate) fn open_tap(
         case: SyncCase,
         provider: Provider,
@@ -658,7 +642,6 @@ pub(super) mod artifact {
 }
 
 impl ProductHarness {
-    /// A harness whose decks seek to `start` when the case seeks.
     pub(crate) async fn new(
         case: SyncCase,
         prepared: &PreparedSources,
@@ -1153,7 +1136,6 @@ impl ProductHarness {
         .await
     }
 
-    /// Native source laws on capture-relative output frames, without changing source coordinates.
     pub(super) fn captured_source_geometry(
         &mut self,
         case: SyncCase,
@@ -1850,7 +1832,6 @@ impl ProductHarness {
         })
     }
 
-    /// Stamps a control marker on the listening artifact.
     #[cfg(not(target_os = "android"))]
     pub(crate) fn mark(&mut self, label: &str) {
         if let Some(tap) = &mut self.tap {
@@ -1899,7 +1880,6 @@ impl ProductHarness {
         .await
     }
 
-    /// A harness whose decks play with `track` and are built with `fx`: the session rack.
     pub(super) async fn new_with_track(
         case: SyncCase,
         prepared: &PreparedSources,
@@ -2414,8 +2394,6 @@ impl ProductHarness {
         self.settle(case, 2).await;
     }
 
-    /// Ticks every deck from the host owner thread, as the app update loop
-    /// would.
     async fn tick_all(&self, case: SyncCase) -> kithara::warp::BeatGridSnapshot {
         let controls: Vec<_> = self
             .decks
@@ -2782,8 +2760,6 @@ impl ProductHarness {
         }
     }
 
-    /// Render a fixed span so PCM comparisons start on the same frame, then
-    /// require a loaded track, its dispatcher receipt and an applied renderer receipt.
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     async fn warm_up_transport(&mut self, case: SyncCase) {
         let frames = u64::try_from(WARM_UP_BLOCKS * self.block_frames)
@@ -3081,8 +3057,6 @@ mod tests {
 
     use super::{super::consumed, CLEANUP_BUDGET, SpeedProjection, stable_capture_at};
 
-    /// Native join budget the stalled probe must exhaust; the probe's wall
-    /// cost is this deadline.
     const STALLED_JOIN_PROBE_BUDGET: super::Duration = super::Duration::from_millis(500);
     const STALLED_JOIN_ESCAPE_BUDGET: super::Duration =
         CLEANUP_BUDGET.saturating_sub(STALLED_JOIN_PROBE_BUDGET);

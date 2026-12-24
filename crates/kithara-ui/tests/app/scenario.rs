@@ -8,8 +8,6 @@ use kithara_ui::{
 };
 use masonry::vello::Scene;
 
-/// Wraps an application and records every published document event.
-/// Tests assert directly on gesture outcomes.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(get)]
 struct Recording<A> {
@@ -56,22 +54,17 @@ impl<'config, A: App> Scenario<'config, A> {
         self.ui.background()
     }
 
-    /// A press immediately followed by a release, at the control's centre.
     pub(crate) fn click(&mut self, path: &str) {
         self.press(path);
         self.release(path);
     }
 
-    /// A whole press at one point of the window, for the gestures that are
-    /// aimed at no control: dismissing what stands over the page.
     pub(crate) fn click_at(&mut self, at: Pt) {
         self.ui.input(pointer(at, PointerPhase::Move));
         self.ui.input(pointer(at, PointerPhase::Down));
         self.ui.input(pointer(at, PointerPhase::Up));
     }
 
-    /// Two whole presses at the control's centre, inside the double-click
-    /// interval.
     pub(crate) fn double_click(&mut self, path: &str) {
         self.click(path);
         self.click(path);
@@ -100,14 +93,12 @@ impl<'config, A: App> Scenario<'config, A> {
         self.ui.input(pointer(end, PointerPhase::Up));
     }
 
-    /// The frame the document draws now, shaders and meters included.
     pub(crate) fn frame(&mut self) -> Frame {
         self.ui
             .render()
             .unwrap_or_else(|error| panic!("the scenario must draw: {error}"))
     }
 
-    /// One key with nothing typed by it.
     pub(crate) fn key(&mut self, key: Key<'_>) {
         self.ui.input(Input::KeyPressed {
             key,
@@ -127,7 +118,6 @@ impl<'config, A: App> Scenario<'config, A> {
         Self { ui }
     }
 
-    /// Presses at the control's own centre.
     pub(crate) fn press(&mut self, path: &str) {
         let at = center(self.rect(path));
         self.ui.input(pointer(at, PointerPhase::Move));
@@ -140,20 +130,17 @@ impl<'config, A: App> Scenario<'config, A> {
             .unwrap_or_else(|| panic!("no control mounted at document path {path:?}"))
     }
 
-    /// Releases at the control's own centre.
     pub(crate) fn release(&mut self, path: &str) {
         let at = center(self.rect(path));
         self.ui.input(pointer(at, PointerPhase::Up));
     }
 
-    /// Draws the current document.
     pub(crate) fn scene(&mut self) -> Scene {
         self.ui
             .scene()
             .unwrap_or_else(|error| panic!("the scenario must draw: {error}"))
     }
 
-    /// Each character of `text`, typed in turn.
     pub(crate) fn type_text(&mut self, text: &str) {
         for (at, typed) in text.char_indices() {
             let typed = &text[at..at + typed.len_utf8()];
@@ -165,7 +152,6 @@ impl<'config, A: App> Scenario<'config, A> {
         }
     }
 
-    /// A wheel notch over the control's centre.
     pub(crate) fn wheel(&mut self, path: &str, notches: f32) {
         let at = center(self.rect(path));
         self.ui.input(pointer(at, PointerPhase::Move));
@@ -175,20 +161,13 @@ impl<'config, A: App> Scenario<'config, A> {
 
     delegate::delegate! {
         to self.ui {
-            /// Where a control stands, or nothing when nothing stands at that
-            /// path.
             pub(crate) fn rect_of(&self, path: &str) -> Option<Rect>;
-            /// Reuse counters for the pools this host draws every one of its
-            /// documents from.
             pub(crate) fn draw_pool_stats(&self) -> PoolStats;
-            /// The state the shown screen keeps for itself.
             pub(crate) fn view(&self) -> &ViewState;
         }
         to self.ui.app() {
-            /// The application the scenario is driving.
             #[call(inner)]
             pub(crate) fn app(&self) -> &A;
-            /// Every event the document has published since the scenario mounted.
             #[call(published)]
             pub(crate) fn published(&self) -> &[UiEvent];
         }

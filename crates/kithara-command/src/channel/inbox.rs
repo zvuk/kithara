@@ -21,7 +21,6 @@ use crate::{
     ChannelConfig, Participant, Protocol, PublicationState, Receipt, Rejection, Seq, When,
 };
 
-/// Receiving half of a one-level channel, owned by its executor.
 pub struct Inbox<P: Protocol> {
     pending: HeapCons<Sent<P>>,
     answers: HeapProd<Receipt<P>>,
@@ -31,26 +30,19 @@ pub struct Inbox<P: Protocol> {
     docket: Docket<P>,
 }
 
-/// A batch waiting in an [`Inbox`] for a frame of the clock.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(get)]
 pub struct Timed<'inbox, P: Protocol> {
-    /// Commands in the order the executor applies them.
     #[field(get(copy))]
     pub(in crate::channel) commands: &'inbox [P::Command],
-    /// Whether this batch belongs to the accepted schedule.
     #[field(get(copy))]
     pub(in crate::channel) published: bool,
-    /// Frame the batch applies on.
     #[field(get(copy))]
     pub(in crate::channel) at: P::Clock,
 }
 
-/// One stretch of a block an executor renders through [`Inbox::run_block`].
 pub enum Step<'inbox, P: Protocol> {
-    /// Frames uninterrupted by a due batch.
     Run(Range<usize>),
-    /// A batch at the end of the preceding stretch.
     Due(Due<'inbox, P>),
 }
 
@@ -73,7 +65,6 @@ impl<P: Protocol> Inbox<P> {
         }
     }
 
-    /// Aborts unpublished proposals, leaving accepted execution untouched.
     pub fn abort_proposals(&mut self) {
         while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
             sent.publication
@@ -94,7 +85,6 @@ impl<P: Protocol> Inbox<P> {
         self.level().complete(seq, data)
     }
 
-    /// Drains arrivals without judging them; Deferred batches bypass the timed schedule.
     pub fn drain(&mut self) {
         while let Some(sent) = self.pending.try_pop() {
             self.docket.insert(sent);
@@ -119,7 +109,6 @@ impl<P: Protocol> Inbox<P> {
         expired
     }
 
-    /// Whether a timed proposal still owns this level.
     #[must_use]
     pub fn has_proposals(&self) -> bool {
         self.docket
@@ -128,7 +117,6 @@ impl<P: Protocol> Inbox<P> {
             .any(|sent| sent.publication.is_some())
     }
 
-    /// Whether the sender is gone and no more batches can arrive.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         !self.pending.write_is_held()
@@ -143,18 +131,14 @@ impl<P: Protocol> Inbox<P> {
         }
     }
 
-    /// A deferred arrival, with no verdict until the executor parks or refuses it.
     pub fn next_deferred(&mut self) -> Option<Deferred<'_, P>> {
         self.level().take_deferred()
     }
 
-    /// The next due batch, in time then send order, with Late and Stale answered on the way.
     pub fn next_due(&mut self, start: P::Clock, frames: usize) -> Option<Due<'_, P>> {
         self.level().take_due(start, frames)
     }
 
-    /// The batch that runs next when it waits for a frame of the clock, without
-    /// judging or taking it.
     #[must_use]
     pub fn next_timed(&self) -> Option<Timed<'_, P>> {
         let sent = self.docket.schedule.earliest()?;
@@ -171,8 +155,6 @@ impl<P: Protocol> Inbox<P> {
         }
     }
 
-    /// Registers `cx` for arrivals or sender teardown and drains without judging.
-    /// Retained scheduled work, including unpublished proposals, keeps this ready.
     pub fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         self.wake.register(cx.waker());
         let closed = self.is_closed();
@@ -226,12 +208,10 @@ impl<P: Protocol> Inbox<P> {
         self.level().refuse_timed(refusal);
     }
 
-    /// Resumes a parked batch at `at`, judging its basis and measuring its offset from `start`.
     pub fn resume(&mut self, seq: Seq, start: P::Clock, at: P::Clock) -> Option<Due<'_, P>> {
         self.level().take_parked(seq, start, at)
     }
 
-    /// Drains and walks one block, handing each uninterrupted stretch and due batch to `step`.
     pub fn run_block<F: FnMut(Step<'_, P>)>(
         &mut self,
         start: P::Clock,
@@ -255,13 +235,10 @@ impl<P: Protocol> Inbox<P> {
 
     delegate::delegate! {
         to self.docket {
-            /// Frames until the earliest timed batch, excluding arrivals and parked batches.
             #[must_use]
             pub fn frames_until_due(&self, start: P::Clock) -> Option<u64>;
-            /// Whether the batch remains parked in this level.
             #[must_use]
             pub fn is_parked(&self, seq: Seq) -> bool;
-            /// Edits a committed batch in place while the inbox retains it and its credit.
             pub fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]>;
         }
     }

@@ -105,7 +105,6 @@ async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, s
     }
 }
 
-/// Decoder<Stream<File>> reads encoded samples (no seek, just read).
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
@@ -150,11 +149,6 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset) {
     next_chunk(&mut decoder, "initial read").await;
 }
 
-/// Decoder<Stream<File>> seeks to a single target and resumes decoding.
-///
-/// Covers three zero-warmup scenarios: seek to 0, seek forward (2s), seek
-/// to 0 again. The backward-seek case (which needs a warmup prelude) is a
-/// separate test.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(0))]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(2))]
@@ -261,7 +255,6 @@ async fn decoder_file_single_seek(#[case] asset: SignalAsset, #[case] target: Du
     assert_eq!(spec.channels(), spec_after.channels());
 }
 
-/// Decoder<Stream<File>> can seek backward to the beginning after a warmup.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
@@ -313,7 +306,6 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset) {
     next_chunk(&mut decoder, "after seek backward").await;
 }
 
-/// Decoder<Stream<File>> more than one seek in sequence.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 // Keep the retained case IDs stable when removing duplicate backend rows.
 #[case::case_1(platform = all, SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::default())]
@@ -472,7 +464,6 @@ async fn decoder_file_seek_multiple(#[case] asset: SignalAsset, #[case] backend:
     }
 }
 
-/// A seek after the decoder ran to the end of the file lands and decodes.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
 #[case(
@@ -512,7 +503,6 @@ async fn read_to_eof(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>) 
     }
 }
 
-/// Decoder<Stream<File>> events are emitted on seek.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
@@ -605,13 +595,11 @@ async fn decoder_file_seek_emits_events(#[case] asset: SignalAsset) {
     assert!(got_seek, "should have received SeekComplete event");
 }
 
-/// One decoded chunk as an observer saw it.
 struct Decoded {
     meta: AudioChunkInfo,
     pcm: Vec<f32>,
 }
 
-/// Every decoded chunk an observer sees, keyed by its PCM identity.
 #[derive(Default)]
 struct Identities {
     seen: BTreeMap<(u64, u64), Decoded>,

@@ -76,7 +76,6 @@ pub(crate) struct Boot {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) picker: super::library::FolderPicker,
     pub(super) palette: Palette,
-    /// What the settings window lists, reads and writes.
     pub(super) settings: super::settings::Settings,
     #[cfg(feature = "masonry")]
     pub(super) ui_config: UiConfig,

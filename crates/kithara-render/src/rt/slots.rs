@@ -5,7 +5,6 @@ use kithara_command::Target;
 use super::track::PlayerTrack;
 use crate::bridge::Slot;
 
-/// The tracks a mixer holds, one per slot its owner assigns.
 pub(crate) struct TrackSlots {
     slots: Box<[Option<PlayerTrack>]>,
 }
@@ -18,7 +17,6 @@ impl TrackSlots {
         }
     }
 
-    /// The track in `slot`; `None` for an empty slot or one past the mixer's count.
     pub(crate) fn at(&self, slot: Slot) -> Option<&PlayerTrack> {
         self.slots.get(slot.index())?.as_ref()
     }
@@ -60,18 +58,15 @@ impl TrackSlots {
         ControlFlow::Continue(entry.replace(track))
     }
 
-    /// Every slot, held or empty, in order.
     pub(crate) fn slots(&self) -> impl Iterator<Item = Slot> + use<> {
         (0..self.slots.len()).map(slot)
     }
 
-    /// Take the track out of `slot`.
     pub(crate) fn take(&mut self, slot: Slot) -> Option<PlayerTrack> {
         self.slots.get_mut(slot.index())?.take()
     }
 }
 
-/// The slot at `index`; a mixer never holds more slots than a `Slot` counts.
 fn slot(index: usize) -> Slot {
     Slot::new(u16::try_from(index).unwrap_or(u16::MAX))
 }

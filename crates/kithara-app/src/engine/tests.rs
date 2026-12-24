@@ -46,7 +46,6 @@ use crate::{
 mod consts {
     use super::Duration;
 
-    /// Beats in one bar of the fixture tracks' own grid.
     pub(super) const TRACK_BEATS_PER_BAR: u16 = 4;
     pub(super) const BEAT: Duration = Duration::from_millis(500);
     pub(super) const CHANGE_BEATS: usize = 4;
@@ -79,8 +78,6 @@ mod consts {
     pub(super) const TRACK_SECONDS: f64 = 12.0;
 }
 
-/// The grid of `rhythm_wav_deck_a_120bpm_48k`: a click every half second
-/// from 0.5 s, every fourth one accented.
 fn rhythm_grid() -> BeatGridModel {
     let period = 60.0 / consts::TRACK_BPM;
     let at = |ordinal: i64| {
@@ -108,7 +105,6 @@ fn rhythm_grid() -> BeatGridModel {
     .expect("the rhythm grid holds together")
 }
 
-/// A grid no host tempo near the fixture's can reach: a beat every 15 s.
 fn unreachable_grid() -> BeatGridModel {
     let mut raw = rhythm_grid().as_raw().clone();
     raw.bpm = 4.0;
@@ -122,8 +118,6 @@ fn unreachable_grid() -> BeatGridModel {
     BeatGridModel::try_from(raw).expect("the slow grid holds together")
 }
 
-/// The rhythm grid with a last beat early, so its last interval plays faster
-/// than the rest of the track.
 fn grid_with_an_early_last_beat() -> BeatGridModel {
     let mut raw = rhythm_grid().as_raw().clone();
     let last = raw.beats.last_mut().expect("the rhythm grid holds beats");
@@ -132,8 +126,6 @@ fn grid_with_an_early_last_beat() -> BeatGridModel {
     BeatGridModel::try_from(raw).expect("the grid holds together")
 }
 
-/// The rhythm grid as an analysis measured it past the deck's declared
-/// duration: its last beat lies after that duration.
 fn grid_past_the_end() -> BeatGridModel {
     let mut raw = rhythm_grid().as_raw().clone();
     let period = 60.0 / consts::TRACK_BPM;
@@ -145,7 +137,6 @@ fn grid_past_the_end() -> BeatGridModel {
     BeatGridModel::try_from(raw).expect("the extended grid holds together")
 }
 
-/// The rhythm grid as an early analysis hears it: every beat a quarter beat late.
 fn grid_a_quarter_beat_late() -> BeatGridModel {
     let mut raw = rhythm_grid().as_raw().clone();
     let shift = 0.25 * 60.0 / consts::TRACK_BPM;
@@ -156,7 +147,6 @@ fn grid_a_quarter_beat_late() -> BeatGridModel {
     BeatGridModel::try_from(raw).expect("the shifted grid holds together")
 }
 
-/// The rhythm grid as an early analysis hears it: its bars start two beats late.
 fn grid_two_beats_off_the_bar() -> BeatGridModel {
     let mut raw = rhythm_grid().as_raw().clone();
     raw.state = BeatGridState::Provisional;
@@ -177,21 +167,16 @@ impl RenderSink for Capture {
     }
 }
 
-/// Host output the engine loop rendered.
 pub(super) struct Rendered {
-    /// The first session frame.
     start: i64,
-    /// Interleaved samples.
     pub(super) pcm: Vec<f32>,
 }
 
-/// A rig with SYNC pressed on deck A, and the task serving its analysis.
 struct Synced<T> {
     rig: OffThread<Rig>,
     served: JoinHandle<T>,
 }
 
-/// Renders `length` of host output as the engine loop would.
 pub(super) fn capture(rig: &mut Rig, length: Duration) -> Rendered {
     let start = rig.rendered_frames;
     let end = start + frames(rig, length);
@@ -208,7 +193,6 @@ pub(super) fn capture(rig: &mut Rig, length: Duration) -> Rendered {
     }
 }
 
-/// One host bar at `bpm`.
 fn bar(bpm: f64) -> Duration {
     Duration::from_secs_f64(60.0 / bpm * f64::from(SESSION_BEATS_PER_BAR.get()))
 }
@@ -224,7 +208,6 @@ struct Onset {
     energy: f32,
 }
 
-/// Click onsets: a threshold crossing after a pulse of quiet.
 fn onsets(rig: &mut Rig, start: i64, pcm: &[f32]) -> Vec<Onset> {
     let level: Vec<f32> = pcm
         .chunks_exact(usize::from(consts::CHANNELS))
@@ -290,7 +273,6 @@ fn beat_frame(grid: &BeatGridSnapshot, beat: f64) -> i64 {
     i64::from(at)
 }
 
-/// The first host downbeat at least `beats` host beats past the rendered output.
 fn next_bar(rig: &mut Rig, beats: f64) -> i64 {
     let grid = mock::host(rig).snapshot();
     let now = i64::try_from(rig.rendered_frames).expect("rendered frames fit the session axis");
@@ -298,7 +280,6 @@ fn next_bar(rig: &mut Rig, beats: f64) -> i64 {
     beat_frame(&grid, ((host_beat(&grid, now) + beats) / bar).ceil() * bar)
 }
 
-/// Renders host output up to session frame `to`.
 fn capture_to(rig: &mut Rig, to: i64) -> Rendered {
     let rate = f64::from(mock::host(rig).sample_rate().get());
     let from: i64 = rig.rendered_frames.as_();
@@ -306,8 +287,6 @@ fn capture_to(rig: &mut Rig, to: i64) -> Rendered {
     capture(rig, Duration::from_secs_f64(length / rate))
 }
 
-/// Deck A plays the first of `urls` with the analysis `serve` answers and the
-/// host at `host_bpm`, then SYNC is pressed.
 async fn synced<T: Send + 'static>(
     urls: Vec<String>,
     host_bpm: f64,
@@ -360,7 +339,6 @@ async fn synced<T: Send + 'static>(
     Synced { rig, served }
 }
 
-/// Deck A plays `url` with the rhythm grid served.
 async fn synced_one(url: String, host_bpm: f64) -> Synced<watch::Sender<Option<TrackArtifacts>>> {
     synced(vec![url], host_bpm, |requests, tracks| {
         task::spawn(fixtures::serve_grid(requests, tracks[0], rhythm_grid()))
@@ -368,7 +346,6 @@ async fn synced_one(url: String, host_bpm: f64) -> Synced<watch::Sender<Option<T
     .await
 }
 
-/// Answers every subscription for a track from that track's own channel.
 async fn serve_tracks(
     mut requests: mpsc::Receiver<Request>,
     channels: Vec<(TrackId, watch::Sender<Option<TrackArtifacts>>)>,
@@ -387,8 +364,6 @@ async fn serve_tracks(
     }
 }
 
-/// Captures `beats` host beats at `host_bpm` and returns the capture. Checks
-/// that deck A clicks on every host beat, with accents on downbeats.
 fn assert_on_host_beats(rig: &mut Rig, host_bpm: f64, beats: usize) -> Rendered {
     let period = Duration::from_secs_f64(60.0 / host_bpm);
     let measured = period * u32::try_from(beats).expect("beat count fits u32");
@@ -411,8 +386,6 @@ fn assert_on_host_beats(rig: &mut Rig, host_bpm: f64, beats: usize) -> Rendered 
     rendered
 }
 
-/// Every click of `found` sits on a host beat, the accented ones on the host
-/// downbeats.
 fn assert_clicks_on_host_beats(rig: &mut Rig, found: &[Onset]) {
     let grid = mock::host(rig).snapshot();
     let tolerance =
@@ -476,8 +449,6 @@ async fn offline_sync_capture_keeps_the_host_beat_clicks(rhythm_a_wav: String) {
     drop(served);
 }
 
-/// The deck shows a seek landing on the in-phase position nearest the
-/// request, then plays on from it.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_seek_on_a_synced_deck_shows_the_position_moving_on(rhythm_a_wav: String) {
     let Synced { rig, served } = synced_one(rhythm_a_wav, 124.0).await;
@@ -518,7 +489,6 @@ async fn a_seek_on_a_synced_deck_shows_the_position_moving_on(rhythm_a_wav: Stri
     drop(served);
 }
 
-/// A refused SYNC leaves the deck free: a track it takes afterwards takes a speed.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_refused_sync_leaves_a_later_track_free(rhythm_a_wav: String, rhythm_b_wav: String) {
     let (analysis, mut requests) = AnalysisHandle::channel(watch::channel(Arc::default()).1);
@@ -590,8 +560,6 @@ async fn a_refused_sync_leaves_a_later_track_free(rhythm_a_wav: String, rhythm_b
     served.abort();
 }
 
-/// A late grid restores SYNC with continuous speed correction; a seek then
-/// aligns immediately to the tempo the host holds by then.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_ready_grid_recovers_sync_smoothly_until_a_seek_aligns_it(rhythm_a_wav: String) {
     let Synced { rig, served } = synced_one(rhythm_a_wav, 126.0).await;
@@ -670,8 +638,6 @@ async fn a_ready_grid_recovers_sync_smoothly_until_a_seek_aligns_it(rhythm_a_wav
     drop(analysis);
 }
 
-/// A SYNC press on a deck the refusal turned off shows SYNC on while the deck
-/// waits for its grid.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_sync_press_after_a_refusal_shows_sync_on_before_a_grid_arrives(rhythm_a_wav: String) {
     let Synced { rig, served } = synced_one(rhythm_a_wav, 126.0).await;
@@ -706,8 +672,6 @@ async fn a_sync_press_after_a_refusal_shows_sync_on_before_a_grid_arrives(rhythm
     drop(analysis);
 }
 
-/// A tempo the host takes while the current track is refused reaches the
-/// deck's next track, which sounds on the host beats of that tempo.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_tempo_during_a_refusal_reaches_the_next_track(
     rhythm_a_wav: String,
@@ -769,7 +733,6 @@ async fn a_tempo_during_a_refusal_reaches_the_next_track(
     served.abort();
 }
 
-/// A playing deck whose grid runs past its duration turns SYNC on.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn sync_on_a_playing_deck_with_a_grid_past_its_end(rhythm_a_wav: String) {
     let Synced { rig, served } = synced(vec![rhythm_a_wav], 124.0, |requests, tracks| {
@@ -792,8 +755,6 @@ async fn sync_on_a_playing_deck_with_a_grid_past_its_end(rhythm_a_wav: String) {
     drop(served);
 }
 
-/// A synced deck crossfades between rhythm tracks. Analysis holds the next
-/// track's grid at load (`ready`) or publishes it when crossfade starts.
 async fn crossfade_into_the_next_track(first: String, second: String, ready: bool) {
     let grid = || Some(fixtures::settled_analysis(rhythm_grid()));
     let (next, _) = watch::channel(if ready { grid() } else { None });
@@ -865,8 +826,6 @@ fn assert_revision_keeps_playback(rig: &mut Rig) {
     }
 }
 
-/// Revising the bar keeps playback continuous; a manual seek then lands on
-/// the revised host beat and downbeat.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_bar_revision_keeps_playing_and_a_seek_lands_on_the_host_downbeat(rhythm_a_wav: String) {
     let early = grid_two_beats_off_the_bar();
@@ -893,8 +852,6 @@ async fn a_bar_revision_keeps_playing_and_a_seek_lands_on_the_host_downbeat(rhyt
     served.abort();
 }
 
-/// A late grid keeps the incoming track playing continuously; a manual seek
-/// then puts its real clicks on the host beats and downbeats.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_late_grid_keeps_the_incoming_track_playing_until_a_seek_aligns_it(
     rhythm_a_wav: String,
@@ -933,7 +890,6 @@ async fn a_late_grid_keeps_the_incoming_track_playing_until_a_seek_aligns_it(
     served.abort();
 }
 
-/// The rhythm track as an HLS ladder of two identical FLAC rungs.
 async fn rhythm_ladder(helper: &TestServerHelper) -> Url {
     let init = Arc::new(
         assets::rhythm_fmp4_init_deck_a_120bpm_48k()
@@ -961,8 +917,6 @@ async fn rhythm_ladder(helper: &TestServerHelper) -> Url {
         .master_url()
 }
 
-/// A synced HLS deck takes the catalogue quality its popover selects and
-/// keeps the rhythm on the host beats.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_synced_hls_deck_switches_quality_on_the_host_beat() {
     let server = PrivateTestServer::start().await;
@@ -1061,7 +1015,6 @@ async fn a_synced_hls_deck_switches_quality_on_the_host_beat() {
     served.abort();
 }
 
-/// The level a capture holds on every sample, if it holds one.
 fn plateau(rig: &mut Rig) -> Option<f32> {
     let Rendered { pcm, .. } = capture(rig, consts::PULSE);
     let (first, rest) = pcm.split_first()?;
@@ -1070,7 +1023,6 @@ fn plateau(rig: &mut Rig) -> Option<f32> {
         .then_some(*first)
 }
 
-/// Deck A plays the first of `urls`, synced, with every track's grid served.
 async fn synced_tracks(urls: Vec<String>) -> Synced<()> {
     synced(urls, consts::TRACK_BPM, |requests, tracks| {
         let answer = |track| {
@@ -1087,8 +1039,6 @@ async fn synced_tracks(urls: Vec<String>) -> Synced<()> {
     .await
 }
 
-/// Renders until the deck holds `target` on every sample, within the audio
-/// `span` it takes to get there.
 fn until_level(rig: &mut Rig, what: &str, span: Duration, target: f32) {
     let level = Cell::new(None);
     let reached = |level: f32| (level - target).abs() < consts::LEVEL_TOLERANCE;
@@ -1100,8 +1050,6 @@ fn until_level(rig: &mut Rig, what: &str, span: Duration, target: f32) {
     );
 }
 
-/// Renders until the deck holds a settled level above the audio tolerance, and
-/// returns it: silence cannot qualify as the deck's level.
 fn settled_level(rig: &mut Rig, what: &str) -> f32 {
     let level = Cell::new(None);
     let audible = |level: f32| level.abs() > consts::LEVEL_TOLERANCE;
@@ -1114,8 +1062,6 @@ fn settled_level(rig: &mut Rig, what: &str) -> f32 {
     level.get().expect("the deck settles on an audible level")
 }
 
-/// A synced deck is sent to an already loaded track, which the list holds past
-/// another loaded track.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_synced_deck_sounds_a_track_past_a_loaded_one(
     constant_fifth_wav: String,
@@ -1153,15 +1099,11 @@ async fn a_synced_deck_sounds_a_track_past_a_loaded_one(
     served.abort();
 }
 
-/// The loudest sample of `length` of host output.
 fn peak(rig: &mut Rig, length: Duration) -> f32 {
     let Rendered { pcm, .. } = capture(rig, length);
     pcm.iter().fold(0.0, |peak, sample| peak.max(sample.abs()))
 }
 
-/// A pause on a synced deck also holds the target track waiting for a grid.
-/// That grid starts nothing across the next bar and beat. Play then starts the
-/// selected track.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_paused_synced_deck_stays_silent_when_its_selected_track_gets_a_grid(
     constant_fifth_wav: String,
@@ -1218,8 +1160,6 @@ async fn a_paused_synced_deck_stays_silent_when_its_selected_track_gets_a_grid(
     served.abort();
 }
 
-/// Play on a paused synced deck whose position lies before the first beat
-/// starts from that beat.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn play_on_a_synced_deck_paused_before_the_first_beat_sounds(rhythm_a_wav: String) {
     let Synced { rig, served } = synced_one(rhythm_a_wav, consts::TRACK_BPM).await;
@@ -1264,7 +1204,6 @@ async fn play_on_a_synced_deck_paused_before_the_first_beat_sounds(rhythm_a_wav:
     drop(served);
 }
 
-/// Pauses deck A for a moment.
 fn tap_pause(rig: &mut Rig) {
     rig.send("deck-a/play", ControlAction::Activate);
     rig.pump();
@@ -1276,8 +1215,6 @@ fn tap_pause(rig: &mut Rig) {
     );
 }
 
-/// A Play resuming a tap pause after a host downbeat sounds before the next
-/// bar. Every click hits a host beat, with accents on bars.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_resume_on_a_synced_deck_sounds_at_once(rhythm_a_wav: String) {
     let Synced { rig, served } = synced_one(rhythm_a_wav, 124.0).await;
@@ -1411,7 +1348,6 @@ async fn master_bpm_steps_add_up_whenever_the_engine_applies_them() {
     rig.close().await;
 }
 
-/// The steepest step between neighbouring frames of `pcm`, each channel.
 fn steepest(pcm: &[f32]) -> f32 {
     pcm.iter()
         .zip(&pcm[usize::from(consts::CHANNELS)..])
@@ -1419,7 +1355,6 @@ fn steepest(pcm: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Rising zero crossings per second on the left channel of `pcm`.
 fn pitch(rig: &mut Rig, pcm: &[f32]) -> f64 {
     let rate = f64::from(mock::host(rig).sample_rate().get());
     let left: Vec<f32> = pcm
@@ -1443,7 +1378,6 @@ fn assert_pitch(heard: f64, want: f64, what: &str) {
     );
 }
 
-/// The longest run of frames of `pcm` whose left sample stays within `floor`.
 fn longest_silence(pcm: &[f32], floor: f32) -> usize {
     pcm.iter()
         .step_by(usize::from(consts::CHANNELS))
@@ -1462,9 +1396,6 @@ fn press_keylock(rig: &mut Rig) -> bool {
     rig.flag("deck.key.locked@deck=a")
 }
 
-/// Presses deck A's key lock chip, expecting it to show `locked`, and renders
-/// a settle and a measure. Asserts that deck A's position runs on at
-/// `KEYLOCK_SPEED` through them, to within one output frame.
 fn pressed(rig: &mut Rig, locked: bool) -> Rendered {
     let rate = f64::from(mock::host(rig).sample_rate().get());
     let speed = f64::from(consts::KEYLOCK_SPEED);
@@ -1485,8 +1416,6 @@ fn pressed(rig: &mut Rig, locked: bool) -> Rendered {
     measure
 }
 
-/// A deck at +8% holds tone pitch with default keylock. Turning keylock off
-/// makes it 8% sharp; turning it back on restores pitch.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn the_keylock_chip_holds_the_pitch_of_a_playing_deck(long_wav: String) {
     let rig = OffThread::spawn("engine", || {
@@ -1525,7 +1454,6 @@ async fn the_keylock_chip_holds_the_pitch_of_a_playing_deck(long_wav: String) {
     rig.close().await;
 }
 
-/// Every deck starts with keylock on and its chip shown.
 #[kithara::test(native, tokio)]
 async fn a_deck_starts_with_keylock_on() {
     let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
@@ -1549,16 +1477,11 @@ async fn a_deck_starts_with_keylock_on() {
     rig.close().await;
 }
 
-/// Deck A's synced output: `steady` with keylock off at `SYNC_BPM`, and
-/// `through`, the run from `steady` across the changes.
 struct Played {
     steady: Rendered,
     through: Vec<f32>,
 }
 
-/// Deck A plays synced at `SYNC_BPM`. Keylock turns off before `measure`.
-/// Turning it on, stepping MASTER BPM to `STEPPED_BPM`, and turning it off
-/// each precede a `measure`.
 fn through_a_step_and_a_toggle(
     rig: &mut Rig,
     mut measure: impl FnMut(&mut Rig, f64) -> Rendered,
@@ -1580,7 +1503,6 @@ fn through_a_step_and_a_toggle(
     Played { steady, through }
 }
 
-/// `parts` back to back.
 fn joined(parts: &[&Rendered]) -> Vec<f32> {
     parts
         .iter()
@@ -1588,8 +1510,6 @@ fn joined(parts: &[&Rendered]) -> Vec<f32> {
         .collect()
 }
 
-/// Under SYNC, deck A clicks stay on host beats after three events: keylock
-/// chip pressed on, MASTER BPM step settled, and keylock chip pressed off.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_synced_deck_stays_on_the_beat_across_a_tempo_step_and_a_keylock_toggle(
     rhythm_a_wav: String,
@@ -1605,9 +1525,6 @@ async fn a_synced_deck_stays_on_the_beat_across_a_tempo_step_and_a_keylock_toggl
     drop(served);
 }
 
-/// Under SYNC, a tone plays through keylock on, MASTER BPM step, and keylock
-/// off. No silent gap occurs, and sample steps stay within steady unlocked
-/// slope.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_synced_tone_plays_on_without_a_gap_across_a_tempo_step_and_a_keylock_toggle(
     long_wav: String,
@@ -1732,8 +1649,6 @@ async fn master_tempo_gestures_preserve_a_synced_keylocked_tones_level(
     rig.close().await;
 }
 
-/// Presses one of deck A's transpose steps, `up` or `down`, and shows the
-/// engine's answer.
 fn step_transpose(rig: &mut Rig, step: &str) {
     rig.send(&format!("deck-a/keylock/{step}"), ControlAction::Activate);
     rig.apply();
@@ -1741,8 +1656,6 @@ fn step_transpose(rig: &mut Rig, step: &str) {
     rig.frame();
 }
 
-/// Double-clicking the chip toggles KEY LOCK twice and resets transpose in one
-/// batch, matching host behavior. KEY LOCK ends where it started.
 #[kithara::test(native, tokio)]
 async fn a_double_click_on_the_key_lock_chip_resets_the_transpose_and_keeps_key_lock() {
     let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
@@ -1773,7 +1686,6 @@ async fn a_double_click_on_the_key_lock_chip_resets_the_transpose_and_keeps_key_
     rig.close().await;
 }
 
-/// Plays deck A's tone at `speed` and settles it.
 fn tone_at(rig: &mut Rig, url: &str, speed: f32) {
     rig.queues[0].append(url).expect("deck A takes the tone");
     rig.send("deck-a/play", ControlAction::Activate);
@@ -1788,7 +1700,6 @@ fn tone_at(rig: &mut Rig, url: &str, speed: f32) {
     let _ = capture(rig, consts::SETTLE);
 }
 
-/// Presses `up` on deck A and measures its tone once it settles.
 fn stepped_up(rig: &mut Rig) -> f64 {
     step_transpose(rig, "up");
     let _ = capture(rig, consts::SETTLE);
@@ -1796,10 +1707,6 @@ fn stepped_up(rig: &mut Rig) -> f64 {
     pitch(rig, &measured.pcm)
 }
 
-/// Two up-step presses raise a 440 Hz tone two semitones with KEY LOCK on.
-/// With it off at +8%, each raises tempo-following pitch by one semitone. The
-/// chip reads the shift as `+N` or with a minus sign, nothing at 0, and the
-/// steps stop at an octave down.
 #[kithara::test(native, tokio, timeout(Long))]
 #[case::locked(true, 1.0)]
 #[case::unlocked(false, consts::KEYLOCK_SPEED)]

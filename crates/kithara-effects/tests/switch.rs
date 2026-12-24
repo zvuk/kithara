@@ -14,22 +14,16 @@ use kithara_effects::{
 use kithara_test_utils::{bufpool::pools, kithara};
 use num_traits::ToPrimitive as _;
 
-/// Frames in a 5 ms fade at 48 kHz.
 const FADE: usize = 240;
 const BLOCK: usize = 128;
 const FRAMES: usize = 4 * BLOCK;
-/// What a [`Probe`] multiplies its input by.
 const GAIN: f32 = 2.0;
-/// Silent frames a [`Probe`] needs to spend its tail.
 const TAIL: usize = 100;
 
 type Planes = [Vec<f32>; 2];
 
 const RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("a nonzero rate");
 
-/// Its output is its input times [`GAIN`]; its tail lasts [`TAIL`] silent
-/// frames. It logs every frame it hears, and as a slot it prepares probes that
-/// share its log.
 #[derive(Clone)]
 struct Probe {
     heard: Arc<Mutex<Vec<[f32; 2]>>>,
@@ -124,16 +118,12 @@ fn bits(planes: &Planes) -> Vec<Vec<u32>> {
     planes.iter().map(plane).collect()
 }
 
-/// Renders through a switch that has settled off: the input passes bit for
-/// bit and the processor gets no calls.
 fn assert_bypass(switch: &mut dyn DeckEffect, probe: &Probe, input: &Planes) {
     let calls = probe.heard().len();
     assert_eq!(bits(&render(switch, input)), bits(input));
     assert_eq!(probe.heard().len(), calls);
 }
 
-/// Checks the crossfade between `input` and processed output at step `t`.
-/// Settled ends match bit for bit.
 fn assert_mix(output: &Planes, input: &Planes, t: impl Fn(usize) -> usize) {
     let fade = FADE.to_f32().expect("fade");
     for (out, dry) in output.iter().zip(input) {

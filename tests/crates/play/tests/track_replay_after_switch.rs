@@ -25,17 +25,9 @@ use crate::bufpool_ext::TestPools;
 mod consts {
     use super::Duration;
 
-    /// Per-segment delay applied to every fixture. Small enough that the
-    /// first two loads complete promptly, but non-zero so the test exercises
-    /// real loader timing.
     pub(super) const SEGMENT_DELAY_MS: u64 = 20;
-    /// Each fixture: 4 segments x 2 s = 8 s of media. Enough that the
-    /// loader has to drive more than one fetch per session.
     pub(super) const SEGMENT_COUNT: usize = 4;
     pub(super) const SEGMENT_DURATION_S: f64 = 2.0;
-    /// Per-load deadline. Generous to keep the test stable on slow CI;
-    /// the bug is observed as a budget-exhaustion failure inside the
-    /// loader long before this fires.
     pub(super) const LOAD_DEADLINE: Duration = Duration::from_secs(20);
 }
 
@@ -279,10 +271,6 @@ async fn wait_for_position(
     }
 }
 
-/// User scenario: mp3 (A) played first, HLS (B) audibly playing, then
-/// switch back to A. The *audio* must switch: the engine position must
-/// restart from A's head instead of continuing along B. The crossfade
-/// case mirrors the GUI Prev button (`Transition::Crossfade`, cf=5 s).
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
 #[case::cut(0.0, Transition::None)]
 #[case::crossfade(5.0, Transition::Crossfade)]
@@ -371,8 +359,6 @@ async fn switch_back_to_mp3_restarts_audio_not_just_ui(
         .await
         .expect("A reloaded after switch-back");
 
-    // If the bookkeeping switched but the arena kept playing B, the
-    // duration snapshot stays at B's 64 s and this times out.
     wait_for(
         &queue,
         switch_deadline,
@@ -398,7 +384,6 @@ async fn switch_back_to_mp3_restarts_audio_not_just_ui(
     queue.close().await;
 }
 
-/// Wait until `pred(queue)` holds, panicking past `deadline`.
 #[kithara::flash(true)]
 async fn wait_for(
     queue: &QueueControl<TestPools>,

@@ -5,7 +5,6 @@ use kithara_signal::ChannelLayout;
 
 use crate::{BlobError, consts};
 
-/// First cadence index that can close a three-second window.
 #[must_use]
 pub(crate) const fn first_window_step() -> u64 {
     consts::K_WINDOW_SECONDS * consts::K_CADENCE_STEPS_PER_SECOND
@@ -31,7 +30,6 @@ pub(crate) fn window_end(step: u64, rate: u64) -> Option<u64> {
     }
 }
 
-/// Cadence cell containing a source frame, including rounded-down boundaries.
 #[cfg(feature = "analysis-loudness")]
 pub(crate) fn segment_index(frame: u64, rate: u64) -> Option<u64> {
     let mut index = frame
@@ -43,7 +41,6 @@ pub(crate) fn segment_index(frame: u64, rate: u64) -> Option<u64> {
     Some(index)
 }
 
-/// Absolute source boundaries of one 100 ms cell.
 #[cfg(feature = "analysis-loudness")]
 pub(crate) fn segment_range(index: u64, rate: u64) -> Option<Range<u64>> {
     Some(window_end(index, rate)?..window_end(index.checked_add(1)?, rate)?)
@@ -91,7 +88,6 @@ pub struct WeightedPreparation {
 
 impl WeightedPreparation {
     /// Validate sorted, disjoint, nonempty source-frame bars.
-    ///
     /// # Errors
     /// Returns corruption when a range is empty, reversed, unsorted, or overlapping.
     pub fn new(revision: u64, bars: Vec<Range<u64>>) -> Result<Self, BlobError> {
@@ -175,10 +171,6 @@ pub struct WeightedLoudness {
 }
 
 impl WeightedLoudness {
-    /// Rebuild a publication from persisted parts.
-    ///
-    /// # Errors
-    /// Returns corruption when bars, windows, coverage, or channel identity disagree.
     pub(crate) fn new(
         rate: NonZeroU32,
         layout: ChannelLayout,

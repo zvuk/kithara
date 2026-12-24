@@ -74,7 +74,6 @@ impl<S> crate::FxSlot<S> for PhaserConfig {
 
 impl Phaser {
     /// Prepares a phaser that runs at every rate up to `max_rate`.
-    ///
     /// # Errors
     /// Refuses a maximum rate below `rate` or invalid parameter domains.
     pub fn new(
@@ -107,7 +106,6 @@ impl Phaser {
     }
 
     /// Writes the stereo wet phaser signal across arbitrary block partitions.
-    ///
     /// # Errors
     /// [`PhaserError::Shape`] when frame counts differ; no signal or state is
     /// modified on refusal.
@@ -156,7 +154,6 @@ impl Phaser {
         Ok(())
     }
 
-    /// Fills one cutoff per frame and channel and advances the LFO past them.
     fn sweep(&mut self, left: &mut [f64], right: &mut [f64]) -> Result<(), PhaserError> {
         let mut angles = [0.0; SVF_CHUNK_FRAMES];
         let angles = angles.get_mut(..left.len()).ok_or(PhaserError::Shape)?;
@@ -191,7 +188,6 @@ impl Phaser {
     }
 
     /// Moves the running phaser to `sample_rate`, keeping its history and center.
-    ///
     /// # Errors
     /// [`PhaserError::SampleRate`] when `sample_rate` exceeds the prepared
     /// maximum, leaving the tuning unchanged.
@@ -205,7 +201,6 @@ impl Phaser {
     }
 
     /// Applies a native parameter from the next frame while keeping history.
-    ///
     /// # Errors
     /// Refuses undeclared indices or values outside their ranged domains without
     /// altering the running configuration.

@@ -227,7 +227,6 @@ pub enum Returned {
     Pcm {
         slot: Slot,
         pcm: Box<PcmReceiver>,
-        /// Keeps a popped packet owned when the reverse ring is full.
         packet: Option<PcmPacket>,
     },
     Eq(Box<EqLayout>),

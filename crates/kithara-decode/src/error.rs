@@ -44,7 +44,6 @@ pub enum DecodeError {
         source: SignalError,
     },
 
-    /// The injected pool region rejected a checked buffer allocation.
     #[error("decode buffer allocation failed: {source}")]
     Pool {
         #[from]
@@ -99,7 +98,6 @@ pub enum DecodeError {
     #[error("decoder backend status {code} ({op})")]
     BackendStatus { code: i32, op: &'static str },
 
-    /// Source I/O interrupted the decode operation or data is not ready yet.
     #[error("Decode operation interrupted")]
     Interrupted,
 
@@ -202,11 +200,8 @@ fn error_chain_is_variant_change(err: &(dyn StdError + 'static)) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ErrorClass {
-    /// Transient source interruption or cooperative pending.
     Interrupted,
-    /// Cross-variant boundary - caller must recreate the decoder.
     VariantChange,
-    /// Anything else - caller surfaces as terminal failure.
     Other,
 }
 
@@ -313,7 +308,6 @@ impl From<TryFromIntError> for DecodeError {
     }
 }
 
-/// Result type for decode operations.
 pub type DecodeResult<T> = Result<T, DecodeError>;
 
 #[cfg(test)]

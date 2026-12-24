@@ -72,8 +72,6 @@ impl Fmp4Layout {
     }
 }
 
-/// Walk the box headers into a parsed mp4, rejecting bytes that are not a
-/// fragmented mp4 at all.
 fn parse<R: ReadAt>(source: &R, total: u64) -> Option<Mp4> {
     let mp4 = match Mp4::read(ReadAtCursor::new(source, total), total) {
         Ok(mp4) => mp4,
@@ -89,7 +87,6 @@ fn parse<R: ReadAt>(source: &R, total: u64) -> Option<Mp4> {
     Some(mp4)
 }
 
-/// Timescale every tick in the layout is measured against.
 fn timescale_of(mp4: &Mp4, total: u64) -> Option<u32> {
     let Some(timescale) = audio_track_timescale(mp4).filter(|scale| *scale != 0) else {
         tracing::warn!(total, "fragmented mp4 carries no usable audio timescale");
@@ -98,7 +95,6 @@ fn timescale_of(mp4: &Mp4, total: u64) -> Option<u32> {
     Some(timescale)
 }
 
-/// Where the init segment ends: the start of the first `moof`.
 fn init_end(mp4: &Mp4, total: u64) -> Option<u64> {
     let first_moof_start = mp4.moofs.first()?.start;
     if first_moof_start == 0 {
@@ -111,8 +107,6 @@ fn init_end(mp4: &Mp4, total: u64) -> Option<u64> {
     Some(first_moof_start)
 }
 
-/// Every fragment in file order. A single malformed fragment voids the
-/// layout: a seek index with a hole in it is worse than none.
 fn fragments_of(mp4: &Mp4, total: u64) -> Option<Vec<Fragment>> {
     let mut fragments: Vec<Fragment> = Vec::with_capacity(mp4.moofs.len());
     let mut prev_decode_ticks: Option<u64> = None;
@@ -139,8 +133,6 @@ fn fragments_of(mp4: &Mp4, total: u64) -> Option<Vec<Fragment>> {
     Some(fragments)
 }
 
-/// Build one fragment from its `moof`, carrying `prev_decode_ticks` in for a
-/// fragment whose `tfdt` is absent.
 fn fragment_from_moof(
     moof: &re_mp4::MoofBox,
     byte_end: u64,
@@ -172,9 +164,6 @@ fn fragment_from_moof(
     })
 }
 
-/// Total sample duration a `trun` contributes: its own per-sample durations
-/// where it carries them, and the `tfhd` default repeated per sample
-/// otherwise.
 fn trun_duration_ticks(trun: &re_mp4::TrunBox, tfhd: &re_mp4::TfhdBox) -> u64 {
     if !trun.sample_durations.is_empty() {
         return trun
@@ -190,9 +179,6 @@ fn trun_duration_ticks(trun: &re_mp4::TrunBox, tfhd: &re_mp4::TfhdBox) -> u64 {
     0
 }
 
-/// Timescale of the first track whose sample entry reads as audio. An
-/// unknown sample entry counts: the timescale comes from `mdhd`, so the
-/// codec box itself never has to be decodable.
 fn audio_track_timescale(mp4: &Mp4) -> Option<u32> {
     mp4.moov
         .traks

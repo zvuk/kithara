@@ -7,7 +7,6 @@ use std::{
 
 use crate::sync::{Arc, Mutex};
 
-/// Error returned when acquiring a closed semaphore.
 #[derive(Debug, Clone, Copy, derive_more::Display, PartialEq, Eq, derive_more::Error)]
 #[display("semaphore closed")]
 #[error(ignore)]
@@ -19,13 +18,11 @@ struct Inner {
     waiters: VecDeque<(u64, Waker)>,
 }
 
-/// Counting semaphore safe on both browser main and worker threads.
 pub struct Semaphore {
     inner: Mutex<Inner>,
 }
 
 impl Semaphore {
-    /// Creates a new semaphore with `permits` initial permits.
     #[must_use]
     pub const fn new(permits: usize) -> Self {
         Self {
@@ -37,7 +34,6 @@ impl Semaphore {
         }
     }
 
-    /// Gets a permit bound to the `Arc`, awaiting one if none is free.
     pub fn acquire_owned(self: Arc<Self>) -> AcquireOwned {
         AcquireOwned {
             pending: None,
@@ -56,7 +52,6 @@ impl Semaphore {
     }
 }
 
-/// Owned semaphore permit that returns its slot on drop.
 pub struct OwnedSemaphorePermit {
     sem: Arc<Semaphore>,
 }
@@ -67,7 +62,6 @@ impl Drop for OwnedSemaphorePermit {
     }
 }
 
-/// Future returned by [`Semaphore::acquire_owned`].
 pub struct AcquireOwned {
     pending: Option<u64>,
     sem: Arc<Semaphore>,

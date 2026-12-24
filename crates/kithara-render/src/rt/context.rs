@@ -17,9 +17,6 @@ struct RenderContextSlot {
     tempos: Vec<SessionAnchor>,
 }
 
-/// Installs the preallocated slot shared by the Host transport writer and its
-/// session-created Player nodes.
-///
 /// # Errors
 ///
 /// Returns an error when the slot has already been installed.
@@ -33,8 +30,6 @@ pub fn install_render_context(store: &mut ProcStore, capacity: usize) -> Result<
         .map_err(|_| "render context store slot already exists")
 }
 
-/// Replaces the shared session render context for the current graph block.
-///
 /// # Errors
 ///
 /// Returns an error when the Host did not install the slot before stream start.
@@ -59,9 +54,6 @@ pub fn publish_render_context(
     Ok(())
 }
 
-/// Invalidates the shared context so a later Player node cannot reuse an older
-/// graph block.
-///
 /// # Errors
 ///
 /// Returns an error when the Host did not install the slot before stream start.
@@ -78,8 +70,6 @@ fn replace(store: &mut ProcStore, next: ContextState) -> Result<(), &'static str
     Ok(())
 }
 
-/// Reads the context written for this exact process block.
-///
 /// # Errors
 ///
 /// Returns an allocation-free diagnostic when the slot is absent, invalid, or

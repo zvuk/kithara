@@ -40,7 +40,6 @@ impl TestHttpServer {
         Self::bind("127.0.0.1:0", router).await
     }
 
-    /// Base URL of this server.
     #[must_use]
     pub const fn base_url(&self) -> &Url {
         &self.base_url
@@ -102,7 +101,6 @@ impl TestHttpServer {
         }
     }
 
-    /// Wait until the server task completes.
     pub async fn completion(&mut self) {
         while !*self.done_rx.borrow_and_update() {
             if self.done_rx.changed().await.is_err() {
@@ -111,10 +109,7 @@ impl TestHttpServer {
         }
     }
 
-    /// Join path to server base URL.
-    ///
     /// # Panics
-    ///
     /// Panics if URL join fails.
     #[must_use]
     pub fn url(&self, path: &str) -> Url {

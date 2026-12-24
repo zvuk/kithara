@@ -12,10 +12,6 @@ use super::{decision::AbrDecision, pending::PendingState, view::AbrView};
 use crate::{AbrMode, VariantIndex};
 
 bitflags! {
-    /// Composable boolean control-state for [`AbrState`], orthogonal to the
-    /// `mode` (Auto/Manual, carries an index) and the reentrant `lock` count.
-    /// Lives in its own [`AtomicU8`] - room to grow as more escape-class
-    /// states are added.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct AbrFlags: u8 {
         /// The active variant cannot deliver the segment the reader is blocked
@@ -53,8 +49,6 @@ impl AbrState {
     const NO_BANDWIDTH_CAP: u64 = 0;
     const NO_SWITCH: u64 = 0;
 
-    /// Build an `AbrState` with the initial variant set from `mode`. The
-    /// session starts on the clock its ticks are evaluated on.
     #[must_use]
     #[kithara::flash(true)]
     pub fn new(mode: AbrMode) -> Self {
@@ -73,7 +67,6 @@ impl AbrState {
         VariantIndex::new(self.current_variant.load(Ordering::Acquire))
     }
 
-    /// Produce a decision without mutating state.
     #[must_use]
     pub fn decide(&self, view: &AbrView<'_>, now: Instant) -> AbrDecision {
         super::decision::evaluate(self, view, now)

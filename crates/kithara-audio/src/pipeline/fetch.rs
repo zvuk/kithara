@@ -7,19 +7,15 @@ use crate::TrackFailureKind;
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct SourceEnd {
-    /// Sample rate of the decoded source coordinate.
     #[field(get, copy)]
     sample_rate: NonZeroU32,
-    /// Opaque immutable mapping revision represented by this boundary.
     #[field(get, copy, with)]
     mapping_revision: Option<NonZeroU64>,
-    /// Exclusive decoded source frame.
     #[field(get, copy)]
     frame: u64,
 }
 
 impl SourceEnd {
-    /// Construct a decoded-source boundary.
     #[must_use]
     pub const fn new(frame: u64, sample_rate: NonZeroU32) -> Self {
         Self {
@@ -36,7 +32,6 @@ pub enum Fetch<C> {
     /// Decoded data from the open source.
     Data {
         data: C,
-        /// Exact decoded-source boundary represented by this rendered output.
         source_end: Option<SourceEnd>,
     },
     /// Natural end-of-stream from the open source.
@@ -46,7 +41,6 @@ pub enum Fetch<C> {
 }
 
 impl<C> Fetch<C> {
-    /// Create a data fetch.
     #[must_use]
     pub const fn data(data: C) -> Self {
         Self::Data {
@@ -55,7 +49,6 @@ impl<C> Fetch<C> {
         }
     }
 
-    /// Create a natural end-of-stream marker.
     #[must_use]
     pub const fn eof() -> Self {
         Self::NaturalEof

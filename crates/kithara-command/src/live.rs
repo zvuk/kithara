@@ -4,7 +4,6 @@ use kithara_config::{ConfigOwner, LiveConfig};
 
 use crate::{Batch, Outcome, Port, Protocol, Receipt, SendError, Seq, When};
 
-/// A change in flight: the batch carrying it, its moment and the change.
 type InFlight<C, P> = (Seq, When<<P as Protocol>::Clock>, <C as LiveConfig>::Change);
 
 /// A live configuration as its executor confirmed it, with a copy of every
@@ -19,22 +18,16 @@ pub struct Live<C: LiveConfig, P: Protocol> {
     in_flight: VecDeque<InFlight<C, P>>,
 }
 
-/// Why a change was not sent; nothing was sent or changed.
 #[derive(Debug, thiserror::Error)]
 pub enum LiveError<E, P: Protocol> {
-    /// A field check refused the change.
     #[error("a field check refused the change")]
     Invalid(#[source] E),
-    /// The channel returned the batch carrying the change.
     #[error(transparent)]
     Send(SendError<P>),
 }
 
-/// The copy of a change its receipt settled; the outcome is the receipt's.
 pub struct SettledChange<C: LiveConfig, P: Protocol> {
-    /// The change.
     pub change: C::Change,
-    /// Moment the change was sent to apply at.
     pub when: When<P::Clock>,
 }
 
@@ -77,7 +70,6 @@ impl<C: LiveConfig, P: Protocol> Live<C, P> {
         Ok(())
     }
 
-    /// Copies of the changes in flight, in send order.
     pub fn pending(&self) -> impl Iterator<Item = InFlight<C, P>> {
         self.in_flight.iter().copied()
     }
@@ -144,7 +136,6 @@ impl<C: LiveConfig, P: Protocol> Live<C, P> {
         Some(SettledChange { change, when })
     }
 
-    /// Records a checked change carried by a batch the owner built and sent itself.
     pub fn track(&mut self, seq: Seq, when: When<P::Clock>, change: C::Change) {
         self.in_flight.push_back((seq, when, change));
     }
@@ -162,7 +153,6 @@ mod tests {
         ChannelConfig, Inbox, Outcome, Protocol, Rejection, SendError, Sender, Seq, When, channel,
     };
 
-    /// A level of at most ten and a mute switch.
     #[derive(Clone, Copy, Debug, PartialEq, Config)]
     #[config(default, owner_access, check(error = Loud), fields(value, get(copy), builder(default)))]
     struct Mix {
@@ -172,7 +162,6 @@ mod tests {
         level: u8,
     }
 
-    /// A level over ten.
     #[derive(Debug, PartialEq)]
     struct Loud(u8);
 
@@ -191,7 +180,6 @@ mod tests {
         pitch: i8,
     }
 
-    /// The executor's commands: a change of either configuration.
     #[derive(Debug)]
     enum Part {
         Mix(MixChange),
@@ -225,7 +213,6 @@ mod tests {
         Live::new(Mix::default()).expect("the default mix is quiet")
     }
 
-    /// The configurations the executor renders with.
     #[derive(Default)]
     struct Executor {
         mix: Mix,
@@ -233,11 +220,8 @@ mod tests {
     }
 
     impl Executor {
-        /// Frames of one block.
         const BLOCK: usize = 64;
 
-        /// Applies every batch due in the block from `start` and lists each as
-        /// its offset, basis size and commands.
         fn render(&mut self, inbox: &mut Inbox<Test>, start: u64) -> Vec<String> {
             inbox.drain();
             let mut applied = Vec::new();
@@ -260,7 +244,6 @@ mod tests {
         }
     }
 
-    /// Refuses every batch due in the block from `start`.
     fn refuse(inbox: &mut Inbox<Test>, start: u64) {
         inbox.drain();
         while let Some(due) = inbox.next_due(Frame(start), Executor::BLOCK) {

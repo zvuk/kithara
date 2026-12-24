@@ -136,7 +136,6 @@ impl<T: StreamType> Seek for Stream<T> {
 
 impl<T: StreamType> Stream<T> {
     /// Reposition off-core with cancellation reaching metadata and byte readiness waits.
-    ///
     /// # Errors
     /// Returns source, invalid-position, or reader cancellation errors.
     pub fn seek_with_control(

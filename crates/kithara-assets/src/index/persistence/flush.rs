@@ -44,7 +44,6 @@ pub(crate) trait Flushable: Send + Sync {
     fn publication(&self) -> &PublicationState;
 }
 
-/// Tunables for [`FlushHub`].
 #[derive(Clone, Debug, Config, Patch)]
 #[config(builder(none), fields(value))]
 pub struct FlushPolicy {
@@ -63,11 +62,7 @@ pub struct FlushPolicy {
 
 impl Default for FlushPolicy {
     fn default() -> Self {
-        /// Default debounce window; coalesces bursts of writes into one
-        /// flush without delaying isolated writes too long.
         const DEFAULT_DEBOUNCE_MS: u64 = 50;
-        /// Default ops cap before a forced flush - prevents unbounded
-        /// dirty growth when writes never debounce.
         const DEFAULT_FORCE_OPS: usize = 256;
         Self {
             debounce: Duration::from_millis(DEFAULT_DEBOUNCE_MS),
@@ -77,16 +72,9 @@ impl Default for FlushPolicy {
     }
 }
 
-/// Internal mutable state shared between `signal()`, `flush_now()`, and
-/// the worker thread.
 #[derive(Default)]
 pub(super) struct HubState {
-    /// `true` when at least one source has been marked dirty since the
-    /// last flush cycle.
     pub(super) pending: bool,
-    /// Number of `signal()` calls since the last flush cycle. Resets
-    /// to zero on every flush. When it reaches
-    /// `policy.force_every_n_ops` the worker bypasses the debounce.
     pub(super) op_count: usize,
 }
 
@@ -129,9 +117,6 @@ impl FlushHub {
         })
     }
 
-    /// Each source owns its publication order and durability marker. The hub
-    /// holds only the live registry snapshot, so one source's I/O cannot block
-    /// publication of another source.
     pub(super) fn flush_dirty(&self, durable: bool) -> AssetsResult<()> {
         let alive: Vec<Arc<dyn Flushable>> = {
             let mut g = self.sources.lock();
@@ -178,9 +163,6 @@ impl FlushHub {
         self.worker.is_started()
     }
 
-    /// Register an index for background-driven flushing. The hub holds
-    /// a `Weak`: if the index is dropped, the slot is GC'd on the next
-    /// `flush_dirty` pass.
     pub(crate) fn register(self: &Arc<Self>, source: Weak<dyn Flushable>) {
         self.sources.lock().push(source);
         self.start_worker();
@@ -305,9 +287,6 @@ mod tests {
         );
     }
 
-    /// Counts `flush()` and `flush_durable()` invocations separately.
-    /// Used to validate hub invariants without depending on real disk
-    /// I/O.
     struct CountingSource {
         name: &'static str,
         publication_state: PublicationState,
@@ -1260,9 +1239,6 @@ mod tests {
         assert_eq!(flushed_rx.try_recv(), Err(TryRecvError::Empty));
     }
 
-    /// The other exit from the window, which the burst above no longer
-    /// reaches: a lone signal waits the debounce out. Waiting on the
-    /// flush itself keeps the window length out of the claim.
     #[kithara::test(timeout(Long))]
     fn worker_flushes_once_the_debounce_window_elapses() {
         let hub = FlushHub::new(CancelToken::never(), fast_policy());

@@ -4,7 +4,6 @@ use ringbuf::traits::Producer;
 
 use crate::format::{FormatChange, ReconfigurePolicy};
 
-/// Shared RT flags for a live stereo PCM intake.
 #[derive(Debug)]
 pub struct LiveIntakeControl {
     generation_overflowed: AtomicBool,
@@ -20,7 +19,6 @@ impl Default for LiveIntakeControl {
     }
 }
 
-/// Clears the intake write latch when the RT producer leaves the write path.
 #[derive(Debug)]
 #[must_use = "the write latch clears when this guard is dropped"]
 pub struct WriteGuard<'a> {
@@ -39,26 +37,22 @@ impl LiveIntakeControl {
     const STATE_FINISH_REQUESTED: u8 = 1 << 1;
     const STATE_WRITING: u8 = 1 << 2;
 
-    /// Create an intake that is already accepting PCM.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Stop accepting PCM and request a drain-to-idle finish.
     pub fn finish(&self) {
         self.update_state(|state| {
             Some((state & !Self::STATE_ACCEPTING) | Self::STATE_FINISH_REQUESTED)
         });
     }
 
-    /// Whether the intake still accepts PCM writes.
     #[must_use]
     pub fn is_accepting(&self) -> bool {
         (self.state.load(Ordering::Acquire) & Self::STATE_ACCEPTING) != 0
     }
 
-    /// Whether finish was requested, no write is in flight, and PCM is empty.
     #[must_use]
     pub fn is_finished<F: FnOnce() -> bool>(&self, pcm_is_empty: F) -> bool {
         let state = self.state.load(Ordering::Acquire);
@@ -67,7 +61,6 @@ impl LiveIntakeControl {
             && pcm_is_empty()
     }
 
-    /// Whether a format-change ring overflow stopped the intake.
     #[must_use]
     pub fn is_generation_overflowed(&self) -> bool {
         self.generation_overflowed.load(Ordering::Acquire)
@@ -114,7 +107,6 @@ impl LiveIntakeControl {
         }
     }
 
-    /// Stop accepting PCM without requesting finish.
     pub fn stop_accepting(&self) {
         self.state
             .fetch_and(!Self::STATE_ACCEPTING, Ordering::AcqRel);

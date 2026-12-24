@@ -32,31 +32,24 @@ pub const MAX_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ArtifactLoadError {
-    /// The read was cancelled with the token it ran under.
     #[error("the {kind} artifact load was cancelled")]
     Cancelled { kind: &'static str },
-    /// The bytes arrived but are not a document of this kind.
     #[error("the {kind} artifact is not a document this build reads: {reason}")]
     Decode { kind: &'static str, reason: String },
-    /// The bytes never arrived, or the store could not hold them.
     #[error("the {kind} artifact at {src} could not be read: {reason}")]
     Fetch {
         kind: &'static str,
         src: String,
         reason: String,
     },
-    /// A remote artifact needs the shared downloader the resource is wired
-    /// with; without one there is no I/O path to read it over.
     #[error("no downloader is configured to read the {kind} artifact at {url}")]
     NoDownloader { kind: &'static str, url: Url },
-    /// The document is past [`MAX_ARTIFACT_BYTES`].
     #[error("the {kind} artifact is {bytes} bytes, past the {limit} a document may hold")]
     TooLarge {
         kind: &'static str,
         bytes: u64,
         limit: usize,
     },
-    /// The scheme is not one an artifact document is read over.
     #[error("{scheme} is not a scheme a {kind} artifact is read from")]
     Scheme { kind: &'static str, scheme: String },
 }
@@ -215,8 +208,6 @@ where
         }
     }
 
-    /// Read the stored document. One past the cap, or one that does not read,
-    /// is removed from the store, so the next read downloads it again.
     async fn take_stored<T, F>(
         &self,
         reader: AssetReader<S>,
@@ -245,8 +236,6 @@ where
         Err(rejected)
     }
 
-    /// Download the document into `writer` and commit it only once it reads
-    /// and `cancel` has not fired; any other end fails the writer.
     async fn fill<T, F>(
         &self,
         writer: AssetWriter<S>,
@@ -314,7 +303,6 @@ where
     }
 }
 
-/// The stored document's bytes, refused past [`MAX_ARTIFACT_BYTES`].
 fn stored_bytes<T, R>(reader: &R, url: &Url) -> Result<Vec<u8>, ArtifactLoadError>
 where
     T: ArtifactDocument,
@@ -338,8 +326,6 @@ where
     Ok(bytes)
 }
 
-/// Store a downloaded document only once it reads and `cancel` has not
-/// fired; fail the writer otherwise.
 fn settle<T, S, F>(
     writer: AssetWriter<S>,
     downloaded: Result<Vec<u8>, ArtifactLoadError>,
@@ -450,14 +436,11 @@ async fn read_file<T: ArtifactDocument>(path: PathBuf) -> Result<Vec<u8>, Artifa
     }
 }
 
-/// Outcome of reading a local document under the artifact cap.
 enum Capped {
     Bytes(Vec<u8>),
     TooLarge { bytes: u64 },
 }
 
-/// Read at most [`MAX_ARTIFACT_BYTES`] from `path`, reporting a larger file
-/// rather than buffering it.
 fn read_capped(path: &PathBuf) -> std::io::Result<Capped> {
     let file = File::open(path)?;
     let declared = file.metadata()?.len();

@@ -117,9 +117,7 @@ impl<T> Sender<T> {
     }
 
     /// Replaces the watched value and wakes all waiting receivers.
-    ///
     /// # Errors
-    ///
     /// Returns [`SendError`] carrying `value` when no receivers remain.
     pub fn send(&self, value: T) -> Result<(), SendError<T>> {
         let mut guard = self.shared.value.write();
@@ -241,9 +239,7 @@ impl<T> Receiver<T> {
     }
 
     /// Reports whether an unseen value is available.
-    ///
     /// # Errors
-    ///
     /// Returns [`RecvError`] when all senders have dropped.
     pub fn has_changed(&self) -> Result<bool, RecvError> {
         let meta = self.shared.meta.lock();
@@ -259,9 +255,7 @@ impl<T> Receiver<T> {
     }
 
     /// Awaits a value satisfying `predicate` and returns a borrow of it.
-    ///
     /// # Errors
-    ///
     /// Returns [`RecvError`] if all senders drop before `predicate` returns `true`.
     pub async fn wait_for<F>(&mut self, mut predicate: F) -> Result<Ref<'_, T>, RecvError>
     where

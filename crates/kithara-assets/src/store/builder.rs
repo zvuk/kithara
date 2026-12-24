@@ -28,20 +28,15 @@ use crate::{
     layout::{AssetLayoutRegistry, ResourceKey},
 };
 
-/// Storage backend selection: where committed resource bytes live.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StorageBackend {
     /// In-memory store; contents do not survive the process.
     Memory,
     /// Disk store rooted at `root`.
-    Disk {
-        /// Directory holding every asset of the store.
-        root: PathBuf,
-    },
+    Disk { root: PathBuf },
 }
 
 impl Default for StorageBackend {
-    /// Disk under the platform temp dir; memory on wasm (no filesystem).
     fn default() -> Self {
         platform::default_backend()
     }
@@ -88,7 +83,6 @@ pub struct AssetStoreConfig<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Buffer-pool facade every layer of the store shares.
     #[config(
         skip = "transferred to store runtime owners",
         builder(start_fn),
@@ -150,7 +144,6 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
     State: asset_store_builder::IsComplete,
 {
-    /// Open the store this configuration describes.
     #[must_use]
     pub fn build(self) -> AssetStore<S> {
         AssetStore::open(self.into_config())
@@ -161,7 +154,6 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Start describing a store over `pools`.
     pub fn builder(pools: PoolRegion<S>) -> AssetStoreBuilder<S> {
         AssetStoreConfig::for_pools(pools)
     }
@@ -228,9 +220,6 @@ where
         })
     }
 
-    /// Assemble the memory decorator chain. Memory bytes vanish on LRU
-    /// displacement, so the chain reports each invalidated key to the
-    /// availability index and the eviction router.
     fn open_memory_backend(
         config: &Arc<AssetStoreConfig<S>>,
         availability: &AvailabilityIndex,
@@ -281,7 +270,6 @@ where
     }
 }
 
-/// Natively a store lives on disk unless its configuration selects memory.
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use std::env;
@@ -328,7 +316,6 @@ mod platform {
     }
 }
 
-/// Wasm has no filesystem: every store lives in memory.
 #[cfg(target_arch = "wasm32")]
 mod platform {
     use kithara_bufpool::HasPool;
@@ -388,7 +375,6 @@ mod tests {
         assert_eq!(store.ephemeral_cache_capacity(), Some(capacity));
     }
 
-    /// Stream `data` through the Pending writer and commit it.
     fn write_commit(acq: TestResourceAcquisition, data: &[u8]) {
         let AcquisitionResult::Pending(w) = acq else {
             panic!("expected a Pending writer");
@@ -397,7 +383,6 @@ mod tests {
         w.commit(Some(data.len() as u64)).unwrap();
     }
 
-    /// Extract the Pending writer or panic.
     fn pending(acq: TestResourceAcquisition) -> TestAssetWriter {
         match acq {
             AcquisitionResult::Pending(w) => w,
@@ -754,9 +739,6 @@ mod tests {
     mod native {
         use super::*;
 
-        /// A failed fetch must not cost the resource its future. Brief network
-        /// drops are normal. The next request for the same segment must open a
-        /// fresh download instead of hitting the last failure.
         #[kithara::test(timeout(Long))]
         fn reacquire_after_failure_opens_a_fresh_download() {
             let dir = tempdir().unwrap();
@@ -828,11 +810,6 @@ mod tests {
             assert_eq!(store.capabilities(), Capabilities::all());
         }
 
-        /// Pins the `local_queue_playlist_behavior_*` HLS+AES128 hang: a single-resource
-        /// disk deletion through `LeaseResource::drop` must invalidate `AvailabilityIndex`
-        /// synchronously. Otherwise `contains_range` keeps claiming a committed range
-        /// whose file is gone, and the HLS reader spins on `wait_range=Ready` / `read_at=Retry`
-        /// until the hang detector fires.
         #[kithara::test(timeout(Long))]
         fn red_test_lease_resource_drop_strands_availability_index() {
             let dir = tempdir().unwrap();
@@ -857,7 +834,6 @@ mod tests {
                     panic!("committed resource must acquire as Ready");
                 };
                 let _writer2 = reader.reactivate().expect("BUG: reactivate committed");
-                // dropped without commit -> LeaseWriter cleanup removes the file
             }
 
             assert!(
@@ -918,12 +894,6 @@ mod tests {
             );
         }
 
-        /// Pins the second bypass behind the same HLS+AES128 hang. Deleting a
-        /// whole `asset_root` (`delete_asset` and both LRU-eviction paths) must
-        /// also clear per-resource `AvailabilityIndex` entries. Otherwise stale
-        /// `contains_range`/`final_len` answers strand a deleted resource, and
-        /// the reader spins on `wait_range=Ready` / `read_at=Retry` until the
-        /// hang detector fires.
         #[kithara::test(timeout(Long))]
         fn red_test_delete_asset_strands_availability_index() {
             let dir = tempdir().unwrap();
@@ -1015,9 +985,6 @@ mod tests {
             assert_eq!(settings.backend, Some(StorageBackend::Memory));
         }
 
-        /// Pins ruling 108: `StorageBackend::Memory` is a unit variant.
-        /// `deny_unknown_fields` works only when the mirror type spells it
-        /// `Memory {}` instead of deriving on `StorageBackend`.
         #[kithara::test(native)]
         fn a_memory_backend_with_a_stray_root_is_refused_and_names_it() {
             let error = serde_yaml_ng::from_str::<StorageBackend>("kind: memory\nroot: /tmp/x\n")
@@ -1039,9 +1006,6 @@ mod tests {
             );
         }
 
-        /// End-to-end plumbing: a document's `cache_capacity` reaches the
-        /// builder through `maybe_cache_capacity`. The store enforces that
-        /// capacity, not just the settings struct.
         #[kithara::test(timeout(Long))]
         fn a_store_built_from_the_documents_settings_enforces_the_capacity_it_named() {
             let settings: AssetStoreConfigPatch =

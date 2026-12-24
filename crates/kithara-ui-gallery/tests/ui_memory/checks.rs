@@ -10,8 +10,6 @@ use kithara_ui_gallery::{capture::Shot, fixture::consts};
 struct Budget;
 
 impl Budget {
-    /// Frames drawn after the reading. Long enough that a per-frame cost shows
-    /// well above the slack rather than as noise.
     const DRAWS: usize = 24;
     /// Everything the immediate host holds for a settled page. Measured at
     /// `28_064` `KiB`, and rounded up to leave room for a driver that rounds
@@ -29,18 +27,13 @@ impl Budget {
     /// What the pool can drift by across [`Self::DRAWS`] unchanged frames.
     /// Not zero: a driver is free to round and to keep its own scratch.
     const SLACK_KIB: usize = 512;
-    /// Frames drawn before the pool is read, so the reading is of a settled
-    /// host rather than of one still building its pipelines and atlases.
     const WARMUP: usize = 4;
 }
 
-/// Bytes the graphics device holds, or `None` where the platform cannot say.
 fn device_bytes() -> Option<u64> {
     gpu::allocated_bytes()
 }
 
-/// The pixel geometry used to draw pages: window size at one pixel per
-/// point. The measured pool matches what a window builds.
 fn physical() -> (u32, u32) {
     (
         num_traits::cast::AsPrimitive::as_(consts::WIDTH),
@@ -48,21 +41,11 @@ fn physical() -> (u32, u32) {
     )
 }
 
-/// What the device held at each stage of standing a host up.
-///
-/// A single total says only that a host is expensive. These say which step
-/// bought the memory, which is the difference between a number to argue about
-/// and a place to go and fix.
 struct Stages {
-    /// After more frames of a page that did not change.
     after: u64,
-    /// Before anything of ours exists: the graphics device alone.
     device: u64,
-    /// After the first frame, which is where atlases and pipelines are filled.
     first: u64,
-    /// The renderer and its pipelines, before any page is drawn.
     renderer: u64,
-    /// After the warmup, which is the reading the budget is written against.
     settled: u64,
 }
 
@@ -88,7 +71,6 @@ impl Stages {
     }
 }
 
-/// The page the ceiling is written against: the heaviest the gallery ships.
 fn heaviest() -> Shot {
     Shot::all()
         .into_iter()
@@ -122,8 +104,6 @@ fn a_settled_page_stays_inside_its_budget_on_every_host() {
     }
 }
 
-/// A settled host holds no more than its budget, counting only what it added
-/// to a device that was already there.
 fn assert_ceiling(host: &str, stages: &Stages, budget_kib: u64) {
     let held = stages.settled.saturating_sub(stages.device) / 1024;
     assert!(
@@ -133,7 +113,6 @@ fn assert_ceiling(host: &str, stages: &Stages, budget_kib: u64) {
     );
 }
 
-/// A settled host draws an unchanged page without asking the device for more.
 fn assert_growth(host: &str, settled: u64, after: u64) {
     let grown = after.saturating_sub(settled);
     let slack = Budget::SLACK_KIB as u64 * 1024;
@@ -148,7 +127,6 @@ fn assert_growth(host: &str, settled: u64, after: u64) {
     );
 }
 
-/// The immediate host, which is the one the gallery's own window runs.
 mod immediate {
     use std::mem;
 
@@ -250,8 +228,6 @@ mod immediate {
         device_bytes().unwrap_or_else(|| panic!("the device answered once and must answer again"))
     }
 
-    /// A renderer with the gallery's own faces registered, drawing into a
-    /// texture rather than into a surface.
     fn renderer() -> iced::Renderer {
         load_once().expect("load toolkit fonts");
         let instance = Instance::new(&InstanceDescriptor {
@@ -274,8 +250,6 @@ mod immediate {
     }
 }
 
-/// The retained host, drawn through the rasteriser this toolkit already runs
-/// headless.
 #[cfg(feature = "masonry")]
 mod retained {
     use kithara_ui::{

@@ -13,10 +13,8 @@ use crate::{
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct FxSlotParam {
-    /// The parameter's immutable native domain.
     #[field(get)]
     descriptor: FxParamDescriptor,
-    /// The parameter's starting value from the slot definition.
     #[field(get, copy)]
     initial: f64,
 }

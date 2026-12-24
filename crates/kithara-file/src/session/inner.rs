@@ -44,17 +44,12 @@ impl From<&ResourceStatus> for FileTerminalState {
     }
 }
 
-/// Control-plane handles shared between the source and the download driver.
 pub(crate) struct FileSourceCtx {
     pub(crate) coord: Arc<FileCoord>,
     pub(crate) cancel: CancelToken,
     pub(crate) bus: EventBus,
 }
 
-/// Data-plane handles describing where the file lives and how to fetch it.
-///
-/// The session-owned writer never leaves `kithara-assets`; File keeps only the
-/// synchronous reader and protocol metadata needed to drive HTTP callbacks.
 pub(crate) struct FileAssetCtx<S> {
     pub(crate) reader: AssetReader<S>,
 }
@@ -68,8 +63,6 @@ where
     }
 }
 
-/// Shared inner state for a `FileSource`. All fields are either immutable
-/// (set at construction) or self-synchronizing - there is no `Mutex`.
 #[derive(kithara_config::ConfigOwner)]
 #[config_owner(FileConfig<S>, config)]
 pub(crate) struct FileInner<S>
@@ -105,9 +98,6 @@ where
     opened_emitted: OnceLock<()>,
 
     reader_waker: OnceLock<Waker>,
-    /// Late-bound audio-worker wake. Remote file sources can underrun while
-    /// HTTP bytes are still arriving, so each write wakes the worker that
-    /// before parked on a non-blocking readiness probe.
     worker_wake: OnceLock<Arc<dyn WorkerWake>>,
 }
 
@@ -157,10 +147,6 @@ where
         lease.register_reader_waker(waker);
     }
 
-    /// Walk the fully cached file's box headers and parse a fragmented-mp4
-    /// index, or `None` when the file is not yet complete or not fragmented
-    /// mp4. The walk seeks over `mdat`, so a long track costs no more than a
-    /// short one.
     fn build_segment_index_from_cache(&self) -> Option<FileSegmentIndex> {
         let total = self.asset.reader.len()?;
         if total == 0 || !self.asset.reader.contains_range(0..total) {
@@ -169,9 +155,6 @@ where
         FileSegmentIndex::try_build(&self.asset, total)
     }
 
-    /// Record an unexpected truncation on an unknown-length stream.
-    /// Returns `true` while a continuation retry is still permitted, or `false`
-    /// once the retry budget is exhausted.
     pub(crate) fn allow_unknown_drop_continuation(&self) -> bool {
         let mut count = self.unknown_drop_continuations.load(Ordering::Acquire);
         while count < consts::MAX_UNKNOWN_DROP_CONTINUATIONS {
@@ -188,8 +171,6 @@ where
         false
     }
 
-    /// Declared resource length from either this source's coordinator or the
-    /// shared pending-resource lease populated by an earlier writer.
     pub(crate) fn declared_total_bytes(&self) -> Option<u64> {
         self.source
             .coord
@@ -197,9 +178,6 @@ where
             .or_else(|| self.resource_lease.as_ref()?.declared_len())
     }
 
-    /// Whether the origin is known to serve byte ranges: from this source's
-    /// own responses, or from an earlier writer's on the shared
-    /// pending-resource lease.
     pub(crate) fn accepts_ranges(&self) -> bool {
         self.source.coord.accepts_ranges()
             || self
@@ -208,8 +186,6 @@ where
                 .is_some_and(ResourceLease::serves_ranges)
     }
 
-    /// Commit the epoch once every byte up to `final_len` has landed.
-    /// Returns whether the resource committed through this epoch.
     pub(crate) fn commit_if_complete(&self, epoch: &WriterEpoch<S>, final_len: u64) -> bool {
         if self
             .declared_total_bytes()
@@ -239,10 +215,6 @@ where
         self.complete.load(Ordering::Acquire)
     }
 
-    /// Mark the file complete once. The one-shot fragmented-mp4 parse runs
-    /// on this edge so the hot-path `byte_map` audit
-    /// can short-circuit on `segment_index.get()` without re-reading the
-    /// file each tick.
     pub(crate) fn mark_complete(&self) {
         if self.completion_started.swap(true, Ordering::AcqRel) {
             return;
@@ -346,11 +318,6 @@ where
         }
     }
 
-    /// One-shot fragmented-mp4 parse from the fully cached file bytes.
-    /// Idempotent: a second call is a `OnceLock::get` fast-path no-op.
-    /// Called from `mark_complete` (and from `new` for files
-    /// constructed already-complete) so the hot-path `byte_map`
-    /// audit only ever reads the cached result.
     fn try_build_segment_index(&self) {
         if self.segment_index.get().is_some() {
             return;

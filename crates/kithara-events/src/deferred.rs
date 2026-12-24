@@ -81,7 +81,6 @@ impl<E> DeferredBus<E> {
 }
 
 impl<E: EventSet> DeferredBus<E> {
-    /// Drain resolved events through the unchecked shell in FIFO order.
     pub fn flush(&self) {
         self.flush_map(std::convert::identity);
     }
@@ -137,7 +136,6 @@ mod tests {
 
         deferred.enqueue(progress(1));
         deferred.enqueue(progress(2));
-        // Ring full - the third enqueue drops rather than blocking or growing.
         deferred.enqueue(progress(3));
 
         deferred.flush();
@@ -160,7 +158,6 @@ mod tests {
         deferred.enqueue(progress(1));
         deferred.enqueue(progress(2));
 
-        // Advance the active clock beyond the enqueue tick before flushing.
         sleep(Duration::from_micros(1)).await;
         let before = ts_micros();
         deferred.flush();

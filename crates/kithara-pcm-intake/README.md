@@ -33,20 +33,6 @@ assert!(control.reconfigure(&mut formats, change, ReconfigurePolicy::Finish));
 assert_eq!(STEREO_CHANNELS, 2);
 ```
 
-## Key Types
-
-| Type | Role |
-| --- | --- |
-| `FormatChange` | Deferred spec boundary and the frame it takes effect |
-| `FormatQueue` | Peekable consumer of format boundaries beside a PCM ring |
-| `ReconfigurePolicy` | Overflow handling when the format ring rejects a push |
-| `LiveIntakeControl` | Shared RT flags for accepting, finish, and the write latch |
-| `WriteGuard` | Clears the write latch when the producer leaves the write path |
-
-## Features
-
-None.
-
 ## Integration
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-pcm-intake) for lifecycle invariants.

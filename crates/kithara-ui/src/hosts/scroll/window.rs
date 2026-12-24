@@ -322,8 +322,6 @@ mod tests {
             .collect()
     }
 
-    /// The window walks the content and stops at its end rather than running
-    /// past it into blank space.
     #[kithara::test]
     fn the_window_travels_the_overflow_and_clamps_at_both_ends() {
         let mut view = viewport(300.0, 100.0);
@@ -341,8 +339,6 @@ mod tests {
         assert_eq!(view.offset, 0.0);
     }
 
-    /// A window with nothing hidden below it has no travel, so the wheel is
-    /// left for whatever encloses it.
     #[kithara::test]
     fn a_window_taller_than_its_content_answers_no_wheel() {
         let mut view = viewport(80.0, 100.0);
@@ -351,8 +347,6 @@ mod tests {
         assert_eq!(view.offset, 0.0);
     }
 
-    /// At the end of the travel a further wheel the same way is not consumed,
-    /// while one back the other way still is.
     #[kithara::test]
     fn the_end_of_travel_releases_the_wheel_in_one_direction_only() {
         let mut view = viewport(140.0, 100.0);
@@ -362,8 +356,6 @@ mod tests {
         assert!(view.wheel(lines(1.0)));
     }
 
-    /// A window that grows past its travel end pulls content back down. This
-    /// avoids an offset that leaves the last row above the bottom edge.
     #[kithara::test]
     fn a_window_that_grew_pulls_the_content_back_to_the_end_of_the_travel() {
         let mut view = viewport(300.0, 100.0);
@@ -391,8 +383,6 @@ mod tests {
         assert_eq!(drawn(&viewport(300.0, 100.0)).len(), 1);
     }
 
-    /// The thumb says how much of the content the window shows: a third of it
-    /// here, so a third of the track.
     #[kithara::test]
     fn the_thumb_is_the_visible_share_of_the_track() {
         let drawn = drawn(&viewport(300.0, 100.0));
@@ -413,8 +403,6 @@ mod tests {
         assert_eq!(thumb.y, track().y);
     }
 
-    /// At the end of travel, the thumb reaches its track end. The bar reads as
-    /// finished rather than nearly finished.
     #[kithara::test]
     fn the_thumb_ends_with_the_travel() {
         let mut view = viewport(300.0, 100.0);
@@ -431,8 +419,6 @@ mod tests {
         assert_eq!(thumb.y + thumb.h, track.y + track.h);
     }
 
-    /// The thumb sits inside its window like a frame side. A bar centred on the
-    /// right edge would spill half its width onto neighbouring content.
     #[kithara::test]
     fn the_thumb_hangs_inside_the_window() {
         let drawn = drawn(&viewport(300.0, 100.0));

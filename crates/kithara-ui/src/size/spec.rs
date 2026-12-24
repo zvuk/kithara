@@ -165,7 +165,6 @@ pub fn control_size(spec: &ControlSpec, skin: &SkinDoc) -> SizeSpec {
     mount::controls!(spec, Intrinsic { skin })
 }
 
-/// Asks whichever control the document named how big its skin makes it.
 struct Intrinsic<'a> {
     skin: &'a SkinDoc,
 }
@@ -230,7 +229,6 @@ pub(crate) const fn floats(node: &ExpandedNode) -> bool {
     matches!(node, ExpandedNode::Modal { .. })
 }
 
-/// The children that take room in a flow: shown, and not floating above it.
 fn in_flow<'a>(
     children: &'a [ExpandedNode],
     snapshot: &'a dyn Snapshot,
@@ -286,8 +284,6 @@ pub(crate) fn compiled_node_size_with_hidden(
     }
 }
 
-/// Both sizing queries follow the same wrappers until they reach a box
-/// or a node whose intrinsic size can differ from what it offers.
 enum SizeSource<'a> {
     Known(SizeSpec),
     Intrinsic(&'a ExpandedNode),
@@ -334,8 +330,6 @@ pub(crate) fn effective_size(
     }
 }
 
-/// Asks whichever control the document named for the size a parent composes
-/// with, which some controls leave to the row that holds them.
 struct Composed<'a> {
     skin: &'a SkinDoc,
 }
@@ -346,7 +340,6 @@ impl Composed<'_> {
     }
 }
 
-/// Computes a node's intrinsic size from its override, children, or control specification.
 #[must_use]
 pub(crate) fn compute_size(
     node: &ExpandedNode,

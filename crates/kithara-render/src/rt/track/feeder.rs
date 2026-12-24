@@ -387,7 +387,6 @@ impl PlayerResource {
         ReadOutcome::Full { frames: written }
     }
 
-    /// Consumes `frames` lane frames without playing them.
     pub(super) fn discard(&mut self, frames: usize, budget: &mut usize) -> ReadOutcome {
         self.consume(frames, budget, |_, _, _| {})
     }

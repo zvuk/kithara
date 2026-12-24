@@ -125,7 +125,6 @@ pub struct FrameCorners {
 }
 
 impl FrameCorners {
-    /// Every corner, which is what the root of a layout is given.
     pub const ALL: Self = Self {
         bottom_left: true,
         bottom_right: true,
@@ -133,7 +132,6 @@ impl FrameCorners {
         top_right: true,
     };
 
-    /// No corner, which is what a box inside the window is given.
     pub const EMPTY: Self = Self {
         bottom_left: false,
         bottom_right: false,
@@ -141,13 +139,11 @@ impl FrameCorners {
         top_right: false,
     };
 
-    /// Whether any corner is the window's.
     #[must_use]
     pub const fn any(self) -> bool {
         self.bottom_left || self.bottom_right || self.top_left || self.top_right
     }
 
-    /// The bottom pair of `self`, the top pair dropped.
     #[must_use]
     pub const fn bottom(self) -> Self {
         Self {
@@ -157,7 +153,6 @@ impl FrameCorners {
         }
     }
 
-    /// The left pair of `self`, the right pair dropped.
     #[must_use]
     pub const fn left(self) -> Self {
         Self {
@@ -167,7 +162,6 @@ impl FrameCorners {
         }
     }
 
-    /// The right pair of `self`, the left pair dropped.
     #[must_use]
     pub const fn right(self) -> Self {
         Self {
@@ -177,7 +171,6 @@ impl FrameCorners {
         }
     }
 
-    /// The top pair of `self`, the bottom pair dropped.
     #[must_use]
     pub const fn top(self) -> Self {
         Self {

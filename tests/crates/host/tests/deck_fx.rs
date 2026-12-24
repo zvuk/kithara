@@ -32,22 +32,15 @@ use crate::mix_tap::load_source;
 const SAMPLE_RATE: u32 = 44_100;
 const CALLBACK: usize = 64;
 const CHANNELS: usize = 2;
-/// Frames the test echo holds its input for.
 const ECHO: usize = 2048;
-/// Frames a take renders before its timed commands are due.
 const LEAD: usize = 4096;
-/// Frames a take renders.
 const TAKE: usize = 16_384;
-/// The frame a partitioned take turns its unit dry, inside a callback.
 const DRY_AT: usize = LEAD + 1000 + 37;
-/// The frame it turns the unit wet again, long after the dry ramp settled.
 const WET_AT: usize = DRY_AT + 4096;
 const DELAY: usize = 256;
 const DELAY_CAPACITY: usize = 2 * DELAY;
-/// The -120 dBFS floor at or under which a sample counts as silent.
 pub(super) const FLOOR: f32 = 1e-6;
 
-/// A memoryless effect: its wet signal is `curve` of each input sample.
 #[derive(Debug)]
 pub(super) struct Curve(pub(super) fn(f32) -> f32);
 
@@ -73,8 +66,6 @@ impl DeckEffect for Curve {
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
-/// Its wet signal is its input `delay` frames late, the left input it hears
-/// kept in `heard`.
 struct Echo {
     line: Vec<[f32; 2]>,
     cursor: usize,
@@ -92,7 +83,6 @@ impl Echo {
         }
     }
 
-    /// An echo of no delay, its wet signal its input, that keeps what it hears.
     fn probe(heard: &Arc<Mutex<Vec<f32>>>) -> FxSlot {
         let heard = heard.clone();
         fx_slot(move || {
@@ -135,8 +125,6 @@ impl DeckEffect for Echo {
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
-/// Its wet signal counts the frames it has run, so a frame it missed shows in
-/// every frame after.
 #[derive(Default)]
 struct Clock(f32);
 
@@ -146,7 +134,6 @@ impl DeckEffect for Clock {
     }
 
     fn process(&mut self, _: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
-        /// One frame of count, exact in an `f32` far beyond any take.
         const TICK: f32 = 1.0 / 65_536.0;
 
         for (left, right) in wet_left.iter_mut().zip(wet_right) {
@@ -201,24 +188,20 @@ pub(super) fn feedback_delay(frames: usize) -> FeedbackDelay {
     .expect("the delay fits the test pools")
 }
 
-/// `unit` routed to `value`: a positive value opens its INSERT at that mix.
 pub(super) fn route_to(unit: usize, value: RouteKnob) -> Vec<DeckFxChange> {
     vec![DeckFxChange::Route { unit, value }]
 }
 
-/// The first `units` units open fully wet.
 pub(super) fn wet_units(units: usize) -> Vec<DeckFxChange> {
     (0..units)
         .flat_map(|unit| route_to(unit, RouteKnob::MAX))
         .collect()
 }
 
-/// Frames a route transition takes: 5 ms, rounded up.
 fn transition() -> usize {
     usize::try_from(SAMPLE_RATE.div_ceil(200)).expect("a transition fits usize")
 }
 
-/// The interleaved wet signal `effect` makes of the interleaved `take`.
 fn wet(effect: &mut dyn DeckEffect, take: &[f32]) -> Vec<f32> {
     let (left, right): (Vec<f32>, Vec<f32>) = take
         .chunks(CHANNELS)
@@ -234,8 +217,6 @@ fn wet(effect: &mut dyn DeckEffect, take: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// A deck built with `fx`, one unit each, at `mix`, called back in 64-frame
-/// blocks and reading its tracks blocking.
 async fn deck(fx: Vec<FxSlot>, mix: DeckMixSettings) -> OfflinePlayer {
     OfflinePlayer::with_fx_rack(
         fx,
@@ -255,8 +236,6 @@ async fn deck(fx: Vec<FxSlot>, mix: DeckMixSettings) -> OfflinePlayer {
     .await
 }
 
-/// `frames` of a blocking deck, called back [`CALLBACK`] frames at a time.
-/// Every block reads its own PCM, so no time passes between them.
 async fn render(harness: &OfflinePlayer, frames: usize) -> Vec<f32> {
     let mut output = Vec::with_capacity(frames * CHANNELS);
     for start in (0..frames).step_by(CALLBACK) {
@@ -265,8 +244,6 @@ async fn render(harness: &OfflinePlayer, frames: usize) -> Vec<f32> {
     output
 }
 
-/// Send `changes` to the deck before it plays and render silence until the
-/// transitions they start have ended.
 async fn set_up(harness: &OfflinePlayer, changes: Vec<DeckFxChange>) {
     send(harness, When::Next, changes).await;
     render(harness, transition()).await;
@@ -287,7 +264,6 @@ fn ramp() -> usize {
     usize::try_from(smoothing.div_ceil(1_000_000_000)).expect("a ramp fits usize") + CALLBACK
 }
 
-/// A frame `offset` frames after `base`, as a deck command's moment.
 fn at(base: u64, offset: usize) -> When<SessionFrame> {
     let frame = base + u64::try_from(offset).expect("offset fits u64");
     When::At(SessionFrame::new(
@@ -295,9 +271,6 @@ fn at(base: u64, offset: usize) -> When<SessionFrame> {
     ))
 }
 
-/// Captures `asset` output for `frames` frames from block one.
-/// Sends `setup` before play and `timed` commands at their offsets.
-/// Pauses after `pause` frames when set.
 async fn take(
     harness: OfflinePlayer,
     asset: Asset,
@@ -325,8 +298,6 @@ async fn take(
     output
 }
 
-/// What a default deck built with `fx`, every unit open fully wet, sounds
-/// playing `asset`.
 async fn plain_take(asset: Asset, fx: Vec<FxSlot>) -> Vec<f32> {
     let setup = wet_units(fx.len());
     take(
@@ -548,12 +519,7 @@ async fn deck_fx_one_state_across_queue_crossfade() {
     );
 }
 
-/// Plays one constant into a second across the queue crossfade.
-/// Builds the deck with `fx`, opens every unit fully wet before play, and
-/// captures output from block one.
 async fn crossfade_take(fx: Vec<FxSlot>) -> Vec<f32> {
-    /// Frames a crossfade take renders: the first track's second, the queue's
-    /// crossfade at its end, and the echo of that crossfade.
     const CROSSFADE_TAKE: usize = 49_152;
 
     let units = fx.len();
@@ -576,8 +542,6 @@ async fn crossfade_take(fx: Vec<FxSlot>) -> Vec<f32> {
         })
         .await;
     let mut take = render(&harness, LEAD).await;
-    // Once the incoming track has loaded, the queue fixes its crossfade to
-    // the first track's end, wherever the load finished.
     kithara_integration_tests::waits::wait_for_loader_done(
         harness.player(),
         next,
@@ -800,8 +764,6 @@ async fn deck_fx_change_lands_on_its_frame() {
     );
 }
 
-/// Take where unit 0 clock turns dry mid-block and wet later.
-/// Renders using block sizes cycled from `blocks`.
 async fn partitioned_take(blocks: &[usize]) -> Vec<f32> {
     let harness = deck(
         vec![fx_slot(|| Box::new(Clock::default()))],
@@ -875,8 +837,6 @@ async fn deck_fx_missing_unit_refuses_batch() {
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_delay_echoes_outlive_deck_stop() {
     const PAUSE: usize = LEAD + 2000;
-    /// Frames the takes render: past the report of the tail behind the
-    /// lowest high-pass.
     const FRAMES: usize = 2 * TAKE;
 
     let dry = take(
@@ -907,7 +867,6 @@ async fn deck_fx_delay_echoes_outlive_deck_stop() {
         .rposition(|frame| frame != [0.0; 2])
         .expect("the dry take sounds")
         + 1;
-    // The history the delay wrote is its wet signal one delay later.
     let written = tail[DELAY * CHANNELS..]
         .chunks(CHANNELS)
         .rposition(|frame| frame.iter().any(|sample| sample.abs() > FLOOR))
@@ -939,7 +898,6 @@ async fn deck_fx_delay_echoes_outlive_deck_stop() {
     );
 }
 
-/// A controllable wet gain with one ratio valid at every sample rate.
 struct ParameterGain {
     parameters: [FxParamDescriptor; 1],
     gain: f64,

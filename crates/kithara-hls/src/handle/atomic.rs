@@ -22,9 +22,6 @@ use url::Url;
 
 use crate::{HlsError, HlsResult, logging::RedactedUrl};
 
-/// Marker for a small atomic resource fetched through the disk cache +
-/// unified downloader pipeline. The associated `KIND` is used for the
-/// asset-store / tracing tag.
 pub(crate) trait AtomicResource {
     const KIND: &'static str;
 }
@@ -43,8 +40,6 @@ impl AtomicResource for Key {
     const KIND: &'static str = "key";
 }
 
-/// Typed handle for fetching a small atomic body (playlist or DRM key)
-/// through the disk cache + unified downloader pipeline.
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -96,10 +91,6 @@ where
         download_atomic_bytes(&self.downloader, url.clone(), headers).await
     }
 
-    /// Run a custom fetch command through the underlying downloader.
-    ///
-    /// # Errors
-    /// Returns the underlying [`NetError`] when the fetch fails.
     pub(crate) async fn execute(&self, cmd: FetchCmd) -> Result<FetchResponse, NetError> {
         self.downloader.execute(cmd).await
     }
@@ -119,11 +110,6 @@ where
         key.is_absolute() || self.scope.store().ephemeral_cache_capacity().is_none()
     }
 
-    /// Try to read the resource from the cache. Returns `Ok(Some(bytes))`
-    /// on a cache hit, `Ok(None)` on miss.
-    ///
-    /// # Errors
-    /// Returns an error when the cache read fails.
     pub(crate) async fn try_cached(
         &self,
         key: &ResourceKey,
@@ -141,12 +127,6 @@ where
         .await
     }
 
-    /// Cache `bytes` under the URL's resource key.
-    /// Gets the writer after the bytes are in hand. An already committed
-    /// resource is left unchanged.
-    ///
-    /// # Errors
-    /// Returns an error when acquiring the resource fails.
     pub(crate) async fn write_back(
         &self,
         key: &ResourceKey,
@@ -202,10 +182,6 @@ where
     R: AtomicResource,
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Fetch and validate an atomic resource within one store transaction.
-    /// # Errors
-    /// Returns an error when cache invalidation, network fetch, validation, or
-    /// cache acquisition fails.
     pub(crate) async fn fetch_validated<T, F, C>(
         &self,
         key: &ResourceKey,
@@ -358,7 +334,6 @@ where
     Ok(Some(Bytes::copy_from_slice(&buf)))
 }
 
-/// Fetch a URL and collect the full body into a `Bytes` buffer.
 async fn download_atomic_bytes(
     downloader: &PeerHandle,
     url: Url,

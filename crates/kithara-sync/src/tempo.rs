@@ -9,15 +9,10 @@ use kithara_derive::Ranged;
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, fieldwork::Fieldwork, Ranged)]
 #[fieldwork(get)]
 #[ranged(min = 1.0, max = 1_000.0, default = 120.0)]
-pub struct Tempo(
-    /// Returns the tempo in beats per minute.
-    #[field(get = beats_per_minute, copy)]
-    f64,
-);
+pub struct Tempo(#[field(get = beats_per_minute, copy)] f64);
 
 impl Tempo {
     /// Creates a tempo, rejecting non-finite and out-of-range values.
-    ///
     /// # Errors
     /// Returns [`TempoError`] for non-finite values or values outside the supported range.
     pub fn new(beats_per_minute: f64) -> Result<Self, TempoError> {
@@ -40,7 +35,6 @@ impl TryFrom<f64> for Tempo {
     }
 }
 
-/// The value supplied for a musical tempo was invalid.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[error(
     "tempo must be between {min} and {max} beats per minute, got {beats_per_minute}",

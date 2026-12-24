@@ -349,16 +349,14 @@ pub enum BindingKind {
     Parameter,
     Telemetry,
     Model,
-    /// State the view keeps for itself. `set` is what a write does to it, and
-    /// is absent on the side that only reads.
+    /// Host-owned view state; `set` defines what a write does.
     View {
         set: ViewSet,
         /// The read answers the flag's opposite.
         invert: bool,
     },
-    /// One page of a `Tabs` body, by the state that says which page stands. A
-    /// read answers whether the state stands at this page, a write stands it
-    /// here. Without a page name a read answers the page the state stands at.
+    /// Page of a `Tabs` state. Reads a match flag (or page name if `name` is
+    /// `None`); a named page write switches to `name`.
     Page {
         name: Option<InternId>,
     },
@@ -397,12 +395,10 @@ pub(crate) struct ExpandedModule {
     pub(crate) includes: Vec<ExpandedInclude>,
 }
 
-/// The path a module's header press publishes on.
 pub(crate) fn header_path(instance: &str) -> String {
     format!("{instance}/header")
 }
 
-/// The path a module's drop zone publishes on.
 pub(crate) fn drop_path(instance: &str) -> String {
     format!("{instance}/drop")
 }
@@ -540,15 +536,8 @@ impl ControlSpec {
     }
 }
 
-/// What a subtree does with nothing touching it.
-///
-/// Both halves are asked for together because they are answered by one walk of
-/// the same tree, and because a host that separates them ends up with two
-/// accounts of when a document moves.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Unprompted {
-    /// Something here draws a new picture every frame of its own accord, with
-    /// no endpoint and no input involved.
     pub(crate) continuous: bool,
     /// Something here is placed by an endpoint rather than by the document
     /// alone, so re-reading the endpoints can move a tree already mounted.
@@ -578,7 +567,6 @@ impl Unprompted {
     }
 }
 
-/// What one subtree does with nothing touching it.
 pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
     match node {
         ExpandedNode::Object {
@@ -634,7 +622,6 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) control: &'a ControlNode,
     #[cfg(feature = "render")]
     pub(crate) artworks: [Option<&'a str>; 2],
-    /// Already resolved, so a parameterised list is validated like a literal one.
     pub(crate) columns: &'a [TableColumn],
     pub(crate) path: &'a str,
     pub(crate) active: Option<&'a BindingRef>,
@@ -648,16 +635,12 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) write: Option<&'a BindingRef>,
     pub(crate) zoom: Option<&'a BindingRef>,
     pub(crate) writes: SlotWrites<'a>,
-    /// The crossfader's sides, after their bindings have been substituted.
     pub(crate) sides: [Option<&'a crate::module::CrossfaderSide>; 2],
-    /// What opens the popover a write from this site shuts.
     pub(crate) shuts: Option<&'a BindingRef>,
-    /// The fills a `select` slot chooses between.
     pub(crate) fills: &'a [Filled],
 }
 
 impl<'a> ControlSite<'a> {
-    /// A site at `path` that binds nothing.
     pub(crate) fn new(control: &'a ControlNode, path: &'a str) -> Self {
         Self {
             control,

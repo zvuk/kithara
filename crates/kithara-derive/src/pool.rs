@@ -10,11 +10,8 @@ use syn::{
 };
 
 mod consts {
-    /// Names the generated builder already owns; a field with one would shadow it.
     pub(super) const RESERVED: [&str; 4] = ["builder", "build", "__build_region", "overall_budget"];
-    /// The facade crate that re-exports the pool crate.
     pub(super) const FACADE: &str = "kithara";
-    /// The crate that owns the pool types.
     pub(super) const POOL: &str = "kithara-bufpool";
 }
 
@@ -33,16 +30,10 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// The path that names the pool owner crate from the compiled crate.
 fn resolve_owner_path() -> Result<TokenStream2> {
     owner_path_for(lookup(consts::FACADE), lookup(consts::POOL))
 }
 
-/// The dependency lookup for one owner package.
-///
-/// A missing dependency is an absence. Every other resolver failure is a real
-/// error: unreadable manifest, invalid TOML, or missing manifest directory.
-/// Errors keep their own context instead of reading as absent.
 fn lookup(package: &str) -> core::result::Result<Option<FoundCrate>, ResolverError> {
     match crate_name(package) {
         Ok(found) => Ok(Some(found)),
@@ -84,12 +75,10 @@ fn owner_path_for(
     }
 }
 
-/// The canonical Rust path of a package: Cargo's crate-name sanitization.
 fn crate_path(package: &str) -> String {
     package.replace('-', "_")
 }
 
-/// The compile error for a resolver failure that is not a missing dependency.
 fn resolver_error(package: &str, error: &ResolverError) -> Error {
     Error::new(
         Span::call_site(),
@@ -97,7 +86,6 @@ fn resolver_error(package: &str, error: &ResolverError) -> Error {
     )
 }
 
-/// The compile error for a manifest that names both pool owners.
 fn dual_owner_error() -> Error {
     Error::new(
         Span::call_site(),
@@ -107,7 +95,6 @@ fn dual_owner_error() -> Error {
     )
 }
 
-/// The compile error for a manifest that names no pool owner.
 fn no_owner_error() -> Error {
     Error::new(
         Span::call_site(),
@@ -216,7 +203,6 @@ fn derive(input: &DeriveInput, owner_path: &TokenStream2) -> Result<TokenStream2
     })
 }
 
-/// Return `K` from a field written as a path ending in `PoolSlot<K>`.
 fn slot_key(ty: &Type) -> Result<&Type> {
     let refuse = || {
         Error::new(
@@ -251,7 +237,6 @@ mod tests {
 
     use super::{derive, owner_path_for};
 
-    /// A resolved dependency: the package is present in the manifest.
     fn present(name: &str) -> FoundCrate {
         FoundCrate::Name(name.to_owned())
     }

@@ -18,8 +18,6 @@ use super::{
 };
 use crate::RequestId;
 
-/// How the downloader reaches its runtime: the lane fetch completions settle
-/// on, and the task the download loop runs as.
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use kithara_platform::{
@@ -31,7 +29,6 @@ mod platform {
     use super::{Downloader, DownloaderInner, RegisteredPeerEntry};
     use crate::config::DownloaderConfig;
 
-    /// The lane fetch completions settle on, bound to the configured runtime.
     pub(super) fn lane(config: &DownloaderConfig) -> SerialLane {
         SerialLane::new(config.runtime.clone())
     }
@@ -45,8 +42,6 @@ mod platform {
     }
 }
 
-/// How the downloader reaches its runtime: an unbound lane, and the loop on
-/// a dedicated Web Worker.
 #[cfg(target_arch = "wasm32")]
 mod platform {
     use kithara_platform::{
@@ -106,13 +101,11 @@ impl Drop for LoopOwner {
     }
 }
 
-/// Peer registration entry sent to the download loop.
 pub(super) struct RegisteredPeerEntry {
     /// ABR peer identifier assigned at registration. The Registry stamps
     /// every proactively-scheduled `InternalCmd` with this id so the
     /// Downloader can credit bandwidth samples to the right peer.
     pub(super) peer_id: AbrPeerId,
-    /// Initial event destination supplied by the registering owner.
     pub(super) bus: Option<EventBus>,
     pub(super) peer: Arc<dyn Peer>,
     /// Handle's cancel token. Fires from `PeerInner::Drop` when the last
@@ -122,20 +115,11 @@ pub(super) struct RegisteredPeerEntry {
     pub(super) cmd_rx: mpsc::Receiver<super::peer::InternalCmd>,
 }
 
-/// Shared inner state for the downloader.
-///
-/// Both [`Downloader`] and [`PeerHandle`] hold an `Arc` to this; cloning
-/// either is just an Arc bump.
 pub(super) struct DownloaderInner {
-    /// Shared ABR controller. One per Downloader - peers register through
-    /// `register()` and fetch-completion hooks call
-    /// `controller.record_bandwidth(...)` automatically.
     pub(super) abr: Arc<AbrController>,
     /// Waker fired when a fetch task completes (inflight decremented).
     /// Wakes `poll_fn` in `Registry::tick` so it can spawn more work.
     pub(super) fetch_waker: Arc<AtomicWaker>,
-    /// Global in-flight fetch counter. Limits total concurrent HTTP
-    /// connections across all peers and command types.
     pub(super) inflight: Arc<AtomicUsize>,
     /// Live Low-priority in-flight fetch counter. Tracks total Low occupancy
     /// across all `process()` calls so the urgent-slot reserve is enforced
@@ -146,9 +130,7 @@ pub(super) struct DownloaderInner {
     pub(super) lane: SerialLane,
     pub(super) cancel: CancelToken,
     pub(super) config: super::config::DownloaderConfig,
-    /// Receiver - taken once by [`ensure_spawned`](Downloader::ensure_spawned).
     pub(super) register_rx: Mutex<Option<mpsc::UnboundedReceiver<RegisteredPeerEntry>>>,
-    /// Sender for registering new peers (cold path).
     pub(super) register_tx: mpsc::UnboundedSender<RegisteredPeerEntry>,
     /// Monotonic source of [`crate::RequestId`]s assigned to
     /// every command this Downloader accepts. Starts at 1 (`NonZero`
@@ -157,7 +139,6 @@ pub(super) struct DownloaderInner {
 }
 
 impl DownloaderInner {
-    /// Allocate a fresh [`crate::RequestId`].
     pub(super) fn next_request_id(&self) -> RequestId {
         let raw = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let nz = std::num::NonZeroU64::new(raw.max(1))
@@ -206,8 +187,6 @@ impl Downloader {
         }
     }
 
-    /// Make sure the download loop is running (lazy spawn on first register
-    /// in an async-capable context).
     fn ensure_spawned(&self) {
         let Some(rx) = self.inner.register_rx.lock().take() else {
             return;

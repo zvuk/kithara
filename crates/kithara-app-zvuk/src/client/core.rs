@@ -26,7 +26,6 @@ pub struct Client<N> {
 }
 
 impl Client<HttpClient> {
-    /// Uses one shared HTTP transport with operation-specific retry policies.
     #[must_use]
     pub(crate) fn new(net: HttpClient, config: &Config) -> Self {
         let current = net.options().values().retry_policy;
@@ -41,7 +40,6 @@ impl Client<HttpClient> {
 }
 
 impl<N: Net> Client<N> {
-    /// Loads an artist's popular tracks in service order.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.
@@ -67,7 +65,6 @@ impl<N: Net> Client<N> {
         )
     }
 
-    /// Loads up to the service's three query suggestions.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.
@@ -106,7 +103,6 @@ impl<N: Net> Client<N> {
             .ok_or(Error::Protocol("missing data object"))
     }
 
-    /// The client identity, carrying `token` when one is given.
     pub(crate) fn headers(&self, token: Option<&AccessToken>) -> Headers {
         let mut headers = self.headers.clone();
         if let Some(token) = token {
@@ -115,7 +111,6 @@ impl<N: Net> Client<N> {
         headers
     }
 
-    /// Loads the first liked page and the configured account's collection count.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.
@@ -138,7 +133,6 @@ impl<N: Net> Client<N> {
         Ok(TrackPage { tracks, total })
     }
 
-    /// Loads the first playlist page and its track count, checking the returned identity.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.
@@ -189,7 +183,6 @@ impl<N: Net> Client<N> {
         decode(&data, "/collection/playlists")
     }
 
-    /// Loads a release's tracks in release order.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.
@@ -232,7 +225,6 @@ impl<N: Net> Client<N> {
         serde_json::from_slice(&response).map_err(|_| Error::Protocol("invalid JSON envelope"))
     }
 
-    /// Loads one typed search page and its opaque continuation.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.
@@ -266,7 +258,6 @@ impl<N: Net> Client<N> {
         }
     }
 
-    /// Return success only after the server confirms the requested mutation.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.

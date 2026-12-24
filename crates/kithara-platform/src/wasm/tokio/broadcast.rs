@@ -119,13 +119,11 @@ impl<T> Drop for Sender<T> {
 }
 
 impl<T> Sender<T> {
-    /// Returns the number of live receivers.
     #[must_use]
     pub fn receiver_count(&self) -> usize {
         self.shared.inner.lock().receivers
     }
 
-    /// Creates a new receiver subscribed to subsequent messages.
     #[must_use]
     pub fn subscribe(&self) -> Receiver<T> {
         let mut inner = self.shared.inner.lock();
@@ -207,12 +205,10 @@ fn pop_next<T: Clone>(inner: &mut Inner<T>, next: &mut u64) -> Result<T, TryRecv
 }
 
 impl<T: Clone> Receiver<T> {
-    /// Awaits the next broadcast message.
     pub fn recv(&mut self) -> Recv<'_, T> {
         Recv { rx: self }
     }
 
-    /// Subscribes a new receiver starting after messages already sent.
     #[must_use]
     pub fn resubscribe(&self) -> Self {
         let mut inner = self.shared.inner.lock();

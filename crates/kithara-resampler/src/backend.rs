@@ -5,8 +5,6 @@ use crate::{Resampler, ResamplerBuildError, ResamplerCapabilities, ResamplerSett
 pub trait ResamplerBackend: Clone + Send + Sync + 'static {
     type Resampler: Resampler;
 
-    /// Build a standalone resampler for the supplied settings.
-    ///
     /// # Errors
     ///
     /// Returns [`ResamplerBuildError`] when the settings are invalid for this

@@ -40,9 +40,7 @@ pub struct ChunkPosition {
     /// `frames * 1e9 / sample_rate`. Always strictly greater than (or
     /// equal to, for seek landings) the chunk start.
     pub end_position_ns: u64,
-    /// Absolute frame offset of the *first* frame in the chunk.
     pub frame_offset: u64,
-    /// Number of frames the chunk covers.
     pub frames: u64,
     /// Source bytes the chunk decoded from (decoder ground truth).
     pub source_bytes: u64,
@@ -63,7 +61,6 @@ pub struct PlayheadState {
     total_duration_ns: AtomicU64,
 }
 
-/// Read-only view of the committed playhead.
 pub trait PlayheadRead: Send + Sync {
     /// Endpoint of the source's cached prefix or contiguous run at its reader,
     /// measured from the timeline origin.
@@ -86,7 +83,6 @@ pub trait PlayheadWrite: PlayheadRead {
     /// Advance to a consumed raw endpoint, capped in the chunk's source clock.
     fn advance(&self, pos: &ChunkPosition);
 
-    /// Advance partial raw progress using the matching consumed chunk geometry.
     fn advance_partial(&self, position: Duration, visible_origin: Option<Duration>);
 
     /// Pin after a seek to decoder truth, even when duration metadata is stale.
@@ -104,13 +100,9 @@ pub trait PlayheadWrite: PlayheadRead {
 }
 
 impl PlayheadState {
-    /// Lower 63 bits hold the nanosecond payload when [`Self::CACHED_DURATION_TAG`] is set.
     const CACHED_DURATION_MASK: u64 = !Self::CACHED_DURATION_TAG;
-    /// Bit 63 selects an exact nanosecond duration over a byte-prefix fraction.
     const CACHED_DURATION_TAG: u64 = 1 << 63;
-    /// Fixed-point scale for byte-prefix coverage: the value meaning "fully cached".
     const CACHED_FULL_PPM: u32 = 1_000_000;
-    /// Sentinel stored in `total_duration_ns` for "duration unknown".
     const NO_DURATION: u64 = u64::MAX;
 
     #[must_use]
@@ -322,7 +314,6 @@ mod tests {
     #[kithara::test]
     fn no_duration_allows_any_position_via_advance() {
         let s = PlayheadState::new();
-        // No duration set - cap is u64::MAX, advance goes through freely
         let pos = ChunkPosition {
             frame_offset: 0,
             frames: 44100,
@@ -408,8 +399,6 @@ mod tests {
         assert_eq!(s.cached(), Duration::from_secs(187));
     }
 
-    /// The download side reports bytes long before an MP3's duration settles,
-    /// so the fraction has to survive until a duration exists to project it on.
     #[kithara::test]
     fn cached_survives_a_duration_that_settles_after_the_bytes_landed() {
         let s = PlayheadState::new();

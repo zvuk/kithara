@@ -38,8 +38,6 @@ fn pending_after_progress(
 }
 
 impl HeadStrip {
-    /// Stops once a packet comes back whole. After that, the decoder is past
-    /// its delay, so a short packet is the stream tail.
     const fn record(&mut self, supplied: u64, emitted: u64) {
         if self.settled || supplied == 0 {
             return;
@@ -58,7 +56,6 @@ where
     C: FrameCodec,
     S: HasPool<f32>,
 {
-    /// Build a decoder from a `(demuxer, codec)` pair and its runtime wiring.
     pub(crate) fn new(demuxer: D, codec: C, runtime: DecoderRuntime<S>) -> Self {
         let spec = codec.spec();
         Self {
@@ -253,9 +250,6 @@ where
         }
     }
 
-    /// A head-trimmed packet keeps its end time, so the missing prefix precedes its PCM. Duration
-    /// rounding can leave the frame's end past the target even when the packet is fully pre-target
-    /// in sample space.
     #[kithara::hang_watchdog]
     fn next_chunk_inner(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         let mut advanced = false;

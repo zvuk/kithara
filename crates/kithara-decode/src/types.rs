@@ -16,9 +16,6 @@ pub enum DecoderDuration {
 }
 
 /// Decoder-owned per-track playback contract.
-///
-/// `#[non_exhaustive]` because callers construct it with
-/// `..Default::default()` and the decoder can add further track-level facts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecoderTrackInfo {
@@ -76,27 +73,20 @@ impl GaplessProfile {
 /// processors construct this stable optional-field value with struct literals.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackMetadata {
-    /// Album name.
     pub album: Option<String>,
-    /// Album artist.
     pub album_artist: Option<String>,
-    /// Artist name.
     pub artist: Option<String>,
-    /// Album artwork bytes.
     pub artwork: Option<Arc<Vec<u8>>>,
     /// Media type of the embedded artwork.
     pub artwork_mime: Option<String>,
     /// Tempo in beats per minute.
     pub bpm: Option<f32>,
-    /// Initial musical key.
     pub initial_key: Option<String>,
     /// Album `ReplayGain` in decibels.
     pub replaygain_album_gain_db: Option<f32>,
     /// Track `ReplayGain` in decibels.
     pub replaygain_track_gain_db: Option<f32>,
-    /// Track title.
     pub title: Option<String>,
-    /// Track number within the album.
     pub track_number: Option<u32>,
 }
 

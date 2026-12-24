@@ -58,11 +58,6 @@ impl CustomWidget for Preview {
     }
 }
 
-/// A preview that clips its picture twice and answers a press. A host losing a
-/// clip, turn, or press shows it.
-///
-/// The widget paints either the device picture or a CPU twin. Both share
-/// identity and extent so the scenes are comparable.
 struct Framed {
     declaration: Option<ExternalImageDeclaration>,
     image: Image,
@@ -172,9 +167,6 @@ impl CustomWidget for Misfit {
     }
 }
 
-/// A preview whose producer resized its texture. Each press swaps the shown
-/// declaration with a spare of the same identity at another extent, and the
-/// widget paints it.
 struct Swapping {
     shown: ExternalImageDeclaration,
     spare: ExternalImageDeclaration,
@@ -230,7 +222,6 @@ fn declaration() -> ExternalImageDeclaration {
         .expect("the producer must declare a nonempty preview")
 }
 
-/// The CPU twin of [`declaration`]: same identity, same extent, real pixels.
 fn cpu_twin(declaration: &ExternalImageDeclaration) -> Image {
     Image::pixels(
         declaration.image().id().clone(),
@@ -241,7 +232,6 @@ fn cpu_twin(declaration: &ExternalImageDeclaration) -> Image {
     .expect("two complete pixels must form a CPU picture")
 }
 
-/// Kinds holding one framed preview whose press asks the window to minimise.
 fn framed(image: Image, declaration: Option<ExternalImageDeclaration>) -> CustomKinds {
     CustomKinds::default().with(
         "fixture-framed",
@@ -273,8 +263,6 @@ fn mounted<'a>(
     .expect("the preview document must mount")
 }
 
-/// One frame of the embedded host, checked to declare exactly the device
-/// pictures its scene samples.
 fn rendered(ui: &mut Ui<'_, Editor>) -> Frame {
     ui.frame(Duration::from_millis(16));
     let frame = ui
@@ -289,7 +277,6 @@ fn painted(ui: &mut Ui<'_, Editor>) -> Scene {
     rendered(ui).into()
 }
 
-/// The tokens a frame asks its host to bind, in the order it lists them.
 fn tokens(frame: &Frame) -> Vec<u64> {
     frame
         .external_images()
@@ -298,8 +285,6 @@ fn tokens(frame: &Frame) -> Vec<u64> {
         .collect()
 }
 
-/// The frame declares every device picture its scene samples, once, and none
-/// it does not sample. Document shaders declare their own targets apart.
 fn assert_declares_what_it_samples(frame: &Frame) {
     let mut sampled: Vec<&ImageData> = Vec::new();
     for image in pictures(frame.scene()) {
@@ -323,7 +308,6 @@ fn assert_declares_what_it_samples(frame: &Frame) {
     );
 }
 
-/// Every picture the scene samples, in draw order.
 fn pictures(scene: &Scene) -> Vec<&ImageData> {
     scene
         .encoding()
@@ -340,7 +324,6 @@ fn pictures(scene: &Scene) -> Vec<&ImageData> {
         .collect()
 }
 
-/// How many clips stand open around each picture, in draw order.
 fn clip_depths(scene: &Scene) -> Vec<usize> {
     let mut depth = 0_usize;
     let mut depths = Vec::new();
@@ -356,7 +339,6 @@ fn clip_depths(scene: &Scene) -> Vec<usize> {
     depths
 }
 
-/// What the scene draws after its last picture.
 fn drawn_after_pictures(scene: &Scene) -> Vec<DrawTag> {
     let tags = &scene.encoding().draw_tags;
     let after = tags
@@ -366,8 +348,6 @@ fn drawn_after_pictures(scene: &Scene) -> Vec<DrawTag> {
     tags.iter().skip(after).copied().collect()
 }
 
-/// The device scene encodes the CPU scene's geometry, clips, transforms and
-/// draw order exactly: only where the pixels come from can differ.
 fn assert_same_placement(cpu: &Scene, device: &Scene) {
     let (cpu, device) = (cpu.encoding(), device.encoding());
     assert!(cpu.path_tags == device.path_tags, "path tags must match");
@@ -442,8 +422,6 @@ fn embedded_nested_custom_image_keeps_its_token_through_action_mapping_and_repai
     }
 }
 
-/// A device picture in a scrolled viewport, under a turned object, and inside
-/// two clips matches its CPU twin. This holds before and after scrolling.
 #[kithara::test]
 fn embedded_device_image_matches_its_cpu_twin_under_scroll_rotation_and_nested_clips() {
     let declaration = declaration();
@@ -525,8 +503,6 @@ fn embedded_device_image_matches_its_cpu_twin_under_scroll_rotation_and_nested_c
     );
 }
 
-/// An open modal paints its scrim over the device preview and keeps the
-/// press; once it closes, the same press reaches the preview again.
 #[kithara::test]
 fn embedded_modal_covers_the_device_preview_and_keeps_its_press_until_closed() {
     let declaration = declaration();
@@ -614,10 +590,6 @@ fn embedded_modal_covers_the_device_preview_and_keeps_its_press_until_closed() {
     );
 }
 
-/// An open popover paints its surface over the device preview and keeps the
-/// press that lands on it. A press beside it is the dismissal, which the
-/// preview does not see either; once the popover has shut, the same press
-/// reaches the preview.
 #[kithara::test]
 fn embedded_popover_covers_the_device_preview_and_keeps_its_presses_until_dismissed() {
     let declaration = declaration();
@@ -706,10 +678,6 @@ fn embedded_popover_covers_the_device_preview_and_keeps_its_presses_until_dismis
     );
 }
 
-/// The host binds a declaration only to the picture that names it. A widget
-/// returning one declaration for any identity still gets the token only on its
-/// own picture. The stray picture is refused instead of borrowing another
-/// texture.
 #[kithara::test]
 fn embedded_host_binds_a_declaration_only_to_the_picture_it_names() {
     let declaration = declaration();
@@ -745,8 +713,6 @@ fn embedded_host_binds_a_declaration_only_to_the_picture_it_names() {
     assert_eq!(tokens(&frame), [token]);
 }
 
-/// A picture painted at an extent that mismatches its declaration is refused.
-/// The frame does not ask the host to bind an unsampled token.
 #[kithara::test]
 fn embedded_frame_does_not_declare_a_picture_refused_for_its_extent() {
     let declaration = declaration();
@@ -778,9 +744,6 @@ fn embedded_frame_does_not_declare_a_picture_refused_for_its_extent() {
     );
 }
 
-/// A frame declares a device picture only while its widget paints into the
-/// scene. Behind a hidden `Optional` the widget is stashed: its picture leaves
-/// the scene and its declaration leaves the frame, and both come back with it.
 #[kithara::test]
 fn embedded_frame_declares_a_device_picture_only_while_it_is_shown() {
     let declaration = declaration();
@@ -820,8 +783,6 @@ fn embedded_frame_declares_a_device_picture_only_while_it_is_shown() {
     }
 }
 
-/// A preview inside a popover's surface is declared while the popover stands
-/// open, and not once a press beside the surface has shut it.
 #[kithara::test]
 fn embedded_frame_drops_the_device_picture_of_a_shut_popover() {
     let declaration = declaration();
@@ -859,8 +820,6 @@ fn embedded_frame_drops_the_device_picture_of_a_shut_popover() {
     );
 }
 
-/// Two widgets painting one producer's picture sample the same token, and the
-/// frame asks the host to bind it once.
 #[kithara::test]
 fn embedded_frame_declares_a_shared_device_picture_once() {
     let declaration = declaration();
@@ -889,8 +848,6 @@ fn embedded_frame_declares_a_shared_device_picture_once() {
     assert_eq!(tokens(&frame), [token]);
 }
 
-/// A widget that swaps the declaration it shows declares only the one its
-/// latest paint drew; the picture it no longer paints leaves the frame.
 #[kithara::test]
 fn embedded_frame_follows_a_widget_that_swaps_its_device_picture() {
     let first = declaration();
@@ -940,8 +897,6 @@ fn embedded_frame_follows_a_widget_that_swaps_its_device_picture() {
     }
 }
 
-/// Two widgets painting distinct producers' pictures are both declared; once
-/// one is stashed behind a hidden `Optional`, only the other is.
 #[kithara::test]
 fn embedded_frame_declares_each_shown_widget_s_device_picture() {
     let left = declaration();
@@ -1018,9 +973,6 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 }
 ";
 
-/// A document shader paints the target its pass renders into as one picture
-/// with no pixels, as large as its box and placed on it. That picture is the
-/// shader's to declare, not a custom widget's.
 #[kithara::test]
 fn embedded_shader_picture_is_placed_on_its_box() {
     let kinds = CustomKinds::default();

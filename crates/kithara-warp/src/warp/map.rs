@@ -4,13 +4,11 @@ use crate::{
     GridProjectionError, MapPoint, MapPosition, SessionFrame, WarpMapRevision,
 };
 
-/// One immutable session-output-to-source map revision.
 #[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct WarpMap {
     projection: Option<ProjectedMap>,
-    /// Immutable owner-assigned map revision.
     #[field(get, copy)]
     revision: WarpMapRevision,
 }
@@ -22,7 +20,6 @@ struct ProjectedMap {
 }
 
 impl WarpMap {
-    /// Creates an immutable identity-map revision.
     #[must_use]
     pub const fn identity(revision: WarpMapRevision) -> Self {
         Self {
@@ -31,8 +28,6 @@ impl WarpMap {
         }
     }
 
-    /// Freezes a recording projected onto a session grid using stamped alignment.
-    ///
     /// # Errors
     /// Returns the M3 projection error without replacing missing geometry.
     pub fn projected(
@@ -48,7 +43,6 @@ impl WarpMap {
         })
     }
 
-    /// Source frames per session output frame, including the sample-rate relation.
     pub fn rate_at(&self, output: SessionFrame) -> BeatGridQuery<f64> {
         let Some(projection) = &self.projection else {
             return BeatGridQuery::Unavailable(BeatGridUnavailable::NoGeometry);
@@ -59,13 +53,11 @@ impl WarpMap {
         ))
     }
 
-    /// Creates renderer-local progress at an exact discontinuity boundary.
     #[must_use]
     pub const fn reanchor(&self, source: u64, output: SessionFrame) -> WarpCursor {
         WarpCursor::new(self.revision, source, output)
     }
 
-    /// Absolute recording frame sounding at an output frame.
     pub fn source_at(&self, output: SessionFrame) -> BeatGridQuery<AssetFrame> {
         let Some(projection) = &self.projection else {
             return BeatGridQuery::Unavailable(BeatGridUnavailable::NoGeometry);

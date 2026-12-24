@@ -25,8 +25,6 @@ use crate::{
 };
 
 impl AvailabilityIndex {
-    /// Validate every required payload and checkpoint only this index. The
-    /// offline owner holds its publication lock, so the hub cannot be used.
     pub(crate) fn checkpoint_offline(&self, root: &str, required: &[String]) -> AssetsResult<()> {
         let directory = self
             .inner
@@ -50,8 +48,6 @@ impl AvailabilityIndex {
         flush_source(&*self.inner, true, true).map(|_| ())
     }
 
-    /// Bind this aggregate to a [`FlushHub`] for coordinated flushing.
-    /// Called once per `AssetStore` build; subsequent calls are no-ops.
     pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {
         self.inner.attach_to(hub);
     }
@@ -69,13 +65,6 @@ impl AvailabilityIndex {
         self.inner.persist_to(file, InnerIndex::write_manifest);
     }
 
-    /// Force a synchronous flush. Routes through [`FlushHub::flush_now`]
-    /// when a hub is attached, or durably runs the inline serialise+write
-    /// path otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the first per-source flush error encountered.
     pub(crate) fn flush(&self) -> AssetsResult<()> {
         if let Some(hub) = self.inner.hub() {
             return hub.flush_now();
@@ -100,7 +89,6 @@ impl AvailabilityIndex {
         });
     }
 
-    /// Load the availability index from a persistent resource.
     pub(crate) fn load_from(&self, file: &IndexFile, buf: &mut ByteBuffer) -> AssetsResult<()> {
         let Some(archived) =
             read_archived::<crate::index::schema::ArchivedAvailabilityFile>(file, buf)?
@@ -139,8 +127,6 @@ impl AvailabilityIndex {
         Ok(())
     }
 
-    /// Persist the aggregate index to a caller-supplied index file. Used by the cross-instance roundtrip tests; the
-    /// production flush path goes through [`flush_source`].
     #[cfg(test)]
     pub(crate) fn persist_to(&self, file: &IndexFile) -> AssetsResult<()> {
         write_record(file, &snapshot_aggregate(&self.inner.state), false)
@@ -148,10 +134,6 @@ impl AvailabilityIndex {
 }
 
 impl InnerIndex {
-    /// Force the detached cohort before publishing its selected availability.
-    /// Only a missing file dropped from both selected and live aggregates is a
-    /// completed deletion. Every other barrier error keeps obligations and
-    /// blocks manifest publication.
     fn barrier_pending_files(&self, index: &AvailabilityFile) -> AssetsResult<()> {
         let paths: Vec<PathBuf> = self
             .pending_durability
@@ -199,9 +181,6 @@ impl InnerIndex {
     }
 }
 
-/// Force the opened file, then check the canonical path still names those
-/// bytes at the extent selected for this manifest. A rewrite can replace the
-/// path or shrink its payload while a flush is holding an older snapshot.
 fn sync_selected_file(
     file: File,
     path: &Path,
@@ -225,8 +204,6 @@ fn sync_selected_file(
     Ok(())
 }
 
-/// Freeze committed values before taking their durability cohort. Tree
-/// guards alone are insufficient: each entry still holds a live `ArcSwap`.
 fn snapshot_aggregate(inner: &InnerIndex) -> AvailabilityFile {
     let tree = inner.assets.load();
     let assets = tree

@@ -71,7 +71,6 @@ fn reject_undecoded_content_encoding(resp: &Response<HttpBody>, url: &Url) -> Re
     Ok(())
 }
 
-/// Extract response headers into our [`Headers`] type.
 fn extract_headers(resp: &Response<HttpBody>) -> Headers {
     let mut headers = Headers::default();
     let str_pairs = resp
@@ -88,17 +87,12 @@ fn extract_headers(resp: &Response<HttpBody>) -> Headers {
 /// behind [`HttpClient`]'s [`RetryNet`] decorator through [`RawNet`].
 #[derive(Clone)]
 pub struct RawHttp {
-    /// Master-derived cancel, captured by the self-healing body so a re-fetch
-    /// loop exits promptly on teardown. Same token the `RetryNet` retry loop uses.
     cancel: CancelToken,
     inner: Arc<dyn HttpTransport>,
     options: NetOptions,
 }
 
 impl RawHttp {
-    /// Establish ONE body stream (no self-healing) for `range` (`None` = full
-    /// GET). Shared by the first try and by the resume re-fetch - keeping
-    /// it un-wrapped is what prevents the resilient wrapper recursing.
     async fn raw_body(
         &self,
         url: Url,
@@ -214,14 +208,6 @@ impl RawHttp {
             .map_err(|_| NetError::Timeout)?
     }
 
-    /// Wraps a fresh body in the self-healing stream. On a stall (no chunk
-    /// within `inactivity_timeout`) or transient error, it re-fetches
-    /// `bytes=base_start+consumed-end` up to the retry policy, then fails.
-    /// Resumes are always partial (206) requests.
-    ///
-    /// On `206`, the body starts at the requested offset (skip 0). On `200`,
-    /// the server ignored `Range` and resent from zero, so the consumed prefix
-    /// is dropped.
     fn wrap_resumable(
         &self,
         first: crate::ByteStream,
@@ -445,7 +431,6 @@ impl RawNet for RawHttp {
         body_bytes(resp, self.options.inactivity_timeout).await
     }
 
-    /// Issues a full GET; a resume re-fetches `bytes=consumed-` from base offset 0.
     async fn stream(
         &self,
         url: Url,

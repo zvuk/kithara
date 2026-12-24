@@ -9,9 +9,6 @@ use super::{
 };
 use crate::config::field::Live;
 
-/// `<Name>Control`: on any owner that configures the struct, adds getters for
-/// accessor fields. Also adds `Nested` getters for nested live fields and
-/// setters for live value fields.
 pub(super) fn control(item: &DeriveInput, members: &[Member<'_>]) -> Result<TokenStream> {
     let name = &item.ident;
     let visibility = &item.vis;
@@ -90,10 +87,6 @@ pub(super) fn control(item: &DeriveInput, members: &[Member<'_>]) -> Result<Toke
     })
 }
 
-/// `<Name>Exec`: how an owner runs a change, each `live(owner)` field
-/// through its own method and every other live field through `exec_live`.
-/// The given `exec` binds prefixed names, so a constant in scope never
-/// turns them into patterns.
 pub(super) fn exec(
     item: &DeriveInput,
     fields: &[(&Member<'_>, &LiveField)],
@@ -143,7 +136,6 @@ pub(super) fn exec(
     }
     let exec_live = shared.then(|| {
         quote! {
-            /// Runs a change of a live field that is not `live(owner)`.
             fn #exec_live(&mut self, change: #change, at: Self::At, cx: &mut #cx) -> Self::Output;
         }
     });
@@ -151,12 +143,9 @@ pub(super) fn exec(
     Ok(quote! {
         #[doc = #subject]
         #visibility trait #exec<#cx: ?Sized> {
-            /// When a change runs.
             type At;
-            /// What running a change yields.
             type Output;
 
-            /// Runs one change through the method of its field.
             fn exec(&mut self, #received: #change, #moment: Self::At, #context: &mut #cx) -> Self::Output {
                 match #received {
                     #(#arms,)*
@@ -170,8 +159,6 @@ pub(super) fn exec(
     })
 }
 
-/// Records that `field` generates the method `method`, refusing a method an
-/// earlier field already generates.
 fn claim<'a>(taken: &mut Vec<(String, &'a Ident)>, method: &Ident, field: &'a Ident) -> Result<()> {
     let method = method.unraw().to_string();
     if let Some((_, first)) = taken.iter().find(|(other, _)| *other == method) {

@@ -7,19 +7,15 @@ use super::super::ElasticError;
 #[fieldwork(get)]
 #[non_exhaustive]
 pub struct ElasticRequest {
-    /// Number of output frames filled by this request.
     #[field(get, copy)]
     output_frames: usize,
-    /// Source-frame advance represented by the emitted output interval.
     #[field(get, copy)]
     pub(super) output_source_frames: usize,
-    /// Number of source frames consumed by this request.
     #[field(get, copy)]
     source_frames: usize,
 }
 
 impl ElasticRequest {
-    /// Creates a non-empty numeric frame-span request.
     /// # Errors
     /// Returns [`ElasticError`] when either frame span is empty.
     pub const fn new(source_frames: usize, output_frames: usize) -> Result<Self, ElasticError> {

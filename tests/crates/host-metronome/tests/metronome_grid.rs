@@ -30,38 +30,18 @@ mod consts {
     /// The Host eases a tempo change in: the tempo approaches the new one as
     /// `e^(-t/τ)` with this time constant, in seconds.
     pub(super) const TEMPO_SMOOTH_SECONDS: f64 = 0.005;
-    /// The Host tempo a ride starts from: the tempo a Host starts at.
     pub(super) const RIDE_FROM_BPM: u32 = 120;
-    /// The Host tempo a ride ends at, one BPM more on each change.
     pub(super) const RIDE_TO_BPM: u32 = 145;
-    /// Blocks each ride tempo holds: under two beats, so the changes land on
-    /// ever different phases of a beat.
     pub(super) const STEP_BLOCKS: u64 = 77;
-    /// Blocks the last ride tempo holds: over eight beats.
     pub(super) const LAST_BLOCKS: u64 = 308;
-    /// The Host places a beat on the frame nearest its exact time: half a
-    /// frame, with slack for the float noise of two computations.
     pub(super) const NEAREST_FRAME: f64 = 0.5 + 1e-9;
-    /// Margin around tempo commits and the end of a take. Beats closer than
-    /// this risk shifting sides or clicking past the end. The ride keeps every
-    /// beat further away.
     pub(super) const BOUNDARY_FRAMES: f64 = 2.0;
-    /// Halvings that pin an exact beat frame far below float resolution.
     pub(super) const BISECTION_STEPS: usize = 128;
-    /// A click's first sounding frame follows its beat frame: the click
-    /// starts from silence.
     pub(super) const SILENT_FOOT: u64 = 1;
-    /// The default metronome level: a downbeat click at the limiter ceiling.
     pub(super) const FULL_LEVEL: f32 = 1.0;
-    /// Frames a beat lasts at the tempo a Host starts at, 120 BPM, and
-    /// [`SAMPLE_RATE`].
     pub(super) const OVERLAY_PERIOD: u64 = 22_050;
-    /// Beats the recorded metronome clicks: four bars.
     pub(super) const OVERLAY_BEATS: u64 = 16;
-    /// Metronome level of every overlay take: the recorded click passes the
-    /// limiter untouched, and with the live one on top it meets the ceiling.
     pub(super) const OVERLAY_LEVEL: f32 = 0.5;
-    /// No duck: the live click adds to the mix and leaves it whole.
     pub(super) const NO_DUCK: f32 = 0.0;
 }
 
@@ -85,7 +65,6 @@ impl Stretch {
         self.beat + self.to * seconds + (self.from - self.to) * eased
     }
 
-    /// The first tempo, set on `frame` with no tempo before it: beat 0.
     fn first(frame: u64, bpm: u32) -> Self {
         let tempo = beats_per_second(bpm);
         Self {
@@ -96,9 +75,6 @@ impl Stretch {
         }
     }
 
-    /// The exact, fractional frame this stretch reaches `beat` on. The beat
-    /// grows at least as fast as the slower of the two tempos, which bounds
-    /// the search.
     fn frame_of(self, beat: f64) -> f64 {
         let slowest = self.from.min(self.to);
         let mut lower = self.frame;
@@ -124,8 +100,6 @@ impl Stretch {
         self.to + (self.from - self.to) * eased
     }
 
-    /// The stretch a change to `bpm` committed on `frame` starts: it goes on
-    /// from the beat and the tempo this one reached there.
     fn then(self, frame: u64, bpm: u32) -> Self {
         let frame = exact(frame);
         Self {
@@ -137,8 +111,6 @@ impl Stretch {
     }
 }
 
-/// A whole beat the math places: its Host ordinal, its exact frame and the
-/// stretch whose tempo places it.
 #[derive(Clone, Copy, Debug)]
 struct ComputedBeat {
     ordinal: u32,
@@ -161,7 +133,6 @@ fn exact(frame: u64) -> f64 {
     f64::from(u32::try_from(frame).expect("a take fits u32 frames"))
 }
 
-/// Every whole beat the math places before `end`, stretch by stretch.
 fn computed_beats(stretches: &[Stretch], end: u64) -> Vec<ComputedBeat> {
     let end = exact(end);
     let mut beats = Vec::new();
@@ -199,16 +170,12 @@ fn computed_beats(stretches: &[Stretch], end: u64) -> Vec<ComputedBeat> {
     beats
 }
 
-/// One tempo of a ride: its BPM, the frame it commits on and the grid the
-/// Host published for it.
 struct RideStep {
     bpm: u32,
     at: u64,
     grid: BeatGridSnapshot,
 }
 
-/// A deckless Host tempo ride: output tap from frame `start`, all applied
-/// tempos, and the final frame.
 struct HostRide {
     output: Vec<f32>,
     start: u64,
@@ -217,9 +184,6 @@ struct HostRide {
 }
 
 impl HostRide {
-    /// Stretches used to place the ride's beats. The Host starts at the first
-    /// tempo on frame zero. Each change commits at its scheduled frame, where
-    /// the next block starts.
     fn stretches(&self) -> Vec<Stretch> {
         let mut stretches: Vec<Stretch> = Vec::with_capacity(self.steps.len());
         for step in &self.steps {
@@ -233,8 +197,6 @@ impl HostRide {
     }
 }
 
-/// Rides an offline Host with its metronome on and no deck from
-/// [`consts::RIDE_FROM_BPM`] to [`consts::RIDE_TO_BPM`], one BPM a step.
 async fn host_ride() -> HostRide {
     let block = u64::from(consts::BLOCK_FRAMES);
     let steps = u64::from(consts::RIDE_TO_BPM - consts::RIDE_FROM_BPM);
@@ -385,8 +347,6 @@ async fn the_metronome_clicks_on_the_frame_nearest_every_computed_beat() {
     assert_click_levels(&heard, &accents, consts::FULL_LEVEL);
 }
 
-/// The Host of every overlay take: the metronome at
-/// [`consts::OVERLAY_LEVEL`] with no duck.
 fn overlay_session() -> HostConfig<TestPools> {
     HostConfig::offline(pools())
         .max_block_frames(NonZeroU32::new(consts::BLOCK_FRAMES).expect("test block size"))
@@ -404,8 +364,6 @@ fn overlay_session() -> HostConfig<TestPools> {
         .build()
 }
 
-/// The Host metronome with no deck under it, recorded from the first frame
-/// the Host renders: [`consts::OVERLAY_BEATS`] beats, beat 0 on frame 0.
 async fn recorded_metronome() -> Vec<f32> {
     let frames = consts::OVERLAY_BEATS * consts::OVERLAY_PERIOD;
     let host = OfflineHostHarness::new(overlay_session())
@@ -425,11 +383,7 @@ async fn recorded_metronome() -> Vec<f32> {
     tap.drain()
 }
 
-/// A deck playing `recording` after `pad` frames of silence, settled from
-/// its first frame and never short of decoded audio.
 async fn overlay_deck(recording: &[f32], pad: u64) -> OfflinePlayer {
-    // WHY: The PCM reader plays one sample a frame on every channel; the
-    // metronome clicks both channels alike.
     let pad = usize::try_from(pad).expect("pad frames");
     let samples: Vec<f32> = std::iter::repeat_n(0.0, pad)
         .chain(
@@ -456,9 +410,6 @@ async fn overlay_deck(recording: &[f32], pad: u64) -> OfflinePlayer {
     .await
 }
 
-/// Session frame where an [`overlay_deck`] padded by `pad` plays frame 0 of
-/// `recording`. Found with metronome off: first sound minus leading silence
-/// frames in `recording`.
 async fn recording_start(recording: &[f32], pad: u64) -> u64 {
     let lead = clicks(recording)
         .first()
@@ -488,8 +439,6 @@ async fn recording_start(recording: &[f32], pad: u64) -> u64 {
     start + first - lead
 }
 
-/// The first frame `heard` differs from `expected` on, counted from the
-/// first frame of `heard`, with both samples there.
 fn first_difference(heard: &[f32], expected: &[f32]) -> Option<(usize, f32, f32)> {
     heard
         .iter()

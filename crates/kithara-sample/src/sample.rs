@@ -54,7 +54,6 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
         P::clip(T::sanitize_raw(raw)).map(Self::from_validated)
     }
 
-    /// Return the external raw value.
     #[must_use]
     #[inline]
     pub fn get(self) -> T::Raw {

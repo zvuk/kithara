@@ -13,7 +13,6 @@ fn origin() -> SourceUri {
     SourceUri("kithara-dark.kskin.ron".to_owned())
 }
 
-/// The dark skin, read through the resolver the crate ships it in.
 fn dark_skin() -> String {
     builtin::resolver()
         .load(None, builtin::DARK_SKIN_PATH)
@@ -21,10 +20,6 @@ fn dark_skin() -> String {
         .text
 }
 
-/// Every declared skin section and field is required, and unknown ones fail.
-/// A parsed document is complete.
-/// A role added to the palette with no value in the asset fails here rather
-/// than reaching a renderer.
 #[kithara::test]
 fn builtin_skin_parses_every_required_section() {
     let document = parse_skin(&dark_skin(), &origin()).unwrap();
@@ -32,9 +27,6 @@ fn builtin_skin_parses_every_required_section() {
     assert_eq!(document.id, DocId("kithara-dark".to_owned()));
 }
 
-/// Every skin the crate ships is loaded through whatever base chain it
-/// declares and resolved. A patch with an unknown base field or unparseable
-/// colour fails here, not on the first frame.
 #[kithara::test]
 fn every_shipped_skin_resolves_under_its_own_name() {
     let names: Vec<&str> = builtin::skins().iter().map(Skin::id).collect();
@@ -50,8 +42,6 @@ fn every_shipped_skin_resolves_under_its_own_name() {
     );
 }
 
-/// A skin written over another restates only what it changes, so the page
-/// colour moves and the room every control asks for does not.
 #[kithara::test]
 fn a_skin_written_over_the_dark_one_keeps_its_measurements() {
     let [dark, light, ..] = builtin::skins() else {
@@ -62,8 +52,6 @@ fn a_skin_written_over_the_dark_one_keeps_its_measurements() {
     assert_eq!(light.chrome.header_height, dark.chrome.header_height);
 }
 
-/// A skin carries measurements and colour, and a patch can restate one
-/// field of a section without restating the section.
 #[kithara::test]
 fn a_skin_may_restate_one_measurement_of_a_section() {
     let [dark, _, neon, ..] = builtin::skins() else {
@@ -74,7 +62,6 @@ fn a_skin_may_restate_one_measurement_of_a_section() {
     assert_eq!(neon.nav.icon_size, dark.nav.icon_size);
 }
 
-/// The soft skin, which is the one written on blanket terms.
 fn soft() -> &'static Skin {
     builtin::skins()
         .iter()
@@ -82,36 +69,26 @@ fn soft() -> &'static Skin {
         .unwrap_or_else(|| panic!("the crate must ship the soft skin"))
 }
 
-/// A blanket reaches frames the skin never names. Rounding the design must not
-/// force restating every control.
 #[kithara::test]
 fn a_frame_blanket_reaches_a_frame_the_skin_never_names() {
     assert_eq!(soft().table.badge_frame.radius, 12.0);
 }
 
-/// A blanket reaches nested frames on the same terms. It cannot leave a hole
-/// where a section holds its own structure.
 #[kithara::test]
 fn a_frame_blanket_reaches_a_frame_nested_in_another_value() {
     assert_eq!(soft().wave.overlay.art_frame.radius, 12.0);
 }
 
-/// The blanket is the ground, not the last word: a control the skin states
-/// keeps what it states.
 #[kithara::test]
 fn a_stated_frame_wins_over_the_blanket_around_it() {
     assert_eq!(soft().fader.rail_frame.radius, 3.0);
 }
 
-/// One face named once reaches every typographic role, including the ones a
-/// section holds rather than the text block.
 #[kithara::test]
 fn a_role_blanket_reaches_a_role_a_section_holds() {
     assert_eq!(soft().window.titlebar_text.font, FontFamily::Sans);
 }
 
-/// A blanket states part of a role and keeps the rest from base. Naming a face
-/// does not silently reset sizes.
 #[kithara::test]
 fn a_role_blanket_leaves_the_rest_of_the_role_alone() {
     let [dark, ..] = builtin::skins() else {
@@ -124,8 +101,6 @@ fn a_role_blanket_leaves_the_rest_of_the_role_alone() {
     );
 }
 
-/// A role stated by the skin keeps its values, like a stated frame. The
-/// blanket is the base ground, not the last word.
 #[kithara::test]
 fn a_stated_role_wins_over_the_blanket_around_it() {
     assert_eq!(soft().text.section.font, FontFamily::Display);
@@ -150,8 +125,6 @@ fn unknown_skin_field_is_rejected() {
     assert!(matches!(error, UiDocError::Syntax { .. }));
 }
 
-/// A field left out of any section is refused rather than defaulted, sampled
-/// once per kind of section the document is made of.
 #[kithara::test]
 fn a_required_skin_field_is_rejected_when_missing() {
     for line in [

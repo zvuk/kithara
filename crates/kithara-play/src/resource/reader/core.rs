@@ -32,22 +32,17 @@ use super::super::{
 };
 use crate::{PlayError, PlayWorker};
 
-/// Failure opening a directly owned resource and preparing its first input.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ResourceOpenError {
-    /// The cancel token was already cancelled before open started.
     #[error("resource open cancelled")]
     Cancelled,
-    /// Source detection, configuration, or decoder initialization failed.
     #[error("resource open failed: {0}")]
     Open(#[from] DecodeError),
-    /// The opened reader could not prepare its first input.
     #[error("preload failed: {0}")]
     Preload(#[from] AudioReadError),
 }
 
-/// Playlist or container metadata resolved before playback starts.
 #[derive(Debug, Clone, PartialEq, Builder)]
 #[builder(crate = ::kithara_config::bon)]
 #[non_exhaustive]
@@ -68,7 +63,6 @@ impl kithara_stream::WorkerWake for ProbeWake {
     fn wake(&self) {}
 }
 
-/// A directly owned decoded reader used outside the deck's packet-ring path.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct Resource {
@@ -218,7 +212,6 @@ impl Resource {
         }
     }
 
-    /// Subscribe to unified source and decoder events.
     #[must_use]
     pub fn subscribe<E: EventSet>(&self) -> EventReceiver<E> {
         self.bus.subscribe()
@@ -226,39 +219,27 @@ impl Resource {
 
     delegate! {
         to self.reader {
-            /// Adaptive bitrate control, when the source has one.
             #[must_use]
             pub fn abr_handle(&self) -> Option<kithara_abr::AbrHandle>;
-            /// Source span already cached on disk.
             #[must_use]
             pub fn cached_span(&self) -> Duration;
-            /// Source position through which input has been decoded.
             #[must_use]
             pub fn decoded_frontier(&self) -> Duration;
-            /// Total source duration, when known.
             #[must_use]
             pub fn duration(&self) -> Option<Duration>;
-            /// Tags captured from the source.
             #[must_use]
             pub fn metadata(&self) -> &TrackMetadata;
-            /// Current committed source position.
             #[must_use]
             pub fn position(&self) -> Duration;
-            /// Current decoded-audio format.
             #[must_use]
             pub fn spec(&self) -> AudioSpec;
-            /// Read one decoded chunk with its metadata.
             pub fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError>;
-            /// Read interleaved decoded samples.
             pub fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError>;
-            /// Read deinterleaved decoded samples.
             pub fn read_planar<'a>(
                 &mut self,
                 output: &'a mut [&'a mut [f32]],
             ) -> Result<ReadOutcome, AudioReadError>;
-            /// Seek synchronously on the source's owning thread.
             pub fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError>;
-            /// Rebuild decoder resampling on the source's owning thread.
             pub fn set_host_sample_rate(&mut self, sample_rate: NonZeroU32);
         }
     }
@@ -292,16 +273,12 @@ pub(super) fn geometry(
         .ok_or_else(|| PlayError::Internal("lane ring frame depth overflow".into()))
 }
 
-/// The lane sizes a source's configuration fixes before it opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LaneGeometry {
-    /// Maximum rendered lead, including the held packet.
     pub(crate) ring_depth: FrameCount,
-    /// Length of the lane's Jump ramp.
     pub(crate) declick: FrameCount,
 }
 
-/// A single-use source open and its preparation-owned lane wiring.
 pub struct ResourceLoad {
     pub(super) opener: Box<ResourceOpener>,
     pub(super) channel: Box<dyn Fn() -> LaneChannel + Send>,
@@ -333,12 +310,10 @@ impl ResourceLoad {
         })
     }
 
-    /// Allocates the owner's lane sender before transferring the inbox in Load.
     pub(crate) fn lane_channel(&self) -> LaneChannel {
         (self.channel)()
     }
 
-    /// Watch channel reporting the load's resolved transport protocol.
     #[must_use]
     pub fn protocol(&self) -> watch::Receiver<Option<SourceProtocol>> {
         self.protocol.clone()
@@ -348,7 +323,6 @@ impl ResourceLoad {
         self.geometry.clone()
     }
 
-    /// Captures source inputs, the playback worker and decoder observer for one open.
     #[must_use]
     pub(in crate::resource) fn prepared<S, B>(
         config: ResourceConfig<S, B>,
@@ -416,13 +390,11 @@ impl ResourceLoad {
     }
 }
 
-/// The owner-facing receiver and source facts returned by a dispatcher load.
 pub struct OpenedTrack {
     pub pcm: Box<PcmReceiver>,
     pub src: Arc<str>,
     pub playhead: Arc<dyn kithara_stream::PlayheadRead>,
     pub abr: Option<kithara_abr::AbrHandle>,
-    /// Prepared out of line to keep dispatcher receipts compact.
     pub metadata: Box<TrackMetadata>,
 }
 
@@ -451,7 +423,6 @@ impl Open for ResourceLoad {
     type Lane = ResourceLane;
     type Opened = OpenedTrack;
 
-    /// Opens once with cancellation and concrete pool ownership captured at construction.
     async fn open(
         self,
         position: Duration,
@@ -469,7 +440,6 @@ impl Open for ResourceLoad {
     }
 }
 
-/// Transfer the directly owned reader to another off-RT consumer.
 impl From<Resource> for Box<dyn AudioReader> {
     fn from(resource: Resource) -> Self {
         resource.reader
@@ -480,7 +450,6 @@ impl From<Resource> for Box<dyn AudioReader> {
 mod tests {
     use kithara_warp::WarpCapabilities;
 
-    /// Whether an available Warp rendering backend changes playback rate.
     #[must_use]
     const fn supports_playback_rate() -> bool {
         let backends = StretchKind::all();
@@ -971,7 +940,6 @@ mod tests {
 
     use crate::consts::{FILL_TICKS, RATE_RING_PACKETS};
 
-    /// Drives the lane to output backpressure while native preparation completes.
     #[kithara::hang_watchdog]
     async fn fill(lane: &mut impl LaneTask) {
         let _real_io = kithara_platform::flash::real_io();
@@ -1051,7 +1019,6 @@ mod tests {
         (opened, lane, sender, dir)
     }
 
-    /// Host blocks a speed change can wait behind a full lane ring before it sounds.
     fn rate_change_window() -> usize {
         let ring_lead = geometry(
             &WarpConfig::builder().build(),
@@ -1142,7 +1109,6 @@ mod tests {
 
     #[kithara::test(native, tokio)]
     async fn playback_rate_reports_only_a_real_warp_control() {
-        // Stereo, long enough to sound through the whole window at the fastest speed, 1.5.
         let samples = vec![0.5; (rate_change_window() + 1) * consts::BLOCK_FRAMES * 3 / 2 * 2];
         let mut fixed = Resource::from_reader(
             EofReader {
@@ -1426,8 +1392,6 @@ mod tests {
         assert!(track.is_cancelled());
     }
 
-    /// A load for a cancelled track stops at once with `Cancelled`.
-    /// It does not open its source or make the sender wait.
     #[kithara::test(tokio)]
     async fn a_cancelled_load_is_refused_without_opening_its_source() {
         let pools = pools();
@@ -1466,8 +1430,6 @@ mod tests {
         );
     }
 
-    /// A cancelled open in flight ends at once with `Cancelled`.
-    /// It returns its worker slot, so the next load can open.
     #[kithara::test(native, tokio)]
     #[kithara::hang_watchdog(ctx = String)]
     async fn an_open_in_flight_ends_cancelled_and_frees_its_slot() {
@@ -1567,8 +1529,6 @@ mod tests {
         );
     }
 
-    /// A resource with no per-track cancel wired in (custom reader) drops
-    /// without panicking and cancels nothing.
     #[kithara::test(native)]
     fn drop_without_cancel_is_passive() {
         let resource = ResourceLane::new(EofReader::default(), None, None);

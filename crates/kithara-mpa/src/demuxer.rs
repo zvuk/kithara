@@ -253,10 +253,6 @@ impl<'s> MpaReader<'s> {
         })
     }
 
-    /// Reads a packet into caller-given bounded storage.
-    ///
-    /// # Errors
-    /// Returns the source or MPEG framing error without advancing a transient read.
     fn next_packet_ref<'a>(&mut self, packet_buf: &'a mut [u8]) -> Result<Option<PacketRef<'a>>> {
         let header = loop {
             let header = match read_mpeg_frame_into(&mut self.reader, packet_buf) {
@@ -316,8 +312,6 @@ impl<'s> MpaReader<'s> {
         Ok(Some(packet))
     }
 
-    /// Seeks the media source stream back to the start of the first packet if the required
-    /// timestamp is in the past.
     fn preseek_accurate(&mut self, required_ts: Timestamp, min_ts: Timestamp) -> Result<()> {
         if required_ts < self.next_packet_ts {
             let seeked_pos = self.reader.seek(SeekFrom::Start(self.first_packet_pos))?;
@@ -382,9 +376,6 @@ impl<'s> MpaReader<'s> {
         Ok(())
     }
 
-    /// Seeks the media source stream roughly to the byte position for the
-    /// required timestamp. Parses frames forward until reaching `required_ts`.
-    /// Leaves the reader on the reference frame a decoder needs to resume.
     fn scan_to(&mut self, pending: &mut PendingSeek) -> Result<()> {
         loop {
             self.reader
@@ -473,10 +464,6 @@ impl<'s> MpaReader<'s> {
         Ok(())
     }
 
-    /// Seeks using caller-given packet scratch storage.
-    ///
-    /// # Errors
-    /// Returns source, framing, or seek errors.
     fn seek_with_buffer(
         &mut self,
         mode: SeekMode,
@@ -712,7 +699,6 @@ fn roll_back_transient<T>(
     }
 }
 
-/// Reads an MPEG frame and returns the header and buffer.
 fn read_mpeg_frame_into(
     reader: &mut MediaSourceStream<'_>,
     packet: &mut [u8],
@@ -765,10 +751,6 @@ fn read_mpeg_frame_inner(
     Ok(header)
 }
 
-/// Reads an MPEG frame and checks if the next frame begins after the packet.
-///
-/// Resumes scanning one byte into the rejected candidate, so the same position is not selected
-/// again.
 fn read_mpeg_frame_strict_into(
     reader: &mut MediaSourceStream<'_>,
     packet: &mut [u8],
@@ -795,7 +777,6 @@ fn read_mpeg_frame_strict_into(
     }
 }
 
-/// Check if a sync word parses to a frame header similar to the given header.
 fn is_frame_header_similar(header: &FrameHeader, sync: u32) -> bool {
     if let Ok(candidate) = header::parse_frame_header(sync)
         && header.version == candidate.version
@@ -829,7 +810,6 @@ struct FramePos {
     pos: u64,
 }
 
-/// Reads the `main_data_begin` field from the side information of an MPEG audio frame.
 fn read_main_data_begin<B: ReadBytes>(reader: &mut B, header: &FrameHeader) -> Result<u16> {
     const MPEG1_MAIN_DATA_SHIFT: u32 = 7;
 

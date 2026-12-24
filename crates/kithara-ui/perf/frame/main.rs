@@ -52,7 +52,6 @@ trait FrameHost {
     /// [`Host::unit`].
     fn frame(&mut self) -> usize;
 
-    /// Applies one neutral step in this host's own event vocabulary.
     fn interact(&mut self, step: Step);
 
     /// What the control did with the gesture, in whatever this host can see: a
@@ -81,9 +80,6 @@ enum Backend {
     Retained,
 }
 
-/// Everything a host needs before it can be built. The immediate host draws
-/// through wgpu, which needs a device; the retained host encodes a scene and
-/// needs nothing.
 impl TryFrom<Host> for Backend {
     type Error = String;
 
@@ -204,8 +200,6 @@ fn unnamed_by_the_document() -> Vec<&'static str> {
         .collect()
 }
 
-/// What one control's frame cost, and everything the harness had to be sure of
-/// before that cost means anything.
 struct Reading {
     name: &'static str,
     rect: Rect,
@@ -229,8 +223,6 @@ fn audit(label: &str, readings: &[Reading]) {
     );
 }
 
-/// Geometry alone cannot prove a gesture landed. A host with neither receipts nor
-/// a scheduled frame measured an idle redraw instead of the declared gesture.
 fn contains(rect: Rect, at: Pt) -> bool {
     at.x >= rect.x && at.x <= rect.x + rect.w && at.y >= rect.y && at.y <= rect.y + rect.h
 }

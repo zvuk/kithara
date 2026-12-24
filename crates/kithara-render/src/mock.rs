@@ -60,8 +60,6 @@ pub fn loaded<O>(seq: Seq, opened: O) -> crate::Loaded<O> {
     }
 }
 
-/// Report `event` to the deck's owner as the mixer does.
-///
 /// # Errors
 /// Returns the event when the ring is full.
 pub fn report(inputs: &mut MixerInputs, event: DeckEvent) -> Result<(), DeckEvent> {
@@ -179,8 +177,6 @@ impl MockDeck {
             .map(|(_, pcm, _)| pcm.as_ref())
     }
 
-    /// Reports `event` to the deck's owner as the mixer does.
-    ///
     /// # Errors
     /// Returns the event when the ring is full.
     pub fn report(&mut self, event: DeckEvent) -> Result<(), DeckEvent> {
@@ -190,7 +186,6 @@ impl MockDeck {
     }
 }
 
-/// What `part` leaves in the receipt once `held` applied it.
 fn hold(
     held: &mut [Option<HeldTrack>],
     part: DeckPart,

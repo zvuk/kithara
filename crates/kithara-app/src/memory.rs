@@ -4,7 +4,6 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-/// Live heap a debug build tolerates before it aborts.
 pub const DEFAULT_LIMIT_BYTES: usize = 4 << 30;
 
 /// Everything [`Ceiling`] keeps between allocations.
@@ -17,7 +16,6 @@ struct Counters {
     tripped: AtomicBool,
     /// Ceiling in bytes; `0` lets the process allocate without a bound.
     limit: AtomicUsize,
-    /// Live heap bytes.
     live: AtomicUsize,
 }
 
@@ -27,7 +25,6 @@ static COUNTERS: Counters = Counters {
     tripped: AtomicBool::new(false),
 };
 
-/// Move the ceiling to `bytes`, or lift it with `0`.
 pub fn set_limit(bytes: usize) {
     COUNTERS.limit.store(bytes, Ordering::Relaxed);
 }
@@ -46,7 +43,6 @@ fn report_and_abort(live: usize, limit: usize, requested: usize) -> ! {
     std::process::abort()
 }
 
-/// Charge `bytes` to the live total and abort when that crosses the ceiling.
 fn charge(bytes: usize) {
     let live = COUNTERS.live.fetch_add(bytes, Ordering::Relaxed) + bytes;
     let limit = COUNTERS.limit.load(Ordering::Relaxed);
@@ -56,12 +52,10 @@ fn charge(bytes: usize) {
     report_and_abort(live, limit, bytes);
 }
 
-/// Release `bytes` from the live total.
 fn release(bytes: usize) {
     COUNTERS.live.fetch_sub(bytes, Ordering::Relaxed);
 }
 
-/// The system allocator, counting what it hands out against the ceiling.
 pub struct Ceiling;
 
 // SAFETY: every method forwards to `System` with the layout it was given and

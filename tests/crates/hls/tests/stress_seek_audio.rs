@@ -44,12 +44,10 @@ mod consts {
     pub(super) const SEEK_ITERATIONS: usize = 1000;
 }
 
-/// Total fixture byte size for a given segment count.
 const fn total_bytes(segment_count: usize) -> usize {
     segment_count * consts::D.segment_size
 }
 
-/// Compute the expected duration in seconds for the generated WAV.
 fn expected_duration_secs(segment_count: usize) -> f64 {
     let header_size = 44usize;
     let bytes_per_frame = consts::D.channels as usize * 2;
@@ -200,10 +198,6 @@ fn assert_backend_open_count(
     }
 }
 
-/// Counts from the three HLS layout and queue reset probes at one instant.
-/// The contract compares two snapshots to isolate steady-state churn from
-/// startup sizing. Probes sit on `Frame::recompute`, `rebuild_queue`, and
-/// `reset_for_seek`, which must stay invariant on a cached track.
 #[derive(Clone, Copy, Debug)]
 struct ChurnSnapshot {
     recompute: usize,
@@ -211,7 +205,6 @@ struct ChurnSnapshot {
     reset_for_seek: usize,
 }
 
-/// Tallies the three `kithara_hls_probe` reset-site counts in one pass.
 fn snapshot_hls_churn() -> ChurnSnapshot {
     let mut snap = ChurnSnapshot {
         recompute: 0,
@@ -242,10 +235,6 @@ fn snapshot_hls_churn() -> ChurnSnapshot {
 /// remaining `SEEK_ITERATIONS - WARMUP_K` seeks measure the invariant.
 const WARMUP_K: usize = 800;
 
-/// Slack on steady-state delta. After warmup, segment sizes are exact and the
-/// fetch plan is satisfied, so the three reset sites stay off (~0 delta).
-/// Small enough that even ~2 resets per seek (`2 * (SEEK_ITERATIONS -
-/// WARMUP_K)`, ~400) fails loudly.
 const STEADY_STATE_SLACK: usize = 8;
 
 /// Steady-state per-seek churn contract. On a cached single-variant in-memory
@@ -328,7 +317,6 @@ async fn flac_hundred() -> (TestServerHelper, CreatedHls) {
 
 type HlsAudio = LaneAudio<Stream<Hls<TestPools>>, TestPools>;
 
-/// Per-read checks of the random seek loop, and what they found.
 struct SeekCheck {
     channels: usize,
     successful_reads: u64,
@@ -374,7 +362,6 @@ impl SeekCheck {
         );
     }
 
-    /// Check the returned PCM and its exact source law against the requested seek.
     fn record(
         &mut self,
         iteration: usize,
@@ -416,8 +403,6 @@ impl SeekCheck {
     }
 }
 
-/// Seek to `SEEK_ITERATIONS` random positions and check the chunk each one
-/// reads back. Returns the churn snapshot taken after `WARMUP_K` seeks.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 fn random_seek_reads(
@@ -483,8 +468,6 @@ fn random_seek_reads(
     warmup_churn.expect("warmup churn snapshot captured (WARMUP_K < SEEK_ITERATIONS)")
 }
 
-/// A seek near the end reads valid samples through to EOF without ever
-/// reporting `Pending`.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 fn drain_tail_to_eof(audio: &mut HlsAudio, buf: &mut [f32], final_seek_secs: f64) {
@@ -517,7 +500,6 @@ fn drain_tail_to_eof(audio: &mut HlsAudio, buf: &mut [f32], final_seek_secs: f64
     info!(remaining_samples, "Final read done - EOF confirmed");
 }
 
-/// After EOF, a seek back into the track reads samples again.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
@@ -540,17 +522,6 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
     }
 }
 
-/// Random seek+read cycles with PCM verification on `Audio<Stream<Hls>>`.
-///
-/// Scenario:
-/// 1. Receive a prepared file-like WAV or packaged FLAC/fMP4 saw-tooth fixture
-/// 2. Create `Audio<Stream<Hls>>` with a matching media hint
-/// 3. Check duration
-/// 4. 1000 random seeks with verification:
-///    - Level 1: integrity (finite, range, L==R)
-///    - Level 2: continuity (consecutive frames follow a pattern)
-///    - Level 3: position (decoded phase ≈ expected phase)
-/// 5. Final seek near the end -> read to EOF
 #[kithara::test(
     tokio,
     native,

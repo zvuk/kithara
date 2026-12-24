@@ -76,11 +76,9 @@ mod iced_parity {
         },
     };
 
-    /// The one fixture both backends are asked to paint.
     mod consts {
         use super::{Pt, Rect, Rgba};
 
-        /// A box whose four right angles the join shapes.
         pub(super) const CORNER: Rect = Rect {
             h: 40.0,
             w: 40.0,
@@ -95,7 +93,6 @@ mod iced_parity {
             y: 24.0,
         };
 
-        /// What the clip contains: white, so every channel is high.
         pub(super) const INK: Rgba = Rgba {
             a: 1.0,
             b: 1.0,
@@ -110,16 +107,9 @@ mod iced_parity {
             y: 22.0,
         };
 
-        /// How wide the pen is when a test asks about its ends and corners. Wide
-        /// enough that what a cap or a join adds is several pixels across.
         pub(super) const NIB: f32 = 12.0;
-
-        /// Where the control sits on it. A widget almost never starts at the
-        /// window's origin, and the defect this module exists for only appears when
-        /// it does not.
         pub(super) const ORIGIN: (f32, f32) = (24.0, 24.0);
 
-        /// The outer square of a ring, and the square that must be a hole in it.
         pub(super) const OUTER: Rect = Rect {
             h: 48.0,
             w: 48.0,
@@ -127,7 +117,6 @@ mod iced_parity {
             y: 8.0,
         };
 
-        /// The clip, and a rectangle wholly inside it.
         pub(super) const REGION: Rect = Rect {
             h: 40.0,
             w: 40.0,
@@ -135,15 +124,9 @@ mod iced_parity {
             y: 12.0,
         };
 
-        /// A line whose free ends the cap shapes.
         pub(super) const RULE: (Pt, Pt) = (Pt { x: 20.0, y: 8.0 }, Pt { x: 40.0, y: 8.0 });
-
-        /// The surface they paint into. Narrow enough that every width the two
-        /// rasterisers and the sampler ask for converts exactly.
         pub(super) const SURFACE: (u16, u16) = (96, 96);
 
-        /// What is drawn under it, outside any clip: red, so a single channel tells
-        /// which of the two won.
         pub(super) const UNDER: Rgba = Rgba {
             a: 1.0,
             b: 0.0,
@@ -152,8 +135,6 @@ mod iced_parity {
         };
     }
 
-    /// A control that fills its box and then draws inside a clip. Every real
-    /// control uses this order, so backends must preserve it.
     fn clipped() -> DrawList {
         let mut list = DrawListBuilder::default();
         list.fill_rect(consts::REGION, consts::UNDER);
@@ -197,7 +178,6 @@ mod iced_parity {
         list.finish()
     }
 
-    /// Dark at one end of the ramp and light at the other.
     fn stops() -> Stops {
         Stops::new(&[
             Stop {
@@ -212,9 +192,6 @@ mod iced_parity {
         .unwrap_or_else(|error| panic!("a two-stop ramp is valid: {error}"))
     }
 
-    /// One shape filled with a ramp that runs left to right, black to white. A
-    /// backend that drops the ramp paints one flat colour, and both ends read the
-    /// same.
     fn ramped() -> DrawList {
         let mut list = DrawListBuilder::default();
         list.fill_rect(
@@ -256,7 +233,6 @@ mod iced_parity {
         list.finish()
     }
 
-    /// Dark at the ramp's start and light at its end, in the same shape.
     fn ramp_runs_across(rgba: &[u8]) -> bool {
         let middle = consts::OUTER.y + consts::OUTER.h / 2.0;
         let near = sample(rgba, consts::OUTER.x + 2.0, middle);
@@ -264,19 +240,14 @@ mod iced_parity {
         near < 64 && far > 192
     }
 
-    /// A pen that keeps a stroke inside its geometry: ends cut flush, corners
-    /// flattened.
     fn flush() -> Pen {
         Pen::new(consts::NIB).with_join(LineJoin::Bevel)
     }
 
-    /// A pen that reaches past it: ends rounded off, corners carried to a point.
     fn reaching() -> Pen {
         Pen::new(consts::NIB).with_cap(LineCap::Round)
     }
 
-    /// A line and a box, both stroked with the same pen. Nothing else separates one
-    /// pen from another here: same geometry, same width, same colour.
     fn shaped(pen: Pen) -> DrawList {
         let mut list = DrawListBuilder::default();
         list.stroke_line(consts::RULE.0, consts::RULE.1, consts::INK, pen);
@@ -284,19 +255,16 @@ mod iced_parity {
         list.finish()
     }
 
-    /// Ink past the line's last point - where only a round cap reaches.
     fn marks_past_its_end(rgba: &[u8]) -> bool {
         let reach = consts::NIB / 3.0;
         sample(rgba, consts::RULE.1.x + reach, consts::RULE.1.y) > 128
     }
 
-    /// Ink out at the box's outer corner - where only a mitred join reaches.
     fn marks_past_its_corner(rgba: &[u8]) -> bool {
         let reach = consts::NIB / 3.0;
         sample(rgba, consts::CORNER.x - reach, consts::CORNER.y - reach) > 128
     }
 
-    /// Dark at the centre and light out at the rim, in the same shape.
     fn ramp_runs_outward(rgba: &[u8]) -> bool {
         let center = consts::OUTER.x + consts::OUTER.w / 2.0;
         let middle = consts::OUTER.y + consts::OUTER.h / 2.0;
@@ -304,7 +272,6 @@ mod iced_parity {
             && sample(rgba, center + consts::OUTER.w / 2.0 - 1.0, middle) > 192
     }
 
-    /// Nothing at all reached the pixels.
     fn surface_is_untouched(rgba: &[u8]) -> bool {
         rgba.as_chunks::<4>()
             .0
@@ -321,24 +288,17 @@ mod iced_parity {
             .unwrap_or_default()
     }
 
-    /// The pixel a fixture coordinate lands in. All sampled coordinates derive
-    /// from constants above. A failed conversion means the fixture is wrong,
-    /// not off-surface.
     fn pixel_index(coordinate: f32) -> usize {
         cast(coordinate)
             .unwrap_or_else(|| panic!("the fixture must sample the surface, not at {coordinate}"))
     }
 
-    /// Ink on the ring itself, and nothing in the hole.
     fn ring_has_a_hole(rgba: &[u8]) -> bool {
         let middle = consts::HOLE.y + consts::HOLE.h / 2.0;
         sample(rgba, consts::OUTER.x + 4.0, middle) > 128
             && sample(rgba, consts::HOLE.x + consts::HOLE.w / 2.0, middle) < 128
     }
 
-    /// Whether the clip's contents won the centre pixel. The base rectangle is
-    /// red and the clipped one white. High green confirms the clipped rectangle
-    /// is on top in list order.
     fn clip_is_on_top(rgba: &[u8]) -> bool {
         sample(
             rgba,
@@ -409,9 +369,6 @@ mod iced_parity {
         );
     }
 
-    /// A pen that cuts flush and bevels stops at its geometry; one that rounds its
-    /// ends and mitres its corners reaches past it. Cap and join are tested
-    /// separately to catch backends that honor one and drop the other.
     #[kithara::test(timeout(Long))]
     fn vello_shapes_a_stroke_the_way_the_pen_asked() {
         let flush = through_vello(&shaped(flush()));
@@ -646,7 +603,6 @@ mod iced_parity {
         pixels
     }
 
-    /// A wgpu device with no surface, and one scene rasterised through it.
     fn rasterise(scene: &Scene) -> Result<Vec<u8>, String> {
         static RASTERISER: LazyLock<Result<Mutex<Rasteriser>, String>> =
             LazyLock::new(|| Rasteriser::new().map(Mutex::new));

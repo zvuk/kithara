@@ -79,9 +79,7 @@ pub struct TextResources {
 impl TextResources {
     /// Registers the embedded faces, and the system collection when `policy`
     /// asks for it.
-    ///
     /// # Errors
-    ///
     /// Returns [`TextError`] when an embedded face or fallback cannot be
     /// registered.
     pub fn new(policy: FontPolicy) -> Result<Self, TextError> {
@@ -102,7 +100,6 @@ impl TextResources {
     /// Each family can carry static faces or one variable font. The bytes stay
     /// with the collection and the shaped result; embedded defaults and Lucide
     /// remain independent of these private family aliases.
-    ///
     /// # Errors
     /// Returns [`TextError`] for an empty family, invalid font, or failed
     /// registration.

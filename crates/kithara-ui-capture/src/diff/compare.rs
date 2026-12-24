@@ -13,12 +13,9 @@ use png::Decoder;
 use crate::geometry::{read_geometry, write_png};
 
 mod consts {
-    /// A channel difference below this is rasteriser noise: two hosts run
-    /// different rasterisers, so antialiased edges never match bit for bit.
     pub(super) const NOISE: u8 = 24;
 }
 
-/// How far apart one page's two photographs are, as shares of its pixels.
 #[derive(Clone, Copy, Debug)]
 struct Shares {
     differing: f64,
@@ -26,20 +23,16 @@ struct Shares {
 }
 
 impl Shares {
-    /// The number a budget is judged by: whichever of the two is worse.
     const fn worst(self) -> f64 {
         self.differing.max(self.ink)
     }
 }
 
-/// One page of the comparison. A page missing from the second set has no
-/// shares, which no budget forgives.
 struct Row {
     shares: Option<Shares>,
     page: String,
 }
 
-/// A page that differed by more than it was allowed to.
 struct Over {
     page: String,
     allowed: f64,
@@ -208,7 +201,6 @@ pub fn compare(
     })
 }
 
-/// The pages that differed by more than they were allowed to.
 fn over_budget(rows: &[Row], budget: &[(String, f64)]) -> Vec<Over> {
     rows.iter()
         .filter_map(|row| {
@@ -228,10 +220,6 @@ fn over_budget(rows: &[Row], budget: &[(String, f64)]) -> Vec<Over> {
         .collect()
 }
 
-/// The share of pixels each page is allowed to differ by, as whole percent.
-///
-/// One line per page: the file name, then the allowance. Unlisted pages get
-/// no allowance, so new pages need a budget line before the gate passes.
 fn read_budget(path: &Path) -> Result<Vec<(String, f64)>, String> {
     let text = read_to_string(path).map_err(|error| format!("read {}: {error}", path.display()))?;
     text.lines()
@@ -280,8 +268,6 @@ fn read_png(path: &Path) -> Result<Image, String> {
     })
 }
 
-/// The share of pixels that differ beyond rasteriser noise, and a mask that
-/// paints those pixels so the eye can find them.
 pub(super) fn difference(left: &Image, right: &Image) -> (f64, Vec<u8>) {
     let mut mask = vec![0; left.rgba.len()];
     let mut differing = 0_usize;
@@ -324,8 +310,6 @@ pub(super) fn difference(left: &Image, right: &Image) -> (f64, Vec<u8>) {
     (share, mask)
 }
 
-/// No background colour is passed in. Each page clears to one colour and
-/// draws little ink, so the most common capture colour serves as background.
 fn background_color(image: &Image) -> [u8; 4] {
     let mut counts: HashMap<[u8; 4], usize> = HashMap::new();
     for pixel in image.rgba.as_chunks::<4>().0 {
@@ -337,8 +321,6 @@ fn background_color(image: &Image) -> [u8; 4] {
         .map_or([0, 0, 0, 0], |(color, _)| color)
 }
 
-/// True when a pixel differs from background past the noise floor used by
-/// [`difference`]. Compares against the host background, not the other host.
 fn is_ink(pixel: [u8; 4], background: [u8; 4]) -> bool {
     pixel
         .iter()
@@ -350,12 +332,6 @@ fn is_ink(pixel: [u8; 4], background: [u8; 4]) -> bool {
         > consts::NOISE
 }
 
-/// The share of pixels that are ink - drawn over the background - in exactly
-/// one of the two sets.
-///
-/// A missing control is thin ink on a wide page, barely shifting
-/// [`difference`]. Judging each host against its own background catches the
-/// absence directly.
 pub(super) fn ink_disagreement(left: &Image, right: &Image) -> f64 {
     let left_bg = background_color(left);
     let right_bg = background_color(right);

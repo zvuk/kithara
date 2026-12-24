@@ -58,19 +58,12 @@ pub fn emit(
     Ok(())
 }
 
-/// One thing the emitter decided to draw, held until the whole frame is known
-/// to be drawable.
-///
-/// The contour stays in its own space beside its transform. The list
-/// resolves points and pen width through its standard path instead of
-/// duplicating that math here.
 struct Part {
     ink: Ink,
     transform: Transform,
     verbs: Vec<Verb>,
 }
 
-/// What one draw does to the contours it claimed.
 #[derive(Clone, Copy)]
 enum Ink {
     Fill(Paint),
@@ -177,8 +170,6 @@ fn layer_at(
     }
 }
 
-/// A layer's own transform under every parent transform. Guards against a
-/// self-referential chain because artworks are not checked when read.
 fn chained(layers: &[Layer], layer: &Layer, parent: Affine, frame: f64) -> Affine {
     let mut transform = layer.transform.evaluate(frame).into_owned();
     let mut next = layer.parent;
@@ -194,17 +185,11 @@ fn chained(layers: &[Layer], layer: &Layer, parent: Affine, frame: f64) -> Affin
     parent * transform
 }
 
-/// Contours collected top to bottom, and the draws that claim them.
-///
-/// A draw claims every contour opened since its group started. Draws paint
-/// in reverse so the first fill ends up on top, matching the authoring tool.
 #[derive(Default)]
 struct Batch {
     contours: Vec<Contour>,
     draws: Vec<Claim>,
     elements: Vec<PathEl>,
-    /// How many contours the most recent draw claimed, so a run already spoken
-    /// for is never merged into.
     claimed: usize,
 }
 
@@ -221,8 +206,6 @@ struct Claim {
 }
 
 impl Batch {
-    /// Merges into the previous run when it is unclaimed and shares the same
-    /// transform. This decides how many contours one draw fills.
     fn contour(&mut self, geometry: &Geometry, transform: Affine, frame: f64) {
         let mergeable = self.claimed < self.contours.len()
             && self.contours.last().map(|last| last.transform) == Some(transform);
@@ -309,11 +292,6 @@ impl Batch {
     }
 }
 
-/// What one draw puts on the contours it claimed, with its own opacity folded
-/// into every colour.
-///
-/// Velato folds alpha into the brush instead of opening a layer. It passes
-/// a literal one to both of its own, so no transparency group is needed.
 fn ink(draw: &Claim, layer: &str) -> Result<Ink, LottieError> {
     let Some(stroke) = draw.stroke.as_ref() else {
         return Ok(Ink::Fill(paint(&draw.brush, draw.alpha, layer)?));
@@ -327,14 +305,7 @@ fn ink(draw: &Claim, layer: &str) -> Result<Ink, LottieError> {
     }
 }
 
-/// A pen for one stroke.
-///
-/// Dash patterns are omitted because velato never reads one. It hands over
-/// `kurbo::Stroke::new` with cap and join set, so omitting patterns leaves
-/// no gap.
 fn pen(stroke: &fixed::Stroke, layer: &str) -> Result<Pen, LottieError> {
-    /// What a miter join carries when an artwork does not say, which is the only
-    /// limit this list's pen has a word for.
     const MITER: f64 = 4.0;
 
     if stroke.miter_limit != MITER {

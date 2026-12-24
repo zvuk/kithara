@@ -21,10 +21,6 @@ pub fn build_source(url: &str, config: &AppConfig) -> AppTrackSource {
     )
 }
 
-/// Builds a resolved media request through the same shared resource pipeline.
-///
-/// # Errors
-/// Returns invalid input rather than discarding headers on an invalid URL.
 pub(crate) fn build_resolved_source(
     stream: &kithara_app_library::ResolvedStream,
     config: &AppConfig,

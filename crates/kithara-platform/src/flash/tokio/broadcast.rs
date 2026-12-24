@@ -62,11 +62,7 @@ pub mod error {
 
 pub use error::{RecvError, SendError, TryRecvError};
 
-/// Wake coordination shared by both halves (not generic over the payload).
-/// Holds the gate (off-flash wakers + `closed` latch), live sender count,
-/// and construction-latched [`Backend`].
 struct Shared {
-    /// Live sender handles; the last to drop closes the channel.
     senders: AtomicUsize,
     backend: Backend,
     gate: Mutex<Gate>,
@@ -74,10 +70,7 @@ struct Shared {
 
 #[derive(Default)]
 struct Gate {
-    /// Off-flash real wakers for parked receivers; drained on each signal.
     wakers: Vec<Waker>,
-    /// Number of receivers that parked on the flash engine since the last
-    /// broadcast signal. Reset when all waiters are signalled.
     engine_waiters: usize,
     /// Set by the last sender's drop so a receiver re-checking before the inner
     /// tokio sender finishes dropping still resolves `Closed`.
@@ -85,8 +78,6 @@ struct Gate {
 }
 
 impl Shared {
-    /// Mark the channel closed and wake every parked receiver so each observes
-    /// it. Called by the last sender's drop.
     fn close(&self) {
         let mut gate = self.gate.lock();
         gate.closed = true;
@@ -177,8 +168,6 @@ impl<T> Clone for Sender<T> {
 }
 
 impl<T> Drop for Sender<T> {
-    /// Marks the channel closed and signals before the inner sender field drops, so a receiver
-    /// woken during that window still observes `Closed`.
     fn drop(&mut self) {
         if self.shared.senders.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.shared.close();
@@ -187,7 +176,6 @@ impl<T> Drop for Sender<T> {
 }
 
 impl<T> Sender<T> {
-    /// Number of live receivers.
     #[must_use]
     pub fn receiver_count(&self) -> usize {
         self.inner.receiver_count()
@@ -226,8 +214,6 @@ pub struct Receiver<T> {
     inner: inner::Receiver<T>,
 }
 
-/// How a [`Recv`] parked, so re-poll and `Drop` use the matching teardown.
-/// `Real` carries the waker clone for exact-entry removal on `Drop`.
 enum Parked {
     Engine(system::AsyncHandle),
     Real(Waker),
@@ -354,14 +340,9 @@ mod tests {
         pub(super) const SUBS: usize = 4;
     }
 
-    /// One sender fans out to several subscribers across worker threads; each
-    /// must receive every message. Subscribers park on the engine waiter
-    /// between sends. A lost wakeup strands one forever (all untimed waiters,
-    /// so the harness timeout catches the real-time hang).
     #[kithara::test(tokio, multi_thread)]
     async fn fan_out_no_lost_wakeup() {
         flash::reset();
-        // Capacity > MSGS so no subscriber lags within the run.
         let (tx, _rx0) = channel::<usize>(consts::MSGS + 1);
         let handles: Vec<_> = (0..consts::SUBS)
             .map(|_| {
@@ -389,8 +370,6 @@ mod tests {
         }
     }
 
-    /// Dropping the last sender resolves a blocked receiver with `Closed` rather
-    /// than parking it forever.
     #[kithara::test(tokio, multi_thread)]
     async fn drop_senders_closes_receiver() {
         flash::reset();
@@ -401,9 +380,6 @@ mod tests {
         assert_eq!(waiter.await.expect("task joined"), Err(RecvError::Closed));
     }
 
-    /// A receiver that overflows its ring observes `Lagged` (recoverable), then
-    /// resumes from the oldest still-buffered message - tokio's overflow-drop
-    /// semantics, preserved by the hybrid wrapper.
     #[kithara::test(tokio, multi_thread)]
     async fn overflow_reports_lagged() {
         flash::reset();
@@ -411,9 +387,7 @@ mod tests {
         for i in 0..5 {
             tx.send(i).expect("receiver present");
         }
-        // The receiver fell behind by 3 (sent 5, ring holds 2).
         assert_eq!(rx.try_recv(), Err(TryRecvError::Lagged(3)));
-        // Recovers from the oldest retained message.
         assert_eq!(rx.recv().await, Ok(3));
         assert_eq!(rx.recv().await, Ok(4));
     }

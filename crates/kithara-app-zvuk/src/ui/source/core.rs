@@ -34,7 +34,6 @@ use crate::{
     },
 };
 
-/// The branch's Playlists node.
 pub(super) fn playlists(branch: &mut BranchNode) -> Option<&mut BranchNode> {
     branch
         .children
@@ -42,7 +41,6 @@ pub(super) fn playlists(branch: &mut BranchNode) -> Option<&mut BranchNode> {
         .find(|node| node.key == consts::PLAYLISTS)
 }
 
-/// Lists the collection's playlists under the branch's Playlists node.
 pub(super) fn accept_playlists(branch: &mut BranchNode, listed: Vec<Playlist>) {
     let Some(node) = playlists(branch) else {
         return;
@@ -61,7 +59,6 @@ pub(super) fn accept_playlists(branch: &mut BranchNode, listed: Vec<Playlist>) {
         .collect();
 }
 
-/// Forgets the listed playlists.
 pub(super) fn unlist_playlists(branch: &mut BranchNode) {
     if let Some(node) = playlists(branch) {
         node.unlisted = true;
@@ -70,35 +67,26 @@ pub(super) fn unlist_playlists(branch: &mut BranchNode) {
     }
 }
 
-/// Owns the catalogue; its jobs return results and never mutate this state.
 pub struct Source<N> {
     pub(super) branch: BranchNode,
     pub(super) client: Client<N>,
     pub(super) runtime: Handle,
-    /// The plugin's cancellation, parent of every job.
     pub(super) cancel: CancelToken,
     pub(super) catalogue: Catalogue,
     pub(super) load: Load,
-    /// Autocomplete for the current query, independent of catalogue loading.
     pub(super) suggestions: Option<Job<Result<Vec<String>, Error>>>,
-    /// The Playlists node was expanded; a new token lists it again.
     pub(super) expanded: bool,
     pub(super) listing: Option<Job<Result<Vec<Playlist>, Error>>>,
-    /// Reactions in flight, by track; each confirms its reaction.
     pub(super) likes: HashMap<TrackId, Job<Result<bool, Error>>>,
     pub(super) faults: Faults,
-    /// The account the catalogue reads its token from once per operation.
     pub(super) account: Account,
     section: Section,
     pub(super) streaming: Streaming,
-    /// Whether the account held a token at the last tick.
     pub(super) has_token: bool,
 }
 
-/// The current node's catalogue and stream-enrichment phases.
 pub(super) enum Load {
     Idle,
-    /// Waits until the instant to start this immutable request.
     Due {
         due: Instant,
         request: Request,
@@ -120,10 +108,8 @@ impl Load {
     }
 }
 
-/// An operation whose failure the page shows; in the order they are shown.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Operation {
-    /// The current node's catalogue page and its stream batch.
     Page,
     Suggestions,
     Playlists,
@@ -136,8 +122,6 @@ struct RecordedFault {
     retry_at: Option<Instant>,
 }
 
-/// The current failure of each operation; a playlist or reaction failure
-/// stands beside the page's own.
 #[derive(Default)]
 pub(super) struct Faults {
     each: BTreeMap<Operation, RecordedFault>,
@@ -145,16 +129,12 @@ pub(super) struct Faults {
 }
 
 impl Faults {
-    /// True when `operation`'s recorded failure is recoverable and any cooldown
-    /// a server imposed on it has elapsed.
     pub(super) fn may_rerun(&self, operation: Operation, now: Instant) -> bool {
         self.each.get(&operation).is_some_and(|recorded| {
             recorded.fault.recoverable() && recorded.retry_at.is_none_or(|due| now >= due)
         })
     }
 
-    /// Keeps the failure of `result` as `operation`'s, or clears it, and
-    /// yields the value.
     pub(super) fn record<T>(
         &mut self,
         operation: Operation,
@@ -256,8 +236,6 @@ impl<N: Net + Clone + 'static> Source<N> {
 
 #[bon::bon]
 impl<N: Net + Clone + 'static> Source<N> {
-    /// Registers the source over the caller's services and starts its account.
-    ///
     /// # Errors
     /// Returns an error if a shipped document does not parse.
     #[builder]
@@ -291,7 +269,6 @@ impl<N: Net + Clone + 'static> Source<N> {
 }
 
 impl Source<HttpClient> {
-    /// Registers the Zvuk source and its library page from `sources.zvuk`.
     pub const FACTORY: Factory = Factory {
         id: consts::ID,
         register: Self::register,
@@ -326,7 +303,6 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         &self.branch
     }
 
-    /// Loads collection playlist nodes when their parent is expanded.
     fn expand(&mut self, node: &str) {
         if node == consts::PLAYLISTS {
             self.expanded = true;
@@ -382,7 +358,6 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         }
     }
 
-    /// Changes the catalogue node, or retries the current node after a recoverable failure.
     fn select(&mut self, node: &str) {
         let Some(changed) = self.catalogue.select(node) else {
             return;
@@ -397,7 +372,6 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         }
     }
 
-    /// Projects the current page state without hiding errors alongside rows.
     fn status(&self) -> PageStatus {
         if !self.has_token {
             PageStatus::Fault(self.signed_out_fault())
@@ -412,8 +386,6 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         }
     }
 
-    /// Follows the account and takes the results of finished jobs, then
-    /// starts due catalogue work.
     fn tick(&mut self) {
         let previous = self.streaming.adaptive;
         self.streaming.tick();
@@ -431,7 +403,6 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         self.start();
     }
 
-    /// Row reactions carry their own stable track identity.
     fn write(&mut self, endpoint: &str, value: &WriteValue) {
         match (endpoint, value) {
             ("adaptive_streaming", WriteValue::Trigger) => {

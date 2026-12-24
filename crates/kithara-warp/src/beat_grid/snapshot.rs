@@ -20,14 +20,11 @@ pub struct BeatGridSnapshot {
     view: Arc<dyn BeatGridView>,
 }
 
-/// A concrete built-in beat-grid view is invalid.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum BeatGridSnapshotError {
-    /// Segment-backed grids are defined only in the bounded asset domain.
     #[error("segment-backed grid requires an asset axis, got {axis:?}")]
     InvalidAxis { axis: MapAxis },
-    /// The lifecycle state is incompatible with the beat-grid coordinate axis.
     #[error("state {state:?} is invalid for beat-grid axis {axis:?}")]
     InvalidState { axis: MapAxis, state: BeatGridState },
 }
@@ -81,7 +78,6 @@ impl BeatGridSnapshot {
         SegmentGridView::new(id, revision, state, segments).and_then(Self::freeze)
     }
 
-    /// Freezes an ephemeral mathematical session grid.
     #[must_use]
     pub fn session(
         id: BeatGridId,
@@ -93,7 +89,6 @@ impl BeatGridSnapshot {
         Self::wrap(SessionGridView::new(id, revision, epoch, anchor, meter))
     }
 
-    /// Freezes a grid revision without usable geometry.
     #[must_use]
     pub fn unavailable(id: BeatGridId, revision: BeatGridRevision, axis: MapAxis) -> Self {
         Self::wrap(UnavailableGridView { id, revision, axis })
@@ -128,37 +123,25 @@ impl BeatGridSnapshot {
 
     delegate::delegate! {
         to self.view {
-            /// Returns the stable grid identity.
             #[must_use]
             pub fn id(&self) -> BeatGridId;
-            /// Returns the immutable grid revision.
             #[must_use]
             pub fn revision(&self) -> BeatGridRevision;
-            /// Returns the snapshot lifecycle state.
             #[must_use]
             pub fn state(&self) -> BeatGridState;
-            /// Returns the native coordinate axis used by this snapshot.
             #[must_use]
             pub fn axis(&self) -> MapAxis;
-            /// Returns the composite identity and revision.
             #[must_use]
             pub fn stamp(&self) -> BeatGridStamp;
-            /// Resolves the affine region containing a stamped native position.
             pub fn region_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatGridRegion>;
-            /// Resolves a stamped native position to a stamped beat.
             pub fn beat_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatEstimate<MapPoint<Beat>>>;
             /// Resolves the beat at a stamped native position, or the first
             /// charted beat after it where a finished grid has a gap.
             pub fn beat_at_or_next(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatEstimate<MapPoint<Beat>>>;
-            /// Resolves a stamped beat to a stamped native position.
             pub fn position_at(&self, beat: MapPoint<Beat>) -> BeatGridQuery<BeatEstimate<MapPoint<MapPosition>>>;
-            /// Resolves local tempo at a stamped native position.
             pub fn tempo_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatEstimate<BeatsPerMinute>>;
-            /// Resolves the tempo ratio this snapshot applies to its source.
             pub fn rate_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<f64>;
-            /// Resolves the recording frame sounding at a stamped native position.
             pub fn source_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<AssetFrame>;
-            /// Resolves meter at a stamped beat.
             pub fn meter_at(&self, beat: MapPoint<Beat>) -> BeatGridQuery<BeatEstimate<Meter>>;
         }
     }

@@ -3,23 +3,17 @@ use super::{Reader, Writer};
 /// Cap speculative `Vec` preallocation from untrusted length prefixes.
 pub const MAX_PREALLOC: usize = 4096;
 
-/// Failure encoding or decoding an artifact byte blob.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BlobError {
-    /// Header version does not match the artifact's current encoding.
     #[error("blob version {found} != expected {expected}")]
     Version { found: u32, expected: u32 },
-    /// Stored artifacts were produced by another active analysis configuration.
     #[error("analysis blob has a stale config fingerprint")]
     Fingerprint,
-    /// A length cannot be represented by the on-disk format.
     #[error("analysis blob is too large")]
     TooLarge,
-    /// A pooled analysis buffer could not grow under its region budget.
     #[error("analysis buffer allocation failed: {0}")]
     Pool(#[from] kithara_bufpool::PoolError),
-    /// Truncated, mis-sized, trailing garbage, or carrying an invalid value.
     #[error("blob is corrupt")]
     Corrupt,
 }
@@ -28,22 +22,17 @@ pub enum BlobError {
 /// and read only the body; [`write_to`]/[`from_bytes`] frame the
 /// version header.
 pub trait Blob: Sized {
-    /// Wire/disk format version. Bump when the body encoding changes.
     const VERSION: u32;
 
-    /// Read the body; the header version has already been validated.
-    ///
     /// # Errors
     ///
     /// Errors if the body is truncated, over-long, or holds a value this
     /// format rejects.
     fn decode(r: &mut Reader<'_>) -> Result<Self, BlobError>;
 
-    /// Append the body after the version header.
     fn encode(&self, w: &mut Writer<'_>);
 }
 
-/// Serialize to a versioned blob: the `u32` version, then the body.
 #[must_use]
 pub fn to_bytes<T: Blob>(value: &T) -> Vec<u8> {
     let mut out = Vec::new();
@@ -51,7 +40,6 @@ pub fn to_bytes<T: Blob>(value: &T) -> Vec<u8> {
     out
 }
 
-/// Append a versioned blob to caller-owned storage.
 pub fn write_to<T: Blob>(value: &T, out: &mut Vec<u8>) {
     let mut writer = Writer::new(out);
     writer.write_u32(T::VERSION);

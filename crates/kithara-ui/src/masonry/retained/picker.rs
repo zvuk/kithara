@@ -56,19 +56,15 @@ impl EngineTarget {
     }
 }
 
-/// The menu an engine shows now, ready to draw.
 pub(crate) struct OpenPicker {
     pub(crate) highlighted: Option<usize>,
     pub(crate) anchor: Rect,
     pub(crate) items: Vec<String>,
 }
 
-/// What routing one event through the engine produced.
 pub(crate) struct Routed {
     pub(crate) outcome: Outcome<HostAction>,
     pub(crate) drag: Option<Published>,
-    /// The widgets whose face the event changed, which are the widgets that
-    /// have to be painted again for it to be seen.
     pub(crate) repaint: Vec<WidgetId>,
     pub(crate) focused: bool,
 }
@@ -194,7 +190,6 @@ impl HostedEngine {
         engine.cursor(&targets)
     }
 
-    /// The face every control this engine drives shows, in target order.
     fn faces(&self, engine: &Engine, point: Option<Pt>) -> Vec<Face> {
         self.targets
             .iter()
@@ -432,10 +427,6 @@ impl EngineProjection {
     }
 }
 
-/// Whether a menu one of these controls raises has changed.
-///
-/// A separate layer outside the control's tree draws the menu. The
-/// root repaints that layer, not the widget that raised it.
 fn menu_changed(before: &[Face], after: &[Face]) -> bool {
     before
         .iter()
@@ -466,8 +457,6 @@ pub(crate) fn local_ime_area(engine: &HostedEngine, transform: Affine) -> Option
     })
 }
 
-/// Where the window says the hand is, in the coordinates the document is laid
-/// out in.
 pub(crate) fn at(event: &PointerEvent) -> Option<Pt> {
     let position = match event {
         PointerEvent::Down(button) | PointerEvent::Up(button) => button.state.logical_position(),

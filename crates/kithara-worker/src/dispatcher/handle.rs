@@ -38,7 +38,6 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// Return whether this dispatcher subtree has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.inner.cancel.is_cancelled()
@@ -180,7 +179,6 @@ pub struct TaskHandle {
 }
 
 impl TaskHandle {
-    /// Stable task identifier.
     #[must_use]
     pub const fn id(&self) -> TaskId {
         self.id
@@ -188,7 +186,6 @@ impl TaskHandle {
 
     delegate::delegate! {
         to self.control {
-            /// Clone the restricted cancellation and wake control.
             #[must_use]
             #[call(clone)]
             pub fn control(&self) -> TaskControl;

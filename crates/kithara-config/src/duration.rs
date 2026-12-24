@@ -297,7 +297,6 @@ fn add_repr(repr: &DurationRepr<'_>, out: &mut Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes whitespace inside numbers and maps token separators to ASCII space.
 fn normalize_whitespace(value: &str) -> String {
     let is_numeric = |byte| matches!(byte, b'0'..=b'9' | b'.');
     let mut input = String::with_capacity(value.len());

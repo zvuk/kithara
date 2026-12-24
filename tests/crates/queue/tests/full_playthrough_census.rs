@@ -66,32 +66,19 @@ const SEGMENT_SECS: f64 = 2.0;
 /// The built length is the one number the playthrough cannot move.
 const NOMINAL_TRACK_SECS: f64 = 6.0;
 const CROSSFADE_SECS: f32 = 1.0;
-/// Three tracks plus slack; the loop leaves early on `QueueEnded`.
 const BLOCK_BUDGET: usize = 3_000;
-/// Provenance classification window and its tolerance, as used by the
-/// neighbouring boundary tests.
 const CLASS_WINDOW: usize = 64;
 const CLASS_TOL: f32 = 0.5;
-/// Windows a class must hold to count as a track rather than a seam artefact:
-/// a quarter second, against tracks that run for seconds.
 const SUSTAINED_WINDOWS: usize = 172;
-/// Level the offline session renders at, below the limiter's knee.
 const CENSUS_LEVEL: f32 = 0.5;
-/// Amplitude a sample counts as silence below, as the seam tests next door
-/// read it. The fixture's ramp crosses zero under it for a few hundred
-/// microseconds, which is two orders below a render block.
 const SILENCE_THRESHOLD: f32 = 1.0e-3;
-/// How far the take's peak can sit from the level one track plays at. A fade
-/// law that attenuates keeps the sum under a single track's own peak; one that
-/// does not doubles it, which is 6 dB away.
+/// How far the take's peak may sit from one track's level. A fade law that
+/// fails to attenuate doubles it (+6 dB).
 const PEAK_BAND_DB: f64 = 0.5;
 
-/// Where one track's bytes come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
-    /// A three-segment media playlist served over HTTP.
     Hls,
-    /// A whole FLAC file read from the fixture store by path.
     LocalFlac,
     /// The same whole FLAC body served over HTTP as one response.
     ///
@@ -109,25 +96,16 @@ enum Origin {
     RemoteSignal(SignalAsset),
 }
 
-/// Every track streamed as HLS.
 const HLS_QUEUE: [Origin; 3] = [Origin::Hls, Origin::Hls, Origin::Hls];
-/// Every track read from a file.
 const LOCAL_QUEUE: [Origin; 3] = [Origin::LocalFlac, Origin::LocalFlac, Origin::LocalFlac];
-/// Readers alternate, so both seams hand over between two different ones.
 const MIXED_QUEUE: [Origin; 3] = [Origin::Hls, Origin::LocalFlac, Origin::Hls];
-/// The seam a playlist crosses when it leaves a segmented stream for a whole
-/// body on a server, and crosses back.
 const NETWORK_QUEUE: [Origin; 3] = [Origin::Hls, Origin::RemoteFlac, Origin::Hls];
 /// The same seam, crossed into the container that declares its length least
 /// exactly. This is the shape the reported premature switch was seen on.
 const MPEG_QUEUE: [Origin; 3] = [Origin::Hls, Origin::RemoteMp3, Origin::Hls];
 
 impl Origin {
-    /// Frames of audio this origin's fixture carries.
-    ///
-    /// The stored file is frame-exact. HLS packages the ramp into whole encoder
-    /// frames, so it carries more than the nominal segment length. The census
-    /// measures against what was packaged, not what was requested.
+    /// Fixture frame count; HLS rounds up to whole encoder frames.
     fn built_frames(self) -> i64 {
         match self {
             Self::LocalFlac | Self::RemoteFlac | Self::RemoteMp3 => {
@@ -148,7 +126,6 @@ impl Origin {
         }
     }
 
-    /// Whether this origin's bytes arrive over HTTP.
     const fn needs_server(self) -> bool {
         match self {
             Self::Hls | Self::RemoteFlac | Self::RemoteMp3 | Self::RemoteSignal(_) => true,
@@ -157,12 +134,9 @@ impl Origin {
     }
 }
 
-/// What separates one track from the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seam {
-    /// No overlap: the successor starts where the predecessor ended.
     Gapless,
-    /// A `CROSSFADE_SECS` overlap the queue announces before it begins.
     Crossfade,
 }
 
@@ -187,7 +161,6 @@ fn frames_from_secs(secs: f64) -> i64 {
     num_traits::cast(frames).expect("a fixture duration fits the session axis")
 }
 
-/// The stored six-second body carrying this ramp.
 fn flac_asset(pattern: PcmPattern) -> Asset {
     match pattern {
         PcmPattern::Ascending => assets::signal_flac_saw_6s(),
@@ -196,7 +169,6 @@ fn flac_asset(pattern: PcmPattern) -> Asset {
     }
 }
 
-/// The same ramp stored as MPEG.
 fn mp3_asset(pattern: PcmPattern) -> Asset {
     match pattern {
         PcmPattern::Ascending => assets::signal_mp3_saw_6s(),
@@ -475,7 +447,6 @@ struct QueueLog {
     advances: Vec<(Option<TrackId>, AdvanceReason)>,
     crossfades: usize,
     ended: bool,
-    /// Reported duration of each queue position, read while it is current.
     durations: BTreeMap<usize, f64>,
 }
 
@@ -560,8 +531,6 @@ fn play_to_the_end(
     (rendered, log)
 }
 
-/// One firing of the render probe. Records which track was asked for each
-/// block and how much of it had been served.
 #[derive(Clone, Copy, Debug)]
 struct Firing {
     track: u64,
@@ -589,7 +558,6 @@ fn firings(records: &[ProbeEvent]) -> Vec<Firing> {
     firings
 }
 
-/// The session-axis span over which one track produced audio.
 #[derive(Clone, Copy, Debug)]
 struct Active {
     first: i64,
@@ -597,8 +565,6 @@ struct Active {
     served: u64,
 }
 
-/// A track is active across a block when its media clock advances.
-/// A block answered with EOF never enters the window.
 fn active_windows(firings: &[Firing]) -> BTreeMap<u64, Active> {
     let mut windows: BTreeMap<u64, Active> = BTreeMap::new();
     for pair in firings.windows(2) {
@@ -745,9 +711,6 @@ fn class_runs(rendered: &[f32]) -> Vec<(FrameClass, usize)> {
     runs
 }
 
-/// The take the census can speak for: everything up to the last block the last
-/// track was active over. The render loop runs a couple of blocks past
-/// `QueueEnded`, and that tail belongs to the loop, not to the queue.
 fn played_samples(ordered: &[(u64, Active)]) -> usize {
     let last = ordered
         .last()
@@ -757,7 +720,6 @@ fn played_samples(ordered: &[(u64, Active)]) -> usize {
     usize::try_from(last).expect("the session axis stays positive") * usize::from(CHANNELS)
 }
 
-/// Longest run of consecutive silent samples.
 fn longest_silence(channel: &[f32]) -> std::ops::Range<usize> {
     let mut longest = 0..0;
     let mut run_start = 0;
@@ -773,8 +735,6 @@ fn longest_silence(channel: &[f32]) -> std::ops::Range<usize> {
     longest
 }
 
-/// The playthrough the provenance half attributed, handed to the oracles that
-/// read the audio itself.
 struct Take {
     rendered: Vec<f32>,
     ordered: Vec<(u64, Active)>,
@@ -1099,12 +1059,6 @@ async fn run_census(prepared: PreparedTracks, seam: Seam, temp_dir: &TestTempDir
     census_acoustics(&take);
 }
 
-/// Every track of a queue plays to its last frame across each seam.
-/// Gapless: no output frame can belong to two tracks at once. A premature
-/// switch shows up as an unrequested overlap. Crossfade: the overlap must
-/// match the configured one at the boundary and nowhere else. Queues cover
-/// segmented streams, local files, remote bodies, and distinct readers.
-/// Only the transport differs, so every assertion applies unchanged.
 #[kithara::test( native, tokio, timeout(Heavy), hang_timeout_secs(20), platform = all)]
 #[case::gapless_hls(HLS_QUEUE, Seam::Gapless)]
 #[case::crossfaded_hls(HLS_QUEUE, Seam::Crossfade)]

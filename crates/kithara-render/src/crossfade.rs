@@ -6,7 +6,6 @@ use kithara_dsp::fade::{self, FadeCurve};
 
 use self::CrossfadeLength::Seconds;
 
-/// A crossfade setting out of its range: the field and the value refused.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[error("invalid parameter {name}: {value}")]
 pub struct InvalidCrossfade {
@@ -17,14 +16,11 @@ pub struct InvalidCrossfade {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[non_exhaustive]
 pub enum CrossfadeCurve {
-    /// Controls amplitude directly; unrelated tracks can have a perceived-power dip.
     Linear,
-    /// About preserves power for uncorrelated tracks, but correlated material can sum louder.
     #[default]
     EqualPower,
 }
 
-/// Authored physical or musical length of a track transition.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(tag = "unit", content = "value", rename_all = "snake_case")]
 pub enum CrossfadeLength {
@@ -33,7 +29,6 @@ pub enum CrossfadeLength {
 }
 
 impl CrossfadeLength {
-    /// Whether this length requests an instantaneous transition.
     #[must_use]
     pub const fn is_zero(self) -> bool {
         matches!(self, Self::Seconds(seconds) if seconds == 0.0)
@@ -62,8 +57,6 @@ impl Default for CrossfadeSettings {
 
 #[bon::bon]
 impl CrossfadeSettings {
-    /// Settings for a crossfade of the authored `duration`.
-    ///
     /// # Errors
     /// Returns the first parameter out of its range; see [`Self::validate`].
     #[builder(
@@ -109,8 +102,6 @@ impl CrossfadeSettings {
         )
     }
 
-    /// These settings, when every parameter is in its range.
-    ///
     /// # Errors
     /// Returns the first parameter out of its range: a negative or non-finite
     /// duration, a depth outside `0..=1`, a position not strictly between 0 and 1.

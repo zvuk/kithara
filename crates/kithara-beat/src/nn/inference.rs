@@ -39,7 +39,6 @@ enum PredictorModel {
 }
 
 impl BeatPredictor {
-    /// Load the beat model from ONNX bytes using the selected runtime.
     pub(crate) fn new(
         bytes: &[u8],
         config: &BeatConfig,
@@ -143,7 +142,6 @@ impl BeatPredictor {
     }
 }
 
-/// Extract a named output tensor, trying a fallback ONNX export name.
 fn extract_output(
     outputs: &mut HashMap<String, Tensor>,
     primary: &str,
@@ -231,15 +229,12 @@ mod tests {
 
     #[kithara::test(native)]
     fn generate_starts_short() {
-        // 100 frames - fits in a single chunk.
         let starts = generate_starts(100).collect::<Vec<_>>();
         assert_eq!(starts, vec![-6]);
     }
 
     #[kithara::test(native)]
     fn generate_starts_exact_chunk() {
-        // Exactly 1500 frames - needs 2 chunks: after border trimming the
-        // first chunk only covers frames 0..1488.
         let starts = generate_starts(1500).collect::<Vec<_>>();
         assert_eq!(starts.len(), 2);
         assert_eq!(starts[0], -6);
@@ -251,7 +246,6 @@ mod tests {
         let starts = generate_starts(2000).collect::<Vec<_>>();
         assert_eq!(starts.len(), 2);
         assert_eq!(starts[0], -6);
-        // Last start adjusted: 2000 - (1500 - 6) = 506.
         assert_eq!(starts[1], 506);
     }
 
@@ -259,7 +253,6 @@ mod tests {
     fn generate_starts_long() {
         let starts = generate_starts(5000).collect::<Vec<_>>();
         assert_eq!(starts[0], -6);
-        // Stride 1488: -6, 1482, 2970, last adjusted to 5000 - 1494 = 3506.
         assert_eq!(starts.len(), 4);
         assert_eq!(starts[1], 1482);
         assert_eq!(starts[2], 2970);
@@ -268,7 +261,6 @@ mod tests {
 
     #[kithara::test(native)]
     fn generate_starts_coverage() {
-        // Every frame is covered by at least one chunk after border trimming.
         for full_time in [50usize, 100, 500, 1488, 1500, 2000, 3000, 5000, 7800] {
             let starts = generate_starts(full_time).collect::<Vec<_>>();
             let full_time_i = as_i64(full_time);
@@ -298,7 +290,6 @@ mod tests {
 
     #[kithara::test(native)]
     fn extract_chunk_short_audio() {
-        // Short audio (100 frames < STRIDE): pad_left 6 + 100 + pad_right 6 = 112.
         let n_mels = 128;
         let full_time = 100;
         let pools = pools();

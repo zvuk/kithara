@@ -35,10 +35,7 @@ const PLAY_SECS: f64 = 40.0;
 
 #[derive(Debug, Clone, Copy)]
 enum Scenario {
-    /// Start on the FLAC top variant and play sustained.
     SustainedFlac,
-    /// Start on the AAC lower variant, switch to the FLAC top variant mid-play
-    /// (the production "switch to highest quality" path), then play sustained.
     SwitchToFlac,
 }
 
@@ -66,9 +63,6 @@ fn build_fixture(delay_ms: Option<u64>) -> HlsFixtureBuilder {
     b
 }
 
-/// Render `target_secs` through the player loop, paced for network and decode
-/// delivery. Appends interleaved stereo PCM to `out`. `out_rate` is the host
-/// output rate used to size frames.
 async fn render_into(
     player: &mut OfflinePlayer,
     out: &mut Vec<f32>,
@@ -104,13 +98,10 @@ async fn run_case(
     source: (TestServerHelper, Url, Option<u64>),
     out_rate: u32,
 ) {
-    /// In the switch scenario: play the AAC lower variant this long before
-    /// switching to the FLAC top variant.
     const SWITCH_AT_SECS: f64 = 4.0;
     /// Skip this output after switch before scanning. Prevents the one-time
     /// ~1024-sample recreate seam from masking periodic playback skips.
     const SWITCH_SETTLE_SECS: f64 = 2.5;
-    /// Scan window cadence: one phase check every 1/8 s of rendered output.
     const SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]

@@ -27,7 +27,6 @@ pub enum Repaint {
 /// Aspect-preserving content must letterbox inside that rectangle. The
 /// host never stretches or compensates.
 pub trait CustomWidget: 'static {
-    /// Consumer-owned action emitted by this component.
     type Action: std::fmt::Debug + Send + 'static;
 
     /// Whether focusing this component must start a platform input-method
@@ -65,7 +64,6 @@ pub trait CustomWidget: 'static {
         Outcome::IGNORED
     }
 
-    /// Returns the content's intrinsic logical extent under the supplied limits.
     fn measure(&mut self, text: &mut TextMeasurer<'_>, limits: SizeLimits) -> Size2;
 
     /// Appends drawing commands for the resolved local rectangle.
@@ -80,7 +78,6 @@ pub trait CustomWidget: 'static {
         skin: &CustomSkin,
     );
 
-    /// Declares whether the host must schedule animation frames.
     fn repaint(&self) -> Repaint {
         Repaint::None
     }

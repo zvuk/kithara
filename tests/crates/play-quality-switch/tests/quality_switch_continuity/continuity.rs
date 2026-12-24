@@ -244,9 +244,6 @@ fn primary_continuity_report(switched: &[f32], controls: &[&[f32]]) -> Continuit
     ContinuityReport { channels, failures }
 }
 
-/// Metric plus onset times behind its count.
-/// Location diagnoses the cause: splice onsets come from the join, while tail
-/// onsets come from starting the destination decoder mid-stream.
 fn measure_cochlea(samples: &[f32]) -> (CochleaMetric, Vec<f64>) {
     let audio = ProbeAudio {
         samples: samples.to_vec(),
@@ -382,8 +379,6 @@ fn cochlea_failures(
     failures
 }
 
-/// Whether the variant this control was rendered from reproduces its source
-/// sample for sample. Only a lossless one can be asked to be a clean sine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Coding {
     Lossless,
@@ -488,7 +483,6 @@ fn quality_switch_oracle_rejects_an_injected_single_sample_click(
     );
 }
 
-/// A clean codec handoff can follow either rendering at each frame.
 #[kithara::test]
 fn the_two_baseline_oracle_accepts_a_clean_join(
     quality_control_a: Vec<f32>,
@@ -507,7 +501,6 @@ fn the_two_baseline_oracle_accepts_a_clean_join(
     );
 }
 
-/// Offering two baselines must not license a switch to resemble neither rendering.
 #[kithara::test]
 fn the_two_baseline_oracle_still_rejects_a_click_at_the_join(
     quality_control_a: Vec<f32>,
@@ -558,8 +551,6 @@ async fn manual_quality_switches_match_time_aligned_no_switch_pcm(#[case] backen
     let master_url = created.master_url();
     let mut failures = Vec::new();
 
-    // The references wait on decode rather than on a clock, so they render
-    // side by side; each switch plays in real time beside one other.
     let (aac_low, aac_high, flac) = join!(
         render_no_switch_control(&master_url, AAC_LOW, backend, "aac-low-no-switch-control"),
         render_no_switch_control(&master_url, AAC_HIGH, backend, "aac-high-no-switch-control"),

@@ -66,7 +66,6 @@ impl FromStr for Extent {
     }
 }
 
-/// One side of a size, which is a length and so cannot be negative or absent.
 fn side(text: &str) -> Result<f32, String> {
     let side = text
         .parse::<f32>()
@@ -170,7 +169,6 @@ impl Args {
         read_geometry(dir).unwrap_or_else(|| self.geometry())
     }
 
-    /// The frame this run asked for.
     #[must_use]
     pub fn geometry(&self) -> Geometry {
         Geometry {
@@ -180,7 +178,6 @@ impl Args {
         }
     }
 
-    /// How far a clock moves in one frame.
     #[must_use]
     pub fn step(&self) -> Duration {
         Duration::from_millis(self.tick)
@@ -210,15 +207,11 @@ mod tests {
         Shot { tab, module: None }
     }
 
-    /// Clap checks its own wiring here instead of at runtime. A flag needing
-    /// an absent flag is a bug in this file, not user input.
     #[kithara::test]
     fn the_command_line_is_well_formed() {
         Args::command().debug_assert();
     }
 
-    /// A gallery nobody pointed at a folder shows its pages instead of
-    /// photographing them somewhere nobody asked for.
     #[kithara::test]
     fn a_run_with_no_flags_photographs_nothing() {
         assert_eq!(args(&[]).shoot, None);
@@ -290,8 +283,6 @@ mod tests {
         );
     }
 
-    /// A folder holding no set has no geometry to answer on, so the run's own
-    /// size and scale stand.
     #[kithara::test]
     fn a_folder_with_no_set_in_it_is_photographed_at_the_size_this_run_asked_for() {
         let args = args(&["--shoot", "nowhere", "--size", "800x600"]);
@@ -316,8 +307,6 @@ mod tests {
         assert_eq!(args(&[]).element, None);
     }
 
-    /// A control is cut out of a photograph taken off-screen; a run that asks
-    /// for a window is asking for the whole window.
     #[kithara::test]
     fn a_control_photographed_through_a_window_is_refused() {
         assert!(refused(&[
@@ -329,8 +318,6 @@ mod tests {
         ]));
     }
 
-    /// A page without an output folder photographs nothing. The CLI reports
-    /// this instead of running as if the flag were absent.
     #[kithara::test]
     fn a_capture_parameter_without_a_folder_is_refused() {
         assert!(refused(&["--page", "motion"]));

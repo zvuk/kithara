@@ -27,9 +27,6 @@ use crate::{
     store::AssetStoreConfig,
 };
 
-/// Forward a method call to the active store variant. Keeps the
-/// `#[cfg(not(target_arch = "wasm32"))]` gate on `Disk` in one place so
-/// the enum arms do not repeat it across a dozen trivial wrappers.
 macro_rules! delegate_to_store {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match &$self.inner.backend {
@@ -40,7 +37,6 @@ macro_rules! delegate_to_store {
     };
 }
 
-/// Cheap shared handle for one asset-store identity.
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
 #[derive(derive_more::Debug, kithara_config::ConfigOwner)]
 #[config_owner(AssetStoreConfig<S>, inner.config)]
@@ -201,10 +197,6 @@ where
         finished.unwrap_or_else(|| watch::channel(()).1)
     }
 
-    /// Delete the entire asset directory.
-    ///
-    /// # Errors
-    /// Returns `AssetsError` if the directory cannot be removed.
     pub(crate) fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
         delegate_to_store!(self, delete_asset, asset_root)
     }
@@ -221,7 +213,6 @@ where
         }
     }
 
-    /// Return whether both handles refer to the same store instance.
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
@@ -276,7 +267,6 @@ where
         delegate_to_store!(self, resource_state, key)
     }
 
-    /// Return the root directory for the asset store.
     #[must_use]
     pub fn root_dir(&self) -> &Path {
         delegate_to_store!(self, root_dir)
@@ -319,7 +309,6 @@ where
 
     delegate::delegate! {
         to self.inner.availability {
-            /// Byte ranges known to the availability aggregate for this resource.
             #[must_use]
             pub fn available_ranges(&self, key: &ResourceKey) -> RangeSet<u64>;
             /// Return `true` when every byte in `range` is already present for
@@ -327,7 +316,6 @@ where
             /// locks, no filesystem.
             #[must_use]
             pub fn contains_range(&self, key: &ResourceKey, range: Range<u64>) -> bool;
-            /// Committed final length per the availability aggregate, if known.
             #[must_use]
             pub fn final_len(&self, key: &ResourceKey) -> Option<u64>;
         }
@@ -397,7 +385,6 @@ where
         }
     }
 
-    /// Durable offline pins in key order.
     #[must_use]
     pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
         match &self.inner.backend {
@@ -411,7 +398,6 @@ where
         }
     }
 
-    /// One durable offline pin, if present.
     #[must_use]
     pub fn offline_pin(&self, key: &OfflinePinKey) -> Option<OfflinePinRecord> {
         match &self.inner.backend {
@@ -532,19 +518,16 @@ where
         Err(AssetsError::UnsupportedBackend)
     }
 
-    /// Durable offline pins. Always empty on wasm.
     #[must_use]
     pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
         Vec::new()
     }
 
-    /// One durable offline pin. Always absent on wasm.
     #[must_use]
     pub fn offline_pin(&self, _key: &OfflinePinKey) -> Option<OfflinePinRecord> {
         None
     }
 
-    /// Wasm has no offline manifest to corrupt.
     #[must_use]
     pub fn offline_manifest_error(&self) -> Option<String> {
         None

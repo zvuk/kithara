@@ -16,9 +16,7 @@ use crate::{BackendCapabilities, StretchKind, consts};
 #[config(validate_builder, builder(state_mod(vis = "pub")), patch(validate = Self::validate, error = ElasticError), fields(value, get(copy)))]
 #[non_exhaustive]
 pub struct SignalsmithConfig {
-    /// Custom analysis block size in source frames; absent selects the native preset.
     block_frames: Option<NonZeroUsize>,
-    /// Custom analysis interval in source frames; absent selects the native preset.
     interval_frames: Option<NonZeroUsize>,
 }
 
@@ -43,7 +41,6 @@ impl SignalsmithConfig {
 #[config(default, builder(state_mod(vis = "pub")))]
 #[non_exhaustive]
 pub struct BungeeConfig {
-    /// Base-two synthesis-hop adjustment passed to the native stretcher.
     #[config(value, builder(default), get(copy))]
     log2_synthesis_hop_adjust: i32,
 }
@@ -66,18 +63,14 @@ pub struct ElasticBackendConfig {
     signalsmith: SignalsmithConfig,
 }
 
-/// Numeric continuity policy for exact-span planning.
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
 #[config(validate_builder, patch(validate = Self::validate, error = ElasticError), fields(value, get(copy)))]
 #[non_exhaustive]
 pub struct ElasticSpanConfig {
-    /// Source-frame tolerance for adjacent spans; defaults to `1e-6`.
     #[config(builder(default = consts::CONTINUITY_TOLERANCE))]
     continuity_tolerance: f64,
-    /// Per-block source-frame correction limit; defaults to one frame.
     #[config(builder(default = consts::MAX_CORRECTION_PER_BLOCK))]
     max_correction_per_block: f64,
-    /// Accepted boundary phase error; defaults to one source frame.
     #[config(builder(default = consts::MAX_PHASE_ERROR))]
     max_phase_error: f64,
 }
@@ -98,7 +91,6 @@ impl ElasticSpanConfig {
     }
 }
 
-/// Engine preparation resources and fixed frame limits.
 #[derive(Clone, Debug, Config, fieldwork::Fieldwork)]
 #[config(builder(existing))]
 #[fieldwork(opt_in, get)]
@@ -113,18 +105,14 @@ pub struct ElasticConfig<S> {
     #[config(skip = "effective prepared geometry")]
     #[field(get(copy), vis = "pub(crate)")]
     shape: ElasticShape,
-    /// Shared pool region used by engines that need planar scratch.
     #[config(skip = "injected shared pool region", get(ref))]
     pools: PoolRegion<S>,
-    /// Selected compiled implementation.
     #[config(value, get(copy))]
     backend: StretchKind,
 }
 
 #[bon]
 impl<S> ElasticConfig<S> {
-    /// Builds a validated preparation config with its shared pool region.
-    ///
     /// # Errors
     /// Returns [`ElasticError`] when a scalar is zero, the requested rate
     /// policy has no representable request, or a value cannot be represented
@@ -180,19 +168,14 @@ impl<S> ElasticConfig<S> {
 
     delegate::delegate! {
         to self.shape {
-            /// Prepared interleaved channel count.
             #[must_use]
             pub fn channels(&self) -> usize;
-            /// Largest accepted output block in frames.
             #[must_use]
             pub fn max_output_frames(&self) -> usize;
-            /// Largest accepted source block in frames.
             #[must_use]
             pub fn max_source_frames(&self) -> usize;
-            /// Prepared source sample rate in Hz.
             #[must_use]
             pub fn sample_rate(&self) -> u32;
-            /// Effective source-frame advance range after preparation.
             #[must_use]
             pub fn rate_envelope(&self) -> ElasticRateEnvelope;
         }
@@ -260,7 +243,6 @@ impl ElasticShape {
     }
 }
 
-/// [`kithara_signal::AudioSpec`] represents channel counts with `u16`.
 fn channel_count(value: usize) -> Result<usize, ElasticError> {
     if value == 0 {
         return Err(ElasticError::InvalidChannelCount);
@@ -269,8 +251,6 @@ fn channel_count(value: usize) -> Result<usize, ElasticError> {
     Ok(value)
 }
 
-/// Backends address frame blocks with `i32`, so every prepared count is
-/// positive and representable there.
 fn frame_count(
     value: usize,
     empty: ElasticError,

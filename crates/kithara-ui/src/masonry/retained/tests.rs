@@ -62,8 +62,6 @@ use crate::{
 
 struct FixtureReads;
 
-/// What the host hands the document for one frame, built from a fixture reader
-/// so a test drives the clock rather than waiting for one.
 fn ctx<'a>(ui: &'a CompiledUi, reads: &'a dyn Reads) -> Ctx<'a, 'a> {
     Ctx::new(
         ui,
@@ -285,8 +283,6 @@ impl EndpointRegistry for FixtureRegistry {
 
 #[derive(Debug)]
 struct ExpectedRect {
-    /// The box the neutral host gave this node, or nothing when the room never
-    /// reached it and neither host laid it out.
     placed: Option<[f64; 4]>,
     path: String,
 }
@@ -503,8 +499,6 @@ struct KeyProbe {
     observed: Rc<RefCell<Vec<&'static str>>>,
 }
 
-/// Counts size requests on the bottom leaf during one layout of the
-/// page above it.
 struct MeasureProbe {
     measures: Rc<Cell<usize>>,
 }
@@ -725,8 +719,6 @@ fn masonry_layout_rects_equal_snapped_neutral_rects() {
                 let origin = widget.ctx().window_origin();
                 let size = widget.ctx().size();
                 let Some(rect @ [x, y, rect_width, rect_height]) = expected.placed else {
-                    // The room never reached this node, so the neutral host
-                    // gave it no box and this one must not give it one either.
                     assert_eq!(
                         [size.width, size.height],
                         [0.0, 0.0],
@@ -751,16 +743,12 @@ fn masonry_layout_rects_equal_snapped_neutral_rects() {
     }
 }
 
-/// A flow that measures its room, holding one cell that always stands and one
-/// that waits for a wider window.
 const REVEALING_BAR: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
     gap: 0.0, pad: 0.0, children: [
         Spacer(id: "always", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
         Reveal(from: 200.0, child: Spacer(id: "wide", size: Some((w: Fixed(40.0), h: Fixed(20.0))))),
     ])"#;
 
-/// The revealed cell of [`REVEALING_BAR`] on a window of the given width, and
-/// whether Masonry keeps it out of the picture.
 fn revealed_cell_is_hidden(width: u32) -> bool {
     let registry = fixture_registry();
     let reads = FixtureReads;
@@ -819,14 +807,10 @@ fn a_cell_comes_back_when_the_room_grows_to_reach_it() {
     );
 }
 
-/// A block that measures its room, holding one spacer for a narrow window and
-/// another for a window at least 200 wide.
 const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
     base: Spacer(id: "narrow", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
     steps: [(from: 200.0, node: Spacer(id: "wide", size: Some((w: Fixed(40.0), h: Fixed(20.0)))))])"#;
 
-/// Whether Masonry keeps each branch of [`ADAPTIVE_BLOCK`] out of the picture
-/// on a window of the given width, the narrow branch first.
 fn stashed_branches(width: u32) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
@@ -848,9 +832,6 @@ fn stashed_branches(width: u32) -> Vec<bool> {
         .collect()
 }
 
-/// Only the branch that fits stands. An empty box still lets hidden
-/// branches draw and take input at the origin, sharing paths with the
-/// active branch.
 #[kithara::test]
 #[case::narrow(120, [false, true])]
 #[case::wide(240, [true, false])]
@@ -887,15 +868,11 @@ fn a_rebuilt_host_keeps_only_the_current_trees_paths() {
     }
 }
 
-/// The same flow as [`REVEALING_BAR`], holding the window controls in the cell
-/// that waits for a wider window.
 const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
     gap: 0.0, pad: 0.0, children: [
         Reveal(from: 200.0, child: WindowControls(id: "controls")),
     ])"#;
 
-/// Whether the picture the retained host just composed carries anything, read
-/// the way the control census reads it.
 fn composes_a_picture<Action>(root: &mut MasonryRoot<Action>) -> bool
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -907,8 +884,6 @@ where
     !(encoding.is_empty() && encoding.resources.glyphs.is_empty())
 }
 
-/// What [`REVEALING_CONTROLS`] draws on a window of the given width, and again
-/// after the window is resized to each width that follows.
 fn controls_draw(width: u32, resizes: &[u32]) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
@@ -1045,9 +1020,6 @@ fn wheel_actions_round_trip_through_the_public_custom_contract() {
     );
 }
 
-/// A press on content named by kind must reach its registered widget
-/// and emit its mapped event. This tests the kind route; `with_custom`
-/// tests the path route.
 #[kithara::test]
 fn a_press_reaches_the_extension_the_document_named_by_kind() {
     let registry = fixture_registry();
@@ -1433,9 +1405,6 @@ fn popover_layer_places_exactly_and_owns_inside_and_outside_presses() {
     );
 }
 
-/// A menu surface holds pressable rows. The burger menu and quality
-/// picker both mount rows inside a popover. Presses reaching only the
-/// surface leave the menu inert.
 #[kithara::test]
 fn a_press_inside_an_open_popover_reaches_the_control_it_lands_on() {
     let mut registry = fixture_registry();
@@ -1496,9 +1465,6 @@ fn a_press_inside_an_open_popover_reaches_the_control_it_lands_on() {
     );
 }
 
-/// A surface floats above the document and owns its area. Menus hang
-/// over controls laid out later. Engines read only their own box and
-/// ignore overlapping surfaces.
 #[kithara::test]
 fn an_open_popover_keeps_a_press_off_the_control_its_surface_covers() {
     let mut registry = fixture_registry();
@@ -1858,9 +1824,6 @@ fn a_knob_nested_in_a_pressable_popover_keeps_the_engine_gesture() {
     assert_scalar_value(&root.take_actions(), "demo/volume", 0.85);
 }
 
-/// The settings button has no endpoint to activate: pressing it says something
-/// to the document instead. The leaf that draws it also says it, so the answer
-/// does not depend on a second wiring the two hosts could disagree about.
 #[kithara::test]
 fn the_settings_button_leaf_opens_settings_on_press() {
     let registry = fixture_registry();
@@ -1982,9 +1945,6 @@ fn leaf_owned_knob_uses_scalar_drag_wheel_reset_and_cursor() {
             .unwrap_or_else(|error| panic!("captured leaf move must remain typed: {error}")),
         Handled::Yes,
     );
-    // The double click above reset the knob, so it draws 0.5 and the drag that
-    // follows counts from there - not from the 0.8 its endpoint reported when
-    // the tree was built and has not reported since.
     assert_scalar_value(
         &root.take_actions(),
         "demo/volume",
@@ -2083,9 +2043,6 @@ fn picker_portal_honours_engine_and_leaf_owners_beneath_the_root_window_layer() 
         let skin = builtin::skin();
         let bounds_x: f32 = bounds.x0.as_();
         let bounds_y: f32 = bounds.y0.as_();
-        // Where the strip drew its face, asked of the painter that drew it -
-        // an anchor worked out a second time here would agree with the host
-        // only until one of the two changed.
         let mut text = TextContext::from(skin.text_resources.as_ref());
         let anchor = Context::placed(
             Context::new(skin).face_of(&mut text, ["ZVUK", "LOCAL"]),
@@ -2202,9 +2159,6 @@ fn picker_portal_honours_engine_and_leaf_owners_beneath_the_root_window_layer() 
     }
 }
 
-/// Pressing a closed menu sets the open flag even if nothing draws.
-/// Engine assertions cannot catch an invisible menu. This test presses
-/// the closed face and checks the scene.
 #[kithara::test]
 fn the_scope_menu_a_press_opens_reaches_the_retained_scene() {
     let (mut root, face) = scope_strip_root();
@@ -2219,8 +2173,6 @@ fn the_scope_menu_a_press_opens_reaches_the_retained_scene() {
     );
 }
 
-/// The other direction, which is what says the growth above was the menu and
-/// not something the first press woke up for good.
 #[kithara::test]
 fn dismissing_the_scope_menu_takes_its_drawing_off_again() {
     let (mut root, face) = scope_strip_root();
@@ -2238,10 +2190,7 @@ fn dismissing_the_scope_menu_takes_its_drawing_off_again() {
     );
 }
 
-/// The strip mounted on the retained host, with the centre of its closed scope
-/// face - the one point on the strip that opens the menu.
 fn scope_strip_root() -> (MasonryRoot<TestAction>, (f32, f32)) {
-    /// The strip whose scope picker the retained host has to draw.
     const SCOPE_STRIP: &str = r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
     ContextBar(
         id: "context",
@@ -2289,7 +2238,6 @@ fn centre(area: Rect) -> (f32, f32) {
     (area.x + area.w / 2.0, area.y + area.h / 2.0)
 }
 
-/// How much the retained host drew, in the one unit a Vello scene reports.
 fn scene_size(root: &mut MasonryRoot<TestAction>) -> usize {
     let (scene, _access) = root
         .redraw()
@@ -2464,11 +2412,8 @@ fn assert_scalar_value(actions: &[TestAction], path: &str, expected: f32) {
     assert_eq!(*value, f64::from(expected));
 }
 
-/// The kind the input fixture names. The paint census registers a kind of its
-/// own, so a row of it cannot start answering pointers to keep a test green.
 const PRESS_KIND: &str = "press-extension";
 
-/// An extension that claims a press and answers it with its own action.
 struct PressExtension;
 
 impl CustomWidget for PressExtension {
@@ -2495,7 +2440,6 @@ impl CustomWidget for PressExtension {
         bounds: Rect,
         _skin: &CustomSkin,
     ) {
-        /// Opaque, so an empty Vello scene cannot be mistaken for ink nothing can see.
         const PRESS_INK: Rgba = Rgba {
             a: 1.0,
             b: 1.0,
@@ -2615,8 +2559,6 @@ fn retained_vis_declares_exact_logical_frames_and_continuous_repaint() {
     );
 }
 
-/// A continuous Vis in a cell the flow stashes once the window is too narrow
-/// to reach it.
 #[kithara::test]
 fn stashed_continuous_vis_stops_and_unstashing_restarts_animation_frames() {
     let registry = fixture_registry();
@@ -2782,8 +2724,6 @@ fn retained_refresh_changes_the_active_preset_without_remounting_the_leaf() {
     );
 }
 
-/// One scalar an object can be driven by, standing in for whatever the
-/// application advances between frames.
 struct DrivenReads {
     along: Cell<f64>,
 }
@@ -2810,7 +2750,6 @@ fn driven_root(
     (ui, state, root)
 }
 
-/// Whether a refresh of `root` moved the object mounted at `path`.
 fn refresh_moves(
     root: &mut MasonryRoot<Published>,
     state: &MasonryState,
@@ -2837,12 +2776,6 @@ const DRIVEN: &str = r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, childr
     ),
 ])"#;
 
-/// What a refresh is for, asked of the one thing a rebuild used to answer.
-///
-/// The retained host keeps its tree and re-reads the document each
-/// frame. An object pose is part of the document, so clock updates must
-/// reach the node. Otherwise only the immediate host animates, which
-/// single-frame captures miss.
 #[kithara::test]
 fn a_driven_object_moves_when_the_retained_host_refreshes() {
     let reads = DrivenReads {
@@ -2856,8 +2789,6 @@ fn a_driven_object_moves_when_the_retained_host_refreshes() {
     }));
 }
 
-/// An undriven object stays still across the same refresh. This proves
-/// the test above measures motion instead of moving every node.
 #[kithara::test]
 fn an_object_nobody_drives_keeps_its_pose_across_a_refresh() {
     const STILL: &str = r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
@@ -2910,7 +2841,6 @@ fn a_mounted_table_draws_rows_that_arrive_during_refresh() {
     assert!(after.encoding().resources.glyphs.len() > before_glyphs);
 }
 
-/// Answers the paged fixture and records every endpoint asked for.
 #[derive(Default)]
 struct PagedReads {
     page_hidden: Cell<bool>,
@@ -2946,7 +2876,6 @@ impl Reads for PagedReads {
 }
 
 fn paged_ui() -> CompiledUi {
-    /// A flagged page holding a table, a read control, a nested block and a popover.
     const PAGED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
     Knob(id: "volume", read: Parameter(id: "player.output.volume")),
     Optional(id: "page", hidden: Model(id: "ui.page.hidden"),
@@ -3293,9 +3222,6 @@ fn a_mounted_table_repaints_the_row_under_the_pointer() {
 /// targeting the module leaves the list stale.
 #[kithara::test]
 fn a_mounted_table_repaints_after_scrolling_under_a_hosted_engine() {
-    /// A module id handed to an engine, mounting its control as
-    /// `InputOwner::Engine` under the module node. Other fixtures use
-    /// distinct ids where engine and control share one node.
     const HOSTED_MODULE: &str = "gallery-table-tab";
 
     let registry = fixture_registry();
@@ -3601,12 +3527,6 @@ fn a_mounted_tree_repaints_the_row_under_the_pointer() {
     assert_ne!(hovered.encoding().draw_data, idle_draw_data);
 }
 
-/// The one census row that claims a control has no picture at all.
-///
-/// `Paints::Nothing` marks an intentionally empty scene, so this test
-/// checks the claim. The mounted region draws nothing and carries the
-/// drag. The immediate host test is
-/// `a_drag_surface_carries_the_window_and_draws_nothing`.
 #[kithara::test]
 fn the_retained_window_drag_region_carries_the_drag_and_draws_nothing() {
     let bounds = Rect {
@@ -3622,7 +3542,6 @@ fn the_retained_window_drag_region_carries_the_drag_and_draws_nothing() {
     assert_eq!(layer.action_at(pointer), Some(&WindowCommand::Drag));
 }
 
-/// Renders a fixture through the retained Masonry host.
 fn render_fixture(ui: &CompiledUi, reads: &dyn Reads) -> MasonryNode<Published> {
     document::render(
         &ui.root,
@@ -3631,7 +3550,6 @@ fn render_fixture(ui: &CompiledUi, reads: &dyn Reads) -> MasonryNode<Published> 
     )
 }
 
-/// Renders a fixture and retains it at `size`.
 fn fixture_root(ui: &CompiledUi, reads: &dyn Reads, size: (u32, u32)) -> MasonryRoot<Published> {
     masonry_root(render_fixture(ui, reads), size.0, size.1)
 }
@@ -3695,17 +3613,11 @@ fn fixture_ui_with_options(
     .unwrap_or_else(|error| panic!("Masonry contract fixture must compile: {error}"))
 }
 
-/// The Masonry nodes one render announced as document nodes.
-///
-/// The host announces each document node at build time and whether
-/// its children are document nodes. Walking those nodes from the root
-/// gives document order.
 struct DocumentNodes(Vec<ProbeEvent>);
 
 impl DocumentNodes {
     const PROBE: &str = "masonry_document_node";
 
-    /// The output `render` builds, with the document nodes it announced.
     fn built<Action>(render: impl FnOnce() -> MasonryNode<Action>) -> (MasonryNode<Action>, Self) {
         let _trace = usdt::scope();
         let before = usdt::events_of(Self::PROBE).len();
@@ -3727,14 +3639,12 @@ impl DocumentNodes {
         }
     }
 
-    /// Every announced node in `root`'s tree, in document order.
     fn in_tree(&self, root: &RenderRoot) -> Vec<WidgetId> {
         let mut ids = Vec::new();
         self.collect(root.get_layer_root(0), &mut ids);
         ids
     }
 
-    /// The document's last node, where a fixture's one control stands.
     fn last_in(&self, root: &RenderRoot) -> WidgetId {
         self.in_tree(root)
             .pop()
@@ -4008,8 +3918,6 @@ fn fixture_registry() -> FixtureRegistry {
         "pivot.map",
         EndpointDesc::new(ValueKind::PortalMap),
     );
-    // A range reads the whole interval and writes one end of it, so the two
-    // halves of its contract are two kinds under one name.
     registry.insert(
         EndpointCategory::Model,
         "pivot.range",
@@ -4084,7 +3992,6 @@ fn insert_stream_endpoints(registry: &mut FixtureRegistry) {
     );
 }
 
-/// Four rows, stacked with no gap, each the skin's own row height.
 const CLIPPED_ROWS: &str = r#"Column(gap: 0.0, children: [
     NavItem(id: "first", label: "FIRST", icon: Playlist, read: Model(id: "ui.menu.open")),
     NavItem(id: "second", label: "SECOND", icon: Playlist, read: Model(id: "ui.menu.open")),
@@ -4092,9 +3999,6 @@ const CLIPPED_ROWS: &str = r#"Column(gap: 0.0, children: [
     NavItem(id: "fourth", label: "FOURTH", icon: Playlist, read: Model(id: "ui.menu.open")),
 ])"#;
 
-/// Those rows mounted on the retained host, either inside a box one row tall or
-/// with nothing around them. The pair is what makes a silent press readable: the
-/// same document, the same point, and the box the only difference between them.
 fn clipped_rows_root(boxed: bool) -> MasonryRoot<TestAction> {
     let height = builtin::skin().nav.item_height;
     let rows = if boxed {
@@ -4124,13 +4028,11 @@ fn clipped_rows_root(boxed: bool) -> MasonryRoot<TestAction> {
     root
 }
 
-/// The middle of the row at that index, counting from the top of the window.
 fn row_middle(index: f32) -> (f32, f32) {
     let height = builtin::skin().nav.item_height;
     (99.0, height.mul_add(index, height / 2.0))
 }
 
-/// The retained host answers where its box shows a row.
 #[kithara::test]
 fn the_retained_box_answers_where_it_shows_a_row() {
     let mut root = clipped_rows_root(true);
@@ -4146,9 +4048,6 @@ fn the_retained_box_answers_where_it_shows_a_row() {
     );
 }
 
-/// And nowhere else: the rows it scrolled past its edge are not under a pointer
-/// that never entered it. The same press with the box taken off reaches the row
-/// the layout puts there, which is what says the box is what silenced it.
 #[kithara::test]
 fn the_retained_box_hides_the_rows_it_scrolled_past() {
     let at = row_middle(3.0);
@@ -4174,12 +4073,6 @@ fn the_retained_box_hides_the_rows_it_scrolled_past() {
     );
 }
 
-/// A waveform with somewhere to publish its scrub, mounted alone.
-///
-/// The census entry for `Wave` binds only a reading, so nothing it did with a
-/// pointer could ever have been seen. This one writes, which is what the decks
-/// do: the overview and the hero wave both carry
-/// `Command(id: "deck.transport.seek_normalized")`.
 fn seeking_wave_root(extra: &str, takes_drops: bool) -> MasonryRoot<TestAction> {
     let mut registry = fixture_registry();
     registry.insert(
@@ -4242,7 +4135,6 @@ fn seeking_wave_root(extra: &str, takes_drops: bool) -> MasonryRoot<TestAction> 
     root
 }
 
-/// A hand drawn across the waveform seeks the track.
 #[kithara::test]
 fn a_hand_drawn_across_the_retained_wave_seeks() {
     for takes_drops in [false, true] {
@@ -4278,11 +4170,6 @@ fn a_hand_drawn_across_the_retained_wave_seeks() {
     }
 }
 
-/// The deck as the studio ships it, in the layout that ships it.
-///
-/// The isolated wave takes gestures, while the shipped one does not.
-/// Differences include module drops, adaptive telemetry, a transport
-/// row, column background, and a split inside a resizable window.
 fn studio_deck_root(reads: &DeckReads) -> (CompiledUi, MasonryRoot<TestAction>) {
     let mut registry = fixture_registry();
     registry.insert(
@@ -4353,8 +4240,6 @@ fn studio_deck_root(reads: &DeckReads) -> (CompiledUi, MasonryRoot<TestAction>) 
     (ui, root)
 }
 
-/// A deck whose track loads after mount. Decks always mount empty
-/// before loading a track.
 struct DeckReads {
     loaded: Cell<bool>,
     position: Cell<f32>,
@@ -4395,7 +4280,6 @@ impl Reads for DeckReads {
     }
 }
 
-/// Draws a hand across the left deck's waveform and returns what it published.
 fn scrub_the_deck(root: &mut MasonryRoot<TestAction>) -> Vec<TestAction> {
     root.handle_pointer_event(pointer_down(200.0, 200.0))
         .unwrap_or_else(|error| panic!("the press must route: {error}"));
@@ -4406,7 +4290,6 @@ fn scrub_the_deck(root: &mut MasonryRoot<TestAction>) -> Vec<TestAction> {
     root.take_actions()
 }
 
-/// Whether a scrub reached the waveform.
 fn published_seek(published: &[TestAction]) -> bool {
     published.iter().any(|action| {
         matches!(
@@ -4419,7 +4302,6 @@ fn published_seek(published: &[TestAction]) -> bool {
     })
 }
 
-/// A hand drawn across the shipped deck's waveform seeks.
 #[kithara::test]
 fn a_hand_drawn_across_the_shipped_wave_seeks() {
     let reads = DeckReads::loaded_at(0.0);
@@ -4434,9 +4316,6 @@ fn a_hand_drawn_across_the_shipped_wave_seeks() {
     );
 }
 
-/// A deck mounts empty, so a waveform loaded later must take gestures
-/// like one present at mount. Rebuilding hosts handle this directly.
-/// Retained hosts must push the new reading into mounted nodes.
 #[kithara::test]
 fn a_waveform_that_arrives_after_the_mount_still_seeks() {
     let reads = DeckReads {
@@ -4457,7 +4336,6 @@ fn a_waveform_that_arrives_after_the_mount_still_seeks() {
     );
 }
 
-/// The seek a scrub published, if it published one.
 fn seek_value(published: &[TestAction]) -> Option<f64> {
     published.iter().find_map(|action| match action {
         TestAction::Document(Published::Gesture {
@@ -4468,10 +4346,6 @@ fn seek_value(published: &[TestAction]) -> Option<f64> {
     })
 }
 
-/// A zoomed hero wave shows the window around the current playhead, so
-/// clicks depend on it. Retained hosts must push playhead moves into
-/// the mounted gesture. Otherwise clicks seek relative to the mount
-/// position.
 #[kithara::test]
 fn a_scrub_seeks_by_the_window_the_wave_is_showing_now() {
     let standing_reads = DeckReads::loaded_at(0.0);
@@ -4494,7 +4368,6 @@ fn a_scrub_seeks_by_the_window_the_wave_is_showing_now() {
     );
 }
 
-/// A library that always has rows, beside a drop target that is not lit.
 struct DragReads;
 
 impl Reads for DragReads {
@@ -4507,7 +4380,6 @@ impl Reads for DragReads {
     }
 }
 
-/// A track list beside a module that takes drops, the shape the studio ships.
 fn dragging_library_root() -> MasonryRoot<TestAction> {
     let mut registry = fixture_registry();
     registry.insert(
@@ -4565,7 +4437,6 @@ fn dragging_library_root() -> MasonryRoot<TestAction> {
     root
 }
 
-/// Presses a row of the library and pulls it as far as the deck, still held.
 fn carry_a_track_over_the_deck(root: &mut MasonryRoot<TestAction>) {
     root.handle_pointer_event(pointer_move(60.0, 60.0))
         .unwrap_or_else(|error| panic!("the hover must route: {error}"));
@@ -4577,7 +4448,6 @@ fn carry_a_track_over_the_deck(root: &mut MasonryRoot<TestAction>) {
     }
 }
 
-/// Presses a row of the library and pulls it across onto the deck.
 fn drag_a_track_onto_the_deck(root: &mut MasonryRoot<TestAction>) -> Vec<TestAction> {
     carry_a_track_over_the_deck(root);
     root.handle_pointer_event(pointer_move(300.0, 100.0))
@@ -4587,7 +4457,6 @@ fn drag_a_track_onto_the_deck(root: &mut MasonryRoot<TestAction>) -> Vec<TestAct
     root.take_actions()
 }
 
-/// Whether the published events carry this one, on a path under `instance`.
 fn published_drag(published: &[TestAction], instance: &str, step: Carry) -> bool {
     published.iter().any(|action| {
         matches!(
@@ -4598,7 +4467,6 @@ fn published_drag(published: &[TestAction], instance: &str, step: Carry) -> bool
     })
 }
 
-/// The list reports the drag it started, wherever the hand then goes.
 #[kithara::test]
 fn a_track_pulled_out_of_the_list_reports_its_drag() {
     let published = drag_a_track_onto_the_deck(&mut dragging_library_root());
@@ -4609,7 +4477,6 @@ fn a_track_pulled_out_of_the_list_reports_its_drag() {
     );
 }
 
-/// The module that takes drops reports the hand crossing into it.
 #[kithara::test]
 fn a_module_that_takes_drops_reports_the_hand_crossing_it() {
     let published = drag_a_track_onto_the_deck(&mut dragging_library_root());
@@ -4620,10 +4487,6 @@ fn a_module_that_takes_drops_reports_the_hand_crossing_it() {
     );
 }
 
-/// A hand carrying a track says so, wherever on the window it has got to.
-///
-/// Only the list knows a drag is running. By then the tree asks the
-/// widget under the pointer, which is the deck.
 #[kithara::test]
 fn a_hand_carrying_a_track_shows_it_over_a_module_it_did_not_start_in() {
     let mut root = dragging_library_root();
@@ -4643,7 +4506,6 @@ fn a_hand_carrying_a_track_shows_it_over_a_module_it_did_not_start_in() {
     );
 }
 
-/// The hand lets go, and the cursor stops saying it is carrying something.
 #[kithara::test]
 fn the_cursor_stops_carrying_when_the_track_is_released() {
     let mut root = dragging_library_root();
@@ -4662,7 +4524,6 @@ fn the_cursor_stops_carrying_when_the_track_is_released() {
     );
 }
 
-/// A window runner is handed the cursor the carrying tree asked for.
 #[kithara::test]
 fn taking_the_cursor_hands_over_the_shape_the_tree_asked_for() {
     let mut root = dragging_library_root();
@@ -4676,10 +4537,6 @@ fn taking_the_cursor_hands_over_the_shape_the_tree_asked_for() {
     );
 }
 
-/// Taking the cursor leaves every other platform signal where it stood.
-///
-/// The queue holds redraws and focus alongside the cursor. A runner
-/// reading the cursor on each event must not drop them.
 #[kithara::test]
 fn taking_the_cursor_leaves_the_other_platform_signals_queued() {
     let mut whole = dragging_library_root();
@@ -4709,7 +4566,6 @@ fn taking_the_cursor_leaves_the_other_platform_signals_queued() {
     );
 }
 
-/// A runner that reads the cursor twice is told nothing the second time.
 #[kithara::test]
 fn taking_the_cursor_twice_reports_no_second_change() {
     let mut root = dragging_library_root();
@@ -4723,11 +4579,6 @@ fn taking_the_cursor_twice_reports_no_second_change() {
     );
 }
 
-/// The release reaches the list, which is the only side that knows what is held.
-///
-/// Nothing captures the pointer during a drag, so hit-testing hosts
-/// lose release events. By release the hand is over the deck, and the
-/// list never hears it.
 #[kithara::test]
 fn a_track_released_away_from_its_list_still_reports_the_drop() {
     let published = drag_a_track_onto_the_deck(&mut dragging_library_root());
@@ -4738,8 +4589,6 @@ fn a_track_released_away_from_its_list_still_reports_the_drop() {
     );
 }
 
-/// A module drawn with the full shell: a chip and a title in its header, and
-/// the chevron that folds it away.
 fn chrome_ui(title: &str, registry: &dyn EndpointRegistry) -> CompiledUi {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -4766,8 +4615,6 @@ fn chrome_ui(title: &str, registry: &dyn EndpointRegistry) -> CompiledUi {
     .unwrap_or_else(|error| panic!("the chrome fixture must compile: {error}"))
 }
 
-/// Where the retained host put each cell of a full module's header, and where
-/// the header itself stands.
 fn header_cells(title: &str) -> (Point, MasonrySize, Vec<(Point, MasonrySize)>) {
     let registry = fixture_registry();
     let reads = FixtureReads;
@@ -4828,11 +4675,6 @@ fn the_chevron_cell_stands_at_the_end_of_the_header() {
     assert_eq!(cell_origin.x + cell_size.width, origin.x + size.width);
 }
 
-/// A module folds away from the retained host too.
-///
-/// The other host handles presses across the header through its
-/// activation target. Without matching behavior, the chevron looks
-/// clickable but does nothing, leaving modules unfoldable.
 #[kithara::test]
 fn a_press_on_a_module_header_folds_the_module_away() {
     let registry = fixture_registry();
@@ -4866,7 +4708,6 @@ fn the_chevron_cell_takes_the_width_the_skin_gives_it() {
     );
 }
 
-/// Where the application says the carried placement now stands.
 struct ScenePoint {
     at: Cell<Option<Pt>>,
 }
@@ -4880,8 +4721,6 @@ impl Reads for ScenePoint {
     }
 }
 
-/// A dock, a snapping sprite, and a stage-origin marker. Tests
-/// measure placement against the scene instead of window padding.
 const SCENE: &str = r#"Stage(id: "stage", size: (w: Fill, h: Fill), children: [
     Spacer(id: "mark", size: Some((w: Fixed(10.0), h: Fixed(10.0)))),
     Placed(id: "dock", at: (100.0, 24.0),
@@ -4929,16 +4768,12 @@ fn window_origin(root: &MasonryRoot<Published>, state: &MasonryState, path: &str
         .window_origin()
 }
 
-/// Where a placement stands in its own stage, which is what the document names
-/// and what the window around it must not change.
 fn stands_at(root: &MasonryRoot<Published>, state: &MasonryState, path: &str) -> Point {
     let origin = window_origin(root, state, path);
     let stage = window_origin(root, state, "demo/mark");
     Point::new(origin.x - stage.x, origin.y - stage.y)
 }
 
-/// Presses the middle of a placement's child and pulls it that far, leaving it
-/// there.
 fn carry(root: &mut MasonryRoot<Published>, from: Point, by: (f64, f64)) -> Vec<Published> {
     let to = Point::new(from.x + by.0, from.y + by.1);
     root.handle_pointer_event(pointer_move(from.x, from.y))
@@ -4952,13 +4787,11 @@ fn carry(root: &mut MasonryRoot<Published>, from: Point, by: (f64, f64)) -> Vec<
     root.take_actions()
 }
 
-/// The middle of the box a placement's child was laid out into.
 fn middle(root: &MasonryRoot<Published>, state: &MasonryState, path: &str) -> Point {
     let origin = window_origin(root, state, path);
     Point::new(origin.x + 20.0, origin.y + 10.0)
 }
 
-/// Where the last publication left the carried placement.
 fn published_point(published: &[Published]) -> Option<Pt> {
     published.iter().rev().find_map(|event| match event {
         Published::Gesture {
@@ -4982,9 +4815,6 @@ fn a_placement_stands_at_the_point_the_document_wrote() {
     );
 }
 
-/// Retained hosts must update placement points like rebuilds do. A
-/// placement reading an endpoint moves to the new answer instead of
-/// staying at its mount point.
 #[kithara::test]
 fn a_point_that_moves_moves_the_placement_on_a_refresh() {
     let reads = ScenePoint {
@@ -5003,8 +4833,6 @@ fn a_point_that_moves_moves_the_placement_on_a_refresh() {
     );
 }
 
-/// An uncarried placement stays still during the drag. This proves the
-/// drag test measures carry behavior instead of moving every node.
 #[kithara::test]
 fn a_placement_the_document_gave_nowhere_to_write_publishes_nothing() {
     let reads = ScenePoint {
@@ -5018,8 +4846,6 @@ fn a_placement_the_document_gave_nowhere_to_write_publishes_nothing() {
     assert_eq!(published_point(&published), None);
 }
 
-/// The pointer carries the placement, and where it left it is published for the
-/// application to answer with next frame.
 #[kithara::test]
 fn carrying_a_placement_publishes_where_the_drag_left_it() {
     let reads = ScenePoint {
@@ -5033,8 +4859,6 @@ fn carrying_a_placement_publishes_where_the_drag_left_it() {
     assert_eq!(published_point(&published), Some(Pt { x: 10.0, y: 84.0 }));
 }
 
-/// A drag that ends in reach of a target the magnet names is published at that
-/// target, not where the pointer left it.
 #[kithara::test]
 fn a_magnet_takes_a_drag_that_ends_in_reach() {
     let reads = ScenePoint {
