@@ -310,7 +310,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let mut command = Command::new(env::current_exe().unwrap());
             command
-                .args(kithara_devtools::common::child_test_args(
+                .args(kithara_devtools_context::common::child_test_args(
                     module_path!(),
                     "cache_exec_trust_child",
                 ))

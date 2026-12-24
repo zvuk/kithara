@@ -420,7 +420,7 @@ mod tests {
 
     fn start_holder(root: &Path, api: &str) -> Result<Holder> {
         let child = Command::new(std::env::current_exe()?)
-            .args(kithara_devtools::common::child_test_args(
+            .args(kithara_devtools_context::common::child_test_args(
                 module_path!(),
                 "holder_process",
             ))

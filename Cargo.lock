@@ -14577,6 +14577,7 @@ dependencies = [
  "guppy",
  "hex",
  "kithara-devtools",
+ "kithara-devtools-context",
  "kithara-test-args",
  "kithara-test-utils",
  "nix 0.32.0",

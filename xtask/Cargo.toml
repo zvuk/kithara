@@ -102,6 +102,7 @@ socket2 = { workspace = true }
 blake3 = { workspace = true, features = ["pure"] }
 
 [dev-dependencies]
+kithara-devtools-context = { workspace = true, features = ["test-support"] }
 kithara-test-utils = { workspace = true, features = ["test"] }
 
 guppy = { workspace = true }

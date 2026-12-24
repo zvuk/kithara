@@ -521,7 +521,7 @@ fn the_source_layer_travels_through_the_jobs_own_bucket() {
     let mut publish = Command::new(env::current_exe().unwrap());
     source_layer_env(&mut publish, directory.path(), bucket);
     let output = publish
-        .args(kithara_devtools::common::child_test_args(
+        .args(kithara_devtools_context::common::child_test_args(
             module_path!(),
             "source_layer_child",
         ))
@@ -537,7 +537,7 @@ fn the_source_layer_travels_through_the_jobs_own_bucket() {
     let mut foreign = Command::new(env::current_exe().unwrap());
     source_layer_env(&mut foreign, directory.path(), "kithara-other-job");
     let output = foreign
-        .args(kithara_devtools::common::child_test_args(
+        .args(kithara_devtools_context::common::child_test_args(
             module_path!(),
             "source_layer_foreign_bucket_child",
         ))
