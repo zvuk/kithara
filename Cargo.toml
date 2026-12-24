@@ -569,6 +569,9 @@ ordered-float = { version = "5.5.1", default-features = false }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-18", "cuda", "tracing"] }
 parking_lot = { version = "0.13", features = ["send_guard"] }
 parking_lot_core = "0.10"
+# The wasm parker of this copy panics unless `nightly` is on; drop the entry when
+# dashmap and parking_lot 0.12 leave the wasm32 graph.
+parking_lot_core_0_9 = { package = "parking_lot_core", version = "0.9", features = ["nightly"] }
 parley = { version = "0.6", default-features = false, features = ["std", "system"] }
 pin-project-lite = "0.2"
 plist = "1"

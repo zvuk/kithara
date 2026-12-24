@@ -431,8 +431,9 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, dir: Option<&Path>, 
 }
 
 /// Record try-correlated hang evidence for `#[kithara::test]` expansions.
-/// Wait up to 100 ms for capture. Hard-timeout callers start capture before
-/// abort and hand off without waiting.
+/// Wait up to 100 ms for capture, or 250 ms for a hard-timeout dump. That wait
+/// matches the hard-timeout capture lead, so a dump that fits still publishes
+/// before abort.
 /// Return a static note if the worker limit or a spawn error prevents capture.
 /// Keep panic suppression on the caller when capture cannot start.
 /// The following panic must not create another synchronous dump.
@@ -454,7 +455,7 @@ pub fn record_test_hang(label: &str, diagnostic: &str) -> Option<&'static str> {
 
 fn diagnostic_budget(label: &str) -> Duration {
     if label == "hard-timeout" {
-        Duration::ZERO
+        Duration::from_millis(250)
     } else {
         Duration::from_millis(100)
     }
@@ -601,8 +602,16 @@ mod tests {
     }
 
     #[test]
-    fn hard_timeout_diagnostic_cannot_extend_the_abort_deadline() {
-        assert_eq!(diagnostic_budget("hard-timeout"), Duration::ZERO);
+    fn hard_timeout_diagnostic_releases_abort_while_capture_is_blocked() {
+        assert_blocked_capture_returns(diagnostic_budget("hard-timeout"));
+    }
+
+    #[test]
+    fn hard_timeout_diagnostic_budget_is_bounded() {
+        assert_eq!(
+            diagnostic_budget("hard-timeout"),
+            Duration::from_millis(250)
+        );
         assert_eq!(
             diagnostic_budget("wall-timeout"),
             Duration::from_millis(100)
