@@ -705,6 +705,7 @@ fn moved_base_for<B: PullBridge>(
         .context("previous verification is missing")?;
     if invalid_legacy_proof(ledger, &pull.head_sha, &from, &entry)? {
         publish_partial_pending(bridge, &pull.head_sha)?;
+        return Ok(current.to_owned());
     }
     if entry
         .repeats
@@ -4544,6 +4545,27 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_unproven_carry_publishes_one_pending_across_repeated_size_errors() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = green_pull(&ledger);
+        let head = consts::PULL_HEAD;
+        mutate_ledger_entry(directory.path(), head, consts::OLDER_BASE, |entry| {
+            entry.insert("pipeline_id".to_owned(), serde_json::Value::Null);
+            entry.insert("carried_from".to_owned(), serde_json::json!("missing-proof"));
+        });
+        bridge.report_status(head, "success", "old green", None).unwrap();
+        bridge.status_log.borrow_mut().clear();
+        bridge.review_size_error.set(Some("review-size read failed"));
+        for _ in 0..2 {
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        }
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+        assert_eq!(bridge.status_log.borrow().len(), 1);
+        assert!(bridge.created_pipelines.borrow().is_empty());
+    }
+
+    #[test]
     fn an_intersecting_advance_cannot_reuse_an_equal_verified_tree() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
@@ -5822,15 +5844,11 @@ mod tests {
             ledger
                 .reserve(head, consts::OLDER_BASE, Scope::Full)
                 .unwrap();
-            ledger
-                .carry(
-                    head,
-                    consts::OLDER_BASE,
-                    1,
-                    "missing-proof",
-                    "carried without pipeline".to_owned(),
-                )
-                .unwrap();
+            mutate_ledger_entry(directory.path(), head, consts::OLDER_BASE, |entry| {
+                entry.insert("state".to_owned(), serde_json::json!("verified"));
+                entry.insert("carried_from".to_owned(), serde_json::json!("missing-proof"));
+                entry.insert("detail".to_owned(), serde_json::json!("legacy carried result"));
+            });
             assert_eq!(
                 ledger.answering_pipeline(head, consts::OLDER_BASE).unwrap(),
                 None
