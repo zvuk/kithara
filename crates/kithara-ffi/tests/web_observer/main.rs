@@ -22,9 +22,9 @@ use kithara_test_utils::{test::OutputStartupProbe, wait_until};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
 
-#[path = "../../src/web/observer/decode/mod.rs"]
+#[path = "../../src/web/decode/mod.rs"]
 mod decode;
-#[path = "../../src/web/observer/decode_item/mod.rs"]
+#[path = "../../src/web/decode_item/mod.rs"]
 mod decode_item;
 #[path = "../../src/web/observer/decode_item_values.rs"]
 mod decode_item_values;
