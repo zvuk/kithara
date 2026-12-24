@@ -529,6 +529,7 @@ fn segment_custody(
 struct DeckSetup {
     track: Option<TrackSettings>,
     fx: Vec<FxSlot>,
+    initial_variants: Vec<usize>,
 }
 
 fn linked_mixer() -> kithara::play::DeckMixerConfig {
@@ -713,7 +714,15 @@ impl ProductHarness {
         decoder: Option<DecoderBackend>,
         setup: DeckSetup,
     ) -> Self {
-        let DeckSetup { track, fx } = setup;
+        let DeckSetup {
+            track,
+            fx,
+            initial_variants,
+        } = setup;
+        assert!(
+            initial_variants.is_empty() || initial_variants.len() == case.decks,
+            "initial_variants must be empty or match deck count"
+        );
         let provider = prepared.provider();
         let sources: Vec<_> = prepared
             .paths
@@ -802,9 +811,16 @@ impl ProductHarness {
                 ResourceSrc::parse(&source)
                     .unwrap_or_else(|error| panic!("{}: parse source {source}: {error}", case.id)),
             )
-            .downloader(prepared.server.modeled_downloader())
+            .downloader(
+                prepared
+                    .downloader()
+                    .cloned()
+                    .unwrap_or_else(|| prepared.server.modeled_downloader()),
+            )
             .store(memory_asset_store())
-            .initial_abr_mode(AbrMode::manual(0))
+            .initial_abr_mode(AbrMode::manual(
+                initial_variants.get(index).copied().unwrap_or(0),
+            ))
             .discriminator(format!("{}-{provider:?}-{index}", case.id));
             let events = deck.bus().scoped();
             decoder_receivers.push(events.subscribe::<DecoderEvent>());
@@ -1167,6 +1183,19 @@ impl ProductHarness {
         );
         }
         eprintln!("NATIVE_CAPTURE_ORIGIN first_frame={start} end_frame={end} frames={frames}");
+        self.source_geometry_from_events(case, frames, &events)
+    }
+
+    pub(super) fn source_geometry_from_events(
+        &self,
+        case: SyncCase,
+        frames: usize,
+        events: &[usdt_trace::ProbeEvent],
+    ) -> Result<Vec<std::collections::BTreeMap<i64, super::consumed::Interval>>, String> {
+        let end = i64::try_from(self.output_frames).map_err(|error| error.to_string())?;
+        let start = end
+            .checked_sub(i64::try_from(frames).map_err(|error| error.to_string())?)
+            .ok_or_else(|| "capture source window underflows".to_owned())?;
         self.decks
             .iter()
             .map(|deck| {
@@ -1174,7 +1203,7 @@ impl ProductHarness {
                     .current()
                     .ok_or_else(|| "capture lost its requested item".to_owned())?
                     .id;
-                super::consumed::Capture::from_events(u64::from(item), case.sample_rate, &events)?
+                super::consumed::Capture::from_events(u64::from(item), case.sample_rate, events)?
                     .trajectory(start..end)?
                     .into_iter()
                     .map(|(frame, interval)| {
@@ -1898,6 +1927,30 @@ impl ProductHarness {
             DeckSetup {
                 track: Some(track),
                 fx,
+                ..DeckSetup::default()
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn new_with_variant_capture(
+        case: SyncCase,
+        prepared: &PreparedSources,
+        decoder: DecoderBackend,
+        variants: [usize; 2],
+        fx: Vec<FxSlot>,
+    ) -> Self {
+        Self::build(
+            case,
+            prepared,
+            Start::Seconds(0.0),
+            Audible::Mix,
+            BLOCK_FRAMES,
+            Some(decoder),
+            DeckSetup {
+                track: Some(TrackSettings::default()),
+                fx,
+                initial_variants: variants.to_vec(),
             },
         )
         .await

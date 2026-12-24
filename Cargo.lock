@@ -7061,6 +7061,7 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "ringbuf 0.6.0",
+ "rustfft",
  "serde",
  "serde_json",
 ]

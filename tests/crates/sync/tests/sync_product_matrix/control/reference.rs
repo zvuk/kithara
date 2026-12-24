@@ -1363,6 +1363,16 @@ impl DecodedCapture {
         Ok(chunk)
     }
 
+    /// Decoded variant index covering `frame` of the identified source.
+    pub(in super::super) fn variant_at(
+        &self,
+        info: consumed::SourceIdentity,
+        frame: u64,
+    ) -> Result<Option<usize>, String> {
+        let (chunk, _) = self.chunk(info, frame)?;
+        Ok(chunk.variant_index)
+    }
+
     fn chunk_covering(
         &self,
         info: consumed::SourceIdentity,

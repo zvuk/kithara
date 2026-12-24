@@ -1,0 +1,774 @@
+use std::{collections::BTreeMap, num::NonZeroU32, panic::AssertUnwindSafe};
+
+use futures::FutureExt;
+use kithara::{
+    abr::{AbrEvent, AbrHandle, AbrReason},
+    audio::DecoderBackend as EventDecoderBackend,
+    command::When,
+    decode::DecoderBackend,
+    hls::AbrMode,
+    platform::{
+        sync::mpsc,
+        time::{Duration, Instant, sleep},
+    },
+    play::{DeckFxChange, RouteKnob},
+    signal::{AudioSpec, ChannelLayout},
+};
+use kithara_integration_tests::{auto, kithara, source_geometry::Interval, usdt_trace};
+use kithara_test_fixtures::{
+    hls_fixtures::load_variant,
+    variant_input::{AlignmentLadder, TWO_DECK_ALIGNMENT_FRAMES, two_deck_alignment_inputs},
+};
+
+use super::{
+    super::{ProductHarness, SEQUENTIAL_SYNC, SyncCase},
+    capture::{DeckProbe, capture_slot},
+    ladder,
+    measurement::{ALIGNMENT_FRAMES, Offset, offset},
+};
+
+const RATE: usize = 48_000;
+const BLOCK: usize = 128;
+const CASE: SyncCase = SyncCase {
+    id: "two-deck-variant-alignment",
+    paused: true,
+    ..SEQUENTIAL_SYNC
+}
+.gridded();
+const POSITION_FAILURE_CAP: usize = 32;
+const SEEK_SECS: f64 = 4.0;
+const SEEK_WINDOW_END: f64 = 6.5;
+const TEMPO_RATIO: f64 = 1.08;
+const TEMPO_TOLERANCE: f64 = 0.0001;
+const SWITCH_BUDGET_BLOCKS: usize = 8 * RATE / BLOCK;
+const AUTO_WINDOWS: usize = 16;
+const AUTO_EXTRA_WINDOWS: usize = 4;
+const AUTO_FINAL_WINDOW_MULTIPLIER: usize = 2;
+const MIN_SWITCH_INTERVAL: Duration = Duration::from_millis(250);
+const AUTO_POLL: Duration = Duration::from_millis(60);
+const AUTO_DOWN_CAP_BPS: u64 = 64_000;
+const CLICK_PERIOD_FRAMES: usize = 24_000;
+const CLICK_BURST_FRAMES: usize = 240;
+const CLICK_PEAK_FRAME: usize = 12;
+
+#[derive(Clone, Copy, Debug)]
+enum Scenario {
+    Start,
+    Seek,
+    Switch,
+    Auto,
+    Tempo,
+}
+
+#[derive(Default)]
+struct Take {
+    failures: Vec<String>,
+    pcm: [Vec<f32>; 2],
+}
+
+impl Take {
+    fn measure(&mut self, label: &str, start: usize, end: usize) {
+        if start >= end || end * 2 > self.pcm[0].len() || end * 2 > self.pcm[1].len() {
+            self.failures.push(format!(
+                "{label}: capture window {start}..{end} is incomplete; suspected owner=kithara-decode"
+            ));
+            return;
+        }
+        self.record_offset(
+            label,
+            offset(
+                &self.pcm[0][start * 2..end * 2],
+                &self.pcm[1][start * 2..end * 2],
+            ),
+        );
+    }
+
+    fn measure_against_truth(&mut self, label: &str, start: usize, end: usize, truth: &[f32]) {
+        if start >= end || end * 2 > truth.len() {
+            self.failures.push(format!(
+                "{label}: truth window {start}..{end} is incomplete; suspected owner=kithara-decode"
+            ));
+            return;
+        }
+        let truth_window = &truth[start * 2..end * 2];
+        for (deck, pcm) in self.pcm.iter().enumerate() {
+            if end * 2 > pcm.len() {
+                self.failures.push(format!(
+                    "{label}: deck {deck} window {start}..{end} is incomplete; suspected owner=kithara-decode"
+                ));
+                continue;
+            }
+            self.record_offset(
+                &format!("{label} deck {deck}"),
+                offset(&pcm[start * 2..end * 2], truth_window),
+            );
+        }
+    }
+
+    fn record_offset(&mut self, label: &str, measured: Result<Offset, String>) {
+        match measured {
+            Ok(measured_offset) => {
+                kithara_test_utils::tracing::info!(
+                    window = label,
+                    offset_frames = measured_offset.frames,
+                    correlation = measured_offset.correlation,
+                    "two-deck variant alignment"
+                );
+                if measured_offset.frames.unsigned_abs() > ALIGNMENT_FRAMES {
+                    self.failures.push(format!(
+                        "{label}: offset={} frames, correlation={:.6}; suspected owner=kithara-decode",
+                        measured_offset.frames, measured_offset.correlation,
+                    ));
+                }
+            }
+            Err(error) => self
+                .failures
+                .push(format!("{label}: {error}; suspected owner=kithara-decode")),
+        }
+    }
+
+    async fn capture(&mut self, rig: &mut ProductHarness, probes: &mut [DeckProbe], frames: usize) {
+        assert_eq!(
+            probes.len(),
+            3,
+            "shared-send probe followed by the two deck probes"
+        );
+        let spec = AudioSpec::new(
+            ChannelLayout::STEREO,
+            NonZeroU32::new(CASE.sample_rate).expect("48 kHz is a nonzero output rate"),
+        );
+        let mut left = frames;
+        while left > 0 {
+            let count = left.min(BLOCK);
+            let _ = rig.render(CASE, count).await;
+            let _ = probes[0].drain();
+            for (deck, pcm) in self.pcm.iter_mut().enumerate() {
+                let batch = probes[deck + 1].drain();
+                assert_eq!(
+                    batch.len(),
+                    count * 2,
+                    "deck {deck}: capture keeps every Host frame"
+                );
+                pcm.extend(batch);
+            }
+            for probe in probes {
+                assert_eq!(probe.drops(), 0, "capture has no dropped frames");
+            }
+            let mut positions = Vec::new();
+            for deck in &rig.decks {
+                let snapshot = deck.read_snapshot().await;
+                assert_eq!(snapshot.len(), 1, "one selected track per deck");
+                let (track, _) = &snapshot[0];
+                positions.push(
+                    spec.frame_at(track.track.position)
+                        .expect("reported content position maps to a frame"),
+                );
+            }
+            if positions[0] != positions[1] && self.failures.len() < POSITION_FAILURE_CAP {
+                self.failures.push(format!(
+                    "block ending at capture frame {}: reported content frames={positions:?}; suspected owner=kithara-link/kithara-play",
+                    self.pcm[0].len() / 2,
+                ));
+            }
+            left -= count;
+        }
+    }
+
+    fn consumed_variants(
+        rig: &ProductHarness,
+        geometry: &BTreeMap<i64, Interval>,
+    ) -> Vec<(usize, usize)> {
+        let mut recorder = rig.decoded[1].lock();
+        let decoded = recorder.view();
+        let mut variants = Vec::new();
+        for (frame, interval) in geometry {
+            let variant = decoded
+                .variant_at(interval.identity, interval.source.start())
+                .expect("consumed source identity resolves to decoded PCM")
+                .expect("decoded HLS variant");
+            if variants
+                .last()
+                .is_none_or(|(_, previous)| *previous != variant)
+            {
+                variants.push((
+                    usize::try_from(*frame).expect("capture-relative frame is nonnegative"),
+                    variant,
+                ));
+            }
+        }
+        variants
+    }
+
+    async fn window(
+        &mut self,
+        rig: &mut ProductHarness,
+        probes: &mut [DeckProbe],
+        label: &str,
+        frames: usize,
+    ) {
+        let start = self.pcm[0].len() / 2;
+        self.capture(rig, probes, frames).await;
+        self.measure(label, start, self.pcm[0].len() / 2);
+    }
+}
+
+async fn open_capture(rig: &ProductHarness) {
+    let controls: Vec<_> = rig
+        .decks
+        .iter()
+        .map(|deck| deck.control().clone())
+        .collect();
+    rig.host
+        .run(move || {
+            for control in controls {
+                control
+                    .fx(
+                        When::Next,
+                        vec![DeckFxChange::Route {
+                            unit: 0,
+                            value: RouteKnob::MAX,
+                        }],
+                    )
+                    .expect("open the installed capture effect");
+            }
+        })
+        .await;
+}
+
+async fn seek_together(rig: &ProductHarness) {
+    let controls: Vec<_> = rig
+        .decks
+        .iter()
+        .map(|deck| deck.control().clone())
+        .collect();
+    rig.host
+        .run(move || {
+            for control in controls {
+                control
+                    .seek(SEEK_SECS)
+                    .expect("seek both decks to the same content time");
+            }
+        })
+        .await;
+}
+
+async fn assert_consumed(rig: &ProductHarness, a: usize, b: usize) {
+    for (deck, expected) in rig.decks.iter().zip([a, b]) {
+        let snapshot = deck.read_snapshot().await;
+        let source = snapshot[0].1.source.expect("consumed source");
+        assert_eq!(
+            source.variant_index,
+            Some(expected),
+            "quality command reaches sounding PCM"
+        );
+    }
+}
+
+async fn wait_switch_interval(last_eval: Instant) {
+    let elapsed = Instant::now().saturating_duration_since(last_eval);
+    if elapsed < MIN_SWITCH_INTERVAL {
+        sleep(AUTO_POLL).await;
+        let remaining =
+            MIN_SWITCH_INTERVAL.saturating_sub(Instant::now().saturating_duration_since(last_eval));
+        if !remaining.is_zero() {
+            sleep(remaining).await;
+        }
+    }
+}
+
+fn is_highest_variant(handle: &AbrHandle) -> bool {
+    let Some(current) = handle.current_variant_index() else {
+        return false;
+    };
+    let variants = handle.variants();
+    let current_bw = variants
+        .iter()
+        .find(|variant| variant.variant_index.get() == current)
+        .and_then(|variant| variant.bandwidth_bps);
+    let Some(current_bw) = current_bw else {
+        return false;
+    };
+    variants
+        .iter()
+        .all(|variant| variant.bandwidth_bps.unwrap_or(0) <= current_bw)
+}
+
+fn expected_backend(backend: DecoderBackend) -> EventDecoderBackend {
+    match backend {
+        #[cfg(not(target_os = "android"))]
+        DecoderBackend::Symphonia => EventDecoderBackend::Symphonia,
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        DecoderBackend::Apple => EventDecoderBackend::Apple,
+        #[cfg(target_os = "android")]
+        DecoderBackend::Android => EventDecoderBackend::Android,
+        backend => panic!("unlisted decoder backend {backend:?}"),
+    }
+}
+
+async fn run_seek_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], take: &mut Take) {
+    seek_together(rig).await;
+    take.window(rig, probes, "across seek", RATE).await;
+    for (deck, handle) in rig.decks.iter().enumerate() {
+        let snapshot = handle.read_snapshot().await;
+        let position = snapshot[0].0.track.position.as_secs_f64();
+        if !(SEEK_SECS..SEEK_WINDOW_END).contains(&position) {
+            take.failures.push(format!(
+                "deck {deck}: seek must reach the requested content: {position}; suspected owner=kithara-link/kithara-play"
+            ));
+        }
+    }
+    take.window(rig, probes, "after seek", RATE * 2).await;
+}
+
+async fn run_switch_scenario(
+    rig: &mut ProductHarness,
+    probes: &mut [DeckProbe],
+    take: &mut Take,
+    ladder_kind: AlignmentLadder,
+    pair: [usize; 2],
+) {
+    let handle = rig.decks[1]
+        .current_abr_handle()
+        .expect("deck B HLS quality handle");
+    let variant_count = two_deck_alignment_inputs(ladder_kind).len();
+    for target in 0..variant_count {
+        if target == pair[1] {
+            continue;
+        }
+        for next in [target, pair[1]] {
+            let label = format!("B quality to {next}");
+            let start = take.pcm[0].len() / 2;
+            let mut events = rig.decks[1].subscribe::<AbrEvent>();
+            handle
+                .set_mode(AbrMode::manual(next))
+                .expect("manual variant exists");
+            let mut switched = false;
+            for _ in 0..SWITCH_BUDGET_BLOCKS {
+                take.capture(rig, probes, BLOCK).await;
+                let snapshot = rig.decks[1].read_snapshot().await;
+                if snapshot[0]
+                    .1
+                    .source
+                    .is_some_and(|source| source.variant_index == Some(next))
+                {
+                    switched = true;
+                    break;
+                }
+            }
+            if !switched {
+                take.failures.push(format!(
+                    "{label}: sounding PCM did not switch within {SWITCH_BUDGET_BLOCKS} blocks; suspected owner=kithara-decode"
+                ));
+            }
+            take.window(rig, probes, &format!("after {label}"), RATE)
+                .await;
+            if handle.current_variant_index() != Some(next) {
+                take.failures.push(format!(
+                    "{label}: selected variant is {:?}; suspected owner=kithara-decode",
+                    handle.current_variant_index()
+                ));
+            }
+            let applied = std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+                matches!(
+                    event.event,
+                    AbrEvent::VariantApplied {
+                        to,
+                        reason: AbrReason::ManualOverride,
+                        ..
+                    } if to.get() == next
+                )
+            });
+            if !applied {
+                take.failures.push(format!(
+                    "{label}: must apply an actual quality transition; suspected owner=kithara-decode"
+                ));
+            }
+            assert_consumed(rig, pair[0], next).await;
+            take.measure(
+                &format!("before/across/after {label}"),
+                start.saturating_sub(RATE),
+                take.pcm[0].len() / 2,
+            );
+        }
+    }
+}
+
+fn steer_auto_cap(
+    handle: &AbrHandle,
+    changes: usize,
+    cap_is_low: &mut bool,
+    last_eval: &mut Instant,
+) {
+    if changes == 0 {
+        let initial_low = is_highest_variant(handle);
+        *cap_is_low = initial_low;
+        handle.set_max_bandwidth_bps(initial_low.then_some(AUTO_DOWN_CAP_BPS));
+        handle.reevaluate();
+        *last_eval = Instant::now();
+        return;
+    }
+    if changes >= 3 {
+        return;
+    }
+    *cap_is_low = !*cap_is_low;
+    handle.set_max_bandwidth_bps((*cap_is_low).then_some(AUTO_DOWN_CAP_BPS));
+    handle.reevaluate();
+    *last_eval = Instant::now();
+}
+
+fn verify_auto_consumed(
+    rig: &ProductHarness,
+    take: &mut Take,
+    auto_start: usize,
+    extra: &mut usize,
+) -> bool {
+    let (recorded, overflowed) = usdt_trace::recorded();
+    if overflowed {
+        take.failures.push(
+            "Auto requires complete native observations; suspected owner=kithara-decode".to_owned(),
+        );
+        return true;
+    }
+    match rig.source_geometry_from_events(CASE, take.pcm[0].len() / 2, &recorded) {
+        Ok(geometry) => {
+            let automatic_variants = Take::consumed_variants(rig, &geometry[1]);
+            let consumed_changes = automatic_variants
+                .iter()
+                .skip(1)
+                .filter(|(at, _)| *at >= auto_start)
+                .count();
+            if consumed_changes >= 2 {
+                return true;
+            }
+            *extra += 1;
+            if *extra > AUTO_EXTRA_WINDOWS {
+                take.failures.push(format!(
+                    "at least two transitions must reach sounding PCM inside Auto from frame {auto_start}: {automatic_variants:?}; suspected owner=kithara-decode"
+                ));
+                return true;
+            }
+            false
+        }
+        Err(error) => {
+            take.failures.push(format!(
+                "Auto consumption coordinates: {error}; suspected owner=kithara-decode"
+            ));
+            true
+        }
+    }
+}
+
+async fn run_auto_scenario(
+    rig: &mut ProductHarness,
+    probes: &mut [DeckProbe],
+    take: &mut Take,
+    pair: [usize; 2],
+) {
+    let handle = rig.decks[1]
+        .current_abr_handle()
+        .expect("deck B HLS quality handle");
+    let mut events = rig.decks[1].subscribe::<AbrEvent>();
+    let auto_start = take.pcm[0].len() / 2;
+    handle
+        .set_mode(auto(pair[1]))
+        .expect("automatic quality on B");
+    let mut changes = 0usize;
+    let mut cap_is_low = false;
+    let mut last_eval = Instant::now();
+    let mut extra = 0usize;
+    for _ in 0..AUTO_WINDOWS {
+        if changes > 0 && changes < 3 {
+            wait_switch_interval(last_eval).await;
+        }
+        steer_auto_cap(&handle, changes, &mut cap_is_low, &mut last_eval);
+        let start = take.pcm[0].len() / 2;
+        take.window(rig, probes, "automatic quality window", RATE)
+            .await;
+        for event in std::iter::from_fn(|| events.try_recv().ok()) {
+            if let AbrEvent::VariantApplied { from, to, reason } = event.event
+                && from != to
+                && reason != AbrReason::ManualOverride
+            {
+                changes += 1;
+                take.measure(
+                    &format!("auto {from:?}->{to:?} #{changes}"),
+                    start.saturating_sub(RATE),
+                    take.pcm[0].len() / 2,
+                );
+            }
+        }
+        if changes >= 2 && verify_auto_consumed(rig, take, auto_start, &mut extra) {
+            break;
+        }
+    }
+    if changes < 2 {
+        take.failures.push(format!(
+            "throttled Auto applied {changes} transitions; expected >= 2"
+        ));
+    }
+    handle.set_max_bandwidth_bps(None);
+    let selected = handle
+        .current_variant_index()
+        .expect("automatic selected variant");
+    handle
+        .set_mode(AbrMode::manual(selected))
+        .expect("retain the final automatic quality");
+    take.window(
+        rig,
+        probes,
+        "after final automatic change",
+        RATE * AUTO_FINAL_WINDOW_MULTIPLIER,
+    )
+    .await;
+    assert_consumed(rig, pair[0], selected).await;
+}
+
+async fn run_tempo_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], take: &mut Take) {
+    rig.set_tempo(CASE, 120.0 * TEMPO_RATIO, true).await;
+    take.window(rig, probes, "across +8 percent tempo", RATE)
+        .await;
+    take.window(rig, probes, "at +8 percent tempo", RATE * 3)
+        .await;
+    for (deck, handle) in rig.decks.iter().enumerate() {
+        let snapshot = handle.read_snapshot().await;
+        let speed = f64::from(snapshot[0].0.track.speed);
+        if (speed - TEMPO_RATIO).abs() >= TEMPO_TOLERANCE {
+            take.failures.push(format!(
+                "deck {deck}: +8 percent must reach both tracks: {speed}; suspected owner=kithara-link/kithara-play"
+            ));
+        }
+    }
+}
+
+fn measure_consumed_transitions(rig: &mut ProductHarness, take: &mut Take) {
+    let geometry = rig
+        .captured_source_geometry(CASE, take.pcm[0].len() / 2)
+        .expect("complete native consumption coordinates for the take");
+    let consumed = Take::consumed_variants(rig, &geometry[1]);
+    for (index, (at, variant)) in consumed.into_iter().enumerate().skip(1) {
+        let end = take.pcm[0].len() / 2;
+        if at < RATE || at + RATE > end {
+            take.failures.push(format!(
+                "consumed change #{index} to {variant} at {at}: incomplete event window"
+            ));
+            continue;
+        }
+        take.measure(
+            &format!("before consumed change #{index} to {variant}"),
+            at - RATE,
+            at,
+        );
+        take.measure(
+            &format!("across consumed change #{index} to {variant}"),
+            at - RATE,
+            at + RATE,
+        );
+        take.measure(
+            &format!("after consumed change #{index} to {variant}"),
+            at,
+            at + RATE,
+        );
+    }
+}
+
+async fn run_row(
+    ladder_kind: AlignmentLadder,
+    pair: [usize; 2],
+    backend: DecoderBackend,
+    scenario: Scenario,
+) -> Vec<String> {
+    let sources = ladder::sources(ladder_kind, matches!(scenario, Scenario::Auto)).await;
+    let (sender, receiver) = mpsc::channel();
+    let fx = vec![capture_slot(RATE * 4, sender)];
+    let mut rig = ProductHarness::new_with_variant_capture(CASE, &sources, backend, pair, fx).await;
+    rig.assert_decoder_backend(expected_backend(backend));
+    let mut probes: Vec<DeckProbe> = receiver.try_iter().collect();
+    open_capture(&rig).await;
+    rig.request_sync(CASE).await;
+    rig.settle(CASE, 2).await;
+    for probe in &mut probes {
+        let _ = probe.drain();
+    }
+    rig.play_all().await;
+    let mut take = Take::default();
+    take.window(&mut rig, &mut probes, "start together", RATE * 2)
+        .await;
+    assert_consumed(&rig, pair[0], pair[1]).await;
+    if matches!(ladder_kind, AlignmentLadder::RealEncoder) && matches!(scenario, Scenario::Start) {
+        let truth = ladder::truth_pcm();
+        take.measure_against_truth(
+            "start together vs truth PCM",
+            0,
+            take.pcm[0].len() / 2,
+            &truth,
+        );
+    }
+    match scenario {
+        Scenario::Start => {}
+        Scenario::Seek => run_seek_scenario(&mut rig, &mut probes, &mut take).await,
+        Scenario::Switch => {
+            run_switch_scenario(&mut rig, &mut probes, &mut take, ladder_kind, pair).await;
+        }
+        Scenario::Auto => run_auto_scenario(&mut rig, &mut probes, &mut take, pair).await,
+        Scenario::Tempo => run_tempo_scenario(&mut rig, &mut probes, &mut take).await,
+    }
+    measure_consumed_transitions(&mut rig, &mut take);
+    take.measure("whole capture", 0, take.pcm[0].len() / 2);
+    take.failures.append(&mut rig.failures);
+    rig.close().await;
+    take.failures
+}
+
+fn unordered_pairs(count: usize) -> Vec<[usize; 2]> {
+    let mut pairs = Vec::new();
+    for left in 0..count {
+        for right in (left + 1)..count {
+            pairs.push([left, right]);
+        }
+    }
+    pairs
+}
+
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
+#[case::packaged_0_1_symphonia(platform = not(android), AlignmentLadder::Packaged, [0, 1], DecoderBackend::Symphonia)]
+#[case::packaged_0_1_apple(platform = apple, AlignmentLadder::Packaged, [0, 1], DecoderBackend::Apple)]
+#[case::packaged_0_1_android(platform = android, AlignmentLadder::Packaged, [0, 1], DecoderBackend::Android)]
+#[case::packaged_0_2_symphonia(platform = not(android), AlignmentLadder::Packaged, [0, 2], DecoderBackend::Symphonia)]
+#[case::packaged_0_2_apple(platform = apple, AlignmentLadder::Packaged, [0, 2], DecoderBackend::Apple)]
+#[case::packaged_0_2_android(platform = android, AlignmentLadder::Packaged, [0, 2], DecoderBackend::Android)]
+#[case::packaged_1_2_symphonia(platform = not(android), AlignmentLadder::Packaged, [1, 2], DecoderBackend::Symphonia)]
+#[case::packaged_1_2_apple(platform = apple, AlignmentLadder::Packaged, [1, 2], DecoderBackend::Apple)]
+#[case::packaged_1_2_android(platform = android, AlignmentLadder::Packaged, [1, 2], DecoderBackend::Android)]
+#[case::real_0_1_symphonia(platform = not(android), AlignmentLadder::RealEncoder, [0, 1], DecoderBackend::Symphonia)]
+#[case::real_0_1_apple(platform = apple, AlignmentLadder::RealEncoder, [0, 1], DecoderBackend::Apple)]
+#[case::real_0_1_android(platform = android, AlignmentLadder::RealEncoder, [0, 1], DecoderBackend::Android)]
+#[case::real_0_2_symphonia(platform = not(android), AlignmentLadder::RealEncoder, [0, 2], DecoderBackend::Symphonia)]
+#[case::real_0_2_apple(platform = apple, AlignmentLadder::RealEncoder, [0, 2], DecoderBackend::Apple)]
+#[case::real_0_2_android(platform = android, AlignmentLadder::RealEncoder, [0, 2], DecoderBackend::Android)]
+#[case::real_0_3_symphonia(platform = not(android), AlignmentLadder::RealEncoder, [0, 3], DecoderBackend::Symphonia)]
+#[case::real_0_3_apple(platform = apple, AlignmentLadder::RealEncoder, [0, 3], DecoderBackend::Apple)]
+#[case::real_0_3_android(platform = android, AlignmentLadder::RealEncoder, [0, 3], DecoderBackend::Android)]
+#[case::real_1_2_symphonia(platform = not(android), AlignmentLadder::RealEncoder, [1, 2], DecoderBackend::Symphonia)]
+#[case::real_1_2_apple(platform = apple, AlignmentLadder::RealEncoder, [1, 2], DecoderBackend::Apple)]
+#[case::real_1_2_android(platform = android, AlignmentLadder::RealEncoder, [1, 2], DecoderBackend::Android)]
+#[case::real_1_3_symphonia(platform = not(android), AlignmentLadder::RealEncoder, [1, 3], DecoderBackend::Symphonia)]
+#[case::real_1_3_apple(platform = apple, AlignmentLadder::RealEncoder, [1, 3], DecoderBackend::Apple)]
+#[case::real_1_3_android(platform = android, AlignmentLadder::RealEncoder, [1, 3], DecoderBackend::Android)]
+#[case::real_2_3_symphonia(platform = not(android), AlignmentLadder::RealEncoder, [2, 3], DecoderBackend::Symphonia)]
+#[case::real_2_3_apple(platform = apple, AlignmentLadder::RealEncoder, [2, 3], DecoderBackend::Apple)]
+#[case::real_2_3_android(platform = android, AlignmentLadder::RealEncoder, [2, 3], DecoderBackend::Android)]
+async fn two_decks_hold_one_content_timeline(
+    #[case] ladder_kind: AlignmentLadder,
+    #[case] pair: [usize; 2],
+    #[case] backend: DecoderBackend,
+) {
+    let mut failures = Vec::new();
+    for scenario in [
+        Scenario::Start,
+        Scenario::Seek,
+        Scenario::Switch,
+        Scenario::Auto,
+        Scenario::Tempo,
+    ] {
+        let result = AssertUnwindSafe(run_row(ladder_kind, pair, backend, scenario))
+            .catch_unwind()
+            .await;
+        let row = format!(
+            "ladder={ladder_kind:?}, pair={pair:?}, backend={backend:?}, scenario={scenario:?}"
+        );
+        match result {
+            Ok(errors) => {
+                failures.extend(errors.into_iter().map(|error| format!("{row}: {error}")));
+            }
+            Err(panic) => {
+                let error = panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| {
+                        panic
+                            .downcast_ref::<&str>()
+                            .map(|error| (*error).to_owned())
+                    })
+                    .unwrap_or_else(|| "non-string panic".to_owned());
+                failures.push(format!(
+                    "{row}: {error}; inspect fixture/capture evidence before assigning a production owner"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "two-deck alignment rows failed:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[kithara::test(native)]
+fn stored_truth_pcm_matches_the_click_track_and_both_ladders_load() {
+    let truth = ladder::truth_pcm();
+    assert_eq!(truth.len(), TWO_DECK_ALIGNMENT_FRAMES * 2);
+    assert!(
+        truth.iter().any(|sample| *sample != 0.0),
+        "truth PCM is silent"
+    );
+    let frames = truth.len() / 2;
+    assert!(frames > CLICK_PERIOD_FRAMES + CLICK_BURST_FRAMES);
+    assert_eq!(truth[0], 0.0, "click burst starts on a sine zero crossing");
+    assert_ne!(
+        truth[CLICK_PEAK_FRAME * 2],
+        0.0,
+        "click burst carries energy after the zero crossing"
+    );
+    assert_eq!(truth[CLICK_BURST_FRAMES * 2], 0.0, "click burst ends");
+    assert_eq!(
+        truth[CLICK_PERIOD_FRAMES * 2],
+        0.0,
+        "next click burst starts on the authored period"
+    );
+    assert_ne!(
+        truth[(CLICK_PERIOD_FRAMES + CLICK_PEAK_FRAME) * 2],
+        0.0,
+        "next click burst carries energy on the authored period"
+    );
+    for frame in [CLICK_PEAK_FRAME, CLICK_PERIOD_FRAMES + CLICK_PEAK_FRAME] {
+        assert_eq!(
+            truth[frame * 2],
+            truth[frame * 2 + 1],
+            "click track is dual-mono"
+        );
+    }
+    for ladder_kind in [AlignmentLadder::Packaged, AlignmentLadder::RealEncoder] {
+        for input in two_deck_alignment_inputs(ladder_kind) {
+            let package = load_variant(&input).expect("registered alignment click-track package");
+            assert!(!package.init_segment.is_empty(), "init segment");
+            assert!(!package.media_segments.is_empty(), "media segments");
+            assert_eq!(
+                package.media_segments.len(),
+                package.segment_durations_secs.len()
+            );
+            assert!(
+                package
+                    .media_segments
+                    .iter()
+                    .all(|segment| !segment.is_empty()),
+                "every media segment carries bytes"
+            );
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn alignment_matrix_covers_every_unordered_pair_of_both_ladders() {
+    let packaged = unordered_pairs(two_deck_alignment_inputs(AlignmentLadder::Packaged).len());
+    let real = unordered_pairs(two_deck_alignment_inputs(AlignmentLadder::RealEncoder).len());
+    assert_eq!(packaged, vec![[0, 1], [0, 2], [1, 2]]);
+    assert_eq!(real, vec![[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]]);
+}
