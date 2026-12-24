@@ -1,10 +1,3 @@
-//! What a machine must prove before its runners can read seeded action archives.
-//!
-//! Jobs run these archives, so access policy protects them. Root owns the tree,
-//! only root can write it, and no mutable job mount reaches it. Provisioning
-//! checks this before any side effect. A later `chown` cannot fix a writable
-//! seed or undo a directory handoff.
-
 #[cfg(unix)]
 pub(super) use unix::require_trusted_seed;
 
@@ -33,12 +26,11 @@ mod unix {
     };
     use crate::consts;
 
-    /// Refuse a machine whose seeded archives a job could change, or whose job
-    /// mounts reach into them.
+    /// Check archive ownership, access, and mount separation before provisioning.
     ///
-    /// Call this before the first side effect of provisioning. That means
-    /// before bootstrap creates or hands over directories, before registration
-    /// changes, before service install, and before Compose writes or reloads.
+    /// Jobs run these archives. Only root can write the tree.
+    /// Call before directory creation, registration changes, service installation,
+    /// and Compose updates. A later ownership change cannot repair an unsafe handoff.
     pub(in super::super) fn require_trusted_seed(host: &LinuxHost) -> Result<()> {
         if !reads_seeded_archives(host) {
             // A machine that runs no official runner reads no archive: asking
