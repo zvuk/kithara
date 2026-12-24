@@ -558,7 +558,7 @@ mod tests {
         #[cfg(unix)]
         {
             std::fs::create_dir_all(&kache).expect("the kache mount");
-            let staged = staged_host_file(&kache, "staged\n").expect("the host file stages");
+            let staged = super::staged_host_file(&kache, "staged\n").expect("the host file stages");
             assert_eq!(
                 mode(staged.path()),
                 consts::WORLD_READABLE,

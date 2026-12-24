@@ -904,7 +904,7 @@ mod tests {
         let mounts = format!(r#"[{{"Source":"{}"}}]"#, live.display());
         let others = stores
             .iter()
-            .filter(|store| store != live)
+            .filter(|store| *store != live)
             .map(PathBuf::from)
             .collect::<BTreeSet<PathBuf>>();
         let collected = |steps: &[Step]| -> BTreeSet<PathBuf> {
