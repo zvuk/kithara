@@ -478,8 +478,8 @@ pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
 ///
 /// Reads `__wall_dur` and `__test_lifecycle` from the enclosing scope. It counts real
 /// seconds, following the wall budget rather than a virtual scenario deadline.
-/// Capture starts before abort and does not wait. Abort stays at the original
-/// deadline if stderr or capture blocks.
+/// Capture starts 250 ms before abort, so a dump that fits the lead still publishes.
+/// Abort waits up to 250 ms for it. If stderr or capture blocks, abort runs after that bound.
 pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
     quote! {
         #[cfg(not(miri))]
@@ -487,7 +487,7 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
             // Allow shutdown and hang dumps after the wall budget, before abort.
             const HARD_TIMEOUT_SHUTDOWN_GRACE_SECS: u64 = 3;
             const HARD_TIMEOUT_CAPTURE_LEAD: ::std::time::Duration =
-                ::std::time::Duration::from_millis(100);
+                ::std::time::Duration::from_millis(250);
             let __phase_observer = __test_lifecycle.observer();
             let __fn = #fn_name;
             ::kithara_test_utils::memory::spawn_excluded("kithara-hard-timeout", move || {

@@ -106,8 +106,8 @@ impl BroadcastObservation {
 
     fn report(&self) -> String {
         let messages = Array::new();
-        for message in self.messages.borrow().iter() {
-            messages.push(message);
+        for message in self.messages.borrow().clone() {
+            messages.push(&message);
         }
         js_sys::JSON::stringify(&messages)
             .expect("diagnostic messages serialize")
@@ -135,8 +135,18 @@ fn boolean(value: &JsValue, key: &str) -> bool {
     get(value, key).as_bool().expect("analysis boolean field")
 }
 
+/// Events detached from the sink.
+///
+/// This build traps on panic, so a trap leaks every live borrow and every `Rc`
+/// on the page. A leaked `Ref` keeps its sink borrowed for the rest of the
+/// session, and the next observer push on that sink then panics. Detaching the
+/// values first keeps no borrow alive where a trap can occur.
+fn detach(events: &Events) -> Vec<JsValue> {
+    events.borrow().clone()
+}
+
 fn has_track_event(events: &Events, kind: &str, item_id: f64) -> bool {
-    events.borrow().iter().any(|event| {
+    detach(events).iter().any(|event| {
         get(event, "kind").as_string().as_deref() == Some(kind)
             && number(event, "item_id") == item_id
     })
@@ -145,7 +155,7 @@ fn has_track_event(events: &Events, kind: &str, item_id: f64) -> bool {
 /// What an unfinished pass published. A deadline shows whether analysis
 /// stalled at start or only ran out of budget.
 fn progress_report(events: &Events, diagnostics: &[BroadcastObservation; 2]) -> String {
-    let received = events.borrow();
+    let received = detach(events);
     let publications = match received.last() {
         Some(last) => format!(
             "{} publication(s), last revision {} over {} source frame(s), settled={}, beatFinal={}",
@@ -165,8 +175,7 @@ fn progress_report(events: &Events, diagnostics: &[BroadcastObservation; 2]) -> 
 }
 
 fn revisions(events: &Events) -> Vec<f64> {
-    events
-        .borrow()
+    detach(events)
         .iter()
         .map(|event| number(event, "revision"))
         .collect()
@@ -220,8 +229,7 @@ async fn analysis_observers_ignore_other_players_tracks() {
     assert!(
         observed
             .until(|| {
-                events
-                    .borrow()
+                detach(&events)
                     .last()
                     .is_some_and(|event| boolean(event, "settled") && boolean(event, "beatFinal"))
             })
@@ -259,8 +267,7 @@ async fn a_queued_track_publishes_analysis_until_the_pass_settles() {
 
     let settled = observed
         .until(|| {
-            events
-                .borrow()
+            detach(&events)
                 .last()
                 .is_some_and(|e| boolean(e, "settled") && boolean(e, "beatFinal"))
         })
@@ -272,7 +279,7 @@ async fn a_queued_track_publishes_analysis_until_the_pass_settles() {
         progress_report(&events, &observed.diagnostics)
     );
 
-    let received = events.borrow();
+    let received = detach(&events);
     let last = received.last().expect("at least one publication");
 
     assert_eq!(number(last, "trackId"), track_id);
@@ -346,7 +353,7 @@ fn clicks_item() -> Arc<AudioPlayerItem> {
 }
 
 fn assert_decoded_clicks(events: &Events, track_id: f64) {
-    let received = events.borrow();
+    let received = detach(events);
     assert!(
         received
             .iter()
@@ -424,14 +431,14 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
     assert!(
         observed
             .until(|| {
-                let refused_second_remove = player_events.borrow().iter().any(|event| {
+                let refused_second_remove = detach(&player_events).iter().any(|event| {
                     get(event, "kind").as_string().as_deref() == Some("Error")
                         && get(event, "error").as_string().as_deref() == Some(expected.as_str())
                 });
                 has_track_event(&player_events, "TrackAdded", replacement_raw)
                     && has_track_event(&player_events, "TrackRemoved", old_raw)
                     && refused_second_remove
-                    && events.borrow().last().is_some_and(|event| {
+                    && detach(&events).last().is_some_and(|event| {
                         number(event, "trackId") == replacement_raw
                             && boolean(event, "settled")
                             && boolean(event, "beatFinal")
@@ -440,7 +447,7 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
             .await,
         "partial replacement did not retain and analyze its accepted target; {}; player events={:?}",
         progress_report(&events, &observed.diagnostics),
-        &*player_events.borrow()
+        &detach(&player_events)
     );
     assert_eq!(player.item_count(), 1);
     assert_eq!(player.items()[0].queue_id(), replacement_id);
@@ -449,8 +456,7 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
         replacement_ref.upgrade().is_some(),
         "confirmed replacement custody"
     );
-    let errors: Vec<_> = player_events
-        .borrow()
+    let errors: Vec<_> = detach(&player_events)
         .iter()
         .filter(|event| get(event, "kind").as_string().as_deref() == Some("Error"))
         .map(|event| get(event, "error").as_string().expect("owner error text"))
@@ -486,8 +492,7 @@ async fn analyzing_again_starts_a_new_revision_sequence_and_silences_the_old_pas
 
     let settled = observed
         .until(|| {
-            events
-                .borrow()
+            detach(&events)
                 .last()
                 .is_some_and(|e| boolean(e, "settled"))
         })
@@ -503,7 +508,7 @@ async fn analyzing_again_starts_a_new_revision_sequence_and_silences_the_old_pas
     drop(startup);
 
     let (before, first_source_frames) = {
-        let received = events.borrow();
+        let received = detach(&events);
         let settled = received.last().expect("settled first pass");
         (received.len(), number(settled, "sourceFrames"))
     };
@@ -512,19 +517,19 @@ async fn analyzing_again_starts_a_new_revision_sequence_and_silences_the_old_pas
         .expect("second analyze accepted");
     let restarted = observed
         .until(|| {
-            let received = events.borrow();
+            let received = detach(&events);
             received.len() > before && received.last().is_some_and(|e| boolean(e, "settled"))
         })
         .await;
     assert!(
         restarted,
         "the restarted pass never settled after publishing {} time(s); {}",
-        events.borrow().len() - before,
+        detach(&events).len() - before,
         progress_report(&events, &observed.diagnostics)
     );
     assert_decoded_clicks(&events, track_id);
     let restarted_source_frames = number(
-        events.borrow().last().expect("settled restarted pass"),
+        detach(&events).last().expect("settled restarted pass"),
         "sourceFrames",
     );
     assert_eq!(restarted_source_frames, first_source_frames);
