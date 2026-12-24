@@ -89,6 +89,17 @@ impl Repeat {
             Self::RestOfDraft { pipeline: None, .. } | Self::Failed { pipeline: None, .. }
         )
     }
+
+    /// Draft plus Ready on the same head and base is combined full proof.
+    pub(super) fn known_rest(&self) -> bool {
+        matches!(
+            self,
+            Self::RestOfDraft {
+                pipeline: Some(_),
+                ..
+            }
+        )
+    }
 }
 
 /// The verification of a head that changed last.
@@ -268,7 +279,6 @@ impl Ledger {
                 if entry.state == VerificationState::Verified
                     && entry.scope == Scope::Full
                     && entry.tree.as_deref() == Some(tree)
-                    && entry.repeats.is_none()
                     && whole_proof(data, key)?
                 {
                     return Ok(Some(key.clone()));
@@ -341,8 +351,12 @@ impl Ledger {
             if entry.pipeline_id.is_some() {
                 bail!("verification {key} attempt {attempt} already runs a pipeline");
             }
+            if !whole_proof(data, from)? {
+                bail!("verification {from} has no whole-tree proof");
+            }
             entry.state = VerificationState::Verified;
             entry.carried_from = Some(from.to_owned());
+            entry.repeats = None;
             entry.announced = true;
             entry.detail = Some(detail);
             Ok(true)
@@ -355,7 +369,7 @@ impl Ledger {
         self.with_locked_data(|data| answering_pipeline(data, head_sha, base_sha))
     }
 
-    /// Whether this key stands on whole-plan verified execution.
+    /// Whether this key stands on combined full proof for reuse or carry.
     pub(super) fn whole_proof(&self, head_sha: &str, base_sha: &str) -> Result<bool> {
         self.with_locked_data(|data| whole_proof(data, &ledger_key(head_sha, base_sha)))
     }
@@ -391,7 +405,6 @@ impl Ledger {
                 .context("no prior green verification")?;
             if prior.state != VerificationState::Verified
                 || prior.scope != Scope::Full
-                || prior.repeats.is_some()
                 || !whole_proof(data, &from)?
                 || answering_pipeline(data, head_sha, from_base)?.is_none()
                 || disjoint_check.classification() != "LOW_RISK_DISJOINT"
@@ -777,15 +790,15 @@ fn answering_entry<'a>(data: &'a LedgerData, start: &str) -> Result<Option<&'a L
     bail!("verification {key} carries its verdict in a cycle")
 }
 
-/// Whole-plan verified proof. Partial repeats and carried rows that point at
-/// them do not qualify.
+/// Combined full proof for tree reuse and base carry.
+/// Failed partials and Rest rows without a source pipeline do not qualify.
 fn whole_proof(data: &LedgerData, key: &str) -> Result<bool> {
     let Some(entry) = answering_entry(data, key)? else {
         return Ok(false);
     };
     Ok(entry.state == VerificationState::Verified
         && entry.scope == Scope::Full
-        && entry.repeats.is_none())
+        && entry.repeats.as_ref().is_none_or(Repeat::known_rest))
 }
 
 fn fresh(scope: Scope) -> Result<LedgerEntry> {
@@ -1128,6 +1141,36 @@ mod tests {
             .unwrap();
 
         assert_eq!(ledger.verified_tree("tree").unwrap(), None);
+    }
+
+    #[test]
+    fn known_rest_of_draft_is_combined_full_proof() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            r#"{"verifications":{"head:base":{"state":"verified","attempt":2,"pipeline_id":42,"announced":true,"detail":null,"scope":"full","updated_at":1,"tree":"tree","repeats":{"rest_of_draft":{"tests":null,"pipeline":41}}}}}"#,
+        )
+        .unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+
+        assert!(ledger.whole_proof("head", "base").unwrap());
+        assert_eq!(
+            ledger.verified_tree("tree").unwrap().as_deref(),
+            Some("head:base")
+        );
+        ledger
+            .carry_forward(
+                "head",
+                "base",
+                "new",
+                "disjoint".into(),
+                &DisjointCheck {
+                    domains_disjoint: true,
+                    merge_tree: Some("tree".into()),
+                },
+            )
+            .unwrap();
+        assert!(ledger.whole_proof("head", "new").unwrap());
     }
 
     #[test]
