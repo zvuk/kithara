@@ -1035,6 +1035,11 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs::OpenOptions, sync::mpsc, thread, time::Duration};
+
+    use fs4::TryLockError;
+    use kithara_devtools::lock::FileLock;
+
     use super::*;
 
     #[test]
@@ -1059,6 +1064,51 @@ mod tests {
         assert_eq!(before, key());
         fs::write(&pins, "llvm_version = '24'\n[cargo_tools]\nkache = '3'\n").unwrap();
         assert_ne!(before, key());
+    }
+
+    #[test]
+    fn native_abi_identity_changes_the_target_key() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join(".config")).unwrap();
+        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
+        let pins = root.path().join(".config/ci-pins.toml");
+        let key = |text: &str| {
+            fs::write(&pins, text).unwrap();
+            fingerprint("apple-test", "cargo", "host", root.path(), root.path()).unwrap()
+        };
+        let original = key(
+            "brew_formulae = ['ffmpeg@first', 'mac']\nmonkeys_audio_version = 'first'\n[cargo_tools]\nwasm-bindgen-cli = 'first'\n",
+        );
+        assert_eq!(
+            original,
+            key(
+                "brew_formulae = ['ffmpeg@first', 'mac', 'gh']\nmonkeys_audio_version = 'first'\nactionlint = 'later'\n[cargo_tools]\nwasm-bindgen-cli = 'first'\nkache = 'later'\n"
+            )
+        );
+        assert_ne!(
+            original,
+            key(
+                "brew_formulae = ['ffmpeg@second', 'mac']\nmonkeys_audio_version = 'first'\n[cargo_tools]\nwasm-bindgen-cli = 'first'\n"
+            )
+        );
+        assert_ne!(
+            original,
+            key(
+                "brew_formulae = ['ffmpeg@first', 'mac@next']\nmonkeys_audio_version = 'first'\n[cargo_tools]\nwasm-bindgen-cli = 'first'\n"
+            )
+        );
+        assert_ne!(
+            original,
+            key(
+                "brew_formulae = ['ffmpeg@first', 'mac']\nmonkeys_audio_version = 'second'\n[cargo_tools]\nwasm-bindgen-cli = 'first'\n"
+            )
+        );
+        assert_ne!(
+            original,
+            key(
+                "brew_formulae = ['ffmpeg@first', 'mac']\nmonkeys_audio_version = 'first'\n[cargo_tools]\nwasm-bindgen-cli = 'second'\n"
+            )
+        );
     }
 
     #[test]
@@ -1183,6 +1233,61 @@ mod tests {
     }
 
     #[test]
+    fn cargo_source_lock_excludes_another_mutation() {
+        let home = tempfile::tempdir().unwrap();
+        let held = lock_sources(home.path(), None).unwrap();
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(home.path().join(Sources::LOCK))
+            .unwrap();
+        assert!(matches!(
+            FileLock::try_exclusive(file),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(held);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(home.path().join(Sources::LOCK))
+            .unwrap();
+        assert!(FileLock::try_exclusive(file).is_ok());
+    }
+
+    #[test]
+    fn restore_sources_waits_for_the_cargo_source_lock() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("Cargo.lock"), "version = 4\n").unwrap();
+        let home = root.path().join("cargo");
+        fs::create_dir_all(&home).unwrap();
+        let fingerprint = sources_fingerprint(root.path()).unwrap();
+        write_marker(&home, Sources::MARKER, &fingerprint).unwrap();
+        let held = lock_sources(&home, None).unwrap();
+        let root_path = root.path().to_path_buf();
+        let home_path = home.clone();
+        let (send, receive) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            send.send(restore_sources(
+                &root_path,
+                &home_path,
+                &root_path.join("build"),
+                Path::new("no-client"),
+            ))
+            .unwrap();
+        });
+        assert!(
+            receive.recv_timeout(Duration::from_millis(300)).is_err(),
+            "restore must wait for the Cargo source lock"
+        );
+        drop(held);
+        assert_eq!(
+            receive.recv_timeout(consts::GRACE).unwrap().unwrap(),
+            Restored::AlreadyPresent
+        );
+        waiter.join().unwrap();
+    }
+
+    #[test]
     fn a_snapshot_object_names_the_checksum_its_bytes_must_have() {
         assert_eq!(
             checksum_of("source-snapshots/key/abc.tar").expect("a checksum"),
@@ -1214,6 +1319,57 @@ mod tests {
             snapshot_to_publish("miss".to_owned(), false),
             Some("miss".to_owned())
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fingerprint_changes_when_xcode_identity_changes() {
+        if let Some(root) = env::var_os("KITHARA_XCODE_FINGERPRINT_TEST_ROOT") {
+            let root = Path::new(&root);
+            let key =
+                fingerprint("apple-lint", "cargo", "host", root, &root.join("cargo")).unwrap();
+            fs::write(
+                env::var_os("KITHARA_XCODE_FINGERPRINT_TEST_OUTPUT").unwrap(),
+                key,
+            )
+            .unwrap();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".config")).unwrap();
+        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
+        fs::write(
+            root.path().join(".config/ci-pins.toml"),
+            "llvm_version = 'first'",
+        )
+        .unwrap();
+        let bin = root.path().join("bin");
+        crate::testing::install_double(&bin, "xcodebuild");
+        let path = env::join_paths(
+            std::iter::once(bin).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let keys: Vec<String> = ["Xcode identity A", "Xcode identity B"]
+            .iter()
+            .enumerate()
+            .map(|(index, version)| {
+                let output = root.path().join(format!("key-{index}"));
+                let status = Command::new(env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "ci::cache::snapshot::tests::fingerprint_changes_when_xcode_identity_changes",
+                    ])
+                    .env("KITHARA_XCODE_FINGERPRINT_TEST_ROOT", root.path())
+                    .env("KITHARA_XCODE_FINGERPRINT_TEST_OUTPUT", &output)
+                    .env("KITHARA_TEST_STDOUT", version)
+                    .env("PATH", &path)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                fs::read_to_string(output).unwrap()
+            })
+            .collect();
+        assert_ne!(keys[0], keys[1]);
     }
 
     #[test]

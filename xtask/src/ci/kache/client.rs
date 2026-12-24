@@ -332,6 +332,15 @@ fn reclaim_store(
             .min(Duration::from_secs(5)),
         65_536,
     );
+    finish_collection(&mut daemon, store, result, stopped)
+}
+
+fn finish_collection(
+    daemon: &mut MaintenanceDaemon,
+    store: &Path,
+    result: Result<String>,
+    stopped: Result<String>,
+) -> Result<Accounting> {
     if let Err(error) = stopped {
         warn!(%error, "maintenance stop request failed; terminating its owned foreground group");
     }
@@ -575,12 +584,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn assert_alive(pid: i32) {
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
-            .unwrap_or_else(|error| panic!("foreign child {pid} is gone: {error}"));
-    }
-
-    #[cfg(unix)]
     fn stop_child(child: &mut Child) {
         let _ = child.kill();
         let _ = child.wait();
@@ -591,7 +594,6 @@ mod tests {
     #[test]
     fn finish_reaps_only_the_owned_maintenance_child() {
         let mut foreign = spawn_sleeper();
-        let foreign_pid = child_pid(&foreign);
         let owned = spawn_sleeper();
         let owned_pid = child_pid(&owned);
         let mut daemon = MaintenanceDaemon { child: Some(owned) };
@@ -599,7 +601,7 @@ mod tests {
         daemon.finish().unwrap();
 
         assert_reaped(owned_pid);
-        assert_alive(foreign_pid);
+        assert!(foreign.try_wait().unwrap().is_none());
         stop_child(&mut foreign);
     }
 
@@ -611,5 +613,34 @@ mod tests {
         let owned_pid = child_pid(&owned);
         drop(MaintenanceDaemon { child: Some(owned) });
         assert_reaped(owned_pid);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collection_completion_reaps_its_child_and_checks_the_gc_result() {
+        for stop_failed in [false, true] {
+            for (report, accepted) in [
+                (Ok(r#"{"success":true,"skipped":false}"#.to_owned()), true),
+                (Ok(r#"{"success":true,"skipped":true}"#.to_owned()), false),
+                (Ok(r#"{"success":false,"skipped":false}"#.to_owned()), false),
+                (Ok("invalid JSON".to_owned()), false),
+                (
+                    Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "GC timeout").into()),
+                    false,
+                ),
+            ] {
+                let owned = spawn_sleeper();
+                let pid = child_pid(&owned);
+                let mut daemon = MaintenanceDaemon { child: Some(owned) };
+                let stopped = if stop_failed {
+                    Err(anyhow::anyhow!("stop failed"))
+                } else {
+                    Ok(String::new())
+                };
+                let result = finish_collection(&mut daemon, Path::new("store"), report, stopped);
+                assert_eq!(result.is_ok(), accepted, "stop failed: {stop_failed}");
+                assert_reaped(pid);
+            }
+        }
     }
 }

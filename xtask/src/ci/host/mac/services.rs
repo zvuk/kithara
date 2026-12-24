@@ -1028,6 +1028,52 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn install_rolls_back_artifacts_when_configuration_staging_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = directory.path().join("host");
+        let process =
+            Process::recording(directory.path(), crate::ci::process::Recording::default());
+        let services = ServiceInstaller::new(&config, &process);
+        let files: [(PathBuf, &[u8]); 6] = [
+            (services.installed_binary(), b"previous-installed-binary"),
+            (
+                services
+                    .agent_root()
+                    .join("com.zvuk.kithara-ci.cleanup.plist"),
+                b"previous-cleanup-plist",
+            ),
+            (
+                services
+                    .agent_root()
+                    .join("com.zvuk.kithara-ci.health.plist"),
+                b"previous-health-plist",
+            ),
+            (
+                services
+                    .service_root()
+                    .join("bridge/com.zvuk.kithara-ci.bridge.plist.pending"),
+                b"previous-bridge-plist",
+            ),
+            (services.installed_config(), b"previous-installed-config"),
+            (services.installed_pins(), b"previous-installed-pins"),
+        ];
+        for (path, contents) in &files {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        fs::write(config.host.host_root.join("toolchains"), b"block staging").unwrap();
+        let error = services.install_artifacts_with_rollback().unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("toolchains/shared-bin"), "{message}");
+        for (path, contents) in &files {
+            assert_eq!(fs::read(path).unwrap(), *contents, "{}", path.display());
+            assert!(!backup_path_for(path).unwrap().exists());
+        }
+    }
+
     #[test]
     fn commit_staged_files_rolls_back_all_targets_and_surfaces_rollback_errors() {
         use crate::ci::config::stage_toml;

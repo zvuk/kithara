@@ -448,7 +448,7 @@ pub(super) fn write_secret(path: &Path, contents: &str) -> Result<()> {
 mod tests {
     use std::path::Path;
 
-    use super::runtime_environment;
+    use super::{Registration, ServiceState, is_prunable, is_same_run, runtime_environment};
     use crate::ci::{environment::CacheTrust, host::linux::profile::tests::host_fixture};
 
     fn host_store(directory: &Path) -> std::path::PathBuf {
@@ -485,5 +485,53 @@ mod tests {
         );
         assert!(review.contains("KITHARA_CACHE_TRUST=review\n"), "{review}");
         assert!(!review.contains("KITHARA_CACHE_TRUST=trusted"), "{review}");
+    }
+
+    fn registration(name: &str, status: &str, busy: bool) -> Registration {
+        Registration {
+            id: 1,
+            name: name.to_owned(),
+            status: status.to_owned(),
+            busy,
+        }
+    }
+
+    #[test]
+    fn pruning_rejects_busy_online_and_prefix_colliding_registrations() {
+        assert!(is_prunable(
+            &registration("worker-04-1", "offline", false),
+            "worker-04"
+        ));
+        assert!(!is_prunable(
+            &registration("worker-04-1", "offline", true),
+            "worker-04"
+        ));
+        assert!(!is_prunable(
+            &registration("worker-04-1", "online", false),
+            "worker-04"
+        ));
+        assert!(!is_prunable(
+            &registration("worker-14-2", "offline", false),
+            "worker-1"
+        ));
+        assert!(!is_prunable(
+            &registration("worker-01-extra-7", "offline", false),
+            "worker-01"
+        ));
+    }
+
+    #[test]
+    fn is_same_run_rejects_changed_empty_and_inactive_invocations() {
+        let state = |active: &str, invocation: &str| ServiceState {
+            active: active.to_owned(),
+            invocation: invocation.to_owned(),
+            result: "success".to_owned(),
+        };
+
+        assert!(is_same_run("4f2a", &state("active", "4f2a")));
+        assert!(!is_same_run("4f2a", &state("active", "9c1e")));
+        assert!(!is_same_run("4f2a", &state("active", "")));
+        assert!(!is_same_run("4f2a", &state("inactive", "")));
+        assert!(!is_same_run("4f2a", &state("deactivating", "4f2a")));
     }
 }

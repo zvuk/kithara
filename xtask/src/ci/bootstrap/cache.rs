@@ -582,7 +582,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let pid_file = directory.path().join("owned.pid");
         let mut foreign = spawn_sleeper();
-        let foreign_pid = i32::try_from(foreign.id()).unwrap();
         let mut command = Command::new("sh");
         command
             .env("TEST_PID", &pid_file)
@@ -596,7 +595,7 @@ mod tests {
 
         assert!(error.to_string().contains("exceeds its bound"), "{error}");
         assert_reaped(child_pid_from_file(&pid_file));
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(foreign_pid), None).unwrap();
+        assert!(foreign.try_wait().unwrap().is_none());
         let _ = foreign.kill();
         let _ = foreign.wait();
     }

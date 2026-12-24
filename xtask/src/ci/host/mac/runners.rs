@@ -1010,4 +1010,51 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(read_secret(&path).unwrap(), "value");
     }
+
+    #[test]
+    fn launchctl_reports_absent_only_for_the_named_gui_service() {
+        let service = "gui/501/example.agent";
+        let absent =
+            b"Bad request.\nCould not find service \"example.agent\" in domain for user gui: 501\n";
+        assert!(launchctl_reports_absent(service, Some(113), b"", absent));
+
+        assert!(!launchctl_reports_absent(service, Some(42), b"", absent));
+        assert!(!launchctl_reports_absent(service, None, b"", absent));
+
+        let foreign_service =
+            b"Bad request.\nCould not find service \"other.agent\" in domain for user gui: 501\n";
+        assert!(!launchctl_reports_absent(
+            service,
+            Some(113),
+            b"",
+            foreign_service
+        ));
+        assert!(!launchctl_reports_absent(
+            "system/501/example.agent",
+            Some(113),
+            b"",
+            absent
+        ));
+        let foreign_domain =
+            b"Bad request.\nCould not find service \"example.agent\" in domain for user gui: 502\n";
+        assert!(!launchctl_reports_absent(
+            service,
+            Some(113),
+            b"",
+            foreign_domain
+        ));
+
+        assert!(!launchctl_reports_absent(
+            service,
+            Some(113),
+            b"loaded\n",
+            absent
+        ));
+        assert!(!launchctl_reports_absent(
+            service,
+            Some(113),
+            b"",
+            b"launchctl probe failed\n"
+        ));
+    }
 }

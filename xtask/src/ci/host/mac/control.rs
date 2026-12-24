@@ -95,6 +95,28 @@ struct Runner {
     paused: bool,
 }
 
+impl Runner {
+    /// Accept only the tag of this registration, its project runner, and its pause policy.
+    fn require_properties(&self, registration: Registration, project_id: u64) -> Result<()> {
+        let label = registration.label();
+        ensure!(
+            self.tag_list == [registration.tag()] && !self.run_untagged,
+            "the {label} runner must accept only its {} tag and refuse untagged jobs",
+            registration.tag()
+        );
+        ensure!(
+            self.runner_type == "project_type"
+                && matches!(self.projects.as_slice(), [assigned] if assigned.id == project_id),
+            "the {label} runner must belong only to project {project_id}"
+        );
+        ensure!(
+            !registration.starts_paused() || self.paused,
+            "the measurement runner must be paused outside an admission window"
+        );
+        Ok(())
+    }
+}
+
 /// Leaves a token GitLab accepts in `root`, issuing a registration only when
 /// there is no token file.
 ///
@@ -152,21 +174,7 @@ pub(super) fn enrol(root: &Path, gitlab: &Gitlab<'_>, registration: Registration
             .context("reading runner properties")?,
         "reading runner properties",
     )?;
-    ensure!(
-        runner.tag_list == [registration.tag()] && !runner.run_untagged,
-        "the {label} runner must accept only its {} tag and refuse untagged jobs",
-        registration.tag()
-    );
-    ensure!(
-        runner.runner_type == "project_type"
-            && matches!(runner.projects.as_slice(), [assigned] if assigned.id == project_id),
-        "the {label} runner must belong only to project {project_id}"
-    );
-    ensure!(
-        !registration.starts_paused() || runner.paused,
-        "the measurement runner must be paused outside an admission window"
-    );
-    Ok(())
+    runner.require_properties(registration, project_id)
 }
 
 fn issue(client: &Client, gitlab: &Gitlab<'_>, registration: Registration) -> Result<Issued> {
@@ -227,4 +235,95 @@ fn json<T: DeserializeOwned>(response: Response, action: &str) -> Result<T> {
     response
         .json()
         .with_context(|| format!("{action}: unreadable response"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn qualified(registration: Registration, project_id: u64) -> Runner {
+        Runner {
+            tag_list: vec![registration.tag().to_owned()],
+            run_untagged: false,
+            runner_type: "project_type".to_owned(),
+            projects: vec![AssignedProject { id: project_id }],
+            paused: registration.starts_paused(),
+        }
+    }
+
+    fn reject(runner: &Runner, registration: Registration, project_id: u64) {
+        let error = runner
+            .require_properties(registration, project_id)
+            .expect_err("unqualified registration");
+        assert!(
+            format!("{error:#}").contains(registration.label()),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn registration_rejects_extra_tags_and_untagged_jobs() {
+        let project_id = 42;
+        for registration in [
+            Registration::Control,
+            Registration::Device,
+            Registration::Measurement,
+        ] {
+            qualified(registration, project_id)
+                .require_properties(registration, project_id)
+                .expect("a matching registration is accepted");
+
+            let mut extra = qualified(registration, project_id);
+            extra.tag_list.push("other".to_owned());
+            reject(&extra, registration, project_id);
+
+            let mut wrong = qualified(registration, project_id);
+            wrong.tag_list = vec!["other".to_owned()];
+            reject(&wrong, registration, project_id);
+
+            let mut untagged = qualified(registration, project_id);
+            untagged.run_untagged = true;
+            reject(&untagged, registration, project_id);
+        }
+    }
+
+    #[test]
+    fn registration_rejects_foreign_projects_and_instance_runners() {
+        let project_id = 42;
+        for registration in [
+            Registration::Control,
+            Registration::Device,
+            Registration::Measurement,
+        ] {
+            let mut foreign = qualified(registration, project_id);
+            foreign.projects = vec![AssignedProject { id: 77 }];
+            reject(&foreign, registration, project_id);
+
+            let mut multiple = qualified(registration, project_id);
+            multiple.projects.push(AssignedProject { id: 77 });
+            reject(&multiple, registration, project_id);
+
+            let mut instance = qualified(registration, project_id);
+            instance.runner_type = "instance_type".to_owned();
+            reject(&instance, registration, project_id);
+        }
+    }
+
+    #[test]
+    fn an_unpaused_measurement_registration_is_rejected() {
+        let project_id = 42;
+        let mut runner = qualified(Registration::Measurement, project_id);
+        runner.paused = false;
+        let error = runner
+            .require_properties(Registration::Measurement, project_id)
+            .expect_err("an unpaused measurement runner");
+        assert!(
+            format!("{error:#}").contains("must be paused outside an admission window"),
+            "{error:#}"
+        );
+
+        qualified(Registration::Control, project_id)
+            .require_properties(Registration::Control, project_id)
+            .expect("a control runner can stay unpaused");
+    }
 }
