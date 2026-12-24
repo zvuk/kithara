@@ -182,7 +182,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         }
 
     /**
-     * Queue snapshot for internal readers that may run after [close]. A close
+     * Queue snapshot for internal readers that can run after [close]. A close
      * races the native observer callbacks, and a throw from a callback becomes a
      * native unexpected-error status, so those readers observe an empty queue.
      */
