@@ -81,6 +81,11 @@ impl TestRequest {
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
+                "--" => {
+                    request.passthrough.push(arg.clone());
+                    request.passthrough.extend(iter.cloned());
+                    break;
+                }
                 "--flash=off" | "--flash=false" | "--no-flash" => request.flash = Some(false),
                 "--flash=on" | "--flash=true" => request.flash = Some(true),
                 "--flash" => {
@@ -217,11 +222,15 @@ impl TestRequest {
 
     pub(super) fn execution_args(&self) -> Vec<String> {
         let mut args = self.passthrough.clone();
-        let explicit = args
+        let boundary = args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(args.len());
+        let explicit = args[..boundary]
             .iter()
             .any(|arg| arg == "--no-tests" || arg.starts_with("--no-tests="));
         if self.filter_origin == Some(FilterOrigin::Automatic) && !explicit {
-            args.push("--no-tests=pass".to_owned());
+            args.insert(boundary, "--no-tests=pass".to_owned());
         }
         args
     }
@@ -545,6 +554,39 @@ mod tests {
             .is_err()
         );
         assert!(TestRequest::parse(&["--filter-origin=automatic".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn automatic_empty_policy_stays_before_the_test_argument_separator() {
+        for (extra, expected) in [
+            (
+                vec!["--", "--nocapture"],
+                vec!["--no-tests=pass", "--", "--nocapture"],
+            ),
+            (
+                vec!["--", "--no-tests=fail"],
+                vec!["--no-tests=pass", "--", "--no-tests=fail"],
+            ),
+            (
+                vec!["--", "--filter-origin=explicit"],
+                vec!["--no-tests=pass", "--", "--filter-origin=explicit"],
+            ),
+            (
+                vec!["--no-tests=fail", "--", "--nocapture"],
+                vec!["--no-tests=fail", "--", "--nocapture"],
+            ),
+        ] {
+            let args = [
+                "--execution-filter=test(subject)",
+                "--filter-origin=automatic",
+            ]
+            .into_iter()
+            .chain(extra)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+            let request = TestRequest::parse(&args).unwrap();
+            assert_eq!(request.execution_args(), expected);
+        }
     }
 
     #[test]

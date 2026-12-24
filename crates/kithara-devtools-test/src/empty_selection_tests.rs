@@ -60,8 +60,20 @@ fn automatic_ready_selection_allows_zero_eligible_tests_without_changing_cargo_s
             "--execution-filter=binary_id(=subject)",
             "--filter-origin=automatic",
         ],
+    )
+    .expect_err("the selected case fails even when empty selections are allowed");
+    assert!(
+        failing_case
+            .downcast_ref::<kithara_devtools_context::verdict::ChildFailure>()
+            .is_some(),
+        "{failing_case:#}"
     );
-    assert!(failing_case.is_err());
+    assert!(
+        failing_case
+            .to_string()
+            .contains("unaffected_contract_must_not_run"),
+        "{failing_case:#}"
+    );
 }
 
 fn run_request(ctx: &Ctx, args: &[&str]) -> anyhow::Result<()> {
