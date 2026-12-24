@@ -39,7 +39,6 @@ schema_version = 1
 "crates/kithara-derive/src/config/field.rs::Declaration::option" = 15
 "crates/kithara-derive/src/config/patch/implementation.rs::classify" = 2
 "crates/kithara-derive/src/config/retained/implementation.rs::expand" = 4
-"crates/kithara-ffi/src/web/observer/decode.rs::decode" = 19
 "crates/kithara-fixture-gen/src/hls_hydrate.rs::hydrate" = 12
 "crates/kithara-fixture-media/src/store.rs::collect_files" = 2
 "crates/kithara-hls/src/stream/transition/prepare.rs::HlsCoord::prepare_planned_variant_reader" = 5

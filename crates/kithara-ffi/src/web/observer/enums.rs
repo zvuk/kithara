@@ -11,7 +11,7 @@ macro_rules! str_enum {
         fallback $fallback:ident => $fallback_lit:literal,
         { $($lit:literal => $variant:ident),+ $(,)? }
     ) => {
-        pub(super) fn $decode(value: Option<String>) -> $ty {
+        pub(crate) fn $decode(value: Option<String>) -> $ty {
             match value.as_deref() {
                 $(Some($lit) => <$ty>::$variant,)+
                 _ => <$ty>::$fallback,
