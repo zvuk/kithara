@@ -282,7 +282,7 @@ impl Ledger {
     }
 
     /// The full verification that passed on this merge tree, by ledger key.
-    /// A repeat of failed jobs ran the rest of the merge on another tree.
+    /// Failed-only rows do not qualify as whole-tree proof.
     pub(super) fn verified_tree(&self, tree: &str) -> Result<Option<String>> {
         self.with_locked_data(|data| {
             for (key, entry) in &data.verifications {
@@ -378,6 +378,17 @@ impl Ledger {
     /// of the verification it carried its verdict from.
     pub(super) fn answering_pipeline(&self, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
         self.with_locked_data(|data| answering_pipeline(data, head_sha, base_sha))
+    }
+
+    /// The verification that owns the answering pipeline and its repeats.
+    pub(super) fn answering_verification(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+    ) -> Result<Option<LedgerEntry>> {
+        self.with_locked_data(|data| {
+            Ok(answering_entry(data, &ledger_key(head_sha, base_sha))?.cloned())
+        })
     }
 
     /// Whether this key stands on combined full proof for reuse or carry.
@@ -1174,6 +1185,15 @@ mod tests {
         let ledger = Ledger::new(directory.path()).unwrap();
 
         assert_eq!(ledger.answering_pipeline("head", "base").unwrap(), Some(42));
+        let answering = ledger
+            .answering_verification("head", "base")
+            .unwrap()
+            .unwrap();
+        assert_eq!(answering.pipeline_id, Some(42));
+        assert!(matches!(
+            answering.repeats,
+            Some(Repeat::Failed { pipeline: None, .. })
+        ));
         assert!(!ledger.whole_proof("head", "base").unwrap());
         assert!(
             ledger

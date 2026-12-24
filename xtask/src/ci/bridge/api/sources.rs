@@ -155,39 +155,6 @@ impl DownstreamJobs {
         names.dedup();
         Ok(names)
     }
-
-    /// Jobs without success, including missing required jobs.
-    /// Optional manual jobs that did not start remain outside the required scope.
-    pub(in crate::ci::bridge) fn unpassed(&self, required: &[String]) -> Result<Vec<String>> {
-        let mut names = Vec::new();
-        for job in &self.0 {
-            if is_answered(job) {
-                continue;
-            }
-            names.push(
-                job["name"]
-                    .as_str()
-                    .context("GitLab job has no name")?
-                    .to_owned(),
-            );
-        }
-        let passed = self.succeeded()?;
-        names.extend(
-            required
-                .iter()
-                .filter(|name| !passed.contains(name))
-                .cloned(),
-        );
-        names.sort();
-        names.dedup();
-        Ok(names)
-    }
-}
-
-fn is_answered(job: &Value) -> bool {
-    job["status"].as_str() == Some("success")
-        || (job["status"].as_str() == Some("manual")
-            && job["allow_failure"].as_bool() == Some(true))
 }
 
 fn positive_u64(value: Option<&Value>) -> Option<u64> {
@@ -238,30 +205,6 @@ mod tests {
 
     fn job(name: &str, status: &str, allow_failure: bool) -> Value {
         json!({"name": name, "status": status, "allow_failure": allow_failure})
-    }
-
-    #[test]
-    fn a_stopped_run_answers_only_for_the_jobs_that_passed() {
-        let jobs = [
-            job("apple:lint", "success", false),
-            job("apple:test", "failed", true),
-            job("linux:arch", "manual", true),
-            job("manual-blocking", "manual", false),
-            job("linux:lint", "canceled", false),
-            job("verdict", "created", false),
-        ];
-        assert_eq!(
-            DownstreamJobs(jobs.to_vec())
-                .unpassed(&["apple:ios-test".into(), "apple:lint".into()])
-                .unwrap(),
-            [
-                "apple:ios-test",
-                "apple:test",
-                "linux:lint",
-                "manual-blocking",
-                "verdict"
-            ]
-        );
     }
 
     #[test]

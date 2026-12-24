@@ -638,16 +638,26 @@ fn judge_pull<B: PullBridge>(
     }
     let entry = ledger.get(&pull.head_sha, &verified_base)?;
     let scope = entry.as_ref().map_or(pull.scope, |entry| entry.scope);
-    let target = ledger
-        .answering_pipeline(&pull.head_sha, &verified_base)?
-        .map_or(GitlabTarget::Pending, GitlabTarget::Pipeline);
-    if let Err(error) = bridge.report_pull_checks(
-        pull,
-        source,
-        target,
-        scope,
-        entry.as_ref().and_then(|entry| entry.repeats.as_ref()),
-    ) {
+    let answering = ledger.answering_verification(&pull.head_sha, &verified_base)?;
+    let same_scope = answering
+        .as_ref()
+        .is_some_and(|source| source.scope == scope);
+    let target = if same_scope {
+        answering
+            .as_ref()
+            .and_then(|source| source.pipeline_id)
+            .map_or(GitlabTarget::Pending, GitlabTarget::Pipeline)
+    } else {
+        GitlabTarget::Pending
+    };
+    let repeat = if same_scope {
+        answering
+            .as_ref()
+            .and_then(|source| source.repeats.as_ref())
+    } else {
+        None
+    };
+    if let Err(error) = bridge.report_pull_checks(pull, source, target, scope, repeat) {
         warn!(
             pull_number = pull.number,
             head_sha = %pull.head_sha,
@@ -702,10 +712,10 @@ fn moved_base_for<B: PullBridge>(
         return Ok(current.to_owned());
     }
     let branch = &bridge.config().github_branch;
-    let (reach, moved) = if latest.state == VerificationState::Verified
+    let reach = if latest.state == VerificationState::Verified
         && ledger.answering_pipeline(&pull.head_sha, &from)?.is_none()
     {
-        (MoveReach::Undecidable, None)
+        MoveReach::Undecidable
     } else {
         weigh_move(bridge, workspace, pull, &from, current)
     };
@@ -747,14 +757,12 @@ fn moved_base_for<B: PullBridge>(
         latest,
         reach,
         || Ok(disjoint_check.merge_tree.is_some()),
-        || Ok(Repeatable::Reverify),
         || {
             let detail = format!(
                 "GitLab verification with {branch} {from} stands: {branch} {current} merges cleanly"
             );
             ledger.carry_forward(&pull.head_sha, &from, current, detail, &disjoint_check)
         },
-        |_| Ok(()),
     )
 }
 
@@ -764,7 +772,7 @@ fn weigh_move<B: PullBridge>(
     pull: &PullRequest,
     from: &str,
     current: &str,
-) -> (MoveReach, Option<Vec<String>>) {
+) -> MoveReach {
     let workspace = match workspace {
         Some(workspace) => workspace,
         None => match bridge.workspace(current) {
@@ -778,7 +786,7 @@ fn weigh_move<B: PullBridge>(
                     "could not read workspace while weighing main move; \
                      re-verifying against the new main"
                 );
-                return (MoveReach::Undecidable, None);
+                return MoveReach::Undecidable;
             }
         },
     };
@@ -793,7 +801,7 @@ fn weigh_move<B: PullBridge>(
                 %error,
                 "could not diff moved default-branch paths; re-verifying against the new main"
             );
-            return (MoveReach::Undecidable, None);
+            return MoveReach::Undecidable;
         }
     };
     let pr_paths = match bridge.pull_paths(from, &pull.head_sha) {
@@ -807,10 +815,10 @@ fn weigh_move<B: PullBridge>(
                 "could not diff pull-request paths while weighing main move; \
                  re-verifying against the new main"
             );
-            return (MoveReach::Undecidable, Some(moved));
+            return MoveReach::Undecidable;
         }
     };
-    let reach = if intersection::reaches(
+    if intersection::reaches(
         &moved,
         &pr_paths,
         &workspace.members,
@@ -819,8 +827,7 @@ fn weigh_move<B: PullBridge>(
         MoveReach::Reaches
     } else {
         MoveReach::Disjoint
-    };
-    (reach, Some(moved))
+    }
 }
 
 fn report_untrusted_pull<B: PullBridge>(
@@ -886,6 +893,19 @@ fn verify_pull<B: PullBridge>(
     options: VerifyOptions<'_>,
 ) -> Result<()> {
     require_sha("GitHub pull request", &pull.head_sha)?;
+    if ledger
+        .get(&pull.head_sha, base_sha)?
+        .as_ref()
+        .and_then(|entry| entry.repeats.as_ref())
+        .is_some_and(Repeat::needs_full_restart)
+    {
+        bridge.report_status(
+            &pull.head_sha,
+            "pending",
+            "Partial verification cannot answer the current plan; starting a full run",
+            None,
+        )?;
+    }
     let size = bridge.report_review_size(pull, options.target_sha);
     if let Some(entry) = ledger.get(&pull.head_sha, base_sha)?
         && entry.state != VerificationState::Testing
@@ -1404,14 +1424,6 @@ enum MoveReach {
     Undecidable,
 }
 
-/// How a full rejection is handled when a default-branch move reaches it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Repeatable {
-    Repeat(Vec<String>),
-    Keep,
-    Reverify,
-}
-
 /// The base a ready head moves to after a default-branch advance.
 ///
 /// Full passes carry forward only across disjoint, clean merges. Conflicting
@@ -1427,9 +1439,7 @@ fn moved_base(
     latest: Latest,
     reach: MoveReach,
     merges_cleanly: impl FnOnce() -> Result<bool>,
-    _repeatable: impl FnOnce() -> Result<Repeatable>,
     carry_forward: impl FnOnce() -> Result<()>,
-    _repeat_failed: impl FnOnce(Vec<String>) -> Result<()>,
 ) -> Result<String> {
     match (latest.state, latest.scope) {
         (VerificationState::Verified, Scope::Full) => {
@@ -1663,8 +1673,8 @@ fn admit_pull(
 /// Keep a head whose GitHub CI failed off the GitLab hosts.
 ///
 /// Its verdict is already red, and a GitLab run only holds a macOS slot. Stop
-/// running pipelines and release unpassed work so passing GitHub CI resumes
-/// the same merge tree. Start no new pipeline meanwhile. Leave finished
+/// running pipelines and reopen the whole current plan so passing GitHub CI
+/// resumes the same merge tree. Start no new pipeline meanwhile. Leave finished
 /// pipelines to report verdicts. Returns whether the tick ends here.
 fn hold_for_source(
     attempt: &VerificationAttempt<'_>,
@@ -3642,131 +3652,72 @@ mod tests {
     /// still move only when the default-branch change reaches what failed.
     #[test]
     fn a_settled_verdict_moves_only_with_a_move_that_reaches_it() {
-        let choose =
-            |state, scope, reach: MoveReach, merges_cleanly: bool, repeatable: Repeatable| {
-                let settled = RefCell::new(Vec::new());
-                let base = moved_base(
-                    consts::CURRENT_BASE,
-                    latest(consts::OLDER_BASE, state, scope),
-                    reach,
-                    || Ok(merges_cleanly),
-                    || Ok(repeatable),
-                    || {
-                        settled.borrow_mut().push("carried".to_owned());
-                        Ok(())
-                    },
-                    |jobs| {
-                        settled.borrow_mut().push(jobs.join(","));
-                        Ok(())
-                    },
-                )
-                .unwrap();
-                (base, settled.into_inner())
-            };
-        let lint = || Repeatable::Repeat(vec!["linux:lint".to_owned(), "verdict".to_owned()]);
+        let choose = |state, scope, reach: MoveReach, merges_cleanly: bool| {
+            let settled = RefCell::new(Vec::new());
+            let base = moved_base(
+                consts::CURRENT_BASE,
+                latest(consts::OLDER_BASE, state, scope),
+                reach,
+                || Ok(merges_cleanly),
+                || {
+                    settled.borrow_mut().push("carried".to_owned());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            (base, settled.into_inner())
+        };
         let (verified, rejected) = (VerificationState::Verified, VerificationState::Rejected);
         let current = consts::CURRENT_BASE.to_owned();
         let older = consts::OLDER_BASE.to_owned();
 
         assert_eq!(
-            choose(
-                verified,
-                Scope::Full,
-                MoveReach::Disjoint,
-                true,
-                Repeatable::Keep
-            ),
+            choose(verified, Scope::Full, MoveReach::Disjoint, true),
             (current.clone(), vec!["carried".to_owned()]),
             "a full pass that merges cleanly stands on the new base"
         );
         assert_eq!(
-            choose(
-                verified,
-                Scope::Full,
-                MoveReach::Reaches,
-                true,
-                Repeatable::Keep
-            ),
+            choose(verified, Scope::Full, MoveReach::Reaches, true),
             (current.clone(), Vec::new()),
             "shared workspace changes require a full rerun even when they merge cleanly"
         );
         assert_eq!(
-            choose(
-                verified,
-                Scope::Full,
-                MoveReach::Undecidable,
-                true,
-                Repeatable::Keep
-            ),
+            choose(verified, Scope::Full, MoveReach::Undecidable, true),
             (current.clone(), Vec::new()),
             "an unreadable graph requires a full rerun"
         );
         assert_eq!(
-            choose(
-                verified,
-                Scope::Full,
-                MoveReach::Disjoint,
-                false,
-                Repeatable::Keep
-            ),
+            choose(verified, Scope::Full, MoveReach::Disjoint, false),
             (current.clone(), Vec::new()),
             "a full pass that conflicts with the new base moves without carrying forward so start_pull rejects it"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, MoveReach::Disjoint, true, lint()),
+            choose(rejected, Scope::Full, MoveReach::Disjoint, true),
             (older.clone(), Vec::new()),
             "a rejection the move does not reach waits for its author"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, MoveReach::Reaches, true, lint()),
+            choose(rejected, Scope::Full, MoveReach::Reaches, true),
             (current.clone(), Vec::new()),
             "a rejection the move reaches re-verifies the whole current plan"
         );
         assert_eq!(
-            choose(
-                rejected,
-                Scope::Full,
-                MoveReach::Reaches,
-                true,
-                Repeatable::Keep
-            ),
-            (current.clone(), Vec::new()),
-            "a reached rejection reruns the whole current plan"
-        );
-        assert_eq!(
-            choose(
-                rejected,
-                Scope::Full,
-                MoveReach::Reaches,
-                true,
-                Repeatable::Reverify
-            ),
-            (current.clone(), Vec::new()),
-            "an undecidable failed-job check re-verifies in full against the new base"
-        );
-        assert_eq!(
-            choose(
-                rejected,
-                Scope::Full,
-                MoveReach::Undecidable,
-                true,
-                Repeatable::Keep
-            ),
+            choose(rejected, Scope::Full, MoveReach::Undecidable, true),
             (current.clone(), Vec::new()),
             "an undecidable move re-verifies a full rejection against the new base"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, MoveReach::Reaches, true, lint()),
+            choose(rejected, Scope::Draft, MoveReach::Reaches, true),
             (current.clone(), Vec::new()),
             "a rejected draft turned ready never ran the full set"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, MoveReach::Undecidable, true, lint()),
+            choose(rejected, Scope::Draft, MoveReach::Undecidable, true),
             (current, Vec::new()),
             "an undecidable move re-verifies a rejected draft turned ready"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, MoveReach::Disjoint, true, lint()),
+            choose(rejected, Scope::Draft, MoveReach::Disjoint, true),
             (older, Vec::new())
         );
     }
@@ -3791,9 +3742,7 @@ mod tests {
                     latest(consts::OLDER_BASE, state, Scope::Full),
                     reach,
                     || Ok(true),
-                    || Ok(Repeatable::Keep),
                     || Ok(()),
-                    |_| Ok(()),
                 )
             },
             |head, base| {
@@ -4114,7 +4063,7 @@ mod tests {
         success_attempts: RefCell<Vec<String>>,
         statuses: RefCell<BTreeMap<String, RecordedStatus>>,
         status_log: RefCell<Vec<StatusLogEntry>>,
-        pull_checks: RefCell<Vec<(String, GitlabTarget, Scope)>>,
+        pull_checks: RefCell<Vec<(String, GitlabTarget, Scope, Option<Repeat>)>>,
         pushes: RefCell<Vec<(String, String)>>,
         dispatches: RefCell<Vec<(String, String, String)>>,
         created_pipelines: RefCell<Vec<(String, String, String)>>,
@@ -4241,11 +4190,14 @@ mod tests {
             _source: Self::Source,
             target: GitlabTarget,
             scope: Scope,
-            _repeat: Option<&Repeat>,
+            repeat: Option<&Repeat>,
         ) -> Result<()> {
-            self.pull_checks
-                .borrow_mut()
-                .push((pull.head_sha.clone(), target, scope));
+            self.pull_checks.borrow_mut().push((
+                pull.head_sha.clone(),
+                target,
+                scope,
+                repeat.cloned(),
+            ));
             Ok(())
         }
 
@@ -4277,8 +4229,6 @@ mod tests {
                     },
                 ],
                 tooling_paths: Vec::new(),
-                jobs: BTreeMap::new(),
-                lanes: BTreeMap::new(),
             })
         }
 
@@ -4972,6 +4922,17 @@ mod tests {
         );
         assert!(bridge.created_pipelines.borrow().is_empty());
         assert_eq!(bridge.statuses.borrow()[head].0, "success");
+        assert_eq!(
+            bridge.pull_checks.borrow().last().unwrap().3,
+            Some(Repeat::RestOfDraft {
+                tests: Some("nightly".to_owned()),
+                pipeline: Some(41),
+            })
+        );
+        assert_eq!(
+            bridge.pull_checks.borrow().last().unwrap().1,
+            GitlabTarget::Pipeline(42)
+        );
     }
 
     fn draft_pull(tests: Option<&str>) -> PullRequest {
@@ -5391,6 +5352,190 @@ mod tests {
     }
 
     #[test]
+    fn unproven_verified_partial_publishes_pending_before_size_or_scope_errors() {
+        for (size_error, scope_error) in [(true, false), (false, true)] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+            let head = consts::PULL_HEAD;
+            bridge.pulls.borrow_mut().push(pull_with(
+                1,
+                head,
+                1001,
+                "owner",
+                Some("owner/repo"),
+                Some(1001),
+                true,
+            ));
+            ledger
+                .reserve(head, consts::CURRENT_BASE, Scope::Full)
+                .unwrap();
+            ledger.attach(head, consts::CURRENT_BASE, 1, 42).unwrap();
+            ledger
+                .finish(
+                    head,
+                    consts::CURRENT_BASE,
+                    1,
+                    42,
+                    VerificationState::Verified,
+                    None,
+                )
+                .unwrap();
+            mutate_ledger_entry(directory.path(), head, consts::CURRENT_BASE, |entry| {
+                entry.insert(
+                    "repeats".to_owned(),
+                    serde_json::json!({"failed": {"from": format!("{head}:{}", consts::CURRENT_BASE), "jobs": ["linux:lint"], "pipeline": 41}}),
+                );
+            });
+            bridge
+                .report_status(head, "success", "old green", None)
+                .unwrap();
+            if size_error {
+                bridge
+                    .review_size_error
+                    .set(Some("review-size read failed"));
+            }
+            if scope_error {
+                bridge.full_scope_error.set(true);
+            }
+
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+            assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+            assert_eq!(
+                ledger
+                    .get(head, consts::CURRENT_BASE)
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                VerificationState::Verified
+            );
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        bridge.pulls.borrow_mut().push(pull_with(
+            1,
+            head,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        ));
+        ledger
+            .reserve(head, consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach(head, consts::CURRENT_BASE, 1, 42).unwrap();
+        ledger
+            .finish(
+                head,
+                consts::CURRENT_BASE,
+                1,
+                42,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+        mutate_ledger_entry(directory.path(), head, consts::CURRENT_BASE, |entry| {
+            entry.insert(
+                "repeats".to_owned(),
+                serde_json::json!({"rest_of_draft": {"tests": null}}),
+            );
+        });
+        bridge
+            .report_status(head, "success", "old green", None)
+            .unwrap();
+        bridge
+            .review_size_error
+            .set(Some("review-size read failed"));
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+    }
+
+    #[test]
+    fn same_tree_carry_keeps_answering_rest_repeats() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let source = consts::PULL_HEAD;
+        let carried = consts::RETIRED_HEAD;
+        *bridge.pulls.borrow_mut() = vec![
+            pull_with(
+                1,
+                source,
+                1001,
+                "owner",
+                Some("owner/repo"),
+                Some(1001),
+                true,
+            ),
+            pull_with(
+                2,
+                carried,
+                1001,
+                "owner",
+                Some("owner/repo"),
+                Some(1001),
+                true,
+            ),
+        ];
+        ledger
+            .reserve(source, consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        ledger
+            .record_tree(source, consts::CURRENT_BASE, 1, "shared-tree")
+            .unwrap();
+        ledger.attach(source, consts::CURRENT_BASE, 1, 42).unwrap();
+        ledger
+            .finish(
+                source,
+                consts::CURRENT_BASE,
+                1,
+                42,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+        mutate_ledger_entry(directory.path(), source, consts::CURRENT_BASE, |entry| {
+            entry.insert(
+                "repeats".to_owned(),
+                serde_json::json!({"rest_of_draft": {"tests": "nightly", "pipeline": 41}}),
+            );
+        });
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(carried.to_owned(), "shared-tree".to_owned());
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        let entry = ledger.get(carried, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(entry.state, VerificationState::Verified);
+        assert_eq!(
+            entry.carried_from.as_deref(),
+            Some(format!("{source}:{}", consts::CURRENT_BASE).as_str())
+        );
+        assert_eq!(entry.repeats, None);
+        assert_eq!(
+            bridge.pull_checks.borrow().last().unwrap().3,
+            Some(Repeat::RestOfDraft {
+                tests: Some("nightly".to_owned()),
+                pipeline: Some(41),
+            })
+        );
+        assert_eq!(
+            bridge.pull_checks.borrow().last().unwrap().1,
+            GitlabTarget::Pipeline(42)
+        );
+        assert!(bridge.created_pipelines.borrow().is_empty());
+    }
+
+    #[test]
     fn carried_verified_row_reopens_when_source_partial_proof_is_unproven() {
         let (directory, ledger, bridge) = disjoint_green_pull();
         let head = consts::PULL_HEAD;
@@ -5750,7 +5895,7 @@ mod tests {
         assert_eq!(*url, None);
         assert_eq!(
             *bridge.pull_checks.borrow(),
-            [(head.to_owned(), GitlabTarget::Untrusted, Scope::Full)]
+            [(head.to_owned(), GitlabTarget::Untrusted, Scope::Full, None)]
         );
     }
 
@@ -5998,8 +6143,9 @@ mod tests {
                     .pull_checks
                     .borrow()
                     .iter()
-                    .all(|(sha, target, _)| sha != shared_sha
-                        || *target == GitlabTarget::Pipeline(42)),
+                    .all(|(sha, target, _, _)| {
+                        sha != shared_sha || *target == GitlabTarget::Pipeline(42)
+                    }),
                 "untrusted PR must not publish GitlabTarget::Untrusted checks for shared SHA"
             );
 
