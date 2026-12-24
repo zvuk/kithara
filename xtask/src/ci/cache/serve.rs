@@ -129,3 +129,176 @@ fn watch(
         thread::sleep(consts::CHILD_POLL);
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+        sync::mpsc,
+    };
+
+    use anyhow::anyhow;
+    use signal_hook::{consts::signal::SIGTERM, low_level};
+    use tiny_http::{Response, Server};
+
+    use super::*;
+    use crate::testing::signals;
+
+    /// A store that says it is up, and stops cleanly when asked.
+    fn store(then: &str) -> Child {
+        let mut store = child::spawn(
+            Command::new("sh")
+                .args(["-c", &format!("trap 'exit 0' TERM; echo up; {then}")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped()),
+        )
+        .expect("the stand-in store starts");
+        let mut line = String::new();
+        BufReader::new(store.stdout.take().expect("the store's output is piped"))
+            .read_line(&mut line)
+            .expect("the stand-in store says it is up");
+        assert_eq!(line, "up\n");
+        store
+    }
+
+    /// A store that serves until it is asked to stop.
+    fn serving() -> Child {
+        store("read _")
+    }
+
+    fn evicting() -> (mpsc::Sender<()>, JoinHandle<Result<Infallible>>) {
+        let (held, released) = mpsc::channel();
+        let task = thread::spawn(move || {
+            let _ = released.recv();
+            Err(anyhow!("test evictor released"))
+        });
+        (held, task)
+    }
+
+    fn ready_url(server: &Server) -> String {
+        format!("http://{}/health/ready", server.server_addr())
+    }
+
+    #[test]
+    fn a_stop_signal_asks_the_store_to_stop_and_ends_the_stack_cleanly() {
+        let _signals = signals();
+        let cancel = Cancel::install().unwrap();
+        let mut store = serving();
+        let (_held, evictor) = evicting();
+
+        low_level::raise(SIGTERM).unwrap();
+        watch(&mut store, evictor, &cancel).expect("a stop signal is a clean end");
+
+        let status = store
+            .try_wait()
+            .unwrap()
+            .expect("the store outlived the stack");
+        assert_eq!(status.code(), Some(0), "the store was killed: {status}");
+    }
+
+    #[test]
+    fn the_stack_ends_with_the_store() {
+        let _signals = signals();
+        let cancel = Cancel::install().unwrap();
+        let mut store = store("exit 3");
+        let (_held, evictor) = evicting();
+
+        let error = watch(&mut store, evictor, &cancel).expect_err("the store is gone");
+
+        assert!(error.to_string().contains("store exited"), "{error:#}");
+    }
+
+    #[test]
+    fn the_store_stops_with_the_evictor() {
+        let _signals = signals();
+        let cancel = Cancel::install().unwrap();
+        let mut store = serving();
+        let evictor = thread::spawn(|| Err(anyhow!("the audit log receiver stopped")));
+
+        let error = watch(&mut store, evictor, &cancel).expect_err("the evictor is gone");
+
+        assert!(
+            format!("{error:#}").contains("the audit log receiver stopped"),
+            "{error:#}"
+        );
+        let status = store
+            .try_wait()
+            .unwrap()
+            .expect("the store outlived the stack");
+        assert_eq!(status.code(), Some(0), "the store was killed: {status}");
+    }
+
+    #[test]
+    fn the_store_stops_when_the_evictor_panics() {
+        let _signals = signals();
+        let cancel = Cancel::install().unwrap();
+        let mut store = serving();
+        let evictor = thread::spawn(|| panic!("the evictor panicked"));
+
+        let error = watch(&mut store, evictor, &cancel).expect_err("the evictor is gone");
+
+        assert!(
+            format!("{error:#}").contains("the evictor panicked"),
+            "{error:#}"
+        );
+        let status = store
+            .try_wait()
+            .unwrap()
+            .expect("the store outlived the stack");
+        assert_eq!(status.code(), Some(0), "the store was killed: {status}");
+    }
+
+    #[test]
+    fn the_store_is_ready_once_it_answers_ready() {
+        let _signals = signals();
+        let cancel = Cancel::install().unwrap();
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let url = ready_url(&server);
+        let replies = thread::spawn(move || {
+            for code in [503, 200] {
+                let request = server
+                    .recv_timeout(consts::GRACE)
+                    .unwrap()
+                    .expect("readiness must retry after a refused response");
+                request.respond(Response::empty(code)).unwrap();
+            }
+        });
+        let mut store = serving();
+
+        let outcome = ready(&mut store, &url, &cancel);
+
+        child::terminate(&mut store, consts::GRACE).unwrap();
+        outcome.expect("the store answered ready");
+        replies.join().unwrap();
+    }
+
+    #[test]
+    fn a_store_that_exits_while_starting_ends_the_start() {
+        let _signals = signals();
+        let cancel = Cancel::install().unwrap();
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let url = ready_url(&server);
+        let mut store = store("exit 5");
+        store.wait().unwrap();
+
+        let error = ready(&mut store, &url, &cancel).expect_err("the store is gone");
+
+        assert!(error.to_string().contains("store exited"), "{error:#}");
+    }
+
+    #[test]
+    fn the_wait_for_the_store_is_given_up_on_a_stop_signal() {
+        let _signals = signals();
+        let cancel = Cancel::install().unwrap();
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let url = ready_url(&server);
+        let mut store = serving();
+
+        low_level::raise(SIGTERM).unwrap();
+        let outcome = ready(&mut store, &url, &cancel);
+
+        child::terminate(&mut store, consts::GRACE).unwrap();
+        assert!(outcome.is_err(), "the start went on past a stop signal");
+    }
+}

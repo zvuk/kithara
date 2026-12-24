@@ -343,6 +343,27 @@ mod tests {
         );
     }
 
+    /// A stop signal ends setup before the administration command starts.
+    #[cfg(unix)]
+    #[test]
+    fn the_setup_stops_at_a_stop_signal() {
+        let _signals = crate::testing::signals();
+        let cancel = Cancel::install().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("admin-step");
+        let ran = directory.path().join("ran");
+        crate::testing::install_script(
+            &program,
+            &format!("#!/bin/sh\nprintf ran > '{}'\n", ran.display()),
+        );
+
+        signal_hook::low_level::raise(signal_hook::consts::signal::SIGTERM).unwrap();
+        let error = rc(&program, &["alias", "list"], &cancel).expect_err("the setup went on");
+
+        assert!(format!("{error:#}").contains("cancelled"), "{error:#}");
+        assert!(!ran.exists(), "setup ran a command after the stop signal");
+    }
+
     /// `400GB` and `400G` differ across readers, so only binary units are
     /// accepted. Zero would leave no room in the bucket.
     #[test]

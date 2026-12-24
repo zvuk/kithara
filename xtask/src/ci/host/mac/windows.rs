@@ -186,3 +186,66 @@ impl<'a> WindowsHost<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, fs};
+
+    use super::*;
+    use crate::ci::config::fixture;
+
+    fn drive_field<'a>(argument: &'a str, key: &str) -> Option<&'a str> {
+        argument.split(',').find_map(|part| part.strip_prefix(key))
+    }
+
+    fn boot_install_media(arguments: &[String]) -> Option<String> {
+        let drive = arguments.iter().find_map(|argument| {
+            argument
+                .split(',')
+                .any(|part| part == "bootindex=0")
+                .then(|| drive_field(argument, "drive="))
+                .flatten()
+        })?;
+        arguments.iter().find_map(|argument| {
+            (argument.contains("media=cdrom") && drive_field(argument, "id=") == Some(drive))
+                .then(|| drive_field(argument, "file=").map(ToOwned::to_owned))
+                .flatten()
+        })
+    }
+
+    fn attached_files(arguments: &[String]) -> Vec<String> {
+        arguments
+            .iter()
+            .filter_map(|argument| drive_field(argument, "file=").map(ToOwned::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn booting_the_installed_guest_does_not_attach_installation_media() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture();
+        config.host.host_root = directory.path().to_path_buf();
+        config.host.windows = Some(WindowsGuest {
+            vcpus: 2,
+            memory_mib: 1024,
+            data_disk_gib: 1,
+        });
+        let root = directory.path().join("vm/windows");
+        fs::create_dir_all(&root).unwrap();
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let host = WindowsHost::new(&config, &process).unwrap();
+
+        let install = host.boot_arguments(Boot::Install);
+        let media =
+            boot_install_media(&install).expect("install boot must name installation media");
+        assert!(
+            media.starts_with(&root.display().to_string()),
+            "installation media must come from the synthetic guest root"
+        );
+        let installed = attached_files(&host.boot_arguments(Boot::Installed));
+        assert!(
+            !installed.iter().any(|attached| attached == &media),
+            "installed boot must not attach installation media"
+        );
+    }
+}

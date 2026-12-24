@@ -2605,4 +2605,97 @@ mod tests {
         )));
         assert!(job_vm_listing_reports_running(&command_output(1, b"")));
     }
+
+    #[test]
+    fn previous_namespaces_survive_when_the_profile_omits_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path().join("cache");
+        for name in consts::PREVIOUS_CACHE_NAMESPACES {
+            fs::create_dir_all(cache.join(name)).unwrap();
+            fs::write(cache.join(name).join("kept"), b"owned").unwrap();
+        }
+        fs::create_dir_all(cache.join("retired-cache")).unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host
+            .cache_namespaces
+            .retain(|name| !consts::PREVIOUS_CACHE_NAMESPACES.contains(&name.as_str()));
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage.prune_retired_caches(Duration::ZERO).unwrap();
+
+        for name in consts::PREVIOUS_CACHE_NAMESPACES {
+            assert!(
+                cache.join(name).join("kept").is_file(),
+                "{name} must stay when the profile omits it"
+            );
+        }
+        assert!(!cache.join("retired-cache").exists());
+    }
+
+    #[test]
+    fn cheaper_steps_that_relieve_aggressive_pressure_keep_warm_idle_builds() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.brew_root = directory.path().join("brew");
+        let build = directory
+            .path()
+            .join("cache")
+            .join(consts::PREVIOUS_TARGET_SLOTS)
+            .join("idle");
+        fs::create_dir_all(build.join("debug")).unwrap();
+        fs::write(build.join("debug/artifact"), vec![0_u8; 8192]).unwrap();
+        let process = Process::recording(directory.path(), Recording::default());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_NORMAL,
+        ]);
+
+        storage.cleanup().unwrap();
+
+        assert!(
+            build.join("debug/artifact").is_file(),
+            "warm idle builds must stay when cheaper steps already relieve pressure"
+        );
+    }
+
+    #[test]
+    fn report_cleanup_refuses_unchanged_aggressive_pressure_and_final_reject() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        let process = Process::recording(directory.path(), Recording::default());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let volume = |available| Volume {
+            path: directory.path().to_path_buf(),
+            total: cfg.host.quota_bytes,
+            available,
+        };
+
+        storage
+            .report_cleanup(
+                Pressure::Aggressive,
+                &volume(consts::FREE_AGGRESSIVE),
+                Pressure::Aggressive,
+                &volume(consts::FREE_AGGRESSIVE),
+            )
+            .expect_err("unchanged aggressive pressure must fail the pass");
+        storage
+            .report_cleanup(
+                Pressure::Aggressive,
+                &volume(consts::FREE_AGGRESSIVE),
+                Pressure::Reject,
+                &volume(10),
+            )
+            .expect_err("a final reject must fail the pass");
+        storage
+            .report_cleanup(
+                Pressure::Aggressive,
+                &volume(consts::FREE_AGGRESSIVE),
+                Pressure::Normal,
+                &volume(consts::FREE_NORMAL),
+            )
+            .unwrap();
+    }
 }

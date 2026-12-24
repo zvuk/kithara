@@ -106,54 +106,10 @@ fn is_stress(runner: &LinuxRunner) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, path::PathBuf};
+    use std::collections::BTreeSet;
 
     use super::*;
-    use crate::ci::{
-        environment::CacheTrust,
-        host::linux::profile::{RunnerFlavor, RunnerTarget},
-    };
-
-    fn runner(name: &str, cpus: u32, labels: &[&str]) -> LinuxRunner {
-        LinuxRunner {
-            name: name.to_owned(),
-            target: RunnerTarget::Github {
-                repository: "example/kithara".to_owned(),
-            },
-            sccache_s3_env_file: PathBuf::from("/synthetic/runner.env"),
-            cache_trust: CacheTrust::Review,
-            cache_scope: "synthetic".to_owned(),
-            build_slots_root: None,
-            cpus,
-            cpu_affinity: Vec::new(),
-            memory: "1g".to_owned(),
-            labels: labels.iter().map(|label| (*label).to_owned()).collect(),
-            devices: Vec::new(),
-            groups: Vec::new(),
-            flavor: RunnerFlavor::Plain,
-        }
-    }
-
-    fn host(runners: Vec<LinuxRunner>) -> LinuxHost {
-        LinuxHost {
-            bounded_writeback: false,
-            build_cache_size: "1GB".to_owned(),
-            cache_root: PathBuf::from("/synthetic/cache"),
-            compiler_cache_root: None,
-            image_cache_env_file: PathBuf::from("/synthetic/images.env"),
-            compiler_cache_size: "1G".to_owned(),
-            cleanup_deadline_seconds: 1,
-            network: "synthetic".to_owned(),
-            subnet: "10.0.0.0/24".to_owned(),
-            private_egress: Vec::new(),
-            free_bytes_for_a_job: 1,
-            job_room_wait_seconds: 1,
-            repositories: Vec::new(),
-            runners,
-            gitlab: None,
-            windows: None,
-        }
-    }
+    use crate::ci::host::linux::profile::tests::{host, runner};
 
     fn stress(name: &str, cpus: u32) -> LinuxRunner {
         runner(name, cpus, &["kithara-stress"])

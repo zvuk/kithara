@@ -655,6 +655,135 @@ mod tests {
         assert!(format!("{error:#}").contains("active_lease_hours"));
     }
 
+    fn synthetic_host() -> CiHost {
+        CiHost {
+            active_lease_hours: 1,
+            admin_user: "admin".to_owned(),
+            aggressive_cleanup_bytes: 20,
+            always_on_agents: Vec::new(),
+            android_home: PathBuf::from("/synthetic/android"),
+            brew_root: PathBuf::from("/synthetic/brew"),
+            build_cache_size: "1GB".to_owned(),
+            cache_namespaces: Vec::new(),
+            cache_root_macos: PathBuf::from("/synthetic/cache-macos"),
+            cache_root_linux: PathBuf::from("/synthetic/cache-linux"),
+            cache_root_windows: PathBuf::from("/synthetic/cache-windows"),
+            ci_uid: 1,
+            ci_user: "ci".to_owned(),
+            cleanup_deadline_seconds: 1,
+            cores: 4,
+            job_concurrency: 2,
+            log_limit_bytes: 1,
+            macos_guest: None,
+            gitlab_url: Url::parse("https://ci.example").expect("synthetic HTTPS origin"),
+            host_root: PathBuf::from("/Volumes/Synthetic"),
+            build_root: None,
+            host_xcode_developer_dir: PathBuf::from("/synthetic/Xcode.app/Contents/Developer"),
+            job_room_wait_seconds: 1,
+            pipeline_checkout_cleanup: None,
+            quota_bytes: 40,
+            reject_bytes: 30,
+            removable_roots: Vec::new(),
+            sccache_size: "1G".to_owned(),
+            sccache_s3_env_file: None,
+            soft_cleanup_bytes: 10,
+            sync_uid: 2,
+            sync_user: "sync".to_owned(),
+            windows: None,
+        }
+    }
+
+    #[test]
+    fn ci_host_rejects_an_empty_build_cache_size() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the budget mutation");
+        host.build_cache_size.clear();
+
+        assert!(host.validate().is_err());
+    }
+
+    #[test]
+    fn ci_host_rejects_a_zero_sccache_budget() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the sccache mutation");
+        host.sccache_size = "0G".to_owned();
+
+        assert!(host.validate().is_err());
+    }
+
+    #[test]
+    fn ci_host_rejects_a_non_whole_g_sccache_budget() {
+        synthetic_host()
+            .validate()
+            .expect("synthetic host must pass before the sccache mutation");
+        for size in ["50GB", "", "1.5G"] {
+            let mut host = synthetic_host();
+            host.sccache_size = size.to_owned();
+
+            assert!(host.validate().is_err(), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn ci_host_rejects_garbage_build_cache_size() {
+        synthetic_host()
+            .validate()
+            .expect("synthetic host must pass before the build-cache mutation");
+        for size in ["25GiB", "0GB", "twenty-five"] {
+            let mut host = synthetic_host();
+            host.build_cache_size = size.to_owned();
+
+            assert!(host.validate().is_err(), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_profile_with_fewer_usable_cores_than_jobs_is_refused() {
+        let mut host = synthetic_host();
+        host.cores = 4;
+        host.job_concurrency = 5;
+
+        let error = host
+            .validate()
+            .expect_err("a machine that cannot give each job a worker must not load");
+
+        assert!(format!("{error:#}").contains("job_concurrency"));
+    }
+
+    #[test]
+    fn a_profile_that_admits_no_job_at_all_is_refused() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the concurrency mutation");
+        host.job_concurrency = 0;
+
+        assert!(host.validate().is_err());
+    }
+
+    #[test]
+    fn a_macos_profile_reserves_both_general_and_device_capacity() {
+        let mut host = synthetic_host();
+        host.job_concurrency = 1;
+        host.validate()
+            .expect("one worker is valid outside the Mac layout");
+        let error = host
+            .validate_macos_layout()
+            .expect_err("Mac needs a general and a device slot");
+        assert!(format!("{error:#}").contains("job_concurrency"));
+    }
+
+    #[test]
+    fn a_profile_that_leaves_each_job_a_worker_loads() {
+        let mut host = synthetic_host();
+        host.cores = 4;
+        host.job_concurrency = 3;
+
+        host.validate()
+            .expect("three jobs fit in three spare cores");
+    }
+
     #[test]
     fn load_rejects_removed_vm_keys_and_unknown_fields() {
         let directory = tempfile::tempdir().unwrap();

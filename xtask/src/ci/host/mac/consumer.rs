@@ -357,7 +357,7 @@ pub(super) fn serve(config: &CiConfig, process: &Process) -> Result<()> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::path::Path;
+    use std::{path::Path, process::Child};
 
     use super::*;
     use crate::ci::{config::fixture, process::Recording};
@@ -396,6 +396,58 @@ mod tests {
         publish(&consumer.slot)?;
         std::os::unix::fs::symlink(&consumer.slot, &consumer.alias)?;
         Ok(consumer)
+    }
+
+    fn wait_for(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + consts::GRACE;
+        while !condition() {
+            assert!(
+                Instant::now() < deadline,
+                "consumer ownership did not change"
+            );
+            thread::sleep(consts::CHILD_POLL);
+        }
+    }
+
+    struct Holder(Child);
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn start_holder(root: &Path, api: &str) -> Result<Holder> {
+        let child = Command::new(std::env::current_exe()?)
+            .args(kithara_devtools::common::child_test_args(
+                module_path!(),
+                "holder_process",
+            ))
+            .env("KITHARA_CONSUMER_TEST_ROOT", root)
+            .env("KITHARA_CONSUMER_TEST_API", api)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let holder = Holder(child);
+        wait_for(|| fs::read(root.join("ready")).is_ok_and(|ready| ready == b"1"));
+        Ok(holder)
+    }
+
+    #[test]
+    #[ignore = "run by consumer ownership tests"]
+    fn holder_process() {
+        let root = std::env::var_os("KITHARA_CONSUMER_TEST_ROOT").expect("holder workspace");
+        let root = PathBuf::from(root);
+        let owner = JobOwner {
+            client: Client::new(),
+            url: std::env::var("KITHARA_CONSUMER_TEST_API").unwrap(),
+            id: 29,
+        };
+        consumer(&root)
+            .unwrap()
+            .serve(&owner, &mut fs::File::create(root.join("ready")).unwrap())
+            .unwrap();
     }
 
     fn recording(root: &Path) -> Recording {
@@ -643,5 +695,189 @@ mod tests {
             owner.keep_handoff(),
             "an uncertain job query must preserve the handoff"
         );
+    }
+
+    /// A separate process keeps the shared leases after the preflight caller
+    /// returns. Both emergency passes run with no caller-owned build lease.
+    #[test]
+    fn ownership_survives_preflight_and_overlaps_the_lane_without_holding_its_slot_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let consumer = fixture_consumer(root.path()).unwrap();
+        let abandoned = root.path().join("abandoned/apple-ios-test-0");
+        let abandoned_derived = publish(&abandoned).unwrap();
+        for slot in [&consumer.slot, &abandoned] {
+            fs::File::open(slot.join(consts::IOS_BUILD_RETENTION_MARKER))
+                .unwrap()
+                .set_modified(SystemTime::now() - consts::IOS_BUILD_RETENTION - consts::DAY)
+                .unwrap();
+        }
+        let roots = [
+            consumer.slot.parent().unwrap().to_path_buf(),
+            abandoned.parent().unwrap().to_path_buf(),
+        ];
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let api = format!("http://{}/job", server.server_addr());
+        let answer = thread::spawn(move || {
+            let request = server.recv_timeout(consts::GRACE).unwrap().unwrap();
+            request
+                .respond(tiny_http::Response::from_string(
+                    r#"{"id":29,"status":"running"}"#,
+                ))
+                .unwrap();
+        });
+        let mut holder = start_holder(root.path(), &api).unwrap();
+        answer.join().unwrap();
+
+        build_cache::reclaim_at_least(&roots, u64::MAX).unwrap();
+        assert!(consumer.slot.join("ios-measured/rust.tar.zst").is_file());
+        assert!(
+            consumer
+                .derived
+                .join("Build/Products/suite.xctestrun")
+                .is_file()
+        );
+        assert!(
+            !abandoned.exists(),
+            "expired unheld peers remain reclaimable"
+        );
+        assert!(!abandoned_derived.exists());
+        build_cache::reclaim_at_least(&roots, u64::MAX).unwrap();
+        assert!(consumer.slot.join("ios-measured/rust.tar.zst").is_file());
+        assert!(
+            consumer
+                .derived
+                .join("Build/Products/suite.xctestrun")
+                .is_file()
+        );
+
+        let file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(build_cache::lock_beside(&consumer.slot))
+            .unwrap();
+        let slot = kithara_devtools::lock::FileLock::try_exclusive(file)
+            .expect("preflight must leave slot 0 available to the lane");
+        let lane = consumer.hold().unwrap();
+        fs::create_dir_all(consumer.admitted.parent().unwrap()).unwrap();
+        fs::write(&consumer.admitted, b"pid=lane\n").unwrap();
+        wait_for(|| holder.0.try_wait().unwrap().is_some());
+        assert!(holder.0.wait().unwrap().success());
+        assert!(lease::evict(&consumer.slot).unwrap().is_none());
+        assert!(lease::evict(&consumer.derived).unwrap().is_none());
+        drop((lane, slot));
+        build_cache::reclaim_at_least(&roots, u64::MAX).unwrap();
+        assert!(!consumer.slot.exists());
+        assert!(!consumer.derived.exists());
+    }
+
+    #[test]
+    fn job_liveness_releases_ended_jobs_and_rejects_another_jobs_token() {
+        for (response, expected) in [
+            (r#"{"id":29,"status":"running"}"#, Some(true)),
+            (r#"{"id":29,"status":"canceled"}"#, Some(false)),
+            (r#"{"id":30,"status":"running"}"#, Some(false)),
+        ] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let owner = JobOwner {
+                client: Client::new(),
+                url: format!("http://{}/job", server.server_addr()),
+                id: 29,
+            };
+            let answer = thread::spawn(move || {
+                server
+                    .recv()
+                    .unwrap()
+                    .respond(tiny_http::Response::from_string(response))
+                    .unwrap();
+            });
+            assert_eq!(owner.active().ok(), expected);
+            answer.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn transient_startup_error_keeps_the_handoff_until_the_lane_takes_over() {
+        let root = tempfile::tempdir().unwrap();
+        let consumer = fixture_consumer(root.path()).unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let api = format!("http://{}/job", server.server_addr());
+        let answer = thread::spawn(move || {
+            server
+                .recv()
+                .unwrap()
+                .respond(tiny_http::Response::empty(503))
+                .unwrap();
+        });
+        let mut holder = start_holder(root.path(), &api).unwrap();
+        answer.join().unwrap();
+        assert!(lease::evict(&consumer.slot).unwrap().is_none());
+        assert!(lease::evict(&consumer.derived).unwrap().is_none());
+        fs::create_dir_all(consumer.admitted.parent().unwrap()).unwrap();
+        fs::write(&consumer.admitted, b"pid=lane\n").unwrap();
+        wait_for(|| holder.0.try_wait().unwrap().is_some());
+        assert!(holder.0.wait().unwrap().success());
+    }
+
+    #[test]
+    fn revoked_job_tokens_release_ownership_and_the_request_sends_the_job_token() {
+        for status in [401, 403] {
+            let root = tempfile::tempdir().unwrap();
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let process = Process::recording(
+                root.path(),
+                Recording::default()
+                    .with_env("CI_API_V4_URL", &format!("http://{}", server.server_addr()))
+                    .with_env("CI_JOB_TOKEN", "test-token"),
+            );
+            let owner = JobOwner::new(&process, 29).unwrap();
+            let answer = thread::spawn(move || {
+                let request = server.recv_timeout(consts::GRACE).unwrap().unwrap();
+                assert!(
+                    request
+                        .headers()
+                        .iter()
+                        .any(|header| header.field.equiv("JOB-TOKEN")
+                            && header.value.as_str() == "test-token")
+                );
+                request.respond(tiny_http::Response::empty(status)).unwrap();
+            });
+            assert!(!owner.keep_handoff());
+            answer.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn sigterm_releases_both_directory_leases_and_their_heartbeats() {
+        let root = tempfile::tempdir().unwrap();
+        let consumer = fixture_consumer(root.path()).unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let api = format!("http://{}/job", server.server_addr());
+        let answer = thread::spawn(move || {
+            server
+                .recv()
+                .unwrap()
+                .respond(tiny_http::Response::from_string(
+                    r#"{"id":29,"status":"running"}"#,
+                ))
+                .unwrap();
+        });
+        let mut holder = start_holder(root.path(), &api).unwrap();
+        answer.join().unwrap();
+        for directory in [&consumer.slot, &consumer.derived] {
+            assert!(lease::evict(directory).unwrap().is_none());
+            assert!(directory.join(lease::HEARTBEAT).exists());
+        }
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(holder.0.id()).unwrap()),
+            nix::sys::signal::Signal::SIGTERM,
+        )
+        .unwrap();
+        wait_for(|| holder.0.try_wait().unwrap().is_some());
+        for directory in [&consumer.slot, &consumer.derived] {
+            assert!(lease::evict(directory).unwrap().is_some());
+            assert!(!directory.join(lease::HEARTBEAT).exists());
+        }
     }
 }

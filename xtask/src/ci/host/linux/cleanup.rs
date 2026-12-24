@@ -1141,4 +1141,42 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn image_removal_stays_unforced_so_docker_can_refuse_a_newly_used_image() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_reply(&["docker", "image", "ls"], "sha256:stale\n")
+                .with_reply(
+                    &["docker", "image", "inspect"],
+                    r#"[{"Id":"sha256:stale","RepoTags":["kithara-ci:stale"],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                )
+                .with_reply(&["docker", "container", "ls"], ""),
+        );
+
+        reclaim_images(&process, &keep(&["kithara-ci:linux-latest"])).unwrap();
+
+        let removals: Vec<_> = process
+            .recorded()
+            .unwrap()
+            .steps()
+            .iter()
+            .filter(|step| {
+                step.program == "docker" && step.args.first().is_some_and(|arg| arg == "rmi")
+            })
+            .cloned()
+            .collect();
+        assert!(
+            !removals.is_empty(),
+            "a stale owned image must still be offered for removal"
+        );
+        for step in &removals {
+            assert!(
+                step.args.iter().all(|arg| arg != "-f" && arg != "--force"),
+                "removal must stay unforced so Docker can veto a newly used image"
+            );
+        }
+    }
 }

@@ -301,6 +301,71 @@ mod tests {
 
     use super::*;
 
+    /// Cache exec writes the resolved trust into the child environment.
+    /// An unset caller value becomes `quarantine`.
+    #[cfg(unix)]
+    #[test]
+    fn cache_exec_exports_resolved_trust_to_its_child() {
+        for trust in [None, Some("quarantine"), Some("review"), Some("trusted")] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut command = Command::new(env::current_exe().unwrap());
+            command
+                .args(kithara_devtools::common::child_test_args(
+                    module_path!(),
+                    "cache_exec_trust_child",
+                ))
+                .current_dir(directory.path())
+                .env("KITHARA_CACHE_EXEC_TRUST_ROOT", directory.path())
+                .env("GITLAB_CI", "true")
+                .env("GITHUB_ACTIONS", "true")
+                .env_remove("CI")
+                .env_remove("GITHUB_RUN_ID")
+                .env_remove("CI_JOB_ID")
+                .env_remove("CARGO_TARGET_DIR");
+            if let Some(trust) = trust {
+                command.env("KITHARA_CACHE_TRUST", trust);
+            } else {
+                command.env_remove("KITHARA_CACHE_TRUST");
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(directory.path().join("received-trust")).unwrap(),
+                trust.unwrap_or("quarantine")
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by cache_exec_exports_resolved_trust_to_its_child"]
+    fn cache_exec_trust_child() {
+        let root = PathBuf::from(
+            env::var_os("KITHARA_CACHE_EXEC_TRUST_ROOT").expect("cache exec trust root"),
+        );
+        let child = crate::testing::install_scripted_double(
+            &root.join("bin"),
+            "record-trust",
+            "printf '%s' \"${KITHARA_CACHE_TRUST-<unset>}\" > \"$1\"\n",
+        );
+        run(&CacheArgs {
+            cache_env_file: None,
+            command: CacheCommand::Exec {
+                phase: "trust-receipt".to_owned(),
+                arguments: vec![
+                    child.into_os_string(),
+                    root.join("received-trust").into_os_string(),
+                ],
+            },
+        })
+        .unwrap();
+    }
+
     #[test]
     fn cache_exec_rejects_invalid_trust_before_bootstrap() {
         const CHILD: &str = "KITHARA_CACHE_EXEC_INVALID_TRUST";

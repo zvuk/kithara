@@ -782,6 +782,7 @@ fn verify_media(path: &Path, expected: &str, source: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ci::process::Recording;
 
     #[test]
     fn a_drive_is_known_by_its_whole_path() {
@@ -798,5 +799,52 @@ mod tests {
             sources,
             [PathBuf::from("/srv/kithara ci/kithara-ci-windows.qcow2")]
         );
+    }
+
+    #[test]
+    fn renewal_refuses_a_busy_or_unknown_expiry_guest() {
+        let short = consts::GUEST_RENEWAL_DAYS - 1;
+        assert!(needs_renewal(Some(short), false));
+        assert!(!needs_renewal(Some(short), true));
+        assert!(!needs_renewal(None, false));
+        assert!(!needs_renewal(None, true));
+    }
+
+    #[test]
+    fn rebuild_removes_owned_guest_state_and_keeps_install_media() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().to_path_buf();
+        let guest = host.windows.clone().unwrap();
+        let disk = directory.path().join("guest-os.qcow2");
+        let media = directory.path().join("iso/install-media.iso");
+        fs::create_dir_all(media.parent().unwrap()).unwrap();
+        for file in [&disk, &media, &console_log(&host)] {
+            fs::write(file, b"fixture").unwrap();
+        }
+        let listing = format!(
+            " Type   Device   Target   Source\n\
+             ------------------------------------------------\n \
+             file   disk     sda      {}\n \
+             file   cdrom    sdb      {}\n \
+             file   cdrom    sdc      -\n",
+            disk.display(),
+            media.display(),
+        );
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_reply(&["virsh", "list"], &format!("other\n{}\n", guest.name))
+                .with_reply(&["virsh", "domblklist"], &listing),
+        );
+
+        remove(&process, &host, &guest).unwrap();
+
+        assert!(!disk.exists(), "owned guest disk must be removed");
+        assert!(
+            !console_log(&host).exists(),
+            "owned console log must be removed"
+        );
+        assert!(media.exists(), "install media must stay");
     }
 }

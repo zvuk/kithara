@@ -557,6 +557,77 @@ fn require_absolute_cache_path(path: &Path, label: &str) -> Result<()> {
 pub(crate) mod tests {
     use super::*;
 
+    pub(crate) fn runner(name: &str, cpus: u32, labels: &[&str]) -> LinuxRunner {
+        LinuxRunner {
+            name: name.to_owned(),
+            target: RunnerTarget::Github {
+                repository: "example/kithara".to_owned(),
+            },
+            sccache_s3_env_file: PathBuf::from("/synthetic/runner.env"),
+            cache_trust: CacheTrust::Review,
+            cache_scope: "synthetic".to_owned(),
+            build_slots_root: None,
+            cpus,
+            cpu_affinity: Vec::new(),
+            memory: "1g".to_owned(),
+            labels: labels.iter().map(|label| (*label).to_owned()).collect(),
+            devices: Vec::new(),
+            groups: Vec::new(),
+            flavor: RunnerFlavor::Plain,
+        }
+    }
+
+    pub(crate) fn host(runners: Vec<LinuxRunner>) -> LinuxHost {
+        LinuxHost {
+            bounded_writeback: false,
+            build_cache_size: "1GB".to_owned(),
+            cache_root: PathBuf::from("/synthetic/cache"),
+            compiler_cache_root: None,
+            image_cache_env_file: PathBuf::from("/synthetic/images.env"),
+            compiler_cache_size: "1G".to_owned(),
+            cleanup_deadline_seconds: 1,
+            network: "synthetic".to_owned(),
+            subnet: "10.0.0.0/24".to_owned(),
+            private_egress: Vec::new(),
+            free_bytes_for_a_job: 1,
+            job_room_wait_seconds: 1,
+            repositories: vec![RepositoryCredential {
+                name: "example/kithara".to_owned(),
+                token_file: PathBuf::from("/synthetic/token"),
+            }],
+            runners,
+            gitlab: None,
+            windows: None,
+        }
+    }
+
+    fn synthetic_host() -> LinuxHost {
+        host(vec![runner("ordinary", 1, &["ordinary"])])
+    }
+
+    fn gitlab_runner(name: &str, token_file: &str) -> LinuxRunner {
+        let mut runner = runner(name, 1, &["ordinary"]);
+        runner.target = RunnerTarget::Gitlab {
+            url: "https://gitlab.example".to_owned(),
+            project: 1,
+            token_file: PathBuf::from(token_file),
+            ca_file: None,
+        };
+        runner
+    }
+
+    fn synthetic_gitlab_host() -> LinuxHost {
+        let mut host = host(vec![gitlab_runner("gitlab-a", "/synthetic/gitlab-a.json")]);
+        host.repositories.clear();
+        host.gitlab = Some(GitlabManager {
+            service: "synthetic.service".to_owned(),
+            binary: PathBuf::from("/synthetic/gitlab-runner"),
+            config_file: PathBuf::from("/synthetic/gitlab.toml"),
+            helper_image: format!("synthetic/helper@sha256:{}", "a".repeat(64)),
+        });
+        host
+    }
+
     /// Load the GitHub host profile that the remaining safety tests use.
     pub(crate) fn host_fixture() -> LinuxHost {
         LinuxHost::load(
@@ -675,5 +746,215 @@ pub(crate) mod tests {
             error.to_string().contains("absolute"),
             "the error must say the path has to be absolute: {error}"
         );
+    }
+
+    #[test]
+    fn a_cleanup_deadline_of_zero_is_refused() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the deadline mutation");
+        host.cleanup_deadline_seconds = 0;
+
+        let error = host
+            .validate()
+            .expect_err("a zero cleanup deadline must fail");
+        assert!(
+            error.to_string().contains("cleanup_deadline_seconds"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn a_compiler_cache_size_is_whole_gigabytes() {
+        synthetic_host()
+            .validate()
+            .expect("synthetic host must pass before the cache-size mutation");
+        for size in ["0G", "50GB", "", "1.5G"] {
+            let mut host = synthetic_host();
+            host.compiler_cache_size = size.to_owned();
+
+            assert!(host.validate().is_err(), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_linux_host_rejects_an_empty_or_invalid_build_cache_size() {
+        synthetic_host()
+            .validate()
+            .expect("synthetic host must pass before the build-cache mutation");
+        for size in ["", "25GiB", "0GB", "twenty-five"] {
+            let mut host = synthetic_host();
+            host.build_cache_size = size.to_owned();
+
+            assert!(host.validate().is_err(), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_job_room_of_zero_is_refused() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the free-space mutation");
+        host.free_bytes_for_a_job = 0;
+
+        let error = host
+            .validate()
+            .expect_err("a job that needs no free space must fail");
+        assert!(
+            error.to_string().contains("free_bytes_for_a_job"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn one_repository_declared_twice_is_rejected() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the duplicate repository");
+        let duplicate = host.repositories[0].clone();
+        host.repositories.push(duplicate);
+
+        let error = host.validate().expect_err("a duplicate must fail");
+        assert!(
+            error.to_string().contains("twice"),
+            "the error must say the repository is declared twice: {error}"
+        );
+    }
+
+    #[test]
+    fn cache_root_requires_an_absolute_path() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the cache_root mutation");
+        host.cache_root = "relative-cache".into();
+        let error = host.validate().expect_err("relative cache_root");
+        assert!(
+            error
+                .to_string()
+                .contains("cache_root must be an absolute path"),
+            "{error:#}"
+        );
+
+        host.cache_root = "/synthetic/cache/../cache".into();
+        let error = host.validate().expect_err("cache_root traversal");
+        assert!(
+            error
+                .to_string()
+                .contains("cache_root must not contain traversal"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn compiler_store_root_requires_an_absolute_path() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the compiler store mutation");
+        host.compiler_cache_root = Some("/synthetic/compiler".into());
+        host.validate()
+            .expect("an absolute compiler store beside the cache root is valid");
+
+        host.compiler_cache_root = Some("relative-store".into());
+        let error = host.validate().expect_err("relative compiler store");
+        assert!(
+            error
+                .to_string()
+                .contains("compiler_cache_root must be an absolute path"),
+            "{error:#}"
+        );
+
+        host.compiler_cache_root = Some("/synthetic/compiler/../compiler".into());
+        let error = host.validate().expect_err("compiler store traversal");
+        assert!(
+            error
+                .to_string()
+                .contains("compiler_cache_root must not contain traversal"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn runner_slot_root_is_optional_and_absolute() {
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the slot-root mutation");
+        assert!(host.runners[0].build_slots_root.is_none());
+
+        host.runners[0].build_slots_root = Some("/synthetic/slots".into());
+        host.validate().expect("absolute slot root");
+
+        host.runners[0].build_slots_root = Some("relative-slots".into());
+        let error = host.validate().expect_err("relative slot root");
+        assert!(
+            error
+                .to_string()
+                .contains("build_slots_root must be an absolute path"),
+            "{error:#}"
+        );
+
+        host.runners[0].build_slots_root = Some("/synthetic/slots/../slots".into());
+        let error = host.validate().expect_err("slot root traversal");
+        assert!(
+            error
+                .to_string()
+                .contains("build_slots_root must not contain traversal"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn gitlab_project_id_must_be_positive() {
+        let mut host = synthetic_gitlab_host();
+        host.validate()
+            .expect("synthetic GitLab host must pass before the project mutation");
+        let RunnerTarget::Gitlab { project, .. } = &mut host.runners[0].target else {
+            panic!("GitLab runner");
+        };
+        *project = 0;
+
+        let error = host
+            .validate()
+            .expect_err("a zero GitLab project must fail");
+        assert!(error.to_string().contains("positive project"), "{error:#}");
+    }
+
+    #[test]
+    fn subnets_are_bounded() {
+        assert!(parse_subnet("10.0.0.0/24").is_ok());
+        assert!(parse_subnet("10.0.0.0").is_err());
+        assert!(parse_subnet("10.0.0.0/4").is_err());
+        assert!(parse_subnet("10.0.0.0/31").is_err());
+        assert!(parse_subnet("not-an-address/24").is_err());
+
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the subnet mutation");
+        for subnet in ["10.0.0.0", "10.0.0.0/4", "10.0.0.0/31", "not-an-address/24"] {
+            host.subnet = subnet.to_owned();
+            assert!(host.validate().is_err(), "{subnet}");
+        }
+    }
+
+    #[test]
+    fn repositories_name_an_owner() {
+        assert!(valid_repository("example/kithara"));
+        assert!(!valid_repository("kithara"));
+        assert!(!valid_repository("owner/kithara/extra"));
+        assert!(!valid_repository("owner/../etc"));
+
+        let mut host = synthetic_host();
+        host.validate()
+            .expect("synthetic host must pass before the repository mutation");
+        for name in ["kithara", "owner/kithara/extra", "owner/../etc"] {
+            host.repositories[0].name = name.to_owned();
+            host.runners[0].target = RunnerTarget::Github {
+                repository: name.to_owned(),
+            };
+            let error = host.validate().expect_err("repository syntax");
+            assert!(
+                error.to_string().contains("must read owner/name"),
+                "{name}: {error:#}"
+            );
+        }
     }
 }
