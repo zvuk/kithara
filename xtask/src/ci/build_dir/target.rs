@@ -9,7 +9,10 @@ use anyhow::{Context, Result, bail};
 
 use super::BuildDir;
 use crate::{
-    ci::{build_cache, environment::ci_in},
+    ci::{
+        build_cache,
+        environment::{CacheTrust, ci_in},
+    },
     consts,
 };
 
@@ -25,8 +28,9 @@ pub(crate) struct LaneTarget<'a> {
 /// has exactly one answer.
 #[derive(Debug)]
 pub(crate) enum Target {
-    /// A CI job. The executor names the build root, and the lane holds a slot
-    /// behind its alias. Slots sit in the root unless shared elsewhere.
+    /// A CI job. The executor names the build root, and the lane holds a
+    /// trust-scoped slot behind its alias. Slots sit in the trust directory
+    /// unless shared elsewhere.
     Alias {
         alias: PathBuf,
         build: Box<BuildDir>,
@@ -90,13 +94,15 @@ impl Target {
     ) -> Result<Self> {
         match var("CARGO_TARGET_DIR") {
             Some(root) if ci_in(var) => {
-                let root = PathBuf::from(root);
+                let trust = CacheTrust::read(var)?;
+                let root = scoped_root(&PathBuf::from(root), trust);
                 let alias = root.join(consts::BUILD_ALIAS);
-                let slots = var(consts::BUILD_SLOTS_ENV).map_or(root, PathBuf::from);
+                let slots = var(consts::BUILD_SLOTS_ENV).map_or_else(
+                    || root.clone(),
+                    |slots| scoped_root(&PathBuf::from(slots), trust),
+                );
                 admit(&slots)?;
                 let build = BuildDir::acquire(&alias, &slots, lane.name, lane.window)?;
-                // Artifact paths name the checkout's `target`; Cargo is told
-                // the alias, the one path every lane's compilations share.
                 if let Some(slot) = exposed_slot(&build) {
                     expose_build_target(checkout, slot)?;
                 }
@@ -133,6 +139,10 @@ impl Target {
             Self::Named(_) => Ok(checkout.join("target")),
         }
     }
+}
+
+fn scoped_root(root: &Path, trust: CacheTrust) -> PathBuf {
+    root.join(trust.as_str())
 }
 
 fn exposed_slot(build: &BuildDir) -> Option<&Path> {
@@ -230,10 +240,14 @@ mod tests {
                 consts::BUILD_SLOTS_ENV if separate_slots => Some(slots.as_os_str().to_owned()),
                 _ => None,
             };
-            let expected = if separate_slots { &slots } else { &cargo };
+            let expected = if separate_slots {
+                slots.join(CacheTrust::Quarantine.as_str())
+            } else {
+                cargo.join(CacheTrust::Quarantine.as_str())
+            };
             let asked = std::cell::Cell::new(false);
             let admit = |volume: &Path| {
-                assert_eq!(volume, expected);
+                assert_eq!(volume, expected.as_path());
                 assert!(!cargo.exists());
                 assert!(!slots.exists());
                 asked.set(true);
@@ -299,6 +313,7 @@ mod tests {
             fs::write(path.join("debug/artifact"), "reusable").unwrap();
             drop(initial);
             let required = u64::MAX.to_string();
+            let scoped_slots = slots.join(CacheTrust::Quarantine.as_str());
 
             let error = Target::enter_admitted(
                 checkout.path(),
@@ -314,7 +329,7 @@ mod tests {
             .unwrap_err();
 
             let message = format!("{error:#}");
-            assert!(message.contains(slots.to_str().unwrap()));
+            assert!(message.contains(scoped_slots.to_str().unwrap()));
             assert!(message.contains(&format!("a job needs {required} bytes")));
             assert!(message.contains("bytes free"));
             assert!(message.contains("shortfall"));
@@ -337,7 +352,7 @@ mod tests {
                 .open(build_cache::lock_beside(&path))
                 .unwrap();
             let _available = kithara_devtools::lock::FileLock::try_exclusive(lock).unwrap();
-            assert!(!slots.join("lint-1").exists());
+            assert!(!scoped_slots.join("lint-1").exists());
         }
     }
 
@@ -374,8 +389,9 @@ mod tests {
         .unwrap()
         {
             Target::Alias { alias, build } => {
-                assert_eq!(alias, builds.path().join(consts::BUILD_ALIAS));
-                assert_eq!(build.path().parent(), Some(builds.path()));
+                let scoped = builds.path().join(CacheTrust::Quarantine.as_str());
+                assert_eq!(alias, scoped.join(consts::BUILD_ALIAS));
+                assert_eq!(build.path().parent(), Some(scoped.as_path()));
             }
             other @ Target::Named(_) => {
                 panic!("a CI job builds behind its executor's alias, not {other:?}")
@@ -410,8 +426,10 @@ mod tests {
         let Target::Alias { alias, build } = target else {
             panic!("a CI job builds behind its executor's alias, not {target:?}");
         };
-        assert_eq!(alias, builds.path().join(consts::BUILD_ALIAS));
-        assert_eq!(build.path().parent(), Some(slots.path()));
+        let scoped_alias = builds.path().join(CacheTrust::Quarantine.as_str());
+        let scoped_slots = slots.path().join(CacheTrust::Quarantine.as_str());
+        assert_eq!(alias, scoped_alias.join(consts::BUILD_ALIAS));
+        assert_eq!(build.path().parent(), Some(scoped_slots.as_path()));
         assert_eq!(fs::read_link(&alias).unwrap(), *build.path());
     }
 
@@ -460,5 +478,89 @@ mod tests {
                 fs::canonicalize(&backing).unwrap()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolved_trust_separates_retained_slots_and_aliases() {
+        let checkout = git_checkout(&[]);
+        let builds = tempfile::tempdir().unwrap();
+        let old = builds.path().join("lint-0");
+        fs::create_dir_all(old.join("debug")).unwrap();
+        fs::write(old.join("debug/artifact"), "unscoped").unwrap();
+
+        let enter = |trust: &'static str| {
+            Target::enter(
+                checkout.path(),
+                lane(),
+                &environment(&[
+                    ("CI", "true"),
+                    ("CARGO_TARGET_DIR", builds.path().to_str().unwrap()),
+                    ("KITHARA_CACHE_TRUST", trust),
+                ]),
+            )
+            .unwrap()
+        };
+
+        let quarantine = enter("quarantine");
+        let Target::Alias {
+            alias: quarantine_alias,
+            build: quarantine_build,
+        } = &quarantine
+        else {
+            panic!("a CI job builds behind its trust alias");
+        };
+        let quarantine_slot = quarantine_build.path().clone();
+        let quarantine_alias = quarantine_alias.clone();
+        fs::create_dir_all(quarantine_slot.join("debug")).unwrap();
+        fs::write(quarantine_slot.join("debug/owned"), "quarantine").unwrap();
+        drop(quarantine);
+
+        let trusted = enter("trusted");
+        let Target::Alias {
+            alias: trusted_alias,
+            build: trusted_build,
+        } = &trusted
+        else {
+            panic!("a CI job builds behind its trust alias");
+        };
+        assert_ne!(quarantine_alias, *trusted_alias);
+        assert_ne!(quarantine_slot, *trusted_build.path());
+        assert_eq!(
+            trusted_alias,
+            &builds
+                .path()
+                .join(CacheTrust::Trusted.as_str())
+                .join(consts::BUILD_ALIAS)
+        );
+        assert_eq!(
+            trusted_build.path().parent(),
+            Some(builds.path().join(CacheTrust::Trusted.as_str()).as_path())
+        );
+        assert!(!trusted_build.path().join("debug/owned").exists());
+        assert_eq!(
+            fs::read_to_string(old.join("debug/artifact")).unwrap(),
+            "unscoped"
+        );
+        assert_eq!(
+            fs::read_to_string(quarantine_slot.join("debug/owned")).unwrap(),
+            "quarantine"
+        );
+        drop(trusted);
+
+        let again = enter("quarantine");
+        let Target::Alias { alias, build } = again else {
+            panic!("a CI job builds behind its trust alias");
+        };
+        assert_eq!(alias, quarantine_alias);
+        assert_eq!(build.path(), &quarantine_slot);
+        assert_eq!(
+            fs::read_to_string(quarantine_slot.join("debug/owned")).unwrap(),
+            "quarantine"
+        );
+        assert!(
+            quarantine_slot.starts_with(builds.path().join(CacheTrust::Quarantine.as_str())),
+            "quarantine data stays in the quarantine directory"
+        );
     }
 }

@@ -3,5 +3,5 @@ mod http;
 mod sources;
 mod statuses;
 
-pub(super) use client::{Github, Gitlab, Run};
+pub(super) use client::{BoundDraftTests, Github, Gitlab, Run};
 pub(in crate::ci) use http::paginated;

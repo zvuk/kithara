@@ -22,7 +22,10 @@ use tracing::info;
 use super::{current_client_environment, require_success};
 use crate::{
     child::{self, Cancel},
-    ci::build_dir::{invalidate_settled_record, snapshot_provenance},
+    ci::{
+        build_dir::{invalidate_settled_record, snapshot_provenance},
+        environment::CacheTrust,
+    },
     consts,
     digest::file_sha256,
 };
@@ -30,7 +33,7 @@ use crate::{
 struct Snapshot;
 
 impl Snapshot {
-    const SCHEMA: &str = "kithara-target-snapshot-v7";
+    const SCHEMA: &str = "kithara-target-snapshot-v8";
     const PREFIX: &str = "target-snapshots";
     /// Local provenance, established only by restore or successful publication.
     const MARKER: &str = ".kithara-target-snapshot";
@@ -118,7 +121,14 @@ pub(super) fn run(args: &SnapshotArgs) -> Result<()> {
             let cargo_home = env::var_os("CARGO_HOME").map_or_else(PathBuf::new, PathBuf::from);
             println!(
                 "{}",
-                fingerprint(lane, profile, target, Path::new("."), &cargo_home)?
+                fingerprint(
+                    lane,
+                    profile,
+                    target,
+                    Path::new("."),
+                    &cargo_home,
+                    CacheTrust::from_environment()?,
+                )?
             );
             Ok(())
         }
@@ -152,7 +162,14 @@ pub(crate) fn restore_for_lane(
         !restore_in_progress(target)?,
         "incomplete target restore needs an acquired lane slot"
     );
-    let fingerprint = fingerprint(key, "cargo", "host", root, cargo_home)?;
+    let fingerprint = fingerprint(
+        key,
+        "cargo",
+        "host",
+        root,
+        cargo_home,
+        CacheTrust::from_environment()?,
+    )?;
     if target.is_dir() {
         require_target(target, false)?;
         if !target_is_empty(target)? {
@@ -443,6 +460,7 @@ fn fingerprint(
     target: &str,
     root: &Path,
     cargo_home: &Path,
+    trust: CacheTrust,
 ) -> Result<String> {
     validate_component(lane, "lane")?;
     validate_component(profile, "profile")?;
@@ -500,6 +518,7 @@ fn fingerprint(
 
     for value in [
         Snapshot::SCHEMA.as_bytes(),
+        trust.as_str().as_bytes(),
         lane.as_bytes(),
         profile.as_bytes(),
         target.as_bytes(),
@@ -914,9 +933,6 @@ struct ListedObject {
 }
 
 struct Client {
-    // Cargo fingerprints retain registry source paths under CARGO_HOME. The
-    // snapshot therefore has to follow the same trust-scoped bucket as that
-    // home or every restored dependency is immediately stale.
     bucket: String,
     endpoint: String,
     environment: BTreeMap<String, String>,
@@ -1055,6 +1071,7 @@ mod tests {
                 "host",
                 root.path(),
                 &root.path().join("cargo"),
+                CacheTrust::Quarantine,
             )
             .unwrap()
         };
@@ -1074,7 +1091,15 @@ mod tests {
         let pins = root.path().join(".config/ci-pins.toml");
         let key = |text: &str| {
             fs::write(&pins, text).unwrap();
-            fingerprint("apple-test", "cargo", "host", root.path(), root.path()).unwrap()
+            fingerprint(
+                "apple-test",
+                "cargo",
+                "host",
+                root.path(),
+                root.path(),
+                CacheTrust::Quarantine,
+            )
+            .unwrap()
         };
         let original = key(
             "brew_formulae = ['ffmpeg@first', 'mac']\nmonkeys_audio_version = 'first'\n[cargo_tools]\nwasm-bindgen-cli = 'first'\n",
@@ -1326,8 +1351,15 @@ mod tests {
     fn fingerprint_changes_when_xcode_identity_changes() {
         if let Some(root) = env::var_os("KITHARA_XCODE_FINGERPRINT_TEST_ROOT") {
             let root = Path::new(&root);
-            let key =
-                fingerprint("apple-lint", "cargo", "host", root, &root.join("cargo")).unwrap();
+            let key = fingerprint(
+                "apple-lint",
+                "cargo",
+                "host",
+                root,
+                &root.join("cargo"),
+                CacheTrust::Quarantine,
+            )
+            .unwrap();
             fs::write(
                 env::var_os("KITHARA_XCODE_FINGERPRINT_TEST_OUTPUT").unwrap(),
                 key,
@@ -1383,10 +1415,25 @@ mod tests {
         )
         .unwrap();
         let cargo_home = root.path().join("cargo");
-        let first = fingerprint("audio", "test-release", "host", root.path(), &cargo_home).unwrap();
+        let first = fingerprint(
+            "audio",
+            "test-release",
+            "host",
+            root.path(),
+            &cargo_home,
+            CacheTrust::Quarantine,
+        )
+        .unwrap();
         fs::write(root.path().join("Cargo.lock"), "second").unwrap();
-        let second =
-            fingerprint("audio", "test-release", "host", root.path(), &cargo_home).unwrap();
+        let second = fingerprint(
+            "audio",
+            "test-release",
+            "host",
+            root.path(),
+            &cargo_home,
+            CacheTrust::Quarantine,
+        )
+        .unwrap();
         assert_ne!(first, second);
     }
 
@@ -1410,6 +1457,7 @@ mod tests {
             "host",
             first_root.path(),
             Path::new("/cache/review/cargo"),
+            CacheTrust::Review,
         )
         .unwrap();
         let second = fingerprint(
@@ -1418,6 +1466,7 @@ mod tests {
             "host",
             first_root.path(),
             Path::new("/cache/quarantine/cargo"),
+            CacheTrust::Review,
         )
         .unwrap();
         let third = fingerprint(
@@ -1426,11 +1475,42 @@ mod tests {
             "host",
             second_root.path(),
             Path::new("/cache/review/cargo"),
+            CacheTrust::Review,
         )
         .unwrap();
 
         assert_ne!(first, second);
         assert_ne!(first, third);
+    }
+
+    #[test]
+    fn fingerprint_separates_resolved_cache_trust() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".config")).unwrap();
+        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
+        fs::write(
+            root.path().join(".config/ci-pins.toml"),
+            "llvm_version = '23'",
+        )
+        .unwrap();
+        let cargo_home = root.path().join("cargo");
+        let key = |trust| {
+            fingerprint(
+                "audio",
+                "test-release",
+                "host",
+                root.path(),
+                &cargo_home,
+                trust,
+            )
+            .unwrap()
+        };
+
+        let quarantine = key(CacheTrust::Quarantine);
+        assert_eq!(quarantine, key(CacheTrust::Quarantine));
+        assert_ne!(quarantine, key(CacheTrust::Review));
+        assert_ne!(quarantine, key(CacheTrust::Trusted));
+        assert_ne!(key(CacheTrust::Review), key(CacheTrust::Trusted));
     }
 
     #[test]

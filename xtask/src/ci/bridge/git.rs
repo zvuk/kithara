@@ -743,8 +743,6 @@ fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => {
-            // The worktree is discarded either way; aborting keeps the failure
-            // from leaving index state behind if that ever stops being true.
             let _ = git_in(tree, &["merge", "--abort"]);
             Ok(false)
         }

@@ -285,7 +285,10 @@ impl Ledger {
         })
     }
 
-    /// The test block an open draft try runs with.
+    /// Bind the Draft test block this try ran, including a proven empty block.
+    ///
+    /// After the first bind, a different value is a conflict. Pipeline
+    /// variables own the scope. Later pull-request text cannot rewrite it.
     pub(super) fn record_tests(
         &self,
         head_sha: &str,
@@ -295,11 +298,16 @@ impl Ledger {
     ) -> Result<()> {
         self.update(head_sha, base_sha, |data, key| {
             let entry = testing_attempt(data, key, attempt)?;
-            if entry.tests.as_deref() == Some(tests) {
-                return Ok(false);
+            match entry.tests.as_deref() {
+                Some(recorded) if recorded == tests => Ok(false),
+                Some(recorded) => bail!(
+                    "verification {key} already bound draft tests {recorded:?}; refusing {tests:?}"
+                ),
+                None => {
+                    entry.tests = Some(tests.to_owned());
+                    Ok(true)
+                }
             }
-            entry.tests = Some(tests.to_owned());
-            Ok(true)
         })
     }
 
@@ -904,6 +912,76 @@ mod tests {
 
     /// The ready run leaves out the draft's scope, so it has to be the scope
     /// the draft ran, whatever the pull request names by then.
+    #[test]
+    fn bound_draft_tests_cannot_change_after_the_first_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let draft = ledger.reserve("head", "base", Scope::Draft).unwrap();
+        ledger
+            .record_tests("head", "base", draft.attempt, "filter = \"x\"")
+            .unwrap();
+        ledger
+            .record_tests("head", "base", draft.attempt, "filter = \"x\"")
+            .unwrap();
+        let error = ledger
+            .record_tests("head", "base", draft.attempt, "filter = \"all()\"")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("already bound draft tests"), "{error}");
+        assert_eq!(
+            ledger
+                .get("head", "base")
+                .unwrap()
+                .unwrap()
+                .tests
+                .as_deref(),
+            Some("filter = \"x\"")
+        );
+
+        assert!(
+            ledger
+                .record_tests("head", "base", draft.attempt, "")
+                .is_err()
+        );
+        ledger.attach("head", "base", draft.attempt, 42).unwrap();
+        assert!(
+            ledger
+                .record_tests("head", "base", draft.attempt, "filter = \"all()\"")
+                .is_err(),
+            "a pipeline-bound draft keeps its first test block"
+        );
+    }
+
+    #[test]
+    fn a_proven_empty_draft_block_binds_as_an_empty_string() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let draft = ledger.reserve("head", "base", Scope::Draft).unwrap();
+        ledger
+            .record_tests("head", "base", draft.attempt, "")
+            .unwrap();
+        ledger.attach("head", "base", draft.attempt, 42).unwrap();
+        ledger
+            .finish(
+                "head",
+                "base",
+                draft.attempt,
+                42,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+
+        let full = ledger.reserve("head", "base", Scope::Full).unwrap();
+        assert_eq!(
+            full.repeats,
+            Some(Repeat::RestOfDraft {
+                tests: Some(String::new()),
+                pipeline: Some(42),
+            })
+        );
+    }
+
     #[test]
     fn a_ready_run_leaves_out_the_test_block_its_draft_ran() {
         let directory = tempfile::tempdir().unwrap();

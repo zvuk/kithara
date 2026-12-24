@@ -1231,8 +1231,11 @@ mod tests {
 
         let checkout = git_checkout(&[]);
         let builds = tempfile::tempdir().unwrap();
-        let other = builds.path().join("apple-test-0");
-        let own = builds.path().join("apple-net-units-0");
+        let scoped = builds
+            .path()
+            .join(crate::ci::environment::CacheTrust::Quarantine.as_str());
+        let other = scoped.join("apple-test-0");
+        let own = scoped.join("apple-net-units-0");
         let report = produced_report(APPLE_NET_UNITS).unwrap();
         for slot in [&other, &own] {
             let path = slot.join(report);

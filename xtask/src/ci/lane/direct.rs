@@ -383,6 +383,10 @@ mod tests {
         }
     }
 
+    fn quarantine_root(builds: &Path) -> PathBuf {
+        builds.join(CacheTrust::Quarantine.as_str())
+    }
+
     #[cfg(unix)]
     #[test]
     fn direct_lane_exports_resolved_trust_to_its_child() {
@@ -677,7 +681,8 @@ label = "run"
         let (ctx, args) = lane_running(temp.path(), "sh", &record);
         let github_env = temp.path().join("github-env");
         fs::write(&github_env, "").expect("create the job's GITHUB_ENV");
-        let alias = builds.path().join(consts::BUILD_ALIAS);
+        let scoped = quarantine_root(builds.path());
+        let alias = scoped.join(consts::BUILD_ALIAS);
 
         run_in(
             &args,
@@ -704,7 +709,7 @@ label = "run"
             "Cargo is told the alias every lane shares"
         );
         let own = fs::read_link(&alias).unwrap();
-        assert_eq!(own.parent(), Some(builds.path()));
+        assert_eq!(own.parent(), Some(scoped.as_path()));
         assert!(
             own.join(lease::FILE).is_file(),
             "the lane leased its own build"
@@ -741,7 +746,7 @@ label = "run"
             ]),
         )
         .unwrap();
-        let alias = builds.path().join(consts::BUILD_ALIAS);
+        let alias = quarantine_root(builds.path()).join(consts::BUILD_ALIAS);
         let slot = fs::read_link(&alias).unwrap();
         let mapping = format!("-ffile-prefix-map={}={}", slot.display(), alias.display());
         assert_eq!(
@@ -758,9 +763,8 @@ label = "run"
         let temp = tempfile::tempdir().expect("create fixture workspace");
         let builds = tempfile::tempdir().expect("create the runner's build root");
         let (ctx, args) = trivial_lane(temp.path());
-        let earlier = builds
-            .path()
-            .join("trivial-0/cargo-timings/cargo-timing.html");
+        let earlier =
+            quarantine_root(builds.path()).join("trivial-0/cargo-timings/cargo-timing.html");
         fs::create_dir_all(earlier.parent().unwrap()).expect("create the earlier timing directory");
         fs::write(&earlier, "earlier report").expect("write the earlier job's timing report");
         let github_env = temp.path().join("github-env");
@@ -941,9 +945,10 @@ label = "run"
         )
         .expect("job A's lane runs");
         let upload = announced(&github_env_a, consts::LANE_TIMINGS_ENV);
-        let slot = builds.join("trivial-0");
+        let scoped = quarantine_root(&builds);
+        let slot = scoped.join("trivial-0");
         assert_eq!(
-            fs::read_link(builds.join(consts::BUILD_ALIAS)).unwrap(),
+            fs::read_link(scoped.join(consts::BUILD_ALIAS)).unwrap(),
             slot
         );
 
@@ -977,7 +982,7 @@ label = "run"
         .expect("job B's lane runs");
 
         assert_eq!(
-            fs::read_link(builds.join(consts::BUILD_ALIAS)).unwrap(),
+            fs::read_link(scoped.join(consts::BUILD_ALIAS)).unwrap(),
             slot
         );
         assert_eq!(
@@ -1106,7 +1111,7 @@ label = "run"
             "{}",
             upload.display()
         );
-        let slot = builds.join("trivial-0");
+        let slot = quarantine_root(&builds).join("trivial-0");
         assert_eq!(
             captures_in(&slot),
             Vec::<PathBuf>::new(),
@@ -1139,7 +1144,7 @@ label = "run"
         .expect_err("job B's lane fails");
 
         assert_eq!(
-            fs::read_link(builds.join(consts::BUILD_ALIAS)).unwrap(),
+            fs::read_link(quarantine_root(&builds).join(consts::BUILD_ALIAS)).unwrap(),
             slot,
             "job B reused job A's build"
         );
@@ -1253,7 +1258,7 @@ label = "run"
         let github_env = temp.path().join("github-env");
         fs::write(&github_env, "").expect("create the job's GITHUB_ENV");
         let told = temp.path().join("told");
-        let slot = temp.path().join("builds/trivial-0");
+        let slot = quarantine_root(&temp.path().join("builds")).join("trivial-0");
 
         run_github_job(
             temp.path(),
@@ -1618,7 +1623,7 @@ label = "run"
         assert_eq!(copies_in(runner_temp.path()), Vec::<PathBuf>::new());
         assert_eq!(captures_in(runner_temp.path()).len(), 1);
         assert_eq!(
-            captures_in(&builds.join("trivial-0")),
+            captures_in(&quarantine_root(&builds).join("trivial-0")),
             Vec::<PathBuf>::new()
         );
     }
@@ -1655,7 +1660,7 @@ label = "run"
     fn a_lane_tells_the_job_only_the_reports_its_build_directory_holds() {
         let temp = tempfile::tempdir().expect("create fixture workspace");
         let builds = temp.path().join("builds");
-        let slot = builds.join("trivial-0");
+        let slot = quarantine_root(&builds).join("trivial-0");
         let elsewhere = temp.path().join("elsewhere");
         let linked_report = elsewhere.join("cargo-timings/cargo-timing.html");
         fs::create_dir_all(linked_report.parent().unwrap())
@@ -1889,7 +1894,7 @@ cargo.packages = ["tools"]
 
         result.expect("the required lane runs");
         assert!(called.exists(), "the required suite must run");
-        let own = fs::read_link(builds.path().join(consts::BUILD_ALIAS)).unwrap();
+        let own = fs::read_link(quarantine_root(builds.path()).join(consts::BUILD_ALIAS)).unwrap();
         assert!(
             own.join(lease::FILE).is_file(),
             "the required lane leased its own build"
@@ -2064,14 +2069,19 @@ cargo.packages = ["tools"]
         )
         .expect_err("no volume has u64::MAX bytes free");
 
+        let scoped = quarantine_root(builds.path());
         assert!(
-            format!("{error:#}").contains(&builds.path().display().to_string()),
+            format!("{error:#}").contains(&scoped.display().to_string()),
             "the refusal names the volume the lane builds on: {error:#}"
         );
         assert!(!seen.exists(), "a refused lane runs none of its steps");
         assert!(
-            fs::read_dir(builds.path()).unwrap().next().is_none(),
-            "a refused lane takes no slot lock and creates no alias"
+            !scoped.join(consts::BUILD_ALIAS).exists(),
+            "a refused lane creates no alias"
+        );
+        assert!(
+            !scoped.join("trivial-0.lock").exists(),
+            "a refused lane takes no slot lock"
         );
     }
 
@@ -2192,6 +2202,11 @@ cargo.packages = ["tools"]
             assert_eq!(fs::read_to_string(file).unwrap(), "keep");
         }
         assert!(!builds.path().join("trivial-0.lock").exists());
+        assert!(
+            !quarantine_root(builds.path())
+                .join("trivial-0.lock")
+                .exists()
+        );
     }
 
     /// Outside a CI job, an alias-named directory is still where Cargo was
@@ -2264,7 +2279,7 @@ cargo.packages = ["tools"]
             result.is_ok(),
             "a lane failed for the path only the timings upload reads: {result:?}"
         );
-        let own = fs::read_link(builds.path().join(consts::BUILD_ALIAS)).unwrap();
+        let own = fs::read_link(quarantine_root(builds.path()).join(consts::BUILD_ALIAS)).unwrap();
         assert!(
             own.join(lease::FILE).is_file(),
             "the lane must still build in its own directory"

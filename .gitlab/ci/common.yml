@@ -6,10 +6,12 @@
 # its compiler-cache server a socket no other checkout's job shares. The root
 # is hidden: the host serves production/main's pipelines too until this layout
 # merges, and main's room gate walks every builds directory that is not.
+# Bootstrap and xtask use the job trust before Rust starts.
 .builds-beside-checkout:
   variables:
     CARGO_TARGET_DIR: ${CI_PROJECT_DIR}/../.${CI_PROJECT_NAME}.target
-    KITHARA_XTASK_TARGET: ${CI_PROJECT_DIR}/../.${CI_PROJECT_NAME}.target/xtask
+    KITHARA_XTASK_TARGET: ${CI_PROJECT_DIR}/../.${CI_PROJECT_NAME}.target/${KITHARA_CACHE_TRUST}/xtask
+    KITHARA_BOOTSTRAP_TARGET: ${CI_PROJECT_DIR}/../.${CI_PROJECT_NAME}.target/${KITHARA_CACHE_TRUST}/ci-bootstrap
     SCCACHE_SERVER_UDS: /tmp/kithara-sccache-${CI_RUNNER_SHORT_TOKEN}-${CI_CONCURRENT_PROJECT_ID}.sock
 
 .macos-job:

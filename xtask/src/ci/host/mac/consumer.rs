@@ -236,11 +236,18 @@ fn handoff(process: &Process) -> Result<(PathBuf, PathBuf, PathBuf)> {
         target.parent() == Some(parent.as_path()),
         "consumer build root must be beside its checkout"
     );
-    let alias = target.join(consts::BUILD_ALIAS);
+    let trust = CacheTrust::read(&|name| process.job_var(name))?;
+    let scoped = fs::canonicalize(target.join(trust.as_str()))
+        .context("resolve consumer trust-scoped build root")?;
+    ensure!(
+        scoped.parent() == Some(target.as_path()),
+        "consumer trust directory leaves its build root"
+    );
+    let alias = scoped.join(consts::BUILD_ALIAS);
     let slot = fs::canonicalize(&alias).context("resolve consumer's published Cargo slot")?;
     ensure!(
-        slot.parent() == Some(target.as_path()),
-        "consumer build alias leaves its build root"
+        slot.parent() == Some(scoped.as_path()),
+        "consumer build alias leaves its trust directory"
     );
     let name = slot
         .file_name()
@@ -361,12 +368,13 @@ mod tests {
     fn consumer(root: &Path) -> Result<Consumer> {
         let root = fs::canonicalize(root)?;
         let target = root.join("workspaces/gitlab/group/project/99/apple-ios-test/.project.target");
-        let slot = target.join("apple-ios-test-0");
+        let scoped = target.join(CacheTrust::Quarantine.as_str());
+        let slot = scoped.join("apple-ios-test-0");
         Ok(Consumer {
             derived: build_cache::apple_derived_data_beside(&slot)
                 .context("fixture slot has a parent")?,
             slot,
-            alias: target.join(consts::BUILD_ALIAS),
+            alias: scoped.join(consts::BUILD_ALIAS),
             admitted: root.join("admitted/job-29"),
             expires: SystemTime::now() + consts::GRACE,
             job: 29,
@@ -505,6 +513,15 @@ mod tests {
             recording(root.path()).with_env("CARGO_TARGET_DIR", "/unrelated"),
         );
         assert!(Consumer::read(&config, &outside).is_err());
+        let unscoped = consumer.slot.parent().unwrap().parent().unwrap();
+        fs::remove_file(&consumer.alias).unwrap();
+        std::os::unix::fs::symlink(&consumer.slot, unscoped.join(consts::BUILD_ALIAS)).unwrap();
+        assert!(
+            Consumer::read(&config, &process).is_err(),
+            "an unscoped alias is not the trust-scoped handoff"
+        );
+        fs::remove_file(unscoped.join(consts::BUILD_ALIAS)).unwrap();
+        std::os::unix::fs::symlink(&consumer.slot, &consumer.alias).unwrap();
         let local = Process::recording(root.path(), Recording::default());
         assert!(Consumer::read(&config, &local).unwrap().is_none());
         for suite in ["apple-test", "apple-test-flash-off", "apple-safari"] {

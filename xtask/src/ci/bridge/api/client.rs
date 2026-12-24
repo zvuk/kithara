@@ -216,6 +216,9 @@ impl Gitlab {
         run: Run<'_>,
     ) -> Result<u64> {
         let answered = answered_draft_jobs(run, |id| {
+            if !self.draft_reuse_scope_matches(run, id) {
+                return Vec::new();
+            }
             match self.downstream_jobs(id).and_then(|jobs| jobs.succeeded()) {
                 Ok(jobs) => jobs,
                 Err(error) => {
@@ -265,9 +268,9 @@ impl Gitlab {
             let id = pipeline["id"]
                 .as_u64()
                 .context("GitLab pipeline list entry has no numeric id")?;
-            let variables =
-                self.request(&Method::GET, &format!("pipelines/{id}/variables"), None)?;
+            let variables = self.pipeline_variables(id)?;
             verification_variables(&variables, head_sha, base_sha)?;
+            draft_tests_from_variables(&variables)?;
             ids.push(id);
         }
         Ok(ids)
@@ -318,8 +321,6 @@ impl Gitlab {
     /// slot is the whole cost. A finished pipeline refuses cancellation, so only
     /// unfinished runs are asked.
     pub(in crate::ci::bridge) fn cancel_pipelines(&self, reference: &str) -> Result<()> {
-        // GitLab omits child pipelines unless source=parent_pipeline is explicit.
-        // Cancel both: stopping a trigger alone does not stop its running child.
         for source in [None, Some("parent_pipeline")] {
             let pipelines = paginated(
                 |page| {
@@ -342,6 +343,48 @@ impl Gitlab {
             })?;
         }
         Ok(())
+    }
+
+    /// Pipeline variables GitLab stored for `pipeline_id`.
+    pub(in crate::ci::bridge) fn pipeline_variables(&self, pipeline_id: u64) -> Result<Value> {
+        self.request(
+            &Method::GET,
+            &format!("pipelines/{pipeline_id}/variables"),
+            None,
+        )
+    }
+
+    /// Draft test scope bound to `pipeline_id`, including a proven empty block.
+    pub(in crate::ci::bridge) fn bound_draft_tests(
+        &self,
+        pipeline_id: u64,
+    ) -> Result<BoundDraftTests> {
+        draft_tests_from_variables(&self.pipeline_variables(pipeline_id)?)
+    }
+
+    /// Whether Ready can reuse `pipeline_id` for the recorded Draft tests.
+    fn draft_reuse_scope_matches(&self, run: Run<'_>, pipeline_id: u64) -> bool {
+        match self
+            .pipeline_variables(pipeline_id)
+            .and_then(|variables| draft_reuse_variables_match(run, &variables))
+        {
+            Ok(true) => true,
+            Ok(false) => {
+                warn!(
+                    pipeline = pipeline_id,
+                    "draft test scope does not match pipeline variables; the ready run keeps the full plan"
+                );
+                false
+            }
+            Err(error) => {
+                warn!(
+                    pipeline = pipeline_id,
+                    error = %format_args!("{error:#}"),
+                    "draft test scope evidence is unavailable; the ready run keeps the full plan"
+                );
+                false
+            }
+        }
     }
 
     pub(in crate::ci::bridge) fn pipeline_observation(
@@ -468,6 +511,17 @@ pub(in crate::ci::bridge) struct Run<'a> {
     pub(in crate::ci::bridge) repeat: Option<&'a Repeat>,
 }
 
+/// `KITHARA_PR_TESTS` bound to one Draft pipeline.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::ci::bridge) enum BoundDraftTests {
+    /// The pipeline variables do not prove a scope.
+    Unknown,
+    /// The pipeline pins an empty block: required Draft tests only.
+    Absent,
+    /// The pipeline pins this test block.
+    Block(String),
+}
+
 /// Jobs the prior draft answered for. Unknown or failed evidence names none,
 /// so the ready run keeps the full newly eligible plan.
 fn answered_draft_jobs(run: Run<'_>, query: impl FnOnce(u64) -> Vec<String>) -> Vec<String> {
@@ -483,11 +537,12 @@ fn answered_draft_jobs(run: Run<'_>, query: impl FnOnce(u64) -> Vec<String>) -> 
 }
 
 /// The form that starts a verification run. A draft declares itself, and the
-/// parent pipeline dispatches it as a branch. Its optional test block reaches
-/// jobs as `KITHARA_PR_TESTS`. A full run after a passed draft hands down that
-/// block only with evidence of the jobs that draft ran with success. Those
-/// jobs skip or drop that scope. Missing evidence keeps the full plan. A
-/// repeat of failed jobs names only them.
+/// parent pipeline dispatches it as a branch. It always pins `KITHARA_PR_TESTS`,
+/// including an empty value when the pull request names no block. A full run
+/// after a passed draft hands down that block only with successful job
+/// evidence and matching pipeline variables. Those jobs skip or drop that
+/// scope. Missing evidence keeps the full plan. A repeat of failed jobs names
+/// only them.
 fn pipeline_form(
     reference: &str,
     head_sha: &str,
@@ -511,9 +566,7 @@ fn pipeline_form(
     };
     if run.scope == Scope::Draft {
         variable("KITHARA_QUARANTINE_DRAFT", "1");
-        if let Some(block) = run.pr_tests {
-            variable(PR_TESTS_ENV, block);
-        }
+        variable(PR_TESTS_ENV, run.pr_tests.unwrap_or(""));
     }
     match (run.scope, run.repeat) {
         (_, Some(Repeat::Failed { jobs, .. })) => {
@@ -525,9 +578,7 @@ fn pipeline_form(
                 consts::QUARANTINE_DRAFT_JOBS_ENV,
                 &partial::pattern(answered),
             );
-            if let Some(block) = tests {
-                variable(PR_TESTS_ENV, block);
-            }
+            variable(PR_TESTS_ENV, tests.as_deref().unwrap_or(""));
         }
         (_, None)
         | (Scope::Draft, Some(Repeat::RestOfDraft { .. }))
@@ -589,6 +640,64 @@ fn verification_variables(value: &Value, head_sha: &str, base_sha: &str) -> Resu
         .context("GitLab pipeline variables response was not an array")?;
     require_variable(variables, "KITHARA_QUARANTINE_SHA", head_sha)?;
     require_variable(variables, "KITHARA_QUARANTINE_BASE_SHA", base_sha)
+}
+
+/// Read the Draft test block GitLab stored on the pipeline.
+///
+/// A missing key is unknown. An empty value is a proven absence. Those two
+/// states are different scopes.
+fn draft_tests_from_variables(value: &Value) -> Result<BoundDraftTests> {
+    let variables = value
+        .as_array()
+        .context("GitLab pipeline variables response was not an array")?;
+    match optional_variable(variables, PR_TESTS_ENV)? {
+        None => Ok(BoundDraftTests::Unknown),
+        Some("") => Ok(BoundDraftTests::Absent),
+        Some(block) => Ok(BoundDraftTests::Block(block.to_owned())),
+    }
+}
+
+/// Whether recorded Draft tests match the pipeline variables.
+///
+/// Historical rows store no block as `None`. That matches only a proven empty
+/// pipeline value. Unknown evidence never matches.
+fn recorded_draft_tests_match(recorded: Option<&str>, evidence: &BoundDraftTests) -> bool {
+    match evidence {
+        BoundDraftTests::Unknown => false,
+        BoundDraftTests::Absent => recorded.is_none_or(str::is_empty),
+        BoundDraftTests::Block(actual) => recorded == Some(actual.as_str()),
+    }
+}
+
+/// Whether Ready can reuse the Draft pipeline named by `run`.
+fn draft_reuse_variables_match(run: Run<'_>, variables: &Value) -> Result<bool> {
+    if run.scope != Scope::Full {
+        return Ok(false);
+    }
+    let Some(Repeat::RestOfDraft { tests, .. }) = run.repeat else {
+        return Ok(false);
+    };
+    Ok(recorded_draft_tests_match(
+        tests.as_deref(),
+        &draft_tests_from_variables(variables)?,
+    ))
+}
+
+fn optional_variable<'a>(variables: &'a [Value], key: &str) -> Result<Option<&'a str>> {
+    let values = variables
+        .iter()
+        .filter(|variable| variable["key"].as_str() == Some(key))
+        .map(|variable| variable["value"].as_str())
+        .collect::<Vec<_>>();
+    match values.as_slice() {
+        [] => Ok(None),
+        [Some(value)] => Ok(Some(*value)),
+        [None] => bail!("GitLab pipeline variable {key} has no string value"),
+        _ => bail!(
+            "GitLab pipeline must have at most one {key} variable; observed {}",
+            values.len()
+        ),
+    }
 }
 
 fn require_variable(variables: &[Value], key: &str, expected: &str) -> Result<()> {
@@ -1101,6 +1210,21 @@ mod tests {
             .iter()
             .any(|(_, value)| value == "KITHARA_PR_TESTS")
         );
+        assert!(
+            pipeline_form(
+                "ref",
+                "head",
+                "base",
+                Run {
+                    scope: Scope::Draft,
+                    ..Run::default()
+                },
+                &[],
+            )
+            .windows(2)
+            .any(|pair| pair[0].1 == "KITHARA_PR_TESTS" && pair[1].1.is_empty()),
+            "a draft with no block pins an empty KITHARA_PR_TESTS"
+        );
     }
 
     #[test]
@@ -1123,7 +1247,8 @@ mod tests {
             [
                 "KITHARA_QUARANTINE_SHA",
                 "KITHARA_QUARANTINE_BASE_SHA",
-                "KITHARA_QUARANTINE_DRAFT"
+                "KITHARA_QUARANTINE_DRAFT",
+                "KITHARA_PR_TESTS"
             ]
         );
         assert!(
@@ -1212,6 +1337,7 @@ mod tests {
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
                 named("KITHARA_QUARANTINE_DRAFT", "1"),
+                named("KITHARA_PR_TESTS", ""),
             ],
             "a draft leaves nothing out"
         );
@@ -1228,6 +1354,7 @@ mod tests {
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
                 named("KITHARA_QUARANTINE_DRAFT", "1"),
+                named("KITHARA_PR_TESTS", ""),
                 named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
             ],
             "a stopped draft runs again only what it had not passed"
@@ -1278,6 +1405,106 @@ mod tests {
         verification_variables(&variables, "head", "base").unwrap();
         assert!(verification_variables(&variables, "other", "base").is_err());
         assert!(verification_variables(&json!([]), "head", "base").is_err());
+    }
+
+    #[test]
+    fn draft_pipeline_variables_distinguish_missing_empty_and_named_blocks() {
+        let head_base = json!([
+            {"key": "KITHARA_QUARANTINE_SHA", "value": "head"},
+            {"key": "KITHARA_QUARANTINE_BASE_SHA", "value": "base"}
+        ]);
+        assert_eq!(
+            draft_tests_from_variables(&head_base).unwrap(),
+            BoundDraftTests::Unknown,
+            "a missing key is not a proven absence"
+        );
+
+        let empty = json!([
+            {"key": "KITHARA_QUARANTINE_SHA", "value": "head"},
+            {"key": "KITHARA_QUARANTINE_BASE_SHA", "value": "base"},
+            {"key": "KITHARA_PR_TESTS", "value": ""}
+        ]);
+        assert_eq!(
+            draft_tests_from_variables(&empty).unwrap(),
+            BoundDraftTests::Absent
+        );
+
+        let named = json!([
+            {"key": "KITHARA_QUARANTINE_SHA", "value": "head"},
+            {"key": "KITHARA_QUARANTINE_BASE_SHA", "value": "base"},
+            {"key": "KITHARA_PR_TESTS", "value": "filter = \"x\""}
+        ]);
+        assert_eq!(
+            draft_tests_from_variables(&named).unwrap(),
+            BoundDraftTests::Block("filter = \"x\"".into())
+        );
+        assert!(
+            draft_tests_from_variables(&json!([
+                {"key": "KITHARA_PR_TESTS", "value": "a"},
+                {"key": "KITHARA_PR_TESTS", "value": "b"}
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ready_reuse_requires_matching_draft_pipeline_variables() {
+        let rest = |tests: Option<&str>| Repeat::RestOfDraft {
+            tests: tests.map(str::to_owned),
+            pipeline: Some(41),
+        };
+        let run = |repeat: &Repeat| Run {
+            repeat: Some(repeat),
+            ..Run::default()
+        };
+        let vars = |block: Option<&str>| {
+            let mut variables = vec![
+                json!({"key": "KITHARA_QUARANTINE_SHA", "value": "head"}),
+                json!({"key": "KITHARA_QUARANTINE_BASE_SHA", "value": "base"}),
+            ];
+            if let Some(block) = block {
+                variables.push(json!({"key": "KITHARA_PR_TESTS", "value": block}));
+            }
+            Value::Array(variables)
+        };
+
+        let named = rest(Some("filter = \"x\""));
+        assert!(draft_reuse_variables_match(run(&named), &vars(Some("filter = \"x\""))).unwrap());
+        assert!(
+            !draft_reuse_variables_match(run(&named), &vars(Some("filter = \"all()\""))).unwrap(),
+            "changed pipeline evidence keeps the full ready plan"
+        );
+        assert!(
+            !draft_reuse_variables_match(run(&named), &vars(None)).unwrap(),
+            "missing pipeline evidence keeps the full ready plan"
+        );
+        assert!(
+            !draft_reuse_variables_match(run(&named), &vars(Some(""))).unwrap(),
+            "an empty pipeline block does not match a named ledger block"
+        );
+
+        let historical_none = rest(None);
+        assert!(
+            pipeline_form(
+                "ref",
+                "head",
+                "base",
+                run(&historical_none),
+                &["linux:lint".to_owned()]
+            )
+            .windows(2)
+            .any(|pair| pair[0].1 == PR_TESTS_ENV && pair[1].1.is_empty()),
+            "reuse with a proven empty block must override project variables"
+        );
+        assert!(draft_reuse_variables_match(run(&historical_none), &vars(Some(""))).unwrap());
+        assert!(
+            !draft_reuse_variables_match(run(&historical_none), &vars(None)).unwrap(),
+            "unknown absence is not proven no-block scope"
+        );
+
+        let pinned_empty = rest(Some(""));
+        assert!(draft_reuse_variables_match(run(&pinned_empty), &vars(Some(""))).unwrap());
+        assert!(!draft_reuse_variables_match(run(&pinned_empty), &vars(None)).unwrap());
     }
 
     #[test]
