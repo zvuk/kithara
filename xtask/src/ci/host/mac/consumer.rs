@@ -38,6 +38,13 @@ struct Job {
     status: String,
 }
 
+impl Job {
+    /// A job counts as active only when its identity matches and its status is running or canceling.
+    fn active_for(&self, id: u64) -> bool {
+        self.id == id && matches!(self.status.as_str(), "running" | "canceling")
+    }
+}
+
 struct JobOwner {
     client: Client,
     url: String,
@@ -78,7 +85,7 @@ impl JobOwner {
             return Ok(false);
         }
         let job: Job = response.error_for_status()?.json()?;
-        Ok(job.id == self.id && matches!(job.status.as_str(), "running" | "canceling"))
+        Ok(job.active_for(self.id))
     }
 
     fn keep_handoff(&self) -> bool {
@@ -569,5 +576,58 @@ mod tests {
             assert!(lease::evict(directory).unwrap().is_some());
             assert!(!directory.join(lease::HEARTBEAT).exists());
         }
+    }
+
+    #[test]
+    fn another_job_identity_does_not_count_as_active() {
+        for (status, active) in [
+            ("running", true),
+            ("canceling", true),
+            ("success", false),
+            ("failed", false),
+        ] {
+            for id in [29, 30] {
+                let job = Job {
+                    id,
+                    status: status.to_owned(),
+                };
+                assert_eq!(job.active_for(29), active && id == 29, "{id}: {status}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_expired_consumer_job_deadline_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        fixture_consumer(root.path()).unwrap();
+        let process = Process::recording(
+            root.path(),
+            recording(root.path())
+                .with_env("CI_JOB_STARTED_AT", "2000-01-01T00:00:00Z")
+                .with_env("CI_JOB_TIMEOUT", "1"),
+        );
+        let error = Consumer::read(&fixture(), &process)
+            .err()
+            .expect("expired consumer must fail");
+        assert!(
+            error.to_string().contains("deadline has expired"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn uncertain_job_liveness_preserves_the_handoff() {
+        let process = Process::recording(
+            Path::new("."),
+            Recording::default()
+                .with_env("CI_API_V4_URL", "ftp://consumer.invalid")
+                .with_env("CI_JOB_TOKEN", "job-token"),
+        );
+        let owner = JobOwner::new(&process, 29).unwrap();
+        assert!(owner.active().is_err());
+        assert!(
+            owner.keep_handoff(),
+            "an uncertain job query must preserve the handoff"
+        );
     }
 }

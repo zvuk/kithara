@@ -1212,10 +1212,7 @@ impl<'a> HostStorage<'a> {
         if !tart.is_file() || !bundle.is_dir() {
             return;
         }
-        let Some(touched) = newest_part_mtime(&bundle) else {
-            return;
-        };
-        if !older_than_time(touched, age) || self.job_vm_is_running(&tart) {
+        if !job_vm_clone_is_stale(&bundle, age) || self.job_vm_is_running(&tart) {
             return;
         }
         info!(vm = consts::JOB_VM_NAME, bundle = %bundle.display(), "removing abandoned macOS job VM");
@@ -1242,15 +1239,7 @@ impl<'a> HostStorage<'a> {
         else {
             return true;
         };
-        if !output.status.success() {
-            return true;
-        }
-        let Ok(listed) = serde_json::from_slice::<Vec<TartVm>>(&output.stdout) else {
-            return true;
-        };
-        listed
-            .iter()
-            .any(|vm| vm.name == consts::JOB_VM_NAME && vm.running)
+        job_vm_listing_reports_running(&output)
     }
 
     #[cfg(unix)]
@@ -1664,8 +1653,34 @@ fn reports_open_files(output: &Output) -> bool {
     !output.stdout.is_empty()
 }
 
+/// Whether the job VM clone is old enough to treat as abandoned.
+///
+/// An empty bundle has no part time, so cleanup keeps it. A fresh clone also
+/// stays. The runner can leave that clone stopped while the guest boots.
+fn job_vm_clone_is_stale(bundle: &Path, age: Duration) -> bool {
+    newest_part_mtime(bundle).is_some_and(|touched| older_than_time(touched, age))
+}
+
+/// Read job VM liveness from `tart list` output.
+///
+/// A failed status or unreadable listing counts as running. Cleanup must not
+/// delete a guest that can still serve jobs.
+fn job_vm_listing_reports_running(output: &Output) -> bool {
+    if !output.status.success() {
+        return true;
+    }
+    let Ok(listed) = serde_json::from_slice::<Vec<TartVm>>(&output.stdout) else {
+        return true;
+    };
+    listed
+        .iter()
+        .any(|vm| vm.name == consts::JOB_VM_NAME && vm.running)
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
     use std::{collections::BTreeMap, fs::FileTimes, time::SystemTime};
 
     use kithara_devtools::lock::FileLock;
@@ -2496,5 +2511,101 @@ mod tests {
             assert!(retained.join("debug/artifact").is_file());
             assert!(derived.join("suite.xctestrun").is_file());
         }
+    }
+
+    #[cfg(unix)]
+    fn command_output(code: i32, stdout: &[u8]) -> Output {
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    /// A competing cleanup holds the host root lock. Stale scratch stays until
+    /// that holder releases the lock.
+    #[cfg(unix)]
+    #[test]
+    fn competing_cleanup_owner_lock_prevents_stale_entry_deletion() {
+        let directory = tempfile::tempdir().unwrap();
+        let stale = scratch_entry(directory.path(), "trusted", 4 * HostStorage::DAY);
+        let open = || fs::File::open(directory.path()).unwrap();
+        let peer = FileLock::try_exclusive(open()).unwrap();
+        let cfg = config(directory.path());
+        let process = Process::recording(directory.path(), Recording::default());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([consts::FREE_NORMAL; 6]);
+
+        storage.cleanup().unwrap();
+        assert!(
+            stale.exists(),
+            "a competing cleanup owner must keep stale entries"
+        );
+
+        drop(peer);
+        storage.cleanup().unwrap();
+        assert!(
+            !stale.exists(),
+            "releasing the cleanup lock must allow stale entry deletion"
+        );
+    }
+
+    /// `lsof -t` can print PIDs and still exit nonzero after a search error.
+    #[cfg(unix)]
+    #[test]
+    fn reports_open_files_preserves_pids_even_with_nonzero_lsof_status() {
+        assert!(reports_open_files(&command_output(1, b"86343\n")));
+        assert!(!reports_open_files(&command_output(1, b"")));
+    }
+
+    /// One job VM clone whose newest part carries `age`.
+    fn job_vm_clone(root: &Path, age: Duration) -> PathBuf {
+        let clone = root.join(consts::JOB_VM_NAME);
+        fs::create_dir_all(&clone).unwrap();
+        let part = clone.join("disk.img");
+        fs::write(&part, b"clone").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - age))
+            .unwrap();
+        clone
+    }
+
+    /// A clone written inside the prune age is not stale.
+    #[test]
+    fn job_vm_age_protects_a_fresh_clone() {
+        let directory = tempfile::tempdir().unwrap();
+        let fresh = job_vm_clone(directory.path(), Duration::ZERO);
+        assert!(!job_vm_clone_is_stale(&fresh, HostStorage::DAY));
+
+        let stale_root = tempfile::tempdir().unwrap();
+        let stale = job_vm_clone(stale_root.path(), 10 * HostStorage::DAY);
+        assert!(job_vm_clone_is_stale(&stale, HostStorage::DAY));
+    }
+
+    /// Listing output decides running and uncertain inventory without Tart argv.
+    #[cfg(unix)]
+    #[test]
+    fn job_vm_listing_keeps_running_and_uncertain_inventory() {
+        let running = serde_json::to_vec(
+            &serde_json::json!([{ "Name": consts::JOB_VM_NAME, "Running": true }]),
+        )
+        .unwrap();
+        let stopped = serde_json::to_vec(
+            &serde_json::json!([{ "Name": consts::JOB_VM_NAME, "Running": false }]),
+        )
+        .unwrap();
+        assert!(job_vm_listing_reports_running(&command_output(0, &running)));
+        assert!(!job_vm_listing_reports_running(&command_output(
+            0, &stopped
+        )));
+        assert!(job_vm_listing_reports_running(&command_output(1, &stopped)));
+        assert!(job_vm_listing_reports_running(&command_output(
+            0,
+            b"not-json"
+        )));
+        assert!(job_vm_listing_reports_running(&command_output(1, b"")));
     }
 }

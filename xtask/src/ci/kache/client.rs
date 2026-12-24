@@ -547,4 +547,69 @@ mod tests {
 
         assert!(!owned.exists());
     }
+
+    #[cfg(unix)]
+    fn child_pid(child: &Child) -> i32 {
+        i32::try_from(child.id()).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn spawn_sleeper() -> Child {
+        let mut command = Command::new("sleep");
+        command
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        child::isolate(&mut command);
+        command.spawn().unwrap()
+    }
+
+    #[cfg(unix)]
+    fn assert_reaped(pid: i32) {
+        assert_eq!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+            Err(nix::errno::Errno::ESRCH),
+            "owned child {pid} is still running"
+        );
+    }
+
+    #[cfg(unix)]
+    fn assert_alive(pid: i32) {
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+            .unwrap_or_else(|error| panic!("foreign child {pid} is gone: {error}"));
+    }
+
+    #[cfg(unix)]
+    fn stop_child(child: &mut Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Finish reaps the owned maintenance child. A foreign child stays alive.
+    #[cfg(unix)]
+    #[test]
+    fn finish_reaps_only_the_owned_maintenance_child() {
+        let mut foreign = spawn_sleeper();
+        let foreign_pid = child_pid(&foreign);
+        let owned = spawn_sleeper();
+        let owned_pid = child_pid(&owned);
+        let mut daemon = MaintenanceDaemon { child: Some(owned) };
+
+        daemon.finish().unwrap();
+
+        assert_reaped(owned_pid);
+        assert_alive(foreign_pid);
+        stop_child(&mut foreign);
+    }
+
+    /// Drop reaps the owned maintenance child.
+    #[cfg(unix)]
+    #[test]
+    fn drop_reaps_the_owned_maintenance_child() {
+        let owned = spawn_sleeper();
+        let owned_pid = child_pid(&owned);
+        drop(MaintenanceDaemon { child: Some(owned) });
+        assert_reaped(owned_pid);
+    }
 }
