@@ -13,6 +13,7 @@ pub(super) struct Channel {
     re: SampleBuffer,
     im: SampleBuffer,
     write: usize,
+    valid: usize,
 }
 
 impl Channel {
@@ -27,6 +28,7 @@ impl Channel {
             re: zeroed(pools, plane)?,
             im: zeroed(pools, plane)?,
             write: 0,
+            valid: 0,
         })
     }
 
@@ -42,31 +44,34 @@ impl Channel {
             re,
             im,
             write,
+            valid,
         } = self;
         let hops = re.len() / depth.len();
         kernel.process(input, output, |[re_plane, im_plane]| {
-            delay_plane(re_plane, re, *write, depth, feedback);
-            delay_plane(im_plane, im, *write, depth, feedback);
+            delay_plane(re_plane, re, *write, *valid, depth, feedback);
+            delay_plane(im_plane, im, *write, *valid, depth, feedback);
             *write = (*write + 1) % hops;
+            *valid = (*valid + 1).min(hops);
         })?;
         Ok(())
     }
 
     pub(super) fn reset(&mut self) {
         self.kernel.reset();
-        self.re.fill(0.0);
-        self.im.fill(0.0);
         self.write = 0;
+        self.valid = 0;
     }
 }
 
 /// Each plane has the same prepared hop count and bin count as the depth table.
 /// At zero depth, `output = input + feedback * output` sums coincident repeats.
 /// Feedback below unity bounds the sum without recursion.
+/// A slot counts as history only after the reset has written it.
 fn delay_plane(
     spectrum: &mut [f32],
     history: &mut [f32],
     write: usize,
+    valid: usize,
     depth: &[f32],
     feedback: f32,
 ) {
@@ -79,8 +84,10 @@ fn delay_plane(
             .expect("invariant: depth is a whole hop count");
         let output = if delay == 0 {
             *sample * direct_gain
-        } else {
+        } else if delay <= valid {
             history[((write + hops - delay) % hops) * bins + bin]
+        } else {
+            0.0
         };
         history[write * bins + bin] = *sample + feedback * output;
         *sample = output;
