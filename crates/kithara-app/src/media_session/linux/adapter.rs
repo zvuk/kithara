@@ -8,10 +8,13 @@ use std::{
 };
 
 use kithara::platform::{
-    CancelToken,
+    CancelToken, thread,
     tokio::{
         self,
-        sync::mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender},
+        sync::{
+            mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender},
+            oneshot,
+        },
         task::{self, JoinHandle},
     },
 };
@@ -24,8 +27,9 @@ use super::{
     super::bridge::{
         MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, ProjectedMediaState,
     },
-    mpris::{MprisPlayer, MprisRoot},
+    mpris::{MprisPlayer, MprisRoot, secs_to_us},
 };
+use crate::gui::LoopSpawner;
 
 mod consts {
     pub(super) const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
@@ -45,6 +49,7 @@ fn detect_image_ext(bytes: &[u8]) -> &'static str {
 
 enum BusCmd {
     Publish(Box<ProjectedMediaState>, Option<String>),
+    RefreshPosition(f64),
     Stop,
 }
 
@@ -55,7 +60,7 @@ fn backend_err(error: impl Display) -> MediaAdapterError {
 pub(crate) struct LinuxMprisAdapter {
     artwork: Option<PathBuf>,
     artwork_dir: Option<tempfile::TempDir>,
-    task: Option<JoinHandle<()>>,
+    thread: Option<thread::JoinHandle<()>>,
     commands: UnboundedSender<BusCmd>,
 }
 
@@ -63,25 +68,41 @@ impl LinuxMprisAdapter {
     pub(crate) async fn new(
         remote: UnboundedSender<MediaRemoteEvent>,
         cancel: CancelToken,
+        spawner: LoopSpawner,
     ) -> Result<Self, MediaAdapterError> {
-        const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
-        let builder = ConnectionBuilder::session()
-            .name(MPRIS_NAME)
-            .serve_at(consts::MPRIS_PATH, MprisRoot)
-            .serve_at(consts::MPRIS_PATH, MprisPlayer::new(remote));
-        let connection = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(backend_err("mpris connect cancelled")),
-            res = builder.build() => res.map_err(backend_err)?,
-        };
         let (commands, command_rx) = tokio_mpsc::unbounded_channel();
-        let task = task::spawn(run_bus(connection, cancel, command_rx));
-        Ok(Self {
-            artwork: None,
-            artwork_dir: None,
-            task: Some(task),
-            commands,
-        })
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), MediaAdapterError>>();
+        let thread = spawner(
+            "kithara-mpris",
+            Box::new(move |started| {
+                let ready_tx = match started {
+                    Ok(()) => ready_tx,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(backend_err(error)));
+                        return Box::pin(std::future::ready(()))
+                            as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+                    }
+                };
+                Box::pin(serve_mpris(remote, cancel, command_rx, ready_tx))
+                    as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
+            }),
+        );
+        match ready_rx.await {
+            Ok(Ok(())) => Ok(Self {
+                artwork: None,
+                artwork_dir: None,
+                thread: Some(thread),
+                commands,
+            }),
+            Ok(Err(error)) => {
+                drop(thread);
+                Err(error)
+            }
+            Err(_) => {
+                drop(thread);
+                Err(backend_err("mpris thread stopped"))
+            }
+        }
     }
 
     fn sync_artwork(
@@ -147,18 +168,59 @@ impl MediaSessionAdapter for LinuxMprisAdapter {
             .map_err(|_| backend_err("mpris task stopped"))
     }
 
+    fn refresh_position(&mut self, position_secs: f64) -> Result<(), MediaAdapterError> {
+        self.commands
+            .send(BusCmd::RefreshPosition(position_secs))
+            .map_err(|_| backend_err("mpris task stopped"))
+    }
+
     fn shutdown(&mut self) -> Option<JoinHandle<()>> {
         let _ = self.commands.send(BusCmd::Stop);
         self.artwork = None;
         self.artwork_dir = None;
-        self.task.take()
+        let thread = self.thread.take()?;
+        Some(task::spawn_blocking(move || {
+            let _ = thread.join();
+        }))
     }
 }
 
 impl Drop for LinuxMprisAdapter {
     fn drop(&mut self) {
-        let _ = self.shutdown();
+        let _ = self.commands.send(BusCmd::Stop);
     }
+}
+
+async fn serve_mpris(
+    remote: UnboundedSender<MediaRemoteEvent>,
+    cancel: CancelToken,
+    commands: UnboundedReceiver<BusCmd>,
+    ready: oneshot::Sender<Result<(), MediaAdapterError>>,
+) {
+    const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
+    let builder = ConnectionBuilder::session()
+        .name(MPRIS_NAME)
+        .serve_at(consts::MPRIS_PATH, MprisRoot)
+        .serve_at(consts::MPRIS_PATH, MprisPlayer::new(remote));
+    let connection = tokio::select! {
+        biased;
+        () = cancel.cancelled() => {
+            let _ = ready.send(Err(backend_err("mpris connect cancelled")));
+            return;
+        }
+        res = builder.build() => match res {
+            Ok(connection) => connection,
+            Err(error) => {
+                let _ = ready.send(Err(backend_err(error)));
+                return;
+            }
+        },
+    };
+    if ready.send(Ok(())).is_err() {
+        let _ = connection.close().await;
+        return;
+    }
+    run_bus(connection, cancel, commands).await;
 }
 
 async fn run_bus(
@@ -178,6 +240,17 @@ async fn run_bus(
                         result = apply_publish(&connection, *state, art_url) => {
                             if let Err(e) = result {
                                 warn!(%e, "mpris publish failed");
+                            }
+                        }
+                    }
+                }
+                Some(BusCmd::RefreshPosition(position_secs)) => {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => break,
+                        result = apply_position_refresh(&connection, position_secs) => {
+                            if let Err(e) = result {
+                                warn!(%e, "mpris position refresh failed");
                             }
                         }
                     }
@@ -221,6 +294,15 @@ async fn apply_publish(
     Ok(())
 }
 
+async fn apply_position_refresh(connection: &Connection, position_secs: f64) -> zbus::Result<()> {
+    let iface = connection
+        .object_server()
+        .interface::<_, MprisPlayer>(consts::MPRIS_PATH)
+        .await?;
+    iface.get_mut().await.position_us = secs_to_us(position_secs);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -239,7 +321,7 @@ mod tests {
             LinuxMprisAdapter {
                 artwork: None,
                 artwork_dir: None,
-                task: None,
+                thread: None,
                 commands,
             },
             rx,
@@ -266,7 +348,7 @@ mod tests {
     fn published_art_url(rx: &mut UnboundedReceiver<BusCmd>) -> Option<String> {
         match rx.try_recv().expect("publish command") {
             BusCmd::Publish(_, art_url) => art_url,
-            BusCmd::Stop => panic!("expected publish"),
+            BusCmd::RefreshPosition(_) | BusCmd::Stop => panic!("expected publish"),
         }
     }
 

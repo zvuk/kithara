@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use kithara::platform::{time::Instant, tokio::sync::mpsc::UnboundedSender};
+use kithara::platform::tokio::sync::mpsc::UnboundedSender;
 use num_traits::cast::AsPrimitive;
 use zbus::{
     ObjectPath, Variant,
@@ -55,7 +55,6 @@ impl MprisRoot {
 
 pub(super) struct MprisPlayer {
     pub(super) position_us: i64,
-    last_updated: Instant,
     album: Option<String>,
     art_url: Option<String>,
     artist: Option<String>,
@@ -75,7 +74,6 @@ impl MprisPlayer {
     pub(super) fn new(remote: UnboundedSender<MediaRemoteEvent>) -> Self {
         Self {
             position_us: 0,
-            last_updated: Instant::now(),
             album: None,
             art_url: None,
             artist: None,
@@ -91,13 +89,9 @@ impl MprisPlayer {
     }
 
     fn current_position_us(&self) -> i64 {
-        let pos = if self.playback_status == "Playing" && self.rate > 0.0 {
-            let dt = self.last_updated.elapsed().as_secs_f64();
-            secs_to_us(dt.mul_add(self.rate, us_to_secs(self.position_us)))
-        } else {
-            self.position_us
-        };
-        self.duration_us.map_or(pos, |dur| pos.min(dur)).max(0)
+        self.duration_us
+            .map_or(self.position_us, |dur| self.position_us.min(dur))
+            .max(0)
     }
 
     fn dispatch(&self, event: MediaRemoteEvent) -> fdo::Result<()> {
@@ -119,8 +113,6 @@ impl MprisPlayer {
         state: ProjectedMediaState,
         art_url: Option<String>,
     ) -> (bool, bool, bool, bool, bool) {
-        const POSITION_JUMP_US: u64 = 1_500_000;
-        let now = Instant::now();
         let next_status = match state.status {
             PlaybackStatus::Playing => "Playing",
             PlaybackStatus::Paused | PlaybackStatus::Waiting => "Paused",
@@ -128,12 +120,14 @@ impl MprisPlayer {
         }
         .to_owned();
         let next_rate = if state.rate.is_finite() && state.rate > 0.0 {
-            state.rate
+            state.rate.clamp(
+                f64::from(TempoPercent::MIN.speed()),
+                f64::from(TempoPercent::MAX.speed()),
+            )
         } else {
             self.rate
         };
         let next_position = secs_to_us(state.position_secs);
-        let expected_us = self.current_position_us();
         let next_track = state.track_key.map_or_else(
             || Self::NO_TRACK.to_owned(),
             |(deck_tag, queue_rev, idx)| format_track_id(deck_tag, queue_rev, idx),
@@ -150,9 +144,7 @@ impl MprisPlayer {
                 || self.art_url != art_url,
             (self.rate - next_rate).abs() > f64::EPSILON,
             self.has_track != next_has_track,
-            self.seek_seq != state.seek_seq
-                || self.track_id != next_track
-                || next_position.abs_diff(expected_us) > POSITION_JUMP_US,
+            self.seek_seq != state.seek_seq || self.track_id != next_track,
         );
         self.playback_status = next_status;
         self.rate = next_rate;
@@ -165,7 +157,6 @@ impl MprisPlayer {
         self.art_url = art_url;
         self.seek_seq = state.seek_seq;
         self.has_track = next_has_track;
-        self.last_updated = now;
         changes
     }
 }
@@ -256,6 +247,9 @@ impl MprisPlayer {
     }
 
     fn seek(&self, offset_us: i64) -> fdo::Result<()> {
+        if !self.has_track {
+            return Ok(());
+        }
         self.dispatch(MediaRemoteEvent::Seek {
             anchor: None,
             seconds: us_to_secs(offset_us),
@@ -273,11 +267,14 @@ impl MprisPlayer {
         {
             return Ok(());
         }
-        let Some(track_key) = parse_track_id(track_id.into_owned().as_str()) else {
+        if !self.has_track {
+            return Ok(());
+        }
+        let Some(anchor) = parse_track_id(track_id.into_owned().as_str()) else {
             return Ok(());
         };
         self.dispatch(MediaRemoteEvent::Seek {
-            anchor: Some(track_key),
+            anchor: Some(anchor),
             seconds: us_to_secs(position_us),
         })
     }
@@ -312,7 +309,7 @@ fn metadata_map(p: &MprisPlayer) -> fdo::Result<HashMap<String, Variant<'_>>> {
     Ok(metadata)
 }
 
-fn secs_to_us(secs: f64) -> i64 {
+pub(super) fn secs_to_us(secs: f64) -> i64 {
     if secs.is_finite() {
         (secs * consts::USEC_PER_SEC).round().as_()
     } else {

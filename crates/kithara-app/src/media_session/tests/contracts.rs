@@ -30,7 +30,7 @@ use crate::{
             should_publish,
         },
         linux::{format_track_id, parse_track_id},
-        windows::{SmtcBackend, publish_smtc, transcode_webp_to_png},
+        windows::{SmtcBackend, publish_smtc, publish_smtc_session, transcode_webp_to_png},
     },
     mix::MixStrip,
     state::UiState,
@@ -42,11 +42,17 @@ const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 pub(super) struct MockMediaAdapter(
     pub(super) Arc<Mutex<Vec<ProjectedMediaState>>>,
     Arc<AtomicUsize>,
+    pub(super) Arc<Mutex<Vec<f64>>>,
 );
 
 impl MediaSessionAdapter for MockMediaAdapter {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
         self.0.lock().push(state.clone());
+        Ok(())
+    }
+
+    fn refresh_position(&mut self, position_secs: f64) -> Result<(), MediaAdapterError> {
+        self.2.lock().push(position_secs);
         Ok(())
     }
 
@@ -56,11 +62,38 @@ impl MediaSessionAdapter for MockMediaAdapter {
     }
 }
 
-struct MockSmtcBackend(usize, usize, usize);
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SmtcFail {
+    None,
+    Thumbnail,
+    Update,
+}
+
+struct MockSmtcBackend {
+    set_thumbnail: usize,
+    clear_thumbnail: usize,
+    update: usize,
+    fail: SmtcFail,
+}
+
+impl MockSmtcBackend {
+    fn with_fail(fail: SmtcFail) -> Self {
+        Self {
+            set_thumbnail: 0,
+            clear_thumbnail: 0,
+            update: 0,
+            fail,
+        }
+    }
+
+    fn counts(&self) -> (usize, usize, usize) {
+        (self.set_thumbnail, self.clear_thumbnail, self.update)
+    }
+}
 
 impl SmtcBackend for MockSmtcBackend {
     fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError> {
-        self.1 += 1;
+        self.clear_thumbnail += 1;
         Ok(())
     }
 
@@ -69,14 +102,22 @@ impl SmtcBackend for MockSmtcBackend {
     }
 
     fn set_thumbnail_png(&mut self, png: &[u8]) -> Result<(), MediaAdapterError> {
-        self.0 += 1;
+        self.set_thumbnail += 1;
         assert!(png.starts_with(PNG_MAGIC));
-        Err("synthetic WinRT error".to_owned())
+        if self.fail == SmtcFail::Thumbnail {
+            Err("synthetic WinRT error".to_owned())
+        } else {
+            Ok(())
+        }
     }
 
     fn update(&mut self) -> Result<(), MediaAdapterError> {
-        self.2 += 1;
-        Ok(())
+        self.update += 1;
+        if self.fail == SmtcFail::Update && self.update == 1 {
+            Err("synthetic WinRT error".to_owned())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -203,6 +244,193 @@ async fn bridge_tracks_active_deck_across_pause_and_wakes_ui_with_zero_seq() {
     assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
 }
 
+#[kithara::test(native, tokio)]
+async fn bridge_forwards_idempotent_play_pause_and_seek_without_polling() {
+    let scope = CancelScope::new(None);
+    let mut snap = EngineSnapshot::unpublished();
+    let mut deck = bare_deck("a");
+    deck.playing = false;
+    deck.speed = 1.0;
+    deck.current_track_index = Some(0);
+    deck.media.queue_rev = 1;
+    snap.decks.push(deck);
+
+    let (snap_tx, snap_rx) = watch::channel(Arc::new(snap.clone()));
+    let (remote_tx, remote_rx) = mpsc::unbounded_channel();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let ui_wake = UiWake::new();
+    let adapter = MockMediaAdapter::default();
+    let (published, shutdowns) = (Arc::clone(&adapter.0), Arc::clone(&adapter.1));
+    let refreshed = Arc::clone(&adapter.2);
+    let mut bridge = MediaSessionBridge::builder()
+        .adapter(adapter)
+        .snapshots(snap_rx)
+        .remote_rx(remote_rx)
+        .commands(cmd_tx)
+        .ui_wake(ui_wake.clone())
+        .cancel(scope.token().child())
+        .build();
+    let handle = task::spawn(async move { bridge.run().await });
+    let budget = TestBudget::Quick.timeout(false);
+    time::timeout(budget, async {
+        while published.lock().is_empty() {
+            task::yield_now().await;
+        }
+    })
+    .await
+    .expect("publish");
+    assert_eq!(published.lock().len(), 1);
+
+    let before = published.lock().len();
+    for _ in 0..4 {
+        let _ = snap_tx.send(Arc::new(snap.clone()));
+        task::yield_now().await;
+    }
+    let mut armed = pin!(ui_wake.notify().notified());
+    assert!(poll_fn(|cx| Poll::Ready(armed.as_mut().poll(cx).is_pending())).await);
+    snap.remote_seq = 1;
+    let _ = snap_tx.send(Arc::new(snap.clone()));
+    time::timeout(budget, armed).await.expect("snapshot wake");
+    assert_eq!(published.lock().len(), before);
+    assert!(refreshed.lock().is_empty());
+    assert!(cmd_rx.try_recv().is_err());
+
+    for cmd in [DeckCmd::Play, DeckCmd::Play] {
+        remote_tx.send(MediaRemoteEvent::Deck(cmd)).expect("send");
+        let env = time::timeout(budget, cmd_rx.recv())
+            .await
+            .expect("recv")
+            .expect("open");
+        assert!(matches!(
+            env.command,
+            Command::Deck {
+                cmd: DeckCmd::Play,
+                ..
+            }
+        ));
+        assert!(!matches!(
+            env.command,
+            Command::Deck {
+                cmd: DeckCmd::TogglePlay,
+                ..
+            }
+        ));
+    }
+    assert!(cmd_rx.try_recv().is_err());
+
+    for cmd in [DeckCmd::Pause, DeckCmd::Pause] {
+        remote_tx.send(MediaRemoteEvent::Deck(cmd)).expect("send");
+        let env = time::timeout(budget, cmd_rx.recv())
+            .await
+            .expect("recv")
+            .expect("open");
+        assert!(matches!(
+            env.command,
+            Command::Deck {
+                cmd: DeckCmd::Pause,
+                ..
+            }
+        ));
+        assert!(!matches!(
+            env.command,
+            Command::Deck {
+                cmd: DeckCmd::TogglePlay,
+                ..
+            }
+        ));
+    }
+    assert!(cmd_rx.try_recv().is_err());
+
+    let key = project_state(&snap, None, None).expect("state").track_key;
+    assert!(key.is_some());
+    remote_tx
+        .send(MediaRemoteEvent::Seek {
+            anchor: key,
+            seconds: 12.0,
+        })
+        .expect("send");
+    let env = time::timeout(budget, cmd_rx.recv())
+        .await
+        .expect("recv")
+        .expect("open");
+    assert!(matches!(
+        env.command,
+        Command::Deck {
+            cmd: DeckCmd::SeekPosition {
+                queue_rev: 1,
+                track_index: 0,
+                seconds,
+            },
+            ..
+        } if (seconds - 12.0).abs() < f64::EPSILON
+    ));
+    assert!(cmd_rx.try_recv().is_err());
+
+    scope.cancel();
+    time::timeout(budget, handle)
+        .await
+        .expect("exit")
+        .expect("join");
+    assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+}
+
+#[kithara::test(native, tokio)]
+async fn bridge_refreshes_observed_position_while_smooth_playback_suppresses_publishes() {
+    let scope = CancelScope::new(None);
+    let mut snap = EngineSnapshot::unpublished();
+    let mut deck = bare_deck("a");
+    (deck.playing, deck.speed, deck.position) = (true, 1.0, 10.0);
+    deck.current_track_index = Some(0);
+    deck.media.queue_rev = 1;
+    snap.decks.push(deck);
+
+    let (snap_tx, snap_rx) = watch::channel(Arc::new(snap.clone()));
+    let (_remote_tx, remote_rx) = mpsc::unbounded_channel();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    let adapter = MockMediaAdapter::default();
+    let (published, refreshed) = (Arc::clone(&adapter.0), Arc::clone(&adapter.2));
+    let mut bridge = MediaSessionBridge::builder()
+        .adapter(adapter)
+        .snapshots(snap_rx)
+        .remote_rx(remote_rx)
+        .commands(cmd_tx)
+        .ui_wake(UiWake::new())
+        .cancel(scope.token().child())
+        .build();
+    let handle = task::spawn(async move { bridge.run().await });
+    let budget = TestBudget::Quick.timeout(false);
+    time::timeout(budget, async {
+        while published.lock().is_empty() {
+            task::yield_now().await;
+        }
+    })
+    .await
+    .expect("initial publish");
+    assert_eq!(published.lock().len(), 1);
+
+    let publishes = published.lock().len();
+    for position in [10.2, 10.4, 10.6] {
+        snap.decks[0].position = position;
+        let _ = snap_tx.send(Arc::new(snap.clone()));
+        task::yield_now().await;
+    }
+    time::timeout(budget, async {
+        while refreshed.lock().last().copied() != Some(10.6) {
+            task::yield_now().await;
+        }
+    })
+    .await
+    .expect("observed position reaches the adapter");
+    assert_eq!(published.lock().len(), publishes);
+    assert!(refreshed.lock().iter().all(|p| *p >= 10.2));
+
+    scope.cancel();
+    time::timeout(budget, handle)
+        .await
+        .expect("exit")
+        .expect("join");
+}
+
 #[kithara::test]
 fn project_state_and_linux_track_id_contracts() {
     let mut snap = EngineSnapshot::unpublished();
@@ -219,22 +447,43 @@ fn project_state_and_linux_track_id_contracts() {
     let s = project_state(&snap, None, None).expect("deck");
     assert!(s.status == PlaybackStatus::Stopped && s.rate == 1.25);
 
-    let (a, b, r) = (
-        format_track_id(0x11, 1, 0),
-        format_track_id(0x22, 1, 0),
-        format_track_id(0x11, 2, 0),
-    );
-    assert!(a != b && a != r);
-    assert_eq!(parse_track_id(&a), Some((0x11, 1, 0)));
-    assert_eq!(parse_track_id(&b), Some((0x22, 1, 0)));
+    let same_rev_idx = format_track_id(0x11, 1, 0);
+    let other_deck = format_track_id(0x22, 1, 0);
+    let higher_rev = format_track_id(0x11, 2, 0);
+    let other_idx = format_track_id(0x11, 1, 1);
+    assert_eq!(same_rev_idx, "/io/kithara/track/0000000000000011/1/0");
+    assert_ne!(same_rev_idx, other_deck);
+    assert_ne!(same_rev_idx, higher_rev);
+    assert_ne!(same_rev_idx, other_idx);
+    assert_eq!(parse_track_id(&same_rev_idx), Some((0x11, 1, 0)));
+    assert_eq!(parse_track_id(&other_deck), Some((0x22, 1, 0)));
+    assert_eq!(parse_track_id(&higher_rev), Some((0x11, 2, 0)));
+    assert_eq!(parse_track_id(&other_idx), Some((0x11, 1, 1)));
     assert_eq!(
         parse_track_id("/org/mpris/MediaPlayer2/TrackList/NoTrack"),
+        None
+    );
+    assert_eq!(
+        parse_track_id("/org/kithara/track/0000000000000011/1/0"),
+        None
+    );
+    assert_eq!(parse_track_id("/io/kithara/track/x/1/0"), None);
+    assert_eq!(
+        parse_track_id("/io/kithara/track/0000000000000011/x/0"),
+        None
+    );
+    assert_eq!(
+        parse_track_id("/io/kithara/track/0000000000000011/1/x"),
+        None
+    );
+    assert_eq!(
+        parse_track_id("/io/kithara/track/0000000000000011/1/0/2"),
         None
     );
 }
 
 #[kithara::test]
-fn windows_webp_transcodes_to_png_and_publishes_without_cover_on_failure() {
+fn windows_webp_transcodes_to_png_and_retries_without_cover_on_failure() {
     let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])));
     let mut webp = Vec::new();
     img.write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
@@ -244,16 +493,108 @@ fn windows_webp_transcodes_to_png_and_publishes_without_cover_on_failure() {
             .expect("png")
             .starts_with(PNG_MAGIC)
     );
-    let mut state = state_at(
-        DeckId::allocate().expect("deck id"),
-        PlaybackStatus::Playing,
-        1.0,
-        0,
-    );
+    let deck_id = DeckId::allocate().expect("deck id");
+    let mut with_art = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
+    with_art.metadata.artwork = Some(Arc::new(webp));
+    let without_art = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
+
+    let mut healthy = MockSmtcBackend::with_fail(SmtcFail::None);
+    assert_eq!(publish_smtc(&mut healthy, &with_art, false), Ok(true));
+    assert_eq!(healthy.counts(), (1, 0, 1));
+
+    let mut thumbnail = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
+    assert_eq!(publish_smtc(&mut thumbnail, &with_art, false), Ok(false));
+    assert_eq!(thumbnail.counts(), (1, 1, 1));
+
+    let mut update = MockSmtcBackend::with_fail(SmtcFail::Update);
+    assert_eq!(publish_smtc(&mut update, &with_art, false), Ok(false));
+    assert_eq!(update.counts(), (1, 1, 2));
+
+    let mut none = MockSmtcBackend::with_fail(SmtcFail::None);
+    assert_eq!(publish_smtc(&mut none, &without_art, false), Ok(false));
+    assert_eq!(none.counts(), (0, 1, 1));
+}
+
+#[kithara::test]
+fn windows_cover_retries_after_failed_publish_with_same_digest() {
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])));
+    let mut webp = Vec::new();
+    img.write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
+        .expect("webp");
+    let deck_id = DeckId::allocate().expect("deck id");
+    let mut state = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
     state.metadata.artwork = Some(Arc::new(webp));
-    let mut backend = MockSmtcBackend(0, 0, 0);
-    publish_smtc(&mut backend, &state).expect("publish");
-    assert_eq!((backend.0, backend.1, backend.2), (1, 1, 1));
+    state.metadata.artwork_digest = Some(7);
+
+    let published_track_key = Mutex::new(None);
+    let mut last_artwork_digest = None;
+    let mut warned_artwork_digest = None;
+    let mut backend = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
+    publish_smtc_session(
+        &mut backend,
+        &published_track_key,
+        &mut last_artwork_digest,
+        &mut warned_artwork_digest,
+        &state,
+    )
+    .expect("coverless publish");
+    assert_eq!(backend.counts(), (1, 1, 1));
+    assert_eq!(last_artwork_digest, None);
+
+    backend.fail = SmtcFail::None;
+    publish_smtc_session(
+        &mut backend,
+        &published_track_key,
+        &mut last_artwork_digest,
+        &mut warned_artwork_digest,
+        &state,
+    )
+    .expect("cover retry");
+    assert_eq!(backend.counts(), (2, 1, 2));
+    assert_eq!(last_artwork_digest, Some(7));
+}
+
+#[kithara::test]
+fn windows_failed_cover_warns_once_per_artwork_digest() {
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])));
+    let mut webp = Vec::new();
+    img.write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
+        .expect("webp");
+    let deck_id = DeckId::allocate().expect("deck id");
+    let mut state = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
+    state.metadata.artwork = Some(Arc::new(webp));
+    state.metadata.artwork_digest = Some(7);
+
+    let published_track_key = Mutex::new(None);
+    let mut last_artwork_digest = None;
+    let mut warned_artwork_digest = None;
+    let mut backend = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
+    publish_smtc_session(
+        &mut backend,
+        &published_track_key,
+        &mut last_artwork_digest,
+        &mut warned_artwork_digest,
+        &state,
+    )
+    .expect("first coverless publish");
+    assert_eq!(warned_artwork_digest, Some(7));
+    assert_eq!(last_artwork_digest, None);
+    assert!(
+        state.metadata.artwork_digest.is_some()
+            && state.metadata.artwork_digest == warned_artwork_digest
+    );
+
+    publish_smtc_session(
+        &mut backend,
+        &published_track_key,
+        &mut last_artwork_digest,
+        &mut warned_artwork_digest,
+        &state,
+    )
+    .expect("second coverless publish");
+    assert_eq!(warned_artwork_digest, Some(7));
+    assert_eq!(last_artwork_digest, None);
+    assert_eq!(backend.counts(), (2, 2, 2));
 }
 
 #[kithara::test]
@@ -264,6 +605,27 @@ fn seek_with_stale_anchor_is_rejected_when_a_track_is_active() {
         &deck,
         &MediaRemoteEvent::Seek {
             anchor: Some((0xdead, 99, 0)),
+            seconds: 12.0,
+        },
+    );
+    assert_eq!(cmd, None);
+}
+
+#[kithara::test]
+fn stale_cross_deck_seek_is_rejected() {
+    let mut snap = EngineSnapshot::unpublished();
+    let mut deck = bare_deck("a");
+    deck.current_track_index = Some(0);
+    deck.media.queue_rev = 1;
+    snap.decks.push(deck);
+    let projected = project_state(&snap, None, None).expect("state");
+    let (deck_tag, queue_rev, idx) = projected.track_key.expect("track");
+    let other_tag = deck_tag.wrapping_add(1);
+    assert_ne!(other_tag, deck_tag);
+    let cmd = deck_cmd(
+        &snap.decks[0],
+        &MediaRemoteEvent::Seek {
+            anchor: Some((other_tag, queue_rev, idx)),
             seconds: 12.0,
         },
     );
