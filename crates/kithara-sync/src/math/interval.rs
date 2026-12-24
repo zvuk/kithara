@@ -9,9 +9,10 @@ use crate::TrackGrid;
 pub(super) struct Interval {
     pub(super) frames: RangeInclusive<f64>,
     pub(super) beats: RangeInclusive<f64>,
-    /// Frames per beat when the interval is a coalesced lattice. That lattice
-    /// maps by the stated tempo from its first beat and saturates at its
-    /// stored end. `None` maps between the measured ends.
+    /// Frames per beat when the interval states one tempo: a coalesced
+    /// lattice with its lead-in and tail. Such an interval maps by that tempo
+    /// from its first beat, saturates at its stored end and reports that
+    /// tempo. `None` maps and reports between the measured ends.
     pub(super) lattice: Option<f64>,
 }
 
@@ -46,10 +47,17 @@ impl Interval {
         )
     }
 
+    /// The stated tempo of an interval that states one, else the tempo of its
+    /// chord.
     pub(super) fn bpm(&self, rate: NonZeroU32) -> Option<f64> {
-        let frames = self.frames.end() - self.frames.start();
-        let beats = self.beats.end() - self.beats.start();
-        let bpm = beats * f64::from(rate.get()) * 60.0 / frames;
+        let bpm = self.lattice.map_or_else(
+            || {
+                let frames = self.frames.end() - self.frames.start();
+                let beats = self.beats.end() - self.beats.start();
+                beats * f64::from(rate.get()) * 60.0 / frames
+            },
+            |beat_frames| f64::from(rate.get()) * 60.0 / beat_frames,
+        );
         (bpm.is_finite() && bpm > 0.0).then_some(bpm)
     }
 
@@ -219,6 +227,7 @@ pub(super) fn prepare(
     {
         intervals[listed.start] = merged;
         intervals.drain(listed.start + 1..listed.end);
+        share_lattice(&mut intervals, listed.start, beat_frames);
     }
     Ok(intervals)
 }
@@ -246,14 +255,24 @@ fn push_lead_in(
     Ok(())
 }
 
+/// Lets the lead-in and the stated-tempo tail state the period of a coalesced
+/// lattice at `lattice`, so the whole axis maps and reports one tempo.
+fn share_lattice(intervals: &mut [Interval], lattice: usize, beat_frames: f64) {
+    let (before, after) = intervals.split_at_mut(lattice);
+    for interval in before.iter_mut().chain(&mut after[1..]) {
+        interval.lattice = Some(beat_frames);
+    }
+}
+
 /// The listed beats as one interval when they follow the stated tempo to clock
-/// precision. The lead-in and the stated-tempo tail stay separate intervals.
-/// Check every endpoint against one anchor so local rounding cannot accumulate.
-/// Allow nanosecond media rounding and native frame arithmetic error. The
-/// merged interval maps by that tempo. A whole beat then returns from its
-/// frame when the lattice frames are exact. The stored end stays published and
-/// the next interval continues from it. The stored end can sit half a
-/// nanosecond off the lattice, so the map saturates there to stay monotone.
+/// precision. The lead-in and the stated-tempo tail stay separate intervals
+/// and then state that same period. Check every endpoint against one anchor
+/// so local rounding cannot accumulate. Allow nanosecond media rounding and
+/// native frame arithmetic error. The merged interval maps by that tempo. A
+/// whole beat then returns from its frame when the lattice frames are exact.
+/// The stored end stays published and the next interval continues from it. The
+/// stored end can sit half a nanosecond off the lattice, so the map saturates
+/// there to stay monotone.
 fn coalesced_lattice(intervals: &[Interval], scale: f64, beat_frames: f64) -> Option<Interval> {
     let (Some(first), Some(last)) = (intervals.first(), intervals.last()) else {
         return None;
