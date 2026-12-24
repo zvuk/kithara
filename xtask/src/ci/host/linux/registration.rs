@@ -124,8 +124,9 @@ fn runtime_environment(runner: &LinuxRunner, jit_config: &str) -> Result<String>
 /// Write kache's host file for `runner`'s cache scope on every start. This
 /// passes updated bucket or budget settings to the next job.
 ///
-/// Every runner of a scope writes the same file, and they start together, so
-/// it is replaced whole: a container never reads half of one.
+/// Every runner of a scope writes the same file, and they start together.
+/// The staged file gets the world-readable mode before the rename, so a
+/// container never reads half of one or a root-only file.
 pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> {
     let store = client_environment(&runner.sccache_s3_env_file).with_context(|| {
         format!(
@@ -147,11 +148,12 @@ pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> 
     let mut staged = tempfile::NamedTempFile::new_in(&directory)
         .with_context(|| format!("staging kache's host file in {}", directory.display()))?;
     std::io::Write::write_all(&mut staged, contents.as_bytes())?;
+    super::permissions::set_mode(staged.path(), consts::WORLD_READABLE)?;
     let path = directory.join(consts::KACHE_HOST_FILE);
     staged
         .persist(&path)
         .with_context(|| format!("writing {}", path.display()))?;
-    super::permissions::set_mode(&path, consts::WORLD_READABLE)
+    Ok(())
 }
 
 /// Mint the token a machine registers itself with, once.
@@ -536,10 +538,20 @@ mod tests {
 
         write_kache(&host, &host.runners[0]).expect("the host file is written");
 
-        let written = std::fs::read_to_string(
-            Container::kache(&host, &host.runners[0]).join(consts::KACHE_HOST_FILE),
-        )
-        .expect("the host file is readable");
+        let host_file = Container::kache(&host, &host.runners[0]).join(consts::KACHE_HOST_FILE);
+        let written = std::fs::read_to_string(&host_file).expect("the host file is readable");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&host_file)
+                    .expect("the host file metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                consts::WORLD_READABLE
+            );
+        }
         let config: toml::Table = toml::from_str(&written).expect("the host file is TOML");
         let cache = config["cache"].as_table().expect("a cache table");
         assert_eq!(
