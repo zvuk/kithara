@@ -524,6 +524,8 @@ fn none_confidence_markers_do_not_confirm_or_shift_the_fitted_lattice() {
 
 /// A repeated marker of one beat adds no window evidence, so the source keeps
 /// one constant law with the repeated marker after beat 0 or after beat 40.
+/// The law is constant to within 1e-6 BPM, the nanosecond rounding of the
+/// listed beats.
 #[kithara::test]
 fn a_repeated_marker_keeps_one_constant_source_law() {
     for after in [0_usize, 40] {
@@ -554,8 +556,9 @@ fn a_repeated_marker_keeps_one_constant_source_law() {
             usize::try_from(BEAT_COUNT).expect("count fits usize"),
             "repeated after beat {after}"
         );
+        let opening = tempos[0];
         assert!(
-            tempos.iter().all(|bpm| *bpm == tempos[0]),
+            tempos.iter().all(|bpm| (*bpm - opening).abs() < 1e-6),
             "repeated after beat {after}: the source law must stay constant: {tempos:?}"
         );
     }

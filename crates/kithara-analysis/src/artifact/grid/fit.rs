@@ -473,8 +473,13 @@ pub(super) fn maximum_window_drift(
 
 /// The first window that drifts from the opening window states the split. A
 /// window start with fewer than `MIN_STEADY_BEATS` markers on either side falls
-/// back to the middle of the stretch.
-fn period_change_split(markers: &[(u64, GridBeat)], windows: &[(usize, f64)]) -> Option<usize> {
+/// back to the middle of the stretch. The split never separates a repeated
+/// marker from its beat.
+fn period_change_split(
+    markers: &[(u64, GridBeat)],
+    windows: &[(usize, f64)],
+    line: TempoLine,
+) -> Option<usize> {
     let min = consts::MIN_STEADY_BEATS;
     if markers.len() < min.saturating_mul(2) {
         return None;
@@ -488,7 +493,11 @@ fn period_change_split(markers: &[(u64, GridBeat)], windows: &[(usize, f64)]) ->
     let split = changed
         .filter(|(start, _)| legal.contains(start))
         .map_or(markers.len() / 2, |(start, _)| *start);
-    Some(split)
+    let beat = |index: usize| line.coordinate(markers[index].1.at).round();
+    let starts_new_beat = |split: usize| beat(split) != beat(split - 1);
+    (split..=*legal.end())
+        .chain((*legal.start()..split).rev())
+        .find(|&split| starts_new_beat(split))
 }
 
 /// Split a stretch that drifts. The result is `None` when the search budget
@@ -508,7 +517,7 @@ fn split_window_drift<'a>(
     if drift <= STEADY_WINDOW_DRIFT_SECONDS {
         return Some(false);
     }
-    let Some(split) = period_change_split(markers, &windows) else {
+    let Some(split) = period_change_split(markers, &windows, line) else {
         return Some(false);
     };
     if !stretches(&markers[..split], line.period, budget, out) {

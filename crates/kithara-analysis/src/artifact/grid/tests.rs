@@ -1568,3 +1568,77 @@ fn window_drift_at_ten_milliseconds_splits_only_beyond_the_limit() {
         }
     }
 }
+
+/// A repeated marker right after the split keeps its beat. The stretch splits
+/// between distinct beats, and the seam keeps its spacing. The track starts at
+/// frame 96,000, and the repeated marker still counts as a second sample of its
+/// beat in the line fit, so the left line carries a bias below 0.5 ppm.
+#[kithara::test(native)]
+fn a_repeated_marker_at_the_split_does_not_add_a_beat() {
+    let mut frame = 96_000_u64;
+    let mut beats: Vec<u64> = Vec::new();
+    for beat in 0..41 {
+        beats.push(frame);
+        if beat == 20 {
+            beats.push(frame + 1);
+        }
+        frame += if beat < 20 { 24_000 } else { 24_096 };
+    }
+    let model = grid(&analysis(
+        consts::RATE_48,
+        &beats,
+        &[],
+        None,
+        BeatState::Final,
+    ));
+    let kept = &model.as_raw().beats;
+    assert_eq!(kept.len(), 41, "a repeated marker must keep its beat");
+    for pair in kept.windows(2) {
+        let gap = pair[1].at - pair[0].at;
+        assert!(
+            (gap - 0.5).abs() < 1e-5 || (gap - 0.502).abs() < 1e-5,
+            "seam gap {gap} between beats {} and {}",
+            pair[0].ordinal,
+            pair[1].ordinal
+        );
+    }
+}
+
+/// Two 32-marker runs with opposing tempo slopes of 72 frames per beat share one
+/// stretch, because neither run has a complete drift window. The closing edge
+/// disagrees with the stretch line, so the outro horizon shortens to 26 beats.
+#[kithara::test(native)]
+fn extrapolation_horizon_shortens_when_the_edge_disagrees_with_the_stretch() {
+    let period = 24_000_u64;
+    let beats: Vec<(u64, Option<f32>)> = (0..65_u64)
+        .filter(|&ordinal| ordinal != 32)
+        .map(|ordinal| {
+            let (index, sign) = if ordinal < 32 {
+                (i64::try_from(ordinal).expect("ordinal fits i64"), -1_i64)
+            } else {
+                (
+                    i64::try_from(ordinal - 33).expect("ordinal fits i64"),
+                    1_i64,
+                )
+            };
+            let offset = sign * (72 * index - 1_116);
+            let frame = u64::try_from(
+                1_000_i64 + i64::try_from(ordinal * period).expect("frame fits i64") + offset,
+            )
+            .expect("positive frame");
+            (frame, Some(0.9))
+        })
+        .collect();
+    let analysis = artifact_analysis(
+        consts::RATE_48,
+        BeatArtifact::new(consts::BPM, beats, Vec::new()),
+        Some(120 * period),
+        BeatState::Final,
+    );
+    assert_eq!(analysis.grid_support().inlier_beats(), Some(64));
+    let evidence = analysis
+        .beat()
+        .and_then(BeatSnapshot::evidence)
+        .expect("outro extrapolated");
+    assert_eq!(evidence.extrapolated(), std::slice::from_ref(&(65..91)));
+}
