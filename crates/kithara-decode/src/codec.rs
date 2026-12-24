@@ -49,7 +49,6 @@ pub(crate) const fn seek_warmup_access_units(codec: AudioCodec) -> u32 {
     }
 }
 
-/// Declared packets take precedence over declared frames, then codec warm-up units.
 fn seek_preroll_frames(codec: AudioCodec, priming: &CodecPriming) -> u64 {
     let au = u64::from(access_unit_frames(codec));
     if priming.packets > 0 {
@@ -61,7 +60,6 @@ fn seek_preroll_frames(codec: AudioCodec, priming: &CodecPriming) -> u64 {
     }
 }
 
-/// Convert the shared seek pre-roll to the demuxer's time coordinate.
 pub(crate) fn seek_preroll(
     codec: AudioCodec,
     sample_rate: u32,
@@ -127,7 +125,6 @@ pub(crate) trait FrameCodec: Send + 'static {
         out: &mut SampleBuffer,
     ) -> DecodeResult<DecodedPacket>;
 
-    /// Profile established by the actual decoder.
     fn decoded_codec(&self) -> Option<AudioCodec> {
         None
     }
@@ -140,7 +137,6 @@ pub(crate) trait FrameCodec: Send + 'static {
         None
     }
 
-    /// Backend algorithmic frames added to undeclared encoder delay.
     fn decoder_algo_delay(&self, _codec: AudioCodec) -> u64 {
         0
     }
@@ -155,17 +151,14 @@ pub(crate) trait FrameCodec: Send + 'static {
     /// reset.
     fn flush(&mut self) -> DecodeResult<()>;
 
-    /// Whether one decoded buffer still contains presentation intervals to emit.
     fn has_output(&self) -> bool {
         false
     }
 
-    /// Translation from raw packet coordinates to the emitted PCM clock.
     fn media_time_rebase(&self) -> Option<Duration> {
         Some(Duration::ZERO)
     }
 
-    /// Decoded sample clock before codec-embedded output resampling.
     fn native_sample_rate(&self) -> Option<NonZeroU32> {
         None
     }
@@ -178,7 +171,6 @@ pub(crate) trait FrameCodec: Send + 'static {
         self.spec().sample_rate.get() != source_sample_rate
     }
 
-    /// Reserve output storage before the decode quantum.
     fn prepare_output(&self, _out: &mut SampleBuffer) -> DecodeResult<()> {
         Ok(())
     }
@@ -193,10 +185,8 @@ pub(crate) trait FrameCodec: Send + 'static {
         CodecPriming::default()
     }
 
-    /// PCM output specification.
     fn spec(&self) -> AudioSpec;
 
-    /// Emit the next buffered interval before another encoded frame is consumed.
     fn take_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
         out.clear();
         Ok(DecodedPacket::new(
@@ -205,7 +195,6 @@ pub(crate) trait FrameCodec: Send + 'static {
         ))
     }
 
-    /// Decoder-owned packet-time bias removed before the first PCM frame.
     fn timestamp_bias_frames(&self) -> u64 {
         0
     }

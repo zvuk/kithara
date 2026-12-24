@@ -152,7 +152,6 @@ mod native {
         std::fs::remove_dir_all(dir).expect("remove test dump");
     }
 
-    /// Real-clock contract test (see `detector_tests` above).
     #[kithara::test(native, flash(false))]
     fn tick_with_stores_context_for_dump() {
         #[derive(serde::Serialize)]
@@ -200,9 +199,6 @@ mod native {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The whole point of the watchdog upgrade: a fired panic names the exact
-    /// `hang_tick!` call site (its <file:line>), not the detector internals. Real
-    /// clock so the 1ms timeout and the detector's `Instant` read the same clock.
     #[kithara::test(native, flash(false))]
     fn panic_reports_hang_tick_call_site_not_detector_internals() {
         /// `hang_tick!()` sits one line below the `line!()` marker. The
@@ -237,7 +233,6 @@ mod native {
             !msg.contains("detector_native.rs"),
             "panic must not report detector internals: {msg}"
         );
-        // No `hang_reset!` ran, so last progress is unknown but still reported.
         assert!(
             msg.contains("last progress at <unknown>"),
             "diagnostic must report the last-progress location: {msg}"
@@ -436,8 +431,6 @@ mod native {
             value: i64,
         }
 
-        // Per-process subdir (nextest is process-per-test) so concurrent tests
-        // and stale runs never share this scratch path.
         let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-detector-dump-test-{}",
             std::process::id()
@@ -554,16 +547,8 @@ mod native {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Panic dumps land where `resolve_dump_dir` sends them. Filenames carry
-    /// the pid, and each test filters by its own unique panic message.
-    ///
-    /// A missing dump directory is an empty result. Expected or control-flow
-    /// unwinds write nothing. Only an absent path can mean that; permission or
-    /// read errors must fail the probe.
-    ///
-    /// Concurrent suite cleanup can remove the shared dump directory or a
-    /// listed file between `read_dir` and `read_to_string`. Treat those
-    /// disappearances as "no matching dump" rather than failing the probe.
+    /// Treats missing or vanished dump paths from concurrent cleanup as no match;
+    /// only a dump-directory read error other than not-found fails the probe.
     fn panic_dumps_containing(needle: &str) -> Vec<PathBuf> {
         panic_dumps_in(&resolve_dump_dir(None), needle)
     }
@@ -675,8 +660,6 @@ mod native {
         }
     }
 
-    /// Real clock: the detector's deadline and the sleep must agree (see the
-    /// detector contract tests above).
     #[kithara::test(native, flash(false))]
     fn watchdog_panic_is_not_duplicated_as_a_panic_dump() {
         install_panic_dump();
@@ -771,9 +754,6 @@ mod native {
         }
     }
 
-    /// A payload that is neither `&str` nor `String` is a control-flow unwind,
-    /// not a test failure. `loom` cancels suspended generators that way after
-    /// each run.
     #[kithara::test]
     fn control_flow_unwinds_are_not_recorded() {
         install_panic_dump();

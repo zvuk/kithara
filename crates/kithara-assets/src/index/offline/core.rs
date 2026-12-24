@@ -216,7 +216,6 @@ impl OfflinePinIndex {
         delete()
     }
 
-    /// Keep recovery safe and observable when its durable publication fails.
     pub(crate) fn recovery_failed(&self, availability: &AvailabilityIndex, reason: String) {
         let _guard = self.inner.publication_guard();
         let mut state = self.inner.state.lock();

@@ -40,7 +40,6 @@ pub(crate) struct Router {
 }
 
 impl Router {
-    /// Threshold for suppressing redundant time/duration updates (seconds).
     const TIME_UPDATE_THRESHOLD: f64 = 0.01;
 
     pub(crate) fn new(observer: Arc<dyn PlayerObserver>, items: Arc<Mutex<ItemRegistry>>) -> Self {
@@ -92,8 +91,6 @@ impl Router {
         });
     }
 
-    /// Forward a queue event to the player observer. A status change is
-    /// applied to its item first, and is dropped when the item is gone.
     fn dispatch_queue_event(&self, event: &QueueEvent) {
         if let QueueEvent::TrackMetadataChanged { id } = event
             && let Some(entry) = self.queue.as_ref().and_then(|queue| queue.track(*id))
@@ -124,9 +121,6 @@ impl Router {
         }
     }
 
-    /// Emit `make_event(value)` when `value` differs from `last` by more
-    /// than [`Self::TIME_UPDATE_THRESHOLD`], tracking the last emitted
-    /// value (and clearing it when the source goes empty).
     fn emit_if_changed(
         &self,
         value: Option<f64>,
@@ -169,10 +163,6 @@ impl Router {
         });
     }
 
-    /// Build loaded ranges from the available window.
-    ///
-    /// Reported as a single range `[0, available]`. An empty vec means
-    /// nothing is available yet.
     fn loaded_ranges(available: f64) -> Vec<FfiTimeRange> {
         if available > 0.0 {
             vec![FfiTimeRange {
@@ -184,7 +174,6 @@ impl Router {
         }
     }
 
-    /// Forward item-addressed completion and failure to the item's observer.
     fn route_player_event_to_item(&self, event: &PlayerEvent) {
         let target = match event {
             PlayerEvent::ItemDidPlayToEnd { item } | PlayerEvent::ItemDidFail { item, .. } => {
@@ -228,7 +217,6 @@ pub(crate) struct EventBridge {
 }
 
 impl EventBridge {
-    /// Polling interval for time/duration updates (~10 Hz).
     const TIME_POLL_INTERVAL_MS: u64 = 100;
 
     pub(crate) fn observe_sync(
@@ -267,7 +255,6 @@ impl EventBridge {
         }
     }
 
-    /// Task that listens for queue events on the unified bus.
     fn spawn_event_task(
         rx: EventReceiver<QueueBusEvent>,
         router: Arc<Router>,
@@ -666,7 +653,6 @@ mod tests {
         assert_send::<EventBridge>();
     }
 
-    /// Owned by the pump task alone, so its drop is that task's end.
     struct LoggedPlayerObserver(Arc<PumpLog<FfiPlayerEvent>>);
 
     impl PlayerObserver for LoggedPlayerObserver {
@@ -689,8 +675,6 @@ mod tests {
         })
     }
 
-    /// Pump `rx` through the real player dispatch on a router of its own, so
-    /// `log` records exactly what the player bridge delivers.
     fn pump_player(
         rx: EventReceiver<QueueBusEvent>,
         log: &Arc<PumpLog<FfiPlayerEvent>>,
@@ -711,8 +695,6 @@ mod tests {
             .collect()
     }
 
-    /// The player pump forwards every envelope in publication order.
-    /// Each member channel reaches the observer exactly as sent.
     #[kithara::test]
     fn the_player_pump_dispatches_in_publication_order() {
         let bus = EventBus::new(8);
@@ -729,8 +711,6 @@ mod tests {
         cancel.cancel();
     }
 
-    /// A burst past bus capacity drops oldest envelopes. The pump continues
-    /// past the lag gap and delivers kept envelopes in order.
     #[kithara::test]
     fn a_lagged_player_bus_still_reaches_the_retained_events() {
         const CAPACITY: usize = 2;
@@ -749,8 +729,6 @@ mod tests {
         cancel.cancel();
     }
 
-    /// Cancelling the token ends the player pump: it releases the router, and
-    /// nothing published afterwards reaches the observer.
     #[kithara::test]
     fn a_cancelled_player_pump_stops_dispatching() {
         let bus = EventBus::new(8);
@@ -767,7 +745,6 @@ mod tests {
         assert_eq!(failure_reasons(&log), ["before cancel"]);
     }
 
-    /// A closed player bus ends the pump and releases its router.
     #[kithara::test]
     fn a_closed_player_bus_ends_the_pump() {
         let bus = EventBus::new(8);
@@ -780,9 +757,6 @@ mod tests {
         assert!(log.take_events().is_empty());
     }
 
-    /// A protocol failure settles the item using its typed cause.
-    /// Unparseable playlists map to unsupported media; refused keys map to DRM
-    /// refusal.
     #[kithara::test]
     #[case::playlist(HlsFailure::Playlist("boom".into()), FfiSourceFailureKind::UnsupportedMedia)]
     #[case::decryption(HlsFailure::Decryption("key refused".into()), FfiSourceFailureKind::DrmKeyRefused)]
@@ -813,9 +787,6 @@ mod tests {
         );
     }
 
-    /// A refused HLS segment classifies the same at the queue and at the FFI
-    /// item. The reader chain names the HTTP status, and the first settlement
-    /// sticks. Queue and item kinds must agree.
     #[kithara::test]
     #[case::auth_401(401, SourceFailureKind::AuthExpired, FfiSourceFailureKind::AuthExpired)]
     #[case::forbidden_403(403, SourceFailureKind::Forbidden, FfiSourceFailureKind::Forbidden)]
@@ -834,8 +805,6 @@ mod tests {
         );
     }
 
-    /// A segment refusal matching the reader path now that failed slots keep
-    /// their fetch cause. Opening fails with the HTTP status in the chain.
     fn reader_refusal(status: u16) -> LoadRefusal {
         LoadRefusal::Open(DecodeError::Io {
             source: IoError::other(StreamError::Source(SourceError::Net(NetError::Status {
@@ -860,9 +829,6 @@ mod tests {
         );
     }
 
-    /// Only HLS, File, and Downloader errors convert to item errors.
-    /// Decode, DRM, and storage failures have no protocol bridge, so the queue
-    /// is their only source.
     #[kithara::test]
     fn queue_failure_without_a_protocol_event_still_reaches_the_item() {
         let item = AudioPlayerItem::new(item_config());
@@ -898,10 +864,6 @@ mod tests {
         assert_eq!(item.state().failure, Some(FfiSourceFailure::from(&refused)));
     }
 
-    /// A post-open refusal reaches the item as a playback fault carrying its
-    /// recovery classification through the copyable decode kind. The queue
-    /// settled first, so sticky first-settlement keeps that failure and the
-    /// fault neither replaces the state nor repeats the pair.
     #[kithara::test]
     fn a_post_open_refusal_after_the_queue_settlement_keeps_the_first_failure() {
         let item = AudioPlayerItem::new(item_config());
@@ -1050,8 +1012,6 @@ mod tests {
         assert!(current_observer.take_events().is_empty());
     }
 
-    /// The queue can settle a track before the protocol bridge sends its
-    /// error. Whoever arrives first must own the pair.
     #[kithara::test]
     fn a_second_queue_failure_does_not_repeat_the_pair() {
         let item = AudioPlayerItem::new(item_config());
@@ -1082,9 +1042,6 @@ mod tests {
         );
     }
 
-    /// The available window covers the playhead so loaded ranges stay playable.
-    /// Old byte-ratio telemetry under-reported quiet VBR-FLAC intros (~0.66s at
-    /// 0.917s) and deadlocked hosts.
     #[kithara::test]
     fn loaded_ranges_cover_playhead() {
         let item = AudioPlayerItem::new(item_config());
@@ -1092,8 +1049,6 @@ mod tests {
         assert!(item.is_playable(0.917, ranges));
     }
 
-    /// A fully cached track reports its whole span, not just what a decoder
-    /// running a few seconds ahead of the playhead has produced.
     #[kithara::test]
     fn loaded_ranges_cover_the_cached_span() {
         let ranges = Router::loaded_ranges(120.0);
@@ -1362,7 +1317,6 @@ mod tests {
         result
     }
 
-    /// A counted pool waiter yields its clock credit while the named worker exits.
     #[hang_watchdog(timeout = Duration::from_secs(1))]
     #[kithara::flash(io)]
     fn joined(thread: JoinHandle<()>) -> std::thread::Result<()> {
@@ -1375,7 +1329,6 @@ mod tests {
         thread.join()
     }
 
-    /// Offline Host drives repeat-one while the FFI polling observer survives the reload.
     #[kithara::test(tokio)]
     #[hang_watchdog]
     async fn polling_thread_replays_a_consumed_track_after_eof() {
@@ -1462,8 +1415,6 @@ mod tests {
         hang_reset!();
     }
 
-    /// The process Host's deck clock drives `Queue::tick`, including
-    /// repeat-one replay, with no FFI thread ticking the queue.
     #[kithara::test(tokio)]
     #[hang_watchdog(timeout = Duration::from_secs(1))]
     async fn the_process_host_replays_a_consumed_repeat_one_track_after_eof() {
@@ -1538,8 +1489,6 @@ mod tests {
         );
     }
 
-    /// A burst past bus capacity drops oldest envelopes and keeps delivering.
-    /// Waits must survive lag gaps instead of timing out.
     #[kithara::test(tokio)]
     async fn a_wait_survives_a_lagged_bus_and_still_observes_the_next_event() {
         const CAPACITY: usize = 4;

@@ -17,7 +17,6 @@ use super::{
 };
 use crate::{Pitch, Semitones, WarpConfig, WarpControlsChange, WarpRenderError};
 
-/// The speed a renderer renders at and the revision that set it.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::render) struct RateTarget {
     speed: f32,
@@ -67,11 +66,8 @@ struct PitchLayout {
 /// decoder changed the source clock.
 #[derive(Clone, Copy)]
 pub(in crate::render) struct CarriedPhase {
-    /// Outgoing source frames from the physical end to the next output start.
     pub(in crate::render) residual: Fraction,
-    /// Decoded sample rate of the outgoing source.
     pub(in crate::render) rate: NonZeroU32,
-    /// Decoder revision whose first window starts at this phase.
     pub(in crate::render) revision: u64,
 }
 
@@ -93,70 +89,40 @@ pub struct WarpRenderer<S> {
     pub(in crate::render) trajectory: Trajectory,
     pub(in crate::render) mapped_render: bool,
     pub(in crate::render) terminal_source_end: Option<u64>,
-    /// Phase the next source window starts from after a source clock change.
     pub(in crate::render) carried_phase: Option<CarriedPhase>,
     pub(in crate::render) projection: Option<super::projected::Projection>,
     pub(in crate::render) spec: AudioSpec,
     pub(in crate::render) backends: ElasticBackendConfig,
-    /// Maximum source frames admitted to one elastic render operation.
     pub(in crate::render) source_block_frames: NonZeroUsize,
-    /// Latency-sized pooled output discarded while priming an inactive engine.
     pub(in crate::render) activation_scratch: Option<SampleBuffer>,
-    /// Speed the last [`Self::set_speed`] set, with the revision stamped on
-    /// every chunk rendered toward it.
     pub(in crate::render) rate: RateTarget,
-    /// Consumed input retained until the scheduler shell can resize or recycle
-    /// it outside the checked render core.
     pub(in crate::render) deferred_scratch: Option<SampleBuffer>,
     pub(in crate::render) engine: Option<Box<dyn ElasticEngine>>,
-    /// Most recent input meta, carried onto each output chunk.
     pub(in crate::render) last_input_meta: Option<AudioChunkInfo>,
-    /// Exact source coordinate at which the current output scratch begins.
     pub(in crate::render) output_start_meta: Option<AudioChunkInfo>,
-    /// Storage for unity samples queued behind a draining tail.
-    /// Capacity is reserved from the injected pool before the render loop.
     pub(in crate::render) pending_source: Option<SampleBuffer>,
-    /// Unity chunk retained while the active backend drains its tail.
-    /// Its samples occupy `pending_source` without a copy.
     pub(in crate::render) pending_unity_meta: Option<AudioChunkInfo>,
-    /// Source span and live speed selected by the scheduler for the next render.
     pub(in crate::render) prepared_quantum: Option<PreparedQuantum>,
-    /// Maximum output frames between samples of live temporal controls.
     pub(in crate::render) render_quantum_frames: Option<NonZeroUsize>,
-    /// Exact decoded-source boundary represented by the latest emitted chunk.
     pub(in crate::render) rendered_source_end: Option<(u64, NonZeroU32)>,
     pub(in crate::render) residency: Option<super::residency::SourceResidency>,
-    /// Engine displaced by a checked render failure. The scheduler shell
-    /// drops it from `prepare`, outside `produce_tick_rt`.
+    /// Dropped by the scheduler shell in `service_target`, never by the checked render core.
     pub(in crate::render) retired_engine: Option<Box<dyn ElasticEngine>>,
-    /// Interleaved output scratch prepared by the scheduler shell. A produced
-    /// chunk takes this buffer; the consumed input becomes its replacement.
     pub(in crate::render) scratch: Option<SampleBuffer>,
     pub(in crate::render) pools: PoolRegion<S>,
-    /// Engine kind prepared by the scheduler shell.
     pub(in crate::render) current_kind: StretchKind,
-    /// Pitch the lane last asked for.
     pub(in crate::render) requested_pitch: Pitch,
-    /// Whether previous input ran through the backend. Drives a clean backend
-    /// reset when the renderer returns to unity passthrough.
     pub(in crate::render) active: bool,
     pub(in crate::render) backend_transition_pending: bool,
-    /// The audible side retires on the next prepare and the engine re-primes.
     pub(in crate::render) reprime_pending: bool,
-    /// Retired stateless law sampled from the residency on the next mapped render.
     pub(in crate::render) stateless_tail_owed: Option<Trajectory>,
-    /// Retired control metadata awaiting scheduler-side destruction.
     pub(in crate::render) deferred_trajectory: Option<Trajectory>,
-    /// Speed the law holds up to a step taken ahead of its lane frame.
     pub(in crate::render) speed_ahead: Option<f32>,
     pub(in crate::render) current_pitch_engine: bool,
     /// One scheduler-shell rebuild requested for a re-prime or after a checked
     /// engine failure. The intent is consumed even when preparation fails.
     pub(in crate::render) rebuild_pending: bool,
-    /// Reset requested by seek or a return to unity passthrough. The scheduler
-    /// shell runs it outside the checked render core.
     pub(in crate::render) reset_pending: bool,
-    /// Last pitch factor pushed to the backend; avoids redundant updates.
     pub(in crate::render) applied_pitch: f64,
 }
 
@@ -166,7 +132,6 @@ where
 {
     pub(in crate::render) const MAX_OUTPUT_FRAMES: usize = 163_840;
 
-    /// Build the slot at the source `spec` from the construction values of `config`.
     pub(crate) fn new(config: &WarpConfig, spec: AudioSpec, pools: PoolRegion<S>) -> Self {
         let requested_pitch = config.controls().pitch();
         let (current_kind, current_pitch_engine) =
@@ -230,7 +195,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                     && self.scratch.is_some()))
     }
 
-    /// Push each distinct pitch to the backend without rounding curve steps.
     pub(in crate::render) fn apply_pitch(&mut self, pitch: f64) -> Result<(), ElasticError> {
         if pitch.to_bits() == self.applied_pitch.to_bits() {
             return Ok(());
@@ -309,8 +273,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         }))
     }
 
-    /// Whether the next quantum would engage an engine other than the one
-    /// the lane asks for, so the scheduler shell must prepare that one first.
     pub(in crate::render) fn engine_outdated(&self) -> bool {
         !self.active
             && (!self.requires_staging() || !self.unity_passthrough(self.rate.speed()))
@@ -392,7 +354,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(())
     }
 
-    /// Resets when the held source ends elsewhere than `meta` starts; returns whether it did.
     pub(in crate::render) fn rebase_source(&mut self, meta: AudioChunkInfo) -> bool {
         let gap = self
             .residency
@@ -404,8 +365,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         gap
     }
 
-    /// Reports the rate a rendered chunk applied, measured from its source
-    /// mapping when it has one.
     pub(in crate::render) fn report_rate_render(&self, output: &AudioChunk, applied_rate: f32) {
         let applied_rate: f32 = if let Some(span) = output.meta.source_span {
             let rate = span
@@ -466,10 +425,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         }
     }
 
-    /// Cached native output and active backend latency, excluding numeric planning.
-    ///
-    /// # Errors
-    /// Returns an error when the committed output bound is not representable.
     fn committed_output_frontier(&self) -> Result<FrameCount, WarpRenderError> {
         self.output_frontier(0)
     }
@@ -593,8 +548,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         ))
     }
 
-    /// The pitch controls the lane last asked for, as the built backend
-    /// honours them.
     pub(in crate::render) fn pitch_controls(&self) -> Pitch {
         self.requested_pitch.honoured_by(self.current_kind)
     }
@@ -690,8 +643,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .contains(BackendCapabilities::RATE)
     }
 
-    /// Retires the audible side on this frame when the requested engine
-    /// differs from the current one, and drops a quantum prepared before.
     pub(super) fn retarget_engine(&mut self) {
         let target = self.stretch_target();
         let changed = target != (self.current_kind, self.current_pitch_engine);
@@ -753,18 +704,14 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(())
     }
 
-    /// The engine `kind` asks for under `controls`: one that shifts pitch
-    /// apart from speed wherever `kind` honours them.
     pub(super) fn stretch_for(kind: StretchKind, controls: Pitch) -> (StretchKind, bool) {
         (kind, controls.honoured_by(kind).pitch_engine())
     }
 
-    /// The engine the lane last asked for on the built backend.
     pub(in crate::render) fn stretch_target(&self) -> (StretchKind, bool) {
         Self::stretch_for(self.current_kind, self.requested_pitch)
     }
 
-    /// Pitch factor for source advancing `speed` frames per output frame.
     pub(in crate::render) fn target_pitch(&self, speed: f64) -> f64 {
         self.pitch_controls().factor(speed)
     }
@@ -804,8 +751,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(())
     }
 
-    /// Returns the law to its speed before an early lookahead step. The batch
-    /// carrying that step applies it at its lane frame.
     pub(super) fn withdraw_speed_ahead(&mut self) {
         if let Some(held) = self.speed_ahead.take() {
             self.trajectory = Trajectory::new(held);

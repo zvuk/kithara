@@ -15,7 +15,6 @@ use kithara_ui::{
 
 use crate::sections::{self, Page};
 
-/// One page to photograph: a tab, and for the modules tab the demo shown in it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Shot {
     pub module: Option<Page>,
@@ -91,7 +90,6 @@ impl Shot {
 impl FromStr for Shot {
     type Err = String;
 
-    /// A page named the way its document is, which is how a run asks for one.
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         sections::named(name)
             .map(|tab| Self { tab, module: None })
@@ -125,7 +123,6 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Builds the page list, newest page last.
     #[must_use]
     pub fn new(dir: PathBuf) -> Self {
         let mut pending = Shot::all();
@@ -137,7 +134,6 @@ impl Capture {
         }
     }
 
-    /// One line per page, then the directory - printed when the walk finishes.
     pub fn report(&self) {
         for path in &self.written {
             println!("{}", path.display());
@@ -149,7 +145,6 @@ impl Capture {
         );
     }
 
-    /// Encodes one RGBA screenshot and records where it landed.
     pub(crate) fn save(&mut self, shot: Shot, screenshot: &Screenshot) -> Result<PathBuf, String> {
         create_dir_all(&self.dir)
             .map_err(|error| format!("create {}: {error}", self.dir.display()))?;

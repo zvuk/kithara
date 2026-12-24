@@ -13,8 +13,6 @@ fn load(
     cell.get_or_init(|| HlsBundle::try_from(&asset())).as_ref()
 }
 
-/// Hydrated Zvuk real-track AES-128 HLS ladder fixture (`112355726_1`).
-///
 /// # Errors
 ///
 /// Returns [`HlsBundleError`] if the optional remote fixture could not be
@@ -24,9 +22,6 @@ pub fn zvuk_112355726_drm() -> Result<&'static HlsBundle, &'static HlsBundleErro
     load(&BUNDLE, remote_hls_bundle_zvuk_112355726_1_drm)
 }
 
-/// Decrypted Zvuk real-track plain HLS ladder fixture (`112355726_1`)
-/// derived from the hydrated DRM snapshot.
-///
 /// # Errors
 ///
 /// Returns [`HlsBundleError`] if the optional remote fixture could not be

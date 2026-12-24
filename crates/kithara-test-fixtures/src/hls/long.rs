@@ -14,14 +14,12 @@ fn load(cell: &'static OnceLock<HlsBundle>, encrypted: bool) -> &'static HlsBund
     })
 }
 
-/// Build-cached long plain HLS fixture.
 #[must_use]
 pub fn long_plain() -> &'static HlsBundle {
     static BUNDLE: OnceLock<HlsBundle> = OnceLock::new();
     load(&BUNDLE, false)
 }
 
-/// Build-cached long AES-128 HLS fixture.
 #[must_use]
 pub fn long_drm() -> &'static HlsBundle {
     static BUNDLE: OnceLock<HlsBundle> = OnceLock::new();

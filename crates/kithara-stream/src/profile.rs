@@ -18,14 +18,10 @@ pub enum ReaderWarmup {
     /// No bytes behind the current position are required.
     None,
     /// Keep at most `max_bytes` readable behind the current position.
-    ReadBehind {
-        /// Maximum retained byte distance behind the current position.
-        max_bytes: NonZeroU64,
-    },
+    ReadBehind { max_bytes: NonZeroU64 },
 }
 
 impl ReaderWarmup {
-    /// Return the retained byte distance, or `None` when no warmup is needed.
     #[must_use]
     pub const fn max_bytes(self) -> Option<NonZeroU64> {
         match self {
@@ -49,8 +45,6 @@ pub struct ReaderProfile {
 }
 
 impl ReaderProfile {
-    /// Create a reader profile from its construction, warmup, and read-ahead
-    /// requirements.
     #[must_use]
     pub const fn new(
         input: ReaderInput,

@@ -6,8 +6,6 @@ use crate::common::time::Instant as RealInstant;
 /// Per-instance lazily-spawned pacer thread. The pacer is woken lock-free through
 /// `Thread::unpark` from under `core` using `sched.pacer_wake`.
 pub(super) struct Pacer {
-    /// One-shot lazy spawn of the pacer thread, on the first arm
-    /// ([`FlashInner::real_io_enter`]).
     spawn: Once,
     /// Weak self-reference installed by `Arc::new_cyclic` at construction. The
     /// spawn site upgrades it ONCE to hand the pacer thread a strong `Arc` to
@@ -97,12 +95,10 @@ impl FlashInner {
     }
 }
 
-/// Process-engine forward of [`FlashInner::real_io_enter`].
 pub(in crate::flash) fn real_io_enter() {
     FLASH.real_io_enter();
 }
 
-/// Process-engine forward of [`FlashInner::real_io_exit`].
 pub(in crate::flash) fn real_io_exit() {
     FLASH.real_io_exit();
 }
@@ -901,11 +897,6 @@ mod tests {
         );
     }
 
-    /// Tests sharing one process share the engine, so an op in flight for one
-    /// test can span a deadline another test registers much later. Real time
-    /// banked before that deadline existed pays for it only up to the lag
-    /// bound. Otherwise a 30 s harness timeout fired a second after a 37 s
-    /// neighbor began.
     #[kithara::test(native, flash(false), timeout(Long))]
     fn a_deadline_does_not_inherit_real_time_from_before_it_was_set() {
         let _guard = guard();
@@ -923,9 +914,6 @@ mod tests {
         assert_paced_elapsed(elapsed + lag, 200);
     }
 
-    /// A timer that fires late leaves the clock trailing real time. The next
-    /// short deadline draws from that lag instead of sleeping again, avoiding
-    /// a whole OS sleep quantum per short timer.
     #[kithara::test(native, flash(false))]
     fn a_deadline_is_paid_from_the_lag_a_late_timer_left() {
         let _guard = guard();

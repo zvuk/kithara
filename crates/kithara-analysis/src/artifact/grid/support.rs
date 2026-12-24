@@ -13,13 +13,10 @@ use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, consts};
 #[non_exhaustive]
 #[fieldwork(get)]
 pub struct GridSupport<'analysis> {
-    /// Analyzer configuration and model tags, borrowed from the publication.
     #[field(get, copy)]
     fingerprint: &'analysis AnalysisFingerprint,
-    /// Identity and provenance of the publication used for these measurements.
     #[field(get, copy)]
     token: &'analysis AnalysisToken,
-    /// Denominator for all source-frame positions below.
     #[field(get, copy)]
     source_sample_rate: NonZeroU32,
     /// Inliers divided by observed beats; absent without geometry or observations.
@@ -28,8 +25,6 @@ pub struct GridSupport<'analysis> {
     /// Detected markers within `inlier_tolerance_seconds` of published geometry.
     #[field(get, copy)]
     inlier_beats: Option<usize>,
-    /// Half-open hull of covered, detected markers, including outliers.
-    /// The hull can contain holes; only `clean_spans` claims continuous support.
     observed_bounds: Option<Range<u64>>,
     /// Maximum absolute phase departure in seconds over 32 beat intervals,
     /// sampled every 16 intervals within each clean span. For fitted times t,
@@ -37,22 +32,16 @@ pub struct GridSupport<'analysis> {
     /// continuation of the first half's tempo. No full window means `None`.
     #[field(get, copy)]
     phase_drift_seconds: Option<f64>,
-    /// Half-open spans of consecutive observed inlier ordinals. Coverage holes,
-    /// unanalysed ranges, missing beats and extrapolated markers break a span.
     clean_spans: Vec<Range<u64>>,
     /// Maximum absolute marker-to-grid displacement admitted as an inlier.
     #[field(get, copy)]
     inlier_tolerance_seconds: f64,
-    /// Revision of the publication, independent of confidence and finality.
     #[field(get, copy)]
     revision: u64,
-    /// Spacing between drift windows in beat intervals.
     #[field(get, copy)]
     drift_step_beats: usize,
-    /// Width of each drift window in beat intervals.
     #[field(get, copy)]
     drift_window_beats: usize,
-    /// Covered detected markers, independent of their confidence magnitude.
     #[field(get, copy)]
     observed_beats: usize,
 }
@@ -226,7 +215,6 @@ fn nearest(analysis: &TrackAnalysis, at: f64) -> Option<GridBeat> {
     }
 }
 
-/// Every accepted marker has a representable exclusive end.
 fn finish_run(support: &mut GridSupport<'_>, run: &mut Vec<(u64, GridBeat)>) {
     if let (Some(first), Some(last)) = (run.first(), run.last())
         && run.len() >= consts::MIN_CLEAN_SPAN_BEATS

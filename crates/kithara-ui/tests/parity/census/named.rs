@@ -94,9 +94,6 @@ pub(crate) const ROWS: &[Row] = &[
         gestures: Gestures::empty(),
     },
     Row {
-        // The document binds a custom control to nothing, so the toolkit
-        // recognises nothing over it: whatever it answers, it answers for
-        // itself, through the registry it was mounted from.
         name: "Custom",
         gestures: Gestures::empty(),
     },
@@ -254,8 +251,6 @@ impl Named {
     }
 }
 
-/// Keys driving a keyboard promise: step through held items, commit key, and
-/// a typed character.
 pub(crate) const KEYS: [(Stroke, Code); 3] = [
     (
         Stroke::Named(Key::ArrowDown, IcedKey::ArrowDown),
@@ -265,7 +260,6 @@ pub(crate) const KEYS: [(Stroke, Code); 3] = [
     (Stroke::Typed("a"), Code::KeyA),
 ];
 
-/// One key of [`KEYS`], spelled for either host.
 #[derive(Clone, Copy)]
 pub(crate) enum Stroke {
     Named(Key<'static>, IcedKey),
@@ -293,7 +287,6 @@ impl Stroke {
     }
 }
 
-/// What a host did with the events carrying the promise.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Answer {
     pub(crate) acted: bool,

@@ -35,8 +35,6 @@ impl Artwork {
         span.mul_add(through, frames.start)
     }
 
-    /// Parses one owned artwork for a skin or application resource catalog.
-    ///
     /// # Errors
     /// Returns a typed error for malformed, excessive or unsupported artwork.
     pub fn parse(bytes: &[u8]) -> Result<Self, ArtworkError> {
@@ -53,8 +51,6 @@ impl Artwork {
         Ok(artwork)
     }
 
-    /// The box the artwork was authored in, which is what a drawing fits into
-    /// its own.
     #[must_use]
     pub fn size(&self) -> (f64, f64) {
         let width: f64 = self.composition.width.max(1).as_();
@@ -63,17 +59,9 @@ impl Artwork {
     }
 }
 
-/// The artwork of that name, or nothing.
-///
-/// An artwork the toolkit does not ship draws nothing, which is what an unbound
-/// control does everywhere else.
 #[must_use]
 pub fn builtin_artwork(name: &str) -> Option<&'static Arc<Artwork>> {
-    /// The artwork the toolkit ships, named the way a document names a sprite
-    /// sheet.
     const PULSE: &str = "pulse";
-    /// The second artwork, so a document that switches between two of them has
-    /// two to switch between.
     const SPARK: &str = "spark";
 
     static PULSE_ARTWORK: LazyLock<Option<Arc<Artwork>>> =

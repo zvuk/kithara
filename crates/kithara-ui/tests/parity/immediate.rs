@@ -32,30 +32,24 @@ use num_traits::cast::AsPrimitive;
 
 use crate::shared::renderer;
 
-/// One compiled document, drawn and answered by the immediate host.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Immediate<'a, A> {
     ui: &'a CompiledUi,
     skin: &'a Skin,
-    /// The application this host is showing.
     #[field(get, vis = "pub(crate)")]
     app: A,
     /// What the interface kept of the tree it built last time. An immediate
     /// host forgets the tree between frames. Widget gesture state (a started
     /// press or latched surface) lives only here.
     cache: Cache,
-    /// The hand the tree last asked the window to show.
     #[field(get(copy), vis = "pub(crate)")]
     hand: Interaction,
     renderer: iced::Renderer,
     size: Size,
     #[field(get(copy), vis = "pub(crate)")]
     frames: usize,
-    /// What the tree said of itself when it last answered an event.
     state: State,
-    /// The state the screen keeps for itself, which this host owns exactly as
-    /// the retained one does.
     #[field(get, vis = "pub(crate)")]
     view: ViewState,
 }
@@ -74,8 +68,6 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
-    /// Builds the tree, delivers events, and stores state. Returns published
-    /// events and whether any widget claimed an event.
     fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
         let Self {
             app,
@@ -155,8 +147,6 @@ impl<'a, A: App> Immediate<'a, A> {
         (published, captured)
     }
 
-    /// The quads the tree and its overlay hand the software renderer for one
-    /// frame, each with the bounds of the layer it was drawn into.
     pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
         let Self {
             app,
@@ -214,15 +204,12 @@ impl<'a, A: App> Immediate<'a, A> {
             .collect()
     }
 
-    /// The pointer arrives at one point and stops there, pressing nothing.
     pub(crate) fn hover_at(&mut self, at: Pt) -> bool {
         let cursor = Point::new(at.x, at.y);
         let moved = Event::Mouse(mouse::Event::CursorMoved { position: cursor });
         self.play(cursor, &moved)
     }
 
-    /// One key pressed and let go, the pointer resting at one point of
-    /// the window: a keyboard reaches whatever the last press there focused.
     pub(crate) fn key_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
         let cursor = Point::new(at.x, at.y);
         let text = match &key {
@@ -251,23 +238,18 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
-    /// The held modifiers change, the pointer resting at one point of the
-    /// window.
     pub(crate) fn modifiers_at(&mut self, at: Pt, modifiers: Modifiers) -> bool {
         let cursor = Point::new(at.x, at.y);
         let changed = Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
         self.play(cursor, &changed)
     }
 
-    /// An input method commits text, the pointer resting at one point of the
-    /// window: the way a window hands over a paste into a field.
     pub(crate) fn commit_at(&mut self, at: Pt, text: &str) -> bool {
         let cursor = Point::new(at.x, at.y);
         let commit = Event::InputMethod(input_method::Event::Commit(text.to_owned()));
         self.play(cursor, &commit)
     }
 
-    /// A finger touches one point of the window and lifts there.
     pub(crate) fn touch_at(&mut self, at: Pt) -> bool {
         let cursor = Point::new(at.x, at.y);
         let finger = touch::Finger(0);
@@ -302,8 +284,6 @@ impl<'a, A: App> Immediate<'a, A> {
         self.play(Point::new(at.x, at.y), &Event::Window(event))
     }
 
-    /// Mounts the document, registering the toolkit's own faces with the font
-    /// system this host shapes through the way a window does on the way up.
     pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
         load_once().expect("load toolkit fonts");
         Self {
@@ -331,8 +311,6 @@ impl<'a, A: App> Immediate<'a, A> {
         self.skin = skin;
     }
 
-    /// Hands the tree one event and tells the application what it published,
-    /// answering whether any widget took the event for itself.
     fn play(&mut self, cursor: Point, event: &Event) -> bool {
         let (published, captured) = self.dispatch(cursor, event);
         for event in published {
@@ -354,14 +332,12 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
-    /// The pointer lets go where it stands, ending whatever a press began.
     pub(crate) fn release_at(&mut self, at: Pt) -> bool {
         let cursor = Point::new(at.x, at.y);
         let released = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
         self.play(cursor, &released)
     }
 
-    /// Settles what the tree published the way the retained host does.
     fn settle(&mut self, published: Published) {
         let Self { app, ui, view, .. } = self;
         let delivered = app.reads(|reads| ui.views().settle(published, reads, view));

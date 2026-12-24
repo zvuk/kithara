@@ -92,18 +92,14 @@ impl<B: PlaneStorage> PlanarStorage<B> {
     }
 
     /// Borrow one logical channel.
-    ///
     /// # Errors
-    ///
     /// Returns [`SignalError`] when `channel` is out of range.
     pub fn channel(&self, channel: usize) -> Result<&[B::Element], SignalError> {
         self.view().channel(channel)
     }
 
     /// Mutably borrow one logical channel.
-    ///
     /// # Errors
-    ///
     /// Returns [`SignalError`] when `channel` is out of range.
     pub fn channel_mut(&mut self, channel: usize) -> Result<&mut [B::Element], SignalError> {
         let range = channel_range(
@@ -125,9 +121,7 @@ impl<B: PlaneStorage> PlanarStorage<B> {
     /// Extend the logical frame count and return the appended range.
     /// Set new PCM samples to the equilibrium value.
     /// Raw numerical storage keeps initialized spare values.
-    ///
     /// # Errors
-    ///
     /// Returns a signal error for size overflow or pool exhaustion.
     pub fn extend_frames(&mut self, frames: FrameCount) -> Result<Range<usize>, SignalError> {
         let start = self.frames.get();
@@ -206,9 +200,7 @@ impl<B: PlaneStorage> PlanarStorage<B> {
     }
 
     /// Change the logical frame count, growing pooled storage when necessary.
-    ///
     /// # Errors
-    ///
     /// Returns [`SignalError`] when the requested storage cannot be represented or reserved.
     pub fn resize_frames(&mut self, frames: FrameCount) -> Result<(), SignalError> {
         let silence = B::silence()?;
@@ -238,9 +230,7 @@ impl<B: PlaneStorage> PlanarStorage<B> {
     }
 
     /// Remove frames from the front of every channel without reallocating.
-    ///
     /// # Errors
-    ///
     /// Returns [`SignalError`] when `frames` exceeds the logical frame count.
     pub fn truncate_front(&mut self, frames: FrameCount) -> Result<(), SignalError> {
         let remove = frames.get();
@@ -308,9 +298,7 @@ pub struct PlanarView<'a, E = f32> {
 
 impl<'a, E> PlanarView<'a, E> {
     /// Borrow one channel from this view.
-    ///
     /// # Errors
-    ///
     /// Returns [`SignalError`] when `channel` is out of range.
     pub fn channel(&self, channel: usize) -> Result<&'a [E], SignalError> {
         let range = channel_range(
@@ -337,9 +325,7 @@ impl<'a, E> PlanarView<'a, E> {
     }
 
     /// Select a relative frame range without allocating channel metadata.
-    ///
     /// # Errors
-    ///
     /// Returns [`SignalError`] when `range` exceeds this view.
     pub fn range(self, range: Range<usize>) -> Result<Self, SignalError> {
         let (start, frames) = subrange(self.start, self.frames.get(), range)?;

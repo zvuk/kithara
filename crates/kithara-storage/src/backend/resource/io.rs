@@ -151,7 +151,6 @@ mod tests {
         test_pools::{byte_buffer, pools},
     };
 
-    /// Open a fresh, uncommitted in-memory resource for the concurrency tests.
     fn open_mem() -> ResourceCore<MemDriver> {
         let pools = pools();
         ResourceCore::open(
@@ -183,18 +182,11 @@ mod tests {
         core.abandon_inner();
     }
 
-    /// Open a fresh, uncommitted mmap-backed resource at `path` (mode/len at
-    /// builder defaults). The caller keeps the backing `TempDir` alive for the
-    /// duration of the test.
     fn open_mmap(path: std::path::PathBuf) -> ResourceCore<MmapDriver> {
         ResourceCore::open(CancelToken::never(), MmapOptions::for_path(path).build())
             .expect("open mmap must succeed")
     }
 
-    /// Backend selector for the `#[case]`-parameterized concurrency tests. The
-    /// two backends differ by *type* (`ResourceCore<MemDriver>` vs
-    /// `ResourceCore<MmapDriver>`), so each case dispatches to the generic test
-    /// body with the matching driver.
     #[derive(Debug, Clone, Copy)]
     enum Backend {
         Mem,

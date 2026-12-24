@@ -223,8 +223,6 @@ mod tests {
     use super::*;
     use crate::{ActivityWriter, PlayheadState};
 
-    /// Constant-phase probe for the minimal test sources below; shares the
-    /// source's cursor cell and mirrors its `len`.
     struct FixedPhase {
         position: Arc<AtomicU64>,
         len: Option<u64>,
@@ -344,7 +342,6 @@ mod tests {
         assert_eq!(source.phase(), SourcePhase::Ready);
     }
 
-    /// Read-only source accessors follow their sole playhead and activity writers.
     #[kithara::test]
     fn narrow_source_accessors_seam() {
         struct MinimalSource {

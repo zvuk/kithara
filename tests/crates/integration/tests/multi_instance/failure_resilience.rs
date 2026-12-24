@@ -33,13 +33,10 @@ mod consts {
     pub(super) const SEGMENT_COUNT: usize = 4;
 }
 
-/// Outcome of one instance.
 #[derive(Debug)]
 struct Outcome {
     id: usize,
-    /// `true` = healthy instance, `false` = cancelled instance.
     healthy: bool,
-    /// Total samples read (can be partial for cancelled instances).
     total_samples: u64,
 }
 
@@ -72,7 +69,6 @@ fn read_hls_best_effort(audio: &mut LaneAudio<Stream<Hls<TestPools>>, TestPools>
     total
 }
 
-/// Create a healthy HLS server (no delays).
 async fn create_server(wav_data: &Arc<Vec<u8>>) -> CreatedHls {
     TestServerHelper::new()
         .await
@@ -88,7 +84,6 @@ async fn create_server(wav_data: &Arc<Vec<u8>>) -> CreatedHls {
         .expect("create HLS fixture")
 }
 
-/// Create an `Audio<Stream<Hls>>` instance.
 async fn create_hls_audio(
     server: &CreatedHls,
     cache_dir: &Path,
@@ -221,8 +216,6 @@ async fn run_failure_resilience(
     }
 }
 
-/// Healthy + cancelled HLS instance mixes. Cancelled peers must not harm
-/// healthy ones (which must still reach EOF).
 #[kithara::test(
     tokio,
     browser,

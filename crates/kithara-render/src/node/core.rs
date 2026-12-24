@@ -20,11 +20,8 @@ use crate::{
     rt::{DeckMixer, MixerInputs, OfflineProcessor, PreparedDeck, StreamShape},
 };
 
-/// The most FX units one deck node carries: its main pair and a send pair
-/// for each unit fill at most the widest node.
 pub const MAX_FX_UNITS: usize = MAX_CHANNELS / MIN_STEREO - 1;
 
-/// A deck node whose processor borrows its commands from the Host's session store.
 #[derive(Diff)]
 #[derive_where::derive_where(Clone)]
 pub struct PlayerNode<S, E: SessionInbox> {
@@ -33,7 +30,6 @@ pub struct PlayerNode<S, E: SessionInbox> {
     inputs: Arc<Mutex<Option<ProcessorInputs<E>>>>,
     #[diff(skip)]
     pools: PoolRegion<S>,
-    /// The FX units, each with a send pair after the deck's main pair.
     #[diff(skip)]
     units: usize,
 }
@@ -78,7 +74,6 @@ impl<S, E: SessionInbox> PlayerNode<S, E> {
         )
     }
 
-    /// Creates an offline node whose mixer belongs to the session between graph turns.
     pub fn offline(inputs: MixerInputs, pools: PoolRegion<S>) -> (Self, OfflineDeck<E>) {
         let (owner, processor) = OfflineDeck::channel(inputs.scope);
         (
@@ -112,7 +107,6 @@ struct ProcessorInputsTaken;
 #[error("deck resources were not prepared for the actual stream geometry")]
 struct StreamNotPrepared;
 
-/// The actual graph node and typed cause of a constructor preparation refusal.
 #[derive(Debug, derive_more::Display)]
 #[display("deck node {node:?} preparation failed: {error}")]
 pub struct PlayerNodePreparationError {
@@ -138,8 +132,6 @@ impl<S, E: SessionInbox> PlayerNode<S, E>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    /// Prepares a registered node without entering Firewheel's consuming compile.
-    ///
     /// # Errors
     /// Preserves the actual node identity and typed preparation error.
     pub fn prepare_at(
@@ -156,8 +148,6 @@ where
         prepare().map_err(|error| PlayerNodePreparationError { node, error })
     }
 
-    /// Prepares a deferred initial factory, or identifies its retained session owner.
-    ///
     /// # Errors
     /// Returns the actual node identity and preparation cause without consuming its inputs.
     pub fn prepare_if_initial(
@@ -181,8 +171,6 @@ where
         Ok(initial)
     }
 
-    /// Prepares the complete constructor before the graph takes any unique inputs.
-    ///
     /// # Errors
     /// Returns the typed pool, design, handoff or ownership refusal.
     pub fn prepare_stream(&self, shape: StreamShape) -> Result<(), NodeError> {

@@ -46,8 +46,6 @@ mod consts {
     pub(super) const PLAY_POSITION_SECS: f64 = 0.3;
 }
 
-/// Register the hung background source and reachable foreground MP3 used by
-/// every lane scenario.
 fn register_sources(
     helper: &TestServerHelper,
     tone_mp3: &'static [u8],
@@ -195,8 +193,6 @@ async fn select_pending_track_parked_behind_hung_load_promotes(tone_mp3: &'stati
     );
 }
 
-/// A follow-up selection is not blocked by a superseded hung one, and
-/// the superseded track ends `Cancelled`.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
 async fn superseded_hung_selection_frees_lane_for_next_select(tone_mp3: &'static [u8]) {
     let helper = TestServerHelper::new().await;
@@ -237,7 +233,6 @@ async fn superseded_hung_selection_frees_lane_for_next_select(tone_mp3: &'static
         .await
         .expect("append fast track");
 
-    // The user clicks the stuck track, then gives up and clicks another.
     queue
         .run(move |q| q.select(hung_id, Transition::None))
         .await

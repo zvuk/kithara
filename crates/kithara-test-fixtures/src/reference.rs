@@ -8,7 +8,6 @@ pub use kithara_fixture_media::reference::{AudioReference, AudioReferenceHeader}
 use crate::{asset::Asset, assets::by_name};
 
 /// Read the prepared independent PCM for a named whole audio asset.
-///
 /// # Errors
 /// Returns an error when the dependent reference is unregistered, unavailable,
 /// missing from the selected store, or malformed. Never invokes media tools.
@@ -17,7 +16,6 @@ pub fn audio(asset: &Asset) -> io::Result<AudioReference> {
 }
 
 /// Read a selected range of independent PCM while retaining its full presentation extent.
-///
 /// # Errors
 /// Returns an error if its prepared record or selected range is invalid or unavailable.
 pub fn audio_range<F>(asset: &Asset, select: F) -> io::Result<AudioReference>
@@ -44,7 +42,6 @@ pub fn source(asset: &Asset) -> io::Result<AudioReference> {
 /// Read a bounded frame range from the build-decoded input for whole-track
 /// analysis. Avoids reading or keeping the full PCM payload when backed by a
 /// store file.
-///
 /// # Errors
 /// Returns an error if its prepared record is absent, unavailable, out of
 /// range, or malformed.

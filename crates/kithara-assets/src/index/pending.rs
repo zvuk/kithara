@@ -84,7 +84,6 @@ impl DemandEntry {
         self.reader_waker.lock().take()
     }
 
-    /// Per-entry watermark: how far this consumer wants bytes fetched.
     pub(in crate::index) fn watermark(&self) -> u64 {
         let prefetch = self.look_ahead.map_or(u64::MAX, |la| {
             self.read_pos.load(Ordering::Acquire).saturating_add(la)
@@ -111,9 +110,7 @@ fn register_waker(slot: &Mutex<Option<Waker>>, waker: &Waker) {
 }
 
 pub(in crate::index) struct PendingResourceInner<S> {
-    /// Parent of every slot's `writer_cancel` (the store cancel).
     pub(in crate::index) cancel: CancelToken,
-    /// The store's availability aggregate, trimmed when a writer leaves.
     pub(in crate::index) availability: AvailabilityIndex,
     pub(in crate::index) slots: DashMap<ResourceKey, Arc<PendingResource<S>>>,
 }
@@ -131,9 +128,6 @@ impl<S> PendingResourceIndex<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Create an empty index. `cancel` is the store cancel; each slot's
-    /// `writer_cancel` is a child of it. `availability` is the store's
-    /// availability aggregate.
     pub(crate) fn new(cancel: CancelToken, availability: AvailabilityIndex) -> Self {
         Self {
             inner: Arc::new(PendingResourceInner {
@@ -476,7 +470,6 @@ mod tests {
             );
             drop(writers);
 
-            // Last detach cancels the writer and removes the slot.
             let writer_cancel = leases[0].session_cancel();
             assert!(!writer_cancel.is_cancelled());
             drop(leases);
@@ -510,12 +503,10 @@ mod tests {
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
 
-            // Bounded entry: read_pos 10 + look_ahead 50 = 60.
             let (_l1, writer) = attach(&index, &store, &key, entry(10, Some(50)));
             let writer = writer.expect("first attach wins the writer");
             assert_eq!(writer.max_watermark(), 60);
 
-            // Unbounded entry collapses the aggregate to u64::MAX.
             let (_l2, none) = attach(&index, &store, &key, entry(0, None));
             assert!(none.is_none(), "second attach is not the writer");
             assert_eq!(writer.max_watermark(), u64::MAX);
@@ -585,7 +576,6 @@ mod tests {
             let key = ResourceKey::relative("asset", "file");
 
             let (l1, _writer) = attach(&index, &store, &key, entry(0, None));
-            // Probe: slot is live, second attach must not win the election.
             let (l2, probe) = attach(&index, &store, &key, entry(0, None));
             assert!(
                 probe.is_none(),
@@ -599,7 +589,6 @@ mod tests {
                 "slot removed after last detach"
             );
 
-            // Fresh attach must win the writer election on the cleared slot.
             let (_l3, new_writer) = attach(&index, &store, &key, entry(0, None));
             assert!(
                 new_writer.is_some(),
@@ -618,7 +607,6 @@ mod tests {
             let (survivor_lease, none) = attach(&index, &store, &key, entry(0, None));
             assert!(none.is_none(), "second attach is not the writer");
 
-            // While the writer is alive the survivor cannot take over.
             assert!(
                 survivor_lease.try_take_writer().is_none(),
                 "election stays closed while the writer is alive"
@@ -695,8 +683,6 @@ mod tests {
             assert_eq!(&second_bytes, b"shared");
         }
 
-        /// A successor session starts with a coordinator of its own, so what
-        /// the writer learned about the origin travels on the resource.
         #[kithara::test(timeout(Quick))]
         fn a_follower_lease_carries_the_writers_knowledge_of_byte_ranges() {
             let store = test_store();
@@ -943,7 +929,6 @@ mod tests {
         type TestPools = crate::test_pools::TestPools;
         type TestWriter = WriterHandle<TestPools>;
 
-        /// Attach one consumer to `key` through the store's own pending index.
         fn attach(
             store: &AssetStore<TestPools>,
             key: &ResourceKey,
@@ -961,7 +946,6 @@ mod tests {
             attachment.into()
         }
 
-        /// Write through `writer`'s epoch while it is current.
         fn write(writer: &TestWriter, offset: u64, data: &[u8]) {
             writer
                 .epoch()
@@ -971,8 +955,6 @@ mod tests {
                 .expect("the write lands");
         }
 
-        /// A consumer that attached while the prefetch was writing takes the
-        /// session writer the moment its owner leaves.
         #[kithara::test(timeout(Quick))]
         fn leave_hands_the_session_writer_to_a_waiting_consumer() {
             let store = test_store();
@@ -1050,8 +1032,6 @@ mod tests {
             drop(writer);
         }
 
-        /// The handoff a queue relies on: the prefetch consumer is gone
-        /// before playback attaches, and playback still finds the prefix.
         #[kithara::test(timeout(Quick))]
         fn a_left_session_outlives_its_consumers_and_resumes_from_the_prefix() {
             let store = test_store();
@@ -1098,7 +1078,6 @@ mod tests {
             assert_eq!(store.final_len(&key), Some(13));
         }
 
-        /// Without a leave the last consumer still takes the prefix away.
         #[kithara::test(timeout(Quick))]
         fn a_session_that_ends_without_a_leave_discards_its_prefix() {
             let store = test_store();
@@ -1117,8 +1096,6 @@ mod tests {
             );
         }
 
-        /// A store keeps one left session: the next handoff discards the
-        /// prefix nobody claimed.
         #[kithara::test(timeout(Quick))]
         fn leaving_another_session_discards_the_prefix_nobody_claimed() {
             let store = test_store();
@@ -1157,7 +1134,6 @@ mod tests {
             );
         }
 
-        /// Whoever attaches to a left session owns how it ends.
         #[kithara::test(timeout(Quick))]
         fn a_consumer_that_reattaches_owns_the_sessions_end() {
             let store = test_store();
@@ -1187,8 +1163,6 @@ mod tests {
             );
         }
 
-        /// A follower that was already attached owns the session the moment it
-        /// takes the left writer, exactly like a consumer that attaches later.
         #[kithara::test(timeout(Quick))]
         fn a_follower_that_takes_the_left_writer_owns_the_sessions_end() {
             let store = test_store();

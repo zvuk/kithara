@@ -33,7 +33,6 @@ pub(crate) fn translate(state: &mut Kithara, event: UiEvent) -> Option<Message> 
     }
 }
 
-/// Dispatches a declared write by its endpoint domain.
 fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
     let (id, scope) = Scope::split(key);
     match id.split_once('.')?.0 {
@@ -61,8 +60,6 @@ fn deck_snapshot<'a>(state: &'a Kithara, scope: Scope<'_>) -> Option<&'a DeckSna
     state.snapshot.lettered(scope.get("deck")?)
 }
 
-/// A settings row wrote its value, or RESET asked the selected section back
-/// to the configuration without preferences.
 fn settings_write(id: &str, scope: Scope<'_>, value: &WriteValue) -> Option<Message> {
     if id == "settings.reset" {
         return Some(Message::Settings(SettingsMsg::Reset));
@@ -206,7 +203,6 @@ fn toggle_crossfade_unit(current: CrossfadeLength) -> Option<CrossfadeLength> {
     })
 }
 
-/// Unit choices in the settings selector's declared order.
 #[derive(Clone, Copy, Debug)]
 enum CrossfadeUnit {
     Bars,
@@ -440,8 +436,6 @@ fn library_write(state: &mut Kithara, id: &str, value: &WriteValue) {
     }
 }
 
-/// The shell answers its own source writes; the rest are the scoped
-/// source's, by their name under `source.`.
 fn source_write(
     state: &mut Kithara,
     id: &str,

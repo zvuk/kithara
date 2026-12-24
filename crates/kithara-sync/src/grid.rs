@@ -2,36 +2,28 @@ use kithara_platform::time::Duration;
 
 use crate::Meter;
 
-/// One listed media-time beat with its stable musical ordinal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackBeat {
     pub at: f64,
     pub ordinal: i64,
 }
 
-/// Checked immutable musical geometry, independent of a wire document or decoder.
 #[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 #[non_exhaustive]
 pub struct TrackGrid {
-    /// Returns the listed musical beats in media order.
     #[field(get, deref = "[TrackBeat]")]
     beats: Vec<TrackBeat>,
-    /// Returns the explicitly listed bar lines without deriving missing ones.
     #[field(get, deref = "[TrackBeat]")]
     downbeats: Vec<TrackBeat>,
-    /// Returns the stated bar length and musical origin.
     #[field(get, copy)]
     meter: Option<Meter>,
-    /// Returns the positive finite stated source tempo.
     #[field(get, copy)]
     bpm: f64,
-    /// Returns the document's known media length.
     #[field(get, copy)]
     duration: Option<f64>,
 }
 
-/// A media grid or its preparation cannot represent the requested geometry.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 pub enum TrackGridError {
     #[error("{bpm} is not a positive finite tempo")]
@@ -53,8 +45,6 @@ pub enum TrackGridError {
 }
 
 impl TrackGrid {
-    /// Checks the listed beats, listed bar lines, meter and stated media length.
-    ///
     /// # Errors
     /// Returns an error for invalid time, order, tempo, bar anchoring or duration.
     pub fn new(
@@ -130,7 +120,6 @@ fn check_markers(beats: &[TrackBeat], duration: Option<f64>) -> Result<(), Track
     Ok(())
 }
 
-/// First listed bar line at or after a cue, or listed beat without meter.
 #[must_use]
 pub fn boundary(grid: &TrackGrid, requested: Duration) -> Option<Duration> {
     let beats = if grid.meter().is_some() {

@@ -118,18 +118,11 @@ async fn playback_resumes_after_network_returns_with_paced_segments(
     .await;
 }
 
-/// A seek during an outage must not prevent track recovery.
-///
-/// Models dragging the playhead past the buffered window while offline. Every
-/// needed segment fails immediately. When connectivity returns, playback must
-/// resume without another seek or track switch.
 #[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn playback_resumes_after_seek_during_outage(
     temp_dir: TestTempDir,
     #[future(awt)] paced_source: (PrivateTestServer, String, Vec<BehaviorHandle>),
 ) {
-    /// Far enough past the buffered window that the landing segment has to be
-    /// fetched, which during an outage means fetched and failed.
     const SEEK_AHEAD_SECS: f64 = 30.0;
 
     let (server, url, gates) = paced_source;
@@ -226,12 +219,8 @@ async fn wait_for_stalled_position(
     queue: &QueueControl<TestPools>,
     timeout: Duration,
 ) -> Result<f64, String> {
-    /// Below one PCM callback's worth of media time: real playback advances by
-    /// far more between polls, so this separates "stopped" from "slow".
     const PROGRESS_EPSILON_SECS: f64 = 0.01;
     const POLL: Duration = Duration::from_millis(200);
-    /// Two seconds of stillness. A single unchanged pair can straddle one
-    /// scheduling gap; a run of them cannot.
     const STILL_POLLS: u32 = 10;
 
     let polls = (timeout.as_millis() / POLL.as_millis()).max(1);

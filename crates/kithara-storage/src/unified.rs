@@ -25,7 +25,6 @@ pub enum StorageResource {
     Mem(Arc<AtomicChunked<MemDriver>>),
 }
 
-/// Conversions into the file-backed variant, which exists only off wasm.
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::path::Path;
@@ -55,9 +54,6 @@ impl From<MemResource> for StorageResource {
     }
 }
 
-/// Shared, cheaply-cloneable resource handle delegating to the wrapped
-/// [`AtomicChunked`]. The split-handle typestate lives below this layer; this
-/// unified enum is the multi-owner facade used by the asset cache.
 impl StorageResource {
     /// Returns `true` if the resource has been committed with zero length.
     #[must_use]
@@ -76,7 +72,6 @@ impl StorageResource {
     }
 
     /// Write entire contents and commit atomically.
-    ///
     /// # Errors
     /// Returns error if the write or commit fails.
     pub fn write_all(&self, data: &[u8]) -> StorageResult<()> {
@@ -94,7 +89,6 @@ impl StorageResource {
             /// the refill. See [`AtomicChunked::abandon`].
             pub fn abandon(&self);
             /// Commit the resource.
-            ///
             /// # Errors
             /// Returns error if the backend cannot finalize.
             pub fn commit(&self, final_len: Option<u64>) -> StorageResult<()>;
@@ -110,12 +104,10 @@ impl StorageResource {
             #[must_use]
             pub fn next_gap(&self, from: u64, limit: u64) -> Option<Range<u64>>;
             /// Reactivate a committed resource for continued writing.
-            ///
             /// # Errors
             /// Returns error if the resource is cancelled or the backend cannot reopen.
             pub fn reactivate(&self) -> StorageResult<()>;
             /// Read data at the given offset into `buf`; returns bytes read.
-            ///
             /// # Errors
             /// Returns error if the resource is cancelled, failed, or the read fails.
             pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> StorageResult<usize>;
@@ -126,7 +118,6 @@ impl StorageResource {
             /// Returns error if the resource is cancelled, failed, or the read fails.
             pub fn read_inflight_at(&self, offset: u64, buf: &mut [u8]) -> StorageResult<usize>;
             /// Read the entire resource into a caller buffer; returns bytes read.
-            ///
             /// # Errors
             /// Returns error if the resource is cancelled, failed, or the read fails.
             pub fn read_into(&self, buf: &mut Vec<u8>) -> StorageResult<usize>;
@@ -134,14 +125,12 @@ impl StorageResource {
             #[must_use]
             pub fn status(&self) -> ResourceStatus;
             /// Wait until the given byte range is available.
-            ///
             /// # Errors
             /// Returns error if the range is invalid, the resource is cancelled, or the
             /// resource has failed.
             pub fn wait_range(&self, range: Range<u64>) -> StorageResult<WaitOutcome>;
             /// Wait until the given byte range is available, interrupting only this
             /// wait when `cancel` fires.
-            ///
             /// # Errors
             /// Returns error if the range is invalid, either cancellation token fires,
             /// or the resource has failed.
@@ -151,7 +140,6 @@ impl StorageResource {
                 cancel: &CancelToken,
             ) -> StorageResult<WaitOutcome>;
             /// Write data at the given offset.
-            ///
             /// # Errors
             /// Returns error if the resource is cancelled, failed, or the write fails.
             pub fn write_at(&self, offset: u64, data: &[u8]) -> StorageResult<()>;
@@ -196,8 +184,6 @@ mod tests {
 
         res.write_at(0, b"hello mem").unwrap();
         res.commit(Some(9)).unwrap();
-        // Second commit through the shared `&self` facade must be a no-op, not
-        // re-snapshot the released working buffer.
         res.commit(Some(9)).unwrap();
 
         let mut buf = [0u8; 9];

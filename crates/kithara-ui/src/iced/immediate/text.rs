@@ -83,11 +83,8 @@ struct Painted<'skin> {
 /// All inputs that define a paragraph's picture: text, shaping role, padding,
 /// role colour, and layout box.
 ///
-/// Stores only the colour, not the whole skin. Paragraphs read one skin value,
-/// so keying on the whole skin wastes comparisons.
-///
-/// Text is a type parameter so probes borrow it and only misses copy it.
-/// Unchanged paragraphs never copy text to check equality.
+/// Stores the role color, not the whole skin. `Content` is generic so probes
+/// borrow text and only misses copy it.
 #[derive(PartialEq)]
 struct TextKey<Content> {
     content: Content,
@@ -97,12 +94,9 @@ struct TextKey<Content> {
     padding_x: f32,
 }
 
-/// The key a paragraph keeps between frames.
 type Words = TextKey<String>;
 
 impl Words {
-    /// This kept key seen as a probe, so that both sides of the comparison are
-    /// the same type and can derive their equality.
     fn probe(&self) -> TextKey<&str> {
         TextKey {
             bounds: self.bounds,
@@ -133,8 +127,6 @@ impl Probe for TextKey<&str> {
 }
 
 impl Painted<'_> {
-    /// The words this paragraph is about to draw from, kept whole so that the
-    /// next frame can ask whether any of them moved.
     fn key(&self, bounds: Rect) -> TextKey<&str> {
         TextKey {
             bounds,
@@ -145,7 +137,6 @@ impl Painted<'_> {
         }
     }
 
-    /// What this paragraph draws in the box it was given.
     fn list(&self, state: &PaintState<Words>, bounds: Rect) -> DrawList {
         state.shaped(self.skin.text_resources.as_ref(), |text| {
             let mut builder = DrawListBuilder::default();
@@ -216,7 +207,6 @@ impl<'a> From<Painted<'a>> for Element<'a, Published> {
     }
 }
 
-/// What a paragraph is allowed to keep between frames.
 #[cfg(test)]
 mod cached {
     use kithara_test_utils::kithara;
@@ -235,8 +225,6 @@ mod cached {
         };
     }
 
-    /// One frame of the immediate-mode host: the paragraph is built afresh, and
-    /// the canvas state is the one thing that survived the last frame.
     fn frame(state: &PaintState<Words>, content: &str, skin: &Skin) -> Marked {
         let painted = Painted {
             content: content.to_owned(),
@@ -249,9 +237,6 @@ mod cached {
         })
     }
 
-    /// Shaping a paragraph and tessellating its outlines is the most expensive
-    /// thing on a page of prose. The host rebuilds the widget every frame, so a
-    /// paragraph whose words did not move must not be drawn from again at all.
     #[kithara::test]
     fn unchanged_words_are_not_drawn_again() {
         let skin = builtin::skin();
@@ -269,8 +254,6 @@ mod cached {
         );
     }
 
-    /// The other half of the same contract: what was drawn must not outlive the
-    /// words it was built from.
     #[kithara::test]
     fn changed_words_draw_again() {
         let skin = builtin::skin();

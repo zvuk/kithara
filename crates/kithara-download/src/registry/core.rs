@@ -28,11 +28,7 @@ use crate::{
 /// legitimate quiet periods from genuine deadlocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FetchProgress {
-    /// No in-flight fetches and no queued work. Legitimate quiet; the
-    /// watchdog must stay silent.
     Idle,
-    /// At least one event ran: a peer channel command drained, a peer
-    /// yielded a batch, an ABR tick ran, a fetch ended, or one started.
     Advanced,
     /// Pending work exists (inflight > 0 or slots non-empty) but this
     /// tick observed no forward motion. Consecutive stalls across the
@@ -40,8 +36,6 @@ pub(crate) enum FetchProgress {
     Stalled,
 }
 
-/// Peer registry: owns peers, routes commands to priority slots,
-/// and drives batch execution.
 #[derive(Default)]
 pub(crate) struct Registry {
     peers: Peers,
@@ -52,7 +46,6 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
-    /// Settle queued cancellations on the downloader's `lane`.
     pub(crate) fn new(lane: SerialLane) -> Self {
         Self {
             peers: Peers::default(),

@@ -14,9 +14,7 @@ pub struct Sender<T>(wasm_safe_thread::mpsc::Sender<T>);
 
 impl<T> Sender<T> {
     /// Send a value synchronously.
-    ///
     /// # Errors
-    ///
     /// Returns [`SendError`] if the receiver has been dropped.
     pub fn send(&self, value: T) -> Result<(), SendError<T>> {
         self.0.send_sync(value)
@@ -39,16 +37,12 @@ impl<T> Receiver<T> {
         }
         to self.0 {
             /// Block until a value arrives.
-            ///
             /// # Errors
-            ///
             /// Returns [`RecvError`] if all senders have been dropped.
             #[call(recv_sync)]
             pub fn recv(&self) -> Result<T, RecvError>;
             /// Await a value asynchronously (WASM only).
-            ///
             /// # Errors
-            ///
             /// Returns [`RecvError`] if all senders have been dropped.
             pub async fn recv_async(&self) -> Result<T, RecvError>;
             /// Block until a value arrives or `deadline` elapses.
@@ -65,9 +59,7 @@ impl<T> Receiver<T> {
             #[call(recv_sync_timeout)]
             pub fn recv_timeout(&self, deadline: Instant) -> Result<T, RecvTimeoutError>;
             /// Try to receive without blocking.
-            ///
             /// # Errors
-            ///
             /// Returns [`TryRecvError`] if no value is available or senders are dropped.
             pub fn try_recv(&self) -> Result<T, TryRecvError>;
         }

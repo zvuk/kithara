@@ -101,8 +101,6 @@ where
 
 struct LimiterProcessor<C> {
     limiter: PeakLimiter,
-    /// Set when stream rate needs more lookahead than the limiter holds.
-    /// Output stays silent until a fitting stream resumes at last controls.
     muted: bool,
     session: C,
 }
@@ -129,7 +127,6 @@ impl<C: LimiterSession> LimiterProcessor<C> {
 }
 
 impl<C: LimiterSession> AudioNodeProcessor for LimiterProcessor<C> {
-    /// Retune in the storage the processor was built with; never takes from the region.
     fn new_stream(&mut self, stream_info: &StreamInfo, context: &mut ProcStreamCtx) {
         match self.limiter.retune(stream_info.sample_rate) {
             Ok(()) => {
@@ -224,8 +221,6 @@ mod tests {
             .build()
     }
 
-    /// Firewheel's side of one processor: the block it hands over, the context a new
-    /// stream brings, and the main-thread end of the realtime log.
     struct Rig {
         info: ProcInfo,
         extra: ProcExtra,
@@ -272,7 +267,6 @@ mod tests {
             errors
         }
 
-        /// One stereo block through `processor`, its input silence mask set from the PCM.
         fn process(
             &mut self,
             processor: &mut impl AudioNodeProcessor,
@@ -313,7 +307,6 @@ mod tests {
         }
     }
 
-    /// `processor` runs `blocks` exactly as a limiter freshly built at `sample_rate`.
     fn assert_runs_as_fresh(
         rig: &mut Rig,
         processor: &mut impl AudioNodeProcessor,
@@ -351,8 +344,6 @@ mod tests {
         let mut reference = PeakLimiter::new(rate, rate, STEREO, config, &pools()).unwrap();
         let mut rig = Rig::new(rate);
 
-        // Authored planar f32 at 48 kHz: attack, two silent blocks, then a quiet
-        // onset. The adapter must preserve the owner's PCM exactly (zero tolerance).
         for (block, value) in [4.0, 0.0, 0.0, 0.25].into_iter().enumerate() {
             let left = [value; FRAMES];
             let right = [value * 0.5; FRAMES];
@@ -434,10 +425,6 @@ mod tests {
 
     #[kithara::test]
     fn a_restart_takes_nothing_from_a_region_holding_exactly_the_reserve() {
-        /// At 96 kHz, 0.25 ms trails by 24 frames: one f32 gain target plus one
-        /// 256-frame chunk per delayed plane. Every rate trails
-        /// by less than the three blocks compared after a restart, so a restart that kept
-        /// delayed audio would sound it.
         const RESERVE: usize = (24 + 2 * (24 + 256)) * size_of::<f32>();
         let max_rate = rate(96_000);
         let config = lookahead(0.25);
@@ -470,7 +457,6 @@ mod tests {
 
     #[kithara::test]
     fn a_stream_past_the_prepared_lookahead_is_silent_until_one_fits() {
-        // 0.25 ms trails by 12 frames at 48 kHz and 11 at 44.1 kHz, less than a block.
         let prepared = rate(48_000);
         let config = lookahead(0.25);
         let mut processor = LimiterProcessor::new(
@@ -508,8 +494,6 @@ mod tests {
         assert_eq!(rig.errors(), Vec::<String>::new());
     }
 
-    /// A session handing the node the same controls every block and keeping
-    /// every report.
     #[derive(Clone, Debug, Default)]
     struct Script {
         controls: Vec<LimiterControls>,
@@ -601,7 +585,6 @@ mod tests {
             ceiling: Ceiling::DEFAULT,
             enabled: false,
         });
-        // One 16-frame block leaves the 5 ms switch-off transition in progress.
         rig.process(&mut processor, &left, &right);
         assert!(matches!(
             processor.session.reports.last(),
@@ -621,7 +604,6 @@ mod tests {
 
     #[kithara::test(native)]
     fn limiter_control_controls_set_while_silent_hold_from_the_next_stream_that_fits() {
-        // 0.25 ms trails by 12 frames at the prepared 48 kHz and by 24 at 96 kHz.
         let prepared = rate(48_000);
         let trail = LookaheadMs::try_from(0.25).unwrap();
         let (left, right) = ([2.0; FRAMES], [-1.5; FRAMES]);

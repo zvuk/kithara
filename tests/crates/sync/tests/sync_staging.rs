@@ -35,7 +35,6 @@ const INSTALLED: LinkVerdict = LinkVerdict::Applied;
 const CAPACITY: LinkVerdict = LinkVerdict::Capacity;
 const CANCELLED: LinkVerdict = LinkVerdict::Stale;
 const RECEIPT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Longer than a lane's ring holds, so the sounding lane has to keep decoding.
 const LISTEN_FRAMES: usize = 48_000 * 6;
 /// How far into the deck's own timeline a measured window opens.
 ///
@@ -55,15 +54,10 @@ const WINDOW_LEAD_FRAMES: u64 = (BLOCK_FRAMES * 16) as u64;
 /// A deck that advances reaches the lead in the blocks the lead is made of;
 /// this clears that many times over.
 const WINDOW_BLOCK_BUDGET: usize = 1024;
-/// A cue on the second beat of the Tunnel's fifth bar.
 const TUNNEL_WEAK_CUE: Start = Start::Bar { bar: 4, beat: 1 };
-/// A second Tunnel cue that supersedes the first.
 const TUNNEL_SUPERSEDING_CUE: Start = Start::bar(8);
-/// Zvuk 176114086's third phrase, a second cue that supersedes its second.
 const ZVUK_176114086_SUPERSEDING_CUE: Start = Start::Beat(128);
-/// Recording rate of The Tunnel, the frame rate its cues index.
 const TUNNEL_RATE: f64 = 44_100.0;
-/// Recording rate of the resampled Zvuk 176114086 fixture.
 const ZVUK_176114086_RATE: f64 = 48_000.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,8 +149,6 @@ async fn render_until(
     }
 }
 
-/// The source second Prepare maps deck 0's cue to. It uses the next
-/// downbeat on a metered grid, or the next beat on an unmetered grid.
 fn prepared_mark(harness: &ProductHarness, cue: Start) -> f64 {
     let grid = harness.provider_grid(0);
     let seconds = harness.start_seconds(0, cue);
@@ -183,8 +175,6 @@ async fn prepare_cue(
     rate: f64,
     cue: Start,
 ) -> Operation {
-    // Paused Sync preserves its cue. Prepare on a supplied downbeat when metered,
-    // or a supplied beat otherwise, before enabling Sync.
     let seconds = harness.start_seconds(0, cue);
     assert!((seconds * rate).is_finite(), "fixture cue is finite");
     let prepared = prepared_mark(harness, cue);
@@ -774,15 +764,11 @@ async fn the_sounding_lane_plays_on_while_its_staged_lane_is_superseded(
 /// Matching close positions mean different audio on the same timeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Window {
-    /// The deck's own position, in frames of the session it renders into.
-    /// Absent until the deck reports one.
     frames: Option<u64>,
     playing: bool,
 }
 
 impl Window {
-    /// Reads where the deck stands now, in the session's own frames so that
-    /// two readings compare exactly.
     fn read(harness: &ProductHarness, case: SyncCase) -> Self {
         let playback = harness.decks[0].playback_view();
         let frames = playback
@@ -855,14 +841,6 @@ async fn render_window(
     (pcm, trace)
 }
 
-/// Renders whole blocks until the deck has reached [`WINDOW_LEAD_FRAMES`], and
-/// reports where the window opens.
-///
-/// Both sides call this and open on the same frame if both share a grid.
-/// Each render advances one block, so a lagging side catches up past lead.
-/// An off-grid side stops at its own next step, landing on another frame.
-/// The caller's opening assertion reports that mismatch. Measured: a deck
-/// 359 frames off the block grid opened on 8551 against the other's 8192.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn open_window(harness: &mut ProductHarness, case: SyncCase) -> Window {
     let mut previous = Window::read(harness, case).frames;
@@ -956,8 +934,6 @@ fn fit(candidate: &[f32], control: &[f32]) -> (f32, f32) {
     )
 }
 
-/// Root-mean-square of `pcm`, the one summary of a render that survives a
-/// shift along its own timeline.
 fn level(pcm: &[f32]) -> f32 {
     if pcm.is_empty() {
         return 0.0;

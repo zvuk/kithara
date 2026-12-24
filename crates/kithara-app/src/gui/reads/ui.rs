@@ -142,8 +142,6 @@ impl<'a> Node<'a> for LayoutNode {
 }
 
 impl LayoutNode {
-    /// A menu row names its layout by deck count; a count the app has no
-    /// layout for is never the one in force.
     fn is_selected(self, scope: Scope<'_>) -> bool {
         scope
             .get("layout")

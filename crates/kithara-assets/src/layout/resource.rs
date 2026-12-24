@@ -12,20 +12,12 @@ use crate::error::{AssetsError, AssetsResult};
 #[non_exhaustive]
 pub enum AssetResource {
     /// Source media bytes with a resolved file extension.
-    Source {
-        /// Extension without the leading dot.
-        extension: String,
-    },
+    Source { extension: String },
     /// A resource addressed by its full server URL.
     /// The layout owns safe query identity; the default ignores fragments.
     Url(Url),
     /// A logical or derived artifact with two semantic components.
-    Named {
-        /// Resource namespace, such as `analysis`.
-        namespace: String,
-        /// Resource name within the namespace.
-        name: String,
-    },
+    Named { namespace: String, name: String },
 }
 
 /// Self-identifying key for a single resource within an asset store.
@@ -48,7 +40,6 @@ pub(crate) enum ResourceKeyKind {
 
 impl ResourceKey {
     /// Create an absolute resource key for a local file.
-    ///
     /// # Errors
     /// Returns [`AssetsError::InvalidKey`] when `path` is relative.
     pub fn absolute<P: Into<PathBuf>>(path: P) -> AssetsResult<Self> {
@@ -59,7 +50,6 @@ impl ResourceKey {
         Ok(Self(ResourceKeyKind::Absolute(path)))
     }
 
-    /// Returns the absolute path for a local-file key.
     #[must_use]
     pub fn as_absolute_path(&self) -> Option<&Path> {
         match &self.0 {
@@ -77,7 +67,6 @@ impl ResourceKey {
         }
     }
 
-    /// Returns `true` for an absolute local-file key.
     #[must_use]
     pub fn is_absolute(&self) -> bool {
         self.as_absolute_path().is_some()

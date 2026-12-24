@@ -32,7 +32,6 @@ where
     source.finish_deferred();
 }
 
-/// The inbox of a lane no player sends to.
 pub(in crate::source) fn idle_inbox() -> Inbox<LaneProtocol> {
     channel::<LaneProtocol>(ChannelConfig::builder().build()).1
 }
@@ -279,7 +278,6 @@ pub(in crate::source) fn chunk_with_frames(
     )
 }
 
-/// One emitted chunk on the lane axis and the source span it renders.
 pub(in crate::source) struct Emitted {
     pub(in crate::source) lane_start: u64,
     pub(in crate::source) source_start: u64,
@@ -298,8 +296,6 @@ pub(in crate::source) fn command_batch(command: LaneCommand) -> Batch<LaneProtoc
     }
 }
 
-/// A lane over constant source audio at unity speed, with the player end
-/// of its channel.
 pub(in crate::source) fn speed_lane(
     pools: &PoolRegion<TestPools>,
     quarter: &[f32],
@@ -307,8 +303,6 @@ pub(in crate::source) fn speed_lane(
     lane_over(pools, 3, |_| quarter, 1.0, (StretchKind::default(), false))
 }
 
-/// A lane over `signal` at unity speed, rendered by `backend` with keylock
-/// when `keylock`.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 pub(in crate::source) fn stretch_lane(
     pools: &PoolRegion<TestPools>,
@@ -325,8 +319,6 @@ pub(in crate::source) fn stretch_lane(
     )
 }
 
-/// A lane over `chunks` source chunks of [`consts::LANE_CHUNK_FRAMES`] frames.
-/// Copies chunk `index` from `samples(index)`, starting at `speed` on `backend` with `keylock`.
 pub(in crate::source) fn lane_over<'a>(
     pools: &PoolRegion<TestPools>,
     chunks: u32,
@@ -375,7 +367,6 @@ pub(in crate::source) fn lane_over<'a>(
     (source, lane)
 }
 
-/// Steps the lane from output frame `from` until it emitted `until`.
 #[kithara::hang_watchdog]
 pub(in crate::source) fn emit(
     source: &mut WarpSource<RawSource, TestPools>,
@@ -424,8 +415,6 @@ pub(in crate::source) fn emit(
     panic!("the lane stalled at frame {cursor} before {until}");
 }
 
-/// A stereo linear chirp, 220 Hz to 1760 Hz: every source frame sounds a
-/// frequency of its own, so audio rendered from another frame decorrelates.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 pub(in crate::source) fn chirp(frames: usize) -> Vec<f32> {
     let signal = kithara_test_fixtures::unit_fixtures::render_chirp();
@@ -433,13 +422,11 @@ pub(in crate::source) fn chirp(frames: usize) -> Vec<f32> {
     signal
 }
 
-/// A lane frame as an index into [`lane_pcm`].
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 pub(in crate::source) fn pcm_index(frame: u64) -> usize {
     usize::try_from(frame).expect("test lane frame fits usize")
 }
 
-/// The left channel the lane emitted, indexed by lane frame.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 pub(in crate::source) fn lane_pcm(emitted: &[Emitted]) -> Vec<f32> {
     emitted
@@ -483,8 +470,6 @@ pub(in crate::source) fn alignment(
         )
 }
 
-/// A stereo kick train spaced 24000 frames apart in silence, starting at frame 4800.
-/// Each kick sounds on the lane frame its source frame renders on.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 pub(in crate::source) fn kicks() -> Vec<f32> {
     kithara_test_fixtures::unit_fixtures::stretch_kick_body()
@@ -529,8 +514,6 @@ pub(in crate::source) fn tone_level_db(rendered: &[f32], tone: &[f32]) -> f32 {
         })
 }
 
-/// A half-scale stereo 440 Hz sine.
-/// Keylock keeps its pitch at any speed, bounding sample steps to the sine's step.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 pub(in crate::source) fn sine(frames: usize) -> Vec<f32> {
     let signal = kithara_test_fixtures::unit_fixtures::render_sine();

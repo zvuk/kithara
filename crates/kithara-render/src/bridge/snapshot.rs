@@ -9,26 +9,18 @@ use super::{
     SlotMark, SlotOutputSnapshot, SlotState,
 };
 
-/// What a deck's mixer last published of each slot and of itself, once per block.
 #[derive(Debug, Default, PartialEq)]
 pub struct DeckSnapshot {
-    /// One entry per slot, in slot order.
     pub slots: Vec<SlotSnapshot>,
-    /// The mixer's next unrendered session frame.
     pub at: kithara_signal::SessionFrame,
-    /// Current output sample rate.
     pub sample_rate: u32,
-    /// Blocks the mixer rendered.
     pub blocks: u64,
-    /// The mixer's real-time counters.
     pub metrics: RtMetricsSnapshot,
     pub eq: EqSnapshot,
     pub filter: FilterSnapshot,
     pub epoch: Option<kithara_signal::SessionEpoch>,
     pub channels: [ParameterSnapshot; DeckParameter::CHANNELS],
-    /// One entry per FX unit, in unit order.
     pub fx: Vec<FxSnapshot>,
-    /// Latest complete stereo peak window for the active measurement.
     pub output_meter: Option<OutputMeterReport>,
 }
 
@@ -77,25 +69,16 @@ impl Clone for DeckSnapshot {
     }
 }
 
-/// One complete post-fader window of a deck's output.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutputMeterReport {
-    /// The batch that started this measurement.
     pub activation: Seq,
-    /// Successive completed windows have distinct sequences.
     pub sequence: u64,
-    /// Linear absolute sample peaks in left, right order.
     pub peaks: [f32; 2],
 }
 
-/// One FX unit as its mixer last published it.
 #[derive(Debug, Default, PartialEq)]
 pub struct FxSnapshot {
-    /// The unit's route as set: its manual target from the frame it takes
-    /// effect, or its program's value.
     pub route: ParameterSnapshot,
-    /// The effect parameters the unit last delivered, one entry for each its
-    /// effect declares.
     pub params: Vec<ParameterSnapshot>,
 }
 
@@ -115,8 +98,6 @@ impl Clone for FxSnapshot {
 }
 
 impl DeckSnapshot {
-    /// Allocates an empty snapshot for the deck's fixed slot and EQ
-    /// capacities, with no FX section until its mixer publishes one.
     #[must_use]
     pub fn new(slots: NonZeroUsize, eq_bands: usize) -> Self {
         Self {
@@ -161,7 +142,6 @@ impl ParameterSnapshot {
         self.program
     }
 
-    /// The applied value, or none before an effect parameter's first delivery.
     #[must_use]
     pub fn value(&self) -> Option<f64> {
         self.value
@@ -205,10 +185,8 @@ impl DeckSnapshot {
 #[derive(Debug, Default, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get_mut)]
 pub struct EqSnapshot {
-    /// Bands of the layout that receives commands; at most `bands.len()`.
     #[field(set(chain = false), vis = "pub(crate)")]
     active: usize,
-    /// Every band the snapshot has room for, active or not.
     #[field(get_mut = bands_mut, vis = "pub(crate)")]
     bands: Vec<EqBandSnapshot>,
     #[field(set(chain = false), vis = "pub(crate)")]
@@ -236,7 +214,6 @@ impl Clone for EqSnapshot {
     }
 }
 
-/// One EQ band as its mixer last published it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct EqBandSnapshot {
     pub(crate) gain: GainDb,
@@ -267,7 +244,6 @@ impl EqSnapshot {
         Some(record.gain)
     }
 
-    /// Whether kill is engaged for a band in the observed layout.
     #[must_use]
     pub fn killed(&self, band: usize) -> Option<bool> {
         let record = self.band(band)?;
@@ -298,22 +274,16 @@ impl EqSnapshot {
     }
 }
 
-/// One slot as its mixer last published it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SlotSnapshot {
     pub binding: Option<SlotBinding>,
     pub output: SlotOutputSnapshot,
     pub state: SlotState,
     pub mark: Option<SlotMark>,
-    /// Raw decoded-source position in seconds.
     pub position: f64,
-    /// Immutable source facts from the current segment's observed PCM or terminal packet.
     pub source: Option<AudioChunkInfo>,
-    /// Decoded-ahead frontier in seconds, never behind `position`.
     pub frontier: f64,
-    /// The slot's envelope gain on its last mixed frame.
     pub gain: f32,
-    /// Where the slot's outgoing fade ends, if it is fading out.
     pub fade_end: Option<crate::FadeEnd>,
 }
 

@@ -1,20 +1,17 @@
 //! Host-neutral WGSL pipeline pieces expanded against a toolkit `$wgpu` ident.
 
-/// Uniform buffer and bind group slot backed by a toolkit GPU backend.
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) struct UniformSlot<G, B> {
     pub(crate) bind_group: G,
     pub(crate) buffer: B,
 }
 
-/// Labels for a uniform buffer and the bind group that exposes it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct UniformSlotLabels {
     pub(crate) bind_group: &'static str,
     pub(crate) buffer: &'static str,
 }
 
-/// Source, labels, and blend choice for a fullscreen-triangle WGSL pipeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WgslPipelineConfig<'a> {
     pub(crate) alpha_blend: bool,
@@ -24,7 +21,6 @@ pub(crate) struct WgslPipelineConfig<'a> {
 
 #[cfg(feature = "iced")]
 mod consts {
-    /// WGSL that samples a bound 2D image across a fullscreen triangle.
     pub(crate) const COMPOSITE_WGSL: &str = r#"
 @group(0) @binding(0) var image_sampler: sampler;
 @group(0) @binding(1) var image: texture_2d<f32>;
@@ -54,7 +50,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 #[cfg(feature = "iced")]
 pub(crate) use consts::COMPOSITE_WGSL;
 
-/// Builds a fragment-visible uniform bind-group layout against `$wgpu`.
 macro_rules! fragment_uniform_layout {
     ($wgpu:ident, $device:expr, $label:expr) => {
         $device.create_bind_group_layout(&$wgpu::BindGroupLayoutDescriptor {
@@ -75,7 +70,6 @@ macro_rules! fragment_uniform_layout {
 
 pub(crate) use fragment_uniform_layout;
 
-/// Allocates a uniform buffer and bind group against `$wgpu`.
 macro_rules! uniform_buffer_slot {
     ($wgpu:ident, $device:expr, $layout:expr, $size:expr, $labels:expr) => {{
         let labels: $crate::hosts::shader::UniformSlotLabels = $labels;

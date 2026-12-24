@@ -1,9 +1,7 @@
 use std::io;
 
-/// How the OS schedules a thread against everything else on the machine.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ThreadClass {
-    /// The class the OS gives every new thread.
     #[default]
     Normal,
     /// A thread that keeps an audio output buffer filled ahead of the device.
@@ -120,8 +118,6 @@ mod tests {
 
     use super::{ThreadClass, set_current_class};
 
-    /// The class a fresh thread reports after asking for `class`, with the
-    /// answer it got.
     fn on_fresh_thread<R: Send + 'static>(
         class: ThreadClass,
         reported: fn() -> R,
@@ -134,7 +130,6 @@ mod tests {
         .expect("the probe thread does not panic")
     }
 
-    /// The calling thread's nice value, from its own `stat` line.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn nice() -> i32 {
         let stat = std::fs::read_to_string("/proc/thread-self/stat").expect("a readable stat line");
@@ -161,7 +156,6 @@ mod tests {
         }
     }
 
-    /// The calling thread's quality-of-service class.
     #[cfg(target_vendor = "apple")]
     fn qos() -> libc::qos_class_t {
         let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;

@@ -53,32 +53,22 @@ pub(in crate::variant) struct Frame {
     first_segment: u32,
     #[field(get, vis = "pub(in crate::variant)", copy)]
     segment_end: u32,
-    /// Retired media bytes, excluding the init prefix.
     retired_media_bytes: u64,
     tail: PlaylistTail,
-    /// An announcement whose new segments are waiting for catalogue capacity.
     pending_publication: Option<PendingPublication>,
     segments: Arc<[Arc<Segment>]>,
-    /// Cumulative natural byte offsets for media segments, seeded with the
-    /// init prefix length.
     offsets: Vec<u64>,
     /// Virtual = natural + `byte_shift`. Pins a switched variant's
     /// `from_seg` onto the outgoing variant's segment boundary so the
     /// combined byte stream stays contiguous and fMP4 box addresses align.
     byte_shift: i64,
-    /// First media segment served (inclusive) in the combined stream.
     served_from: u32,
-    /// Last media segment served (exclusive).
     served_until: u32,
     /// Frozen `init.size` seed for `recompute` on switched variants; `0`
     /// means "use the current `init.size`" (initial-activation path).
     init_seed: u64,
 }
 
-/// The produce-core's lock-free EOF view, computed from a `Frame` under the
-/// write-lock and published into [`Layout`]'s atomics. Both fields move
-/// together so the byte-EOF gates never see `total` from one mutation and
-/// `sizes_complete` from another.
 #[derive(Clone, Copy)]
 struct FrameSnapshot {
     sizes_complete: bool,
@@ -149,8 +139,6 @@ impl Frame {
             .map(|(index, segment)| (self.first_segment as usize + index, segment))
     }
 
-    /// Binary search in **natural** byte space - no shift, no served-range
-    /// gate. Returns `(idx, natural_offset, size)`.
     fn find_natural(&self, byte: u64) -> Option<(u32, u64, u64)> {
         let segments = &self.segments;
         let mut lo = 0_usize;
@@ -177,11 +165,6 @@ impl Frame {
         ))
     }
 
-    /// Reader-facing lookup in **virtual** byte space. Subtracts
-    /// `byte_shift`, runs the natural-space search, then gates the result
-    /// against `[served_from, served_until)` and re-shifts. All four fields
-    /// (`byte_shift`, `offsets`, `served_from`, `served_until`) come from
-    /// the same published frame.
     fn find_virtual(&self, byte_virtual: u64) -> Option<(u32, u64, u64)> {
         let byte_natural = i64::try_from(byte_virtual)
             .ok()?
@@ -270,9 +253,6 @@ impl Frame {
         segments[start..end].iter().all(|s| s.size().is_exact())
     }
 
-    /// Materialise the lock-free EOF snapshot (`total_bytes` +
-    /// `sizes_complete`) in one read so the caller can publish the atomics
-    /// alongside the new frame snapshot.
     fn snapshot(&self, init_size: u64) -> FrameSnapshot {
         FrameSnapshot {
             total: self.total_bytes(init_size),
@@ -313,13 +293,7 @@ impl Frame {
 /// `total` is a lock-free snapshot of `total_bytes`, republished after every write-lock mutation.
 /// Produce-core reads (`wait_range`, `range_ready`, `read_at`) load it lock-free, avoiding `rtsan` spin contention.
 pub(in crate::variant) struct Layout {
-    /// Immutable published geometry. Readers `load` it lock-free and
-    /// allocation-free; writers swap in a fresh `Arc<Frame>` under `write_lock`.
     frame: ArcSwap<Frame>,
-    /// Lock-free snapshot of [`Frame::sizes_complete`], republished from the
-    /// frame at the end of every write-lock mutation. The produce-core EOF
-    /// gates (`wait_range` / `phase_at` / `read_at`) read it without taking
-    /// the lock, alongside `total`.
     sizes_complete: AtomicBool,
     /// Odd while a writer is publishing size atoms, geometry, and the EOF
     /// snapshot; even while the published view is stable. Exact-size gates
@@ -529,9 +503,6 @@ impl Layout {
         matches!(self.frame.load().tail, PlaylistTail::Failed)
     }
 
-    /// Serialized load-clone-mutate-store for off-RT writers.
-    /// Takes `write_lock`, runs `store`, clones the frame, applies `f`, and builds EOF state.
-    /// Then swaps the new frame in and republishes atomics, preventing lost updates.
     fn mutate_frame<T>(
         &self,
         store: impl FnOnce() -> u64,
@@ -572,10 +543,6 @@ impl Layout {
         read()
     }
 
-    /// Republish the lock-free `total` + `sizes_complete` snapshot computed
-    /// from the just-published frame. The two atomics together form the
-    /// produce-core EOF view, stored in one place at the tail of every
-    /// mutation.
     fn republish(&self, snapshot: FrameSnapshot) {
         self.total.store(snapshot.total, Ordering::Release);
         self.sizes_complete
@@ -599,16 +566,10 @@ impl Layout {
         self.frame.load()
     }
 
-    /// Lock-free `sizes_complete` read for the produce-core EOF gates. `false`
-    /// means at least one served segment's size is still unknown, so
-    /// [`Self::total_bytes`] is a lower bound and must not mint EOF.
     pub(in crate::variant) fn sizes_complete(&self) -> bool {
         self.sizes_complete.load(Ordering::Acquire)
     }
 
-    /// Lock-free `total_bytes` read for the produce-core. Returns the value
-    /// published by the most recent write-lock mutation - never takes the
-    /// frame lock, so it cannot spin on a concurrent activation/commit.
     pub(in crate::variant) fn total_bytes(&self) -> u64 {
         self.total.load(Ordering::Acquire)
     }
@@ -652,7 +613,6 @@ impl Layout {
         }
     }
 
-    /// Publishes coordinate metadata against one stable layout without rebuilding its table.
     pub(in crate::variant) fn with_metadata_update<T>(&self, update: impl FnOnce() -> T) -> T {
         let _writer = self.write_lock.lock();
         self.begin_publication();

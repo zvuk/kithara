@@ -184,7 +184,6 @@ struct Branch {
     round: FrameCorners,
     input_owner: InputOwner,
     owner: InternId,
-    /// Every enclosing object's pose, composed and resolved for this frame.
     transform: Transform,
 }
 
@@ -262,10 +261,6 @@ where
     }
 }
 
-/// Whether this node hands its input to a retained engine before it mounts.
-///
-/// The subtree under an engine is mounted the same way either way, so the
-/// question is asked once here and the answer never reaches [`mounted`].
 fn expanded<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
@@ -292,7 +287,6 @@ where
     mounted(node, address, branch, ctx, host)
 }
 
-/// An adaptive block and the branches it chooses between.
 struct Adaptive<'a> {
     base: &'a ExpandedNode,
     node: &'a ExpandedNode,
@@ -338,7 +332,6 @@ where
     }
 }
 
-/// How a row or column becomes host output.
 fn mount_flow<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
@@ -424,7 +417,6 @@ where
     host.group(group, children)
 }
 
-/// How one node becomes host output, once the engine question is settled.
 fn mounted<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
@@ -642,8 +634,6 @@ where
         .collect()
 }
 
-/// Returns split cells in mount order. Hosts that hide blocks receive
-/// every cell; others receive only visible cells.
 fn split_cells<'a, H>(
     children: &'a [SplitCell],
     snapshot: &'a dyn Snapshot,
@@ -658,13 +648,10 @@ where
     }
 }
 
-/// What the document reads to know one child of a flow is hidden, when the
-/// child is a block at all.
 fn block_of<N: BlockNode>(node: &N) -> Option<Binding> {
     node.block().map(|block| block.hidden.clone())
 }
 
-/// The band of room one child of a flow stands in.
 fn band_of(node: &ExpandedNode) -> Band {
     match node {
         ExpandedNode::Reveal { from, until, .. } => Band::new(*from, *until),
@@ -672,7 +659,6 @@ fn band_of(node: &ExpandedNode) -> Band {
     }
 }
 
-/// Where an object starts, where it ends, and what carries it between them.
 #[derive(Clone, Copy)]
 struct Track<'a> {
     motion: Option<&'a Motion<Binding>>,
@@ -682,11 +668,6 @@ struct Track<'a> {
 }
 
 impl Track<'_> {
-    /// The pose to draw this object at, this frame.
-    ///
-    /// An endpoint phase animates the object across frames. A motion computes
-    /// the same scalar from clock seconds. Undriven objects stay at their
-    /// authored pose.
     fn resolve(self, ctx: Ctx<'_, '_>) -> Pose {
         let along = match (self.phase, self.motion) {
             (Some(phase), None) => scalar(ctx, phase),
@@ -700,7 +681,6 @@ impl Track<'_> {
     }
 }
 
-/// One scalar an endpoint answers with, or nothing when it answers otherwise.
 fn scalar(ctx: Ctx<'_, '_>, binding: &Binding) -> Option<f32> {
     match ctx.read(binding)? {
         ReadValue::Scalar(value) => Some(value.as_()),
@@ -775,8 +755,6 @@ impl Scene {
     }
 }
 
-/// Where a placement stands: the point its endpoint answers, or the one the
-/// document wrote when nothing answers.
 fn point(at: (f32, f32), read: Option<&Binding>, ctx: Ctx<'_, '_>) -> Pt {
     ctx.point(read).unwrap_or(Pt { x: at.0, y: at.1 })
 }

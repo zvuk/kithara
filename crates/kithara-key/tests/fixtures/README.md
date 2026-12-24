@@ -13,9 +13,7 @@
 Parity criterion: the key matches exactly and the strength is within 1e-3. Record the
 goldens again only for an intended change of the pinned version:
 
-```
+```sh
 python3 -m venv venv && venv/bin/pip install --pre essentia==2.1b6.dev1438 numpy
 venv/bin/python record_key_golden.py
 ```
-
-A second run writes byte-identical JSON.

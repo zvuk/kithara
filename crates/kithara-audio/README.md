@@ -67,19 +67,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Key Types
-
-- `Audio<S>` - open decoded source; the owning lane reads frames, seeks, and
-  sets its host sample rate.
-- `AudioConfig<T>` - `bon` builder for stream config, decode backend,
-  decoder-owned resampling, gapless mode, source readiness, and events.
-- `AudioSource` - worker-independent per-track decoded-audio source contract.
-- `Activity` / `ActivityWriter` (from `kithara-stream`) - read-only loader
-  snapshot and its move-only publisher, transferred once to the owning lane
-  through `Audio::take_activity_writer`.
-- `ResamplerQuality` / `ResamplerOptions` - sample-rate-conversion config
-  threaded into the decoder-owned resampler plan.
-
 ## Features
 
 - `symphonia` (default), `apple`, `apple-fused-src`, `android`, `webcodecs`,

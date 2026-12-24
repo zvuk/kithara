@@ -54,7 +54,6 @@ pub struct Fmp4Package {
 }
 
 impl Fmp4Package {
-    /// A package read back from segments that were muxed earlier.
     #[must_use]
     pub fn new(
         init_segment: Vec<u8>,
@@ -363,8 +362,6 @@ fn edts_box(track: &EncodedTrack, total_duration: u64) -> Result<Option<Vec<u8>>
     })))
 }
 
-/// Frames before content zero: the requested padding plus the delay the
-/// codec's encoder reported.
 fn leading_frames(track: &EncodedTrack) -> u64 {
     u64::from(track.encoder_delay) + u64::from(track.codec_delay)
 }

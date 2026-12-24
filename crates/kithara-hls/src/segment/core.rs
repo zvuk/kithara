@@ -26,9 +26,6 @@ impl From<Option<DecryptContext>> for SegmentContent {
     }
 }
 
-/// An init prefix or media segment cache slot in the variant's content domain.
-/// Common queries delegate to the arm; decode time and duration belong to [`MediaSegment`].
-/// Reads use [`VariantSegments`](crate::variant::VariantSegments) to retain the scoped resource handle.
 #[derive(Debug)]
 pub(crate) enum Segment {
     Init(InitSegment),
@@ -36,9 +33,6 @@ pub(crate) enum Segment {
 }
 
 impl Segment {
-    /// The media arm, or `None` for the init slot - the seam for the
-    /// media-only `decode_time` / `duration` accessors. `segments()` only ever
-    /// holds `Media` arms, so callers iterating it always get `Some`.
     pub(crate) const fn as_media(&self) -> Option<&MediaSegment> {
         match self {
             Self::Init(_) => None,
@@ -46,7 +40,6 @@ impl Segment {
         }
     }
 
-    /// Whether every byte in `range` is already present on disk for this slot.
     pub(crate) fn contains<S>(&self, scope: &AssetScope<S>, range: Range<u64>) -> bool
     where
         S: HasPool<u8> + Send + Sync + 'static,
@@ -54,7 +47,6 @@ impl Segment {
         self.resource(scope).contains(range)
     }
 
-    /// Decryption disposition that the fetch path branches on.
     pub(crate) const fn content(&self) -> &SegmentContent {
         match self {
             Self::Init(s) => &s.content,
@@ -62,7 +54,6 @@ impl Segment {
         }
     }
 
-    /// Independent acquisition state over the same immutable asset identity.
     pub(crate) fn reader_projection(&self) -> Self {
         let size = if self.size().is_exact() {
             SegmentSize::seed(self.read_len())
@@ -96,7 +87,6 @@ impl Segment {
         ResourceHandle::new(scope, self.resource_id(), self.url())
     }
 
-    /// The segment's resource key.
     pub(crate) const fn resource_id(&self) -> &ResourceKey {
         match self {
             Self::Init(s) => &s.resource_id,
@@ -104,7 +94,6 @@ impl Segment {
         }
     }
 
-    /// The segment's byte-length atom (seed or committed). `len()` reads it.
     pub(crate) const fn size(&self) -> &SegmentSize {
         match self {
             Self::Init(s) => &s.size,
@@ -112,8 +101,6 @@ impl Segment {
         }
     }
 
-    /// Cache state. Shared with the slot's `FetchSlot` handle (see
-    /// [`MediaSegment::state`]).
     pub(crate) const fn state(&self) -> &Arc<SegmentSlotState> {
         match self {
             Self::Init(s) => &s.state,
@@ -121,7 +108,6 @@ impl Segment {
         }
     }
 
-    /// The segment's fetch URL.
     pub(crate) const fn url(&self) -> &Url {
         match self {
             Self::Init(s) => &s.url,
@@ -131,13 +117,9 @@ impl Segment {
 
     delegate::delegate! {
         to self {
-            /// Route byte length: `size().get()`. The route length is stable virtual
-            /// geometry; the completeness gate is `size().is_exact()`.
             #[expr($.get())]
             #[call(size)]
             pub(crate) fn len(&self) -> u64;
-            /// Read byte length: exact committed/probed length when known, otherwise
-            /// the route length so descriptors remain addressable before commit.
             #[expr($.read_len())]
             #[call(size)]
             pub(crate) fn read_len(&self) -> u64;
@@ -160,23 +142,15 @@ pub(crate) struct MediaSegment {
     pub(crate) duration: Duration,
     pub(crate) resource_id: ResourceKey,
     pub(crate) content: SegmentContent,
-    /// Media size state. Non-exact placeholders are routeable before commit;
-    /// committed lengths update the contiguous HLS byte map.
     pub(crate) size: SegmentSize,
     pub(crate) url: Url,
 }
 
 #[derive(Debug)]
 pub(crate) struct InitSegment {
-    /// Shared with the init segment's `FetchSlot` handle; see
-    /// [`MediaSegment::state`].
     pub(crate) state: Arc<SegmentSlotState>,
     pub(crate) resource_id: ResourceKey,
-    /// Decryption disposition for the init segment. HLS init segments
-    /// do not carry their own `#EXT-X-KEY`; an encrypted variant mirrors
-    /// the first media segment's key - the standard packaging convention.
     pub(crate) content: SegmentContent,
-    /// Init size state - see [`MediaSegment::size`].
     pub(crate) size: SegmentSize,
     pub(crate) url: Url,
 }

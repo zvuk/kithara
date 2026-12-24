@@ -56,8 +56,6 @@ fn identity(packet: &PcmPacket) -> *const f32 {
     chunk.samples.as_ptr()
 }
 
-/// The returned packet still holds the samples and geometry it was pushed
-/// with: no stage rewrote, trimmed or resliced it.
 fn assert_untouched(packet: &PcmPacket, index: usize, value: fn(usize) -> f32) {
     let PcmPacket::Chunk(chunk) = packet else {
         panic!("fixture rings carry only PCM chunks");

@@ -10,13 +10,10 @@ use crate::{
     pool::{Core, storage::Storage},
 };
 
-/// Region-wide byte statistics.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegionStats {
-    /// Bytes tracked by every pool in the region.
     pub allocated_bytes: usize,
-    /// Region-wide hard byte limit.
     pub max_bytes: usize,
     /// Highest region byte count admitted, including in-flight reservations.
     pub peak_allocated_bytes: usize,
@@ -34,8 +31,6 @@ struct RegionInner<S> {
 }
 
 impl<S> PoolRegion<S> {
-    /// Build one region after a generated schema builder has collected every slot.
-    ///
     /// # Errors
     ///
     /// Returns an error when a slot configuration is invalid or its eager
@@ -59,7 +54,6 @@ impl<S> PoolRegion<S> {
         })
     }
 
-    /// Get an empty buffer from the pool registered for `K`.
     #[must_use]
     pub fn get<K>(&self) -> K::Buffer
     where
@@ -86,7 +80,6 @@ impl<S> PoolRegion<S> {
         K::__get_with_len(&slot.core, len, PoolAccess::new())
     }
 
-    /// Snapshot reuse counters for the pool registered for `K`.
     #[must_use]
     pub fn pool_stats<K>(&self) -> PoolStats
     where
@@ -130,7 +123,6 @@ impl<S> PoolRegion<S> {
         slot
     }
 
-    /// Snapshot the shared region budget.
     #[must_use]
     pub fn stats(&self) -> RegionStats {
         RegionStats {
@@ -149,7 +141,6 @@ impl<S> fmt::Debug for PoolRegion<S> {
     }
 }
 
-/// Safe construction context used by `#[derive(Pool)]` expansions.
 #[doc(hidden)]
 pub struct BuildContext {
     reclaimers: RefCell<Vec<Weak<dyn IdleReclaimer>>>,
@@ -185,8 +176,6 @@ impl BuildContext {
         self.budget.clone()
     }
 
-    /// Build one opaque physical slot under this context's shared budget.
-    ///
     /// # Errors
     ///
     /// Returns an error when `config` is invalid or its eager payload cannot

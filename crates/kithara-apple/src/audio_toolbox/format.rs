@@ -9,9 +9,7 @@ use super::{
 };
 
 /// Reads the byte size for an `AudioFormat` property.
-///
 /// # Errors
-///
 /// Returns the `AudioToolbox` status when the property info cannot be read.
 pub fn audio_format_get_property_info<T>(
     property: AudioFormatPropertyID,
@@ -39,9 +37,7 @@ where
 }
 
 /// Reads an `AudioFormat` property into `output`.
-///
 /// # Errors
-///
 /// Returns the `AudioToolbox` status when the property cannot be read.
 pub fn audio_format_get_property<T, U>(
     property: AudioFormatPropertyID,

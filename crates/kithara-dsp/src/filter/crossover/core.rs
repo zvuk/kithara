@@ -24,7 +24,6 @@ pub struct Crossover {
 
 impl Crossover {
     /// Allocates zeroed state for ascending crossovers; an empty list is one identity band.
-    ///
     /// # Errors
     /// Returns [`FilterError::Parameters`] for nonfinite/nonpositive rate or frequencies,
     /// crossovers not strictly increasing below Nyquist, or an unrepresentable design.
@@ -116,7 +115,6 @@ impl Crossover {
     }
 
     /// Atomically retunes every section, clearing history without allocation.
-    ///
     /// # Errors
     /// Returns [`FilterError::Parameters`] if the rate cannot represent every crossover.
     /// A refusal leaves the active design and history unchanged.

@@ -9,7 +9,6 @@ use crate::{
 macro_rules! impl_pcm24_core {
     ($ty:ident, $raw:ty, $domain:expr, $eq:expr) => {
         impl $ty {
-            /// Return the underlying 32-bit carrier value.
             #[must_use]
             #[inline]
             pub const fn get(self) -> $raw {
@@ -67,9 +66,7 @@ pub struct I24 {
 }
 
 impl I24 {
-    /// Minimum representable signed 24-bit sample (`-2^23`).
     pub const MIN: i32 = -(1 << 23);
-    /// Maximum representable signed 24-bit sample (`2^23 - 1`).
     pub const MAX: i32 = (1 << 23) - 1;
     /// Physical silence (`0`).
     pub const ZERO: Self = Self { raw: 0 };
@@ -116,9 +113,7 @@ pub struct U24 {
 }
 
 impl U24 {
-    /// Minimum representable unsigned 24-bit sample (`0`).
     pub const MIN: u32 = 0;
-    /// Maximum representable unsigned 24-bit sample (`2^24 - 1`).
     pub const MAX: u32 = (1 << 24) - 1;
     /// Physical silence midpoint (`2^23`).
     pub const MIDPOINT: Self = Self { raw: 1 << 23 };

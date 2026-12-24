@@ -81,9 +81,7 @@ pub struct MapSegment {
 
 impl MapSegment {
     /// Validates one position-to-beat relation between two sparse markers.
-    ///
     /// # Errors
-    ///
     /// Returns [`SegmentError`] when the markers lack musical ordinals, mix
     /// axes, or do not advance in both coordinate spaces.
     pub fn new(
@@ -266,10 +264,8 @@ pub(crate) fn partial_start(
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct MapRegion {
-    /// Returns the last position in the region.
     #[field(get, copy)]
     end: MapPosition,
-    /// Returns the first position in the region.
     #[field(get, copy)]
     start: MapPosition,
 }
@@ -287,7 +283,6 @@ pub enum MapRegionError {
 }
 
 impl MapRegion {
-    /// Creates an inclusive native-position region from trusted ordered facts.
     #[must_use]
     pub(crate) const fn between(start: MapPosition, end: MapPosition) -> Self {
         Self { end, start }
@@ -326,7 +321,6 @@ impl TryFrom<RangeInclusive<MapPosition>> for MapRegion {
 #[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct SegmentSet {
-    /// Returns all validated segments in coordinate order.
     #[field(get)]
     segments: Arc<[MapSegment]>,
     #[field(get, vis = "pub(crate)", copy)]
@@ -335,9 +329,7 @@ pub struct SegmentSet {
 
 impl SegmentSet {
     /// Validates ordered, non-overlapping segments for `axis`.
-    ///
     /// # Errors
-    ///
     /// Returns [`SegmentError`] for axis or extent mismatch, bad tempo, bad
     /// order, or overlap. Also rejects reversed musical coordinates and seams
     /// touching in only one space.
@@ -406,8 +398,6 @@ impl SegmentSet {
             .filter(|segment| segment.contains_position(position))
     }
 
-    /// Returns the opening beat of the first segment that starts after
-    /// `position`.
     pub(crate) fn next_start(
         &self,
         position: MapPosition,

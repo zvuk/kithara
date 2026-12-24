@@ -392,7 +392,6 @@ where
         }
     }
 
-    /// Create a source for a local file.
     fn create_local(
         path: PathBuf,
         config: Arc<FileConfig<S>>,
@@ -413,12 +412,6 @@ where
         Ok(cached_source(reader, bus, cancel.child(), config))
     }
 
-    /// Create a source for a remote file.
-    ///
-    /// Registers the source with the [`Downloader`] and returns immediately.
-    /// Content-Length and Content-Type are discovered asynchronously through the
-    /// `on_connect` callback when the HTTP response arrives. Until then,
-    /// `len()` returns `None`.
     fn create_remote(
         url: &Url,
         config: Arc<FileConfig<S>>,
@@ -474,9 +467,6 @@ where
         .into_source(attachment))
     }
 
-    /// Wait for a live tmp claimant to settle, then open; dead owners' advisory locks are reclaimed.
-    /// The caller's cancellation/deadline bounds the wait. Tmp growth is not a liveness signal:
-    /// a paced download can stop filling its playback buffer while its holder remains alive.
     async fn create_remote_wait_for_claim(
         url: Url,
         config: Arc<FileConfig<S>>,
@@ -616,7 +606,6 @@ mod tests {
             .build()
     }
 
-    /// A writer outside the pending index is settling, so the source opens after it.
     #[kithara::test(tokio, timeout(Long))]
     async fn a_source_waits_out_a_writer_of_its_own_store() {
         let dir = tempdir().expect("test cache directory");

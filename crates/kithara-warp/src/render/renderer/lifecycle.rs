@@ -384,8 +384,6 @@ where
         self.emit_mapped_drain(span).map(Some)
     }
 
-    /// The next bounded output window of the fed source under its mapping law,
-    /// and its prefix of outputs that start before the source's physical end.
     fn terminal_window(
         &mut self,
         meta: AudioChunkInfo,
@@ -559,7 +557,6 @@ where
         Ok(self.finish_flush(output, complete))
     }
 
-    /// Prepare deferred renderer state for the current source format.
     pub fn prepare(&mut self, spec: AudioSpec) {
         self.service_target(spec);
     }
@@ -660,9 +657,6 @@ where
         self.render_mapped_chunk(chunk, span)
     }
 
-    /// Render the physical source window selected by [`Self::prepare_source_window`].
-    ///
-    /// Returns the unchanged input if no matching quantum was prepared.
     pub fn render_quantum(
         &mut self,
         mut chunk: AudioChunk,
@@ -692,7 +686,6 @@ where
         ControlFlow::Continue(self.render_at(chunk, prepared))
     }
 
-    /// Discard renderer state after a source discontinuity.
     pub fn reset(&mut self) {
         self.withdraw_speed_ahead();
         self.carried_phase = None;
@@ -713,7 +706,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         }
     }
 
-    /// Retire the audible side into the replacement the re-primed side fades from.
     pub(in crate::render) fn retire_for_reprime(&mut self) -> Result<(), ElasticError> {
         if self.mapped_render && self.stretch_target().1 && self.keylocked_unity() {
             self.trajectory.snap_to_frame()?;
@@ -744,8 +736,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(())
     }
 
-    /// Output frames of the running engine's tail that source supports: its
-    /// cached projection output plus its output latency.
     pub(in crate::render) fn supported_tail_frames(&self) -> Result<usize, ElasticError> {
         let channels = usize::from(self.spec.channels().max(1));
         let cached_frames = self

@@ -21,7 +21,6 @@ pub(crate) fn tick_marks(bounds: Size, size: f32, width: f32, offset: f32) -> [R
     ]
 }
 
-/// What a modal draws and where, the same for both hosts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ModalChrome {
     pub(crate) background: Rgba,
@@ -67,7 +66,6 @@ impl ModalChrome {
         }
     }
 
-    /// Where content stands inside its surface.
     pub(crate) fn content(self, surface: Rect) -> Pt {
         Pt {
             x: surface.x + self.border_width,
@@ -85,7 +83,6 @@ impl ModalChrome {
         )
     }
 
-    /// The framed surface around content of this size, centred on the window.
     pub(crate) fn surface(self, content: Size, viewport: Size) -> Rect {
         let w = content.width + self.border_width * 2.0;
         let h = content.height + self.border_width * 2.0;
@@ -97,7 +94,6 @@ impl ModalChrome {
         }
     }
 
-    /// The bars of the surface's corner ticks, in window coordinates.
     pub(crate) fn ticks(self, surface: Rect) -> [Rect; 4] {
         tick_marks(
             Size::new(surface.w, surface.h),

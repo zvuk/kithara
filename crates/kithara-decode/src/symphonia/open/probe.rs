@@ -181,7 +181,6 @@ where
     })
 }
 
-/// Create a format reader directly for a known container format.
 fn create_reader_for_container(
     mss: MediaSourceStream<'static>,
     container: ContainerFormat,

@@ -35,7 +35,6 @@ pub struct KnobSkin {
     pub wheel_step: f32,
 }
 
-/// What a skin can restate of [`KnobSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -65,7 +64,6 @@ pub struct KnobPatch {
 }
 
 impl KnobSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: KnobPatch) {
         super::patch::patch_field(&mut self.body_border, patch.body_border);
         super::patch::patch_field(&mut self.body_fill, patch.body_fill);
@@ -117,7 +115,6 @@ pub struct CrossfaderSkin {
     pub thumb_width: f32,
 }
 
-/// What a skin can restate of [`CrossfaderSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -144,7 +141,6 @@ pub struct CrossfaderPatch {
 }
 
 impl CrossfaderSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: CrossfaderPatch) {
         super::patch::patch_field(&mut self.arrow_color, patch.arrow_color);
         super::patch::patch_field(&mut self.rail_background, patch.rail_background);
@@ -182,7 +178,6 @@ pub struct VuStereoSkin {
     pub warning_threshold: f32,
 }
 
-/// What a skin can restate of [`VuStereoSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -198,7 +193,6 @@ pub struct VuStereoPatch {
 }
 
 impl VuStereoSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: VuStereoPatch) {
         super::patch::patch_field(&mut self.size, patch.size);
         super::patch::patch_field(&mut self.recorder_size, patch.recorder_size);
@@ -231,7 +225,6 @@ pub struct VuVerticalSkin {
     pub warning_threshold: f32,
 }
 
-/// What a skin can restate of [`VuVerticalSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -253,7 +246,6 @@ pub struct VuVerticalPatch {
 }
 
 impl VuVerticalSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: VuVerticalPatch) {
         super::patch::patch_field(&mut self.thumb_color, patch.thumb_color);
         super::patch::patch_field(&mut self.thumb_notch_color, patch.thumb_notch_color);
@@ -292,7 +284,6 @@ pub struct VisSkin {
     pub nav_padding_y: f32,
 }
 
-/// What a skin can restate of [`VisSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -314,7 +305,6 @@ pub struct VisPatch {
 }
 
 impl VisSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: VisPatch) {
         super::patch::patch_field(&mut self.icon_color, patch.icon_color);
         super::patch::patch_field(&mut self.nav_fill, patch.nav_fill);
@@ -359,7 +349,6 @@ pub struct PortalMapSkin {
     pub tick_step: f32,
 }
 
-/// What a skin can restate of [`PortalMapSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -387,7 +376,6 @@ pub struct PortalMapPatch {
 }
 
 impl PortalMapSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: PortalMapPatch) {
         super::patch::patch_field(&mut self.arc_color, patch.arc_color);
         super::patch::patch_field(&mut self.arc_selected_color, patch.arc_selected_color);
@@ -425,7 +413,6 @@ pub struct RangeSkin {
     pub thumb_width: f32,
 }
 
-/// What a skin can restate of [`RangeSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -440,7 +427,6 @@ pub struct RangePatch {
 }
 
 impl RangeSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: RangePatch) {
         super::patch::patch_field(&mut self.rail_background, patch.rail_background);
         super::patch::patch_field(&mut self.selection_color, patch.selection_color);
@@ -466,7 +452,6 @@ pub struct ToggleSkin {
     pub thumb_size: f32,
 }
 
-/// What a skin can restate of [`ToggleSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -482,7 +467,6 @@ pub struct TogglePatch {
 }
 
 impl ToggleSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: TogglePatch) {
         super::patch::patch_field(&mut self.active, patch.active);
         super::patch::patch_field(&mut self.idle, patch.idle);
@@ -506,7 +490,6 @@ pub struct CheckboxSkin {
     pub size: SizeSpec,
 }
 
-/// What a skin can restate of [`CheckboxSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -519,7 +502,6 @@ pub struct CheckboxPatch {
 }
 
 impl CheckboxSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: CheckboxPatch) {
         super::patch::patch_field(&mut self.active, patch.active);
         super::patch::patch_field(&mut self.idle, patch.idle);
@@ -543,7 +525,6 @@ pub struct ReadoutSkin {
     pub spacing: f32,
 }
 
-/// What a skin can restate of [`ReadoutSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -559,7 +540,6 @@ pub struct ReadoutPatch {
 }
 
 impl ReadoutSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: ReadoutPatch) {
         super::patch::patch_field(&mut self.tones, patch.tones);
         super::patch::patch_field(&mut self.label, patch.label);
@@ -596,7 +576,6 @@ pub struct ChipSkin {
     pub pivot_multiplier_padding_y: f32,
 }
 
-/// What a skin can restate of [`ChipSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -621,7 +600,6 @@ pub struct ChipPatch {
 }
 
 impl ChipSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: ChipPatch) {
         super::patch::patch_field(&mut self.deck_text, patch.deck_text);
         super::patch::patch_field(&mut self.routing_text, patch.routing_text);
@@ -663,7 +641,6 @@ pub struct DeckTagSkin {
     pub text: TextRoleSkin,
 }
 
-/// What a skin can restate of [`DeckTagSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -673,7 +650,6 @@ pub struct DeckTagPatch {
 }
 
 impl DeckTagSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: DeckTagPatch) {
         super::patch::patch_field(&mut self.size, patch.size);
         super::patch::patch_field(&mut self.text, patch.text);
@@ -709,7 +685,6 @@ pub struct ButtonSkin {
     pub transport_portion: u16,
 }
 
-/// What a skin can restate of [`ButtonSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -736,7 +711,6 @@ pub struct ButtonPatch {
 }
 
 impl ButtonSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: ButtonPatch) {
         super::patch::patch_field(&mut self.primary_text, patch.primary_text);
         super::patch::patch_field(&mut self.text, patch.text);
@@ -785,7 +759,6 @@ pub struct NavSkin {
     pub text_pad_x: f32,
 }
 
-/// What a skin can restate of [`NavSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -809,7 +782,6 @@ pub struct NavPatch {
 }
 
 impl NavSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: NavPatch) {
         super::patch::patch_field(&mut self.header_icon_color, patch.header_icon_color);
         super::patch::patch_field(&mut self.header_height, patch.header_height);
@@ -843,7 +815,6 @@ pub struct TabLargeSkin {
     pub underline_width: f32,
 }
 
-/// What a skin can restate of [`TabLargeSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -858,7 +829,6 @@ pub struct TabLargePatch {
 }
 
 impl TabLargeSkin {
-    /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: TabLargePatch) {
         super::patch::patch_field(&mut self.height, patch.height);
         super::patch::patch_field(&mut self.pad_x, patch.pad_x);
@@ -880,7 +850,6 @@ macro_rules! define_text_skin {
             $(pub $field: TextRoleSkin,)*
         }
 
-        /// What a skin can restate of [`TextSkin`].
         #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
         #[serde(default, deny_unknown_fields)]
         #[non_exhaustive]
@@ -891,7 +860,6 @@ macro_rules! define_text_skin {
 
         impl TextSkin {
 
-            /// Takes every field the patch restates, keeping the rest.
             pub(crate) fn patch(&mut self, patch: TextPatch) {
                 if let Some(value) = patch.size {
                     self.size = value;

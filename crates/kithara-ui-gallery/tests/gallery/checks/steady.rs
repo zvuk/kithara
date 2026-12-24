@@ -3,27 +3,19 @@ use kithara_test_utils::kithara;
 
 use crate::{capture::Shot, fixture::consts};
 
-/// What is done to a page between one picture and the next.
 #[derive(Clone, Copy, Debug)]
 enum Between {
-    /// Nothing at all: the still case.
     Held,
-    /// The host's own clock, run for a while.
     Ticked,
 }
 
 impl Between {
-    /// How many frames the moving pages are given between the two pictures. A
-    /// page is free to move slowly, and this is long enough that one which
-    /// moves at all has moved.
     const TICKS: usize = 30;
 
-    /// How far the clock moves in total.
     fn elapsed(self) -> Duration {
         Duration::from_millis(consts::STRESS_TICK_MS) * whole(self.ticks())
     }
 
-    /// How many of the gallery's frames pass.
     const fn ticks(self) -> usize {
         match self {
             Self::Held => 0,
@@ -32,20 +24,14 @@ impl Between {
     }
 }
 
-/// What one host drew for one frame.
 #[derive(PartialEq)]
 enum Picture {
-    /// Read back out of the texture, tightly packed RGBA.
     Pixels(Vec<u8>),
-    /// The streams of the scene handed to the rasteriser: the path coordinates,
-    /// the draw data, and the counts that say how they are grouped.
     #[cfg(feature = "masonry")]
     Scene(Vec<u32>),
 }
 
 impl Picture {
-    /// How this one differs from another of the same kind, in whatever terms
-    /// that kind is read in.
     fn against(&self, other: &Self) -> Option<String> {
         match (self, other) {
             (Self::Pixels(first), Self::Pixels(second)) => pixels_differ(first, second),
@@ -75,7 +61,6 @@ impl Picture {
     }
 }
 
-/// How many pixels two readbacks disagree on, and where the first of them is.
 fn pixels_differ(first: &[u8], second: &[u8]) -> Option<String> {
     let width = physical().0;
     let differing: Vec<usize> = first
@@ -95,13 +80,9 @@ fn pixels_differ(first: &[u8], second: &[u8]) -> Option<String> {
     ))
 }
 
-/// Which host drew the pictures.
 #[derive(Clone, Copy, Debug)]
 enum Host {
-    /// The gallery's own window: every frame rebuilds the element tree from the
-    /// compiled document, lays it out and draws it.
     Immediate,
-    /// The mounted tree, refreshed and repainted in place.
     #[cfg(feature = "masonry")]
     Retained,
 }
@@ -115,8 +96,6 @@ impl Host {
         }
     }
 
-    /// One page, drawn `draws` times, with `between` run from one draw to the
-    /// next.
     fn pictures(self, page: Shot, draws: usize, between: Between) -> Vec<Picture> {
         match self {
             Self::Immediate => immediate::pictures(page, draws, between),
@@ -126,9 +105,6 @@ impl Host {
     }
 }
 
-/// Which hosts this build can ask. The immediate one is always compiled in -
-/// the gallery is an iced application - and the retained one only with the
-/// feature that brings it.
 const fn hosts() -> &'static [Host] {
     &[
         Host::Immediate,
@@ -137,8 +113,6 @@ const fn hosts() -> &'static [Host] {
     ]
 }
 
-/// Capture geometry: window size at one pixel per point. Differences reflect
-/// drawn output, not sampling.
 fn physical() -> (u32, u32) {
     (whole_f32(consts::WIDTH), whole_f32(consts::HEIGHT))
 }
@@ -160,7 +134,6 @@ fn moves(page: Shot) -> bool {
     gallery.compiled().animates || gallery.reads.feeds()
 }
 
-/// The immediate host, which is the one the gallery's own window runs.
 mod immediate {
     use std::{
         mem,
@@ -246,14 +219,10 @@ mod immediate {
             })
             .collect();
         drop(renderer);
-        // Engine clones share the primitive storage and atlas across submissions.
         drop(engine);
         pictures
     }
 
-    /// The gallery clock runs on subscription ticks for moving pages, so
-    /// still pages stay still. Ticking every page would test the harness,
-    /// not the window.
     fn run(gallery: &mut crate::app::Gallery, between: Between) {
         if !gallery.moves() {
             return;
@@ -286,7 +255,6 @@ mod immediate {
     }
 }
 
-/// The retained host.
 #[cfg(feature = "masonry")]
 mod retained {
     use kithara_platform::time::Duration;
@@ -336,9 +304,6 @@ mod retained {
             .collect()
     }
 
-    /// The scene as the numbers that describe it: where every path goes, what
-    /// every draw says, and how many of each there are. Bitwise comparable, and
-    /// the last thing this toolkit decides before the rasteriser has its say.
     fn streams(scene: &Scene) -> Vec<u32> {
         let encoding = scene.encoding();
         let mut streams =
@@ -349,8 +314,6 @@ mod retained {
         streams
     }
 
-    /// Mirrors the window loop between frames. Still pages never step; moving
-    /// pages step at the window's rate.
     fn run(ui: &mut Ui<Gallery>, between: Between) {
         for _ in 0..between.ticks() {
             ui.frame(Duration::from_millis(consts::STRESS_TICK_MS));

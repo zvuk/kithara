@@ -103,12 +103,7 @@ macro_rules! define_skin {
             $(pub $field: $section,)*
             #[cfg(any(test, feature = "iced", feature = "masonry"))]
             pub(crate) wave_tones: WaveTones,
-            /// Resolved styling values for each extension kind. Each
-            /// extension reads its kind and decides how to draw with it.
             custom: Arc<CustomSkins>,
-            /// The pictures this skin carries, cut into frames while it
-            /// resolved. A document names a picture; the skin is what answers
-            /// the name, so switching skins switches the drawings.
             pictures: Arc<Pictures>,
             pub(crate) text_resources: Arc<TextResources>,
             /// The document this skin resolved from. Hosts compile pages
@@ -271,8 +266,6 @@ impl Skin {
     }
 }
 
-/// What a kind this skin never names is dressed in, which is nothing. It is a
-/// static rather than a fresh empty one so the answer can be borrowed.
 static EMPTY_DRESS: CustomSkin = CustomSkin::EMPTY;
 
 fn text_field(catalog: &TextDoc, key: &str, origin: &SourceUri) -> Result<String, UiDocError> {

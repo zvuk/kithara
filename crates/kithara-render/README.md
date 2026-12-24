@@ -24,10 +24,6 @@ a deck's audio-thread end from a test in place of a `DeckMixer`.
 
 ## Usage
 
-A deck joins the session graph as one `PlayerNode`: the integrator inserts it,
-prepares it for the negotiated stream shape and connects its stereo output.
-`MixerInputs` is the deck mixer's command side, built with `MixerInputs::new`.
-
 ```rust,no_run
 use firewheel::{FirewheelContext, node::NodeID};
 use kithara_bufpool::{HasPool, PoolRegion};
@@ -55,35 +51,6 @@ where
     Ok(node)
 }
 ```
-
-## Key Types
-
-<table>
-
-<tr><th>Type</th><th>Role</th></tr>
-
-<tr><td><code>WarpSource</code></td><td>Steps a decoded source through Warp, keeps staged input across seeks and drains, and reports where a lane entering its plan starts decoding</td></tr>
-
-<tr><td><code>rt::DeckMixer</code></td><td>The deck on the audio thread: takes its command batches at their frames and mixes its tracks, crossfades and declicks between them</td></tr>
-
-<tr><td><code>PlayerNode</code></td><td>The Firewheel node that hosts a deck in the output graph</td></tr>
-
-<tr><td><code>OpenedPcm</code></td><td>The worker's off-RT load result: a PCM receiver, initial track metadata and ABR control</td></tr>
-
-<tr><td><code>rt::track::PlayerResource</code></td><td>Owns the PCM receiver and the deck slot's consumption cursor</td></tr>
-
-<tr><td><code>bridge</code></td><td>The deck's channels, protocol, playback atomics, metrics and EQ control plane shared with the control side</td></tr>
-
-<tr><td><code>CrossfadeSettings</code></td><td>The gain envelope of a crossfade between two tracks</td></tr>
-
-</table>
-
-`CrossfadeSettings.duration` uses `CrossfadeLength::Seconds(f32)` or
-`CrossfadeLength::Bars(NonZeroU16)`. Seconds are finite and nonnegative; zero
-cuts immediately. Bars resolve against the session meter when admitted and keep
-their beat interval through later tempo changes. The default remains one second.
-`CrossfadeEnvelope` carries the admitted settings and beat interval to both
-voices; Render evaluates the existing gain law from borrowed tempo spans.
 
 ## Features
 

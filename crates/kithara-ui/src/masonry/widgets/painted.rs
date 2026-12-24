@@ -24,8 +24,6 @@ use crate::{
     shaping::TextContext,
 };
 
-/// One built-in control mounted as a Masonry leaf: a painter, the data it
-/// draws, and the gesture it can answer.
 pub(crate) struct Painted<Painter>
 where
     Painter: Retained,
@@ -41,7 +39,6 @@ where
     repaint: bool,
 }
 
-/// What a control does with the pointer, and where it publishes the answer.
 struct Interaction<Data> {
     map_event: Rc<dyn Fn(Published) -> HostAction>,
     recognize: Recognize<Data>,
@@ -85,8 +82,6 @@ impl Dragged {
         self.recognizer = self.spec.recognizer();
     }
 
-    /// One input through the recognizer, carrying the pointer ownership the
-    /// host needs to route the rest of the gesture to this leaf.
     fn follow(&mut self, input: Input<'_>, hit: &Hit) -> Outcome {
         let had_pointer = self.state.captures_pointer();
         let outcome = self
@@ -151,8 +146,6 @@ impl<Painter> Painted<Painter>
 where
     Painter: Retained,
 {
-    /// The gesture is measured against the part of the box the painter says the
-    /// pointer works, which for most controls is all of it.
     fn gripped(&self, hit: &Hit) -> Hit {
         Hit::new(hit.at(), self.painter.grip_bounds(&self.data, hit.area()))
     }
@@ -182,7 +175,6 @@ where
         self
     }
 
-    /// Takes the value the control now draws into whatever counts from it.
     fn moved_to(&mut self, value: &ReadValue<'_>) {
         let Some(interaction) = &mut self.interaction else {
             return;
@@ -613,9 +605,6 @@ mod indexed {
         }
     }
 
-    /// The one-pixel seam between chips used to be listed here. On a
-    /// two-chip selector it sits at the exact center, where users and
-    /// `Scenario::press` click. That old contract recorded a defect.
     #[kithara::test]
     fn retained_preset_padding_and_the_outside_are_not_interactive() {
         let skin = skin();
@@ -663,9 +652,6 @@ mod indexed {
         }
     }
 
-    /// The seam is a target on this host too. The atom pins which chip
-    /// owns the boundary. This test checks that the center takes pointer
-    /// input.
     #[kithara::test]
     fn the_retained_seam_between_two_preset_chips_is_a_target() {
         let skin = skin();

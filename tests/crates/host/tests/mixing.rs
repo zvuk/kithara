@@ -38,16 +38,10 @@ const MEASURE_BLOCKS: usize = 15;
 const TOL: f32 = 2.0e-3;
 const CEILING: f32 = 0.98;
 const CHANNELS: usize = 2;
-/// Frames into a block a timed ducking change lands on.
 const DUCK_OFFSET_FRAMES: u64 = 400;
-/// Blocks each ducking of a listening take sounds for: two bars at the
-/// 120 BPM a Host never given a tempo counts.
 const TAKE_BLOCKS: usize = 345;
-/// The share of the session output `Soft` ducking leaves: 16 dB down.
 const SOFT_DUCKED: f32 = 0.16;
-/// The share of the session output `Hard` ducking leaves: 28 dB down.
 const HARD_DUCKED: f32 = 0.04;
-/// More parts than a deck's ring holds between two blocks.
 const RING_OVERFILL: usize = 64;
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
@@ -139,11 +133,8 @@ async fn deck_fx_other_deck_is_unaffected() {
     );
 }
 
-/// Frames after the steady state a bass swap starts on, inside a block.
 const SWAP_OFFSET: u64 = 100;
-/// Frames a bass swap moves its low bands over.
 const SWAP_FRAMES: u64 = 4096;
-/// Blocks a bass swap take captures: the swap and its held end.
 const SWAP_BLOCKS: usize = 12;
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
@@ -172,8 +163,6 @@ async fn a_bass_swap_moves_each_deck_low_band_on_its_own_program() {
     );
 }
 
-/// Master output of a two-deck bass swap: deck 1 cuts low band from 0 dB to
-/// minimum while deck 2 restores it. Only decks in `playing` sound.
 async fn bass_swap(decks: &[Asset], playing: &[bool]) -> Vec<f32> {
     let harness = MixHarness::new(decks.len()).await;
     let sources: Vec<_> = decks
@@ -199,8 +188,6 @@ async fn bass_swap(decks: &[Asset], playing: &[bool]) -> Vec<f32> {
     take.split_off(offset)
 }
 
-/// The settled sample of `values` played on their own decks, the first deck's
-/// lowest EQ band cut when `cut` is set.
 async fn steady_level(values: &[Asset], cut: bool) -> f32 {
     let harness = MixHarness::new(values.len()).await;
     if cut {
@@ -232,7 +219,6 @@ impl MixHarness {
         Self::with_fx(count, Vec::new()).await
     }
 
-    /// `count` decks, each built from the same FX rack.
     async fn with_fx(count: usize, fx: Vec<FxSlot>) -> Self {
         let pools = pools();
         let store_dir = TestTempDir::new();
@@ -287,8 +273,6 @@ impl MixHarness {
             .expect("the deck takes the band cut");
     }
 
-    /// Moves `deck`'s lowest EQ band linearly `from` one dB value `to` another
-    /// over [`SWAP_FRAMES`] frames from session frame `start`.
     async fn swap_band(&self, deck: usize, start: u64, [from, to]: [f64; 2]) {
         let player = self.players[deck].control().clone();
         self.host
@@ -336,7 +320,6 @@ impl MixHarness {
             .await;
     }
 
-    /// Plays each deck given a value; a deck given none stays empty.
     async fn play_decks(&self, values: &[Option<&Asset>]) {
         let (players, sources): (Vec<_>, Vec<_>) = self
             .players
@@ -377,7 +360,6 @@ impl MixHarness {
         }
     }
 
-    /// Removing every item empties the deck; the Host still holds it.
     async fn remove_all_items(&self) {
         let players: Vec<_> = self
             .players
@@ -450,8 +432,6 @@ impl MixHarness {
     }
 }
 
-/// Sends `player`'s deck parts until its ring refuses one, with no block
-/// rendered in between; returns the refusal.
 fn fill_the_deck(player: &QueueControl<TestPools>) -> Option<QueueError> {
     (0..RING_OVERFILL).find_map(|_| player.set_eq_gain(0, 0.0).err())
 }
@@ -659,7 +639,6 @@ async fn sub_threshold_mix_passes_through_untouched(constant_four: Asset) {
     );
     assert_near(peak(&rendered), expected, "sub-threshold peak");
 
-    // Constant in, constant out: the limiter is at unity, with no gain ripple.
     for &s in &rendered {
         assert_near(s.abs(), expected, "sub-threshold sample is unmodulated");
     }
@@ -699,7 +678,6 @@ async fn a_mix_level_outlives_clearing_the_deck(constant_four: Asset) {
     harness.close().await;
 }
 
-/// Closing a player silences its deck though the Host still holds it.
 #[kithara::test(native, tokio, timeout(Heavy), platform = all)]
 async fn closing_a_playing_deck_silences_it(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
@@ -720,8 +698,6 @@ async fn closing_a_playing_deck_silences_it(constant_four: Asset) {
     harness.close().await;
 }
 
-/// A deck that refuses the clear a close sends keeps its player open and
-/// playing, so a later close still silences it.
 #[kithara::test(native, tokio, timeout(Heavy), platform = all)]
 async fn a_refused_close_leaves_the_player_open(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
@@ -761,8 +737,6 @@ async fn a_refused_close_leaves_the_player_open(constant_four: Asset) {
     harness.close().await;
 }
 
-/// Removing every item takes effect only when the deck takes the clear: a
-/// refused clear leaves the player its track and the deck playing it.
 #[kithara::test(native, tokio, timeout(Heavy), platform = all)]
 async fn a_refused_clear_keeps_the_track_the_deck_plays(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
@@ -819,8 +793,6 @@ async fn session_mix_does_not_mirror_player_content_volume(constant_four: Asset)
     harness.close().await;
 }
 
-/// Ducking set for a frame inside a block leaves every frame of the block
-/// before it as it was and lowers the output after it.
 #[kithara::test(native, tokio, timeout(Heavy), platform = all)]
 async fn ducking_set_for_a_frame_inside_a_block_leaves_the_frames_before_it_alone(
     constant_four: Asset,
@@ -859,8 +831,6 @@ async fn ducking_set_for_a_frame_inside_a_block_leaves_the_frames_before_it_alon
     );
 }
 
-/// Ducking cuts session output under the metronome (`Soft` 16 dB, `Hard` 28 dB).
-/// `Off` restores full level during playback.
 #[kithara::test(native, tokio, timeout(Heavy), platform = all)]
 async fn ducking_lowers_and_restores_the_session_output(sine_440_long: Vec<f32>) {
     let segment_samples = TAKE_BLOCKS * BLOCK_FRAMES * CHANNELS;

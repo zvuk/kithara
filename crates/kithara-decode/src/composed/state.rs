@@ -44,11 +44,6 @@ pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec, S> {
     pub(super) head_strip: HeadStrip,
     pub(super) byte_len_handle: Option<Arc<AtomicU64>>,
     pub(super) origin: PcmOriginState,
-    /// Reader-side event sink. Single-owner `Box<dyn ReaderEventSink>` -
-    /// `None` skips emission entirely; `Some(_)` calls `on_chunk` /
-    /// `on_seek` directly through `&mut` after the inner outcome resolves.
-    /// No lock on the produce-core. Folded in from the former
-    /// `HookedDecoder` decorator - every decoder is hookable now.
     pub(super) hooks: Option<BoxedEventSink>,
     pub(super) output: Option<DecodeResult<SampleBuffer>>,
     /// When `Some`, frames whose decode-time end is `<= target` are
@@ -75,9 +70,6 @@ pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec, S> {
     pub(super) timeline_gap_frames: u64,
 }
 
-/// Runtime wiring required to build a [`ComposedDecoder`].
-///
-/// The host must give its configured pool region explicitly.
 pub(crate) struct DecoderRuntime<S> {
     pub(crate) byte_len_handle: Option<Arc<AtomicU64>>,
     pub(crate) hooks: Option<BoxedEventSink>,

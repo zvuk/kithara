@@ -9,10 +9,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum RecordingError<E: Error + 'static> {
-    /// Encoding or container failure.
     #[error(transparent)]
     Encode(#[from] EncodeError),
-    /// Destination write or commit failure.
     #[error("recording sink failed: {0}")]
     Sink(#[source] E),
     /// Operation tried after the transaction stopped being active.
@@ -23,12 +21,7 @@ pub enum RecordingError<E: Error + 'static> {
     FrameCountOverflow,
     /// A finite recording ended at a different frame count than requested.
     #[error("recording expected {expected} frames but received {actual}")]
-    FrameCountMismatch {
-        /// Requested complete frame count.
-        expected: u64,
-        /// Complete frame count received by the core.
-        actual: u64,
-    },
+    FrameCountMismatch { expected: u64, actual: u64 },
 }
 
 /// Result produced by a recording core using sink error `E`.
@@ -52,31 +45,21 @@ pub enum LiveRecordingError {
     Pool(#[from] PoolError),
     /// The bounded RT-to-worker PCM ring ran out of room.
     #[error("live recording PCM buffer of {buffer_frames} frames overflowed")]
-    BufferOverflow {
-        /// Configured ring capacity.
-        buffer_frames: usize,
-    },
+    BufferOverflow { buffer_frames: usize },
     /// The bounded format-generation queue ran out of room.
     #[error("live recording format queue of {capacity} generations overflowed")]
-    GenerationQueueOverflow {
-        /// Configured generation queue capacity.
-        capacity: usize,
-    },
+    GenerationQueueOverflow { capacity: usize },
     /// The destination could not open a new part.
     #[error("live recording failed to open part {part}: {source}")]
     OpenPart {
-        /// One-based part sequence number.
         part: u64,
-        /// Destination acquisition failure.
         #[source]
         source: Box<dyn Error + Send + Sync>,
     },
     /// Encoding or publication of one part failed.
     #[error("live recording part {part} failed: {source}")]
     Part {
-        /// One-based part sequence number.
         part: u64,
-        /// Encoding, container, or destination failure.
         #[source]
         source: Box<dyn Error + Send + Sync>,
     },

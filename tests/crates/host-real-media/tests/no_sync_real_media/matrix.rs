@@ -73,15 +73,11 @@ impl Media {
 pub(super) struct Case {
     pub(super) label: &'static str,
     pub(super) host_rate: u32,
-    /// Channels the case's fixtures decode to. Decoders emit the source's
-    /// channel count; the engine mixes to `CHANNELS` planes regardless.
     pub(super) source_channels: u16,
     media: &'static [Media],
 }
 
 const MP3_ONE: &[Media] = &[Media::Mp3(SignalAsset::MP3_TRACK_SINE440_187S)];
-/// A mono source. Channel count is the only parameter that differs from
-/// `MP3_SINE440_60S`: the same tone at the same rate, on one channel.
 const MP3_MONO_ONE: &[Media] = &[Media::Mp3(SignalAsset::MP3_MONO_SINE440_60S)];
 const MP3_TWO: &[Media] = &[
     Media::Mp3(SignalAsset::MP3_TRACK_SINE440_187S),
@@ -506,8 +502,6 @@ async fn run_case(
     failures
 }
 
-/// Signals a case listens to, labeled by role: direct deck references, deck
-/// contributions to the matched mix, reference mix, and final mix.
 fn listened_signals<'a>(
     direct_references: &'a [Vec<f32>],
     matched_mix: &'a oracle::MatchedMixAudio,
@@ -750,7 +744,6 @@ async fn reset_for_capture(
         && restore_capture_levels(case, host, decks, label, levels, failures).await
 }
 
-/// Pause every deck and mute it, each change settled by a few rendered blocks.
 async fn pause_muted(
     case: &Case,
     host: &OfflineHostHarness<TestPools>,
@@ -787,8 +780,6 @@ async fn pause_muted(
     true
 }
 
-/// Seek every deck to its capture start; every request lands before EOF and
-/// reports its epoch.
 async fn request_capture_seeks(
     case: &Case,
     host: &OfflineHostHarness<TestPools>,
@@ -869,8 +860,6 @@ async fn request_capture_seeks(
     true
 }
 
-/// Play the muted decks until every one commits its seek output, pausing each
-/// as it lands; returns how many blocks that took.
 async fn render_until_seeked(
     case: &Case,
     host: &OfflineHostHarness<TestPools>,
@@ -933,8 +922,6 @@ async fn render_until_seeked(
     Some(seek_blocks)
 }
 
-/// Every deck plays from its capture start, advanced by no more than the
-/// `seek_blocks` rendered while it landed.
 fn seek_positions_within_budget(
     case: &Case,
     decks: &[Deck],
@@ -970,7 +957,6 @@ fn seek_positions_within_budget(
     positions_valid
 }
 
-/// Settle the paused decks, then restore the capture `levels` and play.
 async fn restore_capture_levels(
     case: &Case,
     host: &OfflineHostHarness<TestPools>,
@@ -1120,7 +1106,6 @@ fn assess_position_advance(
     }
 }
 
-/// Hand each deck the item it plays, paused.
 async fn load_decks(
     case: &Case,
     host: &OfflineHostHarness<TestPools>,
@@ -1152,7 +1137,6 @@ async fn load_decks(
     }
 }
 
-/// Hand each deck its mix level from the host owner thread, stopping at the first refusal.
 async fn set_levels(
     host: &OfflineHostHarness<TestPools>,
     decks: &[Deck],
@@ -1175,8 +1159,6 @@ async fn set_levels(
     .await
 }
 
-/// Run `command` on each of `decks` from the host owner thread, the way
-/// product callers issue it.
 async fn command_decks<'a>(
     host: &OfflineHostHarness<TestPools>,
     decks: impl IntoIterator<Item = &'a Deck>,
@@ -1334,7 +1316,6 @@ fn inspect_block(
     }
 }
 
-/// Materializes one generated body as a file the deck can open by path.
 fn media_path(dir: &TestTempDir, asset: SignalAsset) -> PathBuf {
     let bytes = by_name(asset.name())
         .unwrap_or_else(|| panic!("`{}` is generated", asset.name()))

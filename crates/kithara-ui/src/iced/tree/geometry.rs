@@ -146,8 +146,6 @@ pub(super) fn apply_size<'a>(
         .into()
 }
 
-/// Wraps a rendered control in the box its owner answered for it, where the
-/// document sized the node at all.
 pub(super) fn apply_box<'a>(
     rendered: Rendered<'a>,
     declared: Option<solve::Size<solve::Length>>,
@@ -166,7 +164,6 @@ pub(super) fn apply_box<'a>(
 
 pub(super) enum HostedLayout {
     Chrome {
-        /// What the module's `drop:` mounts, when it declares one.
         drop: Option<HostedControlPlan<()>>,
         header: Option<String>,
         collapsed: bool,
@@ -181,13 +178,9 @@ pub(super) enum HostedLayout {
         sized: bool,
         children: Vec<Self>,
     },
-    /// A stack takes its declared box directly, with no container around it,
-    /// so its children sit exactly one level down whether it was sized or not.
     Stage {
         children: Vec<Self>,
     },
-    /// Branches that all keep a layout node, of which one is drawn. The rest
-    /// keep an empty one, so a branch holds its place whether it stands or not.
     Measured {
         children: Vec<Self>,
     },
@@ -195,9 +188,6 @@ pub(super) enum HostedLayout {
         sized: bool,
         child: Box<Self>,
     },
-    /// A viewport, which like a stack takes its declared box directly: the
-    /// `scrollable` itself is the window, and it keeps a layout node of its own
-    /// for the content it offsets, so that content sits exactly one level down.
     Scroll {
         /// Width of each rail that hides content from the pointer. A plain
         /// window and a placed child keep zero.
@@ -413,7 +403,6 @@ impl HostedLayout {
         }
     }
 
-    /// Walks every nested layout node, including this one.
     fn for_each_layout<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
         visit(self);
         match self {
@@ -811,7 +800,6 @@ mod tests {
         );
     }
 
-    /// A snapshot that reads one value for every measure and hides nothing.
     struct Measured(Option<f32>);
 
     impl Snapshot for Measured {
@@ -870,8 +858,6 @@ mod tests {
         assert_eq!(effective_size(&pressable, &skin, DEFAULTS), Some(content));
     }
 
-    /// A corner the layout says is the window's takes the radius the skin gives
-    /// the window.
     #[kithara::test]
     fn a_window_corner_takes_the_skin_radius() {
         let skin = builtin::skin();
@@ -887,8 +873,6 @@ mod tests {
         assert_eq!(radius.top_left, skin.chrome.frame.radius);
     }
 
-    /// Every other corner of the same box stays square, however far the skin
-    /// rounds the window.
     #[kithara::test]
     fn a_corner_the_layout_leaves_out_stays_square() {
         let radius = corner_radius(

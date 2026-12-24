@@ -30,7 +30,6 @@ pub struct FilterEffect {
 }
 
 impl FilterEffect {
-    /// Prepare the filter at `rate`, at the center.
     #[must_use]
     pub fn new(rate: NonZeroU32, settings: FilterSettings) -> Self {
         Self {
@@ -49,7 +48,6 @@ impl FilterEffect {
         }
     }
 
-    /// Advance a manual glide while an exhausted filter has no audio input.
     pub fn advance(&mut self, frames: usize) {
         for _ in 0..frames {
             if self.knob.has_settled() {
@@ -80,7 +78,6 @@ impl FilterEffect {
         }
     }
 
-    /// Glide to a manual knob target from the current knob value.
     pub fn configure(&mut self, knob: FilterKnob) {
         let current = self.knob.current_value();
         let target = f64::from(knob);
@@ -93,7 +90,6 @@ impl FilterEffect {
         self.knob.set_value(target);
     }
 
-    /// The knob value the filter runs at now.
     #[must_use]
     pub fn knob(&self) -> f64 {
         self.knob.current_value()
@@ -132,7 +128,6 @@ impl FilterEffect {
 
     /// Filter a validated range under one program knob value per frame.
     ///
-    /// The knob ends at the last value; a running manual glide ends with it.
     /// # Errors
     /// Refuses a mismatched plane range, a knob slice of another length or a
     /// value outside the knob range, before changing any sample or state.
@@ -162,7 +157,6 @@ impl FilterEffect {
         Ok(())
     }
 
-    /// Clear filter history and finish the current manual glide.
     pub fn reset(&mut self) {
         self.knob.reset_to_target();
         self.stage.filter.reset();
@@ -172,7 +166,6 @@ impl FilterEffect {
             .map(|(kind, _)| kind);
     }
 
-    /// Whether the filter holds no history: at the center, or after reset or a quiet tail.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
         self.stage.side.is_none() || self.stage.filter.is_reset()
@@ -188,7 +181,6 @@ impl FilterEffect {
     }
 }
 
-/// The stereo filter state and the side it runs on.
 struct Stage {
     filter: StateVariableFilter<{ consts::STEREO.get() }>,
     side: Option<Kind>,
@@ -202,7 +194,6 @@ impl Stage {
         }
     }
 
-    /// Runs validated `range` of `planes` with one knob value per frame.
     fn run<P: DerefMut<Target = [f32]>>(
         &mut self,
         settings: &FilterSettings,

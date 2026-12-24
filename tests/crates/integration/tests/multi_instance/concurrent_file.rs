@@ -20,7 +20,6 @@ use kithara_test_utils::TestTempDir;
 use tracing::info;
 use url::Url;
 
-/// Create an `Audio<Stream<File>>` for a remote MP3 URL.
 async fn create_file_audio(
     url: Url,
     cache_dir: &Path,

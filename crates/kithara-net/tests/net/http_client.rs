@@ -390,14 +390,12 @@ async fn test_stream_success(client: &HttpClient, url: Url) -> Result<Vec<u8>, N
     Ok(collected)
 }
 
-/// Build a single-pair `Authorization: Bearer <token>` header map.
 fn auth_bearer(token: &str) -> Headers {
     let mut headers = HashMap::new();
     headers.insert("Authorization".to_string(), format!("Bearer {token}"));
     headers.into()
 }
 
-/// Assert that `result` is `NetError::Status` with the expected status.
 fn assert_http_status<T: std::fmt::Debug>(
     result: Result<T, NetError>,
     expected_status: u16,
@@ -955,7 +953,6 @@ enum Report {
     },
 }
 
-/// Records every report in order.
 #[derive(Default)]
 struct Reports(Mutex<Vec<Report>>);
 
@@ -1013,7 +1010,6 @@ enum Op {
     Range,
 }
 
-/// The body of a successful `op`: empty for `head`.
 async fn call(client: &HttpClient, url: Url, op: Op) -> Result<Vec<u8>, NetError> {
     match op {
         Op::GetBytes => client.get_bytes(url, None).await.map(|body| body.to_vec()),
@@ -1101,8 +1097,6 @@ async fn an_observed_handle_reports_every_attempt(#[case] op: Op) {
     );
 }
 
-/// `/flaky-body` answers 503 to its first request and `ok`, or the posted
-/// body, after; the counter counts every request.
 fn flaky_body_router(refusals: usize) -> (Router, RequestCounter) {
     let counter = RequestCounter::new();
     let router = Router::new()

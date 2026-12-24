@@ -142,7 +142,6 @@ impl AbrHandle {
     }
 
     /// Change mode.
-    ///
     /// # Errors
     /// Returns [`AbrError::VariantOutOfBounds`] when `mode` is
     /// `AbrMode::Manual(idx)` and `idx` is not in the peer's variant list.
@@ -299,9 +298,6 @@ mod tests {
             .build()
     }
 
-    /// Peer that answers with the state it is given. `variants` keeps its
-    /// `Abr` default - unimock rejects a clause no test reaches, so the
-    /// variant-reading tests use [`abr_peer_with_variants`] instead.
     fn abr_peer(state: &Arc<AbrState>) -> Arc<dyn Abr> {
         Arc::new(Unimock::new((
             AbrMock::cancel
@@ -313,7 +309,6 @@ mod tests {
         )))
     }
 
-    /// [`abr_peer`] plus the canonical 3-variant fixture.
     fn abr_peer_with_variants(state: &Arc<AbrState>) -> Arc<dyn Abr> {
         Arc::new(Unimock::new((
             AbrMock::cancel

@@ -442,8 +442,8 @@ mod tests {
         ));
     }
 
-    /// A reader keeps no analyzer of its own: a density, a beat model and a
-    /// key estimator it never ran are read as the writer tagged them.
+    /// A reader has no analyzer. It reads waveform, beat model, and key
+    /// estimator entries exactly as the writer tagged them.
     #[kithara::test]
     fn a_document_reads_every_artifact_under_the_tag_it_carries() {
         let span = NonZeroU64::new(10 * 441).expect("ten windows span frames");

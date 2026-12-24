@@ -40,7 +40,6 @@ impl PublicationGuard {
     }
 
     /// Withdraws the decision unless publication already won.
-    ///
     /// # Errors
     /// Returns [`PublicationState::Published`] when publication won the CAS.
     pub fn withdraw(&self) -> Result<(), PublicationState> {
@@ -69,8 +68,6 @@ pub struct Participant {
 /// and publishes the final decision without waiting on an executor thread.
 #[derive(Debug)]
 pub(crate) struct Decision {
-    /// The owner's standing acceptance: the last vote publishes at once,
-    /// unless expiry already won the CAS.
     authorized: AtomicBool,
     remaining: AtomicUsize,
     ready: AtomicWaker,
@@ -121,7 +118,6 @@ impl Decision {
 
 impl Publication {
     /// Allocates one decision and exactly `count` unique votes on the owner.
-    ///
     /// # Panics
     /// Panics if the count cannot be represented alongside the two terminal states.
     #[must_use]
@@ -187,7 +183,6 @@ impl Publication {
     }
 
     /// Withdraws an unpublished decision. A publication that already won stays.
-    ///
     /// # Errors
     /// Returns [`PublicationState::Published`] when publication won the CAS.
     pub fn withdraw(&mut self) -> Result<(), PublicationState> {

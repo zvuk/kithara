@@ -7,14 +7,11 @@ use kithara_play::{ArtifactRequest, BeatGridSource, ResourceConfig, SourceProtoc
 
 use crate::error::QueueError;
 
-/// What a task beside a track's load reports to the queue that owns the
-/// track.
 #[doc(hidden)]
 pub enum LoadReport {
     /// The downloader found the load's transfer slow. `watch` ends with the
     /// load, so a report from a load that ended since is past news.
     Slow { id: TrackId, watch: CancelToken },
-    /// Source detection resolved the load's transport protocol.
     Protocol {
         id: TrackId,
         watch: CancelToken,
@@ -36,7 +33,6 @@ pub enum LoadReport {
         read: u64,
         analysis: Option<Arc<TrackAnalysis>>,
     },
-    /// One prepared grid answer, accepted only for its still-live read.
     BeatGrid {
         id: TrackId,
         read: u64,
@@ -55,8 +51,6 @@ where
     pub(crate) source: BeatGridSource,
 }
 
-/// One analysis-document read sent from the queue to the loader.
-/// Holds the read settings, request, token, and sequence number for the answer.
 pub(crate) struct AnalysisRead<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -82,7 +76,6 @@ impl ArtifactClaim {
         Self { token, number }
     }
 
-    /// Whether `read` is the read this claim holds.
     pub(crate) const fn holds(&self, read: u64) -> bool {
         self.number == read
     }
@@ -101,22 +94,16 @@ impl Drop for ArtifactClaim {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct TrackLoad {
-    /// The track's token; once the load opens it belongs to the resource.
     #[field(get, vis = "pub(crate)")]
     token: CancelToken,
-    /// Ends the tasks watching the load, but the load ends.
     #[field(get, vis = "pub(crate)")]
     watch: CancelToken,
-    /// Protocol known synchronously when the load started, if any.
     #[field(get, vis = "pub(crate)", copy)]
     protocol: Option<SourceProtocol>,
-    /// Whether dropping the load cancels `token`.
     armed: bool,
 }
 
 impl TrackLoad {
-    /// The load of `config`, owning its per-track token.
-    ///
     /// # Errors
     /// [`QueueError::Resource`] when `config` carries no per-track token.
     pub(crate) fn new<S>(config: &ResourceConfig<S>) -> Result<Self, QueueError>
@@ -161,7 +148,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::test_pools::{TestPools, pools};
 
-    /// A config for `url` carrying `token` as its per-track token.
     pub(crate) fn config(url: &str, token: CancelToken) -> ResourceConfig<TestPools> {
         let mut config =
             ResourceConfig::for_src(ResourceSrc::parse(url).expect("BUG: test URL is valid"))

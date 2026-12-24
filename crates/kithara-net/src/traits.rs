@@ -31,9 +31,7 @@ use crate::{
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct ByteStream {
-    /// Response headers from the HTTP request that produced this stream.
     pub headers: Headers,
-    /// Effective URL after transport redirects, when reported by the transport.
     pub url: Option<Url>,
     inner: HttpBody,
     #[field(get = is_partial)]
@@ -41,19 +39,16 @@ pub struct ByteStream {
 }
 
 impl ByteStream {
-    /// Create a new `ByteStream` from response headers and a raw body stream.
     #[must_use]
     pub fn new(headers: Headers, inner: HttpBody) -> Self {
         Self::with_partial(headers, inner, false)
     }
 
-    /// Consume the wrapper, returning just the raw byte stream.
     #[must_use = "the wrapper is consumed; dropping the stream discards the response body"]
     pub fn into_inner(self) -> HttpBody {
         self.inner
     }
 
-    /// Create a new `ByteStream` and record whether the response was partial.
     #[must_use]
     pub fn with_partial(headers: Headers, inner: HttpBody, partial: bool) -> Self {
         Self {
@@ -82,10 +77,8 @@ impl Stream for ByteStream {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait Net: MaybeSend + MaybeSync {
-    /// Get all bytes from a URL
     async fn get_bytes(&self, url: Url, headers: Option<Headers>) -> Result<Bytes, NetError>;
 
-    /// Get a range of bytes from a URL
     async fn get_range(
         &self,
         url: Url,
@@ -99,7 +92,6 @@ pub trait Net: MaybeSend + MaybeSync {
     /// `Accept-Ranges`, `Content-Type`). Implementations must return response headers.
     async fn head(&self, url: Url, headers: Option<Headers>) -> Result<Headers, NetError>;
 
-    /// POST `body` to a URL and return the full response body.
     async fn post_bytes(
         &self,
         url: Url,
@@ -107,6 +99,5 @@ pub trait Net: MaybeSend + MaybeSync {
         headers: Option<Headers>,
     ) -> Result<Bytes, NetError>;
 
-    /// Stream bytes from a URL
     async fn stream(&self, url: Url, headers: Option<Headers>) -> Result<ByteStream, NetError>;
 }

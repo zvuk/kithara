@@ -46,7 +46,6 @@ async fn play_block(queue: &QueueControl<TestPools>, harness: &OfflinePlayer) ->
     pcm
 }
 
-/// The advance a natural end asks for, named for the entry it lands on.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn wait_for_eof_advance(
     queue: &QueueControl<TestPools>,
@@ -178,7 +177,6 @@ async fn judged_half(
     judged
 }
 
-/// Whether the player has already published an item's natural end.
 fn played_to_end(events: &mut EventReceiver<TestEvent>) -> bool {
     loop {
         match events.try_recv() {
@@ -229,8 +227,6 @@ async fn seek_updates_cached_position_optimistically() {
     harness.close().await;
 }
 
-/// Track A reaches real EOF while the fixture server stalls B's HTTP load. Selecting
-/// A again must reload the retained product source and restart playback.
 #[kithara::test(tokio, platform = all, timeout(Long))]
 async fn reselect_finished_track_restarts_when_next_track_never_loads() {
     const PASS_BLOCKS: usize = 64;
@@ -380,8 +376,6 @@ async fn play_button_marks_current_loaded_track_consumed() {
     harness.close().await;
 }
 
-/// Re-selecting A must cancel a pending switch to a real load that remains
-/// unavailable, so its eventual completion cannot barge into playback.
 #[kithara::test(tokio, platform = all, timeout(Long))]
 async fn reselect_playing_track_cancels_pending_switch() {
     const WARMUP_BLOCKS: usize = 64;

@@ -132,7 +132,6 @@ impl<'a> Reader<'a> {
     }
 
     /// Read a length-prefixed `f32` series.
-    ///
     /// # Errors
     ///
     /// Errors if the blob ends early or the count exceeds what is left.
@@ -217,7 +216,6 @@ impl<'a> Reader<'a> {
         Err(BlobError::Corrupt)
     }
 
-    /// Bytes not yet consumed.
     #[must_use]
     pub const fn remaining(&self) -> usize {
         self.bytes.len() - self.cursor

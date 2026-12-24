@@ -42,16 +42,12 @@ pub enum BeatGridRegion {
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct BeatEstimate<T> {
-    /// Returns how the value was established.
     #[field(get, copy)]
     evidence: BeatEvidence,
-    /// Returns the snapshot identity and revision used by the estimate.
     #[field(get, copy)]
     stamp: BeatGridStamp,
-    /// Returns maximum absolute error in grid-native frames.
     #[field(get, copy)]
     uncertainty: FrameUncertainty,
-    /// Returns the resolved value.
     #[field(get)]
     value: T,
 }
@@ -95,8 +91,6 @@ pub enum BeatGridQuery<T> {
 }
 
 impl<T> BeatGridQuery<T> {
-    /// Continues with `resolve` only when the grid answered. Refusals pass
-    /// through unchanged so composed queries report the first grid's reason.
     pub(crate) fn and_then<U>(
         self,
         resolve: impl FnOnce(T) -> BeatGridQuery<U>,

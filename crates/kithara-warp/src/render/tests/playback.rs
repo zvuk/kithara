@@ -258,9 +258,6 @@ fn render_with_tail(fx: &mut WarpRenderer, input: &[f32]) -> (Vec<f32>, usize) {
     present(&mut out, feed.end(fx));
     for c in drain_tail(fx) {
         hang_tick!();
-        // A non-empty flush chunk carries real audio, so its spec must stay
-        // the source spec - never the `AudioChunkInfo::default()` sentinel (0
-        // channels) that a `None` `last_input_meta` would otherwise yield.
         assert_eq!(c.spec().channels(), consts::CH, "flush preserves channels");
         assert_eq!(
             c.spec().sample_rate.get(),
@@ -304,8 +301,6 @@ fn run_vinyl(warp_sine: &[f32], kind: StretchKind, speed: f32, in_frames: usize)
     render(&mut vinyl(kind, speed), &input)
 }
 
-/// Slowed playback -> stretched exact timeline, pitch held.
-/// Shared across every compiled-in backend.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 fn assert_half_speed_contract(
     warp_sine: &[f32],
@@ -562,7 +557,6 @@ fn output_meta_preserves_decoder_timeline(#[case] backend: StretchKind, warp_sin
     }
 }
 
-/// Key-lock on above unity: speed shortens duration while pitch holds.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
@@ -595,8 +589,6 @@ fn keylocked_double_speed_preserves_pitch(#[case] backend: StretchKind, warp_sin
     feature = "stretch-bungee",
     feature = "stretch-glide"
 ))]
-/// Key-lock off is vinyl mode: speed changes duration and pitch in the
-/// stretch slot, with no resampler-rate handoff.
 #[kithara::test]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
@@ -662,8 +654,6 @@ fn live_speed_change_updates_stretch_duration(#[case] backend: StretchKind, warp
     );
 }
 
-/// Flipping key-lock mid-stream switches from vinyl pitch shift to
-/// pitch-preserving stretch - no reload.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
@@ -820,9 +810,6 @@ mod transpose {
         )
     }
 
-    /// A steady pitch sounds at its factor of source pitch. Speed applies
-    /// only without keylock, and timeline keeps source length at that speed.
-    /// At unity a shift leaves the bypass.
     #[kithara::test]
     #[case::signalsmith_keylock(StretchKind::Signalsmith, true, 1.08, 3; cfg(feature = "stretch-signalsmith"))]
     #[case::signalsmith_vinyl(StretchKind::Signalsmith, false, 1.08, -2; cfg(feature = "stretch-signalsmith"))]
@@ -864,8 +851,6 @@ mod transpose {
         );
     }
 
-    /// An octave up well below the deck's 0.5 floor fits projected stages.
-    /// The shift renders instead of failing on the render path.
     #[kithara::test]
     #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
     #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
@@ -879,9 +864,6 @@ mod transpose {
         assert_peak(&out, consts::F0 * 2.0, "keylock on, 0.3, +12");
     }
 
-    /// Renders two seconds at `config`, applies `change` live, and renders
-    /// four more. Pitch moves from `before` to `after` while source position
-    /// advances without jumping.
     fn assert_live_change(
         warp_sine: &[f32],
         config: &WarpConfig,
@@ -913,9 +895,6 @@ mod transpose {
         }
     }
 
-    /// A live pitch change shifts pitch smoothly while source position keeps
-    /// advancing. Covers shift with keylock off, keylock off under shift, and
-    /// shift under keylock.
     #[kithara::test]
     #[case::signalsmith_vinyl_shift(StretchKind::Signalsmith, false, 0, Pitch::Vinyl { shift: semitones(5) }; cfg(feature = "stretch-signalsmith"))]
     #[case::signalsmith_unlock(StretchKind::Signalsmith, true, 3, Pitch::Vinyl { shift: semitones(3) }; cfg(feature = "stretch-signalsmith"))]
@@ -941,8 +920,6 @@ mod transpose {
         );
     }
 
-    /// Back to transpose 0 at unity speed the pitch returns to the source's and
-    /// the position runs on through the bypass.
     #[kithara::test]
     #[case::signalsmith_keylock(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
     #[case::signalsmith_vinyl(StretchKind::Signalsmith, false; cfg(feature = "stretch-signalsmith"))]

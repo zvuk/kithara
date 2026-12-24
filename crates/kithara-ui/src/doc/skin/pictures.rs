@@ -68,18 +68,10 @@ pub(crate) fn rebase_sources<'a>(
 }
 
 impl PictureDoc {
-    /// Takes every picture the patch names, keeping the rest.
-    ///
-    /// A name restated by the patch replaces that picture. This lets one skin
-    /// redraw another skin's spinner without listing unchanged pictures.
     pub(crate) fn patch(&mut self, patch: PicturePatch) {
         self.sheets.extend(patch.sheets);
     }
 
-    /// Resolves every picture path against the document that named it.
-    ///
-    /// # Errors
-    /// Returns [`UiDocError::RootEscape`] when a path leaves the source root.
     pub(crate) fn rebase(&mut self, origin: &SourceUri) -> Result<(), UiDocError> {
         rebase_sources(
             self.sheets.values_mut().map(|sheet| &mut sheet.source),
@@ -89,10 +81,6 @@ impl PictureDoc {
 }
 
 impl PicturePatch {
-    /// Resolves every picture path against the skin that restated it.
-    ///
-    /// # Errors
-    /// Returns [`UiDocError::RootEscape`] when a path leaves the source root.
     pub(crate) fn rebase(&mut self, origin: &SourceUri) -> Result<(), UiDocError> {
         rebase_sources(
             self.sheets.values_mut().map(|sheet| &mut sheet.source),

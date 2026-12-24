@@ -22,9 +22,7 @@ use crate::{
 /// the owner's thread and reaches executors only through its lent
 /// [`Outbox`].
 pub trait Player {
-    /// What the player is told to do.
     type Command;
-    /// What the player shows of itself.
     type Snapshot;
 
     /// Applies `command` and returns the number of the batch it became, if one
@@ -76,7 +74,6 @@ pub struct Outbox<'a> {
     session: Option<(&'a mut Option<u64>, &'a kithara_events::EventBus, u64)>,
 }
 
-/// The batch [`Outbox::together`] is collecting.
 struct Group {
     at: When<SessionFrame>,
     basis: Vec<(Slot, Option<Seq>)>,
@@ -103,7 +100,6 @@ impl<'a> Outbox<'a> {
         }
     }
 
-    /// Borrows the observations and clock of the owner's current iteration.
     #[must_use]
     pub fn in_pass(mut self, pass: DeckPass<'a>) -> Self {
         self.pass = Some(pass);
@@ -151,7 +147,6 @@ impl<'a> Outbox<'a> {
         self
     }
 
-    /// Records dispatcher batches in the deck record that owns their answers.
     pub fn track_dispatches(mut self, dispatches: &'a mut Vec<Seq>) -> Self {
         self.dispatches = Some(dispatches);
         self
@@ -307,14 +302,6 @@ impl<'a> Outbox<'a> {
         Ok(())
     }
 
-    /// Sends `parts` to the deck to apply at `at`, each named slot based on its
-    /// last sent batch. Inside [`Outbox::together`], they join its batch and no
-    /// number comes back.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PlayError::Full`] when the deck has no room, and
-    /// [`PlayError::Internal`] for a part of a group at another moment.
     pub(crate) fn deck(
         &mut self,
         at: When<SessionFrame>,
@@ -323,7 +310,6 @@ impl<'a> Outbox<'a> {
         self.deck_owned(at, parts).map_err(|(error, _parts)| error)
     }
 
-    /// Sends `parts` at `at` on the slot generation that ignores `skipped`.
     pub(crate) fn deck_skipping(
         &mut self,
         at: When<SessionFrame>,
@@ -450,7 +436,6 @@ impl<'a> Outbox<'a> {
         self.group.is_some()
     }
 
-    /// The basis the open timed group will send for `slot`, after a part joins it.
     pub(crate) fn grouped_basis(&self, slot: Slot) -> Option<Option<Seq>> {
         self.group.as_ref().and_then(|group| {
             group
@@ -461,11 +446,6 @@ impl<'a> Outbox<'a> {
         })
     }
 
-    /// Asks the dispatcher to open `item`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PlayError::Full`] when the dispatcher has no room.
     pub(crate) fn load(&mut self, request: LoadRequest<ResourceLoad>) -> Result<Seq, PlayError> {
         self.dispatch(DispatcherCommand::Load(Box::new(request)))
     }
@@ -479,13 +459,11 @@ impl<'a> Outbox<'a> {
         Ok(suspended_at.is_some_and(|at| *blocks <= at.saturating_add(1)))
     }
 
-    /// The current iteration's observations, when a host owns this outbox.
     #[must_use]
     pub fn pass(&self) -> Option<DeckPass<'_>> {
         self.pass
     }
 
-    /// Asks the dispatcher to move a resident lane to another service class.
     pub(crate) fn prioritize(
         &mut self,
         lane: LaneId,
@@ -498,7 +476,6 @@ impl<'a> Outbox<'a> {
         self.dispatch(DispatcherCommand::Release(lane))
     }
 
-    /// The explicit source-entry role of the current timed group, if any.
     #[must_use]
     pub fn source_continuation(&self) -> Option<(Slot, Slot)> {
         let DeckPart::ContinueSource { from, to, .. } = self.group.as_ref()?.parts.first()? else {
@@ -507,7 +484,6 @@ impl<'a> Outbox<'a> {
         Some((*from, *to))
     }
 
-    /// Supersedes scheduled and parked batches without changing the slot's playback.
     pub(crate) fn supersede(&mut self, slot: Slot) -> Result<(), PlayError> {
         let basis = (slot, self.deck.basis(slot, When::Next));
         if let Some(group) = self.group.as_mut() {
@@ -608,7 +584,6 @@ impl<'a> Outbox<'a> {
     }
 }
 
-/// The slots a part shifts the time of.
 pub(crate) fn slots(part: &DeckPart) -> impl Iterator<Item = Slot> {
     let (first, second) = match *part {
         DeckPart::Attach { slot, .. }
@@ -656,10 +631,8 @@ fn deck_sent_owned(
     })
 }
 
-/// What became of a batch, as a player reports it up.
 #[derive(Clone, Debug)]
 pub enum Settled<At = SessionFrame> {
-    /// The receipt is not about this player, or its outcome has not come yet.
     Pending,
     Applied {
         seq: Seq,
@@ -671,7 +644,6 @@ pub enum Settled<At = SessionFrame> {
     },
 }
 
-/// The batch that answers a seek, named on the channel it went out on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeekBatch {
     Deck(Seq),
@@ -679,7 +651,6 @@ pub enum SeekBatch {
 }
 
 impl SeekBatch {
-    /// The number the batch took on its channel.
     #[must_use]
     pub const fn seq(self) -> Seq {
         match self {
@@ -702,8 +673,6 @@ pub enum TrackReceipt<'r> {
 }
 
 impl TrackReceipt<'_> {
-    /// Whether this is about `slot`: a deck batch whose basis names it, or an
-    /// event of it.
     #[must_use]
     pub fn names(&self, slot: Slot) -> bool {
         match self {
@@ -721,7 +690,6 @@ impl TrackReceipt<'_> {
     }
 }
 
-/// `rejection` as it goes up, the executor's own reason made a [`PlayError`].
 pub(crate) fn rejection<R>(
     rejection: &Rejection<R>,
     refusal: impl FnOnce(&R) -> PlayError,

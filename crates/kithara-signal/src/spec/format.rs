@@ -23,8 +23,6 @@ impl AudioSpec {
         }
     }
 
-    /// Checked non-zero channel count for layout operations.
-    ///
     /// # Errors
     ///
     /// Returns [`SignalError::ChannelCountZero`] when `channels` is zero.
@@ -32,7 +30,6 @@ impl AudioSpec {
         NonZeroUsize::new(usize::from(self.channels())).ok_or(SignalError::ChannelCountZero)
     }
 
-    /// Channel count derived from the complete layout identity.
     #[must_use]
     pub const fn channels(self) -> u16 {
         self.layout.channels()
@@ -89,7 +86,6 @@ impl AudioSpec {
         time::frames_for(self.sample_rate, duration).map(FrameCount::new)
     }
 
-    /// One positioned front-center channel.
     #[must_use]
     pub const fn mono(sample_rate: NonZeroU32) -> Self {
         Self::new(ChannelLayout::MONO, sample_rate)
@@ -112,13 +108,11 @@ impl AudioSpec {
             })
     }
 
-    /// Positioned front-left and front-right channels.
     #[must_use]
     pub const fn stereo(sample_rate: NonZeroU32) -> Self {
         Self::new(ChannelLayout::STEREO, sample_rate)
     }
 
-    /// Change the sample-rate axis while retaining channel identity and order.
     #[must_use]
     pub const fn with_sample_rate(self, sample_rate: NonZeroU32) -> Self {
         Self {

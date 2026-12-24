@@ -216,8 +216,6 @@ impl ThreadGate {
         }
     }
 
-    /// Writer-held retirees make signal guard drops pure decrements; reclaim
-    /// quiesced ones here, off the signal path.
     fn publish_waiter(&self) {
         let mut retired = self.retired_waiters.lock();
         if let Some(displaced) = self.waiter.swap(Some(Arc::new(thread::current()))) {
@@ -251,7 +249,6 @@ impl WaitGate for ThreadGate {
         Self::sequence(self.state.load(Ordering::Acquire))
     }
 
-    /// Advance the edge, snapshot the active waiter lock-free, and unpark it.
     fn signal(&self) {
         let previous = self.advance();
         if previous & Self::WAITING != 0 {
@@ -342,8 +339,6 @@ mod tests {
     fn thread_gate_signal_before_wait_is_not_lost() {
         let g = ThreadGate::default();
         let s0 = g.current();
-        // signal lands before any wait registers the waiter thread: the
-        // counter bump alone must make the next wait return immediately.
         g.signal();
         assert!(g.wait_timeout(s0, Duration::from_millis(10)));
     }
@@ -480,14 +475,6 @@ mod tests {
         assert!(waiter.join().expect("allocation waiter thread"));
     }
 
-    /// The scheduler's shape: a `spawn_named` thread (counted `active` by the
-    /// quiescence engine) loops `wait_timeout` while another thread moves the
-    /// edge. `wait_timeout` returns immediately when the edge moves, so the
-    /// loop never parks. A non-parking participant blocks quiescence and stops
-    /// the virtual clock a sleeper waits on. The sleep below is the
-    /// discriminator: if a spinning participant can freeze the clock, it never
-    /// returns. While a participant spins, the clock keeps real pace, so the
-    /// sleep is short.
     #[kithara::test]
     fn a_spinning_gate_waiter_must_not_freeze_the_virtual_clock() {
         let gate = Arc::new(ThreadGate::default());

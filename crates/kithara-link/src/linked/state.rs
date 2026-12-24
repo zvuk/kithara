@@ -12,20 +12,17 @@ use kithara_sync::Coverage;
 
 use crate::{GridAnswer, LinkError, LinkedConfig, TempoTrajectory};
 
-/// A player that can align itself and receive the Host's planned tempo trajectory.
 pub trait LinkedPlayer: Player {
     /// Accepts analysis for the current item only: resumes grid waits, applies
     /// silent refinements immediately, and closes sounding phase by the law of
     /// [`LinkConfig`].
     fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>);
 
-    /// Available room in all lane queues that a retime would send to.
     fn lane_room(&self) -> usize;
 
     /// The lane's required lead while sounding in SYNC; silent players return None.
     fn lead(&self, delivery: FrameCount) -> Option<FrameCount>;
 
-    /// Replaces the trajectory and closes phase by the law of [`LinkConfig`].
     fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>);
 
     /// Replaces the Host trajectory, changing sounding lanes on each of `frames`,
@@ -38,7 +35,6 @@ pub trait LinkedPlayer: Player {
         out: &mut Outbox<'_>,
     );
 
-    /// Scope batches needed to reopen silent tracks during a retime.
     fn scope_parts(&self) -> usize;
 
     /// Enables alignment, including an explicit phase jump while sounding;
@@ -49,18 +45,15 @@ pub trait LinkedPlayer: Player {
     /// Returns the refusal of the speed or jump batch, if one is sent.
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
 
-    /// Whether the Host must send this player tempo changes.
     fn synced(&self) -> bool;
 }
 
-/// How a sounding deck closes its phase error.
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
 #[config(default, check(error = LinkError), fields(value, get(copy)))]
 pub struct LinkConfig {
     /// Maximum adjacent speed step used for inaudible phase correction.
     #[config(check = check_epsilon, builder(default = 0.001))]
     epsilon: f32,
-    /// Time a new segment takes from its cue to ready on a silent deck.
     #[config(builder(default = Duration::from_millis(60)))]
     preparation: Duration,
     /// Output window for long corrections, or time planned past a short correction.
@@ -85,18 +78,14 @@ fn positive(value: f32, refusal: LinkError) -> Result<f32, LinkError> {
         .ok_or(refusal)
 }
 
-/// Whether Host synchronization owns speed and phase for this track.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncMode {
     Off,
     On,
-    /// Analysis refused; playback continues without synchronization.
     Unsyncable,
-    /// Waits for a grid: shown as unsyncable until one turns SYNC on.
     NoGrid,
 }
 
-/// Synchronization progress beside the underlying track snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncStatus {
     Off,
@@ -106,7 +95,6 @@ pub enum SyncStatus {
     Correcting { remaining: FrameCount },
 }
 
-/// An owner command waiting for a grid that covers its media position.
 #[derive(Clone, Copy, Debug)]
 pub enum Waiting {
     Load {
@@ -128,7 +116,6 @@ pub enum Waiting {
 }
 
 impl Waiting {
-    /// The wait left once a cue lands on `position`: a Load or Play follows it, a Sync ends.
     pub(super) fn cued(self, position: Position) -> Option<Self> {
         match self {
             Self::Load { .. } => Some(Self::Load { required: position }),
@@ -152,7 +139,6 @@ impl Waiting {
     }
 }
 
-/// Track state and its synchronization admission or correction state.
 #[derive(Clone, Debug)]
 pub struct LinkedSnapshot<T> {
     pub track: T,
@@ -165,20 +151,16 @@ impl<T: AsRef<TrackSnapshot>> AsRef<TrackSnapshot> for LinkedSnapshot<T> {
     }
 }
 
-/// One track decorated with analysis, Host tempo and owner-thread synchronization.
 pub struct Linked<P> {
     pub(super) inner: P,
     pub(super) config: LinkConfig,
     pub(super) grid: Option<BeatGridModel>,
     pub(super) host: TempoTrajectory,
     pub(crate) mode: SyncMode,
-    /// The dropout clock the inner track last accepted.
     pub(super) clock: TrackClock,
     pub(super) waiting: Option<Waiting>,
     pub(super) correction: Option<(Seq, RunningCorrection)>,
     pub(super) alignment: Option<Cause>,
-    /// The last law's start in a bounded plan; `None` for a plan through
-    /// the grid's end or when no plan is sent.
     pub(super) plan_end: Option<SessionFrame>,
     pub(super) speeds: Vec<(Seq, SpeedOperation)>,
     pub(super) tempo: Option<super::tempo::PendingTempo>,
@@ -186,7 +168,6 @@ pub struct Linked<P> {
     pub(super) continuation: Option<SourceContinuation>,
     pub(super) cue: Option<Cue>,
     pub(super) relocation: Option<Relocation>,
-    /// A pause holds a deck that sounded since its Load, and no Seek has moved it since.
     pub(super) paused_in_place: bool,
 }
 
@@ -201,22 +182,16 @@ pub(super) enum ContinuationAdmission {
     Submitted { to: Slot, seq: Seq },
 }
 
-/// The latest accepted seek and the native batch that represents it.
 #[derive(Clone, Copy)]
 pub(super) struct Relocation {
-    /// The number the seek's caller holds.
     pub(super) caller: Seq,
     pub(super) required: Position,
-    /// The current batch; `None` while this request awaits placement.
     pub(super) sent: Option<Reissued>,
 }
 
-/// The channel-specific representation answering a seek.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Reissued {
-    /// Answered by the track's lane.
     Lane(Seq),
-    /// Answered by its deck receipt.
     Deck { seq: Seq, applied: Option<bool> },
 }
 
@@ -229,13 +204,9 @@ impl From<SeekBatch> for Reissued {
     }
 }
 
-/// A silent entry waiting for its grid, and how the grid places it.
 #[derive(Clone, Copy)]
 pub(super) enum Cue {
-    /// A position the grid covers stays; one before the grid moves to the
-    /// first beat at or after it.
     Covered(Position),
-    /// The position moves to the first beat at or after it.
     Beat(Position),
 }
 
@@ -251,12 +222,9 @@ pub(super) enum CorrectionState {
     Applied(RunningCorrection),
 }
 
-/// Why a sounding deck owes a phase correction.
 #[derive(Clone, Copy)]
 pub(super) enum Cause {
-    /// A tempo command: correction starts at the new reference speed.
     Commanded,
-    /// Phase drift: a bounded correction starts at the current speed.
     Drift,
 }
 
@@ -276,7 +244,6 @@ pub(super) enum SpeedOperation {
 }
 
 impl<P> Linked<P> {
-    /// Decorates a track with synchronization initially off.
     #[must_use]
     pub fn new(config: LinkedConfig<P>) -> Self {
         let LinkedConfig {
@@ -319,8 +286,6 @@ impl<P> Linked<P> {
         }
     }
 
-    /// A synced track keeps session time through a PCM dropout, so it comes
-    /// back on the host phase in the block its PCM returns.
     pub(super) fn keep_clock(&mut self, out: &mut Outbox<'_>)
     where
         P: Track,

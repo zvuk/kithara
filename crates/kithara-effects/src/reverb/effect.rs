@@ -15,7 +15,6 @@ use crate::{
     deck_effect::checked_domains,
 };
 
-/// Why a reverb could not be prepared or a buffer shape was refused.
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReverbError {
@@ -239,7 +238,6 @@ impl Bank {
     }
 }
 
-/// Prepared stereo wet network of parallel damped combs and serial diffusers.
 #[derive(Debug)]
 pub struct Reverb {
     banks: [Bank; 2],
@@ -313,7 +311,6 @@ impl Reverb {
         })
     }
 
-    /// Prepared native domains in decay, damping and width order.
     #[must_use]
     pub fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
@@ -397,7 +394,6 @@ impl Reverb {
         Ok(())
     }
 
-    /// Returns every section to silence while preserving its configuration.
     pub fn reset(&mut self) {
         for bank in &mut self.banks {
             bank.reset();
@@ -491,7 +487,6 @@ impl Reverb {
         Ok(())
     }
 
-    /// Whether the bound since the latest input or active Decay change has elapsed.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
         self.tail_age >= self.tail_bound

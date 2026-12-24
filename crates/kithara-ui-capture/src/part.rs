@@ -62,7 +62,6 @@ impl Region {
         frame: Geometry,
         pixels: &[u8],
     ) -> Result<impl Iterator<Item = Range<usize>>, String> {
-        /// How many bytes one pixel of a photograph carries.
         const CHANNELS: usize = 4;
 
         if self.width == 0 || self.height == 0 {

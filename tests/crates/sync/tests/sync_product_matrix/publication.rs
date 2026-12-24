@@ -54,7 +54,6 @@ const FAR_FADE_AFTER: usize = 10_240;
 const HOST_TEMPO: f64 = 132.0;
 const RATE_TOLERANCE: f64 = 0.08;
 
-/// Where the measured window sits after load, sync, and delivery lead.
 #[derive(Clone, Copy, Debug)]
 struct Axes {
     first: usize,
@@ -646,7 +645,6 @@ impl Fixture {
         panic!("tempo vote did not reach {state:?}: {seen:?}");
     }
 
-    /// The deck's lane has applied the speed due at `at`.
     fn lane_speed_applied(&self, deck: usize, at: usize) -> bool {
         let item = self.items[deck];
         let due = When::At(frame(at));
@@ -886,7 +884,6 @@ fn one_ulp(left: f64, right: f64) -> bool {
     left == right || left.to_bits().abs_diff(right.to_bits()) <= 1
 }
 
-/// Span starts and the render revision that owns each consumed span.
 fn law_spans(capture: &Capture, range: Range<usize>) -> Vec<(i64, u64)> {
     let range = consumed_range(capture, range);
     capture
@@ -897,7 +894,6 @@ fn law_spans(capture: &Capture, range: Range<usize>) -> Vec<(i64, u64)> {
         .collect()
 }
 
-/// Output frame where a new consumed source-span revision takes over.
 fn activation_frame(spans: &[(i64, u64)]) -> Option<i64> {
     spans
         .windows(2)

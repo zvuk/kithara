@@ -19,7 +19,6 @@ use kithara_hls::{KeyFailureStage, KeySource};
 
 use super::{FfiBeatGridSource, FfiSourceFailure};
 
-/// FFI-friendly error type bridging playback failures into platform bindings.
 #[derive(Clone, Debug, thiserror::Error)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
@@ -45,7 +44,6 @@ pub enum FfiError {
     Internal { description: String },
 }
 
-/// Convert [`Duration`] to seconds (`f64`).
 #[must_use]
 pub const fn duration_to_seconds(d: Duration) -> f64 {
     d.as_secs_f64()
@@ -147,7 +145,6 @@ impl FfiItemConfig {
     }
 }
 
-/// FFI-friendly mirror of [`PlayerStatus`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, kithara_derive::Mirror)]
 #[mirror(from = PlayerStatus)]
 #[cfg_attr(
@@ -160,7 +157,6 @@ pub enum FfiPlayerStatus {
     Failed,
 }
 
-/// Sanitized container tags exposed by an item snapshot.
 #[derive(Clone, Debug, Default, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(get)]
 #[cfg_attr(
@@ -228,13 +224,11 @@ impl From<FfiTrackMetadata> for kithara::decode::TrackMetadata {
 pub struct FfiItemState {
     pub metadata: FfiTrackMetadata,
     pub status: FfiItemStatus,
-    /// Playable duration once the metadata layer answers.
     pub duration_seconds: Option<f64>,
     pub failure: Option<FfiSourceFailure>,
     pub loaded_ranges: Vec<FfiTimeRange>,
 }
 
-/// FFI-friendly mirror of [`ItemStatus`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, kithara_derive::Mirror)]
 #[mirror(from = ItemStatus)]
 #[cfg_attr(
@@ -247,7 +241,6 @@ pub enum FfiItemStatus {
     Failed,
 }
 
-/// FFI-friendly mirror of [`TimeControlStatus`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, kithara_derive::Mirror)]
 #[mirror(from = TimeControlStatus)]
 #[cfg_attr(
@@ -260,29 +253,18 @@ pub enum FfiTimeControlStatus {
     Playing,
 }
 
-/// Track lifecycle state for a queued item.
-///
-/// Emitted by the native engine as the queue loads, plays, consumes,
-/// fails, or cancels an item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
     derive(uniffi::Enum)
 )]
 pub enum FfiTrackStatus {
-    /// The item is known to the queue but loading has not started.
     Pending,
-    /// The item is actively loading.
     Loading,
-    /// Loading is progressing slowly enough to be user-visible.
     Slow,
-    /// The item is loaded and ready for playback.
     Loaded,
-    /// Loading or playback failed with a typed failure classification and detail.
     Failed { failure: FfiSourceFailure },
-    /// The item has already been consumed by playback.
     Consumed,
-    /// Loading was cancelled by a newer queue selection.
     Cancelled,
 }
 
@@ -386,7 +368,6 @@ pub struct FfiCrossfadeSettings {
     derive(uniffi::Enum)
 )]
 pub enum FfiDuckingMode {
-    /// Full level.
     Off,
     /// Lowered to 40%.
     Soft,
@@ -394,7 +375,6 @@ pub enum FfiDuckingMode {
     Hard,
 }
 
-/// What one platform audio-interruption notification reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, kithara_derive::Mirror)]
 #[mirror(into = InterruptionKind)]
 #[cfg_attr(
@@ -402,9 +382,7 @@ pub enum FfiDuckingMode {
     derive(uniffi::Enum)
 )]
 pub enum FfiInterruptionKind {
-    /// The system took the output away.
     Began,
-    /// The system released the output, telling whether playback can resume.
     Ended { should_resume: bool },
 }
 
@@ -529,14 +507,12 @@ pub enum FfiPlayerEvent {
         item_id: TrackId,
         status: FfiTrackStatus,
     },
-    /// Queue reached the end with `RepeatMode::Off` active.
     QueueEnded,
     /// A crossfade between tracks just started. `duration_seconds` is
     /// the configured crossfade window - UIs can drive progress from it.
     CrossfadeStarted {
         settings: FfiCrossfadeSettings,
     },
-    /// The configured crossfade window changed at runtime.
     CrossfadeSettingsChanged {
         settings: FfiCrossfadeSettings,
     },
@@ -734,7 +710,6 @@ pub enum FfiDecodeErrorKind {
     BackendStatus,
     Interrupted,
     Backend,
-    /// A refused HTTP fetch, with its status and `Retry-After` hint.
     Refused {
         status: u16,
         retry_after_secs: Option<u64>,
@@ -866,7 +841,6 @@ pub enum FfiKeySource {
     Unknown,
 }
 
-/// Typed item event dispatched through [`crate::observer::ItemObserver::on_event`].
 #[derive(Debug, Clone)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
@@ -889,11 +863,9 @@ pub enum FfiItemEvent {
     VariantsDiscovered {
         variants: Vec<FfiVariant>,
     },
-    /// User selected a variant in the picker (can be pending).
     VariantSelected {
         variant: FfiVariant,
     },
-    /// Stream switched to a new variant.
     VariantApplied {
         variant: FfiVariant,
     },
@@ -906,13 +878,10 @@ pub enum FfiItemEvent {
     /// natural end. UI clients must surface a failure marker
     /// instead of treating this as completion.
     DidFail,
-    /// Playback stalled (the player is waiting for more data).
-    /// Mirrors the iOS `AudioPlayerItemProtocol.rxDidStall`.
     DidStall,
     Error {
         failure: FfiSourceFailure,
     },
-    /// Decoder configuration changed for the current item.
     DecoderChanged {
         backend: FfiDecoderBackend,
         codec: Option<FfiAudioCodecKind>,
@@ -929,14 +898,12 @@ pub enum FfiItemEvent {
         gapless_trailing: u64,
         has_gapless: bool,
     },
-    /// Decoder reported a non-fatal or fatal decode error.
     DecodeError {
         class: FfiDecodeErrorClass,
         kind: FfiDecodeErrorKind,
         codec: Option<FfiAudioCodecKind>,
         detail: String,
     },
-    /// Decoder resolved gapless trim values for the current item.
     GaplessResolved {
         leading_frames: u64,
         trailing_frames: u64,
@@ -944,7 +911,6 @@ pub enum FfiItemEvent {
         codec: Option<FfiAudioCodecKind>,
         sample_rate: u32,
     },
-    /// Decoder-side resampler configuration changed for the current item.
     ResamplerConfigured {
         backend: FfiResamplerKind,
         input_rate: u32,
@@ -1083,7 +1049,6 @@ pub enum FfiItemEvent {
     },
 }
 
-/// FFI-friendly HLS variant descriptor.
 #[derive(Clone, Debug)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
@@ -1103,13 +1068,10 @@ pub struct FfiVariant {
     derive(uniffi::Record)
 )]
 pub struct FfiItemLoadResult {
-    /// `true` once the metadata layer recognises encrypted segments.
     pub has_protected_content: bool,
-    /// `true` when the item has enough metadata to start playback.
     pub is_playable: bool,
 }
 
-/// FFI-friendly ABR mode.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),

@@ -6,13 +6,9 @@ pub const MAX_BOX_HEADER_BYTES: usize = consts::LARGE_BOX_HEADER_BYTES;
 /// Parsed wire bounds of one MP4 box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoxHeader {
-    /// Four-character box type identifier.
     pub kind: [u8; 4],
-    /// Byte offset where the box header begins.
     pub start: u64,
-    /// Byte offset immediately after the box header where payload begins.
     pub payload_start: u64,
-    /// Byte offset one past the last byte of the box.
     pub end: u64,
 }
 
@@ -37,18 +33,12 @@ pub enum BoxHeaderParse {
     Header(BoxHeader),
     /// Wire size `0` with no known enclosing limit (`limit == None`).
     ToEnd {
-        /// Four-character box type identifier.
         kind: [u8; 4],
-        /// Byte offset where the box header begins.
         start: u64,
-        /// Byte offset immediately after the 8-byte header.
         payload_start: u64,
     },
     /// More header bytes are required before the header can finish.
-    Incomplete {
-        /// Total prefix byte count required from `offset`.
-        needed: usize,
-    },
+    Incomplete { needed: usize },
 }
 
 /// Invalid or truncated MP4 box header condition.

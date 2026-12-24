@@ -9,18 +9,13 @@ use tracing::debug;
 
 use super::track::Track;
 
-/// What listing a folder found.
 pub(super) enum Listing {
     Listed(Folder),
-    /// The folder could not be read.
     Failed,
 }
 
-/// What a folder holds that the library shows.
 pub(super) struct Folder {
-    /// Its subfolders, by name.
     pub(super) folders: Vec<PathBuf>,
-    /// Its files the app can play, by name.
     pub(super) tracks: Vec<Track>,
 }
 

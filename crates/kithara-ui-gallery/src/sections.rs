@@ -12,7 +12,6 @@ use crate::fixture;
 /// What a page's nav item, the screen's tabs and a photograph of it call it.
 pub type Page = &'static str;
 
-/// The page whose demos the modules list offers.
 pub const MODULES: Page = "modules";
 /// The state the nav turns. It is named at the top of the screen, so the nav
 /// item in one module turns the tabs in another.
@@ -20,43 +19,35 @@ pub const PAGE: &str = "page";
 /// The state the modules page turns between its demos.
 pub const MODULE: &str = "module";
 
-/// What the gallery's package calls the screen this module reads.
 mod consts {
-    /// The one screen the package declares, which every page lives in.
     pub(super) const SCREEN: &str = "gallery";
 }
 
-/// The file the package puts behind the gallery's screen.
 #[must_use]
 pub fn entry() -> &'static str {
     fixture::document(consts::SCREEN)
 }
 
-/// The page the gallery opens on, which is the one its screen calls initial.
 #[must_use]
 pub fn first() -> Page {
     declared().first
 }
 
-/// Every page the nav lists, in the order the screen offers them.
 #[must_use]
 pub fn pages() -> &'static [Page] {
     &declared().pages
 }
 
-/// The demos the modules page offers.
 #[must_use]
 pub fn modules() -> &'static [Page] {
     &declared().modules
 }
 
-/// The page named `slug`, or nothing when the screen offers no such page.
 #[must_use]
 pub fn named(slug: &str) -> Option<Page> {
     pages().iter().copied().find(|page| *page == slug)
 }
 
-/// What the shipped screen says about its own pages.
 struct Declared {
     first: Page,
     modules: Vec<Page>,
@@ -87,7 +78,6 @@ fn declared() -> &'static Declared {
     &DECLARED
 }
 
-/// The gallery's screen as it stands for `view`.
 fn screen(view: &ViewState) -> CompiledUi {
     compile(
         entry(),
@@ -117,8 +107,6 @@ fn standing<'a>(ui: &'a CompiledUi, state: &str) -> &'a PageStanding {
         .unwrap_or_else(|| panic!("the gallery screen turns a state {state}"))
 }
 
-/// The page list is read once and lives for the program. Harnesses pass
-/// pages around by value.
 fn leak(page: String) -> Page {
     page.leak()
 }

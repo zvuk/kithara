@@ -22,8 +22,6 @@ where
         self.eof_at_with(offset, || {})
     }
 
-    /// Logs once per stream: which geometry the offset was judged against is the one fact worth
-    /// having when a track ends early.
     pub(in crate::variant) fn eof_at_published(&self, offset: u64, total: u64) -> bool {
         let eof = total > 0 && offset >= total && self.eof_ready();
         if eof {
@@ -123,7 +121,6 @@ where
 
     delegate::delegate! {
         to self.segments() {
-            /// Exclusive global segment endpoint.
             #[must_use]
             pub(crate) fn segment_end(&self) -> u32;
         }

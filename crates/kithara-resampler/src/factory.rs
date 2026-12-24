@@ -2,8 +2,6 @@ use kithara_bufpool::HasPool;
 
 use crate::{ResamplerBackend, ResamplerBuildError, ResamplerConfig};
 
-/// Build the selected standalone resampler backend.
-///
 /// # Errors
 ///
 /// Returns [`ResamplerBuildError`] when config validation fails or when the

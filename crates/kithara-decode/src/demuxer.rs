@@ -16,7 +16,6 @@ pub(crate) trait Demuxer: Send {
     /// total, mp4 `mvhd`, ...);`None` for live or unbounded streams.
     fn duration(&self) -> Option<crate::DecoderDuration>;
 
-    /// Sanitized container tags captured once during open.
     fn metadata(&self) -> crate::TrackMetadata {
         crate::TrackMetadata::default()
     }
@@ -110,22 +109,18 @@ pub(crate) trait Demuxer: Send {
         self.seek(target, priming)
     }
 
-    /// Track-level metadata exposed by the container.
     fn track_info(&self) -> &TrackInfo;
 }
 
-/// Track-level metadata produced by [`Demuxer::track_info`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub(crate) struct TrackInfo {
-    /// Audio codec carried by this track.
     pub(crate) codec: AudioCodec,
     /// Resolution of packet timestamps: one tick of the clock they are
     /// reported in, floored to whole nanoseconds. Zero when timestamps are
     /// derived from exact frame counts. Leads within one tick are treated
     /// as rounding, not as timeline gaps.
     pub(crate) packet_tick: Duration,
-    /// Total track duration if available.
     pub(crate) duration: Option<crate::DecoderDuration>,
     /// Container-level gapless metadata - populated by demuxers that
     /// can extract it without consuming the decoder (for example MP4
@@ -139,9 +134,7 @@ pub(crate) struct TrackInfo {
     /// `STREAMINFO` for FLAC, or `esds` cookie for Apple). Empty when the
     /// codec needs no extra data.
     pub(crate) extra_data: Vec<u8>,
-    /// Channel count.
     pub(crate) channels: u16,
-    /// Decoded sample rate (Hz).
     pub(crate) sample_rate: u32,
 }
 
@@ -152,8 +145,6 @@ pub(crate) struct TrackInfo {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub(crate) struct Frame<'a> {
-    /// Raw frame bytes - slice into the demuxer's owned buffer (for example an
-    /// mp4 segment or Symphonia `Packet`). Zero-copy: never cloned.
     pub(crate) data: &'a [u8],
     /// Opaque per-packet metadata for codecs that need it for VBR
     /// decoding. Apple-native MP3 / ALAC paths pass a serialized
@@ -161,9 +152,7 @@ pub(crate) struct Frame<'a> {
     /// bytes. Demuxers without VBR descriptors leave this empty.
     /// Borrow lifetime mirrors `data`.
     pub(crate) packet_desc: &'a [u8],
-    /// Frame duration.
     pub(crate) duration: Duration,
-    /// Presentation time of this frame.
     pub(crate) pts: Duration,
 }
 
@@ -184,18 +173,13 @@ impl From<kithara_stream::SegmentDescriptor> for PacketMetadata {
     }
 }
 
-/// Result of a [`Demuxer::next_frame`] call.
 #[derive(Debug)]
 pub(crate) enum DemuxOutcome<'a> {
-    /// One frame demuxed. Caller routes it to the codec layer.
     Frame(Frame<'a>),
-    /// No frame available right now - caller must re-poll later.
     Pending(PendingReason),
-    /// Natural end of stream.
     Eof,
 }
 
-/// Result of a [`Demuxer::seek`] call.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub(crate) enum DemuxSeekOutcome {
@@ -207,15 +191,13 @@ pub(crate) enum DemuxSeekOutcome {
     Landed {
         landed_at: Duration,
         landed_byte: Option<u64>,
-        /// Codec priming hint.
         preroll: PrerollHint,
     },
-    /// The seek target lies past the stream's end; `duration` is the
-    /// total stream duration.
-    PastEof { duration: Duration },
+    PastEof {
+        duration: Duration,
+    },
 }
 
-/// Timing and pending state for a packet retained in its demuxer's buffer.
 #[cfg(symphonia_demuxer)]
 pub(crate) enum PreparedPacket {
     Frame { pts: Duration, duration: Duration },

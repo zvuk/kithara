@@ -45,8 +45,6 @@ where
     _schema: PhantomData<fn() -> S>,
 }
 
-/// Backing payload of a [`FetchClaim<Downloading>`](FetchClaim).
-/// Shares the slot CAS cell, holds the `Weak` back-reference for size apply, and carries the `Drop` disarm flag.
 pub(crate) struct DownloadClaim<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -61,8 +59,6 @@ where
     settled: bool,
 }
 
-/// Backing payload of a [`FetchClaim<Loaded>`](FetchClaim): the committed slot
-/// identity and resolved size consumed by [`HlsVariant::apply_commit`](crate::variant::HlsVariant::apply_commit).
 pub(crate) struct LoadedProof {
     planned: PlannedFetch,
     final_len: u64,
@@ -212,8 +208,6 @@ impl<S> Drop for DownloadClaim<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Logs at debug rather than warn.
-    /// Cancelled or superseded fetches drop claims on every seek and switch, firing thousands of times.
     fn drop(&mut self) {
         if self.settled {
             return;
@@ -234,8 +228,6 @@ impl<S> DownloadClaim<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Put the fetch back on the plan and wake the peer.
-    /// Dispatch popped the plan entry, so a `Missing` slot alone describes unowned work.
     fn return_to_plan(&self) -> bool {
         let requeued = self
             .variant
@@ -272,8 +264,6 @@ pub(crate) enum PlannedFetch {
     Segment(u32),
 }
 
-/// Fetch ownership and epoch state settled back into one variant slot.
-/// Its weak variant reference does not extend the variant lifetime.
 pub(crate) struct FetchSlot<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -283,7 +273,6 @@ where
     pub(crate) cancel: CancelToken,
     pub(crate) bus: EventBus,
     pub(crate) handle: FetchClaim<Downloading, S>,
-    /// Clone-able streaming-write handle for the fetch body closure.
     pub(crate) raw: RawWriteHandle,
     /// Unified reader-wake handle, fired through [`SizeSignal::fire`] on every terminal settle.
     /// Off-RT readers in `wait_range(_, None)` re-probe immediately.
@@ -340,7 +329,6 @@ where
         }
     }
 
-    /// The segment is requeued onto the plan so a peer refetches it, unless the error is terminal.
     fn settle_failure(self, e: &NetError) {
         let Self {
             handle,
@@ -507,7 +495,6 @@ mod tests {
         assert_eq!(is_terminal_fetch_error(&exhausted), terminal);
     }
 
-    /// A cancel marks an epoch rebuild, which owns the re-dispatch.
     #[kithara::test]
     fn cancel_keeps_the_slot() {
         assert!(!is_terminal_fetch_error(&NetError::Cancelled));

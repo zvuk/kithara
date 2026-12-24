@@ -13,13 +13,10 @@ use url::Url;
 use super::ResourceConfig;
 use crate::{consts, find_net_cause, peer::FetchPeer};
 
-/// Source of an audio resource: either a URL or a local file path.
 #[derive(Clone, Debug, derive_more::Display, derive_more::From, PartialEq, Eq)]
 pub enum ResourceSrc {
-    /// Remote resource accessed through URL (HTTP/HTTPS, or other schemes).
     #[display("{_0}")]
     Url(Url),
-    /// Local file accessed directly from disk.
     #[display("{}", _0.display())]
     Path(PathBuf),
 }
@@ -61,14 +58,10 @@ pub(crate) fn parse_src<S: AsRef<str>>(input: S) -> Result<ResourceSrc, DecodeEr
     }
 }
 
-/// Detected source type from input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceType {
-    /// Remote progressive file (for example MP3, AAC, FLAC, or WAV).
     RemoteFile(Url),
-    /// Local file on disk.
     LocalFile(PathBuf),
-    /// HLS stream, known from its suffix or resolved HTTP response.
     HlsStream(Url),
 }
 
@@ -99,12 +92,9 @@ impl SourceType {
     }
 }
 
-/// Resolved transport protocol of a resource load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceProtocol {
-    /// Progressive local or remote file.
     File,
-    /// HLS stream.
     Hls,
 }
 
@@ -186,7 +176,6 @@ fn network_error(error: NetError) -> DecodeError {
     }
 }
 
-/// Inspect a bounded prefix, stopping as soon as the playlist marker is complete.
 async fn read_prefix(response: &mut InitialResponse) -> Result<Bytes, DecodeError> {
     let mut prefix = BytesMut::with_capacity(consts::PROBE_PREFIX_BYTES);
     while prefix.len() < consts::PROBE_PREFIX_BYTES {
@@ -206,7 +195,6 @@ async fn read_prefix(response: &mut InitialResponse) -> Result<Bytes, DecodeErro
     Ok(prefix.freeze())
 }
 
-/// Collect the entry playlist and normalize the prefix accepted during classification.
 async fn collect_playlist(
     mut response: InitialResponse,
     prefix: Bytes,
@@ -232,9 +220,6 @@ enum Classification {
     Error(FileIoError),
 }
 
-/// The feed a session publishes its classification on.
-/// Only the resolver that created the session shares the token.
-/// A successor can then tell a saved verdict from an unclassified session.
 struct ClassificationFeed {
     resolver: Arc<()>,
     receiver: watch::Receiver<Option<Classification>>,
@@ -478,10 +463,6 @@ fn file_io_error(error: &DecodeError) -> FileIoError {
     )
 }
 
-/// Ends a probe that failed before it could classify the source.
-/// The reserved file session records the failure as its first fetch would.
-/// Every lease on the resource and the file bus carry the typed cause.
-/// Followers then learn that the probe failed.
 fn fail_probe<S>(
     reservation: Option<&kithara_file::FileReservation<S>>,
     classification_tx: &watch::Sender<Option<Classification>>,
@@ -544,8 +525,6 @@ mod tests {
         assert_eq!(playlist_start(bytes).starts_with(b"#EXTM3U"), expected);
     }
 
-    /// A drive letter parses as a URL scheme.
-    /// Reading a Windows path as a URL first made an unkeyable remote source.
     #[kithara::test]
     #[cfg(windows)]
     fn a_drive_letter_path_is_a_local_file() {

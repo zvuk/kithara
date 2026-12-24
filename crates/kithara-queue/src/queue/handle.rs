@@ -167,7 +167,6 @@ where
     }
 
     /// Posts an interruption to the deck owner.
-    ///
     /// # Errors
     /// Returns [`QueueError::Play`] with [`PlayError::Closed`] if the queue or
     /// mailbox is closed, or with [`PlayError::NotReady`] if the outbox has no

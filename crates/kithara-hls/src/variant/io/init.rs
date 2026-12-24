@@ -51,8 +51,6 @@ where
         })))
     }
 
-    /// Committed on-disk length of the (separately fetched) init segment, as
-    /// [`committed_final_len`](Self::committed_final_len) for media.
     pub(in crate::variant) fn init_committed_final_len(&self) -> Option<u64> {
         self.resources
             .init
@@ -60,7 +58,6 @@ where
             .committed_len(&self.resources.scope)
     }
 
-    /// Whether every byte in `range` is present on disk for the init segment.
     pub(in crate::variant) fn init_contains(&self, range: Range<u64>) -> bool {
         self.resources
             .init
@@ -75,7 +72,6 @@ where
             .is_some_and(|seg| seg.state().is_downloading())
     }
 
-    /// Whether the declared init settled terminally (`Failed`).
     pub(crate) fn init_failed(&self) -> bool {
         self.resources
             .init
@@ -83,8 +79,6 @@ where
             .is_some_and(|seg| seg.state().is_failed())
     }
 
-    /// The typed fetch cause the declared init settled with, when it failed on
-    /// one.
     pub(crate) fn init_fetch_cause(&self) -> Option<NetError> {
         self.resources
             .init
@@ -92,7 +86,6 @@ where
             .and_then(|seg| seg.state().failure_cause().cloned())
     }
 
-    /// A declared unsized init reserves the addressable prefix even after a terminal failure.
     pub(in crate::variant) fn init_prefix_is_unsized(&self) -> bool {
         self.has_init() && self.init_size() == 0 && self.header_is_addressable()
     }
@@ -122,16 +115,11 @@ where
         )
     }
 
-    /// Resource key for the variant's init segment -`None` when the
-    /// playlist has no `#EXT-X-MAP` (raw TS/AAC). Test-only assertion helper;
-    /// the reader paths read the init through its segment resource.
     #[cfg(test)]
     pub(crate) fn init_resource(&self) -> Option<ResourceKey> {
         Some(self.resources.init.as_ref()?.resource_id().clone())
     }
 
-    /// Whether the next dispatch must issue the separate init fetch (CMAF `EXT-X-MAP`).
-    /// True only if the variant has a non-zero unloaded init segment.
     pub(in crate::variant) fn needs_init_fetch(&self) -> bool {
         self.resources
             .init
@@ -141,13 +129,8 @@ where
 
     delegate::delegate! {
         to self.resources.init {
-            /// Whether this variant declares a separately fetched `#EXT-X-MAP` init,
-            /// regardless of whether its size is yet known.
             #[call(is_some)]
             pub(crate) const fn has_init(&self) -> bool;
-            /// Borrow the init slot - the fetch path matches on it, reading the init
-            /// `Segment`'s `url` / `content` / `resource_id` and claiming its state
-            /// atom. `None` for a variant with no separate init.
             #[call(as_ref)]
             pub(in crate::variant) const fn init(&self) -> Option<&Segment>;
             #[expr($.map_or(0, Segment::len))]

@@ -11,7 +11,6 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// Unforgeable capability for crate-owned key operations.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct PoolAccess {
@@ -29,17 +28,12 @@ impl PoolAccess {
     }
 }
 
-/// A compile-time key for one physical pool in a closed schema.
 pub trait PoolKey: sealed::Sealed {
-    /// Nominal checked guard returned by the facade.
     type Buffer;
-    /// Opaque core used by schema-generated plumbing.
     #[doc(hidden)]
     type Core;
-    /// Element stored in this pool's buffers.
     type Item;
 
-    /// Build one physical slot.
     #[doc(hidden)]
     fn __build(
         context: &BuildContext,
@@ -47,18 +41,14 @@ pub trait PoolKey: sealed::Sealed {
         access: PoolAccess,
     ) -> Result<Self::Core, PoolError>;
 
-    /// Get an empty buffer from the slot.
     #[doc(hidden)]
     fn __get(core: &Self::Core, access: PoolAccess) -> Self::Buffer;
 
-    /// Snapshot reuse counters for this slot.
     #[doc(hidden)]
     fn __stats(core: &Self::Core, access: PoolAccess) -> PoolStats;
 }
 
-/// A pool key whose guard can be initialized to a requested element length.
 pub trait PoolKeyWithLen: PoolKey {
-    /// Get a buffer and grow it to `len` elements.
     #[doc(hidden)]
     fn __get_with_len(
         core: &Self::Core,
@@ -67,7 +57,6 @@ pub trait PoolKeyWithLen: PoolKey {
     ) -> Result<Self::Buffer, PoolError>;
 }
 
-/// A distinct physical pool that reuses another key's element and guard policy.
 pub struct PoolAlias<Tag, K>(PhantomData<Tag>, PhantomData<K>);
 
 impl<Tag, K> sealed::Sealed for PoolAlias<Tag, K> where K: PoolKey {}
@@ -110,12 +99,10 @@ where
     }
 }
 
-/// A checked vector pool key with an explicit shard count.
 pub struct VecKey<T, const SHARDS: usize>(PhantomData<T>);
 
 impl<T, const SHARDS: usize> sealed::Sealed for VecKey<T, SHARDS> {}
 
-/// Opaque core for a registered vector key.
 #[doc(hidden)]
 pub struct VecCore<T, const SHARDS: usize>(Arc<Core<SHARDS, Vec<T>, true>>);
 
@@ -159,12 +146,10 @@ where
     }
 }
 
-/// A checked UTF-8 string pool key with an explicit shard count.
 pub struct StringKey<const SHARDS: usize>;
 
 impl<const SHARDS: usize> sealed::Sealed for StringKey<SHARDS> {}
 
-/// Opaque core for a registered string key.
 #[doc(hidden)]
 pub struct StringCore<const SHARDS: usize>(Arc<Core<SHARDS, String, true>>);
 
@@ -190,11 +175,9 @@ impl<const SHARDS: usize> PoolKey for StringKey<SHARDS> {
     }
 }
 
-/// Opaque core for the built-in byte key.
 #[doc(hidden)]
 pub struct ByteCore(Arc<Core<32, Vec<u8>, false>>);
 
-/// Opaque core for the built-in decoded-sample key.
 #[doc(hidden)]
 pub struct SampleCore(Arc<Core<8, Vec<f32>, false>>);
 

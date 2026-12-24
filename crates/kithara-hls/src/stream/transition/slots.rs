@@ -79,7 +79,6 @@ where
         self.publication.load().incoming.as_ref().map(Arc::clone)
     }
 
-    /// Retain replaced snapshots until readers release them; only writers reclaim.
     fn publish(&self, state: &mut TransitionState<S>, residents: ResidentSessions<S>) {
         let displaced = self.publication.swap(Arc::new(residents));
         state.retired.retire(displaced);
@@ -234,7 +233,6 @@ where
         self.discard_incoming(&mut state, false);
     }
 
-    /// The claim is still the pending one and the active variant has not moved.
     pub(super) fn claim_still_current(
         &self,
         claim: PendingAbrDecision,
@@ -285,8 +283,6 @@ where
         }
     }
 
-    /// Drops an incoming slot left by another claim or transition; the intent is
-    /// aborted only when the slot belonged to a different claim.
     pub(super) fn discard_other_incoming(
         &self,
         state: &mut TransitionState<S>,
@@ -356,7 +352,6 @@ where
         self.sessions.transition.lock().incoming.is_some()
     }
 
-    /// The variant a transition switches to; a missing one aborts the claim.
     pub(super) fn incoming_target(
         &self,
         transition: VariantTransition,
@@ -526,9 +521,6 @@ where
         }
     }
 
-    /// The reader's own consumption re-opening a deferred prefetch decision.
-    /// Answered by the session, which owns the byte cursor; the variant only
-    /// owns the threshold.
     pub(crate) fn take_prefetch_resume(&self) -> bool {
         self.active_session().take_prefetch_resume()
     }
@@ -637,9 +629,6 @@ mod tests {
         session::HlsSessionReader,
     };
 
-    /// The typed cause a pending read carries, if any. Reading it back here
-    /// is the whole point of the contract: the decoder classifies on the
-    /// type, never on the message.
     fn pending_reason(error: &IoError) -> Option<PendingReason> {
         error.get_ref()?.downcast_ref::<PendingReason>().copied()
     }
@@ -657,9 +646,6 @@ mod tests {
         .into_inner();
         let mut buf = [0_u8; 8];
 
-        // A live session stalls for transient reasons of its own; pinning that
-        // none of them is retirement keeps the assertion below from holding
-        // for whatever error this fixture happens to produce.
         let live = reader.read(&mut buf).err();
         assert_ne!(
             live.as_ref().and_then(pending_reason),

@@ -13,46 +13,24 @@ use super::{consts, frames};
 pub enum TempoError {
     /// The band is not an ascending range of finite positive tempi.
     #[error("tempo band {low}..={high} BPM is not an ascending range of finite positive tempi")]
-    Band {
-        /// Slowest tempo of the rejected band, in BPM.
-        low: f32,
-        /// Fastest tempo of the rejected band, in BPM.
-        high: f32,
-    },
+    Band { low: f32, high: f32 },
     /// The prior is not a finite tempo inside the band.
     #[error("tempo prior {prior} BPM lies outside the band {low}..={high} BPM")]
-    Prior {
-        /// The rejected prior, in BPM.
-        prior: f32,
-        /// Slowest tempo of the band, in BPM.
-        low: f32,
-        /// Fastest tempo of the band, in BPM.
-        high: f32,
-    },
+    Prior { prior: f32, low: f32, high: f32 },
     /// The band covers hypotheses the comb leaves unscored.
     #[error("tempo band {low}..={high} BPM covers hypotheses {lags:?}, past the scored {scored:?}")]
     Unscored {
-        /// Slowest tempo of the rejected band, in BPM.
         low: f32,
-        /// Fastest tempo of the rejected band, in BPM.
         high: f32,
-        /// Hypotheses the band covers.
         lags: RangeInclusive<usize>,
-        /// Hypotheses the comb scores.
         scored: RangeInclusive<usize>,
     },
     /// The tolerance is not a finite positive duration.
     #[error("beat tolerance {tolerance} s is not a finite positive duration")]
-    Tolerance {
-        /// The rejected tolerance, in seconds.
-        tolerance: f32,
-    },
+    Tolerance { tolerance: f32 },
     /// The drift is not a finite positive rate.
     #[error("tempo drift {drift} BPM per second is not a finite positive rate")]
-    Drift {
-        /// The rejected drift, in BPM per second.
-        drift: f32,
-    },
+    Drift { drift: f32 },
 }
 
 /// The tempo the signal detector searches: the period-estimate band and
@@ -105,7 +83,6 @@ impl Tempo {
         self.low..=self.high
     }
 
-    /// The hypotheses the band covers.
     pub(super) fn lags(&self) -> RangeInclusive<usize> {
         hypothesis(self.high)..=hypothesis(self.low)
     }
@@ -116,13 +93,10 @@ impl Tempo {
         self.prior
     }
 
-    /// The Rayleigh mode, in whole lags.
     pub(super) fn prior_lag(&self) -> f32 {
         lag(self.prior).round()
     }
 
-    /// Where the salience the tracker reads begins: the band's shortest lag,
-    /// less the comb's widest reach below a harmonic.
     pub(super) fn search_floor(&self) -> usize {
         self.lags()
             .start()
@@ -135,23 +109,14 @@ impl Tempo {
         self.tolerance
     }
 
-    /// The tolerance in detection frames.
     pub(super) fn tolerance_frames(&self) -> f32 {
         self.tolerance / frames::frame_seconds()
     }
 
-    /// The drift, as the between-estimate spread of the period, in lags.
     pub(super) fn transition_sigma(&self) -> f32 {
         self.drift * lags_per_drift(self.prior)
     }
 
-    /// This policy, once every value in it is one the periodicity stage can
-    /// search. The single gate every route in holds: the fallible builder
-    /// above, and the merge [`TempoPatch`] runs.
-    ///
-    /// # Errors
-    /// [`TempoError`] when a value falls where the periodicity stage reads
-    /// nothing, or is not the finite positive quantity it stands for.
     fn validated(self) -> Result<Self, TempoError> {
         let Self {
             low,
@@ -210,8 +175,6 @@ fn lag(beats_per_minute: f32) -> f32 {
     60.0 / (beats_per_minute * frames::frame_seconds())
 }
 
-/// Lags of period change per BPM per second of tempo change: the estimate
-/// spacing in seconds, times the period's sensitivity to tempo at the prior.
 fn lags_per_drift(prior: f32) -> f32 {
     let step_seconds = consts::PERIOD_ACF_STEP.to_f32().unwrap_or(1.0) * frames::frame_seconds();
     step_seconds * lag(prior).round() / prior
@@ -361,9 +324,6 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native)]
     fn a_refused_merge_leaves_the_policy_it_was_applied_to_untouched() {
-        // Seeded off the default on every key the document names, so a merge
-        // that resets the whole policy fails here instead of matching the
-        // baseline by coincidence.
         let seeded = Tempo::builder()
             .band(60.0..=180.0)
             .tolerance(0.11)

@@ -1,18 +1,14 @@
-/// Identity of a decoded lane segment.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SegmentId(u64);
 
 impl SegmentId {
-    /// The initial segment of a loaded track.
     pub const FIRST: Self = Self(0);
 
-    /// Returns the segment number.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
 
-    /// Returns the next segment, saturating at the largest segment number.
     #[must_use]
     pub const fn next(self) -> Self {
         Self(self.0.saturating_add(1))

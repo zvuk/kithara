@@ -45,13 +45,9 @@ pub const FONT_FAMILIES: [&str; 3] = ["display", "sans", "mono"];
 /// answer instead of separate page lists.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Feed {
-    /// The numbers the stress page reports about drawing itself.
     Bench,
-    /// The levels and spectra the visualiser page draws.
     Vis,
-    /// How far along each object on the objects page is.
     Phase,
-    /// Plain seconds, which is all the pages that place their own objects get.
     Clock,
 }
 
@@ -329,16 +325,12 @@ impl DemoReads {
         }
     }
 
-    /// Sets the specimen in the family of that name. A name no shipped family
-    /// answers to leaves the specimen in the one it is set in.
     fn select_font(&mut self, family: &str) {
         if let Some(index) = FONT_FAMILIES.iter().position(|named| *named == family) {
             self.active_font = index;
         }
     }
 
-    /// Turns to the shipped skin of that name. A name no shipped skin answers
-    /// to leaves the gallery in the one it is wearing.
     fn select_skin(&mut self, id: &str) {
         if let Some(index) = skins().iter().position(|skin| skin.id() == id) {
             self.active_skin = index;
@@ -445,15 +437,11 @@ impl DemoReads {
         }
     }
 
-    /// Plain seconds, which is all the motion page's application knows: how far
-    /// along that puts each object is the document's business, not its own.
     fn tick_clock(&mut self) {
         self.motion_clock =
             (self.motion_clock + consts::MOTION_TICK_SECS) % consts::MOTION_CLOCK_PERIOD;
     }
 
-    /// One sawtooth from 0 to 1 for every objects-page track. The app sends
-    /// progress directly, and the document applies it.
     fn tick_phase(&mut self) {
         self.motion_phase = (self.motion_phase + consts::MOTION_STEP).fract();
     }

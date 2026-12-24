@@ -91,8 +91,6 @@ where
         WriterOutcome::Current(committed.map_err(AssetsError::from))
     }
 
-    /// Commit and settle the session, returning the wakers it owes once it
-    /// has decided whether the commit also ends the session's producers.
     fn commit_writer(
         &self,
         occupied: OccupiedEntry<'_, ResourceKey, Arc<PendingResource<S>>>,
@@ -150,7 +148,6 @@ where
             .is_some_and(|slot| Arc::ptr_eq(slot.value(), &session.slot))
     }
 
-    /// Get the slot entry and state lock while this epoch is the current writer.
     fn current_guard(&self) -> Option<CurrentGuard<'_, S>> {
         let session = &self.identity.session;
         let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {

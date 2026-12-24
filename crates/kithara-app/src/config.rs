@@ -87,7 +87,6 @@ pub struct AppConfig {
     /// App-wide shared asset store.
     #[config(skip = "owned by the app asset store", patch(skip))]
     pub store: AppStore,
-    /// Source beat-analysis tunables.
     #[config(
         skip = "transferred to the analysis service",
         builder(default),
@@ -148,10 +147,8 @@ pub struct AppConfig {
     #[cfg(feature = "gui")]
     #[config(builder(default), patch(skip))]
     pub ui: UiConfig,
-    /// Log filter directives.
     #[config(builder(default))]
     pub log_directives: Vec<String>,
-    /// Audio file URLs or paths to play.
     #[config(
         skip = "transferred to queue construction",
         builder(default),
@@ -249,7 +246,6 @@ mod document_tests {
     use super::AppConfigPatch;
     use crate::theme::{Palette, Rgb};
 
-    /// One named color is written and the other fifteen keep the theme's own.
     #[kithara::test(native)]
     fn a_palette_section_repaints_only_the_colors_it_names() {
         let mut palette = Palette::default();
@@ -266,8 +262,6 @@ mod document_tests {
         );
     }
 
-    /// `Rgb` is a three-byte tuple, so a document naming two channels is
-    /// refused rather than padded with a zero.
     #[kithara::test(native)]
     fn a_color_short_of_a_channel_is_refused() {
         serde_yaml_ng::from_str::<AppConfigPatch>("palette:\n  accent: [10, 20]\n")

@@ -2,7 +2,6 @@ use kithara_ui_draw::{Pt, Rect};
 
 use super::{modifiers::Modifiers, pointer::PointerInput};
 
-/// Toolkit-neutral input delivered to a custom component.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input<'a> {
     KeyPressed {
@@ -43,7 +42,6 @@ impl Input<'_> {
     }
 }
 
-/// Toolkit-neutral keyboard key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key<'a> {
     ArrowDown,
@@ -70,7 +68,6 @@ pub enum Key<'a> {
 }
 
 impl<'a> Key<'a> {
-    /// The key that types `text` from the physical key lettered `physical`.
     #[must_use]
     pub fn character(text: &'a str, physical: Option<char>) -> Self {
         let mut chars = text.chars();
@@ -82,7 +79,6 @@ impl<'a> Key<'a> {
     }
 }
 
-/// Toolkit-neutral text-input-method event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputMethod<'a> {
     Opened,
@@ -94,14 +90,12 @@ pub enum InputMethod<'a> {
     Closed,
 }
 
-/// Axis selected from a neutral scroll delta.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScrollAxis {
     Horizontal,
     Vertical,
 }
 
-/// Toolkit-neutral line or pixel scroll delta.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scroll {
     Lines { x: f32, y: f32 },
@@ -147,14 +141,11 @@ pub struct Hit {
 }
 
 impl Hit {
-    /// Pairs an optional point with this component's area in the same space.
     #[must_use]
     pub const fn new(at: Option<Pt>, area: Rect) -> Self {
         Self { at, area }
     }
 
-    /// The box the pointer is tested against, for a recognizer that normalizes
-    /// a position against it rather than only asking whether it landed inside.
     #[must_use]
     pub const fn area(self) -> Rect {
         self.area

@@ -17,53 +17,32 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     }
 }
 
-/// How one source field reaches the generated patch.
 enum Merge {
-    /// The field type is a configuration with its own patch. The document names
-    /// it under the same key, and the merge recurses. A nested configuration
-    /// that refuses reports its own patch error under that key.
     Nested { fallible: bool },
-    /// The field holds a value a document cannot spell, such as a live handle.
-    /// A separate wire type appears in the document instead. The merge converts
-    /// from that wire type.
     Wire { from: Path },
-    /// The field is already an `Option`, so the patch keeps it as is.
-    /// A document names the bare value. Omitting the key keeps the current
-    /// value.
     Optional,
-    /// Everything else: the patch wraps the field's type in `Option`.
     Value,
 }
 
-/// One source field as it reaches the generated patch.
 struct DocumentField<'a> {
     ident: &'a Ident,
     deserialize: Option<Path>,
     merge: Merge,
-    /// The field's own type, before the patch wraps or renames it.
     source: Type,
     ty: Type,
-    /// Attributes `#[patch(attribute(...))]` adds to the patch field alone.
     added: Vec<TokenStream2>,
-    /// `doc` and `cfg` attributes the source field already carries.
     forwarded: Vec<&'a Attribute>,
 }
 
-/// What the struct as a whole said about refusing a merged configuration.
 struct Refusal {
-    /// `fn(Self) -> Result<Self, Error>`, shared by the routes that declare
-    /// validation of the whole configuration.
     validate: Option<Check>,
 }
 
-/// The check a configuration puts every merged candidate through.
 pub(crate) struct Check {
     pub(crate) with: Path,
-    /// What that gate refuses with.
     pub(crate) error: Type,
 }
 
-/// One source field, sorted by whether a document can name it.
 enum Classified<'a> {
     Key(Box<DocumentField<'a>>),
     Skipped,
@@ -77,7 +56,6 @@ fn cfgs(attributes: &[&Attribute]) -> Vec<TokenStream2> {
         .collect()
 }
 
-/// `tempo` reaches the generated error as `Tempo`.
 fn variant_ident(ident: &Ident) -> Ident {
     let mut name = String::new();
     let mut capitalise = true;
@@ -99,9 +77,6 @@ impl DocumentField<'_> {
         cfgs(&self.forwarded)
     }
 
-    /// A patch key has the same visibility as its patch struct. The source
-    /// field's visibility controls writes to the configuration, not reads of
-    /// what a document said.
     fn declaration(&self, visibility: &Visibility, patch: &Ident) -> TokenStream2 {
         let Self {
             ident,
@@ -155,9 +130,6 @@ impl DocumentField<'_> {
         matches!(self.merge, Merge::Nested { fallible: true })
     }
 
-    /// This key's merge, written onto `target`. When nothing can refuse it,
-    /// `target` is the caller's value. When validation runs first, `target` is
-    /// a staged copy.
     fn merge_statement(&self, target: &TokenStream2, error: &Ident) -> TokenStream2 {
         let ident = self.ident;
         let cfgs = self.cfgs();
@@ -455,19 +427,10 @@ fn named_fields(input: &DeriveInput) -> Result<&Punctuated<Field, Token![,]>> {
     Ok(&named.named)
 }
 
-/// What `#[patch(...)]` on the struct itself said.
-///
-/// The declaration belongs to the struct, not to the remaining fields.
-/// `cfg` resolves before this derive runs, so gated fallible fields are absent
-/// here. Inferring the signature from remaining fields would change it across
-/// builds.
 fn refusal(input: &DeriveInput) -> Result<Option<Refusal>> {
     refusal_from_attributes(&input.attrs, input.ident.span())
 }
 
-/// The check document merges and builders that opt into `validate_builder`
-/// pass: the field checks of `check(error = ...)`, or the whole-struct check
-/// `patch(validate = ..., error = ...)` declares.
 #[cfg(feature = "config")]
 pub(crate) fn validation(
     attributes: &[Attribute],
@@ -476,9 +439,6 @@ pub(crate) fn validation(
     Ok(refusal_from_attributes(attributes, span)?.and_then(|refusal| refusal.validate))
 }
 
-/// The patch options a struct or field declares, as `#[patch(...)]` or the
-/// `patch(...)` group of `#[config(...)]`. Use only one spelling per item so
-/// two lists cannot disagree.
 fn patch_attributes(attributes: &[Attribute], defaults: bool) -> Result<Vec<Attribute>> {
     let mut native: Vec<Attribute> = attributes
         .iter()
@@ -538,7 +498,6 @@ fn patch_attributes(attributes: &[Attribute], defaults: bool) -> Result<Vec<Attr
     Ok(native)
 }
 
-/// The error type `#[config(check(error = ...))]` declares for field checks.
 pub(crate) fn declared_check(attributes: &[Attribute]) -> Result<Option<Type>> {
     let mut declared = None;
     for attribute in attributes
@@ -743,9 +702,6 @@ fn classify<'a>(field: &'a Field, defaults: &[Attribute]) -> Result<Classified<'
     })))
 }
 
-/// What a field said about travelling as a type of its own. Both halves are
-/// required. The wire type alone lacks a conversion, and the conversion alone
-/// lacks a type to parse.
 fn wire_of(field: &Field, wire: Option<Type>, from: Option<Path>) -> Result<Option<(Type, Path)>> {
     match (wire, from) {
         (Some(wire), Some(from)) => Ok(Some((wire, from))),
@@ -762,7 +718,6 @@ fn wire_of(field: &Field, wire: Option<Type>, from: Option<Path>) -> Result<Opti
     }
 }
 
-/// `kithara_beat::Tempo` becomes `kithara_beat::TempoPatchError`.
 fn patch_error_type(ty: &Type) -> Result<Type> {
     renamed(
         ty,
@@ -771,7 +726,6 @@ fn patch_error_type(ty: &Type) -> Result<Type> {
     )
 }
 
-/// `kithara_beat::BeatConfig` becomes `kithara_beat::BeatConfig{suffix}`.
 pub(in crate::config) fn renamed(ty: &Type, suffix: &str, refusal: &str) -> Result<Type> {
     let Type::Path(mut path) = ty.clone() else {
         return Err(Error::new(ty.span(), refusal));

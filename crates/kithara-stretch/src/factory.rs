@@ -25,7 +25,6 @@ macro_rules! dispatch_backend {
 
 /// Reports capabilities using the selector's compiled backend set.
 /// The caller supplies capabilities for the rate-only resampling adapter.
-///
 /// # Errors
 /// Returns a native preparation error or the supplied adapter's error.
 pub fn backend_capabilities_with<S, F>(
@@ -47,7 +46,6 @@ where
 
 /// Prepares a selected engine using the selector's compiled backend set.
 /// The caller owns construction of the rate-only resampling adapter.
-///
 /// # Errors
 /// Returns a native preparation error or the supplied adapter's error.
 pub fn build_engine_with<S, F>(

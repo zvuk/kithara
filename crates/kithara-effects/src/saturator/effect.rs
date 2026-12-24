@@ -49,13 +49,11 @@ pub struct Saturator {
     max_rate: NonZeroU32,
     sample_rate: NonZeroU32,
     drive: SmoothedParam64,
-    /// Linear position of the fade from the input (0) to the shaped output (1).
     fade: f64,
     fade_step: f64,
     interpolation: Biquad,
     decimation: Biquad,
     matching: OnePoleLowPass<2>,
-    /// Whether both power averages have settled back on the floor.
     settled: bool,
     parameters: [FxParamDescriptor; 1],
 }
@@ -185,8 +183,6 @@ impl Saturator {
         Ok(())
     }
 
-    /// Shapes frames before Drive settles at zero. Once both filters rest,
-    /// silent input only feeds the power floor until averages settle.
     fn process_active(
         &mut self,
         input: [&[f32]; 2],
@@ -226,8 +222,6 @@ impl Saturator {
         Ok(())
     }
 
-    /// Advances Drive and fade frame by frame until bypass settles.
-    /// Computes curve controls for all frames before that point.
     fn span_controls(&mut self, count: usize) -> SpanControls {
         let (mut drives, mut pre_gains, mut blends) = (
             [0.0_f64; consts::SATURATOR_CHUNK_FRAMES],
@@ -267,8 +261,6 @@ impl Saturator {
         controls
     }
 
-    /// Runs `dry` through the oversampled curve into `wet`, recording input and
-    /// shaped stereo power per frame.
     fn shape(
         &mut self,
         dry: &[[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
@@ -313,7 +305,6 @@ impl Saturator {
         Ok(())
     }
 
-    /// Feeds one span of input and shaped stereo power into the slow averages.
     fn average_powers(
         &mut self,
         powers: &mut [[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
@@ -324,11 +315,6 @@ impl Saturator {
             .process(&mut [&mut input[..], &mut shaped[..]], 0..count)
     }
 
-    /// Advances the Drive glide and the fade by one frame.
-    ///
-    /// The fade opens whenever Drive is not landing at zero. When a zero glide
-    /// settles, the fade closes and Drive glides until both reach input on
-    /// the same frame.
     fn next_controls(&mut self) -> (f64, f64) {
         if !self.drive.has_settled() {
             self.drive.next_smoothed();
@@ -345,15 +331,12 @@ impl Saturator {
         (self.drive.current_value(), blend_of(self.fade))
     }
 
-    /// Whether Drive targets zero and lies within its settling step of it.
     fn landing_at_zero(&self) -> bool {
         let mut probe = self.drive;
         probe.settle();
         probe.current_value() == 0.0
     }
 
-    /// Whether Drive has settled at zero, which it does only together with
-    /// the fade reaching the input.
     fn bypassed(&self) -> bool {
         self.drive.has_settled() && self.drive.current_value() == 0.0
     }
@@ -419,7 +402,6 @@ impl Saturator {
         self.at_rest() && self.settled
     }
 
-    /// Whether both filters hold no history since their residual retired.
     fn at_rest(&self) -> bool {
         self.interpolation.is_reset() && self.decimation.is_reset()
     }
@@ -430,7 +412,6 @@ impl DeckEffect for Saturator {
         Self::parameters(self)
     }
 
-    /// Silences `wet` when the planes disagree in length.
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         let [left, right] = wet;
         if Self::process(self, input, [&mut *left, &mut *right]).is_err() {
@@ -439,7 +420,6 @@ impl DeckEffect for Saturator {
         }
     }
 
-    /// Keeps the current value when `change` lies outside the declared domain.
     fn set(&mut self, change: FxParamChange) {
         let _ = Self::set(self, change);
     }
@@ -448,14 +428,11 @@ impl DeckEffect for Saturator {
         Self::tail_exhausted(self)
     }
 
-    /// Keeps the current timing when `sample_rate` exceeds the prepared maximum.
     fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
         let _ = self.retune(sample_rate);
     }
 }
 
-/// Per-frame controls of the frames of one span before bypass, narrowed for
-/// the sample loops.
 struct SpanControls {
     frames: usize,
     drives: [f32; consts::SATURATOR_CHUNK_FRAMES],
@@ -463,8 +440,6 @@ struct SpanControls {
     blends: [f32; consts::SATURATOR_CHUNK_FRAMES],
 }
 
-/// Copies both input planes with non-finite samples silenced and the level
-/// clamped to the input limit.
 fn clean_input(
     input: [&[f32]; 2],
 ) -> Result<[[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()], SaturatorError> {
@@ -483,8 +458,6 @@ fn clean_input(
     Ok(dry)
 }
 
-/// Raises each frame's samples by its pre-gain into `tanh` and blends the
-/// curve over the straight line by its Drive.
 fn saturate(
     plane: &mut [f32],
     drives: &[f32; consts::SATURATOR_CHUNK_FRAMES],
@@ -503,8 +476,6 @@ fn saturate(
     }
 }
 
-/// Gains of the first `count` frames matching shaped power to input power.
-/// Both averages include the power floor, so neither is zero after one frame.
 fn matching_gains(
     powers: &[[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
     count: usize,
@@ -522,7 +493,6 @@ fn matching_gains(
     gains
 }
 
-/// Fades each frame whose blend is below one toward the cleaned input.
 fn blend_with_input(
     wet: [&mut [f32]; 2],
     dry: &[[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
@@ -560,25 +530,20 @@ fn stereo_power(planes: &[&mut [f32]; 2], output: &mut [f32]) {
     }
 }
 
-/// Settled fade at `drive`: the shaped output above zero, the input at zero.
 fn fade_of(drive: f64) -> f64 {
     if drive > 0.0 { 1.0 } else { 0.0 }
 }
 
-/// Per-frame advance of the linear fade position at `rate`.
 fn fade_step(rate: NonZeroU32) -> f64 {
     (consts::SATURATOR_FADE_SECONDS * f64::from(rate.get()))
         .max(1.0)
         .recip()
 }
 
-/// Smoothstep of linear fade position. Exact 0 and 1 at ends with flat slopes,
-/// avoiding steps on entry or exit.
 fn blend_of(fade: f64) -> f64 {
     fade * fade * (-2.0_f64).mul_add(fade, 3.0)
 }
 
-/// Feedback of the slow power averages that match the output level.
 fn matching_decay(rate: NonZeroU32) -> Result<f32, FilterError> {
     (-(consts::SATURATOR_MATCH_SECONDS * f64::from(rate.get())).recip())
         .exp()
@@ -586,7 +551,6 @@ fn matching_decay(rate: NonZeroU32) -> Result<f32, FilterError> {
         .ok_or(FilterError::Parameters)
 }
 
-/// The oversampling low-pass for both channels, starting at rest.
 fn low_pass() -> Result<Biquad, FilterError> {
     let sections = NonZeroUsize::new(consts::SATURATOR_LOW_PASS.len()).ok_or(FilterError::Shape)?;
     let mut filter = Biquad::new(consts::STEREO, sections)?;

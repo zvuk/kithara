@@ -73,7 +73,6 @@ impl Playable {
 
     /// Resolves an already issued URL and its headers from this row snapshot.
     /// A named quality must exist; resolution failure never opens direct bytes.
-    ///
     /// # Errors
     /// Returns invalid input for an unknown quality or a non-HTTP media URL.
     pub fn resolve_stream(&self, quality: Option<&str>) -> Result<ResolvedStream, SourceFault> {
@@ -103,7 +102,6 @@ impl Playable {
     }
 
     /// Check the initial source and the catalogue's available choices.
-    ///
     /// # Errors
     /// Returns [`InvalidPlayable`] for malformed identities, URLs or choices.
     pub fn validate(&self) -> Result<(), InvalidPlayable> {
@@ -181,7 +179,6 @@ impl From<Playable> for BTreeMap<String, String> {
     }
 }
 
-/// An empty tag reads as unknown, and a cover that is not a URL as none.
 impl TryFrom<BTreeMap<String, String>> for Playable {
     type Error = InvalidPlayable;
 

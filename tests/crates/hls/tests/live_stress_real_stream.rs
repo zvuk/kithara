@@ -207,14 +207,12 @@ mod native {
         }
     }
 
-    /// The variant and segment a chunk was decoded from.
     pub(super) fn chunk_key(chunk: &AudioChunk) -> (usize, usize) {
         let variant = chunk.meta.variant_index.expect("HLS chunk has a variant");
         let segment = chunk.meta.segment_index.expect("HLS chunk has a segment");
         (variant, segment as usize)
     }
 
-    /// Phase 1: read until ABR plays `variant`.
     pub(super) fn warmup_to_variant(audio: &mut LiveAudio, variant: usize, label: &str) {
         let mut playing = None;
         for _ in 0..consts::WARMUP_CHUNK_BUDGET {

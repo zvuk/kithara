@@ -18,9 +18,6 @@ use kithara_test_utils::kithara;
 /// non-audio consumers.
 pub(crate) type WorkerWakeCell = Arc<OnceLock<Arc<dyn WorkerWake>>>;
 
-/// Fire the worker wake if one is installed. Lock-free and wait-free; never
-/// reached from the RT produce core. Private to this module - the only callers
-/// are the [`SizeSignal`] fire methods.
 fn wake_worker(cell: &WorkerWakeCell) {
     if let Some(wake) = cell.get() {
         wake.wake();
@@ -29,12 +26,7 @@ fn wake_worker(cell: &WorkerWakeCell) {
 
 #[derive(Clone)]
 pub(crate) struct SizeSignal {
-    /// Direct off-RT peer-poll wake. Unlike `peer_wake`, this invokes the
-    /// downloader's registered task waker without waiting for a forwarding
-    /// micro-task to be scheduled.
     peer_poll_wake: Arc<OnceLock<Arc<dyn WorkerWake>>>,
-    /// Deferred peer wake used by RT callers, which arm it for the scheduler
-    /// shell to flush without invoking a task waker on the produce core.
     peer_wake: Arc<OnceLock<Arc<DeferredWake>>>,
     ready: Arc<CondvarGate<u64>>,
     worker_wake: WorkerWakeCell,
@@ -48,8 +40,6 @@ impl SizeSignal {
     /// The same parser operation stays parked until its range resolves.
     const READER_REAIM_INTERVAL: Duration = Duration::from_millis(25);
 
-    /// Construct from a fresh readiness gate and an empty worker-wake cell. Built
-    /// once in `Hls::create` and cloned down into every consumer.
     pub(crate) fn new(ready: Arc<CondvarGate<u64>>, worker_wake: WorkerWakeCell) -> Self {
         Self {
             ready,
@@ -59,8 +49,6 @@ impl SizeSignal {
         }
     }
 
-    /// Arm the peer wake from a non-blocking decoder reader. The scheduler
-    /// shell flushes the stored wake off the real-time path.
     pub(crate) fn arm_peer(&self) {
         if let Some(wake) = self.peer_wake.get() {
             wake.arm();
@@ -78,22 +66,15 @@ impl SizeSignal {
         wake_worker(&self.worker_wake);
     }
 
-    /// Re-vend the underlying readiness gate. Used by the cancel waker, which
-    /// must capture a hard-`Send + Sync` handle in its `on_cancel` closure.
     pub(crate) fn ready_gate(&self) -> Arc<CondvarGate<u64>> {
         Arc::clone(&self.ready)
     }
 
-    /// Install the context-specific peer wakes (idempotent - only the first set
-    /// sticks). Called by `HlsPeer::activate`.
     pub(crate) fn set_peer_wake(&self, deferred: Arc<DeferredWake>, direct: Arc<dyn WorkerWake>) {
         let _ = self.peer_wake.set(deferred);
         let _ = self.peer_poll_wake.set(direct);
     }
 
-    /// Install the audio worker's data-arrival wake (idempotent - only the first
-    /// set sticks). Called by the coord once the worker exists; the fire methods
-    /// read it lock-free thereafter.
     pub(crate) fn set_worker_wake(&self, wake: Arc<dyn WorkerWake>) {
         let _ = self.worker_wake.set(wake);
     }
@@ -150,29 +131,19 @@ impl SizeSignal {
         }
     }
 
-    /// Wake the HLS peer's `poll_next` directly from an off-RT caller. This
-    /// covers both slow-fetch escape and incoming-session readiness work. A
-    /// no-op until the peer activates.
     pub(crate) fn wake_peer(&self) {
         if let Some(wake) = self.peer_poll_wake.get() {
             wake.wake();
         }
     }
 
-    /// Re-tick the audio worker after publishing work that it owns, without
-    /// claiming that reader bytes or readiness changed.
     pub(crate) fn wake_worker(&self) {
         wake_worker(&self.worker_wake);
     }
 
     delegate::delegate! {
         to self.ready {
-            /// Pre-park snapshot of the gate generation (seqlock guard for the off-RT
-            /// `wait_range` loop). Pass-through to [`WaitGate::current`].
             pub(crate) fn current(&self) -> u64;
-            /// Park on the gate until its generation advances past `since` or `timeout`
-            /// elapses. Returns `true` on a signal, `false` on timeout. Pass-through to
-            /// [`WaitGate::wait_timeout`].
             pub(crate) fn wait_timeout(&self, since: u64, timeout: Duration) -> bool;
         }
     }

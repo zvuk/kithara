@@ -36,20 +36,14 @@ use crate::{
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Kithara {
-    /// The compiled UI and its host-owned view state.
     pub(crate) ui: AppUi,
     pub(crate) snapshot: Arc<EngineSnapshot>,
-    /// The library shell and the sources it mounts.
     pub(in crate::gui) library: Library,
-    /// Asks the user for a folder to add to the library's Music Folders.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::gui) picker: FolderPicker,
     pub(crate) palette: gui::GuiPalette,
-    /// What the settings window lists, reads and writes.
     pub(in crate::gui) settings: Settings,
-    /// Where the configuration overlay was read from or is looked for.
     pub(in crate::gui) config_path: String,
-    /// The app window; window-chrome commands execute against it.
     pub(crate) window_id: window::Id,
     published: Arc<EngineSnapshot>,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
@@ -62,18 +56,14 @@ pub(crate) struct Kithara {
 }
 
 impl Kithara {
-    /// Whether the app holds a folder picker to answer Add folder.
     pub(in crate::gui) const PICKS_FOLDERS: bool = cfg!(not(target_arch = "wasm32"));
 
-    /// Boot function for `iced::daemon()`. Opens the app window.
     pub(crate) fn new(boot: Boot) -> (Self, Task<Message>) {
         let (window_id, open) = window::open(window_settings(boot.ui.window_min()));
         let open = open.discard().chain(window::gain_focus(window_id));
         (Self::mounted(boot, window_id), open)
     }
 
-    /// The same state without a window of iced's: a host that owns its own
-    /// window mounts the application through here.
     pub(crate) fn mounted(boot: Boot, window_id: window::Id) -> Self {
         let published = boot.snapshots.load_full();
         let mut state = Self {
@@ -128,9 +118,6 @@ impl Kithara {
         }
     }
 
-    /// The window paints no ground of its own: the document lays down the page
-    /// in the shape the skin gives the window, and whatever the shape leaves
-    /// out is the desktop behind it.
     pub(crate) fn style(_state: &Self, theme: &Theme) -> Style {
         Style {
             background_color: Color::TRANSPARENT,
@@ -138,9 +125,6 @@ impl Kithara {
         }
     }
 
-    /// Time-tick subscription for player state sync, pointer motion, OS file
-    /// drag, and keyboard. Tick interval scales with playback state to save
-    /// CPU while idle.
     pub(crate) fn subscription(&self) -> Subscription<Message> {
         const SUBSCRIPTION_CAPACITY: usize = 6;
         let playing = self.snapshot.decks.iter().any(|deck| deck.playing);
@@ -182,12 +166,10 @@ impl Kithara {
         Subscription::batch(subs)
     }
 
-    /// The dark + gold theme.
     pub(crate) fn theme(&self, _window: window::Id) -> Theme {
         theme::kithara_theme(&self.palette)
     }
 
-    /// Window title.
     pub(crate) fn title(_state: &Self, _window: window::Id) -> String {
         "Kithara".to_string()
     }

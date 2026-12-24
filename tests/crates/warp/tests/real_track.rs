@@ -1,6 +1,3 @@
-//! Warp on downloaded library tracks. Every analysed beat lands on its
-//! projected Host beat at steady, ramped, and retargeted Host tempos.
-
 use std::num::{NonZero, NonZeroU32};
 
 use kithara::{
@@ -26,14 +23,10 @@ mod consts {
     /// A presented chunk can publish a source frame this many output frames off
     /// its projected Host frame. The renderer rounds each endpoint whole.
     pub(super) const TOLERANCE_FRAMES: f64 = 2.0;
-    /// Source beats fed past the last Host beat: a retarget's transition
-    /// consumes source the steady plan would not.
     pub(super) const SOURCE_MARGIN_BEATS: usize = 8;
     pub(super) const SECONDS_PER_MINUTE: f64 = 60.0;
 }
 
-/// One Host tempo trajectory: its initial tempo, then `(seconds, bpm)`
-/// retargets approached over `smooth_seconds`, rendered for `seconds`.
 struct Trajectory {
     name: &'static str,
     start_bpm: f64,
@@ -47,14 +40,11 @@ const RISE: std::ops::Range<usize> = 2..3;
 const STEADY_AND_RISE: std::ops::Range<usize> = 0..3;
 const RIDE: std::ops::Range<usize> = 3..4;
 
-/// A downloaded library track by its fixture name.
 #[derive(Clone, Copy, Debug)]
 struct Library {
     name: &'static str,
 }
 
-/// A library track decoded natively from its start beat through the source
-/// read by trajectories. Includes analysed beats as `(ordinal, source frame)`.
 struct Track {
     name: &'static str,
     start: Start,
@@ -148,8 +138,6 @@ impl Track {
         }
     }
 
-    /// The analysed beat ordinal at `frame` of the slice, between the two
-    /// analysed beats around it.
     fn source_beat(&self, frame: f64) -> f64 {
         let after = self.beats.partition_point(|&(_, at)| at < frame);
         let (Some(&(start, from)), Some(&(end, to))) = (
@@ -179,8 +167,6 @@ impl Track {
     }
 }
 
-/// The source frame of beat `ordinal` of `name`'s analysed `beats`, linear
-/// between the beats around it as the grid's segments are.
 fn source_frame(name: &str, beats: &[(f64, f64)], ordinal: f64) -> f64 {
     let after = beats.partition_point(|&(beat, _)| beat < ordinal);
     let (Some(&(start, from)), Some(&(end, to))) =
@@ -194,8 +180,6 @@ fn source_frame(name: &str, beats: &[(f64, f64)], ordinal: f64) -> f64 {
     from + (to - from) * (ordinal - start) / (end - start)
 }
 
-/// The source frames a render reaching Host beat `last_beat` reads: a
-/// retarget's transition consumes more source than the steady plan would.
 fn source_end(name: &str, beats: &[(f64, f64)], last_beat: f64) -> usize {
     let margin = consts::SOURCE_MARGIN_BEATS
         .to_f64()
@@ -212,7 +196,6 @@ fn source_end(name: &str, beats: &[(f64, f64)], last_beat: f64) -> usize {
         + 1
 }
 
-/// The Host beat `trajectory` reaches at its end.
 fn last_host_beat(anchors: &[SessionAnchor], trajectory: &Trajectory, spec: AudioSpec) -> f64 {
     let frames = trajectory.seconds * usize::try_from(spec.sample_rate.get()).expect("rate");
     f64::from(
@@ -224,7 +207,6 @@ fn last_host_beat(anchors: &[SessionAnchor], trajectory: &Trajectory, spec: Audi
     )
 }
 
-/// The Host anchors of `trajectory`, one per committed retarget.
 fn anchors(trajectory: &Trajectory, spec: AudioSpec) -> Vec<SessionAnchor> {
     let rate = usize::try_from(spec.sample_rate.get()).expect("rate fits usize");
     let base = SessionAnchor::new(
@@ -253,7 +235,6 @@ fn anchors(trajectory: &Trajectory, spec: AudioSpec) -> Vec<SessionAnchor> {
     anchors
 }
 
-/// The session frame the Host plays `beat` at under `anchors`.
 fn host_frame(anchors: &[SessionAnchor], beat: f64) -> f64 {
     let beat = SessionBeat::new(beat).expect("Host beat");
     let anchor = anchors
@@ -349,9 +330,6 @@ fn render(
     rendered
 }
 
-/// Every presented chunk whose audible source frame does not match the
-/// Host. The build grid names the beat at that frame, Host anchors name its
-/// output frame, and presentation must land there.
 fn misplaced_positions(
     track: &Track,
     anchors: &[SessionAnchor],
@@ -373,8 +351,6 @@ fn misplaced_positions(
         .collect()
 }
 
-/// The start as an artifact-label fragment: `bar0-beat1` for beat 1 of bar 0,
-/// `beat64` for analysed beat 64, `5250ms` for 5.25 s.
 fn start_label(start: Start) -> String {
     match start {
         Start::Bar { bar, beat } => format!("bar{bar}-beat{beat}"),
@@ -410,7 +386,6 @@ fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: 
     );
 }
 
-/// Tunnel opens on its kick; its grid states bars.
 const TUNNEL: Library = Library {
     name: "library_mp3_zvuk_27390231",
 };
@@ -419,9 +394,7 @@ const TUNNEL: Library = Library {
 const ZVUK_176114086: Library = Library {
     name: "library_flac_48k_zvuk_176114086",
 };
-/// Zvuk 176114086's second phrase, where the full groove enters.
 const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
-/// An entry on the second beat of Tunnel's first bar.
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
 #[kithara::test(

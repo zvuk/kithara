@@ -60,7 +60,6 @@ impl Balance {
     }
 }
 
-/// Paired heap counters isolating the process bootstrap thread from workers.
 pub(super) struct Counters {
     pub(super) process: Balance,
     pub(super) workers: Balance,
@@ -100,8 +99,6 @@ impl Counters {
 
 static COUNTERS: Counters = Counters::new();
 
-/// Live heap bytes this scope holds, and zero while the balance stands below
-/// where it started.
 #[must_use]
 pub fn live_bytes() -> usize {
     COUNTERS
@@ -109,7 +106,6 @@ pub fn live_bytes() -> usize {
         .live_bytes()
 }
 
-/// Highest live heap since the last [`reset_peak`].
 #[must_use]
 pub fn peak_bytes() -> usize {
     COUNTERS
@@ -117,13 +113,10 @@ pub fn peak_bytes() -> usize {
         .peak_bytes()
 }
 
-/// A balance as a count of bytes: what it holds, or nothing once it has fallen
-/// past where the counter started.
 fn above_zero(balance: isize) -> usize {
     balance.max(0).unsigned_abs()
 }
 
-/// Drop the recorded peak to what is live now.
 pub fn reset_peak() {
     COUNTERS
         .active(excluded::is_bootstrap_thread())
@@ -145,20 +138,16 @@ pub fn measure<T, Build: FnOnce() -> T>(build: Build) -> (T, Heap) {
     (built, heap)
 }
 
-/// What one measured construction cost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Heap {
-    /// Bytes still held when the construction returned.
     pub held: usize,
-    /// Highest live heap reached while it ran.
     pub peak: usize,
 }
 
 impl Heap {
     const BYTES_PER_KIB: usize = 1024;
 
-    /// Render as whole kilobytes, for a one-line-per-subsystem report.
     #[must_use]
     pub fn kib(&self) -> (usize, usize) {
         (
@@ -168,7 +157,6 @@ impl Heap {
     }
 }
 
-/// The system allocator, counting live and peak bytes.
 pub struct Counting;
 
 // SAFETY: every method forwards to `System` with the layout it was given and
@@ -236,7 +224,6 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-/// Record a live allocation as excluded, bootstrap-only, or worker-visible.
 fn record_alloc(ptr: *mut u8, bytes: usize) {
     match excluded::current_origin() {
         Origin::Excluded => {

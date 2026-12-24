@@ -39,12 +39,8 @@ mod consts {
     /// Tightens the Downloader to a small concurrency so the
     /// stale-fetch starvation is observable. Production default is 5.
     pub(super) const MAX_CONCURRENT: usize = 3;
-    /// Loader settle deadline.
     pub(super) const LOAD_DEADLINE: Duration = Duration::from_secs(20);
-    /// Bounds event collection so the caller can report missing seek facts
-    /// before the harness timeout.
     pub(super) const POST_SEEK_OBSERVATION: Duration = Duration::from_secs(30);
-    /// Allow 1 segment of HLS readahead before the `ReaderSeek` landing.
     pub(super) const WARMUP_TOLERANCE: usize = 1;
 }
 
@@ -159,8 +155,6 @@ async fn hls_seek_near_end_skips_prefix(
 
     let mut pre_seek_enqueued = observe_initial_progress(&mut rx).await;
 
-    // Drain any events still buffered after steady playback so the pre-seek
-    // enqueued baseline is complete before the seek fires.
     loop {
         hang_tick!();
         match rx.try_recv().map(|env| env.event) {
@@ -331,7 +325,6 @@ async fn hls_seek_near_end_skips_prefix(
         consts::MAX_CONCURRENT,
     );
 
-    // A target starved behind stale fetches never starts a new-epoch request.
     assert!(
         observation.target_started_wait.is_some(),
         "[{backend:?}] no RequestStarted observed for any post-seek \
@@ -458,8 +451,6 @@ async fn observe_post_seek(
                 Err(RecvError::Closed) => break,
             }
 
-            // The caller also checks that a new-epoch fetch started before
-            // these seek facts arrived.
             if obs.reader_seek.is_some() && obs.first_segment_read_start.is_some() {
                 break;
             }

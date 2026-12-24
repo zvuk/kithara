@@ -84,19 +84,14 @@ where
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AssetPartSinkError {
-    /// Asset acquisition failed.
     #[error(transparent)]
     Assets(#[from] AssetsError),
-    /// The target already contains a committed resource.
     #[error("recording asset is already committed")]
     AlreadyCommitted,
-    /// The transaction has already committed or aborted.
     #[error("recording asset transaction is closed")]
     Closed,
-    /// A newer assets acquisition phase is not supported by this adapter.
     #[error("recording asset returned an unsupported acquisition phase")]
     UnexpectedAcquisition,
-    /// Backing write or commit failed.
     #[error("recording asset storage failed: {0}")]
     Storage(#[source] Box<dyn StdError + Send + Sync>),
 }

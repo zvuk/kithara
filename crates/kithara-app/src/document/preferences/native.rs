@@ -8,7 +8,6 @@ use super::{
     ApplyClass, admitted,
 };
 
-/// The user layer, validated against the same schema as the lower layers.
 #[derive(Clone, Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, vis = "pub(in crate::document)")]
 pub(crate) struct Preferences {
@@ -20,7 +19,6 @@ pub(crate) struct Preferences {
 }
 
 impl Preferences {
-    /// The two layers a settings row reads, cloned out of the owner.
     pub(in crate::document) fn layers(&self) -> (Value, Value) {
         (self.base.clone(), self.patch.clone())
     }
@@ -144,10 +142,6 @@ impl Preferences {
         self.edit(key, Some(value))
     }
 
-    /// Removes one preference so the lower configuration layer applies again.
-    ///
-    /// # Errors
-    /// Returns the schema or filesystem error that prevented persistence.
     pub(crate) fn clear(&mut self, key: &str) -> Result<ApplyClass, LoadError> {
         self.edit(key, None)
     }
@@ -290,7 +284,6 @@ mod writer {
         }
 
         /// Clears an admitted preference on the blocking runtime.
-        ///
         /// # Errors
         /// Returns an error if the writer has stopped accepting commands.
         pub fn clear(
@@ -311,7 +304,6 @@ mod writer {
         }
 
         /// Queues a validated write and reports its persistence result.
-        ///
         /// # Errors
         /// Returns an error if the writer has stopped accepting commands.
         pub fn set(
@@ -337,8 +329,6 @@ mod writer {
 
 pub use writer::PreferenceWriter;
 
-/// Whether the document admits `value` for `key` over the preferences the
-/// settings window has written, and why it does not.
 pub(crate) fn admits(base: &Value, patch: &Value, key: &str, value: &Value) -> Result<(), String> {
     let mut candidate = patch.clone();
     super::edit_path(&mut candidate, key, Some(value.clone()));

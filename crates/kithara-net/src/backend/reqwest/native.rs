@@ -17,8 +17,6 @@ mod client {
 
     pub(crate) type BackendError = ::reqwest::Error;
 
-    /// Start the `client-reqwest` builder: pure-Rust TLS (`tls-rustls` /
-    /// `tls-native`), no browser emulation.
     pub(crate) fn builder(options: &NetOptions) -> ClientBuilder {
         Client::builder().danger_accept_invalid_certs(options.is_insecure)
     }
@@ -27,8 +25,6 @@ mod client {
 #[cfg(wreq_backend)]
 use super::wreq as client;
 
-/// A native compression transform. Request code owns the exact header because
-/// browser emulation can add one independently of the enabled decoders.
 type ClientBuilderMod = fn(ClientBuilder) -> ClientBuilder;
 
 /// Build the HTTP `Client` from the selected client's builder plus the pool,
@@ -66,8 +62,6 @@ fn apply_compression(builder: ClientBuilder, c: Compression) -> ClientBuilder {
     .fold(builder, |b, (_, disable)| disable(b))
 }
 
-/// Native requests carry the configured `Accept-Encoding` unless the caller
-/// set one.
 pub(super) struct RequestPolicy {
     accept_encoding: HeaderValue,
 }

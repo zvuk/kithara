@@ -40,9 +40,7 @@ pub struct PlayerImpl {
     pub(super) play: Option<When<SessionFrame>>,
     pub(super) repeat: bool,
     pub(super) fading_out: bool,
-    /// The clock the track keeps through a dropout.
     pub(super) clock: TrackClock,
-    /// The clock its seated RT track was last sent.
     pub(super) seated_clock: TrackClock,
     pub(super) resume: Option<SlotMark>,
     pub(super) mark: Option<SlotMark>,
@@ -59,7 +57,6 @@ pub struct PlayerImpl {
 
 impl PlayerImpl {
     /// Builds an idle track for its assigned item and mixer slot.
-    ///
     /// # Errors
     /// Returns a refusal for invalid track settings.
     pub fn new(config: PlayerConfig) -> Result<Self, PlayError> {
@@ -146,13 +143,10 @@ impl PlayerImpl {
         }
     }
 
-    /// Content position of a raw source time. A raw time read from the
-    /// source keeps the observed source's frame grid across the subtraction.
     pub(super) fn content_position(&self, raw: Position) -> Option<Position> {
         Some(self.content_position_from(self.extent.media_origin?, raw))
     }
 
-    /// Content position of a raw source time measured from `origin`.
     pub(super) fn content_position_from(&self, origin: Position, raw: Position) -> Position {
         self.observed_source.map_or_else(
             || raw.saturating_sub(origin),
@@ -335,7 +329,6 @@ impl PlayerImpl {
                 ))
     }
 
-    /// Drops the start this track still owes, with its pending attachment's.
     pub(super) fn withdraw_play(&mut self) {
         self.play = None;
         if let Some(attaching) = self.seat.attaching_mut() {

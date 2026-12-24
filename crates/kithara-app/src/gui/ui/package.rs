@@ -17,10 +17,6 @@ use crate::gui::{library::SourceAdditions, settings::SECTIONS as CORE_SECTIONS};
 
 include!(concat!(env!("OUT_DIR"), "/ui_documents.rs"));
 
-/// What this application asks a package for, one role per deck arrangement.
-///
-/// The package decides which file stands behind each, so a package can rename
-/// its screens without this having to know.
 fn role(layout: DeckLayout) -> ScreenRole {
     ScreenRole(
         match layout {
@@ -43,18 +39,14 @@ pub(crate) struct Package {
     #[field(get, vis = "pub(in crate::gui)")]
     registry: Registry,
     screens: Screens,
-    /// The skin this package dresses its pages in, resolved once.
     #[field(get, vis = "pub(in crate::gui)")]
     skin: Skin,
-    /// The captions every `@key` in this package's documents resolves against.
     #[field(get, vis = "pub(in crate::gui)")]
     text: TextDoc,
 }
 
 impl Package {
-    /// The manifest naming everything this application asks a package for.
     const MANIFEST: &'static str = "package.kpackage.ron";
-    /// The writes every screen must declare.
     pub(crate) const REQUIRED: &'static [&'static str] = &[
         "deck.transport.toggle_play@deck=a",
         "deck.transport.seek_normalized@deck=a",
@@ -122,7 +114,6 @@ impl Package {
     }
 }
 
-/// The package laid out on disk, read through a resolver over its files.
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use std::{path::Path, rc::Rc};
@@ -152,7 +143,6 @@ mod platform {
     }
 }
 
-/// The browser has no folder to read a package from, so a named one is refused.
 #[cfg(target_arch = "wasm32")]
 mod platform {
     use std::{io::ErrorKind, path::Path, rc::Rc};
@@ -174,10 +164,6 @@ mod platform {
     }
 }
 
-/// The screen this application asks a package for, one per deck arrangement.
-///
-/// Both resolve once when the package loads. Hosts naming the drawn document
-/// can return a name the package already resolved.
 struct Screens {
     dual: String,
     single: String,
@@ -199,10 +185,6 @@ impl Screens {
     }
 }
 
-/// The caption catalog the documents resolve `@key` against: the built-in one
-/// with the entries the package names laid over it.
-///
-/// A package that names no catalog of its own draws with the built-in words.
 fn catalog(resolver: &dyn SourceResolver, manifest: &PackageDoc) -> Result<TextDoc, UiDocError> {
     let Some(rel) = manifest.text.as_deref() else {
         return Ok(builtin::text_doc().clone());
@@ -212,10 +194,6 @@ fn catalog(resolver: &dyn SourceResolver, manifest: &PackageDoc) -> Result<TextD
     builtin::text_doc().merge(&extra, &loaded.uri)
 }
 
-/// The skin the package names, resolved against that same package: a package
-/// carrying its own skin document dresses every page it ships.
-///
-/// A package that names no skin of its own wears the built-in one.
 fn dress(
     resolver: &dyn SourceResolver,
     manifest: &PackageDoc,
@@ -228,8 +206,6 @@ fn dress(
     Skin::resolve(document, text, &SourceUri(rel.to_owned()), resolver)
 }
 
-/// Where this application's own documents are read from when nothing is laid
-/// out on disk: the built-in library with this build's own documents over it.
 pub(crate) fn embedded() -> MemResolver {
     let mut resolver = builtin::resolver();
     for (path, text) in DOCS {
@@ -263,8 +239,6 @@ mod tests {
         ];
     }
 
-    /// Copying a document under a toolkit name silently overrides it and can
-    /// drift unnoticed. Only the documents listed above can do so.
     #[kithara::test]
     fn this_build_replaces_only_the_toolkit_documents_it_means_to() {
         let toolkit = builtin::resolver();

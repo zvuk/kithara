@@ -38,7 +38,6 @@ pub(super) fn stream_reply() -> Bytes {
     Bytes::from_static(include_bytes!("../fixtures/streams.json"))
 }
 
-/// A liked page of the search fixture's tracks, each marked liked.
 pub(super) fn liked_reply() -> Bytes {
     let mut tracks = search_tracks();
     for track in tracks
@@ -56,7 +55,6 @@ pub(super) fn liked_reply() -> Bytes {
     )
 }
 
-/// The first page of playlist 1023, the search fixture's tracks of 215.
 pub(super) fn playlist_reply() -> Bytes {
     Bytes::from(
         json!({"data": {"playlists": [{"id": "1023", "trackCount": 215, "tracks": search_tracks()}]}})
@@ -75,7 +73,6 @@ pub(super) const AUTH_HEADER: &str = "X-Auth-Token";
 pub(super) const PAGE: &str = "https://id.example.com/?user=SYN123";
 pub(super) const LABEL: &str = "Synthetic Listener";
 
-/// The account's request paths.
 pub(super) mod paths {
     pub(crate) const SESSION: &str = "/api/tiny/login/qr/session";
     pub(crate) const TOKEN: &str = "/api/tiny/login/qr/token";
@@ -83,7 +80,6 @@ pub(super) mod paths {
     pub(crate) const LOGOUT: &str = "/api/tiny/logout";
 }
 
-/// The failures the account row shows.
 pub(super) mod faults {
     pub(crate) const SESSION: &str = "Zvuk refused the sign-in request";
     pub(crate) const BROWSER: &str = "The browser did not open the sign-in page";
@@ -103,7 +99,6 @@ pub(super) fn session(expires_in: u64) -> Bytes {
     )
 }
 
-/// A poll reply: Zvuk confirmed the code with `token`, or still waits.
 pub(super) fn poll(token: Option<&str>) -> Bytes {
     let status = if token.is_some() {
         "success"
@@ -129,7 +124,6 @@ pub(super) fn memory() -> Secrets {
     Secrets::new(mock::Store::new())
 }
 
-/// A store that failed to open.
 pub(super) fn refusing() -> Secrets {
     Secrets::new(Err::<Arc<mock::Store>, _>(Error::NoStorageAccess(
         Box::new(io::Error::other("synthetic store refusal")),
@@ -166,7 +160,6 @@ fn built<N: Net + Clone + 'static>(
     (source, grant)
 }
 
-/// A source whose page follows the stored token [`TOKEN`].
 pub(super) async fn registered(net: DelayedNet, cancel: &CancelToken) -> Box<dyn LibrarySource> {
     let secrets = memory();
     secrets.set("zvuk", TOKEN).expect("the store writes");
@@ -179,7 +172,6 @@ pub(super) async fn source(net: DelayedNet) -> Box<dyn LibrarySource> {
     registered(net, &kithara_test_utils::cancel_token()).await
 }
 
-/// Ticks the source until its page reaches `status`.
 pub(super) async fn until(source: &mut dyn LibrarySource, status: PageStatus) {
     wait_until(
         Duration::from_secs(2),
@@ -193,7 +185,6 @@ pub(super) async fn until(source: &mut dyn LibrarySource, status: PageStatus) {
     .expect("the source must reach the awaited page status");
 }
 
-/// A source showing the `needle` search's fixture rows.
 pub(super) async fn loaded_search(net: DelayedNet) -> Box<dyn LibrarySource> {
     let mut source = source(net).await;
     source.write("query", &WriteValue::Text("needle".into()));
@@ -202,7 +193,6 @@ pub(super) async fn loaded_search(net: DelayedNet) -> Box<dyn LibrarySource> {
     source
 }
 
-/// Starts a search and leaves its catalogue completion queued for the next tick.
 pub(super) async fn queue_catalogue(
     source: &mut dyn LibrarySource,
     net: &DelayedNet,
@@ -215,7 +205,6 @@ pub(super) async fn queue_catalogue(
     net.reaches_events(events).await;
 }
 
-/// Drives the catalogue-to-stream handoff, leaving the last completion queued.
 pub(super) async fn queue_completed(
     source: &mut dyn LibrarySource,
     net: &DelayedNet,
@@ -235,8 +224,6 @@ pub(super) async fn queue_completed(
     .expect("the catalogue and stream must complete");
 }
 
-/// Waits until the source's tasks released their clones of `log`, so the
-/// log is final and the mock checks on the test thread.
 async fn released<T>(log: &Arc<T>) {
     wait_until(
         Duration::from_secs(2),
@@ -247,14 +234,11 @@ async fn released<T>(log: &Arc<T>) {
     .expect("the source tasks must end with their cancellation");
 }
 
-/// Drops the source and waits until its tasks release the transport, so the
-/// event log is final and the mock checks on the test thread.
 pub(super) async fn release(source: Box<dyn LibrarySource>, net: &DelayedNet) {
     drop(source);
     released(&net.events).await;
 }
 
-/// The reaction state of every row of track `id`.
 pub(super) fn reactions(source: &dyn LibrarySource, id: &str) -> Vec<bool> {
     source
         .rows(None)
@@ -285,8 +269,6 @@ pub(super) struct Request {
     pub(super) at: Instant,
 }
 
-/// Logs each catalogue POST's start and end and holds a `blocked` search or
-/// one started under [`DelayedNet::hold`]; account requests skip the mock.
 #[derive(Clone)]
 pub(super) struct DelayedNet {
     net: Unimock,
@@ -341,7 +323,6 @@ impl DelayedNet {
         self.holding.store(on, Ordering::SeqCst);
     }
 
-    /// Leaves every logout unanswered.
     pub(super) fn hold_logout(&self) {
         self.logout_held.store(true, Ordering::SeqCst);
     }
@@ -354,8 +335,6 @@ impl DelayedNet {
         self.hold_streams.store(on, Ordering::SeqCst);
     }
 
-    /// While on, every catalogue request but a playlist listing waits,
-    /// unlogged.
     pub(super) fn park(&self, on: bool) {
         self.parked.store(on, Ordering::SeqCst);
     }
@@ -367,7 +346,6 @@ impl DelayedNet {
             .collect()
     }
 
-    /// Replies to the next polls; then the code stays pending.
     pub(super) fn polls(&self, replies: impl IntoIterator<Item = Bytes>) {
         self.polls
             .lock()
@@ -423,7 +401,6 @@ impl DelayedNet {
             .clone()
     }
 
-    /// Replies to the next sign-in requests; then a 300 s session.
     pub(super) fn sessions(&self, replies: impl IntoIterator<Item = Result<Bytes, u16>>) {
         self.sessions
             .lock()
@@ -585,7 +562,6 @@ pub(super) struct Row {
     pub(super) fault: Option<String>,
 }
 
-/// The Zvuk source with its key grant, store and browser log.
 pub(super) struct Linked {
     pub(super) source: Box<dyn LibrarySource>,
     pub(super) net: DelayedNet,
@@ -641,7 +617,6 @@ impl Linked {
         self.source.write(endpoint, &WriteValue::Trigger);
     }
 
-    /// Cancels the plugin and returns its transport once its tasks end.
     pub(super) async fn release(self) -> DelayedNet {
         let Self {
             source,
@@ -690,7 +665,6 @@ impl Linked {
         .expect("the row reaches the awaited state in time");
     }
 
-    /// Connects and has Zvuk confirm `token` at the first poll.
     pub(super) async fn sign_in(&mut self, token: &str) {
         self.net.polls([poll(Some(token))]);
         self.press("account_connect");
@@ -711,7 +685,6 @@ impl Linked {
     }
 }
 
-/// The source over a store holding `stored`, once the account took it.
 pub(super) async fn linked(net: DelayedNet, stored: Option<&str>) -> Linked {
     let secrets = memory();
     if let Some(token) = stored {
@@ -722,22 +695,18 @@ pub(super) async fn linked(net: DelayedNet, stored: Option<&str>) -> Linked {
     linked
 }
 
-/// A store whose every access waits until the test lets it go, then reaches
-/// the store behind it.
 struct Blocking {
     entered: Mutex<mpsc::Sender<()>>,
     gate: Mutex<mpsc::Receiver<()>>,
     inner: Arc<mock::Store>,
 }
 
-/// `entered` signals a store access; dropping `release` fails it.
 pub(super) struct Gate {
     entered: mpsc::Receiver<()>,
     pub(super) release: mpsc::Sender<()>,
 }
 
 impl Gate {
-    /// Waits until the next store access starts.
     pub(super) async fn reached(&self) {
         wait_until(Duration::from_secs(2), "a store access starts", || {
             self.entered.try_recv().is_ok()
@@ -747,7 +716,6 @@ impl Gate {
     }
 }
 
-/// A blocking store holding `token`, if any.
 pub(super) fn blocking(token: Option<&str>) -> (Secrets, Gate) {
     let inner = mock::Store::new().expect("the mock store opens");
     if let Some(token) = token {

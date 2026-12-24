@@ -158,8 +158,6 @@ fn close(state: &mut Kithara) -> Task<Message> {
     iced::exit()
 }
 
-/// The app draws its own window chrome, so the app executes what the bar
-/// asks against the window it opened.
 fn window_task(state: &mut Kithara, command: WindowCommand) -> Task<Message> {
     match command {
         WindowCommand::Drag => window::drag(state.window_id),
@@ -177,8 +175,6 @@ fn window_task(state: &mut Kithara, command: WindowCommand) -> Task<Message> {
     }
 }
 
-/// Only the window manager knows the mode the window is in, so the toggle
-/// reads it back before asking for the other one.
 fn toggle_full_screen(id: window::Id) -> Task<Message> {
     window::mode(id).then(move |mode| {
         let next = if mode == Mode::Fullscreen {
@@ -204,7 +200,6 @@ const fn direction(edge: WindowEdge) -> Option<Direction> {
     })
 }
 
-/// A deck the app no longer lays out keeps its queue but stops playing.
 fn pause_hidden_decks(state: &mut Kithara) {
     let shown = state.ui.cache.layout().letters();
 

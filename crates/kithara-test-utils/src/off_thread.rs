@@ -24,9 +24,7 @@ pub struct OffThread<T> {
 
 impl<T: 'static> OffThread<T> {
     /// Runs `job` against `T` on the owner thread and awaits its result.
-    ///
     /// # Panics
-    ///
     /// Panics when the owner thread has stopped accepting calls, or dies
     /// before the job returns.
     pub async fn call<R, F>(&self, job: F) -> R
@@ -57,9 +55,7 @@ impl<T: 'static> OffThread<T> {
     }
 
     /// Drops the job sender and waits for the owner to drop `T`.
-    ///
     /// # Panics
-    ///
     /// Panics when the owner thread dies before teardown completes.
     pub async fn close(self) {
         let name = self.name;
@@ -244,9 +240,6 @@ mod tests {
         owner.close().await;
     }
 
-    /// A panicking job must fail its caller with the panic it raised. The
-    /// owner's death reaches the caller only as a closed channel, so without
-    /// the payload the failure names the thread and never the assertion.
     #[kithara::test(tokio)]
     #[should_panic(expected = "the job's own panic")]
     async fn call_reports_the_panic_its_job_raised() {
@@ -262,8 +255,6 @@ mod tests {
             .await;
     }
 
-    /// A panicking tick has no caller and kills the owner between calls.
-    /// Teardown is the only place its panic can be named.
     #[kithara::test(tokio)]
     #[should_panic(expected = "the tick's own panic")]
     async fn close_reports_the_panic_a_tick_raised() {
@@ -329,9 +320,6 @@ mod tests {
         assert!(dropped.load(Ordering::Acquire));
     }
 
-    /// A paced owner stands in for an audio device whose clock does not wait.
-    /// A tick spending half its interval working must leave the owner ticking
-    /// once per interval.
     #[kithara::test(tokio)]
     async fn paced_ticks_keep_pace_with_the_clock_however_long_a_tick_takes() {
         const INTERVAL: Duration = Duration::from_millis(10);
@@ -362,8 +350,6 @@ mod tests {
             .expect("the owner must reach the tick count");
         owner.close().await;
 
-        // Ticking only after an idle interval would take 1.5x; a quarter of
-        // slack still separates that from keeping pace under a loaded host.
         assert!(
             elapsed < INTERVAL * TICKS * 5 / 4,
             "{TICKS} ticks of {INTERVAL:?} took {elapsed:?}: the owner fell behind the clock"

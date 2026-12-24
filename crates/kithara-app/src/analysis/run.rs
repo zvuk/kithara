@@ -36,14 +36,10 @@ pub(super) struct Run {
     pub(super) entry: usize,
 }
 
-/// What woke the owner's one loop.
 enum Woke {
     Unheld(usize),
-    /// The pass in flight published a revision.
     Progress,
-    /// The pass in flight is over.
     Finished,
-    /// The final checkpoint commit returned.
     Committed(Result<Result<(), AnalysisPersistenceError>, JoinError>),
 }
 
@@ -226,7 +222,6 @@ impl Owner {
         );
     }
 
-    /// Wait for a subscriber leaving or the active pass.
     async fn wake(&mut self) -> Woke {
         let Self {
             active, entries, ..
@@ -279,9 +274,6 @@ fn deliver(queue: &AppQueueControl, track_id: TrackId) -> impl FnOnce(AnalysisPr
     move |producer| queue.attach_observer(track_id, producer)
 }
 
-/// The artifacts a pass is opened for: everything this build analyses. A
-/// checkpoint does not narrow this: a resumed pass continues the very
-/// artifacts it was opened for.
 fn demand(fingerprint: &AnalysisFingerprint) -> AnalysisDemand {
     let mut demand = AnalysisDemand::empty();
     demand.set(AnalysisDemand::BEAT, fingerprint.beat().is_some());
@@ -290,9 +282,6 @@ fn demand(fingerprint: &AnalysisFingerprint) -> AnalysisDemand {
     demand
 }
 
-/// Whether a track needs nothing further: the pass ran its course and
-/// published every artifact this build analyses. An analysed key is published
-/// once the snapshot carries its tag, with or without a key.
 pub(super) fn settled(progress: &AnalysisProgress, fingerprint: &AnalysisFingerprint) -> bool {
     let analysis = progress.analysis();
     let beat = fingerprint.beat().is_none() || analysis.beat().is_some();

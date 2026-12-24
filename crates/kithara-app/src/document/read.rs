@@ -16,7 +16,6 @@ use super::{
 use crate::baked::{BAKED_DOCUMENT, secret};
 
 mod consts {
-    /// Path the baked document is reported under in parse errors.
     pub(super) const BAKED_PATH: &str = "<baked app.yaml>";
 }
 
@@ -102,8 +101,6 @@ impl Config {
         Self::load_with_preferences(explicit, beside, Some(preferences), &secret)
     }
 
-    /// An explicit `null` blanks a named key. An empty root file waits to be
-    /// filled later instead of wiping the document.
     #[cfg(test)]
     pub(super) fn load_with(
         explicit: Option<&Path>,

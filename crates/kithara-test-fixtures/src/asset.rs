@@ -6,15 +6,10 @@ use thiserror::Error;
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct AssetEntry {
-    /// MIME type declared by the generator.
     pub content_type: &'static str,
-    /// Content address inside the cache revision namespace.
     pub id: &'static str,
-    /// Accessor name, `{func}_{case}`.
     pub name: &'static str,
-    /// Path relative to the store root, including the cache revision.
     pub path: &'static str,
-    /// Redacted build-time reason an optional asset is unavailable.
     pub unavailable: Option<&'static str>,
 }
 
@@ -22,31 +17,22 @@ pub struct AssetEntry {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AssetError {
-    /// Runtime store configuration is invalid.
     #[error("fixture store configuration: {0}")]
     Store(#[source] std::io::Error),
-    /// An optional producer did not materialize this asset.
     #[error("fixture `{name}` is unavailable: {reason}")]
     Unavailable {
-        /// Generated accessor name.
         name: &'static str,
-        /// Redacted build-time failure.
         reason: &'static str,
     },
-    /// A required entry is missing or unreadable in the runtime store.
     #[error("fixture `{name}` is missing from {}: {source}", path.display())]
     Read {
-        /// Generated accessor name.
         name: &'static str,
-        /// Expected store path.
         path: PathBuf,
-        /// Filesystem failure.
         #[source]
         source: std::io::Error,
     },
 }
 
-/// Handle to one generated asset.
 pub struct Asset {
     entry: &'static AssetEntry,
     source: Source,
@@ -88,7 +74,6 @@ impl Asset {
         Ok(())
     }
 
-    /// Manifest record this handle points at: name, id, path, content type.
     #[must_use]
     pub const fn entry(&self) -> &'static AssetEntry {
         self.entry

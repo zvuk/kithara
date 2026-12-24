@@ -64,29 +64,22 @@ pub struct HlsConfig<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Master playlist URL.
     #[config(skip = "transferred to the HLS stream", builder(start_fn), patch(skip))]
     pub(crate) url: Url,
-    /// Entry playlist bytes fetched during source protocol detection.
     #[config(skip = "transferred to the playlist cache", patch(skip))]
     pub(crate) initial_playlist: Option<Bytes>,
-    /// Initial ABR mode.
     #[config(value, builder(default), patch(skip))]
     pub(crate) initial_abr_mode: AbrMode,
-    /// Shared asset store.
     #[config(skip = "transferred to the asset scope", patch(skip))]
     pub(crate) store: AssetStore<S>,
-    /// Encryption key handling configuration.
     #[config(
         skip = "transferred to the key resolver",
         builder(default),
         patch(skip)
     )]
     pub(crate) keys: KeyOptions,
-    /// Base URL for resolving relative playlist/segment URLs.
     #[config(skip = "transferred to the playlist cache", patch(skip))]
     pub(crate) base_url: Option<Url>,
-    /// Event bus (optional - if not given, one is created internally).
     #[config(skip = "transferred to the stream event bus", builder(name = events), patch(skip))]
     pub(crate) bus: Option<EventBus>,
     /// Cancellation token for graceful shutdown.
@@ -94,14 +87,11 @@ where
     /// Async paths derive children from its inner [`CancelToken`](kithara_platform::CancelToken).
     #[config(skip = "composed into the HLS cancel scope", patch(skip))]
     pub(crate) cancel: Option<CancelToken>,
-    /// Optional cache discriminator.
     #[config(skip = "transferred to the asset scope", patch(skip))]
     pub(crate) discriminator: Option<String>,
-    /// Shared downloader used for every request of this stream.
     #[config(skip = "transferred to the HLS stream", patch(skip))]
     #[debug(skip)]
     pub(crate) downloader: Downloader,
-    /// Extra HTTP headers to include in all requests.
     #[config(skip = "transferred to network requests", patch(skip))]
     pub(crate) headers: Option<Headers>,
     /// Max bytes the downloader can be ahead of the reader before it pauses.
@@ -110,7 +100,6 @@ where
     /// backpressure cap. Pass `Some(0)` to disable the cap explicitly.
     #[config(value)]
     pub(crate) look_ahead_bytes: Option<u64>,
-    /// Buffer-pool facade shared across all components.
     #[config(skip = "transferred to HLS runtime owners", patch(skip))]
     pub(crate) pools: PoolRegion<S>,
     /// Method used by on-demand exact-size probes. Segment-aware fMP4 decode
@@ -123,9 +112,6 @@ where
     /// A tmp held by a live sibling writer is exempt because that holder always settles and releases.
     #[config(value, builder(default = crate::consts::DEFAULT_ACQUIRE_ATTEMPT_BUDGET))]
     pub(crate) acquire_attempt_budget: u8,
-    /// Max segments to download per step. Three keep the fetcher busy across
-    /// one round-trip without planning further ahead than a look-ahead cap
-    /// would allow anyway.
     #[config(value, builder(default = crate::consts::DEFAULT_DOWNLOAD_BATCH_SIZE))]
     pub(crate) download_batch_size: usize,
     /// Maximum media-segment prefetch window for ephemeral HLS stores.
@@ -136,17 +122,12 @@ where
     #[config(value, builder(default = crate::consts::DEFAULT_EPHEMERAL_CACHE_MAX_MEDIA_WINDOW))]
     #[debug(skip)]
     pub(crate) ephemeral_cache_max_media_window: usize,
-    /// Minimum media-segment prefetch window for ephemeral HLS stores after
-    /// applying [`Self::ephemeral_cache_non_media_reserve`].
     #[config(value, builder(default = crate::consts::DEFAULT_EPHEMERAL_CACHE_MIN_MEDIA_WINDOW))]
     #[debug(skip)]
     pub(crate) ephemeral_cache_min_media_window: usize,
-    /// Number of non-media HLS cache entries reserved when deriving the
-    /// ephemeral media prefetch window from the store cache capacity.
     #[config(value, builder(default = crate::consts::DEFAULT_EPHEMERAL_CACHE_NON_MEDIA_RESERVE))]
     #[debug(skip)]
     pub(crate) ephemeral_cache_non_media_reserve: usize,
-    /// Capacity of the event bus channel (used when `bus` is not given).
     #[config(value, builder(default = kithara_events::DEFAULT_EVENT_BUS_CAPACITY))]
     pub(crate) event_channel_capacity: usize,
 }
@@ -196,9 +177,6 @@ mod document_tests {
         .build()
     }
 
-    /// An absent knob resolves through `SizeProbeMethod::default()`.
-    /// A runtime overlay blanking the value with `~` yields `None`, matching an absent key.
-    /// The default is part of that contract rather than an implementation detail.
     #[kithara::test(tokio, native)]
     async fn a_silent_document_probes_with_head() {
         assert_eq!(config().size_probe_method, SizeProbeMethod::Head);
@@ -242,7 +220,6 @@ mod document_tests {
         );
     }
 
-    /// The per-call wiring is not reachable from a document either.
     #[kithara::test(native)]
     fn the_per_stream_input_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<HlsConfigPatch>("discriminator: deck-0\n")

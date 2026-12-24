@@ -27,20 +27,11 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     coord: Arc<HlsCoord<S>>,
-    /// Deferred HLS event sink shared with the reader hooks and fence-ack path.
-    /// [`HlsReaderEventSink`] in [`Source::take_reader_event_sink`] so
-    /// the decoder's per-seek / per-chunk signals reach test subscribers
-    /// as `HlsEvent::ReaderSeek` / `HlsEvent::ReadProgress`.
     emit: Arc<HlsEvents>,
     stream_scope: CancelScope,
     hls_peer: Option<Arc<HlsPeer<S>>>,
-    /// Eviction-subscription guard. Dropping it deregisters this stream's
-    /// eviction routing entry from the store (shared or private).
     invalidation_guard: Option<EvictionSubscription>,
     peer_handle: Option<PeerHandle>,
-    /// Reader->peer wake handle.
-    /// Cloned from the owning [`HlsPeer`] after [`Self::set_hls_peer`].
-    /// [`Source::peer_wake`] returns it so reader drivers and the audio FSM can wake the peer.
     peer_wake: Option<Arc<DeferredWake>>,
 }
 
@@ -69,8 +60,6 @@ where
         self.hls_peer = Some(peer);
     }
 
-    /// Pin the eviction-subscription deregistration guard to this
-    /// source's lifetime.
     pub(crate) fn set_invalidation_guard(&mut self, guard: EvictionSubscription) {
         self.invalidation_guard = Some(guard);
     }
@@ -210,7 +199,6 @@ mod tests {
     type TestHlsVariant = HlsVariant<crate::test_pools::TestPools>;
     type TestPlanCtx = PlanCtx<crate::test_pools::TestPools>;
 
-    /// The peer wake of a fixture, held open so a test can observe it.
     #[cfg(not(target_arch = "wasm32"))]
     mod native {
         use std::task::Wake;
@@ -242,8 +230,6 @@ mod tests {
         }
     }
 
-    /// One HLS track of equal-sized segments behind a real `HlsSource`, with the
-    /// peer wake the source arms exposed so a test can observe it.
     struct Fixture {
         variant: Arc<TestHlsVariant>,
         wake: Arc<DeferredWake>,
@@ -666,14 +652,8 @@ mod tests {
         drop(opening_commands);
     }
 
-    /// The look-ahead window anchors on the reader cursor, so consumption alone advances it.
-    /// A turned-away segment becomes dispatchable once the cursor passes the first one.
-    /// The cursor move itself wakes the peer without seeks, ABR ticks, stalls, or timers.
     #[kithara::test(tokio)]
     async fn reader_consumption_advances_the_prefetch_window() {
-        // One and a half segments: wide enough for segments 0 and 1 from the
-        // stream start, narrow enough that segment 2 stays outside the window
-        // until the reader drains the first one.
         let look_ahead = Fixture::SEGMENT_BYTES + Fixture::SEGMENT_BYTES / 2;
         let fixture = Fixture::with_look_ahead(look_ahead);
         let lookahead = Mutex::default();

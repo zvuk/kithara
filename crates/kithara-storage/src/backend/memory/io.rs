@@ -54,8 +54,6 @@ impl DriverIo for MemDriver {
         None
     }
 
-    /// Repopulates the working buffer from the committed snapshot for incremental re-download.
-    /// The snapshot stays published for lock-free reads until `commit` swaps it.
     fn reactivate(&self) -> StorageResult<()> {
         if let Some(snapshot) = self.committed.load_full() {
             let mut state = self.state.lock();
@@ -75,9 +73,6 @@ impl DriverIo for MemDriver {
         Ok(())
     }
 
-    /// Reads the working buffer first during an active write generation.
-    /// This lets writer read-back see fresh bytes instead of the stale snapshot.
-    /// Once `commit` frees the buffer, the snapshot becomes authoritative.
     fn read_at(&self, offset: u64, buf: &mut [u8], _effective_len: u64) -> StorageResult<usize> {
         let state = self.state.lock();
 
@@ -154,9 +149,6 @@ impl DriverIo for MemDriver {
 }
 
 impl MemDriver {
-    /// Copy `min(buf.len(), data.len() - offset)` bytes from `data` at `offset`
-    /// into `buf`, returning the count. Shared by the committed branch of
-    /// `read_at` and by `read_committed`.
     fn read_slice(data: &[u8], offset: u64, buf: &mut [u8]) -> StorageResult<usize> {
         let len = u64::try_from(data.len()).map_err(|err| {
             StorageError::Failed(format!(
@@ -235,10 +227,6 @@ mod tests {
         assert_eq!(&buf6, b"world");
     }
 
-    /// Regression: `commit` frees the working buffer, so a slow-path `read_at`
-    /// racing the commit/reactivate transition must never index a freed buffer.
-    /// Publish/free runs under the state lock, where `read_at` re-checks `committed`.
-    /// Regressing that order panics with index-out-of-range on a reader thread.
     #[kithara::test(timeout(Long))]
     fn concurrent_commit_reactivate_and_reads_never_panic() {
         let pools = pools();
@@ -272,7 +260,6 @@ mod tests {
             })
             .collect();
 
-        // Toggle commit/reactivate to keep reopening the transition window.
         for _ in 0..256 {
             driver.commit(Some(11)).expect("commit must succeed");
             driver.reactivate().expect("reactivate must succeed");
@@ -366,7 +353,6 @@ mod tests {
     #[kithara::test]
     fn zero_length_committed_publishes_no_snapshot() {
         let pools = pools();
-        // Empty initial data: committed but length 0 -> no snapshot (matches mmap `Empty`).
         let (driver, _state) = MemDriver::open(
             MemOptions::builder()
                 .buffer(byte_buffer(&pools))
@@ -376,7 +362,6 @@ mod tests {
         .expect("open with empty initial data must succeed");
         assert_eq!(driver.committed_len(), None);
 
-        // commit(Some(0)) on an empty buffer likewise publishes no snapshot.
         let (driver, _state) =
             MemDriver::open(MemOptions::builder().buffer(byte_buffer(&pools)).build())
                 .expect("open empty must succeed");

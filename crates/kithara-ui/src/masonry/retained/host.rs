@@ -104,13 +104,10 @@ impl MasonryState {
             .push(id);
     }
 
-    /// Records one split or module node whose placed box the layout preview
-    /// draws, in mount order.
     pub(crate) fn tag_placed(&self, kind: AreaKind, id: WidgetId) {
         self.placed.borrow_mut().push((kind, id));
     }
 
-    /// Every split and module node the current tree mounted, in mount order.
     pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
         self.placed.borrow().clone()
     }
@@ -207,7 +204,6 @@ where
     }
 }
 
-/// Mounting one document control as a leaf.
 impl<Action> MasonryHost<'_, Action>
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -256,8 +252,6 @@ where
         )
     }
 
-    /// One flow's children, split into each child's layout and node.
-    /// Also collects the hiding state of each block among them.
     fn flow(
         &self,
         children: Vec<GroupMount<MasonryNode<Action>>>,
@@ -475,10 +469,6 @@ where
     }
 }
 
-/// Mounting one built-in control, and the pieces its own file reaches for.
-///
-/// Its own block so the leaf helpers do not drag the rest of the host over
-/// the size gate.
 impl<Action> MasonryHost<'_, Action>
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -514,9 +504,6 @@ where
         Box::new(move || map(event()))
     }
 
-    /// Hangs a surface layer built from its content and state on the
-    /// mounting node. Also attaches its layers, registrations, boxes,
-    /// native leaves, and window tracker.
     fn hang_surface(
         &self,
         output: &mut MasonryNode<Action>,
@@ -925,7 +912,6 @@ fn text_padding_x(style: TextStyle, skin: &Skin) -> f32 {
     }
 }
 
-/// Asks whichever control the document named to mount itself as a leaf.
 struct Mount<'cx, 'host, 'a, Action> {
     cx: &'cx Cx<'cx>,
     host: &'host MasonryHost<'a, Action>,
@@ -948,8 +934,6 @@ where
     }
 }
 
-/// Asks whichever control the document named to attach whatever it still needs
-/// beyond its own leaf, and hands the mounted node back.
 struct Wire<'host, 'cx, 'a, Action> {
     cx: &'cx Cx<'cx>,
     host: &'host MasonryHost<'a, Action>,
@@ -965,7 +949,6 @@ where
         self.output
     }
 
-    /// A control that draws itself attaches nothing beyond its leaf.
     fn painted<C>(self, _control: &C) -> MasonryNode<Action> {
         self.output
     }

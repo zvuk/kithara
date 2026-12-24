@@ -9,7 +9,6 @@ pub const DEFAULT_LOG_FILE: &str = "app.log";
 /// Filter precedence: `RUST_LOG` env if set, otherwise the `directives`
 /// passed in. macOS `system-log` builds use Unified Logging; other builds use
 /// `KITHARA_LOG_FILE` or [`DEFAULT_LOG_FILE`] in the working directory.
-///
 /// # Errors
 /// Returns an error if a directive is invalid or a subscriber is already installed.
 pub fn init_tracing(directives: &[&str]) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -36,8 +35,6 @@ pub fn init_tracing(directives: &[&str]) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-/// Unified Logging: the packaged build writes through the operating system's
-/// own log store.
 #[cfg(all(target_os = "macos", feature = "system-log"))]
 mod platform {
     use tracing::Dispatch;
@@ -53,7 +50,6 @@ mod platform {
     }
 }
 
-/// A file in the working directory, or `KITHARA_LOG_FILE` when it names one.
 #[cfg(not(all(target_os = "macos", feature = "system-log")))]
 mod platform {
     use std::{fs::OpenOptions, path::Path, sync::Mutex};

@@ -10,14 +10,12 @@ use super::{
 pub struct DrawList(Buffer<DrawCmd>);
 
 impl DrawList {
-    /// Returns the commands in drawing order.
     #[must_use]
     pub fn commands(&self) -> &[DrawCmd] {
         self.0.as_slice()
     }
 }
 
-/// Builds a [`DrawList`] in drawing order.
 #[derive(Default)]
 pub struct DrawListBuilder {
     commands: Buffer<DrawCmd>,
@@ -86,7 +84,6 @@ impl DrawListBuilder {
         self.commands.push(DrawCmd::Fill { geom, paint });
     }
 
-    /// Finishes the retained list.
     #[must_use]
     pub fn finish(self) -> DrawList {
         DrawList(self.commands)
@@ -105,9 +102,6 @@ impl DrawListBuilder {
         self.commands.push(DrawCmd::Image { image, rect, turn });
     }
 
-    /// The pen a stroke is drawn with once the transform in force is resolved
-    /// into its width. A scaled object draws scaled lines; a line that kept
-    /// its width would thin out as the object grew.
     fn inked<P: Into<Pen>>(&self, pen: P) -> Pen {
         let mut pen = pen.into();
         if !self.transform.is_identity() {

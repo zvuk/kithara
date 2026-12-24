@@ -24,7 +24,6 @@ const BLOCKS: usize = 20;
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
 async fn deck_eq_processes_the_crossfade_sum() {
-    /// Bands of the deck's default equalizer layout.
     const DECK_EQ_BANDS: usize = 10;
 
     use std::num::NonZeroU32;
@@ -71,8 +70,6 @@ async fn deck_eq_processes_the_crossfade_sum() {
     );
 }
 
-/// Plays one constant, manually crossfades to a second, and captures everything the
-/// deck sounded from its first block, with `cut` on the deck's lowest band.
 async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
     use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -141,7 +138,6 @@ async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
     take
 }
 
-/// Advance one callback period between reads instead of draining an offline burst.
 #[kithara::flash(true)]
 pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize) -> Vec<f32> {
     use kithara::platform::time::{self, Duration};
@@ -423,7 +419,6 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
 }
 
 fn steady(take: &[f32]) -> bool {
-    /// The level of the constant the effect decks play.
     const LEVEL: f32 = 0.2;
 
     take.iter()
@@ -434,11 +429,8 @@ fn sounds(take: &[f32]) -> bool {
     take.iter().all(|sample| sample.is_finite()) && take.iter().any(|sample| *sample != 0.0)
 }
 
-/// Frames the effect decks are called back in.
 const EFFECT_CALLBACK_FRAMES: u32 = 64;
 
-/// Frames to render after a route change before reading its target signal.
-/// Equals the 5 ms route transition rounded up, plus one callback margin.
 async fn route_transition_frames(harness: &OfflinePlayer) -> usize {
     let callback = usize::try_from(EFFECT_CALLBACK_FRAMES).expect("a callback fits usize");
     let rate = harness.host().spec().await.sample_rate.get();
@@ -461,8 +453,6 @@ async fn set_slot_fx(harness: &OfflinePlayer, changes: Vec<FxSlotChange>, what: 
     harness.host().fx(When::Next, changes).await.expect(what);
 }
 
-/// A deck blocking on underrun that plays the constant through `effect` in
-/// unit 0, closed, after its first block.
 async fn constant_deck(effect: FxSlot) -> OfflinePlayer {
     play_source(
         OfflinePlayer::with_fx_rack(
@@ -478,7 +468,6 @@ async fn constant_deck(effect: FxSlot) -> OfflinePlayer {
     .await
 }
 
-/// Close unit 0 and check the deck sounds the constant dry without underruns.
 async fn close_and_assert_dry(harness: OfflinePlayer) {
     set_fx(&harness, route_to(0, RouteKnob::DEFAULT), "close the unit").await;
     let _ = render_blocks(&harness, 1).await;
@@ -490,9 +479,6 @@ async fn close_and_assert_dry(harness: OfflinePlayer) {
     harness.close().await;
 }
 
-/// Opens the feedback delay the deck was built with, changes its time and
-/// feedback, retargets and closes it while the deck plays. Under the realtime
-/// sanitizer the callback must neither allocate nor free.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_delay_open_change_retarget_and_close_during_playback() {
     use kithara::effects::delay::{Feedback, FeedbackHighPass};
@@ -541,9 +527,6 @@ async fn deck_fx_delay_open_change_retarget_and_close_during_playback() {
     close_and_assert_dry(harness).await;
 }
 
-/// Opens the reverb the deck was built with, moves decay and damping to both
-/// extremes and closes it while the deck plays. Under the realtime
-/// sanitizer the callback must neither allocate nor free.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_reverb_open_change_and_close_during_playback() {
     use kithara::effects::reverb::{Damping, Decay, ReverbConfig};
@@ -574,9 +557,6 @@ async fn deck_fx_reverb_open_change_and_close_during_playback() {
     close_and_assert_dry(harness).await;
 }
 
-/// Opens the chorus, sweeps rate and depth to both extremes, switches rate to
-/// 48 kHz, and closes it during playback. Under `RTSan`, callbacks must not
-/// allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     use std::num::{NonZeroU32, NonZeroUsize};
@@ -683,9 +663,6 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     harness.close().await;
 }
 
-/// Opens the phaser, sweeps depth and feedback to both extremes, switches rate
-/// to 48 kHz, and closes it during playback. Under `RTSan`, callbacks must not
-/// allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {
     use std::num::{NonZeroU32, NonZeroUsize};

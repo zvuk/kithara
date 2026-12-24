@@ -53,27 +53,6 @@ assert!(run.width() > 0.0);
 assert!(matches!(run.segments()[0].face(), GlyphFace::System(_)));
 ```
 
-The example registers a bundled face as a skin face; applications can pass
-their own `Arc<[u8]>` font data in the same map.
-
-## Key Types
-
-<table>
-
-<tr><th>Type</th><th>Role</th></tr>
-
-<tr><td><code>TextStyle</code> / <code>FontFamily</code> / <code>FontWeight</code></td><td>The style a document names for one run of text</td></tr>
-
-<tr><td><code>FontId</code></td><td>One embedded face, its bytes, and the face that answers a family at a weight</td></tr>
-
-<tr><td><code>FontPolicy</code> / <code>TextResources</code></td><td>Which collections can answer, and the registered faces and outlines a backend paints from</td></tr>
-
-<tr><td><code>TextContext</code></td><td>Shapes and measures text, editable lines with their caret offsets, and Lucide icons</td></tr>
-
-<tr><td><code>GlyphRun</code> / <code>GlyphSegment</code> / <code>GlyphFace</code></td><td>The shaped result: segments of positioned glyphs, each set in one resolved face</td></tr>
-
-</table>
-
 ## Features
 
 <table>

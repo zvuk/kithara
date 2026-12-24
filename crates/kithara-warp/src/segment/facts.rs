@@ -54,17 +54,13 @@ pub struct BeatsPerMinuteError;
 #[fieldwork(opt_in, get, with)]
 #[non_exhaustive]
 pub struct Meter {
-    /// Returns the beat ordinal defining bar phase for this meter region.
     #[field(get, copy, with)]
     downbeat: BeatOrdinal,
     beats_per_bar: NonZeroU16,
 }
 
 impl Meter {
-    /// Creates a meter from its beats-per-bar count.
-    ///
     /// # Errors
-    ///
     /// Returns [`MeterError`] when `beats_per_bar` is zero.
     pub const fn new(beats_per_bar: u16) -> Result<Self, MeterError> {
         match NonZeroU16::new(beats_per_bar) {
@@ -76,7 +72,6 @@ impl Meter {
         }
     }
 
-    /// Returns the number of beats in one bar.
     #[must_use]
     pub const fn beats_per_bar(self) -> u16 {
         self.beats_per_bar.get()
@@ -95,10 +90,8 @@ pub struct MeterError;
 pub struct BeatMarker {
     pub(super) evidence: BeatEvidence,
     pub(super) uncertainty: FrameUncertainty,
-    /// Returns the grid-native marker position.
     #[field(get, copy)]
     pub(super) position: MapPosition,
-    /// Returns the explicit musical ordinal, when known.
     #[field(get, copy)]
     pub(super) ordinal: Option<BeatOrdinal>,
 }
@@ -162,7 +155,6 @@ impl SegmentFacts {
 }
 
 impl MeterFacts {
-    /// Creates a meter fact with its own provenance and uncertainty.
     #[must_use]
     pub const fn new(meter: Meter, evidence: BeatEvidence, uncertainty: FrameUncertainty) -> Self {
         Self {

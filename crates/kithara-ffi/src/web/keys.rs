@@ -9,27 +9,15 @@ use kithara::{
 
 use crate::observer::FfiKeyProcessor;
 
-/// One key-decrypt request crossing from the engine Worker to the main
-/// thread. The worker sends `key`, `salt`, and a one-shot `reply` sender.
-/// It blocks on the receiver until the main thread replies.
 struct KeyMsg {
     reply: mpsc::Sender<Vec<u8>>,
     salt: String,
     key: Vec<u8>,
 }
 
-/// Shared state for the cross-thread DRM key round-trip. A process-wide static
-/// connects the main thread (installs processor, drains requests) and the
-/// Worker (posts requests).
 struct KeyBridge {
-    /// JS key callback registered on the main thread by `setup_hls_aes`.
-    /// Held behind a `SendWrapper` (inside the JS shim) so the `!Send` JS
-    /// `Function` can live here while only ever being invoked on the
-    /// installing thread. `None` until the first `setup_hls_aes`.
     processor: Mutex<Option<Arc<dyn FfiKeyProcessor>>>,
-    /// Receiver half, drained by [`pump`] on the main thread.
     request_rx: Mutex<Option<mpsc::Receiver<KeyMsg>>>,
-    /// Worker -> main key-request channel sender; the worker clones it.
     request_tx: Mutex<Option<mpsc::Sender<KeyMsg>>>,
 }
 
@@ -80,9 +68,6 @@ pub(crate) fn pump() {
 /// Worker during decrypt, posting raw key and salt and blocking with a
 /// deadline. Timeouts return [`DrmError`] instead of hanging.
 pub(crate) fn worker_key_processor(salt: String) -> KeyProcessor {
-    /// Wall-clock deadline for one cross-thread key round-trip. Generous
-    /// because the main thread only services key requests on its
-    /// `requestAnimationFrame` pump cadence.
     const KEY_ROUNDTRIP_TIMEOUT: Duration = Duration::from_secs(10);
 
     Arc::new(move |key: Bytes| -> KeyProcessResult {

@@ -48,7 +48,6 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    /// Waits until the block starting at `frame` is due.
     pub(crate) fn wait(&mut self, spec: AudioSpec, frame: u64) {
         let (started, first) = *self.origin.get_or_insert_with(|| (Instant::now(), frame));
         let played = spec
@@ -67,16 +66,12 @@ pub(crate) struct Rig {
     pub(crate) deck_tokens: Vec<CancelToken>,
     pub(crate) shutdown: CancelToken,
     pub(crate) rendered_frames: u64,
-    /// The device the output plays on; without one the rig renders as fast
-    /// as it is asked to.
     pub(crate) device: Option<Device>,
     states: Vec<(DeckId, Arc<Mutex<crate::state::UiState>>)>,
     _runtime: Runtime,
 }
 
 impl Rig {
-    /// Budget for a wait the engine answers on its own: a command lands, a
-    /// snapshot publishes, a deck reports what it opened.
     pub(crate) const DEADLINE: Duration = Duration::from_secs(2);
 
     /// Frames one callback of the rig's device renders. The offline host treats
@@ -89,7 +84,6 @@ impl Rig {
         self.snapshots.load().applied_seq
     }
 
-    /// Applies the commands the UI sent and returns their sequence numbers.
     #[test_attrs::hang_watchdog(timeout = Duration::from_secs(2))]
     pub(crate) fn apply(&mut self) -> Vec<u64> {
         let mut applied = Vec::new();
@@ -208,7 +202,6 @@ impl Rig {
         )
     }
 
-    /// The host id of the deck the engine published under `letter`.
     pub(crate) fn deck(&self, letter: &str) -> DeckId {
         self.snapshots
             .load()
@@ -217,7 +210,6 @@ impl Rig {
             .expect("the engine publishes the deck")
     }
 
-    /// Drops a library row playing `source` on deck `deck` and applies the load.
     pub(crate) fn drop_on(&mut self, deck: &str, source: &str) {
         self.send(
             &format!("deck-{deck}/drop"),
@@ -279,7 +271,6 @@ impl Rig {
         rig
     }
 
-    /// The rig with its output played on a device at 1x.
     pub(crate) fn on_device(mut self) -> Self {
         self.device = Some(Device::default());
         self
@@ -289,7 +280,6 @@ impl Rig {
         Self::playback_on(QueueConfigPatch::default())
     }
 
-    /// A playback rig whose decks apply `queue` over the default queue config.
     pub(crate) fn playback_on(queue: QueueConfigPatch) -> Self {
         Self::playback_rig(
             AnalysisHandle::channel(watch::channel(Arc::default()).1).0,
@@ -316,7 +306,6 @@ impl Rig {
         )
     }
 
-    /// A playback rig whose decks ask `analysis` for their tracks.
     pub(crate) fn playback_with(analysis: AnalysisHandle) -> Self {
         Self::playback_rig(analysis, QueueConfigPatch::default())
     }

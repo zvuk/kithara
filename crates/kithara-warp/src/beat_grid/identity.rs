@@ -61,16 +61,13 @@ pub type BeatGridRevision = Revision<BeatGridRevisionTag>;
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct BeatGridStamp {
-    /// Returns the stable grid identity.
     #[field(get, copy)]
     grid_id: BeatGridId,
-    /// Returns the immutable grid revision.
     #[field(get, copy)]
     revision: BeatGridRevision,
 }
 
 impl BeatGridStamp {
-    /// Creates a composite grid stamp.
     #[must_use]
     pub const fn new(grid_id: BeatGridId, revision: BeatGridRevision) -> Self {
         Self { grid_id, revision }

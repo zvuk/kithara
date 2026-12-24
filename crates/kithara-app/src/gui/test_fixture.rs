@@ -88,13 +88,10 @@ pub(super) fn runtime_and_config() -> (Runtime, AppConfig) {
     (runtime, config)
 }
 
-/// The settings window's owner over no document at all, which leaves every
-/// row on the default its key's owner applies.
 pub(super) fn bare_settings() -> Settings {
     Settings::new(SettingsSource::default(), Writer::detached())
 }
 
-/// The settings window's owner over the baked document and a preferences file.
 pub(super) fn settings(runtime: &Handle, preferences: &Path) -> Settings {
     let document = Config::load_at(None, None, preferences).expect("the baked document loads");
     let writer = document
@@ -142,7 +139,6 @@ pub(super) fn mount(
     Ok((package, library))
 }
 
-/// The application mounted on `package` and `library`, with no engine behind it.
 pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) -> Kithara {
     let (commands, _) = mpsc::unbounded_channel();
     let preferences = TempDir::new().expect("a private preferences directory");
@@ -163,12 +159,10 @@ pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) 
     Kithara::mounted(boot, Id::unique())
 }
 
-/// The record a library row drags onto a deck, naming the source it plays.
 pub(super) fn dragged(source: &str) -> BTreeMap<String, String> {
     Playable::new(source.to_owned()).into()
 }
 
-/// A 4x2 cover of one `color`, encoded as `format`.
 pub(super) fn cover(color: [u8; 3], format: ImageFormat) -> Arc<Vec<u8>> {
     let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 2, Rgb(color)));
     let mut output = Cursor::new(Vec::new());
@@ -186,23 +180,18 @@ pub(super) fn package(root: Option<&Path>) -> Result<Rc<Package>, UiDocError> {
     )
 }
 
-/// A source only a test registers: a folder holding one more, and a leaf; or
-/// a plugin that fills one settings section.
 pub(super) struct Probe {
     id: &'static str,
     query: String,
     branch: BranchNode,
     calls: Rc<RefCell<Calls>>,
-    /// Why its page cannot be read; none leaves the page empty.
     reason: Option<kithara_app_library::SourceFault>,
 }
 
-/// What the library has told a [`Probe`] so far, in order.
 #[derive(Default)]
 pub(super) struct Calls {
     pub(super) expanded: Vec<String>,
     pub(super) selected: Vec<String>,
-    /// How many times its rows were built.
     pub(super) rows: usize,
     pub(super) written: Vec<String>,
 }
@@ -241,7 +230,6 @@ impl Probe {
         (registration, calls)
     }
 
-    /// A probe whose page cannot be read, for `reason`.
     pub(super) fn faulted(
         label: &'static str,
         reason: kithara_app_library::SourceFault,
@@ -335,7 +323,6 @@ pub(super) mod retained {
     use crate::{engine::EngineSnapshot, gui::retained::Studio};
 
     impl Probe {
-        /// A section titled `title` whose one 36px row presses `source.toggle`.
         pub(in crate::gui) fn section(
             id: &'static str,
             title: &str,
@@ -382,8 +369,6 @@ pub(super) mod retained {
         }
     }
 
-    /// Runs `check` on the retained studio at `size` over `plugins`, on a
-    /// runtime of its own.
     pub(in crate::gui) fn studio(
         plugins: Vec<Registration>,
         size: (u32, u32),
@@ -392,7 +377,6 @@ pub(super) mod retained {
         studio_with_snapshot(plugins, size, EngineSnapshot::unpublished(), check);
     }
 
-    /// Runs the retained studio over an explicitly published engine snapshot.
     pub(in crate::gui) fn studio_with_snapshot(
         plugins: Vec<Registration>,
         size: (u32, u32),
@@ -402,8 +386,6 @@ pub(super) mod retained {
         studio_with_preferences_in(plugins, size, snapshot, "", true, check);
     }
 
-    /// Runs the retained studio over an explicitly published engine snapshot
-    /// and a preferences file the owner may or may not be able to write.
     pub(in crate::gui) fn studio_with_preferences_in(
         plugins: Vec<Registration>,
         size: (u32, u32),
@@ -449,7 +431,6 @@ pub(super) mod retained {
         check(&mut ui);
     }
 
-    /// The centre of the library tree's `row`.
     pub(in crate::gui) fn tree_row(ui: &mut Ui<'_, Studio>, row: u8) -> Pt {
         let tree = laid(ui, "library/tree").expect("the library draws its tree");
         let skin = &ui.app().skin().tree;
@@ -459,7 +440,6 @@ pub(super) mod retained {
         }
     }
 
-    /// Where `path` is drawn, if it is drawn with an area.
     pub(in crate::gui) fn laid(ui: &mut Ui<'_, Studio>, path: &str) -> Option<Rect> {
         ui.scene()
             .unwrap_or_else(|error| panic!("the studio must draw: {error}"));
@@ -478,7 +458,6 @@ pub(super) mod retained {
         }
     }
 
-    /// Clicks the centre of `path`.
     pub(in crate::gui) fn press(ui: &mut Ui<'_, Studio>, path: &str) {
         let at = laid(ui, path).unwrap_or_else(|| panic!("`{path}` must be laid out"));
         click(

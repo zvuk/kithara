@@ -30,7 +30,6 @@ impl FontId {
         Self::Lucide,
     ];
 
-    /// Returns the embedded bytes for this face.
     #[must_use]
     pub const fn bytes(self) -> &'static [u8] {
         match self {
@@ -59,7 +58,6 @@ impl FontId {
         }
     }
 
-    /// Returns the family name this face registers under.
     #[must_use]
     pub const fn family_name(self) -> &'static str {
         match self {
@@ -90,7 +88,6 @@ impl FontId {
         }
     }
 
-    /// Returns the embedded face that answers `family` at `weight`.
     #[must_use]
     pub const fn select(family: FontFamily, weight: FontWeight) -> Self {
         match (family, weight) {

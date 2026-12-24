@@ -34,7 +34,6 @@ struct Shared<T> {
 }
 
 impl<T> Shared<T> {
-    /// Called after the version bump or close mark, with the gate released.
     fn signal(&self, drained: Vec<Waker>) {
         match self.backend {
             Backend::Engine(cvid) => system::signal_channel(cvid, true),
@@ -48,7 +47,6 @@ impl<T> Shared<T> {
     }
 }
 
-/// Create a watch channel seeded with `init` (version `0`).
 #[must_use]
 #[track_caller]
 pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
@@ -81,7 +79,6 @@ pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
     )
 }
 
-/// Sending half: replaces the watched value and wakes every receiver.
 pub struct Sender<T> {
     shared: Arc<Shared<T>>,
 }
@@ -114,7 +111,6 @@ impl<T> Drop for Sender<T> {
 }
 
 impl<T> Sender<T> {
-    /// Borrow the latest value.
     #[must_use]
     pub fn borrow(&self) -> Ref<'_, T> {
         Ref {
@@ -122,7 +118,6 @@ impl<T> Sender<T> {
         }
     }
 
-    /// Wait until every receiver has dropped.
     pub fn closed(&self) -> impl Future<Output = ()> + '_ {
         Closed {
             sender: self,
@@ -130,7 +125,6 @@ impl<T> Sender<T> {
         }
     }
 
-    /// Number of live receiving handles.
     #[must_use]
     pub fn receiver_count(&self) -> usize {
         self.shared.state.lock().receivers
@@ -154,7 +148,6 @@ impl<T> Sender<T> {
         Ok(())
     }
 
-    /// Replace the watched value, wake every receiver, and return the old value.
     pub fn send_replace(&self, value: T) -> T {
         let mut state = self.shared.state.lock();
         let old = std::mem::replace(&mut state.value, value);
@@ -165,7 +158,6 @@ impl<T> Sender<T> {
         old
     }
 
-    /// Create a new receiver that starts from the sender's current value.
     #[must_use]
     pub fn subscribe(&self) -> Receiver<T> {
         let mut state = self.shared.state.lock();
@@ -180,7 +172,6 @@ impl<T> Sender<T> {
     }
 }
 
-/// Receiving half: borrows the latest value and awaits version changes.
 pub struct Receiver<T> {
     shared: Arc<Shared<T>>,
     pending: Option<Parked>,
@@ -331,7 +322,6 @@ impl<T> Receiver<T> {
     }
 }
 
-/// Future returned by [`Receiver::changed`].
 pub struct Changed<'a, T> {
     rx: &'a mut Receiver<T>,
 }
@@ -383,7 +373,6 @@ impl<T> Future for Changed<'_, T> {
     }
 }
 
-/// Future returned by [`Receiver::wait_for`].
 pub struct WaitFor<'a, T, F> {
     rx: &'a mut Receiver<T>,
     predicate: F,
@@ -451,8 +440,6 @@ impl<T> Drop for Changed<'_, T> {
     }
 }
 
-/// Removes only its own waker, so a signal cannot wake an already-dropped future; mirrors the same
-/// guard in `broadcast` and `mpsc`.
 fn cancel_pending<T>(rx: &mut Receiver<T>) {
     cancel_wait(&rx.shared, &mut rx.pending);
 }

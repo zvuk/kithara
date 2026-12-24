@@ -30,19 +30,16 @@ impl GlyphSegment {
         }
     }
 
-    /// Returns the face every glyph in this segment belongs to.
     #[must_use]
     pub const fn face(&self) -> &GlyphFace {
         &self.face
     }
 
-    /// Returns the positioned glyphs in visual order.
     #[must_use]
     pub fn glyphs(&self) -> &[Glyph] {
         &self.glyphs
     }
 
-    /// Returns the normalized variation coordinates used while shaping.
     #[must_use]
     pub fn normalized_coords(&self) -> &[i16] {
         &self.normalized_coords
@@ -73,25 +70,21 @@ impl GlyphRun {
         }
     }
 
-    /// Returns the measured layout height in logical pixels.
     #[must_use]
     pub const fn height(&self) -> f32 {
         self.height
     }
 
-    /// Returns the single-face segments in visual order.
     #[must_use]
     pub fn segments(&self) -> &[GlyphSegment] {
         &self.segments
     }
 
-    /// Returns the font size in logical pixels.
     #[must_use]
     pub const fn size(&self) -> f32 {
         self.size
     }
 
-    /// Returns the measured layout width in logical pixels.
     #[must_use]
     pub const fn width(&self) -> f32 {
         self.width

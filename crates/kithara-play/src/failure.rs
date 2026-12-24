@@ -94,7 +94,6 @@ impl SourceFailure {
         failure
     }
 
-    /// A failure whose kind is known at the site that reports it.
     #[must_use]
     pub fn new<D: Into<String>>(kind: SourceFailureKind, detail: D) -> Self {
         Self {
@@ -128,8 +127,6 @@ impl SourceFailureKind {
     }
 }
 
-/// The failure the chain already carries: a [`PlayError::ItemFailed`] keeps
-/// the kind and detail it was first classified with.
 fn classified_in_chain<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e SourceFailure> {
     chain(error).find_map(|link| match link.downcast_ref::<PlayError>() {
         Some(PlayError::ItemFailed(failure)) => Some(failure),
@@ -154,8 +151,6 @@ pub fn find_net_cause<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e Net
     chain(error).find_map(|link| link.downcast_ref::<NetError>())
 }
 
-/// The links of `error`'s chain, outermost first, bounded so a malformed cycle
-/// ends.
 fn chain<'e>(
     error: &'e (dyn StdError + 'static),
 ) -> impl Iterator<Item = &'e (dyn StdError + 'static)> + use<'e> {
@@ -185,7 +180,6 @@ fn classify_link(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFai
         .or_else(|| link.downcast_ref::<IoError>().and_then(classify_io))
 }
 
-/// Failures the engine already reports as failures.
 fn classify_report(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFailureKind)> {
     if let Some(PlayError::ItemFailed(failure)) = link.downcast_ref::<PlayError>() {
         return Some((priority_of(failure.kind), failure.kind));
@@ -207,7 +201,6 @@ fn classify_report(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceF
         .map(|_| (Priority::Drm, SourceFailureKind::DrmKeyRefused))
 }
 
-/// The typed error enums a source fails with.
 fn classify_cause(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFailureKind)> {
     if let Some(net) = link.downcast_ref::<NetError>() {
         return Some(classify_net(net));
@@ -259,7 +252,6 @@ fn classify_decode(decode: &DecodeError) -> Option<(Priority, SourceFailureKind)
     }
 }
 
-/// An `io::ErrorKind` is all an opaque `io::Error` states about its cause.
 fn classify_io(io: &IoError) -> Option<(Priority, SourceFailureKind)> {
     let kind = match io.kind() {
         ErrorKind::Interrupted => {
@@ -466,7 +458,6 @@ mod tests {
         RateLimited { retry_after_secs }
     }
 
-    /// Every case classifies as `expected` and keeps a diagnostic.
     fn assert_kinds(cases: impl IntoIterator<Item = (Boxed, SourceFailureKind)>) {
         for (error, expected) in cases {
             let failure = SourceFailure::classify(error.as_ref());
@@ -511,8 +502,6 @@ mod tests {
         ]);
     }
 
-    /// A spent retry budget says nothing about the resource; what it was
-    /// retrying does, delay included.
     #[kithara::test]
     fn retry_exhausted_unwraps_to_its_root_cause() {
         let spent = |source| NetError::RetryExhausted {
@@ -532,7 +521,6 @@ mod tests {
         ]);
     }
 
-    /// Classification reads the status, never any message.
     #[kithara::test]
     fn misleading_text_does_not_alter_the_classification() {
         let error = status(
@@ -551,9 +539,6 @@ mod tests {
         );
     }
 
-    /// `io::Error`, a transparent `LoadRefusal::Open`, and
-    /// `SourceError::Other` report their payload's source instead of the
-    /// payload. A plain chain walk never sees the wrapped typed cause.
     #[kithara::test]
     fn wrappers_that_hide_their_payload_are_entered() {
         let open = |source| LoadRefusal::Open(DecodeError::Io { source });
@@ -737,9 +722,6 @@ mod tests {
         ]);
     }
 
-    /// Every cancellation mark reads as cancelled and outranks any other
-    /// cause in the chain. So does the interruption a reader reports when its
-    /// generation is retired.
     #[kithara::test]
     fn cancellation_outranks_every_other_cause() {
         assert_kinds([
@@ -758,7 +740,6 @@ mod tests {
         ]);
     }
 
-    /// A deck fault and a protocol failure carry no chain to walk.
     #[kithara::test]
     fn faults_and_protocol_failures_classify_without_a_chain() {
         let decode = |kind| PlaybackFault::Source(TrackFailureKind::Decode { kind });
@@ -798,8 +779,6 @@ mod tests {
         );
     }
 
-    /// A file I/O failure classifies from the typed network cause it keeps,
-    /// `Retry-After` included; its reason text never names the kind.
     #[kithara::test]
     fn a_file_io_failure_classifies_from_its_typed_cause() {
         for (cause, expected) in [
@@ -824,9 +803,6 @@ mod tests {
         );
     }
 
-    /// A refused HLS segment classifies from the typed network cause its
-    /// settlement keeps, matching any refused fetch. Without a cause, it stays
-    /// unclassified.
     #[kithara::test]
     fn an_hls_fetch_failure_classifies_from_its_typed_cause() {
         for (cause, expected) in [
@@ -854,8 +830,6 @@ mod tests {
         );
     }
 
-    /// A failure the engine already classified keeps its kind and its detail
-    /// when the error carrying it is classified again.
     #[kithara::test]
     fn a_classified_failure_in_the_chain_is_returned_as_it_is() {
         let first = SourceFailure::new(limited(Some(60)), "HTTP 429");
@@ -867,11 +841,8 @@ mod tests {
         assert_eq!(kind_of(&PlayError::ItemFailed(first)), limited(Some(60)));
     }
 
-    /// The network cause behind a load error, through the wrappers that hide
-    /// it from `source()`.
     #[kithara::test]
     fn net_cause_is_found_through_the_wrappers() {
-        // `NetError` compares by no field, so its status is read instead.
         let is_refusal = |found: Option<&NetError>| matches!(found, Some(NetError::Status { status, .. }) if status.get() == 503);
         let net = status(503, None, None);
 
@@ -880,8 +851,6 @@ mod tests {
         assert!(find_net_cause(&DecodeError::ProbeFailed).is_none());
     }
 
-    /// The walk is bounded, so a chain longer than the limit (or one that
-    /// loops) ends instead of being followed forever.
     #[kithara::test]
     fn a_cause_buried_past_the_chain_limit_is_not_reached() {
         let buried = |wrappers: usize| {

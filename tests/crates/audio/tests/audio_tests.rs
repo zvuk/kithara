@@ -34,9 +34,6 @@ fn expected_backend() -> DecoderBackend {
     }
 }
 
-/// Polls `audio.read()` until it returns `Frames`, an unrelated `Eof`,
-/// or the deadline expires. Returns the number of frames read on
-/// success.
 async fn wait_for_frames<R: AudioRead>(audio: &mut R, budget: Duration) -> usize {
     let mut buf = [0.0f32; 256];
     let deadline = Instant::now() + budget;

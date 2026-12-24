@@ -116,16 +116,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Key Types
-
-- `BroadcastConfig` - the shared runtime, audio, segments, limits, cancellation, and bind address.
-- `Broadcast` / `BroadcastHandle` - the live service: URL, status, and the graceful end of the broadcast.
-- `BroadcastOutput` - the bounded non-blocking stereo `LiveOutput` installed in the master output group.
-- `Segmenter` - ADTS framing plus segment rotation on the media clock.
-- `Segment` - one closed segment: sequence number, bytes, duration, discontinuity flag.
-- `LiveWindow` - sole owner of the playlist window, its retention, and the playlist text.
-- `PlaylistSnapshot` - value view of the stream: playlist text, fetchable segments, end-of-stream flag.
-
 ## Integration
 
 Takes access units from `kithara-encode`. The packaging core builds on wasm32;

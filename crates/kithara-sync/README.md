@@ -20,16 +20,6 @@ trajectories. It owns no player, renderer, group topology, or receipt custody.
 
 ## Usage
 
-Construct a `TempoTrajectory` from a `TempoStep`, meter, and output sample rate.
-Prepare a `SourceGrid` from validated `TrackGrid` geometry, the decoded sample
-rate and an optional decoded frame count. Completeness requires a final model
-and that known decoded endpoint; document duration alone does not establish it.
-Use `entry(&trajectory, &grid, position, Bound::AtOrAfter(frame))` or
-`Bound::AtOrBefore(frame)` to find the nearest in-phase entry while preserving
-the media position, expressed as `kithara_platform::time::Duration`.
-`phase_error` reports beat phase, and `speed` uses the source's local beat
-interval at the requested media position and Host frame.
-
 ```rust
 use std::num::{NonZeroU16, NonZeroU32};
 

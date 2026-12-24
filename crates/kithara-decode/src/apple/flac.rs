@@ -38,14 +38,8 @@ pub(crate) struct StreamInfo {
 }
 
 impl StreamInfo {
-    /// Header headroom added to the verbatim-subframe worst case when
-    /// `max_frame_size` is unset. Headers and CRC footer stay well below it.
     const HEADER_HEADROOM: u64 = 1024;
 
-    /// Upper bound (bytes) on one FLAC frame. Sizes the VBR read buffer when
-    /// streaming opens report no max packet size. Uses `max_frame_size` when
-    /// set; otherwise uses `max_block_size * channels * bytes_per_sample` plus
-    /// header headroom.
     pub(crate) fn max_frame_bytes(self) -> usize {
         let declared = u64::from(self.max_frame_size);
         let bytes_per_sample = u64::from(self.bits_per_sample).div_ceil(8).max(1);
@@ -80,8 +74,6 @@ mod tests {
 
     use super::*;
 
-    /// Build a raw 34-byte STREAMINFO matching the FLAC bit layout. This tests
-    /// the parser against real bits rather than a round-trip fixture.
     fn streaminfo(
         max_block: u16,
         max_frame: u32,
@@ -104,20 +96,16 @@ mod tests {
 
     #[kithara::test(platform = apple)]
     fn parses_streaminfo_fields_from_packed_layout() {
-        // small block keeps the verbatim worst case below the declared
-        // max_frame_size, so the declared value is the one that wins.
         let raw = streaminfo(2048, 17_000, 44_100, 2, 16, 1_323_000);
         let info = StreamInfo::parse(&raw).expect("parse raw STREAMINFO");
         assert_eq!(info.total_samples, 1_323_000);
         assert_eq!(info.channels, 2);
         assert_eq!(info.bits_per_sample, 16);
-        // declared max_frame_size (17000) > verbatim bound (2048*2*2+1024).
         assert_eq!(info.max_frame_bytes(), 17_000);
     }
 
     #[kithara::test(platform = apple)]
     fn max_frame_bytes_falls_back_to_verbatim_when_unset() {
-        // max_frame_size = 0 (streaming encoder): bound = block*ch*bps + hdr.
         let raw = streaminfo(4608, 0, 44_100, 2, 16, 0);
         let info = StreamInfo::parse(&raw).expect("parse raw STREAMINFO");
         assert_eq!(info.total_samples, 0);
@@ -134,7 +122,6 @@ mod tests {
         dfla.extend_from_slice(&[0x80, 0x00, 0x00, 0x22]);
         dfla.extend_from_slice(&body);
         assert_eq!(streaminfo_body(&dfla).expect("dfLa body"), body.as_slice());
-        // raw STREAMINFO passes through unchanged.
         assert_eq!(streaminfo_body(&body).expect("raw body"), body.as_slice());
     }
 }

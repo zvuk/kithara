@@ -10,8 +10,6 @@ use crate::{
     skin::{FaderSkin, TextRoleSkin},
 };
 
-/// The horizontal fader in both of its looks: a captioned rail with a handle,
-/// or a speaker icon beside a segmented volume strip.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Fader {
     metrics: FaderSkin,
@@ -128,7 +126,6 @@ impl Fader {
         );
     }
 
-    /// Just the rail and its handle, for a host that placed the box itself.
     pub(crate) fn paint_rail(&self, list: &mut DrawListBuilder, value: f32, rail: Rect) {
         let metrics = self.metrics;
         let handle_width = AsPrimitive::<f32>::as_(metrics.handle_width);
@@ -174,7 +171,6 @@ impl Fader {
         );
     }
 
-    /// The volume strip: a fixed row of segments, lit up to the value.
     pub(crate) fn paint_strip(&self, list: &mut DrawListBuilder, value: f32, strip: Rect) {
         let metrics = self.metrics;
         list.fill_rect(strip, self.background);
@@ -209,8 +205,6 @@ impl Fader {
         border(list, strip, metrics.strip_frame, self.strip_border);
     }
 
-    /// The tick row sits under the rail, filling the band the rail is centred
-    /// in, so the two share one left edge.
     fn paint_ticks(&self, list: &mut DrawListBuilder, rail: Rect) {
         let metrics = self.metrics;
         if metrics.tick_step <= 0.0 {
@@ -328,7 +322,6 @@ mod tests {
             .collect()
     }
 
-    /// The handle is drawn last, over the rail it splits.
     fn handle(value: f32, label: Option<&str>) -> Rect {
         rects(&record(FaderStyle::Default, value, label))
             .into_iter()
@@ -336,9 +329,6 @@ mod tests {
             .unwrap_or_else(|| panic!("the fader must draw a handle at {value}"))
     }
 
-    /// What the fader paints over the stretch it has already travelled: the
-    /// first rail-height rectangle, drawn before the empty half and the
-    /// handle over it.
     fn filled_rail(skin: &Skin) -> Rgba {
         let mut list = DrawListBuilder::default();
         Fader::new(FaderStyle::Default, skin).paint(
@@ -385,8 +375,6 @@ mod tests {
         assert_eq!(filled_rail(&skin), skin.palette.danger);
     }
 
-    /// The handle is the thing a hand grabs, so where it sits has to be the
-    /// value and nothing else.
     #[kithara::test]
     fn the_handle_travels_with_the_value() {
         let (low, mid, high) = (handle(0.0, None), handle(0.5, None), handle(1.0, None));
@@ -401,8 +389,6 @@ mod tests {
         );
     }
 
-    /// The rail is pointer-driven, so its rectangle is fixed. Caption or icon
-    /// space comes off the left, padding off both sides, then it centers.
     #[kithara::test]
     fn the_rail_is_the_visible_rail_or_strip() {
         let skin = builtin::skin();
@@ -445,8 +431,6 @@ mod tests {
         );
     }
 
-    /// The picture and the grab area are one geometry, so the handle can only
-    /// travel inside the rail the engine drags.
     #[kithara::test]
     fn the_handle_stays_inside_the_rail_the_engine_drags() {
         for labelled in [None, Some("VOL")] {
@@ -466,8 +450,6 @@ mod tests {
         }
     }
 
-    /// The band a caption is painted in, or nothing when the fader painted no
-    /// caption at all.
     fn band(label: &str) -> Option<Rect> {
         record(FaderStyle::Default, 0.5, Some(label))
             .commands()
@@ -482,7 +464,6 @@ mod tests {
             })
     }
 
-    /// A caption is optional, and it costs the rail its own width.
     #[kithara::test]
     fn the_caption_pushes_the_rail_aside() {
         assert!(
@@ -499,8 +480,6 @@ mod tests {
         );
     }
 
-    /// Single words never break across lines. An oversized caption would paint
-    /// over the rail without clipping. The band cut keeps them apart.
     #[kithara::test]
     fn a_caption_wider_than_its_band_is_cut_at_it() {
         let rail = rail_bounds(
@@ -517,7 +496,6 @@ mod tests {
         );
     }
 
-    /// The volume strip reads as a level: more segments light up as it rises.
     #[kithara::test]
     fn the_volume_strip_lights_up_with_the_value() {
         let lit = |value: f32| {

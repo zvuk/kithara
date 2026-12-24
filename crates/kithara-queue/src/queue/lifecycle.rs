@@ -508,8 +508,6 @@ where
     }
 }
 
-/// The analysis reads of the queue's tracks: started as a track enters the
-/// queue and when a committed source changes its request.
 impl<S, F> Queue<S, F>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -531,9 +529,6 @@ where
         changed
     }
 
-    /// Read `id`'s analysis document for the request its source carries now.
-    /// The read runs beside the track: no load or play waits for it, and no
-    /// load or replay reads it again.
     pub(super) fn read_analysis(&mut self, id: TrackId) {
         let Some(read) = self.tracks.begin_analysis(id, &self.shutdown) else {
             return;
@@ -1101,8 +1096,6 @@ mod tests {
             "source resolves by identity"
         );
 
-        // Removing an earlier track must not shift which source `b` resolves
-        // to, and the removed id must no longer have a source.
         command(&queue, move |control| control.remove(a))
             .await
             .expect("BUG: remove existing track");
@@ -1493,7 +1486,6 @@ mod analysis_tests {
         bytes
     }
 
-    /// A one-way signal the tests and the served routes give each other.
     #[derive(Clone)]
     struct Latch(watch::Sender<bool>);
 
@@ -1597,7 +1589,6 @@ mod analysis_tests {
         )
     }
 
-    /// A track at `audio` whose settings request `analysis`, if any.
     fn source(
         audio: &str,
         analysis: Option<ResourceSrc>,
@@ -1631,8 +1622,6 @@ mod analysis_tests {
         }
     }
 
-    /// Every analysis change the queue announced on `events` since the last
-    /// call; the queue announces what it recorded when it publishes.
     fn analysis_changes(
         queue: &mut Queue<TestPools>,
         events: &mut EventReceiver<QueueEvent>,
@@ -1646,7 +1635,6 @@ mod analysis_tests {
             .collect()
     }
 
-    /// The reports the queue's tasks posted, as they arrive.
     #[kithara::flash(io)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     async fn next_reports(queue: &mut Queue<TestPools>) -> Vec<QueueCommand<TestPools>> {
@@ -1663,7 +1651,6 @@ mod analysis_tests {
         }
     }
 
-    /// Apply the queue's reports until none of `ids` is loading.
     async fn answered(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestPools>, ids: &[TrackId]) {
         while ids
             .iter()
@@ -1711,8 +1698,6 @@ mod analysis_tests {
         assert!(queue.current.is_none(), "nothing was played");
     }
 
-    /// The document belongs to the track's request, not to a load: loading
-    /// the track again and again reads nothing.
     #[kithara::test(native, tokio)]
     async fn loading_a_read_track_again_requests_nothing(#[by_ref] worker_owner: &WorkerOwner) {
         let served = Served::new().await;
@@ -1763,8 +1748,6 @@ mod analysis_tests {
         assert!(analysis_changes(&mut queue, &mut events).is_empty());
     }
 
-    /// A failed read is final and leaves playback alone: the track is failed
-    /// for its analysis and still loads.
     #[kithara::test(native, tokio)]
     async fn a_failed_read_leaves_the_track_playable(#[by_ref] worker_owner: &WorkerOwner) {
         let served = Served::new().await;
@@ -1855,8 +1838,6 @@ mod analysis_tests {
         served.release.open();
     }
 
-    /// Closing the queue cancels the reads in flight, and each track still
-    /// in the queue ends failed for its analysis rather than loading forever.
     #[kithara::test(native, tokio)]
     async fn closing_the_queue_fails_the_reads_in_flight(#[by_ref] worker_owner: &WorkerOwner) {
         let served = Served::new().await;
@@ -1888,7 +1869,6 @@ mod analysis_tests {
         served.release.open();
     }
 
-    /// answer is then past news, and states the new read.
     #[kithara::test(native, tokio)]
     async fn a_source_with_another_request_drops_the_old_read(
         #[by_ref] worker_owner: &WorkerOwner,
@@ -1983,8 +1963,6 @@ mod analysis_tests {
         assert_eq!(served.hits("a"), 1);
     }
 
-    /// Reads past the downloader's admission wait for a free slot; every
-    /// track ends ready.
     #[kithara::test(native, tokio)]
     async fn more_tracks_than_the_downloader_admits_all_end_ready(
         #[by_ref] worker_owner: &WorkerOwner,

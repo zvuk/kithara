@@ -42,7 +42,6 @@ impl<S: MediaDataSource> OwnedExtractor<S> {
     }
 
     /// Open an extractor over `source`.
-    ///
     /// # Errors
     ///
     /// Returns the source back with the platform's refusal, so a caller whose

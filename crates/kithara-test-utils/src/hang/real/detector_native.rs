@@ -56,17 +56,12 @@ pub struct HangDetector<C: HangDump = NoContext> {
     started_real: Option<WallInstant>,
     #[field(with, option_set_some)]
     dump_dir: Option<PathBuf>,
-    /// Source location of the most recent reset - the last observed progress.
     last_progress: Option<(&'static str, u32)>,
-    /// Source location of the most recent tick - where the loop stalled.
     last_tick: Option<(&'static str, u32)>,
     _marker: PhantomData<C>,
     fired: bool,
-    /// True after `remaining()` hands out a non-zero wait budget.
     wait_armed: bool,
-    /// One-shot deadline granted after a single wait overshoots `deadline`.
     recovery_deadline: Option<Instant>,
-    /// Ticks observed since the last reset (spin depth before the deadline).
     spins_since_progress: u32,
 }
 
@@ -104,8 +99,6 @@ impl<C: HangDump> HangDetector<C> {
             .get_or_insert_with(|| Instant::now() + self.timeout)
     }
 
-    /// Human-readable account of the stall: where it stuck, where it last made
-    /// progress, and the spin depth. Carried in both the panic and the dump.
     fn diagnostic(&self) -> String {
         let fmt = |loc: Option<(&'static str, u32)>| {
             loc.map_or_else(
@@ -132,11 +125,9 @@ impl<C: HangDump> HangDetector<C> {
             Some(ctx) => write_dump(self.label, ctx, self.dump_dir.as_deref(), diagnostic),
             None => write_dump(self.label, &NoContext, self.dump_dir.as_deref(), diagnostic),
         }
-        // The imminent watchdog panic is already documented by this dump.
         super::panic_dump::suppress_next_panic_dump();
     }
 
-    /// What the real clock did while the virtual deadline ran out.
     fn real_clock_verdict(&self) -> &'static str {
         self.started_real
             .map_or("real clock never started", |started| {
@@ -164,7 +155,6 @@ impl<C: HangDump> HangDetector<C> {
         self.reset_from(loc.file(), loc.line());
     }
 
-    /// `reset` with an explicit source location, forwarded by `hang_reset!`.
     pub fn reset_from(&mut self, file: &'static str, line: u32) {
         self.deadline = Some(Instant::now() + self.timeout);
         self.started_real = Some(WallInstant::now());
@@ -186,8 +176,6 @@ impl<C: HangDump> HangDetector<C> {
         self.reset_from(loc.file(), loc.line());
     }
 
-    /// `reset_with` with an explicit source location, forwarded by
-    /// `hang_reset!($ctx)`.
     pub fn reset_with_from<F: FnOnce() -> C>(&mut self, ctx_fn: F, file: &'static str, line: u32) {
         self.ctx = Some(ctx_fn());
         self.reset_from(file, line);

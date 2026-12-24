@@ -10,7 +10,6 @@ use crate::{
     view::ViewState,
 };
 
-/// What one press writes into the state it names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, kithara_derive::Mirror)]
 #[mirror(from_ref = Write)]
 #[non_exhaustive]
@@ -67,7 +66,6 @@ pub struct ViewWrites {
 }
 
 impl ViewWrites {
-    /// Whether any control on this screen declares a write to `key`.
     pub(crate) fn declares(&self, key: &str) -> bool {
         self.by_path
             .values()
@@ -105,7 +103,6 @@ impl ViewWrites {
     }
 }
 
-/// One `Tabs` as it compiled: the pages it offers and the one it showed.
 pub(crate) struct Tabs<'a> {
     pub(crate) origin: &'a SourceUri,
     pub(crate) initial: &'a str,
@@ -116,8 +113,6 @@ pub(crate) struct Tabs<'a> {
 }
 
 impl<'a> Tabs<'a> {
-    /// The pages a `select` slot reading a page state declares: its fill keys,
-    /// the first standing until the state is written.
     fn selected(site: ControlSite<'a>, origin: &'a SourceUri) -> Option<Self> {
         let (Some(first), Some(BindingRef::Page { id, name: None })) =
             (site.fills.first(), site.read)
@@ -135,7 +130,6 @@ impl<'a> Tabs<'a> {
     }
 }
 
-/// One naming of a page, kept until the pages a `Tabs` declares are known.
 struct Named {
     origin: SourceUri,
     page: String,
@@ -201,8 +195,6 @@ impl Census {
         })
     }
 
-    /// Notes the pages one `Tabs` offers, which of them it showed, and that it
-    /// reads the state naming which of them stands.
     pub(crate) fn note_pages(&mut self, tabs: Tabs<'_>) {
         let pages = tabs.pages;
         self.read.insert(tabs.state.to_owned());
@@ -223,7 +215,6 @@ impl Census {
         );
     }
 
-    /// Notes one binding a control reads.
     pub(crate) fn note_read(&mut self, path: &str, binding: &BindingRef, origin: &SourceUri) {
         if let BindingRef::Page { id, name: None } = binding {
             self.read.insert(id.0.clone());
@@ -321,7 +312,6 @@ impl Census {
         self.writes.entry(path).or_default().insert(gesture, target);
     }
 
-    /// The state a view or page binding names and what a write does to it.
     fn view_target(
         &mut self,
         path: &str,

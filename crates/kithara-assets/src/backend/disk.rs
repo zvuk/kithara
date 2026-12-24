@@ -258,10 +258,7 @@ impl DiskAssetStore {
         Ok(Some(BaseReader::open_read_only_file(path, &self.cancel)?))
     }
 
-    /// Open a fresh segment as an `AtomicChunked<MmapResource>`. The inner mmap
-    /// binds to `<path>.tmp`. On `commit()`, it renames to `path` and defers
-    /// durability flush to manifest flush. The availability observer stays on
-    /// the inner mmap so `record_write` / `record_commit` fire as bytes arrive.
+    /// Opens a segment as `AtomicChunked<MmapDriver>`; commit renames `<path>.tmp` to `path`.
     fn open_atomic_chunked_resource(
         &self,
         key: &ResourceKey,
@@ -495,7 +492,6 @@ impl Assets for DiskAssetStore {
     }
 }
 
-/// Delete an asset directory by `asset_root` directly through filesystem.
 pub(crate) fn delete_asset_dir(root_dir: &Path, asset_root: &str) -> io::Result<()> {
     let safe = sanitize_rel(asset_root)
         .map_err(|()| IoError::new(ErrorKind::InvalidInput, "invalid asset_root"))?;
@@ -507,7 +503,6 @@ pub(crate) fn delete_asset_dir(root_dir: &Path, asset_root: &str) -> io::Result<
     }
 }
 
-/// The file an availability-index entry names.
 pub(crate) fn indexed_path(root_dir: &Path, root: &str, path: &str) -> Option<PathBuf> {
     if root == consts::ABSOLUTE_ROOT {
         return Some(PathBuf::from(path));
@@ -593,10 +588,6 @@ mod tests {
         assert_eq!(&buf[..n], b"fake audio data");
     }
 
-    /// Bytes reach disk before the durability barrier, so a file alone proves
-    /// nothing. After power loss, it can hold unwritten blocks. Only the
-    /// availability manifest, written after that barrier, says a resource is
-    /// readable.
     #[kithara::test]
     fn an_unconfirmed_file_is_not_served_as_ready() {
         let dir = tempfile::tempdir().unwrap();
@@ -648,9 +639,6 @@ mod tests {
         store.checkpoint().unwrap();
     }
 
-    /// A media segment arrives in many small chunks. If the backing file grows
-    /// by doubling, every crossing re-maps it. Build a store whose fresh
-    /// segments reserve `reservation` bytes, bypassing [`DiskAssetStore::new`].
     fn store_reserving(root: &Path, reservation: u64) -> DiskAssetStore {
         let root = root.to_path_buf();
         let availability = AvailabilityIndex::new();
@@ -704,8 +692,6 @@ mod tests {
         assert!(!tmp.exists());
     }
 
-    /// The reservation is the caller's, not a crate constant: a store built
-    /// with a small one sizes its fresh temp file to exactly that.
     #[kithara::test]
     fn a_fresh_segment_reserves_the_size_the_store_was_built_with() {
         const RESERVATION: u64 = 8 * 1024;
@@ -726,8 +712,6 @@ mod tests {
         assert_eq!(reserved, RESERVATION);
     }
 
-    /// cost of a segment commit. Writing a typical segment must leave the
-    /// file's size untouched.
     #[kithara::test]
     fn writing_a_segment_does_not_resize_its_backing_file() {
         let dir = tempfile::tempdir().unwrap();

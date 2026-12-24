@@ -42,7 +42,6 @@ pub struct SvfDesign {
 
 impl SvfDesign {
     /// Prepares the cutoff once, without allocating or carrying filter state.
-    ///
     /// # Errors
     /// [`FilterError::Parameters`] for a nonpositive/nonfinite Q, an
     /// unrepresentable damping, or a cutoff outside `(0, rate / 2)`.
@@ -244,7 +243,6 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
     }
 
     /// Filters `range` of every plane in place with one cutoff in Hz per frame.
-    ///
     /// # Errors
     /// [`FilterError::Shape`] if plane count mismatches, a plane misses
     /// `range`, or `cutoffs` length mismatches. [`FilterError::Parameters`] if
@@ -263,7 +261,6 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
     }
 
     /// Runs one prepared design, preserving the same state and quiet law.
-    ///
     /// # Errors
     /// [`FilterError::Shape`] if plane count or range coverage differs from the prepared shape.
     pub fn process_fixed<P: DerefMut<Target = [f32]>>(

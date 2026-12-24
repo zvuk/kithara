@@ -12,32 +12,32 @@ use rand::{Rng as _, RngExt as _, distr::Alphanumeric};
 use super::schema::{Drm, DrmProvider, SeedAlphabet, SeedSpec};
 
 mod consts {
-    /// Header the key request generates per fetch; a document must not set it.
     pub(super) const GENERATED_HEADER: &str = "X-Encrypted-Key";
 }
 
-/// A provider a document declared in a way no policy can honour.
 #[derive(Debug)]
 #[non_exhaustive]
 #[derive(derive_more::Error)]
 #[error(ignore)]
 pub enum PolicyError {
-    /// The document set the header the request factory generates.
-    ReservedHeader { provider: String },
-    /// The document set the header a plugin's grant supplies.
+    ReservedHeader {
+        provider: String,
+    },
     GrantedHeader {
         provider: String,
         header: &'static str,
     },
-    /// A provider a grant reaches also serves hosts outside the grant's domain.
     ForeignHost {
         provider: String,
         domain: &'static str,
     },
-    /// A salt of no length leaves the cipher key unsalted.
-    EmptySeed { provider: String },
-    /// A hex salt of odd length cannot come from whole bytes.
-    OddHexSeed { provider: String, length: usize },
+    EmptySeed {
+        provider: String,
+    },
+    OddHexSeed {
+        provider: String,
+        length: usize,
+    },
 }
 
 impl fmt::Display for PolicyError {
@@ -69,8 +69,6 @@ impl fmt::Display for PolicyError {
     }
 }
 
-/// Build the ordered domain policy the DRM registry resolves through.
-///
 /// # Errors
 /// Returns the first provider that declares a policy no rule can honour.
 pub(crate) fn drm_policy(drm: &Drm, grants: &[KeyAccess]) -> Result<DomainKeyPolicy, PolicyError> {
@@ -82,8 +80,6 @@ pub(crate) fn drm_policy(drm: &Drm, grants: &[KeyAccess]) -> Result<DomainKeyPol
     Ok(DomainKeyPolicy::new(rules))
 }
 
-/// The grant whose domain holds every pattern of `provider`; a provider that
-/// reaches a grant's domain and hosts past it is refused.
 fn granted(provider: &DrmProvider, grants: &[KeyAccess]) -> Result<Option<KeyAccess>, PolicyError> {
     grants
         .iter()
@@ -231,8 +227,6 @@ mod tests {
         );
     }
 
-    /// A grant sets the current token on the key requests of a provider its
-    /// domain holds whole; a provider reaching past the domain is refused.
     #[kithara::test(native)]
     fn a_grant_reaches_only_the_key_requests_of_a_provider_inside_its_domain() {
         const HEADER: &str = "X-Auth-Token";
@@ -374,7 +368,6 @@ mod tests {
         assert!(matches!(error, PolicyError::ReservedHeader { .. }));
     }
 
-    /// One provider whose only distinguishing feature is its declared seed.
     fn seed(length: usize, alphabet: &str) -> Drm {
         let document: Document = serde_yaml_ng::from_str(&format!(
             concat!(
