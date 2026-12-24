@@ -875,6 +875,12 @@ repository = "octocat/kithara"
                 "target",
                 false,
             ),
+            (
+                Some(cache.clone()),
+                Some(cache.join("kache")),
+                "target",
+                false,
+            ),
             (Some(cache.join("builds")), None, "review", false),
             (Some(cache.clone()), Some(cache.clone()), "scope", false),
             (Some(cache.join("lanes")), None, "review", false),

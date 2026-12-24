@@ -268,6 +268,20 @@ impl Container<'_> {
         Self::kache(host, runner).join(consts::KACHE_STORE)
     }
 
+    /// Current and retained legacy compiler stores for one scope.
+    pub(super) fn compiler_store_roots(host: &LinuxHost, runner: &LinuxRunner) -> Vec<PathBuf> {
+        let mut stores = vec![Self::compiler_store(host, runner)];
+        if host.compiler_cache_root() == host.cache_root {
+            stores.push(
+                host.cache_root
+                    .join(consts::KACHE_DIR)
+                    .join(&runner.cache_scope)
+                    .join(consts::KACHE_STORE),
+            );
+        }
+        stores
+    }
+
     /// Configured build roots that cleanup holds to the build budget.
     ///
     /// Default slots stay children of the compiler scope. The store stays a
@@ -285,7 +299,8 @@ impl Container<'_> {
     ///
     /// Compare every runner store with every configured build root, the
     /// previous-lane directory, and the workspace search root. Default slots
-    /// remain valid children of the compiler scope.
+    /// remain valid children of the compiler scope. Cleanup repeats this
+    /// check on every discovered eviction root.
     pub(super) fn validate_cache_paths(host: &LinuxHost) -> Result<()> {
         let mut eviction: Vec<PathBuf> = host
             .runners
@@ -294,12 +309,24 @@ impl Container<'_> {
             .collect();
         eviction.push(host.cache_root.join(consts::PREVIOUS_LANES));
         eviction.push(host.cache_root.join("workspaces"));
-        let eviction = eviction
+        Self::validate_eviction_roots(host, &eviction)
+    }
+
+    /// Resolve every eviction root and refuse a compiler-store overlap.
+    ///
+    /// Aliases resolve through [`Self::resolve_mutable`]. Load and deploy
+    /// pass the configured roots. Cleanup passes every discovered root.
+    pub(super) fn validate_eviction_roots(host: &LinuxHost, roots: &[PathBuf]) -> Result<()> {
+        let eviction = roots
             .iter()
             .map(|path| Self::resolve_mutable(path))
             .collect::<Result<Vec<_>>>()?;
-        for runner in &host.runners {
-            let store = Self::resolve_mutable(&Self::compiler_store(host, runner))?;
+        for store in host
+            .runners
+            .iter()
+            .flat_map(|runner| Self::compiler_store_roots(host, runner))
+        {
+            let store = Self::resolve_mutable(&store)?;
             for root in &eviction {
                 if store.starts_with(root) || root.starts_with(&store) {
                     bail!(

@@ -20,18 +20,20 @@ use crate::{
 ///
 /// Keep fleet images named by the caller; an empty keep list is rejected.
 /// Keep Cargo home, fixture volumes and declared volumes. Do not prune
-/// unrelated Docker data. Hold the build budget first, then process each
-/// other store independently. Report failures without skipping later stores.
+/// unrelated Docker data. Check discovered build roots before reclamation.
+/// Hold the build budget first, then process each other store independently.
+/// Report failures without skipping later stores.
 pub(super) fn run(process: &Process, host: &LinuxHost, keep: &[String]) -> Result<()> {
     host.validate()?;
     let image = keep
         .first()
         .context("cleanup was given no image to keep; reinstall the services to name them")?;
+    let target_dirs = budgeted_target_dirs(host)?;
 
     every_step([
         (
             "hold the build caches to their budget",
-            hold_build_caches(host),
+            hold_build_caches(host, &target_dirs),
         ),
         (
             "prune stale runner temp trees",
@@ -493,7 +495,7 @@ fn reclaim_volumes(process: &Process, host: &LinuxHost) -> Result<()> {
     Ok(())
 }
 
-fn hold_build_caches(host: &LinuxHost) -> Result<()> {
+fn hold_build_caches(host: &LinuxHost, target_dirs: &[PathBuf]) -> Result<()> {
     let mounts: Vec<PathBuf> = host
         .runners
         .iter()
@@ -502,12 +504,18 @@ fn hold_build_caches(host: &LinuxHost) -> Result<()> {
         .map(|mount| PathBuf::from(mount.source))
         .filter(|source| source.is_absolute())
         .collect();
-    build_cache::enforce_budget_preserving(
-        &target_dirs(host)?,
-        host.build_cache_budget_bytes()?,
-        &mounts,
-    )?;
+    build_cache::enforce_budget_preserving(target_dirs, host.build_cache_budget_bytes()?, &mounts)?;
     Ok(())
+}
+
+/// Directories cleanup holds to the build budget, after the store check.
+///
+/// Discovery follows aliases that configured path checks never see. If a
+/// discovered root overlaps a compiler store, refuse before reclamation.
+fn budgeted_target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
+    let dirs = target_dirs(host)?;
+    Container::validate_eviction_roots(host, &dirs)?;
+    Ok(dirs)
 }
 
 /// Collect idle compiler stores independently with the pinned image's CLI.
@@ -623,16 +631,7 @@ fn compiler_stores(host: &LinuxHost) -> Result<BTreeSet<PathBuf>> {
     );
     let root = compiler_root.canonicalize()?;
     for runner in &host.runners {
-        let mut directories = vec![Container::kache(host, runner)];
-        if compiler_root == host.cache_root {
-            directories.push(
-                host.cache_root
-                    .join(consts::KACHE_DIR)
-                    .join(&runner.cache_scope),
-            );
-        }
-        for directory in directories {
-            let store = directory.join(consts::KACHE_STORE);
+        for store in Container::compiler_store_roots(host, runner) {
             let index = store.join("index.db");
             ensure!(
                 !store.is_symlink() && !index.is_symlink(),
@@ -678,8 +677,9 @@ fn orphaned_volumes<'a>(listed: &'a str, host: &LinuxHost) -> Vec<&'a str> {
 
 /// Locations of live build caches held to a single budget. Includes runner
 /// build roots (xtask bootstrap and job builds) and scope lane slots. Also
-/// includes `production/main` lane directories and bootstraps until replaced.
-/// One budget keeps both layouts inside one ceiling.
+/// includes `production/main` lane directories, target slots, bootstraps,
+/// and workspace build roots until replaced. One budget keeps both layouts
+/// inside one ceiling.
 fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
     let lanes = host.cache_root.join(consts::PREVIOUS_LANES);
     let mut dirs: Vec<PathBuf> = host
@@ -996,6 +996,107 @@ mod tests {
             .validate()
             .expect_err("an ancestor alias exposes the store");
         assert!(error.to_string().contains("overlaps build eviction root"));
+
+        let directory = tempfile::tempdir().unwrap();
+        let other = directory.path().join("other");
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("ci");
+        host.compiler_cache_root = Some(other.join(consts::PREVIOUS_TARGET_SLOTS));
+        let scope = host.runners[0].cache_scope.clone();
+        let store = Container::compiler_store(&host, &host.runners[0]);
+        fs::create_dir_all(&store).unwrap();
+        fs::write(store.join("index.db"), b"compiler-index").unwrap();
+        fs::create_dir_all(host.cache_root.join(consts::PREVIOUS_LANES)).unwrap();
+        let previous = host
+            .cache_root
+            .join(consts::PREVIOUS_LANES)
+            .join(consts::PREVIOUS_CACHE_ROOT);
+        symlink(&other, &previous).unwrap();
+        let slots = previous.join(consts::PREVIOUS_TARGET_SLOTS);
+        assert!(
+            fs::symlink_metadata(&previous)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(slots.is_dir());
+        assert!(
+            !fs::symlink_metadata(&slots)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        host.validate()
+            .expect("configured roots stay disjoint from the aliased store");
+        assert!(
+            build_cache::previous_build_roots(&previous)
+                .unwrap()
+                .contains(&slots)
+        );
+        assert!(target_dirs(&host).unwrap().contains(&slots));
+        let process = Process::recording(directory.path(), Recording::default());
+        let error = run(&process, &host, &keep(&["installed:reviewed"]))
+            .expect_err("legacy target-slot discovery exposes the compiler store");
+        assert!(
+            format!("{error:#}").contains("overlaps build eviction root"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fs::read(store.join("index.db")).unwrap(),
+            b"compiler-index",
+            "scope {scope} keeps its compiler index"
+        );
+        assert!(
+            process.recorded().unwrap().steps().is_empty(),
+            "rejected cleanup records no process work"
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let other = directory.path().join("other");
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("ci");
+        host.compiler_cache_root = Some(other.join(consts::PREVIOUS_BOOTSTRAP));
+        let store = Container::compiler_store(&host, &host.runners[0]);
+        fs::create_dir_all(&store).unwrap();
+        fs::write(store.join("index.db"), b"bootstrap-index").unwrap();
+        fs::create_dir_all(
+            other
+                .join(consts::PREVIOUS_BOOTSTRAP)
+                .join(&host.runners[0].cache_scope),
+        )
+        .unwrap();
+        fs::create_dir_all(host.cache_root.join(consts::PREVIOUS_LANES)).unwrap();
+        let previous = host
+            .cache_root
+            .join(consts::PREVIOUS_LANES)
+            .join(consts::PREVIOUS_CACHE_ROOT);
+        symlink(&other, &previous).unwrap();
+        let bootstrap = previous
+            .join(consts::PREVIOUS_BOOTSTRAP)
+            .join(&host.runners[0].cache_scope);
+        host.validate()
+            .expect("configured roots stay disjoint from the aliased bootstrap store");
+        assert!(
+            build_cache::previous_build_roots(&previous)
+                .unwrap()
+                .contains(&bootstrap)
+        );
+        assert!(target_dirs(&host).unwrap().contains(&bootstrap));
+        let process = Process::recording(directory.path(), Recording::default());
+        let error = run(&process, &host, &keep(&["installed:reviewed"]))
+            .expect_err("legacy bootstrap discovery exposes the compiler store");
+        assert!(
+            format!("{error:#}").contains("overlaps build eviction root"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fs::read(store.join("index.db")).unwrap(),
+            b"bootstrap-index"
+        );
+        assert!(
+            process.recorded().unwrap().steps().is_empty(),
+            "rejected cleanup records no process work"
+        );
     }
 
     #[test]
