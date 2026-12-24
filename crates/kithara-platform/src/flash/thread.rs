@@ -277,7 +277,7 @@ pub fn yield_runnable() {
 /// `spawn_blocking` closure inherits the ambient gate and credit without
 /// pushing an active region. Using `flash_enabled()` alone would hand a
 /// clock-freezing thread the wait that cannot thaw it.
-fn yields_to_engine() -> bool {
+pub(crate) fn yields_to_engine() -> bool {
     crate::flash::flash_enabled() || crate::flash::ctx::dedicated()
 }
 
@@ -292,7 +292,7 @@ where
     T: Send + 'static,
 {
     let ambient = crate::flash::ambient_snapshot();
-    let slot = DedicatedSlot::reserve_named(origin);
+    let slot = DedicatedSlot::reserve_named(origin, ambient);
     move || {
         let _ambient = crate::flash::set_ambient_for_spawn(ambient);
         let _flash = crate::flash::enter_dynamic(true);

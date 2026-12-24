@@ -203,6 +203,46 @@ fn dynamic_is_noop_without_ambient() {
     assert!(!flash_enabled(), "dynamic flash without ambient stays real");
 }
 
+/// A `flash(false)` test asks for a real clock, so its spawned threads must not
+/// claim quiescence credit. A dedicated thread parks on the engine, and an
+/// engine no ambient test drives never advances.
+#[kithara::test(native, flash(false))]
+fn a_non_ambient_spawn_claims_no_dedicated_slot() {
+    let _g = guard();
+    reset();
+    let _a = ambient_scope(false);
+    let _d = enter_dynamic(false);
+    let observed = super::thread::spawn_named("non-ambient-pacer", || {
+        (super::ctx::dedicated(), super::thread::yields_to_engine())
+    })
+    .join()
+    .expect("the spawned thread returns its observation");
+    assert_eq!(
+        observed,
+        (false, false),
+        "a non-ambient spawn claims no dedicated slot and never parks on the engine"
+    );
+}
+
+/// An ambient spawn keeps the dedicated slot that paces the virtual clock.
+#[kithara::test(native, flash(false))]
+fn an_ambient_spawn_keeps_its_dedicated_slot() {
+    let _g = guard();
+    reset();
+    let _a = ambient_scope(true);
+    let _d = enter_dynamic(true);
+    let observed = super::thread::spawn_named("ambient-pacer", || {
+        (super::ctx::dedicated(), super::thread::yields_to_engine())
+    })
+    .join()
+    .expect("the spawned thread returns its observation");
+    assert_eq!(
+        observed,
+        (true, true),
+        "an ambient spawn keeps its dedicated slot"
+    );
+}
+
 /// The `restore_mode` LIFO guard must catch non-LIFO mode-scope drops
 /// instead of resurrecting a stale mode. The interleave must be value-visible:
 /// a same-value interleave is invisible to the value-compare assert by

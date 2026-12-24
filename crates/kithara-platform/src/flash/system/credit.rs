@@ -73,6 +73,10 @@ pub(crate) struct DedicatedSlot {
     /// `ACTIVE_NAMED_THREADS` increment alongside the `active` reservation.
     /// The `spawn_blocking` variant owns only the credit.
     named: bool,
+    /// False when the spawning context is not flash-ambient: the slot then owns
+    /// only the named-thread count and reserves no quiescence credit, so the
+    /// child never marks itself dedicated and never parks on a disabled engine.
+    credit: bool,
     /// The spawn site, captured on the parent and moved into the child with
     /// the reservation, so the claim can name WHO is holding the engine.
     origin: &'static Location<'static>,
@@ -86,11 +90,15 @@ impl DedicatedSlot {
     pub(crate) fn claim_dedicated(self) -> Participant {
         debug_assert!(self.named, "claim_dedicated on a spawn_blocking slot");
         let named = self.named;
+        let credit = self.credit;
         let origin = self.origin;
         mem::forget(self);
-        mark_dedicated(origin);
+        if credit {
+            mark_dedicated(origin);
+        }
         Participant {
             named,
+            credit,
             _not_send: PhantomData,
         }
     }
@@ -103,6 +111,7 @@ impl DedicatedSlot {
     /// `join`, receiving the credit on exit.
     pub(crate) fn claim_pooled(mut self) -> PoolParticipant {
         debug_assert!(!self.named, "claim_pooled on a spawn_named slot");
+        debug_assert!(self.credit, "a pooled reservation always carries credit");
         let join = self.join.take();
         let origin = self.origin;
         mem::forget(self);
@@ -117,11 +126,14 @@ impl DedicatedSlot {
 
     pub(crate) fn claim_thread(self) -> Participant {
         debug_assert!(!self.named, "claim_thread on a named slot");
+        debug_assert!(self.credit, "a thread reservation always carries credit");
+        let credit = self.credit;
         let origin = self.origin;
         mem::forget(self);
         mark_dedicated(origin);
         Participant {
             named: false,
+            credit,
             _not_send: PhantomData,
         }
     }
@@ -141,6 +153,7 @@ impl DedicatedSlot {
         FLASH.pre_count_dedicated();
         Self {
             named: false,
+            credit: true,
             origin,
             join: None,
         }
@@ -148,11 +161,16 @@ impl DedicatedSlot {
 
     /// Reserve for a `spawn_named` pacer thread: the `active` slot AND the
     /// named-thread count, both returned by Drop if the slot is never claimed.
-    pub(crate) fn reserve_named(origin: &'static Location<'static>) -> Self {
+    /// `credit` is the spawning context's ambient gate: a `flash(false)` test
+    /// reserves the named-thread count alone.
+    pub(crate) fn reserve_named(origin: &'static Location<'static>, credit: bool) -> Self {
         ACTIVE_NAMED_THREADS.fetch_add(1, Ordering::Release);
-        FLASH.pre_count_dedicated();
+        if credit {
+            FLASH.pre_count_dedicated();
+        }
         Self {
             named: true,
+            credit,
             origin,
             join: None,
         }
@@ -163,10 +181,12 @@ impl Drop for DedicatedSlot {
     /// An unconsumed reservation returns raw `active` on drop because no
     /// thread claimed it. This release can itself be the quiescent edge.
     fn drop(&mut self) {
-        if let Some(join) = self.join.take() {
-            hand_over(Some(&join), Some(HeldSlot { _priv: () }));
-        } else {
-            FLASH.release_slot().fire();
+        if self.credit {
+            if let Some(join) = self.join.take() {
+                hand_over(Some(&join), Some(HeldSlot { _priv: () }));
+            } else {
+                FLASH.release_slot().fire();
+            }
         }
         if self.named {
             ACTIVE_NAMED_THREADS.fetch_sub(1, Ordering::Release);
@@ -181,11 +201,14 @@ impl Drop for DedicatedSlot {
 pub(crate) struct Participant {
     _not_send: PhantomData<*mut ()>,
     named: bool,
+    credit: bool,
 }
 
 impl Drop for Participant {
     fn drop(&mut self) {
-        FLASH.on_participant_exit();
+        if self.credit {
+            FLASH.on_participant_exit();
+        }
         if self.named {
             ACTIVE_NAMED_THREADS.fetch_sub(1, Ordering::Release);
         }
