@@ -81,6 +81,16 @@ pub(super) enum Repeat {
     },
 }
 
+impl Repeat {
+    /// Partial proof with no source pipeline cannot reuse earlier jobs.
+    pub(super) fn missing_source(&self) -> bool {
+        matches!(
+            self,
+            Self::RestOfDraft { pipeline: None, .. } | Self::Failed { pipeline: None, .. }
+        )
+    }
+}
+
 /// The verification of a head that changed last.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Latest {
@@ -254,16 +264,17 @@ impl Ledger {
     /// A repeat of failed jobs ran the rest of the merge on another tree.
     pub(super) fn verified_tree(&self, tree: &str) -> Result<Option<String>> {
         self.with_locked_data(|data| {
-            Ok(data
-                .verifications
-                .iter()
-                .find(|(_, entry)| {
-                    entry.state == VerificationState::Verified
-                        && entry.scope == Scope::Full
-                        && entry.tree.as_deref() == Some(tree)
-                        && !matches!(entry.repeats, Some(Repeat::Failed { .. }))
-                })
-                .map(|(key, _)| key.clone()))
+            for (key, entry) in &data.verifications {
+                if entry.state == VerificationState::Verified
+                    && entry.scope == Scope::Full
+                    && entry.tree.as_deref() == Some(tree)
+                    && entry.repeats.is_none()
+                    && whole_proof(data, key)?
+                {
+                    return Ok(Some(key.clone()));
+                }
+            }
+            Ok(None)
         })
     }
 
@@ -344,6 +355,11 @@ impl Ledger {
         self.with_locked_data(|data| answering_pipeline(data, head_sha, base_sha))
     }
 
+    /// Whether this key stands on whole-plan verified execution.
+    pub(super) fn whole_proof(&self, head_sha: &str, base_sha: &str) -> Result<bool> {
+        self.with_locked_data(|data| whole_proof(data, &ledger_key(head_sha, base_sha)))
+    }
+
     /// Stand a checked head on a new base whose move reaches none of what
     /// the head changed.
     pub(super) fn carry_forward(
@@ -375,7 +391,8 @@ impl Ledger {
                 .context("no prior green verification")?;
             if prior.state != VerificationState::Verified
                 || prior.scope != Scope::Full
-                || matches!(prior.repeats, Some(Repeat::Failed { .. }))
+                || prior.repeats.is_some()
+                || !whole_proof(data, &from)?
                 || answering_pipeline(data, head_sha, from_base)?.is_none()
                 || disjoint_check.classification() != "LOW_RISK_DISJOINT"
             {
@@ -538,7 +555,7 @@ impl Ledger {
                 .get_mut(key)
                 .context("verification is missing")?;
             require_attempt(entry, key, attempt)?;
-            if !matches!(entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+            if !entry.repeats.as_ref().is_some_and(Repeat::missing_source) {
                 return Ok(false);
             }
             reopen(entry)?;
@@ -732,7 +749,7 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.tests = None;
     entry.carried_from = None;
     entry.base_advance = None;
-    if matches!(entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+    if entry.repeats.as_ref().is_some_and(Repeat::missing_source) {
         entry.repeats = None;
     }
     entry.updated_at = entry.updated_at.max(unix_time_secs()?);
@@ -741,18 +758,34 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
 
 /// A first try that has run nothing yet.
 fn answering_pipeline(data: &LedgerData, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
-    let mut key = ledger_key(head_sha, base_sha);
+    Ok(answering_entry(data, &ledger_key(head_sha, base_sha))?.and_then(|entry| entry.pipeline_id))
+}
+
+/// Walk `carried_from` to the verification that owns the answering pipeline.
+fn answering_entry<'a>(data: &'a LedgerData, start: &str) -> Result<Option<&'a LedgerEntry>> {
+    let mut key = start.to_owned();
     for _ in 0..=data.verifications.len() {
         let Some(entry) = data.verifications.get(&key) else {
             return Ok(None);
         };
         match (entry.pipeline_id, &entry.carried_from) {
-            (Some(id), _) => return Ok(Some(id)),
+            (Some(_), _) => return Ok(Some(entry)),
             (None, Some(from)) => key.clone_from(from),
             (None, None) => return Ok(None),
         }
     }
     bail!("verification {key} carries its verdict in a cycle")
+}
+
+/// Whole-plan verified proof. Partial repeats and carried rows that point at
+/// them do not qualify.
+fn whole_proof(data: &LedgerData, key: &str) -> Result<bool> {
+    let Some(entry) = answering_entry(data, key)? else {
+        return Ok(false);
+    };
+    Ok(entry.state == VerificationState::Verified
+        && entry.scope == Scope::Full
+        && entry.repeats.is_none())
 }
 
 fn fresh(scope: Scope) -> Result<LedgerEntry> {
@@ -1095,6 +1128,63 @@ mod tests {
             .unwrap();
 
         assert_eq!(ledger.verified_tree("tree").unwrap(), None);
+    }
+
+    #[test]
+    fn missing_source_partial_proof_is_not_whole_green() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            r#"{"verifications":{"head:base":{"state":"verified","attempt":2,"pipeline_id":42,"announced":true,"detail":null,"scope":"full","updated_at":1,"tree":"tree","repeats":{"rest_of_draft":{"tests":null}}}}}"#,
+        )
+        .unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+
+        assert!(!ledger.whole_proof("head", "base").unwrap());
+        assert_eq!(ledger.verified_tree("tree").unwrap(), None);
+        assert!(
+            ledger
+                .carry_forward(
+                    "head",
+                    "base",
+                    "new",
+                    "disjoint".into(),
+                    &DisjointCheck {
+                        domains_disjoint: true,
+                        merge_tree: Some("tree".into()),
+                    },
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_carried_row_cannot_stand_on_missing_source_partial_proof() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            r#"{"verifications":{"head:old":{"state":"verified","attempt":2,"pipeline_id":42,"announced":true,"detail":null,"scope":"full","updated_at":1,"tree":"tree","repeats":{"failed":{"from":"head:older","jobs":["linux:lint"]}}},"head:base":{"state":"verified","attempt":1,"pipeline_id":null,"announced":true,"detail":null,"scope":"full","updated_at":2,"carried_from":"head:old"}}}"#,
+        )
+        .unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+
+        assert_eq!(ledger.answering_pipeline("head", "base").unwrap(), Some(42));
+        assert!(!ledger.whole_proof("head", "base").unwrap());
+        assert!(
+            ledger
+                .carry_forward(
+                    "head",
+                    "base",
+                    "new",
+                    "disjoint".into(),
+                    &DisjointCheck {
+                        domains_disjoint: true,
+                        merge_tree: Some("tree".into()),
+                    },
+                )
+                .is_err()
+        );
     }
 
     #[test]

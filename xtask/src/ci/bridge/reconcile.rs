@@ -704,7 +704,7 @@ fn moved_base_for<B: PullBridge>(
     let entry = ledger
         .get(&pull.head_sha, &from)?
         .context("previous verification is missing")?;
-    if matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. }))
+    if entry.repeats.as_ref().is_some_and(Repeat::missing_source)
         || (latest.state == VerificationState::Rejected && entry.repeats.is_some())
     {
         return Ok(current.to_owned());
@@ -723,7 +723,8 @@ fn moved_base_for<B: PullBridge>(
     };
     let merge_tree = if latest.state == VerificationState::Verified
         && reach == MoveReach::Disjoint
-        && !matches!(&entry.repeats, Some(Repeat::Failed { .. }))
+        && entry.repeats.is_none()
+        && ledger.whole_proof(&pull.head_sha, &from)?
     {
         let result = bridge
             .fetch_pull_head(pull.number, &pull.head_sha)
@@ -920,6 +921,7 @@ fn preserved_disjoint_valid<B: PullBridge>(
     }
     Ok(
         base_advance.disjoint_check.classification() == "LOW_RISK_DISJOINT"
+            && ledger.whole_proof(&pull.head_sha, base_sha)?
             && ledger
                 .answering_pipeline(&pull.head_sha, base_sha)?
                 .is_some()
@@ -938,11 +940,14 @@ fn verify_pull<B: PullBridge>(
     let size = bridge.report_review_size(pull, options.target_sha);
     if let Some(entry) = ledger.get(&pull.head_sha, base_sha)?
         && entry.state != VerificationState::Testing
-        && !matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. }))
+        && !entry.repeats.as_ref().is_some_and(Repeat::missing_source)
         && !(entry.scope == Scope::Draft && pull.scope == Scope::Full)
         && (entry.pipeline_id.is_none() || size.is_err())
     {
-        if !preserved_disjoint_valid(bridge, ledger, pull, base_sha, &entry)? {
+        if !preserved_disjoint_valid(bridge, ledger, pull, base_sha, &entry)?
+            || (entry.state == VerificationState::Verified
+                && !ledger.whole_proof(&pull.head_sha, base_sha)?)
+        {
             ledger.retry(&pull.head_sha, base_sha)?;
         } else {
             if let Some((state, detail)) = settled_status(&entry) {
@@ -962,8 +967,20 @@ fn verify_pull<B: PullBridge>(
         |repository, branch, expected_sha| bridge.dispatch_ci(repository, branch, expected_sha),
     )?;
 
-    if matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+    if entry.repeats.as_ref().is_some_and(Repeat::missing_source) {
         ledger.restart_unproven(&pull.head_sha, base_sha, entry.attempt)?;
+        bridge.report_status(
+            &pull.head_sha,
+            "pending",
+            "Partial verification has no source execution evidence; starting a full run",
+            None,
+        )?;
+        return Ok(());
+    }
+    if entry.state == VerificationState::Verified
+        && !ledger.whole_proof(&pull.head_sha, base_sha)?
+    {
+        ledger.retry(&pull.head_sha, base_sha)?;
         bridge.report_status(
             &pull.head_sha,
             "pending",
@@ -5073,6 +5090,127 @@ mod tests {
         assert_eq!(entry.carried_from, None);
         assert_eq!(entry.base_advance, None);
         assert_eq!(entry.tree.as_deref(), Some(preserved_tree.as_str()));
+    }
+
+    #[test]
+    fn verified_rest_of_draft_without_source_pipeline_reopens_full() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        bridge.pulls.borrow_mut().push(pull_with(
+            1,
+            head,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        ));
+        ledger
+            .reserve(head, consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach(head, consts::CURRENT_BASE, 1, 42).unwrap();
+        ledger
+            .finish(
+                head,
+                consts::CURRENT_BASE,
+                1,
+                42,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+        mutate_ledger_entry(directory.path(), head, consts::CURRENT_BASE, |entry| {
+            entry.insert(
+                "repeats".to_owned(),
+                serde_json::json!({"rest_of_draft": {"tests": null}}),
+            );
+        });
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(head.to_owned(), "ready-tree".to_owned());
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(entry.state, VerificationState::Testing);
+        assert_eq!(entry.repeats, None);
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        assert_eq!(*bridge.created_runs.borrow(), [None]);
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+    }
+
+    #[test]
+    fn running_failed_repeat_without_source_pipeline_reopens_full() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        bridge.pulls.borrow_mut().push(pull_with(
+            1,
+            head,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        ));
+        ledger
+            .reserve(head, consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        mutate_ledger_entry(directory.path(), head, consts::CURRENT_BASE, |entry| {
+            entry.insert(
+                "repeats".to_owned(),
+                serde_json::json!({"failed": {"from": format!("{head}:{}", consts::CURRENT_BASE), "jobs": ["linux:lint"]}}),
+            );
+        });
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(head.to_owned(), "ready-tree".to_owned());
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(entry.state, VerificationState::Testing);
+        assert_eq!(entry.repeats, None);
+        assert_eq!(*bridge.created_runs.borrow(), [None]);
+    }
+
+    #[test]
+    fn carried_verified_row_reopens_when_source_partial_proof_is_unproven() {
+        let (directory, ledger, bridge) = disjoint_green_pull();
+        let head = consts::PULL_HEAD;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let carried = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(carried.state, VerificationState::Verified);
+        assert_eq!(
+            carried.carried_from.as_deref(),
+            Some(format!("{head}:{}", consts::OLDER_BASE).as_str())
+        );
+        mutate_ledger_entry(directory.path(), head, consts::OLDER_BASE, |entry| {
+            entry.insert(
+                "repeats".to_owned(),
+                serde_json::json!({"rest_of_draft": {"tests": null}}),
+            );
+        });
+        bridge.created_pipelines.borrow_mut().clear();
+        bridge.created_runs.borrow_mut().clear();
+        bridge.pushes.borrow_mut().clear();
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(head.to_owned(), "prior-tree".to_owned());
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(entry.state, VerificationState::Testing);
+        assert_eq!(entry.carried_from, None);
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
     }
 
     /// A `LOW_RISK_DISJOINT` check cannot promote a draft past the ready gate.

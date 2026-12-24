@@ -225,7 +225,13 @@ impl Gitlab {
                 || Ok(false),
                 |id| {
                     let variables = self.pipeline_variables(id)?;
-                    if !failed_reuse_source_matches(run.scope, head_sha, from, &variables)? {
+                    if !failed_reuse_source_matches(
+                        run.scope,
+                        head_sha,
+                        from,
+                        run.pr_tests,
+                        &variables,
+                    )? {
                         return Ok(false);
                     }
                     let previous = self.downstream_jobs(id)?;
@@ -756,10 +762,12 @@ fn draft_reuse_variables_match(run: Run<'_>, variables: &Value) -> Result<bool> 
 }
 
 /// Require a whole-plan source with the same head, source base, and scope.
+/// Draft retries also require the stored test block to match the current run.
 fn failed_reuse_source_matches(
     scope: Scope,
     head_sha: &str,
     from: &str,
+    pr_tests: Option<&str>,
     variables: &Value,
 ) -> Result<bool> {
     let Some((source_head, source_base)) = from.split_once(':') else {
@@ -769,15 +777,23 @@ fn failed_reuse_source_matches(
     {
         return Ok(false);
     }
-    let variables = variables
+    if !full_scope_variables(variables)? {
+        return Ok(false);
+    }
+    let stored = variables
         .as_array()
         .context("GitLab pipeline variables response was not an array")?;
     let expected_draft = if scope == Scope::Draft { "1" } else { "" };
-    Ok(
-        optional_variable(variables, consts::QUARANTINE_JOBS_ENV)? == Some("")
-            && optional_variable(variables, consts::QUARANTINE_REUSED_ENV)? != Some("1")
-            && optional_variable(variables, "KITHARA_QUARANTINE_DRAFT")? == Some(expected_draft),
-    )
+    if optional_variable(stored, "KITHARA_QUARANTINE_DRAFT")? != Some(expected_draft) {
+        return Ok(false);
+    }
+    if scope == Scope::Draft {
+        return Ok(recorded_draft_tests_match(
+            pr_tests,
+            &draft_tests_from_variables(variables)?,
+        ));
+    }
+    Ok(true)
 }
 
 fn optional_variable<'a>(variables: &'a [Value], key: &str) -> Result<Option<&'a str>> {
@@ -1626,6 +1642,95 @@ mod tests {
         let pinned_empty = rest(Some(""));
         assert!(draft_reuse_variables_match(run(&pinned_empty), &vars(Some(""))).unwrap());
         assert!(!draft_reuse_variables_match(run(&pinned_empty), &vars(None)).unwrap());
+    }
+
+    #[test]
+    fn failed_draft_retry_requires_whole_scope_and_the_same_proven_block() {
+        let vars = |draft: &str,
+                    block: Option<&str>,
+                    reused: Option<&str>,
+                    jobs: &str,
+                    draft_jobs: &str| {
+            let mut variables = vec![
+                json!({"key": "KITHARA_QUARANTINE_SHA", "value": "head"}),
+                json!({"key": "KITHARA_QUARANTINE_BASE_SHA", "value": "base"}),
+                json!({"key": "KITHARA_QUARANTINE_DRAFT", "value": draft}),
+                json!({"key": consts::QUARANTINE_JOBS_ENV, "value": jobs}),
+                json!({"key": consts::QUARANTINE_DRAFT_JOBS_ENV, "value": draft_jobs}),
+            ];
+            if let Some(reused) = reused {
+                variables.push(json!({"key": consts::QUARANTINE_REUSED_ENV, "value": reused}));
+            }
+            if let Some(block) = block {
+                variables.push(json!({"key": PR_TESTS_ENV, "value": block}));
+            }
+            Value::Array(variables)
+        };
+
+        let unchanged = vars("1", Some("filter = \"x\""), Some(""), "", "");
+        assert!(
+            failed_reuse_source_matches(
+                Scope::Draft,
+                "head",
+                "head:base",
+                Some("filter = \"x\""),
+                &unchanged
+            )
+            .unwrap()
+        );
+        assert!(
+            !failed_reuse_source_matches(
+                Scope::Draft,
+                "head",
+                "head:base",
+                Some("filter = \"all()\""),
+                &unchanged
+            )
+            .unwrap(),
+            "a changed Draft block keeps the whole plan"
+        );
+        assert!(
+            !failed_reuse_source_matches(
+                Scope::Draft,
+                "head",
+                "head:base",
+                Some("filter = \"x\""),
+                &vars("1", None, Some(""), "", "")
+            )
+            .unwrap(),
+            "unknown source Draft evidence keeps the whole plan"
+        );
+        assert!(
+            !failed_reuse_source_matches(
+                Scope::Draft,
+                "head",
+                "head:base",
+                Some("filter = \"x\""),
+                &vars("1", Some("filter = \"x\""), None, "", "")
+            )
+            .unwrap(),
+            "missing reuse controls are not whole-plan proof"
+        );
+        assert!(
+            failed_reuse_source_matches(
+                Scope::Full,
+                "head",
+                "head:base",
+                None,
+                &vars("", None, Some(""), "", "")
+            )
+            .unwrap()
+        );
+        assert!(
+            !failed_reuse_source_matches(
+                Scope::Full,
+                "head",
+                "head:base",
+                None,
+                &vars("", None, Some("1"), "", "")
+            )
+            .unwrap()
+        );
     }
 
     #[test]
