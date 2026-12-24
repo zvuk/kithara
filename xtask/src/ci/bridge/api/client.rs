@@ -215,35 +215,11 @@ impl Gitlab {
         base_sha: &str,
         run: Run<'_>,
     ) -> Result<u64> {
-        let run = if let Some(Repeat::Failed {
-            from,
-            jobs,
-            pipeline,
-        }) = run.repeat
-        {
-            let covered: Result<bool> = pipeline.map_or_else(
-                || Ok(false),
-                |id| {
-                    let variables = self.pipeline_variables(id)?;
-                    if !failed_reuse_source_matches(run.scope, head_sha, from, &variables)? {
-                        return Ok(false);
-                    }
-                    let previous = self.downstream_jobs(id)?;
-                    Ok(!jobs.is_empty()
-                        && previous
-                            .unpassed(jobs)?
-                            .iter()
-                            .all(|job| jobs.contains(job)))
-                },
-            );
-            if matches!(covered, Ok(true)) {
-                run
-            } else {
-                warn!(reason = ?covered, "prior run does not prove the repeat scope; running the full plan");
-                Run {
-                    repeat: None,
-                    ..run
-                }
+        let run = if matches!(run.repeat, Some(Repeat::Failed { .. })) {
+            warn!("failed-only reruns are retired; running the whole current plan");
+            Run {
+                repeat: None,
+                ..run
             }
         } else {
             run
@@ -753,31 +729,6 @@ fn draft_reuse_variables_match(run: Run<'_>, variables: &Value) -> Result<bool> 
         tests.as_deref(),
         &draft_tests_from_variables(variables)?,
     ))
-}
-
-/// Require a whole-plan source with the same head, source base, and scope.
-fn failed_reuse_source_matches(
-    scope: Scope,
-    head_sha: &str,
-    from: &str,
-    variables: &Value,
-) -> Result<bool> {
-    let Some((source_head, source_base)) = from.split_once(':') else {
-        return Ok(false);
-    };
-    if source_head != head_sha || verification_variables(variables, head_sha, source_base).is_err()
-    {
-        return Ok(false);
-    }
-    let variables = variables
-        .as_array()
-        .context("GitLab pipeline variables response was not an array")?;
-    let expected_draft = if scope == Scope::Draft { "1" } else { "" };
-    Ok(
-        optional_variable(variables, consts::QUARANTINE_JOBS_ENV)? == Some("")
-            && optional_variable(variables, consts::QUARANTINE_REUSED_ENV)? != Some("1")
-            && optional_variable(variables, "KITHARA_QUARANTINE_DRAFT")? == Some(expected_draft),
-    )
 }
 
 fn optional_variable<'a>(variables: &'a [Value], key: &str) -> Result<Option<&'a str>> {
@@ -1420,7 +1371,8 @@ mod tests {
                 named("KITHARA_QUARANTINE_REUSED", ""),
                 named("KITHARA_QUARANTINE_DRAFT_JOBS", ""),
                 named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
-            ]
+            ],
+            "legacy failed forms stay readable; create_pipeline retires them"
         );
         assert_eq!(
             variables(Scope::Draft, &rest, &answered),
@@ -1446,7 +1398,7 @@ mod tests {
                 named("KITHARA_QUARANTINE_DRAFT_JOBS", ""),
                 named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
             ],
-            "a stopped draft runs again only what it had not passed"
+            "legacy failed forms stay readable; create_pipeline retires them"
         );
     }
 
@@ -1626,6 +1578,46 @@ mod tests {
         let pinned_empty = rest(Some(""));
         assert!(draft_reuse_variables_match(run(&pinned_empty), &vars(Some(""))).unwrap());
         assert!(!draft_reuse_variables_match(run(&pinned_empty), &vars(None)).unwrap());
+    }
+
+    #[test]
+    fn failed_only_pipeline_form_is_not_the_create_path() {
+        let failed = Repeat::Failed {
+            from: "head:base".into(),
+            jobs: vec!["apple:test".into()],
+            pipeline: Some(41),
+        };
+        let whole = pipeline_form(
+            "ref",
+            "head",
+            "base",
+            Run {
+                repeat: None,
+                ..Run::default()
+            },
+            &[],
+        );
+        assert!(
+            whole
+                .windows(2)
+                .any(|pair| pair[0].1 == consts::QUARANTINE_JOBS_ENV && pair[1].1.is_empty()),
+            "a resumed run posts the whole current plan"
+        );
+        assert!(
+            pipeline_form(
+                "ref",
+                "head",
+                "base",
+                Run {
+                    repeat: Some(&failed),
+                    ..Run::default()
+                },
+                &[],
+            )
+            .windows(2)
+            .any(|pair| pair[0].1 == consts::QUARANTINE_JOBS_ENV && !pair[1].1.is_empty()),
+            "legacy failed forms remain parseable"
+        );
     }
 
     #[test]

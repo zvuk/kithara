@@ -44,6 +44,9 @@ pub(super) fn observe(
     } else {
         repeat
     };
+    if repeat.is_some_and(Repeat::missing_source) {
+        return Ok(unproven_partial(snapshot));
+    }
     let required = match repeat {
         Some(Repeat::Failed { jobs, .. }) => jobs.as_slice(),
         _ => &[],
@@ -72,6 +75,18 @@ pub(super) fn observe(
         })
     });
     Ok(finish_observation(snapshot, &required, prior))
+}
+
+/// Partial proof without a source pipeline cannot publish success.
+fn unproven_partial(mut snapshot: Snapshot) -> Snapshot {
+    snapshot.complete = false;
+    if let Some(status) = snapshot.statuses.first_mut()
+        && status.state == "success"
+    {
+        status.state = "pending";
+        status.description = "Partial verification has no source execution evidence".into();
+    }
+    snapshot
 }
 
 /// Apply inherited retry evidence. Current jobs and required selected jobs win.
@@ -695,6 +710,33 @@ mod tests {
             pending_run.statuses[0]
                 .description
                 .contains("Waiting for a GitLab verification pipeline")
+        );
+    }
+
+    #[test]
+    fn missing_source_partial_proof_cannot_publish_success() {
+        for repeat in [
+            Repeat::RestOfDraft {
+                tests: None,
+                pipeline: None,
+            },
+            Repeat::Failed {
+                from: "head:base".into(),
+                jobs: vec!["linux:lint".into()],
+                pipeline: None,
+            },
+        ] {
+            assert!(repeat.missing_source());
+            let observed = unproven_partial(current_complete());
+            assert!(!observed.complete);
+            assert_eq!(observed.statuses[0].state, "pending");
+        }
+        assert!(
+            !Repeat::RestOfDraft {
+                tests: None,
+                pipeline: Some(41),
+            }
+            .missing_source()
         );
     }
 }

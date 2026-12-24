@@ -81,6 +81,37 @@ pub(super) enum Repeat {
     },
 }
 
+impl Repeat {
+    /// Partial proof with no source pipeline cannot reuse earlier jobs.
+    pub(super) fn missing_source(&self) -> bool {
+        matches!(
+            self,
+            Self::RestOfDraft { pipeline: None, .. } | Self::Failed { pipeline: None, .. }
+        )
+    }
+
+    /// Draft plus Ready on the same head and base is combined full proof.
+    pub(super) fn known_rest(&self) -> bool {
+        matches!(
+            self,
+            Self::RestOfDraft {
+                pipeline: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// Failed-only reruns cannot answer the current native plan.
+    pub(super) fn failed_only(&self) -> bool {
+        matches!(self, Self::Failed { .. })
+    }
+
+    /// These repeats must restart as the whole current plan.
+    pub(super) fn needs_full_restart(&self) -> bool {
+        self.missing_source() || self.failed_only()
+    }
+}
+
 /// The verification of a head that changed last.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Latest {
@@ -251,19 +282,19 @@ impl Ledger {
     }
 
     /// The full verification that passed on this merge tree, by ledger key.
-    /// A repeat of failed jobs ran the rest of the merge on another tree.
+    /// Failed-only rows do not qualify as whole-tree proof.
     pub(super) fn verified_tree(&self, tree: &str) -> Result<Option<String>> {
         self.with_locked_data(|data| {
-            Ok(data
-                .verifications
-                .iter()
-                .find(|(_, entry)| {
-                    entry.state == VerificationState::Verified
-                        && entry.scope == Scope::Full
-                        && entry.tree.as_deref() == Some(tree)
-                        && !matches!(entry.repeats, Some(Repeat::Failed { .. }))
-                })
-                .map(|(key, _)| key.clone()))
+            for (key, entry) in &data.verifications {
+                if entry.state == VerificationState::Verified
+                    && entry.scope == Scope::Full
+                    && entry.tree.as_deref() == Some(tree)
+                    && whole_proof(data, key)?
+                {
+                    return Ok(Some(key.clone()));
+                }
+            }
+            Ok(None)
         })
     }
 
@@ -326,12 +357,17 @@ impl Ledger {
         detail: String,
     ) -> Result<()> {
         self.update(head_sha, base_sha, |data, key| {
+            let proven = whole_proof(data, from)?;
             let entry = testing_attempt(data, key, attempt)?;
             if entry.pipeline_id.is_some() {
                 bail!("verification {key} attempt {attempt} already runs a pipeline");
             }
+            if !proven {
+                bail!("verification {from} has no whole-tree proof");
+            }
             entry.state = VerificationState::Verified;
             entry.carried_from = Some(from.to_owned());
+            entry.repeats = None;
             entry.announced = true;
             entry.detail = Some(detail);
             Ok(true)
@@ -342,6 +378,22 @@ impl Ledger {
     /// of the verification it carried its verdict from.
     pub(super) fn answering_pipeline(&self, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
         self.with_locked_data(|data| answering_pipeline(data, head_sha, base_sha))
+    }
+
+    /// The verification that owns the answering pipeline and its repeats.
+    pub(super) fn answering_verification(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+    ) -> Result<Option<LedgerEntry>> {
+        self.with_locked_data(|data| {
+            Ok(answering_entry(data, &ledger_key(head_sha, base_sha))?.cloned())
+        })
+    }
+
+    /// Whether this key stands on combined full proof for reuse or carry.
+    pub(super) fn whole_proof(&self, head_sha: &str, base_sha: &str) -> Result<bool> {
+        self.with_locked_data(|data| whole_proof(data, &ledger_key(head_sha, base_sha)))
     }
 
     /// Stand a checked head on a new base whose move reaches none of what
@@ -375,7 +427,7 @@ impl Ledger {
                 .context("no prior green verification")?;
             if prior.state != VerificationState::Verified
                 || prior.scope != Scope::Full
-                || matches!(prior.repeats, Some(Repeat::Failed { .. }))
+                || !whole_proof(data, &from)?
                 || answering_pipeline(data, head_sha, from_base)?.is_none()
                 || disjoint_check.classification() != "LOW_RISK_DISJOINT"
             {
@@ -386,36 +438,6 @@ impl Ledger {
             if data.verifications.contains_key(&key) {
                 bail!("verification {key} is already open");
             }
-            data.verifications.insert(key, entry);
-            self.write(data)
-        })
-    }
-
-    /// Repeat unpassed work on the new base with its source execution evidence.
-    pub(super) fn repeat_failed(
-        &self,
-        head_sha: &str,
-        from_base: &str,
-        base_sha: &str,
-        jobs: Vec<String>,
-    ) -> Result<()> {
-        let mut entry = LedgerEntry {
-            repeats: Some(Repeat::Failed {
-                from: ledger_key(head_sha, from_base),
-                jobs,
-                pipeline: None,
-            }),
-            ..fresh(Scope::Full)?
-        };
-        self.with_locked_data(|data| {
-            let key = ledger_key(head_sha, base_sha);
-            if data.verifications.contains_key(&key) {
-                bail!("verification {key} is already open");
-            }
-            if let Some(Repeat::Failed { pipeline, .. }) = &mut entry.repeats {
-                *pipeline = answering_pipeline(data, head_sha, from_base)?;
-            }
-            entry.updated_at = admitted_updated_at(data, head_sha)?;
             data.verifications.insert(key, entry);
             self.write(data)
         })
@@ -538,7 +560,11 @@ impl Ledger {
                 .get_mut(key)
                 .context("verification is missing")?;
             require_attempt(entry, key, attempt)?;
-            if !matches!(entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+            if !entry
+                .repeats
+                .as_ref()
+                .is_some_and(Repeat::needs_full_restart)
+            {
                 return Ok(false);
             }
             reopen(entry)?;
@@ -613,35 +639,38 @@ impl Ledger {
     /// A cancelled pipeline reports nothing and never moves again, so the entry
     /// would stall. The try advances because it names the verification branch.
     /// Otherwise, recovery queries for a lost create would return the stopped
-    /// run.
-    ///
-    /// Jobs passed on this merge tree stay answered. The first stop of a whole
-    /// run reruns only `unpassed` jobs. If that stop finds no job, the try plan
-    /// stays unchanged. A stop of a try that already repeats work requires the
-    /// full plan, because one source pipeline cannot keep inherited success.
+    /// run. The next try runs the whole current native plan.
     pub(super) fn release(
         &self,
         head_sha: &str,
         base_sha: &str,
         attempt: u64,
         pipeline_id: u64,
-        unpassed: Vec<String>,
     ) -> Result<()> {
         self.with_locked_data(|data| {
             let key = ledger_key(head_sha, base_sha);
             let entry = owned_pipeline(data, &key, attempt, pipeline_id)?;
-            let already_partial = entry.repeats.is_some();
             reopen(entry)?;
-            if already_partial {
-                entry.repeats = None;
-            } else if !unpassed.is_empty() {
-                entry.repeats = Some(Repeat::Failed {
-                    from: key.clone(),
-                    jobs: unpassed,
-                    pipeline: Some(pipeline_id),
-                });
-            }
+            entry.repeats = None;
             self.write(data)
+        })
+    }
+
+    /// Clear repeat intent when the attached pipeline actually ran whole.
+    pub(super) fn clear_repeats(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        pipeline_id: u64,
+    ) -> Result<()> {
+        self.update(head_sha, base_sha, |data, key| {
+            let entry = owned_pipeline(data, key, attempt, pipeline_id)?;
+            if entry.repeats.is_none() {
+                return Ok(false);
+            }
+            entry.repeats = None;
+            Ok(true)
         })
     }
 
@@ -732,7 +761,11 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.tests = None;
     entry.carried_from = None;
     entry.base_advance = None;
-    if matches!(entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+    if entry
+        .repeats
+        .as_ref()
+        .is_some_and(Repeat::needs_full_restart)
+    {
         entry.repeats = None;
     }
     entry.updated_at = entry.updated_at.max(unix_time_secs()?);
@@ -741,18 +774,34 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
 
 /// A first try that has run nothing yet.
 fn answering_pipeline(data: &LedgerData, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
-    let mut key = ledger_key(head_sha, base_sha);
+    Ok(answering_entry(data, &ledger_key(head_sha, base_sha))?.and_then(|entry| entry.pipeline_id))
+}
+
+/// Walk `carried_from` to the verification that owns the answering pipeline.
+fn answering_entry<'a>(data: &'a LedgerData, start: &str) -> Result<Option<&'a LedgerEntry>> {
+    let mut key = start.to_owned();
     for _ in 0..=data.verifications.len() {
         let Some(entry) = data.verifications.get(&key) else {
             return Ok(None);
         };
         match (entry.pipeline_id, &entry.carried_from) {
-            (Some(id), _) => return Ok(Some(id)),
+            (Some(_), _) => return Ok(Some(entry)),
             (None, Some(from)) => key.clone_from(from),
             (None, None) => return Ok(None),
         }
     }
     bail!("verification {key} carries its verdict in a cycle")
+}
+
+/// Combined full proof for tree reuse and base carry.
+/// Failed partials and Rest rows without a source pipeline do not qualify.
+fn whole_proof(data: &LedgerData, key: &str) -> Result<bool> {
+    let Some(entry) = answering_entry(data, key)? else {
+        return Ok(false);
+    };
+    Ok(entry.state == VerificationState::Verified
+        && entry.scope == Scope::Full
+        && entry.repeats.as_ref().is_none_or(Repeat::known_rest))
 }
 
 fn fresh(scope: Scope) -> Result<LedgerEntry> {
@@ -1051,50 +1100,115 @@ mod tests {
         );
     }
 
-    /// A repeat of failed jobs judged only those jobs on its tree, so it
-    /// answers for no other head that merges to the same tree.
+    /// A failed-only row judged only those jobs on its tree, so it answers
+    /// for no other head that merges to the same tree.
     #[test]
     fn a_repeat_of_failed_jobs_stands_on_its_base_alone() {
         let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            r#"{"verifications":{"head:base-two":{"state":"verified","attempt":2,"pipeline_id":43,"announced":true,"detail":null,"scope":"full","updated_at":1,"tree":"tree","repeats":{"failed":{"from":"head:base-one","jobs":["linux:lint"],"pipeline":42}}}}}"#,
+        )
+        .unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
-        finish_entry(&ledger, "head", "base-one", VerificationState::Rejected);
 
-        ledger
-            .repeat_failed("head", "base-one", "base-two", vec!["linux:lint".into()])
-            .unwrap();
-        assert!(
-            ledger
-                .repeat_failed("head", "base-one", "base-two", Vec::new())
-                .is_err(),
-            "a base is repeated on once"
-        );
-        let repeat = ledger.reserve("head", "base-two", Scope::Full).unwrap();
+        assert!(!ledger.whole_proof("head", "base-two").unwrap());
+        assert_eq!(ledger.verified_tree("tree").unwrap(), None);
+    }
+
+    #[test]
+    fn known_rest_of_draft_is_combined_full_proof() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            r#"{"verifications":{"head:base":{"state":"verified","attempt":2,"pipeline_id":42,"announced":true,"detail":null,"scope":"full","updated_at":1,"tree":"tree","repeats":{"rest_of_draft":{"tests":null,"pipeline":41}}}}}"#,
+        )
+        .unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+
+        assert!(ledger.whole_proof("head", "base").unwrap());
         assert_eq!(
-            repeat.repeats,
-            Some(Repeat::Failed {
-                from: "head:base-one".into(),
-                jobs: vec!["linux:lint".into()],
-                pipeline: Some(42),
-            })
+            ledger.verified_tree("tree").unwrap().as_deref(),
+            Some("head:base")
         );
         ledger
-            .record_tree("head", "base-two", repeat.attempt, "tree")
-            .unwrap();
-        ledger
-            .attach("head", "base-two", repeat.attempt, 43)
-            .unwrap();
-        ledger
-            .finish(
+            .carry_forward(
                 "head",
-                "base-two",
-                repeat.attempt,
-                43,
-                VerificationState::Verified,
-                None,
+                "base",
+                "new",
+                "disjoint".into(),
+                &DisjointCheck {
+                    domains_disjoint: true,
+                    merge_tree: Some("tree".into()),
+                },
             )
             .unwrap();
+        assert!(ledger.whole_proof("head", "new").unwrap());
+    }
 
+    #[test]
+    fn missing_source_partial_proof_is_not_whole_green() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            r#"{"verifications":{"head:base":{"state":"verified","attempt":2,"pipeline_id":42,"announced":true,"detail":null,"scope":"full","updated_at":1,"tree":"tree","repeats":{"rest_of_draft":{"tests":null}}}}}"#,
+        )
+        .unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+
+        assert!(!ledger.whole_proof("head", "base").unwrap());
         assert_eq!(ledger.verified_tree("tree").unwrap(), None);
+        assert!(
+            ledger
+                .carry_forward(
+                    "head",
+                    "base",
+                    "new",
+                    "disjoint".into(),
+                    &DisjointCheck {
+                        domains_disjoint: true,
+                        merge_tree: Some("tree".into()),
+                    },
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_carried_row_cannot_stand_on_missing_source_partial_proof() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            r#"{"verifications":{"head:old":{"state":"verified","attempt":2,"pipeline_id":42,"announced":true,"detail":null,"scope":"full","updated_at":1,"tree":"tree","repeats":{"failed":{"from":"head:older","jobs":["linux:lint"]}}},"head:base":{"state":"verified","attempt":1,"pipeline_id":null,"announced":true,"detail":null,"scope":"full","updated_at":2,"carried_from":"head:old"}}}"#,
+        )
+        .unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+
+        assert_eq!(ledger.answering_pipeline("head", "base").unwrap(), Some(42));
+        let answering = ledger
+            .answering_verification("head", "base")
+            .unwrap()
+            .unwrap();
+        assert_eq!(answering.pipeline_id, Some(42));
+        assert!(matches!(
+            answering.repeats,
+            Some(Repeat::Failed { pipeline: None, .. })
+        ));
+        assert!(!ledger.whole_proof("head", "base").unwrap());
+        assert!(
+            ledger
+                .carry_forward(
+                    "head",
+                    "base",
+                    "new",
+                    "disjoint".into(),
+                    &DisjointCheck {
+                        domains_disjoint: true,
+                        merge_tree: Some("tree".into()),
+                    },
+                )
+                .is_err()
+        );
     }
 
     #[test]
@@ -1203,9 +1317,7 @@ mod tests {
         assert!(ledger.turns_ready("head", "base", Scope::Full).unwrap());
         ledger.reserve("head", "base", Scope::Full).unwrap();
 
-        ledger
-            .release("head", "base", draft.attempt, 42, vec!["linux:test".into()])
-            .unwrap();
+        ledger.release("head", "base", draft.attempt, 42).unwrap();
         let released = ledger.get("head", "base").unwrap().unwrap();
         assert_eq!(
             (
@@ -1604,7 +1716,7 @@ mod tests {
                 .is_err()
         );
         assert!(ledger.attach("head", "base", 1, 43).is_err());
-        ledger.release("head", "base", 1, 42, Vec::new()).unwrap();
+        ledger.release("head", "base", 1, 42).unwrap();
         assert_eq!(ledger.get("head", "base").unwrap().unwrap().attempt, 2);
     }
 
@@ -1842,33 +1954,18 @@ mod tests {
     }
 
     #[test]
-    fn a_repeat_of_failed_jobs_stands_on_the_new_base_when_the_clock_is_behind() {
+    fn a_new_base_admission_stands_when_the_clock_is_behind() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let (prior, unrelated, ahead) = same_head_ahead_of_the_clock(&ledger);
 
-        ledger
-            .repeat_failed("head", "zz-old", "aa-new", vec!["linux:lint".into()])
-            .unwrap();
+        ledger.reserve("head", "aa-new", Scope::Full).unwrap();
 
         let admitted = ledger.get("head", "aa-new").unwrap().unwrap();
         assert_eq!(ledger.latest_base("head").unwrap().unwrap().base, "aa-new");
         assert_eq!(admitted.state, VerificationState::Testing);
         assert_eq!(admitted.updated_at, ahead + 1);
-        assert_eq!(
-            admitted.repeats,
-            Some(Repeat::Failed {
-                from: "head:zz-old".into(),
-                jobs: vec!["linux:lint".into()],
-                pipeline: Some(42),
-            })
-        );
-        assert!(
-            ledger
-                .repeat_failed("head", "zz-old", "aa-new", Vec::new())
-                .is_err()
-        );
-        assert_eq!(ledger.get("head", "aa-new").unwrap().unwrap(), admitted);
+        assert_eq!(admitted.repeats, None);
         assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
         assert_eq!(ledger.get("other", "zz-other").unwrap().unwrap(), unrelated);
     }
@@ -1885,16 +1982,12 @@ mod tests {
             ledger.reserve("head", "zz-old", Scope::Full).unwrap(),
             prior
         );
-        for repeat in [false, true] {
-            let result = if repeat {
-                ledger.repeat_failed("head", "zz-old", "aa-new", vec!["linux:lint".into()])
-            } else {
-                ledger.reserve("head", "aa-new", Scope::Full).map(drop)
-            };
-            let error = result.unwrap_err().to_string();
-            assert!(error.contains("overflowed"), "{error}");
-            assert!(ledger.get("head", "aa-new").unwrap().is_none());
-        }
+        let error = ledger
+            .reserve("head", "aa-new", Scope::Full)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("overflowed"), "{error}");
+        assert!(ledger.get("head", "aa-new").unwrap().is_none());
         assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
     }
 
@@ -1909,8 +2002,8 @@ mod tests {
         ledger.attach("head", "base", 1, 42).unwrap();
         ledger.announce("head", "base", 1, 42).unwrap();
 
-        assert!(ledger.release("head", "base", 1, 43, Vec::new()).is_err());
-        ledger.release("head", "base", 1, 42, Vec::new()).unwrap();
+        assert!(ledger.release("head", "base", 1, 43).is_err());
+        ledger.release("head", "base", 1, 42).unwrap();
 
         let entry = ledger.get("head", "base").unwrap().unwrap();
         assert_eq!(entry.state, VerificationState::Testing);
@@ -1920,36 +2013,48 @@ mod tests {
         assert_eq!(entry.detail, None);
     }
 
-    /// GitHub CI passing again after the bridge stopped the run must not
-    /// restart the merge tree. Work passed before the stop does not rerun.
+    /// A stop reopens the whole current plan. Failed-only reruns are retired.
     #[test]
-    fn a_released_attempt_runs_again_only_what_the_stopped_run_had_not_passed() {
+    fn a_released_attempt_runs_the_whole_current_plan() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         ledger.reserve("head", "base", Scope::Full).unwrap();
         ledger.attach("head", "base", 1, 42).unwrap();
 
-        ledger
-            .release("head", "base", 1, 42, vec!["apple:test".into()])
-            .unwrap();
+        ledger.release("head", "base", 1, 42).unwrap();
 
         let entry = ledger.get("head", "base").unwrap().unwrap();
-        assert_eq!(
-            entry.repeats,
-            Some(Repeat::Failed {
-                from: ledger_key("head", "base"),
-                jobs: vec!["apple:test".into()],
-                pipeline: Some(42),
-            })
-        );
+        assert_eq!(entry.repeats, None);
 
         ledger.attach("head", "base", 2, 43).unwrap();
-        ledger.release("head", "base", 2, 43, Vec::new()).unwrap();
+        ledger.release("head", "base", 2, 43).unwrap();
         assert_eq!(
             ledger.get("head", "base").unwrap().unwrap().repeats,
             None,
-            "a stop of a partial try requires the full plan"
+            "a later stop still requires the full plan"
         );
+    }
+
+    #[test]
+    fn clear_repeats_requires_exact_pipeline_ownership() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        ledger.reserve("head", "base", Scope::Full).unwrap();
+        ledger.attach("head", "base", 1, 42).unwrap();
+        ledger
+            .with_locked_data(|data| {
+                data.verifications.get_mut("head:base").unwrap().repeats =
+                    Some(Repeat::RestOfDraft {
+                        tests: None,
+                        pipeline: Some(41),
+                    });
+                ledger.write(data)
+            })
+            .unwrap();
+
+        assert!(ledger.clear_repeats("head", "base", 1, 43).is_err());
+        ledger.clear_repeats("head", "base", 1, 42).unwrap();
+        assert_eq!(ledger.get("head", "base").unwrap().unwrap().repeats, None);
     }
 
     #[test]

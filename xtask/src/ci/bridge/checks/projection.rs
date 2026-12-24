@@ -459,6 +459,18 @@ mod tests {
                     .any(|status| status.context == context && status.state == "pending")
             );
         }
+
+        let unavailable_prior = project_source(
+            "GitLab / ",
+            "GitLab / pipeline",
+            Ok(current_run(false, false)),
+            &latest,
+        );
+        assert!(unavailable_prior.iter().any(|status| {
+            status.context == retired
+                && status.state == "pending"
+                && !status.description.contains("Not scheduled")
+        }));
     }
 
     #[test]
