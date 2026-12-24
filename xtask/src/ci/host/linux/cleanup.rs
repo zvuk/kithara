@@ -731,7 +731,9 @@ mod tests {
     use std::{fs, path::Path};
 
     use super::*;
-    use crate::ci::process::{Recording, Step};
+    use crate::ci::process::Recording;
+    #[cfg(unix)]
+    use crate::ci::process::Step;
 
     #[test]
     fn slot_volume_trial_keeps_old_roots_in_the_budget() {
@@ -902,7 +904,7 @@ mod tests {
         let mounts = format!(r#"[{{"Source":"{}"}}]"#, live.display());
         let others = stores
             .iter()
-            .filter(|store| store != &live)
+            .filter(|store| store != live)
             .map(PathBuf::from)
             .collect::<BTreeSet<PathBuf>>();
         let collected = |steps: &[Step]| -> BTreeSet<PathBuf> {
