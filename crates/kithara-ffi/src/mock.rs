@@ -1,5 +1,7 @@
+#[cfg(all(test, feature = "apple", target_vendor = "apple"))]
+pub(crate) use crate::native::session::mock::offline_with_settings;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) use crate::native::session::mock::{offline, render};
+pub(crate) use crate::native::session::mock::{offline, render, render_into};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod playback {

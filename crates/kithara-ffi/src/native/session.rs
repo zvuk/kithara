@@ -130,7 +130,7 @@ pub(crate) mod mock {
         offline_with_settings(kithara::host::HostSettings::default());
     }
 
-    fn offline_with_settings(settings: kithara::host::HostSettings) {
+    pub(crate) fn offline_with_settings(settings: kithara::host::HostSettings) {
         let mut slot = host()
             .try_lock()
             .expect("the process Host fixture is uncontended");
@@ -171,7 +171,7 @@ pub(crate) mod mock {
         render_into(frames, cancel, &mut Collect(pcm))
     }
 
-    fn render_into(
+    pub(crate) fn render_into(
         frames: std::ops::Range<u64>,
         cancel: &CancelToken,
         sink: &mut dyn RenderSink,
