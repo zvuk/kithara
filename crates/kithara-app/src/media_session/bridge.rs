@@ -90,7 +90,7 @@ pub(crate) trait MediaSessionAdapter: Send {
     /// Refreshes the observed consumer position without emitting an OS update.
     ///
     /// Only MPRIS needs this: its clients read `Position` directly, while macOS
-    /// NowPlaying and Windows SMTC timelines advance from elapsed time and rate.
+    /// `NowPlaying` and Windows SMTC timelines advance from elapsed time and rate.
     fn refresh_position(&mut self, _position_secs: f64) -> Result<(), MediaAdapterError> {
         Ok(())
     }
