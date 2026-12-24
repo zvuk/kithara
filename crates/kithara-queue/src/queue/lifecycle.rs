@@ -303,7 +303,9 @@ where
             return Ok((track, seq.map(LoadState::Opening)));
         };
         let result: Result<(), PlayError> = (|| {
-            if let Some(to) = self.held_position.and_then(SeekPosition::held) {
+            if let Some(to) = self.held_position.and_then(SeekPosition::held)
+                && !matches!(parked.load, Some(LoadState::Opening(_)))
+            {
                 if !Self::holds_position(&parked.track, to) {
                     parked.track.apply(TrackCommand::Seek { to }, out)?;
                 }
