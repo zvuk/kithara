@@ -22,6 +22,8 @@ pub(crate) const SETTLE_CHUNK: usize = 64;
 pub(crate) const SETTLE_FLOOR_LOG2: f64 = -24.0;
 /// Biquad input and output peaks at or below this reset the state.
 pub(crate) const SILENT_PEAK: f32 = 1.0e-9;
+/// Exponent per dB of the fourth root of an amplitude.
+pub(crate) const QUARTER_NEPERS_PER_DB: f64 = std::f64::consts::LN_10 / 80.0;
 /// Summed squared all-pass states and previous output, per channel, at or
 /// below which a silent cascade clears its history: -120 dBFS.
 pub(crate) const ALLPASS_RESIDUAL_ENERGY: f64 = 1.0e-12;

@@ -5,8 +5,8 @@ use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::{
-    Biquad, Coefficients, FilterError, Hertz, Response, StateVariableFilter, SvfDesign, Type,
-    decay_frames,
+    BandShape, Biquad, Coefficients, FilterError, Hertz, Response, StateVariableFilter, SvfBand,
+    SvfDesign, Type, decay_frames,
 };
 
 const RATE: f64 = 48_000.0;
@@ -536,6 +536,51 @@ fn state_variable_outputs_match_the_cookbook_biquad(
             (actual - expected).abs() <= 1e-5,
             "{response:?}: {actual} against {expected}"
         );
+    }
+}
+
+/// From 8 kHz to 768 kHz a raised band gives the output of its cookbook
+/// biquad run in `f64`. A constant and an alternating part cover both ends of
+/// the spectrum.
+#[kithara::test]
+#[case(BandShape::Bell, Type::PeakingEQ)]
+#[case(BandShape::LowShelf, Type::LowShelf)]
+#[case(BandShape::HighShelf, Type::HighShelf)]
+fn raised_bands_match_the_cookbook_at_every_rate(
+    #[case] shape: BandShape,
+    #[case] kind: fn(f64) -> Type<f64>,
+) {
+    for (rate, centre) in [(8_000, 31.0), (48_000, 16_000.0), (768_000, 31.0)] {
+        for gain in [-12.0, -0.25, 0.0, 12.0] {
+            let rate = NonZeroU32::new(rate).expect("rate");
+            let Coefficients { a1, a2, b0, b1, b2 } = Coefficients::from_params(
+                kind(gain),
+                Hertz::from_hz(f64::from(rate.get())).expect("rate"),
+                Hertz::from_hz(centre).expect("centre"),
+                Q,
+            )
+            .expect("cookbook design");
+            let band = SvfBand::new(rate, centre, Q, shape).expect("a band");
+            let input: Vec<_> = [0.75_f32, 0.25].into_iter().cycle().take(4_096).collect();
+            let mut actual = input.clone();
+            StateVariableFilter::<1>::new()
+                .process_fixed(&mut [&mut actual[..]], 0..input.len(), &band.raised(gain))
+                .expect("equal extent");
+            let mut memory = [0.0_f64; 2];
+            for (frame, (input, actual)) in input.iter().zip(&actual).enumerate() {
+                let x = f64::from(*input);
+                let y = b0 * x + memory[0];
+                memory = [b1 * x - a1 * y + memory[1], b2 * x - a2 * y];
+                assert!(
+                    (f64::from(*actual) - y).abs() <= 1e-6,
+                    "{centre} Hz by {gain} dB at {rate}, frame {frame}: {actual} against {y}"
+                );
+            }
+        }
+    }
+    for (centre, q) in [(24_000.0, Q), (0.0, Q), (1_000.0, 0.0), (1_000.0, f64::NAN)] {
+        let refused = SvfBand::new(SVF_RATE, centre, q, shape);
+        assert!(matches!(refused, Err(FilterError::Parameters)));
     }
 }
 
