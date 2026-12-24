@@ -347,11 +347,12 @@ impl Ledger {
         detail: String,
     ) -> Result<()> {
         self.update(head_sha, base_sha, |data, key| {
+            let proven = whole_proof(data, from)?;
             let entry = testing_attempt(data, key, attempt)?;
             if entry.pipeline_id.is_some() {
                 bail!("verification {key} attempt {attempt} already runs a pipeline");
             }
-            if !whole_proof(data, from)? {
+            if !proven {
                 bail!("verification {from} has no whole-tree proof");
             }
             entry.state = VerificationState::Verified;
@@ -1176,7 +1177,6 @@ mod tests {
     #[test]
     fn missing_source_partial_proof_is_not_whole_green() {
         let directory = tempfile::tempdir().unwrap();
-        let ledger = Ledger::new(directory.path()).unwrap();
         fs::write(
             directory.path().join("verification-ledger.json"),
             r#"{"verifications":{"head:base":{"state":"verified","attempt":2,"pipeline_id":42,"announced":true,"detail":null,"scope":"full","updated_at":1,"tree":"tree","repeats":{"rest_of_draft":{"tests":null}}}}}"#,
