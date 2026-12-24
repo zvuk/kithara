@@ -478,8 +478,8 @@ pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
 ///
 /// Reads `__wall_dur` and `__test_lifecycle` from the enclosing scope. It counts real
 /// seconds, following the wall budget rather than a virtual scenario deadline.
-/// Capture starts before abort and does not wait. Abort stays at the original
-/// deadline if stderr or capture blocks.
+/// Capture starts 100 ms before abort and waits up to 100 ms for publication.
+/// If stderr or capture blocks, abort still runs after that bound.
 pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
     quote! {
         #[cfg(not(miri))]

@@ -86,7 +86,7 @@ pub(crate) fn collect(
 }
 
 /// Call only on a capture worker. Stderr can block on either Rust's global lock
-/// or the OS sink. The abort thread never writes, waits, or joins this worker.
+/// or the OS sink. The abort thread never writes this banner.
 pub(crate) fn write_hard_timeout(diagnostic: &str) {
     let _ = writeln!(
         std::io::stderr(),
