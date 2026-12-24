@@ -10,6 +10,12 @@ use std::{
 use anyhow::{Context, Result};
 use tempfile::TempDir;
 
+fn bin_exe_xtask() -> std::ffi::OsString {
+    env::var_os("CARGO_BIN_EXE_xtask")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_xtask").into())
+}
+
 const DEMO_PACKAGE: &str = "com.kithara.lane.demo";
 const SERIAL: &str = "phone-1";
 const REFUSAL_STDOUT: &str = "Error: no such package";
@@ -104,7 +110,7 @@ api_level = "26"
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")))
             .context("resolve the installed toolchain before isolating HOME")?;
-        Command::new(env!("CARGO_BIN_EXE_xtask"))
+        Command::new(bin_exe_xtask())
             .args(["android", "test", "--skip-build", "--serial", SERIAL])
             .current_dir(&self.root)
             .env("CARGO", &self.cargo)

@@ -20,6 +20,24 @@ use nix::{
 };
 use tempfile::TempDir;
 
+fn bin_exe_xtask() -> std::ffi::OsString {
+    env::var_os("CARGO_BIN_EXE_xtask")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_xtask").into())
+}
+
+fn bin_exe_fake_tool() -> std::ffi::OsString {
+    env::var_os("CARGO_BIN_EXE_fake-tool")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_fake-tool").into())
+}
+
+fn bin_exe_ci_bootstrap() -> std::ffi::OsString {
+    env::var_os("CARGO_BIN_EXE_ci-bootstrap")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_ci-bootstrap").into())
+}
+
 fn workspace_root() -> PathBuf {
     PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
         .parent()
@@ -87,10 +105,7 @@ esac
             repository.join(".config/ci-pins.toml"),
             root.join(".config/ci-pins.toml"),
         )?;
-        fs::copy(
-            env!("CARGO_BIN_EXE_ci-bootstrap"),
-            fake_bin.join("ci-bootstrap"),
-        )?;
+        fs::copy(bin_exe_ci_bootstrap(), fake_bin.join("ci-bootstrap"))?;
         let module_source = repository.join(".config/just");
         let module_target = root.join(".config/just");
         fs::create_dir_all(&module_target)?;
@@ -152,7 +167,7 @@ exit 97
                 .parent()
                 .context("bootstrap artifact has no parent")?,
         )?;
-        fs::copy(env!("CARGO_BIN_EXE_xtask"), &bootstrap_artifact)?;
+        fs::copy(bin_exe_xtask(), &bootstrap_artifact)?;
         let mut permissions = fs::metadata(&bootstrap_artifact)?.permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(&bootstrap_artifact, permissions)?;
@@ -212,7 +227,7 @@ exit 98
     }
 
     fn bootstrap_command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        let mut command = Command::new(bin_exe_xtask());
         self.apply_base_env(&mut command).expect("fixture PATH");
         command
             .args(["self-cache", "bootstrap"])
@@ -223,7 +238,7 @@ exit 98
                 "KACHE_HOST_CONFIG",
                 self._temp.path().join("kache-host.toml"),
             )
-            .env("BOOTSTRAP_FAKE_KACHE", env!("CARGO_BIN_EXE_fake-tool"))
+            .env("BOOTSTRAP_FAKE_KACHE", bin_exe_fake_tool())
             .env("KITHARA_TEST_STDOUT", r#"{"remote":"s3://fixture/kache","daemon_connected":true,"daemon_remote_readonly":false}"#)
             .env("SCCACHE_BUCKET", "fixture")
             .env("SCCACHE_ENDPOINT", "http://cache:9000")
@@ -354,7 +369,7 @@ exit 98
                 "KACHE_HOST_CONFIG",
                 self._temp.path().join("kache-host.toml"),
             )
-            .env("BOOTSTRAP_FAKE_KACHE", env!("CARGO_BIN_EXE_fake-tool"))
+            .env("BOOTSTRAP_FAKE_KACHE", bin_exe_fake_tool())
             .env("KITHARA_TEST_STDOUT", r#"{"remote":"s3://fixture/kache","daemon_connected":true,"daemon_remote_readonly":false}"#)
             .env("SCCACHE_BUCKET", "fixture")
             .env("SCCACHE_ENDPOINT", "http://cache:9000")
@@ -366,7 +381,7 @@ exit 98
             .env("PATH", self.fake_path()?)
             .env("SELF_CACHE_CARGO_LOG", &self.cargo_log)
             .env("SELF_CACHE_GIT_LOG", &self.git_log)
-            .env("SELF_CACHE_TEST_XTASK", env!("CARGO_BIN_EXE_xtask"))
+            .env("SELF_CACHE_TEST_XTASK", bin_exe_xtask())
             .env("XTASK_SELF_CACHE_CARGO", &self.bootstrap_cargo)
             .env("SELF_CACHE_BOOTSTRAP_ARTIFACT", &self.bootstrap_artifact);
         Ok(command)

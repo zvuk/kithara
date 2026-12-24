@@ -8,6 +8,7 @@ use super::observer::RequestObserver;
 use crate::{
     RequestId, RequestMethod,
     cmd::FetchCmd,
+    logging::{RedactedNetError, RedactedUrl},
     response::{BodyStream, FetchResponse},
 };
 
@@ -57,7 +58,13 @@ impl<'a> RequestContext<'a> {
             let names: Vec<&str> = headers
                 .as_ref()
                 .map_or_else(Default::default, |h| h.iter().map(|(k, _)| k).collect());
-            tracing::trace!(%url, ?method, ?range, header_names = ?names, "fetch: outgoing FetchCmd");
+            tracing::trace!(
+                url = %RedactedUrl::new(&url),
+                ?method,
+                ?range,
+                header_names = ?names,
+                "fetch: outgoing FetchCmd"
+            );
         }
 
         let client =
@@ -94,7 +101,11 @@ impl<'a> RequestContext<'a> {
         if let Some(validate) = validator
             && let Err(e) = validate(&byte_stream.headers)
         {
-            warn!(url = %fetch_url, error = %e, "fetch rejected by response validator");
+            warn!(
+                url = %RedactedUrl::new(&fetch_url),
+                error = %RedactedNetError::new(&e),
+                "fetch rejected by response validator"
+            );
             return Err(e);
         }
 

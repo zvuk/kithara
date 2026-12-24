@@ -7,6 +7,7 @@ use kithara_platform::{
         mpsc::{self, RecvTimeoutError, TryRecvError},
     },
     time::{Duration, Instant},
+    tokio::sync::mpsc::UnboundedSender,
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_stream::AudioCodec;
@@ -77,7 +78,7 @@ pub(crate) struct WebCodecsCodec<S> {
     decoded_pts: Duration,
     pools: PoolRegion<S>,
     out: mpsc::Receiver<HostOut>,
-    cmd: mpsc::Sender<HostCmd>,
+    cmd: UnboundedSender<HostCmd>,
     eof_draining: bool,
     eof_flushed: bool,
     decoder_id: u64,

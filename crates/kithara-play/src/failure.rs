@@ -8,7 +8,7 @@ use kithara_audio::{DecodeErrorKind, TrackFailureKind};
 use kithara_decode::DecodeError;
 use kithara_drm::DrmError;
 use kithara_file::FileError;
-use kithara_hls::{HlsError, HlsFailure};
+use kithara_hls::{HlsError, HlsFailure, RegisteredKeyAuth};
 use kithara_net::NetError;
 use kithara_render::{LoadRefusal, bridge::PlaybackFault};
 use kithara_storage::StorageError;
@@ -57,6 +57,8 @@ pub enum SourceFailureKind {
 #[derive(Clone, Debug, PartialEq, Eq, derive_more::Display)]
 #[display("{detail}")]
 pub struct SourceFailure {
+    /// Safe registered-key authentication facts, when the chain carries them.
+    pub drm_auth: Option<RegisteredKeyAuth>,
     pub kind: SourceFailureKind,
     pub detail: String,
 }
@@ -87,13 +89,16 @@ impl SourceFailure {
         if let Some(classified) = classified_in_chain(error) {
             return classified.clone();
         }
-        Self::new(SourceFailureKind::classify(error), error.to_string())
+        let mut failure = Self::new(SourceFailureKind::classify(error), error.to_string());
+        failure.drm_auth = registered_key_auth_in_chain(error);
+        failure
     }
 
     /// A failure whose kind is known at the site that reports it.
     #[must_use]
     pub fn new<D: Into<String>>(kind: SourceFailureKind, detail: D) -> Self {
         Self {
+            drm_auth: None,
             kind,
             detail: detail.into(),
         }
@@ -129,6 +134,15 @@ fn classified_in_chain<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e So
     chain(error).find_map(|link| match link.downcast_ref::<PlayError>() {
         Some(PlayError::ItemFailed(failure)) => Some(failure),
         _ => None,
+    })
+}
+
+/// Registered-key authentication facts the chain already carries as a typed cause.
+fn registered_key_auth_in_chain(error: &(dyn StdError + 'static)) -> Option<RegisteredKeyAuth> {
+    chain(error).find_map(|link| {
+        link.downcast_ref::<HlsError>()
+            .and_then(HlsError::registered_key_auth)
+            .cloned()
     })
 }
 
@@ -224,6 +238,7 @@ fn classify_hls(hls: &HlsError) -> Option<(Priority, SourceFailureKind)> {
         HlsError::Timeout(_) => Some(cause(SourceFailureKind::TransientNetwork)),
         HlsError::InvalidUrl(_) => Some(cause(SourceFailureKind::Other)),
         HlsError::Net(_)
+        | HlsError::RegisteredKeyAuth { .. }
         | HlsError::Assets(_)
         | HlsError::Storage(_)
         | HlsError::WaitBudgetExceeded => None,
@@ -583,8 +598,110 @@ mod tests {
             ),
             (boxed(HlsError::Timeout("stalled".into())), TransientNetwork),
             (boxed(HlsError::Net(status(401, None, None))), AuthExpired),
+            (
+                boxed(HlsError::Net(status(429, None, Some(30)))),
+                limited(Some(30)),
+            ),
+            (
+                boxed(HlsError::Net(status(503, None, Some(10)))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::Net(status(500, None, None))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::Net(status(408, None, None))),
+                TransientNetwork,
+            ),
+            (boxed(HlsError::Net(NetError::Timeout)), TransientNetwork),
+            (
+                boxed(HlsError::Net(NetError::Network("network error".into()))),
+                TransientNetwork,
+            ),
             (boxed(StorageError::NotReadable), Other),
         ]);
+    }
+
+    /// Registered DRM key fetch keeps HTTP and transport faults as typed
+    /// network causes. Those causes classify from the status and variant.
+    /// Processor failure stays a DRM refusal.
+    #[kithara::test]
+    fn registered_key_fetch_transient_causes_keep_retry_metadata() {
+        assert_kinds([
+            (boxed(HlsError::Net(status(401, None, None))), AuthExpired),
+            (boxed(HlsError::Net(status(403, None, None))), Forbidden),
+            (
+                boxed(HlsError::Net(status(429, None, Some(30)))),
+                limited(Some(30)),
+            ),
+            (
+                boxed(HlsError::Net(status(503, None, Some(10)))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::Net(status(500, None, None))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::Net(status(408, None, None))),
+                TransientNetwork,
+            ),
+            (boxed(HlsError::Net(NetError::Timeout)), TransientNetwork),
+            (
+                boxed(HlsError::Net(NetError::Network("network error".into()))),
+                TransientNetwork,
+            ),
+            (
+                boxed(HlsError::KeyProcessing("key processor failed".into())),
+                DrmKeyRefused,
+            ),
+        ]);
+        let registered = HlsError::RegisteredKeyAuth {
+            auth: RegisteredKeyAuth::new("zvuk-prod".to_owned(), 401, true, false),
+            cause: status(401, Some("expired"), None),
+        };
+        let registered_failure = SourceFailure::classify(&registered);
+        assert_eq!(registered_failure.kind, AuthExpired);
+        assert_eq!(
+            registered_failure.drm_auth.as_ref(),
+            registered.registered_key_auth()
+        );
+        assert!(
+            registered_failure
+                .drm_auth
+                .as_ref()
+                .is_some_and(|auth| auth.provider == "zvuk-prod"
+                    && auth.status == 401
+                    && auth.auth_token
+                    && !auth.sp_zv),
+            "classified registered refusal must keep safe provider facts: {registered_failure:?}"
+        );
+        assert!(
+            SourceFailure::classify(&HlsError::Net(status(401, None, None)))
+                .drm_auth
+                .is_none(),
+            "HTTP 401 without registered provenance must keep a generic failure"
+        );
+        let wrapped = StreamSourceError::other(HlsError::RegisteredKeyAuth {
+            auth: RegisteredKeyAuth::new("zvuk-prod".to_owned(), 403, true, true),
+            cause: status(403, None, None),
+        });
+        let wrapped_failure = SourceFailure::classify(&wrapped);
+        assert_eq!(wrapped_failure.kind, Forbidden);
+        assert!(
+            wrapped_failure.drm_auth.as_ref().is_some_and(|auth| {
+                auth.provider == "zvuk-prod" && auth.status == 403 && auth.auth_token && auth.sp_zv
+            }),
+            "boxed registered refusal must keep safe provider facts: {wrapped_failure:?}"
+        );
+        let limited_fetch = SourceFailure::classify(&HlsError::Net(status(429, None, Some(30))));
+        assert_eq!(limited_fetch.kind, limited(Some(30)));
+        assert!(
+            !limited_fetch.detail.contains("https://"),
+            "classified detail must not invent a request URL: {}",
+            limited_fetch.detail
+        );
     }
 
     #[kithara::test]

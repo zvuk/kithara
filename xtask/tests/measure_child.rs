@@ -9,8 +9,20 @@ use std::{
 
 use serde_json::Value;
 
+fn bin_exe_xtask() -> OsString {
+    env::var_os("CARGO_BIN_EXE_xtask")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_xtask").into())
+}
+
+fn bin_exe_fake_tool() -> OsString {
+    env::var_os("CARGO_BIN_EXE_fake-tool")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_fake-tool").into())
+}
+
 fn observer() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    let mut command = Command::new(bin_exe_xtask());
     command.args(["measure-child", "--"]).current_dir("/");
     command
 }
@@ -76,7 +88,7 @@ fn environment_arguments_and_process_group_are_preserved() {
 #[test]
 fn nonzero_exit_and_both_output_streams_are_preserved() {
     let output = observer()
-        .arg(env!("CARGO_BIN_EXE_fake-tool"))
+        .arg(bin_exe_fake_tool())
         .env("KITHARA_TEST_RULES", "*:*:*=7")
         .env("KITHARA_TEST_STDOUT", "original stdout")
         .env("KITHARA_TEST_STDERR", "original stderr\n")

@@ -21,9 +21,8 @@ pub(super) fn require_trusted_seed(host: &super::profile::LinuxHost) -> anyhow::
 mod unix {
     use std::{
         fs,
-        io::ErrorKind,
         os::unix::fs::MetadataExt,
-        path::{Component, Path, PathBuf},
+        path::{Path, PathBuf},
     };
 
     use anyhow::{Context, Result, bail};
@@ -156,7 +155,7 @@ mod unix {
         let seed =
             fs::canonicalize(seed).with_context(|| format!("resolving {}", seed.display()))?;
         for source in writable {
-            let resolved = resolve_mutable(source)?;
+            let resolved = Container::resolve_mutable(source)?;
             if resolved.starts_with(&seed) || seed.starts_with(&resolved) {
                 bail!(
                     "the job mount {} resolves to {}, which overlaps the trusted action archives at {}",
@@ -168,57 +167,13 @@ mod unix {
         }
         Ok(())
     }
-
-    /// Where a mutable mount points once everything that exists is resolved.
-    ///
-    /// Missing leaves use their deepest existing ancestor. Aliases are resolved
-    /// because an overlap through an alias is still unsafe. Dangling aliases
-    /// and paths above their root are refused.
-    pub(super) fn resolve_mutable(source: &Path) -> Result<PathBuf> {
-        if source
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-        {
-            bail!(
-                "the job mount {} walks above its own root",
-                source.display()
-            );
-        }
-        let mut resolved = PathBuf::new();
-        let components: Vec<Component> = source.components().collect();
-        for (index, component) in components.iter().enumerate() {
-            resolved.push(component);
-            match fs::symlink_metadata(&resolved) {
-                Ok(metadata) if metadata.file_type().is_symlink() => {
-                    resolved = fs::canonicalize(&resolved).with_context(|| {
-                        format!(
-                            "resolving the alias the job mount {} reaches",
-                            source.display()
-                        )
-                    })?;
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    // Leaves a job creates later are not there yet; the
-                    // deepest ancestor that exists already says where they
-                    // will live.
-                    resolved.extend(&components[index + 1..]);
-                    break;
-                }
-                Err(error) => {
-                    return Err(error).with_context(|| format!("reading {}", resolved.display()));
-                }
-            }
-        }
-        Ok(resolved)
-    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use std::{fs, os::unix::fs::symlink, path::Path};
 
-    use super::unix::*;
+    use super::{super::container::Container, unix::*};
     use crate::ci::host::linux::profile::tests::{gitlab_fixture, host_fixture};
 
     /// What a seeded tree must be, proven on values a lane can hold without
@@ -309,13 +264,14 @@ mod tests {
             require_separation(&seed, &[alias.join("cache")]).is_err(),
             "an alias into the seed is the same overlap"
         );
-        let error = resolve_mutable(&dangling.join("cache")).expect_err("an unresolved alias");
+        let error =
+            Container::resolve_mutable(&dangling.join("cache")).expect_err("an unresolved alias");
         assert!(
             format!("{error:#}").contains("alias"),
             "{error:#} says nothing of what it could not resolve"
         );
         assert!(
-            resolve_mutable(Path::new("/var/lib/kithara-ci/../kithara-ci")).is_err(),
+            Container::resolve_mutable(Path::new("/var/lib/kithara-ci/../kithara-ci")).is_err(),
             "a mount that walks above its own root is refused"
         );
     }

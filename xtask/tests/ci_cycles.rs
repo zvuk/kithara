@@ -1,10 +1,23 @@
 #![cfg(feature = "cli")]
 
 use std::{
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+
+fn bin_exe_xtask() -> OsString {
+    std::env::var_os("CARGO_BIN_EXE_xtask")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_xtask").into())
+}
+
+fn bin_exe_fake_tool() -> OsString {
+    std::env::var_os("CARGO_BIN_EXE_fake-tool")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_fake-tool").into())
+}
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
@@ -18,7 +31,7 @@ fn command(bin: &Path) -> Command {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
     ))
     .expect("prepend the test command directory to PATH");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    let mut command = Command::new(bin_exe_xtask());
     command
         .current_dir(workspace_root())
         .env("PATH", path)
@@ -31,7 +44,7 @@ fn command(bin: &Path) -> Command {
 
 fn install_just(bin: &Path) {
     fs::copy(
-        env!("CARGO_BIN_EXE_fake-tool"),
+        bin_exe_fake_tool(),
         bin.join(format!("just{}", std::env::consts::EXE_SUFFIX)),
     )
     .expect("install the existing executable test double as just");

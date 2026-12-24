@@ -13,6 +13,7 @@ use crate::{
     DownloaderEvent, RequestPriority,
     batch::{AdmissionLimits, BatchGroup, CancelledBatch, is_speculative_low},
     consts,
+    logging::RedactedUrl,
     peer::SlotEntry,
 };
 
@@ -182,7 +183,7 @@ impl Slots {
                 } else if correct_slot < slot_idx {
                     trace!(
                         request_id = ?cmd.request_id,
-                        url = %cmd.cmd.url,
+                        url = %RedactedUrl::new(&cmd.cmd.url),
                         from_slot = slot_idx,
                         to_slot = correct_slot,
                         demanded = cmd.cmd.is_demanded(),

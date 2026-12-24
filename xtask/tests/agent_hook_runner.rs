@@ -12,6 +12,12 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use tempfile::TempDir;
 
+fn bin_exe_xtask() -> std::ffi::OsString {
+    env::var_os("CARGO_BIN_EXE_xtask")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_xtask").into())
+}
+
 const DEFAULT_CONFIG: &str = r#"
 [ext.agent_hook]
 destructive_git_override_env = "KITHARA_AGENT_ALLOW_DESTRUCTIVE_GIT"
@@ -95,7 +101,7 @@ cat
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        let mut command = Command::new(bin_exe_xtask());
         command
             .arg("agent-hook")
             .current_dir(&self.root)
@@ -371,7 +377,7 @@ fn apply_patch_path_escape_is_a_policy_error() -> Result<()> {
 #[test]
 fn old_agent_hook_subcommands_are_rejected() -> Result<()> {
     for subcommand in ["pre-bash", "post-edit", "install"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        let output = Command::new(bin_exe_xtask())
             .args(["agent-hook", subcommand])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

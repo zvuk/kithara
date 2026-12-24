@@ -4676,10 +4676,10 @@ mod open_url_and_notice {
             .next()
             .expect("deck B holds the submitted stream");
         entry.url = Some(recorded);
-        entry.status = TrackStatus::Failed(SourceFailure {
-            kind: SourceFailureKind::TransientNetwork,
-            detail: "timed out".into(),
-        });
+        entry.status = TrackStatus::Failed(SourceFailure::new(
+            SourceFailureKind::TransientNetwork,
+            "timed out",
+        ));
         rig.shows("b", |deck| {
             deck.tracks = vec![entry];
             deck.current_track_index = Some(0);

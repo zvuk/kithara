@@ -1,6 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use sha2::{Digest as _, Sha256};
 
 use super::profile::{LinuxHost, LinuxRunner, RunnerFlavor, RunnerTarget};
@@ -89,16 +93,13 @@ impl Container<'_> {
     pub(super) const WORKSPACE: &'static str = "/runner/_work";
     pub(super) const CACHE: &'static str = "/cache";
 
-    /// The volumes this runner mounts.
+    /// Mount job data with cache-scope isolation and a private build alias.
     ///
-    /// Each container owns its build root because lane runners re-point its
-    /// alias. Lane slots are shared per cache scope so builds stay warm across
-    /// runners. Cargo home is shared per scope to download crates once and keep
-    /// review isolated from trusted jobs. It is mounted whole so Cargo's lock
-    /// guards registry and git checkouts together. Host paths keep caches on
-    /// the configured disk. Android runners own their Gradle home because
-    /// Gradle releases cache locks over loopback. The unified scope bind keeps
-    /// one cache scope on one mount so a restore can hard-link store files.
+    /// Cargo home keeps registry and git locks together. Android Gradle home
+    /// stays per runner because its locks use loopback. Default slots and the
+    /// compiler store share one bind so restores can use hardlinks.
+    /// Keep the previous layout's lane directory reachable for main jobs.
+    /// Official runners get read-only action archives. `GitLab` has no archive reader.
     pub(super) fn mounts(host: &LinuxHost, runner: &LinuxRunner) -> Vec<Mount> {
         let mut mounts = Vec::new();
         if matches!(runner.target, RunnerTarget::Gitlab { .. }) {
@@ -111,11 +112,9 @@ impl Container<'_> {
                 Self::CACHE,
             ));
         }
-        if Self::uses_scope_bind(host, runner) {
+        if Self::uses_scope_bind(runner) {
             mounts.push(Mount::writable(
-                Self::scope_bind_root(host, runner)
-                    .to_string_lossy()
-                    .into_owned(),
+                Self::kache(host, runner).to_string_lossy().into_owned(),
                 consts::KACHE_MOUNT,
             ));
         }
@@ -141,7 +140,7 @@ impl Container<'_> {
                 consts::BUILD_ROOT_MOUNT,
             ),
         ]);
-        if !Self::uses_scope_bind(host, runner) {
+        if !Self::uses_scope_bind(runner) {
             mounts.extend([
                 Mount::writable(
                     Self::build_slots(host, runner)
@@ -157,8 +156,6 @@ impl Container<'_> {
         }
         mounts.extend([
             Mount::writable("kithara-ci-fixtures", "/cache/fixtures"),
-            // Every runner shares the one directory `production/main` claims
-            // lane directories in, as main mounts it.
             Mount::writable(
                 host.cache_root
                     .join(consts::PREVIOUS_LANES)
@@ -177,9 +174,6 @@ impl Container<'_> {
                 consts::GRADLE_HOME_MOUNT,
             ));
         }
-        // The official runner consumes seeded action archives through its own
-        // setting; a GitLab runner has no mechanism that reads it, so mounting
-        // the operator's seed into its jobs would only widen what they see.
         if matches!(runner.target, RunnerTarget::Github { .. }) {
             mounts.push(Mount::read_only(
                 consts::ACTION_ARCHIVE_ROOT,
@@ -198,55 +192,178 @@ impl Container<'_> {
     /// Where this runner takes slots, isolated by cache scope on either volume.
     pub(super) fn build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         runner.build_slots_root.as_ref().map_or_else(
-            || {
-                if Self::uses_scope_bind(host, runner) {
-                    Self::scope_bind_root(host, runner).join(consts::BUILD_SLOTS_DIR)
-                } else {
-                    Self::default_build_slots(host, runner)
-                }
-            },
+            || Self::default_build_slots(host, runner),
             |root| root.join(&runner.cache_scope),
         )
     }
 
-    /// Existing slots stay in the cleanup budget during a volume trial.
+    /// Default slots stay budgeted when a runner selects another volume.
     pub(super) fn default_build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        Self::kache(host, runner).join(consts::BUILD_SLOTS_DIR)
+    }
+
+    /// Slots from the separate-bind layout stay in the migration budget.
+    pub(super) fn legacy_build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         host.cache_root
             .join(consts::BUILD_SLOTS_DIR)
             .join(&runner.cache_scope)
     }
 
-    /// Where the runners of one cache scope keep kache's host file and store.
+    /// Host directory for one scope's compiler store, config and default slots.
+    ///
+    /// Equal compiler and cache roots nest scopes under `scope` so a scope
+    /// cannot name another cache-root child. Slot overrides do not change it.
     pub(super) fn kache(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        if Self::uses_scope_bind(host, runner) {
-            Self::scope_bind_root(host, runner)
+        let root = host.compiler_cache_root();
+        if root == host.cache_root {
+            root.join(Self::SCOPE_BIND_DIR).join(&runner.cache_scope)
         } else {
-            host.compiler_cache_root().join(&runner.cache_scope)
+            root.join(&runner.cache_scope)
         }
     }
 
-    /// Host tree mounted at the compiler-cache root for one cache scope.
+    /// Where a mutable mount points once everything that exists is resolved.
     ///
-    /// Nest the tree under `scope` so a cache scope named `kache` or `builds`
-    /// cannot bind another cache-root child.
-    pub(super) fn scope_bind_root(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        host.cache_root
-            .join(Self::SCOPE_BIND_DIR)
-            .join(&runner.cache_scope)
+    /// Missing leaves use their deepest existing ancestor. Aliases are resolved
+    /// because an overlap through an alias is still unsafe. Dangling aliases
+    /// and paths above their root are refused.
+    pub(super) fn resolve_mutable(source: &Path) -> Result<PathBuf> {
+        if source
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            bail!(
+                "the job mount {} walks above its own root",
+                source.display()
+            );
+        }
+        let mut resolved = PathBuf::new();
+        let components: Vec<Component> = source.components().collect();
+        for (index, component) in components.iter().enumerate() {
+            resolved.push(component);
+            match fs::symlink_metadata(&resolved) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    resolved = fs::canonicalize(&resolved).with_context(|| {
+                        format!(
+                            "resolving the alias the job mount {} reaches",
+                            source.display()
+                        )
+                    })?;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    resolved.extend(&components[index + 1..]);
+                    break;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", resolved.display()));
+                }
+            }
+        }
+        Ok(resolved)
     }
 
-    /// Whether this runner uses one bind for its kache store and lane slots.
-    ///
-    /// `compiler_cache_root()` defaults to `cache_root/kache`. The unified bind
-    /// is opt-in: the installed profile must set `compiler_cache_root` to the
-    /// same path as `cache_root`, and the runner must keep default slots.
-    pub(super) fn uses_scope_bind(host: &LinuxHost, runner: &LinuxRunner) -> bool {
-        host.compiler_cache_root() == host.cache_root && runner.build_slots_root.is_none()
+    /// Compiler store directory that holds `SQLite` and blobs for one scope.
+    pub(super) fn compiler_store(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        Self::kache(host, runner).join(consts::KACHE_STORE)
     }
 
-    /// Container slot path on the same bind as the compiler store when opted in.
-    pub(super) fn build_slots_mount(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        if Self::uses_scope_bind(host, runner) {
+    /// Current and retained legacy compiler stores for one scope.
+    /// Include the previous explicit-slot location only while its index exists.
+    pub(super) fn compiler_store_roots(
+        host: &LinuxHost,
+        runner: &LinuxRunner,
+    ) -> Result<Vec<PathBuf>> {
+        let mut stores = vec![Self::compiler_store(host, runner)];
+        if host.compiler_cache_root() == host.cache_root {
+            stores.push(
+                host.cache_root
+                    .join(consts::KACHE_DIR)
+                    .join(&runner.cache_scope)
+                    .join(consts::KACHE_STORE),
+            );
+            let previous = host
+                .cache_root
+                .join(&runner.cache_scope)
+                .join(consts::KACHE_STORE);
+            let index = previous.join("index.db");
+            match fs::metadata(&index) {
+                Ok(metadata) if metadata.is_file() => stores.push(previous),
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", index.display()));
+                }
+            }
+        }
+        Ok(stores)
+    }
+
+    /// Configured build roots that cleanup holds to the build budget.
+    ///
+    /// Default slots stay children of the compiler scope. The store stays a
+    /// sibling of those slots.
+    pub(super) fn configured_build_roots(host: &LinuxHost, runner: &LinuxRunner) -> [PathBuf; 4] {
+        [
+            Self::build_root(host, runner),
+            Self::build_slots(host, runner),
+            Self::default_build_slots(host, runner),
+            Self::legacy_build_slots(host, runner),
+        ]
+    }
+
+    /// Reject layouts that expose a compiler store to build eviction.
+    ///
+    /// Compare every runner store with every configured build root, the
+    /// previous-lane directory, and the workspace search root. Default slots
+    /// remain valid children of the compiler scope. Cleanup repeats this
+    /// check on every discovered eviction root.
+    pub(super) fn validate_cache_paths(host: &LinuxHost) -> Result<()> {
+        let mut eviction: Vec<PathBuf> = host
+            .runners
+            .iter()
+            .flat_map(|runner| Self::configured_build_roots(host, runner))
+            .collect();
+        eviction.push(host.cache_root.join(consts::PREVIOUS_LANES));
+        eviction.push(host.cache_root.join("workspaces"));
+        Self::validate_eviction_roots(host, &eviction)
+    }
+
+    /// Resolve every eviction root and refuse a compiler-store overlap.
+    ///
+    /// Aliases resolve through [`Self::resolve_mutable`]. Load and deploy
+    /// pass the configured roots. Cleanup passes every discovered root.
+    pub(super) fn validate_eviction_roots(host: &LinuxHost, roots: &[PathBuf]) -> Result<()> {
+        let eviction = roots
+            .iter()
+            .map(|path| Self::resolve_mutable(path))
+            .collect::<Result<Vec<_>>>()?;
+        for runner in &host.runners {
+            for store in Self::compiler_store_roots(host, runner)? {
+                let store = Self::resolve_mutable(&store)?;
+                for root in &eviction {
+                    if store.starts_with(root) || root.starts_with(&store) {
+                        bail!(
+                            "Linux CI compiler store {} overlaps build eviction root {}",
+                            store.display(),
+                            root.display()
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Default lane slots share the compiler store's bind. An explicit slot
+    /// volume keeps its separate mount.
+    pub(super) fn uses_scope_bind(runner: &LinuxRunner) -> bool {
+        runner.build_slots_root.is_none()
+    }
+
+    /// Container slot path on the same bind as the compiler store by default.
+    pub(super) fn build_slots_mount(runner: &LinuxRunner) -> PathBuf {
+        if Self::uses_scope_bind(runner) {
             Path::new(consts::KACHE_MOUNT).join(consts::BUILD_SLOTS_DIR)
         } else {
             PathBuf::from(consts::BUILD_SLOTS_MOUNT)
@@ -267,16 +384,14 @@ impl Container<'_> {
         }
     }
 
-    /// What the job is told about where to build and what to reuse.
+    /// Name per-job build, cache and startup settings.
     ///
-    /// Cargo gets the same build root path in every container. Each lane builds
-    /// behind the alias so compiler-cache keys match fleet-wide. The lane gets
-    /// its scope slot path, and credentials name the store. `production/main`
-    /// also gets its lane claim path until replaced.
-    ///
-    /// Linker entries come from [`LINUX_LINKER_ENV`](consts::LINUX_LINKER_ENV),
-    /// shared with the GitLab lane executor. This keeps one source of Linux
-    /// linker flags.
+    /// Cargo uses stable aliases so compiler-cache keys match across the fleet.
+    /// Scopes share stores; containers own CPU admission. Each runner names a
+    /// daemon socket before compilers start. Credentials select the store.
+    /// Main keeps its previous lane path until rollout. Official runners read
+    /// the archive setting before job setup. Linker values come from
+    /// [`LINUX_LINKER_ENV`](consts::LINUX_LINKER_ENV).
     pub(super) fn environment(host: &LinuxHost, runner: &LinuxRunner) -> Vec<String> {
         let root = Path::new(consts::BUILD_ROOT_MOUNT);
         let mut environment: Vec<String> = consts::CACHE_ENVIRONMENT
@@ -284,7 +399,6 @@ impl Container<'_> {
             .map(|entry| (*entry).to_owned())
             .collect();
         environment.extend([
-            // Containers own CPU admission; their kache store is shared.
             "KACHE_SCHEDULER=0".to_owned(),
             format!("TMPDIR={}", Self::TMPDIR),
             format!("{}={}", consts::KACHE_LOCAL_ROOT_ENV, consts::KACHE_MOUNT),
@@ -293,7 +407,7 @@ impl Container<'_> {
             format!(
                 "{}={}",
                 consts::BUILD_SLOTS_ENV,
-                Self::build_slots_mount(host, runner).display()
+                Self::build_slots_mount(runner).display()
             ),
             format!(
                 "{}={}",
@@ -320,9 +434,6 @@ impl Container<'_> {
                 "SCCACHE_IDLE_TIMEOUT={SCCACHE_IDLE_TIMEOUT}",
                 SCCACHE_IDLE_TIMEOUT = consts::SCCACHE_IDLE_TIMEOUT
             ),
-            // Each runner needs its own daemon endpoint. An explicit socket
-            // lets the lane start that daemon before Cargo's parallel
-            // compilers can race to start it.
             format!("SCCACHE_SERVER_UDS=/tmp/{}.sock", runner.name),
         ]);
         if !runner.cpu_affinity.is_empty() {
@@ -334,8 +445,6 @@ impl Container<'_> {
                 .map(|(name, value)| format!("{name}={value}")),
         );
         if matches!(runner.target, RunnerTarget::Github { .. }) {
-            // The runner reads this before it prepares the job, so a container
-            // told it here already serves every seeded archive hit.
             environment.push(format!(
                 "{}={}",
                 consts::ACTION_ARCHIVE_ENV,
@@ -462,34 +571,37 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn runner_slot_volume_changes_only_its_slot_mount() {
-        let mut host = host_fixture();
-        let before: Vec<_> = host
-            .runners
-            .iter()
-            .map(|runner| Container::mounts(&host, runner))
-            .collect();
-        host.runners[0].build_slots_root = Some("/lane-slots".into());
-        host.validate().expect("canary profile");
-        for (index, runner) in host.runners.iter().enumerate() {
-            let mut expected = Container::mounts(&host, runner);
-            for mount in &mut expected {
-                if index == 0 && mount.target == consts::BUILD_SLOTS_MOUNT {
-                    assert_eq!(mount.source, format!("/lane-slots/{}", runner.cache_scope));
-                    mount.source = Container::default_build_slots(&host, runner)
-                        .to_string_lossy()
-                        .into_owned();
+    fn runner_slot_volume_keeps_other_runners_and_its_store_unchanged() {
+        for compiler_root in [
+            None,
+            Some("/compiler-store".into()),
+            Some(host_fixture().cache_root),
+        ] {
+            let mut host = host_fixture();
+            host.compiler_cache_root = compiler_root;
+            "target".clone_into(&mut host.runners[0].cache_scope);
+            let before: Vec<_> = host
+                .runners
+                .iter()
+                .map(|runner| Container::mounts(&host, runner))
+                .collect();
+            let store = Container::kache(&host, &host.runners[0]);
+            if host.compiler_cache_root() == host.cache_root {
+                assert!(store.starts_with(host.cache_root.join("scope")));
+            }
+            host.runners[0].build_slots_root = Some("/lane-slots".into());
+            host.validate().expect("canary profile");
+            for (index, runner) in host.runners.iter().enumerate() {
+                if index == 0 {
+                    assert_eq!(Container::kache(&host, runner), store);
+                    assert_eq!(
+                        mounted_at(&host, runner, &told(&host, runner, consts::BUILD_SLOTS_ENV)),
+                        format!("/lane-slots/{}", runner.cache_scope)
+                    );
+                } else {
+                    assert!(Container::mounts(&host, runner) == before[index]);
                 }
             }
-            assert!(
-                expected == before[index],
-                "{} changes only its slot source",
-                runner.name
-            );
-            assert_eq!(
-                told(&host, runner, consts::BUILD_SLOTS_ENV),
-                Path::new(consts::BUILD_SLOTS_MOUNT)
-            );
         }
     }
 
@@ -556,19 +668,28 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("{} is not told {name}", runner.name))
     }
 
-    /// The host directory or volume a runner mounts at `destination`.
+    /// The host path a runner exposes at `destination`, including subdirectories.
     pub(crate) fn mounted_at(host: &LinuxHost, runner: &LinuxRunner, destination: &Path) -> String {
-        Container::mounts(host, runner)
+        let mount = Container::mounts(host, runner)
             .into_iter()
-            .find(|mount| Path::new(mount.target) == destination)
+            .filter(|mount| destination.starts_with(mount.target))
+            .max_by_key(|mount| mount.target.len())
             .unwrap_or_else(|| {
                 panic!(
                     "{} mounts nothing at {}",
                     runner.name,
                     destination.display()
                 )
-            })
-            .source
+            });
+        let relative = destination.strip_prefix(mount.target).unwrap();
+        if relative.as_os_str().is_empty() {
+            mount.source
+        } else {
+            Path::new(&mount.source)
+                .join(relative)
+                .to_string_lossy()
+                .into_owned()
+        }
     }
 
     /// Every container tells one build root, so every compilation of every
