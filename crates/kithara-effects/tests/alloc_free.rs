@@ -8,12 +8,14 @@ use kithara_effects::{
     Ceiling, DeckEffect, FxParamChange, FxSlot, GainDb, LimiterConfig, LimiterControls,
     LookaheadMs, PeakLimiter, Switch,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
+    delay::Feedback,
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
     glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
     graphic_eq::GraphicEqConfig,
     phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
     saturator::{Drive, Saturator, SaturatorConfig},
+    spectral::{Longest, SpectralDelay, SpectralDelayConfig, Tilt},
     sub_mono::{Frequency, SubMono, SubMonoConfig},
 };
 use kithara_test_utils::{bufpool::pools, kithara};
@@ -546,4 +548,68 @@ fn graphic_eq_switch_recall_glide_retune_drain_and_reenable_never_allocate() {
         eq.process([&active, &active], [&mut left[..513], &mut right[..513]]);
     });
     assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+}
+
+#[kithara::test(native)]
+fn spectral_delay_process_set_retune_reset_and_tail_retirement_never_allocate() {
+    let mut delay = SpectralDelay::new(
+        NonZeroU32::new(44_100).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        SpectralDelayConfig::default(),
+        &pools(),
+    )
+    .unwrap();
+    let active_in = [0.25_f32; 513];
+    let silence = [0.0_f32; 4096];
+    let mut left = [0.0_f32; 4096];
+    let mut right = left;
+    assert_no_alloc(|| {
+        for rate in [48_000, 96_000, 1, 44_100] {
+            delay.retune(NonZeroU32::new(rate).unwrap()).unwrap();
+        }
+        for (index, value) in [
+            (0, f64::from(Longest::MAX)),
+            (1, f64::from(f32::from(Tilt::MAX))),
+            (2, f64::from(f32::from(Feedback::MAX))),
+            (0, f64::from(Longest::MIN)),
+            (1, f64::from(f32::from(Tilt::MIN))),
+            (2, f64::from(f32::from(Feedback::MIN))),
+        ] {
+            delay.set(FxParamChange { index, value }).unwrap();
+            delay
+                .process(
+                    [&active_in, &active_in],
+                    [&mut left[..513], &mut right[..513]],
+                )
+                .unwrap();
+            assert!(
+                left[..513]
+                    .iter()
+                    .chain(&right[..513])
+                    .all(|sample| sample.is_finite())
+            );
+        }
+        delay
+            .set(FxParamChange {
+                index: 0,
+                value: f64::from(Longest::MAX),
+            })
+            .unwrap();
+        delay.retune(NonZeroU32::new(48_000).unwrap()).unwrap();
+        delay
+            .process([&silence, &silence], [&mut left, &mut right])
+            .unwrap();
+        assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+        while !delay.tail_exhausted() {
+            delay
+                .process([&silence, &silence], [&mut left, &mut right])
+                .unwrap();
+            assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+        }
+        delay.reset();
+        assert!(delay.tail_exhausted());
+    });
+    exercise_silent_sizes(&silence, &mut left, &mut right, |input, wet| {
+        delay.process(input, wet).unwrap();
+    });
 }

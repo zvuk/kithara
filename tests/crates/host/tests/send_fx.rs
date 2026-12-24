@@ -902,7 +902,6 @@ mod slot_params_and_production_rack {
         let [r192, r768] = [192_000, 768_000].map(|h| NonZeroU32::new(h).expect("hz"));
         let metro = MetronomeConfig::builder().enabled(true).build();
         let set = HostSettings::builder().metronome(metro).build();
-        let out_reg = pools_with_budget(usize::MAX);
         let r0 = set.sample_rate();
         let rack_bytes = |mr| {
             let reg = pools_with_budget(usize::MAX);
@@ -912,38 +911,50 @@ mod slot_params_and_production_rack {
             reg.stats().allocated_bytes
         };
         let (fx_192k, fx_768k) = (5 * rack_bytes(r192), 5 * rack_bytes(r768));
-        assert!(fx_192k < fx_768k && fx_192k <= 12 * 1024 * 1024 && fx_768k <= 44 * 1024 * 1024);
+        assert!(
+            fx_192k < fx_768k && fx_192k <= 48 * 1024 * 1024 && fx_768k <= 56 * 1024 * 1024,
+            "five racks reserve {fx_192k} bytes at 192 kHz and {fx_768k} bytes at 768 kHz"
+        );
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         let prep = ResourcePrep::builder().worker(worker).build();
         let q = || Queue::new(QueueConfig::builder().prep(prep.clone()).build());
-        let cfg = |reg, rack| HostConfig::offline(reg).fx_rack(rack).settings(set).build();
-        let c0 = cfg(out_reg.clone(), Vec::new());
-        let base = OfflineHostHarness::new(c0).await.expect("b");
-        let b0 = base.insert(q()).await.expect("b0");
-        let live_exact = out_reg.stats().allocated_bytes + fx_192k;
-        base.render(512).await;
-        let render_exact = out_reg.stats().allocated_bytes + fx_192k;
-        drop(b0);
-        base.close().await;
-        for (lim, want) in [(live_exact - 1, 3), (render_exact, 4)] {
-            let reg = pools_with_budget(lim);
-            let c = cfg(reg.clone(), production_fx_rack(r0, r192));
-            let host = OfflineHostHarness::new(c).await.expect("h");
-            let mut decks = Vec::new();
-            for _ in 0..want {
-                decks.push(host.insert(q()).await.expect("d"));
-            }
-            if want == 3 {
-                assert!(matches!(host.insert(q()).await, Err(PlayError::Fx(_))));
-            } else {
-                for rate in [r0, r192] {
-                    host.set_sample_rate(rate).await.expect("rate");
-                    host.render(512).await;
-                    assert_eq!(reg.stats().allocated_bytes, render_exact);
+        for (ceiling, fx) in [(r192, fx_192k), (r768, fx_768k)] {
+            let out_reg = pools_with_budget(usize::MAX);
+            let cfg = |reg, rack| {
+                HostConfig::offline(reg)
+                    .fx_rack(rack)
+                    .max_sample_rate(ceiling)
+                    .settings(set)
+                    .build()
+            };
+            let c0 = cfg(out_reg.clone(), Vec::new());
+            let base = OfflineHostHarness::new(c0).await.expect("b");
+            let b0 = base.insert(q()).await.expect("b0");
+            let live_exact = out_reg.stats().allocated_bytes + fx;
+            base.render(512).await;
+            let render_exact = out_reg.stats().allocated_bytes + fx;
+            drop(b0);
+            base.close().await;
+            for (lim, want) in [(live_exact - 1, 3), (render_exact, 4)] {
+                let reg = pools_with_budget(lim);
+                let c = cfg(reg.clone(), production_fx_rack(r0, ceiling));
+                let host = OfflineHostHarness::new(c).await.expect("h");
+                let mut decks = Vec::new();
+                for _ in 0..want {
+                    decks.push(host.insert(q()).await.expect("d"));
                 }
+                if want == 3 {
+                    assert!(matches!(host.insert(q()).await, Err(PlayError::Fx(_))));
+                } else {
+                    for rate in [r0, ceiling] {
+                        host.set_sample_rate(rate).await.expect("rate");
+                        host.render(512).await;
+                        assert_eq!(reg.stats().allocated_bytes, render_exact);
+                    }
+                }
+                drop(decks);
+                host.close().await;
             }
-            drop(decks);
-            host.close().await;
         }
     }
 }

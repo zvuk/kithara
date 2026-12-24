@@ -10,6 +10,7 @@ use kithara_effects::{
     phaser::PhaserConfig,
     reverb::ReverbConfig,
     saturator::SaturatorConfig,
+    spectral::{Longest, SpectralDelayConfig},
     sub_mono::SubMonoConfig,
 };
 use kithara_platform::sync::Arc;
@@ -63,8 +64,10 @@ impl<S: HasPool<f32>> FxSlot<S> for ProductionDelaySlot {
     }
 }
 
-/// Builds the canonical 4-slot production FX rack (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`)
-/// tuned to `sample_rate` with delay storage sized for sample rates up to `max_sample_rate`.
+/// Builds the canonical 5-slot production FX rack
+/// (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`, `SpectralDelay`)
+/// tuned to `sample_rate`, with delay storage and spectral history sized for
+/// sample rates up to `max_sample_rate`.
 ///
 /// # Panics
 /// Panics only if an internal compile-time delay bound invariant is broken.
@@ -91,7 +94,29 @@ pub fn production_fx_rack<S: HasPool<f32> + 'static>(
         Arc::new(delay),
         Arc::new(ChorusConfig::default()),
         Arc::new(PhaserConfig::default()),
+        Arc::new(production_spectral_slot(max_sample_rate)),
     ]
+}
+
+/// Builds the spectral slot with the history budget that `max_sample_rate` allows.
+fn production_spectral_slot(max_sample_rate: NonZeroU32) -> SpectralDelayConfig {
+    let budget = consts::PRODUCTION_SPECTRAL_BYTES;
+    let share = u64::try_from(budget)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(u64::from(consts::DEFAULT_MAX_SAMPLE_RATE.get()))
+        / u64::from(max_sample_rate.get());
+    let bytes = usize::try_from(share).unwrap_or(usize::MAX).min(budget);
+    let max_delay = SpectralDelayConfig::max_delay_fitting(bytes, max_sample_rate);
+    let longest = if max_delay < Longest::DEFAULT {
+        max_delay
+    } else {
+        Longest::DEFAULT
+    };
+    SpectralDelayConfig::builder()
+        .max_delay(max_delay)
+        .longest(longest)
+        .build()
+        .expect("invariant: a fitted history is a valid configuration")
 }
 
 /// Builds the fixed production master chain: sub-mono, glue compressor,
