@@ -9,6 +9,9 @@ pub const MAX_CASE_OUTPUT_BYTES: usize = 8 * 1_024 * 1_024;
 pub const MAX_INVENTORY_BYTES: u64 = 64 * 1_024 * 1_024;
 pub const MAX_INVENTORY_CASES: usize = 100_000;
 pub const MAX_JUNIT_BYTES: u64 = 512 * 1_024 * 1_024;
+/// Largest stress `JUnit` the reporter loads whole. A nightly stress lane
+/// stores the output of every repeat and exceeds 600 MB.
+pub const MAX_STRESS_JUNIT_BYTES: u64 = 1_024 * 1_024 * 1_024;
 pub const MAX_MANIFEST_BYTES: usize = 1_048_576;
 pub const NO_BLOCK_TOGGLE: &str = "no-block";
 

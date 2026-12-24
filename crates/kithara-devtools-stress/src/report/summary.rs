@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use kithara_devtools_context::{
     common::project::{StressEvidenceConfig, StressRenderBudgets},
-    consts::{MAX_INVENTORY_BYTES, MAX_JUNIT_BYTES},
+    consts::{MAX_INVENTORY_BYTES, MAX_JUNIT_BYTES, MAX_STRESS_JUNIT_BYTES},
     io::read_bounded_utf8,
     junit::{CaseTiming, JunitReport, parse_junit_report},
     verdict::NotClean,
@@ -245,7 +245,7 @@ pub fn lane_report(args: &StressReportArgs) -> Result<LaneReport> {
             ));
         }
     };
-    let xml = match read_bounded_utf8(&args.junit, MAX_JUNIT_BYTES, "stress JUnit") {
+    let xml = match read_bounded_utf8(&args.junit, MAX_STRESS_JUNIT_BYTES, "stress JUnit") {
         Ok(xml) => xml,
         Err(error)
             if error
@@ -359,6 +359,9 @@ pub fn lane_report(args: &StressReportArgs) -> Result<LaneReport> {
 /// status. The full reporter writes detail later. This narrow check stops a
 /// missing or partial `JUnit` from looking green.
 ///
+/// A stress lane stores the output of every repeat, so its `JUnit` uses a
+/// larger bound than the shared one.
+///
 /// # Errors
 ///
 /// Returns a concise stress verdict when either artifact is unavailable or
@@ -369,10 +372,19 @@ pub fn validate_primary_evidence(
     expected_count: usize,
     budgets: &StressRenderBudgets,
 ) -> Result<()> {
-    read_primary_evidence(inventory_path, junit_path, expected_count, budgets).map(|_| ())
+    read_primary_evidence_within(
+        inventory_path,
+        junit_path,
+        expected_count,
+        budgets,
+        MAX_STRESS_JUNIT_BYTES,
+    )
+    .map(|_| ())
 }
 
 /// Reads complete, failure-free inventory-correlated repetition evidence.
+///
+/// The `JUnit` is read with the shared reader bound.
 ///
 /// # Errors
 ///
@@ -383,9 +395,26 @@ pub fn read_primary_evidence(
     expected_count: usize,
     budgets: &StressRenderBudgets,
 ) -> Result<(BTreeSet<TestId>, JunitReport)> {
+    read_primary_evidence_within(
+        inventory_path,
+        junit_path,
+        expected_count,
+        budgets,
+        MAX_JUNIT_BYTES,
+    )
+}
+
+/// Reads the evidence with `max_junit_bytes` as the bound of the `JUnit` file.
+fn read_primary_evidence_within(
+    inventory_path: &Path,
+    junit_path: &Path,
+    expected_count: usize,
+    budgets: &StressRenderBudgets,
+    max_junit_bytes: u64,
+) -> Result<(BTreeSet<TestId>, JunitReport)> {
     validate_expected_count(expected_count)?;
     let inventory = read_inventory(inventory_path).map_err(primary_evidence_finding)?;
-    let xml = read_bounded_utf8(junit_path, MAX_JUNIT_BYTES, "stress JUnit")
+    let xml = read_bounded_utf8(junit_path, max_junit_bytes, "stress JUnit")
         .map_err(primary_evidence_finding)?;
     let junit = parse_junit_report(&xml).map_err(primary_evidence_finding)?;
     validate_correlation_metadata(&junit).map_err(primary_evidence_finding)?;
