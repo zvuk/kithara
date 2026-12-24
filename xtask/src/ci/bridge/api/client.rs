@@ -5,6 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use kithara_devtools::test::PR_TESTS_ENV;
 use reqwest::{Method, Url};
 use serde_json::Value;
+use tracing::warn;
 
 use super::{
     super::{
@@ -214,7 +215,20 @@ impl Gitlab {
         base_sha: &str,
         run: Run<'_>,
     ) -> Result<u64> {
-        let form = pipeline_form(reference, head_sha, base_sha, run);
+        let answered = answered_draft_jobs(run, |id| {
+            match self.downstream_jobs(id).and_then(|jobs| jobs.succeeded()) {
+                Ok(jobs) => jobs,
+                Err(error) => {
+                    warn!(
+                        pipeline = id,
+                        error = %format_args!("{error:#}"),
+                        "draft job evidence is unavailable; the ready run keeps the full plan"
+                    );
+                    Vec::new()
+                }
+            }
+        });
+        let form = pipeline_form(reference, head_sha, base_sha, run, &answered);
         let payload = Payload::Form(&form);
         let response = self.request(&Method::POST, "pipeline", Some(&payload))?;
         response["id"]
@@ -454,16 +468,32 @@ pub(in crate::ci::bridge) struct Run<'a> {
     pub(in crate::ci::bridge) repeat: Option<&'a Repeat>,
 }
 
+/// Jobs the prior draft answered for. Unknown or failed evidence names none,
+/// so the ready run keeps the full newly eligible plan.
+fn answered_draft_jobs(run: Run<'_>, query: impl FnOnce(u64) -> Vec<String>) -> Vec<String> {
+    if run.scope != Scope::Full {
+        return Vec::new();
+    }
+    match run.repeat {
+        Some(Repeat::RestOfDraft {
+            pipeline: Some(id), ..
+        }) => query(*id),
+        _ => Vec::new(),
+    }
+}
+
 /// The form that starts a verification run. A draft declares itself, and the
 /// parent pipeline dispatches it as a branch. Its optional test block reaches
 /// jobs as `KITHARA_PR_TESTS`. A full run after a passed draft hands down that
-/// block. Jobs the draft ran whole are skipped, and suites drop that scope. A
+/// block only with evidence of the jobs that draft ran with success. Those
+/// jobs skip or drop that scope. Missing evidence keeps the full plan. A
 /// repeat of failed jobs names only them.
 fn pipeline_form(
     reference: &str,
     head_sha: &str,
     base_sha: &str,
     run: Run<'_>,
+    answered: &[String],
 ) -> Vec<(String, String)> {
     let mut form = vec![
         ("ref".into(), reference.into()),
@@ -489,13 +519,19 @@ fn pipeline_form(
         (_, Some(Repeat::Failed { jobs, .. })) => {
             variable(consts::QUARANTINE_JOBS_ENV, &partial::pattern(jobs));
         }
-        (Scope::Full, Some(Repeat::RestOfDraft { tests })) => {
+        (Scope::Full, Some(Repeat::RestOfDraft { tests, .. })) if !answered.is_empty() => {
             variable(consts::QUARANTINE_REUSED_ENV, "1");
+            variable(
+                consts::QUARANTINE_DRAFT_JOBS_ENV,
+                &partial::pattern(answered),
+            );
             if let Some(block) = tests {
                 variable(PR_TESTS_ENV, block);
             }
         }
-        (_, None) | (Scope::Draft, Some(Repeat::RestOfDraft { .. })) => {}
+        (_, None)
+        | (Scope::Draft, Some(Repeat::RestOfDraft { .. }))
+        | (Scope::Full, Some(Repeat::RestOfDraft { .. })) => {}
     }
     form
 }
@@ -1043,6 +1079,7 @@ mod tests {
                 pr_tests: Some("filter = \"x\""),
                 ..Run::default()
             },
+            &[],
         );
         let keys: Vec<&str> = form.iter().map(|(_, value)| value.as_str()).collect();
 
@@ -1058,7 +1095,8 @@ mod tests {
                 Run {
                     pr_tests: Some("filter = \"x\""),
                     ..Run::default()
-                }
+                },
+                &[],
             )
             .iter()
             .any(|(_, value)| value == "KITHARA_PR_TESTS")
@@ -1075,7 +1113,8 @@ mod tests {
                 Run {
                     scope: Scope::Draft,
                     ..Run::default()
-                }
+                },
+                &[],
             )
             .iter()
             .filter(|(key, _)| key == "variables[][key]")
@@ -1088,7 +1127,7 @@ mod tests {
             ]
         );
         assert!(
-            !pipeline_form("ref", "head", "base", Run::default())
+            !pipeline_form("ref", "head", "base", Run::default(), &[])
                 .iter()
                 .any(|(_, value)| value == "KITHARA_QUARANTINE_DRAFT")
         );
@@ -1096,8 +1135,8 @@ mod tests {
 
     #[test]
     fn only_a_full_run_names_what_an_earlier_run_answered_for() {
-        let variables = |run| {
-            pipeline_form("ref", "head", "base", run)[1..]
+        let variables = |run, answered: &[String]| {
+            pipeline_form("ref", "head", "base", run, answered)[1..]
                 .chunks(2)
                 .map(|pair| (pair[0].1.clone(), pair[1].1.clone()))
                 .collect::<Vec<_>>()
@@ -1105,29 +1144,55 @@ mod tests {
         let named = |key: &str, value: &str| (key.to_owned(), value.to_owned());
         let rest = Repeat::RestOfDraft {
             tests: Some("filter = \"x\"".into()),
+            pipeline: Some(41),
         };
+        let answered = ["linux:lint".to_owned(), "web:chromium".to_owned()];
         let failed = Repeat::Failed {
             from: "head:old".into(),
             jobs: vec!["apple:test".into(), "verdict".into()],
         };
 
         assert_eq!(
-            variables(Run {
-                repeat: Some(&rest),
-                ..Run::default()
-            }),
+            variables(
+                Run {
+                    repeat: Some(&rest),
+                    ..Run::default()
+                },
+                &answered,
+            ),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
                 named("KITHARA_QUARANTINE_REUSED", "1"),
+                named(
+                    "KITHARA_QUARANTINE_DRAFT_JOBS",
+                    "/^(linux:lint|web:chromium)$/",
+                ),
                 named("KITHARA_PR_TESTS", "filter = \"x\""),
             ]
         );
         assert_eq!(
-            variables(Run {
-                repeat: Some(&failed),
-                ..Run::default()
-            }),
+            variables(
+                Run {
+                    repeat: Some(&rest),
+                    ..Run::default()
+                },
+                &[],
+            ),
+            [
+                named("KITHARA_QUARANTINE_SHA", "head"),
+                named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+            ],
+            "unknown draft evidence keeps the full ready plan"
+        );
+        assert_eq!(
+            variables(
+                Run {
+                    repeat: Some(&failed),
+                    ..Run::default()
+                },
+                &[],
+            ),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
@@ -1135,11 +1200,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            variables(Run {
-                scope: Scope::Draft,
-                repeat: Some(&rest),
-                ..Run::default()
-            }),
+            variables(
+                Run {
+                    scope: Scope::Draft,
+                    repeat: Some(&rest),
+                    ..Run::default()
+                },
+                &answered,
+            ),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
@@ -1148,11 +1216,14 @@ mod tests {
             "a draft leaves nothing out"
         );
         assert_eq!(
-            variables(Run {
-                scope: Scope::Draft,
-                repeat: Some(&failed),
-                ..Run::default()
-            }),
+            variables(
+                Run {
+                    scope: Scope::Draft,
+                    repeat: Some(&failed),
+                    ..Run::default()
+                },
+                &[],
+            ),
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
@@ -1160,6 +1231,41 @@ mod tests {
                 named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
             ],
             "a stopped draft runs again only what it had not passed"
+        );
+    }
+
+    #[test]
+    fn unknown_or_missing_draft_pipeline_answers_for_no_jobs() {
+        let rest = Repeat::RestOfDraft {
+            tests: None,
+            pipeline: None,
+        };
+        assert!(
+            answered_draft_jobs(
+                Run {
+                    repeat: Some(&rest),
+                    ..Run::default()
+                },
+                |_| vec!["linux:lint".to_owned()],
+            )
+            .is_empty()
+        );
+        let known = Repeat::RestOfDraft {
+            tests: None,
+            pipeline: Some(41),
+        };
+        assert_eq!(
+            answered_draft_jobs(
+                Run {
+                    repeat: Some(&known),
+                    ..Run::default()
+                },
+                |id| {
+                    assert_eq!(id, 41);
+                    vec!["linux:lint".to_owned()]
+                },
+            ),
+            ["linux:lint"]
         );
     }
 

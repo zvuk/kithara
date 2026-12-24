@@ -379,12 +379,14 @@ pub(crate) fn lane_in(
         base: pipeline_base(Some(kind), var)?,
     };
     let jobs = partial::repeated_jobs_in(var)?;
+    let draft_jobs = partial::draft_jobs_in(var)?;
     let required_checks = required_checks(kind, ci, jobs.as_ref(), var)?;
     let part = Part {
         follows_draft: partial::follows_draft_in(var),
         gitlab_only: gitlab_only_in(var)?,
         full_share: full_share_in(var)?,
         jobs,
+        draft_jobs,
         required_checks,
     };
     let sha = var("CI_COMMIT_SHA").and_then(|value| value.into_string().ok());
@@ -402,6 +404,8 @@ struct Part {
     full_share: bool,
     /// It repeats only these jobs.
     jobs: Option<BTreeSet<String>>,
+    /// Jobs the prior draft ran with success, when that evidence is known.
+    draft_jobs: Option<BTreeSet<String>>,
     /// Checks whose declared `JUnit` reports must be present and non-empty.
     required_checks: BTreeSet<String>,
 }
@@ -448,6 +452,27 @@ fn repeated_checks<'a>(
             .flat_map(|(_, lanes)| lanes.iter().map(String::as_str))
             .collect()
     })
+}
+
+/// Whether a bound GitLab job of `lane` succeeded in the prior draft.
+fn lane_answered_by_draft(
+    ci: &CiProjectConfig,
+    lane: &str,
+    draft_jobs: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(jobs) = draft_jobs else {
+        return false;
+    };
+    let bound = ci
+        .planning
+        .bindings
+        .iter()
+        .filter(|(entrypoint, targets)| {
+            entrypoint.starts_with(".gitlab/") && targets.contains(lane)
+        })
+        .filter_map(|(entrypoint, _)| entrypoint.split_once("::").map(|(_, job)| job))
+        .collect::<Vec<_>>();
+    !bound.is_empty() && bound.iter().all(|job| jobs.contains(*job))
 }
 
 fn required_checks(
@@ -814,7 +839,9 @@ fn expected_producers<'a>(
         {
             continue;
         }
-        let reuse = part.follows_draft && !part.full_share;
+        let reuse = part.follows_draft
+            && !part.full_share
+            && lane_answered_by_draft(ci, name, part.draft_jobs.as_ref());
         let share = match kind {
             PipelineKind::Branch => Share::Draft,
             PipelineKind::Quarantine
@@ -1785,6 +1812,7 @@ mod tests {
                 follows_draft: false,
                 jobs: part_jobs,
                 required_checks,
+                draft_jobs: None,
                 ..Part::default()
             };
             judge(common, (kind, &part), &ci, &test, Some("current"))
@@ -2120,6 +2148,7 @@ mod tests {
                 "KITHARA_ONLY",
                 "KITHARA_AFFECTED",
                 consts::QUARANTINE_JOBS_ENV,
+                consts::QUARANTINE_DRAFT_JOBS_ENV,
             ] {
                 let bad_var = |asked: &str| (asked == key).then(|| OsString::from_vec(vec![0xff]));
                 let err = lane_in(
@@ -2156,6 +2185,10 @@ mod tests {
                     ..CiLaneConfig::default()
                 },
             );
+            ci.planning.bindings.insert(
+                ".gitlab/ci/apple.yml::apple:test".to_owned(),
+                BTreeSet::from(["apple-test".to_owned()]),
+            );
             let test = TestCommandConfig {
                 default_lane: "workspace".to_owned(),
                 lanes: BTreeMap::from([(
@@ -2189,19 +2222,40 @@ mod tests {
             assert_eq!(ready.len(), 1);
             assert_eq!(ready[0].share, Share::Whole);
 
+            let unknown = Part {
+                follows_draft: true,
+                gitlab_only: true,
+                ..Part::default()
+            };
+            let unknown_ready =
+                expected_producers(&ci, &test, PipelineKind::Quarantine, &unknown).unwrap();
+            assert_eq!(unknown_ready[0].share, Share::Whole);
+
             let rest = Part {
                 follows_draft: true,
                 gitlab_only: true,
+                draft_jobs: Some(BTreeSet::from(["apple:test".to_owned()])),
                 ..Part::default()
             };
             let rest_ready =
                 expected_producers(&ci, &test, PipelineKind::Quarantine, &rest).unwrap();
             assert_eq!(rest_ready[0].share, Share::Rest);
 
+            let other_job = Part {
+                follows_draft: true,
+                gitlab_only: true,
+                draft_jobs: Some(BTreeSet::from(["linux:lint".to_owned()])),
+                ..Part::default()
+            };
+            let split_ready =
+                expected_producers(&ci, &test, PipelineKind::Quarantine, &other_job).unwrap();
+            assert_eq!(split_ready[0].share, Share::Whole);
+
             let explicit = Part {
                 follows_draft: true,
                 gitlab_only: true,
                 full_share: true,
+                draft_jobs: Some(BTreeSet::from(["apple:test".to_owned()])),
                 ..Part::default()
             };
             let full_ready =
@@ -2237,6 +2291,29 @@ mod tests {
                 Some("current"),
             )
             .unwrap();
+
+            assert!(
+                judge(
+                    &common,
+                    (PipelineKind::Quarantine, &unknown),
+                    &ci,
+                    &test,
+                    Some("current"),
+                )
+                .is_err(),
+                "unknown draft evidence still expects the full suite"
+            );
+            assert!(
+                judge(
+                    &common,
+                    (PipelineKind::Quarantine, &other_job),
+                    &ci,
+                    &test,
+                    Some("current"),
+                )
+                .is_err(),
+                "a split draft that never ran this job still expects the full suite"
+            );
 
             assert!(
                 judge(

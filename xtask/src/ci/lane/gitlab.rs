@@ -294,14 +294,14 @@ fn render_lane(
     render_membership(lane, review_offer, output)
 }
 
-/// How a Ready job skips work its passed Draft already ran.
+/// Whether declared Draft and Ready steps permit reuse with job evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DraftReuseSkip {
-    /// The Draft did not run this plan, or a kept job still needs the result.
+    /// The steps differ, or a kept job needs the result.
     None,
-    /// Split and gitlab-only both ran the same Draft plan.
+    /// The native Draft steps match the Ready steps.
     Always,
-    /// Only the gitlab-only profile ran the GitHub Draft plan.
+    /// The GitHub Draft steps match the Ready steps.
     GitlabOnly,
 }
 
@@ -321,16 +321,8 @@ fn draft_reuse_skip(lane: &CiLaneConfig, producer: bool) -> DraftReuseSkip {
 fn write_draft_reuse_skip(lane: &CiLaneConfig, producer: bool, output: &mut String) -> Result<()> {
     match draft_reuse_skip(lane, producer) {
         DraftReuseSkip::None => Ok(()),
-        DraftReuseSkip::Always => {
+        DraftReuseSkip::Always | DraftReuseSkip::GitlabOnly => {
             writeln!(output, "    - !reference [.reused-from-draft, rules]")?;
-            Ok(())
-        }
-        DraftReuseSkip::GitlabOnly => {
-            writeln!(
-                output,
-                "    - {{if: '$KITHARA_CI_PROFILE == \"gitlab-only\" && ${} == \"1\"', when: never}}",
-                consts::QUARANTINE_REUSED_ENV
-            )?;
             Ok(())
         }
     }
@@ -832,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn draft_reuse_skip_gates_github_draft_jobs_on_the_gitlab_only_profile() {
+    fn draft_reuse_eligibility_preserves_producers_and_scope() {
         let mut split = no_suite_lane();
         split.kinds_gitlab = vec!["branch".to_owned(), "quarantine".to_owned()];
         split.kinds_github = vec!["main".to_owned()];

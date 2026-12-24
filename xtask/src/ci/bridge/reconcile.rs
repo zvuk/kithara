@@ -4677,7 +4677,8 @@ mod tests {
         assert_eq!(
             *bridge.created_runs.borrow(),
             [Some(Repeat::RestOfDraft {
-                tests: Some("nightly".to_owned())
+                tests: Some("nightly".to_owned()),
+                pipeline: Some(41),
             })]
         );
         let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
@@ -4686,7 +4687,8 @@ mod tests {
         assert_eq!(
             entry.repeats,
             Some(Repeat::RestOfDraft {
-                tests: Some("nightly".to_owned())
+                tests: Some("nightly".to_owned()),
+                pipeline: Some(41),
             })
         );
     }

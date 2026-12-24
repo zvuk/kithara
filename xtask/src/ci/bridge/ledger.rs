@@ -65,10 +65,13 @@ pub(super) struct BaseAdvance {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Repeat {
-    /// The draft's passed run of the same merge ran its jobs whole and its
-    /// suites for its own scope, `tests` included. A ready run skips those jobs
-    /// and subtracts that scope from suites.
-    RestOfDraft { tests: Option<String> },
+    /// The passed Draft run and its test scope. `pipeline` identifies that run.
+    /// Ready reads the successful jobs. A missing ID gives no reuse evidence.
+    RestOfDraft {
+        tests: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline: Option<u64>,
+    },
     /// The default branch moved past a rejection, by ledger key, and reached
     /// every job that failed there: only those run again.
     Failed { from: String, jobs: Vec<String> },
@@ -217,11 +220,13 @@ impl Ledger {
                     match (entry.state, entry.pipeline_id) {
                         (VerificationState::Testing, Some(_)) => entry.turned_ready = true,
                         (state, draft) => {
-                            entry.repeats = (state == VerificationState::Verified
-                                && draft.is_some())
-                            .then(|| Repeat::RestOfDraft {
-                                tests: entry.tests.clone(),
-                            });
+                            entry.repeats = (state == VerificationState::Verified)
+                                .then_some(draft)
+                                .flatten()
+                                .map(|pipeline| Repeat::RestOfDraft {
+                                    tests: entry.tests.clone(),
+                                    pipeline: Some(pipeline),
+                                });
                             reopen(entry)?;
                             entry.scope = Scope::Full;
                             entry.turned_ready = false;
@@ -889,7 +894,10 @@ mod tests {
         assert_eq!(full.pipeline_id, None);
         assert_eq!(
             full.repeats,
-            Some(Repeat::RestOfDraft { tests: None }),
+            Some(Repeat::RestOfDraft {
+                tests: None,
+                pipeline: Some(42),
+            }),
             "the ready run leaves out what the passed draft ran"
         );
     }
@@ -922,7 +930,8 @@ mod tests {
             (full.repeats, full.tests),
             (
                 Some(Repeat::RestOfDraft {
-                    tests: Some("filter = \"x\"".into())
+                    tests: Some("filter = \"x\"".into()),
+                    pipeline: Some(42),
                 }),
                 None
             )
@@ -1043,8 +1052,32 @@ mod tests {
                 Scope::Full,
                 draft.attempt + 1,
                 false,
-                Some(Repeat::RestOfDraft { tests: None })
+                Some(Repeat::RestOfDraft {
+                    tests: None,
+                    pipeline: Some(42),
+                })
             )
+        );
+    }
+
+    /// Durable rows written before draft reuse kept the pipeline still load.
+    /// A ready run treats that missing id as unknown evidence.
+    #[test]
+    fn a_rest_of_draft_row_without_a_pipeline_loads_as_unknown_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            r#"{"verifications":{"head:base":{"state":"testing","attempt":2,"pipeline_id":null,"announced":false,"detail":null,"scope":"full","updated_at":1,"repeats":{"rest_of_draft":{"tests":null}}}}}"#,
+        )
+        .unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let entry = ledger.get("head", "base").unwrap().unwrap();
+        assert_eq!(
+            entry.repeats,
+            Some(Repeat::RestOfDraft {
+                tests: None,
+                pipeline: None,
+            })
         );
     }
 

@@ -125,6 +125,9 @@ An explicit lane request keeps the lane.
 
 GitLab can reuse a passed Draft for the same head and base.
 The lane must have the same test arguments in both runs.
+Reuse also needs a successful result for that job in the prior Draft pipeline.
+A profile change does not prove that the job ran.
+Without job evidence, Ready does not subtract the Draft scope.
 The `gitlab-only` profile includes Draft jobs from the GitHub lane list.
 The verdict uses the base for the current pipeline.
 An explicit `--base` takes precedence.

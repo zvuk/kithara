@@ -13,6 +13,9 @@ pub(crate) const REST_OF_DRAFT_FLAG: &str = "--rest-of-draft";
 /// Set on a ready verification that follows its draft's passed run of the
 /// same merge: it runs only what that draft left.
 pub(crate) const QUARANTINE_REUSED_ENV: &str = "KITHARA_QUARANTINE_REUSED";
+/// Set on a ready verification that follows its draft: a GitLab regular
+/// expression naming the jobs that draft ran with success.
+pub(crate) const QUARANTINE_DRAFT_JOBS_ENV: &str = "KITHARA_QUARANTINE_DRAFT_JOBS";
 /// Set on a verification that repeats the jobs a rejected run of the same
 /// head failed: a GitLab regular expression naming them.
 pub(crate) const QUARANTINE_JOBS_ENV: &str = "KITHARA_QUARANTINE_JOBS";

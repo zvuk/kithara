@@ -165,6 +165,26 @@ impl DownstreamJobs {
         Ok(gating)
     }
 
+    /// Every job that finished with success. Skipped, manual, canceled, failed
+    /// and unfinished jobs are not evidence that the draft answered for them.
+    pub(in crate::ci::bridge) fn succeeded(&self) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for job in &self.0 {
+            if job["status"].as_str() != Some("success") {
+                continue;
+            }
+            names.push(
+                job["name"]
+                    .as_str()
+                    .context("GitLab job has no name")?
+                    .to_owned(),
+            );
+        }
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
     /// Every job of a stopped run that did not pass: failed, stopped or never
     /// started. Failed judged lanes are included because the rerun verdict
     /// expects only the lanes named to it.
@@ -275,6 +295,23 @@ mod tests {
         assert_eq!(
             DownstreamJobs(jobs.to_vec()).unpassed().unwrap(),
             ["apple:test", "linux:lint", "manual-blocking", "verdict"]
+        );
+    }
+
+    #[test]
+    fn only_successful_draft_jobs_are_reuse_evidence() {
+        let jobs = [
+            job("apple:lint", "success", false),
+            job("apple:test", "failed", true),
+            job("linux:arch", "manual", true),
+            job("linux:lint", "canceled", false),
+            job("web:chromium", "skipped", false),
+            job("verdict", "created", false),
+            job("linux:msrv", "success", true),
+        ];
+        assert_eq!(
+            DownstreamJobs(jobs.to_vec()).succeeded().unwrap(),
+            ["apple:lint", "linux:msrv"]
         );
     }
 }

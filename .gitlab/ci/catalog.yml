@@ -164,7 +164,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])crates-publish([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_PIPELINE_KIND == "weekly"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
@@ -314,7 +314,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])deep-rtsan-fast([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
@@ -330,7 +330,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])deep-rtsan-file([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
@@ -346,7 +346,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])deep-rtsan-hls([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
@@ -572,7 +572,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])linux-arch([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
@@ -709,7 +709,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])linux-msrv([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
@@ -738,7 +738,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])linux-perf-memory([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
@@ -834,7 +834,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])linux-wasm([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
@@ -968,7 +968,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])web-chromium([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
@@ -994,7 +994,7 @@
     - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])web-size([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
-    - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_QUARANTINE_REUSED == "1"', when: never}
+    - !reference [.reused-from-draft, rules]
     - {if: '$KITHARA_PIPELINE_KIND == "merge-request"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "branch"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "main"', interruptible: true}
