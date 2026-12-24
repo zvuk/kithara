@@ -22,4 +22,20 @@ It retains the initial response so playback does not fetch the prefix twice.
 protocol, a retained response or playlist, filtered request headers, and the file
 reservation. The caller transfers these values to its selected stream.
 
+## Usage
+
+Classification needs no network. `resolve_source` adds the HTTP probe and the
+file reservation handoff.
+
+```rust
+use kithara_source::{ResourceSrc, SourceProtocol, SourceType};
+
+fn main() -> Result<(), kithara_source::ResolveError> {
+    let src = ResourceSrc::parse("https://example.com/live.m3u8")?;
+    assert!(matches!(SourceType::detect(&src)?, SourceType::HlsStream(_)));
+    assert_eq!(SourceProtocol::initial(&src), Some(SourceProtocol::Hls));
+    Ok(())
+}
+```
+
 Playback contracts and player state stay in `kithara-play`.
