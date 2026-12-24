@@ -936,6 +936,7 @@ fn verify_pull<B: PullBridge>(
     let size = bridge.report_review_size(pull, options.target_sha);
     if let Some(entry) = ledger.get(&pull.head_sha, base_sha)?
         && entry.state != VerificationState::Testing
+        && !matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. }))
         && !(entry.scope == Scope::Draft && pull.scope == Scope::Full)
         && (entry.pipeline_id.is_none() || size.is_err())
     {
@@ -959,10 +960,8 @@ fn verify_pull<B: PullBridge>(
         |repository, branch, expected_sha| bridge.dispatch_ci(repository, branch, expected_sha),
     )?;
 
-    if entry.pipeline_id.is_some()
-        && matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. }))
-    {
-        ledger.retry(&pull.head_sha, base_sha)?;
+    if matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+        ledger.restart_unproven(&pull.head_sha, base_sha, entry.attempt)?;
         bridge.report_status(
             &pull.head_sha,
             "pending",

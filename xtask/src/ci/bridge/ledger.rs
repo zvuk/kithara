@@ -525,6 +525,27 @@ impl Ledger {
         })
     }
 
+    /// Restart a partial try that has no source execution evidence.
+    pub(super) fn restart_unproven(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+    ) -> Result<()> {
+        self.update(head_sha, base_sha, |data, key| {
+            let entry = data
+                .verifications
+                .get_mut(key)
+                .context("verification is missing")?;
+            require_attempt(entry, key, attempt)?;
+            if !matches!(entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+                return Ok(false);
+            }
+            reopen(entry)?;
+            Ok(true)
+        })
+    }
+
     /// Reopen an exact terminal key at the operator's request.
     pub(super) fn retry(&self, head_sha: &str, base_sha: &str) -> Result<LedgerEntry> {
         self.with_locked_data(|data| {
