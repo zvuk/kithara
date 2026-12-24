@@ -122,8 +122,11 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
-        audioLifecycle.onClose()
-        inner.close()
+        try {
+            audioLifecycle.onClose()
+        } finally {
+            inner.close()
+        }
     }
 
     /**
@@ -167,7 +170,11 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     val error: KitharaError?
         get() = state.value.error
 
-    /** Current queue in native order. */
+    /**
+     * Current queue in native order.
+     *
+     * @throws IllegalStateException once [close] has returned.
+     */
     val items: List<KitharaPlayerItem>
         get() {
             check(!closed) { "player is closed" }
