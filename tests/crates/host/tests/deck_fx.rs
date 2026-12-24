@@ -1395,7 +1395,6 @@ async fn deck_fx_spectral_delay_follows_audio_time() {
         FFT_FRAMES,
         "spectral delay latency is one analysis window"
     );
-    // The setup callback opens INSERT on silence before playback.
     let _ = wet(&mut reference, &vec![0.0; transition() * CHANNELS]);
     let mut expected_wet = wet(&mut reference, &dry[..CHANGE_AT * CHANNELS]);
     for change in [
