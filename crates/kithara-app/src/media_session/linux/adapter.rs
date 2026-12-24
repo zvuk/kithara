@@ -299,10 +299,7 @@ async fn apply_position_refresh(connection: &Connection, position_secs: f64) -> 
         .object_server()
         .interface::<_, MprisPlayer>(consts::MPRIS_PATH)
         .await?;
-    iface
-        .get_mut()
-        .await
-        .set_observed_position(secs_to_us(position_secs));
+    iface.get_mut().await.position_us = secs_to_us(position_secs);
     Ok(())
 }
 
