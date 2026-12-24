@@ -12,6 +12,7 @@
 
 use std::{fs, path::PathBuf};
 
+use kithara_test_utils::kithara;
 use toml::Value;
 
 const WASM_DEPENDENCIES: &str = "cfg(target_arch = \"wasm32\")";
@@ -42,7 +43,7 @@ fn strings(value: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[test]
+#[kithara::test(native)]
 fn the_workspace_declares_nightly_on_parking_lot_core_0_9() {
     let root = manifest("Cargo.toml");
     let entry = table(
@@ -54,7 +55,7 @@ fn the_workspace_declares_nightly_on_parking_lot_core_0_9() {
     assert_eq!(strings(&entry["features"]), ["nightly"]);
 }
 
-#[test]
+#[kithara::test(native)]
 fn kithara_platform_enables_nightly_on_both_versions_for_wasm() {
     let platform = manifest("crates/kithara-platform/Cargo.toml");
     let wasm = table(&platform, &["target", WASM_DEPENDENCIES, "dependencies"]);
@@ -65,7 +66,7 @@ fn kithara_platform_enables_nightly_on_both_versions_for_wasm() {
     );
 }
 
-#[test]
+#[kithara::test(native)]
 fn the_wasm_thread_module_imports_parking_lot_core_0_9() {
     let module =
         fs::read_to_string(workspace_root().join("crates/kithara-platform/src/wasm/thread.rs"))
