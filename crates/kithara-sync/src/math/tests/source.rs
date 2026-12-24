@@ -585,3 +585,123 @@ fn a_coalesced_lattice_returns_each_whole_beat_from_its_frame() {
         );
     }
 }
+
+/// A coalesced lattice maps by the stated tempo and saturates at its stored
+/// end. The stored end rounds early or late from the lattice. Frames and
+/// beats just inside an end stay at or before that end.
+#[kithara::test]
+fn a_coalesced_lattice_stays_monotone_at_its_stored_end() {
+    for period in [24_001_u32, 24_002] {
+        let beats: Vec<_> = (0..35_u32)
+            .map(|ordinal| {
+                let seconds = f64::from(ordinal) * f64::from(period) / f64::from(RATE);
+                TrackBeat {
+                    at: (seconds * 1e9).round() / 1e9,
+                    ordinal: i64::from(ordinal),
+                }
+            })
+            .collect();
+        let start = beats.first().expect("first beat").at * f64::from(RATE);
+        let end = beats.last().expect("last beat").at * f64::from(RATE);
+        let before_end = f64::next_down(end);
+        let bpm = f64::from(RATE) * 60.0 / f64::from(period);
+        let grid =
+            TrackGrid::new(beats, Vec::new(), None, bpm, None).expect("rounded lattice grid");
+        let source = SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+            .expect("source lattice");
+        assert_eq!(
+            source.intervals.len(),
+            1,
+            "period {period} coalesces into one interval"
+        );
+        assert_eq!(
+            source.frame_at_beat(0.0),
+            Some(start),
+            "period {period} maps beat 0 to the first frame"
+        );
+        assert_eq!(
+            source.beat_at_frame(start),
+            Some(0.0),
+            "period {period} maps the first frame to beat 0"
+        );
+        assert_eq!(
+            source.frame_at_beat(34.0),
+            Some(end),
+            "period {period} maps beat 34 to the stored end"
+        );
+        assert_eq!(
+            source.beat_at_frame(end),
+            Some(34.0),
+            "period {period} maps the stored end to beat 34"
+        );
+        assert!(
+            source
+                .frame_at_beat(f64::next_down(34.0))
+                .is_some_and(|frame| frame <= end),
+            "period {period} keeps a beat just below 34 at or before the stored end"
+        );
+        assert!(
+            source
+                .beat_at_frame(before_end)
+                .is_some_and(|beat| beat <= 34.0 && beat > 33.0),
+            "period {period} keeps a frame just below the stored end inside the last beat"
+        );
+        assert!(
+            source
+                .frame_at_beat(f64::next_up(0.0))
+                .is_some_and(|frame| frame >= start),
+            "period {period} keeps a beat just above 0 at or after the first frame"
+        );
+        assert!(
+            source
+                .beat_at_frame(f64::next_up(start))
+                .is_some_and(|beat| beat >= 0.0),
+            "period {period} keeps a frame just above the start at or after beat 0"
+        );
+        assert!(
+            source
+                .frame_at_beat(17.0)
+                .zip(source.beat_at_frame(source.frame_at_beat(17.0).expect("frame of beat 17")))
+                .is_some_and(|(frame, beat)| {
+                    frame > start && frame < end && (beat - 17.0).abs() <= 1e-9
+                }),
+            "period {period} maps interior beat 17 inside the lattice and back"
+        );
+    }
+}
+
+/// The stated-tempo tail continues from the stored end of the lattice.
+#[kithara::test]
+fn a_tail_continues_from_the_stored_end_of_a_coalesced_lattice() {
+    let period = 24_002_u32;
+    let beats: Vec<_> = (0..35_u32)
+        .map(|ordinal| {
+            let seconds = f64::from(ordinal) * f64::from(period) / f64::from(RATE);
+            TrackBeat {
+                at: (seconds * 1e9).round() / 1e9,
+                ordinal: i64::from(ordinal),
+            }
+        })
+        .collect();
+    let end = beats.last().expect("last beat").at * f64::from(RATE);
+    let bpm = f64::from(RATE) * 60.0 / f64::from(period);
+    let grid =
+        TrackGrid::new(beats, Vec::new(), None, bpm, Some(18.0)).expect("rounded lattice grid");
+    let source = SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+        .expect("source lattice");
+    assert_eq!(
+        source.intervals.len(),
+        2,
+        "period {period} keeps the tail as a second interval"
+    );
+    assert_eq!(
+        source.intervals[0].frames.end(),
+        source.intervals[1].frames.start(),
+        "period {period} continues the tail from the stored lattice end"
+    );
+    assert_eq!(
+        *source.intervals[0].frames.end(),
+        end,
+        "period {period} stores the last published beat as the lattice end"
+    );
+}

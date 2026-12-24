@@ -10,8 +10,8 @@ pub(super) struct Interval {
     pub(super) frames: RangeInclusive<f64>,
     pub(super) beats: RangeInclusive<f64>,
     /// Frames per beat when the interval is a coalesced lattice. That lattice
-    /// maps by the stated tempo from its first beat. `None` maps between the
-    /// measured ends.
+    /// maps by the stated tempo from its first beat and saturates at its
+    /// stored end. `None` maps between the measured ends.
     pub(super) lattice: Option<f64>,
 }
 
@@ -41,6 +41,7 @@ impl Interval {
                 closed(frame, &self.frames, &self.beats, |offset| {
                     offset / beat_frames + *self.beats.start()
                 })
+                .map(|beat| beat.min(*self.beats.end()))
             },
         )
     }
@@ -59,6 +60,7 @@ impl Interval {
                 closed(beat, &self.beats, &self.frames, |offset| {
                     beat_frames.mul_add(offset, *self.frames.start())
                 })
+                .map(|frame| frame.min(*self.frames.end()))
             },
         )
     }
@@ -249,7 +251,9 @@ fn push_lead_in(
 /// Check every endpoint against one anchor so local rounding cannot accumulate.
 /// Allow nanosecond media rounding and native frame arithmetic error. The
 /// merged interval maps by that tempo. A whole beat then returns from its
-/// frame when the lattice frames are exact.
+/// frame when the lattice frames are exact. The stored end stays published and
+/// the next interval continues from it. The stored end can sit half a
+/// nanosecond off the lattice, so the map saturates there to stay monotone.
 fn coalesced_lattice(intervals: &[Interval], scale: f64, beat_frames: f64) -> Option<Interval> {
     let (Some(first), Some(last)) = (intervals.first(), intervals.last()) else {
         return None;
