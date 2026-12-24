@@ -822,3 +822,36 @@ fn a_near_frame_tempo_step_stays_variable() {
     );
     assert_variable_source_law(&analysis);
 }
+
+/// The published tempo is the period of the longest stretch. The support
+/// phase comes from that stretch too, so the supported bounds cover it and
+/// the beats that share its lattice within 40 ms.
+#[kithara::test]
+fn support_takes_its_phase_from_the_stretch_that_supplies_the_period() {
+    let mut frame = 96_000_u64;
+    let marks: Vec<(u64, Option<f32>)> = (0..161_u32)
+        .map(|ordinal| {
+            let marker = (frame, Some(1.0));
+            frame += if ordinal < 80 { 24_000 } else { 24_028 };
+            marker
+        })
+        .collect();
+    let analysis = publication("steady-lattice-v1", 120.0, marks, frame);
+    let support = analysis.grid_support();
+    let period = support.period_seconds().expect("selected period");
+    assert!(
+        (period - 24_028.0 / f64::from(RATE)).abs() < 1e-12,
+        "the closing stretch supplies the period: {period}"
+    );
+    let phase = support.phase_seconds().expect("selected phase");
+    assert!(
+        (phase - 1.953_333_333).abs() <= 1e-9,
+        "the phase is the closing stretch's, not the first beat's: {phase}"
+    );
+    assert_eq!(
+        support.supported_bounds(),
+        Some(&(384_000..3_938_241)),
+        "ordinals 12 to 160 support the selected lattice"
+    );
+    assert_eq!(support.classification(), crate::GridSupportClass::NonSteady);
+}

@@ -114,16 +114,10 @@ impl TrackAnalysis {
         let mut last_measured_frame: Option<u64> = None;
         let mut window_periods = Vec::new();
         let mut measured_observations: Vec<(u64, f64, Option<i64>)> = Vec::new();
-        support.phase_seconds = self
-            .grid()
-            .and_then(|grid| {
-                grid.as_raw()
-                    .beats
-                    .iter()
-                    .find(|beat| is_measured_grid_beat(self, beat))
-            })
-            .zip(support.period_seconds)
-            .and_then(|(beat, period)| selected_phase_seconds(*beat, period));
+        support.phase_seconds = support.period_seconds.and_then(|period| {
+            selected_stretch_start(self, period)
+                .and_then(|beat| selected_phase_seconds(beat, period))
+        });
         for (&frame, confidence) in snapshot
             .artifact()
             .beats()
@@ -450,8 +444,43 @@ fn follows_selected_lattice(
         .beats
         .iter()
         .filter(|beat| is_measured_grid_beat(analysis, beat))
-        .all(|beat| {
-            lattice_residual_seconds(beat.at, beat.ordinal, phase, period)
-                .is_some_and(|residual| residual <= 1e-9 + 8.0 * f64::EPSILON * beat.at.abs())
-        })
+        .all(|beat| on_lattice(*beat, phase, period))
+}
+
+/// The first beat of the longest run of measured grid beats on one lattice of
+/// `period`. The published tempo is the period of the longest stretch, so
+/// that run is the stretch the phase comes from.
+fn selected_stretch_start(analysis: &TrackAnalysis, period: f64) -> Option<GridBeat> {
+    let mut measured = analysis
+        .grid()?
+        .as_raw()
+        .beats
+        .iter()
+        .copied()
+        .filter(|beat| is_measured_grid_beat(analysis, beat));
+    let first = measured.next()?;
+    let (mut start, mut length) = (first, 1_usize);
+    let (mut best, mut best_length) = (start, length);
+    for beat in measured {
+        if selected_phase_seconds(start, period)
+            .is_some_and(|phase| on_lattice(beat, phase, period))
+        {
+            length += 1;
+        } else {
+            start = beat;
+            length = 1;
+        }
+        if length > best_length {
+            best = start;
+            best_length = length;
+        }
+    }
+    Some(best)
+}
+
+/// A beat lies on a lattice when its residual stays within the nanosecond
+/// rounding of both beat times.
+fn on_lattice(beat: GridBeat, phase: f64, period: f64) -> bool {
+    lattice_residual_seconds(beat.at, beat.ordinal, phase, period)
+        .is_some_and(|residual| residual <= 1e-9 + 8.0 * f64::EPSILON * beat.at.abs())
 }
