@@ -4,9 +4,10 @@ use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use kithara_bufpool::HasPool;
 use kithara_download::{FetchCmd, FetchPeer, InitialResponse, InitialResponseSlot};
-use kithara_file::{FileConfig, FileIoError, FileReservation, FileSrc};
-use kithara_net::NetError;
-use kithara_platform::{CancelScope, sync::Arc, tokio::sync::watch};
+use kithara_file::{File, FileConfig, FileIoError, FileReservation, FileSrc};
+use kithara_hls::config::MAX_INITIAL_PLAYLIST_BYTES;
+use kithara_net::{Headers, NetError, RetryPolicy};
+use kithara_platform::{CancelScope, sync::Arc, tokio, tokio::sync::watch};
 use url::Url;
 
 /// Maximum bytes inspected to classify an HTTP source.
@@ -192,7 +193,7 @@ where
     /// Selected protocol and retained initial response.
     pub source: ResolvedSource,
     /// Request headers with cross-origin credentials removed.
-    pub headers: Option<kithara_net::Headers>,
+    pub headers: Option<Headers>,
     /// File session claimed before the probe, when the result is a file.
     pub reservation: Option<FileReservation<S>>,
 }
@@ -202,12 +203,12 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     file: FileConfig<S>,
-    headers: Option<kithara_net::Headers>,
+    headers: Option<Headers>,
     file_reservation: Option<FileReservation<S>>,
 }
 
-fn without_credentials(headers: &kithara_net::Headers) -> kithara_net::Headers {
-    let mut retained = kithara_net::Headers::default();
+fn without_credentials(headers: &Headers) -> Headers {
+    let mut retained = Headers::default();
     for (name, value) in headers.iter() {
         if !["authorization", "proxy-authorization", "cookie"]
             .iter()
@@ -253,8 +254,7 @@ async fn collect_playlist(
     let mut bytes = BytesMut::from(prefix.as_ref());
     while let Some(chunk) = response.next().await {
         let chunk = chunk.map_err(network_error)?;
-        if bytes.len().saturating_add(chunk.len()) > kithara_hls::config::MAX_INITIAL_PLAYLIST_BYTES
-        {
+        if bytes.len().saturating_add(chunk.len()) > MAX_INITIAL_PLAYLIST_BYTES {
             return Err(ResolveError::InvalidData {
                 detail: "entry playlist exceeds byte limit",
             });
@@ -328,7 +328,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     if let Some(cancel) = config.file.cancel().clone() {
-        kithara_platform::tokio::select! {
+        tokio::select! {
             biased;
             () = cancel.cancelled() => Err(network_error(NetError::Cancelled)),
             result = resolve_uncancelled(config) => result,
@@ -383,7 +383,7 @@ where
             resolver: Arc::clone(&resolver),
             receiver: classification_rx,
         });
-        let reservation = kithara_file::File::<S>::reserve_remote(&config.file, Some(context))
+        let reservation = File::<S>::reserve_remote(&config.file, Some(context))
             .map_err(ResolveError::Reservation)?;
         let verdict = reservation.as_ref().and_then(|reserved| {
             reserved
@@ -464,7 +464,7 @@ where
     let response = peer
         .open(
             FetchCmd::get(url.clone())
-                .retry_policy(kithara_net::RetryPolicy::builder().max_retries(0).build())
+                .retry_policy(RetryPolicy::builder().max_retries(0).build())
                 .cancel(cancel)
                 .maybe_headers(config.headers.clone())
                 .build(),

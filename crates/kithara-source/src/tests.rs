@@ -4,7 +4,7 @@ use super::*;
 
 #[kithara::test]
 fn credential_filter_is_case_insensitive_and_preserves_other_headers() {
-    let mut headers = kithara_net::Headers::default();
+    let mut headers = Headers::default();
     for name in ["aUtHoRiZaTiOn", "Proxy-AUTHORIZATION", "CoOkIe"] {
         headers.insert(name, "source-only");
     }
