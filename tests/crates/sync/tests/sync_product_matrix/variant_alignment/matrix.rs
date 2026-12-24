@@ -60,6 +60,13 @@ enum Scenario {
     Tempo,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AutoConsumption {
+    Proven,
+    Pending,
+    Failed,
+}
+
 #[derive(Default)]
 struct Take {
     failures: Vec<String>,
@@ -91,17 +98,15 @@ impl Take {
             return;
         }
         let truth_window = &truth[start * 2..end * 2];
-        for (deck, pcm) in self.pcm.iter().enumerate() {
-            if end * 2 > pcm.len() {
+        for deck in 0..self.pcm.len() {
+            if end * 2 > self.pcm[deck].len() {
                 self.failures.push(format!(
                     "{label}: deck {deck} window {start}..{end} is incomplete; suspected owner=kithara-decode"
                 ));
                 continue;
             }
-            self.record_offset(
-                &format!("{label} deck {deck}"),
-                offset(&pcm[start * 2..end * 2], truth_window),
-            );
+            let measured = offset(&self.pcm[deck][start * 2..end * 2], truth_window);
+            self.record_offset(&format!("{label} deck {deck}"), measured);
         }
     }
 
@@ -151,7 +156,7 @@ impl Take {
                 );
                 pcm.extend(batch);
             }
-            for probe in probes {
+            for probe in &*probes {
                 assert_eq!(probe.drops(), 0, "capture has no dropped frames");
             }
             let mut positions = Vec::new();
@@ -178,23 +183,26 @@ impl Take {
         rig: &ProductHarness,
         geometry: &BTreeMap<i64, Interval>,
     ) -> Vec<(usize, usize)> {
-        let mut recorder = rig.decoded[1].lock();
-        let decoded = recorder.view();
         let mut variants = Vec::new();
-        for (frame, interval) in geometry {
-            let variant = decoded
-                .variant_at(interval.identity, interval.source.start())
-                .expect("consumed source identity resolves to decoded PCM")
-                .expect("decoded HLS variant");
-            if variants
-                .last()
-                .is_none_or(|(_, previous)| *previous != variant)
-            {
-                variants.push((
-                    usize::try_from(*frame).expect("capture-relative frame is nonnegative"),
-                    variant,
-                ));
+        {
+            let mut recorder = rig.decoded[1].lock();
+            let decoded = recorder.view();
+            for (frame, interval) in geometry {
+                let variant = decoded
+                    .variant_at(interval.identity, interval.source.start())
+                    .expect("consumed source identity resolves to decoded PCM")
+                    .expect("decoded HLS variant");
+                if variants
+                    .last()
+                    .is_none_or(|(_, previous)| *previous != variant)
+                {
+                    variants.push((
+                        usize::try_from(*frame).expect("capture-relative frame is nonnegative"),
+                        variant,
+                    ));
+                }
             }
+            drop(recorder);
         }
         variants
     }
@@ -407,7 +415,7 @@ fn steer_auto_cap(
         *last_eval = Instant::now();
         return;
     }
-    if changes >= 3 {
+    if changes >= 2 {
         return;
     }
     *cap_is_low = !*cap_is_low;
@@ -421,15 +429,21 @@ fn verify_auto_consumed(
     take: &mut Take,
     auto_start: usize,
     extra: &mut usize,
-) -> bool {
+) -> AutoConsumption {
     let (recorded, overflowed) = usdt_trace::recorded();
     if overflowed {
         take.failures.push(
             "Auto requires complete native observations; suspected owner=kithara-decode".to_owned(),
         );
-        return true;
+        return AutoConsumption::Failed;
     }
     match rig.source_geometry_from_events(CASE, take.pcm[0].len() / 2, &recorded) {
+        Err(error) => {
+            take.failures.push(format!(
+                "Auto consumption coordinates: {error}; suspected owner=kithara-decode"
+            ));
+            AutoConsumption::Failed
+        }
         Ok(geometry) => {
             let automatic_variants = Take::consumed_variants(rig, &geometry[1]);
             let consumed_changes = automatic_variants
@@ -438,22 +452,56 @@ fn verify_auto_consumed(
                 .filter(|(at, _)| *at >= auto_start)
                 .count();
             if consumed_changes >= 2 {
-                return true;
+                return AutoConsumption::Proven;
             }
             *extra += 1;
             if *extra > AUTO_EXTRA_WINDOWS {
                 take.failures.push(format!(
                     "at least two transitions must reach sounding PCM inside Auto from frame {auto_start}: {automatic_variants:?}; suspected owner=kithara-decode"
                 ));
-                return true;
+                return AutoConsumption::Failed;
             }
-            false
+            AutoConsumption::Pending
         }
-        Err(error) => {
-            take.failures.push(format!(
-                "Auto consumption coordinates: {error}; suspected owner=kithara-decode"
-            ));
-            true
+    }
+}
+
+fn note_auto_variant(take: &mut Take, event: &AbrEvent, start: usize, changes: &mut usize) {
+    if let AbrEvent::VariantApplied { from, to, reason } = *event
+        && from != to
+        && reason != AbrReason::ManualOverride
+    {
+        *changes += 1;
+        take.measure(
+            &format!("auto {from:?}->{to:?} #{}", *changes),
+            start.saturating_sub(RATE),
+            take.pcm[0].len() / 2,
+        );
+    }
+}
+
+async fn settle_auto_consumed(
+    rig: &mut ProductHarness,
+    probes: &mut [DeckProbe],
+    take: &mut Take,
+    auto_start: usize,
+    extra: &mut usize,
+    auto_proven: &mut bool,
+    auto_failed: &mut bool,
+) {
+    for _ in 0..AUTO_EXTRA_WINDOWS {
+        take.window(rig, probes, "automatic quality settle", RATE)
+            .await;
+        match verify_auto_consumed(rig, take, auto_start, extra) {
+            AutoConsumption::Proven => {
+                *auto_proven = true;
+                break;
+            }
+            AutoConsumption::Failed => {
+                *auto_failed = true;
+                break;
+            }
+            AutoConsumption::Pending => {}
         }
     }
 }
@@ -476,8 +524,10 @@ async fn run_auto_scenario(
     let mut cap_is_low = false;
     let mut last_eval = Instant::now();
     let mut extra = 0usize;
+    let mut auto_proven = false;
+    let mut auto_failed = false;
     for _ in 0..AUTO_WINDOWS {
-        if changes > 0 && changes < 3 {
+        if changes > 0 && changes < 2 {
             wait_switch_interval(last_eval).await;
         }
         steer_auto_cap(&handle, changes, &mut cap_is_low, &mut last_eval);
@@ -485,26 +535,42 @@ async fn run_auto_scenario(
         take.window(rig, probes, "automatic quality window", RATE)
             .await;
         for event in std::iter::from_fn(|| events.try_recv().ok()) {
-            if let AbrEvent::VariantApplied { from, to, reason } = event.event
-                && from != to
-                && reason != AbrReason::ManualOverride
-            {
-                changes += 1;
-                take.measure(
-                    &format!("auto {from:?}->{to:?} #{changes}"),
-                    start.saturating_sub(RATE),
-                    take.pcm[0].len() / 2,
-                );
-            }
+            note_auto_variant(take, &event.event, start, &mut changes);
         }
-        if changes >= 2 && verify_auto_consumed(rig, take, auto_start, &mut extra) {
-            break;
+        if changes >= 2 && !auto_proven && !auto_failed {
+            match verify_auto_consumed(rig, take, auto_start, &mut extra) {
+                AutoConsumption::Proven => {
+                    auto_proven = true;
+                    break;
+                }
+                AutoConsumption::Failed => {
+                    auto_failed = true;
+                    break;
+                }
+                AutoConsumption::Pending => {}
+            }
         }
     }
     if changes < 2 {
         take.failures.push(format!(
             "throttled Auto applied {changes} transitions; expected >= 2"
         ));
+    } else if !auto_proven && !auto_failed {
+        settle_auto_consumed(
+            rig,
+            probes,
+            take,
+            auto_start,
+            &mut extra,
+            &mut auto_proven,
+            &mut auto_failed,
+        )
+        .await;
+        if !auto_proven && !auto_failed {
+            take.failures.push(format!(
+                "throttled Auto did not prove two consumed transitions inside Auto from frame {auto_start} before leaving Auto"
+            ));
+        }
     }
     handle.set_max_bandwidth_bps(None);
     let selected = handle
@@ -571,18 +637,15 @@ fn measure_consumed_transitions(rig: &mut ProductHarness, take: &mut Take) {
     }
 }
 
-async fn run_row(
+async fn execute_row(
+    mut rig: ProductHarness,
+    backend: DecoderBackend,
+    mut probes: Vec<DeckProbe>,
     ladder_kind: AlignmentLadder,
     pair: [usize; 2],
-    backend: DecoderBackend,
     scenario: Scenario,
 ) -> Vec<String> {
-    let sources = ladder::sources(ladder_kind, matches!(scenario, Scenario::Auto)).await;
-    let (sender, receiver) = mpsc::channel();
-    let fx = vec![capture_slot(RATE * 4, sender)];
-    let mut rig = ProductHarness::new_with_variant_capture(CASE, &sources, backend, pair, fx).await;
     rig.assert_decoder_backend(expected_backend(backend));
-    let mut probes: Vec<DeckProbe> = receiver.try_iter().collect();
     open_capture(&rig).await;
     rig.request_sync(CASE).await;
     rig.settle(CASE, 2).await;
@@ -615,8 +678,24 @@ async fn run_row(
     measure_consumed_transitions(&mut rig, &mut take);
     take.measure("whole capture", 0, take.pcm[0].len() / 2);
     take.failures.append(&mut rig.failures);
-    rig.close().await;
-    take.failures
+    let failures = take.failures;
+    drop(probes);
+    ProductHarness::close(rig).await;
+    failures
+}
+
+async fn run_row(
+    ladder_kind: AlignmentLadder,
+    pair: [usize; 2],
+    backend: DecoderBackend,
+    scenario: Scenario,
+) -> Vec<String> {
+    let sources = ladder::sources(ladder_kind, matches!(scenario, Scenario::Auto)).await;
+    let (sender, receiver) = mpsc::channel();
+    let fx = vec![capture_slot(RATE * 4, sender)];
+    let rig = ProductHarness::new_with_variant_capture(CASE, &sources, backend, pair, fx).await;
+    let probes: Vec<DeckProbe> = receiver.try_iter().collect();
+    execute_row(rig, backend, probes, ladder_kind, pair, scenario).await
 }
 
 fn unordered_pairs(count: usize) -> Vec<[usize; 2]> {

@@ -171,7 +171,8 @@ pub(super) async fn sources(ladder_kind: AlignmentLadder, throttled: bool) -> Pr
     sources.paths = vec![url.clone(), url];
     sources = sources.with_grid(click_track_grid());
     if throttled {
-        sources = sources.with_downloader(throttled_downloader(&sources));
+        let downloader = throttled_downloader(&sources);
+        sources = sources.with_downloader(downloader);
     }
     sources
 }
@@ -187,7 +188,9 @@ pub(super) fn truth_pcm() -> Vec<f32> {
         TWO_DECK_ALIGNMENT_FRAMES * usize::from(TWO_DECK_ALIGNMENT_CHANNELS) * size_of::<i16>();
     assert_eq!(bytes.len(), expected, "stored truth PCM length");
     bytes
-        .chunks_exact(2)
-        .map(|sample| f32::from(i16::from_le_bytes([sample[0], sample[1]])) / PCM_SCALE)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&sample| f32::from(i16::from_le_bytes(sample)) / PCM_SCALE)
         .collect()
 }

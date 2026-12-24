@@ -89,13 +89,20 @@ pub(super) fn offset(left: &[f32], right: &[f32]) -> Result<Offset, String> {
     Ok(best)
 }
 
-fn stereo_spectra(pcm: &[f32], size: usize) -> (Vec<Complex<f64>>, Vec<Complex<f64>>, Vec<f64>) {
+type StereoSpectra = (Vec<Complex<f64>>, Vec<Complex<f64>>, Vec<f64>);
+
+fn stereo_spectra(pcm: &[f32], size: usize) -> StereoSpectra {
     let mut left = vec![Complex::new(0.0, 0.0); size];
     let mut right = vec![Complex::new(0.0, 0.0); size];
     let mut energy = Vec::with_capacity(pcm.len() / 2 + 1);
     energy.push(0.0);
     let mut total = 0.0;
-    for (frame, (left_bin, right_bin)) in pcm.chunks_exact(2).zip(left.iter_mut().zip(&mut right)) {
+    for (frame, (left_bin, right_bin)) in pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(left.iter_mut().zip(&mut right))
+    {
         let sample_l = f64::from(frame[0]);
         let sample_r = f64::from(frame[1]);
         left_bin.re = sample_l;

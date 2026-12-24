@@ -139,7 +139,9 @@ fn alignment_variant(
     gapless_encoding: GaplessEncoding,
 ) -> VariantInput {
     let frame_samples = alignment_frame_samples(codec);
-    let total = TWO_DECK_ALIGNMENT_FRAMES.saturating_add(usize::from(encoder_delay));
+    let total = TWO_DECK_ALIGNMENT_FRAMES.saturating_add(
+        usize::try_from(encoder_delay).expect("invariant: alignment delay fits usize"),
+    );
     let aligned = total.div_ceil(frame_samples).saturating_mul(frame_samples);
     let trailing_delay = aligned
         .saturating_sub(total)
@@ -424,8 +426,12 @@ mod tests {
             assert_eq!(input.packets_per_segment, 18_432 / frame_samples * 4);
             let total = input
                 .content_frames
-                .saturating_add(usize::from(input.encoder_delay))
-                .saturating_add(usize::from(input.trailing_delay));
+                .saturating_add(
+                    usize::try_from(input.encoder_delay).expect("fixed delay fits usize"),
+                )
+                .saturating_add(
+                    usize::try_from(input.trailing_delay).expect("fixed padding fits usize"),
+                );
             assert_eq!(total % frame_samples, 0);
             match input.signal {
                 Wave::Clicks {
