@@ -649,8 +649,6 @@ pub(crate) mod tests {
         assert!(host.validate().is_err());
     }
 
-    /// A runner that names a repository with no token must fail at profile
-    /// read. If it runs, it can mint a registration with another credential.
     #[test]
     fn a_runner_naming_an_unknown_repository_is_rejected() {
         let mut host = host_fixture();

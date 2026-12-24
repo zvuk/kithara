@@ -909,8 +909,6 @@ mod tests {
         }
     }
 
-    /// Missing base, empty inventory, explicit `--only`, and a full kind keep the lane.
-    /// `--print-narrow` skips an independent lane whose remaining inputs are empty.
     #[test]
     fn ready_bind_keeps_safe_requests_and_print_narrow_skips_an_independent_lane() {
         let checkout = tempfile::tempdir().unwrap();

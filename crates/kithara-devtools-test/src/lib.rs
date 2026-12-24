@@ -15,8 +15,6 @@ mod selection;
 mod unit_graph;
 
 #[cfg(test)]
-mod empty_selection_tests;
-#[cfg(test)]
 mod inventory_tests;
 #[cfg(test)]
 mod leak_tests;

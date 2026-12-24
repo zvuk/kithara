@@ -589,7 +589,6 @@ mod tests {
         let _ = child.wait();
     }
 
-    /// Finish reaps the owned maintenance child. A foreign child stays alive.
     #[cfg(unix)]
     #[test]
     fn finish_reaps_only_the_owned_maintenance_child() {
@@ -605,7 +604,6 @@ mod tests {
         stop_child(&mut foreign);
     }
 
-    /// Drop reaps the owned maintenance child.
     #[cfg(unix)]
     #[test]
     fn drop_reaps_the_owned_maintenance_child() {

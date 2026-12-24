@@ -361,8 +361,6 @@ mod tests {
         assert_eq!(lane_inputs("[ext.ci.lanes]", "a"), None);
     }
 
-    /// Lint-only inputs drop out. Product, shared, and xtask paths stay.
-    /// A missing base, an empty inventory, or a full kind keeps the full suite.
     #[test]
     fn ready_paths_omit_lint_inputs_and_keep_product_shared_and_xtask_paths() {
         let root = Path::new("/unused");
@@ -436,8 +434,6 @@ mod tests {
         );
     }
 
-    /// A change to sibling lane settings alone drops `.config/xtask.toml`.
-    /// A change to the selected lane or to shared settings keeps that path.
     #[test]
     fn ready_paths_omit_xtask_toml_when_only_sibling_lane_settings_change() {
         let checkout = tempfile::tempdir().unwrap();

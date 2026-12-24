@@ -947,8 +947,6 @@ mod tests {
         );
     }
 
-    /// The ready run leaves out the draft's scope, so it has to be the scope
-    /// the draft ran, whatever the pull request names by then.
     #[test]
     fn bound_draft_tests_cannot_change_after_the_first_record() {
         let directory = tempfile::tempdir().unwrap();
@@ -1176,8 +1174,6 @@ mod tests {
         );
     }
 
-    /// Durable rows written before draft reuse kept the pipeline still load.
-    /// A ready run treats that missing id as unknown evidence.
     #[test]
     fn a_rest_of_draft_row_without_a_pipeline_loads_as_unknown_evidence() {
         let directory = tempfile::tempdir().unwrap();

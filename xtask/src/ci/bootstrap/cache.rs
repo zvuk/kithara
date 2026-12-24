@@ -518,7 +518,6 @@ mod tests {
         assert!(!handle_releasing(&io::Error::other("cleanup failed")));
     }
 
-    /// `finish_bootstrap` refuses a runtime outside the owned temporary directory.
     #[test]
     fn finish_bootstrap_refuses_a_runtime_outside_the_owned_temp_directory() {
         let directory = tempfile::tempdir().unwrap();
@@ -562,7 +561,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A failed cache command reports the child error.
     #[cfg(unix)]
     #[test]
     fn output_bounded_reports_a_failed_child() {
@@ -575,7 +573,6 @@ mod tests {
         );
     }
 
-    /// Output past the bound kills and reaps that child. A foreign child stays alive.
     #[cfg(unix)]
     #[test]
     fn oversized_output_reaps_only_the_command_child() {

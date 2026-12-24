@@ -656,29 +656,94 @@ mod tests {
         }
     }
 
-    /// A narrowed lane passes the filterset to the test command, which composes
-    /// it with lane filters. Its rebuild check uses the same build. Non-suite
-    /// steps stay unnarrowed. Ready and Quarantine lanes with `affected_tests`
-    /// filter execution only. Compile-only steps stay unfiltered. Main keeps
-    /// `--narrow`.
+    /// Suite and rebuild share one filter. Compile-only and non-suite steps
+    /// stay unfiltered. Rebuild stays compile-only.
+    fn assert_narrowed_steps(
+        lane: &CiLaneConfig,
+        steps: &[Step],
+        filter: &str,
+        execution_only: bool,
+        origin: NarrowOrigin,
+    ) {
+        for label in lane
+            .steps
+            .iter()
+            .map(|step| step.label.as_str())
+            .chain(["suite rebuild check"])
+        {
+            assert!(
+                steps.iter().any(|step| step.label == label),
+                "missing {label}"
+            );
+        }
+        for recorded in steps {
+            let step = CiLaneStep {
+                program: Some(recorded.program.clone()),
+                ..CiLaneStep::default()
+            };
+            let Some(request) = step.suite_request(lane, &recorded.args) else {
+                let declared = lane
+                    .steps
+                    .iter()
+                    .find(|step| step.label == recorded.label)
+                    .expect("declared non-suite step");
+                assert_eq!(
+                    recorded.args, declared.args,
+                    "non-suite steps stay unchanged"
+                );
+                continue;
+            };
+            let compile_only = step.suite_execution_request(lane, &recorded.args).is_none();
+            if recorded.label == "build" {
+                assert!(compile_only, "compile-only steps stay unfiltered");
+                assert_eq!(
+                    request.iter().find_map(|arg| arg.strip_prefix("--narrow=")),
+                    None
+                );
+                assert_eq!(
+                    request
+                        .iter()
+                        .find_map(|arg| arg.strip_prefix("--execution-filter=")),
+                    None
+                );
+                assert!(!request.iter().any(|arg| arg == "--filter-origin=automatic"));
+                assert!(!request.iter().any(|arg| arg == "--no-tests=fail"));
+                continue;
+            }
+            assert_eq!(compile_only, recorded.label == "suite rebuild check");
+            assert_eq!(
+                request.iter().find_map(|arg| arg.strip_prefix("--narrow=")),
+                (!execution_only).then_some(filter)
+            );
+            assert_eq!(
+                request
+                    .iter()
+                    .find_map(|arg| arg.strip_prefix("--execution-filter=")),
+                execution_only.then_some(filter)
+            );
+            assert_eq!(
+                request.iter().any(|arg| arg == "--filter-origin=automatic"),
+                execution_only && origin == NarrowOrigin::Automatic
+            );
+            assert_eq!(
+                request.iter().any(|arg| arg == "--no-tests=fail"),
+                execution_only && origin == NarrowOrigin::Explicit
+            );
+        }
+    }
+
     #[test]
     fn a_narrowed_lane_hands_the_filterset_to_its_suite() {
         let mut lane = suite_lane();
         lane.steps[0].args.push("--timings".to_owned());
         lane.steps[0].rebuild_check = true;
         lane.steps.push(formatting_step());
+        let filter = "test(seek)";
 
-        let steps = recorded_narrowed(&lane, Some("test(seek)")).unwrap();
-
-        let args: Vec<_> = steps.iter().map(|step| step.args.join(" ")).collect();
-        assert_eq!(
-            args,
-            [
-                "test run --narrow=test(seek) --timings",
-                "test run --narrow=test(seek) --no-run --cargo-verbose --color never",
-                "fmt",
-            ]
-        );
+        for origin in [NarrowOrigin::Explicit, NarrowOrigin::Automatic] {
+            let steps = recorded_origin(&lane, PipelineKind::Main, Some(filter), origin).unwrap();
+            assert_narrowed_steps(&lane, &steps, filter, false, origin);
+        }
 
         lane.affected_tests = true;
         lane.steps.push(CiLaneStep {
@@ -686,49 +751,17 @@ mod tests {
             label: "build".to_owned(),
             ..CiLaneStep::default()
         });
-        let recorded_args = |kind| {
-            recorded_in(&lane, kind, Some("test(seek)"))
-                .unwrap()
-                .into_iter()
-                .map(|step| step.args.join(" "))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            recorded_args(PipelineKind::Main),
-            [
-                "test run --narrow=test(seek) --timings",
-                "test run --narrow=test(seek) --no-run --cargo-verbose --color never",
-                "fmt",
-                "test run --no-run",
-            ]
-        );
-        for kind in [PipelineKind::MergeRequest, PipelineKind::Quarantine] {
-            assert_eq!(
-                recorded_args(kind),
-                [
-                    "test run --no-tests=fail --execution-filter=test(seek) --timings",
-                    "test run --no-tests=fail --execution-filter=test(seek) --no-run --cargo-verbose --color never",
-                    "fmt",
-                    "test run --no-run",
-                ],
-                "{kind:?}"
-            );
-            let automatic =
-                recorded_origin(&lane, kind, Some("test(seek)"), NarrowOrigin::Automatic)
-                    .unwrap()
-                    .into_iter()
-                    .map(|step| step.args.join(" "))
-                    .collect::<Vec<_>>();
-            assert_eq!(
-                automatic,
-                [
-                    "test run --filter-origin=automatic --execution-filter=test(seek) --timings",
-                    "test run --filter-origin=automatic --execution-filter=test(seek) --no-run --cargo-verbose --color never",
-                    "fmt",
-                    "test run --no-run",
-                ],
-                "{kind:?}"
-            );
+        for kind in [
+            PipelineKind::Main,
+            PipelineKind::MergeRequest,
+            PipelineKind::Quarantine,
+        ] {
+            let execution_only =
+                matches!(kind, PipelineKind::MergeRequest | PipelineKind::Quarantine);
+            for origin in [NarrowOrigin::Explicit, NarrowOrigin::Automatic] {
+                let steps = recorded_origin(&lane, kind, Some(filter), origin).unwrap();
+                assert_narrowed_steps(&lane, &steps, filter, execution_only, origin);
+            }
         }
     }
 

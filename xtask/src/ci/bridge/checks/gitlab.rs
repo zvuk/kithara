@@ -34,11 +34,16 @@ pub(super) fn observe(
         }
         GitlabTarget::Pipeline(id) => id,
     };
-    let mut snapshot = observe_current_pipeline(
+    let snapshot = observe_current_pipeline(
         scope,
         || read_pipeline(gitlab, id, scope),
         |id| gitlab.pipeline_jobs(id),
     )?;
+    let repeat = if repeat.is_some() && gitlab.has_full_scope(id)? {
+        None
+    } else {
+        repeat
+    };
     let required = match repeat {
         Some(Repeat::Failed { jobs, .. }) => jobs.as_slice(),
         _ => &[],
@@ -47,42 +52,43 @@ pub(super) fn observe(
         .iter()
         .map(|name| check_context("GitLab", name, name.as_bytes()))
         .collect::<BTreeSet<_>>();
-    let current = snapshot
-        .statuses
-        .iter()
-        .map(|status| status.context.clone())
-        .collect::<BTreeSet<_>>();
     let (prior, prior_scope) = match repeat {
         Some(Repeat::RestOfDraft { pipeline, .. }) => (*pipeline, Scope::Draft),
         Some(Repeat::Failed { pipeline, .. }) => (*pipeline, scope),
         None => (None, scope),
     };
-    if let Some(prior) = prior {
-        let prior_statuses = match observe_current_pipeline(
+    let prior = prior.map(|prior| {
+        observe_current_pipeline(
             prior_scope,
             || read_pipeline(gitlab, prior, prior_scope),
             |id| gitlab.pipeline_jobs(id),
-        ) {
-            Ok(prior_snapshot) => prior_snapshot.statuses,
-            Err(error) => {
-                tracing::warn!(pipeline = prior, %error, "prior job evidence is unavailable; omitted jobs remain unanswered");
-                Vec::new()
-            }
-        };
-        snapshot
-            .statuses
-            .extend(prior_statuses.into_iter().filter(|status| {
-                status.state == "success"
-                    && matches!(status.description.as_str(), "success" | "manual")
-                    && !current.contains(&status.context)
-                    && !required.contains(&status.context)
-            }));
+        )
+        .inspect_err(|error| {
+            tracing::warn!(
+                pipeline = prior,
+                %error,
+                "prior job evidence is unavailable; omitted jobs remain unanswered"
+            );
+        })
+    });
+    Ok(finish_observation(snapshot, &required, prior))
+}
+
+/// Apply inherited retry evidence. Current jobs and required selected jobs win.
+/// Only a successful or optional-manual prior job can enter as success.
+fn finish_observation(
+    mut snapshot: Snapshot,
+    required: &BTreeSet<String>,
+    prior: Option<Result<Snapshot>>,
+) -> Snapshot {
+    if let Some(prior) = prior {
+        inherit_prior(&mut snapshot, required, prior);
     }
     for context in required {
         if let Some(status) = snapshot
             .statuses
             .iter_mut()
-            .find(|status| status.context == context)
+            .find(|status| status.context == *context)
         {
             if status.state == "success" && status.description == "success" {
                 continue;
@@ -107,7 +113,40 @@ pub(super) fn observe(
         status.state = "pending";
         status.description = "Required GitLab execution evidence is incomplete".into();
     }
-    Ok(snapshot)
+    snapshot
+}
+
+fn inherit_prior(snapshot: &mut Snapshot, required: &BTreeSet<String>, prior: Result<Snapshot>) {
+    let prior = match prior {
+        Ok(prior) if prior.complete => prior,
+        Ok(_) | Err(_) => {
+            snapshot.complete = false;
+            return;
+        }
+    };
+    let mut covered = snapshot
+        .statuses
+        .iter()
+        .map(|status| status.context.clone())
+        .collect::<BTreeSet<_>>();
+    covered.extend(required.iter().cloned());
+    for status in prior.statuses {
+        if status.context == "GitLab / pipeline" || !covered.insert(status.context.clone()) {
+            continue;
+        }
+        if status.state == "success" && matches!(status.description.as_str(), "success" | "manual")
+        {
+            snapshot.statuses.push(status);
+            continue;
+        }
+        snapshot.statuses.push(check(
+            status.context,
+            "pending",
+            "Prior job has no successful execution evidence",
+            snapshot.target_url.as_deref(),
+        ));
+        snapshot.complete = false;
+    }
 }
 
 fn read_pipeline(gitlab: &Gitlab, id: u64, scope: Scope) -> Result<Pipeline> {
@@ -284,7 +323,7 @@ fn job_checks(host: &str, jobs: &[Value]) -> Result<Vec<CheckStatus>> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::{cell::RefCell, collections::BTreeSet};
 
     use serde_json::json;
 
@@ -306,6 +345,34 @@ mod tests {
 
     fn success_jobs(id: u64) -> Vec<Value> {
         vec![json!({"name":format!("pipeline-{id}-job"), "status":"success"})]
+    }
+
+    fn unit_job(name: &str, state: &'static str, description: &str) -> CheckStatus {
+        let context = check_context("GitLab", name, name.as_bytes());
+        check(context, state, description, None)
+    }
+
+    fn current_complete() -> Snapshot {
+        prior_complete(vec![unit_job("unit:full", "success", "success")])
+    }
+
+    fn prior_complete(jobs: Vec<CheckStatus>) -> Snapshot {
+        let mut statuses = vec![check("GitLab / pipeline", "success", "passed", None)];
+        statuses.extend(jobs);
+        Snapshot {
+            statuses,
+            complete: true,
+            target_url: None,
+        }
+    }
+
+    fn unit_state(snapshot: &Snapshot, name: &str) -> Option<&'static str> {
+        let context = check_context("GitLab", name, name.as_bytes());
+        snapshot
+            .statuses
+            .iter()
+            .find(|status| status.context == context)
+            .map(|status| status.state)
     }
 
     #[test]
@@ -392,6 +459,91 @@ mod tests {
                 .unwrap();
             assert_eq!(job.state, expected_job, "{job_status}");
         }
+
+        let required_job = check_context("GitLab", "unit:retry", b"unit:retry");
+        let imported = finish_observation(
+            current_complete(),
+            &BTreeSet::new(),
+            Some(Ok(prior_complete(vec![
+                unit_job("unit:draft", "success", "success"),
+                unit_job("unit:deep", "success", "manual"),
+                unit_job("unit:full", "failure", "failed"),
+            ]))),
+        );
+        assert!(imported.complete);
+        assert_eq!(imported.statuses[0].state, "success");
+        for name in ["unit:draft", "unit:deep", "unit:full"] {
+            assert_eq!(unit_state(&imported, name), Some("success"), "{name}");
+        }
+
+        let mut incomplete_prior =
+            prior_complete(vec![unit_job("unit:draft", "success", "success")]);
+        incomplete_prior.complete = false;
+        for prior in [
+            Err(anyhow::anyhow!("prior pipeline unreadable")),
+            Ok(incomplete_prior),
+        ] {
+            let observed = finish_observation(current_complete(), &BTreeSet::new(), Some(prior));
+            assert!(!observed.complete);
+            assert_eq!(observed.statuses[0].state, "pending");
+            assert_eq!(unit_state(&observed, "unit:draft"), None);
+        }
+
+        for (state, description) in [
+            ("failure", "failed"),
+            ("failure", "canceled"),
+            ("success", "skipped"),
+            ("pending", "manual"),
+        ] {
+            let unanswered = finish_observation(
+                current_complete(),
+                &BTreeSet::new(),
+                Some(Ok(prior_complete(vec![unit_job(
+                    "unit:draft",
+                    state,
+                    description,
+                )]))),
+            );
+            assert!(!unanswered.complete, "{description}");
+            assert_eq!(unanswered.statuses[0].state, "pending", "{description}");
+            assert_eq!(
+                unit_state(&unanswered, "unit:draft"),
+                Some("pending"),
+                "{description}"
+            );
+        }
+
+        let required = BTreeSet::from([required_job.clone()]);
+        let missing_required = finish_observation(
+            current_complete(),
+            &required,
+            Some(Ok(prior_complete(vec![
+                unit_job("unit:draft", "success", "success"),
+                unit_job("unit:retry", "success", "success"),
+            ]))),
+        );
+        assert!(!missing_required.complete);
+        assert_eq!(missing_required.statuses[0].state, "pending");
+        assert_eq!(unit_state(&missing_required, "unit:draft"), Some("success"));
+        assert_eq!(unit_state(&missing_required, "unit:retry"), Some("pending"));
+
+        let mut retried = current_complete();
+        retried
+            .statuses
+            .push(unit_job("unit:retry", "success", "success"));
+        let passed_retry = finish_observation(
+            retried,
+            &required,
+            Some(Ok(prior_complete(vec![unit_job(
+                "unit:draft",
+                "success",
+                "success",
+            )]))),
+        );
+        assert!(passed_retry.complete);
+        assert_eq!(passed_retry.statuses[0].state, "success");
+        assert_eq!(unit_state(&passed_retry, "unit:retry"), Some("success"));
+        assert_eq!(unit_state(&passed_retry, "unit:draft"), Some("success"));
     }
 
     #[test]

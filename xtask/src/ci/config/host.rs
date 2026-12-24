@@ -618,7 +618,6 @@ mod tests {
         assert!(parse_build_cache_size("twenty-five").is_err());
     }
 
-    /// A zero deadline stops cleanup before it starts.
     #[test]
     fn ci_host_rejects_a_cleanup_deadline_of_zero() {
         let mut host = super::super::fixture().host;
@@ -644,7 +643,6 @@ mod tests {
         assert!(!is_simple_token("ci user"));
     }
 
-    /// A zero lease lets cleanup remove an active workspace.
     #[test]
     fn a_profile_whose_lease_expires_immediately_is_refused() {
         let mut host = super::super::fixture().host;

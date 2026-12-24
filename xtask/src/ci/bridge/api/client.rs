@@ -386,6 +386,11 @@ impl Gitlab {
         )
     }
 
+    /// Whether stored controls prove that this pipeline runs its whole scope.
+    pub(in crate::ci::bridge) fn has_full_scope(&self, pipeline_id: u64) -> Result<bool> {
+        full_scope_variables(&self.pipeline_variables(pipeline_id)?)
+    }
+
     /// Draft test scope bound to `pipeline_id`, including a proven empty block.
     pub(in crate::ci::bridge) fn bound_draft_tests(
         &self,
@@ -448,7 +453,10 @@ impl Gitlab {
             })
             .collect::<Vec<_>>();
         let observation = pipeline_observation(kind, parent_status, &children);
-        if observation == PipelineObservation::Succeeded && !required.is_empty() {
+        if observation == PipelineObservation::Succeeded
+            && !required.is_empty()
+            && !self.has_full_scope(pipeline_id)?
+        {
             let passed = self.downstream_jobs(pipeline_id)?.succeeded()?;
             let unpassed = required
                 .iter()
@@ -693,6 +701,17 @@ fn verification_variables(value: &Value, head_sha: &str, base_sha: &str) -> Resu
         .context("GitLab pipeline variables response was not an array")?;
     require_variable(variables, "KITHARA_QUARANTINE_SHA", head_sha)?;
     require_variable(variables, "KITHARA_QUARANTINE_BASE_SHA", base_sha)
+}
+
+fn full_scope_variables(value: &Value) -> Result<bool> {
+    let variables = value
+        .as_array()
+        .context("GitLab pipeline variables response was not an array")?;
+    Ok(
+        optional_variable(variables, consts::QUARANTINE_JOBS_ENV)? == Some("")
+            && optional_variable(variables, consts::QUARANTINE_REUSED_ENV)? == Some("")
+            && optional_variable(variables, consts::QUARANTINE_DRAFT_JOBS_ENV)? == Some(""),
+    )
 }
 
 /// Read the Draft test block GitLab stored on the pipeline.
@@ -1475,6 +1494,35 @@ mod tests {
         verification_variables(&variables, "head", "base").unwrap();
         assert!(verification_variables(&variables, "other", "base").is_err());
         assert!(verification_variables(&json!([]), "head", "base").is_err());
+
+        let keys = [
+            consts::QUARANTINE_JOBS_ENV,
+            consts::QUARANTINE_REUSED_ENV,
+            consts::QUARANTINE_DRAFT_JOBS_ENV,
+        ];
+        let controls = keys.map(|key| json!({"key": key, "value": ""}));
+        let whole = |controls| full_scope_variables(&Value::Array(controls));
+        assert!(whole(controls.to_vec()).unwrap());
+        assert!(!full_scope_variables(&variables).unwrap());
+        assert!(!whole(Vec::new()).unwrap());
+        assert!(full_scope_variables(&json!({})).is_err());
+        for index in 0..controls.len() {
+            let mut missing = controls.to_vec();
+            missing.remove(index);
+            assert!(!whole(missing).unwrap(), "missing {}", keys[index]);
+            let mut partial = controls.to_vec();
+            partial[index]["value"] = json!("selected");
+            assert!(!whole(partial).unwrap(), "nonempty {}", keys[index]);
+            let mut malformed = controls.to_vec();
+            malformed[index]["value"] = json!(1);
+            assert!(whole(malformed).is_err(), "non-string {}", keys[index]);
+            let mut no_value = controls.to_vec();
+            no_value[index].as_object_mut().unwrap().remove("value");
+            assert!(whole(no_value).is_err(), "no value for {}", keys[index]);
+            let mut duplicate = controls.to_vec();
+            duplicate.push(controls[index].clone());
+            assert!(whole(duplicate).is_err(), "duplicate {}", keys[index]);
+        }
     }
 
     #[test]

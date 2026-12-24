@@ -1,9 +1,15 @@
 use std::{fs, path::Path, process::Command};
 
+use clap::Parser;
 use kithara_devtools_context::Ctx;
+use kithara_devtools_test::{TestArgs, run};
 use kithara_test_args::discovery::test_targets_for_platform;
 
-use super::command::{TestArgs, run};
+#[derive(Parser)]
+struct Request {
+    #[command(flatten)]
+    args: TestArgs,
+}
 
 #[test]
 fn automatic_ready_selection_allows_zero_eligible_tests_without_changing_cargo_scope() {
@@ -78,9 +84,9 @@ fn automatic_ready_selection_allows_zero_eligible_tests_without_changing_cargo_s
 
 fn run_request(ctx: &Ctx, args: &[&str]) -> anyhow::Result<()> {
     run(
-        &TestArgs {
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        },
+        &Request::try_parse_from(std::iter::once("empty-selection").chain(args.iter().copied()))
+            .expect("public TestArgs parse")
+            .args,
         ctx,
         test_targets_for_platform,
     )
@@ -127,10 +133,7 @@ fn excluded_binary_workspace() -> (tempfile::TempDir, Ctx) {
     fs::create_dir(&cargo_home).unwrap();
     env.insert("CARGO_HOME".to_owned(), cargo_home.display().to_string());
     env.insert("NEXTEST_PROFILE".to_owned(), "default".to_owned());
-    env.insert(
-        "RUSTUP_TOOLCHAIN".to_owned(),
-        crate::testing::active_toolchain(root),
-    );
+    env.insert("RUSTUP_TOOLCHAIN".to_owned(), active_toolchain(root));
     let setup = Command::new("cargo")
         .args(["generate-lockfile", "--offline"])
         .envs(&ctx.config.test.lanes["workspace"].env)
@@ -143,6 +146,33 @@ fn excluded_binary_workspace() -> (tempfile::TempDir, Ctx) {
         String::from_utf8_lossy(&setup.stderr)
     );
     (temporary, ctx)
+}
+
+fn active_toolchain(root: &Path) -> String {
+    if let Some(toolchain) = std::env::var("RUSTUP_TOOLCHAIN")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        return toolchain;
+    }
+    let output = Command::new("rustup")
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .args(["show", "active-toolchain"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
 }
 
 fn assert_original_targets(target: &Path) {

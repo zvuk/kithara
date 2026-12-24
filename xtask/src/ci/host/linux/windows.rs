@@ -783,8 +783,6 @@ fn verify_media(path: &Path, expected: &str, source: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A drive source is the last column. A path can hold spaces.
-    /// If the parser stops at the first space, rebuild deletes another file.
     #[test]
     fn a_drive_is_known_by_its_whole_path() {
         let listing = " Type   Device   Target   Source\n\

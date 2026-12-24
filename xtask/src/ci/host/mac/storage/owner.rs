@@ -2524,8 +2524,6 @@ mod tests {
         }
     }
 
-    /// A competing cleanup holds the host root lock. Stale scratch stays until
-    /// that holder releases the lock.
     #[cfg(unix)]
     #[test]
     fn competing_cleanup_owner_lock_prevents_stale_entry_deletion() {
@@ -2552,7 +2550,6 @@ mod tests {
         );
     }
 
-    /// `lsof -t` can print PIDs and still exit nonzero after a search error.
     #[cfg(unix)]
     #[test]
     fn reports_open_files_preserves_pids_even_with_nonzero_lsof_status() {
@@ -2575,7 +2572,6 @@ mod tests {
         clone
     }
 
-    /// A clone written inside the prune age is not stale.
     #[test]
     fn job_vm_age_protects_a_fresh_clone() {
         let directory = tempfile::tempdir().unwrap();
@@ -2587,7 +2583,6 @@ mod tests {
         assert!(job_vm_clone_is_stale(&stale, HostStorage::DAY));
     }
 
-    /// Listing output decides running and uncertain inventory without Tart argv.
     #[cfg(unix)]
     #[test]
     fn job_vm_listing_keeps_running_and_uncertain_inventory() {

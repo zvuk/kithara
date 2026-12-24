@@ -11,7 +11,7 @@ use super::{github, gitlab};
 use crate::ci::bridge::{
     api::{Github, Gitlab},
     ledger::Repeat,
-    model::{CheckStatus, PullRequest, Scope, dispatcher},
+    model::{CheckStatus, PullRequest, Scope},
 };
 
 pub(super) struct Snapshot {
@@ -180,17 +180,6 @@ fn reset_missing(snapshot: &mut Snapshot, prefix: &str, latest: &BTreeMap<String
         .iter()
         .map(|status| status.context.clone())
         .collect::<BTreeSet<_>>();
-    let dispatchers = [Scope::Draft, Scope::Full].map(|scope| {
-        let name = dispatcher(scope.kind());
-        check_context("GitLab", &name, name.as_bytes())
-    });
-    let dispatcher_passed = prefix == "GitLab / "
-        && snapshot.complete
-        && snapshot.statuses.iter().any(|status| {
-            dispatchers.contains(&status.context)
-                && status.state == "success"
-                && status.description == "success"
-        });
     let (state, description) = if snapshot.complete {
         ("success", "Not scheduled in the current CI run")
     } else {
@@ -201,27 +190,9 @@ fn reset_missing(snapshot: &mut Snapshot, prefix: &str, latest: &BTreeMap<String
     };
     snapshot.statuses.extend(
         latest
-            .iter()
-            .filter(|(context, _)| context.starts_with(prefix) && !current.contains(*context))
-            .map(|(context, _)| {
-                if dispatcher_passed && dispatchers.contains(context) {
-                    return check(
-                        context,
-                        "success",
-                        "Replaced by the current GitLab dispatcher",
-                        snapshot.target_url.as_deref(),
-                    );
-                }
-                if prefix != "GitLab / " || !snapshot.complete {
-                    return check(context, state, description, snapshot.target_url.as_deref());
-                }
-                check(
-                    context,
-                    "pending",
-                    "Required job has no successful execution evidence",
-                    snapshot.target_url.as_deref(),
-                )
-            }),
+            .keys()
+            .filter(|context| context.starts_with(prefix) && !current.contains(*context))
+            .map(|context| check(context, state, description, snapshot.target_url.as_deref())),
     );
 }
 
@@ -415,40 +386,75 @@ mod tests {
         assert_eq!(snapshot.statuses[0].state, "success");
         assert!(snapshot.statuses[0].description.contains("Not scheduled"));
         snapshot.statuses.clear();
+        snapshot.complete = false;
         reset_missing(&mut snapshot, "GitLab / ", &latest);
         assert_eq!(snapshot.statuses.len(), 1);
         assert_eq!(snapshot.statuses[0].context, "GitLab / keep");
         assert_eq!(snapshot.statuses[0].state, "pending");
+        snapshot.statuses.clear();
+        snapshot.complete = true;
+        reset_missing(&mut snapshot, "GitLab / ", &latest);
+        assert_eq!(snapshot.statuses[0].state, "success");
+        assert!(snapshot.statuses[0].description.contains("Not scheduled"));
 
-        let draft = dispatcher(Scope::Draft.kind());
-        let full = dispatcher(Scope::Full.kind());
-        let retired = check_context("GitLab", &draft, draft.as_bytes());
-        let current = check_context("GitLab", &full, full.as_bytes());
+        let retired = check_context("GitLab", "unit:draft", b"unit:draft");
+        let current = check_context("GitLab", "unit:full", b"unit:full");
         let latest = BTreeMap::from([
             (retired.clone(), json!({"state": "failure"})),
-            ("GitLab / keep".into(), json!({"state": "failure"})),
+            ("GitLab / unit:keep".into(), json!({"state": "failure"})),
         ]);
+        let current_run = |complete, pending_retry: bool| {
+            let mut statuses = vec![
+                check("GitLab / pipeline", "success", "passed", None),
+                check(current.clone(), "success", "success", None),
+            ];
+            if pending_retry {
+                statuses.push(check(
+                    "GitLab / unit:retry",
+                    "pending",
+                    "Required job has no successful execution evidence",
+                    None,
+                ));
+            }
+            Snapshot {
+                statuses,
+                complete,
+                target_url: None,
+            }
+        };
         let statuses = project_source(
             "GitLab / ",
             "GitLab / pipeline",
-            Ok(Snapshot {
-                statuses: vec![
-                    check("GitLab / pipeline", "success", "passed", None),
-                    check(current, "success", "success", None),
-                ],
-                complete: true,
-                target_url: None,
-            }),
+            Ok(current_run(true, false)),
             &latest,
         );
-        assert!(statuses.iter().any(|status| {
-            status.context == retired
-                && status.state == "success"
-                && status.description == "Replaced by the current GitLab dispatcher"
-        }));
-        for context in ["GitLab / keep", "GitLab / pipeline"] {
+        for context in [retired.as_str(), "GitLab / unit:keep"] {
+            assert!(statuses.iter().any(|status| {
+                status.context == context
+                    && status.state == "success"
+                    && status.description.contains("Not scheduled")
+            }));
+        }
+        assert!(
+            statuses
+                .iter()
+                .any(|status| status.context == "GitLab / pipeline" && status.state == "success")
+        );
+
+        let pending = project_source(
+            "GitLab / ",
+            "GitLab / pipeline",
+            Ok(current_run(false, true)),
+            &latest,
+        );
+        for context in [
+            retired.as_str(),
+            "GitLab / unit:keep",
+            "GitLab / unit:retry",
+            "GitLab / pipeline",
+        ] {
             assert!(
-                statuses
+                pending
                     .iter()
                     .any(|status| status.context == context && status.state == "pending")
             );
