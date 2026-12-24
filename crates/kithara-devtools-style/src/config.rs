@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::thresholds::Thresholds;
@@ -38,6 +38,8 @@ pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) doc_staleness: DocStalenessConfig,
     #[serde(default)]
+    pub(crate) doc_ste: DocSteConfig,
+    #[serde(default)]
     pub(crate) non_english_text: NonEnglishTextConfig,
     #[serde(default)]
     pub(crate) qualified_path_depth: QualifiedPathDepthConfig,
@@ -56,15 +58,10 @@ pub(crate) struct ThresholdsConfig {
 pub(crate) struct QualifiedPathDepthConfig {
     #[serde(default = "default_qualified_path_excludes")]
     pub(crate) exclude_paths: Vec<String>,
-    /// Path prefixes the check leaves alone. `self`, `super`, and `crate`
-    /// say where the item is relative to here, which is the information the
-    /// path exists to carry; `std` and `tokio` read as the library they are.
     #[serde(default = "default_exempt_roots")]
     pub(crate) exempt_roots: Vec<String>,
     #[serde(default = "default_qualified_path_includes")]
     pub(crate) include_paths: Vec<String>,
-    /// Segments a path may carry before it is reading a directory rather than
-    /// naming an item.
     #[serde(default = "default_max_segments")]
     pub(crate) max_segments: usize,
 }
@@ -114,23 +111,13 @@ const fn default_max_segments() -> usize {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct StructFieldOrderConfig {
-    /// Workspace policy. Field order is drop order, and this workspace cannot
-    /// prove a reorder is inert, so the shipped thresholds leave the check off.
     #[serde(default = "default_field_order_enabled")]
     pub(crate) enabled: bool,
-    /// Outer-attribute names that exempt a struct from ordering checks.
-    /// `repr` covers `#[repr(C)]`, `#[repr(packed)]`, etc., where field order
-    /// is part of the layout contract.
     #[serde(default = "default_exempt_attrs")]
     pub(crate) exempt_attrs: Vec<String>,
-    /// Derive paths that exempt a struct from ordering checks, matched whole
-    /// through `derive(...)` or `cfg_attr(..., derive(...))`. `uniffi::Record`
-    /// fields are the positional constructor arguments of the foreign bindings.
     #[serde(default = "default_exempt_derives")]
     pub(crate) exempt_derives: Vec<String>,
-    /// Visibility group order. Each field is bucketed by visibility, then
-    /// sorted by type name, then by field name within the bucket.
-    /// Recognised tokens: `pub`, `pub(crate)`, `pub(super)`, `pub(in)`, `private`.
+    /// Tokens: `pub`, `pub(crate)`, `pub(super)`, `pub(in)`, `private`.
     #[serde(default = "default_visibility_order")]
     pub(crate) visibility_order: Vec<String>,
 }
@@ -168,18 +155,12 @@ fn default_exempt_derives() -> Vec<String> {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct TraitItemOrderConfig {
-    /// Where to apply the rule: any combination of `trait` / `impl_inherent`
-    /// / `impl_trait`. Defaults cover both kinds of `impl` so methods stay
-    /// grouped near their associated types/consts.
+    /// Any combination of `trait`, `impl_inherent`, `impl_trait`.
     #[serde(default = "default_trait_apply_to")]
     pub(crate) apply_to: Vec<String>,
-    /// Item kinds in the order they should appear inside a `trait` / `impl`.
-    /// Recognised tokens: `type`, `const`, `fn`, `macro`.
+    /// Tokens: `type`, `const`, `fn`, `macro`.
     #[serde(default = "default_trait_kind_order")]
     pub(crate) kind_order: Vec<String>,
-    /// Function names that must appear *first* within the `fn` kind bucket,
-    /// in the listed order. Conventional constructors (`new`) come before the
-    /// rest of the impl so a reader sees creation entry points up top.
     #[serde(default = "default_priority_fn_names")]
     pub(crate) priority_fn_names: Vec<String>,
 }
@@ -215,14 +196,8 @@ fn default_priority_fn_names() -> Vec<String> {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct StructInitOrderConfig {
-    /// Whether shorthand fields (`Foo { x, y, .. }`) must precede explicit
-    /// fields (`Foo { z: expr }`).
     #[serde(default = "default_shorthand_first")]
     pub(crate) shorthand_first: bool,
-    /// Rewrite passes the fix makes over one file before it gives up.
-    /// Reordering a literal moves the literals nested inside it, so each pass
-    /// exposes the next nesting level and a file needs as many passes as it
-    /// has levels.
     #[serde(default = "default_max_fix_passes")]
     pub(crate) max_fix_passes: usize,
 }
@@ -247,33 +222,18 @@ const fn default_max_fix_passes() -> usize {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CommentHygieneConfig {
-    /// Prefixes that keep an inline `//` comment. These are machine and
-    /// language markup, not prose: a tool directive, or the safety note the
-    /// compiler's own convention puts on an `unsafe` block. Prose belongs in a
-    /// doc comment, so no prose marker is listed here. Match is case-sensitive
-    /// on the trimmed comment body.
+    /// Case-sensitive prefixes keeping inline `//` comments (machine markup only).
     #[serde(default = "default_allowed_inline_markers")]
     pub(crate) allowed_inline_markers: Vec<String>,
-    /// Workspace-relative glob patterns that opt files out of every
-    /// `comment_hygiene` sub-check.
     #[serde(default = "default_exclude_paths")]
     pub(crate) exclude_paths: Vec<String>,
-    /// Annotations an author reached for instead of writing documentation. A
-    /// block carrying one is never promoted to `///`: publishing `WHY:` as
-    /// rendered docs would launder the note rather than answer it, so the fix
-    /// removes it like any other prose.
+    /// Prose markers removed instead of promoted to `///`.
     #[serde(default = "default_prose_markers")]
     pub(crate) prose_markers: Vec<String>,
-    /// Maximum prose lines in a `///` or `//!` doc block before flagging
-    /// `size:doc`. A balanced fenced example does not count. The dozen-line
-    /// cap is the guide's contract, not a ceiling set above the current tree.
-    /// `--fix` deletes oversized `//!` headers whole; oversized outer `///`
-    /// stays report-only.
+    /// Max prose lines per doc block (fenced code excluded).
     #[serde(default = "default_doc_block_max_lines")]
     pub(crate) doc_block_max_lines: usize,
-    /// Maximum number of consecutive lines a whitelisted inline `//` block
-    /// may span before flagging `size:inline`. A short `SAFETY:` note fits;
-    /// a longer block belongs with the item's doc comment.
+    /// Max consecutive lines for an allowed inline `//` block.
     #[serde(default = "default_inline_max_lines")]
     pub(crate) inline_max_lines: usize,
 }
@@ -319,16 +279,11 @@ fn default_prose_markers() -> Vec<String> {
         .collect()
 }
 
-/// Markdown usage-example coverage and doctest-carrier bindings.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DocExamplesConfig {
-    /// Additional non-README documents excluded from Rust-fence carrier checks.
     #[serde(default)]
     pub(crate) exclude_paths: Vec<String>,
-    /// Additional tracked markdown documents checked for unbound Rust fences.
-    /// Package READMEs are always checked through Cargo workspace metadata
-    /// independently of these globs.
     #[serde(default = "default_doc_examples_include_globs")]
     pub(crate) include_globs: Vec<String>,
 }
@@ -352,51 +307,55 @@ fn default_doc_examples_include_globs() -> Vec<String> {
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DocSizeConfig {
-    /// Documents excluded from the size limits entirely.
     #[serde(default)]
     pub(crate) exclude_paths: Vec<String>,
-    /// Per-class limits. The first rule whose globs match the document wins.
     #[serde(default)]
     pub(crate) limits: Vec<DocSizeLimit>,
 }
 
-/// Documented identifiers that no longer exist in the workspace sources.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DocStalenessConfig {
-    /// Backticked terms that are prose or external names, not workspace code.
     #[serde(default)]
     pub(crate) allow_terms: Vec<String>,
-    /// Documents excluded from the check entirely.
     #[serde(default)]
     pub(crate) exclude_paths: Vec<String>,
-    /// Documents the check reads.
     #[serde(default)]
     pub(crate) include_globs: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DocSteConfig {
+    #[serde(default)]
+    pub(crate) banned_terms: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) exclude_paths: Vec<String>,
+    #[serde(default)]
+    pub(crate) include_globs: Vec<String>,
+    #[serde(default)]
+    pub(crate) forbid_non_ascii_punctuation: bool,
+    #[serde(default)]
+    pub(crate) max_paragraph_sentences: usize,
+    #[serde(default)]
+    pub(crate) max_procedural_sentence_words: usize,
+    #[serde(default)]
+    pub(crate) max_sentence_words: usize,
 }
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DocSizeLimit {
-    /// Documents this rule applies to.
     pub(crate) globs: Vec<String>,
-    /// Byte count above which the document is denied. A document costs an
-    /// agent its size, not its line count.
     pub(crate) deny: usize,
-    /// Byte count above which the document is reported.
     pub(crate) warn: usize,
 }
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct NonEnglishTextConfig {
-    /// Workspace-relative glob patterns that opt paths out of the tracked text
-    /// scan. Binary payload directories and local-only planning docs live here
-    /// as configuration, not baked-in check constants.
     #[serde(default = "default_non_english_exclude_paths")]
     pub(crate) exclude_paths: Vec<String>,
-    /// Characters of the offending line quoted in the violation message before
-    /// it is elided.
     #[serde(default = "default_excerpt_chars")]
     pub(crate) excerpt_chars: usize,
 }
@@ -433,12 +392,8 @@ pub(crate) struct ReadmeShapeConfig {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DeadDocRefsConfig {
-    /// Workspace-relative referenced target globs allowed to be local-only.
     #[serde(default)]
     pub(crate) allow_targets: Vec<String>,
-    /// Workspace-relative glob patterns that opt paths out of the tracked text
-    /// scan. Defaults match `non_english_text` so generated, binary, and local
-    /// planning trees stay configuration-owned.
     #[serde(default = "default_dead_doc_refs_exclude_paths")]
     pub(crate) exclude_paths: Vec<String>,
 }
@@ -452,8 +407,6 @@ impl Default for DeadDocRefsConfig {
     }
 }
 
-/// Lint-check implementations carry synthetic fixture paths in their unit tests; those strings are
-/// test vectors, not real references.
 fn default_dead_doc_refs_exclude_paths() -> Vec<String> {
     let mut paths = default_tracked_text_exclude_paths();
     paths.push("**/kithara-devtools-style/src/checks/*.rs".to_string());
@@ -497,10 +450,6 @@ mod tests {
         assert_eq!(thresholds.struct_init_order.max_fix_passes, 8);
     }
 
-    /// The other half of the same trap. A present table is filled key by key
-    /// from the per-field defaults and never from the written `Default`, so a
-    /// project that sets one key of a check must keep the check's other
-    /// subjects.
     #[test]
     fn a_partly_configured_check_keeps_the_keys_it_left_alone() {
         let thresholds: ThresholdsConfig = toml::from_str(
@@ -536,5 +485,37 @@ shorthand_first = false
         assert!(thresholds.struct_field_order.enabled);
         assert_eq!(thresholds.comment_hygiene.doc_block_max_lines, 12);
         assert_eq!(thresholds.comment_hygiene.inline_max_lines, 4);
+    }
+
+    #[test]
+    fn doc_ste_defaults_disabled_and_parses_partial_toml() {
+        let default_cfg = ThresholdsConfig::default().doc_ste;
+        assert!(default_cfg.include_globs.is_empty());
+        assert!(!default_cfg.forbid_non_ascii_punctuation);
+        assert_eq!(default_cfg.max_sentence_words, 0);
+
+        let parsed: ThresholdsConfig = toml::from_str(
+            r#"
+[doc_ste]
+include_globs = ["docs/**/*.md"]
+max_sentence_words = 25
+
+[doc_ste.banned_terms]
+verify = "check"
+"#,
+        )
+        .expect("partial doc_ste document");
+
+        assert_eq!(parsed.doc_ste.include_globs, ["docs/**/*.md"]);
+        assert_eq!(parsed.doc_ste.max_sentence_words, 25);
+        assert_eq!(parsed.doc_ste.max_procedural_sentence_words, 0);
+        assert_eq!(
+            parsed
+                .doc_ste
+                .banned_terms
+                .get("verify")
+                .map(String::as_str),
+            Some("check")
+        );
     }
 }

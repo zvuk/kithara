@@ -34,15 +34,12 @@ pub(crate) struct VerdictArgs {
 
 #[derive(Debug, Subcommand)]
 enum VerdictCommand {
-    /// Record what the default branch failed, for later runs to compare against.
     Record {
         #[command(flatten)]
         common: Common,
-        /// Commit the recorded run belongs to.
         #[arg(long)]
         sha: String,
     },
-    /// Fail when this run breaks something the default branch does not.
     Check {
         #[command(flatten)]
         common: Common,
@@ -51,10 +48,8 @@ enum VerdictCommand {
 
 #[derive(Clone, Debug, Args)]
 struct Common {
-    /// Directory holding this run's `JUnit` reports.
     #[arg(long, default_value = ".ci-artifacts/junit")]
     reports: PathBuf,
-    /// Journal kept on the executor, outliving artifact expiry.
     #[arg(long, env = "KITHARA_VERDICT_JOURNAL")]
     journal: PathBuf,
     /// Commit this run is based on.
@@ -65,7 +60,6 @@ struct Common {
     base: Option<String>,
 }
 
-/// One run of the default branch, as the journal remembers it.
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Run {
@@ -178,8 +172,6 @@ impl Journal {
         sync::directory(path)
     }
 
-    /// A run replaces its own earlier entry rather than stacking beside it, so
-    /// a retried commit does not hold two seats in the window.
     fn record(&mut self, run: Run) {
         self.runs.retain(|kept| kept.sha != run.sha);
         self.runs.push(run);
@@ -234,7 +226,6 @@ mod sync {
     }
 }
 
-/// A test's identity across runs and lanes.
 fn canonical_id(id: &str, aliases: &BTreeMap<String, String>) -> String {
     aliases
         .iter()
@@ -250,8 +241,6 @@ fn case_id(case: &CaseTiming, aliases: &BTreeMap<String, String>) -> String {
     canonical_id(&format!("{}::{}", case.suite, case.name), aliases)
 }
 
-/// The raw report relative to the producer's target. Lanes without a
-/// report still leave a failure marker.
 pub(crate) fn produced_report(lane: &str) -> Option<&'static str> {
     match lane {
         "apple-test"
@@ -269,7 +258,6 @@ pub(crate) fn produced_report(lane: &str) -> Option<&'static str> {
     }
 }
 
-/// Clear job-local staging. The verdict keeps the reports downloaded as needs.
 pub(crate) fn clear(root: &Path, lane: &str) -> Result<()> {
     let directory = root.join(consts::REPORT_DIR);
     if lane == "verdict" {
@@ -289,7 +277,6 @@ pub(crate) fn mark_failed(root: &Path, lane: &str) -> Result<()> {
     fs::write(&marker, "").with_context(|| format!("writing {}", marker.display()))
 }
 
-/// The caller holds the producer's target through both raw report operations.
 pub(crate) fn with_report(
     root: &Path,
     lane: &str,
@@ -322,9 +309,6 @@ fn stage_report(root: &Path, lane: &str, raw: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The journal lives below this executor's shared cache root, outside trust-
-/// and platform-specific compiler caches. `KITHARA_VERDICT_JOURNAL` can
-/// override the path.
 fn journal_path(shared_root: &Path) -> PathBuf {
     shared_root.join("verdict/journal.json")
 }
@@ -353,8 +337,7 @@ fn resolve_journal_path(shared_root: &Path, var: &dyn Fn(&str) -> Option<OsStrin
         .map_or_else(|| journal_path(shared_root), PathBuf::from)
 }
 
-/// `main` and the nightly chain describe the default branch, so they record.
-/// Everything else is measured against what they recorded.
+/// `main` and nightly record; all other pipelines compare against the journal.
 pub(crate) fn lane(
     root: &Path,
     shared_root: &Path,
@@ -393,10 +376,8 @@ pub(crate) fn lane_in(
     judge(&common, (kind, &part), ci, test, sha.as_deref())
 }
 
-/// What part of the merge's checks the run repeats.
 #[derive(Default)]
 struct Part {
-    /// It follows its draft's passed run of the same merge.
     follows_draft: bool,
     /// GitLab runs GitHub Draft jobs from the GitHub lane list.
     gitlab_only: bool,
@@ -579,8 +560,6 @@ fn judge(
     sha: Option<&str>,
 ) -> Result<()> {
     let expected = expected_producers(ci, test, kind, part)?;
-    // A repeat of jobs none of which names a test can leave nothing behind
-    // when they pass, and that is its verdict.
     if part.jobs.is_some()
         && part.required_checks.is_empty()
         && expected.is_empty()
@@ -700,13 +679,8 @@ fn check(
     )
 }
 
-/// The window defines what counts as a new failure. It unions the last runs
-/// of the default branch, so a 25% flaky test does not look like a regression
-/// against one green run.
-///
-/// The base commit is already among those five, so it does not widen the
-/// window. It still shows whether a failure existed when you branched, unlike a
-/// week-old failure. It is returned separately for that reason.
+/// Window unions the last default-branch runs to absorb flakes; base failures
+/// are returned separately.
 fn attested_at_base(
     journal: &Journal,
     base: Option<&str>,
@@ -776,9 +750,7 @@ struct Observed {
     cases: usize,
 }
 
-/// Every lane that can name its tests contributes them. Browser, sanitiser,
-/// and mutation lanes contribute their lane name instead. A failure there can
-/// still hold a merge request instead of going silent.
+/// Lanes without per-test IDs (browser, sanitizer, mutation) report by lane name.
 fn observe(
     common: &Common,
     aliases: &BTreeMap<String, String>,
@@ -812,14 +784,10 @@ struct ExpectedProducer<'a> {
     share: Share,
 }
 
-/// How much of a producer's suite the run selects.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Share {
     Whole,
-    /// A draft's share, which can be nothing.
     Draft,
-    /// What a passed draft of the same merge left, which can be nothing and
-    /// need not hold the required cases the draft already ran.
     Rest,
 }
 
@@ -934,9 +902,7 @@ fn no_applicable_suites(
     Ok(empty)
 }
 
-/// A lane that failed leaves its name behind, whether it could name a
-/// test. `GitLab` hands a job no status for the jobs it needed, so the marker is
-/// what carries that across.
+/// Failure markers carry status across GitLab `needs` jobs.
 fn failed_markers(root: &Path) -> Result<BTreeSet<String>> {
     if !root.exists() {
         return Ok(BTreeSet::new());
@@ -1103,7 +1069,6 @@ mod tests {
         journal.record(run_of("later", &["suite::b"], &[]));
         assert!(attested_at_base(&journal, Some("gone"), &BTreeMap::new()).is_empty());
         assert!(attested_at_base(&journal, None, &BTreeMap::new()).is_empty());
-        // The window is untouched by either: it is what the verdict compares to.
         assert_eq!(journal.tests(), BTreeSet::from(["suite::b"]));
     }
 
@@ -1160,9 +1125,6 @@ mod tests {
         );
     }
 
-    /// A draft lane outside the draft scope reports "skipped: not required"
-    /// with an empty selection. The verdict counts that as a pass only for the
-    /// producer a branch expects.
     #[test]
     fn a_draft_lane_skipped_as_not_required_passes_without_junit() {
         let directory = tempfile::tempdir().unwrap();
@@ -1621,7 +1583,6 @@ mod tests {
             (ci, project.test)
         }
 
-        /// Drafts run no Apple producers; promotion must prove their full scope.
         #[test]
         fn a_ready_run_after_its_draft_still_requires_full_apple_evidence() {
             let (ci, test) = repository();
@@ -1665,8 +1626,6 @@ mod tests {
             }
         }
 
-        /// A run that repeats some jobs expects reports from those alone, and
-        /// a repeat whose jobs name no test passes on nothing.
         #[test]
         fn a_repeat_of_failed_jobs_expects_only_their_reports() {
             let (ci, test) = repository();

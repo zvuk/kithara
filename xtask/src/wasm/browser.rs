@@ -236,7 +236,7 @@ pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<(
     run_suites(args, &selected, process, cargo, &toolchain, &vars)
 }
 
-/// Cargo executes all selected binaries after one build of each exact package
+/// Cargo runs all selected binaries after one build of each exact package
 /// and feature variant. Do not unify features across different packages.
 fn planned_suites(
     args: &TestArgs,
@@ -519,8 +519,6 @@ mod tests {
         (root, ctx)
     }
 
-    /// What `cargo --message-format=json` reports for the two fixture tests,
-    /// among lines for their dependencies.
     const FIXTURE_MESSAGES: &str = concat!(
         r#"{"reason":"compiler-artifact","target":{"name":"wasm_bindgen_test","kind":["lib"]},"executable":null}"#,
         "\n",
@@ -607,8 +605,6 @@ mod tests {
             .collect()
     }
 
-    /// The runner and its fixture server are built, then the runner's protocol
-    /// test runs on both fixture binaries, before any browser suite.
     fn prepares_the_runner(steps: &[Step], target: &Path) {
         let builds = &steps[..2];
         assert_eq!(values(&builds[0], "-p"), ["kithara-integration-tests"]);

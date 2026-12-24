@@ -609,7 +609,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     };
     // sccache is a daemon, and a running one keeps the cache directory it was
     // started with - a client inherits the server's configuration, not its
-    // own. An executor that outlives a job therefore carries the previous
+    // own. So an executor that outlives a job carries the previous
     // job's cache location into this one, and a stale location that no longer
     // exists fails every compilation while reporting only that a C compiler
     // exited 254. Retire the server so it restarts with what this job asked
@@ -802,7 +802,7 @@ fn command_lane(
         | Lane::Verdict => bail!("{lane:?} produces artifacts and is not a command lane"),
         Lane::AppleSwiftTest => super::lane::apple::swift_test(process, tools, swiftpm_cache),
         // The simulator set belongs to the executor's user, which other
-        // projects' lanes may share, so the device is named for both.
+        // projects' lanes can share, so the device is named for both.
         Lane::AppleIosTest => super::lane::apple::ios_test(
             process,
             ci_config,

@@ -219,7 +219,7 @@ impl RunnerManager<'_> {
             self.config.host.job_concurrency,
         )?;
         // Move the share off the auto-mounted path before anything reads it:
-        // its name contains spaces, which GNU make cannot express. Nothing may
+        // its name contains spaces, which GNU make cannot express. Nothing can
         // be running from the mount at this point, so this is the only moment
         // the unmount can succeed.
         self.guest_shell(

@@ -32,8 +32,7 @@ impl RunnerManager<'_> {
             remove_guest_path(&target)?;
             create_guest_symlink(&source, &target)?;
         }
-        // Homebrew bakes its prefix into every dylib install name, so the
-        // shared copy only resolves when the guest reaches it at that path.
+        // Homebrew embeds its prefix in dylib install names.
         let brew = &self.config.host.brew_root;
         let brew_parent = brew
             .parent()
@@ -58,19 +57,12 @@ impl RunnerManager<'_> {
             &["xcode-select", "-s", &guest_developer_dir()],
             "select guest Xcode",
         )?;
-        // Only `Xcode.app` is shared; the system content it installs on first
-        // launch lives outside the bundle and a fresh guest has none of it.
-        // Without it `xcodebuild` cannot load `IDESimulatorFoundation`, which
-        // it needs for the simulator slices of the XCFramework.
+        // Shared `Xcode.app` omits system content needed by `IDESimulatorFoundation`.
         sudo(
             &["/usr/bin/xcodebuild", "-runFirstLaunch"],
             "install guest Xcode system content",
         )?;
-        // The host enables both of these once, when it is provisioned. The
-        // guest is a fresh clone of a plain macOS install every time and
-        // inherits neither: without developer mode the debugger cannot attach
-        // to a test process, and without this Safari refuses to be driven, so
-        // the browser lane has nothing to talk to.
+        // Fresh guests lack developer mode (debugger attach) and safaridriver.
         sudo(
             &["/usr/sbin/DevToolsSecurity", "-enable"],
             "enable guest developer mode",
@@ -79,11 +71,7 @@ impl RunnerManager<'_> {
             &["/usr/bin/safaridriver", "--enable"],
             "enable guest Safari driver",
         )?;
-        // `safaridriver --enable` is the machine half. Safari itself will not
-        // pair with an automation session until the account it runs under also
-        // asks for it, and a fresh guest has never opened Safari: the driver
-        // started and answered `ready`, then every session died on "Request to
-        // pair with an automation session" timing out.
+        // Per-user half of `safaridriver --enable`; without it sessions time out pairing.
         for key in ["IncludeDevelopMenu", "AllowRemoteAutomation"] {
             plain(
                 &[
@@ -97,8 +85,7 @@ impl RunnerManager<'_> {
                 "allow guest Safari automation",
             )?;
         }
-        // A stock install sleeps after a minute. A browser lane is minutes of
-        // waiting on a driver, and a suite is longer still.
+        // Stock macOS sleeps after 1m, stalling long lanes.
         sudo(
             &[
                 "/usr/bin/pmset",
@@ -112,8 +99,7 @@ impl RunnerManager<'_> {
             ],
             "keep the guest awake",
         )?;
-        // A freshly installed macOS has no /usr/local/bin, so `install` into it
-        // fails until the directory exists.
+        // Fresh macOS lacks `/usr/local/bin`.
         sudo(
             &["install", "-d", "-m", "0755", "/usr/local/bin"],
             "create guest local bin directory",
@@ -151,10 +137,7 @@ impl RunnerManager<'_> {
             &["-checkFirstLaunchStatus"],
             "guest Xcode readiness",
         )?;
-        // GNU make cannot express a path containing a space, and cmake feeds
-        // it whatever `xcrun` resolves the toolchain to. Assert the property
-        // the build depends on, so a regression fails here and says why,
-        // instead of surfacing two minutes later inside a compiler probe.
+        // GNU make breaks on spaces in toolchain paths passed by cmake.
         let make =
             self.process
                 .capture("/usr/bin/xcrun", &["--find", "make"], "guest make path")?;
@@ -204,8 +187,7 @@ fn create_guest_symlink(_source: &Path, _target: &Path) -> Result<()> {
     bail!("macOS guest preparation requires Unix symlinks")
 }
 
-/// Runs as the guest account rather than through `sudo`. Per-user settings
-/// written as root land in root's own domain and the account never sees them.
+/// Runs without `sudo` so per-user defaults land in the guest account's domain.
 fn plain(args: &[&str], label: &str) -> Result<()> {
     let (program, rest) = args.split_first().context("empty guest command")?;
     run_guest_command(std::process::Command::new(program).args(rest), label)

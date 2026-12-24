@@ -385,7 +385,7 @@ pub(super) fn plan_changes(
         }
         Attribution::Changes(inputs) => inputs,
     };
-    // A change confined to CI's own executor source is verified by the
+    // A change confined to CI's own executor source is checked by the
     // configurations that build it. The executor starts every product suite
     // without being part of what they compile, so forcing them full would
     // rebuild the whole workspace for a change none of them reads.

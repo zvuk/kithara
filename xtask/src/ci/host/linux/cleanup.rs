@@ -55,9 +55,7 @@ pub(super) fn run(process: &Process, host: &LinuxHost, keep: &[String]) -> Resul
     .context("cleanup left work undone")
 }
 
-/// Immediately reclaim superseded project images, untagged owned images,
-/// orphaned volumes, and old `BuildKit` cache. Runs after `ci host provision`
-/// builds new images, without waiting for the cleanup timer.
+/// Reclaims superseded images, orphan volumes, and old `BuildKit` cache after provision.
 pub(super) fn reclaim_docker_after_provision(
     process: &Process,
     host: &LinuxHost,
@@ -76,7 +74,6 @@ pub(super) fn reclaim_docker_after_provision(
     .context("post-provision Docker reclaim left work undone")
 }
 
-/// Every step's outcome, failing with each step that left work undone.
 fn every_step<S: Display>(steps: impl IntoIterator<Item = (S, Result<()>)>) -> Result<()> {
     let failures: Vec<String> = steps
         .into_iter()
@@ -388,12 +385,7 @@ fn label_ownership(labels: &BTreeMap<String, String>, key: &str, value: &str) ->
     }
 }
 
-/// Remove runner `_temp` entries older than 24 hours. This prevents large
-/// one-off artifacts (such as nightly stress outputs) from sitting on disk
-/// until the next job starts.
-///
-/// Refuses to traverse symlinked ancestors or symlinked `_temp` directories,
-/// and checks canonical containment under `workspaces` before deleting.
+/// Deletes `_temp` entries older than 24h without traversing symlinks.
 fn reclaim_stale_runner_temps(host: &LinuxHost) -> Result<()> {
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
     let now = SystemTime::now();
@@ -456,7 +448,6 @@ fn is_real_directory(path: &Path) -> Result<bool> {
     }
 }
 
-/// The volumes no container holds, and Docker's old build cache.
 fn reclaim_volumes(process: &Process, host: &LinuxHost) -> Result<()> {
     let dangling = process.capture(
         "docker",
@@ -683,7 +674,6 @@ fn is_project_image(image: &str) -> bool {
     consts::PROJECT_IMAGE_REPOSITORIES.contains(&repo)
 }
 
-/// Unattached project volumes that the current host no longer declares.
 fn orphaned_volumes<'a>(listed: &'a str, host: &LinuxHost) -> Vec<&'a str> {
     let declared = host
         .runners
@@ -1021,8 +1011,6 @@ mod tests {
         );
     }
 
-    /// Each scope's store is its own: one kache cannot collect must not leave
-    /// the others uncollected.
     #[cfg(unix)]
     #[test]
     fn a_store_kache_cannot_collect_leaves_the_other_stores_collected() {
@@ -1309,10 +1297,6 @@ mod tests {
         );
     }
 
-    /// The budget covers every build directory in either layout and nothing
-    /// else. It excludes Cargo and Gradle homes (downloads), checkouts, and
-    /// kache's directory (its own budget). It includes previous-layout xtask
-    /// bootstraps under the cache root.
     #[test]
     fn the_budget_covers_every_directory_a_job_builds_in() {
         use std::collections::BTreeSet;
@@ -1393,8 +1377,6 @@ mod tests {
         );
     }
 
-    /// The emulator lane runs its own image generation. Keeping only one tag
-    /// would delete the image used by half the fleet.
     #[test]
     fn a_lane_on_an_older_tag_than_the_others_keeps_its_image() {
         let kept = keep(&[
@@ -1410,9 +1392,6 @@ mod tests {
         );
     }
 
-    /// The pins move with the repository and the timer does not, so cleanup is
-    /// told what is installed. Were it told only what is pinned, the newer
-    /// tag would name the running fleet's image as superseded.
     #[test]
     fn an_image_the_fleet_runs_survives_a_pin_it_has_not_been_given() {
         let bumped = keep(&[

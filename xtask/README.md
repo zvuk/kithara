@@ -1,153 +1,96 @@
 # xtask
 
-Workspace automation binary for Kithara. It gives repo-local formatting,
-lint, test, audit, release, and agent-hook commands that go beyond raw Cargo
-commands.
+Workspace automation binary for formatting, lint, test, audit, release, and
+agent-hook commands.
 
 ## Running xtask
 
-Use the generic Just entry point:
+Use the Just entry point:
 
 ```sh
 just tooling xtask <subcommand> [args...]
 ```
 
-CI compiles the native CLI and checks its documented invocation directly:
+CI checks the documented invocation directly:
 
 ```sh,doctest
 cargo run --locked --profile test-release -p xtask --bin xtask -- --help
 ```
 
-All higher-level Just recipes that need xtask delegate to this entry point. It
-uses a worktree-local self-cache. A warm run uses an immutable cached binary, a
-stale cache refreshes once, and a missing cache uses Cargo for cold bootstrap.
-Force a rebuild after an undeclared environment change with
-`just tooling refresh`.
+All xtask recipes use a worktree-local self-cache (warm run uses an immutable
+binary; stale refreshes once; missing bootstraps with Cargo). Force rebuild
+with `just tooling refresh`.
 
-Self-cache commands read `[ext.xtask.cache]` and ignore the rest of
-`.config/xtask.toml`. So a cached binary keeps reporting its own freshness after
-the schema gains a new field. The sources holding that field are cache inputs,
-so the generation reports stale and refreshes. Reading the full schema would
-fail first and block refresh.
-
-The ignored `xtask/.xtask-cache` file locates the active generation owned by
-the concrete worktree. Cached commands do not use another worktree's binary or
-the shared `target/debug/xtask`. Cache policy is configured under
-`[ext.xtask.cache]` in `.config/xtask.toml`.
-
-Refresh builds are supervised and fail closed. Cargo returns an artifact
-without publishing it. The parent checks that declared inputs stayed unchanged
-before activating the new generation atomically. Cancellation is Unix-only: the
-build runs in its own process group, and the parent relays signals and parent
-death. On Windows, Cargo shares the console and gets control events directly.
+- `xtask/.xtask-cache` (ignored) locates the active worktree generation; never
+  uses another worktree or `target/debug/xtask`.
+- Self-cache reads only `[ext.xtask.cache]` in `.config/xtask.toml`, so schema
+  changes still allow refresh.
+- Refresh is supervised and atomic: Cargo never publishes directly, inputs must
+  stay unchanged, and Unix cancels by process group (Windows shares the
+  console).
 
 ## Bootstrap
 
-The `ci-bootstrap` binary in `bin/` builds from this package with
-`--no-default-features`. Only `serde_json`, `tempfile` and the Unix `socket2`/`nix` transport are required; the default
-`cli` feature enables the full xtask command and its dependencies. Shared cache
-and target-lease ownership lives in `src/ci/bootstrap/`.
-
-The driver's build uses the provisioned host kache. Before compiling xtask, the
-driver validates an isolated writable RustFS daemon and holds the CI target
-lease. The full CLI reuses the same cache policy and runtime lifecycle. On Unix,
-policy and counters come directly from daemon IPC, avoiding blob extent scans.
+`ci-bootstrap` (`bin/`) builds with `--no-default-features` (`serde_json`,
+`tempfile`, Unix `socket2`/`nix`). Default `cli` enables full xtask. Cache and
+lease owners live in `src/ci/bootstrap/`. It checks an isolated writable RustFS
+daemon and holds the CI target lease before compiling xtask; Unix reads policy
+and counters from daemon IPC.
 
 ## Common Commands
 
-`just ci plan --catalog` prints the complete validation inventory and its digest,
-including residual/dedicated families and classified native entrypoints.
-`just ci plan --request request.json --policy policy.json` resolves a read-only
-plan. Request identity records the repository, head/base, expected purpose trees
-and trusted policy revision. The protected policy supplies the matching catalog
-digest, logical platform axes, abstract enabled pools and one assignment per check.
-Inherited native timeouts must be frozen explicitly; unknown budgets or unavailable
-required pools reject planning before job admission. Full validation includes every
-validation family while publication, signing, diagnostics and provisioning retain
-their separate execution authorities.
+- `just ci plan --catalog` prints the validation inventory and digest.
+- `just ci plan --request request.json --policy policy.json` resolves a
+  read-only plan from frozen repo, head/base, purpose trees, policy digest,
+  platform axes, pools, and timeouts without dispatching or installing runners.
+- `just lint` / `just lint ast-grep`: architecture, style, idiom, ast-grep.
+- `just fmt` / `just fmt check`: Rust, Cargo manifests, TOML, JSON/JSONC.
+- `just test`: repository test harness.
+- `just ci health`: broad local health report.
+- `just quality lab list` / `just quality lab run scheduled`: heavyweight
+  analyzers (reports in `target/quality-lab/<revision>/`; excluded from fast
+  gates).
+- `just quality coverage-risk [--baseline FILE]`: Cobertura, LCOV, and
+  cargo-crap from one run.
 
-Logical contracts include resolved lane arguments, test/build configuration, pins,
-reports, acceptance, dependencies and source/merge purpose. Placement and pool
-availability change the execution generation without rewriting logical coverage.
-Existing `ci lanes` consumers remain authoritative until the mirrored frontend
-handover; planning does not dispatch work, change masks or install runners.
-
-- `just lint` runs the architecture, style, and Rust-idiom checks.
-- `just lint ast-grep` runs the rules under `.config/ast-grep/`.
-- `just fmt` formats Rust, Cargo manifests, non-Cargo TOML, and JSON/JSONC.
-- `just fmt check` checks those formatters without rewriting files.
-- `just test` runs the repository test harness.
-- `just ci health` runs the broad local health report.
-- `just quality lab list` shows pinned heavyweight analyzers and time budgets.
-- `just quality lab run scheduled` runs the advisory scheduled profile.
-- `just quality coverage-risk [--baseline FILE]` produces Cobertura and LCOV from one
-  test run, then runs the cargo-crap regression profile.
-
-Use `just tooling xtask --help` and
-`just tooling xtask <subcommand> --help` for the complete CLI. Direct
-`cargo run -p xtask` is a scoped development probe, not the normal repository
-entry point.
-
-Quality Lab is deliberately absent from `lint-fast`, normal `audit`, and
-pre-commit. Its reports are stored under `target/quality-lab/<revision>/`; CI
-activation remains separate from the command implementation.
+Use `just tooling xtask --help` for the full CLI. Direct `cargo run -p xtask`
+is a scoped dev probe only.
 
 ## Native Child Observations
 
-On macOS, `measure-child` can retain process memory and host conditions while
-preserving the command's arguments, output, exit code and signal:
+On macOS, `measure-child` records memory and host snapshots while keeping
+command args, output, exit code, and signal:
 
 ```sh
 just tooling xtask measure-child --memory-samples /absolute/run.jsonl \
   --sample-interval-ms 50 -- /absolute/program argument
 ```
 
-The JSONL and its `.host` directory must be new. They retain the direct child's
-final kernel lifetime footprint before reaping, periodic RSS/physical footprint,
-identified descendant samples, and raw power, thermal and process snapshots.
-CPU accounting identifies the child and descendants reaped by it. Memory values
-are OS observations, distinct from logical Rust heap or player-release budgets.
-
-Observation failures retain their evidence and stop only the owned direct child.
-The exit status describes the measured command. Consumers must also require
-complete observation records; final observation failures emit
-`KITHARA_NATIVE_OBSERVATION_INCOMPLETE` on stderr.
-The shared `kithara-devtools-perf::host` parser derives host conditions from those
-raw snapshots; downstream consumers own workload attribution and qualification.
+JSONL and `.host` dir must be new. Records capture lifetime footprint, periodic
+RSS, descendants, CPU, power, and thermal snapshots (OS metrics, distinct from
+Rust heap budgets). Final observation failures emit
+`KITHARA_NATIVE_OBSERVATION_INCOMPLETE` on stderr; `kithara-devtools-perf::host`
+parses raw snapshots.
 
 ## Agent Hooks
 
-`agent-hook` consumes the tool payload from stdin and derives the event, tool
-kind, and edited paths from that payload. Typed routes and the destructive-Git
-override variable live under `[ext.agent_hook]` in `.config/xtask.toml`; the
-handlers own the guard and formatting policy.
-
-Tool adapters call the hidden `just _agent-hook` recipe. That recipe reuses the generic
-cache in optional mode, so hooks never invoke Cargo, refresh the binary, or
-wait for a build. There are no agent-hook
-install/uninstall/status/cache commands and no `pre-bash` or `post-edit` CLI
-subcommands. See `docs/guides/agent-hooks.md` for the routing and failure
-contract.
+Tool adapters call hidden `just _agent-hook` in optional cache mode (no Cargo,
+no refresh, no build wait). Policy and routing live in
+`docs/guides/agent-hooks.md`.
 
 ## Baselines
 
-Each `lint <namespace>` reads `.config/<namespace>/baseline.toml` and ratchets
-on regression only. To shrink a baseline:
+Each `lint <namespace>` ratchets `.config/<namespace>/baseline.toml`:
 
 1. Fix the underlying code.
-1. Re-run the linter; it prints the surplus.
-1. Drop the entry from `baseline.toml`.
+1. Re-run the linter to see surplus entries.
+1. Delete surplus entries from `baseline.toml`.
 
-Never grow a baseline to make a commit pass. See `AGENTS.md` Non-Negotiables.
+Never grow a baseline (`AGENTS.md`).
 
 ## Layout
 
-- `src/arch/` owns architectural checks.
-- `src/style/` owns style checks.
-- `src/idioms/` owns Rust-idiom checks.
-- `src/common/` owns shared scope, violation, and baseline plumbing.
-- `src/self_cache/` owns freshness, publication, locking, leases, and cleanup.
-- `src/agent_hook/` owns hook payload routing and policy.
-
-Each lint check is one file under `src/<namespace>/checks/` implementing the
-`Check` trait.
+- `crates/kithara-devtools-{arch,style,idioms}/src/checks/`: lint checks (`Check` trait).
+- `crates/kithara-devtools-{context,ratchet}/`: scope, violations, and baseline plumbing.
+- `src/self_cache/`: freshness, publication, locks, leases, cleanup.
+- `src/agent_hook/`: payload routing and policy.

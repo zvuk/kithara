@@ -27,13 +27,11 @@ pub(crate) struct CustodyArgs {
 
 #[derive(Debug, Subcommand)]
 enum CustodyCommand {
-    /// Check a retrieved envelope's manifest, bytes and recorded invocation
-    /// without running anything.
+    /// Check an envelope's manifest, bytes, and invocation without running.
     Verify(VerifyArgs),
-    /// Check a retrieved envelope, then replay one finding it retains through
-    /// the canonical target and policy resolver.
+    /// Check an envelope and replay one retained finding.
     Replay(ReplayArgs),
-    /// Prove custody end to end on the deliberate failing fixture.
+    /// Run custody end to end on the failing fixture.
     Acceptance,
 }
 
@@ -51,8 +49,7 @@ struct VerifyArgs {
 struct ReplayArgs {
     #[command(flatten)]
     verify: VerifyArgs,
-    /// Envelope member to replay. A derived input is admitted as the
-    /// reproducer only when it ends the way the recorded finding did.
+    /// Envelope member to replay.
     #[arg(long, value_name = "MEMBER")]
     finding: String,
 }
@@ -71,9 +68,6 @@ pub(crate) fn run(args: &CustodyArgs, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Checks a retrieved envelope before anything consumes it. It checks retained
-/// bytes, relayed records, invocation admission, declared retention, and
-/// collection status.
 fn verify(root: &Path, args: &VerifyArgs) -> Result<Verified> {
     let path = invoke::resolve_path(&args.manifest)?;
     let sealed = manifest::read(&path)?;
@@ -123,9 +117,6 @@ fn envelope_root(path: &Path, manifest: &CustodyManifest) -> Result<PathBuf> {
     Ok(envelope.to_path_buf())
 }
 
-/// Replays one retained finding with the record it was produced under, and
-/// refuses to call it reproduced when the tried settings or the outcome
-/// differ. The envelope itself is never rewritten.
 fn replay(root: &Path, args: &ReplayArgs) -> Result<()> {
     let verified = verify(root, &args.verify)?;
     let target = verified.inventory.target(&verified.manifest.target)?;

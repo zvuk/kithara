@@ -28,13 +28,7 @@ pub(crate) struct SelfCacheArgs {
 
 #[derive(Debug, Subcommand)]
 enum SelfCacheCommand {
-    /// Report that this binary belongs to a cache generation, and with
-    /// `--config` that it can also read this checkout's project config.
-    ///
-    /// The two callers ask different questions. `_xtask-ready` asks the first
-    /// and skips the second, because an unparseable config is reported by
-    /// `status`. The `optional` transport asks the second, because its
-    /// subcommand loads the config first.
+    /// Probe cache generation; `--config` also checks project config readability.
     Probe {
         #[arg(long)]
         config: bool,
@@ -486,13 +480,7 @@ mod platform {
 
     use anyhow::{Context, Result, ensure};
 
-    /// Move the running executable out of the way of the build that replaces it.
-    ///
-    /// Cargo writes the new binary over the running one. Windows blocks
-    /// deleting open executables, while Unix unlinks them safely. Renaming
-    /// works while running, and both processes keep their opened images. The
-    /// build writes a fresh file, and the next refresh removes the displaced
-    /// one.
+    /// Renames the running executable out of the way (Windows blocks overwriting it).
     fn displace_running_executable(root: &Path) -> Result<()> {
         let Ok(executable) = env::current_exe().and_then(fs::canonicalize) else {
             return Ok(());
@@ -504,9 +492,6 @@ mod platform {
             return Ok(());
         }
         let displaced = executable.with_extension("exe.displaced");
-        // A displaced binary from a refresh whose process has since exited. One
-        // still running cannot be removed, and does not have to be: the rename
-        // below overwrites it.
         let _ = fs::remove_file(&displaced);
         fs::rename(&executable, &displaced).with_context(|| {
             format!(
@@ -520,8 +505,7 @@ mod platform {
         ensure!(parent > 1, "invalid self-cache build parent process");
         displace_running_executable(root)?;
         let mut command = super::cargo_build_command(root, release);
-        // Cargo stays on the same Windows console, so control events reach both processes.
-        // std has no Windows parent-change probe, so that check remains Unix-only.
+        // std has no Windows parent-change probe, so that check stays Unix-only.
         super::run_cargo_build(root, &mut command, |child| {
             child
                 .wait()
@@ -529,7 +513,6 @@ mod platform {
         })
     }
 
-    /// Unix run bits do not exist here, so a built artifact has nothing to reject.
     pub(super) fn require_executable(_metadata: &std::fs::Metadata) -> Result<()> {
         Ok(())
     }
@@ -555,8 +538,6 @@ mod tests {
         self_cache::{manifest::CacheManifest, publish},
     };
 
-    /// Rebuilding this binary before a lane takes a minute or two. A quiet
-    /// build left that minute as a gap in the job log.
     #[test]
     fn a_rebuild_shows_its_progress_in_the_job_log() {
         let command = cargo_build_command(std::path::Path::new("/repo"), false);

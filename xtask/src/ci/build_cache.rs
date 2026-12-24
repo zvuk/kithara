@@ -207,7 +207,7 @@ fn job_room(var: &dyn Fn(&str) -> Option<OsString>) -> Result<(u64, Duration)> {
 }
 
 /// Waits for room on a declared lane's slots volume before it takes a slot.
-/// Executor cleanup safety is not verified, so this path removes no caches.
+/// Executor cleanup safety is unconfirmed, so this path removes no caches.
 pub(crate) fn admit_lane(slots: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
     let (required, wait) = job_room(var)?;
     fs::create_dir_all(slots)
@@ -550,7 +550,7 @@ fn remove_leftover(aside: &Path) -> Result<()> {
     let file = match OpenOptions::new().read(true).write(true).open(&lease_file) {
         Ok(file) => file,
         // The lease goes last, so what is left is the empty directory, which
-        // an eviction may be removing right now.
+        // an eviction can be removing right now.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             still_there(fs::remove_dir_all(aside))
                 .with_context(|| format!("removing build cache {}", aside.display()))?;
@@ -1676,7 +1676,7 @@ mod tests {
         drop(producer);
 
         // A peer preflight reclaims after the producer exits, before the
-        // consumer can acquire its preflight leases.
+        // consumer can get its preflight leases.
         reclaim_at_least(&[root.path().to_path_buf()], u64::MAX).unwrap();
 
         assert!(slot.join("debug/artifact").is_file());

@@ -141,9 +141,7 @@ struct InitOrderVisitor<'a, 'src> {
 }
 
 impl<'ast> Visit<'ast> for InitOrderVisitor<'_, '_> {
-    /// Nested literals travel inside moved blocks, so touching them now would
-    /// stage overlapping edits. The caller's fix loop revisits them on the
-    /// next pass.
+    /// Skips nested literals; the fix loop handles them on the next pass.
     fn visit_expr_struct(&mut self, e: &'ast ExprStruct) {
         let order = expected_order(
             self.cfg,
@@ -175,10 +173,7 @@ impl<'ast> Visit<'ast> for InitOrderVisitor<'_, '_> {
     }
 }
 
-/// Reorder one `Foo { ... }` literal in place. Returns `Ok(true)` when a
-/// reorder was staged, or `Ok(false)` when already ordered or too small.
-/// Returns `Err(reason)` when refused (including floating comment, missing
-/// trailing comma, and `..base` rest) so callers can log it.
+/// Reorders one struct literal; returns `Err(reason)` when unsafe to rewrite.
 fn try_fix_expr_struct(
     src: &str,
     e: &ExprStruct,
@@ -219,13 +214,7 @@ fn try_fix_expr_struct(
     Ok(true)
 }
 
-/// The block's source with a `,` between its field and its trailing trivia,
-/// whether the author wrote one there.
-///
-/// The last field can omit its comma, and a block moving out of that slot
-/// needs one to parse. Put the comma before trailing comments so comments
-/// stay intact and ignore commas inside them. `just fmt` strips redundant
-/// trailing commas on single-line literals.
+/// Appends `,` before trailing trivia so moved last fields still parse.
 fn block_with_comma(src: &str, block: &BlockRange) -> String {
     let tail = &src[block.item_bytes.end..block.bytes.end];
     let before_comment = tail
@@ -245,26 +234,18 @@ fn block_with_comma(src: &str, block: &BlockRange) -> String {
 #[derive(Debug, Clone)]
 struct InitKey {
     name: String,
-    /// 0 = shorthand, 1 = explicit, 2 = unnamed/positional (sorts last).
+    /// 0 = shorthand, 1 = explicit, 2 = positional.
     bucket: usize,
     idx: usize,
 }
 
-/// The fields of one literal as written and as they must read, with the
-/// rule that decided the second.
 struct ExpectedOrder {
     rule: &'static str,
     actual: Vec<InitKey>,
     expected: Vec<InitKey>,
 }
 
-/// How the literal's fields must read.
-///
-/// All-shorthand literals have no evaluation order to preserve, so they match
-/// declaration order (`clippy::inconsistent_struct_constructor` and
-/// [`super::struct_field_order`]). Every other literal uses the
-/// shorthand-before-explicit rule, which ignores declaration order and cannot
-/// conflict with it.
+/// All-shorthand literals match declaration order; others put shorthand before explicit.
 fn expected_order(
     cfg: &StructInitOrderConfig,
     decls: &DeclIndex,
@@ -298,13 +279,7 @@ fn expected_order(
     }
 }
 
-/// The field order every named-field declaration in one file gives, keyed by
-/// the name a literal writes in front of the brace.
-///
-/// A name shared by two declarations resolves to nothing unless they agree:
-/// the index cannot tell which one applies. A literal whose fields differ
-/// from the matched declaration targets another type and uses the fallback
-/// rule.
+/// Field order per named declaration in one file; conflicting duplicates map to nothing.
 #[derive(Default)]
 struct DeclIndex {
     by_name: HashMap<(String, String), Option<Vec<String>>>,
@@ -315,9 +290,6 @@ impl DeclIndex {
         DeclCollector { krate, index: self }.visit_file(file);
     }
 
-    /// The declarations of a whole scope. A literal names its type without
-    /// saying where the type lives, and the file it lives in is rarely the
-    /// file that writes the literal.
     fn from_files(scan: &Scan, root: &Path, paths: &[PathBuf]) -> Self {
         let mut index = Self::default();
         for path in paths {
@@ -350,9 +322,7 @@ impl DeclIndex {
         }
     }
 
-    /// Where each literal field sits in the declaration, or `None` when
-    /// declaration order cannot apply. Applies when the literal spells out an
-    /// initializer, names an undeclared type, or names a duplicate type.
+    /// Field positions in declaration order, or `None` when the fallback rule applies.
     fn positions(
         &self,
         krate: &str,
@@ -387,9 +357,6 @@ struct DeclCollector<'a> {
     krate: &'a str,
 }
 
-/// The crate a workspace-relative path belongs to. A literal resolves against
-/// the declarations of its own crate: a name two crates both spell names two
-/// types, and no literal means both.
 fn crate_of(rel: &str) -> String {
     let mut parts = rel.split('/');
     match (parts.next(), parts.next()) {
@@ -415,9 +382,7 @@ impl<'ast> Visit<'ast> for DeclCollector<'_> {
     }
 }
 
-/// The key for the literal's declaration in [`DeclIndex`], when declared in
-/// this file (`Foo { ... }` or `Self { ... }` in an `impl`). Qualified paths
-/// can refer to declarations in other files outside this index.
+/// Declaration key in [`DeclIndex`] for unqualified or `Self` literals.
 fn declared_name(e: &ExprStruct, self_ty: Option<&str>) -> Option<String> {
     if e.path.leading_colon.is_some() || e.path.segments.len() != 1 {
         return None;
@@ -458,9 +423,7 @@ fn classify(cfg: &StructInitOrderConfig, fv: &FieldValue) -> InitKey {
     }
 }
 
-/// Mirrors the autofix safety model. A `..base` rest or a local read that a
-/// shorthand field can move risks use-after-move. Detection refuses these like
-/// the fix does.
+/// Skips `..base` and local reads that moving shorthand fields first could move.
 fn check_expr_struct(rel: &str, e: &ExprStruct, order: ExpectedOrder, out: &mut Vec<Violation>) {
     if e.fields.len() < 2 {
         return;
@@ -509,12 +472,7 @@ fn check_expr_struct(rel: &str, e: &ExprStruct, order: ExpectedOrder, out: &mut 
     out.push(Violation::deny(consts::ID, key, msg));
 }
 
-/// True iff the literal has a shorthand field and some explicit initializer
-/// reads a local binding. Moving shorthand fields first can precede that
-/// read, and a local can borrow from a moved one.
-/// `let hash = root.name(); S { hash: hash.to_owned(), root }` breaks once
-/// `root` moves first. Only types prove reads independent, and bindings can
-/// use any case. Every non-`self` single-segment path and every macro counts.
+/// True if a shorthand field could move a binding read by an explicit initializer.
 fn shorthand_first_may_move_a_borrow(fields: &Punctuated<FieldValue, Token![,]>) -> bool {
     fields.iter().any(|fv| fv.colon_token.is_none())
         && fields
@@ -527,7 +485,6 @@ fn shorthand_first_may_move_a_borrow(fields: &Punctuated<FieldValue, Token![,]>)
             })
 }
 
-/// Whether an expression reads something that can be a local binding.
 struct LocalReads(bool);
 
 impl<'ast> Visit<'ast> for LocalReads {
@@ -569,9 +526,6 @@ mod fix_tests {
         }
     }
 
-    /// Apply the visitor-driven fix to a snippet wrapped in a fn body so
-    /// `syn::parse_file` accepts it. Returns the rewritten snippet
-    /// (still wrapped) and the list of skip reasons collected.
     fn run_fix(src: &str) -> (String, Vec<String>) {
         let cfg = default_cfg();
         let file = syn::parse_file(src).unwrap_or_else(|e| panic!("parse failed: {e}\n---\n{src}"));
@@ -600,7 +554,6 @@ mod fix_tests {
         (out, skipped)
     }
 
-    /// Count line-comment occurrences as a multiset (I1 invariant check).
     fn comment_multiset(src: &str) -> BTreeMap<String, usize> {
         let mut counts = BTreeMap::new();
         for line in src.lines() {
@@ -992,8 +945,6 @@ mod detect_tests {
         }
     }
 
-    /// Run the detection visitor over a snippet and return the keys of the
-    /// violations it reports.
     fn detect(src: &str) -> Vec<Violation> {
         let cfg = default_cfg();
         let file = syn::parse_file(src).unwrap_or_else(|e| panic!("parse failed: {e}\n---\n{src}"));

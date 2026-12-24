@@ -26,22 +26,14 @@ use crate::{
     consts,
 };
 
-/// Run one declared lane in the environment the executor already prepared.
-///
-/// `ci run` is the other path into the same lane body. It prepares cache
-/// roots, the compiler cache, and the build-cache lease because GitLab arrives
-/// without them. A GitHub job container already sets those variables, so
-/// preparing them again would duplicate ownership.
+/// Runs one declared lane in an executor-prepared environment.
+/// Unlike `ci run`, skips host profile and cache-root setup.
 #[derive(Debug, Args)]
 pub(crate) struct LaneArgs {
-    /// The declared lane to run.
     lane: String,
-    // Required, not defaulted: the only caller is a generated workflow that
-    // already passes this on every invocation, so a default would only paper
-    // over a resolution the caller owns.
+    // Required: callers pass this; a default hides resolution bugs.
     #[arg(long, value_enum)]
     kind: PipelineKind,
-    /// A nextest filterset the lane's test suite is narrowed to.
     #[arg(long, env = "KITHARA_NARROW")]
     narrow: Option<String>,
 }
@@ -56,15 +48,7 @@ fn lookup<'a>(lanes: &'a BTreeMap<String, CiLaneConfig>, name: &str) -> Result<&
     }
 }
 
-/// What a lane is handed rather than works out: where this executor builds,
-/// the pipeline kind, and the resolved cache trust.
-///
-/// Cargo writes to `CARGO_TARGET_DIR`, and [`Process::target_dir`] reads the
-/// same value. The lane looks for binaries where Cargo wrote them, not in the
-/// checkout. The pipeline kind arrives only as an argument, so a step reading
-/// it (such as weekly health adding semver-checks) needs it exported. Resolved
-/// trust is explicit even when the executor omitted it. Other variables are
-/// inherited; [`Process`] layers these values on top.
+/// Layers target dir, pipeline kind, and cache trust over inherited env.
 fn executor_vars(
     target_dir: Option<&Path>,
     kind: PipelineKind,
@@ -138,9 +122,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     }
     let text = |name: &str| var(name).and_then(|value| value.into_string().ok());
     let wrapped = ci_in(var) || var("RUSTC_WRAPPER").is_some_and(|wrapper| !wrapper.is_empty());
-    // The container names kache's host layer, its remote and store; the
-    // daemon is the job's to start and to stop. Outside a job both are the
-    // developer's.
+    // Inside CI, the container configures kache's remote; this job owns its daemon.
     let kache = if wrapped && ci_in(var) {
         Some(KacheJob::prepare(
             &scratch_root().join("kache").join(job_owner()?),
@@ -226,10 +208,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     result
 }
 
-/// Publishes while the slot is still held. The job owns `RUNNER_TEMP`, which
-/// GitHub empties at start and end. Another job taking the released slot
-/// cannot clear or replace the announced copy. Without both GitHub variables,
-/// there is no job to publish to. Failure never fails a lane.
+/// Copies timing reports into `RUNNER_TEMP` while the slot lease is held.
 fn publish_timings(build: &BuildDir, var: &dyn Fn(&str) -> Option<OsString>) {
     let (Some(env_file), Some(temp)) = (var("GITHUB_ENV"), var("RUNNER_TEMP")) else {
         return;
@@ -272,10 +251,6 @@ mod tests {
         testing::workspace::root as workspace_root,
     };
 
-    /// A lane builds where the executor said. These runners are ephemeral and
-    /// delete the checkout before the lane starts, so a checkout-relative
-    /// build directory is always empty. The executor names a directory that
-    /// outlives the checkout, and the lane looks for binaries there.
     #[test]
     fn a_lane_builds_where_the_executor_said() {
         let root = Path::new("/runner/_work/kithara/kithara");
@@ -303,8 +278,6 @@ mod tests {
         assert_eq!(bare.target_dir(), root.join("target"));
     }
 
-    /// The weekly health report runs semver-checks only when it reads the
-    /// weekly kind, and a GitHub job hands the kind to this process alone.
     #[test]
     fn a_lane_tells_its_steps_the_kind_it_runs_in() {
         let process = Process::new(
@@ -332,8 +305,6 @@ mod tests {
         );
     }
 
-    // A lane name that is not in the catalog must answer with the catalog,
-    // not with whatever the machine happens to be missing.
     #[test]
     fn an_unknown_lane_answers_with_the_lanes_this_repository_has() {
         let lanes = BTreeMap::from([("linux-lint".to_owned(), CiLaneConfig::default())]);
@@ -369,7 +340,6 @@ mod tests {
         );
     }
 
-    /// The executor's variables as `ci lane` reads them.
     fn environment<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
         move |name| {
             pairs
@@ -474,8 +444,6 @@ mod tests {
         }
     }
 
-    /// The job announces exactly one directory, as `name`, for its later
-    /// upload step.
     #[cfg(unix)]
     fn announced(github_env: &Path, name: &str) -> PathBuf {
         let contents = fs::read_to_string(github_env).expect("read GITHUB_ENV");
@@ -488,7 +456,6 @@ mod tests {
         PathBuf::from(dir)
     }
 
-    /// Every uploaded file and its content, following directory links like the upload.
     #[cfg(unix)]
     fn reports(dir: &Path) -> BTreeMap<String, String> {
         let mut found = BTreeMap::new();
@@ -514,7 +481,6 @@ mod tests {
         found
     }
 
-    /// A workspace at `root` declaring one lane whose only step succeeds.
     fn trivial_lane(root: &Path) -> (Ctx, LaneArgs) {
         if cfg!(windows) {
             lane_running(root, "cmd", r#"args = ["/C", "exit", "0"]"#)
@@ -523,8 +489,6 @@ mod tests {
         }
     }
 
-    /// A checkout at `root` declaring one lane whose only step, labelled
-    /// `run`, runs `program` as the TOML lines `step` say.
     fn lane_running(root: &Path, program: &str, step: &str) -> (Ctx, LaneArgs) {
         let root = root.to_path_buf();
         git(&root, &["init", "-q"]);
@@ -534,9 +498,6 @@ mod tests {
             .and_then(crate::ci::config::StagedToml::persist)
             .expect("write fixture pins into the temporary workspace");
 
-        // The fixture runs here, so it names here: a lane refuses a machine
-        // that is not the one it declared, and that refusal is the subject of
-        // other tests, not of this one.
         let os = env::consts::OS;
         let config_text = format!(
             r#"
@@ -575,11 +536,6 @@ label = "run"
         (ctx, args)
     }
 
-    /// `ci run` requires `KITHARA_CI_HOST_CONFIG` and bails without it
-    /// (`xtask/src/ci/run.rs`). Reaching the lane's work with the ambient
-    /// environment untouched proves `ci lane` resolved no host profile. The
-    /// fixture lane runs `sh -c "exit 0"` (`cmd /C exit 0` on Windows), so
-    /// `Ok` means execution reached it.
     #[test]
     fn a_lane_reaches_its_own_work_with_no_host_profile_resolved() {
         let temp = tempfile::tempdir().expect("create fixture workspace");
@@ -645,9 +601,6 @@ label = "run"
         }
     }
 
-    /// In a CI job, a lane builds in its own directory beside the executor's
-    /// alias. Cargo is told the alias, so every lane compiles at one path and
-    /// compiler-cache keys match across lanes and runners.
     #[cfg(unix)]
     #[test]
     fn a_lane_in_a_ci_job_builds_in_its_own_directory_behind_the_alias() {
@@ -780,8 +733,6 @@ label = "run"
         );
     }
 
-    /// A finished lane announces a job-owned copy containing only its report,
-    /// so releasing the build slot cannot change the upload.
     #[cfg(unix)]
     #[test]
     fn a_lane_tells_the_job_the_timing_report_its_build_wrote() {
@@ -833,8 +784,6 @@ label = "run"
         );
     }
 
-    /// A failed lane still announces a job-owned copy of its report, so its
-    /// timing evidence survives release of the build slot.
     #[cfg(unix)]
     #[test]
     fn a_failed_lane_still_tells_the_job_the_timing_report_its_build_wrote() {
@@ -886,7 +835,6 @@ label = "run"
         );
     }
 
-    /// A job's uploaded report survives the next job clearing the same build slot.
     #[cfg(unix)]
     #[test]
     fn a_report_a_job_announced_survives_the_next_job_taking_its_slot() {
@@ -979,13 +927,10 @@ label = "run"
         );
     }
 
-    /// The driver log path a step reads from `CHROMEDRIVER_ARGS`, split as a
-    /// shell splits it; a lane step cannot spell braces.
     #[cfg(unix)]
     const DRIVER_LOG: &str =
         "\"$(eval \"set -- $CHROMEDRIVER_ARGS\"; echo \"$2\" | cut -d= -f2-)\"";
 
-    /// A lane whose artifact is a Chromium report, whose one step runs `script`.
     #[cfg(unix)]
     fn chromium_lane(root: &Path, script: &str) -> (Ctx, LaneArgs) {
         lane_running(
@@ -997,7 +942,6 @@ label = "run"
         )
     }
 
-    /// A GitHub job's variables: its build root and its own storage.
     #[cfg(unix)]
     fn github_job<'a>(
         builds: &'a str,
@@ -1015,7 +959,6 @@ label = "run"
         ]
     }
 
-    /// The Chromium report directories in `dir` whose names `keep` takes.
     #[cfg(unix)]
     fn reports_in(dir: &Path, keep: fn(&str) -> bool) -> Vec<PathBuf> {
         fs::read_dir(dir)
@@ -1030,23 +973,16 @@ label = "run"
             .collect()
     }
 
-    /// The Chromium capture directories left in `dir`.
     #[cfg(unix)]
     fn captures_in(dir: &Path) -> Vec<PathBuf> {
         reports_in(dir, |name| !name.ends_with(".chromium"))
     }
 
-    /// The job's copies of a Chromium report kept in `runner_temp`.
     #[cfg(unix)]
     fn copies_in(runner_temp: &Path) -> Vec<PathBuf> {
         reports_in(runner_temp, |name| name.ends_with(".chromium"))
     }
 
-    /// A failed lane's job uploads the driver log and network logs copied
-    /// before its build is released. The next job on that build writes
-    /// elsewhere and cannot replace them. Links or hard links to other files
-    /// in the wrapper's directory upload nothing. The copy's name ends as its
-    /// report does.
     #[cfg(unix)]
     #[test]
     fn a_failed_lane_hands_its_job_only_its_own_chromium_report() {
@@ -1226,9 +1162,6 @@ label = "run"
         );
     }
 
-    /// A GitHub job's steps write its report in `RUNNER_TEMP`. A writer that
-    /// drops files into a reused build slot's capture directories adds nothing
-    /// to it.
     #[cfg(unix)]
     #[test]
     fn a_github_job_writes_its_chromium_report_outside_the_build_slot() {
@@ -1276,8 +1209,6 @@ label = "run"
         }
     }
 
-    /// A job whose `RUNNER_TEMP` is spelled with a space still tells its
-    /// driver one log path and hands over the report written there.
     #[cfg(unix)]
     #[test]
     fn a_github_job_with_a_spaced_runner_temp_hands_over_its_chromium_report() {
@@ -1315,8 +1246,6 @@ label = "run"
         );
     }
 
-    /// A failed lane whose run wrote no report tells the job nothing, so its
-    /// check fails instead of uploading an empty report.
     #[cfg(unix)]
     #[test]
     fn a_failed_lane_with_an_empty_chromium_report_announces_nothing() {
@@ -1344,9 +1273,6 @@ label = "run"
         assert_eq!(copies_in(runner_temp.path()), Vec::<PathBuf>::new());
     }
 
-    /// Runs a Chromium report lane whose step runs `script` in a GitHub job
-    /// building in `checkout/builds` and keeping its storage at `github_env`
-    /// and `runner_temp`.
     #[cfg(unix)]
     fn run_github_job(
         checkout: &Path,
@@ -1367,9 +1293,6 @@ label = "run"
         )
     }
 
-    /// A capture is not the one the steps got if its network log directory or
-    /// capture root becomes a link or another directory. The report is not
-    /// told, and what took its place is neither uploaded nor removed.
     #[cfg(unix)]
     #[test]
     fn a_chromium_report_whose_directories_were_replaced_is_neither_told_nor_removed() {
@@ -1454,8 +1377,6 @@ label = "run"
         }
     }
 
-    /// A copy that fails part way is not told and is not kept. Here, creating
-    /// the network log directory fails after the driver log is copied.
     #[cfg(unix)]
     #[test]
     fn a_chromium_report_copied_only_in_part_is_neither_told_nor_kept() {
@@ -1482,8 +1403,6 @@ label = "run"
         assert_eq!(copies_in(runner_temp.path()), Vec::<PathBuf>::new());
     }
 
-    /// A job whose `GITHUB_ENV` cannot be written tells nothing and keeps no
-    /// copy, so its check fails instead of uploading something untold.
     #[cfg(unix)]
     #[test]
     fn a_chromium_report_the_job_cannot_be_told_of_is_not_kept() {
@@ -1503,9 +1422,6 @@ label = "run"
         assert_eq!(copies_in(runner_temp.path()), Vec::<PathBuf>::new());
     }
 
-    /// A CI job without a build root holds no build. It refuses a report
-    /// before the browser runs rather than capturing in a target another run
-    /// can share. This applies to GitHub jobs and all other CI jobs.
     #[cfg(unix)]
     #[test]
     fn a_ci_job_holding_no_build_fails_before_the_browser_runs() {
@@ -1542,8 +1458,6 @@ label = "run"
         }
     }
 
-    /// A GitHub job that does not name its own storage fails before the
-    /// browser runs instead of running without a report.
     #[cfg(unix)]
     #[test]
     fn a_github_job_without_its_storage_fails_before_the_browser_runs() {
@@ -1575,8 +1489,6 @@ label = "run"
         assert!(!marker.exists(), "the lane's step did not run");
     }
 
-    /// A report wanted only on failure is neither copied nor told when the
-    /// lane passes; its capture stays in the job's `RUNNER_TEMP`.
     #[cfg(unix)]
     #[test]
     fn a_passing_lane_neither_copies_nor_tells_its_chromium_report() {
@@ -1607,8 +1519,6 @@ label = "run"
         );
     }
 
-    /// Outside a GitHub job there is no job storage, so a failed lane keeps
-    /// its report in the build it ran in.
     #[cfg(unix)]
     #[test]
     fn outside_a_job_a_failed_lane_keeps_its_chromium_report_in_its_build() {
@@ -1632,8 +1542,6 @@ label = "run"
         );
     }
 
-    /// The upload contains only owned reports; directory links neither upload
-    /// another build's report nor let clearing delete it.
     #[cfg(unix)]
     #[test]
     fn a_lane_tells_the_job_only_the_reports_its_build_directory_holds() {
@@ -1699,9 +1607,6 @@ label = "run"
         );
     }
 
-    /// The rebuild check asks cargo what the next job of this commit would
-    /// build. It fails the lane on any unit named, and passes a suite the next
-    /// job reuses whole. It needs only the build the step left.
     #[cfg(unix)]
     #[test]
     fn a_rebuild_check_fails_a_suite_the_next_job_would_build_again() {
@@ -1738,10 +1643,6 @@ label = "run"
         run_in(&args, &ctx, &anywhere).expect("a suite the next job reuses whole passes");
     }
 
-    /// A lane whose one step runs the suite through a `just` that records
-    /// whether it ran, over a workspace of `probe` and `tools`. The
-    /// `workspace` lane, the default, builds the required `probe`;
-    /// `tooling` builds `tools` alone.
     #[cfg(unix)]
     fn draft_lane(root: &Path, step: &str) -> (Ctx, LaneArgs, PathBuf) {
         let (mut ctx, args) = lane_running(root, "just", step);
@@ -1762,7 +1663,6 @@ label = "run"
         (ctx, args, called)
     }
 
-    /// The cargo workspace `test_lanes` names: `probe` and `tools`.
     fn draft_workspace(root: &Path) {
         fs::write(
             root.join("Cargo.toml"),
@@ -1782,9 +1682,6 @@ label = "run"
         }
     }
 
-    /// Test lanes for a suite step to select from. The default `workspace`
-    /// lane builds the required `probe`, and `tooling` builds what the default
-    /// lane leaves out.
     fn test_lanes() -> TestCommandConfig {
         toml::from_str(
             r#"
@@ -1804,8 +1701,6 @@ cargo.packages = ["tools"]
         .expect("parse the test lanes")
     }
 
-    /// Runs a draft lane as a CI job would, building under `builds`, and
-    /// returns what the job's later steps were told.
     #[cfg(unix)]
     fn run_draft(root: &Path, step: &str, builds: &Path) -> (Result<()>, String, PathBuf) {
         let (ctx, args, called) = draft_lane(root, step);
@@ -1831,9 +1726,6 @@ cargo.packages = ["tools"]
         (result, fs::read_to_string(github_env).unwrap(), called)
     }
 
-    /// A draft lane with none of the draft scope has nothing to build. It
-    /// claims no build directory, reports no timing build to the job, and runs
-    /// nothing.
     #[cfg(unix)]
     #[test]
     fn a_draft_lane_that_holds_nothing_required_claims_no_build() {
@@ -1858,7 +1750,6 @@ cargo.packages = ["tools"]
         );
     }
 
-    /// A draft lane that holds a required package builds and runs it.
     #[cfg(unix)]
     #[test]
     fn a_draft_lane_that_holds_a_required_package_builds_it() {
@@ -1880,11 +1771,6 @@ cargo.packages = ["tools"]
         );
     }
 
-    /// A recording double for each compiler cache, so a lane's questions to
-    /// them are answered here rather than by the machine's own daemons.
-    ///
-    /// A test and `lane_running` both ask for them on one root, so each is
-    /// installed once.
     #[cfg(unix)]
     fn cache_doubles(root: &Path) -> (toml::Table, PathBuf) {
         let socket_tool = root.join("cache-double").join("fake-tool");
@@ -1934,8 +1820,6 @@ cargo.packages = ["tools"]
         (tools, asked)
     }
 
-    /// A job compiling through the cache says what the cache carried for it;
-    /// one that compiles without it has no cache to ask.
     #[cfg(unix)]
     #[test]
     fn a_ci_lane_that_compiled_through_the_cache_reads_its_counts() {
@@ -1964,9 +1848,6 @@ cargo.packages = ["tools"]
         );
     }
 
-    /// A GitHub job's container names kache's host layer, which holds the
-    /// runner's remote. The lane writes the daemon config file, compiles
-    /// through it, and stops the daemon so outputs are stored.
     #[cfg(unix)]
     #[test]
     fn a_ci_lane_compiles_through_a_kache_of_its_own() {
@@ -2020,9 +1901,6 @@ cargo.packages = ["tools"]
         );
     }
 
-    /// A CI job is admitted only once its build volume has the room its
-    /// executor names. Short of that room, the lane refuses before its first
-    /// step and names that volume.
     #[cfg(unix)]
     #[test]
     fn a_ci_lane_without_room_for_a_job_refuses_before_its_first_step() {
@@ -2059,9 +1937,6 @@ cargo.packages = ["tools"]
         );
     }
 
-    /// The executor that names a job's build root names its room too. A job
-    /// told only the root has no room to ask for and refuses instead of using
-    /// what remains.
     #[cfg(unix)]
     #[test]
     fn a_ci_lane_told_no_room_refuses_before_its_first_step() {
@@ -2178,9 +2053,6 @@ cargo.packages = ["tools"]
         assert!(!builds.path().join("trivial-0.lock").exists());
     }
 
-    /// Outside a CI job, an alias-named directory is still where Cargo was
-    /// told to build. Nothing is linked, and the checkout's own `target`
-    /// developer build is left alone.
     #[cfg(unix)]
     #[test]
     fn a_lane_outside_a_ci_job_enters_no_build_directory() {
@@ -2207,8 +2079,6 @@ cargo.packages = ["tools"]
         );
     }
 
-    /// A job whose `GITHUB_ENV` cannot be written still runs its lane;
-    /// announcing the job-owned report copy never determines lane success.
     #[cfg(unix)]
     #[test]
     fn a_lane_that_cannot_tell_the_job_where_it_built_still_runs() {
@@ -2255,15 +2125,7 @@ cargo.packages = ["tools"]
         );
     }
 
-    /// The test above cannot fail loudly enough alone: a resolution bug that
-    /// only sometimes needs a host profile could still return `Ok`. This pins
-    /// the negative direction directly against the source. A GitHub container
-    /// has no host profile, so this entrypoint must never name
-    /// profile-resolution machinery.
-    ///
-    /// Only the production half of this file is scanned, up to `#[cfg(test)]`.
-    /// The forbidden names appear inside this test module, so scanning it
-    /// would always trip on its own assertions.
+    /// Scans only lines before `#[cfg(test)]` so test assertions do not trip it.
     #[test]
     fn ci_lane_never_names_host_profile_machinery() {
         let source = fs::read_to_string(workspace_root().join("xtask/src/ci/lane/direct.rs"))
@@ -2272,9 +2134,6 @@ cargo.packages = ["tools"]
             .split("#[cfg(test)]")
             .next()
             .expect("direct.rs has a production half before its test module");
-        // A census that scanned nothing would pass every assertion below. The
-        // split is a text match, so an earlier `#[cfg(test)]` would truncate
-        // the production half silently; this is what makes that loud.
         assert!(
             production.contains("fn run(args: &LaneArgs"),
             "the production half must still hold the entrypoint being censused"

@@ -1,12 +1,6 @@
 # Android ELF runtime fixtures
 
-Both AArch64 ELF images were built with NDK 29.0.14206865, API 24 clang,
-from `main.c` and an empty `libtest-contract.rlib` archive. `context.so` also
-links the repository `android/native-test/native/bridge.c` object with
-`-shared`; `executable.so` retains `-pie` and the Android ELF interpreter.
-The runtime classifier reads their program headers without running them.
-
-Rebuild with `aarch64-linux-android24-clang`:
+Built with NDK 29.0.14206865, API 24 clang (`main.c` + empty `libtest-contract.rlib`; `context.so` adds `bridge.c` with `-shared`, `executable.so` keeps `-pie`).
 
 ```sh
 llvm-ar rc libtest-contract.rlib

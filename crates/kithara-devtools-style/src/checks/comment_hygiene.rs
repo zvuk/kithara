@@ -85,9 +85,6 @@ impl Check<crate::config::StyleConfig> for CommentHygiene {
     }
 }
 
-/// First lines of the prose blocks the report shows per file. Matches the
-/// blocks `run` reports after excludes drop test code and excluded modules,
-/// so the fix keeps unflagged comments.
 fn reported_category_lines(ctx: &Context<'_>) -> Result<HashMap<String, HashSet<usize>>> {
     let cfg = &ctx.config.thresholds.comment_hygiene;
     let excludes = compile_globs(&cfg.exclude_paths);
@@ -141,8 +138,6 @@ fn scan_file(
     out.extend(size_findings(cfg, rel, &visible));
 }
 
-/// The comments the checks judge: everything outside macro bodies and the
-/// leading license notice.
 fn visible_comments<'a>(
     src: &str,
     comments: &'a [Comment],
@@ -178,11 +173,8 @@ struct Comment {
     kind: CommentKind,
     doc_style: DocStyle,
     byte_range: Range<usize>,
-    /// Comment body without the opening `//`/`/*` and any closing `*/`,
-    /// already trimmed of surrounding whitespace.
     body_trimmed: String,
     line_end: usize,
-    /// 1-based inclusive line numbers.
     line_start: usize,
 }
 
@@ -504,9 +496,6 @@ fn category_findings<'a>(
         })
 }
 
-/// Prose forbidden by the documentation rule, one entry per visible comment.
-/// Each entry is a standalone `//` block, trailing comment, or block comment.
-/// A marker on the first line covers the whole block.
 fn category_blocks<'a>(
     cfg: &CommentHygieneConfig,
     src: &str,
@@ -599,8 +588,7 @@ fn size_findings<'a>(
     })
 }
 
-/// Prose lines in a doc run. A balanced fenced example does not count. An
-/// unclosed fence counts as the whole run, so a missing closer cannot hide prose.
+/// Balanced fenced code is excluded; unclosed fences count the whole run.
 fn prose_lines(run: &[&Comment]) -> usize {
     let mut in_fence = false;
     let mut prose = 0usize;
@@ -633,9 +621,6 @@ fn prose_lines(run: &[&Comment]) -> usize {
     }
 }
 
-/// Start lines of items that can carry a doc comment. Statements cannot,
-/// so comments inside a function body have no doc position. Code must
-/// express them instead.
 fn collect_doc_target_lines(file: &File) -> HashSet<usize> {
     struct V {
         lines: HashSet<usize>,
@@ -674,8 +659,6 @@ fn collect_doc_target_lines(file: &File) -> HashSet<usize> {
     v.lines
 }
 
-/// Consecutive standalone plain `//` lines, grouped as one comment the way a
-/// reader sees them.
 fn standalone_blocks<'a>(src: &str, comments: &'a [Comment]) -> Vec<Vec<&'a Comment>> {
     let mut out: Vec<Vec<&Comment>> = Vec::new();
     for c in comments {
@@ -696,7 +679,6 @@ fn standalone_blocks<'a>(src: &str, comments: &'a [Comment]) -> Vec<Vec<&'a Comm
     out
 }
 
-/// Byte offsets at which inserting one `/` promotes a comment to a doc comment.
 fn conversion_targets(
     src: &str,
     comments: &[Comment],
@@ -751,10 +733,7 @@ impl Edit {
     }
 }
 
-/// Promote prose blocks above items to doc comments, delete other reported
-/// blocks, and delete oversized `//!` headers. Comments survive only as short
-/// docs. `reported` holds the first lines of reported blocks, so excluded
-/// code keeps its prose comments.
+/// Promotes prose above items to docs; deletes other flagged blocks and huge `//!` headers.
 fn apply_fix(
     src: &str,
     comments: &[Comment],
@@ -782,12 +761,7 @@ fn apply_fix(
     apply_edits(src, edits)
 }
 
-/// Delete each contiguous `//!` run that exceeds the doc size limit. Those are
-/// file and module headers: a truncated stump is still prose junk, so the fix
-/// drops the whole block. Oversized outer `///` stays report-only - deleting
-/// it would strip `# Errors` contracts that clippy requires on `Result`
-/// APIs, and inventing a replacement is a judgment pass. Whitelisted inline
-/// markup and `/* */` blocks also stay report-only.
+/// Deletes oversized `//!` headers; oversized `///` stays report-only to preserve `# Errors`.
 fn size_remove_edits(cfg: &CommentHygieneConfig, src: &str, comments: &[&Comment]) -> Vec<Edit> {
     let mut edits = Vec::new();
     for run in comment_runs(comments) {
@@ -805,8 +779,6 @@ fn size_remove_edits(cfg: &CommentHygieneConfig, src: &str, comments: &[&Comment
     edits
 }
 
-/// Contiguous same-style line-comment runs (and each block comment alone), in
-/// source order for size checks.
 fn comment_runs<'a>(comments: &[&'a Comment]) -> Vec<Vec<&'a Comment>> {
     let mut runs: Vec<Vec<&Comment>> = Vec::new();
     for c in comments {
@@ -909,7 +881,6 @@ mod tests {
         out
     }
 
-    /// First lines of every prose block in `src`, as if the report kept them all.
     fn all_reported(src: &str) -> HashSet<usize> {
         let comments = scan_comments(src);
         let macros = collect_macro_spans(&parse(src));
@@ -1086,9 +1057,6 @@ mod tests {
 
     #[test]
     fn category_configured_custom_marker_ok() {
-        // A project-specific marker is config-driven: flagged with the
-        // default markers, accepted once the project adds it to the
-        // allowed list (here, a neutral example marker prefix).
         let src = "fn f() {\n    let _ = 1; // project:owned-singleton\n}\n";
         let file = parse(src);
 

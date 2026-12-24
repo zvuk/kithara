@@ -49,25 +49,14 @@ struct Fixture {
     _temp: TempDir,
     bootstrap_artifact: PathBuf,
     bootstrap_cargo: PathBuf,
-    /// The Cargo home this fixture hands to every command it spawns.
-    ///
-    /// Discovering the xtask source closure runs `cargo metadata`, which
-    /// takes the package cache lock of its Cargo home even for a workspace
-    /// without dependencies. A CI host shares one Cargo home between its
-    /// runners, so the inherited one would make this fixture wait for
-    /// whatever another job is downloading.
+    /// Isolated Cargo home so `cargo metadata` never waits on shared runner locks.
     cargo_home: PathBuf,
     cargo_log: PathBuf,
     fake_bin: PathBuf,
     git_log: PathBuf,
     justfile: PathBuf,
     root: PathBuf,
-    /// The build directory this fixture hands to every command it spawns.
-    ///
-    /// `_xtask-bootstrap` exports `CARGO_TARGET_DIR` for the self-cache build
-    /// and `layout::target_dir` reads it back. The commands spawned here stand
-    /// in for that recipe, so they name this directory instead of inheriting
-    /// the one the surrounding lane is building into.
+    /// Isolated `CARGO_TARGET_DIR` matching what `_xtask-bootstrap` exports.
     target: PathBuf,
 }
 
@@ -619,8 +608,6 @@ printf '%s\n' "$SELF_CACHE_BOOTSTRAP_ARTIFACT"
     Ok(())
 }
 
-/// A command whose stdout is its answer keeps it clean while it waits: the
-/// wait is announced on stderr.
 #[test]
 fn a_waiting_command_announces_on_stderr_and_keeps_stdout_for_its_answer() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -711,11 +698,6 @@ fn warm_public_just_runner_and_hook_are_cargo_and_git_free() -> Result<()> {
     Ok(())
 }
 
-/// On CI, the executor names where xtask builds, and jobs hold that directory
-/// while running. It sits in the runner's build root, where eviction would
-/// drop it. Holding marks it used now for eviction ordering. The wrapper
-/// ignores the lane build directory; leasing that alias would replace it with
-/// a directory.
 #[test]
 fn ci_public_just_runner_holds_the_xtask_build_before_xtask() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -765,9 +747,6 @@ fn ci_public_just_runner_holds_the_xtask_build_before_xtask() -> Result<()> {
     Ok(())
 }
 
-/// The host's cache cleanup holds a build's lease exclusively while it
-/// decides whether to evict. A job arriving then says so instead of sitting
-/// silent, and starts its command only once it holds the lease.
 #[test]
 fn ci_public_just_runner_announces_a_wait_for_the_build_target_lease() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -807,9 +786,6 @@ fn ci_public_just_runner_announces_a_wait_for_the_build_target_lease() -> Result
     Ok(())
 }
 
-/// Eviction moves a build away before releasing its lease. A waiting job then
-/// locks a gone directory, so it holds the directory standing at the path
-/// instead.
 #[test]
 fn ci_public_just_runner_holds_the_xtask_build_an_eviction_moved_away() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -1124,10 +1100,6 @@ fn optional_transport_fails_open_before_policy_starts() -> Result<()> {
     Ok(())
 }
 
-/// A generation compiled against an older config schema fails before reading
-/// any hook route. Because the hook is non-blocking, unguarded failure spams
-/// every tool call. The guard must reach the transport branch built for this
-/// case.
 #[test]
 fn the_optional_transport_refuses_a_config_it_cannot_read() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -1618,9 +1590,6 @@ fn an_unnamed_cargo_target_directory_builds_inside_the_checkout() -> Result<()> 
     Ok(())
 }
 
-/// A CI job links `target` to the last lane's build. Refreshing a stale
-/// self-cache into `target` would pollute that directory. The refresh builds
-/// where the bootstrap does.
 #[test]
 fn a_stale_ci_self_cache_refreshes_where_the_bootstrap_builds() -> Result<()> {
     writeln!(io::stderr(), "self-cache-ci-refresh fixture:start")?;
@@ -1763,8 +1732,6 @@ fn a_cached_ci_worker_refreshes_a_checkout_without_its_bootstrap_driver() -> Res
     Ok(())
 }
 
-/// Outside CI the refresh builds where `_xtask-bootstrap` does, not in a
-/// build directory the caller happened to export.
 #[test]
 fn a_local_refresh_builds_where_the_local_bootstrap_does() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -1877,8 +1844,6 @@ wait "$descendant"
     Ok(())
 }
 
-/// The Git directory a checkout uses, spelled as a directory or, for a linked
-/// worktree, named by the `.git` file.
 fn git_dir(root: &Path) -> Result<PathBuf> {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
@@ -1892,8 +1857,6 @@ fn git_dir(root: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(named))
 }
 
-/// Where the pointer to the active generation lives, beside the generations
-/// themselves rather than in the working tree the runner cleans.
 fn locator(root: &Path) -> Result<PathBuf> {
     Ok(git_dir(root)?.join("xtask-cache/active"))
 }
@@ -1937,11 +1900,8 @@ fn write_executable(path: &Path, body: &str) -> Result<()> {
     Ok(())
 }
 
-// A transport that is unavailable refuses before it reads the payload, so the
-// read end can already be closed when the write lands. Who wins that race
-// decides nothing: the exit status and the stderr each caller asserts on still
-// have to say why. Failing the write instead would make the test's verdict
-// depend on scheduling.
+// An unavailable transport closes stdin before reading, so `BrokenPipe` is
+// harmless; callers assert exit status and stderr instead.
 fn accept_a_refused_payload(written: io::Result<()>) -> Result<()> {
     match written {
         Err(error) if error.kind() != ErrorKind::BrokenPipe => {
@@ -1965,8 +1925,6 @@ enum Stream {
     Stderr,
 }
 
-/// Every line the child prints, tagged with the stream it came on, until
-/// both streams close.
 fn stream_lines(child: &mut Child) -> Result<mpsc::Receiver<(Stream, String)>> {
     let (sender, receiver) = mpsc::channel();
     forward(
@@ -1999,8 +1957,6 @@ fn forward<R: Read + Send + 'static>(
     });
 }
 
-/// The first line containing `needle`. The condition is the child's output,
-/// not the clock: an error means the child closed both streams first.
 fn lines_until(lines: &mpsc::Receiver<(Stream, String)>, needle: &str) -> Result<(Stream, String)> {
     lines
         .iter()
@@ -2008,12 +1964,7 @@ fn lines_until(lines: &mpsc::Receiver<(Stream, String)>, needle: &str) -> Result
         .with_context(|| format!("the child closed its output without printing `{needle}`"))
 }
 
-/// Waits for `path` while `process` is still alive.
-///
-/// The condition is the process, not the clock. Spawning `just` compiles the
-/// lease helper with `rustc` first. A wall-clock deadline measures host load,
-/// not runner health, timing out during compilation. Exiting without the file
-/// is the real defect, reported with its exit status.
+/// Polls until `path` exists or `process` exits (avoids load-sensitive timeouts).
 fn wait_for_file(path: &Path, process: &mut Child) -> Result<()> {
     while !path.is_file() {
         if let Some(status) = process.try_wait()? {

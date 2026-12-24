@@ -21,8 +21,6 @@ use super::{
 };
 use crate::{ci::host::mac::read_secret, consts};
 
-/// The scopes this stack provisions, each with the bucket that holds its
-/// compiler cache and the quota the host's environment names for it.
 pub(in crate::ci::cache) fn buckets() -> Result<Vec<(String, u64)>> {
     let shared = required("CACHE_BUCKET_QUOTA")?;
     required("CACHE_SCOPES")?
@@ -36,9 +34,7 @@ pub(in crate::ci::cache) fn buckets() -> Result<Vec<(String, u64)>> {
         .collect()
 }
 
-/// Keeps each scope's compiler cache under its quota by evicting the entries
-/// used longest ago, as the store's audit log reports their use. The store's
-/// buckets carry no quota of their own, so this is the only bound on them.
+/// Evicts least-recently-read compiler-cache entries using store audit events.
 pub(in crate::ci::cache) struct Evictor {
     buckets: Vec<(String, u64)>,
     deliveries: Receiver<Delivery>,
@@ -46,9 +42,7 @@ pub(in crate::ci::cache) struct Evictor {
 }
 
 impl Evictor {
-    /// Starts hearing the store's audit log on `server`. The store checks its
-    /// webhook once at startup. The stack listens first, and early events wait
-    /// until [`Self::run`] reaches the store.
+    /// Starts listening before store startup (webhook is checked once at boot).
     pub(in crate::ci::cache) fn listen(
         server: Server,
         buckets: Vec<(String, u64)>,
@@ -67,7 +61,6 @@ impl Evictor {
         }
     }
 
-    /// Evicts from the store the stack has brought up.
     pub(in crate::ci::cache) fn run(self) -> Result<Infallible> {
         let store = Store::connect(
             Path::new("rc"),
@@ -80,7 +73,6 @@ impl Evictor {
 
 struct Scope {
     bucket: String,
-    /// The second each entry was last read, as far as the log has said.
     reads: HashMap<Entry, u64>,
     quota: u64,
     next_pass: Instant,
@@ -90,28 +82,19 @@ struct Owner {
     store: Store,
     scopes: Vec<Scope>,
     deliveries: Receiver<Delivery>,
-    /// Events the receiver dropped since the last pass reported them.
     dropped: u64,
 }
 
 impl Owner {
-    /// How often each bucket is listed and brought back under its budget.
     const PASS_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
-    /// How long the owner waits on the audit log before it looks at its
-    /// clocks.
     const TICK: Duration = Duration::from_secs(1);
 
-    /// Entries removed per request. The log is read between requests, so an
-    /// entry a build reads while a pass runs is spared.
     const CHUNK: usize = 500;
 
-    /// Deliveries the receiver holds for the owner while a listing runs.
     const CHANNEL: usize = 65_536;
 
-    /// Reads each scope's record back. Truncated records are set aside, aging
-    /// their entries. An unreadable store stops startup. Duplicate scopes also
-    /// stop startup, because the log credits each bucket to its first scope.
+    /// Rejects duplicate scopes because the log maps each bucket to its first scope.
     fn start(
         store: Store,
         buckets: Vec<(String, u64)>,
@@ -190,9 +173,6 @@ impl Owner {
         }
     }
 
-    /// Lists the bucket, evicts what the budget does not hold, and stores the
-    /// record of reads. A listing that fails evicts nothing: a partial one
-    /// would undercount the bucket and forget the reads of what it missed.
     fn pass(&mut self, index: usize) -> Result<()> {
         self.drain();
         let bucket = self.scopes[index].bucket.clone();
@@ -228,9 +208,7 @@ impl Owner {
         Ok(())
     }
 
-    /// Lists the whole bucket. Sharded compiler caches (`sccache/` and `kache/`)
-    /// list one shard at a time so no single listing holds all keys. The log
-    /// is read between shards to avoid dropping events.
+    /// Lists one shard at a time and drains the audit log between shards.
     fn listing(&mut self, bucket: &str) -> Result<Listing> {
         let mut listing = Listing::default();
         let mut pending = VecDeque::from([(String::new(), false)]);
@@ -248,8 +226,6 @@ impl Owner {
         Ok(listing)
     }
 
-    /// Removes the chosen entries, every object of each, a chunk at a time,
-    /// sparing any the log has seen used since they were chosen.
     fn evict(&mut self, index: usize, listing: &Listing, chosen: &[Victim]) -> Result<Vec<Victim>> {
         let mut evicted = Vec::new();
         for chunk in chosen.chunks(Self::CHUNK) {
@@ -293,9 +269,6 @@ mod tests {
         Entry::parse(&object(first, fill)).expect("a compiler cache object names an entry")
     }
 
-    /// A bucket at [`owner`]'s quota: startup probe, three 300-byte entries at
-    /// seconds 100, 200, and 300, and an 87-byte snapshot. `child_b` answers
-    /// `sccache/b/`.
     fn bucket(child_b: &str) -> String {
         let item = |key: &str, size: u64, at: &str| {
             format!(
@@ -323,8 +296,6 @@ mod tests {
         )
     }
 
-    /// Speaks `rc` for one review bucket: logs every call and keeps the
-    /// record it is given.
     fn rc(directory: &Path, cases: &str) -> PathBuf {
         let program = directory.join("rc");
         let log = directory.join("log");
@@ -372,9 +343,6 @@ esac
             .expect("the owner holds the receiving end");
     }
 
-    /// The store checks its audit webhook once at startup. A missing listener
-    /// leaves the evictor blind permanently. Events reported before the evictor
-    /// connects wait for it.
     #[test]
     fn the_audit_log_is_heard_from_the_moment_the_evictor_listens() {
         let server = Server::http("127.0.0.1:0").expect("the evictor binds its listener");
@@ -415,9 +383,6 @@ esac
         );
     }
 
-    /// The age rule this replaces expired the entry every build reads. Here
-    /// the oldest write survives because it was read last, and the two
-    /// entries nothing read since go in one request.
     #[test]
     fn a_pass_evicts_what_was_used_longest_ago_and_keeps_the_record() {
         let directory = tempfile::tempdir().unwrap();
@@ -450,8 +415,6 @@ esac
         assert_eq!(record, HashMap::from([(entry('a', '1'), 400)]));
     }
 
-    /// A kache entry evicted by its manifest alone would leave its pack in
-    /// the bucket for good, read by nothing and counted against the budget.
     #[test]
     fn a_kache_entry_goes_with_both_of_its_objects() {
         let hash = hash('c', '3');
@@ -536,8 +499,6 @@ esac
         );
     }
 
-    /// Every delivery names its bucket's first scope, so a scope listed twice
-    /// would evict by writes alone and overwrite the first one's record.
     #[test]
     fn a_scope_listed_twice_is_refused() {
         let directory = tempfile::tempdir().unwrap();

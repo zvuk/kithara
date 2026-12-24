@@ -38,8 +38,7 @@ impl ImageCommand {
     pub(crate) const fn dockerfile(self) -> &'static str {
         match self {
             Self::Toolchain => "docker/ci.Dockerfile",
-            // One recipe serves both runners; they differ by the image they
-            // are layered on, which is a build argument rather than a file.
+            // Both runners share one Dockerfile with different base image args.
             Self::Runner | Self::AndroidRunner => "docker/ci-runner.Dockerfile",
             Self::Android => "docker/ci-android.Dockerfile",
         }
@@ -69,8 +68,6 @@ pub(crate) fn run(args: &ImageArgs) -> Result<()> {
     let root = std::env::current_dir()?;
     let process = Process::new(&root, BTreeMap::new());
     process.require_tools(&["docker"])?;
-    // A disposable validation image is not what the fleet runs, so it builds
-    // under its own tag and leaves the floating one where it was.
     let Some(disposable) = args.tag.as_deref() else {
         return build_pinned(
             &process,
@@ -113,12 +110,7 @@ pub(crate) fn build_pinned(
     Ok(())
 }
 
-/// The tag a host runs, derived from a pin by dropping its generation:
-/// `kithara-ci:linux-20260915a` becomes `kithara-ci:linux-latest`.
-///
-/// Naming a pin breaks runners once the pin advances past the installed image.
-/// The floating tag tracks the built image, separating build pins from run
-/// tags.
+/// Maps a pinned tag (for example `kithara-ci:linux-20260915a`) to its floating tag.
 pub(crate) fn floating_tag(pinned: &str) -> Result<String> {
     let (repository, generation) = pinned
         .split_once(':')
@@ -129,8 +121,6 @@ pub(crate) fn floating_tag(pinned: &str) -> Result<String> {
     Ok(format!("{repository}:{platform}-latest"))
 }
 
-/// Build images from their recipe alone; pinned dependencies are downloaded
-/// or copied from other build stages, without sending workspace files.
 fn build(
     process: &Process,
     dockerfile: &str,
@@ -181,8 +171,6 @@ fn owned_args(pairs: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// Build arguments for the toolchain image. Each download that differs by
-/// architecture carries a checksum per slice; the Dockerfile picks between them.
 pub(crate) fn linux_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
     let mut args = owned_args(&[
         ("RUST_VERSION", &pins.stable_toolchain),
@@ -294,8 +282,6 @@ pub(crate) fn runner_build_args(pins: &CiPins, base: &str) -> Vec<(&'static str,
     ])
 }
 
-/// Both the image and the Android lane share the Mac runner emulator pin.
-/// Using one pin avoids building an emulator nobody launches.
 fn android_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
     let mut args = owned_args(&[
         ("CI_IMAGE", &pins.linux_image),
@@ -370,8 +356,6 @@ mod tests {
         }
     }
 
-    // The Android lane boots the AVD its pin names on every host, so the Linux
-    // image has to create that AVD rather than the workspace's demo default.
     #[test]
     fn android_image_creates_the_avd_the_lane_boots() {
         let pins = &fixture().pins;

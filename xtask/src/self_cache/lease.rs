@@ -67,7 +67,7 @@ impl Drop for GenerationLease {
         drop(self.lock.take());
         if let Some(cleanup) = self.cleanup.take() {
             // Retention is opportunistic - the next lease to fall away retries
-            // it - but a failure has to be sayable. Discarded, the cache simply
+            // it - but a failure has to be sayable. Discarded, the cache
             // stops shrinking and nothing anywhere records why.
             if let Err(error) = cleanup.run() {
                 warn!(%error, "self-cache retention cleanup failed");

@@ -26,10 +26,8 @@ pub(super) fn observe(github: &Github, pull: &PullRequest) -> Result<Snapshot> {
     )
 }
 
-/// Job mirrors come from the head's latest check-runs. Each Actions job is a
-/// check-run, and the latest one matches the current try. The per-try jobs
-/// listing carries every step and often hits API gateway timeouts, so it is
-/// never read.
+/// Reads check-runs for the head commit instead of the per-try jobs listing,
+/// which includes all steps and often hits API gateway timeouts.
 fn observe_current_run(
     pull: &PullRequest,
     mut read_runs: impl FnMut() -> Result<Vec<Value>>,
@@ -439,7 +437,6 @@ mod tests {
         json!({ "id": id, "workflow_id": 10, "check_suite_id": id * 10, "name": "CI", "run_attempt": 2, "head_sha": "a".repeat(40), "head_branch": "feature", "head_repository": {"full_name":"fork/kithara"}, "path":".github/workflows/ci.yml", "event":"push", "status":status, "conclusion":conclusion, "html_url":"https://github.com/fork/kithara/actions/runs/2" })
     }
 
-    /// An Actions job as the head's check-runs report it, in run 2's suite.
     fn job(name: &str, conclusion: &str) -> Value {
         json!({ "id": 1, "name": name, "head_sha": "a".repeat(40), "app": {"id": 15368, "name": "GitHub Actions"}, "check_suite": {"id": 20}, "status":"completed", "conclusion":conclusion, "output": {"title": null}, "html_url": "https://github.com/fork/kithara/actions/runs/2/job/1" })
     }
@@ -742,8 +739,7 @@ mod tests {
     #[test]
     fn standard_required_gate_cannot_be_replaced_or_duplicated_by_other_providers() {
         for required in [Vec::new(), vec![job("CI required", "skipped")]] {
-            // A check suite belongs to one app, so another provider's
-            // "CI required" lives outside the workflow run's suite.
+            // Another app's "CI required" check lives outside this workflow run's suite.
             let native = provider_check(1, "CI required", "success");
             let observed = observe_values(
                 &pull(),

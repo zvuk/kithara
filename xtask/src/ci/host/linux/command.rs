@@ -62,43 +62,31 @@ enum LinuxCommand {
     },
     /// Write and enable one service per runner in the profile.
     InstallServices,
-    /// Generate the whole fleet as one Compose project, from the same profile,
-    /// and install the memory budget its services are started under.
+    /// Generate Compose fleet config and memory slice from this profile.
     Compose {
-        /// Where the project is written.
         #[arg(long, default_value = consts::FILE)]
         out: PathBuf,
-        /// Mint every runner's registration first. They are accepted once, so
-        /// this runs immediately before `docker compose up`, not ahead of time.
+        /// Mint one-shot registrations right before `docker compose up`.
         #[arg(long)]
         mint: bool,
     },
     /// Reclaim superseded project images and stale build cache.
     Cleanup {
-        /// An image this machine is installed to run, named once per image.
-        /// Written by `install-services`, which knows what it installed.
+        /// Installed image tag to retain (repeated per image).
         #[arg(long = "keep")]
         keep: Vec<String>,
     },
-    /// Install the Windows guest that serves the Windows lane, replacing any
-    /// guest already there, and wait until it is a registered runner.
+    /// Install the Windows guest and wait until it registers.
     InstallWindows,
-    /// Register the installed Windows guest as a runner again and wait for it.
+    /// Re-register the Windows guest and wait for it.
     EnrolWindows,
-    /// Build the Windows guest again when its licence is about to run out and
-    /// it runs no job. A daily timer runs this.
+    /// Rebuild the Windows guest when idle and its license nears expiry.
     RenewWindows,
-    /// Check configured runner services, restart those GitHub holds no
-    /// registration for, and report the guest state. The service and guest
-    /// report runs even when the registrations cannot be read.
+    /// Check runner services, restart unregistered ones, and report guest state.
     Health,
 }
 
-/// Bring this machine up to what the current commit describes.
-///
-/// Images come first because services refuse to install without them. Both
-/// steps are idempotent: unchanged rebuilds use layer cache, and services are
-/// rewritten from the same profile.
+/// Builds pinned images first, then installs services (idempotent).
 pub(in crate::ci::host) fn provision(
     process: &Process,
     config: Option<&Path>,
@@ -128,9 +116,6 @@ pub(in crate::ci::host) fn provision(
     Ok(())
 }
 
-/// Every image this profile's runners are built from, base before layer. An
-/// Android machine still builds the plain toolchain: the emulator image is
-/// layered on it.
 fn required_builds(host: &LinuxHost) -> Vec<ImageCommand> {
     let mut builds = vec![ImageCommand::Toolchain];
     if host.runners.iter().any(|runner| {
@@ -191,8 +176,6 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
         LinuxCommand::Compose { out, mint } => {
             let pins = CiPins::load(&args.pins)?;
             let project = compose::render(&host, &pins)?;
-            // Before the project is written and before a registration is
-            // minted, a slice installed or systemd reloaded.
             archives::require_trusted_seed(&host)?;
             compose::write(&host, &project, out)?;
             if *mint {
@@ -282,10 +265,6 @@ mod tests {
         Cli::try_parse_from(argv)
     }
 
-    /// The emulator image is layered on the plain toolchain, so a machine
-    /// serving the Android lane builds that first. Missing it is a machine
-    /// that builds the emulator against whatever toolchain it happens to
-    /// still hold.
     #[test]
     fn an_android_machine_builds_the_toolchain_its_emulator_stands_on() {
         let host = super::super::profile::tests::host_fixture();
@@ -302,9 +281,6 @@ mod tests {
         );
     }
 
-    /// A runner on an unowned mount cannot write its cache because start creates
-    /// it as root. Provisioning prepares every runner mount before installing
-    /// services.
     #[test]
     fn provisioning_hands_every_cache_mount_over_before_runners_start() {
         let steps = consts::LINUX_PROVISION_STEPS;

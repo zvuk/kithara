@@ -404,7 +404,7 @@ mod tests {
         };
 
         // Stop cleanly inside `runners.configure()` after `install-services` so
-        // the test never invokes host `launchctl` while verifying provisioning order.
+        // the test never invokes host `launchctl` while checking provisioning order.
         let error = provision_with(&provision, &config, &process)
             .expect_err("provision should stop inside runners.configure without brew xcodegen");
         let message = format!("{error:#}");

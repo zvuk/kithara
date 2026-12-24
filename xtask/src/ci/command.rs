@@ -49,8 +49,7 @@ enum CiCommand {
     Plan(PlanArgs),
     /// Run one repository CI lane.
     Run(RunArgs),
-    /// Check a draft's pull request test block, read from `KITHARA_PR_TESTS`,
-    /// before any lane runs.
+    /// Check `KITHARA_PR_TESTS` before any lane runs.
     PrTests,
     /// Record what the default branch fails, and hold a run that fails more.
     Verdict(VerdictArgs),

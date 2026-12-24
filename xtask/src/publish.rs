@@ -409,7 +409,7 @@ impl<'a> PublishMode<'a> {
     fn cargo_args(self, no_verify: bool) -> Vec<&'a str> {
         let mut args = vec!["publish", "--allow-dirty"];
         match self {
-            // Verification compiles each package, and every compile may run
+            // Verification compiles each package, and every compile can run
             // cargo's daily cache gc. That gc drops the last-use row of any
             // registry without an index directory under CARGO_HOME, which the
             // verification overlay never has; the overlay's next last-use save

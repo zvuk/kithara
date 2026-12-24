@@ -6535,7 +6535,7 @@ mod tests {
             true,
         )];
 
-        // Tick 1: trusted via variable -> creates quarantine ref and sweeps closed PR ref.
+        // Tick 1: trusted with variable -> creates quarantine ref and sweeps closed PR ref.
         *bridge.variable.borrow_mut() = FakeVariable::Value(Some("1001".into()));
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         let live_ref = quarantine_ref(live_head, consts::CURRENT_BASE, 1, Scope::Full);
@@ -6622,7 +6622,7 @@ mod tests {
                 true,
             );
 
-            // Tick 1: trusted PR succeeds (shared_sha via pipeline);
+            // Tick 1: trusted PR succeeds (shared_sha from pipeline);
             // untrusted PR on shared_sha stays behind in both iteration orders.
             *bridge.variable.borrow_mut() = FakeVariable::Value(Some("1001".into()));
             *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
@@ -6648,7 +6648,7 @@ mod tests {
                 "untrusted PR must not publish GitlabTarget::Untrusted checks for shared SHA"
             );
 
-            // Second PR on the same verified tree settles cleanly via carry_verified_tree.
+            // Second PR on the same checked tree settles cleanly with carry_verified_tree.
             *bridge.pulls.borrow_mut() = vec![
                 trusted_pull.clone(),
                 untrusted_same_sha.clone(),
@@ -6710,7 +6710,7 @@ mod tests {
         assert_eq!(bridge.created_pipelines.borrow().len(), 1);
         assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
 
-        // Tick 2: PR turns ready while pipeline 42 is still running -> keep draft attempt with turned_ready.
+        // Tick 2: PR turns ready while pipeline 42 is still running -> keep draft try with turned_ready.
         pull.scope = Scope::Full;
         *bridge.pulls.borrow_mut() = vec![pull.clone()];
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
@@ -6745,7 +6745,7 @@ mod tests {
                 .contains("the full run of the same merge follows")
         );
 
-        // Tick 4: next tick reopens as Scope::Full attempt 2, clears turned_ready, and starts pipeline 43.
+        // Tick 4: next tick reopens as Scope::Full try 2, clears turned_ready, and starts pipeline 43.
         *bridge.pipeline_state.borrow_mut() = PipelineObservation::Running;
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         let reopened = ledger

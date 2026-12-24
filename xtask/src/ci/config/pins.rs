@@ -7,8 +7,7 @@ use toml::Value;
 
 use crate::digest::is_sha256_hex;
 
-/// Reviewed build contract: everything a CI job installs, pulls, or pins.
-/// Machine-specific paths and accounts live in [`super::CiHost`].
+/// Pinned CI dependencies. Host paths live in [`super::CiHost`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CiPins {
@@ -29,43 +28,30 @@ pub(crate) struct CiPins {
     pub(crate) binaryen_linux_arm64_sha256: String,
     pub(crate) binaryen_version: String,
     pub(crate) brew_casks: Vec<String>,
-    /// Two entries name `FFmpeg` because two consumers want different things
-    /// from it. The unversioned formula keeps the `ffmpeg` binary on `PATH`
-    /// for the reference decoder the fixture tests compare against, and it
-    /// may track whatever release Homebrew ships. The versioned one is
-    /// keg-only and exists for `ffmpeg-next`, which generates its bindings
-    /// against the headers it finds: the root `justfile` asks brew where this
-    /// formula sits and puts it first on `PKG_CONFIG_PATH`, so the crate binds
-    /// to the ABI it declares rather than to whatever the unversioned formula
-    /// became overnight.
+    /// Unversioned `ffmpeg` stays on `PATH` for fixture comparisons.
+    /// The keg-only versioned formula pins headers for `ffmpeg-next` on
+    /// `PKG_CONFIG_PATH`.
     pub(crate) brew_formulae: Vec<String>,
-    /// The object store client, copied out of its image into every image that
-    /// reaches the compiler cache and its snapshots.
     pub(crate) cache_client_image: String,
-    /// The object store each host serves the compiler cache from.
     pub(crate) cache_server_image: String,
     pub(crate) cmake_linux_amd64_sha256: String,
     pub(crate) cmake_linux_arm64_sha256: String,
     pub(crate) cmake_version: String,
     pub(crate) cmake_windows_amd64_sha256: String,
     pub(crate) ffmpeg_windows_sha256: String,
-    /// A monthly build from `BtbN/FFmpeg-Builds`, named in full: the tag
-    /// carries the build time and the file name the commit it was cut from.
-    /// Its major version has to be the one `ffmpeg-next` binds to.
+    /// Full URL from `BtbN/FFmpeg-Builds`; major version must match `ffmpeg-next`.
     pub(crate) ffmpeg_windows_url: String,
     pub(crate) geckodriver_linux_amd64_sha256: String,
     pub(crate) geckodriver_linux_arm64_sha256: String,
     pub(crate) geckodriver_version: String,
     pub(crate) git_windows_sha256: String,
-    /// Named in full rather than built from a version: the release tag and the
-    /// file name spell the same version differently.
+    /// Full URL because the release tag and filename format the version differently.
     pub(crate) git_windows_url: String,
     pub(crate) gitlab_runner_version: String,
     pub(crate) gitleaks_linux_amd64_sha256: String,
     pub(crate) gitleaks_linux_arm64_sha256: String,
     pub(crate) gitleaks_version: String,
-    /// The `CoreSimulator` device type the simulator lane creates its device
-    /// from. It must be available in the installed Xcode simulator runtime.
+    /// `CoreSimulator` device type; must exist in the installed Xcode runtime.
     pub(crate) ios_simulator_device_type: String,
     pub(crate) kache_linux_amd64_sha256: String,
     pub(crate) kache_linux_arm64_sha256: String,
@@ -77,7 +63,6 @@ pub(crate) struct CiPins {
     pub(crate) linux_android_runner_image: String,
     pub(crate) linux_image: String,
     pub(crate) linux_runner_image: String,
-    /// The LLVM whose `libclang` the Windows guest generates bindings with.
     pub(crate) llvm_version: String,
     pub(crate) llvm_windows_amd64_sha256: String,
     /// lockbud is a rustc driver rather than a crates.io package, so it is
@@ -86,8 +71,7 @@ pub(crate) struct CiPins {
     pub(crate) lockbud_repo: String,
     pub(crate) lockbud_rev: String,
     pub(crate) lockbud_toolchain: String,
-    /// Build the guest macOS must report. The CI VM is built locally from the
-    /// matching Apple restore image instead of pulled from a registry.
+    /// Expected guest macOS build from the local Apple restore image.
     pub(crate) macos_guest_build: String,
     pub(crate) mesa_vulkan_drivers_version: String,
     pub(crate) monkeys_audio_version: String,
@@ -97,9 +81,7 @@ pub(crate) struct CiPins {
     pub(crate) nightly_toolchain: String,
     pub(crate) rtsan_linux_amd64_sha256: String,
     pub(crate) rtsan_linux_arm64_sha256: String,
-    /// Release tag of the prebuilt realtime-sanitizer runtimes the stable lane
-    /// links. It tracks the LLVM the libraries were cut from, not a toolchain
-    /// pinned here.
+    /// Prebuilt `RTSan` runtime release tag; tracks upstream LLVM, not our toolchain.
     pub(crate) rtsan_version: String,
     pub(crate) rustfs_version: String,
     pub(crate) rustfs_macos_arm64_sha256: String,
@@ -115,7 +97,7 @@ pub(crate) struct CiPins {
     pub(crate) windows_eval_iso_url: String,
     pub(crate) xcbeautify_macos_universal_sha256: String,
     pub(crate) xcbeautify_version: String,
-    /// Serialised last: TOML requires tables after plain values.
+    /// Keep last: TOML requires tables after scalar keys.
     pub(crate) cargo_tools: BTreeMap<String, String>,
 }
 
@@ -355,10 +337,7 @@ impl CiPins {
             .with_context(|| format!("CI pins have no cargo tool named {name}"))
     }
 
-    /// Every role that claims a version pin has to name one this repository
-    /// reviews. Without this the two files drift silently: a role keeps
-    /// resolving while its pin no longer exists, and the pin guarantees
-    /// nothing.
+    /// Checks that every pinned role in `tools` exists in `cargo_tools`.
     pub(crate) fn validate_tool_pins(&self, tools: &ToolsConfig) -> Result<()> {
         for (role, pin) in tools.pinned_roles() {
             if !self.cargo_tools.contains_key(pin) {
@@ -372,19 +351,14 @@ impl CiPins {
     }
 }
 
-/// The pins of a revision a planner reads without building it.
-///
-/// The reviewed struct stays the contract of every job that builds: a planner
-/// needs the toolchains it plans with and whatever a lane names as
-/// `{pin.KEY}`, so a revision that predates a pin this build reviews still
-/// plans instead of failing before it reads the first configuration.
+/// Reads pins as raw TOML so older revisions can still be planned
+/// before newer reviewed fields existed.
 pub(crate) fn planned_pins(path: &Path) -> Result<Value> {
     let text =
         fs::read_to_string(path).with_context(|| format!("reading CI pins {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("parsing CI pins {}", path.display()))
 }
 
-/// A pin a plan cannot be rendered without.
 pub(crate) fn required_pin<'a>(pins: &'a Value, key: &str) -> Result<&'a str> {
     pins.get(key)
         .and_then(Value::as_str)
@@ -495,12 +469,8 @@ mod tests {
         }
     }
 
-    /// `just` evaluates every assignment before it knows which recipe was
-    /// asked for, so a backtick assignment is on the clock of every
-    /// invocation, the nested ones a test drives included. It may therefore
-    /// read what is already on the machine, but never spawn a program that
-    /// machine might answer slowly or not have at all: `brew --prefix` cost
-    /// the public-runner test its whole timeout budget.
+    /// `just` evaluates every backtick assignment on every invocation, so
+    /// assignments cannot spawn external programs.
     #[test]
     fn no_assignment_in_the_command_surface_spawns_a_program() {
         const READS_THE_MACHINE: [&str; 7] =
@@ -515,8 +485,7 @@ mod tests {
         }
     }
 
-    /// The leading word of every command a backtick assignment runs. Words
-    /// carrying an `=` are the assignment's own locals, not programs.
+    /// Leading command word per backtick assignment, skipping `KEY=VALUE` prefixes.
     fn assigned_commands(justfile: &str) -> Vec<String> {
         let mut scripts = Vec::new();
         let mut lines = justfile.lines();
@@ -557,7 +526,6 @@ mod tests {
             .collect()
     }
 
-    /// Every `.rs` under the executor.
     fn executor_sources(directory: &Path) -> Vec<PathBuf> {
         let mut sources = Vec::new();
         for entry in fs::read_dir(directory).unwrap() {
@@ -571,11 +539,7 @@ mod tests {
         sources
     }
 
-    /// A test states the answer one machine gave, which is its job: the mac
-    /// fixture says `/opt/homebrew` and the launch agents built from it are
-    /// asserted against that. So the claim is about production text, and a
-    /// module's tests are its tail, from `#[cfg(test)] mod tests` to the end
-    /// of the file. A test module living in a file of its own is `tests.rs`.
+    /// Source text excluding `#[cfg(test)] mod tests` and `tests.rs` files.
     fn production_text(source: &Path, text: &str) -> String {
         if source.file_stem().is_some_and(|stem| stem == "tests") {
             return String::new();

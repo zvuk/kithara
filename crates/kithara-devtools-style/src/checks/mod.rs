@@ -6,6 +6,7 @@ pub(crate) mod doc_examples;
 mod doc_examples_cmd;
 pub(crate) mod doc_size;
 pub(crate) mod doc_staleness;
+pub(crate) mod doc_ste;
 pub(crate) mod non_english_text;
 pub(crate) mod platform_cfg;
 pub(crate) mod qualified_path_depth;

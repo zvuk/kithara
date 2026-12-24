@@ -91,7 +91,7 @@ enum Command {
     MeasureChild(measure_child::MeasureChildArgs),
     /// Publish all public crates to crates.io in dependency order.
     Publish(PublishArgs),
-    /// Run explicitly scoped mutation suites.
+    /// Run allowed mutation suites.
     Mutants(MutantsArgs),
     /// Photograph the gallery and the shipped studio pages through both hosts
     /// and compare the sets.
@@ -110,10 +110,7 @@ enum Command {
 fn main() -> std::process::ExitCode {
     match work() {
         Ok(()) => std::process::ExitCode::SUCCESS,
-        // A check that ran and found something is not a crash. Printing it as
-        // one -`Error:` and a backtrace through the Rust runtime - reads as a
-        // broken tool, which sends the reader looking for a defect that is not
-        // there. See `kithara_devtools::verdict`.
+        // Format non-crash check verdicts cleanly (`kithara_devtools::verdict`).
         Err(error) => std::process::ExitCode::from(
             u8::try_from(kithara_devtools::verdict::NotClean::report(&error)).unwrap_or(1),
         ),
@@ -132,8 +129,7 @@ fn work() -> anyhow::Result<()> {
     if let Command::MeasureChild(args) = &cli.command {
         return measure_child::run(args);
     }
-    // Cargo and nextest invoke these from the crate they are building, where
-    // the repository root the self-cache resolves stays out of reach.
+    // Native shims run inside crate dirs where repo root is unavailable.
     if let Command::Android { command } = &cli.command
         && let Some(result) = android::run_native_shim(command)
     {
@@ -152,8 +148,7 @@ fn work() -> anyhow::Result<()> {
         _ => {}
     }
     let ctx = Ctx::load()?;
-    // Held for the life of the process so the host's build-cache budget
-    // leaves the shared target directory alone while work runs in it.
+    // Protects the shared target dir from eviction while this process runs.
     let _target = ci::hold_target(&ctx.root, &|name| std::env::var_os(name))?;
 
     if let Command::Core(CoreCommand::Lint(args)) = &cli.command
@@ -235,10 +230,7 @@ mod tests {
         ));
     }
 
-    /// `.cargo/config.toml` aliases `cargo xtask` to `cargo run --package xtask`,
-    /// which refuses to pick when the package carries several binaries.
-    /// Auxiliary entry points live in `bin/`, so the manifest has to name this
-    /// file's binary as the default or every `cargo xtask` invocation fails.
+    /// `cargo xtask` needs `default-run` because `bin/` adds extra binaries.
     #[test]
     fn the_cargo_xtask_alias_resolves_to_this_binary() {
         let manifest: toml::Table = include_str!("../Cargo.toml").parse().unwrap();

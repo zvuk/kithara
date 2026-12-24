@@ -915,7 +915,7 @@ struct ListedObject {
 
 struct Client {
     // Cargo fingerprints retain registry source paths under CARGO_HOME. The
-    // snapshot therefore has to follow the same trust-scoped bucket as that
+    // so snapshot has to follow the same trust-scoped bucket as that
     // home or every restored dependency is immediately stale.
     bucket: String,
     endpoint: String,

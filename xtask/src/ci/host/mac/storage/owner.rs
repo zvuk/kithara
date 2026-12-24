@@ -487,7 +487,7 @@ impl<'a> HostStorage<'a> {
         // jobs were already being refused. Reporting success there is what made
         // it invisible - the steps ran, so nothing looked broken, and the space
         // was held by things no step owns. Relief is the result this is for;
-        // performing the steps is not.
+        // doing the steps is not.
         if final_pressure >= Pressure::Aggressive && final_pressure >= pressure {
             bail!(
                 "cleanup left {} at {final_pressure:?} with {free} bytes free, unchanged from \

@@ -78,7 +78,7 @@ where
 /// Publish the allowlisted observation with sanitized executor metadata.
 ///
 /// # Errors
-/// Returns identity, size-bound, serialization or atomic publication errors.
+/// Returns identity, size-bound, serialization, or atomic publication errors.
 pub fn write<F>(root: &Path, lane: &str, environment: F, mut report: Value) -> io::Result<()>
 where
     F: Fn(&str) -> Option<OsString>,

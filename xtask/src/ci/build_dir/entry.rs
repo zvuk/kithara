@@ -21,9 +21,7 @@ use super::{
 };
 use crate::{ci::build_cache, consts};
 
-/// A job's hold on its build directory: a taken, leased lane slot with the
-/// alias and checkout claim. The claim settles before the lease drops, and the
-/// lease drops before the slot.
+/// Drop order matters: claim settles before lease drops, before slot drops.
 #[derive(Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, deref = false)]
 pub(crate) struct BuildDir {
@@ -124,8 +122,6 @@ fn hold_existing_apple_derived_data(slot: &Path) -> Result<Option<Lease>> {
     }
 }
 
-/// A lane is one plain name, not hidden: an eviction in progress and a staged
-/// link are.
 fn validate(lane: &str) -> Result<()> {
     let plain = matches!(
         Path::new(lane).components().collect::<Vec<_>>().as_slice(),
@@ -138,10 +134,7 @@ fn validate(lane: &str) -> Result<()> {
     Ok(())
 }
 
-/// The first slot of `lane` under `slots` no job holds, with the lock beside
-/// it held. Slot `n` is `<lane>-<n>`, and its lock is never removed, so no job
-/// locks a file the budget already deleted. When every slot is held, the next
-/// number is a new slot: a job never waits for another's build.
+/// Slot locks stay on disk forever so jobs never lock a deleted file.
 fn take(slots: &Path, lane: &str) -> Result<(PathBuf, FileLock)> {
     fs::create_dir_all(slots)
         .with_context(|| format!("creating lane slots in {}", slots.display()))?;
@@ -169,14 +162,11 @@ fn take(slots: &Path, lane: &str) -> Result<(PathBuf, FileLock)> {
     bail!("every slot of lane {lane} in {} is held", slots.display())
 }
 
-/// Points `alias` at `build`. The new link is staged under a hidden name and
-/// renamed over the old one, so a reader sees one link or the other.
+/// Swaps `alias` symlink atomically with a hidden staging link.
 fn point(alias: &Path, build: &Path) -> Result<()> {
     match fs::symlink_metadata(alias) {
         Ok(metadata) if metadata.file_type().is_symlink() => {}
-        // Cargo made a build here for a job that named the alias as its
-        // directory without entering one. The root's directories are the
-        // build cache's, so it leaves the way an evicted build does.
+        // Move aside a real directory left by Cargo without a slot lease.
         Ok(_) => {
             let aside = build_cache::aside(alias)?;
             fs::rename(alias, &aside)
@@ -243,8 +233,6 @@ mod tests {
         root.join("build")
     }
 
-    /// Enters `lane`'s build through `alias`, in a slot under `slots`, for a
-    /// checkout of its own.
     fn enter_in(alias: &Path, slots: &Path, lane: &str) -> anyhow::Result<(BuildDir, TempDir)> {
         let checkout = git_checkout(&[]);
         let mut build = BuildDir::acquire(alias, slots, lane, consts::GARBAGE_WINDOW)?;
@@ -252,7 +240,6 @@ mod tests {
         Ok((build, checkout))
     }
 
-    /// Enters `lane`'s build in a slot beside `alias`.
     fn enter(alias: &Path, lane: &str) -> anyhow::Result<(BuildDir, TempDir)> {
         enter_in(alias, alias.parent().unwrap(), lane)
     }
@@ -268,8 +255,6 @@ mod tests {
         assert!(build.path().join(lease::FILE).is_file());
     }
 
-    /// Slot entry removes earlier reports so only this job's can be uploaded,
-    /// while keeping build files for reuse.
     #[test]
     fn entering_a_slot_removes_the_timing_reports_an_earlier_job_left() {
         let root = tempfile::tempdir().unwrap();
@@ -313,9 +298,6 @@ mod tests {
         assert!(root.path().join("lint-0/debug").is_dir());
     }
 
-    /// Runners sharing one lane build directory each use their own alias. If
-    /// one job holds a slot, the next takes another slot without waiting. A
-    /// released slot is reused first.
     #[test]
     fn a_held_slot_sends_the_next_job_of_the_lane_to_the_next_slot() {
         let slots = tempfile::tempdir().unwrap();
@@ -343,9 +325,6 @@ mod tests {
         assert!(lease::evict(build.path()).unwrap().is_none());
     }
 
-    /// A directory at the alias path came from Cargo running without entering
-    /// a build. It is evicted like a cached build, so the next lane enters its
-    /// own slot.
     #[test]
     fn a_directory_at_the_alias_is_moved_aside_for_the_build_cache_to_remove() {
         let root = tempfile::tempdir().unwrap();

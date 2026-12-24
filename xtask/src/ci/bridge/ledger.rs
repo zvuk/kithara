@@ -24,33 +24,26 @@ pub(super) struct LedgerEntry {
     pub(super) pipeline_id: Option<u64>,
     pub(super) announced: bool,
     pub(super) detail: Option<String>,
-    /// Entries written before drafts were scoped were all full verifications.
     #[serde(default)]
     pub(super) scope: Scope,
     updated_at: u64,
-    /// The tree of the merge commit the verification judged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tree: Option<String>,
-    /// What this full run leaves out because an earlier run of the same head
-    /// already answered for it.
+    /// Work omitted because an earlier run on the same head covered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) repeats: Option<Repeat>,
-    /// The test block a draft's run was given, which the rest of that draft
-    /// run leaves out once it turns ready.
+    /// Test block run by a draft; omitted when it turns ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tests: Option<String>,
-    /// The verification whose verdict this one stands on without a pipeline.
+    /// Verification whose verdict this entry reuses without a pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) carried_from: Option<String>,
-    /// The pull request was marked ready while this draft's run was going;
-    /// its full run follows the draft's verdict.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) turned_ready: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) base_advance: Option<BaseAdvance>,
 }
 
-/// An auditable decision tied to both exact bases and the unchanged head.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BaseAdvance {
@@ -60,8 +53,6 @@ pub(super) struct BaseAdvance {
     pub(super) disjoint_check: DisjointCheck,
 }
 
-/// The part of a full verification that an earlier run of the same head did
-/// not already answer for.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Repeat {
@@ -112,7 +103,6 @@ impl Repeat {
     }
 }
 
-/// The verification of a head that changed last.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Latest {
     pub(super) base: String,
@@ -120,7 +110,6 @@ pub(super) struct Latest {
     pub(super) scope: Scope,
 }
 
-/// What the bridge last posted on one default-branch commit.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DefaultBranchStatus {
@@ -133,7 +122,6 @@ pub(super) struct DefaultBranchStatus {
 #[serde(deny_unknown_fields)]
 struct LedgerData {
     verifications: BTreeMap<String, LedgerEntry>,
-    /// Older ledgers have no such field, meaning nothing has been posted yet.
     #[serde(default)]
     default_branch: BTreeMap<String, DefaultBranchStatus>,
 }
@@ -184,8 +172,7 @@ impl Ledger {
         })
     }
 
-    /// The most recently updated pass for this head against a different base.
-    /// Equal timestamps choose the lexicographically later ledger key.
+    /// Latest pass against a different base; ties pick the later key.
     pub(super) fn last_pass(&self, head_sha: &str, base_sha: &str) -> Result<Option<String>> {
         self.with_locked_data(|data| {
             Ok(data
@@ -203,8 +190,7 @@ impl Ledger {
         })
     }
 
-    /// The base of the verification of this head that changed last, whatever
-    /// its scope or state. Equal timestamps choose the later ledger key.
+    /// Latest verification base for `head_sha`; ties pick the later key.
     pub(super) fn latest_base(&self, head_sha: &str) -> Result<Option<Latest>> {
         self.with_locked_data(|data| {
             Ok(data
@@ -223,8 +209,6 @@ impl Ledger {
         })
     }
 
-    /// Whether reserving this head against this base in `scope` turns a
-    /// draft's verification into a full one.
     pub(super) fn turns_ready(&self, head_sha: &str, base_sha: &str, scope: Scope) -> Result<bool> {
         self.with_locked_data(|data| {
             Ok(scope == Scope::Full
@@ -235,13 +219,8 @@ impl Ledger {
         })
     }
 
-    /// The verification of this head against this base, opened when there is
-    /// none. A full verification answers for a draft.
-    ///
-    /// A draft that turned ready during its run keeps answering until that
-    /// verdict. Stopping it wastes the same merge. A passed draft opens its
-    /// next try as a full run covering only unrun work. A rejected draft or one
-    /// without a run opens it whole.
+    /// Opens or reuses a verification entry. A running draft turned ready keeps
+    /// running; a passed draft opens a follow-up full run for remaining work.
     pub(super) fn reserve(
         &self,
         head_sha: &str,
@@ -346,8 +325,6 @@ impl Ledger {
         })
     }
 
-    /// Settle an open try with the verdict of `from`, which judged the
-    /// same merge, without a pipeline of its own.
     pub(super) fn carry(
         &self,
         head_sha: &str,
@@ -374,8 +351,6 @@ impl Ledger {
         })
     }
 
-    /// The pipeline whose jobs answer for this verification: its own, or that
-    /// of the verification it carried its verdict from.
     pub(super) fn answering_pipeline(&self, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
         self.with_locked_data(|data| answering_pipeline(data, head_sha, base_sha))
     }
@@ -589,11 +564,7 @@ impl Ledger {
         })
     }
 
-    /// Reserve a fresh key on the base admitted by the bridge owner.
-    ///
-    /// Old receipts and existing current keys stay unchanged. An open lease,
-    /// including one not yet attached to a pipeline, cannot be moved. A prior
-    /// draft's proof and selection do not answer for this new merge.
+    /// Reserves a fresh key on `base_sha`; refuses if an open lease exists.
     pub(super) fn readmit(&self, head_sha: &str, base_sha: &str) -> Result<LedgerEntry> {
         self.with_locked_data(|data| {
             let entries = data
@@ -747,7 +718,6 @@ fn testing_attempt<'a>(
     Ok(entry)
 }
 
-/// Open the next try on an entry, forgetting the run the last one owned.
 fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.attempt = entry
         .attempt
@@ -772,7 +742,6 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     Ok(())
 }
 
-/// A first try that has run nothing yet.
 fn answering_pipeline(data: &LedgerData, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
     Ok(answering_entry(data, &ledger_key(head_sha, base_sha))?.and_then(|entry| entry.pipeline_id))
 }
@@ -852,8 +821,7 @@ fn ledger_key(head_sha: &str, base_sha: &str) -> String {
     format!("{head_sha}:{base_sha}")
 }
 
-/// A new receipt of this head sorts after its latest receipt, even when that
-/// receipt sits ahead of the clock or its key sorts later.
+/// Keeps the new receipt sorting after the latest receipt for `head_sha`.
 fn admitted_updated_at(data: &LedgerData, head_sha: &str) -> Result<u64> {
     let now = unix_time_secs()?;
     let Some(prior) = data
@@ -1236,8 +1204,6 @@ mod tests {
         );
     }
 
-    /// Marking a draft ready cancelled its running pipeline and started the
-    /// same merge from scratch.
     #[test]
     fn a_running_draft_turning_ready_runs_to_its_verdict_and_dispatches_once() {
         let directory = tempfile::tempdir().unwrap();
@@ -1991,9 +1957,6 @@ mod tests {
         assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
     }
 
-    /// A run someone stopped is released, not recorded. The verification stays
-    /// open on a fresh try. The next tick pushes a new branch instead of
-    /// reading a stopped pipeline.
     #[test]
     fn releasing_a_stopped_pipeline_keeps_the_verification_open_on_a_fresh_attempt() {
         let directory = tempfile::tempdir().unwrap();

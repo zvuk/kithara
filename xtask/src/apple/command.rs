@@ -19,22 +19,14 @@ use crate::{
     consts,
 };
 
-/// Project-agnostic single-framework packaging config, read from
-/// `[workspace.metadata.apple]`. Nothing here is hard-coded in the build
-/// logic, so the `apple single` tooling lifts into any `UniFFI` + Swift
-/// workspace by editing that metadata table.
+/// Single-framework packaging config from `[workspace.metadata.apple]`.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct SingleFrameworkSpec {
-    /// Swift module + framework name (for example `Kithara`).
     framework_name: String,
-    /// `CFBundleIdentifier` for the generated framework.
     bundle_id: String,
-    /// `CFBundleShortVersionString` (must be numeric for the plist).
     short_version: String,
-    /// `MinimumOSVersion` / build target (for example `15.6`).
     deployment_target: String,
-    /// `CFBundleVersion` build number; defaults to `1`.
     #[serde(default = "default_bundle_version")]
     bundle_version: String,
 }
@@ -43,8 +35,6 @@ fn default_bundle_version() -> String {
     "1".to_string()
 }
 
-/// `Info.plist` keys for a single-platform `.framework`, serialized through the
-/// `plist` crate (no hand-written XML).
 #[derive(serde::Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct FrameworkInfoPlist {
@@ -68,7 +58,6 @@ struct FrameworkInfoPlist {
     supported_platforms: Vec<String>,
 }
 
-/// Load the single-framework spec from `[workspace.metadata.apple]`.
 fn load_spec(root: &FsPath) -> Result<SingleFrameworkSpec> {
     let path = root.join(consts::CARGO_MANIFEST);
     let manifest = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
@@ -89,7 +78,6 @@ pub(crate) fn ios_deployment_target(root: &FsPath) -> Result<String> {
     Ok(load_spec(root)?.deployment_target)
 }
 
-/// Recursively copy `src` directory to `dst`.
 pub(crate) fn copy_dir_all(src: &FsPath, dst: &FsPath) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src).with_context(|| format!("read_dir {}", src.display()))? {
@@ -296,9 +284,7 @@ pub(crate) fn require_local_framework(root: &FsPath) -> Result<()> {
     Ok(())
 }
 
-/// Run `nm` on every static lib slice. Fail if any software-backend symbol
-/// survives linking, or if no `AudioToolbox` import proves the Apple decode
-/// backend is linked.
+/// Fails if any software-backend symbol leaked or no `AudioToolbox` import exists.
 fn audit_symbols(xcframework_dir: &FsPath, apple: &AppleConfig, tools: &ToolsConfig) -> Result<()> {
     if !xcframework_dir.is_dir() {
         bail!(
@@ -384,9 +370,7 @@ fn audit_symbols(xcframework_dir: &FsPath, apple: &AppleConfig, tools: &ToolsCon
     Ok(())
 }
 
-/// The sysroot's `llvm-nm` when shipped, otherwise the configured `nm`.
-/// `archive_strings` resolves `strings` through the same table. Both paths
-/// resolve together, so redirecting one tool never splits the operation.
+/// Sysroot `llvm-nm` if shipped, else configured `nm` (matches `archive_strings`).
 fn symbol_tool(tools: &ToolsConfig) -> PathBuf {
     crate::sysroot::tool("llvm-nm").unwrap_or_else(|| PathBuf::from(tools.program("nm")))
 }
@@ -644,9 +628,8 @@ fn normalize_generated_swift(src: &str) -> String {
     out
 }
 
-/// `signalsmith-stretch` runs `bindgen`, which derives clang's target from
-/// cargo's `TARGET`. For the simulator slice that yields `arm64-apple-ios-sim`,
-/// but libclang wants `-simulator`; pin a valid simulator triple and sysroot.
+/// Pins `-simulator` triple and sysroot for `signalsmith-stretch` bindgen
+/// (cargo's `-sim` suffix is rejected by libclang).
 pub(crate) fn set_simulator_bindgen_args(cmd: &mut Command, sim_sdk: &FsPath) -> Result<()> {
     let sim_sdk = sim_sdk
         .to_str()
@@ -775,8 +758,6 @@ fn union_native_libs(lists: &[Vec<NativeLib>]) -> Vec<NativeLib> {
     union
 }
 
-/// Each slice ships the archive whose native link list rustc printed, so its
-/// modulemap always describes what ships.
 fn apply_slice_link_directives(
     xcframework: &FsPath,
     builds: &[(&str, PathBuf, Vec<NativeLib>)],
@@ -829,9 +810,7 @@ fn apply_slice_link_directives(
     Ok(())
 }
 
-/// Build one target's `kithara-ffi` archive as a `staticlib`-only unit and
-/// return its reported path and native libraries. Overriding the manifest
-/// `crate-type` lets cargo turn fat LTO on for the release unit.
+/// Overrides `crate-type` to `staticlib` so Cargo enables fat LTO for release.
 fn build_slice_staticlib(
     crate_dir: &FsPath,
     profile: crate::BuildProfile,
@@ -946,9 +925,7 @@ fn strip_xcframework(xcframework: &FsPath, tools: &ToolsConfig) -> Result<()> {
     Ok(())
 }
 
-/// Prove every internal slice autolinks its Rust dependencies without consumer
-/// flags. Force-load the archive at the SDK version so dead stripping and Swift
-/// compatibility libraries cannot hide missing system libraries.
+/// Force-loads each slice archive to confirm autolinked system deps.
 fn link_like_a_consumer(xcframework: &FsPath, tools: &ToolsConfig) -> Result<()> {
     let plist = xcframework.join("Info.plist");
     let root =
@@ -1029,7 +1006,6 @@ fn link_like_a_consumer(xcframework: &FsPath, tools: &ToolsConfig) -> Result<()>
     Ok(())
 }
 
-/// Map one xcframework library entry to its SDK, target OS, and target suffix.
 fn consumer_platform(
     library: &PlistDictionary,
 ) -> Result<(&'static str, &'static str, &'static str)> {
@@ -1089,7 +1065,6 @@ fn swift_checksum(zip: &FsPath, tools: &ToolsConfig) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Per-arch inputs for one slice of the single-framework build.
 struct ArchBuild<'a> {
     module: &'a str,
     triple: &'a str,
@@ -1101,13 +1076,8 @@ struct ArchBuild<'a> {
     rx_out: &'a FsPath,
 }
 
-/// Build ONE self-contained `Kithara.xcframework`.
-///
-/// The three Swift layers (`KitharaFFI` generated binding, `Kithara` API,
-/// `KitharaRx`) merge into one module. The Rust static lib merges into the
-/// framework binary, so drag-in consumers need no extra flags. See
-/// `apple/README.md` for why `internal import` is needed (`UniFFI` leaks
-/// `RustBuffer`).
+/// Merges `KitharaFFI`, `Kithara`, and `KitharaRx` into one `Kithara.xcframework`.
+/// Uses `internal import` so `UniFFI` does not leak `RustBuffer`.
 fn run_single(profile: crate::BuildProfile, tools: &ToolsConfig) -> Result<()> {
     let metadata = MetadataCommand::new()
         .exec()
@@ -1160,8 +1130,6 @@ fn run_single(profile: crate::BuildProfile, tools: &ToolsConfig) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the pinned `RxSwift` checkout through `SwiftPM` (the merged module imports
-/// `RxSwift`, so its module must exist at compile time).
 fn resolve_rxswift(root: &FsPath, tools: &ToolsConfig) -> Result<PathBuf> {
     println!("==> Resolving RxSwift via SwiftPM");
     let program = tools.program("swift");
@@ -1181,7 +1149,6 @@ fn resolve_rxswift(root: &FsPath, tools: &ToolsConfig) -> Result<PathBuf> {
     Ok(rx)
 }
 
-/// Copy + transform the three Swift layers into one single-module directory.
 fn merge_sources(apple_dir: &FsPath, merged: &FsPath) -> Result<()> {
     let ffi = apple_dir.join("Sources/KitharaFFI/KitharaFFI.swift");
     let content = fs::read_to_string(&ffi).with_context(|| format!("read {}", ffi.display()))?;
@@ -1203,9 +1170,8 @@ fn merge_sources(apple_dir: &FsPath, merged: &FsPath) -> Result<()> {
     Ok(())
 }
 
-/// Generated-binding transforms: hide the C module behind `internal import`.
-/// Demote `UniFFI` scaffolding that exposes `RustBuffer`, and rename the two
-/// generated protocols that clash with high-level ones.
+/// Hides the C module with `internal import`, demotes `RustBuffer` helpers,
+/// and renames two clashing generated protocols.
 fn transform_ffi(src: &str) -> Result<String> {
     const CONVERTER_PREFIXES: &[&str] = &[
         "public func FfiConverter",
@@ -1250,8 +1216,6 @@ fn transform_ffi(src: &str) -> Result<String> {
     Ok(track_id.replace_all(&out, "FfiTrackId").into_owned())
 }
 
-/// High-level layer transforms: drop now-intra-module imports, drop the
-/// re-export typealiases (self-referential after merge), strip the qualifier.
 fn transform_layer(src: &str) -> Result<String> {
     let typealias_re = Regex::new(r"^\s*public typealias \w+ = KitharaFFI\.")
         .context("compile KitharaFFI typealias regex")?;
@@ -1270,8 +1234,6 @@ fn transform_layer(src: &str) -> Result<String> {
     Ok(out.replace("KitharaFFI.", ""))
 }
 
-/// Compile the merged module per arch, merge the Rust slice in, and assemble
-/// the final `XCFramework`.
 fn build_single_xcframework(
     merged: &FsPath,
     internal: &FsPath,
@@ -1353,8 +1315,6 @@ fn build_single_xcframework(
     Ok(())
 }
 
-/// Prove an assembled single-framework archive autolinks its Rust dependencies
-/// when force-loaded by an empty consumer alongside the matching `RxSwift` archive.
 fn link_single_like_a_consumer(
     arch: &ArchBuild,
     framework: &FsPath,
@@ -1362,8 +1322,7 @@ fn link_single_like_a_consumer(
 ) -> Result<()> {
     let source = arch.out.join("main.swift");
     fs::write(&source, "").with_context(|| format!("write {}", source.display()))?;
-    // At the framework's 15.x target, Swift compatibility adds -lc++;
-    // only the internal xcframework probe can detect a lost libc++.
+    // At iOS 15.x, Swift compat adds -lc++; only the internal probe catches missing libc++.
     let mut cmd = Command::new(tools.program("xcrun"));
     cmd.args(["swiftc", "-sdk"])
         .arg(arch.sdk)
@@ -1381,7 +1340,6 @@ fn link_single_like_a_consumer(
     )
 }
 
-/// Build one arch slice: temp `RxSwift` module, merged module, libtool merge.
 fn build_arch(
     arch: &ArchBuild,
     msrc: &[PathBuf],
@@ -1401,8 +1359,7 @@ fn build_arch(
     )
 }
 
-/// Build a temporary `RxSwift` static module for one arch (the consumer ships
-/// its own `RxSwift`; this only resolves the module at compile time).
+/// Compile-time `RxSwift` stub module; consumers link their own copy.
 fn build_rxswift(
     triple: &str,
     sdk: &FsPath,
@@ -1432,8 +1389,6 @@ fn build_rxswift(
     run_quiet(&mut cmd, "build RxSwift module")
 }
 
-/// Compile the merged single module with library evolution, emitting a
-/// canonically-named `.swiftinterface`.
 fn build_merged(arch: &ArchBuild, msrc: &[PathBuf], tools: &ToolsConfig) -> Result<()> {
     let mut cmd = Command::new(tools.program("xcrun"));
     cmd.args([
@@ -1475,7 +1430,6 @@ fn build_merged(arch: &ArchBuild, msrc: &[PathBuf], tools: &ToolsConfig) -> Resu
     run_quiet(&mut cmd, "compile merged module")
 }
 
-/// Merge the Swift static lib and the Rust static lib into one archive.
 fn libtool_merge(
     swift_lib: &FsPath,
     rust_lib: &FsPath,
@@ -1492,7 +1446,6 @@ fn libtool_merge(
     run_quiet(&mut cmd, &format!("{program} merge"))
 }
 
-/// Assemble a `.framework` for one platform from one or more arch slices.
 fn assemble_framework(
     fw_dir: &FsPath,
     platform: &str,
@@ -1546,7 +1499,6 @@ fn assemble_framework(
     write_info_plist(&fw.join("Info.plist"), platform, spec)
 }
 
-/// Bundle the per-platform `.framework`s into the final `XCFramework`.
 fn create_xcframework(frameworks: &[&FsPath], out: &FsPath, tools: &ToolsConfig) -> Result<()> {
     let mut cmd = Command::new(tools.program("xcodebuild"));
     cmd.arg("-create-xcframework");
@@ -1557,11 +1509,7 @@ fn create_xcframework(frameworks: &[&FsPath], out: &FsPath, tools: &ToolsConfig)
     run_quiet(&mut cmd, "create-xcframework")
 }
 
-/// Fail unless the shipped public interface is clean and inheritance is on.
-///
-/// `RustBuffer` must not appear in any public `.swiftinterface`, proving C-module
-/// scaffolding was demoted. At least one `open class` must remain, proving the
-/// single-module build kept subclassable types.
+/// Checks public `.swiftinterface` omits `RustBuffer` and keeps `open class`.
 fn verify_single(out: &FsPath) -> Result<()> {
     let interfaces = public_swiftinterfaces(out)?;
     if interfaces.is_empty() {
@@ -1587,14 +1535,8 @@ fn verify_single(out: &FsPath) -> Result<()> {
     Ok(())
 }
 
-/// `xcrun --sdk <sdk> --show-sdk-path`, resolved to the directory it names.
-///
-/// `xcrun` answers with the versioned name, which is a symlink, while
-/// `xcodebuild` resolves `SDKROOT` to the directory behind it. Both spellings
-/// reached one compilation and Swift's explicit module build registered the
-/// SDK's own modules under each: `iPhoneSimulator26.5.sdk/.../module.modulemap:
-/// error: redefinition of module 'SwiftShims'`, before defined under
-/// `iPhoneSimulator.sdk/…`. Resolving here leaves one spelling downstream.
+/// Canonicalizes `xcrun --show-sdk-path`; mixing symlinked and resolved SDK
+/// paths triggers Swift `SwiftShims` redefinition errors.
 fn sdk_path(sdk: &str, tools: &ToolsConfig) -> Result<PathBuf> {
     let program = tools.program("xcrun");
     let output = Command::new(program)
@@ -1610,7 +1552,6 @@ fn sdk_path(sdk: &str, tools: &ToolsConfig) -> Result<PathBuf> {
         .with_context(|| format!("resolving {sdk} SDK path {}", reported.display()))
 }
 
-/// Extract a single arch from a fat static lib.
 fn lipo_create(thin: &[PathBuf], out: &FsPath, tools: &ToolsConfig) -> Result<()> {
     let program = tools.program("lipo");
     let mut cmd = Command::new(program);
@@ -1632,7 +1573,6 @@ fn require_file(path: &FsPath) -> Result<()> {
     Ok(())
 }
 
-/// Top-level `.swift` files in `dir`, sorted.
 pub(super) fn swift_files(dir: &FsPath) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("read_dir {}", dir.display()))? {
@@ -1645,7 +1585,6 @@ pub(super) fn swift_files(dir: &FsPath) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// All `.swift` files under `dir` (recursive), sorted.
 fn swift_files_recursive(dir: &FsPath) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     collect_swift(dir, &mut files)?;
@@ -1690,8 +1629,6 @@ fn collect_public_swiftinterfaces(dir: &FsPath, files: &mut Vec<PathBuf>) -> Res
     Ok(())
 }
 
-/// Write the single-platform `.framework` `Info.plist` through the `plist`
-/// crate (typed struct -> XML), driven entirely by the spec.
 fn write_info_plist(path: &FsPath, platform: &str, spec: &SingleFrameworkSpec) -> Result<()> {
     let info = FrameworkInfoPlist {
         executable: spec.framework_name.clone(),
@@ -1709,7 +1646,6 @@ fn write_info_plist(path: &FsPath, platform: &str, spec: &SingleFrameworkSpec) -
     Ok(())
 }
 
-/// Run a command, surfacing captured output only on failure.
 fn run_quiet(cmd: &mut Command, what: &str) -> Result<()> {
     let output = cmd.output().with_context(|| format!("spawn {what}"))?;
     if !output.status.success() {
@@ -1752,9 +1688,7 @@ fn run_app(
     }
 
     if !skip_framework {
-        // The demo links `KitharaFFIInternal.xcframework`, so the
-        // XCFramework must exist before xcodebuild can resolve the
-        // package graph; refresh it the same way `run_build` does.
+        // Build the XCFramework before xcodebuild resolves the package graph.
         run_build(profile, None, tools)?;
     }
 
@@ -1807,9 +1741,7 @@ fn run_app(
     let mut launch = Command::new(program);
     launch.args(["simctl", "launch"]);
     if debug {
-        // Suspends the app on entry so `lldb -p <pid>` (or Zed's
-        // CodeLLDB "attach" config) can hook into it before any user
-        // code runs.
+        // Suspends on entry for debugger attach.
         launch.arg("--wait-for-debugger");
     }
     launch.args([&uuid, bundle_id]);
@@ -1842,7 +1774,6 @@ fn run_app(
 }
 
 fn resolve_simulator_uuid(name_or_uuid: &str, tools: &ToolsConfig) -> Result<String> {
-    // If the argument already looks like a UUID, accept it as-is.
     if name_or_uuid.len() == 36 && name_or_uuid.chars().filter(|c| *c == '-').count() == 4 {
         return Ok(name_or_uuid.to_owned());
     }
@@ -1875,8 +1806,7 @@ fn resolve_simulator_uuid(name_or_uuid: &str, tools: &ToolsConfig) -> Result<Str
 }
 
 fn boot_simulator(uuid: &str, tools: &ToolsConfig) -> Result<()> {
-    // `simctl boot` is a no-op (and exits 149 / "Unable to boot") when
-    // the device is already booted; treat that as success.
+    // `simctl boot` exits 149 ("Unable to boot") when already booted.
     let program = tools.program("xcrun");
     let status = Command::new(program)
         .args(["simctl", "boot", uuid])
@@ -1889,8 +1819,6 @@ fn boot_simulator(uuid: &str, tools: &ToolsConfig) -> Result<()> {
 }
 
 fn open_simulator_app() {
-    // Bringing Simulator.app to the foreground is a UX nicety, not a
-    // correctness requirement; failures are non-fatal.
     let _ = Command::new("open").args(["-a", "Simulator"]).status();
 }
 
@@ -1916,12 +1844,8 @@ fn locate_built_app(derived_data: &FsPath, scheme: &str, configuration: &str) ->
         .join("Build/Products")
         .join(format!("{configuration}-iphonesimulator"));
 
-    // The xcodegen project splits per-platform schemes (`KitharaDemo_iOS`,
-    // `KitharaDemo_macOS`) but keeps a single `PRODUCT_NAME` -> there is
-    // exactly one `*.app` per products dir, and its name is the
-    // PRODUCT_NAME, not the scheme. Try the common-case match first,
-    // then fall back to "any .app in the directory" so the lookup
-    // survives PRODUCT_NAME tweaks.
+    // Schemes split per platform (`*_iOS`, `*_macOS`) but share one `PRODUCT_NAME`,
+    // so fall back to any `*.app` in the products dir.
     if let Some(direct) = first_existing_app(&products_dir, scheme) {
         return Ok(direct);
     }
@@ -1940,8 +1864,6 @@ fn locate_built_app(derived_data: &FsPath, scheme: &str, configuration: &str) ->
 }
 
 fn first_existing_app(products_dir: &FsPath, scheme: &str) -> Option<PathBuf> {
-    // Match the `*_iOS` / `*_macOS` xcodegen split: scheme suffix is
-    // dropped to recover the PRODUCT_NAME most projects use.
     let stripped = scheme
         .strip_suffix("_iOS")
         .or_else(|| scheme.strip_suffix("_macOS"))
@@ -2120,8 +2042,6 @@ mod tests {
         Ok(())
     }
 
-    /// A release slice is fat-LTO'd and stripped, removing every Rust name. Only
-    /// an import needed at link time proves what was linked into it.
     #[test]
     fn every_apple_proof_needle_is_an_audio_toolbox_import() {
         let root = crate::testing::workspace::root();
@@ -2424,15 +2344,8 @@ public struct FfiConverterTypeTrackId {
         );
     }
 
-    /// Every process this module starts names an owner. Three spellings stay
-    /// literal: `cargo` and `rustc` are toolchain ground, and `open` is a macOS
-    /// system binary. Everything else resolves through the table, `symbol_tool`
-    /// included.
-    ///
-    /// Accounting for the argument catches constants and `PathBuf::from` that
-    /// evade text searches for `Command::new("xcrun")`. The one allowed hoisted
-    /// local is `program`, so diagnostics print the spelling that ran. Its
-    /// binding uses the same owners, blocking literals from the first census.
+    /// Only `cargo`, `rustc`, and `open` stay literal; other tools use the table.
+    /// `program` is the one allowed hoisted local for diagnostics.
     #[test]
     fn every_process_this_module_starts_has_a_declared_owner() {
         let source = fs::read_to_string(

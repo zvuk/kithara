@@ -13,36 +13,24 @@ use crate::{
     consts,
 };
 
-/// A lane asking for a build directory of its own, and how long that
-/// directory keeps a build unit the lane stopped using.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LaneTarget<'a> {
     pub(crate) name: &'a str,
     pub(crate) window: Duration,
 }
 
-/// Where a lane builds. These are two environments, not two tries: each
-/// has exactly one answer.
 #[derive(Debug)]
 pub(crate) enum Target {
-    /// A CI job. The executor names the build root, and the lane holds a slot
-    /// behind its alias. Slots sit in the root unless shared elsewhere.
+    /// CI job slot behind the executor's build alias.
     Alias {
         alias: PathBuf,
         build: Box<BuildDir>,
     },
-    /// Anywhere else: wherever Cargo was told to build, or the checkout.
     Named(Option<PathBuf>),
 }
 
 impl Target {
-    /// Enters `lane`'s build directory when `var` reads a CI job's
-    /// environment, and links the checkout's `target` to it.
-    ///
-    /// # Errors
-    ///
-    /// When the build directory cannot be entered or the checkout's `target`
-    /// cannot be linked to it.
+    /// Enters a CI build slot and links checkout `target` to it.
     pub(crate) fn enter(
         checkout: &Path,
         lane: LaneTarget<'_>,
@@ -109,7 +97,6 @@ impl Target {
         }
     }
 
-    /// The directory Cargo is told to build in, when this process names one.
     pub(crate) fn cargo_dir(&self) -> Option<&Path> {
         match self {
             Self::Alias { alias, .. } => Some(alias),
@@ -117,13 +104,7 @@ impl Target {
         }
     }
 
-    /// Where a run writes reports: a held target's build, else the checkout's
-    /// `target`. Nextest, Android, and xcresult reports live there even if
-    /// `CARGO_TARGET_DIR` differs.
-    ///
-    /// # Errors
-    ///
-    /// When a CI job names its target instead of getting one.
+    /// Held slot dir, or checkout `target`; reports live there regardless of `CARGO_TARGET_DIR`.
     pub(crate) fn report_root(&self, checkout: &Path, ci: bool) -> Result<PathBuf> {
         match self {
             Self::Alias { build, .. } => {
@@ -139,10 +120,7 @@ fn exposed_slot(build: &BuildDir) -> Option<&Path> {
     (!cfg!(windows)).then(|| build.path().as_path())
 }
 
-/// Links the checkout's `target` to the build directory, so reports and
-/// artifacts collected from the checkout find what Cargo built there. The
-/// checkout is the job's own, so whatever stands at `target` is replaced.
-/// Windows keeps its build target in the checkout.
+/// Links checkout `target` to `build` (Windows keeps `target` in the checkout).
 fn expose_build_target(checkout: &Path, build: &Path) -> Result<()> {
     let target = checkout.join("target");
     match fs::symlink_metadata(&target) {
@@ -343,7 +321,6 @@ mod tests {
 
     /// A CI job is told its build root, the path both layouts a host serves
     /// are told, and builds behind the alias inside it. Anywhere else the
-    /// directory Cargo was told is where it builds.
     #[cfg(unix)]
     #[test]
     fn only_a_ci_job_builds_behind_the_alias_in_the_root_cargo_was_told() {
@@ -387,8 +364,6 @@ mod tests {
         ));
     }
 
-    /// Runners that share their lanes' builds are told where those are; the
-    /// alias Cargo is told stays in the job's own root.
     #[cfg(unix)]
     #[test]
     fn a_job_told_where_lanes_build_takes_a_slot_there_behind_its_own_alias() {

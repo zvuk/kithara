@@ -14,7 +14,6 @@ use crate::{
     config::{CiLaneArtifact, CiLaneConfig, LaneReport},
 };
 
-/// Where a captured lane report is staged once the lane ends.
 #[derive(Clone, Copy)]
 pub(in crate::ci::lane) enum ReportTarget {
     Github,
@@ -22,28 +21,12 @@ pub(in crate::ci::lane) enum ReportTarget {
     Local,
 }
 
-/// A declared lane's report, captured for the run that writes it.
-///
-/// `ci lane` and `ci run` both route declared lanes here. Steps learn where to
-/// write, and wanted reports are handed over while the lane's build is still
-/// held.
 pub(crate) struct Capture {
     report: ChromiumReport,
     artifact: CiLaneArtifact,
 }
 
 impl Capture {
-    /// Prepares the report `lane` declares for a run in the build `target`
-    /// holds.
-    ///
-    /// Reports go under `Target::report_root`, so a CI job runs the lane only
-    /// in a build it got. A GitHub job captures the report in `RUNNER_TEMP`
-    /// and hands it over while holding that build. Anywhere else, the report
-    /// stays in the build where it was written.
-    ///
-    /// # Errors
-    ///
-    /// When the lane declares a report this run cannot capture.
     pub(crate) fn for_lane(
         lane: &CiLaneConfig,
         target: &Target,
@@ -78,14 +61,10 @@ impl Capture {
         }))
     }
 
-    /// What the lane's steps are told about where to write the report.
     pub(crate) fn env(&self) -> [(OsString, OsString); 2] {
         self.report.env()
     }
 
-    /// Hands the report over when a lane that ended this way wants it, and
-    /// leaves it where it was captured otherwise. Failing to hand it over
-    /// never fails the lane: the job's own check reports a missing copy.
     pub(crate) fn finish(self, failed: bool) {
         if self.artifact.wanted(failed) {
             self.report.hand_over();
@@ -95,11 +74,7 @@ impl Capture {
     }
 }
 
-/// Tells later steps, through `GITHUB_ENV`, that `name` is this job's copy in
-/// `dir`. A job cancelled before telling tells nothing.
-///
-/// The line goes out in one call, yet a short write can leave a partial path.
-/// A reader that needs the whole path checks how it ends.
+/// Appends `name=dir` to `GITHUB_ENV`; readers check suffix against short writes.
 pub(in crate::ci::lane) fn announce(env_file: &Path, name: &str, dir: &Path) -> io::Result<()> {
     let dir = dir
         .to_str()
@@ -114,8 +89,6 @@ pub(in crate::ci::lane) fn announce(env_file: &Path, name: &str, dir: &Path) -> 
     file.write_all(format!("{name}={dir}\n").as_bytes())
 }
 
-/// Capturing a report reads its directories through descriptors held from
-/// their creation, which this platform does not offer.
 #[cfg(not(unix))]
 enum ChromiumReport {}
 
