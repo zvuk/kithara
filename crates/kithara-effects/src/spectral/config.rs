@@ -45,7 +45,12 @@ impl SpectralDelayConfig {
     /// The longest `max_delay` whose stereo history stays within `bytes` at `max_rate`.
     ///
     /// The count uses the default analysis window. Each hop of history stores
-    /// four `f32` planes: real and imaginary values of both channels.
+    /// four `f32` planes: real and imaginary values of both channels. The
+    /// result is never below `Longest::MIN`, so a smaller budget still takes
+    /// one hop of history.
+    ///
+    /// # Panics
+    /// Panics only if an internal delay range invariant is broken.
     #[must_use]
     pub fn max_delay_fitting(bytes: usize, max_rate: NonZeroU32) -> Longest {
         let fft_len = Self::default().fft_len();
