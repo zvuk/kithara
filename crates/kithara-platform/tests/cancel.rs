@@ -79,7 +79,7 @@ async fn late_task_registration_after_fire_resolves() {
 
 #[kithara::test(tokio, timeout(Long))]
 async fn flag_visible_after_cancelled_resolves() {
-    // Release/Acquire ordering: a task that observed the cancel wake must see
+    // `Release`/`Acquire` ordering: a task that observed the cancel wake must see
     // the flag set (the Node sets the flag before firing wakers).
     let master = CancelToken::root();
     let token = master.child();

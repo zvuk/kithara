@@ -915,7 +915,7 @@ mod tests {
             .build(spec().sample_rate, "track-a".into(), 0, AnalysisDemand::ALL)
             .expect("analysis buffers fit the test region");
         // Four seconds of source, so the markers the detector states all fall
-        // inside what the pass has actually covered.
+        // inside what the pass has covered.
         let mut extent = Extent::default();
         for index in 0..COVERED_CHUNKS {
             let at = u64::from(index) * 8192;

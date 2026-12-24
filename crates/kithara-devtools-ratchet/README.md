@@ -14,11 +14,9 @@
 
 # kithara-devtools-ratchet
 
-Shared syntax parsing, workspace source walking, exclusion filters, comment-preserving autofix rewriting, verdict caching, and ratchet baseline diffing for lint crates.
+Shared syntax parsing, workspace scanning, exclusion filters, comment-preserving autofix rewriting, verdict caching, and ratchet baseline diffing for lint crates.
 
 ## Usage
-
-Consumed by lint and analysis crates (`kithara-devtools-arch`, `kithara-devtools-idioms`, `kithara-devtools-style`, `kithara-devtools-similarity`, `kithara-devtools-quality`, `kithara-devtools-viz`).
 
 ```rust
 use anyhow::Result;
@@ -45,17 +43,5 @@ fn main() -> Result<()> {
 }
 ```
 
-`Check<C>` and `CheckContext<C>` retain typed built-in configurations; plugins
-use the default `Thresholds` configuration. `SharedIndexes` lazily resolves
-owned declaration and struct facts from the same `Scan`. Struct queries include
-the scope and exemption globs, so unrelated policies cannot reuse each other's
-facts. Syntax trees remain on the asking thread. Per-file caching is opt-in for
-plugins and must not be used by checks that correlate neighbouring files.
-
-## Key Types
-
-- `baseline::Baseline` and `baseline::RatchetDiff`: Persistent violation baselines and delta evaluation.
-- `scan::Scan`: Single-walk source and digest cache shared across checks.
-- `fix::SourceRewriter`: Comment-preserving source edit engine.
-- `verdict_cache::VerdictCache`: Per-file persistent check verdict cache.
-- `violation::Violation` and `violation::Severity`: Uniform lint diagnostic model.
+`SharedIndexes` caches declaration and struct facts per scope and exemption policy.
+Per-file verdict caching is opt-in and must not be used by checks that correlate adjacent files.

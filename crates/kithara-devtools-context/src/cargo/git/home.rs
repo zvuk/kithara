@@ -19,17 +19,14 @@ pub struct GitHome {
 }
 
 impl GitHome {
-    /// Path passed to Cargo through `CARGO_HOME`.
     #[must_use]
     pub fn path(&self) -> &Path {
         self.directory.path()
     }
 
-    /// Seed a pinned source from an available checkout before starting Cargo.
-    /// The manifest URL and revision stay unchanged; an unavailable revision is a cache miss.
-    ///
+    /// Seed a pinned source checkout into this home.
     /// # Errors
-    /// Returns an error for an invalid URL, unreadable repository, or failed private clone.
+    /// Returns URL, repo read, or clone errors.
     pub fn seed_source(&self, url: &Url, revision: &str, source: &Path) -> Result<()> {
         let Some(revision) = commit(source, revision)? else {
             return Ok(());
@@ -111,13 +108,9 @@ mod share {
     }
 }
 
-/// Create a Cargo home with private Git repositories and shared registry/configuration data.
-/// Cached object files are cloned under Cargo's mutation and download locks; automatic
-/// cleaning must stay disabled because usage metadata is private. The home stays beside `shared`
-/// to preserve relative configuration anchors. `check` permits cancellable lock waits.
-///
+/// Create a Cargo home with private Git repos and shared registry data.
 /// # Errors
-/// Returns an error when the home, locks, links, or private Git source seeds cannot be created.
+/// Returns home, lock, link, or seed errors.
 pub fn isolated_git_home<F>(shared: &Path, mut check: F) -> Result<GitHome>
 where
     F: FnMut() -> io::Result<()>,
@@ -264,7 +257,6 @@ fn is_database(path: &Path) -> bool {
     path.join("HEAD").is_file() && path.join("objects").is_dir()
 }
 
-/// Cargo's stable Git cache identity uses its canonical URL and a little-endian `SipHash`.
 fn source_ident(url: &Url) -> Result<String> {
     let mut canonical = url.clone();
     ensure!(

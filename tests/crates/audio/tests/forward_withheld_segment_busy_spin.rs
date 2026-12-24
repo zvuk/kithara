@@ -224,7 +224,7 @@ fn read_at_boundary(
     // until the gate has been released. Before release, reads consume the
     // ready segments 0..GATED_SEGMENT, then block at the withheld
     // boundary. The moment a read blocks (consumes all ready data and the
-    // worker can't fill the ring), signal the boundary so the releaser
+    // worker cannot fill the ring), signal the boundary so the releaser
     // can release the real segment body.
     let deadline = WallInstant::now() + Duration::from_secs(20);
     loop {
@@ -232,7 +232,7 @@ fn read_at_boundary(
         if released.load(Ordering::Acquire) {
             break;
         }
-        // Signal "at boundary" once we've decoded a full segment's worth -
+        // Signal "at boundary" once we have decoded a full segment's worth -
         // the worker is now past the ready segments and about to (or
         // already) block on the withheld one.
         if frames_before >= (GATED_SEGMENT as u64) * (SEGMENT_SIZE as u64) / 4 {

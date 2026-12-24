@@ -19,12 +19,13 @@ use crate::{
 /// Prepared stereo graphic EQ.
 ///
 /// The preamp scales the input once. Ten biquad sections in series then
-/// apply a low shelf, eight peaks and a high shelf. A change glides: the
-/// preamp moves each frame, and the gliding bands retune their sections on
-/// a fixed grid of frames that continues across process calls. Thus the
-/// block size does not change the output, and silence does not end a glide.
-/// The tail ends when the sections retire their history on silence. Then
-/// the EQ rests and takes changes at once.
+/// apply a low shelf, eight peaks and a high shelf. A change glides. The
+/// preamp moves each frame. The gliding bands retune their sections on a
+/// fixed grid of frames that continues across process calls.
+///
+/// So the block size does not change the output, and silence does not end
+/// a glide. The tail ends when the sections retire their history on
+/// silence. Then the EQ rests and takes changes at once.
 pub(super) struct GraphicEq {
     sections: Biquad,
     rate: NonZeroU32,
@@ -297,7 +298,8 @@ fn representable(band: &EqBandConfig, rate: NonZeroU32) -> bool {
 
 /// Bounds rounding error for the continuous gain range from its two ends.
 /// The DC and Nyquist numerator and denominator sums of the cookbook shelves
-/// and peaks are monotone in gain, as is half the difference of `b0` and `b2`.
+/// and peaks are monotone in gain. Half the difference of `b0` and `b2` is
+/// monotone too.
 /// These five ranges bound each coefficient, even when that coefficient has
 /// an interior extreme. Their largest half-ULPs bound the sum errors.
 /// Peaks have equal `a1` and `b1`, so those rounding errors cancel.

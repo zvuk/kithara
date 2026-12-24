@@ -35,9 +35,9 @@ impl From<String> for AnalysisToken {
     }
 }
 
-/// One publication of an analysis pass: self-contained, so a consumer holding
-/// only this can render the waveform, place markers on the source timeline, and
-/// tell how much of the track it is based on.
+/// One publication of an analysis pass is self-contained. A consumer holding
+/// only this can render the waveform and place source-timeline markers. It
+/// can also tell how much of the track the publication covers.
 #[derive(Builder, Clone, Debug)]
 #[builder(state_mod(vis = "pub"), finish_fn(name = build_snapshot, vis = "pub(crate)"))]
 #[non_exhaustive]
@@ -161,11 +161,11 @@ impl TrackAnalysis {
         self.revision
     }
 
-    /// The denominator that turns an artifact frame into a fraction: the extent
-    /// when known, and the covered frontier otherwise - the same "what is
-    /// known to exist" rule [`missing`](Self::missing) uses. Counting covered
-    /// frames instead would put a marker past the end of a coverage set that
-    /// is spread over the source rather than grown from its start.
+    /// The denominator that turns an artifact frame into a fraction is the
+    /// extent when known, else the covered frontier. That is the same "what
+    /// is known to exist" rule [`missing`](Self::missing) uses. Counting
+    /// covered frames would put a marker past the end of a coverage set
+    /// spread over the source rather than grown from its start.
     #[must_use]
     pub fn source_frames(&self) -> u64 {
         self.extent.unwrap_or_else(|| self.coverage.frontier())

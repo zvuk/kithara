@@ -79,7 +79,7 @@ pub(crate) mod consts {
             fenced: false,
         },
         Page {
-            // The file table, reported to cost frames while it merely stands there
+            // The file table, reported to cost frames while it only stands there
             // and to starve the visualiser beside it. Nothing on the page moves, so
             // what this measures is the price of a still table: its canvas keeps no
             // list and no tessellated geometry, and rebuilds both on every draw.

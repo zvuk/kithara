@@ -344,8 +344,8 @@ fn a_resize_and_a_skin_change_keep_a_valid_position() {
     assert_both_from(dressed, &resolver, &steps, &expected, what);
 }
 
-/// A Search at the root of a module that is a rack keeps its own keys, and
-/// the rack takes the keys that the Search leaves.
+/// A Search at the root of a module that is a rack keeps its own keys.
+/// The rack takes the keys that the Search leaves.
 #[kithara::test]
 fn a_rack_takes_only_the_keys_its_controls_leave() {
     let rooted = r#"Scroll(id: "list", size: (w: Fill, h: Fill),
@@ -583,7 +583,8 @@ fn a_press_outside_a_window_blurs_the_field_inside_it() {
 }
 
 /// A rack takes no keys after a press on a control that stands over its
-/// hidden part, nor while the window around it hides all of it.
+/// hidden part. It also takes no keys while the window around it hides all
+/// of it.
 #[kithara::test]
 fn a_hidden_rack_takes_no_keys() {
     let nested = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [

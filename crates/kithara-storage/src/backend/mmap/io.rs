@@ -20,9 +20,10 @@ use crate::{
 };
 
 impl DriverIo for MmapDriver {
-    /// A re-download writes the new generation to a temp file so it never aliases the
-    /// still-published committed snapshot; commit drops that map and renames the temp file over the
-    /// canonical path. Snapshot preparation finishes before the rename. Unix keeps the page cache;
+    /// A re-download writes the new generation to a temp file so it never
+    /// aliases the still-published committed snapshot.
+    /// Commit drops that map and renames the temp file over the canonical path.
+    /// Snapshot preparation finishes before the rename. Unix keeps the page cache;
     /// Windows flushes the view and maps a private copy. Durability belongs to the caller's barrier.
     fn commit(&self, final_len: Option<u64>) -> StorageResult<()> {
         self.retired.lock().collect();
@@ -71,7 +72,7 @@ impl DriverIo for MmapDriver {
     }
 
     /// Keeps an active mapping, or a leased pending mapping, while the backing
-    /// path exists; otherwise writes a new temp file and keeps the prior
+    /// path exists. Otherwise writes a new temp file and keeps the prior
     /// committed snapshot published for readers.
     fn reactivate(&self) -> StorageResult<()> {
         let mut mmap_guard = self.mmap.lock();

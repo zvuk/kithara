@@ -1327,7 +1327,7 @@ mod artifacts {
             "the same artifacts must not cost a halving sequence to reach: {} runs",
             scheduled.seeks
         );
-        // The track is longer than the audio the beat pass may hold, and either
+        // The track is longer than the audio the beat pass can hold, and either
         // route waits for room rather than giving audio up.
         assert_eq!(
             linear.lost, 0,

@@ -410,7 +410,7 @@ impl FlashInner {
     /// unlike [`FlashInner::park_timed_unparkable`]). Computes the deadline and
     /// registers the entry + accounts the wait in ONE `core` hold, so no advance
     /// can slip between reading the clock and inserting. Same accounting as
-    /// `park_for` - the firer`active += 1`'s the woken entry,
+    /// `park_for` - the firer does `active += 1` on the woken entry,
     /// [`FlashInner::resume_after_wait`] settles it.
     pub(in crate::flash) fn sleep_timed(&self, d: crate::flash::Duration) {
         let delta = crate::flash::duration_to_nanos(d);
@@ -767,7 +767,7 @@ impl FlashInner {
         }
     }
 
-    /// Gate park under the `core` lock. Atomically CAS `Running`->`Parked` and
+    /// Gate park under the `core` lock. Atomically CAS `Running` -> `Parked` and
     /// release the slot. If a wake landed mid-poll (`RunningNotified`,
     /// [`ParkOutcome::WokenMidPoll`]), store `Runnable` and keep the slot.
     /// Holding the lock across CAS and counter update closes the wake->poll
@@ -788,7 +788,7 @@ impl FlashInner {
         }
     }
 
-    /// Wake a PARKED gate under the `core` lock: CAS `Parked`->`Runnable` and
+    /// Wake a PARKED gate under the `core` lock: CAS `Parked` -> `Runnable` and
     /// take the slot atomically. Returns [`WakeOutcome::Resumed`] on transition
     /// (caller forwards the runtime waker). Returns [`WakeOutcome::NotParked`]
     /// otherwise so the caller's wake loop handles the state lock-free.

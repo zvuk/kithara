@@ -16,7 +16,6 @@ use url::Url;
 
 use crate::bufpool_ext::{Pools, TestPools, pools};
 
-/// Wrapper for test assets with temp directory lifetime management
 pub struct TestAssets {
     assets: AssetStore<TestPools>,
     pools: Pools,
@@ -57,8 +56,6 @@ fn test_layouts() -> AssetLayoutRegistry {
 }
 
 impl TestAssets {
-    /// Scope bound to this fixture's `asset_root`, mirroring how
-    /// `Hls::create` scopes its per-stream store.
     pub fn scope(&self) -> AssetScope<TestPools> {
         self.assets
             .scope::<Hls<TestPools>>(&self.source)
@@ -75,12 +72,10 @@ impl TestAssets {
     }
 }
 
-/// Create test assets with default "test-hls" root
 pub fn create_test_assets() -> TestAssets {
     create_test_assets_with_root("test-hls")
 }
 
-/// Create test assets with custom asset root.
 pub fn create_test_assets_with_root(asset_root: &str) -> TestAssets {
     let pools = pools();
     let builder = AssetStore::builder(pools.clone());
@@ -108,20 +103,17 @@ pub fn create_test_assets_with_root(asset_root: &str) -> TestAssets {
     }
 }
 
-/// Create a test HTTP client with default options that serves the shared
-/// fixture server in memory, so its requests stay on the test clock.
+/// Serves the shared fixture server in memory on the test clock.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn create_test_net() -> HttpClient {
     crate::test_server::TestServerHelper::shared_client(NetOptions::default(), CancelToken::never())
 }
 
-/// Create test HTTP client with default options
 #[cfg(target_arch = "wasm32")]
 pub fn create_test_net() -> HttpClient {
     HttpClient::new(NetOptions::default(), pools(), CancelToken::never())
 }
 
-/// Create a private test [`Downloader`] with a fresh cancel token.
 pub fn create_test_downloader() -> Downloader {
     Downloader::new({
         let config = DownloaderConfig::for_client(create_test_net());
@@ -131,7 +123,6 @@ pub fn create_test_downloader() -> Downloader {
     })
 }
 
-/// Create a private test [`PeerHandle`] through `Downloader::register`.
 fn create_test_peer_handle() -> PeerHandle {
     struct TestPeer {
         cancel: CancelToken,
@@ -160,8 +151,6 @@ fn create_test_peer_handle() -> PeerHandle {
     )
 }
 
-/// Build a test [`PlaylistCache`] backed by the supplied
-/// [`TestAssets`] + a fresh private [`PeerHandle`].
 pub fn test_playlist_cache(assets: &TestAssets, _net: HttpClient) -> PlaylistCache<TestPools> {
     PlaylistCache::new(
         assets.scope(),
@@ -170,9 +159,6 @@ pub fn test_playlist_cache(assets: &TestAssets, _net: HttpClient) -> PlaylistCac
     )
 }
 
-/// Build a test [`KeyStore`] backed by a fresh [`PeerHandle`] and
-/// the supplied [`TestAssets`]. Mirrors the production constructor in
-/// `Hls::create` so integration tests exercise the same wiring.
 pub fn test_key_store(
     assets: &TestAssets,
     key_registry: Option<kithara::drm::KeyProcessorRegistry>,
@@ -187,19 +173,16 @@ pub fn test_key_store(
     )
 }
 
-/// Fixture: test assets
 #[kithara::fixture]
 pub fn assets_fixture() -> TestAssets {
     create_test_assets()
 }
 
-/// Fixture: test HTTP client
 #[kithara::fixture]
 pub fn net_fixture() -> HttpClient {
     create_test_net()
 }
 
-/// Native-only cache inspection: the on-disk inventory of one HLS asset root.
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::{
@@ -211,10 +194,8 @@ mod native {
 
     use crate::bufpool_ext::TestPools;
 
-    /// Files persisted below one HLS asset root.
-    ///
     /// # Errors
-    /// Returns an error when the cache directory cannot be inspected.
+    /// Returns an error if the cache directory cannot be read.
     pub fn cached_files(scope: &AssetScope<TestPools>, root: &Path) -> io::Result<Vec<PathBuf>> {
         let root = root.join(scope.asset_root());
         let mut files = Vec::new();

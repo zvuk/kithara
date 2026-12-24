@@ -33,15 +33,15 @@ pub struct MmapOptions {
     pub mode: OpenMode,
     /// Multiplier applied to the current mapping length when a write runs
     /// past its end. The mapping grows to the larger of the write's end and
-    /// `len * growth_factor`, so a factor of 1 grows to exactly what each
+    /// `len * growth_factor`. A factor of 1 grows to exactly what each
     /// write needs and re-maps on every one. The default doubles, which keeps
     /// the number of re-maps logarithmic in the final size.
     #[config(builder(default = 2))]
     pub growth_factor: u64,
     /// Size a new file is created at. Ignored for existing files. The default
-    /// is one page-aligned block: enough that a small resource is written
-    /// without a single re-map, small enough that a resource that turns out to
-    /// be empty costs one sparse block.
+    /// is one page-aligned block. That size is enough that a small resource is
+    /// written without a single re-map. It is small enough that a resource
+    /// that turns out to be empty costs one sparse block.
     #[config(builder(default = 64 * 1024))]
     pub initial_len: u64,
 }
@@ -876,7 +876,7 @@ mod tests {
 
     /// A re-download starts a fresh generation in a rewrite temp file. It
     /// carries the same payload as the first one, so it must start from the
-    /// same reservation — otherwise the rewrite re-maps its way back up from
+    /// same reservation. Otherwise the rewrite re-maps its way back up from
     /// the default while the original never had to.
     #[kithara::test(timeout(Quick))]
     fn rewrite_generation_reuses_the_original_reservation() {

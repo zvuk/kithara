@@ -69,8 +69,8 @@ pub(crate) trait MasonryControl {
     /// Whether the pointer resting on this control changes what it draws.
     ///
     /// A control whose gesture belongs to the engine still answers the hand
-    /// with its picture, and the host has to ask Masonry for the hover edge on
-    /// its behalf: nothing else in the tree would.
+    /// with its picture. The host has to ask Masonry for the hover edge on its
+    /// behalf. Nothing else in the tree would ask.
     fn reads_pointer(&self) -> bool {
         false
     }
@@ -397,12 +397,13 @@ mod dragged {
         );
     }
 
-    /// And the same the second time a hand touches it: the knob draws what its
-    /// own gesture authored, so that is where the next one starts — the
-    /// application's answer is a frame behind and may never come at all.
+    /// And the same the second time a hand touches it. The knob draws what its
+    /// own gesture authored, so that is where the next one starts. The
+    /// application's answer is a frame behind and can remain absent forever.
     ///
-    /// The second press lands away from the first so the two are not read as a
-    /// double click, which would reset the knob instead of dragging it.
+    /// The second press lands away from the first. The two presses are then not
+    /// read as a double click, which would reset the knob instead of dragging
+    /// it.
     #[kithara::test]
     fn a_knob_drags_on_from_the_value_its_own_last_gesture_set() {
         let mut knob = mounted(0.5);
@@ -465,11 +466,11 @@ mod dragged {
 
 /// The half of the painter contract only a host that keeps its widgets needs.
 ///
-/// A host that rebuilds its tree on every message learns a new value by being
-/// rebuilt. A retained host cannot: rebuilding would throw away the gesture the
-/// hand is in the middle of, the pointer capture feeding it, and the run of
-/// clicks a double click is made of. So it tells the mounted control instead,
-/// through here.
+/// A host that rebuilds its tree on every message learns a new value by
+/// being rebuilt. A retained host cannot rebuild for that. Rebuilding would
+/// throw away the gesture the hand is in the middle of. It would also throw
+/// away the pointer capture feeding it, and the run of clicks a double click
+/// is made of. So it tells the mounted control instead, through here.
 pub(crate) trait Retained: ControlPainter {
     /// Puts what the endpoint now ctx into the data this painter draws, and
     /// says whether that changed the picture.

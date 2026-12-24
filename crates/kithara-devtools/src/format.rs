@@ -19,16 +19,12 @@ use crate::{
 
 #[derive(Debug, Args)]
 pub struct FormatArgs {
-    /// Restrict the formatter to one or more targets.
     #[arg(long = "only", value_enum)]
     only: Vec<FormatTarget>,
-    /// Skip the dirty-tree gate when formatting in place.
     #[arg(long = "allow-dirty")]
     allow_dirty: bool,
-    /// Check formatting without modifying files.
     #[arg(long)]
     check: bool,
-    /// Format these paths instead of the whole tree.
     #[arg(value_name = "PATH")]
     paths: Vec<PathBuf>,
 }
@@ -80,9 +76,7 @@ pub(crate) fn run(args: &FormatArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Formats `path` when it is a file, or the Rust, TOML, and JSON files under
-/// it when it is a directory. Cargo manifests and Markdown stay with the
-/// whole-tree formatter. `check` reports drift and does not write.
+/// Formats Rust, TOML, and JSON (manifests and Markdown stay whole-tree).
 fn format_scope(root: &Path, path: &Path, tools: &ToolsConfig, check: bool) -> Result<()> {
     let candidate = if path.is_absolute() {
         path.to_path_buf()
@@ -113,10 +107,8 @@ fn format_dir(root: &Path, dir: &Path, tools: &ToolsConfig, check: bool) -> Resu
     Ok(())
 }
 
-/// Formats one edited Rust, TOML, or JSON path below `root`.
-///
 /// # Errors
-/// Returns an error if path resolution or formatting fails.
+/// Fails on path resolution or formatting error.
 pub fn format_path(root: &Path, path: &Path, tools: &ToolsConfig) -> Result<()> {
     format_one(root, path, tools, false)
 }
@@ -252,8 +244,6 @@ fn write_json_format(
     fs::write(path, formatted).with_context(|| format!("write {}", path.display()))
 }
 
-/// The tidy-json rendering of `path`, or `None` when the file already carries
-/// it byte for byte.
 fn json_reformatted(command: &PathFormatCommand<'_>, path: &Path) -> Result<Option<Vec<u8>>> {
     let current = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let input = File::open(path).with_context(|| format!("open {} for stdin", path.display()))?;
@@ -506,8 +496,6 @@ fn collect_files(root: &Path, kind: FileKind) -> Result<Vec<PathBuf>> {
     Ok(select_files(&git_listing(root)?, kind))
 }
 
-/// Every path git accounts for below `root`: tracked files, plus new ones that
-/// `.gitignore` does not cover.
 fn git_listing(root: &Path) -> Result<Vec<PathBuf>> {
     let output = Command::new("git")
         .current_dir(root)
@@ -563,7 +551,7 @@ fn matches_file_kind(path: &Path, kind: FileKind) -> bool {
     }
 }
 
-/// tidy-json prints plain JSON; these three carry comments.
+/// These three JSON files contain comments.
 fn is_commented_json(path: &Path) -> bool {
     const COMMENTED: [&str; 3] = [".zed/debug.json", ".zed/settings.json", ".zed/tasks.json"];
 

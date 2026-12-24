@@ -12,24 +12,17 @@ use sha2::{Digest as _, Sha256};
 use super::{scan::Scan, violation::Violation, walker::relative_to};
 
 mod consts {
-    /// The directory under Cargo's build directory that holds every
-    /// namespace's stores.
     pub(super) const DIR: &str = "kithara-verdict-cache";
 }
 
-/// One check's verdicts, as one store.
 #[derive(Deserialize, Serialize)]
 struct Store {
-    /// What the verdicts were reached by and under; see `VerdictCache::open`.
     salt: String,
-    /// Each judged file by its workspace-relative path.
     files: BTreeMap<String, Verdict>,
 }
 
-/// What a check found in one file.
 #[derive(Deserialize, Serialize)]
 struct Verdict {
-    /// The digest of the bytes the check judged.
     digest: String,
     violations: Vec<Violation>,
 }
@@ -43,17 +36,9 @@ pub struct VerdictCache {
 }
 
 impl VerdictCache {
-    /// Opens `namespace`'s stores under Cargo's build directory `target_dir`.
-    ///
-    /// `program` is the executable reaching the verdicts, and `config` the
-    /// configuration its checks were loaded with, as they see it. With
-    /// `workspace_root` they make the salt every store is read against.
-    /// The program is keyed by size and mtime, so rebuilds invalidate cached
-    /// verdicts.
-    ///
+    /// Open `namespace` stores under `target_dir`, salted by binary metadata, config, and root.
     /// # Errors
-    ///
-    /// When the program's metadata cannot be read.
+    /// Returns an error if `program` metadata cannot be read.
     pub fn open(
         target_dir: &Path,
         namespace: &str,
@@ -86,18 +71,9 @@ impl VerdictCache {
         })
     }
 
-    /// The violations `check` finds in `files`.
-    ///
-    /// A file whose kept verdict names the bytes `scan` read is not judged
-    /// again. Any other file is handed to `judge` as a view of the workspace
-    /// holding that file alone, and its verdict is kept. Unreadable files go
-    /// to `judge` without caching, letting the check handle them like a full
-    /// scope. Verdicts for files outside `files` stay, so a partial run leaves
-    /// the rest.
-    ///
+    /// Return cached verdicts for unchanged files; re-judge others (unreadable files bypass cache).
     /// # Errors
-    ///
-    /// When `judge` fails, or the store cannot be replaced.
+    /// Returns `judge` or store-write errors.
     pub fn verdicts<F>(
         &self,
         check: &'static str,
@@ -150,14 +126,11 @@ impl VerdictCache {
     }
 }
 
-/// A store that is missing or cannot be read holds no verdicts: the run
-/// judges every file and writes a current store in its place.
 fn read_store(path: &Path) -> Option<Store> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-/// Writes through a temporary name in the same directory, so a concurrent
-/// reader sees either the previous store or the whole new one.
+/// Atomic write with a temp file in the same directory.
 fn write_store(path: &Path, store: &Store) -> Result<()> {
     let parent = path.parent().context("a verdict store has no directory")?;
     fs::create_dir_all(parent)
@@ -179,8 +152,6 @@ mod tests {
 
     use super::*;
 
-    /// A workspace of `files`, a linter binary standing in for the program,
-    /// and the build directory the stores live in.
     struct Fixture {
         dir: tempfile::TempDir,
     }
@@ -210,8 +181,6 @@ mod tests {
             self.dir.path().join(name)
         }
 
-        /// The keys a fresh run of a check that reports each file it judges
-        /// finds in `names`, and how many files it judged.
         fn run(&self, cache: &VerdictCache, names: &[&str]) -> (Vec<String>, usize) {
             let scan = Scan::new(self.dir.path());
             let judged = AtomicUsize::new(0);

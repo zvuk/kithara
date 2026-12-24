@@ -70,7 +70,7 @@ where
     /// One authoritative active session and at most one exact incoming session.
     pub(super) sessions: SessionSlots<S>,
     pub(super) inactive: super::inactive::InactiveSlot<S>,
-    /// Backing playhead state - the coord owns the`Arc` directly and
+    /// Backing playhead state - the coord owns the `Arc` directly and
     /// vends narrow trait-object handles from it.
     playhead: Arc<PlayheadState>,
     activity: Activity,
@@ -466,7 +466,7 @@ where
 
 /// `VariantControl` exposes the cross-variant fence/format-change surface
 /// to the stream layer. The bodies are the coord's existing inherent
-/// methods - non-adaptive sources vend`None` instead of implementing
+/// methods - non-adaptive sources vend `None` instead of implementing
 /// these.
 impl<S> VariantControl for HlsCoord<S>
 where

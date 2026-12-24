@@ -64,7 +64,7 @@ impl TaskGate {
         }
     }
 
-    /// Poll returned `Pending`: `RUNNING`->`PARKED` releases the slot (a
+    /// Poll returned `Pending`: `RUNNING` -> `PARKED` releases the slot (a
     /// quiescent edge). A mid-poll wake leaves `RUNNING_NOTIFIED`, so CAS fails
     /// and keeps `RUNNABLE` with the slot. The transition and counter move
     /// atomically under the engine lock; see [`super::FlashInner::gate_park`].

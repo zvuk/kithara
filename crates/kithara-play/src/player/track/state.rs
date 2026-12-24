@@ -375,9 +375,9 @@ pub(super) enum Configuring {
     Send(When<LaneFrame>, TrackSettingsChange),
 }
 
-/// Every input of an end projection except the observation point: within one
-/// plan the exact source law reaches its endpoint at the same lane frame
-/// wherever the track last observed its source.
+/// Every end-projection input except the observation point.
+/// Within one plan the exact source law reaches its endpoint at the same
+/// lane frame from any last source observation.
 #[derive(Clone, PartialEq)]
 pub(super) struct EndPlan {
     pub(super) source: (Option<u64>, u64, Option<NonZeroU64>),
@@ -456,11 +456,12 @@ impl LaneCommands {
 
     /// Folds applied speed history that an applied constant speed of
     /// `segment` at or before the consumed lane frame `through` supersedes.
-    /// Every projection reads from a consumed mark onwards, and a constant
-    /// law does not depend on the law it replaces, so the earlier speed
-    /// operations no longer change any answer. The newest applied speed
-    /// operation by sequence stays, because the prepared start law reads it
-    /// by sequence rather than by frame, even after a pending speed is refused.
+    /// Every projection reads from a consumed mark onwards.
+    /// A constant law does not depend on the replaced law, so earlier
+    /// speed operations no longer change any answer.
+    /// The newest applied speed operation by sequence stays.
+    /// The prepared start law reads it by sequence, not by frame, even after
+    /// a pending speed is refused.
     pub(super) fn fold_superseded_speeds(&mut self, segment: SegmentId, through: u64) {
         let key = |operation: &LaneOperation| {
             let speed = operation.applied

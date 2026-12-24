@@ -4,20 +4,14 @@ use kithara::{
 };
 use kithara_test_utils::kithara as watchdog;
 
-/// Default audio read buffer; large enough to keep syscall overhead low but
-/// small enough to exercise the pipeline in short bursts.
 const READ_BUF_SAMPLES: usize = 4096;
 
-/// Reads whose shape depends on the target. The blocking-pool pump exists
-/// only with a blocking pool. The concurrency check guards wasm starvation.
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use kithara::{audio::AudioRead, platform::tokio::task::spawn_blocking};
 
     use super::{ReadLimit, read_to_eof};
 
-    /// Run one synchronous audio phase on the blocking pool, returning both the
-    /// audio owner and the operation result to the async caller.
     pub async fn blocking_audio<A, R>(
         mut audio: A,
         operation: impl FnOnce(&mut A) -> R + Send + 'static,
@@ -34,8 +28,7 @@ mod platform {
         .expect("blocking audio operation must join")
     }
 
-    /// Native variant: drain to natural EOF (the limit is a wasm-only
-    /// starvation guard).
+    /// Native drains to EOF; `limit` guards wasm starvation only.
     pub fn read_for_concurrency_check<R: AudioRead + ?Sized>(
         audio: &mut R,
         _limit: ReadLimit,
@@ -54,7 +47,6 @@ mod platform {
 
     use super::{READ_BUF_SAMPLES, ReadLimit};
 
-    /// Read until `limit.min_samples` is reached or we stall.
     #[watchdog::hang_watchdog]
     pub fn read_for_concurrency_check<R: AudioRead + ?Sized>(
         audio: &mut R,
@@ -99,22 +91,13 @@ mod platform {
 pub use platform::blocking_audio;
 pub use platform::read_for_concurrency_check;
 
-/// Read `audio` to natural EOF, asserting every sample is finite; returns total
-/// samples read.
-///
-/// `ReadOutcome::Pending` means no PCM is ready yet. The pump calls
-/// [`thread::yield_now`] so flash advances the virtual clock for producer
-/// timers. A bare `continue` keeps credit and freezes that clock. The pump
-/// stops on `ReadOutcome::Eof` rather than guessing from time. A watchdog
-/// catches a wedged pipeline.
+/// Yields on `Pending` so flash advances the clock; stops on `Eof`.
 pub fn read_to_eof<R: AudioRead + ?Sized>(audio: &mut R) -> u64 {
     let mut buf = vec![0.0f32; READ_BUF_SAMPLES];
     read_samples::<R, true>(audio, &mut buf, None)
 }
 
-/// Read `audio` to natural EOF into the caller's buffer; returns total samples
-/// read. Uses [`read_to_eof`]'s pending, watchdog, and EOF policy without
-/// per-sample checks. Benchmarks measure this loop with their own buffer.
+/// Buffer-reusing [`read_to_eof`] without per-sample checks.
 pub fn read_to_eof_into<R: AudioRead + ?Sized>(audio: &mut R, buf: &mut [f32]) -> u64 {
     read_samples::<R, false>(audio, buf, None)
 }
@@ -149,30 +132,19 @@ fn read_samples<R: AudioRead + ?Sized, const CHECK_SAMPLES: bool>(
     }
 }
 
-/// Read until at least `target` samples have been produced, or natural EOF,
-/// whichever comes first; returns total samples read.
-///
-/// State-driven warmup: gates on decoded-sample COUNT (real produced state),
-/// never on elapsed (virtual-under-flash) time. Same `Pending => yield` model
-/// as [`read_to_eof`].
+/// Reads until `target` samples or `Eof`, yielding on `Pending`.
 pub fn read_until_samples<R: AudioRead + ?Sized>(audio: &mut R, target: u64) -> u64 {
     let mut buf = vec![0.0f32; READ_BUF_SAMPLES];
     read_samples::<R, true>(audio, &mut buf, Some(target))
 }
 
-/// Bounds for cooperative wasm reads: cap the zero-read retries and require a
-/// minimum sample count to have flowed through the pipeline.
 #[derive(Debug, Clone, Copy)]
 pub struct ReadLimit {
-    /// Number of consecutive zero-byte reads to tolerate before giving up.
     pub max_zero_reads: usize,
-    /// Minimum samples we require before declaring the reader healthy.
     pub min_samples: u64,
 }
 
 impl ReadLimit {
-    /// Default wasm concurrency-check limits - conservative enough to survive
-    /// cooperative scheduler starvation in the browser runner.
     #[must_use]
     pub const fn wasm_default() -> Self {
         Self {
@@ -201,11 +173,8 @@ mod tests {
 
     use super::read_to_eof_into;
 
-    /// Finite PCM a framed step writes. The value only has to be a real sample.
     const SAMPLE: f32 = 0.25;
 
-    /// One scripted `read`: `n` pending holds, one batch of up to `n` samples,
-    /// natural EOF, or a terminal decode error.
     #[derive(Clone, Copy, Debug)]
     enum Step {
         Pending(usize),
@@ -214,9 +183,6 @@ mod tests {
         Error,
     }
 
-    /// `AudioRead` whose calls walk a [`Step`] script. Pending counts are
-    /// consecutive holds; a frames step yields `min(remaining, capacity)`
-    /// samples per call until the scripted count is delivered.
     struct ScriptedReader {
         steps: VecDeque<Step>,
         spec: AudioSpec,
@@ -327,9 +293,6 @@ mod tests {
         panic!("panic payload is a string");
     }
 
-    /// Captures the retired bounded spin failure. The old benchmark counted
-    /// each read try against `16_384` reads and failed while input still
-    /// arrived. The policy yields to the producer instead.
     #[kithara::test]
     fn held_pending_producer_outlives_the_finite_spin_budget() {
         const SCRIPTED: usize = 8;
@@ -345,9 +308,6 @@ mod tests {
         );
     }
 
-    /// Pending holds between framed batches are waits, not an end of stream.
-    /// The consumed total is the sum of framed samples, and only the source
-    /// EOF stops the read.
     #[kithara::test]
     fn delayed_input_completes_at_real_eof() {
         const FIRST: usize = 20;
@@ -370,16 +330,9 @@ mod tests {
         );
     }
 
-    /// A producer that never leaves pending fails inside the watchdog budget
-    /// and does not report a successful sample total.
-    ///
-    /// Real-clock scope: under `flash`, the watchdog deadline is virtual.
-    /// A producer with no timers freezes that clock, so this deadline could
-    /// never fire. The stall bound is the watchdog's real-time budget.
+    /// Uses real clock because virtual deadlines freeze when a producer has no timers.
     #[kithara::test(flash(false))]
     fn permanently_stalled_producer_fails_within_the_watchdog_bound() {
-        // `usize::MAX` pending holds cannot run out before the shortened
-        // watchdog fires, so the script never reaches EOF.
         let _budget = kithara_test_utils::hang::override_timeout(Duration::from_millis(50));
         let started = Instant::now();
         let panicked =
@@ -404,7 +357,6 @@ mod tests {
         );
     }
 
-    /// A terminal decode error fails the workload at the offset already read.
     #[kithara::test]
     fn read_error_fails_the_workload() {
         let panicked = kithara_test_utils::hang::with_expected_panic_dump_suppressed(

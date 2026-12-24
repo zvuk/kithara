@@ -168,14 +168,14 @@ pub enum ControlNode {
     },
     /// Shows its child while the container measures a number in `[from,
     /// until)` on the axis it declares; `until: None` names no ceiling. Only a
-    /// container declaring `measure` may hold one.
+    /// container declaring `measure` can hold one.
     Reveal {
         from: f32,
         #[serde(default)]
         until: Option<f32>,
         child: Box<Self>,
     },
-    /// Marks its child as a block the host may hide. While `hidden` reads
+    /// Marks its child as a block the host can hide. While `hidden` reads
     /// true the child is not laid out.
     Optional {
         id: NodeId,
@@ -221,10 +221,10 @@ pub enum ControlNode {
     /// Offsets its child from wherever its container placed it.
     ///
     /// The base object: any node becomes one by being wrapped, a widget as
-    /// readily as a picture, and an object may hold another. The offset moves
-    /// what is drawn and nothing else — the container's layout is already
-    /// decided by the time this applies, and the region that answers the
-    /// pointer stays where that layout put it.
+    /// readily as a picture, and an object can hold another. The offset moves
+    /// what is drawn and nothing else. The container's layout is already
+    /// decided by the time this applies. The region that answers the pointer
+    /// stays where that layout put it.
     Object {
         id: NodeId,
         #[serde(default)]
@@ -238,8 +238,8 @@ pub enum ControlNode {
         /// Lottie reads its progress from.
         #[serde(default)]
         phase: Option<BindingRef>,
-        /// A duration, a curve and a repeat, run off a clock endpoint, for an
-        /// object whose document knows how it moves rather than being told
+        /// A duration, a curve, and a repeat, run off a clock endpoint. Use this
+        /// for an object whose document knows how it moves rather than being told
         /// where it is. This resolves to the same scalar `phase` carries, so an
         /// object declaring both is refused rather than ranked.
         #[serde(default)]
@@ -249,10 +249,10 @@ pub enum ControlNode {
     /// Puts its child at a point inside the stage that holds it.
     ///
     /// Where an `Object` offsets what is drawn and leaves the layout alone,
-    /// this places the child: the box that answers the pointer travels with
-    /// the picture, which is what a placement the pointer may carry needs. A
-    /// placement with somewhere to write publishes the point a drag leaves it
-    /// on, and a magnet pulls that point onto the placements it names.
+    /// this places the child. The box that answers the pointer travels with the
+    /// picture. A placement the pointer can carry needs that. A placement with
+    /// somewhere to write publishes the point a drag leaves it on. A magnet
+    /// pulls that point onto the placements it names.
     Placed {
         id: NodeId,
         /// Where the child stands while nothing else says otherwise.
@@ -273,8 +273,8 @@ pub enum ControlNode {
     /// Gives every child the whole box, in document order.
     ///
     /// Where a row or column decides *where* a child goes, this decides
-    /// nothing: each child is offered the same box and an `Object` around it
-    /// says where inside that box it actually lands. Free placement is the two
+    /// nothing. Each child is offered the same box. An `Object` around the
+    /// child says where inside that box it lands. Free placement is the two
     /// together, which is why neither of them needs to know about the other.
     Stage {
         id: NodeId,
@@ -576,10 +576,10 @@ pub enum ControlNode {
     },
     /// One frame of a named artwork, chosen by how far its own reading has run.
     ///
-    /// The sheet contract with a drawing in place of a picture: `read` hands
-    /// over seconds, so binding it to the host's own clock is what makes the
-    /// artwork play and binding it to anything else scrubs it by hand;
-    /// `seconds` is how long one pass through the whole artwork takes.
+    /// The sheet contract with a drawing in place of a picture. `read` hands
+    /// over seconds. Binding it to the host's own clock makes the artwork play.
+    /// Binding it to anything else scrubs it by hand. `seconds` is how long one
+    /// pass through the whole artwork takes.
     Lottie {
         id: NodeId,
         #[serde(default)]
@@ -600,9 +600,9 @@ pub enum ControlNode {
     },
     /// One frame of a named sheet, chosen by how far its own reading has run.
     ///
-    /// `read` hands over seconds, so binding it to the host's own clock is what
-    /// makes the sheet play and binding it to anything else scrubs the sheet by
-    /// hand; `seconds` is how long one pass through every frame takes.
+    /// `read` hands over seconds. Binding it to the host's own clock makes the
+    /// sheet play. Binding it to anything else scrubs the sheet by hand.
+    /// `seconds` is how long one pass through every frame takes.
     Sprite {
         id: NodeId,
         #[serde(default)]
@@ -628,9 +628,9 @@ pub enum ControlNode {
     ///
     /// Nothing here says what it draws: the document names a kind and the host
     /// resolves that kind to a registered widget. A kind nothing registered is
-    /// refused while the document compiles, against the set declared to
-    /// `UiConfig`, so no host is handed a name it cannot mount. It binds no
-    /// endpoint, because the widget behind it has no route to read one; what it
+    /// refused while the document compiles. The refusal uses the set declared
+    /// to `UiConfig`, so no host is handed a name it cannot mount. It binds no
+    /// endpoint, because the widget behind it has no route to read one. What it
     /// recognises leaves as its own typed action, through the map given at
     /// registration.
     Custom {
@@ -896,9 +896,9 @@ pub struct AdaptiveStep {
     pub from: f32,
 }
 
-/// What a placement snaps onto while the pointer carries it: the placements in
-/// its own stage it names, and how near their centres must come before one of
-/// them takes it.
+/// What a placement snaps onto while the pointer carries it.
+/// Targets are the named placements in its own stage.
+/// `within` states how close their centres must come before a target takes it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]

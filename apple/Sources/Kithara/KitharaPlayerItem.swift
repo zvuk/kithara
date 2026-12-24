@@ -209,17 +209,13 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
     /// Create a new item.
     ///
     /// - Parameters:
-    ///   - url: The audio source URL.
-    ///   - audioId: Caller-facing content track id. If `nil`, Kithara
-    ///     uses the internally allocated queue id converted to `Int`.
-    ///   - uuid: Caller-facing queue item id. If `nil`, Kithara uses
-    ///     its legacy generated handle.
-    ///   - beatGrid: A prepared synchronization document, independent of audio headers.
-    ///     Binary analysis must carry the decimal recording `audioId` as its token.
-    ///   - additionalHeaders: Optional HTTP headers included in all requests for this item.
-    ///   - preferredPeakBitrate: Peak bitrate ceiling in bits/sec. `0` means no cap.
-    ///   - preferredPeakBitrateForExpensiveNetworks: Peak bitrate ceiling on
-    ///     expensive networks (cellular). `0` means no cap.
+    ///   - url: Audio source URL.
+    ///   - audioId: Content track id, or `nil` for the allocated queue id.
+    ///   - uuid: Queue item id, or `nil` for the generated handle.
+    ///   - beatGrid: Sync document whose token is the decimal `audioId`.
+    ///   - additionalHeaders: Optional HTTP headers for requests.
+    ///   - preferredPeakBitrate: Peak bitrate cap in bits/sec (`0` = none).
+    ///   - preferredPeakBitrateForExpensiveNetworks: Cellular cap (`0` = none).
     ///   - abrMode: Optional per-item ABR mode override.
     public init(
         url: String,

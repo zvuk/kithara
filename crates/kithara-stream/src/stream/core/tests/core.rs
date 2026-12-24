@@ -19,7 +19,7 @@ pub(super) use crate::{
     SourcePhase, SourceProbe, StreamError,
 };
 
-/// Test helper - script entry that maps to either`Bytes(N)` (with
+/// Test helper - script entry that maps to either `Bytes(N)` (with
 /// the source slicing actual `data`) or a terminal `Eof`. Pending
 /// causes are exercised through the seek state (`begin`) and
 /// the wait-outcome script, not the read script.

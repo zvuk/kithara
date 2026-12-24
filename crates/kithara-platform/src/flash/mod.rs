@@ -19,7 +19,7 @@ mod participant;
 /// adds no semantics, flash-aware primitives where it does.
 pub mod sync;
 /// Quiescence engine internals (scheduler, credit, pacing, wake handles,
-/// task gate) - see`system/mod.rs`.
+/// task gate) - see `system/mod.rs`.
 mod system;
 pub mod thread;
 pub mod time;

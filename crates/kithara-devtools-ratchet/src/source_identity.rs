@@ -148,9 +148,7 @@ pub fn default_excluded_outputs(ctx: &Ctx) -> Vec<String> {
 }
 
 /// Captures the current source identity for `request`.
-///
 /// # Errors
-///
 /// Returns an error if `request.root` is unreadable, a Git inspection fails
 /// (other than a non-Git directory), or a source file cannot be read.
 pub fn capture(request: &CaptureRequest<'_>) -> Result<SourceStamp> {
@@ -168,9 +166,7 @@ pub fn capture(request: &CaptureRequest<'_>) -> Result<SourceStamp> {
 }
 
 /// Re-captures source identity at closing and checks for drift since `before`.
-///
 /// # Errors
-///
 /// Returns an error if capturing the closing source identity fails.
 pub fn verify_closing(request: &CaptureRequest<'_>, before: &SourceStamp) -> Result<ClosingCheck> {
     let after = capture(request)?;
@@ -605,14 +601,12 @@ mod tests {
         let worktree_one_repeat = capture(&req).expect("repeat capture");
         assert_eq!(worktree_one, worktree_one_repeat);
 
-        // Staged change reverted in worktree must remain distinct from clean HEAD.
         git(root, &["add", "src/lib.rs"]);
         fs::write(root.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n").expect("revert wt");
         let staged_only = capture(&req).expect("capture staged change");
         assert_eq!(staged_only.provenance(), SourceProvenance::GitDirty);
         assert_ne!(staged_only, worktree_one);
 
-        // Excluded generated outputs must not change the dirty digest.
         fs::create_dir_all(root.join("target/generated")).expect("create target");
         fs::create_dir_all(root.join("artifacts")).expect("create artifacts");
         fs::write(root.join("target/generated/out.json"), "{}").expect("write target");
@@ -620,7 +614,6 @@ mod tests {
         let with_excluded_outputs = capture(&req).expect("capture with outputs");
         assert_eq!(with_excluded_outputs, staged_only);
 
-        // Untracked nested file, file deletion, and mode change all alter the digest.
         fs::create_dir_all(root.join("src/extra")).expect("create extra");
         fs::write(root.join("src/extra/new.rs"), "pub fn extra() {}\n").expect("write untracked");
         let with_untracked = capture(&req).expect("capture untracked");
@@ -672,12 +665,10 @@ mod tests {
         assert!(initial.directory().starts_with("unversioned-"));
         assert!(!initial.is_clean_git());
 
-        // Excluded output path outside target does not alter unversioned digest.
         fs::create_dir_all(root.join("artifacts")).expect("artifacts");
         fs::write(root.join("artifacts/generated.rs"), "pub fn gen() {}\n").expect("write gen");
         assert_eq!(capture(&full_req).expect("capture excluded"), initial);
 
-        // Editing scoped beta alters full scope, not alpha-only path scope.
         let alpha_scope = Scope::new(Vec::new(), vec!["crates/alpha/src".into()]);
         let alpha_req = CaptureRequest::new(root, &alpha_scope, &excluded);
         let alpha_before = capture(&alpha_req).expect("capture alpha");
@@ -717,7 +708,6 @@ mod tests {
         let root = temp.path();
         let req = CaptureRequest::new(root, &scope, &[]);
 
-        // Untracked broken symlink fails raw untracked file read.
         #[cfg(unix)]
         {
             symlink("does-not-exist", root.join("broken_untracked.rs")).expect("symlink");
@@ -725,17 +715,14 @@ mod tests {
             fs::remove_file(root.join("broken_untracked.rs")).expect("remove broken link");
         }
 
-        // Corrupted .git/index fails instead of reporting clean state.
         let index_backup = fs::read(root.join(".git/index")).expect("read index");
         fs::write(root.join(".git/index"), b"not-a-valid-git-index").expect("corrupt index");
         assert!(capture(&req).is_err());
         fs::write(root.join(".git/index"), index_backup).expect("restore index");
 
-        // Corrupted HEAD fails instead of downgrading to clean or unversioned.
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/missing\n").expect("corrupt HEAD");
         assert!(capture(&req).is_err());
 
-        // Unreadable regular .rs file in an unversioned workspace fails explicitly.
         #[cfg(unix)]
         {
             let unversioned = tempdir().expect("unversioned");

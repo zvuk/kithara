@@ -12,7 +12,7 @@ use thiserror::Error;
 pub struct RegisteredKeyAuth {
     /// Whether the registered request carried a non-empty `X-Auth-Token`.
     pub auth_token: bool,
-    /// Verified provider name from the resolver that prepared the request.
+    /// Checked provider name from the resolver that prepared the request.
     pub provider: String,
     /// Whether the registered request carried a non-empty `X-SP-ZV`.
     pub sp_zv: bool,

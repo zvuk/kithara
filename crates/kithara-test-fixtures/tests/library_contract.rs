@@ -16,11 +16,11 @@ mod consts {
     pub(super) const ANALYSIS_FINGERPRINT: &str = "rhythm-fixture:v1";
     /// The reference track sync is heard on: a steady 4/4 at 128 BPM.
     pub(super) const TUNNEL: &str = "library_mp3_zvuk_27390231";
-    /// How far one beat interval's tempo may stray from the track's tempo.
+    /// How far one beat interval's tempo can stray from the track's tempo.
     /// A deck synced to the grid plays at the ratio of the two, so this is
     /// the pitch wobble a listener would hear.
     pub(super) const TEMPO_TOLERANCE: f64 = 1e-3;
-    /// How far a beat may sit from the one tempo line through all of them.
+    /// How far a beat can sit from the one tempo line through all of them.
     pub(super) const LINE_TOLERANCE_SECONDS: f64 = 0.005;
 }
 
@@ -121,10 +121,10 @@ fn a_steady_four_four_track_states_every_beat_and_its_bars() {
     );
 }
 
-/// A track played at one tempo states that tempo on every beat: each beat
-/// interval runs at the track's tempo, and every beat sits on one line. A
-/// grid that wanders instead makes a synced deck change speed, and pitch,
-/// while the music does not.
+/// A track played at one tempo states that tempo on every beat.
+/// Each beat interval runs at the track's tempo, and every beat sits
+/// on one line. A grid that wanders instead makes a synced deck change
+/// speed, and pitch, while the music does not.
 #[kithara::test(native)]
 #[case::remote_techno_160997949_1("library_mp3_zvuk_160997949", None)]
 #[case::app_playlist_151585912("library_mp3_zvuk_151585912", None)]

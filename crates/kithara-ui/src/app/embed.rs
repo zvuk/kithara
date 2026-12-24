@@ -116,9 +116,9 @@ where
     /// The page a target that has nothing behind it is cleared to.
     ///
     /// A document paints its own panels and leaves the rest of the rectangle to
-    /// whoever owns it. A window leaves it to the desktop it stands on, which
-    /// is what makes a rounded corner a corner at all; a capture has no desktop
-    /// behind it, so it stands the document on the skin's own page instead.
+    /// whoever owns it. A window leaves the rest to the desktop it stands on.
+    /// That is what makes a rounded corner a corner at all. A capture has no
+    /// desktop behind it, so it stands the document on the skin's own page.
     pub fn background(&self) -> Rgba {
         let skin = self.app.skin();
         skin.rgba(skin.layout.page_background)
@@ -212,10 +212,10 @@ where
     }
 
     /// Draws the current document, in the physical pixels the caller sized it
-    /// with. The caller prepares [`crate::masonry::shader::ShaderPass`], binds
-    /// every [`Frame::external_images`] declaration to its producer's texture,
-    /// rasterises the Vello scene, then sends native declarations through
-    /// [`crate::masonry::vis::VisPass`] on the same target.
+    /// with. The caller prepares [`crate::masonry::shader::ShaderPass`]. It
+    /// binds every [`Frame::external_images`] declaration to its producer's
+    /// texture, rasterises the Vello scene, and sends native declarations
+    /// through [`crate::masonry::vis::VisPass`] on the same target.
     ///
     /// The caller runs [`crate::masonry::shader::ShaderPass`], binds
     /// [`Frame::external_images`], rasterizes the scene, and runs
@@ -278,7 +278,7 @@ where
 
     /// Takes what the document asked its window to do since the last call. A
     /// document that draws its own title bar asks to be dragged, minimised,
-    /// maximised or closed this way; a host with no window can ignore it.
+    /// maximised, or closed this way. A host with no window can ignore it.
     pub fn take_window_commands(&mut self) -> Vec<WindowCommand> {
         std::mem::take(&mut self.commands)
     }
@@ -310,7 +310,7 @@ where
         to self.root {
             /// Satisfies the redraw signals covered by a frame the host completed.
             ///
-            /// Returns whether another frame should follow. Every unrelated
+            /// Returns whether another frame is needed. Every unrelated
             /// platform signal remains queued on the retained root.
             pub fn complete_frame(&mut self) -> bool;
             /// Whether the widget holding the keyboard takes text input, so a
@@ -339,7 +339,7 @@ where
         self.root.hint_of(self.visible_widget_id(path)?)
     }
 
-    /// The visible hint text and pill rect currently shown under the pointer,
+    /// The visible hint text and pill rect shown under the pointer,
     /// when hovering a control that declares a hint.
     #[must_use]
     pub fn hovered_hint(&self) -> Option<(String, Rect)> {
@@ -351,9 +351,9 @@ where
 
     /// The colour the control at `path` writes its text in right now.
     ///
-    /// What a flag lights is a value the document reads rather than a shape it
-    /// stands in, so a harness reads it back the same way it reads a rect: by
-    /// the path the document gave the control.
+    /// What a flag lights is a value the document reads. It is not a shape the
+    /// control stands in. A harness reads that value the same way it reads a
+    /// rect: by the path the document gave the control.
     #[cfg(feature = "capture")]
     pub fn ink_of(&self, path: &str) -> Option<Rgba> {
         self.root.ink_of(self.visible_widget_id(path)?)
@@ -362,10 +362,10 @@ where
     /// Resolves one control's document path to the rect its layout gave it, in
     /// the same logical units [`Self::input`] takes a point in.
     ///
-    /// A harness names a control by its path and acts at the rect this
-    /// returns instead of computing a pixel by hand: a scenario clicks it,
-    /// and a capture photographs it. A control a hidden block stashed takes
-    /// an empty box.
+    /// A harness names a control by its path and acts at the rect this returns.
+    /// It does not compute a pixel by hand. A scenario clicks the control, and a
+    /// capture photographs it. A control a hidden block stashed takes an empty
+    /// box.
     pub fn rect_of(&self, path: &str) -> Option<Rect> {
         let id = self.visible_widget_id(path)?;
         let widget = self.root.root().get_widget(id)?;
@@ -392,11 +392,11 @@ where
     /// The solved geometry of the mounted document: the viewport this host was
     /// given, and the split and module rectangles its layout stands in.
     ///
-    /// The host mounts every split and module the document walk names and
-    /// records the widgets they became; this reads those same widgets' placed
-    /// boxes back out of the tree, the answer [`Self::rect_of`] gives a named
-    /// control. A node the room never reached is stashed and is not part of
-    /// this source layout, so it is left out. [`crate::render::LayoutPreview`]
+    /// The host mounts every split and module the document walk names. It
+    /// records the widgets they became. This reads those widgets' placed boxes
+    /// back out of the tree. That is the same answer [`Self::rect_of`] gives a
+    /// named control. A node the room never reached is stashed and is not part
+    /// of this source layout, so it is left out. [`crate::render::LayoutPreview`]
     /// draws what this answers.
     pub fn layout_geometry(&self) -> LayoutGeometry {
         let width: f32 = self.size.width.as_();
@@ -495,9 +495,9 @@ where
 
     /// Turns one flag the screen keeps for itself, and shows what that changed.
     ///
-    /// A flag turned here comes from the application rather than from a press,
-    /// which is how a harness opens the surface a page is about before
-    /// photographing it. The name is checked against what the shown screen
+    /// A flag turned here comes from the application rather than from a press.
+    /// A harness uses that to open the surface a page is about before it
+    /// photographs the page. The name is checked against what the shown screen
     /// names, so a state no document wrote leaves the screen where it is.
     ///
     /// # Errors
@@ -578,14 +578,15 @@ where
 
     /// Stands the screen's own state at one page, and shows that page.
     ///
-    /// A page named here comes from the application rather than from a
-    /// document, so it is checked against what the shown screen offers before
-    /// anything moves: a name no screen offers leaves the screen where it is.
+    /// A page named here comes from the application rather than from a document.
+    /// The host checks it against what the shown screen offers before anything
+    /// moves. A name no screen offers leaves the screen where it is.
     ///
     /// # Errors
     /// Returns [`UiDocError::UnknownPage`] when the shown screen turns no such
-    /// state, or turns it between pages that do not include `page`, and
-    /// whatever compiling the page it does offer fails with.
+    /// state. The same error returns when that state turns between pages that
+    /// do not include `page`. It also returns whatever compiling the offered
+    /// page fails with.
     pub fn stand(&mut self, state: &str, page: &str) -> Result<(), RunError> {
         let views = self.screens.shown().views();
         if !views
@@ -622,7 +623,7 @@ where
 
     /// The state the shown screen keeps for itself.
     ///
-    /// An application may read what a document turned for itself without
+    /// An application can read what a document turned for itself without
     /// having declared, answered, or been asked for any of it.
     #[must_use]
     pub const fn view(&self) -> &ViewState {

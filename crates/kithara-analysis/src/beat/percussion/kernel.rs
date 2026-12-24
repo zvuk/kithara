@@ -1,7 +1,7 @@
 //! Single bounded multi-voice percussion observation kernel on the native source axis.
 //!
 //! Computes per-channel STFT band RMS, positive energy flux, and spectral flatness
-//! via `kithara_dsp::spectrum::Fft` before combining across channels.
+//! with `kithara_dsp::spectrum::Fft` before combining across channels.
 
 use std::{num::NonZeroUsize, ops::RangeInclusive};
 

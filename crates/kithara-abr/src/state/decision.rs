@@ -14,7 +14,7 @@ use crate::{AbrMode, AbrReason, VariantIndex, VariantInfo, controller::AbrSettin
 #[probe_arg(encode_only, by_ref, with = Self::encode_probe_arg)]
 #[non_exhaustive]
 pub enum AbrDecision {
-    /// No switch - stay on`current`; `reason` records why.
+    /// No switch - stay on `current`; `reason` records why.
     Stay {
         current: VariantIndex,
         reason: AbrReason,

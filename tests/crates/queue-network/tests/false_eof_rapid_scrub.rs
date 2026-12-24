@@ -289,7 +289,7 @@ async fn observe_scrub_outcome(obs: ScrubObservation<'_>) -> ScrubOutcome {
         }
         let chunks_now = obs.chunks.load(Ordering::Relaxed);
         let new_chunks = chunks_now.saturating_sub(chunks_at_seek);
-        // Primary success signal: the decoder actually produced fresh
+        // Primary success signal: the decoder produced fresh
         // PCM chunks after the seek. Chunks are the ground truth (one
         // probe fires per decoded chunk handed to the audio pipeline);
         // `position_seconds` is OffSession-render-driven and can stay

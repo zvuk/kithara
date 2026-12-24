@@ -367,8 +367,8 @@ pub(super) async fn read_some(resource: &mut Resource, stage: &str) -> usize {
             Ok(ReadOutcome::Frames { .. }) | Ok(ReadOutcome::Pending { .. }) => {}
             Ok(ReadOutcome::Eof { .. }) => {
                 // The duration decides where a seek lands: the seek engine
-                // reports EOF outright when the target is at or past it. A
-                // wrong duration therefore produces this EOF without any
+                // reports EOF outright when the target is at or past it. So a
+                // wrong duration produces this EOF without any
                 // decode, and the startup probe that measures it gives up on
                 // the first byte range that is not ready yet - so print what
                 // was measured alongside where we are.

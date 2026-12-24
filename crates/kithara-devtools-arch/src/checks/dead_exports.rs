@@ -55,14 +55,7 @@ impl Check<crate::config::ArchConfig> for DeadExports {
     }
 }
 
-/// Walk every workspace member: collect strict-`pub` definitions from
-/// production-crate `src/`, and identifier references (prod vs test) from
-/// everywhere. Ignored crates contribute only workspace-qualified references.
-/// Shared by `run` (report) and `fix` (delete).
-///
-/// A file is judged by its location, not by the target pointing at it.
-/// Files inside a test-only crate stay test code even when a production crate
-/// references them, so harness calls do not count as production callers.
+/// Collects strict-`pub` defs and references across workspace members.
 fn scan(ctx: &Context<'_>, cfg: &DeadExportsThreshold) -> (Vec<Def>, Refs) {
     let kinds: HashSet<&str> = cfg.kinds.iter().map(String::as_str).collect();
     let member_ids: HashSet<_> = ctx.metadata.workspace_members.iter().collect();
@@ -164,7 +157,6 @@ impl NameClass {
     }
 }
 
-/// Classification is global: a protected definition protects all same-named exports.
 fn classify_name(
     name: &str,
     refs: &Refs,
@@ -207,12 +199,7 @@ fn emit(
     violations
 }
 
-/// Auto-delete the never-referenced (non-gated) exports and prune the now
-/// dangling `pub use` re-exports. Restricted to truly dead names - items with
-/// zero references anywhere - so removal cannot break compilation. Cascades
-/// (an item that becomes dead once another is gone) are caught by re-running.
-/// `cfg(target_os/target_arch)`-gated items are skipped: their callers live in
-/// build configurations this scan cannot see.
+/// Deletes unreferenced non-gated exports and prunes dangling `pub use` re-exports.
 fn fix_dead_exports(ctx: &Context<'_>, apply: bool) -> Result<FixOutcome> {
     let cfg = &ctx.config.thresholds.dead_exports;
     let (defs, refs) = scan(ctx, cfg);
@@ -392,9 +379,7 @@ fn item_head(it: &Item) -> Option<Head<'_>> {
     }
 }
 
-/// Names whose callers this scan cannot see and must never report or delete.
-/// Includes items gated by `#[cfg(target_os/target_arch)]` (on the item or its
-/// `mod` chain) and files under `fix_protect_paths` (for example `/android/`).
+/// Names gated by target cfg or under `fix_protect_paths`.
 fn protected_names<'a>(defs: &'a [Def], cfg: &DeadExportsThreshold) -> HashSet<&'a str> {
     defs.iter()
         .filter(|d| {
@@ -408,18 +393,10 @@ fn protected_names<'a>(defs: &'a [Def], cfg: &DeadExportsThreshold) -> HashSet<&
         .collect()
 }
 
-/// What a file's `mod`-declaration chain puts every item in the file behind.
-///
-/// Either gate is declared once on the parent `mod x;` rather than on each
-/// item, so a scan reading the file alone cannot see it.
+/// Inherited cfg gates from a file's `mod` chain.
 #[derive(Clone, Copy, Default)]
 struct Gate {
-    /// A `#[cfg(target_os/target_arch)]` module switch (for example
-    /// `flash/mod.rs` gating `mod api;` / `mod inert;`). Items inside compile
-    /// only on unseen build configs, so they are protected like item cfgs.
     platform: bool,
-    /// A `#[cfg(test)]` gate excludes the file from production builds.
-    /// Nothing it declares is an export, as if each item carried `#[cfg(test)]`.
     test: bool,
 }
 
@@ -439,8 +416,6 @@ impl Gate {
     }
 }
 
-/// The gate a file's `mod`-declaration chain (crate root down to the file)
-/// carries.
 fn mod_chain_gate(root_file: &Path, file: &Path, cache: &mut HashMap<PathBuf, Gate>) -> Gate {
     if file == root_file {
         return Gate::default();
@@ -453,9 +428,7 @@ fn mod_chain_gate(root_file: &Path, file: &Path, cache: &mut HashMap<PathBuf, Ga
     gate
 }
 
-/// Resolve the parent file declaring `file`'s module and combine that
-/// declaration's cfg gate with the parent's own chain. `None` when no
-/// declaring file is found (unresolvable layouts stay unprotected).
+/// Resolves parent `mod` declaration gate; `None` if unresolved.
 fn decl_gate(root_file: &Path, file: &Path, cache: &mut HashMap<PathBuf, Gate>) -> Option<Gate> {
     let stem = file.file_stem()?.to_str()?.to_owned();
     let dir = file.parent()?;
@@ -475,9 +448,6 @@ fn decl_gate(root_file: &Path, file: &Path, cache: &mut HashMap<PathBuf, Gate>) 
     None
 }
 
-/// Files that can declare a module living in `owner_dir`: the crate root when
-/// `owner_dir` is the source root, otherwise `owner_dir/mod.rs` or the 2018
-/// sibling `<owner_dir>.rs`.
 fn decl_candidates(root_file: &Path, owner_dir: &Path) -> Vec<PathBuf> {
     if Some(owner_dir) == root_file.parent() {
         return vec![root_file.to_path_buf()];
@@ -490,9 +460,6 @@ fn decl_candidates(root_file: &Path, owner_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Find the bodyless `mod <name>;` declaration among `items`, recursing
-/// through inline modules. Returns the combined gate from the declaration and
-/// enclosing inline modules.
 fn find_mod_decl(items: &[Item], name: &str, enclosing: Gate) -> Option<Gate> {
     for item in items {
         let Item::Mod(m) = item else {
@@ -512,8 +479,6 @@ fn find_mod_decl(items: &[Item], name: &str, enclosing: Gate) -> Option<Gate> {
     None
 }
 
-/// A `#[cfg(target_os/target_arch = ...)]`-gated item - its callers can live in
-/// a build configuration this scan never sees, so deletion is unsafe.
 fn is_gated(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("cfg")
@@ -532,9 +497,7 @@ fn tree_mentions(t: &UseTree, dead: &HashSet<&str>) -> bool {
     }
 }
 
-/// Drop dead leaves from a `use` tree. Returns `None` when nothing survives
-/// (the whole `use` must be removed). For a `Rename`, the *source* ident
-/// decides - `pub use foo::Bar as Baz` dangles when `Bar` is deleted.
+/// Drops dead leaves from a `use` tree; `Rename` checks the source ident.
 fn prune_tree(t: &UseTree, dead: &HashSet<&str>) -> Option<UseTree> {
     match t {
         UseTree::Path(p) => prune_tree(&p.tree, dead).map(|inner| {
@@ -582,27 +545,20 @@ fn classify(pkg: &Package, cfg: &DeadExportsThreshold) -> Role {
     Role::Prod
 }
 
-/// Examples are absent on purpose. Examples ship public API demos built by
-/// `cargo --all-targets`, and `platform_layer_hygiene` treats them as
-/// production. Treating example refs as test-only would flag live exports as
-/// dead.
+/// Examples count as production, not test code.
 fn target_is_testish(t: &Target) -> bool {
     t.kind
         .iter()
         .any(|k| matches!(k, TargetKind::Test | TargetKind::Bench))
 }
 
-/// Lib/bin targets before test/bench so a file shared by both is classified as
-/// production (the `seen` set keeps the first classification).
+/// Lib/bin before test/bench so shared files classify as production.
 fn targets_sorted(pkg: &Package) -> Vec<&Target> {
     let mut ts: Vec<&Target> = pkg.targets.iter().collect();
     ts.sort_by_key(|t| u8::from(target_is_testish(t)));
     ts
 }
 
-/// The files a target's references are read from. A build script is read
-/// alone. It calls workspace crates, but its directory is the package root
-/// already covered by other targets.
 fn target_files(target: &Target) -> Vec<PathBuf> {
     if target.kind.contains(&TargetKind::CustomBuild) {
         return vec![target.src_path.clone().into_std_path_buf()];
@@ -641,16 +597,12 @@ struct Def {
     crate_name: String,
     name: String,
     rel_path: String,
-    /// `#[cfg(target_os/target_arch)]`-gated on the item or its `mod` chain.
-    /// Never auto-deleted, and its re-export is never pruned because unseen
-    /// build configs can still use it.
+    /// Target-cfg gated; never auto-deleted or pruned.
     gated: bool,
     col: usize,
     line: usize,
 }
 
-/// One non-private item head: the three pieces needed to decide whether it is
-/// a reportable export and where it lives.
 #[derive(Clone, Copy)]
 struct Head<'a> {
     ident: &'a Ident,
@@ -664,8 +616,6 @@ struct DefScan<'a> {
     export_attrs: &'a [String],
     crate_name: &'a str,
     rel: &'a str,
-    /// The file's `mod`-declaration chain carries a platform cfg gate; every
-    /// def in the file inherits it (see [`mod_chain_gate`]).
     mod_gated: bool,
 }
 
@@ -728,8 +678,6 @@ const fn head<'a>(vis: &'a Visibility, attrs: &'a [Attribute], ident: &'a Ident)
     Head { ident, vis, attrs }
 }
 
-/// `#[test]`, `#[kithara::test]`/`#[tokio::test]` (last segment `test`), or a
-/// `#[cfg(...)]` that holds only in a test build.
 fn attrs_mark_test(attrs: &[Attribute]) -> bool {
     attrs_have_test_marker(attrs)
         || attrs.iter().any(|a| {
@@ -742,9 +690,7 @@ fn attrs_mark_test(attrs: &[Attribute]) -> bool {
         })
 }
 
-/// Whether a `cfg` predicate names `test` on the side that holds in a test
-/// build. `not(test)` is the production build and names nothing. Reading it as
-/// text would misclassify production items as test items.
+/// True only when `cfg` enables `test` (not `not(test)`).
 fn cfg_marks_test(tokens: TokenStream) -> bool {
     let mut trees = tokens.into_iter().peekable();
     while let Some(tree) = trees.next() {
@@ -782,17 +728,11 @@ fn has_export_attr(attrs: &[Attribute], words: &[String]) -> bool {
 struct Refs {
     prod: BTreeSet<String>,
     test: BTreeSet<String>,
-    /// Subset of `test` whose reference originates in a test-only crate (the
-    /// integration `tests/` harness or a `*-test-utils` crate) rather than an
-    /// in-crate `#[cfg(test)]` block. These are fixture/harness support - the
-    /// relocate-to-`tests/` signal, as opposed to delete-the-in-crate-test.
+    /// References from test-only crates (harness/test-utils).
     test_external: BTreeSet<String>,
 }
 
-/// Collects identifier references (path segments + method-call names),
-/// bucketed by whether the surrounding context is test code. `use` trees are
-/// not `syn::Path` nodes, so re-exports are naturally excluded - only genuine
-/// call/type/expression references count. Attribute internals are skipped.
+/// Collects path/method references; skips `use` trees and attributes.
 struct RefCollector<'a> {
     workspace_crates: &'a HashSet<String>,
     refs: &'a mut Refs,
@@ -901,9 +841,7 @@ impl RefCollector<'_> {
         })
     }
 
-    /// A `#[kithara::mock]` trait generates `<Name>Mock`. References to the
-    /// mock keep the trait alive, so the base name is counted too.
-    /// Over-counting only suppresses a flag, never causes a false deletion.
+    /// Also counts the base trait name for `<Name>Mock` references.
     fn record(&mut self, name: String) {
         if let Some(base) = name.strip_suffix("Mock")
             && !base.is_empty()
@@ -1033,12 +971,7 @@ impl RefCollector<'_> {
         }
     }
 
-    /// Record every identifier inside a token stream (macro body or attribute
-    /// args). `syn` does not parse these - `assert_eq!(x.foo())`,
-    /// `tracing::info!(bar)`, `#[builder(default = BAZ)]` - so without this a
-    /// reference that only appears there is invisible and the symbol looks
-    /// dead. Over-recording here is safe: it can only suppress a flag, never
-    /// cause a false deletion.
+    /// Scans macro and attribute token streams so hidden references stay visible.
     fn record_tokens(&mut self, ts: &TokenStream) {
         if self.qualified_only {
             return;

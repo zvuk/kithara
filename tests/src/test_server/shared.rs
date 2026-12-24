@@ -6,8 +6,7 @@ use url::Url;
 
 use crate::test_server_state::TestServerState;
 
-/// Process-global test server. Lives on a dedicated runtime thread so it
-/// outlives any individual `#[tokio::test]` runtime within the process.
+/// Process-global test server on a dedicated runtime thread.
 pub(crate) struct SharedTestServer {
     pub(crate) base_url: Url,
     pub(crate) state: Arc<TestServerState>,
@@ -15,14 +14,9 @@ pub(crate) struct SharedTestServer {
 
 static SHARED: OnceLock<SharedTestServer> = OnceLock::new();
 
-/// Get the process-global server, starting it on first use.
 pub(crate) fn shared() -> &'static SharedTestServer {
     SHARED.get_or_init(|| {
-        // Standing up the fixture server is process-wide setup, not audio
-        // work: it builds a cache and a channel, and the first test to reach
-        // it pays for that inside the region the real-time sanitizer checks -
-        // which reported it as an unsafe `malloc` against whichever test ran
-        // first. The permit says plainly that this stretch is not real time.
+        // Process-wide server setup is not real-time audio work.
         let _permit = kithara_test_utils::no_block::permit();
         let state = TestServerState::new();
         let state_for_thread = Arc::clone(&state);
@@ -35,13 +29,8 @@ pub(crate) fn shared() -> &'static SharedTestServer {
                     .build()
                     .expect("build shared-server runtime");
                 rt.block_on(async move {
-                    // Server STARTUP (socket bind and its retry delay) is real
-                    // infrastructure, not sim-clock-driven test logic: run it on
-                    // REAL time so a bind retry does not wait on the virtual
-                    // clock - which the caller has frozen by blocking on `rx.recv()`
-                    // below (a deadlock otherwise). The scope drops before serving
-                    // begins, so per-request THROTTLE sleeps stay on the sim clock
-                    // and still collapse under `flash`.
+                    // Bind on real time so retries cannot deadlock on the frozen virtual clock;
+                    // drop scope before serving so request throttles stay virtual.
                     let base_url = {
                         let _real = kithara::platform::flash::flash_real();
                         router_base_url_on_runtime(state_for_thread).await
@@ -56,9 +45,7 @@ pub(crate) fn shared() -> &'static SharedTestServer {
     })
 }
 
-/// Bind the unified router on `127.0.0.1:0` on the current runtime and return
-/// its base URL. The serve task is detached (no shutdown handle) - intended for
-/// the process-global shared server that must serve for the whole run.
+/// Binds on `127.0.0.1:0` with a detached serve task for the process lifetime.
 async fn router_base_url_on_runtime(state: Arc<TestServerState>) -> Url {
     let router = crate::test_server::router(state);
     let server = TestHttpServer::new(router).await;

@@ -1,4 +1,4 @@
-//! MP4 box scanner - streaming visitor over`moov` for sample-rate /
+//! MP4 box scanner - streaming visitor over `moov` for sample-rate /
 //! edit-list / iTunSMPB / mdhd metadata.
 
 mod boxes;

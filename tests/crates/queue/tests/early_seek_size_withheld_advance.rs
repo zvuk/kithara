@@ -270,7 +270,7 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
     );
 
     // The user taps the slider immediately: seek into the gated segment's time
-    // region while exact size is unavailable and the body may still be withheld.
+    // region while exact size is unavailable and the body can still be withheld.
     harness
         .run(&queue, |q| q.seek(SEEK_TARGET_SECS))
         .await

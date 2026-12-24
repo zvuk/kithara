@@ -108,9 +108,10 @@ impl MpegAudioContainer {
     ///
     /// # Errors
     ///
-    /// Returns [`EncodeError::InvalidInput`] when the access unit is not the
-    /// next continuous frame, has no duration, lacks an MPEG sync word, or
-    /// grows the stream past a `u32` frame count or a `u64` byte length.
+    /// Returns [`EncodeError::InvalidInput`] unless the access unit is the
+    /// next continuous frame. The unit must have a duration and an MPEG sync
+    /// word. It must not grow the stream past a `u32` frame count or a `u64`
+    /// byte length.
     pub(crate) fn push(&mut self, unit: EncodedAccessUnit) -> EncodeResult<Vec<ContainerWrite>> {
         if unit.pts != self.next_frame || unit.dts != unit.pts {
             return Err(EncodeError::InvalidInput(format!(

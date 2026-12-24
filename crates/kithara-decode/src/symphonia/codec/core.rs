@@ -752,7 +752,7 @@ mod tests {
     fn symphonia_priming_warms_aac_and_defaults_elsewhere() {
         let codec = SymphoniaCodec::open_with_config(&mp3_track(), &SymphoniaConfig::default())
             .expect("BUG: MP3 codec open");
-        // WHY: AAC (incl. HE-AAC seen as AacLc) requests 2-AU SBR pre-roll.
+        // WHY: AAC (including HE-AAC seen as AacLc) requests 2-AU SBR pre-roll.
         for c in [AudioCodec::AacLc, AudioCodec::AacHe, AudioCodec::AacHeV2] {
             assert_eq!(
                 codec.priming(c),

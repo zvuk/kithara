@@ -74,7 +74,7 @@ pub trait ByteMap: Send + Sync + 'static {
 
     /// Locate the segment whose `[decode_time, decode_time + duration)`
     /// covers `t`. Resolves against the source's *current layout
-    /// variant* - same variant`init_segment_range` describes.
+    /// variant* - same variant `init_segment_range` describes.
     fn segment_at_time(&self, t: Duration) -> Option<SegmentDescriptor>;
 
     /// Total number of segments in the current layout variant.

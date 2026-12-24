@@ -1,6 +1,3 @@
-//! Body facts: call sites with enclosing decision arms, arm spans and inline
-//! tokens, and local bindings used to infer receivers.
-
 use kithara_devtools_ratchet::parse::starts_uppercase;
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -15,7 +12,6 @@ use syn::{
 use super::facts::{Import, cfgs_of, path_segment_names, use_tree};
 
 mod consts {
-    /// Methods whose arguments run only when the receiver holds no value.
     pub(super) const ALTERNATIVE: &[&str] = &[
         "or_else",
         "unwrap_or_else",
@@ -26,7 +22,6 @@ mod consts {
     ];
     pub(super) const DIVERGING_MACROS: &[&str] =
         &["panic", "unreachable", "bail", "todo", "unimplemented"];
-    /// Words that mark a condition as a failure test.
     pub(super) const FAILURE_WORDS: &[&str] = &[
         "Err",
         "None",
@@ -42,11 +37,9 @@ mod consts {
         "unsupported",
         "Unsupported",
     ];
-    /// Lines an arm spans before its own code counts toward its side.
     pub(super) const INLINE_ARM_LINES: usize = 5;
 }
 
-/// The construct that splits execution into arms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum DecisionKind {
@@ -75,11 +68,9 @@ impl DecisionKind {
     }
 }
 
-/// A receiver or initializer expression reduced to what type inference reads.
 #[derive(Clone, Debug)]
 pub(super) enum Desc {
     SelfValue,
-    /// A local binding: an index into the body's locals.
     Var(usize),
     Path(syn::Path),
     Field {
@@ -129,7 +120,6 @@ impl Desc {
     }
 }
 
-/// What a local binding's type is known from.
 #[derive(Debug)]
 pub(super) enum Local {
     Ty(Type),
@@ -145,18 +135,15 @@ pub(super) enum SiteKind {
     New,
 }
 
-/// A place in a body that can reach another function.
 #[derive(Debug)]
 pub(super) struct Site {
     pub(super) recv: Option<Desc>,
     pub(super) kind: SiteKind,
-    /// Indices into the body's arms, outermost first.
     pub(super) frames: Vec<usize>,
     pub(super) path: syn::Path,
     pub(super) line: usize,
 }
 
-/// One arm of a decision.
 #[derive(Debug)]
 pub(super) struct Arm {
     pub(super) lines: (usize, usize),
@@ -172,8 +159,6 @@ pub(super) struct Arm {
 #[derive(Debug, Default)]
 pub(super) struct BodyFacts {
     pub(super) arms: Vec<Arm>,
-    /// Every binding of the body in source order; a shadowing binding is a
-    /// new one.
     pub(super) locals: Vec<Local>,
     pub(super) sites: Vec<Site>,
     pub(super) uses: Vec<Import>,
@@ -182,7 +167,6 @@ pub(super) struct BodyFacts {
 #[derive(Default)]
 pub(super) struct Body {
     facts: BodyFacts,
-    /// Names in scope, innermost last, with their index into the locals.
     scope: Vec<(String, usize)>,
     stack: Vec<usize>,
     decisions: u32,
@@ -216,7 +200,6 @@ impl Body {
         }
     }
 
-    /// Keeps the inline code of an arm that spans a few lines.
     fn arm_tokens(&mut self, arm: usize, tokens: TokenStream) {
         if let Some(arm) = self.facts.arms.get_mut(arm)
             && arm.lines.1 + 1 >= arm.lines.0 + consts::INLINE_ARM_LINES
@@ -230,7 +213,6 @@ impl Body {
         self.facts.locals.push(local);
     }
 
-    /// A parameter's pattern takes its declared type.
     pub(super) fn bind_param(&mut self, pat: &Pat, ty: Type) {
         match pat {
             Pat::Ident(ident) => self.bind(ident.ident.to_string(), Local::Ty(ty)),
@@ -238,8 +220,6 @@ impl Body {
         }
     }
 
-    /// Every identifier a pattern binds takes its type from the destructured
-    /// value.
     fn bind_pat(&mut self, pat: &Pat, from: &Desc) {
         match pat {
             Pat::Ident(ident) => {
@@ -293,8 +273,6 @@ impl Body {
         }
     }
 
-    /// A closure's parameters bind in its own scope. Method arguments retain
-    /// their position so the resolver can apply the receiver's signature.
     fn closure(&mut self, closure: &syn::ExprClosure, from: &Desc) {
         let mark = self.scope.len();
         for input in &closure.inputs {
@@ -450,8 +428,6 @@ impl Body {
         index
     }
 
-    /// Call sites inside macro or attribute tokens that do not parse as
-    /// expressions: `a::b(..)` is a call, `.m(..)` a method, `A::B` a variant.
     pub(super) fn scan_tokens(&mut self, tokens: TokenStream, line: usize) {
         let trees: Vec<TokenTree> = tokens.into_iter().collect();
         let mut index = 0;
@@ -510,8 +486,6 @@ impl Body {
         }
     }
 
-    /// The receiver in front of `.method(..)` in raw tokens: `self`, `self.field`
-    /// or a variable.
     fn scanned_receiver(&self, trees: &[TokenTree], at: usize) -> Desc {
         match trees.get(at) {
             Some(TokenTree::Ident(recv)) if recv == "self" => Desc::SelfValue,
@@ -587,8 +561,6 @@ impl Body {
         }
     }
 
-    /// `[f, g]` or `vec![f, g]` of plain paths or closures is a strategy
-    /// table: each entry is an arm.
     fn visit_table(&mut self, elems: &[&Expr]) -> bool {
         if elems.len() < 2
             || !elems
@@ -613,8 +585,6 @@ impl Body {
     }
 }
 
-/// The statements after a split statement: the arm that runs when the split
-/// does not leave the block.
 #[derive(Clone, Copy)]
 struct Tail<'a> {
     stmts: &'a [Stmt],
@@ -663,7 +633,6 @@ impl<'ast> Visit<'ast> for Body {
         }
     }
 
-    /// `a || b` runs `b` only when `a` fails; `a && b` only when it holds.
     fn visit_expr_binary(&mut self, binary: &'ast syn::ExprBinary) {
         let or = matches!(binary.op, syn::BinOp::Or(_));
         if !or && !matches!(binary.op, syn::BinOp::And(_)) {
@@ -725,7 +694,6 @@ impl<'ast> Visit<'ast> for Body {
         self.scope.truncate(mark);
     }
 
-    /// An `else if` ladder is one decision with one arm per rung.
     fn visit_expr_if(&mut self, ifx: &'ast syn::ExprIf) {
         let mark = self.scope.len();
         let decision = self.visit_if_then_branch(ifx, DecisionKind::If, mark);
@@ -874,7 +842,6 @@ impl<'ast> Visit<'ast> for Body {
         }
     }
 
-    /// The initializer still sees the bindings the new one shadows.
     fn visit_local(&mut self, local: &'ast syn::Local) {
         let from = local
             .init
@@ -998,8 +965,6 @@ fn diverges(block: &syn::Block) -> bool {
     })
 }
 
-/// Tokens with literals folded to `S` (text) or `N` (number) and groups kept
-/// as their delimiters.
 pub(super) fn norm_tokens(tokens: TokenStream) -> Vec<String> {
     let mut out = Vec::new();
     push_tokens(tokens, &mut out);

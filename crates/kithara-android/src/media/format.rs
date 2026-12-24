@@ -107,7 +107,7 @@ impl OwnedFormat {
 
     pub fn set_buffer(&mut self, key: &CStr, value: &[u8]) {
         // SAFETY: `raw` is live and exclusively borrowed; setBuffer copies the
-        // readable bytes and `key` is NUL-terminated.
+        // readable bytes and `key` is `NUL-terminated`.
         unsafe {
             sys::AMediaFormat_setBuffer(
                 self.raw(),

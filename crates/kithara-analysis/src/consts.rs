@@ -53,7 +53,7 @@ pub(crate) const DETECTOR_FRAME_SECONDS: f64 = 0.02;
 /// still count as on the grid.
 pub(crate) const DETECTOR_FRAME_TOLERANCE_SECONDS: f64 = 0.0002;
 
-/// How far a beat may sit from a steady tempo and still be read as that tempo:
+/// How far a beat can sit from a steady tempo and still be read as that tempo:
 /// two frames of the 50 fps detector.
 pub(crate) const STEADY_TOLERANCE_SECONDS: f64 = 0.04;
 

@@ -21,10 +21,9 @@ pub trait App {
     /// Hands the host the values the document binds to, for as long as the
     /// call lasts.
     ///
-    /// Scoped rather than returned because an application that answers its
-    /// endpoints by walking its own state builds that walk on the stack: it
-    /// borrows the application, so there is nothing inside the application to
-    /// hand back a reference to.
+    /// Scoped rather than returned. An application that answers its endpoints
+    /// by walking its own state builds that walk on the stack. The walk borrows
+    /// the application, so the application has no inner reference to hand back.
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R;
 
     /// The viewport changed, in logical points. Applications can derive menu facts
@@ -40,8 +39,8 @@ pub trait App {
 
     /// The skin to paint the state the application is in now.
     ///
-    /// A skin is the application's, not the host's: which one it wears is part
-    /// of what it is showing, and it can turn to another one whenever it likes.
+    /// A skin is the application's, not the host's. Which skin it wears is part
+    /// of what it is showing. It can turn to another skin whenever it likes.
     /// The host follows that the same way it follows a change of document.
     fn skin(&self) -> &Skin;
 
@@ -50,9 +49,9 @@ pub trait App {
 
     /// Told what the document turned for itself, after every turn.
     ///
-    /// The host owns the screen's own state, so an application that feeds the
-    /// page on screen has no other way to learn which page that is. Reading
-    /// it is all this is for: writing it back is the host's business.
+    /// The host owns the screen's own state. An application that feeds the page
+    /// on screen has no other way to learn which page that is. Reading it is
+    /// all this is for: writing it back is the host's business.
     fn turned(&mut self, view: &ViewState) {
         let _ = view;
     }
@@ -67,7 +66,7 @@ pub trait App {
 pub struct Config<'a> {
     /// The caption catalog every `@key` in the document resolves against.
     pub text: &'a TextDoc,
-    /// Which endpoints the document may bind to.
+    /// Which endpoints the document can bind to.
     pub endpoints: &'a dyn EndpointRegistry,
     /// Where document sources are read from.
     pub resolver: &'a dyn SourceResolver,
@@ -83,14 +82,14 @@ pub struct Config<'a> {
     /// Ignored by a host that does not own a window.
     pub min_size: Option<(u32, u32)>,
     /// The configuration this host compiles its document against. Absent
-    /// defaults to [`UiConfig::default`]. `custom_kinds` on the value here is
-    /// ignored either way: [`Ui::new`](super::Ui::new) always overwrites it
-    /// from [`Self::kinds`], because registering an extension kind is code's
+    /// defaults to [`UiConfig::default`]. The host ignores `custom_kinds` on
+    /// the value here either way. [`Ui::new`](super::Ui::new) always overwrites
+    /// it from [`Self::kinds`]. Registering an extension kind is code's
     /// business, not a passed configuration's.
     pub settings: Option<&'a UiConfig>,
     /// Whether the system draws the window frame. A document that carries its
-    /// own title bar, drag region and window buttons wants this off, or the two
-    /// frames are drawn one inside the other.
+    /// own title bar, drag region, and window buttons wants this off. Otherwise
+    /// the two frames are drawn one inside the other.
     ///
     /// Ignored by a host that does not own a window.
     #[builder(default = true)]

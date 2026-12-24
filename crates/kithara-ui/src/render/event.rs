@@ -51,7 +51,7 @@ pub enum WriteValue {
 }
 
 /// One step of a row carried from the table it was picked up in to the drop
-/// zone it is let go over, which the toolkit follows for itself.
+/// zone it is let go over. The toolkit follows that carry for itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Carry {
@@ -63,7 +63,7 @@ pub enum Carry {
     Drop,
 }
 
-/// Command emitted by portable window-chrome controls and executed by the host.
+/// Command emitted by portable window-chrome controls and run by the host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum WindowCommand {
@@ -104,7 +104,7 @@ pub enum WindowEdge {
 pub enum Published {
     /// A hand operated the control at `path`.
     Gesture { path: String, action: ControlAction },
-    /// A row is being carried, which the toolkit follows on its own.
+    /// The toolkit follows a carried row on its own.
     Carry { path: String, step: Carry },
     /// An event that needs no settling: window chrome, or what a widget the
     /// host registered maps its own action to.

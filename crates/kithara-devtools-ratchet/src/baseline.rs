@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn line_shift_does_not_refingerprint_named_violation() {
         // A tolerated dead export at line 211 must still match after an edit
-        // shifts it to 215 (e.g. rustfmt re-wrapping imports above it): not a
+        // shifts it to 215 (for example rustfmt re-wrapping imports above it): not a
         // new violation, and not an improvement.
         let b = baseline_with(&[(
             "dead_exports",

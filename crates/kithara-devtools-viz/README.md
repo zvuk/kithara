@@ -24,9 +24,4 @@ Consumed by `kithara-devtools` under the `viz` feature.
 just arch viz
 ```
 
-Generates workspace architecture views and prints the path to `manifest.json`, LOD graphs, and Mermaid diagrams.
-
-## Key Types
-
-- `VizArgs`: CLI arguments for crate/module selection, LOD depth, and runtime tracing.
-- `run`: Runs architecture graph extraction and report generation for a workspace `Ctx`.
+Prints paths to `manifest.json`, LOD graphs, and Mermaid diagrams.

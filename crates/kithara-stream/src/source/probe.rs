@@ -13,7 +13,7 @@ use crate::{ByteMap, SourcePhase};
 /// Implementations use self-synchronizing state and avoid reader-held locks.
 pub trait SourceProbe: Send + Sync + 'static {
     /// Optional byte-map handle - the same answer as [`crate::Source::byte_map`],
-    /// including its over-time `None` ->`Some` transition.
+    /// including its over-time `None` -> `Some` transition.
     fn byte_map(&self) -> Option<Arc<dyn ByteMap>>;
 
     /// Whether the source reports zero bytes - the same

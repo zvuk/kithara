@@ -9,10 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::Ctx;
 
-/// Project name from `.config/xtask.toml` (`[project] name`), used to namespace
-/// scratch / cache / temp dirs so the reusable xtask carries no project-name
-/// literals. Resolved once from the Cargo workspace; falls back to `xtask`
-/// when unreadable.
+/// Project name from `.config/xtask.toml`, falling back to `xtask`.
 pub fn project_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
@@ -28,8 +25,7 @@ pub fn project_name() -> &'static str {
     .as_str()
 }
 
-/// The nightly channel the repository pins. CI exports it from
-/// `.config/ci-pins.toml`; a plain `nightly` is the local-development default.
+/// Pinned nightly channel, defaulting to `nightly`.
 #[must_use]
 pub fn nightly_toolchain() -> String {
     std::env::var("KITHARA_NIGHTLY_TOOLCHAIN")
@@ -39,11 +35,8 @@ pub fn nightly_toolchain() -> String {
         .unwrap_or_else(|| "nightly".to_owned())
 }
 
-/// Check that an external tool is available.
-///
 /// # Errors
-///
-/// Returns an error if `tool` cannot run successfully with `args`.
+/// Fails if `tool` does not succeed with `args`.
 pub fn check_tool(tool: &str, args: &[&str], install_hint: &str) -> Result<()> {
     let ok = Command::new(tool)
         .args(args)
@@ -57,17 +50,10 @@ pub fn check_tool(tool: &str, args: &[&str], install_hint: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuse to proceed with destructive autofix when there are uncommitted
-/// changes in the working tree at `root`. Mirrors `cargo fmt` / `cargo fix` UX:
-/// the user can override with `--allow-dirty` once they understand that
-/// our edits will mix with their own.
-///
-/// `scope_label` identifies the caller in the error message (for example "typos").
+/// Refuses destructive autofix on a dirty tree unless `allow_dirty` is true.
 ///
 /// # Errors
-///
-/// Returns an error if the git status command fails or the worktree is dirty
-/// while `allow_dirty` is false.
+/// Fails if git status fails or the tree is dirty.
 pub fn ensure_clean_tree(root: &Path, allow_dirty: bool, scope_label: &str) -> Result<()> {
     if allow_dirty {
         return Ok(());
@@ -98,12 +84,8 @@ pub fn ensure_clean_tree(root: &Path, allow_dirty: bool, scope_label: &str) -> R
     Ok(())
 }
 
-/// Check whether a Rust target is installed (through `rustup`).
-///
 /// # Errors
-///
-/// Returns an error if `rustup target list --installed` cannot run or
-/// its output cannot be read.
+/// Fails if `rustup` cannot run or its output is unreadable.
 pub fn check_rust_target(target: &str) -> Result<bool> {
     let output = Command::new("rustup")
         .args(["target", "list", "--installed"])

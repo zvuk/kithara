@@ -74,12 +74,8 @@ impl OutputWriter<'_> {
     }
 }
 
-/// Runs a command while relaying and recording both of its output streams.
-///
 /// # Errors
-///
-/// Returns an error when the log cannot be created, the child cannot be
-/// started or reaped, or any output reader or writer fails.
+/// Fails if log, child, or stream I/O fails.
 pub(super) fn run(command: &mut Command, log_path: &Path) -> Result<ExitStatus> {
     let log = create_log(log_path)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -176,11 +172,8 @@ pub(super) fn run(command: &mut Command, log_path: &Path) -> Result<ExitStatus> 
     })
 }
 
-/// Runs a command whose stdout is already routed, while relaying and recording stderr.
-///
 /// # Errors
-///
-/// Returns an error when the child or either stderr destination fails.
+/// Fails if child or stderr I/O fails.
 pub(super) fn run_stderr(command: &mut Command, log_path: &Path) -> Result<ExitStatus> {
     let mut log = create_log(log_path)?;
     let parent_stderr = io::stderr();
@@ -313,7 +306,7 @@ fn fail_after_spawn<T>(child: &mut Child, error: Error) -> Result<T> {
     Err(error)
 }
 
-/// `Child::wait` closes stdin, which can release the child before the kill takes effect.
+/// `Child::wait` closes stdin, which can release the child before kill.
 fn terminate_child(child: &mut Child) -> Result<()> {
     let _stdin = child.stdin.take();
     let kill_error = child.kill().err();

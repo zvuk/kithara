@@ -26,10 +26,9 @@ pub struct CiReportArgs {
     pub revision: Option<String>,
 }
 
-/// Render the aggregate CI quality report from collected artifacts.
-///
+/// Render the aggregate CI quality report.
 /// # Errors
-/// Returns an error if reading artifacts or resolving git revision fails.
+/// Returns artifact read or git revision errors.
 pub fn run(args: &CiReportArgs, ctx: &Ctx) -> Result<()> {
     let revision = if let Some(revision) = &args.revision {
         revision.clone()
@@ -58,12 +57,6 @@ pub fn run(args: &CiReportArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Every producer in the run, in the order a reader wants them: the verdict
-/// first, then what the verdict was drawn from.
-///
-/// The assessment and duplication reports were archived, but nobody read them.
-/// The collector waited for only three of five jobs. Unread measurements waste
-/// the same cost as uncollected ones.
 fn render(artifacts: &Path, config: &ProjectConfig, revision: &str) -> Result<String> {
     let budgets = &config.ci_report;
     let mut out = String::new();
@@ -96,8 +89,6 @@ fn type_cohesion(artifacts: &Path, rows: usize, revision: &str) -> Result<String
     lcom::render_file(&assessment, rows)
 }
 
-/// The health report is a workspace artifact, not an external tool output.
-/// Look for the filename configured in `health.report_path`, not a second copy.
 fn health_report_name(config: &HealthConfig) -> Result<&str> {
     Path::new(&config.report_path)
         .file_name()
@@ -105,13 +96,6 @@ fn health_report_name(config: &HealthConfig) -> Result<&str> {
         .with_context(|| format!("health.report_path names no file: {}", config.report_path))
 }
 
-/// The assessment's own headline, read from the manifest it publishes for
-/// exactly this purpose. The document behind it is far too long for a step
-/// summary, so this says where it is rather than carrying it.
-///
-/// The downloaded artifact keeps the uploader's `quality-assessment-{run}-{attempt}`
-/// name and packs Quality Lab manifests beside the assessment. Those share the
-/// commit, so the manifest has to sit in a directory named `quality-assessment`.
 fn assessment(artifacts: &Path, revision: &str) -> Result<String> {
     let Some(manifest) = find(artifacts, &|path| {
         named(path, consts::ASSESSMENT_MANIFEST)
@@ -146,9 +130,6 @@ fn assessment(artifacts: &Path, revision: &str) -> Result<String> {
     Ok(out)
 }
 
-/// The similarity report of the requested commit. A download of a single
-/// artifact is flattened to its contents, so a `report.md` outside the
-/// `similarity-report` directory counts only when its title names it.
 fn similarity_report(artifacts: &Path, revision: &str) -> Result<Option<(PathBuf, String)>> {
     let (report, flattened) = if let Some(report) = find(artifacts, &|path| {
         named(path, consts::SIMILARITY_REPORT)
@@ -172,8 +153,6 @@ fn similarity_report(artifacts: &Path, revision: &str) -> Result<Option<(PathBuf
     Ok(Some((report, text)))
 }
 
-/// Where the parallel-chain section of a similarity report begins. The stage
-/// writes it last, under a heading on a line of its own.
 fn chains_start(text: &str) -> Option<usize> {
     text.rfind(&format!(
         "\n{}\n",
@@ -195,9 +174,6 @@ fn duplication(artifacts: &Path, rows: usize, revision: &str) -> Result<String> 
     ))
 }
 
-/// The chains close a similarity report that runs to megabytes, so the cap on
-/// the duplicated pairs above them never reached them. They carry a budget of
-/// their own.
 fn parallel_chains(artifacts: &Path, rows: usize, revision: &str) -> Result<String> {
     let Some((report, text)) = similarity_report(artifacts, revision)? else {
         return Ok(missing("Parallel chains", "similarity-report"));
@@ -219,11 +195,7 @@ fn parallel_chains(artifacts: &Path, rows: usize, revision: &str) -> Result<Stri
     ))
 }
 
-/// A row budget counts lines, and a fenced block is not one line.
-///
-/// The similarity report draws its candidate map as a `mermaid` block.
-/// Truncating mid-block omitted the closing fence, so renderers parsed the rest
-/// as code. A cap that cuts a fence must close it.
+/// Truncate to `rows` lines and close any open fenced block.
 fn capped(text: &str, rows: usize, artifact: &str) -> String {
     let mut out = String::new();
     let mut fenced = false;
@@ -325,14 +297,10 @@ fn architecture(artifacts: &Path, top_contours: usize, revision: &str) -> Result
     Ok(out)
 }
 
-/// A section whose input never arrived says so. Dropping it silently would
-/// read as "nothing to report" from a run that reported nothing.
 fn missing(section: &str, artifact: &str) -> String {
     format!("\n## {section}\n\nNo `{artifact}` artifact in this run.\n")
 }
 
-/// Formats a manifest field for display: strings unchanged, other values as
-/// JSON. Absent fields print a placeholder instead of being skipped.
 fn field(value: &Value, name: &str) -> String {
     match value.get(name) {
         None => "unavailable".to_owned(),
@@ -363,8 +331,6 @@ fn named(path: &Path, name: &str) -> bool {
     path.file_name().is_some_and(|found| found == name)
 }
 
-/// Whether the artifact this file came from is the one named. Downloads keep
-/// the run id and try suffix added by the uploader.
 fn under(path: &Path, name: &str) -> bool {
     path.components().any(|component| {
         component.as_os_str().to_str().is_some_and(|found| {
@@ -376,8 +342,6 @@ fn under(path: &Path, name: &str) -> bool {
     })
 }
 
-/// Versioned artifact directories contain the commit, optionally followed by
-/// the assessment's dirty-content suffix.
 fn at_revision(path: &Path, revision: &str) -> bool {
     path.components().any(|component| {
         component.as_os_str().to_str().is_some_and(|name| {
@@ -395,8 +359,6 @@ fn parent_named(path: &Path, name: &str) -> bool {
         .is_some_and(|found| found == name)
 }
 
-/// Artifact layouts vary with the number of uploaded paths.
-/// The report finds inputs by name so workflows do not mirror paths.
 fn find(root: &Path, accept: &impl Fn(&Path) -> bool) -> Result<Option<PathBuf>> {
     if !root.is_dir() {
         return Ok(None);
@@ -537,8 +499,6 @@ mod tests {
         assert!(report.contains("coverage-risk` artifact"));
     }
 
-    /// Weekly assessment downloads are named `quality-assessment-{run}-{attempt}`
-    /// and include the Quality Lab tree the coverage-risk lane also publishes.
     #[test]
     fn coverage_risk_ignores_the_report_bundled_in_the_assessment_artifact() {
         let temp = tempdir().expect("directory");
@@ -624,10 +584,6 @@ mod tests {
         assert!(report.contains("- Architecture complexity index: 15.6"));
     }
 
-    /// The health command writes where `health.report_path` says, and this
-    /// report goes looking for what it wrote. Reading the name from the default
-    /// cannot tell the two apart, so this moves the key and expects the search
-    /// to follow it.
     #[test]
     fn the_health_section_looks_for_the_configured_report_name() {
         let temp = tempdir().expect("tempdir");
@@ -654,8 +610,6 @@ mod tests {
         assert!(report.contains("No `health-report` artifact in this run."));
     }
 
-    /// Deriving `Default` on the config would zero both knobs, and a report
-    /// that inlines nothing still looks like a report.
     #[test]
     fn the_default_configuration_carries_crap_rows() {
         assert!(ProjectConfig::default().ci_report.crap_rows > 0);
@@ -748,10 +702,6 @@ mod tests {
         );
     }
 
-    /// The weekly artifact download is rooted at `quality-assessment-{run}-{attempt}`
-    /// and holds Quality Lab tool manifests beside the assessment tree. Those
-    /// tool manifests share the commit, so a prefix match on the download root
-    /// reports them as two assessments.
     #[test]
     fn assessment_reads_its_own_manifest_beside_quality_lab_manifests() {
         let temp = tempdir().expect("directory");
@@ -895,8 +845,6 @@ mod tests {
         );
     }
 
-    /// A similarity report as the similarity stage writes it: the duplicated
-    /// pairs first, then the parallel-chain section.
     fn similarity_report(pairs: usize, chains: usize) -> String {
         let mut text = String::from("# Behavioral similarity\n\n");
         for pair in 0..pairs {

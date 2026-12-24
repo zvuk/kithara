@@ -42,7 +42,7 @@ pub struct EngineSnapshot {
     pub(crate) tempo: Tempo,
     pub(crate) decks: Vec<DeckSnapshot>,
     pub(crate) track_facts: Arc<BTreeMap<String, TrackFacts>>,
-    /// Durable offline entries and their currently projected status.
+    /// Durable offline entries and their projected status.
     pub offline: Vec<OfflinePinView>,
     pub(crate) applied_seq: u64,
     #[cfg(not(target_arch = "wasm32"))]

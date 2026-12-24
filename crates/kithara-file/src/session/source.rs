@@ -284,7 +284,7 @@ where
 }
 
 /// Segment-map handle over the shared inner, vended once the lazy segment
-/// index exists - the one body behind`Source::byte_map` and
+/// index exists - the one body behind `Source::byte_map` and
 /// `SourceProbe::byte_map`.
 fn file_byte_map<S>(inner: &Arc<FileInner<S>>) -> Option<Arc<dyn ByteMap>>
 where

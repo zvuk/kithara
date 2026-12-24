@@ -115,7 +115,7 @@ fn check_seek_sequence(
 /// Stream must continue producing chunks after seek sequence.
 ///
 /// Regression for app3.log: DRM track plays to 23.97s with seeks,
-/// then stops producing chunks ->`recv_outcome_blocking` hang.
+/// then stops producing chunks -> `recv_outcome_blocking` hang.
 ///
 /// Parameterized: path × ABR mode to isolate DRM vs HLS vs no-ABR.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]

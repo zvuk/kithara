@@ -98,7 +98,7 @@ struct PcmEncoder {
 impl EncoderSession {
     /// Open the encoder selected by `config`.
     ///
-    /// Portable sessions provide PCM float32. Native `FFmpeg` builds also provide
+    /// Portable sessions give PCM float32. Native `FFmpeg` builds also give
     /// continuous MP3.
     ///
     /// # Errors
@@ -185,7 +185,7 @@ impl EncoderSession {
         }
     }
 
-    /// PCM frames currently held until a complete coded packet can be emitted.
+    /// PCM frames held until a complete coded packet can be emitted.
     #[must_use]
     pub fn pending_pcm_frames(&self) -> usize {
         match &self.inner {

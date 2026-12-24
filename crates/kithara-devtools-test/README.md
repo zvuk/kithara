@@ -14,35 +14,13 @@
 
 # kithara-devtools-test
 
-Test lane resolution, nextest command construction, unit-graph census analysis, and retried failure detection for `kithara-devtools`.
+Test lane resolution, nextest command construction, unit-graph census, and retried failure detection for `kithara-devtools`.
 
 ## Usage
-
-Consumed by `kithara-devtools`, `kithara-devtools-stress`, `kithara-devtools-perf`, and `xtask` test commands.
 
 ```sh
 just test run --lane=tooling
 just test census
 ```
 
-Resolves configured lane flags and prints nextest execution summaries or the unit-graph test census report.
-
-Nextest lanes default to `flash` when their resolved Flash toggle is enabled and
-to `fast` otherwise. The lane records this default as `NEXTEST_PROFILE`, replacing
-an inherited profile; a configured lane environment can supply its own value.
-An explicit `--profile` takes precedence, including the stress runner's `stress`.
-
-Process deadlines and scheduling overrides live in
-[nextest.toml](../../.config/nextest.toml). They include startup and teardown
-and do not change macro body deadlines. The profile follows the lane toggle,
-including tests that opt out of Flash inside that lane. Flash defaults to one
-second; Sync queue PCM captures keep their 30-second deadline. Nextest inherits
-default overrides before applying profile defaults, so deadline exceptions must
-be explicit in `flash`.
-
-## Key Types
-
-- `TestArgs` and `NextestAction`: CLI arguments and nextest subcommand modes.
-- `ResolvedLane` and `resolve`: Lane and toggle resolution from `ProjectConfig`.
-- `CensusArgs`: Unit-graph test census generation and comparison.
-- `TestId`: Canonical `(binary_id, test_name)` identifier.
+`NEXTEST_PROFILE` defaults to `flash` when Flash is enabled and `fast` otherwise; `--profile` overrides it. Process deadlines live in [nextest.toml](../../.config/nextest.toml), and `flash` exceptions must be explicit.

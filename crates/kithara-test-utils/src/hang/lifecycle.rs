@@ -33,7 +33,7 @@ impl TestPhase {
 }
 
 /// The wrapper alone writes this small cross-thread phase signal.
-/// Its observer cannot change the phase. Release stores and acquire loads
+/// Its observer cannot change the phase. `Release` stores and `Acquire` loads
 /// publish each transition without a lock that could stall the watchdog.
 #[doc(hidden)]
 #[derive(Debug, Default)]

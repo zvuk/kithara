@@ -254,7 +254,7 @@ async fn run_seek_scenario(ladders: &[Ladder], select_index: usize, backend: Sto
         .expect("seek accepted by player");
 
     // Park on PlaybackProgress (drives the virtual clock) and accept progress
-    // relative to where the seek ACTUALLY landed - segment-aligned, typically
+    // relative to where the seek landed - segment-aligned, typically
     // a little below `seek_target` - rather than asserting a fixed
     // `pos > seek_target`. The post-seek decoder must resume and produce real
     // PCM for at least `POST_SEEK_MIN_ADVANCE_S` past the landing point.

@@ -44,13 +44,10 @@ enum CallbackTailCommand {
     Script,
     /// Require an exact count of complete callback intervals in a `DTrace` event log.
     VerifyEvents {
-        /// Event log written by the `Script` output.
         #[arg(long)]
         log: PathBuf,
-        /// `dtrace` stderr whose drop reports count as recorder loss.
         #[arg(long)]
         diagnostics: PathBuf,
-        /// Exact number of complete begin/end intervals expected.
         #[arg(long)]
         intervals: u64,
     },
@@ -150,9 +147,7 @@ pub(super) fn remaining_budget(deadline: Instant, step: &str) -> Result<Duration
 }
 
 /// Dispatch CLI callback-tail commands.
-///
 /// # Errors
-///
 /// Returns an error if controls fail, an event log lacks the expected enabled
 /// records, or the `RTSan` admission does not hold.
 pub fn run(args: &CallbackTailArgs, root: &Path) -> Result<()> {
@@ -186,9 +181,7 @@ pub fn run(args: &CallbackTailArgs, root: &Path) -> Result<()> {
 }
 
 /// Run the `audio-callback-tails` measurement profile and persist run artifacts.
-///
 /// # Errors
-///
 /// Returns an error when output paths or run ledgers cannot be written.
 pub fn run_lab_profile(
     workspace_root: &Path,

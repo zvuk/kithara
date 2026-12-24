@@ -45,10 +45,6 @@ impl Check<crate::config::IdiomsConfig> for NoPassthroughBuilder {
     }
 }
 
-/// Set of named-field struct idents declared in the same file with
-/// at least `min_field_count` fields. We restrict the check to
-/// in-file structs because cross-file inspection requires resolution
-/// we do not have at the AST level.
 fn collect_named_field_structs(items: &[Item]) -> HashSet<String> {
     let mut out = HashSet::new();
     for item in items {
@@ -112,9 +108,6 @@ fn check_fn(
     out.push(Violation::warn(consts::ID, key, msg));
 }
 
-/// Returns (`param_ident`, `type_ident`) for a single named-field struct
-/// parameter (by value or reference). That struct must be declared in the same
-/// file.
 fn single_struct_param(
     inputs: &Punctuated<FnArg, syn::Token![,]>,
     structs: &HashSet<String>,
@@ -146,11 +139,7 @@ fn type_struct_ident(t: &Type) -> Option<String> {
 
 #[derive(Default)]
 struct Usage {
-    /// Set of field names of `param` that the body uses in a passthrough
-    /// shape (direct setter / direct assignment / `if let Some` setter).
     fields: HashSet<String>,
-    /// `true` once a disqualifying shape appears. Includes touching `param.X`
-    /// with another field, or control flow beyond known passthrough shapes.
     disqualified: bool,
 }
 
@@ -186,9 +175,7 @@ impl Usage {
         !self.disqualified
     }
 
-    /// Each field must be used exactly once across the body. We track
-    /// that implicitly: the analysers below insert into `fields` and
-    /// flip `disqualified` if they see a duplicate.
+    /// Disqualifies duplicate field uses.
     fn record(&mut self, field: &str) {
         if !self.fields.insert(field.to_string()) {
             self.disqualified = true;
@@ -196,8 +183,6 @@ impl Usage {
     }
 }
 
-/// `let mut cfg = Target::default().with_X(inputs.X).with_Y(inputs.Y);`
-/// Counts every `inputs.<field>` in the chain.
 fn analyse_local(local: &Local, param: &str, usage: &mut Usage) {
     let Some(init) = &local.init else { return };
     if init.diverge.is_some() {
@@ -257,11 +242,6 @@ fn analyse_assign(assign: &syn::ExprAssign, param: &str, usage: &mut Usage) {
     usage.record(&field);
 }
 
-/// Walks a chained-method or call expression and records every direct
-/// `param.field` (or `param.field.clone()`, `param.field.into()`) it
-/// finds. Disqualifies if the expression mixes a `param` field with
-/// another `param` field in the same call or with a non-trivial
-/// adapter.
 fn record_passthrough_uses(expr: &Expr, param: &str, usage: &mut Usage) {
     let mut counts: HashMap<String, usize> = HashMap::new();
     if !walk_passthrough(expr, param, &mut counts) {
@@ -277,9 +257,6 @@ fn record_passthrough_uses(expr: &Expr, param: &str, usage: &mut Usage) {
     }
 }
 
-/// Recurse through a chain expression, populating `counts` with each
-/// occurrence of `param.<field>`. Returns `false` if the shape is
-/// disqualifying (two fields in one call, arithmetic, or similar).
 fn walk_passthrough(expr: &Expr, param: &str, counts: &mut HashMap<String, usize>) -> bool {
     match expr {
         Expr::MethodCall(mc) => {
@@ -333,10 +310,6 @@ fn walk_passthrough(expr: &Expr, param: &str, counts: &mut HashMap<String, usize
     }
 }
 
-/// `Some(<expr>)` where `<expr>` is `param.field` is part of a
-/// passthrough; we treat it as a normal `param.field` use here.
-/// Returns the field name for `param.<field>` or trivial wrappers like
-/// `.clone()`, `.into()`, and `.as_ref()`.
 fn expr_param_field(expr: &Expr, param: &str) -> Option<String> {
     match expr {
         Expr::Field(f) => {
@@ -375,9 +348,6 @@ fn expr_param_field(expr: &Expr, param: &str) -> Option<String> {
     }
 }
 
-/// Recurse and check if any sub-expression accesses `param.<something>`.
-/// Distinguishes unused shapes (no `param` access) from disqualifying shapes
-/// that touch `param` in unsupported ways.
 fn expr_touches_param_anywhere(expr: &Expr, param: &str) -> bool {
     struct V<'a> {
         param: &'a str,
@@ -453,9 +423,6 @@ fn block_is_single_setter_using(b: &syn::Block, bound: &str) -> bool {
     expr_consumes_only_bound(expr, bound)
 }
 
-/// A single setter: `cfg = cfg.with_X(bound);` or
-/// `cfg = cfg.with_X(bound.clone());`. The expression must reference
-/// `bound` exactly once and nothing else outside the receiver chain.
 fn expr_consumes_only_bound(expr: &Expr, bound: &str) -> bool {
     fn count_ident(e: &Expr, name: &str) -> usize {
         match e {

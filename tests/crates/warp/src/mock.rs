@@ -84,7 +84,7 @@ impl LoadProbe {
     }
 }
 
-/// A player's asset bytes; with a probe, every `LOAD_INTERVAL_BLOCKS`th read
+/// A player's asset bytes; with a probe, every `LOAD_INTERVAL_BLOCKS`-th read
 /// burns real CPU so the burst lands on the decoder thread.
 struct BurstSource {
     inner: MemorySource,
@@ -94,7 +94,7 @@ struct BurstSource {
 
 impl Source for BurstSource {
     /// Read the asset bytes; a probed source spins for `LOAD_BURST` on every
-    /// `LOAD_INTERVAL_BLOCKS`th read.
+    /// `LOAD_INTERVAL_BLOCKS`-th read.
     ///
     /// The real region is what makes the burst a burst. This runs on the
     /// decoder thread, counted as running by quiescence. A virtual `Instant`

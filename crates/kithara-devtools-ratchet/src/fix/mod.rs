@@ -1,3 +1,10 @@
+//! Byte-level, comment-preserving source edit engine.
+//!
+//! `syn::parse_file` drops non-doc `//` and `/* */` comments, so fixers operate
+//! on byte spans instead of AST round-trips. Invariant I1: any item deletion or
+//! edit must expand its span to attached trivia or leave surrounding comments
+//! intact without orphaning them.
+
 pub mod block;
 mod outcome;
 pub mod rewriter;

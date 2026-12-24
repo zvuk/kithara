@@ -225,7 +225,7 @@ mod tests {
         let leaf = {
             let mid = master.child();
             mid.child()
-            // `mid` dropped here - its node must stay alive via`leaf.parent`.
+            // `mid` dropped here - its node must stay alive through `leaf.parent`.
         };
         assert!(!leaf.is_cancelled());
         master.cancel();

@@ -14,14 +14,9 @@
 
 # kithara-devtools-context
 
-Shared workspace execution context, configuration parsing, file locking, lease management, bounded artifact reading, and JUnit report parsing for `kithara-devtools`.
+Shared workspace context, `.config/xtask.toml` parsing, file locks, build-directory leases, and JUnit XML parsing for `kithara-devtools` and `xtask`.
 
 ## Usage
-
-Consumed as a foundation layer by sibling `kithara-devtools-*` crates and `xtask`.
-
-A check loads the context once, reads the lanes and packages it acts on, and
-reads the JUnit report a lane wrote:
 
 ```rust,no_run
 use anyhow::Result;
@@ -41,12 +36,3 @@ fn failed_cases(lane: &str) -> Result<Vec<String>> {
         .collect())
 }
 ```
-
-## Key Types
-
-- `Ctx`: Resolved Cargo workspace root, `ProjectConfig`, and optional metadata.
-- `common::project::ProjectConfig`: Typed `.config/xtask.toml` schema loader.
-- `common::scope::Scope`: Crate and workspace-path selection filter.
-- `lock::FileLock` and `lease::Lease`: Cross-process workspace locks and build-directory leases.
-- `junit::parse_junit`: Deterministic JUnit XML reader returning `junit::CaseTiming` entries.
-- `verdict::ChildFailure` and `verdict::NotClean`: Structured failure types.

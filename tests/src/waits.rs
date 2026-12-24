@@ -13,9 +13,7 @@ use kithara_test_utils::{wait::POLL_TICK, wait_until};
 
 use crate::{event::TestEvent, offline::OfflinePlayer};
 
-/// Settle window for [`wait_thread_count_quiesced`]: the named-thread counter
-/// must hold steady across this many consecutive virtual ticks before it is
-/// treated as quiesced.
+/// Consecutive stable ticks before thread count counts as quiesced.
 const QUIESCE_TICKS: usize = 3;
 
 async fn wait_for_queue_position<S>(
@@ -39,14 +37,7 @@ where
     observed.ok_or(())
 }
 
-/// Wait until `queue.position_seconds()` reports at least `min_secs`, then
-/// return the observed position (seconds).
-///
-/// Use this when only `&Queue` is in hand. Prefer [`wait_for_position_event`]
-/// with [`EventReceiver<TestEvent>`]. It reads `AudioEvent::PlaybackProgress`
-/// sink truth, avoiding stale values after flash collapses time. The returned
-/// position is the tick-cached value at predicate-pass and is only meant for
-/// coarse "advanced past X" comparisons.
+/// Polls `queue.position_seconds()`; prefer [`wait_for_position_event`].
 pub async fn wait_for_position_at_least<S>(
     queue: &QueueControl<S>,
     min_secs: f64,
@@ -67,14 +58,7 @@ where
     })
 }
 
-/// Wait until playback reaches `min_secs`, observed on sink-truth
-/// `AudioEvent::PlaybackProgress` (the offline render worker emits one on every
-/// committed PCM chunk). `recv()` parks on the virtual clock, so the engine
-/// advances and position grows.
-///
-/// Returns the sink-truth position (seconds) observed at the moment the bound is
-/// met. The bus event is the primary signal. `position_seconds()` is
-/// re-checked each virtual poll so dropped broadcasts do not time out.
+/// Waits on `PlaybackProgress`, re-checking `position_seconds()` each poll.
 pub async fn wait_for_position_event<S>(
     rx: &mut EventReceiver<TestEvent>,
     queue: &QueueControl<S>,
@@ -120,9 +104,7 @@ where
     })?
 }
 
-/// Wait until `queue.position_seconds()` is within `tolerance` of `target`, then
-/// return the observed position. Queue-poll variant; prefer
-/// [`wait_for_position_near_event`] when an [`EventReceiver<TestEvent>`] is available.
+/// Queue-poll variant; prefer [`wait_for_position_near_event`].
 pub async fn wait_for_position_near<S>(
     queue: &QueueControl<S>,
     target: f64,
@@ -144,14 +126,7 @@ where
     })
 }
 
-/// TestEvent-driven [`wait_for_position_near`]: resolves the moment sink-truth
-/// `PlaybackProgress` or `SeekComplete` lands within `tolerance` of `target`,
-/// returning that position.
-///
-/// Only an event resolves it. `Queue::seek` updates the cache before the
-/// render thread drains the command. Reading it right after seek returns the
-/// target, having consumed nothing. The next event then holds the pre-seek
-/// block. The cache cannot tell if the seek landed, so no fallback exists.
+/// Event-only so stale pre-seek `Queue::seek` cache cannot resolve early.
 pub async fn wait_for_position_near_event<S>(
     rx: &mut EventReceiver<TestEvent>,
     queue: &QueueControl<S>,
@@ -195,9 +170,6 @@ where
     })?
 }
 
-/// Wait for a matching event within `deadline`; a lagged receiver or a closed
-/// bus returns an error, since a skipped event could be the one awaited or
-/// forbidden.
 #[kithara::flash(true)]
 pub async fn wait_for_event(
     rx: &mut EventReceiver<TestEvent>,
@@ -224,7 +196,6 @@ pub async fn wait_for_event(
     .map_err(|_| format!("{what} never observed within {deadline:?}"))?
 }
 
-/// Classify a `TrackStatus` as loader-terminal.
 fn loader_outcome(status: &TrackStatus) -> Option<Result<(), String>> {
     match status {
         TrackStatus::Loaded | TrackStatus::Consumed => Some(Ok(())),
@@ -236,9 +207,7 @@ fn loader_outcome(status: &TrackStatus) -> Option<Result<(), String>> {
     }
 }
 
-/// Wait until `track_id`'s loader finishes (`Loaded`/`Consumed`) by polling the
-/// queue's track status. `Failed` resolves to `Err`. Use the event variant
-/// [`wait_for_loader_done_event`] when a receiver is available.
+/// Polls track status; prefer [`wait_for_loader_done_event`].
 pub async fn wait_for_loader_done<S>(
     queue: &QueueControl<S>,
     track_id: TrackId,
@@ -267,9 +236,8 @@ where
     }
 }
 
-/// Wait for the requested loader's terminal status within `deadline`.
 /// External transports own I/O pacing; loading can use modeled sources too.
-/// Buffered events wake checks; only the current queue state completes the wait.
+/// Wakes on events; completes on current queue state only.
 pub async fn wait_for_loader_done_event<S>(
     rx: &mut EventReceiver<TestEvent>,
     queue: &QueueControl<S>,
@@ -309,9 +277,7 @@ where
     })?
 }
 
-/// Wait for an initial Loaded snapshot or the requested track's Loaded event.
-/// Consumed does not complete this wait; Failed events return an error.
-/// Closed or lagged receivers keep waiting until the deadline.
+/// Ignores `Consumed` and lagged/closed receivers until deadline.
 pub async fn wait_for_loaded_event<S>(
     rx: &mut EventReceiver<TestEvent>,
     queue: &QueueControl<S>,
@@ -360,15 +326,7 @@ where
     ))
 }
 
-/// Wait until the named-thread counter goes quiescent - that is
-/// `active_named_thread_count()` holds steady across [`QUIESCE_TICKS`]
-/// consecutive polls - then return the settled value.
-///
-/// Waits on the real teardown counter read by leak assertions. It decrements
-/// when spawned closures return after cancel, observable on the wall clock. A leak
-/// keeps the count high - it still stabilizes high, so the assertion still
-/// catches the growth. The watchdog PANICS on genuine non-quiescence rather than
-/// returning a mid-teardown reading that an assertion could pass against.
+/// Waits until `active_named_thread_count()` holds steady for [`QUIESCE_TICKS`] polls.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 pub async fn wait_thread_count_quiesced(deadline: Duration) -> usize {
@@ -399,16 +357,7 @@ pub async fn wait_thread_count_quiesced(deadline: Duration) -> usize {
     }
 }
 
-/// Render `player` in batches until `player.position()` reaches
-/// `until_position` AND at least `max_blocks` blocks have been rendered, then
-/// return.
-///
-/// State-driven: the success gate is the produced position, not elapsed time.
-/// `min_wall_ms` only sizes a non-progress watchdog that PANICS - it is never an
-/// early-return path that lets a later assert pass on timeout. Callers pass
-/// `until_position = pre_pos + target_advance` for warmup and
-/// `until_position = seek_target + min_advance` for post-seek to discriminate a
-/// seek jump from render-driven progress.
+/// Renders until `until_position` and `max_blocks`; panics on stall.
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 pub async fn render_until_position(
@@ -420,11 +369,7 @@ pub async fn render_until_position(
 ) {
     const BATCH: u32 = 16;
     const TICK_MS: u64 = 25;
-    // Safety net only: bound consecutive no-progress ticks so a genuinely wedged
-    // pipeline panics with a clear message instead of spinning to the outer test
-    // timeout. A healthy run reaches `until_position` and returns long before
-    // this trips. Derived from the caller's intended budget so it scales with
-    // the per-segment fetch window, never shorter than a floor.
+    // Bound consecutive no-progress ticks so a wedged pipeline panics clearly.
     let max_stall_ticks = (min_wall_ms / TICK_MS).max(40) + 40;
     let mut rendered = 0u32;
     let mut last_position = player.position();

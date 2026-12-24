@@ -4,9 +4,7 @@ use anyhow::{Result, bail};
 use cargo_metadata::{Metadata, Package};
 use clap::ValueEnum;
 
-/// Downstream tool whose flag dialect `Scope::flags_for` emits. Used by
-/// `just tooling xtask scope --for=<TOOL>` for shell substitution in Just
-/// recipes (such as `just ci audit`).
+/// Tool whose flag syntax [`Scope::flags_for`] emits.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Tool {
     Xtask,
@@ -97,16 +95,9 @@ fn classify_token(
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub struct Scope {
-    /// Crate names from `--crate <name>`, resolved against Cargo membership.
     pub(crate) crates: Vec<String>,
-    /// Extra roots used by checks whose policy covers workspace source
-    /// outside the historical `crates/` default.
     pub extra_roots: Vec<PathBuf>,
-    /// Workspace-relative paths from `--path <p>`.
     pub(crate) paths: Vec<PathBuf>,
-    /// True when any path is outside `crates/` (for example `tests/`, `xtask/`).
-    /// Tells `flags_for(Clippy|Fmt)` to fall back to workspace-wide because
-    /// those tools do not accept arbitrary path scoping.
     pub(crate) has_noncrate_path: bool,
     cargo: Option<CargoScope>,
 }
@@ -123,8 +114,6 @@ impl Scope {
         }
     }
 
-    /// Crate names extracted from `crates/<name>[/...]` paths. Used by
-    /// clippy/fmt flag emission to convert path scope to `-p NAME`.
     fn crate_names_from_paths(&self) -> Vec<String> {
         if let Some(cargo) = &self.cargo {
             return self
@@ -151,8 +140,7 @@ impl Scope {
             .collect()
     }
 
-    /// Emit space-separated flag tokens for the requested downstream tool.
-    /// See `just tooling xtask scope` documentation for the full output table.
+    /// Emit CLI flag tokens for `tool`.
     #[must_use]
     pub fn flags_for(&self, tool: Tool) -> Vec<String> {
         let is_empty = self.is_empty();
@@ -213,9 +201,6 @@ impl Scope {
         out
     }
 
-    /// Path-list emission for tools whose argv is just root paths
-    /// (ast-grep, typos, similarity-rs). `crate_suffix` is appended to
-    /// each crate root: empty for ast-grep/typos, `/src` for similarity.
     fn flags_path_list(&self, is_empty: bool, crate_suffix: &str) -> Vec<String> {
         if is_empty {
             return vec![];
@@ -273,9 +258,7 @@ impl Scope {
         self.crates.is_empty() && self.paths.is_empty()
     }
 
-    /// Test whether a workspace-relative path or key is in scope.
-    /// Filters baseline keys before ratchet diffing on scoped runs.
-    /// Without this, out-of-scope baseline entries look like improvements.
+    /// True if a workspace-relative path or baseline key is in scope.
     #[must_use]
     pub fn key_in_scope(&self, key: &str) -> bool {
         if self.is_empty() {
@@ -317,15 +300,9 @@ impl Scope {
         })
     }
 
-    /// Resolve a list of user-supplied scope tokens (typically from
-    /// positional `just tooling xtask scope` args) into a `Scope`. Each token is
-    /// classified as a bare crate name, a `crates/<name>[/...]` path, or
-    /// a non-crate workspace path (`tests/`, `xtask/`, ...).
-    ///
+    /// Resolve crate names, crate paths, or top-level paths into a `Scope`.
     /// # Errors
-    ///
-    /// Returns an error if any token is not a known crate name, crate path,
-    /// or supported top-level workspace path.
+    /// Returns an error for unknown tokens.
     pub fn resolve(
         tokens: &[String],
         workspace_root: &Path,
@@ -360,8 +337,7 @@ impl Scope {
             .collect()
     }
 
-    /// Cargo-bound scopes walk declared target roots; explicit paths remain exact.
-    /// An unbound scope uses the standalone `crates/` layout.
+    /// Return roots (Cargo target roots when bound; explicit paths stay exact).
     #[must_use]
     pub fn roots(&self, workspace_root: &Path) -> Vec<PathBuf> {
         self.roots_with_defaults(workspace_root, &[])
@@ -419,7 +395,7 @@ impl Scope {
         out
     }
 
-    /// Bind package selection to Cargo identity without widening explicit paths.
+    /// Bind package selection to Cargo metadata.
     #[must_use]
     pub fn with_metadata(mut self, metadata: &Metadata) -> Self {
         let root = metadata.workspace_root.as_std_path();
@@ -462,8 +438,7 @@ impl Scope {
         self
     }
 
-    /// Extend an otherwise empty scope with workspace test and build-tool
-    /// roots. Explicit scopes remain exact and are never widened.
+    /// Add test and tooling roots when the scope is empty.
     #[must_use]
     pub fn with_workspace_sources(mut self) -> Self {
         if self.is_empty() {
@@ -494,11 +469,7 @@ pub fn package_for_path<'a>(metadata: &'a Metadata, path: &Path) -> Option<&'a P
     })
 }
 
-/// Filter cargo-metadata workspace packages by scope.
-///
-/// Empty scope returns all workspace members. Non-empty scope keeps only
-/// packages whose names appear in `scope.crates`. `scope.paths` is
-/// ignored here (path scoping applies to walker-based checks only).
+/// Filter workspace packages by `scope.crates` (empty keeps all).
 #[must_use]
 pub fn packages_in_scope<'a>(metadata: &'a Metadata, scope: &Scope) -> Vec<&'a Package> {
     if scope.is_empty() {

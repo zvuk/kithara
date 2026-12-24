@@ -72,7 +72,7 @@ const CLASS_TOL: f32 = 0.5;
 const SUSTAINED_WINDOWS: usize = 172;
 const CENSUS_LEVEL: f32 = 0.5;
 const SILENCE_THRESHOLD: f32 = 1.0e-3;
-/// How far the take's peak may sit from one track's level. A fade law that
+/// How far the take's peak can sit from one track's level. A fade law that
 /// fails to attenuate doubles it (+6 dB).
 const PEAK_BAND_DB: f64 = 0.5;
 

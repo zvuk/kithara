@@ -124,8 +124,8 @@ fn tempos(model: &BeatGridModel) -> Vec<f64> {
         .collect()
 }
 
-/// A detector reads beats on its own frame clock, so a steady track
-/// arrives with gaps a whole detector frame apart; the tempo is the
+/// A detector reads beats on its own frame clock. A steady track then
+/// arrives with gaps a whole detector frame apart. The tempo is the
 /// track's, and the rounding is not.
 #[kithara::test(native)]
 fn beats_rounded_to_the_detector_clock_state_the_steady_tempo() {
@@ -234,7 +234,7 @@ fn islands_keep_the_ordinals_the_music_gives_them() {
 }
 
 /// A track a hair slower than its stated tempo drifts a whole beat off
-/// the stated period within a few minutes; every beat it keeps is still
+/// the stated period within a few minutes. Every beat it keeps is still
 /// one beat after the one before it.
 #[kithara::test(native)]
 fn a_tempo_drifting_from_the_stated_one_keeps_every_beat() {
@@ -337,9 +337,9 @@ fn half_beats(half_beats: impl Iterator<Item = u64>) -> Vec<u64> {
         .collect()
 }
 
-/// A tracker that slips half a beat onto the off-beats for a phrase and
-/// back names no whole beat there; the music on either side is still one
-/// run of whole beats, counted across the slip.
+/// A tracker that slips half a beat onto the off-beats for a phrase names
+/// no whole beat there. After it returns, the music on either side is still
+/// one run of whole beats, counted across the slip.
 #[kithara::test(native)]
 fn a_phrase_tracked_half_a_beat_off_leaves_the_beats_around_it_counted() {
     let beats = half_beats(
@@ -456,9 +456,9 @@ fn a_pass_without_a_beat_artifact_states_no_grid() {
     );
 }
 
-/// A marker too far from a whole beat names none, so the grid leaves it
-/// out rather than guessing an ordinal for it; the markers that do name a
-/// beat follow the fitted line, with a gap where nothing was proved.
+/// A marker too far from a whole beat names none. The grid leaves it out
+/// rather than guessing an ordinal. Markers that name a beat follow the
+/// fitted line, with a gap where nothing was proved.
 #[kithara::test(native)]
 fn a_marker_that_names_no_beat_is_left_out_of_the_grid() {
     let model = grid(&analysis(
@@ -508,8 +508,8 @@ fn the_bar_the_downbeats_keep_becomes_the_meter() {
     );
 }
 
-/// A bar line off every beat casts no vote, and the one left measures no
-/// bar: the pass states no bars rather than a phase nothing repeats.
+/// A bar line off every beat casts no vote. The one left measures no bar.
+/// The pass states no bars rather than a phase nothing repeats.
 #[kithara::test(native)]
 fn one_placed_bar_line_measures_no_bar() {
     let beats: Vec<u64> = (0..5).map(|beat| beat * consts::PERIOD_48).collect();

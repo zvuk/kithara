@@ -3,10 +3,10 @@
 /// `credit.rs`.
 pub(super) mod credit;
 /// Hang-dump rendering: the `fmt::Display for FlashInner` snapshot of counters,
-/// quiescence pinners, parked waiters and engine primitives - see`dump.rs`.
+/// quiescence pinners, parked waiters and engine primitives - see `dump.rs`.
 pub(super) mod dump;
 /// Parked-waiter records ([`entry::Entry`], [`entry::ParkRole`]) the
-/// scheduler queues and the hang dump reads - see`entry.rs`.
+/// scheduler queues and the hang dump reads - see `entry.rs`.
 pub(super) mod entry;
 /// The process-engine facade: one thin `FLASH.method(...)` free fn per engine
 /// method, the only way code outside `system/` reaches the engine - see
@@ -19,7 +19,7 @@ pub(super) mod gate;
 /// + the `FLASH` process instance.
 pub(super) mod inner;
 /// Real-I/O pacing (the `real_io` count, pace anchor maintenance and the
-/// per-instance pacer thread) - see`pace.rs` and [`crate::flash::RealIoScope`].
+/// per-instance pacer thread) - see `pace.rs` and [`crate::flash::RealIoScope`].
 pub(super) mod pace;
 /// Quiescence-driven virtual-clock mechanics: the advance rule plus the
 /// `register_*`/`signal_*`/park surface, as `FlashInner` methods. Consumers

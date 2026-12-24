@@ -65,7 +65,6 @@ impl SourceGeneration {
 #[derive(Debug)]
 pub struct Scan {
     write_lock: Mutex<()>,
-    /// The one file a view made by `for_file` holds.
     only: Option<Arc<Vec<PathBuf>>>,
     workspace_root: PathBuf,
     rs_files: RwLock<HashMap<Scope, Arc<Vec<PathBuf>>>>,
@@ -86,11 +85,7 @@ impl Scan {
         }
     }
 
-    /// A view of the workspace holding `path` alone.
-    ///
-    /// Returns only that path for any requested scope, at the captured
-    /// generation. Checks run on it judge only that file, allowing per-file
-    /// verdict caching.
+    /// Returns a workspace view containing only `path` for per-file caching.
     #[must_use]
     pub fn for_file(&self, path: &Path) -> Self {
         let alias = self.workspace_root.join(path);
@@ -134,10 +129,7 @@ impl Scan {
         generation
     }
 
-    /// Read-check-write under two short locks rather than one long one: the
-    /// I/O runs unlocked so parallel checks and unrelated walks are not held
-    /// behind it. If another publication won the race while `produce` ran, the
-    /// winning entry is kept and returned rather than overwritten.
+    /// Two-lock read-check-write so I/O runs unlocked; keeps the winner on races.
     fn memoise<K, Q, V, E, F>(
         cell: &RwLock<HashMap<K, Arc<V>>>,
         key: &Q,
@@ -161,12 +153,10 @@ impl Scan {
         Ok(value)
     }
 
-    /// Collect findings from readable Rust sources in this snapshot, sorted by key.
-    /// Callers parse their own AST and retain their rule-specific parse policy.
-    /// This driver is only for checks whose contract skips unreadable files.
+    /// Runs `check` over readable Rust sources and returns sorted findings.
     ///
     /// # Errors
-    /// Returns traversal or per-file checker errors.
+    /// Returns traversal or checker errors.
     pub fn check_rust_sources<F>(&self, scope: &Scope, mut check: F) -> Result<Vec<Violation>>
     where
         F: FnMut(&str, &str, &mut Vec<Violation>) -> Result<()>,
@@ -180,11 +170,10 @@ impl Scan {
         })
     }
 
-    /// Walk scoped Rust files and sort the findings, leaving source reads and
-    /// their failure policy to the caller. Relative paths retain native separators.
+    /// Walks scoped Rust files and returns sorted findings without swallowing read errors.
     ///
     /// # Errors
-    /// Returns traversal or per-file checker errors without swallowing read failures.
+    /// Returns traversal or checker errors.
     pub fn check_rust_files<F>(&self, scope: &Scope, mut check: F) -> Result<Vec<Violation>>
     where
         F: FnMut(&Path, &Path, &mut Vec<Violation>) -> Result<()>,
@@ -201,14 +190,10 @@ impl Scan {
         Ok(violations)
     }
 
-    /// The parsed form of `path`, from the shared source text.
-    ///
-    /// The AST itself is not cached: `syn::File` holds `proc_macro2` spans and
-    /// is neither `Send` nor `Sync`, so it belongs to the one check that asked.
+    /// Parses `path` from shared source text (AST is not cached).
     ///
     /// # Errors
-    ///
-    /// Returns an error if the file cannot be read or does not parse as Rust.
+    /// Fails if reading or parsing fails.
     pub fn parse_file(&self, path: &Path) -> Result<syn::File> {
         let source = self
             .source(path)
@@ -216,12 +201,10 @@ impl Scan {
         Ok(syn::parse_file(&source)?)
     }
 
-    /// The `.rs` files under `scope`, walked once per distinct scope.
+    /// Lists `.rs` files under `scope`, cached per scope.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the walk fails, the same one the underlying walker
-    /// would have returned to the first caller.
+    /// Returns the walk error.
     pub fn rs_files(&self, scope: &Scope) -> Result<Arc<Vec<PathBuf>>> {
         if let Some(only) = &self.only {
             return Ok(Arc::clone(only));
@@ -231,12 +214,10 @@ impl Scan {
         })
     }
 
-    /// The tracked text files under `scope`, walked once per distinct scope.
+    /// Lists tracked text files under `scope`, cached per scope.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the walk fails, the same one the underlying walker
-    /// would have returned to the first caller.
+    /// Returns the walk error.
     pub fn text_files(&self, scope: &Scope) -> Result<Arc<Vec<PathBuf>>> {
         if let Some(only) = &self.only {
             return Ok(Arc::clone(only));
@@ -246,15 +227,10 @@ impl Scan {
         })
     }
 
-    /// Write `contents` to `path` and publish a new source generation so every
-    /// later read, parse, and digest in this scan sees the new bytes.
-    ///
-    /// Autofix writes through here so the next fix edits the updated text.
-    /// Otherwise it would read stale bytes and overwrite earlier edits.
+    /// Writes `contents` and bumps generation so later reads see the update.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the file cannot be written or resolved.
+    /// Fails if writing or resolving `path` fails.
     pub fn write(&self, path: &Path, contents: String) -> Result<()> {
         let _guard = self
             .write_lock
@@ -285,23 +261,18 @@ impl Scan {
 
     delegate::delegate! {
         to self {
-            /// The SHA-256 of `path`'s contents, or `None` if it cannot be read.
-            ///
-            /// Hashed once per source generation from owned bytes.
-            /// Checks reuse one hash that always matches the cached source text.
+            /// Cached SHA-256 of `path`, or `None` if unreadable.
             #[must_use]
             #[expr($.digest())]
             #[call(generation)]
             pub fn digest(&self, path: &Path) -> Option<[u8; 32]>;
-            /// The contents of `path`, read once, preserving the captured I/O error.
+            /// Cached contents of `path`, preserving the first I/O error.
             ///
             /// # Errors
-            ///
-            /// Returns the I/O error captured when `path` was first read.
+            /// Returns the captured I/O error.
             #[expr($.read())]
             #[call(generation)]
             pub fn read_source(&self, path: &Path) -> io::Result<Arc<String>>;
-            /// The contents of `path`, read once, or `None` if it cannot be read.
             #[must_use]
             #[expr($.text())]
             #[call(generation)]

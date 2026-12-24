@@ -765,7 +765,7 @@ mod tests {
     #[kithara::test]
     fn resamples_all_input_without_tail_loss(sine_440: Vec<f32>) {
         // 2.0 s of 440 Hz at 44.1 kHz must reach the detector as exactly
-        // 2.0 s at 22 050 Hz, with real signal all the way to the end —
+        // 2.0 s at 22 050 Hz, with real signal all the way to the end -
         // the resampler tail must be flushed, not dropped.
         let pcm = sine_440;
         for origin in [0, 529, 576, 1105] {
@@ -1101,7 +1101,7 @@ mod tests {
     #[kithara::test]
     fn a_run_holds_what_waits_rather_than_the_track(quarter_2646000: Vec<f32>) {
         // Window 2 s, overlap 1 s: a 3 s window, a 12 s budget. Detection
-        // keeps pace, so what waits is one window however long the track is.
+        // keeps pace, so what waits is one window, whatever the track length.
         let config = BeatAnalysisConfig::builder()
             .resampler_backend(RubatoBackend::default())
             .target_rate(consts::SRC)
@@ -1229,7 +1229,7 @@ mod tests {
     #[kithara::test]
     fn shuffled_blocks_place_markers_where_ascending_does(sine_220: Vec<f32>) {
         // One detector window per second, so a 6 s source yields several
-        // windows and the shuffle actually reorders detected spans.
+        // windows and the shuffle reorders detected spans.
         let config = BeatAnalysisConfig::builder()
             .resampler_backend(RubatoBackend::default())
             .target_rate(22_050)

@@ -32,7 +32,7 @@ use crate::{
 
 /// Snapshot of player state shared between the queue, the listener task,
 /// and the UI thread. The struct is cloned cheaply each frame so the UI
-/// can render without holding the lock — the only writers are the
+/// can render without holding the lock. The only writers are the
 /// listener task and direct setter calls from the UI controller.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -128,9 +128,9 @@ impl UiState {
 
     /// Where the published grid puts its beats, as fractions of the track.
     ///
-    /// The grid is read the way it states itself — in media seconds — so a
+    /// The grid is read the way it states itself, in media seconds. A
     /// grid the track was opened with paints exactly like one this build
-    /// analysed, and neither is read against the host's output rate. A
+    /// analysed. Neither is read against the host's output rate. A
     /// publication that carries no grid at all falls back to the pass's own
     /// frame positions, which is all a pass mid-flight has stated yet.
     fn marks(&self, artifacts: &TrackArtifacts) -> Option<Marks> {
@@ -362,8 +362,9 @@ struct BeatClockState {
 }
 
 impl StateController {
-    /// The grid numbers each beat by its ordinal, so a marker the pass could not place leaves a gap
-    /// in the numbering rather than renumbering its neighbours.
+    /// The grid numbers each beat by its ordinal. A marker the pass could
+    /// not place leaves a gap in the numbering rather than renumbering its
+    /// neighbours.
     fn publish_dj_events(&self, state: &UiState) {
         let Some(current_index) = state.current_track_index else {
             self.beat_clock.lock().last_beat_number = None;
@@ -416,9 +417,9 @@ impl StateController {
     }
 }
 
-/// The tempo the deck announces: read from the published grid, whose times are
-/// already media seconds on the source timeline, so the announcement does not
-/// depend on what the engine currently reports as the track length.
+/// The tempo the deck announces comes from the published grid. Those times
+/// are already media seconds on the source timeline. The announcement does
+/// not depend on the track length the engine reports.
 fn bpm_info_from_grid(grid: &RawBeatGrid, confidence: Option<f32>) -> Option<BpmInfo> {
     let first_beat = grid.beats.first()?;
     Some(BpmInfo::new(
@@ -574,9 +575,9 @@ impl HeldAnalysis {
         }
     }
 
-    /// Holds the current track and the loaded track the queue enters next, as
-    /// the queue states them; an upcoming track that became current keeps its
-    /// channel.
+    /// Holds the current track and the loaded track the queue enters next,
+    /// as the queue states them. An upcoming track that became current keeps
+    /// its channel.
     async fn follow(&mut self, state: &Mutex<UiState>) {
         let shown = {
             let st = state.lock();
@@ -721,8 +722,8 @@ fn shown_index(current: Option<usize>, shown: Option<usize>, len: usize) -> Opti
         .or_else(|| (len > 0).then_some(0))
 }
 
-/// One rung of the ABR ladder as the UI names it: the short label a control
-/// shows and the fuller one it explains the rung with.
+/// One rung of the ABR ladder as the UI names it. It is the short label a
+/// control shows and the fuller one it explains the rung with.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct AbrVariant {

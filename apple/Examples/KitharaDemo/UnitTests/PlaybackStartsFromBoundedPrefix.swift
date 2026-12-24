@@ -5,11 +5,7 @@ import Testing
 extension IntegrationRegressionsIOS {
     @Test("Playback starts from a bounded prefix, not from the whole file")
     func playbackStartsFromBoundedPrefix() async throws {
-        // The server hands over 256 KiB - around sixteen seconds of this
-        // fixture - and then holds the connection open forever. Nothing else
-        // ever arrives, so every decoded frame has to come out of that prefix.
-        // That is what streaming means: the start costs a bounded prefix, and
-        // the budget it costs does not grow with the file behind it.
+        // Server sends 256 KiB then stalls open; all decoded frames come from that prefix.
         let prefix = 256 * 1024
         let startupBudget = Duration.seconds(1)
         let patience = Duration.seconds(20)
@@ -38,8 +34,6 @@ extension IntegrationRegressionsIOS {
         }
 
         let clock = ContinuousClock()
-        // Anchored before the item exists: no byte of the body can have been
-        // requested, let alone delivered, before this instant.
         let queued = clock.now
         try player.insert(item)
         player.play()

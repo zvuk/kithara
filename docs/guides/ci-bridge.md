@@ -2,18 +2,17 @@
 
 ## Repository bridge
 
-`ci host mac --config` sets top-level `host_root` (`<host_root>` below, not a fixed volume name).
+`ci host mac --config` sets `host_root` (`<host_root>` below).
 
-### Configuration and setup
+### Setup and binary updates
 
-- Copy `.config/bridge/config.example.toml` to `<host_root>/services/bridge/config.toml`. Config and both tokens belong to `sync_user` (`sync_uid`), mode `0600`.
-- GitHub token scopes: `Contents: write`, `Pull requests: read`, `Actions: read`, `Checks: read`, `Commit statuses: write`. Read scopes must cover each mirrored contributing repo.
-- Check with `ci bridge validate` (no mutation), then run `ci host mac activate-bridge`.
-- Keep `github_branch` (`main`) and `gitlab_branch` (`develop`) separate. A swap is silent (GitHub returns empty pull list for unknown base).
-- Daemon runs the installed binary; merges do not replace it. Initial install and service/profile changes use `ci host mac install-services`, then reload launchd (`launchctl print` shows loaded definition).
-- Binary-only update: replace `<host_root>/toolchains/shared-bin/kithara-ci` (run through `/usr/bin/env` each tick). Keep previous binary, check source revision/checksum, copy beside active, recheck checksum, swap atomically. Run `ci bridge validate` as `sync_user` through sudo grant, reconcile once, compare live PR statuses. Roll back atomically on failure; no need to replace root-owned `services/bin` or restart runners. Argument/cadence changes need reloaded launchd definitions.
+- Copy `.config/bridge/config.example.toml` to `<host_root>/services/bridge/config.toml` owned by `sync_user` (`sync_uid`), mode `0600` (with both tokens).
+- GitHub scopes: `Contents: write`, `Pull requests: read`, `Actions: read`, `Checks: read`, `Commit statuses: write` (reads cover each source repo).
+- Keep `github_branch` (`main`) and `gitlab_branch` (`develop`) separate; swapping them fails silently.
+- Initial setup or profile changes: run `ci bridge validate`, `ci host mac install-services`, and `ci host mac activate-bridge` (restarts Colima and GitLab Runner).
+- Binary-only update: keep the previous `<host_root>/toolchains/shared-bin/kithara-ci`, check checksum, copy beside active, swap atomically, run `ci bridge validate` as `sync_user`, reconcile once, and compare PR statuses.
 
-### Synchronization and status projection
+### Sync, status projection, and PR size
 
 - Default branches fast-forward only, in whichever direction is behind. Never synthesize commits or force-push diverged branches.
 - For open PR heads, the bridge reads the PR source repo (no fork/host allowlist). Actions jobs, commit statuses, and check runs map under `GitHub /` (summary: `kithara/github-ci`). External CI must publish to that source repo and exact commit. Observed `ci.yml` still requires passing `CI required`.
@@ -29,35 +28,29 @@
 
 ### Rollout and rollback
 
-- Record reviewed commit, trusted target policy commit, and binary hash; keep previous reviewed binary.
-- Check private config without copying tokens into evidence. Confirm active launchd binary matches artifact; check linked job statuses on a live PR.
-- `activate` also restarts Colima and GitLab Runner; coordinate with active jobs (not a bridge-only restart).
-- Rollback restores previous binary and matching trusted target policy, then activates bridge. Policy changes use target-branch review. Keep size requirement active; report rollout incomplete until required statuses return.
-- Trusted target must carry positive review-limit before activating a binary that reads it. Check Actions/checks/status access per source repo and compare projected results. Local fixtures prove observation; live statuses prove runtime acceptance.
+- Record reviewed commit, target policy commit, and binary hash; keep the previous binary and never copy tokens into evidence.
+- Before activating a binary reading `pr_review_line_limit`, confirm the target commit sets a positive limit.
+- Rollback restores the previous binary and matching target policy, activates the bridge, and keeps `kithara/pr-size` required.
 
-### Trust and author gating
+### Trust gating
 
-- GitLab verification runs only for open PRs from numeric GitHub user IDs in `trusted_authors` whose head is in `github_repo` or their fork.
-- Dispatch sends `inputs.expected_sha`, cancels mismatched runs before/after posting, and `CI authorization` checks `github.sha` before self-hosted jobs.
-- Entries accept positive IDs or `$VAR_NAME` GitLab vars read per tick (logins in status text only). JSON `404` blocks new runs without sweeping quarantine refs. API or parse errors fail closed before status updates or sweeps; default-branch sync runs separately.
-- Untrusted PRs skip GitLab push, ledger writes, and dispatch, reporting `pending` on `kithara/gitlab-verification` and `GitLab / pipeline` even if `kithara/pr-size` fails. Source checks keep mirroring unless a trusted PR shares that SHA.
-- Removing an ID in HTTP `200` data cancels and sweeps its quarantine refs next tick; restoring trust restores ledger verdicts without re-running.
+- GitLab verification runs only for open PRs from numeric GitHub user IDs in `trusted_authors` (positive IDs or `$VAR_NAME` GitLab vars read per tick).
+- Dispatch passes `inputs.expected_sha`, cancels mismatched runs, and `CI authorization` checks `github.sha` before self-hosted jobs.
+- JSON `404` blocks new runs without sweeping refs; API or parse errors fail closed (default-branch sync runs separately).
+- Untrusted PRs skip GitLab push/dispatch and stay `pending` on `kithara/gitlab-verification` and `GitLab / pipeline`. Removing an ID cancels and sweeps its refs next tick; restoring trust restores ledger verdicts.
 
-### Verification lifecycle and recovery
+### Lifecycle and recovery
 
-- When default branches match, the bridge reserves exact head/base, publishes one quarantine ref, and starts a GitLab pipeline (`kithara/gitlab-verification`, advisory; maintainer merges).
-- Every verdict names the judged default-branch commit. If base moves after a pass, next tick sets `pending` (older base). Each default-branch commit keeps its own pipeline verdict, watched until finished. Statuses link to pipelines. Next try after base move reserves a new ref.
-- Judge on the dispatch-triggered child, never its parent (reports `success` over cancelled child). Divergence fails closed with one deduplicated GitLab incident.
-- Rejections record exact head/base and refuse on sight; `ci bridge retry` reopens that exact key.
-- `ci bridge readmit --config <config> --github-sha <head> --base-sha <expected-base>` admits a settled head on the current synchronized base (both branches must match `<expected-base>`). Unsynchronized GitHub updates must sync and pass import trust first. Holds reconciliation lock during observation and ledger write. Creates no pipeline and publishes no success; next tick runs normal guards.
-- Old receipts stay unchanged; new keys start empty (no pipeline, merge tree, selection, repeats, or carried proof). Existing keys return unchanged (use `retry`). Older `Testing` entries block re-admission even without a pipeline ID (`readmit` never cancels/moves them). Rollback keeps ledger format and keys; it never undoes started pipelines.
-- Stopped runs (emptied queues, auto-cancels, runner takedowns) are not verdicts: bridge releases pipeline and opens next try. Only reported runs take `ci bridge retry`.
-- Remove verification branches when base moves or no open PR matches head; cancel queued runs first to free resource-group slots.
+- When default branches match, the bridge reserves exact head/base, pushes one quarantine ref, and dispatches a GitLab pipeline (advisory; maintainer merges).
+- Base moves mark prior passes `pending` and reserve a new ref on the next try. Judge on the dispatch-triggered child, never the parent.
+- Rejections refuse the same head/base until `ci bridge retry` reopens that key. Stopped runs (canceled, emptied queues, runner loss) release the pipeline and retry automatically.
+- `ci bridge readmit --config <config> --github-sha <head> --base-sha <expected-base>` admits a settled head on the synchronized base under the reconciliation lock without starting a pipeline. Old `Testing` entries block re-admission.
+- Delete verification branches when base moves or no open PR matches head; cancel queued runs first.
 
 ## The verdict
 
-- Judged lanes set `allow_failure: true`. Verdict checks regressions against default branch and Apple network producer before updating or reading the journal.
-- Dispatcher clears staging and records early failures. Each producer clears raw report and stages fresh XML under its build slot. Failure leaves its marker (GitLab exposes no needed-job status).
-- Branch `apple-test` writes `.ci-artifacts/junit/apple-test.selection.json`; Apple network producer writes selection on every kind. Only Draft plans excluding Apple cases can omit JUnit.
-- With PR filters, harness checks configured namespace before filtered inventory. Selected Apple network jobs need a run Apple case and zero failed runs. On `main`/nightly, invalid Apple network reports block journal updates.
-- Executors share `<shared cache root>/verdict/journal.json` (Linux/macOS baseline). `main`/nightly record; branch, MR, and quarantine check the last five recorded runs' union.
+- Judged lanes set `allow_failure: true`. Verdict compares regressions against the default branch and Apple network producer before journal updates.
+- Dispatcher clears staging and records early failures; each producer clears raw reports and stages fresh XML (marker files flag failure).
+- `apple-test` writes `.ci-artifacts/junit/apple-test.selection.json`; Apple network producer writes selection on every kind. Only Draft plans without Apple cases omit JUnit.
+- With PR filters, harness checks the configured namespace first. Selected Apple network jobs need at least one run Apple case and zero failures. Invalid `main`/nightly Apple network reports block journal updates.
+- `<shared cache root>/verdict/journal.json` records `main`/nightly runs; branch, MR, and quarantine runs check the union of the last five recorded runs.

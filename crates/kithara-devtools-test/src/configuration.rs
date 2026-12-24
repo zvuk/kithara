@@ -37,10 +37,9 @@ impl Configuration {
         command
     }
 
-    /// The native command, optionally narrowed by the owner to a set of targets.
-    ///
+    /// Build the native test command.
     /// # Errors
-    /// Returns an error if the runner cannot express the requested selection.
+    /// Returns an error if the runner cannot express the selection.
     pub fn command(&self, narrowed: Option<(&[String], &str)>, root: &Path) -> Result<Command> {
         let mut args = self.runner_args.clone();
         let mut lane = self.lane.clone();
@@ -64,16 +63,14 @@ impl Configuration {
         Ok(command)
     }
 
-    /// The lane environment before its runner-specific additions.
     #[must_use]
     pub fn lane(&self) -> &ResolvedLane {
         &self.lane
     }
 
-    /// Resolves typed test options from the request owned by the test harness.
-    ///
+    /// Resolve typed test options.
     /// # Errors
-    /// Returns an error if the request or its Cargo build options are unsupported.
+    /// Returns an error for unsupported request or Cargo options.
     pub fn resolve(
         project: &ProjectConfig,
         root: &Path,
@@ -103,16 +100,14 @@ impl Configuration {
 
     delegate::delegate! {
         to self {
-            /// Resolve the Cargo graph for the same runner request and optional target flags.
-            ///
+            /// Resolve the Cargo unit graph.
             /// # Errors
-            /// Returns Cargo diagnostics on failure or rejects a malformed graph.
+            /// Returns Cargo or malformed-graph errors.
             #[expr(UnitGraph::from_command($))]
             #[call(graph_command)]
             pub fn graph(&self, root: &Path, cargo: &Path, targets: &[String]) -> Result<UnitGraph>;
 
-            /// Renders the Cargo unit-graph command for this configuration.
-            /// Native rustc wrappers are disabled for graph introspection.
+            /// Render the Cargo unit-graph command with rustc wrappers disabled.
             #[must_use]
             #[expr(graph_command($))]
             #[call(cargo_build)]
@@ -468,7 +463,6 @@ mod tests {
         });
     }
 
-    /// Artifact parity is independent of the host's compiler-cache processes.
     fn assert_pinned_nightly_parity(root: &Path) {
         let repo = crate::testing::root();
         let pins: toml::Value =

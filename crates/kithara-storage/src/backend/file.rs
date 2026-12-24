@@ -43,7 +43,7 @@ mod lock {
     }
 }
 
-/// A verified exclusive claim on a tmp file.
+/// A checked exclusive claim on a tmp file.
 #[derive(Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, deref = false)]
 pub(crate) struct TmpClaim {
@@ -116,7 +116,7 @@ enum LeaseOwner<'a> {
     Published(&'a PublishedClaim),
 }
 
-/// A single-use lease borrowed from a verified exclusive file owner.
+/// A single-use lease borrowed from a checked exclusive file owner.
 #[derive(Debug)]
 pub struct FileLease<'a> {
     owner: LeaseOwner<'a>,

@@ -3362,7 +3362,7 @@ fn unpublished_tempo_proposals_are_not_committed_retarget_inputs() {
     assert_eq!(published_retimes(&observation, issued).len(), 2);
 }
 
-/// A lane speed the deck applied for a Retime attempt the Host never adopted.
+/// A lane speed the deck applied for a Retime try the Host never adopted.
 fn applied_speed_from_unpublished_tempo(
     o: &LinkObservation,
     issued: SessionFrame,
@@ -3388,7 +3388,7 @@ fn applied_speed_from_unpublished_tempo(
     })
 }
 
-/// One Retime attempt without a trajectory, then one the Host adopted.
+/// One Retime try without a trajectory, then one the Host adopted.
 fn tempo_inputs_with_one_unpublished_attempt(issued: SessionFrame) -> Vec<LinkOwnerInput> {
     let trajectory = TempoTrajectory::new(
         TempoStep {

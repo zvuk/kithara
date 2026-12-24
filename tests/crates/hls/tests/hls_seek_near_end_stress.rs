@@ -303,7 +303,7 @@ async fn run_one_attempt(
         }
 
         // Post-seek "playing again": wait for real PCM-commit progress past the
-        // seek target by `MIN_POST_SEEK_ADVANCE_S`, observed via
+        // seek target by `MIN_POST_SEEK_ADVANCE_S`, observed through
         // `PlaybackProgress`, rather than a fixed render wall.
         phase.set(AttemptPhase::PostSeek);
         match wait_for_post_seek_advance(

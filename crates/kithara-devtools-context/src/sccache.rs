@@ -2,7 +2,6 @@ use std::{env, ffi::OsStr};
 
 use crate::consts;
 
-/// Whether this run is a CI job, whose build shares the fleet's compiler cache.
 fn in_ci() -> bool {
     set(env::var_os("CI").as_deref())
 }
@@ -11,21 +10,13 @@ fn set(value: Option<&OsStr>) -> bool {
     value.is_some_and(|value| !value.is_empty())
 }
 
-/// Environment variables a Clippy run must drop for suitable caching.
-/// Returns nothing if the inherited environment already matches.
+/// Env vars Clippy must unset for caching.
 #[must_use]
 pub fn clippy_cleared() -> &'static [&'static str] {
     clippy_cleared_for(in_ci())
 }
 
-/// Selects caching in CI and incremental Clippy checks on workstations;
-/// `sccache` aborts on incremental builds, so the two cannot coexist.
-/// Local dependencies already reside in the target, making incremental checks
-/// more useful. Removing both variables lets Cargo choose its normal policy;
-/// setting `CARGO_INCREMENTAL=1` would also make C/C++ sccache launchers abort.
-/// CI shares content-addressed cache entries across runners; incremental state
-/// is runner-local, feature/toolchain-specific, and grows build directories.
-/// `clippy-driver` workspace compilations remain uncached in either case.
+/// Clears incremental vars in CI so `sccache` does not abort.
 const fn clippy_cleared_for(in_ci: bool) -> &'static [&'static str] {
     if in_ci {
         &[]

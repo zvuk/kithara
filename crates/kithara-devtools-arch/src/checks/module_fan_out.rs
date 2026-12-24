@@ -54,11 +54,11 @@ impl Check<crate::config::ArchConfig> for ModuleFanOut {
 
 /// Module-path of a file relative to the crate root, as a vector of
 /// component names. Examples (under `crates/<X>/`):
-///   * `src/lib.rs`              ->`[]`
-///   * `src/foo.rs`              ->`["foo"]`
-///   * `src/foo/mod.rs`          ->`["foo"]`
-///   * `src/foo/bar.rs`          ->`["foo", "bar"]`
-///   * `src/foo/bar/baz.rs`      ->`["foo", "bar", "baz"]`
+///   * `src/lib.rs`              -> `[]`
+///   * `src/foo.rs`              -> `["foo"]`
+///   * `src/foo/mod.rs`          -> `["foo"]`
+///   * `src/foo/bar.rs`          -> `["foo", "bar"]`
+///   * `src/foo/bar/baz.rs`      -> `["foo", "bar", "baz"]`
 fn file_module_path(rel: &Path) -> Vec<String> {
     let mut comps = rel.components();
     if comps.next().map(std::path::Component::as_os_str) != Some("crates".as_ref()) {

@@ -70,7 +70,7 @@ where
 
 pub(super) struct VariantProfile {
     pub(super) bus: EventBus,
-    /// Cached audio codec - pulled from`playlist_state` at construction
+    /// Cached audio codec - pulled from `playlist_state` at construction
     /// time. The reader's hot path (`media_info`) reads this without
     /// taking the playlist's per-variant `RwLock`.
     pub(super) codec: Option<AudioCodec>,

@@ -1761,7 +1761,7 @@ async fn soft_timeout_publishes_load_slow_on_peer_bus() {
     const SLOW_SERVER_DELAY_MS: u64 = 500;
     const SOFT_TIMEOUT_MS: u64 = 50;
     const EVENT_BUS_CAPACITY: usize = 64;
-    // Real server delay via the free fn (NOT flash-rewritten), so the slow
+    // Real server delay through the free fn (NOT flash-rewritten), so the slow
     // response outlasts the REAL soft_timeout. An inline handler would have
     // its `time::sleep` rewritten to a virtual sleep that collapses to ~0 wall
     // time under flash - the real soft_timeout would then never fire and no

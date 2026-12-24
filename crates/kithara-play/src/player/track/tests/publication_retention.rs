@@ -93,11 +93,11 @@ fn drain_receipts(mixer: &mut mock::MixerRig) {
 }
 
 /// Replacing an unpublished exact speed plan on one sounding voice touches
-/// only that voice's lane: the peer lane receives nothing, the peer slot keeps
-/// reading the same chunk at a contiguous lane frame, the owner keeps one
-/// applied speed and no candidate after every round and regains its lane
-/// credit, and the audio callback renders both voices without allocating or
-/// freeing.
+/// only that voice's lane. The peer lane receives nothing.
+/// The peer slot keeps reading the same chunk at a contiguous lane frame.
+/// The owner keeps one applied speed and no candidate after every round,
+/// and it regains its lane credit.
+/// The audio callback renders both voices without allocating or freeing.
 #[kithara::test]
 #[case::allocation(false)]
 #[case::read_boundary(true)]
@@ -239,13 +239,14 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched(#[case] obser
 }
 
 /// Adopting a new segment on one voice retires its stale reader packets
-/// through the reverse ring, at most `recycle_per_block` per callback, with
-/// their sample buffers and contents intact, so nothing copied them and the
-/// last free happens on the producer side. The peer voice reads its own
-/// pushed chunks in place: its mark advances one lane frame per session frame
-/// on the original segment, the observed chunk is the pushed one, every
-/// sample matches bit for bit, and its packets come back whole, untouched and
-/// in order. No callback allocates or frees.
+/// through the reverse ring, at most `recycle_per_block` per callback.
+/// Sample buffers and contents stay intact, so nothing copied them and
+/// the last free happens on the producer side.
+/// The peer voice reads its own pushed chunks in place.
+/// Its mark advances one lane frame per session frame on the original segment.
+/// The observed chunk is the pushed one, every sample matches bit for bit,
+/// and its packets come back whole, untouched and in order.
+/// No callback allocates or frees.
 #[kithara::test]
 fn stale_reader_retirement_returns_every_packet_off_the_callback() {
     let _observer = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
@@ -423,12 +424,14 @@ fn approach(initial: f64, target: f64, time_constant: f64) -> SpeedCurve {
     )
 }
 
-/// Folding applied speeds that a consumed constant speed supersedes changes
-/// no projection: position, rate and restated law at every queried frame,
-/// the planned end and the consumed speed stay bit for bit across steps,
-/// approach and ramp history, an approaching future and an operation timed
-/// on the next segment, while the history shrinks to the superseding
-/// constant, the unconsumed future and the next segment.
+/// Folding applied speeds that a consumed constant speed supersedes
+/// changes no projection.
+/// Position, rate, restated law, planned end, and consumed speed stay
+/// bit for bit at every queried frame.
+/// This holds across steps, approach and ramp history, an approaching
+/// future, and an operation timed on the next segment.
+/// The history shrinks to the superseding constant, the unconsumed
+/// future, and the next segment.
 #[kithara::test]
 fn folding_superseded_speeds_keeps_every_projection() {
     let mut baseline = None;
@@ -490,9 +493,9 @@ fn folding_superseded_speeds_keeps_every_projection() {
 }
 
 /// Constant speeds scheduled in descending frame order give every earlier
-/// frame a newer sequence. Once the consumed mark passes them all, only the
-/// chronological anchor and the newest operation by sequence remain, at any
-/// batch size, and no projection changes.
+/// frame a newer sequence. Once the consumed mark passes them all, only
+/// the chronological anchor and the newest operation by sequence remain.
+/// This holds at any batch size, and no projection changes.
 #[kithara::test]
 #[case::five(5)]
 #[case::eight(8)]

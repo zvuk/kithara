@@ -49,7 +49,6 @@ fn envs_of(cmd: &Command) -> Vec<(String, String)> {
         .collect()
 }
 
-/// One lane's command under `caller`, with the lane's own defaults.
 fn command_of(
     project: &ProjectConfig,
     lane: &str,
@@ -63,7 +62,6 @@ fn command_of(
     resolve(&project.test, &requested(&project.test, lane, None)?)?.command(action, &caller)
 }
 
-/// A lane that sets every typed key, so a render shows the order of each.
 fn typed_lane() -> TestLaneConfig {
     TestLaneConfig {
         default_flash: Some(false),
@@ -83,7 +81,6 @@ fn typed_lane() -> TestLaneConfig {
     }
 }
 
-/// The features a lane resolves to for `request`.
 fn features_for(
     test: &TestCommandConfig,
     lane_name: &str,
@@ -93,8 +90,6 @@ fn features_for(
     Ok(resolved.features.into_iter().collect())
 }
 
-/// An argument as the snapshot prints it: quoted when the shell would
-/// otherwise split it.
 fn quoted(arg: &str) -> String {
     if arg.is_empty() || arg.contains(char::is_whitespace) {
         format!("'{arg}'")
@@ -103,9 +98,6 @@ fn quoted(arg: &str) -> String {
     }
 }
 
-/// Every lane in `tests/fixtures/test-lanes.toml` renders the command in
-/// `test-lane-commands.txt`, alone and with a profile or filterset caller.
-/// Those lanes set every typed key, so argument changes show in the diff.
 #[test]
 fn every_typed_lane_key_renders_the_recorded_command() {
     let fixtures = testing::package().join("tests/fixtures");
@@ -855,8 +847,6 @@ fn a_lane_that_names_an_environment_runs_with_it() {
     );
 }
 
-/// A lane selects tests with a filter, never with its own runner profile.
-/// The caller's profile sets one retry policy and report for every lane.
 #[test]
 fn a_lane_cannot_name_a_runner_profile() {
     let error = toml::from_str::<TestCommandConfig>(
@@ -1012,11 +1002,6 @@ fn a_nextest_lane_resolves_relative_cargo_before_its_path_changes() {
     assert!(!cargo.starts_with(temp.path()), "Cargo uses the lane PATH");
 }
 
-/// A lane is clean only once its report agrees. nextest exits zero on a
-/// retried pass, so exit status alone hides reproduced defects.
-///
-/// The lane runs a program that exits without building anything while its
-/// command line still names the runner profile it would have run under.
 #[test]
 fn a_green_status_is_not_the_whole_verdict_of_a_retrying_lane() {
     let temp = TempDir::new().expect("temp root");
@@ -1284,8 +1269,6 @@ fn archive_and_replay_separate_build_options_from_runtime_selection() {
     assert!(!args_of(&list).iter().any(|arg| arg == "--test-threads"));
 }
 
-/// `nextest list` refuses `--test-threads`; a thread count only shapes a
-/// run.
 #[test]
 fn listing_a_lane_leaves_its_thread_count_to_the_run() {
     let mut project = synthetic_project();
@@ -1437,9 +1420,6 @@ fn an_exclusion_needs_a_workspace_lane() {
     );
 }
 
-/// A caller's package selection replaces any lane's workspace
-/// selection, so `-p` narrows the doc and loom lanes as it narrows the
-/// default one.
 #[test]
 fn a_caller_package_narrows_every_workspace_lane() {
     let project = synthetic_project();
@@ -1480,8 +1460,6 @@ fn package_like_test_arguments_preserve_workspace_selection() {
     assert!(args.ends_with(&caller.map(str::to_owned)), "{args:?}");
 }
 
-/// The one difference between the two runners' cargo arguments is the
-/// spelling of the Cargo profile.
 #[test]
 fn the_runners_translate_only_the_profile_flag() {
     let mut project = synthetic_project();
@@ -1508,8 +1486,6 @@ fn the_runners_translate_only_the_profile_flag() {
     );
 }
 
-/// nextest unions repeated `-E` flags, which would widen a filtered lane.
-/// Combine the lane's filter and the caller's with an intersection instead.
 #[test]
 fn a_caller_filterset_narrows_a_filtered_lane() {
     let project = synthetic_project();
@@ -1552,8 +1528,6 @@ fn a_caller_filterset_narrows_a_filtered_lane() {
     assert_eq!(args.last().map(String::as_str), Some("--timings"));
 }
 
-/// A filterset flag the caller leaves without a value is a mistyped request,
-/// not a request for the lane's whole selection.
 #[test]
 fn a_caller_filterset_flag_without_a_value_is_refused() {
     let project = synthetic_project();
@@ -1599,8 +1573,6 @@ fn filtersets(args: &[String]) -> Vec<&str> {
         .collect()
 }
 
-/// A narrowed request only removes tests. Its filterset intersects both
-/// the lane's filter and the caller's instead of unioning them in nextest.
 #[test]
 fn a_narrowed_request_runs_only_what_every_filterset_selects() {
     let project = synthetic_project();
@@ -1629,8 +1601,6 @@ fn a_narrowed_request_runs_only_what_every_filterset_selects() {
     );
 }
 
-/// A platform restriction is one more intersection: it takes away every test
-/// not declared for the platform, whatever the lane, narrow or caller select.
 #[test]
 fn a_platform_restricted_request_runs_only_the_declared_tests() {
     let project = synthetic_project();
@@ -1661,8 +1631,6 @@ fn a_platform_restricted_request_runs_only_the_declared_tests() {
     );
 }
 
-/// A platform the configuration does not define is refused with the ones it
-/// does, before any lane is planned.
 #[test]
 fn an_unknown_platform_is_refused_with_the_known_ones() {
     let project = synthetic_project();
@@ -1684,8 +1652,6 @@ fn an_unknown_platform_is_refused_with_the_known_ones() {
     }
 }
 
-/// A `cargo test` lane has no filterset, so a narrowed request cannot be
-/// honoured there and is refused rather than run whole.
 #[test]
 fn a_cargo_test_lane_refuses_a_narrowed_request() {
     let project = synthetic_project();
@@ -1700,8 +1666,6 @@ fn a_cargo_test_lane_refuses_a_narrowed_request() {
     );
 }
 
-/// A narrowing flag without a filterset is a mistyped request, not a request
-/// for the whole lane.
 #[test]
 fn a_narrowing_flag_without_a_filterset_is_refused() {
     for args in [&["--narrow"][..], &["--narrow="], &["--narrow", " "]] {

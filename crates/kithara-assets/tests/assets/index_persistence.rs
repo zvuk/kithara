@@ -164,7 +164,7 @@ fn index_files_persisted_during_real_workload(temp_dir: kithara_test_utils::Test
     let res_a = writer_a
         .commit(Some(payload.len() as u64))
         .expect("commit segment-a");
-    // After a commit, availability.bin MAY be background-persisted (non-durable,
+    // After a commit, availability.bin can be background-persisted (non-durable,
     // best-effort) by the flush worker - its on-disk presence here is
     // timing-dependent (see kithara-assets README "Byte Availability"). The
     // durable, authoritative snapshot is asserted after checkpoint() below;

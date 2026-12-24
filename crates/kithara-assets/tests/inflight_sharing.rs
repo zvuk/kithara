@@ -133,7 +133,7 @@ fn drop_first_leaves_second_alive() {
     let committed = w1.commit(Some(5)).unwrap();
     drop(committed);
 
-    // The read view acquired before commit stays alive after the writer's
+    // The read view taken before commit stays alive after the writer's
     // committed reader drops, and observes the committed bytes.
     let mut buf = [0u8; 5];
     let n = r2.read_at(0, &mut buf).unwrap();

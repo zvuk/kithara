@@ -47,7 +47,7 @@ fn shared_hub_flush_now_persists_every_store() {
     let avail_a = dir.path().join("a/_index/availability.bin");
     let avail_b = dir.path().join("b/_index/availability.bin");
 
-    // The shared flush worker may have already background-persisted availability
+    // The shared flush worker can have already background-persisted availability
     // (non-durable) after the commits above - its presence here is timing-
     // dependent (see kithara-assets README). flush_now() is the explicit,
     // authoritative durable write asserted below for BOTH stores.
