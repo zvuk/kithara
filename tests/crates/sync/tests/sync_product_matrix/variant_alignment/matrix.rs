@@ -22,7 +22,7 @@ use kithara_test_fixtures::{
 };
 
 use super::{
-    super::{ProductHarness, SEQUENTIAL_SYNC, SyncCase, native_start_at},
+    super::{LOAD_TIMEOUT, ProductHarness, SEQUENTIAL_SYNC, SyncCase, native_start_at},
     capture::{DeckProbe, capture_slot},
     ladder,
     measurement::{ALIGNMENT_FRAMES, Offset, offset},
@@ -333,7 +333,7 @@ async fn sample_deck_onset(
 
 async fn await_common_onset(rig: &mut ProductHarness, probes: &mut [DeckProbe]) -> SharedOnset {
     let sample_rate = NonZeroU32::new(CASE.sample_rate).expect("48 kHz is a nonzero output rate");
-    let declick = i64::try_from(rig.declick_frames(sample_rate))
+    let declick = i64::try_from(ProductHarness::declick_frames(sample_rate))
         .expect("configured declick fits i64")
         .max(1);
     let pre_play_frame =
@@ -365,34 +365,35 @@ async fn await_common_onset(rig: &mut ProductHarness, probes: &mut [DeckProbe]) 
                 start_a >= pre_play_frame,
                 "shared start onset {start_a} must not precede play_all frame {pre_play_frame}"
             );
-            if first.ready && second.ready {
-                if let (Some(mark_a), Some(mark_b), Some(content_a), Some(content_b)) = (
+            if first.ready
+                && second.ready
+                && let (Some(mark_a), Some(mark_b), Some(content_a), Some(content_b)) = (
                     first.mark_session,
                     second.mark_session,
                     first.content_frame,
                     second.content_frame,
-                ) && mark_a >= start_a + declick
-                    && mark_b >= start_b + declick
-                {
-                    let onset = i64::try_from(rig.output_frames())
-                        .expect("observed session frame fits i64");
-                    assert!(
-                        onset >= start_a + declick && onset > start_a,
-                        "shared onset frame {onset} must lie strictly after start {start_a} and declick {declick}"
-                    );
-                    assert_eq!(
-                        content_a, content_b,
-                        "both decks must share one consumed content frame at onset"
-                    );
-                    for probe in probes.iter_mut() {
-                        let _ = probe.drain();
-                    }
-                    return SharedOnset {
-                        session_frame: onset,
-                        content_frame: usize::try_from(content_a)
-                            .expect("nonnegative consumed content frame"),
-                    };
+                )
+                && mark_a >= start_a + declick
+                && mark_b >= start_b + declick
+            {
+                let onset =
+                    i64::try_from(rig.output_frames()).expect("observed session frame fits i64");
+                assert!(
+                    onset >= start_a + declick && onset > start_a,
+                    "shared onset frame {onset} must lie strictly after start {start_a} and declick {declick}"
+                );
+                assert_eq!(
+                    content_a, content_b,
+                    "both decks must share one consumed content frame at onset"
+                );
+                for probe in &mut *probes {
+                    let _ = probe.drain();
                 }
+                return SharedOnset {
+                    session_frame: onset,
+                    content_frame: usize::try_from(content_a)
+                        .expect("nonnegative consumed content frame"),
+                };
             }
         }
         assert!(
@@ -400,7 +401,7 @@ async fn await_common_onset(rig: &mut ProductHarness, probes: &mut [DeckProbe]) 
             "timed out waiting for synchronized two-deck consumed onset after play_all"
         );
         let _ = rig.render(CASE, BLOCK).await;
-        for probe in probes.iter_mut() {
+        for probe in &mut *probes {
             let _ = probe.drain();
         }
     }
@@ -657,24 +658,17 @@ async fn settle_auto_consumed(
     capture_origin: i64,
     auto_start: usize,
     extra: &mut usize,
-    auto_proven: &mut bool,
-    auto_failed: &mut bool,
-) {
+) -> AutoConsumption {
     for _ in 0..AUTO_EXTRA_WINDOWS {
         take.window(rig, probes, "automatic quality settle", RATE)
             .await;
         match verify_auto_consumed(rig, take, capture_origin, auto_start, extra) {
-            AutoConsumption::Proven => {
-                *auto_proven = true;
-                break;
-            }
-            AutoConsumption::Failed => {
-                *auto_failed = true;
-                break;
-            }
+            AutoConsumption::Proven => return AutoConsumption::Proven,
+            AutoConsumption::Failed => return AutoConsumption::Failed,
             AutoConsumption::Pending => {}
         }
     }
+    AutoConsumption::Pending
 }
 
 async fn run_auto_scenario(
@@ -728,21 +722,14 @@ async fn run_auto_scenario(
             "throttled Auto applied {changes} transitions; expected >= 2"
         ));
     } else if !auto_proven && !auto_failed {
-        settle_auto_consumed(
-            rig,
-            probes,
-            take,
-            capture_origin,
-            auto_start,
-            &mut extra,
-            &mut auto_proven,
-            &mut auto_failed,
-        )
-        .await;
-        if !auto_proven && !auto_failed {
-            take.failures.push(format!(
-                "throttled Auto did not prove two consumed transitions inside Auto from frame {auto_start} before leaving Auto"
-            ));
+        match settle_auto_consumed(rig, probes, take, capture_origin, auto_start, &mut extra).await
+        {
+            AutoConsumption::Proven | AutoConsumption::Failed => {}
+            AutoConsumption::Pending => {
+                take.failures.push(format!(
+                    "throttled Auto did not prove two consumed transitions inside Auto from frame {auto_start} before leaving Auto"
+                ));
+            }
         }
     }
     handle.set_max_bandwidth_bps(None);

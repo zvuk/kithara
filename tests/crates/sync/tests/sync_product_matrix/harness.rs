@@ -1152,7 +1152,7 @@ impl ProductHarness {
         .await
     }
 
-    pub(super) fn declick_frames(&self, sample_rate: NonZeroU32) -> usize {
+    pub(super) fn declick_frames(sample_rate: NonZeroU32) -> usize {
         linked_mixer().declick_frames(sample_rate).get()
     }
 
