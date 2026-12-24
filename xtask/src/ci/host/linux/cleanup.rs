@@ -631,7 +631,7 @@ fn compiler_stores(host: &LinuxHost) -> Result<BTreeSet<PathBuf>> {
     );
     let root = compiler_root.canonicalize()?;
     for runner in &host.runners {
-        for store in Container::compiler_store_roots(host, runner) {
+        for store in Container::compiler_store_roots(host, runner)? {
             let index = store.join("index.db");
             ensure!(
                 !store.is_symlink() && !index.is_symlink(),
@@ -971,6 +971,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn compiler_collection_refuses_a_store_outside_its_cache_root() {
+        let assert_refused = |directory: &Path, host: &LinuxHost, store: &Path, expected: &[u8]| {
+            let process = Process::recording(directory, Recording::default());
+            let error = run(&process, host, &keep(&["installed:reviewed"]))
+                .expect_err("cleanup must preserve the compiler store");
+            assert!(
+                error.to_string().contains("overlaps build eviction root"),
+                "{error:#}"
+            );
+            assert_eq!(
+                fs::read(store.join("index.db")).unwrap().as_slice(),
+                expected
+            );
+            assert!(process.recorded().unwrap().steps().is_empty());
+        };
         let directory = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let mut host = super::super::profile::tests::host_fixture();
@@ -1002,7 +1016,6 @@ mod tests {
         let mut host = super::super::profile::tests::host_fixture();
         host.cache_root = directory.path().join("ci");
         host.compiler_cache_root = Some(other.join(consts::PREVIOUS_TARGET_SLOTS));
-        let scope = host.runners[0].cache_scope.clone();
         let store = Container::compiler_store(&host, &host.runners[0]);
         fs::create_dir_all(&store).unwrap();
         fs::write(store.join("index.db"), b"compiler-index").unwrap();
@@ -1034,22 +1047,7 @@ mod tests {
                 .contains(&slots)
         );
         assert!(target_dirs(&host).unwrap().contains(&slots));
-        let process = Process::recording(directory.path(), Recording::default());
-        let error = run(&process, &host, &keep(&["installed:reviewed"]))
-            .expect_err("legacy target-slot discovery exposes the compiler store");
-        assert!(
-            format!("{error:#}").contains("overlaps build eviction root"),
-            "{error:#}"
-        );
-        assert_eq!(
-            fs::read(store.join("index.db")).unwrap(),
-            b"compiler-index",
-            "scope {scope} keeps its compiler index"
-        );
-        assert!(
-            process.recorded().unwrap().steps().is_empty(),
-            "rejected cleanup records no process work"
-        );
+        assert_refused(directory.path(), &host, &store, b"compiler-index");
 
         let directory = tempfile::tempdir().unwrap();
         let other = directory.path().join("other");
@@ -1082,21 +1080,37 @@ mod tests {
                 .contains(&bootstrap)
         );
         assert!(target_dirs(&host).unwrap().contains(&bootstrap));
-        let process = Process::recording(directory.path(), Recording::default());
-        let error = run(&process, &host, &keep(&["installed:reviewed"]))
-            .expect_err("legacy bootstrap discovery exposes the compiler store");
-        assert!(
-            format!("{error:#}").contains("overlaps build eviction root"),
-            "{error:#}"
-        );
-        assert_eq!(
-            fs::read(store.join("index.db")).unwrap(),
-            b"bootstrap-index"
-        );
-        assert!(
-            process.recorded().unwrap().steps().is_empty(),
-            "rejected cleanup records no process work"
-        );
+        assert_refused(directory.path(), &host, &store, b"bootstrap-index");
+
+        for aliased in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut host = super::super::profile::tests::host_fixture();
+            host.cache_root = directory.path().join("ci");
+            fs::create_dir_all(&host.cache_root).unwrap();
+            host.compiler_cache_root = Some(host.cache_root.clone());
+            host.runners[0].build_slots_root = Some(host.cache_root.clone());
+            "main".clone_into(&mut host.runners[0].cache_scope);
+            host.validate().expect("no previous explicit-slot store");
+            budgeted_target_dirs(&host).expect("healthy slots without a retained store");
+
+            let scope = host.cache_root.join("main");
+            if aliased {
+                let retained = directory.path().join("retained");
+                fs::create_dir_all(&retained).unwrap();
+                symlink(&retained, &scope).unwrap();
+            }
+            let store = scope.join(consts::KACHE_STORE);
+            fs::create_dir_all(&store).unwrap();
+            fs::write(store.join("index.db"), b"previous-explicit-index").unwrap();
+            assert!(
+                Container::compiler_store_roots(&host, &host.runners[0])
+                    .unwrap()
+                    .contains(&store)
+            );
+            host.validate()
+                .expect_err("retained explicit-slot store overlaps the build root");
+            assert_refused(directory.path(), &host, &store, b"previous-explicit-index");
+        }
     }
 
     #[test]

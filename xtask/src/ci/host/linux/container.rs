@@ -269,7 +269,11 @@ impl Container<'_> {
     }
 
     /// Current and retained legacy compiler stores for one scope.
-    pub(super) fn compiler_store_roots(host: &LinuxHost, runner: &LinuxRunner) -> Vec<PathBuf> {
+    /// Include the previous explicit-slot location only while its index exists.
+    pub(super) fn compiler_store_roots(
+        host: &LinuxHost,
+        runner: &LinuxRunner,
+    ) -> Result<Vec<PathBuf>> {
         let mut stores = vec![Self::compiler_store(host, runner)];
         if host.compiler_cache_root() == host.cache_root {
             stores.push(
@@ -278,8 +282,21 @@ impl Container<'_> {
                     .join(&runner.cache_scope)
                     .join(consts::KACHE_STORE),
             );
+            let previous = host
+                .cache_root
+                .join(&runner.cache_scope)
+                .join(consts::KACHE_STORE);
+            let index = previous.join("index.db");
+            match fs::metadata(&index) {
+                Ok(metadata) if metadata.is_file() => stores.push(previous),
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", index.display()));
+                }
+            }
         }
-        stores
+        Ok(stores)
     }
 
     /// Configured build roots that cleanup holds to the build budget.
@@ -321,19 +338,17 @@ impl Container<'_> {
             .iter()
             .map(|path| Self::resolve_mutable(path))
             .collect::<Result<Vec<_>>>()?;
-        for store in host
-            .runners
-            .iter()
-            .flat_map(|runner| Self::compiler_store_roots(host, runner))
-        {
-            let store = Self::resolve_mutable(&store)?;
-            for root in &eviction {
-                if store.starts_with(root) || root.starts_with(&store) {
-                    bail!(
-                        "Linux CI compiler store {} overlaps build eviction root {}",
-                        store.display(),
-                        root.display()
-                    );
+        for runner in &host.runners {
+            for store in Self::compiler_store_roots(host, runner)? {
+                let store = Self::resolve_mutable(&store)?;
+                for root in &eviction {
+                    if store.starts_with(root) || root.starts_with(&store) {
+                        bail!(
+                            "Linux CI compiler store {} overlaps build eviction root {}",
+                            store.display(),
+                            root.display()
+                        );
+                    }
                 }
             }
         }
