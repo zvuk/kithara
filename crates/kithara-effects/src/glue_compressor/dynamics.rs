@@ -12,8 +12,12 @@ use crate::consts;
 #[derive(Debug)]
 pub(super) struct Dynamics {
     reduction: AttackPoles,
+    /// Average of the applied reduction, from zero after a reset.
     makeup: OnePoleLowPass<1>,
     makeup_at_rest: bool,
+    /// Share of the average that the time since the reset fills. Make-up
+    /// divides by it, so it does not count a zero that nobody heard.
+    filled: OnePoleLowPass<1>,
 }
 
 impl Dynamics {
@@ -22,13 +26,16 @@ impl Dynamics {
             reduction: AttackPoles::new(0.0, 0.0),
             makeup: OnePoleLowPass::new(makeup_coefficient(rate))?,
             makeup_at_rest: true,
+            filled: OnePoleLowPass::new(makeup_coefficient(rate))?,
         };
         state.retune(rate)?;
         Ok(state)
     }
 
     pub(super) fn retune(&mut self, rate: NonZeroU32) -> Result<(), FilterError> {
-        self.makeup.retune(makeup_coefficient(rate))?;
+        for average in [&mut self.makeup, &mut self.filled] {
+            average.retune(makeup_coefficient(rate))?;
+        }
         let seconds_per_frame = f64::from(rate.get()).recip();
         let attack_step = -(-consts::GLUE_ATTACK_POLE_FACTOR * seconds_per_frame
             / consts::GLUE_ATTACK_SECONDS)
@@ -43,22 +50,27 @@ impl Dynamics {
         self.reduction.reset();
         self.makeup.reset();
         self.makeup_at_rest = true;
+        self.filled.reset();
     }
 
     /// True when silent input leaves no gain history. Both poles and the
-    /// make-up average must be exact zero.
+    /// make-up average must be exact zero. Silence then changes nothing.
     pub(super) fn tail_exhausted(&self) -> bool {
         self.reduction.is_reset() && self.makeup_at_rest
     }
 
     /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
     pub(super) fn gain(&mut self, peak: f64, amount: f64) -> Result<Option<f32>, FilterError> {
+        if peak == 0.0 && self.tail_exhausted() {
+            return Ok((amount != 0.0).then_some(1.0));
+        }
         let mut request = [reduction_db(peak, amount)];
         self.reduction.process(&mut request);
         let applied = self.reduction.applied();
-        let mut makeup = [applied.to_f32().expect("reduction is bounded to 0..=6 dB")];
-        self.makeup.process(&mut [&mut makeup[..]], 0..1)?;
-        let makeup = f64::from(makeup[0]).clamp(0.0, consts::GLUE_MAX_REDUCTION_DB);
+        let applied_db = applied.to_f32().expect("reduction is bounded to 0..=6 dB");
+        let average = follow(&mut self.makeup, applied_db)?;
+        let filled = follow(&mut self.filled, 1.0)?;
+        let makeup = f64::from(average / filled).clamp(0.0, consts::GLUE_MAX_REDUCTION_DB);
         let makeup = if makeup < consts::GLUE_FLUSH_DB {
             self.makeup.reset();
             self.makeup_at_rest = true;
@@ -72,6 +84,13 @@ impl Dynamics {
         }
         Ok(Some(db_gain(makeup - applied)))
     }
+}
+
+fn follow(average: &mut OnePoleLowPass<1>, value: f32) -> Result<f32, FilterError> {
+    let mut frame = [value];
+    average.process(&mut [&mut frame[..]], 0..1)?;
+    let [average] = frame;
+    Ok(average)
 }
 
 fn makeup_coefficient(rate: NonZeroU32) -> f32 {
@@ -157,14 +176,15 @@ mod tests {
     fn makeup_averages_applied_reduction_and_decays_through_silence() {
         let rate = NonZeroU32::new(1000).unwrap();
         let mut state = Dynamics::new(rate).unwrap();
-        let mut average = 0.0;
+        let (mut average, mut heard) = (0.0, 0.0);
         let step = -(-0.001_f64).exp_m1();
         for peak in std::iter::repeat_n(1.0, 2000).chain(std::iter::repeat_n(0.0, 7000)) {
             let gain = state.gain(peak, 1.0).unwrap().expect("active Amount");
             let applied = state.reduction.applied();
             average += step * (applied - average);
+            heard += step * (1.0 - heard);
             let actual_makeup = 20.0 * f64::from(gain).log10() + applied;
-            assert!((actual_makeup - average).abs() < 0.001);
+            assert!((actual_makeup - average / heard).abs() < 0.001);
         }
         assert!(average < 0.01, "silence must decay make-up to rest");
     }
@@ -172,14 +192,15 @@ mod tests {
     #[kithara::test]
     fn final_gain_does_not_scale_reduction_by_amount_again() {
         let mut state = Dynamics::new(NonZeroU32::new(48_000).unwrap()).unwrap();
-        let mut average = 0.0;
+        let (mut average, mut heard) = (0.0, 0.0);
         let step = -(-1.0 / 48_000.0_f64).exp_m1();
         for _ in 0..480 {
             let gain = state.gain(1.0, 0.25).unwrap().expect("active Amount");
             let applied = state.reduction.applied();
             average += step * (applied - average);
+            heard += step * (1.0 - heard);
             let actual_db = 20.0 * f64::from(gain).log10();
-            assert!((actual_db - (average - applied)).abs() < 0.0001);
+            assert!((actual_db - (average / heard - applied)).abs() < 0.0001);
         }
     }
 

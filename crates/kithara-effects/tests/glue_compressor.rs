@@ -155,6 +155,53 @@ fn glue_compressor_integrated_loudness_matches_within_one_lu(
     );
 }
 
+fn lift(output: &[f32], input: &[f32]) -> f64 {
+    let power = |plane: &[f32]| plane.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+    10.0 * (power(output) / power(input)).log10()
+}
+
+/// Glue at full Amount starts from rest, and the mix joins it at once or after
+/// some seconds of silence. Every half second from there is as loud as the
+/// input within 1 dB, the first one too.
+#[kithara::test]
+#[case::at_once(0)]
+#[case::after_silence(5 * 48_000)]
+fn glue_compressor_from_rest_does_not_change_how_loud_the_mix_is(#[case] silence: usize) {
+    const HALF_SECOND: usize = 24_000;
+    let [left, right] = reference(Corpus::Loud);
+    let input = [&left[..6 * HALF_SECOND], &right[..6 * HALF_SECOND]];
+    let mut effect = compressor(48_000, 1.0);
+    let _ = render(&mut effect, [&vec![0.0; silence]; 2], 257);
+    let [output, _] = render(&mut effect, input, 257);
+    let windows = output.chunks(HALF_SECOND).zip(left.chunks(HALF_SECOND));
+    for (window, (out, dry)) in windows.enumerate() {
+        let difference = lift(out, dry);
+        assert!(difference.abs() <= 1.0, "window {window}: {difference} dB");
+    }
+}
+
+/// A second of quiet sine leads to a loud one. A lead just under the knee
+/// asks for no reduction and one just over it for almost none, so the loud
+/// part must sound alike after both.
+#[kithara::test]
+#[case(44_100)]
+#[case(48_000)]
+#[case(96_000)]
+fn glue_compressor_gain_does_not_hang_on_a_lead_at_the_knee(#[case] rate: u32) {
+    let second = rate.to_usize().expect("frames");
+    let sine = |frame: u32| (TAU * 100.0 * f64::from(frame) / f64::from(rate)).sin();
+    let loud_after = |lead: f64| {
+        let level = |frame| if frame < rate { lead } else { 1.0 };
+        let input: Vec<_> = (0..rate * 3 / 2)
+            .map(|frame| (level(frame) * sine(frame)).to_f32().expect("bounded"))
+            .collect();
+        let [output, _] = render(&mut compressor(rate, 1.0), [&input, &input], 127);
+        lift(&output[second..], &input[second..])
+    };
+    let [under, over] = [0.1777, 0.1780].map(loud_after);
+    assert!((under - over).abs() <= 0.05, "{under} dB and {over} dB");
+}
+
 #[kithara::test]
 fn glue_compressor_controls_are_ranged_and_amount_changes_are_continuous() {
     let mut effect = compressor(8000, 0.0);
@@ -285,10 +332,8 @@ fn glue_compressor_non_finite_detector_keeps_the_finite_channel(
     };
     let reference = render(&mut expected, [&silent, &finite], 37);
     assert_eq!(output[usize::from(invalid_left)], reference[1]);
-    assert!(
-        reference[1][4799] < 0.75,
-        "finite channel must drive compression"
-    );
+    let deepest = reference[1].iter().copied().fold(1.0, f32::min);
+    assert!(deepest < 0.8, "finite channel must drive compression");
     assert!(output[usize::from(!invalid_left)].iter().all(|x| {
         if invalid.is_nan() {
             x.is_nan()
