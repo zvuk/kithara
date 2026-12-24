@@ -1,9 +1,12 @@
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use super::projection::{GitlabTarget, Snapshot, check, job_contexts};
+use super::projection::{GitlabTarget, Snapshot, check, check_context, job_contexts};
 use crate::ci::bridge::{
     api::Gitlab,
+    ledger::Repeat,
     model::{CheckStatus, PipelineObservation, Scope, dispatcher, pipeline_observation},
 };
 
@@ -13,7 +16,12 @@ struct Pipeline {
     child: Option<Value>,
 }
 
-pub(super) fn observe(gitlab: &Gitlab, target: GitlabTarget, scope: Scope) -> Result<Snapshot> {
+pub(super) fn observe(
+    gitlab: &Gitlab,
+    target: GitlabTarget,
+    scope: Scope,
+    repeat: Option<&Repeat>,
+) -> Result<Snapshot> {
     let id = match target {
         GitlabTarget::Untrusted => {
             return Ok(pending(
@@ -26,11 +34,74 @@ pub(super) fn observe(gitlab: &Gitlab, target: GitlabTarget, scope: Scope) -> Re
         }
         GitlabTarget::Pipeline(id) => id,
     };
-    observe_current_pipeline(
+    let mut snapshot = observe_current_pipeline(
         scope,
         || read_pipeline(gitlab, id, scope),
         |id| gitlab.pipeline_jobs(id),
-    )
+    )?;
+    let required = match repeat {
+        Some(Repeat::Failed { jobs, .. }) => jobs.as_slice(),
+        _ => &[],
+    };
+    let required = required
+        .iter()
+        .map(|name| check_context("GitLab", name, name.as_bytes()))
+        .collect::<BTreeSet<_>>();
+    let current = snapshot
+        .statuses
+        .iter()
+        .map(|status| status.context.clone())
+        .collect::<BTreeSet<_>>();
+    let prior = match repeat {
+        Some(Repeat::Failed { pipeline, .. } | Repeat::RestOfDraft { pipeline, .. }) => *pipeline,
+        None => None,
+    };
+    if let Some(prior) = prior {
+        let answered = match gitlab.downstream_jobs(prior) {
+            Ok(jobs) => jobs.answered(),
+            Err(error) => {
+                tracing::warn!(pipeline = prior, %error, "prior job evidence is unavailable; omitted jobs remain unanswered");
+                Vec::new()
+            }
+        };
+        snapshot.statuses.extend(
+            job_checks("GitLab", &answered)?
+                .into_iter()
+                .filter(|status| {
+                    !current.contains(&status.context) && !required.contains(&status.context)
+                }),
+        );
+    }
+    for context in required {
+        if let Some(status) = snapshot
+            .statuses
+            .iter_mut()
+            .find(|status| status.context == context)
+        {
+            if status.state == "success" && status.description == "success" {
+                continue;
+            }
+            if status.state == "success" {
+                status.state = "pending";
+            }
+        } else {
+            snapshot.statuses.push(check(
+                context,
+                "pending",
+                "Required job has no successful execution evidence",
+                snapshot.target_url.as_deref(),
+            ));
+        }
+        snapshot.complete = false;
+    }
+    if !snapshot.complete
+        && let Some(status) = snapshot.statuses.first_mut()
+        && status.state == "success"
+    {
+        status.state = "pending";
+        status.description = "Required GitLab execution evidence is incomplete".into();
+    }
+    Ok(snapshot)
 }
 
 fn read_pipeline(gitlab: &Gitlab, id: u64, scope: Scope) -> Result<Pipeline> {
@@ -448,7 +519,7 @@ mod tests {
         };
         let gitlab = Gitlab::new(&config).unwrap();
 
-        let untrusted = observe(&gitlab, GitlabTarget::Untrusted, Scope::Full).unwrap();
+        let untrusted = observe(&gitlab, GitlabTarget::Untrusted, Scope::Full, None).unwrap();
         assert!(!untrusted.complete);
         assert_eq!(untrusted.statuses[0].context, "GitLab / pipeline");
         assert_eq!(untrusted.statuses[0].state, "pending");
@@ -458,7 +529,7 @@ mod tests {
                 .contains("trusted_authors")
         );
 
-        let pending_run = observe(&gitlab, GitlabTarget::Pending, Scope::Full).unwrap();
+        let pending_run = observe(&gitlab, GitlabTarget::Pending, Scope::Full, None).unwrap();
         assert!(!pending_run.complete);
         assert_eq!(pending_run.statuses[0].context, "GitLab / pipeline");
         assert_eq!(pending_run.statuses[0].state, "pending");

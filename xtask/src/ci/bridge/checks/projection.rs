@@ -10,6 +10,7 @@ use sha2::{Digest as _, Sha256};
 use super::{github, gitlab};
 use crate::ci::bridge::{
     api::{Github, Gitlab},
+    ledger::Repeat,
     model::{CheckStatus, PullRequest, Scope},
 };
 
@@ -54,6 +55,7 @@ pub(in crate::ci::bridge) fn report_pull(
     source: SourceCi,
     gitlab_target: GitlabTarget,
     scope: Scope,
+    repeat: Option<&Repeat>,
 ) -> Result<()> {
     let latest = match github.latest_statuses(&pull.head_sha) {
         Ok(latest) => latest,
@@ -81,7 +83,7 @@ pub(in crate::ci::bridge) fn report_pull(
         (
             "GitLab / ",
             "GitLab / pipeline",
-            gitlab::observe(gitlab, gitlab_target, scope),
+            gitlab::observe(gitlab, gitlab_target, scope, repeat),
         ),
     ];
     let mut statuses = Vec::new();
@@ -114,6 +116,20 @@ fn project_source(
         }
     };
     reset_missing(&mut snapshot, prefix, latest);
+    if prefix == "GitLab / "
+        && snapshot
+            .statuses
+            .iter()
+            .any(|status| status.state == "pending")
+        && let Some(status) = snapshot
+            .statuses
+            .iter_mut()
+            .find(|status| status.context == summary)
+        && status.state == "success"
+    {
+        status.state = "pending";
+        status.description = "Required GitLab execution evidence is incomplete".into();
+    }
     snapshot.statuses
 }
 
@@ -174,9 +190,19 @@ fn reset_missing(snapshot: &mut Snapshot, prefix: &str, latest: &BTreeMap<String
     };
     snapshot.statuses.extend(
         latest
-            .keys()
-            .filter(|context| context.starts_with(prefix) && !current.contains(*context))
-            .map(|context| check(context, state, description, snapshot.target_url.as_deref())),
+            .iter()
+            .filter(|(context, _)| context.starts_with(prefix) && !current.contains(*context))
+            .map(|(context, _)| {
+                if prefix != "GitLab / " || !snapshot.complete {
+                    return check(context, state, description, snapshot.target_url.as_deref());
+                }
+                check(
+                    context,
+                    "pending",
+                    "Required job has no successful execution evidence",
+                    snapshot.target_url.as_deref(),
+                )
+            }),
     );
 }
 
@@ -325,7 +351,18 @@ mod tests {
                 healthy_prefix,
                 healthy_summary,
                 Ok(Snapshot {
-                    statuses: vec![check(healthy_summary, "success", "passed", None)],
+                    statuses: vec![
+                        check(healthy_summary, "success", "passed", None),
+                        check(
+                            latest
+                                .keys()
+                                .find(|context| context.starts_with(healthy_prefix))
+                                .unwrap(),
+                            "success",
+                            "success",
+                            None,
+                        ),
+                    ],
                     complete: true,
                     target_url: None,
                 }),
@@ -358,6 +395,11 @@ mod tests {
         reset_missing(&mut snapshot, "GitHub / ", &latest);
         assert_eq!(snapshot.statuses[0].state, "success");
         assert!(snapshot.statuses[0].description.contains("Not scheduled"));
+        snapshot.statuses.clear();
+        reset_missing(&mut snapshot, "GitLab / ", &latest);
+        assert_eq!(snapshot.statuses.len(), 1);
+        assert_eq!(snapshot.statuses[0].context, "GitLab / keep");
+        assert_eq!(snapshot.statuses[0].state, "pending");
     }
 
     #[test]

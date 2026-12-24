@@ -72,9 +72,13 @@ pub(super) enum Repeat {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pipeline: Option<u64>,
     },
-    /// The default branch moved past a rejection, by ledger key, and reached
-    /// every job that failed there: only those run again.
-    Failed { from: String, jobs: Vec<String> },
+    /// Work not yet answered by the source pipeline.
+    Failed {
+        from: String,
+        jobs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline: Option<u64>,
+    },
 }
 
 /// The verification of a head that changed last.
@@ -371,6 +375,7 @@ impl Ledger {
                 .context("no prior green verification")?;
             if prior.state != VerificationState::Verified
                 || prior.scope != Scope::Full
+                || matches!(prior.repeats, Some(Repeat::Failed { .. }))
                 || answering_pipeline(data, head_sha, from_base)?.is_none()
                 || disjoint_check.classification() != "LOW_RISK_DISJOINT"
             {
@@ -386,8 +391,7 @@ impl Ledger {
         })
     }
 
-    /// Open a full verification of this head on a new base that runs again
-    /// only the `jobs` that failed against `from_base`.
+    /// Repeat unpassed work on the new base with its source execution evidence.
     pub(super) fn repeat_failed(
         &self,
         head_sha: &str,
@@ -399,6 +403,7 @@ impl Ledger {
             repeats: Some(Repeat::Failed {
                 from: ledger_key(head_sha, from_base),
                 jobs,
+                pipeline: None,
             }),
             ..fresh(Scope::Full)?
         };
@@ -406,6 +411,9 @@ impl Ledger {
             let key = ledger_key(head_sha, base_sha);
             if data.verifications.contains_key(&key) {
                 bail!("verification {key} is already open");
+            }
+            if let Some(Repeat::Failed { pipeline, .. }) = &mut entry.repeats {
+                *pipeline = answering_pipeline(data, head_sha, from_base)?;
             }
             entry.updated_at = admitted_updated_at(data, head_sha)?;
             data.verifications.insert(key, entry);
@@ -605,6 +613,7 @@ impl Ledger {
                 entry.repeats = Some(Repeat::Failed {
                     from: key.clone(),
                     jobs: unpassed,
+                    pipeline: Some(pipeline_id),
                 });
             }
             self.write(data)
@@ -698,6 +707,9 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.tests = None;
     entry.carried_from = None;
     entry.base_advance = None;
+    if matches!(entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+        entry.repeats = None;
+    }
     entry.updated_at = entry.updated_at.max(unix_time_secs()?);
     Ok(())
 }
@@ -1039,6 +1051,7 @@ mod tests {
             Some(Repeat::Failed {
                 from: "head:base-one".into(),
                 jobs: vec!["linux:lint".into()],
+                pipeline: Some(42),
             })
         );
         ledger
@@ -1826,6 +1839,7 @@ mod tests {
             Some(Repeat::Failed {
                 from: "head:zz-old".into(),
                 jobs: vec!["linux:lint".into()],
+                pipeline: Some(42),
             })
         );
         assert!(
@@ -1904,6 +1918,7 @@ mod tests {
             Some(Repeat::Failed {
                 from: ledger_key("head", "base"),
                 jobs: vec!["apple:test".into()],
+                pipeline: Some(42),
             })
         );
 

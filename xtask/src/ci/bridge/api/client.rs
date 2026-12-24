@@ -215,6 +215,31 @@ impl Gitlab {
         base_sha: &str,
         run: Run<'_>,
     ) -> Result<u64> {
+        let run = if let Some(Repeat::Failed { jobs, pipeline, .. }) = run.repeat {
+            let covered = pipeline.map_or_else(
+                || Ok(false),
+                |id| {
+                    self.downstream_jobs(id).and_then(|previous| {
+                        Ok(!jobs.is_empty()
+                            && previous
+                                .unpassed(jobs)?
+                                .iter()
+                                .all(|job| jobs.contains(job)))
+                    })
+                },
+            );
+            if matches!(covered, Ok(true)) {
+                run
+            } else {
+                warn!(reason = ?covered, "prior run does not prove the repeat scope; running the full plan");
+                Run {
+                    repeat: None,
+                    ..run
+                }
+            }
+        } else {
+            run
+        };
         let answered = answered_draft_jobs(run, |id| {
             if !self.draft_reuse_scope_matches(run, id) {
                 return Vec::new();
@@ -390,6 +415,7 @@ impl Gitlab {
         &self,
         pipeline_id: u64,
         kind: PipelineKind,
+        required: &[String],
     ) -> Result<PipelineObservation> {
         let parent = self.request(&Method::GET, &format!("pipelines/{pipeline_id}"), None)?;
         let parent_status = parent["status"]
@@ -413,7 +439,22 @@ impl Gitlab {
                 )
             })
             .collect::<Vec<_>>();
-        Ok(pipeline_observation(kind, parent_status, &children))
+        let observation = pipeline_observation(kind, parent_status, &children);
+        if observation == PipelineObservation::Succeeded && !required.is_empty() {
+            let passed = self.downstream_jobs(pipeline_id)?.succeeded()?;
+            let unpassed = required
+                .iter()
+                .filter(|name| !passed.contains(name))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !unpassed.is_empty() {
+                return Ok(PipelineObservation::Invalid(format!(
+                    "GitLab required jobs have no successful execution: {}",
+                    unpassed.join(", ")
+                )));
+            }
+        }
+        Ok(observation)
     }
 
     pub(in crate::ci::bridge) fn ensure_issue(&self, title: &str, description: &str) -> Result<()> {
@@ -582,6 +623,9 @@ fn pipeline_form(
         (_, None)
         | (Scope::Draft, Some(Repeat::RestOfDraft { .. }))
         | (Scope::Full, Some(Repeat::RestOfDraft { .. })) => {}
+    }
+    if !matches!(run.repeat, Some(Repeat::Failed { .. })) {
+        variable(consts::QUARANTINE_JOBS_ENV, "");
     }
     form
 }
@@ -1247,7 +1291,8 @@ mod tests {
                 "KITHARA_QUARANTINE_SHA",
                 "KITHARA_QUARANTINE_BASE_SHA",
                 "KITHARA_QUARANTINE_DRAFT",
-                "KITHARA_PR_TESTS"
+                "KITHARA_PR_TESTS",
+                "KITHARA_QUARANTINE_JOBS"
             ]
         );
         assert!(
@@ -1274,6 +1319,7 @@ mod tests {
         let failed = Repeat::Failed {
             from: "head:old".into(),
             jobs: vec!["apple:test".into(), "verdict".into()],
+            pipeline: Some(41),
         };
 
         assert_eq!(
@@ -1293,6 +1339,7 @@ mod tests {
                     "/^(linux:lint|web:chromium)$/",
                 ),
                 named("KITHARA_PR_TESTS", "filter = \"x\""),
+                named("KITHARA_QUARANTINE_JOBS", ""),
             ]
         );
         assert_eq!(
@@ -1306,6 +1353,7 @@ mod tests {
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+                named("KITHARA_QUARANTINE_JOBS", ""),
             ],
             "unknown draft evidence keeps the full ready plan"
         );
@@ -1337,6 +1385,7 @@ mod tests {
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
                 named("KITHARA_QUARANTINE_DRAFT", "1"),
                 named("KITHARA_PR_TESTS", ""),
+                named("KITHARA_QUARANTINE_JOBS", ""),
             ],
             "a draft leaves nothing out"
         );

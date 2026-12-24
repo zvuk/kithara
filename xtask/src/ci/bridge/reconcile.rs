@@ -17,7 +17,7 @@ use super::{
     command::{BridgeConfig, TrustedAuthors},
     git::{GitRepo, Judged},
     intersection::{self, Workspace},
-    ledger::{DefaultBranchStatus, Latest, Ledger, LedgerEntry},
+    ledger::{DefaultBranchStatus, Latest, Ledger, LedgerEntry, Repeat},
     model::{
         Branches, Direction, PipelineObservation, PullRequest, Scope, VerificationState,
         direction_for, simple_repository, validate_sha,
@@ -125,6 +125,7 @@ trait PullBridge {
         source: Self::Source,
         target: GitlabTarget,
         scope: Scope,
+        repeat: Option<&Repeat>,
     ) -> Result<()>;
 
     fn workspace(&self, commit: &str) -> Result<Workspace>;
@@ -136,13 +137,18 @@ trait PullBridge {
     fn tree_of(&self, commit: &str) -> Result<String>;
     fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()>;
     fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()>;
-    fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
-    fn unpassed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
+
+    fn unpassed_downstream_jobs(
+        &self,
+        pipeline_id: u64,
+        required: &[String],
+    ) -> Result<Vec<String>>;
 
     fn pipeline_observation(
         &self,
         pipeline_id: u64,
         kind: PipelineKind,
+        required: &[String],
     ) -> Result<PipelineObservation>;
 
     fn verification_pipelines(
@@ -167,6 +173,14 @@ impl PullBridge for Bridge {
         &self.config
     }
 
+    fn unpassed_downstream_jobs(
+        &self,
+        pipeline_id: u64,
+        required: &[String],
+    ) -> Result<Vec<String>> {
+        self.gitlab.downstream_jobs(pipeline_id)?.unpassed(required)
+    }
+
     delegate::delegate! {
         to self.github {
             fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
@@ -182,16 +196,11 @@ impl PullBridge for Bridge {
             fn tree_of(&self, commit: &str) -> Result<String>;
         }
         to self.gitlab {
-            #[expr($?.failed())]
-            #[call(downstream_jobs)]
-            fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
-            #[expr($?.unpassed())]
-            #[call(downstream_jobs)]
-            fn unpassed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
             fn pipeline_observation(
                 &self,
                 pipeline_id: u64,
                 kind: PipelineKind,
+                required: &[String],
             ) -> Result<PipelineObservation>;
             fn verification_pipelines(
                 &self,
@@ -231,8 +240,17 @@ impl PullBridge for Bridge {
         source: Self::Source,
         target: GitlabTarget,
         scope: Scope,
+        repeat: Option<&Repeat>,
     ) -> Result<()> {
-        checks::report_pull(&self.github, &self.gitlab, pull, source, target, scope)
+        checks::report_pull(
+            &self.github,
+            &self.gitlab,
+            pull,
+            source,
+            target,
+            scope,
+            repeat,
+        )
     }
 
     fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()> {
@@ -343,7 +361,10 @@ impl Bridge {
                         &self.config,
                         &ledger,
                         |sha| self.gitlab.default_branch_pipeline(sha),
-                        |id| self.gitlab.pipeline_observation(id, PipelineKind::Main),
+                        |id| {
+                            self.gitlab
+                                .pipeline_observation(id, PipelineKind::Main, &[])
+                        },
                         |sha, state, detail, url| {
                             self.github.report_status(sha, state, detail, url)
                         },
@@ -595,7 +616,7 @@ fn judge_pull<B: PullBridge>(
             );
         }
         if let Err(error) =
-            bridge.report_pull_checks(pull, source, GitlabTarget::Untrusted, pull.scope)
+            bridge.report_pull_checks(pull, source, GitlabTarget::Untrusted, pull.scope, None)
         {
             warn!(
                 pull_number = pull.number,
@@ -631,7 +652,13 @@ fn judge_pull<B: PullBridge>(
     let target = ledger
         .answering_pipeline(&pull.head_sha, &verified_base)?
         .map_or(GitlabTarget::Pending, GitlabTarget::Pipeline);
-    if let Err(error) = bridge.report_pull_checks(pull, source, target, scope) {
+    if let Err(error) = bridge.report_pull_checks(
+        pull,
+        source,
+        target,
+        scope,
+        entry.as_ref().and_then(|entry| entry.repeats.as_ref()),
+    ) {
         warn!(
             pull_number = pull.number,
             head_sha = %pull.head_sha,
@@ -674,6 +701,16 @@ fn moved_base_for<B: PullBridge>(
     current: &str,
 ) -> Result<String> {
     let from = latest.base.clone();
+    let entry = ledger
+        .get(&pull.head_sha, &from)?
+        .context("previous verification is missing")?;
+    if matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+        return Ok(current.to_owned());
+    }
+    let required = match &entry.repeats {
+        Some(Repeat::Failed { jobs, .. }) => jobs.as_slice(),
+        _ => &[],
+    };
     let branch = &bridge.config().github_branch;
     let (reach, moved) = if latest.state == VerificationState::Verified
         && ledger.answering_pipeline(&pull.head_sha, &from)?.is_none()
@@ -682,7 +719,9 @@ fn moved_base_for<B: PullBridge>(
     } else {
         weigh_move(bridge, workspace, pull, &from, current)
     };
-    let merge_tree = if latest.state == VerificationState::Verified && reach == MoveReach::Disjoint
+    let merge_tree = if latest.state == VerificationState::Verified
+        && reach == MoveReach::Disjoint
+        && !matches!(&entry.repeats, Some(Repeat::Failed { .. }))
     {
         let result = bridge
             .fetch_pull_head(pull.number, &pull.head_sha)
@@ -725,7 +764,7 @@ fn moved_base_for<B: PullBridge>(
             let Some(pipeline) = ledger.answering_pipeline(&pull.head_sha, &from)? else {
                 return Ok(Repeatable::Keep);
             };
-            match repeatable_jobs(bridge, pipeline, moved, workspace) {
+            match repeatable_jobs(bridge, pipeline, required, moved, workspace) {
                 Ok(Some(jobs)) => Ok(Repeatable::Repeat(jobs)),
                 Ok(None) => Ok(Repeatable::Keep),
                 Err(error) => {
@@ -819,10 +858,11 @@ fn weigh_move<B: PullBridge>(
 fn repeatable_jobs<B: PullBridge>(
     bridge: &B,
     pipeline: u64,
+    required: &[String],
     moved: &[String],
     workspace: &Workspace,
 ) -> Result<Option<Vec<String>>> {
-    let jobs = bridge.failed_downstream_jobs(pipeline)?;
+    let jobs = bridge.unpassed_downstream_jobs(pipeline, required)?;
     for job in &jobs {
         if !intersection::touches(job, moved, workspace)? {
             return Ok(None);
@@ -919,6 +959,23 @@ fn verify_pull<B: PullBridge>(
         |repository, branch, expected_sha| bridge.dispatch_ci(repository, branch, expected_sha),
     )?;
 
+    if entry.pipeline_id.is_some()
+        && matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. }))
+    {
+        ledger.retry(&pull.head_sha, base_sha)?;
+        bridge.report_status(
+            &pull.head_sha,
+            "pending",
+            "Partial verification has no source execution evidence; starting a full run",
+            None,
+        )?;
+        return Ok(());
+    }
+
+    let required = match &entry.repeats {
+        Some(Repeat::Failed { jobs, .. }) => jobs.as_slice(),
+        _ => &[],
+    };
     let config = bridge.config();
     let attempt = VerificationAttempt {
         head_sha: &pull.head_sha,
@@ -929,14 +986,14 @@ fn verify_pull<B: PullBridge>(
         ready_follows: entry.scope == Scope::Draft && entry.turned_ready,
     };
     let release = |id| {
-        let unpassed = bridge.unpassed_downstream_jobs(id)?;
+        let unpassed = bridge.unpassed_downstream_jobs(id, required)?;
         ledger.release(&pull.head_sha, base_sha, entry.attempt, id, unpassed)
     };
     if options.source_failed
         && hold_for_source(
             &attempt,
             entry.pipeline_id,
-            |id| bridge.pipeline_observation(id, entry.scope.kind()),
+            |id| bridge.pipeline_observation(id, entry.scope.kind(), required),
             |reference| bridge.cancel_pipelines(reference),
             release,
             |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
@@ -987,7 +1044,7 @@ fn verify_pull<B: PullBridge>(
         &attempt,
         pipeline_id,
         entry.state,
-        |id| bridge.pipeline_observation(id, entry.scope.kind()),
+        |id| bridge.pipeline_observation(id, entry.scope.kind(), required),
         |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
         |id, state, detail| {
             ledger.finish(&pull.head_sha, base_sha, entry.attempt, id, state, detail)
@@ -4173,6 +4230,7 @@ mod tests {
             _source: Self::Source,
             target: GitlabTarget,
             scope: Scope,
+            _repeat: Option<&Repeat>,
         ) -> Result<()> {
             self.pull_checks
                 .borrow_mut()
@@ -4263,11 +4321,11 @@ mod tests {
             Ok(())
         }
 
-        fn failed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
-            Ok(Vec::new())
-        }
-
-        fn unpassed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
+        fn unpassed_downstream_jobs(
+            &self,
+            _pipeline_id: u64,
+            _required: &[String],
+        ) -> Result<Vec<String>> {
             Ok(Vec::new())
         }
 
@@ -4275,6 +4333,7 @@ mod tests {
             &self,
             _pipeline_id: u64,
             _kind: PipelineKind,
+            _required: &[String],
         ) -> Result<PipelineObservation> {
             Ok(self.pipeline_state.borrow().clone())
         }
