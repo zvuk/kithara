@@ -87,6 +87,7 @@ pub(crate) type MediaAdapterError = String;
 
 pub(crate) trait MediaSessionAdapter: Send {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError>;
+
     /// Refreshes the observed consumer position without emitting an OS update.
     ///
     /// Only MPRIS needs this: its clients read `Position` directly, while macOS
@@ -94,6 +95,7 @@ pub(crate) trait MediaSessionAdapter: Send {
     fn refresh_position(&mut self, _position_secs: f64) -> Result<(), MediaAdapterError> {
         Ok(())
     }
+
     fn shutdown(&mut self) -> Option<tokio::task::JoinHandle<()>>;
 }
 
