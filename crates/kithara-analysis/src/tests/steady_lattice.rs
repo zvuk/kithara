@@ -566,16 +566,27 @@ fn a_repeated_marker_keeps_one_constant_source_law() {
 
 /// Builds the immutable 48 kHz fixture: first onset at 2 s, 24,000-frame
 /// intervals, with exactly 24 extra frames per interval in the declared
-/// ordinal range.
+/// ordinal range. Every observation sways by `sway` frames, even ordinals
+/// forward and odd ordinals back.
 fn window_shift(
     count: u32,
     changed: std::ops::Range<u32>,
+    sway: u64,
     grid: Option<BeatGridModel>,
 ) -> TrackAnalysis {
     let mut frame = 2 * u64::from(RATE);
     let marks: Vec<_> = (0..count)
         .map(|ordinal| {
-            let marker = (frame, Some(1.0));
+            let offset = if ordinal % 2 == 0 {
+                i64::try_from(sway).expect("invariant: sway fits i64")
+            } else {
+                -i64::try_from(sway).expect("invariant: sway fits i64")
+            };
+            let marker = (
+                u64::try_from(i64::try_from(frame).expect("invariant: frame fits i64") + offset)
+                    .expect("invariant: a swayed observation is a frame"),
+                Some(1.0),
+            );
             frame += if changed.contains(&ordinal) {
                 24_024
             } else {
@@ -627,7 +638,7 @@ fn window_to_window_drift_rejects_a_global_average_lattice() {
         revision: 11,
     })
     .expect("one averaged lattice");
-    let analysis = window_shift(65, 32..64, Some(grid));
+    let analysis = window_shift(65, 32..64, 0, Some(grid));
     let support = analysis.grid_support();
     assert_eq!(support.observed_beats(), 65);
     assert_eq!(support.classification(), crate::GridSupportClass::NonSteady);
@@ -636,7 +647,7 @@ fn window_to_window_drift_rejects_a_global_average_lattice() {
 
 #[kithara::test]
 fn window_to_window_drift_keeps_the_65_marker_step_variable() {
-    let analysis = window_shift(65, 32..64, None);
+    let analysis = window_shift(65, 32..64, 0, None);
     assert_eq!(
         analysis.grid_support().classification(),
         crate::GridSupportClass::NonSteady
@@ -646,7 +657,21 @@ fn window_to_window_drift_keeps_the_65_marker_step_variable() {
 
 #[kithara::test]
 fn short_tempo_island_keeps_the_161_marker_source_variable() {
-    let analysis = window_shift(161, 64..96, None);
+    let analysis = window_shift(161, 64..96, 0, None);
+    assert_eq!(
+        analysis.grid_support().classification(),
+        crate::GridSupportClass::NonSteady
+    );
+    assert_variable_source_law(&analysis);
+}
+
+/// Observations sway by 6 ms, forward on even beats and back on odd beats, so
+/// each interval leaves its period by 12 ms. The period steps by 24 frames
+/// after beat 32. That sway is not made of detector frames, so the windows
+/// still disagree by 16 ms and the step keeps its own geometry.
+#[kithara::test]
+fn a_tempo_step_under_swaying_observations_stays_variable() {
+    let analysis = window_shift(65, 32..64, 288, None);
     assert_eq!(
         analysis.grid_support().classification(),
         crate::GridSupportClass::NonSteady

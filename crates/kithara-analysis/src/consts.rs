@@ -46,6 +46,9 @@ pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
 pub(crate) const NANOS_PER_SECOND: f64 = 1e9;
 pub(crate) const NANOS_PER_SECOND_U128: u128 = 1_000_000_000;
 
+/// One frame of the 50 fps beat detector.
+pub(crate) const DETECTOR_FRAME_SECONDS: f64 = 0.02;
+
 /// How far a beat may sit from a steady tempo and still be read as that tempo:
 /// two frames of the 50 fps detector.
 pub(crate) const STEADY_TOLERANCE_SECONDS: f64 = 0.04;

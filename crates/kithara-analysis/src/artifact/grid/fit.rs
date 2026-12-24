@@ -391,18 +391,30 @@ fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
     correction.filter(|(_, delta)| delta.abs() > STEADY_WINDOW_DRIFT_SECONDS)
 }
 
-/// Two or more large interval corrections state the detector's frame grid. A
-/// steady tempo between two frames repeats them at moving places, so the
-/// window measures no tempo.
+/// Two or more corrections of whole detector frames state the detector's frame
+/// grid. A steady tempo between two frames repeats them at moving places, so
+/// the window measures no tempo. Any other large correction stays tempo
+/// evidence, as a real step under observation jitter shows.
 fn repeated_corrections(times: &[f64]) -> bool {
     let Some(period) = reference_period(times) else {
         return false;
     };
     times
         .windows(2)
-        .filter(|pair| (pair[1] - pair[0] - period).abs() > STEADY_WINDOW_DRIFT_SECONDS)
+        .filter(|pair| frame_correction((pair[1] - pair[0] - period).abs()))
         .count()
         > 1
+}
+
+/// A correction beyond the drift limit that is a whole number of detector
+/// frames, within one hundredth of a frame.
+fn frame_correction(delta: f64) -> bool {
+    if delta <= STEADY_WINDOW_DRIFT_SECONDS {
+        return false;
+    }
+    let frames = (delta / consts::DETECTOR_FRAME_SECONDS).round();
+    (delta - frames * consts::DETECTOR_FRAME_SECONDS).abs()
+        <= consts::DETECTOR_FRAME_SECONDS / 100.0
 }
 
 /// Windows of a supported run. A marker that names the same lattice beat as
@@ -436,8 +448,8 @@ fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize
 }
 
 /// Appends the period of each window of a supported run. A window wider than
-/// `DRIFT_WINDOW_BEATS` measures nothing. A window with repeated large
-/// corrections measures no tempo.
+/// `DRIFT_WINDOW_BEATS` measures nothing. A window with repeated detector
+/// frame corrections measures no tempo.
 fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut Vec<(usize, f64)>) {
     if run.len() <= window || step == 0 || window > consts::DRIFT_WINDOW_BEATS {
         return;
