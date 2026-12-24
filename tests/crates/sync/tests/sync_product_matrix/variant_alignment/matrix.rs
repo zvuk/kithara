@@ -11,7 +11,8 @@ use kithara::{
         sync::mpsc,
         time::{Duration, Instant, sleep},
     },
-    play::{DeckFxChange, RouteKnob},
+    play::{DeckFxChange, RouteKnob, TrackStatus},
+    render::bridge::SlotState,
     signal::{AudioSpec, ChannelLayout},
 };
 use kithara_integration_tests::{auto, kithara, source_geometry::Interval, usdt_trace};
@@ -21,7 +22,7 @@ use kithara_test_fixtures::{
 };
 
 use super::{
-    super::{ProductHarness, SEQUENTIAL_SYNC, SyncCase},
+    super::{ProductHarness, SEQUENTIAL_SYNC, SyncCase, native_start_at},
     capture::{DeckProbe, capture_slot},
     ladder,
     measurement::{ALIGNMENT_FRAMES, Offset, offset},
@@ -67,6 +68,21 @@ enum AutoConsumption {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct SharedOnset {
+    session_frame: i64,
+    content_frame: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DeckOnsetSnapshot {
+    applied_start: Option<i64>,
+    playing_since: Option<i64>,
+    ready: bool,
+    mark_session: Option<i64>,
+    content_frame: Option<u64>,
+}
+
 #[derive(Default)]
 struct Take {
     failures: Vec<String>,
@@ -90,14 +106,27 @@ impl Take {
         );
     }
 
-    fn measure_against_truth(&mut self, label: &str, start: usize, end: usize, truth: &[f32]) {
-        if start >= end || end * 2 > truth.len() {
+    fn measure_against_truth(
+        &mut self,
+        label: &str,
+        truth_start: usize,
+        start: usize,
+        end: usize,
+        truth: &[f32],
+    ) {
+        let Some(truth_end) = truth_start.checked_add(end) else {
             self.failures.push(format!(
-                "{label}: truth window {start}..{end} is incomplete; suspected owner=kithara-decode"
+                "{label}: truth window {truth_start}+{end} overflows; suspected owner=kithara-decode"
+            ));
+            return;
+        };
+        if start >= end || truth_end * 2 > truth.len() {
+            self.failures.push(format!(
+                "{label}: truth window {truth_start}..{truth_end} is incomplete; suspected owner=kithara-decode"
             ));
             return;
         }
-        let truth_window = &truth[start * 2..end * 2];
+        let truth_window = &truth[truth_start * 2..truth_end * 2];
         for deck in 0..self.pcm.len() {
             if end * 2 > self.pcm[deck].len() {
                 self.failures.push(format!(
@@ -241,6 +270,140 @@ async fn open_capture(rig: &ProductHarness) {
             }
         })
         .await;
+}
+
+async fn sample_deck_onset(
+    rig: &ProductHarness,
+    deck_index: usize,
+    prior_starts: usize,
+) -> DeckOnsetSnapshot {
+    let deck = &rig.decks[deck_index];
+    let item = deck.current().expect("loaded alignment item").id;
+    let pair = deck.read_snapshot().await;
+    let Some((track, slot)) = pair
+        .iter()
+        .find(|(snapshot, _)| snapshot.track.item == item)
+    else {
+        return DeckOnsetSnapshot {
+            applied_start: None,
+            playing_since: None,
+            ready: false,
+            mark_session: None,
+            content_frame: None,
+        };
+    };
+    let playing_since = match track.track.status {
+        TrackStatus::Playing { since } => Some(i64::from(since)),
+        _ => None,
+    };
+    let slot_id = track.track.slot;
+    let applied_start = deck.observe(|observation| {
+        let &(_, seq) = observation
+            .starts
+            .get(prior_starts..)
+            .unwrap_or(&[])
+            .iter()
+            .rev()
+            .find(|(owner, _)| *owner == item)?;
+        native_start_at(observation, item, seq, slot_id?)
+    });
+    let mark_session = slot.mark.map(|mark| i64::from(mark.session));
+    let content_frame = slot.mark.zip(slot.source).and_then(|(mark, info)| {
+        let origin = info.media_origin?;
+        let elapsed = mark.position.checked_sub(origin)?;
+        info.spec.frame_at(elapsed).ok()
+    });
+    let ready = !track.track.pending_lane
+        && playing_since.is_some()
+        && applied_start.is_some()
+        && slot.state == SlotState::Playing
+        && slot.gain == 1.0
+        && slot
+            .mark
+            .zip(slot.source)
+            .is_some_and(|(mark, info)| mark.lane.segment == info.segment);
+    DeckOnsetSnapshot {
+        applied_start,
+        playing_since,
+        ready,
+        mark_session,
+        content_frame,
+    }
+}
+
+async fn await_common_onset(rig: &mut ProductHarness, probes: &mut [DeckProbe]) -> SharedOnset {
+    let sample_rate = NonZeroU32::new(CASE.sample_rate).expect("48 kHz is a nonzero output rate");
+    let declick = i64::try_from(rig.declick_frames(sample_rate))
+        .expect("configured declick fits i64")
+        .max(1);
+    let pre_play_frame =
+        i64::try_from(rig.output_frames()).expect("observed session frame fits i64");
+    let mut prior_starts = [0usize; 2];
+    for (index, deck) in rig.decks.iter().enumerate() {
+        prior_starts[index] = deck.observe(|observation| observation.starts.len());
+    }
+    rig.play_all().await;
+    let deadline = Instant::now() + LOAD_TIMEOUT;
+    loop {
+        rig.tick_all(CASE).await;
+        let first = sample_deck_onset(rig, 0, prior_starts[0]).await;
+        let second = sample_deck_onset(rig, 1, prior_starts[1]).await;
+        if let (Some(start_a), Some(start_b)) = (first.applied_start, second.applied_start) {
+            assert_eq!(
+                first.playing_since, first.applied_start,
+                "deck 0 Playing since must match its applied Start frame"
+            );
+            assert_eq!(
+                second.playing_since, second.applied_start,
+                "deck 1 Playing since must match its applied Start frame"
+            );
+            assert_eq!(
+                start_a, start_b,
+                "both decks must start together at the shared onset"
+            );
+            assert!(
+                start_a >= pre_play_frame,
+                "shared start onset {start_a} must not precede play_all frame {pre_play_frame}"
+            );
+            if first.ready && second.ready {
+                if let (Some(mark_a), Some(mark_b), Some(content_a), Some(content_b)) = (
+                    first.mark_session,
+                    second.mark_session,
+                    first.content_frame,
+                    second.content_frame,
+                ) && mark_a >= start_a + declick
+                    && mark_b >= start_b + declick
+                {
+                    let onset = i64::try_from(rig.output_frames())
+                        .expect("observed session frame fits i64");
+                    assert!(
+                        onset >= start_a + declick && onset > start_a,
+                        "shared onset frame {onset} must lie strictly after start {start_a} and declick {declick}"
+                    );
+                    assert_eq!(
+                        content_a, content_b,
+                        "both decks must share one consumed content frame at onset"
+                    );
+                    for probe in probes.iter_mut() {
+                        let _ = probe.drain();
+                    }
+                    return SharedOnset {
+                        session_frame: onset,
+                        content_frame: usize::try_from(content_a)
+                            .expect("nonnegative consumed content frame"),
+                    };
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for synchronized two-deck consumed onset after play_all"
+        );
+        let _ = rig.render(CASE, BLOCK).await;
+        for probe in probes.iter_mut() {
+            let _ = probe.drain();
+        }
+    }
 }
 
 async fn seek_together(rig: &ProductHarness) {
@@ -427,6 +590,7 @@ fn steer_auto_cap(
 fn verify_auto_consumed(
     rig: &ProductHarness,
     take: &mut Take,
+    capture_origin: i64,
     auto_start: usize,
     extra: &mut usize,
 ) -> AutoConsumption {
@@ -437,7 +601,13 @@ fn verify_auto_consumed(
         );
         return AutoConsumption::Failed;
     }
-    match rig.source_geometry_from_events(CASE, take.pcm[0].len() / 2, &recorded) {
+    let Ok(end) = i64::try_from(rig.output_frames()) else {
+        take.failures.push(
+            "Auto output frame overflows session axis; suspected owner=kithara-decode".to_owned(),
+        );
+        return AutoConsumption::Failed;
+    };
+    match rig.source_geometry_from_range(CASE, capture_origin, end, &recorded) {
         Err(error) => {
             take.failures.push(format!(
                 "Auto consumption coordinates: {error}; suspected owner=kithara-decode"
@@ -484,6 +654,7 @@ async fn settle_auto_consumed(
     rig: &mut ProductHarness,
     probes: &mut [DeckProbe],
     take: &mut Take,
+    capture_origin: i64,
     auto_start: usize,
     extra: &mut usize,
     auto_proven: &mut bool,
@@ -492,7 +663,7 @@ async fn settle_auto_consumed(
     for _ in 0..AUTO_EXTRA_WINDOWS {
         take.window(rig, probes, "automatic quality settle", RATE)
             .await;
-        match verify_auto_consumed(rig, take, auto_start, extra) {
+        match verify_auto_consumed(rig, take, capture_origin, auto_start, extra) {
             AutoConsumption::Proven => {
                 *auto_proven = true;
                 break;
@@ -511,6 +682,7 @@ async fn run_auto_scenario(
     probes: &mut [DeckProbe],
     take: &mut Take,
     pair: [usize; 2],
+    capture_origin: i64,
 ) {
     let handle = rig.decks[1]
         .current_abr_handle()
@@ -538,7 +710,7 @@ async fn run_auto_scenario(
             note_auto_variant(take, &event.event, start, &mut changes);
         }
         if changes >= 2 && !auto_proven && !auto_failed {
-            match verify_auto_consumed(rig, take, auto_start, &mut extra) {
+            match verify_auto_consumed(rig, take, capture_origin, auto_start, &mut extra) {
                 AutoConsumption::Proven => {
                     auto_proven = true;
                     break;
@@ -560,6 +732,7 @@ async fn run_auto_scenario(
             rig,
             probes,
             take,
+            capture_origin,
             auto_start,
             &mut extra,
             &mut auto_proven,
@@ -606,9 +779,12 @@ async fn run_tempo_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], 
     }
 }
 
-fn measure_consumed_transitions(rig: &mut ProductHarness, take: &mut Take) {
+fn measure_consumed_transitions(rig: &mut ProductHarness, take: &mut Take, capture_origin: i64) {
+    let (events, overflowed) = usdt_trace::recorded();
+    assert!(!overflowed, "capture requires complete native observations");
+    let end = i64::try_from(rig.output_frames()).expect("observed session frame fits i64");
     let geometry = rig
-        .captured_source_geometry(CASE, take.pcm[0].len() / 2)
+        .source_geometry_from_range(CASE, capture_origin, end, &events)
         .expect("complete native consumption coordinates for the take");
     let consumed = Take::consumed_variants(rig, &geometry[1]);
     for (index, (at, variant)) in consumed.into_iter().enumerate().skip(1) {
@@ -652,7 +828,7 @@ async fn execute_row(
     for probe in &mut probes {
         let _ = probe.drain();
     }
-    rig.play_all().await;
+    let onset = await_common_onset(&mut rig, &mut probes).await;
     let mut take = Take::default();
     take.window(&mut rig, &mut probes, "start together", RATE * 2)
         .await;
@@ -661,6 +837,7 @@ async fn execute_row(
         let truth = ladder::truth_pcm();
         take.measure_against_truth(
             "start together vs truth PCM",
+            onset.content_frame,
             0,
             take.pcm[0].len() / 2,
             &truth,
@@ -672,10 +849,12 @@ async fn execute_row(
         Scenario::Switch => {
             run_switch_scenario(&mut rig, &mut probes, &mut take, ladder_kind, pair).await;
         }
-        Scenario::Auto => run_auto_scenario(&mut rig, &mut probes, &mut take, pair).await,
+        Scenario::Auto => {
+            run_auto_scenario(&mut rig, &mut probes, &mut take, pair, onset.session_frame).await;
+        }
         Scenario::Tempo => run_tempo_scenario(&mut rig, &mut probes, &mut take).await,
     }
-    measure_consumed_transitions(&mut rig, &mut take);
+    measure_consumed_transitions(&mut rig, &mut take, onset.session_frame);
     take.measure("whole capture", 0, take.pcm[0].len() / 2);
     take.failures.append(&mut rig.failures);
     let failures = take.failures;

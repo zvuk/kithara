@@ -355,7 +355,7 @@ fn curve_evidence_references_preserve_every_exact_definition() {
     assert_eq!(definitions.len(), curves.len());
 }
 
-fn native_start_at(
+pub(super) fn native_start_at(
     observation: &LinkObservation,
     item: TrackId,
     seq: Seq,
@@ -1152,6 +1152,14 @@ impl ProductHarness {
         .await
     }
 
+    pub(super) fn declick_frames(&self, sample_rate: NonZeroU32) -> usize {
+        linked_mixer().declick_frames(sample_rate).get()
+    }
+
+    pub(super) const fn output_frames(&self) -> u64 {
+        self.output_frames
+    }
+
     pub(super) fn captured_source_geometry(
         &mut self,
         case: SyncCase,
@@ -1196,6 +1204,16 @@ impl ProductHarness {
         let start = end
             .checked_sub(i64::try_from(frames).map_err(|error| error.to_string())?)
             .ok_or_else(|| "capture source window underflows".to_owned())?;
+        self.source_geometry_from_range(case, start, end, events)
+    }
+
+    pub(super) fn source_geometry_from_range(
+        &self,
+        case: SyncCase,
+        start: i64,
+        end: i64,
+        events: &[usdt_trace::ProbeEvent],
+    ) -> Result<Vec<std::collections::BTreeMap<i64, super::consumed::Interval>>, String> {
         self.decks
             .iter()
             .map(|deck| {
@@ -2447,7 +2465,7 @@ impl ProductHarness {
         self.settle(case, 2).await;
     }
 
-    async fn tick_all(&self, case: SyncCase) -> kithara::warp::BeatGridSnapshot {
+    pub(super) async fn tick_all(&self, case: SyncCase) -> kithara::warp::BeatGridSnapshot {
         let controls: Vec<_> = self
             .decks
             .iter()

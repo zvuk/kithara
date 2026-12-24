@@ -1369,6 +1369,9 @@ impl DecodedCapture {
         info: consumed::SourceIdentity,
         frame: u64,
     ) -> Result<Option<usize>, String> {
+        if self.rejected {
+            return Err("decoder observer rejected or conflicted while capturing PCM".to_owned());
+        }
         let (chunk, _) = self.chunk(info, frame)?;
         Ok(chunk.variant_index)
     }
