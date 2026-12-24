@@ -65,6 +65,7 @@ impl ReadinessGate {
             }
             if is_ready() {
                 *state = Readiness::Ready;
+                drop(state);
                 self.gate.notify_all();
                 return true;
             }

@@ -78,9 +78,10 @@ pub(crate) struct OfflinePinIndex {
 
 impl std::fmt::Debug for OfflinePinIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.inner.state.lock();
         f.debug_struct("OfflinePinIndex")
-            .field("len", &self.inner.state.lock().entries.len())
-            .field("corrupt", &self.inner.state.lock().corrupt.is_some())
+            .field("len", &state.entries.len())
+            .field("corrupt", &state.corrupt.is_some())
             .finish()
     }
 }
@@ -331,5 +332,18 @@ fn reconciled(record: &OfflinePinRecord, availability: &AvailabilityIndex) -> Of
         OfflinePinState::Failed { reason } => OfflinePinState::Failed {
             reason: reason.clone(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::OfflinePinIndex;
+
+    #[kithara::test(timeout(Quick))]
+    fn debug_locks_offline_state_once() {
+        let rendered = format!("{:?}", OfflinePinIndex::ephemeral());
+        assert_eq!(rendered, "OfflinePinIndex { len: 0, corrupt: false }");
     }
 }
