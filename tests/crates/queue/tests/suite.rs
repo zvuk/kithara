@@ -13,6 +13,7 @@ mod clear_then_replay;
 mod duplicate_src_in_queue;
 mod early_seek_size_withheld_advance;
 mod file_replay_from_warm_cache;
+mod first_pcm;
 mod full_playthrough_census;
 mod hls_buffered_span;
 mod loader_lanes;
