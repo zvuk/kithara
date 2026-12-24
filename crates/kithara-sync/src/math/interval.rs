@@ -35,12 +35,14 @@ impl Interval {
     }
 
     pub(super) fn beat_at(&self, frame: f64) -> Option<f64> {
-        match self.lattice {
-            Some(beat_frames) => closed(frame, &self.frames, &self.beats, |offset| {
-                offset / beat_frames + *self.beats.start()
-            }),
-            None => interpolate(frame, &self.frames, &self.beats),
-        }
+        self.lattice.map_or_else(
+            || interpolate(frame, &self.frames, &self.beats),
+            |beat_frames| {
+                closed(frame, &self.frames, &self.beats, |offset| {
+                    offset / beat_frames + *self.beats.start()
+                })
+            },
+        )
     }
 
     pub(super) fn bpm(&self, rate: NonZeroU32) -> Option<f64> {
@@ -51,12 +53,14 @@ impl Interval {
     }
 
     pub(super) fn frame_at(&self, beat: f64) -> Option<f64> {
-        match self.lattice {
-            Some(beat_frames) => closed(beat, &self.beats, &self.frames, |offset| {
-                beat_frames.mul_add(offset, *self.frames.start())
-            }),
-            None => interpolate(beat, &self.beats, &self.frames),
-        }
+        self.lattice.map_or_else(
+            || interpolate(beat, &self.beats, &self.frames),
+            |beat_frames| {
+                closed(beat, &self.beats, &self.frames, |offset| {
+                    beat_frames.mul_add(offset, *self.frames.start())
+                })
+            },
+        )
     }
 }
 
@@ -196,20 +200,8 @@ pub(super) fn prepare(
     let first = anchors[0];
     let last = anchors[anchors.len() - 1];
     let mut intervals: Vec<Interval> = Vec::new();
-    let pickup = usize::from(first.0 != 0.0);
-    if first.0 != 0.0 {
-        let initial = first
-            .1
-            .to_f64()
-            .ok_or(SourceGridError::Ordinal { ordinal: first.1 })?
-            - first.0 / beat_frames;
-        if !initial.is_finite() {
-            return Err(SourceGridError::Coordinate);
-        }
-        let end =
-            ordinal(first.1).ok_or(SourceGridError::InexactEndOrdinal { ordinal: first.1 })?;
-        intervals.push(Interval::new((0.0, initial), (first.0, end))?);
-    }
+    push_lead_in(&mut intervals, first, beat_frames)?;
+    let pickup = intervals.len();
     for pair in anchors.windows(2) {
         let start = ordinal(pair[0].1)
             .ok_or(SourceGridError::InexactStartOrdinal { ordinal: pair[0].1 })?;
@@ -227,6 +219,29 @@ pub(super) fn prepare(
         intervals.drain(listed.start + 1..listed.end);
     }
     Ok(intervals)
+}
+
+/// Prepends the lead-in from media zero to the first anchor. An anchor at
+/// media zero needs no lead-in.
+fn push_lead_in(
+    intervals: &mut Vec<Interval>,
+    first: (f64, i64),
+    beat_frames: f64,
+) -> Result<(), SourceGridError> {
+    if first.0 == 0.0 {
+        return Ok(());
+    }
+    let initial = first
+        .1
+        .to_f64()
+        .ok_or(SourceGridError::Ordinal { ordinal: first.1 })?
+        - first.0 / beat_frames;
+    if !initial.is_finite() {
+        return Err(SourceGridError::Coordinate);
+    }
+    let end = ordinal(first.1).ok_or(SourceGridError::InexactEndOrdinal { ordinal: first.1 })?;
+    intervals.push(Interval::new((0.0, initial), (first.0, end))?);
+    Ok(())
 }
 
 /// The listed beats as one interval when they follow the stated tempo to clock
