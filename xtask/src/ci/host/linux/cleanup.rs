@@ -561,12 +561,37 @@ fn store_has_live_kache(process: &Process, store: &Path) -> Result<bool> {
         if !mounts.iter().any(|mount| store.starts_with(&mount.source)) {
             continue;
         }
-        let processes = process.capture(
-            "docker",
-            &["top", id, "-eo", "comm"],
-            "check running compiler-store clients",
-        )?;
-        if processes.lines().any(|name| name.trim() == "kache") {
+        if container_runs_kache(process, id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Read one container process table and report whether kache is running.
+///
+/// Request UID, PID, and COMMAND so Docker can map host `ps` rows.
+/// Find COMMAND in the header. A missing header or column is an error.
+fn container_runs_kache(process: &Process, id: &str) -> Result<bool> {
+    let table = process.capture(
+        "docker",
+        &["top", id, "-eo", "uid,pid,comm"],
+        "check running compiler-store clients",
+    )?;
+    let mut rows = table.lines().map(str::trim).filter(|line| !line.is_empty());
+    let header = rows
+        .next()
+        .context("compiler-store client table has no header")?;
+    let command = header
+        .split_whitespace()
+        .position(|title| title == "COMMAND")
+        .context("compiler-store client table has no COMMAND column")?;
+    for row in rows {
+        let name = row
+            .split_whitespace()
+            .nth(command)
+            .context("compiler-store client table row is missing the COMMAND column")?;
+        if name == "kache" {
             return Ok(true);
         }
     }
