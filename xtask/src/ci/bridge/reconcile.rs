@@ -4552,11 +4552,18 @@ mod tests {
         let head = consts::PULL_HEAD;
         mutate_ledger_entry(directory.path(), head, consts::OLDER_BASE, |entry| {
             entry.insert("pipeline_id".to_owned(), serde_json::Value::Null);
-            entry.insert("carried_from".to_owned(), serde_json::json!("missing-proof"));
+            entry.insert(
+                "carried_from".to_owned(),
+                serde_json::json!("missing-proof"),
+            );
         });
-        bridge.report_status(head, "success", "old green", None).unwrap();
+        bridge
+            .report_status(head, "success", "old green", None)
+            .unwrap();
         bridge.status_log.borrow_mut().clear();
-        bridge.review_size_error.set(Some("review-size read failed"));
+        bridge
+            .review_size_error
+            .set(Some("review-size read failed"));
         for _ in 0..2 {
             verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         }
@@ -5846,8 +5853,14 @@ mod tests {
                 .unwrap();
             mutate_ledger_entry(directory.path(), head, consts::OLDER_BASE, |entry| {
                 entry.insert("state".to_owned(), serde_json::json!("verified"));
-                entry.insert("carried_from".to_owned(), serde_json::json!("missing-proof"));
-                entry.insert("detail".to_owned(), serde_json::json!("legacy carried result"));
+                entry.insert(
+                    "carried_from".to_owned(),
+                    serde_json::json!("missing-proof"),
+                );
+                entry.insert(
+                    "detail".to_owned(),
+                    serde_json::json!("legacy carried result"),
+                );
             });
             assert_eq!(
                 ledger.answering_pipeline(head, consts::OLDER_BASE).unwrap(),
