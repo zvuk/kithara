@@ -83,7 +83,7 @@ probing and uses the carried `MediaInfo` to pick the backend.
 
 `AudioSpec::layout` describes decoded PCM independently of container counts.
 Backend layout rules, unspecified roles, and format-change behavior live in
-[decoded channel layouts](docs/channel-layouts.md).
+[decoded channel layouts](<docs/channel-layouts.md>).
 
 ## Integration
 
@@ -96,6 +96,6 @@ math belong to `kithara-signal`; decoder-specific profiles and errors remain
 here.
 
 Native parser input, `ReaderControl`, packet credits, and `Decoder::input_state()`
-live in [native parser preparation](docs/native-parser.md).
+live in [native parser preparation](<docs/native-parser.md>).
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-decode) for detailed contracts, invariants, and internals.

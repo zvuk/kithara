@@ -76,7 +76,7 @@ Derive macros:
 A bare `#[kithara::test]` is a sync test on native and wasm. Flags combine.
 Timeouts use `TestBudget` tiers; duration expressions are compile errors.
 Platform, feature-guard, Flash, Loom, Miri, and fixture-future contracts live in
-[`#[kithara::test]` flags](docs/test-attribute.md).
+[`#[kithara::test]` flags](<docs/test-attribute.md>).
 
 ```rust
 use kithara_test_utils::kithara;
