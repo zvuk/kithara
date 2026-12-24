@@ -4813,6 +4813,10 @@ mod tests {
         let ledger = Ledger::new(directory.path()).unwrap();
         let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
         let head = consts::PULL_HEAD;
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(head.to_owned(), "draft-tree".to_owned());
         *bridge.pulls.borrow_mut() = vec![draft_pull(Some("filter = \"x\""))];
         bridge.lose_create_response.set(true);
 
@@ -4863,6 +4867,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(consts::PULL_HEAD.to_owned(), "draft-tree".to_owned());
         *bridge.pulls.borrow_mut() = vec![draft_pull(Some("filter = \"x\""))];
         bridge.lose_create_response.set(true);
 
@@ -4883,6 +4891,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(consts::PULL_HEAD.to_owned(), "draft-tree".to_owned());
         *bridge.pulls.borrow_mut() = vec![draft_pull(Some("filter = \"x\""))];
         bridge.lose_create_response.set(true);
 
