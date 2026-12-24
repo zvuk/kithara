@@ -704,7 +704,9 @@ fn moved_base_for<B: PullBridge>(
     let entry = ledger
         .get(&pull.head_sha, &from)?
         .context("previous verification is missing")?;
-    if matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+    if matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. }))
+        || (latest.state == VerificationState::Rejected && entry.repeats.is_some())
+    {
         return Ok(current.to_owned());
     }
     let required = match &entry.repeats {

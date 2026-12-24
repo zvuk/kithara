@@ -50,6 +50,7 @@ fn jobs_named_in(
     env: &str,
 ) -> Result<Option<BTreeSet<String>>> {
     var(env)
+        .filter(|value| !value.is_empty())
         .map(|value| {
             let pattern = value
                 .into_string()
@@ -156,6 +157,33 @@ mod tests {
 
         assert_eq!(draft_jobs_in(&var).unwrap(), None);
         assert!(!current_job_answered_in(&var).unwrap());
+
+        let empty_draft = |key: &str| match key {
+            consts::QUARANTINE_REUSED_ENV => Some(OsString::from("1")),
+            consts::QUARANTINE_DRAFT_JOBS_ENV => Some(OsString::from("")),
+            "CI_JOB_NAME" => Some(OsString::from("linux:lint")),
+            _ => None,
+        };
+        assert_eq!(
+            draft_jobs_in(&empty_draft).unwrap(),
+            None,
+            "an explicit empty draft job list names the whole plan"
+        );
+        assert!(!current_job_answered_in(&empty_draft).unwrap());
+
+        let empty_jobs =
+            |key: &str| (key == consts::QUARANTINE_JOBS_ENV).then(|| OsString::from(""));
+        assert_eq!(
+            repeated_jobs_in(&empty_jobs).unwrap(),
+            None,
+            "an explicit empty repeated job list names the whole plan"
+        );
+        let malformed =
+            |key: &str| (key == consts::QUARANTINE_JOBS_ENV).then(|| OsString::from("apple:test"));
+        assert!(
+            repeated_jobs_in(&malformed).is_err(),
+            "a nonempty value that is no job list stays refused"
+        );
     }
 
     #[test]

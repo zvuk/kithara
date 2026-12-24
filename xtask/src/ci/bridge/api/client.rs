@@ -215,16 +215,26 @@ impl Gitlab {
         base_sha: &str,
         run: Run<'_>,
     ) -> Result<u64> {
-        let run = if let Some(Repeat::Failed { jobs, pipeline, .. }) = run.repeat {
+        let run = if let Some(Repeat::Failed {
+            from,
+            jobs,
+            pipeline,
+        }) = run.repeat
+        {
             let covered = pipeline.map_or_else(
                 || Ok(false),
                 |id| {
-                    self.downstream_jobs(id).and_then(|previous| {
-                        Ok(!jobs.is_empty()
-                            && previous
-                                .unpassed(jobs)?
-                                .iter()
-                                .all(|job| jobs.contains(job)))
+                    self.pipeline_variables(id).and_then(|variables| {
+                        if !failed_reuse_source_matches(run.scope, head_sha, from, &variables)? {
+                            return Ok(false);
+                        }
+                        self.downstream_jobs(id).and_then(|previous| {
+                            Ok(!jobs.is_empty()
+                                && previous
+                                    .unpassed(jobs)?
+                                    .iter()
+                                    .all(|job| jobs.contains(job)))
+                        })
                     })
                 },
             );
@@ -576,13 +586,8 @@ fn answered_draft_jobs(run: Run<'_>, query: impl FnOnce(u64) -> Vec<String>) -> 
     }
 }
 
-/// The form that starts a verification run. A draft declares itself, and the
-/// parent pipeline dispatches it as a branch. It always pins `KITHARA_PR_TESTS`,
-/// including an empty value when the pull request names no block. A full run
-/// after a passed draft hands down that block only with successful job
-/// evidence and matching pipeline variables. Those jobs skip or drop that
-/// scope. Missing evidence keeps the full plan. A repeat of failed jobs names
-/// only them.
+/// Build the form with explicit scope, selection, and reuse flags. Reuse
+/// requires successful source jobs. Empty selection flags keep the full plan.
 fn pipeline_form(
     reference: &str,
     head_sha: &str,
@@ -604,14 +609,14 @@ fn pipeline_form(
         form.push(("variables[][key]".into(), key.into()));
         form.push(("variables[][value]".into(), value.into()));
     };
-    if run.scope == Scope::Draft {
-        variable("KITHARA_QUARANTINE_DRAFT", "1");
-        variable(PR_TESTS_ENV, run.pr_tests.unwrap_or(""));
+    match run.scope {
+        Scope::Draft => {
+            variable("KITHARA_QUARANTINE_DRAFT", "1");
+            variable(PR_TESTS_ENV, run.pr_tests.unwrap_or(""));
+        }
+        Scope::Full => variable("KITHARA_QUARANTINE_DRAFT", ""),
     }
     match (run.scope, run.repeat) {
-        (_, Some(Repeat::Failed { jobs, .. })) => {
-            variable(consts::QUARANTINE_JOBS_ENV, &partial::pattern(jobs));
-        }
         (Scope::Full, Some(Repeat::RestOfDraft { tests, .. })) if !answered.is_empty() => {
             variable(consts::QUARANTINE_REUSED_ENV, "1");
             variable(
@@ -619,13 +624,20 @@ fn pipeline_form(
                 &partial::pattern(answered),
             );
             variable(PR_TESTS_ENV, tests.as_deref().unwrap_or(""));
+            variable(consts::QUARANTINE_JOBS_ENV, "");
+        }
+        (_, Some(Repeat::Failed { jobs, .. })) => {
+            variable(consts::QUARANTINE_REUSED_ENV, "");
+            variable(consts::QUARANTINE_DRAFT_JOBS_ENV, "");
+            variable(consts::QUARANTINE_JOBS_ENV, &partial::pattern(jobs));
         }
         (_, None)
         | (Scope::Draft, Some(Repeat::RestOfDraft { .. }))
-        | (Scope::Full, Some(Repeat::RestOfDraft { .. })) => {}
-    }
-    if !matches!(run.repeat, Some(Repeat::Failed { .. })) {
-        variable(consts::QUARANTINE_JOBS_ENV, "");
+        | (Scope::Full, Some(Repeat::RestOfDraft { .. })) => {
+            variable(consts::QUARANTINE_REUSED_ENV, "");
+            variable(consts::QUARANTINE_DRAFT_JOBS_ENV, "");
+            variable(consts::QUARANTINE_JOBS_ENV, "");
+        }
     }
     form
 }
@@ -724,6 +736,39 @@ fn draft_reuse_variables_match(run: Run<'_>, variables: &Value) -> Result<bool> 
         tests.as_deref(),
         &draft_tests_from_variables(variables)?,
     ))
+}
+
+/// Whether a Failed source pipeline proves a whole-plan run of this head.
+///
+/// The source must name the expected head and the source base from
+/// `Repeat::Failed.from`. It must pin an empty job list, keep reuse off, and
+/// pin the current Full or Draft scope. Unknown or partial evidence is false.
+fn failed_reuse_source_matches(
+    scope: Scope,
+    head_sha: &str,
+    from: &str,
+    variables: &Value,
+) -> Result<bool> {
+    let Some((source_head, source_base)) = from.split_once(':') else {
+        return Ok(false);
+    };
+    if source_head != head_sha {
+        return Ok(false);
+    }
+    if verification_variables(variables, head_sha, source_base).is_err() {
+        return Ok(false);
+    }
+    let variables = variables
+        .as_array()
+        .context("GitLab pipeline variables response was not an array")?;
+    if optional_variable(variables, consts::QUARANTINE_JOBS_ENV)? != Some("") {
+        return Ok(false);
+    }
+    if optional_variable(variables, consts::QUARANTINE_REUSED_ENV)? == Some("1") {
+        return Ok(false);
+    }
+    let expected_draft = if scope == Scope::Draft { "1" } else { "" };
+    Ok(optional_variable(variables, "KITHARA_QUARANTINE_DRAFT")? == Some(expected_draft))
 }
 
 fn optional_variable<'a>(variables: &'a [Value], key: &str) -> Result<Option<&'a str>> {
@@ -1292,13 +1337,16 @@ mod tests {
                 "KITHARA_QUARANTINE_BASE_SHA",
                 "KITHARA_QUARANTINE_DRAFT",
                 "KITHARA_PR_TESTS",
+                "KITHARA_QUARANTINE_REUSED",
+                "KITHARA_QUARANTINE_DRAFT_JOBS",
                 "KITHARA_QUARANTINE_JOBS"
             ]
         );
         assert!(
-            !pipeline_form("ref", "head", "base", Run::default(), &[])
-                .iter()
-                .any(|(_, value)| value == "KITHARA_QUARANTINE_DRAFT")
+            pipeline_form("ref", "head", "base", Run::default(), &[])
+                .windows(2)
+                .any(|pair| pair[0].1 == "KITHARA_QUARANTINE_DRAFT" && pair[1].1.is_empty()),
+            "a full run pins an empty draft flag"
         );
     }
 
@@ -1333,6 +1381,7 @@ mod tests {
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+                named("KITHARA_QUARANTINE_DRAFT", ""),
                 named("KITHARA_QUARANTINE_REUSED", "1"),
                 named(
                     "KITHARA_QUARANTINE_DRAFT_JOBS",
@@ -1353,6 +1402,9 @@ mod tests {
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+                named("KITHARA_QUARANTINE_DRAFT", ""),
+                named("KITHARA_QUARANTINE_REUSED", ""),
+                named("KITHARA_QUARANTINE_DRAFT_JOBS", ""),
                 named("KITHARA_QUARANTINE_JOBS", ""),
             ],
             "unknown draft evidence keeps the full ready plan"
@@ -1368,6 +1420,9 @@ mod tests {
             [
                 named("KITHARA_QUARANTINE_SHA", "head"),
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+                named("KITHARA_QUARANTINE_DRAFT", ""),
+                named("KITHARA_QUARANTINE_REUSED", ""),
+                named("KITHARA_QUARANTINE_DRAFT_JOBS", ""),
                 named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
             ]
         );
@@ -1385,6 +1440,8 @@ mod tests {
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
                 named("KITHARA_QUARANTINE_DRAFT", "1"),
                 named("KITHARA_PR_TESTS", ""),
+                named("KITHARA_QUARANTINE_REUSED", ""),
+                named("KITHARA_QUARANTINE_DRAFT_JOBS", ""),
                 named("KITHARA_QUARANTINE_JOBS", ""),
             ],
             "a draft leaves nothing out"
@@ -1403,6 +1460,8 @@ mod tests {
                 named("KITHARA_QUARANTINE_BASE_SHA", "base"),
                 named("KITHARA_QUARANTINE_DRAFT", "1"),
                 named("KITHARA_PR_TESTS", ""),
+                named("KITHARA_QUARANTINE_REUSED", ""),
+                named("KITHARA_QUARANTINE_DRAFT_JOBS", ""),
                 named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
             ],
             "a stopped draft runs again only what it had not passed"

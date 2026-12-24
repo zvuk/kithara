@@ -52,25 +52,31 @@ pub(super) fn observe(
         .iter()
         .map(|status| status.context.clone())
         .collect::<BTreeSet<_>>();
-    let prior = match repeat {
-        Some(Repeat::Failed { pipeline, .. } | Repeat::RestOfDraft { pipeline, .. }) => *pipeline,
-        None => None,
+    let (prior, prior_scope) = match repeat {
+        Some(Repeat::RestOfDraft { pipeline, .. }) => (*pipeline, Scope::Draft),
+        Some(Repeat::Failed { pipeline, .. }) => (*pipeline, scope),
+        None => (None, scope),
     };
     if let Some(prior) = prior {
-        let answered = match gitlab.downstream_jobs(prior) {
-            Ok(jobs) => jobs.answered(),
+        let prior_statuses = match observe_current_pipeline(
+            prior_scope,
+            || read_pipeline(gitlab, prior, prior_scope),
+            |id| gitlab.pipeline_jobs(id),
+        ) {
+            Ok(prior_snapshot) => prior_snapshot.statuses,
             Err(error) => {
                 tracing::warn!(pipeline = prior, %error, "prior job evidence is unavailable; omitted jobs remain unanswered");
                 Vec::new()
             }
         };
-        snapshot.statuses.extend(
-            job_checks("GitLab", &answered)?
-                .into_iter()
-                .filter(|status| {
-                    !current.contains(&status.context) && !required.contains(&status.context)
-                }),
-        );
+        snapshot
+            .statuses
+            .extend(prior_statuses.into_iter().filter(|status| {
+                status.state == "success"
+                    && matches!(status.description.as_str(), "success" | "manual")
+                    && !current.contains(&status.context)
+                    && !required.contains(&status.context)
+            }));
     }
     for context in required {
         if let Some(status) = snapshot

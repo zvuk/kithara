@@ -615,9 +615,10 @@ impl Ledger {
     /// Otherwise, recovery queries for a lost create would return the stopped
     /// run.
     ///
-    /// Jobs passed on this merge tree stay answered. The next try reruns only
-    /// `unpassed` jobs. If no job existed before the stop, the try plan stays
-    /// unchanged.
+    /// Jobs passed on this merge tree stay answered. The first stop of a whole
+    /// run reruns only `unpassed` jobs. If that stop finds no job, the try plan
+    /// stays unchanged. A stop of a try that already repeats work requires the
+    /// full plan, because one source pipeline cannot keep inherited success.
     pub(super) fn release(
         &self,
         head_sha: &str,
@@ -629,8 +630,11 @@ impl Ledger {
         self.with_locked_data(|data| {
             let key = ledger_key(head_sha, base_sha);
             let entry = owned_pipeline(data, &key, attempt, pipeline_id)?;
+            let already_partial = entry.repeats.is_some();
             reopen(entry)?;
-            if !unpassed.is_empty() {
+            if already_partial {
+                entry.repeats = None;
+            } else if !unpassed.is_empty() {
                 entry.repeats = Some(Repeat::Failed {
                     from: key.clone(),
                     jobs: unpassed,
@@ -1947,8 +1951,8 @@ mod tests {
         ledger.release("head", "base", 2, 43, Vec::new()).unwrap();
         assert_eq!(
             ledger.get("head", "base").unwrap().unwrap().repeats,
-            entry.repeats,
-            "a run stopped before any job existed keeps the plan it had"
+            None,
+            "a stop of a partial try requires the full plan"
         );
     }
 

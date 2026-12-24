@@ -11,7 +11,7 @@ use super::{github, gitlab};
 use crate::ci::bridge::{
     api::{Github, Gitlab},
     ledger::Repeat,
-    model::{CheckStatus, PullRequest, Scope},
+    model::{CheckStatus, PullRequest, Scope, dispatcher},
 };
 
 pub(super) struct Snapshot {
@@ -180,6 +180,17 @@ fn reset_missing(snapshot: &mut Snapshot, prefix: &str, latest: &BTreeMap<String
         .iter()
         .map(|status| status.context.clone())
         .collect::<BTreeSet<_>>();
+    let dispatchers = [Scope::Draft, Scope::Full].map(|scope| {
+        let name = dispatcher(scope.kind());
+        check_context("GitLab", &name, name.as_bytes())
+    });
+    let dispatcher_passed = prefix == "GitLab / "
+        && snapshot.complete
+        && snapshot.statuses.iter().any(|status| {
+            dispatchers.contains(&status.context)
+                && status.state == "success"
+                && status.description == "success"
+        });
     let (state, description) = if snapshot.complete {
         ("success", "Not scheduled in the current CI run")
     } else {
@@ -193,6 +204,14 @@ fn reset_missing(snapshot: &mut Snapshot, prefix: &str, latest: &BTreeMap<String
             .iter()
             .filter(|(context, _)| context.starts_with(prefix) && !current.contains(*context))
             .map(|(context, _)| {
+                if dispatcher_passed && dispatchers.contains(context) {
+                    return check(
+                        context,
+                        "success",
+                        "Replaced by the current GitLab dispatcher",
+                        snapshot.target_url.as_deref(),
+                    );
+                }
                 if prefix != "GitLab / " || !snapshot.complete {
                     return check(context, state, description, snapshot.target_url.as_deref());
                 }
@@ -400,6 +419,40 @@ mod tests {
         assert_eq!(snapshot.statuses.len(), 1);
         assert_eq!(snapshot.statuses[0].context, "GitLab / keep");
         assert_eq!(snapshot.statuses[0].state, "pending");
+
+        let draft = dispatcher(Scope::Draft.kind());
+        let full = dispatcher(Scope::Full.kind());
+        let retired = check_context("GitLab", &draft, draft.as_bytes());
+        let current = check_context("GitLab", &full, full.as_bytes());
+        let latest = BTreeMap::from([
+            (retired.clone(), json!({"state": "failure"})),
+            ("GitLab / keep".into(), json!({"state": "failure"})),
+        ]);
+        let statuses = project_source(
+            "GitLab / ",
+            "GitLab / pipeline",
+            Ok(Snapshot {
+                statuses: vec![
+                    check("GitLab / pipeline", "success", "passed", None),
+                    check(current, "success", "success", None),
+                ],
+                complete: true,
+                target_url: None,
+            }),
+            &latest,
+        );
+        assert!(statuses.iter().any(|status| {
+            status.context == retired
+                && status.state == "success"
+                && status.description == "Replaced by the current GitLab dispatcher"
+        }));
+        for context in ["GitLab / keep", "GitLab / pipeline"] {
+            assert!(
+                statuses
+                    .iter()
+                    .any(|status| status.context == context && status.state == "pending")
+            );
+        }
     }
 
     #[test]

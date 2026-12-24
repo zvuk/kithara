@@ -136,11 +136,6 @@ impl Gitlab {
 pub(in crate::ci::bridge) struct DownstreamJobs(Vec<Value>);
 
 impl DownstreamJobs {
-    /// Jobs with success, or optional manual jobs that did not start.
-    pub(in crate::ci::bridge) fn answered(self) -> Vec<Value> {
-        self.0.into_iter().filter(is_answered).collect()
-    }
-
     /// Every job that finished with success. Skipped, manual, canceled, failed
     /// and unfinished jobs are not evidence that the draft answered for them.
     pub(in crate::ci::bridge) fn succeeded(&self) -> Result<Vec<String>> {
