@@ -1,7 +1,7 @@
 use std::{f64::consts::TAU, num::NonZeroU32};
 
 use kithara_dsp::spectrum::FftLen;
-use kithara_test_fixtures::signal::{Wave, goertzel_magnitude};
+use kithara_test_fixtures::signal::{Wave, goertzel_magnitude, multitone};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
@@ -122,22 +122,6 @@ fn burst(length: usize, hz: f64, burst_frames: usize) -> [Vec<f32>; 2] {
         })
         .collect();
     [plane.clone(), plane]
-}
-
-fn music(length: usize) -> [Vec<f32>; 2] {
-    let left: Vec<f32> = (0..length)
-        .map(|frame| {
-            let t = index_f64(frame) / f64::from(RATE);
-            sample(
-                0.12 * ((TAU * 80.0 * t).sin()
-                    + (TAU * 440.0 * t).sin()
-                    + (TAU * 3_000.0 * t).sin()
-                    + (TAU * 10_000.0 * t).sin()),
-            )
-        })
-        .collect();
-    let right: Vec<f32> = left.iter().map(|sample| -0.75 * *sample).collect();
-    [left, right]
 }
 
 fn log_position(hz: f64) -> f64 {
@@ -481,7 +465,7 @@ fn feedback_repeats_a_tone_burst_six_db_down_at_each_assigned_delay() {
 
 #[kithara::test]
 fn zero_hop_feedback_sums_the_coincident_repeats() {
-    let input = music(8_192);
+    let input = multitone(8_192, RATE);
     let mut dry = effect(0.001, 0.25, TILT_FLAT, 0.0);
     let mut feedback = effect(0.001, 0.25, TILT_FLAT, FEEDBACK_HALF);
     let dry = process_stereo(&mut dry, &input[0], &input[1]);
@@ -502,7 +486,7 @@ fn a_timed_tilt_change_is_bit_identical_across_block_partitions() {
     const LONGEST_AT: usize = CHANGE_AT + 1_000;
     const FEEDBACK_AT: usize = CHANGE_AT + 2_000;
     let length = FEEDBACK_AT + FFT + frames(RATE / 2);
-    let input = music(length);
+    let input = multitone(length, RATE);
     let changes = [
         (CHANGE_AT, param(TILT_INDEX, f64::from(TILT_HIGHS_LAST))),
         (LONGEST_AT, param(LONGEST_INDEX, 0.5)),
@@ -529,7 +513,7 @@ fn a_timed_tilt_change_is_bit_identical_across_block_partitions() {
 #[kithara::test]
 fn timed_longest_and_feedback_changes_each_take_effect_after_their_frame() {
     const CHANGE_AT: usize = 4096 + 37;
-    let input = music(CHANGE_AT + FFT);
+    let input = multitone(CHANGE_AT + FFT, RATE);
     let mut plain = effect(0.01, 0.25, TILT_FLAT, 0.0);
     let baseline = render_blocks(&mut plain, &input, &REGULAR, &[]);
     for change in [
@@ -583,7 +567,7 @@ fn silence_and_tail_retirement_do_not_change_partition_identity() {
 
 #[kithara::test]
 fn extrema_and_retune_keep_finite_output() {
-    let input = music(8_192);
+    let input = multitone(8_192, RATE);
     let mut delay = effect(0.25, 2.0, 0.0, 0.0);
     let sweep = [
         (LONGEST_INDEX, f64::from(Longest::MIN)),
@@ -777,7 +761,7 @@ fn reset_clears_history_and_shape_errors_leave_the_wet_planes() {
 
 #[kithara::test]
 fn reset_matches_a_fresh_effect_for_the_next_signal() {
-    let input = music(FFT * 4);
+    let input = multitone(FFT * 4, RATE);
     let mut used = effect(0.05, 0.05, TILT_HIGHS_LAST, FEEDBACK_HALF);
     let primed = process_stereo(&mut used, &input[0], &input[1]);
     assert!(
