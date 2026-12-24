@@ -16,6 +16,7 @@ pub mod glue_compressor;
 /// Prepared stereo graphic EQ and its dB controls.
 pub mod graphic_eq;
 mod limiter;
+mod master;
 pub mod node;
 /// Prepared stereo phaser and its ranged controls.
 pub mod phaser;
@@ -29,6 +30,8 @@ pub mod spectral;
 /// Prepared stereo sub-bass mono processor and its ranged control.
 pub mod sub_mono;
 mod switch;
+/// Prepared stereo three-band tone control and its ranged gains.
+pub mod tone;
 
 pub use deck_effect::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
 pub use gain_db::GainDb;
@@ -38,6 +41,7 @@ pub use limiter::{
     Ceiling, CeilingError, CeilingGlide, LimiterConfig, LimiterControls, LimiterError, LookaheadMs,
     LookaheadMsError, LowestGain, PeakLimiter, ReleaseMs, ReleaseMsError,
 };
+pub use master::{FxChoices, MasterFx, MasterSlot};
 pub use slot::{FxPrepareError, FxSlot, FxSlotParam};
 pub use switch::Switch;
 mod consts;

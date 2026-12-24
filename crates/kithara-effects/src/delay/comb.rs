@@ -174,6 +174,15 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
         Ok(())
     }
 
+    /// Clears the history and moves to the last requested tap at once.
+    pub(super) fn reset(&mut self) {
+        self.line.reset();
+        self.filter.reset();
+        self.cross = None;
+        self.delay = self.pending.take().unwrap_or(self.delay);
+        self.quiet = usize::MAX;
+    }
+
     pub(super) fn retime(&mut self, delay: Tap) {
         if self.cross.is_some() {
             self.pending = Some(delay);

@@ -226,6 +226,12 @@ impl Phaser {
         Ok(())
     }
 
+    /// Clears the cascade history and restarts the LFO.
+    pub fn reset(&mut self) {
+        self.cascade.reset();
+        self.phase = 0.0;
+    }
+
     /// Whether the cascade holds no history since its residual retired.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {

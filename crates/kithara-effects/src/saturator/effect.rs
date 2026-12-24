@@ -395,11 +395,15 @@ impl Saturator {
         Ok(())
     }
 
-    /// True when both filters hold no history and level matching settled on
-    /// the power floor. Sound after silence then starts like a fresh saturator.
+    /// True when Drive and its fade have settled, both filters hold no history
+    /// and level matching lies on the power floor. Sound after silence then
+    /// starts like a fresh saturator.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
-        self.at_rest() && self.settled
+        self.drive.has_settled()
+            && self.fade == fade_of(self.drive.current_value())
+            && self.at_rest()
+            && self.settled
     }
 
     fn at_rest(&self) -> bool {
@@ -422,6 +426,10 @@ impl DeckEffect for Saturator {
 
     fn set(&mut self, change: FxParamChange) {
         let _ = Self::set(self, change);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 
     fn tail_exhausted(&self) -> bool {

@@ -177,6 +177,7 @@ impl DeckEffect for FeedbackDelay {
 
     delegate::delegate! {
         to self.comb {
+            fn reset(&mut self);
             #[call(rung_out)]
             fn tail_exhausted(&self) -> bool;
         }

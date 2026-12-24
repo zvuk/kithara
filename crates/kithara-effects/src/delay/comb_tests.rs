@@ -461,7 +461,7 @@ mod native {
     static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
     #[kithara::test(native)]
-    fn feedback_comb_process_retime_and_retune_never_allocate() {
+    fn feedback_comb_process_retime_reset_and_retune_never_allocate() {
         use assert_no_alloc::assert_no_alloc;
 
         const FRAMES: usize = 1024;
@@ -488,6 +488,7 @@ mod native {
                 comb.process(&input, &mut output, 0..FRAMES)
                     .expect("planes cover the block");
             }
+            comb.reset();
             comb.set_gain(0.25);
             comb.set_cross(TWO);
             let design = SvfDesign::new(

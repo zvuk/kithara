@@ -37,6 +37,7 @@ impl DeckEffect for CapturedEffect {
     delegate::delegate! {
         to self.inner {
             fn parameters(&self) -> &[FxParamDescriptor];
+            fn reset(&mut self);
             fn set(&mut self, change: FxParamChange);
             fn tail_exhausted(&self) -> bool;
             fn update_sample_rate(&mut self, sample_rate: NonZeroU32);

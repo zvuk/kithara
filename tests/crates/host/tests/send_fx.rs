@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroUsize},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -11,22 +11,25 @@ use std::{
 use kithara::{
     command::When,
     effects::{
-        DeckEffect, FxParamChange, FxParamDescriptor, Switch,
+        DeckEffect, LimiterConfig, MasterFx, PeakLimiter, Switch,
         glue_compressor::GlueCompressorConfig, graphic_eq::GraphicEqConfig,
-        saturator::SaturatorConfig, sub_mono::SubMonoConfig,
+        saturator::SaturatorConfig, sub_mono::SubMonoConfig, tone::ToneConfig,
     },
     host::{
-        DEFAULT_MAX_SAMPLE_RATE, FxRackSnapshot, FxSlotParamSnapshot, Host, HostConfig,
-        HostSettings, RealtimeOutput, Tap, production_master_fx,
+        DEFAULT_MAX_SAMPLE_RATE, FxParamChange, FxParamDescriptor, FxRackSnapshot,
+        FxSlotParamSnapshot, Host, HostConfig, HostSettings, HostSettingsControl,
+        MetronomeConfigControl, RealtimeOutput, Tap, production_master_fx,
     },
     output::{LiveOutput, OutputGroup},
     platform::time::{Duration, WallInstant},
     play::{
-        DeckFxChange, FxSlotAddress::Master, FxSlotChange, PlayError, PlayWorker, PlayWorkerConfig,
-        ResourcePrep, RouteKnob, SessionDuckingMode,
+        DeckFxChange,
+        FxSlotAddress::{self, Master},
+        FxSlotChange, FxSlotEdit, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, RouteKnob,
+        SessionDuckingMode,
     },
     queue::{Queue, QueueConfig, QueueControl, Transition},
-    signal::AudioSpec,
+    signal::{AudioSpec, SessionFrame},
 };
 use kithara_integration_tests::{
     bufpool_ext::TestPools,
@@ -43,8 +46,8 @@ use crate::deck_fx::route_to;
 const SAMPLE_RATE: u32 = 44_100;
 const LEVEL: f32 = 0.2;
 
-/// Its wet signal is its input `line.len()` frames late; its tail is spent
-/// once it has heard that many silent frames.
+/// Its wet signal is its left input `line.len()` frames late, with the right
+/// plane inverted. Its tail is spent once it has heard that many silent frames.
 struct Late {
     line: Vec<f32>,
     cursor: usize,
@@ -77,8 +80,13 @@ impl DeckEffect for Late {
             } else {
                 0
             };
-            (wet_left[frame], wet_right[frame]) = (late, late);
+            (wet_left[frame], wet_right[frame]) = (late, -late);
         }
+    }
+
+    fn reset(&mut self) {
+        self.line.fill(0.0);
+        self.quiet = self.line.len();
     }
 
     fn set(&mut self, _: FxParamChange) {}
@@ -104,6 +112,8 @@ impl DeckEffect for Loud {
             }
         }
     }
+
+    fn reset(&mut self) {}
 
     fn set(&mut self, _: FxParamChange) {}
 
@@ -132,6 +142,8 @@ impl DeckEffect for Clock {
             (*left, *right) = (self.0, *heard);
         }
     }
+
+    fn reset(&mut self) {}
 
     fn set(&mut self, _: FxParamChange) {}
 
@@ -238,82 +250,224 @@ async fn the_master_gain_scales_the_send_return() {
     }
 }
 
-const MASTERED_BLOCKS: usize = 32;
-
-/// Enabled production chain with full Glue runs Sub, Glue, Drive and EQ
-/// before hard ducking. Full Glue compresses the sine deck, constant deck, and
-/// return. One batch recalls the EQ curve and keeps it on; the session
-/// confirms it. When off, master tap matches no chain bit for bit.
-#[kithara::test(tokio, platform = all)]
-async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
-    let (absent, _) = mastered_take(Vec::new(), SessionDuckingMode::Off, &[]).await;
-    let (off, _) = mastered_take(production_master_fx(), SessionDuckingMode::Off, &[]).await;
-    let bits = |take: &[f32]| take.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
-    assert_eq!(bits(&absent), bits(&off));
-    assert!(absent.iter().all(|s| s.abs() < 0.98));
-    let switches: Vec<_> = [(1, 0), (0, 1), (1, 1), (2, 1), (3, 11)]
-        .map(|(slot, index)| FxSlotChange::new(Master(slot), index, 1.0))
-        .into();
-    let curve = [-6.0, 6.0, 4.0, 2.0, 0.0, -2.0, -4.0, -2.0, 0.0, 2.0, 4.0];
-    let recall = curve.iter().enumerate();
-    let recall: Vec<_> = recall
-        .map(|(index, gain)| FxSlotChange::new(Master(3), index, *gain))
-        .collect();
-    let hard = SessionDuckingMode::Hard;
-    let batches = [switches.clone(), recall.clone()];
-    let (on, fx) = mastered_take(production_master_fx(), hard, &batches).await;
-    let eq = fx.slot(Master(3)).expect("the EQ slot").params();
-    let confirmed: Vec<_> = eq.iter().map(FxSlotParamSnapshot::value).collect();
-    assert_eq!(confirmed, [&curve[..], &[1.0]].concat(), "recalled and on");
-    let edits = [switches, recall].concat();
-    let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
-    let reference: [FxSlot; 4] = [
-        Arc::new(Switch::new(SubMonoConfig::default())),
-        Arc::new(Switch::new(GlueCompressorConfig::default())),
-        Arc::new(Switch::new(SaturatorConfig::default())),
-        Arc::new(Switch::new(GraphicEqConfig::default())),
-    ];
-    let through = |planes: [Vec<f32>; 2]| {
-        let chain = reference.iter().enumerate();
-        chain.fold(planes, |[l, r], (slot, definition)| {
-            let mut processor = definition.prepare(rate, DEFAULT_MAX_SAMPLE_RATE, &pools());
-            let processor = processor.as_mut().expect("prepared");
-            for edit in edits.iter().filter(|edit| edit.slot == Master(slot)) {
-                processor.set(edit.change);
-            }
-            let mut out = [vec![0.0; l.len()], vec![0.0; r.len()]];
-            let [out_l, out_r] = &mut out;
-            processor.process([&l, &r], [out_l, out_r]);
-            out
-        })
-    };
-    let gain = hard.volume().amp();
-    let duck = |planes: [Vec<f32>; 2]| planes.map(|p| p.iter().map(|s| gain * s).collect());
-    let mix = [left(&absent), right(&absent)];
-    let moved = through(duck(mix.clone()));
-    let expected: [Vec<f32>; 2] = duck(through(mix));
-    let mut gap = 0.0_f32;
-    for (ch, take) in [left(&on), right(&on)].into_iter().enumerate() {
-        for (frame, sample) in take.iter().enumerate() {
-            let want = expected[ch][frame];
-            assert!((sample - want).abs() <= 1e-5, "ch {ch} frame {frame}");
-            gap = gap.max((want - moved[ch][frame]).abs());
-        }
-    }
-    assert!(gap > 1e-4, "ducking first would miss by only {gap}");
+fn select(slot: FxSlotAddress, choice: Option<MasterFx>) -> FxSlotChange {
+    let edit = FxSlotEdit::Select(choice);
+    FxSlotChange { edit, slot }
 }
 
-/// Master tap of a sine deck and constant deck sending half to [`Late`].
-/// Runs through `master` before `ducking`, after each batch of `edits`.
-/// Also returns the confirmed FX values.
+fn switch(slot: FxSlotAddress, on: bool) -> FxSlotChange {
+    let edit = FxSlotEdit::Switch(on);
+    FxSlotChange { edit, slot }
+}
+
+fn control(slot: FxSlotAddress, choice: MasterFx, index: usize, value: f64) -> FxSlotChange {
+    let edit = FxSlotEdit::Control(choice, FxParamChange { index, value });
+    FxSlotChange { edit, slot }
+}
+
+/// Blocks of a master chain take: longer than one beat, so a click sounds.
+const MASTERED_BLOCKS: usize = 48;
+
+const BLOCK: usize = 512;
+
+/// The last frame of a block of a take, at which a live edit moves Drive.
+const LIVE: usize = 17 * BLOCK - 1;
+
+const DRIVEN: f64 = 1.0;
+
+/// Frames of a take that tell a wrong chain from the right one.
+const WRONG_FRAMES: usize = 8 * BLOCK;
+
+/// While every slot is off, both taps match a session without a chain bit for
+/// bit.
+#[kithara::test(tokio, platform = all)]
+async fn an_idle_master_chain_leaves_both_taps_untouched() {
+    let whole = SessionDuckingMode::Off;
+    let absent = mastered_take(Vec::new(), whole, &[], Vec::new()).await;
+    let idle = mastered_take(production_master_fx(), whole, &[], Vec::new()).await;
+    let bits = |take: &[f32]| take.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&absent.master), bits(&idle.master));
+    assert_eq!(bits(&absent.output), bits(&idle.output));
+}
+
+/// The production chain runs Sub, Tone, Glue, Drive and the graphic EQ over
+/// two decks and a return, ahead of ducking and the limiter. One batch recalls
+/// the EQ curve and keeps it on, and a live edit moves Drive on its frame. The
+/// session confirms them all. The click reaches the output tap alone.
+///
+/// The reference limiter looks for peaks inside one block at a time, as the
+/// session does. Both taps trail the mix by its lookahead.
+#[kithara::test(tokio, platform = all)]
+#[case::whole(SessionDuckingMode::Off)]
+#[case::ducked(SessionDuckingMode::Hard)]
+async fn the_master_chain_processes_the_mix_ahead_of_ducking(#[case] ducking: SessionDuckingMode) {
+    let whole = SessionDuckingMode::Off;
+    let absent = mastered_take(Vec::new(), whole, &[], Vec::new()).await;
+    assert!(absent.master.iter().all(|s| s.abs() < 0.98));
+
+    let boost = 10.0_f64.powf(6.0 / 20.0);
+    let curve = [6.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 2.0, 0.0, -2.0, -4.0];
+    let slots: [(Option<MasterFx>, FxSlot, Vec<f64>); 5] = [
+        (
+            Some(MasterFx::Sub),
+            Arc::new(Switch::new(SubMonoConfig::default())),
+            vec![150.0],
+        ),
+        (
+            Some(MasterFx::Tone),
+            Arc::new(Switch::new(ToneConfig::default())),
+            vec![boost; 3],
+        ),
+        (
+            Some(MasterFx::Glue),
+            Arc::new(Switch::new(GlueCompressorConfig::default())),
+            vec![1.0],
+        ),
+        (
+            Some(MasterFx::Drive),
+            Arc::new(Switch::new(SaturatorConfig::default())),
+            vec![0.25],
+        ),
+        (
+            None,
+            Arc::new(Switch::new(GraphicEqConfig::default())),
+            curve.into(),
+        ),
+    ];
+    let mut switches = Vec::new();
+    let mut recall = Vec::new();
+    for (slot, (choice, _, values)) in slots.iter().enumerate() {
+        let values = values.iter().enumerate();
+        if let Some(choice) = *choice {
+            switches.push(switch(Master(slot), true));
+            switches
+                .extend(values.map(|(index, value)| control(Master(slot), choice, index, *value)));
+        } else {
+            switches.push(FxSlotChange::new(Master(slot), values.len(), 1.0));
+            recall.extend(
+                values.map(|(index, value)| FxSlotChange::new(Master(slot), index, *value)),
+            );
+        }
+    }
+    let live = vec![control(Master(3), MasterFx::Drive, 0, DRIVEN)];
+    let on = mastered_take(production_master_fx(), ducking, &[switches, recall], live).await;
+    for (slot, (choice, _, values)) in slots.iter().enumerate() {
+        let slot = &on.fx.master()[slot];
+        assert_eq!(slot.choice(), *choice);
+        let want = if *choice == Some(MasterFx::Drive) {
+            &[DRIVEN][..]
+        } else {
+            values
+        };
+        let shown = slot.params().map(FxSlotParamSnapshot::value);
+        assert!(
+            shown.eq(want.iter().chain(&[1.0]).copied()),
+            "{choice:?} confirmed"
+        );
+    }
+
+    let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
+    let through = |[l, r]: [Vec<f32>; 2], slot: usize| {
+        let (_, definition, values) = &slots[slot];
+        let processor = definition.prepare(rate, DEFAULT_MAX_SAMPLE_RATE, &pools());
+        let mut processor = processor.expect("prepared");
+        for (index, value) in values.iter().chain(&[1.0]).copied().enumerate() {
+            processor.set(FxParamChange { index, value });
+        }
+        let mut out = [vec![0.0; l.len()], vec![0.0; r.len()]];
+        let [out_l, out_r] = &mut out;
+        let live = LIVE.min(l.len());
+        processor.process(
+            [&l[..live], &r[..live]],
+            [&mut out_l[..live], &mut out_r[..live]],
+        );
+        if slot == 3 {
+            processor.set(FxParamChange {
+                index: 0,
+                value: DRIVEN,
+            });
+        }
+        processor.process(
+            [&l[live..], &r[live..]],
+            [&mut out_l[live..], &mut out_r[live..]],
+        );
+        out
+    };
+    let chain = |mix, order: &[usize]| order.iter().copied().fold(mix, through);
+    let gain = ducking.volume().amp();
+    let duck = |planes: [Vec<f32>; 2]| planes.map(|p| p.iter().map(|s| gain * s).collect());
+    let limit = |mut planes: [Vec<f32>; 2]| {
+        let stereo = NonZeroUsize::new(2).expect("stereo");
+        let limiter = PeakLimiter::new(rate, rate, stereo, LimiterConfig::default(), &pools());
+        let mut limiter = limiter.expect("a limiter");
+        let [l, r] = &mut planes;
+        for (l, r) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)) {
+            limiter.process_planar(&mut [l, r], []);
+        }
+        planes
+    };
+    let peak =
+        |planes: &[Vec<f32>; 2]| planes.iter().flatten().fold(0.0_f32, |p, s| p.max(s.abs()));
+    let latency = LimiterConfig::default().latency_frames(rate);
+    let heard = [left(&on.master), right(&on.master)];
+    let miss = |planes| {
+        let expected = limit(planes);
+        let planes = heard.iter().zip(&expected);
+        let frames = planes.flat_map(|(h, e)| h.iter().zip(e).skip(latency));
+        frames.fold(0.0_f32, |miss, (h, e)| miss.max((h - e).abs()))
+    };
+
+    let mix = [left(&absent.master), right(&absent.master)].map(|plane| plane[latency..].to_vec());
+    let start = mix.each_ref().map(|plane| plane[..WRONG_FRAMES].to_vec());
+    let summed = duck(chain(mix, &[0, 1, 2, 3, 4]));
+    assert_eq!(
+        peak(&summed) > 1.0,
+        ducking == whole,
+        "the limiter works while undimmed"
+    );
+    let missed = miss(summed);
+    assert!(missed <= 1e-5, "missed by {missed}");
+    assert!(peak(&heard) <= 0.98, "the limiter holds its ceiling");
+    let mut wrong = vec![
+        ("no Sub", duck(chain(start.clone(), &[1, 2, 3, 4]))),
+        (
+            "Glue before Tone",
+            duck(chain(start.clone(), &[0, 2, 1, 3, 4])),
+        ),
+    ];
+    if ducking != whole {
+        wrong.push(("ducking first", chain(duck(start), &[0, 1, 2, 3, 4])));
+    }
+    for (order, planes) in wrong {
+        let missed = miss(planes);
+        assert!(missed > 1e-3, "{order} would miss by {missed}");
+    }
+    let clicks = on.output.iter().zip(&on.master).filter(|(o, m)| o != m);
+    assert!(
+        (1..on.master.len()).contains(&clicks.count()),
+        "the output tap adds the click"
+    );
+}
+
+struct Mastered {
+    master: Vec<f32>,
+    output: Vec<f32>,
+    fx: FxRackSnapshot,
+}
+
+/// Both taps of a sine deck and a constant deck sending half to [`Late`],
+/// under the metronome. Runs through `master` before `ducking`, after each
+/// batch of `edits`, with `live` scheduled at frame [`LIVE`]. Also returns the
+/// confirmed FX values.
 async fn mastered_take(
     master: Vec<FxSlot>,
     ducking: SessionDuckingMode,
     edits: &[Vec<FxSlotChange>],
-) -> (Vec<f32>, FxRackSnapshot) {
+    live: Vec<FxSlotChange>,
+) -> Mastered {
     let harness = load_source(
         session(vec![Late::slot(64)], master, ducking).await,
-        asset_source(&assets::metronome_sine_wav_half()).into(),
+        asset_source(&assets::metronome_sine_wav_full()).into(),
     )
     .await;
     let (owned, other) = second_deck(&harness).await;
@@ -322,19 +476,27 @@ async fn mastered_take(
         .run(&other, |queue| queue.fx(When::Next, half))
         .await;
     sent.expect("the constant deck sends");
+    let host = harness.host();
+    let clicking = host.with(|host| host.metronome().set_enabled(true)).await;
+    clicking.expect("the metronome turns on");
     for batch in edits {
-        let edited = harness.host().fx(When::Next, batch.clone()).await;
+        let edited = host.fx(When::Next, batch.clone()).await;
         edited.expect("edited");
     }
-    let tap = harness.host().attach_tap(Tap::Master, ROOMY_CAPACITY).await;
-    let mut tap = tap.expect("master tap");
-    let _ = render_blocks(&harness, MASTERED_BLOCKS).await;
-    let take = tap.drain();
+    if !live.is_empty() {
+        let frame = host.position() + u64::try_from(LIVE).expect("a frame");
+        let at = When::At(SessionFrame::new(i64::try_from(frame).expect("a frame")));
+        host.fx(at, live).await.expect("scheduled");
+    }
+    let tap = host.attach_tap(Tap::Master, ROOMY_CAPACITY).await;
+    let mut master = tap.expect("master tap");
+    let output = render_blocks(&harness, MASTERED_BLOCKS).await;
+    let master = master.drain();
     assert_eq!(harness.metrics().underruns(), 0);
-    let fx = harness.host().fx_snapshot().await;
+    let fx = host.fx_snapshot().await;
     drop(owned);
     harness.close().await;
-    (take, fx)
+    Mastered { master, output, fx }
 }
 
 const DELAY: usize = 8192;
@@ -458,6 +620,10 @@ impl DeckEffect for Ring {
         }
     }
 
+    fn reset(&mut self) {
+        self.0 = 0;
+    }
+
     fn set(&mut self, _: FxParamChange) {}
 
     fn tail_exhausted(&self) -> bool {
@@ -521,14 +687,16 @@ async fn the_shared_send_rings_out_after_the_last_deck_leaves() {
 }
 
 mod slot_params_and_production_rack {
-    use std::num::NonZeroUsize;
-
     use kithara::{
         effects::{
-            FxParamMapping, FxParamUnit, FxPrepareError, FxSlotParam,
+            FxPrepareError, FxSlotParam,
             chorus::{BaseDelay, ChorusConfig, Depth},
+            glue_compressor::{Amount, GlueCompressor},
         },
-        host::{DeckControl, HostOwned, MetronomeConfig, production_fx_rack},
+        host::{
+            DeckControl, FxParamMapping, FxParamUnit, HostOwned, MetronomeConfig,
+            production_fx_rack,
+        },
         platform::tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
         play::{
             CurveShape, DeckParameter, DeckPass, DeckProgram, FxSlotAddress::Rack, FxSlotRefusal,
@@ -538,7 +706,6 @@ mod slot_params_and_production_rack {
             bridge::{DeckPart, Returned},
             rt::DeckMixerConfig,
         },
-        signal::SessionFrame,
         warp::WarpConfig,
     };
     use kithara_integration_tests::offline::{OfflineHostHarness, fx_slot_with_params};
@@ -578,6 +745,8 @@ mod slot_params_and_production_rack {
                 }
             }
         }
+
+        fn reset(&mut self) {}
 
         fn set(&mut self, c: FxParamChange) {
             if c.index == 0 {
@@ -813,6 +982,152 @@ mod slot_params_and_production_rack {
             let parameter = snapshot.parameter(slot, 0).expect("published");
             assert!(parameter.value() == value && parameter.authority().is_some());
         }
+        h.close().await;
+    }
+
+    fn shown(snapshot: &FxRackSnapshot, slot: usize) -> (Option<MasterFx>, Vec<f64>) {
+        let slot = snapshot.slot(Master(slot)).expect("a master slot");
+        let values = slot.params().map(FxSlotParamSnapshot::value);
+        (slot.choice(), values.collect())
+    }
+
+    /// The production positions list the same choices and keep one value per
+    /// position, processor and control. Each value outlives another
+    /// processor, EMPTY and a new graph. A refused batch changes nothing, and
+    /// EMPTY switches its position off. The deck plays a constant, which
+    /// LOW scales by its gain, and the recalled Glue compresses it by its own
+    /// Amount. No position clips what the next one hears, and the limiter
+    /// holds the sum.
+    #[kithara::test(tokio, platform = all)]
+    async fn master_positions_recall_one_value_per_processor() {
+        use MasterFx::{Drive, Glue, Sub, Tone};
+
+        let h = mastered_deck(Vec::new(), production_master_fx(), SessionDuckingMode::Off).await;
+        let edit = async |edits: Vec<FxSlotChange>| {
+            h.host().fx(When::Next, edits).await.expect("an edit");
+            let _ = h.render(8_192).await;
+            let heard = left(&h.render(512).await);
+            (h.host().fx_snapshot().await, heard)
+        };
+        let [first, second, third] = [0, 1, 2].map(Master);
+        let start = h.host().fx_snapshot().await;
+        let initial = [Sub, Tone, Glue, Drive].map(Some);
+        for (slot, published) in start.master().iter().enumerate() {
+            let assignable = slot < initial.len();
+            assert_eq!(published.choice(), initial.get(slot).copied().flatten());
+            assert!(
+                published
+                    .choices()
+                    .eq([Sub, Tone, Glue, Drive].into_iter().filter(|_| assignable))
+            );
+            let enabled = published.params().last().expect("Enabled comes last");
+            let domain = enabled.descriptor();
+            assert_eq!((domain.range(), domain.mapping()), (&(0.0..=1.0), None));
+            assert_eq!(enabled.value(), 0.0, "every position starts off");
+        }
+        let shown_counts = (0..5).map(|slot| shown(&start, slot).1.len());
+        assert!(shown_counts.eq([2, 4, 2, 2, 12]));
+
+        let (tone, heard) = edit(vec![
+            switch(second, true),
+            control(second, Tone, 0, 1.5),
+            control(second, Glue, 0, 0.9),
+            select(third, Some(Tone)),
+            control(third, Tone, 0, 0.8),
+            control(third, Glue, 0, 0.2),
+            switch(third, true),
+        ])
+        .await;
+        assert_eq!(shown(&tone, 1), (Some(Tone), vec![1.5, 1.0, 1.0, 1.0]));
+        assert_eq!(shown(&tone, 2), (Some(Tone), vec![0.8, 1.0, 1.0, 1.0]));
+        assert_level(&heard, 1.5 * 0.8);
+
+        for refused in [
+            select(Master(4), Some(Glue)),
+            switch(Master(4), true),
+            select(Master(5), None),
+            control(second, Glue, 1, 0.5),
+            control(second, Glue, 0, 1.5),
+            control(second, Tone, 0, 0.0),
+            FxSlotChange::new(second, 0, 1.0),
+        ] {
+            let batch = vec![select(second, None), refused];
+            let refusal = h.host().fx(When::Next, batch).await;
+            assert!(matches!(refusal, Err(PlayError::FxSlot(_))));
+        }
+        let _ = h.render(512).await;
+        assert_eq!(h.host().fx_snapshot().await, tone, "nothing changed");
+
+        let (glue, _) = edit(vec![
+            select(first, Some(Tone)),
+            control(first, Tone, 0, 1.9),
+            switch(first, true),
+            select(second, Some(Glue)),
+            select(third, Some(Glue)),
+        ])
+        .await;
+        assert_eq!(shown(&glue, 1), (Some(Glue), vec![0.9, 1.0]));
+        assert_eq!(shown(&glue, 2), (Some(Glue), vec![0.2, 1.0]));
+        let (drive, _) = edit(vec![select(second, Some(Drive))]).await;
+        assert_eq!(shown(&drive, 1).0, Some(Drive));
+        let (back, heard) = edit(vec![select(second, Some(Glue))]).await;
+        assert_eq!(shown(&back, 1), shown(&glue, 1), "its own Amount returns");
+        let distance_to_a_lone_glue = |amount| {
+            let amount = Amount::checked(amount).expect("an Amount");
+            let config = GlueCompressorConfig::builder().amount(amount).build();
+            let rate = NonZeroU32::new(SAMPLE_RATE).expect("rate");
+            let mut alone = GlueCompressor::new(rate, rate, config).expect("a processor");
+            let level = vec![LEVEL * 1.9; 8_192 + heard.len()];
+            let [mut pressed, mut right] = [level.clone(), level.clone()];
+            let wet = [&mut pressed[..], &mut right[..]];
+            alone.process([&level, &level], wet).expect("equal lengths");
+            let pairs = heard.iter().zip(&pressed[8_192..]);
+            pairs.fold(0.0_f32, |far, (out, alone)| far.max((out - alone).abs()))
+        };
+        assert!(distance_to_a_lone_glue(0.9) <= 1e-4);
+        let default = distance_to_a_lone_glue(f64::from(Amount::DEFAULT));
+        assert!(default > 1e-2, "the default Amount sounds {default} apart");
+
+        let off = vec![switch(third, false), switch(first, false)];
+        let (empty, heard) = edit([vec![select(second, None)], off].concat()).await;
+        assert_eq!(shown(&empty, 1), (None, Vec::new()), "EMPTY shows no knobs");
+        assert_level(&heard, 1.0);
+        h.host()
+            .invalidate_audio_route("restart")
+            .await
+            .expect("restarted");
+        let (refilled, heard) = edit(vec![select(second, Some(Tone))]).await;
+        assert_eq!(shown(&refilled, 1), (Some(Tone), vec![1.5, 1.0, 1.0, 0.0]));
+        assert_level(&heard, 1.0);
+        let (_, heard) = edit(vec![switch(second, true)]).await;
+        assert_level(&heard, 1.5);
+        assert_eq!(shown(&refilled, 2), (Some(Glue), vec![0.2, 0.0]));
+
+        let cleared = vec![select(second, None)];
+        let _ = edit(cleared).await;
+        let (at_once, heard) = edit(vec![switch(second, true), select(second, Some(Tone))]).await;
+        assert_eq!(
+            shown(&at_once, 1).1.last(),
+            Some(&1.0),
+            "one batch fills and enables"
+        );
+        assert_level(&heard, 1.5);
+
+        let low = |slot, gain| {
+            let slot = Master(slot);
+            [
+                select(slot, Some(Tone)),
+                control(slot, Tone, 0, gain),
+                switch(slot, true),
+            ]
+        };
+        let peaks = [(0, 1.9), (1, 1.9), (2, 1.9), (3, 0.6)];
+        let (_, heard) = edit(peaks.map(|(slot, gain)| low(slot, gain)).concat()).await;
+        let full = LEVEL * 1.9 * 1.9 * 1.9 * 0.6;
+        assert!(heard.iter().all(|s| (s / full - 1.0).abs() < 0.01));
+        let (_, heard) = edit(low(3, 1.0).into()).await;
+        assert!(heard.iter().all(|s| (0.9..=0.98).contains(s)), "limited");
+        assert_eq!(h.metrics().underruns(), 0);
         h.close().await;
     }
 

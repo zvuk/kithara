@@ -2,7 +2,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_effects::{
-    DeckEffect, FxPrepareError, FxSlot, FxSlotParam, LimiterConfig, Switch,
+    DeckEffect, FxPrepareError, FxSlot, FxSlotParam, LimiterConfig, MasterFx, MasterSlot, Switch,
     chorus::ChorusConfig,
     delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
     glue_compressor::GlueCompressorConfig,
@@ -12,6 +12,7 @@ use kithara_effects::{
     saturator::SaturatorConfig,
     spectral::{Longest, SpectralDelayConfig},
     sub_mono::SubMonoConfig,
+    tone::ToneConfig,
 };
 use kithara_platform::sync::Arc;
 use kithara_play::{FxRackSnapshot, FxSlotSnapshot};
@@ -119,14 +120,26 @@ fn production_spectral_slot(max_sample_rate: NonZeroU32) -> SpectralDelayConfig 
         .expect("invariant: a fitted history is a valid configuration")
 }
 
-/// Builds the fixed production master chain: sub-mono, glue compressor,
-/// saturator and graphic EQ, each behind its own switch, all switched off.
+/// Builds the production master chain: four assignable slots, then the
+/// graphic EQ behind its own switch, all switched off. Every slot offers the
+/// built-in processors in menu order. The slots start with one of each in
+/// that order.
 #[must_use]
-pub fn production_master_fx<S>() -> FxRack<S> {
+pub fn production_master_fx<S: 'static>() -> FxRack<S> {
+    let slot = |initial| -> Arc<dyn FxSlot<S>> {
+        Arc::new(
+            MasterSlot::new(initial)
+                .offer(MasterFx::Sub, SubMonoConfig::default())
+                .offer(MasterFx::Tone, ToneConfig::default())
+                .offer(MasterFx::Glue, GlueCompressorConfig::default())
+                .offer(MasterFx::Drive, SaturatorConfig::default()),
+        )
+    };
     vec![
-        Arc::new(Switch::new(SubMonoConfig::default())),
-        Arc::new(Switch::new(GlueCompressorConfig::default())),
-        Arc::new(Switch::new(SaturatorConfig::default())),
+        slot(MasterFx::Sub),
+        slot(MasterFx::Tone),
+        slot(MasterFx::Glue),
+        slot(MasterFx::Drive),
         Arc::new(Switch::new(GraphicEqConfig::default())),
     ]
 }
@@ -165,9 +178,12 @@ impl<S> SessionOutput<S> {
                 value: max_sample_rate.get().as_(),
             });
         }
-        let declared = |slot: &Arc<dyn FxSlot<S>>| slot.parameters();
-        let fx_snapshot =
-            FxRackSnapshot::new(fx_rack.iter().map(declared), master_fx.iter().map(declared));
+        let fx_snapshot = FxRackSnapshot::new(
+            fx_rack.iter().map(|slot| slot.parameters()),
+            master_fx
+                .iter()
+                .map(|slot| (slot.parameters(), slot.choices())),
+        );
         let output = Self {
             pools,
             limiter,
@@ -240,7 +256,7 @@ impl<S> SessionOutput<S> {
             .enumerate()
             .map(|(idx, slot)| {
                 let effect = slot.prepare(rate, self.max_sample_rate, &self.pools)?;
-                let declared = declared.get(idx).map_or(&[][..], |s| s.params());
+                let declared = declared.get(idx).map_or(&[][..], |s| s.cells());
                 let actual = effect.parameters();
                 let matches = declared.len() == actual.len()
                     && declared

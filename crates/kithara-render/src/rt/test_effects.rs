@@ -69,6 +69,8 @@ impl DeckEffect for Scaled {
         }
     }
 
+    fn reset(&mut self) {}
+
     fn set(&mut self, _: FxParamChange) {}
 
     fn tail_exhausted(&self) -> bool {
