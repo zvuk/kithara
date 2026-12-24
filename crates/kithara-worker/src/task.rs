@@ -46,6 +46,7 @@ pub enum TickResult {
     Progress,
     Waiting,
     Backpressured,
+    /// The task waits on upstream input, which signals its waiter when it lands.
     UpstreamPending,
     Done,
 }

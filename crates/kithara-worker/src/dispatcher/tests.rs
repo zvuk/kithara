@@ -979,6 +979,32 @@ mod native {
         );
     }
 
+    /// An upstream-only stall parks on the idle budget. At the active budget the
+    /// engine owes the poller a stop at every deadline, so a long virtual wait
+    /// costs one quiescence round per poll.
+    #[kithara::test(native)]
+    fn an_upstream_pending_wait_parks_on_the_idle_budget() {
+        let wake = Wake::default();
+        let mut configured = budgets();
+        configured.idle_timeout = consts::PARK_BUDGET;
+        configured.wait_timeout = consts::PARK_BUDGET * 20;
+        let mut streak = 0;
+        let started = Instant::now();
+
+        park_after_outcome(
+            &wake,
+            &configured,
+            pass_report(PassOutcome::UpstreamPending),
+            &mut streak,
+        );
+
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= consts::PARK_BUDGET && elapsed < consts::PARK_BUDGET * 20,
+            "an upstream-only stall must park on the idle budget, not the active one: {elapsed:?}"
+        );
+    }
+
     #[kithara::test(native)]
     fn a_backpressure_wait_without_a_poll_interval_returns_instead_of_spinning() {
         let wake = Wake::default();

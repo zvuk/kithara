@@ -13,7 +13,7 @@ use layout::{
     clone_target, inspect, locate_project, move_aside_and_remove, node, producers_match,
     reject_symlinks_under, require_producer_checkout,
 };
-use state::Qualified;
+use state::{JobBody, Qualified};
 use tracing::{info, warn};
 
 use super::{api, layout, state};
@@ -38,7 +38,11 @@ pub(super) enum Control {
 ///
 /// The read API credential is missing, readable by someone other than the CI
 /// user, or is a runner token. No checkout is removed in that case.
-pub(in crate::ci::host::mac) fn prune(config: &CiConfig, process: &Process) -> Result<()> {
+pub(in crate::ci::host::mac) fn prune(
+    config: &CiConfig,
+    process: &Process,
+    under_pressure: bool,
+) -> Result<()> {
     let Some(cleanup) = &config.host.pipeline_checkout_cleanup else {
         return Ok(());
     };
@@ -67,9 +71,14 @@ pub(in crate::ci::host::mac) fn prune(config: &CiConfig, process: &Process) -> R
         if api.halted {
             break;
         }
-        if let Err(Control::Halt) =
-            retire_candidate(&mut api, project_id, &project_root, candidate, process)
-        {
+        if let Err(Control::Halt) = retire_candidate(
+            &mut api,
+            project_id,
+            &project_root,
+            candidate,
+            process,
+            under_pressure,
+        ) {
             break;
         }
     }
@@ -124,6 +133,7 @@ fn retire_candidate(
     project_root: &Path,
     candidate: Candidate,
     process: &Process,
+    under_pressure: bool,
 ) -> Result<(), Control> {
     let pipeline_id = candidate.id();
     let path = project_root.join(checkout_name(candidate));
@@ -137,11 +147,7 @@ fn retire_candidate(
             return Err(Control::Keep);
         }
     };
-    let retention = checkout_retention(&path, api.deadline).map_err(|error| {
-        warn!(pipeline = pipeline_id, %error, "retaining checkout with unreadable handoff state");
-        Control::Keep
-    })?;
-    let qualified = api.snapshot(project_id, pipeline_id, retention)?;
+    let qualified = api.snapshot(project_id, pipeline_id, &path, under_pressure)?;
     if !producers_match(&qualified.jobs, &dirs, candidate.already_retired()) {
         info!(
             pipeline = pipeline_id,
@@ -149,29 +155,39 @@ fn retire_candidate(
         );
         return Err(Control::Keep);
     }
+    let inspected = Inspected {
+        path: &path,
+        recovering: candidate.already_retired(),
+        dirs,
+    };
     retire(
         api,
         &qualified,
-        &path,
+        &inspected,
         project_root,
-        candidate.already_retired(),
-        &dirs,
         process,
+        under_pressure,
     )
+}
+
+/// A candidate checkout and the producer layout its inspection found.
+struct Inspected<'a> {
+    path: &'a Path,
+    recovering: bool,
+    dirs: SuiteProducers,
 }
 
 fn retire(
     api: &mut Gitlab,
     qualified: &Qualified,
-    path: &Path,
+    inspected: &Inspected,
     project_root: &Path,
-    already_retired: bool,
-    dirs: &SuiteProducers,
     process: &Process,
+    under_pressure: bool,
 ) -> Result<(), Control> {
-    let eviction = fence_checkout(path, qualified.pipeline_id)?;
+    let eviction = fence_checkout(inspected.path, qualified.pipeline_id)?;
     let live = project_root.join(qualified.pipeline_id.to_string());
-    let retry = if already_retired {
+    let retry = if inspected.recovering {
         match node(&live).map_err(|_| Control::Keep)? {
             None => None,
             Some(Node::Dir) => Some(fence_checkout(&live, qualified.pipeline_id)?),
@@ -180,8 +196,12 @@ fn retire(
     } else {
         None
     };
-    let retention = checkout_retention(path, api.deadline).map_err(|_| Control::Keep)?;
-    let again = api.snapshot(qualified.project_id, qualified.pipeline_id, retention)?;
+    let again = api.snapshot(
+        qualified.project_id,
+        qualified.pipeline_id,
+        inspected.path,
+        under_pressure,
+    )?;
     if again != *qualified {
         warn!(
             pipeline = qualified.pipeline_id,
@@ -189,18 +209,21 @@ fn retire(
         );
         return Err(Control::Keep);
     }
-    match inspect(path, already_retired) {
-        Ok(current) if current == *dirs => {}
+    match inspect(inspected.path, inspected.recovering) {
+        Ok(current) if current == inspected.dirs => {}
         _ => return Err(Control::Keep),
     }
-    if !tree_is_idle(process, path, api.deadline)
+    if !tree_is_idle(process, inspected.path, api.deadline)
         || retry.is_some() && !tree_is_idle(process, &live, api.deadline)
     {
         return Err(Control::Keep);
     }
-    if let Err(error) =
-        move_aside_and_remove(project_root, path, qualified.pipeline_id, already_retired)
-    {
+    if let Err(error) = move_aside_and_remove(
+        project_root,
+        inspected.path,
+        qualified.pipeline_id,
+        inspected.recovering,
+    ) {
         warn!(pipeline = qualified.pipeline_id, %error, "retaining a pipeline checkout that could not be retired");
         return Err(Control::Keep);
     }
@@ -208,10 +231,16 @@ fn retire(
     Ok(())
 }
 
-/// Retain a published iOS, native, or Safari handoff.
+/// Retain a published iOS handoff, or a live native or Safari receipt.
 ///
-/// An idle completed checkout has no age lease.
-fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
+/// An idle completed checkout has no age lease. A receipt adds a lease only
+/// while its consumer job is unfinished. Soft pressure drops that receipt lease.
+pub(super) fn checkout_retention(
+    path: &Path,
+    jobs: &[JobBody],
+    under_pressure: bool,
+    deadline: Instant,
+) -> Result<Duration> {
     let mut pending = vec![path.to_path_buf()];
     let mut retention = Duration::ZERO;
     while let Some(path) = pending.pop() {
@@ -226,7 +255,9 @@ fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
             if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER {
                 retention = retention.max(consts::IOS_BUILD_RETENTION);
             }
-            if is_prebuilt_receipt(&entry.path()) {
+            if prebuilt_receipt_consumer(&entry.path())
+                .is_some_and(|consumer| receipt_holds_lease(consumer, jobs, under_pressure))
+            {
                 retention = retention.max(consts::PREBUILT_TEST_RETENTION);
             }
             if entry.file_type()?.is_dir() {
@@ -237,23 +268,33 @@ fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
     Ok(retention)
 }
 
-fn is_prebuilt_receipt(path: &Path) -> bool {
+fn prebuilt_receipt_consumer(path: &Path) -> Option<&'static str> {
     if path.file_name().is_none_or(|name| name != "receipt.json") {
-        return false;
+        return None;
     }
-    let Some(lane_dir) = path.parent() else {
-        return false;
+    let lane_dir = path.parent()?;
+    let consumer = match lane_dir.file_name()?.to_str()? {
+        consts::APPLE_TEST_SUITE_DIR => consts::APPLE_TEST_CONSUMER_JOB,
+        consts::APPLE_TEST_FLASH_OFF_SUITE_DIR => consts::APPLE_TEST_FLASH_OFF_CONSUMER_JOB,
+        consts::APPLE_SAFARI_SUITE_DIR => consts::APPLE_SAFARI_CONSUMER_JOB,
+        _ => return None,
     };
-    let Some(lane) = lane_dir.file_name() else {
-        return false;
-    };
-    if lane != "apple-test" && lane != "apple-test-flash-off" && lane != "apple-safari" {
-        return false;
-    }
     lane_dir
         .parent()
         .and_then(Path::file_name)
         .is_some_and(|dir| dir == ".ci-artifacts")
+        .then_some(consumer)
+}
+
+fn receipt_holds_lease(consumer: &str, jobs: &[JobBody], under_pressure: bool) -> bool {
+    !under_pressure
+        && jobs
+            .iter()
+            .any(|job| job.name == consumer && !consumer_finished(&job.status))
+}
+
+fn consumer_finished(status: &str) -> bool {
+    matches!(status, "success" | "failed" | "canceled")
 }
 
 fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Control> {

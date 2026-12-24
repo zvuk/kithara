@@ -144,14 +144,23 @@ pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> 
         let slots = Container::build_slots(host, runner);
         fs::create_dir_all(&slots).with_context(|| format!("creating {}", slots.display()))?;
     }
-    let mut staged = tempfile::NamedTempFile::new_in(&directory)
-        .with_context(|| format!("staging kache's host file in {}", directory.display()))?;
-    std::io::Write::write_all(&mut staged, contents.as_bytes())?;
     let path = directory.join(consts::KACHE_HOST_FILE);
-    staged
+    staged_host_file(&directory, &contents)?
         .persist(&path)
         .with_context(|| format!("writing {}", path.display()))?;
-    super::permissions::set_mode(&path, consts::WORLD_READABLE)
+    Ok(())
+}
+
+/// Stage kache's host file in `directory`, ready for its rename.
+///
+/// The staged file gets the world-readable mode before the rename, so a
+/// container never reads a root-only file.
+fn staged_host_file(directory: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
+    let mut staged = tempfile::NamedTempFile::new_in(directory)
+        .with_context(|| format!("staging kache's host file in {}", directory.display()))?;
+    std::io::Write::write_all(&mut staged, contents.as_bytes())?;
+    super::permissions::set_mode(staged.path(), consts::WORLD_READABLE)?;
+    Ok(staged)
 }
 
 /// Mint the token a machine registers itself with, once.
@@ -526,20 +535,48 @@ mod tests {
     }
 
     /// Runner startup writes kache's host file inside its trust mount. It sets
-    /// the trust bucket, a mounted store, and the profile budget.
+    /// the trust bucket, a mounted store, and the profile budget. The staged
+    /// file is world-readable before its rename.
     #[test]
     fn a_runner_start_names_its_trusts_kache() {
+        #[cfg(unix)]
+        fn mode(path: &Path) -> u32 {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::metadata(path)
+                .expect("the host file metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        }
         let directory = tempfile::tempdir().expect("temporary directory");
         let mut host = host_fixture();
         host.cache_root = directory.path().join("cache");
         host.runners[0].sccache_s3_env_file = host_store(directory.path());
+        let kache = Container::kache(&host, &host.runners[0]);
+
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(&kache).expect("the kache mount");
+            let staged = super::staged_host_file(&kache, "staged\n").expect("the host file stages");
+            assert_eq!(
+                mode(staged.path()),
+                consts::WORLD_READABLE,
+                "the staged file is world-readable before the rename"
+            );
+        }
 
         write_kache(&host, &host.runners[0]).expect("the host file is written");
 
-        let written = std::fs::read_to_string(
-            Container::kache(&host, &host.runners[0]).join(consts::KACHE_HOST_FILE),
-        )
-        .expect("the host file is readable");
+        let host_file = kache.join(consts::KACHE_HOST_FILE);
+        let written = std::fs::read_to_string(&host_file).expect("the host file is readable");
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                mode(&host_file),
+                consts::WORLD_READABLE,
+                "the published file is world-readable"
+            );
+        }
         let config: toml::Table = toml::from_str(&written).expect("the host file is TOML");
         let cache = config["cache"].as_table().expect("a cache table");
         assert_eq!(

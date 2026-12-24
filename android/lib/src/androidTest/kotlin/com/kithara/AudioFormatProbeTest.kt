@@ -74,6 +74,27 @@ class AudioFormatProbeTest {
         }
     }
 
+    /**
+     * A closed player rejects [KitharaPlayer.items] as soon as [KitharaPlayer.close]
+     * returns, with no host-slot barrier in between. The message pins the Kotlin
+     * guard: a native destroyed-object throw carries a different message.
+     */
+    @Test
+    fun aClosedPlayerRejectsItemsImmediatelyAfterClose() {
+        val closedPlayers = mutableListOf<KitharaPlayer>()
+        try {
+            repeat(32) {
+                val player = KitharaPlayer()
+                closedPlayers += player
+                player.close()
+                val thrown = assertThrows(IllegalStateException::class.java) { player.items }
+                assertEquals("player is closed", thrown.message)
+            }
+        } finally {
+            closedPlayers.forEach(KitharaPlayer::close)
+        }
+    }
+
     @Test
     fun closedPlayersDoNotConsumeHostSlots() {
         val closedPlayers = mutableListOf<KitharaPlayer>()

@@ -99,6 +99,9 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     @Volatile
     private var playActive: Boolean = false
 
+    @Volatile
+    private var closed: Boolean = false
+
     private val audioLifecycle = AudioLifecycleController(
         audioFocusPolicy = config.audioFocusPolicy,
         audioFocusEnabled = config.audioFocusEnabled,
@@ -115,9 +118,15 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     }
 
     /** Releases the native player and its Host slot. Safe to call more than once. */
+    @Synchronized
     override fun close() {
-        audioLifecycle.onClose()
-        inner.close()
+        if (closed) return
+        closed = true
+        try {
+            audioLifecycle.onClose()
+        } finally {
+            inner.close()
+        }
     }
 
     /**
@@ -161,9 +170,24 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     val error: KitharaError?
         get() = state.value.error
 
-    /** Current queue in native order. */
+    /**
+     * Current queue in native order.
+     *
+     * @throws IllegalStateException once [close] has returned.
+     */
     val items: List<KitharaPlayerItem>
-        get() = inner.items().map { KitharaPlayerItem(it) }
+        get() {
+            check(!closed) { "player is closed" }
+            return liveItems()
+        }
+
+    /**
+     * Queue snapshot for internal readers that can run after [close]. A close
+     * races the native observer callbacks, and a throw from a callback becomes a
+     * native unexpected-error status, so those readers observe an empty queue.
+     */
+    private fun liveItems(): List<KitharaPlayerItem> =
+        if (closed) emptyList() else inner.items().map { KitharaPlayerItem(it) }
 
     /**
      * Target playback speed used by [play]. While the player is
@@ -444,7 +468,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     }
 
     private fun refreshQueueSnapshot() {
-        stateFlow.update { it.copy(items = items) }
+        stateFlow.update { it.copy(items = liveItems()) }
     }
 
     private inner class PlayerAudioHooks : AudioPlayerHooks {
@@ -557,7 +581,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                 is FfiPlayerEvent.CurrentItemAdvanced -> refreshQueueSnapshot()
 
                 is FfiPlayerEvent.SynchronizationChanged -> {
-                    val synchronization = event.state.toPublic(items)
+                    val synchronization = event.state.toPublic(liveItems())
                     stateFlow.update { it.copy(synchronization = synchronization) }
                     eventsFlow.tryEmit(KitharaPlayerEvent.SynchronizationChanged(synchronization))
                 }
