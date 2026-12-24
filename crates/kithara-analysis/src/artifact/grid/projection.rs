@@ -346,9 +346,7 @@ fn apply_period_witness(
     ) {
         return None;
     }
-    let Some(stretch) = placement.stretches.first_mut() else {
-        return None;
-    };
+    let stretch = placement.stretches.first_mut()?;
     let mut line = stretch.line;
     line.set_period(new_period);
     stretch.line = line.through(pin_ord, pin_at)?;

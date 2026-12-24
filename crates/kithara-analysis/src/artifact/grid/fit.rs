@@ -421,14 +421,14 @@ fn repeated_corrections(times: &[f64]) -> bool {
 }
 
 /// A correction beyond the drift limit that is a whole number of detector
-/// frames, within one hundredth of a frame.
+/// frames, within `DETECTOR_FRAME_TOLERANCE_SECONDS` of one.
 fn frame_correction(delta: f64) -> bool {
     if delta <= STEADY_WINDOW_DRIFT_SECONDS {
         return false;
     }
     let frames = (delta / consts::DETECTOR_FRAME_SECONDS).round();
     (delta - frames * consts::DETECTOR_FRAME_SECONDS).abs()
-        <= consts::DETECTOR_FRAME_SECONDS / 100.0
+        <= consts::DETECTOR_FRAME_TOLERANCE_SECONDS
 }
 
 /// Windows of a supported run. A marker that names the same lattice beat as
@@ -760,19 +760,26 @@ mod tests {
     /// every published beat of its stretch and the next beat.
     #[kithara::test]
     fn a_placed_stretch_line_is_the_lattice_of_its_published_beats() {
-        let markers: Vec<_> = (0..96_u32)
+        const BEATS: u32 = 96;
+        const RATE: f64 = 48_000.0;
+        const PERIOD: u64 = 24_000;
+        const STEP_AT: u32 = 47;
+        const STEP: u64 = 48;
+        const TOLERANCE: f64 = 1e-9;
+        let markers: Vec<_> = (0..BEATS)
             .map(|beat| {
-                let frame = u64::from(beat) * 24_000 + u64::from(beat.saturating_sub(47)) * 48;
+                let frame =
+                    u64::from(beat) * PERIOD + u64::from(beat.saturating_sub(STEP_AT)) * STEP;
                 (
                     frame,
                     GridBeat {
-                        at: frame.to_f64().expect("frame fits f64") / 48_000.0,
+                        at: frame.to_f64().expect("frame fits f64") / RATE,
                         ordinal: 0,
                     },
                 )
             })
             .collect();
-        let placement = place(&markers, 120.0, None, None).expect("placement");
+        let placement = place(&markers, consts::BPM, None, None).expect("placement");
         let starts: Vec<_> = placement
             .stretches
             .iter()
@@ -787,10 +794,11 @@ mod tests {
             "a later stretch starts above zero: {starts:?}"
         );
         for (index, stretch) in placement.stretches.iter().enumerate() {
-            for (_, beat) in &placement.measured[stretch.range.clone()] {
+            let range = stretch.range.start..stretch.range.end;
+            for (_, beat) in &placement.measured[range] {
                 let at = stretch.line.at(beat.ordinal).expect("lattice time");
                 assert!(
-                    (at - beat.at).abs() <= 1e-9,
+                    (at - beat.at).abs() <= TOLERANCE,
                     "stretch {index} reads beat {} at {at}, published {}",
                     beat.ordinal,
                     beat.at
@@ -802,7 +810,7 @@ mod tests {
                 .at(last.ordinal + 1)
                 .expect("next lattice time");
             assert!(
-                (next - last.at - stretch.line.period()).abs() <= 1e-9,
+                (next - last.at - stretch.line.period()).abs() <= TOLERANCE,
                 "stretch {index} continues past its last beat"
             );
         }
@@ -813,22 +821,30 @@ mod tests {
     /// lattice.
     #[kithara::test]
     fn a_line_through_a_published_beat_reads_the_retimed_lattice() {
-        let (pin_ord, period) = (16_i64, 0.500_02);
-        let pin_at = TempoLine::round_nanos(10.000_020_833);
+        const PIN_ORDINAL: i64 = 16;
+        const SPAN: i64 = 32;
+        const REACH: i64 = 40;
+        const OLD_PERIOD: f64 = 0.5;
+        const PERIOD: f64 = 0.500_02;
+        const PIN_AT: f64 = 10.000_020_833;
+        const TOLERANCE: f64 = 1e-9;
+        let pin_at = TempoLine::round_nanos(PIN_AT);
         let mut line = TempoLine {
-            intercept: 2.083_354_166_666_666,
-            period: 0.5,
+            intercept: PIN_AT,
+            period: OLD_PERIOD,
         };
-        line.set_period(period);
-        let line = line.through(pin_ord, pin_at).expect("the anchored line");
-        assert_eq!(line.at(pin_ord), Some(pin_at));
-        for ordinal in [pin_ord - 32, pin_ord + 1, pin_ord + 40] {
-            let delta = (ordinal - pin_ord)
+        line.set_period(PERIOD);
+        let line = line
+            .through(PIN_ORDINAL, pin_at)
+            .expect("the anchored line");
+        assert_eq!(line.at(PIN_ORDINAL), Some(pin_at));
+        for ordinal in [PIN_ORDINAL - SPAN, PIN_ORDINAL + 1, PIN_ORDINAL + REACH] {
+            let delta = (ordinal - PIN_ORDINAL)
                 .to_f64()
                 .expect("ordinal delta fits f64");
-            let expected = TempoLine::round_nanos(pin_at + delta * period);
+            let expected = TempoLine::round_nanos(pin_at + delta * PERIOD);
             assert!(
-                (line.at(ordinal).expect("lattice time") - expected).abs() <= 1e-9,
+                (line.at(ordinal).expect("lattice time") - expected).abs() <= TOLERANCE,
                 "ordinal {ordinal}"
             );
         }
