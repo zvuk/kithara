@@ -591,21 +591,33 @@ mod tests {
     }
 
     #[test]
-    fn publish_rejects_active_configuration_drift_after_preparation() {
-        let directory = tempfile::tempdir().unwrap();
-        let installed = directory.path().join("installed.toml");
-        let backup = installed.with_extension("previous");
-        let candidate = StagedCandidate {
-            original: Some("initial".into()),
-            rendered: "replacement".into(),
-            staged_path: directory.path().join("candidate.toml"),
-            target_path: installed.clone(),
-            owned_temp: None,
-        };
-        write_secret(&candidate.staged_path, &candidate.rendered).unwrap();
-        write_secret(&installed, "concurrent update").unwrap();
-        assert!(candidate.publish(&backup).is_err());
-        assert_eq!(fs::read_to_string(installed).unwrap(), "concurrent update");
-        assert!(!backup.exists());
+    fn publish_rejects_configuration_drift_after_preparation() {
+        for (active, staged, previous_backup) in [
+            ("concurrent update", "replacement", None),
+            ("initial", "changed staged content", Some("existing backup")),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let installed = directory.path().join("installed.toml");
+            let backup = installed.with_extension("previous");
+            let candidate = StagedCandidate {
+                original: Some("initial".into()),
+                rendered: "replacement".into(),
+                staged_path: directory.path().join("candidate.toml"),
+                target_path: installed.clone(),
+                owned_temp: None,
+            };
+            write_secret(&candidate.staged_path, staged).unwrap();
+            write_secret(&installed, active).unwrap();
+            if let Some(previous) = previous_backup {
+                write_secret(&backup, previous).unwrap();
+            }
+            assert!(candidate.publish(&backup).is_err());
+            assert_eq!(fs::read_to_string(&installed).unwrap(), active);
+            if let Some(previous) = previous_backup {
+                assert_eq!(fs::read_to_string(&backup).unwrap(), previous);
+            } else {
+                assert!(!backup.exists());
+            }
+        }
     }
 }

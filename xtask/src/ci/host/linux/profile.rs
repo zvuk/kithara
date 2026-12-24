@@ -600,17 +600,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cache_scope_cannot_bind_different_credentials() {
-        let mut host = host_fixture();
-        host.runners[1].sccache_s3_env_file = "/etc/kithara-ci/cache/network.env".into();
-        let error = host
-            .validate()
-            .expect_err("a scope must have one credential file");
-        assert!(
-            error
-                .to_string()
-                .contains("binds different credentials or trust")
-        );
+    fn a_cache_scope_cannot_bind_different_credentials_or_trust() {
+        for trust_mismatch in [false, true] {
+            let mut host = host_fixture();
+            if trust_mismatch {
+                host.runners[1].sccache_s3_env_file = host.runners[0].sccache_s3_env_file.clone();
+                host.runners[0].cache_trust = CacheTrust::Review;
+                host.runners[1].cache_trust = CacheTrust::Quarantine;
+            } else {
+                host.runners[1].sccache_s3_env_file = "/etc/kithara-ci/cache/network.env".into();
+            }
+            let error = host
+                .validate()
+                .expect_err("a scope must have one trust level and credential file");
+            assert!(
+                error
+                    .to_string()
+                    .contains("binds different credentials or trust"),
+                "trust mismatch {trust_mismatch}: {error:#}"
+            );
+        }
     }
 
     #[test]
