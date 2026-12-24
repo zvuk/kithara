@@ -25,10 +25,7 @@ use crate::{
 };
 
 pub type LoopJob = Box<
-    dyn FnOnce(
-            std::io::Result<()>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-        + Send,
+    dyn FnOnce(std::io::Result<()>) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send,
 >;
 pub type LoopSpawner = fn(&str, LoopJob) -> kithara::platform::thread::JoinHandle<()>;
 

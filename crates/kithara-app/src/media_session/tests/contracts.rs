@@ -42,11 +42,17 @@ const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 pub(super) struct MockMediaAdapter(
     pub(super) Arc<Mutex<Vec<ProjectedMediaState>>>,
     Arc<AtomicUsize>,
+    pub(super) Arc<Mutex<Vec<f64>>>,
 );
 
 impl MediaSessionAdapter for MockMediaAdapter {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
         self.0.lock().push(state.clone());
+        Ok(())
+    }
+
+    fn refresh_position(&mut self, position_secs: f64) -> Result<(), MediaAdapterError> {
+        self.2.lock().push(position_secs);
         Ok(())
     }
 
@@ -364,6 +370,63 @@ async fn bridge_forwards_idempotent_play_pause_and_seek_without_polling() {
         .expect("exit")
         .expect("join");
     assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+}
+
+#[kithara::test(native, tokio)]
+async fn bridge_refreshes_observed_position_while_smooth_playback_suppresses_publishes() {
+    let scope = CancelScope::new(None);
+    let mut snap = EngineSnapshot::unpublished();
+    let mut deck = bare_deck("a");
+    (deck.playing, deck.speed, deck.position) = (true, 1.0, 10.0);
+    deck.current_track_index = Some(0);
+    deck.media.queue_rev = 1;
+    snap.decks.push(deck);
+
+    let (snap_tx, snap_rx) = watch::channel(Arc::new(snap.clone()));
+    let (_remote_tx, remote_rx) = mpsc::unbounded_channel();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    let adapter = MockMediaAdapter::default();
+    let (published, refreshed) = (Arc::clone(&adapter.0), Arc::clone(&adapter.2));
+    let mut bridge = MediaSessionBridge::builder()
+        .adapter(adapter)
+        .snapshots(snap_rx)
+        .remote_rx(remote_rx)
+        .commands(cmd_tx)
+        .ui_wake(UiWake::new())
+        .cancel(scope.token().child())
+        .build();
+    let handle = task::spawn(async move { bridge.run().await });
+    let budget = TestBudget::Quick.timeout(false);
+    time::timeout(budget, async {
+        while published.lock().is_empty() {
+            task::yield_now().await;
+        }
+    })
+    .await
+    .expect("initial publish");
+    assert_eq!(published.lock().len(), 1);
+
+    let publishes = published.lock().len();
+    for position in [10.2, 10.4, 10.6] {
+        snap.decks[0].position = position;
+        let _ = snap_tx.send(Arc::new(snap.clone()));
+        task::yield_now().await;
+    }
+    time::timeout(budget, async {
+        while refreshed.lock().last().copied() != Some(10.6) {
+            task::yield_now().await;
+        }
+    })
+    .await
+    .expect("observed position reaches the adapter");
+    assert_eq!(published.lock().len(), publishes);
+    assert!(refreshed.lock().iter().all(|p| *p >= 10.2));
+
+    scope.cancel();
+    time::timeout(budget, handle)
+        .await
+        .expect("exit")
+        .expect("join");
 }
 
 #[kithara::test]

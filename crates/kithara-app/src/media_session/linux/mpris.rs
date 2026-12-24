@@ -108,6 +108,10 @@ impl MprisPlayer {
         self.can_go_previous_changed(emitter).await
     }
 
+    pub(super) fn set_observed_position(&mut self, position_us: i64) {
+        self.position_us = position_us;
+    }
+
     pub(super) fn replace(
         &mut self,
         state: ProjectedMediaState,
@@ -309,7 +313,7 @@ fn metadata_map(p: &MprisPlayer) -> fdo::Result<HashMap<String, Variant<'_>>> {
     Ok(metadata)
 }
 
-fn secs_to_us(secs: f64) -> i64 {
+pub(super) fn secs_to_us(secs: f64) -> i64 {
     if secs.is_finite() {
         (secs * consts::USEC_PER_SEC).round().as_()
     } else {

@@ -27,7 +27,7 @@ use super::{
     super::bridge::{
         MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, ProjectedMediaState,
     },
-    mpris::{MprisPlayer, MprisRoot},
+    mpris::{MprisPlayer, MprisRoot, secs_to_us},
 };
 use crate::gui::LoopSpawner;
 
@@ -49,6 +49,7 @@ fn detect_image_ext(bytes: &[u8]) -> &'static str {
 
 enum BusCmd {
     Publish(Box<ProjectedMediaState>, Option<String>),
+    RefreshPosition(f64),
     Stop,
 }
 
@@ -79,11 +80,11 @@ impl LinuxMprisAdapter {
                     Err(error) => {
                         let _ = ready_tx.send(Err(backend_err(error)));
                         return Box::pin(std::future::ready(()))
-                            as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+                            as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
                     }
                 };
                 Box::pin(serve_mpris(remote, cancel, command_rx, ready_tx))
-                    as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+                    as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
             }),
         );
         match ready_rx.await {
@@ -167,6 +168,12 @@ impl MediaSessionAdapter for LinuxMprisAdapter {
             .map_err(|_| backend_err("mpris task stopped"))
     }
 
+    fn refresh_position(&mut self, position_secs: f64) -> Result<(), MediaAdapterError> {
+        self.commands
+            .send(BusCmd::RefreshPosition(position_secs))
+            .map_err(|_| backend_err("mpris task stopped"))
+    }
+
     fn shutdown(&mut self) -> Option<JoinHandle<()>> {
         let _ = self.commands.send(BusCmd::Stop);
         self.artwork = None;
@@ -237,6 +244,17 @@ async fn run_bus(
                         }
                     }
                 }
+                Some(BusCmd::RefreshPosition(position_secs)) => {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => break,
+                        result = apply_position_refresh(&connection, position_secs) => {
+                            if let Err(e) = result {
+                                warn!(%e, "mpris position refresh failed");
+                            }
+                        }
+                    }
+                }
                 Some(BusCmd::Stop) | None => break,
             },
         }
@@ -273,6 +291,18 @@ async fn apply_publish(
     if seeked {
         MprisPlayer::seeked(emitter, pos_us).await?;
     }
+    Ok(())
+}
+
+async fn apply_position_refresh(connection: &Connection, position_secs: f64) -> zbus::Result<()> {
+    let iface = connection
+        .object_server()
+        .interface::<_, MprisPlayer>(consts::MPRIS_PATH)
+        .await?;
+    iface
+        .get_mut()
+        .await
+        .set_observed_position(secs_to_us(position_secs));
     Ok(())
 }
 
@@ -321,7 +351,7 @@ mod tests {
     fn published_art_url(rx: &mut UnboundedReceiver<BusCmd>) -> Option<String> {
         match rx.try_recv().expect("publish command") {
             BusCmd::Publish(_, art_url) => art_url,
-            BusCmd::Stop => panic!("expected publish"),
+            BusCmd::RefreshPosition(_) | BusCmd::Stop => panic!("expected publish"),
         }
     }
 
