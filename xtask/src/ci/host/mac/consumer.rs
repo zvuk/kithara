@@ -77,7 +77,6 @@ impl JobOwner {
 
     fn active(&self) -> Result<bool> {
         let response = self.client.get(&self.url).send()?;
-        // GitLab revokes a job token when the job ends, including cancellation.
         if matches!(
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
@@ -91,7 +90,6 @@ impl JobOwner {
     fn keep_handoff(&self) -> bool {
         match self.active() {
             Ok(active) => active,
-            // Uncertainty is not proof of abandonment, including at startup.
             Err(error) => {
                 warn!(%error, "could not inspect consumer job; preserving its handoff");
                 true
@@ -170,8 +168,6 @@ impl Consumer {
     }
 
     fn transferred(&self) -> Result<bool> {
-        // CiEnvironment publishes this job's cache lease only after entering
-        // its target. The alias must still name the handoff we protected.
         Ok(self.admitted.try_exists()? && fs::canonicalize(&self.alias)? == self.slot)
     }
 
@@ -185,6 +181,7 @@ impl Consumer {
         info!(slot = %self.slot.display(), "consumer preflight ownership released");
         Ok(())
     }
+
     fn wait(&self, owner: &JobOwner, cancel: &crate::child::Cancel) -> Result<()> {
         let mut checked = Instant::now();
         while SystemTime::now() < self.expires && !self.transferred()? {

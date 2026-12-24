@@ -321,7 +321,11 @@ pub(super) fn split_filters(args: &[String]) -> Result<(Vec<String>, Vec<String>
     let mut filters = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if VALUED.contains(&arg.as_str()) {
+        if arg == "--" {
+            rest.push(arg.clone());
+            rest.extend(iter.cloned());
+            break;
+        } else if VALUED.contains(&arg.as_str()) {
             let filter = iter
                 .next()
                 .with_context(|| format!("`{arg}` needs a filterset after it"))?;

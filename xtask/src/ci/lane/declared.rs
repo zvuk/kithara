@@ -83,7 +83,6 @@ pub(crate) fn run(
     if !process.is_recording() {
         restore_source_layer(process, tools);
     }
-    // Source publication does not depend on validation succeeding.
     if !process.is_recording() && lane.publishes_sources {
         publish_source_layer(process, tools, &kind)?;
     }
@@ -191,6 +190,9 @@ fn select_tests(
     share: Option<&str>,
     execution_only: bool,
 ) {
+    let share = share.filter(|flag| {
+        *flag != consts::REST_OF_DRAFT_FLAG || !matches!(narrow, Some((_, NarrowOrigin::Explicit)))
+    });
     if let Some(request) = step.suite_request(lane, declared) {
         let at = declared.len() - request.len();
         if let Some((filterset, origin)) = narrow
@@ -198,14 +200,12 @@ fn select_tests(
         {
             if execution_only {
                 args.insert(at, format!("--execution-filter={filterset}"));
-                if share.is_none() {
-                    match origin {
-                        NarrowOrigin::Automatic => {
-                            args.insert(at, "--filter-origin=automatic".to_owned());
-                        }
-                        NarrowOrigin::Explicit => {
-                            args.insert(at, "--no-tests=fail".to_owned());
-                        }
+                match origin {
+                    NarrowOrigin::Automatic => {
+                        args.insert(at, "--filter-origin=automatic".to_owned());
+                    }
+                    NarrowOrigin::Explicit => {
+                        args.insert(at, "--no-tests=fail".to_owned());
                     }
                 }
             } else {
@@ -467,7 +467,6 @@ fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> R
         }
     };
     let started = Instant::now();
-    // The publisher owns signal handling until its private Cargo home is removed.
     let mut command =
         process.command(env::current_exe().context("resolve source publisher executable")?);
     command
@@ -762,6 +761,36 @@ mod tests {
             share_flag_in(&lane, PipelineKind::Quarantine, true, true),
             None
         );
+    }
+
+    #[test]
+    fn explicit_ready_filters_run_without_draft_subtraction() {
+        let lane = suite_lane();
+        let step = &lane.steps[0];
+        for origin in [NarrowOrigin::Explicit, NarrowOrigin::Automatic] {
+            let mut args = step.args.clone();
+            select_tests(
+                &mut args,
+                &lane,
+                step,
+                &step.args,
+                Some(("test(absent)", origin)),
+                Some(consts::REST_OF_DRAFT_FLAG),
+                true,
+            );
+            assert_eq!(
+                args.iter().any(|arg| arg == consts::REST_OF_DRAFT_FLAG),
+                origin == NarrowOrigin::Automatic
+            );
+            assert_eq!(
+                args.iter().any(|arg| arg == "--no-tests=fail"),
+                origin == NarrowOrigin::Explicit
+            );
+            assert_eq!(
+                args.iter().any(|arg| arg == "--filter-origin=automatic"),
+                origin == NarrowOrigin::Automatic
+            );
+        }
     }
 
     #[test]

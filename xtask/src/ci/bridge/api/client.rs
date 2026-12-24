@@ -270,7 +270,6 @@ impl Gitlab {
                 .context("GitLab pipeline list entry has no numeric id")?;
             let variables = self.pipeline_variables(id)?;
             verification_variables(&variables, head_sha, base_sha)?;
-            draft_tests_from_variables(&variables)?;
             ids.push(id);
         }
         Ok(ids)

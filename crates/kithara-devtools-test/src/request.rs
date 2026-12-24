@@ -229,7 +229,9 @@ impl TestRequest {
         let explicit = args[..boundary]
             .iter()
             .any(|arg| arg == "--no-tests" || arg.starts_with("--no-tests="));
-        if self.filter_origin == Some(FilterOrigin::Automatic) && !explicit {
+        let allow_empty = self.filter_origin == Some(FilterOrigin::Automatic)
+            || (self.narrow.is_none() && (self.draft || self.rest_of_draft));
+        if allow_empty && !explicit {
             args.insert(boundary, "--no-tests=pass".to_owned());
         }
         args

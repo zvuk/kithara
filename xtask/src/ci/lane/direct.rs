@@ -36,9 +36,6 @@ use crate::{
 pub(crate) struct LaneArgs {
     /// The declared lane to run.
     lane: String,
-    // Required, not defaulted: the only caller is a generated workflow that
-    // already passes this on every invocation, so a default would only paper
-    // over a resolution the caller owns.
     #[arg(long, value_enum)]
     kind: PipelineKind,
     /// A nextest filterset the lane's test suite is narrowed to.
@@ -143,9 +140,6 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     }
     let text = |name: &str| var(name).and_then(|value| value.into_string().ok());
     let wrapped = ci_in(var) || var("RUSTC_WRAPPER").is_some_and(|wrapper| !wrapper.is_empty());
-    // The container names kache's host layer, its remote and store; the
-    // daemon is the job's to start and to stop. Outside a job both are the
-    // developer's.
     let kache = if wrapped && ci_in(var) {
         Some(KacheJob::prepare(
             &scratch_root().join("kache").join(job_owner()?),

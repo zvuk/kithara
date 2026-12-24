@@ -554,7 +554,6 @@ fn plan_selected(
     }
     let workspace = context.workspace;
     let (flags, filter) = narrowing(workspace, selected)?;
-    // Only the standalone command changes Cargo targets.
     let command = if context.execution_only {
         None
     } else {

@@ -173,8 +173,6 @@ fn ios_swift_tests(
         .env("KITHARA_IOS_XCBEAUTIFY", formatter)
         .env("KITHARA_LOCAL_DEV", "1")
         .env("KITHARA_TEST_SERVER_URL", server_url)
-        // The framework job already built this. This job holds the measured
-        // lock while a simulator runs, so it does not rebuild that framework.
         .args(["platform", "apple", "test", "--skip-build"]);
     let swift = run_owned(process, &mut command, "iOS Swift tests", cancel);
     let bundle = process

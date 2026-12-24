@@ -34,16 +34,14 @@ use super::{
 #[derive(Debug, Args)]
 #[command(trailing_var_arg = true)]
 pub struct TestArgs {
-    /// Arguments for the configured test command. Recipe-level flags work anywhere:
+    /// Arguments for the configured test command:
     ///
     /// - `--lane=<configured-name>`, `--flash=true|false|on|off`, `--no-flash`.
     /// - `--loom=true|false|on|off`, `--no-loom`, `--no-block=true|false|on|off`.
     /// - `--load=true|false|on|off`, `--net-backend=<configured-name>`, `--narrow=<filterset>`.
-    /// - `--execution-filter=<filterset>`: keep original Cargo targets.
-    /// - `--filter-origin=automatic|explicit`: Ready automatic selection can run zero tests.
+    /// - `--execution-filter=<filterset>`, `--filter-origin=automatic|explicit`: keep Cargo targets.
     /// - `--platform=<configured-name>`: only tests declared for that platform.
-    /// - `--draft`: required packages and the PR's `KITHARA_PR_TESTS` block.
-    ///   Admitted Cargo suites keep native selection.
+    /// - `--draft`: required packages and the PR block. Cargo keeps native selection.
     /// - `--rest-of-draft`: the lane share left by a passed `--draft` run.
     /// - `--selection-output=<path>`: JSON lane names.
     /// - `--expected-tests=<path>`: UTF-8 TSV (binary ID, tab, test name per line).
@@ -387,7 +385,7 @@ fn replay_lane(
     let mut command = lane.command_from_archive(
         NextestAction::Run,
         &archive,
-        &replay_runtime_args(&request.passthrough)?,
+        &replay_runtime_args(&request.execution_args())?,
     )?;
     execute(test, root, lane_name, &mut command)
 }
@@ -651,19 +649,14 @@ fn draft_command(lane: ResolvedLane, scope: &DraftScope, request: &TestRequest) 
     if matches!(&lane.runner, TestRunner::Cargo(_)) {
         return lane.command(NextestAction::Run, &request.passthrough);
     }
-    let mut extra = request.passthrough.clone();
-    extra.push("--no-tests=pass".to_owned());
     lane.filtered(scope.filterset())?
-        .command(NextestAction::Run, &extra)
+        .command(NextestAction::Run, &request.execution_args())
 }
 
-/// A lane's command less what its draft ran: the lane's own selection with
-/// the draft scope taken out, and an empty selection allowed.
+/// A lane's command with the Draft scope removed and the caller's empty policy.
 fn rest_command(lane: ResolvedLane, scope: &DraftScope, request: &TestRequest) -> Result<Command> {
-    let mut extra = request.passthrough.clone();
-    extra.push("--no-tests=pass".to_owned());
     lane.filtered(format!("not ({})", scope.filterset()))?
-        .command(NextestAction::Run, &extra)
+        .command(NextestAction::Run, &request.execution_args())
 }
 
 fn draft_replay_command(
@@ -675,8 +668,7 @@ fn draft_replay_command(
     if matches!(&lane.runner, TestRunner::Cargo(_)) {
         bail!("test lane `{}` cannot run a nextest archive", lane.lane);
     }
-    let mut extra = replay_runtime_args(&request.passthrough)?;
-    extra.push("--no-tests=pass".to_owned());
+    let extra = replay_runtime_args(&request.execution_args())?;
     lane.filtered(scope.filterset())?
         .command_from_archive(NextestAction::Run, archive, &extra)
 }
@@ -687,8 +679,7 @@ fn rest_replay_command(
     request: &TestRequest,
     archive: &Path,
 ) -> Result<Command> {
-    let mut extra = replay_runtime_args(&request.passthrough)?;
-    extra.push("--no-tests=pass".to_owned());
+    let extra = replay_runtime_args(&request.execution_args())?;
     lane.filtered(format!("not ({})", scope.filterset()))?
         .command_from_archive(NextestAction::Run, archive, &extra)
 }
@@ -820,6 +811,60 @@ mod selection_tests {
         rest.pop();
         rest.drain(filter..=filter + 1);
         assert_eq!(rest, main_args);
+    }
+
+    #[test]
+    fn shared_scope_commands_keep_runner_policy_before_binary_arguments() {
+        let test = drafted();
+        let scope = DraftScope::load(&test, &crate::testing::root(), None).unwrap();
+        for mode in ["--draft", "--rest-of-draft"] {
+            for (selection, policy) in [
+                (vec![], Some("--no-tests=pass")),
+                (
+                    vec![
+                        "--execution-filter=test(selected)",
+                        "--filter-origin=automatic",
+                    ],
+                    Some("--no-tests=pass"),
+                ),
+                (vec!["--execution-filter=test(selected)"], None),
+                (
+                    vec!["--execution-filter=test(selected)", "--no-tests=fail"],
+                    Some("--no-tests=fail"),
+                ),
+            ] {
+                let mut input = vec!["--lane=tooling", mode];
+                input.extend(selection);
+                input.extend(["--", "-E", "none()", "--no-tests=fail"]);
+                let request = request(&input);
+                let lane = requested_lane(&test, "tooling", &request).unwrap();
+                let archive = Path::new("suite.tar.zst");
+                let commands = if request.draft {
+                    [
+                        draft_command(lane.clone(), &scope, &request).unwrap(),
+                        draft_replay_command(lane, &scope, &request, archive).unwrap(),
+                    ]
+                } else {
+                    [
+                        rest_command(lane.clone(), &scope, &request).unwrap(),
+                        rest_replay_command(lane, &scope, &request, archive).unwrap(),
+                    ]
+                };
+                for command in commands {
+                    let args = args_of(&command);
+                    let (runner, binary) = crate::resolve::split_at_separator(&args);
+                    assert_eq!(binary, ["-E", "none()", "--no-tests=fail"]);
+                    let policies = runner
+                        .iter()
+                        .filter(|arg| arg.starts_with("--no-tests="))
+                        .map(String::as_str)
+                        .collect::<Vec<_>>();
+                    assert_eq!(policies, policy.into_iter().collect::<Vec<_>>());
+                    assert_eq!(runner.iter().filter(|arg| *arg == "-E").count(), 1);
+                    assert!(!runner.iter().any(|arg| arg.contains("none()")));
+                }
+            }
+        }
     }
 
     #[test]
