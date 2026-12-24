@@ -66,7 +66,7 @@ eq.process(&mut left, &mut right);
 assert!(left.iter().chain(&right).all(|s| s.is_finite()));
 ```
 
-## Spectral delay
+### Spectral delay
 
 `spectral::SpectralDelay` uses the DSP `ShortTime` kernel
 with a quarter-window hop. Its wet output has one window of
