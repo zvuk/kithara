@@ -1943,6 +1943,10 @@ fn eval_gitlab_regex(
             );
             env.get(pattern_var).copied().unwrap_or("")
         });
+    let pattern = pattern
+        .strip_prefix('/')
+        .and_then(|rest| rest.strip_suffix('/'))
+        .unwrap_or(pattern);
     let regex = Regex::new(pattern)
         .unwrap_or_else(|error| panic!("invalid GitLab regex `{pattern}` in `{expr}`: {error}"));
     let matched = regex.is_match(actual);

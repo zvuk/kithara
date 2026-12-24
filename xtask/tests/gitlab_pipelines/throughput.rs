@@ -295,6 +295,13 @@ fn quarantine_env(reused: bool) -> BTreeMap<&'static str, &'static str> {
     env
 }
 
+fn draft_jobs_pattern(jobs: &BTreeSet<String>) -> String {
+    format!(
+        "/^({})$/",
+        jobs.iter().cloned().collect::<Vec<_>>().join("|")
+    )
+}
+
 fn scheduled(
     config: &GitlabConfig,
     job: &str,
@@ -324,7 +331,17 @@ fn a_ready_run_skips_exactly_the_jobs_its_draft_answered_for() {
     let answered = jobs_the_draft_answered(&config, &catalog);
 
     assert!(!answered.is_empty(), "no job is answered for by its draft");
-    assert_eq!(reused, answered);
+    assert!(
+        answered.is_subset(&reused),
+        "native draft-answered jobs must carry reuse rules"
+    );
+    for job in reused.difference(&answered) {
+        let admitted = config.admitted_kinds(job);
+        assert!(
+            !admitted.contains("branch") || !admitted.contains("quarantine"),
+            "`{job}` carries reuse without a native draft-and-ready plan"
+        );
+    }
 }
 
 /// A same-head green draft becoming ready sets `KITHARA_QUARANTINE_REUSED`.
@@ -336,12 +353,25 @@ fn a_same_head_ready_run_reuses_draft_answered_jobs_and_still_runs_ios() {
     let config = GitlabConfig::load(&root);
     let catalog = lane_catalog(&root);
     let fresh = quarantine_env(false);
-    let reused = quarantine_env(true);
+    let answered = jobs_the_draft_answered(&config, &catalog);
+    let draft_jobs = draft_jobs_pattern(&answered);
+    let mut reused = quarantine_env(true);
+    reused.insert("KITHARA_QUARANTINE_DRAFT_JOBS", draft_jobs.as_str());
 
-    for job in jobs_the_draft_answered(&config, &catalog) {
+    for job in &answered {
         assert!(
-            scheduled(&config, &job, &reused).is_none(),
+            scheduled(&config, job, &reused).is_none(),
             "a same-head ready run reuses `{job}`"
+        );
+        let mut missing = quarantine_env(true);
+        assert!(
+            scheduled(&config, job, &missing).is_some(),
+            "missing draft job evidence must create `{job}`"
+        );
+        missing.insert("KITHARA_QUARANTINE_DRAFT_JOBS", "");
+        assert!(
+            scheduled(&config, job, &missing).is_some(),
+            "empty draft job evidence must create `{job}`"
         );
     }
 

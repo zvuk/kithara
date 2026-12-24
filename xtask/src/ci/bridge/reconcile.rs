@@ -12,12 +12,12 @@ use kithara_devtools::{
 use tracing::{info, warn};
 
 use super::{
-    api::{Github, Gitlab, Run},
+    api::{BoundDraftTests, Github, Gitlab, Run},
     checks::{self, GitlabTarget},
     command::{BridgeConfig, TrustedAuthors},
     git::{GitRepo, Judged},
     intersection::{self, Workspace},
-    ledger::{DefaultBranchStatus, Latest, Ledger, LedgerEntry},
+    ledger::{DefaultBranchStatus, Latest, Ledger, LedgerEntry, Repeat},
     model::{
         Branches, Direction, PipelineObservation, PullRequest, Scope, VerificationState,
         direction_for, simple_repository, validate_sha,
@@ -125,6 +125,7 @@ trait PullBridge {
         source: Self::Source,
         target: GitlabTarget,
         scope: Scope,
+        repeat: Option<&Repeat>,
     ) -> Result<()>;
 
     fn workspace(&self, commit: &str) -> Result<Workspace>;
@@ -136,13 +137,18 @@ trait PullBridge {
     fn tree_of(&self, commit: &str) -> Result<String>;
     fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()>;
     fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()>;
-    fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
-    fn unpassed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
+
+    fn unpassed_downstream_jobs(
+        &self,
+        pipeline_id: u64,
+        required: &[String],
+    ) -> Result<Vec<String>>;
 
     fn pipeline_observation(
         &self,
         pipeline_id: u64,
         kind: PipelineKind,
+        required: &[String],
     ) -> Result<PipelineObservation>;
 
     fn verification_pipelines(
@@ -151,6 +157,8 @@ trait PullBridge {
         head_sha: &str,
         base_sha: &str,
     ) -> Result<Vec<u64>>;
+
+    fn bound_draft_tests(&self, pipeline_id: u64) -> Result<BoundDraftTests>;
 
     fn create_pipeline(&self, reference: &str, key: (&str, &str), run: Run<'_>) -> Result<u64>;
     fn cancel_pipelines(&self, reference: &str) -> Result<()>;
@@ -163,6 +171,14 @@ impl PullBridge for Bridge {
 
     fn config(&self) -> &BridgeConfig {
         &self.config
+    }
+
+    fn unpassed_downstream_jobs(
+        &self,
+        pipeline_id: u64,
+        required: &[String],
+    ) -> Result<Vec<String>> {
+        self.gitlab.downstream_jobs(pipeline_id)?.unpassed(required)
     }
 
     delegate::delegate! {
@@ -180,16 +196,11 @@ impl PullBridge for Bridge {
             fn tree_of(&self, commit: &str) -> Result<String>;
         }
         to self.gitlab {
-            #[expr($?.failed())]
-            #[call(downstream_jobs)]
-            fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
-            #[expr($?.unpassed())]
-            #[call(downstream_jobs)]
-            fn unpassed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
             fn pipeline_observation(
                 &self,
                 pipeline_id: u64,
                 kind: PipelineKind,
+                required: &[String],
             ) -> Result<PipelineObservation>;
             fn verification_pipelines(
                 &self,
@@ -197,6 +208,7 @@ impl PullBridge for Bridge {
                 head_sha: &str,
                 base_sha: &str,
             ) -> Result<Vec<u64>>;
+            fn bound_draft_tests(&self, pipeline_id: u64) -> Result<BoundDraftTests>;
             fn cancel_pipelines(&self, reference: &str) -> Result<()>;
         }
     }
@@ -228,8 +240,17 @@ impl PullBridge for Bridge {
         source: Self::Source,
         target: GitlabTarget,
         scope: Scope,
+        repeat: Option<&Repeat>,
     ) -> Result<()> {
-        checks::report_pull(&self.github, &self.gitlab, pull, source, target, scope)
+        checks::report_pull(
+            &self.github,
+            &self.gitlab,
+            pull,
+            source,
+            target,
+            scope,
+            repeat,
+        )
     }
 
     fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()> {
@@ -340,7 +361,10 @@ impl Bridge {
                         &self.config,
                         &ledger,
                         |sha| self.gitlab.default_branch_pipeline(sha),
-                        |id| self.gitlab.pipeline_observation(id, PipelineKind::Main),
+                        |id| {
+                            self.gitlab
+                                .pipeline_observation(id, PipelineKind::Main, &[])
+                        },
                         |sha, state, detail, url| {
                             self.github.report_status(sha, state, detail, url)
                         },
@@ -592,7 +616,7 @@ fn judge_pull<B: PullBridge>(
             );
         }
         if let Err(error) =
-            bridge.report_pull_checks(pull, source, GitlabTarget::Untrusted, pull.scope)
+            bridge.report_pull_checks(pull, source, GitlabTarget::Untrusted, pull.scope, None)
         {
             warn!(
                 pull_number = pull.number,
@@ -628,7 +652,13 @@ fn judge_pull<B: PullBridge>(
     let target = ledger
         .answering_pipeline(&pull.head_sha, &verified_base)?
         .map_or(GitlabTarget::Pending, GitlabTarget::Pipeline);
-    if let Err(error) = bridge.report_pull_checks(pull, source, target, scope) {
+    if let Err(error) = bridge.report_pull_checks(
+        pull,
+        source,
+        target,
+        scope,
+        entry.as_ref().and_then(|entry| entry.repeats.as_ref()),
+    ) {
         warn!(
             pull_number = pull.number,
             head_sha = %pull.head_sha,
@@ -671,6 +701,18 @@ fn moved_base_for<B: PullBridge>(
     current: &str,
 ) -> Result<String> {
     let from = latest.base.clone();
+    let entry = ledger
+        .get(&pull.head_sha, &from)?
+        .context("previous verification is missing")?;
+    if matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. }))
+        || (latest.state == VerificationState::Rejected && entry.repeats.is_some())
+    {
+        return Ok(current.to_owned());
+    }
+    let required = match &entry.repeats {
+        Some(Repeat::Failed { jobs, .. }) => jobs.as_slice(),
+        _ => &[],
+    };
     let branch = &bridge.config().github_branch;
     let (reach, moved) = if latest.state == VerificationState::Verified
         && ledger.answering_pipeline(&pull.head_sha, &from)?.is_none()
@@ -679,7 +721,9 @@ fn moved_base_for<B: PullBridge>(
     } else {
         weigh_move(bridge, workspace, pull, &from, current)
     };
-    let merge_tree = if latest.state == VerificationState::Verified && reach == MoveReach::Disjoint
+    let merge_tree = if latest.state == VerificationState::Verified
+        && reach == MoveReach::Disjoint
+        && !matches!(&entry.repeats, Some(Repeat::Failed { .. }))
     {
         let result = bridge
             .fetch_pull_head(pull.number, &pull.head_sha)
@@ -722,7 +766,7 @@ fn moved_base_for<B: PullBridge>(
             let Some(pipeline) = ledger.answering_pipeline(&pull.head_sha, &from)? else {
                 return Ok(Repeatable::Keep);
             };
-            match repeatable_jobs(bridge, pipeline, moved, workspace) {
+            match repeatable_jobs(bridge, pipeline, required, moved, workspace) {
                 Ok(Some(jobs)) => Ok(Repeatable::Repeat(jobs)),
                 Ok(None) => Ok(Repeatable::Keep),
                 Err(error) => {
@@ -816,10 +860,11 @@ fn weigh_move<B: PullBridge>(
 fn repeatable_jobs<B: PullBridge>(
     bridge: &B,
     pipeline: u64,
+    required: &[String],
     moved: &[String],
     workspace: &Workspace,
 ) -> Result<Option<Vec<String>>> {
-    let jobs = bridge.failed_downstream_jobs(pipeline)?;
+    let jobs = bridge.unpassed_downstream_jobs(pipeline, required)?;
     for job in &jobs {
         if !intersection::touches(job, moved, workspace)? {
             return Ok(None);
@@ -893,6 +938,7 @@ fn verify_pull<B: PullBridge>(
     let size = bridge.report_review_size(pull, options.target_sha);
     if let Some(entry) = ledger.get(&pull.head_sha, base_sha)?
         && entry.state != VerificationState::Testing
+        && !matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. }))
         && !(entry.scope == Scope::Draft && pull.scope == Scope::Full)
         && (entry.pipeline_id.is_none() || size.is_err())
     {
@@ -916,6 +962,21 @@ fn verify_pull<B: PullBridge>(
         |repository, branch, expected_sha| bridge.dispatch_ci(repository, branch, expected_sha),
     )?;
 
+    if matches!(&entry.repeats, Some(Repeat::Failed { pipeline: None, .. })) {
+        ledger.restart_unproven(&pull.head_sha, base_sha, entry.attempt)?;
+        bridge.report_status(
+            &pull.head_sha,
+            "pending",
+            "Partial verification has no source execution evidence; starting a full run",
+            None,
+        )?;
+        return Ok(());
+    }
+
+    let required = match &entry.repeats {
+        Some(Repeat::Failed { jobs, .. }) => jobs.as_slice(),
+        _ => &[],
+    };
     let config = bridge.config();
     let attempt = VerificationAttempt {
         head_sha: &pull.head_sha,
@@ -926,14 +987,14 @@ fn verify_pull<B: PullBridge>(
         ready_follows: entry.scope == Scope::Draft && entry.turned_ready,
     };
     let release = |id| {
-        let unpassed = bridge.unpassed_downstream_jobs(id)?;
+        let unpassed = bridge.unpassed_downstream_jobs(id, required)?;
         ledger.release(&pull.head_sha, base_sha, entry.attempt, id, unpassed)
     };
     if options.source_failed
         && hold_for_source(
             &attempt,
             entry.pipeline_id,
-            |id| bridge.pipeline_observation(id, entry.scope.kind()),
+            |id| bridge.pipeline_observation(id, entry.scope.kind(), required),
             |reference| bridge.cancel_pipelines(reference),
             release,
             |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
@@ -954,6 +1015,17 @@ fn verify_pull<B: PullBridge>(
         );
     };
 
+    if entry.scope == Scope::Draft && entry.state == VerificationState::Testing {
+        bind_draft_pipeline_tests(
+            bridge,
+            ledger,
+            &pull.head_sha,
+            base_sha,
+            entry.attempt,
+            pipeline_id,
+        )?;
+    }
+
     let last_pass = ledger.last_pass(&pull.head_sha, base_sha)?;
     if !entry.announced {
         bridge.report_status(
@@ -973,7 +1045,7 @@ fn verify_pull<B: PullBridge>(
         &attempt,
         pipeline_id,
         entry.state,
-        |id| bridge.pipeline_observation(id, entry.scope.kind()),
+        |id| bridge.pipeline_observation(id, entry.scope.kind(), required),
         |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
         |id, state, detail| {
             ledger.finish(&pull.head_sha, base_sha, entry.attempt, id, state, detail)
@@ -995,7 +1067,7 @@ fn verify_pull<B: PullBridge>(
 
 /// Push the merge for an open try and start its pipeline. First check for
 /// early settlement: unreadable draft test block, merge conflict, or checked
-/// tree.
+/// tree. Draft test scope binds to the pipeline after create or recovery.
 fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_>) -> Result<()> {
     let StartAttempt {
         pull,
@@ -1028,12 +1100,6 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
     };
     let tree = bridge.tree_of(&judged)?;
     ledger.record_tree(&pull.head_sha, base_sha, entry.attempt, &tree)?;
-    if let Some(tests) = pr_tests {
-        ledger.record_tests(&pull.head_sha, base_sha, entry.attempt, tests)?;
-    }
-    // A prior pass on this head's older base went through the base-move
-    // decision. Reaching this point means that decision required a fresh run,
-    // even if the resulting tree equals one already verified.
     let last_pass = ledger.last_pass(&pull.head_sha, base_sha)?;
     let verified_from = if last_pass.is_none() {
         ledger.verified_tree(&tree)?
@@ -1069,7 +1135,65 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
         |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
         |attempt, pipeline_id| ledger.announce(&pull.head_sha, base_sha, attempt, pipeline_id),
     )?;
+    if entry.scope == Scope::Draft
+        && let Some(pipeline_id) = ledger
+            .get(&pull.head_sha, base_sha)?
+            .and_then(|bound| bound.pipeline_id)
+    {
+        bind_draft_pipeline_tests(
+            bridge,
+            ledger,
+            &pull.head_sha,
+            base_sha,
+            entry.attempt,
+            pipeline_id,
+        )?;
+    }
     Ok(())
+}
+
+/// Bind Draft tests from the pipeline GitLab ran.
+///
+/// Unknown or unavailable evidence leaves the ledger unbound. Ready reuse
+/// then keeps the full plan.
+fn bind_draft_pipeline_tests<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    head_sha: &str,
+    base_sha: &str,
+    attempt: u64,
+    pipeline_id: u64,
+) -> Result<()> {
+    let Some(entry) = ledger.get(head_sha, base_sha)? else {
+        return Ok(());
+    };
+    if entry.pipeline_id != Some(pipeline_id) {
+        bail!("cannot bind Draft tests from a pipeline this attempt does not own");
+    }
+    if entry.tests.is_some() || entry.state != VerificationState::Testing {
+        return Ok(());
+    }
+    match bridge.bound_draft_tests(pipeline_id) {
+        Ok(BoundDraftTests::Absent) => ledger.record_tests(head_sha, base_sha, attempt, ""),
+        Ok(BoundDraftTests::Block(block)) => {
+            ledger.record_tests(head_sha, base_sha, attempt, &block)
+        }
+        Ok(BoundDraftTests::Unknown) => {
+            warn!(
+                pipeline = pipeline_id,
+                "draft pipeline variables do not prove a test scope; ready reuse stays closed"
+            );
+            Ok(())
+        }
+        Err(error) => {
+            warn!(
+                pipeline = pipeline_id,
+                error = %format_args!("{error:#}"),
+                "draft pipeline variables are unavailable; ready reuse stays closed"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Report and check only while both default branches name the same commit:
@@ -1525,7 +1649,6 @@ fn admit_pull(
     dispatch: impl FnOnce(&str, &str, &str) -> Result<()>,
 ) -> Result<LedgerEntry> {
     if ledger.turns_ready(&pull.head_sha, base_sha, pull.scope)? {
-        // Aggregate green does not prove Ready scope; check-runs have no kind.
         dispatch_ready(pull, dispatch)?;
     }
     ledger.reserve(&pull.head_sha, base_sha, pull.scope)
@@ -1591,7 +1714,6 @@ fn observed_status(
                 attempt.scope,
                 format!("GitLab pipeline {pipeline_id} passed merged with {branch} {base}"),
             );
-            // A ready pull request is never green on its draft's narrower run.
             if attempt.ready_follows {
                 (
                     VerificationState::Verified,
@@ -3991,6 +4113,9 @@ mod tests {
         dispatches: RefCell<Vec<(String, String, String)>>,
         created_pipelines: RefCell<Vec<(String, String, String)>>,
         created_runs: RefCell<Vec<Option<Repeat>>>,
+        discovered_pipelines: RefCell<Vec<(String, u64)>>,
+        pipeline_draft_tests: RefCell<BTreeMap<u64, BoundDraftTests>>,
+        lose_create_response: Cell<bool>,
         cancelled_refs: RefCell<Vec<String>>,
         deleted_refs: RefCell<Vec<String>>,
         sweep_list_calls: Cell<usize>,
@@ -4027,6 +4152,9 @@ mod tests {
                 dispatches: RefCell::new(Vec::new()),
                 created_pipelines: RefCell::new(Vec::new()),
                 created_runs: RefCell::new(Vec::new()),
+                discovered_pipelines: RefCell::new(Vec::new()),
+                pipeline_draft_tests: RefCell::new(BTreeMap::new()),
+                lose_create_response: Cell::new(false),
                 cancelled_refs: RefCell::new(Vec::new()),
                 deleted_refs: RefCell::new(Vec::new()),
                 sweep_list_calls: Cell::new(0),
@@ -4103,6 +4231,7 @@ mod tests {
             _source: Self::Source,
             target: GitlabTarget,
             scope: Scope,
+            _repeat: Option<&Repeat>,
         ) -> Result<()> {
             self.pull_checks
                 .borrow_mut()
@@ -4193,11 +4322,11 @@ mod tests {
             Ok(())
         }
 
-        fn failed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
-            Ok(Vec::new())
-        }
-
-        fn unpassed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
+        fn unpassed_downstream_jobs(
+            &self,
+            _pipeline_id: u64,
+            _required: &[String],
+        ) -> Result<Vec<String>> {
             Ok(Vec::new())
         }
 
@@ -4205,17 +4334,33 @@ mod tests {
             &self,
             _pipeline_id: u64,
             _kind: PipelineKind,
+            _required: &[String],
         ) -> Result<PipelineObservation> {
             Ok(self.pipeline_state.borrow().clone())
         }
 
         fn verification_pipelines(
             &self,
-            _reference: &str,
+            reference: &str,
             _head_sha: &str,
             _base_sha: &str,
         ) -> Result<Vec<u64>> {
-            Ok(Vec::new())
+            Ok(self
+                .discovered_pipelines
+                .borrow()
+                .iter()
+                .filter(|(found, _)| found == reference)
+                .map(|(_, id)| *id)
+                .collect())
+        }
+
+        fn bound_draft_tests(&self, pipeline_id: u64) -> Result<BoundDraftTests> {
+            Ok(self
+                .pipeline_draft_tests
+                .borrow()
+                .get(&pipeline_id)
+                .cloned()
+                .unwrap_or(BoundDraftTests::Unknown))
         }
 
         fn create_pipeline(
@@ -4232,6 +4377,20 @@ mod tests {
                 base_sha.to_owned(),
             ));
             self.created_runs.borrow_mut().push(run.repeat.cloned());
+            let evidence = match (run.scope, run.pr_tests) {
+                (Scope::Draft, Some(block)) if !block.is_empty() => {
+                    BoundDraftTests::Block(block.to_owned())
+                }
+                (Scope::Draft, _) => BoundDraftTests::Absent,
+                (Scope::Full, _) => BoundDraftTests::Unknown,
+            };
+            self.pipeline_draft_tests.borrow_mut().insert(id, evidence);
+            if self.lose_create_response.replace(false) {
+                self.discovered_pipelines
+                    .borrow_mut()
+                    .push((reference.to_owned(), id));
+                bail!("pipeline was created but its response was lost");
+            }
             Ok(id)
         }
 
@@ -4677,7 +4836,8 @@ mod tests {
         assert_eq!(
             *bridge.created_runs.borrow(),
             [Some(Repeat::RestOfDraft {
-                tests: Some("nightly".to_owned())
+                tests: Some("nightly".to_owned()),
+                pipeline: Some(41),
             })]
         );
         let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
@@ -4686,9 +4846,148 @@ mod tests {
         assert_eq!(
             entry.repeats,
             Some(Repeat::RestOfDraft {
-                tests: Some("nightly".to_owned())
+                tests: Some("nightly".to_owned()),
+                pipeline: Some(41),
             })
         );
+    }
+
+    fn draft_pull(tests: Option<&str>) -> PullRequest {
+        let mut pull = pull_with(
+            1,
+            consts::PULL_HEAD,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        );
+        pull.scope = Scope::Draft;
+        pull.tests = Ok(tests.map(str::to_owned));
+        pull
+    }
+
+    #[test]
+    fn lost_draft_create_binds_pipeline_tests_after_the_pull_request_block_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(head.to_owned(), "draft-tree".to_owned());
+        *bridge.pulls.borrow_mut() = vec![draft_pull(Some("filter = \"x\""))];
+        bridge.lose_create_response.set(true);
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let lost = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(lost.pipeline_id, None);
+        assert_eq!(lost.tests, None);
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+
+        *bridge.pulls.borrow_mut() = vec![draft_pull(Some("filter = \"all()\""))];
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        let recovered = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(recovered.pipeline_id, Some(42));
+        assert_eq!(recovered.tests.as_deref(), Some("filter = \"x\""));
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+
+        ledger
+            .finish(
+                head,
+                consts::CURRENT_BASE,
+                recovered.attempt,
+                42,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+        *bridge.pulls.borrow_mut() = vec![{
+            let mut ready = draft_pull(Some("filter = \"all()\""));
+            ready.scope = Scope::Full;
+            ready
+        }];
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let full = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(
+            full.repeats,
+            Some(Repeat::RestOfDraft {
+                tests: Some("filter = \"x\"".into()),
+                pipeline: Some(42),
+            }),
+            "ready reuse keeps the pipeline block, not the edited pull request"
+        );
+    }
+
+    #[test]
+    fn same_scope_draft_recovery_reuses_the_pipeline_block() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(consts::PULL_HEAD.to_owned(), "draft-tree".to_owned());
+        *bridge.pulls.borrow_mut() = vec![draft_pull(Some("filter = \"x\""))];
+        bridge.lose_create_response.set(true);
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        let recovered = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.pipeline_id, Some(42));
+        assert_eq!(recovered.tests.as_deref(), Some("filter = \"x\""));
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+    }
+
+    #[test]
+    fn missing_draft_pipeline_variables_leave_scope_unbound() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(consts::PULL_HEAD.to_owned(), "draft-tree".to_owned());
+        *bridge.pulls.borrow_mut() = vec![draft_pull(Some("filter = \"x\""))];
+        bridge.lose_create_response.set(true);
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        bridge
+            .pipeline_draft_tests
+            .borrow_mut()
+            .insert(42, BoundDraftTests::Unknown);
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        let recovered = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.pipeline_id, Some(42));
+        assert_eq!(recovered.tests, None);
+    }
+
+    #[test]
+    fn a_draft_with_no_block_binds_proven_empty_pipeline_tests() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        *bridge.pulls.borrow_mut() = vec![draft_pull(None)];
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        let entry = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.pipeline_id, Some(42));
+        assert_eq!(entry.tests.as_deref(), Some(""));
     }
 
     fn preserved_disjoint_pull(ledger: &Ledger) -> FakeBridge {

@@ -8,7 +8,6 @@ use super::{
     client::string_field,
     http::paginated,
 };
-use crate::consts;
 
 impl Github {
     pub(in crate::ci::bridge) fn workflow_runs(
@@ -137,47 +136,12 @@ impl Gitlab {
 pub(in crate::ci::bridge) struct DownstreamJobs(Vec<Value>);
 
 impl DownstreamJobs {
-    /// Every failed gating job. When the verdict failed, this includes failed
-    /// judged lanes beside it. The verdict read their reports; an unheld lane
-    /// is red on its own.
-    pub(in crate::ci::bridge) fn failed(&self) -> Result<Vec<String>> {
-        let mut gating = Vec::new();
-        let mut judged = Vec::new();
-        for job in &self.0 {
-            if job["status"].as_str() != Some("failed") {
-                continue;
-            }
-            let name = job["name"]
-                .as_str()
-                .context("GitLab job has no name")?
-                .to_owned();
-            if job["allow_failure"].as_bool() == Some(true) {
-                judged.push(name);
-            } else {
-                gating.push(name);
-            }
-        }
-        if gating.iter().any(|name| name == consts::VERDICT_JOB) {
-            gating.extend(judged);
-        }
-        gating.sort();
-        gating.dedup();
-        Ok(gating)
-    }
-
-    /// Every job of a stopped run that did not pass: failed, stopped or never
-    /// started. Failed judged lanes are included because the rerun verdict
-    /// expects only the lanes named to it.
-    /// Optional unclicked manual offers (`status == "manual"` with
-    /// `allow_failure: true`) stay excluded so cancelled-run retries repeat
-    /// only unpassed required work.
-    pub(in crate::ci::bridge) fn unpassed(&self) -> Result<Vec<String>> {
+    /// Every job that finished with success. Skipped, manual, canceled, failed
+    /// and unfinished jobs are not evidence that the draft answered for them.
+    pub(in crate::ci::bridge) fn succeeded(&self) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for job in &self.0 {
-            let status = job["status"].as_str();
-            if status == Some("success")
-                || (status == Some("manual") && job["allow_failure"].as_bool() == Some(true))
-            {
+            if job["status"].as_str() != Some("success") {
                 continue;
             }
             names.push(
@@ -191,6 +155,39 @@ impl DownstreamJobs {
         names.dedup();
         Ok(names)
     }
+
+    /// Jobs without success, including missing required jobs.
+    /// Optional manual jobs that did not start remain outside the required scope.
+    pub(in crate::ci::bridge) fn unpassed(&self, required: &[String]) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for job in &self.0 {
+            if is_answered(job) {
+                continue;
+            }
+            names.push(
+                job["name"]
+                    .as_str()
+                    .context("GitLab job has no name")?
+                    .to_owned(),
+            );
+        }
+        let passed = self.succeeded()?;
+        names.extend(
+            required
+                .iter()
+                .filter(|name| !passed.contains(name))
+                .cloned(),
+        );
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+}
+
+fn is_answered(job: &Value) -> bool {
+    job["status"].as_str() == Some("success")
+        || (job["status"].as_str() == Some("manual")
+            && job["allow_failure"].as_bool() == Some(true))
 }
 
 fn positive_u64(value: Option<&Value>) -> Option<u64> {
@@ -244,25 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn a_judged_lane_is_red_only_through_a_failed_verdict() {
-        let lanes = [
-            job("apple:test", "failed", true),
-            job("linux:lint", "failed", false),
-            job("apple:lint", "success", false),
-        ];
-        assert_eq!(
-            DownstreamJobs(lanes.to_vec()).failed().unwrap(),
-            ["linux:lint"]
-        );
-
-        let judged = [lanes.as_slice(), &[job("verdict", "failed", false)]].concat();
-        assert_eq!(
-            DownstreamJobs(judged).failed().unwrap(),
-            ["apple:test", "linux:lint", "verdict"]
-        );
-    }
-
-    #[test]
     fn a_stopped_run_answers_only_for_the_jobs_that_passed() {
         let jobs = [
             job("apple:lint", "success", false),
@@ -273,8 +251,33 @@ mod tests {
             job("verdict", "created", false),
         ];
         assert_eq!(
-            DownstreamJobs(jobs.to_vec()).unpassed().unwrap(),
-            ["apple:test", "linux:lint", "manual-blocking", "verdict"]
+            DownstreamJobs(jobs.to_vec())
+                .unpassed(&["apple:ios-test".into(), "apple:lint".into()])
+                .unwrap(),
+            [
+                "apple:ios-test",
+                "apple:test",
+                "linux:lint",
+                "manual-blocking",
+                "verdict"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_successful_draft_jobs_are_reuse_evidence() {
+        let jobs = [
+            job("apple:lint", "success", false),
+            job("apple:test", "failed", true),
+            job("linux:arch", "manual", true),
+            job("linux:lint", "canceled", false),
+            job("web:chromium", "skipped", false),
+            job("verdict", "created", false),
+            job("linux:msrv", "success", true),
+        ];
+        assert_eq!(
+            DownstreamJobs(jobs.to_vec()).succeeded().unwrap(),
+            ["apple:lint", "linux:msrv"]
         );
     }
 }
