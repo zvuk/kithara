@@ -37,3 +37,9 @@ pub(crate) const RATE_RESPONSE_TONES_HZ: [f64; 4] = [440.0, 880.0, 1_760.0, 3_52
 pub(crate) const RATE_RESPONSE_TONE_DOMINANCE_RATIO: f64 = 4.0;
 /// Minimum signal level that excludes silence from tone detection.
 pub(crate) const RATE_RESPONSE_MIN_SIGNAL_RMS: f64 = 0.003;
+/// Tones of the four-tone stereo programme, in hertz.
+pub(crate) const MULTITONE_TONES_HZ: [f64; 4] = [80.0, 440.0, 3_000.0, 10_000.0];
+/// Amplitude of each tone of the four-tone stereo programme.
+pub(crate) const MULTITONE_TONE_GAIN: f64 = 0.12;
+/// Right plane of the four-tone stereo programme as a share of the left plane.
+pub(crate) const MULTITONE_RIGHT_SHARE: f32 = 0.75;
