@@ -155,31 +155,39 @@ fn retire_candidate(
         );
         return Err(Control::Keep);
     }
+    let inspected = Inspected {
+        path: &path,
+        recovering: candidate.already_retired(),
+        dirs,
+    };
     retire(
         api,
         &qualified,
-        &path,
+        &inspected,
         project_root,
-        candidate.already_retired(),
-        &dirs,
         process,
         under_pressure,
     )
 }
 
+/// A candidate checkout and the producer layout its inspection found.
+struct Inspected<'a> {
+    path: &'a Path,
+    recovering: bool,
+    dirs: SuiteProducers,
+}
+
 fn retire(
     api: &mut Gitlab,
     qualified: &Qualified,
-    path: &Path,
+    inspected: &Inspected,
     project_root: &Path,
-    already_retired: bool,
-    dirs: &SuiteProducers,
     process: &Process,
     under_pressure: bool,
 ) -> Result<(), Control> {
-    let eviction = fence_checkout(path, qualified.pipeline_id)?;
+    let eviction = fence_checkout(inspected.path, qualified.pipeline_id)?;
     let live = project_root.join(qualified.pipeline_id.to_string());
-    let retry = if already_retired {
+    let retry = if inspected.recovering {
         match node(&live).map_err(|_| Control::Keep)? {
             None => None,
             Some(Node::Dir) => Some(fence_checkout(&live, qualified.pipeline_id)?),
@@ -191,7 +199,7 @@ fn retire(
     let again = api.snapshot(
         qualified.project_id,
         qualified.pipeline_id,
-        path,
+        inspected.path,
         under_pressure,
     )?;
     if again != *qualified {
@@ -201,18 +209,21 @@ fn retire(
         );
         return Err(Control::Keep);
     }
-    match inspect(path, already_retired) {
-        Ok(current) if current == *dirs => {}
+    match inspect(inspected.path, inspected.recovering) {
+        Ok(current) if current == inspected.dirs => {}
         _ => return Err(Control::Keep),
     }
-    if !tree_is_idle(process, path, api.deadline)
+    if !tree_is_idle(process, inspected.path, api.deadline)
         || retry.is_some() && !tree_is_idle(process, &live, api.deadline)
     {
         return Err(Control::Keep);
     }
-    if let Err(error) =
-        move_aside_and_remove(project_root, path, qualified.pipeline_id, already_retired)
-    {
+    if let Err(error) = move_aside_and_remove(
+        project_root,
+        inspected.path,
+        qualified.pipeline_id,
+        inspected.recovering,
+    ) {
         warn!(pipeline = qualified.pipeline_id, %error, "retaining a pipeline checkout that could not be retired");
         return Err(Control::Keep);
     }
