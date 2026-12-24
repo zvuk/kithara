@@ -912,9 +912,14 @@ mod slot_params_and_production_rack {
             reg.stats().allocated_bytes
         };
         let (fx_192k, fx_768k) = (5 * rack_bytes(r192), 5 * rack_bytes(r768));
-        // Five stereo spectral histories add about `30 MiB` at `192 kHz` and
-        // `7 MiB` at `768 kHz`. The exact reservation still governs admission.
-        assert!(fx_192k < fx_768k && fx_192k <= 80 * 1024 * 1024 && fx_768k <= 300 * 1024 * 1024);
+        // Five racks without spectral stay inside `12 MiB` at `192 kHz` and
+        // `44 MiB` at `768 kHz`. Five histories add `383` hops of `16400` bytes
+        // at `192 kHz` and `95` hops at `768 kHz`. Add kernel storage and round
+        // up to `48 MiB` and `56 MiB`. The exact reservation still governs admission.
+        assert!(
+            fx_192k < fx_768k && fx_192k <= 48 * 1024 * 1024 && fx_768k <= 56 * 1024 * 1024,
+            "five racks reserve {fx_192k} bytes at 192 kHz and {fx_768k} bytes at 768 kHz"
+        );
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         let prep = ResourcePrep::builder().worker(worker).build();
         let q = || Queue::new(QueueConfig::builder().prep(prep.clone()).build());
