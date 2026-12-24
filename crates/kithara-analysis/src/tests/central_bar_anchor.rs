@@ -78,20 +78,24 @@ fn central_bar_anchor_requires_four_measured_bar_starts() {
     assert_eq!(anchor(grid(&analysis)), None);
 }
 
+/// A duplicate bar line does not replace a missing bar start, next to its
+/// twin or elsewhere in the artifact order.
 #[kithara::test]
 fn central_bar_anchor_duplicate_does_not_replace_a_missing_bar_start() {
-    let analysis = publication(48_000, &[0, 4, 8, 8], 11);
-    assert_eq!(
-        analysis
-            .beat()
-            .expect("measured snapshot")
-            .artifact()
-            .downbeats()
-            .len(),
-        4
-    );
-    assert_eq!(anchor(grid(&analysis)), None);
-    let complete = publication(48_000, &[0, 4, 8, 8, 12], 11);
+    for downbeats in [&[0, 4, 8, 8][..], &[0, 4, 8, 4][..]] {
+        let analysis = publication(48_000, downbeats, 11);
+        assert_eq!(
+            analysis
+                .beat()
+                .expect("measured snapshot")
+                .artifact()
+                .downbeats()
+                .len(),
+            4
+        );
+        assert_eq!(anchor(grid(&analysis)), None, "{downbeats:?}");
+    }
+    let complete = publication(48_000, &[0, 4, 8, 4, 12], 11);
     assert_eq!(anchor(grid(&complete)), Some(0));
 }
 

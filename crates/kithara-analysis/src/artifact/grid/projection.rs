@@ -193,6 +193,8 @@ fn measured_markers(
 }
 
 /// Resolves track meter from measured downbeats mapped onto measured placed beats.
+/// The artifact keeps the caller's downbeat order, so both selectors read the
+/// downbeats by ordinal.
 fn bars(
     analysis: &TrackAnalysis,
     snapshot: &BeatSnapshot,
@@ -201,7 +203,7 @@ fn bars(
     (origin, rate): (u64, f64),
 ) -> (Option<Meter>, Option<i64>) {
     let artifact = snapshot.artifact();
-    let placed_downbeats: Vec<(i64, f32)> = artifact
+    let mut placed_downbeats: Vec<(i64, f32)> = artifact
         .downbeats()
         .iter()
         .zip(artifact.downbeat_confidence().iter())
@@ -214,6 +216,7 @@ fn bars(
             Some((placement.measured[idx].1.ordinal, conf))
         })
         .collect();
+    placed_downbeats.sort_by_key(|&(ordinal, _)| ordinal);
 
     let ordinals = placed_downbeats.iter().map(|&(ord, _)| ord);
     let Some((bar, phase)) = voted_bar(ordinals) else {
