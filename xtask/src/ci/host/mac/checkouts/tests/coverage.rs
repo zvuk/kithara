@@ -647,7 +647,7 @@ fn disabled_cleanup_does_not_touch_a_checkout() {
         root.path(),
         crate::ci::process::Recording::default(),
     );
-    super::prune(&config, &process).expect("disabled cleanup");
+    super::prune(&config, &process, false).expect("disabled cleanup");
     assert!(checkout.exists());
     assert!(
         super::hold_for_job(&config, &process)
@@ -969,7 +969,7 @@ mod api {
             let server = serve_at(standard, Some(date));
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).unwrap();
+            prune(&config, &process(root.path()), false).unwrap();
             assert!(checkout.exists());
         }
     }
@@ -985,7 +985,7 @@ mod api {
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
         assert_eq!(config.host.active_lease_hours, 12);
-        prune(&config, &process(root.path())).unwrap();
+        prune(&config, &process(root.path()), false).unwrap();
         assert!(
             !pipeline.exists(),
             "finished API evidence outranks an idle young heartbeat"
@@ -1005,7 +1005,7 @@ mod api {
         });
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("auth failure retains");
+        prune(&config, &process(root.path()), false).expect("auth failure retains");
         let seen = paths(&server);
         assert_eq!(seen, ["GET /api/v4/personal_access_tokens/self"]);
         assert!(
@@ -1022,7 +1022,7 @@ mod api {
         let server = serve(|_| (500, "{}".to_owned()));
         let runner = token_file(root.path(), "glrt-runner-secret");
         let config = configured(root.path(), &server.origin, &runner, 60);
-        let error = prune(&config, &process(root.path())).expect_err("runner token");
+        let error = prune(&config, &process(root.path()), false).expect_err("runner token");
         assert!(!error.to_string().contains("glrt-runner-secret"));
         assert!(paths(&server).is_empty(), "{}", paths(&server).join("\n"));
         assert!(checkout.exists());
@@ -1031,7 +1031,7 @@ mod api {
         let mut config = configured(root.path(), &server.origin, &foreign, 60);
         config.host.sync_uid = config.host.ci_uid;
         config.host.ci_uid = config.host.ci_uid.wrapping_add(1);
-        let error = prune(&config, &process(root.path())).expect_err("sync owner");
+        let error = prune(&config, &process(root.path()), false).expect_err("sync owner");
         assert!(!error.to_string().contains(TOKEN));
         assert!(paths(&server).is_empty());
 
@@ -1057,7 +1057,7 @@ mod api {
                 config.host.sync_uid = owner.wrapping_add(1);
             }
         }
-        let error = prune(&config, &process(root.path())).expect_err("mode");
+        let error = prune(&config, &process(root.path()), false).expect_err("mode");
         assert!(!error.to_string().contains(TOKEN));
         assert!(checkout.exists());
     }
@@ -1083,7 +1083,7 @@ mod api {
             });
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).expect("inactive token retains");
+            prune(&config, &process(root.path()), false).expect("inactive token retains");
             assert_eq!(paths(&server), ["GET /api/v4/personal_access_tokens/self"]);
         }
     }
@@ -1100,7 +1100,7 @@ mod api {
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 2);
         let started = Instant::now();
-        prune(&config, &process(root.path())).expect("deadline retains");
+        prune(&config, &process(root.path()), false).expect("deadline retains");
         assert!(started.elapsed() < Duration::from_secs(15));
         assert!(
             paths(&server)
@@ -1138,7 +1138,7 @@ mod api {
         });
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("server error retains");
+        prune(&config, &process(root.path()), false).expect("server error retains");
         assert!(
             paths(&server)
                 .iter()
@@ -1191,7 +1191,7 @@ mod api {
         });
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("missing pipeline retains");
+        prune(&config, &process(root.path()), false).expect("missing pipeline retains");
         let seen = paths(&server);
         assert!(seen.iter().any(|path| path.contains("/pipelines/10")));
         assert!(seen.iter().any(|path| path.contains("/pipelines/20")));
@@ -1250,7 +1250,7 @@ mod api {
         );
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).unwrap();
+        prune(&config, &process(root.path()), false).unwrap();
         assert!(
             paths(&server)
                 .iter()
@@ -1275,7 +1275,7 @@ mod api {
             });
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).unwrap();
+            prune(&config, &process(root.path()), false).unwrap();
             assert!(checkout.exists());
         }
     }
@@ -1333,7 +1333,7 @@ mod api {
         });
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("pending retry retains");
+        prune(&config, &process(root.path()), false).expect("pending retry retains");
         let seen = paths(&server);
         assert!(seen.iter().any(|path| {
             path.contains("include_retried=true")
@@ -1368,7 +1368,7 @@ mod api {
         });
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("changed snapshot retains");
+        prune(&config, &process(root.path()), false).expect("changed snapshot retains");
         assert!(reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         assert!(
             root.path()
@@ -1398,7 +1398,7 @@ mod api {
         });
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("foreign project retains");
+        prune(&config, &process(root.path()), false).expect("foreign project retains");
         assert_get(&server);
         assert!(
             root.path()
@@ -1419,7 +1419,7 @@ mod api {
         });
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("redirect retains");
+        prune(&config, &process(root.path()), false).expect("redirect retains");
         assert!(
             paths(&server)
                 .iter()
@@ -1449,7 +1449,7 @@ mod api {
         let server = serve(standard);
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("unexpected layout retains");
+        prune(&config, &process(root.path()), false).expect("unexpected layout retains");
         assert!(
             paths(&server)
                 .iter()
@@ -1466,7 +1466,7 @@ mod api {
         let server = serve(|_| (500, "{}".to_owned()));
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("symlink retains");
+        prune(&config, &process(root.path()), false).expect("symlink retains");
         assert!(paths(&server).is_empty());
         assert!(outside.exists());
         assert!(project.join("2379059").exists());
@@ -1512,7 +1512,7 @@ mod api {
         let server = serve_at(multi_suite_gitlab, Some("Wed, 01 Jan 2020 06:00:00 GMT"));
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("cross-suite bind retains");
+        prune(&config, &process(root.path()), false).expect("cross-suite bind retains");
         assert!(
             paths(&server)
                 .iter()
@@ -1530,7 +1530,7 @@ mod api {
         let server = serve(standard);
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
-        prune(&config, &process(root.path())).expect("lease retains");
+        prune(&config, &process(root.path()), false).expect("lease retains");
         assert!(pipeline.exists());
         assert!(
             kithara_devtools::lease::evict(&pipeline)
@@ -1787,7 +1787,7 @@ mod api {
             });
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).expect("remove the quiet pipeline");
+            prune(&config, &process(root.path()), false).expect("remove the quiet pipeline");
             let project = root.path().join("workspaces/gitlab/group/project");
             assert!(!project.join("2379059").exists());
             assert!(!project.join(".retiring-2379059").exists());
@@ -1803,7 +1803,8 @@ mod api {
             let server = serve(multi_suite_gitlab);
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).expect("remove matching multi-suite checkout");
+            prune(&config, &process(root.path()), false)
+                .expect("remove matching multi-suite checkout");
             assert!(!project.join("2379059").exists());
             assert!(!project.join(".retiring-2379059").exists());
         }
@@ -1818,7 +1819,7 @@ mod api {
             let server = serve(multi_suite_gitlab);
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).expect("cross-suite bind retains");
+            prune(&config, &process(root.path()), false).expect("cross-suite bind retains");
             assert!(checkout.exists());
         }
 
@@ -1830,7 +1831,7 @@ mod api {
             let server = serve(multi_suite_gitlab);
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).expect("finish multi-suite retirement");
+            prune(&config, &process(root.path()), false).expect("finish multi-suite retirement");
             assert!(!project.join(".retiring-2379059").exists());
             assert!(project.exists());
         }
@@ -1844,7 +1845,7 @@ mod api {
             let server = serve(super::standard);
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).expect("finish retirement");
+            prune(&config, &process(root.path()), false).expect("finish retirement");
             assert!(!project.join(".retiring-2379059").exists());
             assert!(project.exists());
         }
@@ -1858,10 +1859,10 @@ mod api {
             let server = serve(super::standard);
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).unwrap();
+            prune(&config, &process(root.path()), false).unwrap();
             assert!(!project.join(".retiring-2379059").exists());
             assert!(project.join("2379059").exists());
-            prune(&config, &process(root.path())).unwrap();
+            prune(&config, &process(root.path()), false).unwrap();
             assert!(!project.join("2379059").exists());
         }
 
@@ -1881,7 +1882,7 @@ mod api {
             let server = serve(super::standard);
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
-            prune(&config, &process(root.path())).expect("open file retains");
+            prune(&config, &process(root.path()), false).expect("open file retains");
             assert!(
                 root.path()
                     .join("workspaces/gitlab/group/project/2379059")
@@ -1916,33 +1917,60 @@ fn terminal_checkout_without_a_handoff_does_not_wait_for_lease_age() {
 
 #[test]
 fn a_published_handoff_keeps_retention_and_active_jobs_stay_protected() {
+    let deadline = Instant::now() + Duration::from_secs(10);
     let directory = tempfile::tempdir().unwrap();
     assert_eq!(
-        super::checkout_retention(directory.path(), Instant::now() + Duration::from_secs(10))
-            .unwrap(),
+        super::checkout_retention(directory.path(), &[], false, deadline).unwrap(),
         Duration::ZERO
     );
     let target = directory.path().join("apple-ios-test/target");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join(consts::IOS_BUILD_RETENTION_MARKER), "published").unwrap();
-    let retention =
-        super::checkout_retention(directory.path(), Instant::now() + Duration::from_secs(10))
-            .unwrap();
+    let retention = super::checkout_retention(directory.path(), &[], false, deadline).unwrap();
     assert_eq!(retention, consts::IOS_BUILD_RETENTION);
-    for path in [
-        ".ci-artifacts/apple-test/receipt.json",
-        "apple-safari/7/.ci-artifacts/apple-safari/receipt.json",
-        "apple-test-flash-off/8/.ci-artifacts/apple-test-flash-off/receipt.json",
+    assert_eq!(
+        super::checkout_retention(directory.path(), &[], true, deadline).unwrap(),
+        consts::IOS_BUILD_RETENTION
+    );
+    for (path, consumer) in [
+        (
+            ".ci-artifacts/apple-test/receipt.json",
+            consts::APPLE_TEST_CONSUMER_JOB,
+        ),
+        (
+            "apple-safari/7/.ci-artifacts/apple-safari/receipt.json",
+            consts::APPLE_SAFARI_CONSUMER_JOB,
+        ),
+        (
+            "apple-test-flash-off/8/.ci-artifacts/apple-test-flash-off/receipt.json",
+            consts::APPLE_TEST_FLASH_OFF_CONSUMER_JOB,
+        ),
     ] {
         let handoff = tempfile::tempdir().unwrap();
         let receipt = handoff.path().join(path);
         fs::create_dir_all(receipt.parent().unwrap()).unwrap();
         fs::write(receipt, "{}").unwrap();
+        let finished = [job(21, consumer, "success", false, Some(OLD), "success")];
+        let unfinished = [job(21, consumer, "skipped", false, None, "success")];
         assert_eq!(
-            super::checkout_retention(handoff.path(), Instant::now() + Duration::from_secs(10))
-                .unwrap(),
-            Duration::from_secs(24 * 60 * 60),
-            "each suite receipt must retain its checkout independently"
+            super::checkout_retention(handoff.path(), &finished, false, deadline).unwrap(),
+            Duration::ZERO,
+            "a finished consumer adds no receipt lease"
+        );
+        assert_eq!(
+            super::checkout_retention(handoff.path(), &unfinished, false, deadline).unwrap(),
+            consts::PREBUILT_TEST_RETENTION,
+            "an unfinished consumer keeps the receipt lease"
+        );
+        assert_eq!(
+            super::checkout_retention(handoff.path(), &unfinished, true, deadline).unwrap(),
+            Duration::ZERO,
+            "Soft pressure drops an unfinished receipt lease"
+        );
+        assert_eq!(
+            super::checkout_retention(handoff.path(), &[], false, deadline).unwrap(),
+            Duration::ZERO,
+            "a receipt with no consumer job adds no lease"
         );
     }
     assert_eq!(
