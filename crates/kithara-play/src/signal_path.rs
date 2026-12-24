@@ -529,7 +529,7 @@ fn representation_capacity(format: PcmRepresentation) -> Option<u16> {
 }
 
 fn precision_losses(inputs: &PathInputs) -> [bool; 7] {
-    let mut bits = inputs.source_bit_depth;
+    let mut bits = inputs.source_bit_depth.filter(|bits| *bits > 0);
     let mut losses = [false; 7];
     for (index, evidence) in stage_list(inputs).into_iter().enumerate() {
         let capacity = [
@@ -610,7 +610,6 @@ fn routing_exact(inputs: &PathInputs) -> bool {
         && channels_match(inputs)
         && layouts_match(inputs)
         && resampling_bypassed(inputs) == Some(true)
-        && resampler_rates_match(inputs)
         && !(inputs.transport == TransportOrigin::Cached
             && inputs.evidence.transport.cache.is_none())
 }
@@ -813,6 +812,7 @@ fn resampling_bypassed(inputs: &PathInputs) -> Option<bool> {
         || inputs.os_resampler_active.is_none()
         || inputs.media.sample_rate.is_none_or(|rate| rate == 0)
         || inputs.device.sample_rate_hz.is_none_or(|rate| rate == 0)
+        || !resampler_rates_match(inputs)
     {
         return None;
     }
@@ -940,7 +940,7 @@ mod tests {
     }
 
     fn reasons(inputs: &PathInputs) -> Vec<AlterationReason> {
-        super::alteration_reasons(inputs)
+        alteration_reasons(inputs)
     }
 
     #[kithara::test]
@@ -1750,6 +1750,11 @@ mod tests {
             bypassed: Some(true),
         });
         assert_eq!(verdict(&inputs), None);
+        let snapshot = SignalPathSnapshot::from(&inputs);
+        assert!(matches!(
+            &snapshot.stages[5],
+            SignalPathStage::Resampling { bypassed: None, .. }
+        ));
         inputs = exclusive_pcm16();
         inputs.playback_resampler = Some(ResamplerStage {
             input_rate_hz: None,
@@ -1757,6 +1762,11 @@ mod tests {
             bypassed: Some(true),
         });
         assert_eq!(verdict(&inputs), None);
+        let snapshot = SignalPathSnapshot::from(&inputs);
+        assert!(matches!(
+            &snapshot.stages[5],
+            SignalPathStage::Resampling { bypassed: None, .. }
+        ));
     }
 
     #[kithara::test]
@@ -1982,5 +1992,42 @@ mod tests {
         inputs.media.channels = None;
         inputs.device.channels = None;
         assert_eq!(verdict(&inputs), Some(SignalPathVerdict::BitPerfect));
+    }
+
+    #[kithara::test]
+    fn zero_source_bits_do_not_mask_a_later_precision_loss() {
+        let mut inputs = exclusive_pcm16();
+        inputs.source_bit_depth = Some(0);
+        inputs.source_format = Some(I32);
+        let wide = StageEvidence {
+            graph: Some(I32),
+            significant_bits: Some(24),
+            conversion: Some(ConversionPreservation::Exact),
+            dither: Some(AppliedDither::None),
+            ..StageEvidence::default()
+        };
+        inputs.evidence = PathEvidence {
+            transport: wide,
+            loudness: wide,
+            stretch: wide,
+            eq_fx: wide,
+            dynamics: wide,
+            resampling: wide,
+            output: wide,
+        };
+        let expected = vec![AlterationReason::PrecisionReduction {
+            stage: PathStage::OutputDevice,
+        }];
+        assert_eq!(reasons(&inputs), expected);
+        assert!(matches!(
+            verdict(&inputs),
+            Some(SignalPathVerdict::Altered(_))
+        ));
+        inputs.device.mode = OutputMode::SharedMixer;
+        assert_eq!(reasons(&inputs), expected);
+        assert!(matches!(
+            verdict(&inputs),
+            Some(SignalPathVerdict::Altered(_))
+        ));
     }
 }
