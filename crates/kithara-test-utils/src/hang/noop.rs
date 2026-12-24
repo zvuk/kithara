@@ -43,7 +43,7 @@ pub fn record_test_hang(label: &str, diagnostic: &str) -> Option<&'static str> {
     #[cfg(not(target_arch = "wasm32"))]
     if label == "hard-timeout" {
         let diagnostic = diagnostic.to_owned();
-        return super::diagnostic::collect(Duration::from_millis(100), move || {
+        return super::diagnostic::collect(Duration::from_millis(250), move || {
             super::diagnostic::write_hard_timeout(&diagnostic);
             flash::log_hang_dump("hard-timeout");
         });
