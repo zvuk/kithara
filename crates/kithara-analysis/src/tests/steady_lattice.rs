@@ -788,3 +788,37 @@ fn a_steady_detector_frame_track_stays_on_one_lattice() {
         .expect("invariant: published beat 96");
     constant_law(model, first, last);
 }
+
+/// Each period sits 0.1875 ms from a whole number of detector frames, but the
+/// markers leave every detector-frame phase. The windows disagree by 12 ms and
+/// the step keeps its own geometry.
+#[kithara::test]
+fn a_near_frame_tempo_step_stays_variable() {
+    let mut frame = 96_000_u64;
+    let marks: Vec<(u64, Option<f32>)> = (0..65_u32)
+        .map(|ordinal| {
+            let marker = (frame, Some(1.0));
+            frame += if ordinal < 32 { 23_991 } else { 24_009 };
+            marker
+        })
+        .collect();
+    let extent = frame;
+    let analysis = publication("steady-lattice-v1", 120.0, marks, extent);
+    for period_frames in [23_991_u64, 24_009] {
+        let period_seconds = period_frames
+            .to_f64()
+            .expect("invariant: period frames fit f64")
+            / f64::from(RATE);
+        let nearest_seconds = (period_seconds / 0.02).round() * 0.02;
+        assert!(
+            (period_seconds - nearest_seconds).abs() <= 0.0002,
+            "period {period_seconds} s sits more than 0.2 ms from a whole detector-frame count"
+        );
+    }
+    assert_eq!(
+        analysis.grid_support().classification(),
+        crate::GridSupportClass::NonSteady,
+        "a near-frame tempo step stays non-steady"
+    );
+    assert_variable_source_law(&analysis);
+}

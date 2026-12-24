@@ -407,15 +407,18 @@ fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
 
 /// A detector reports beats on its frame grid. One frame inside a 32-beat
 /// window moves its period by 20 ms over those beats. That is twice the drift
-/// limit, so a run of whole-frame gaps carries no window tempo evidence. Its
-/// geometry follows the departure rule. A run with a gap off the grid keeps
-/// its measured periods, so a tempo step under observation jitter still
-/// splits.
+/// limit, so a run on one detector-frame phase carries no window tempo
+/// evidence. Its geometry follows the departure rule. A run that leaves that
+/// phase keeps its measured periods, so a tempo step under observation jitter
+/// or near a whole frame count still splits.
 fn frame_quantized(run: &[(usize, f64)]) -> bool {
-    run.windows(2).all(|pair| {
-        let gap = pair[1].1 - pair[0].1;
-        let frames = (gap / consts::DETECTOR_FRAME_SECONDS).round();
-        (gap - frames * consts::DETECTOR_FRAME_SECONDS).abs()
+    let Some((_, first)) = run.first() else {
+        return false;
+    };
+    run.iter().all(|(_, at)| {
+        let offset = at - first;
+        let frames = (offset / consts::DETECTOR_FRAME_SECONDS).round();
+        (offset - frames * consts::DETECTOR_FRAME_SECONDS).abs()
             <= consts::DETECTOR_FRAME_TOLERANCE_SECONDS
     })
 }
@@ -451,7 +454,7 @@ fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize
 }
 
 /// Appends the period of each window of a supported run. A window wider than
-/// `DRIFT_WINDOW_BEATS` measures nothing. A run on the detector's frame grid
+/// `DRIFT_WINDOW_BEATS` measures nothing. A run on one detector-frame phase
 /// measures no tempo.
 fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut Vec<(usize, f64)>) {
     if run.len() <= window
@@ -840,14 +843,16 @@ mod tests {
         }
     }
 
-    /// Whole-frame gaps state the detector's frame grid, a refined gap
-    /// included. One gap off the grid leaves the run measured.
+    /// Markers on one detector-frame phase state the frame grid, a refined
+    /// marker included. Markers that leave that phase leave the run measured,
+    /// even when each gap sits near a whole frame count.
     #[kithara::test]
-    fn a_run_of_whole_detector_frame_gaps_is_the_frame_grid() {
+    fn a_run_on_one_detector_frame_phase_is_the_frame_grid() {
         const QUANTIZED: [f64; 4] = [0.46, 0.48, 0.46, 0.48];
         const REFINED: [f64; 3] = [0.46, 0.4799, 0.46];
         const OFF_GRID: [f64; 4] = [0.49, 0.51, 0.49, 0.51];
         const OFF_GRID_STEP: [f64; 3] = [0.5, 0.5, 0.5005];
+        const NEAR_FRAME: [f64; 3] = [0.499_812_5, 0.499_812_5, 0.500_187_5];
         let run = |gaps: &[f64]| {
             let mut at = 0.0;
             let mut run = Vec::with_capacity(gaps.len() + 1);
@@ -861,5 +866,6 @@ mod tests {
         assert!(frame_quantized(&run(&REFINED)));
         assert!(!frame_quantized(&run(&OFF_GRID)));
         assert!(!frame_quantized(&run(&OFF_GRID_STEP)));
+        assert!(!frame_quantized(&run(&NEAR_FRAME)));
     }
 }
