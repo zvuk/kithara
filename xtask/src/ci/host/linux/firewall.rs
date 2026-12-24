@@ -177,7 +177,7 @@ mod tests {
             );
             let probe = process.capture(
                 "sysctl",
-                &["-n", consts::HOST_BRIDGE_IPV4_FILTER],
+                &["-n", "net.bridge.bridge-nf-call-iptables"],
                 "verify bridge fixture",
             );
             assert_eq!(probe.is_err(), !failure.is_empty());

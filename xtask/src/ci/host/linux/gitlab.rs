@@ -684,6 +684,12 @@ mod tests {
                 Some("existing backup"),
                 "staged native configuration changed before publication; candidate was not applied",
             ),
+            (
+                "initial",
+                "changed staged content",
+                None,
+                "staged native configuration changed before publication; candidate was not applied",
+            ),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let installed = directory.path().join("installed.toml");
