@@ -1481,7 +1481,7 @@ async fn run_production_group_fx_rack_stress(
         (1, 0, 2_400.0),
         (2, 1, 1.8),
         (3, 0, 1.5),
-        (4, 0, 0.5),
+        (4, 0, 0.05),
     ]
     .map(|(slot, index, value)| FxSlotChange::new(Rack(slot), index, value));
     set_slot_fx(&h, updates.to_vec(), "update all five production slots").await;

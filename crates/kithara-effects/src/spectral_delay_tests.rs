@@ -352,6 +352,23 @@ fn spectral_delay_config_keeps_declared_defaults_and_refuses_longest_past_max_de
 }
 
 #[kithara::test]
+fn max_delay_fitting_keeps_the_history_inside_the_byte_budget() {
+    let seconds = |bytes: usize, hz: u32| {
+        f64::from(SpectralDelayConfig::max_delay_fitting(bytes, rate_of(hz)))
+    };
+    assert_eq!(seconds(8 * 1024 * 1024, 192_000), 261_632.0 / 192_000.0);
+    assert_eq!(seconds(2 * 1024 * 1024, 768_000), 65_024.0 / 768_000.0);
+    assert_eq!(
+        SpectralDelayConfig::max_delay_fitting(usize::MAX, rate_of(48_000)),
+        Longest::MAX
+    );
+    assert_eq!(
+        SpectralDelayConfig::max_delay_fitting(0, rate_of(48_000)),
+        Longest::MIN
+    );
+}
+
+#[kithara::test]
 fn spectral_delay_descriptors_are_longest_tilt_and_feedback() {
     let mut delay = effect(0.25, 2.0, 0.0, 0.0);
     let descriptors = DeckEffect::parameters(&delay).to_vec();

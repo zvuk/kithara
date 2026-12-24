@@ -1,7 +1,10 @@
+use std::num::NonZeroU32;
+
 use kithara_config::Config;
 use kithara_dsp::spectrum::FftLen;
+use num_traits::AsPrimitive;
 
-use super::{Longest, SpectralDelayError, Tilt};
+use super::{Longest, SpectralDelayError, Tilt, history::hop_frames};
 use crate::{consts, delay::Feedback};
 
 /// Analysis length, prepared longest delay and the three starting controls.
@@ -37,6 +40,20 @@ impl SpectralDelayConfig {
             return Err(SpectralDelayError::DelayRange);
         }
         Ok(self)
+    }
+
+    /// The longest `max_delay` whose stereo history stays within `bytes` at `max_rate`.
+    ///
+    /// The count uses the default analysis window. Each hop of history stores
+    /// four `f32` planes: real and imaginary values of both channels.
+    #[must_use]
+    pub fn max_delay_fitting(bytes: usize, max_rate: NonZeroU32) -> Longest {
+        let fft_len = Self::default().fft_len();
+        let per_hop = core::mem::size_of::<[f32; 4]>() * fft_len.bins();
+        let frames = (bytes / per_hop).saturating_mul(hop_frames(fft_len));
+        let seconds = frames.as_() / f64::from(max_rate.get());
+        let seconds = seconds.clamp(f64::from(Longest::MIN), f64::from(Longest::MAX));
+        Longest::checked(seconds).expect("invariant: a clamped delay lies in the Longest range")
     }
 }
 

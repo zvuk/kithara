@@ -80,7 +80,8 @@ For `H` history hops and `B` bins, stereo history uses
 `4 * H * B * size_of::<f32>()` bytes. A `2048`-frame window
 and two seconds at `48 kHz` need about `3 MiB`, plus kernel
 and depth storage. The caller can reduce the maximum delay
-to reduce this cost.
+to reduce this cost. `SpectralDelayConfig::max_delay_fitting` gives
+the longest delay whose history fits a byte budget.
 
 ## Features
 
