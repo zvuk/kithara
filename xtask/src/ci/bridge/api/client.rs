@@ -215,15 +215,6 @@ impl Gitlab {
         base_sha: &str,
         run: Run<'_>,
     ) -> Result<u64> {
-        let run = if matches!(run.repeat, Some(Repeat::Failed { .. })) {
-            warn!("failed-only reruns are retired; running the whole current plan");
-            Run {
-                repeat: None,
-                ..run
-            }
-        } else {
-            run
-        };
         let answered = answered_draft_jobs(run, |id| {
             if !self.draft_reuse_scope_matches(run, id) {
                 return Vec::new();
@@ -608,12 +599,8 @@ fn pipeline_form(
             variable(PR_TESTS_ENV, tests.as_deref().unwrap_or(""));
             variable(consts::QUARANTINE_JOBS_ENV, "");
         }
-        (_, Some(Repeat::Failed { jobs, .. })) => {
-            variable(consts::QUARANTINE_REUSED_ENV, "");
-            variable(consts::QUARANTINE_DRAFT_JOBS_ENV, "");
-            variable(consts::QUARANTINE_JOBS_ENV, &partial::pattern(jobs));
-        }
         (_, None)
+        | (_, Some(Repeat::Failed { .. }))
         | (Scope::Draft, Some(Repeat::RestOfDraft { .. }))
         | (Scope::Full, Some(Repeat::RestOfDraft { .. })) => {
             variable(consts::QUARANTINE_REUSED_ENV, "");
@@ -1370,9 +1357,9 @@ mod tests {
                 named("KITHARA_QUARANTINE_DRAFT", ""),
                 named("KITHARA_QUARANTINE_REUSED", ""),
                 named("KITHARA_QUARANTINE_DRAFT_JOBS", ""),
-                named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
+                named("KITHARA_QUARANTINE_JOBS", ""),
             ],
-            "legacy failed forms stay readable; create_pipeline retires them"
+            "a failed-only repeat emits the whole current plan"
         );
         assert_eq!(
             variables(Scope::Draft, &rest, &answered),
@@ -1396,9 +1383,9 @@ mod tests {
                 named("KITHARA_PR_TESTS", ""),
                 named("KITHARA_QUARANTINE_REUSED", ""),
                 named("KITHARA_QUARANTINE_DRAFT_JOBS", ""),
-                named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
+                named("KITHARA_QUARANTINE_JOBS", ""),
             ],
-            "legacy failed forms stay readable; create_pipeline retires them"
+            "a failed-only draft repeat emits the whole current plan"
         );
     }
 
@@ -1615,8 +1602,8 @@ mod tests {
                 &[],
             )
             .windows(2)
-            .any(|pair| pair[0].1 == consts::QUARANTINE_JOBS_ENV && !pair[1].1.is_empty()),
-            "legacy failed forms remain parseable"
+            .any(|pair| pair[0].1 == consts::QUARANTINE_JOBS_ENV && pair[1].1.is_empty()),
+            "a failed-only repeat emits the whole current plan"
         );
     }
 

@@ -703,6 +703,9 @@ fn moved_base_for<B: PullBridge>(
     let entry = ledger
         .get(&pull.head_sha, &from)?
         .context("previous verification is missing")?;
+    if invalid_legacy_proof(ledger, &pull.head_sha, &from, &entry)? {
+        publish_partial_pending(bridge, &pull.head_sha)?;
+    }
     if entry
         .repeats
         .as_ref()
@@ -845,6 +848,35 @@ fn report_untrusted_pull<B: PullBridge>(
     size
 }
 
+/// Drop prior green before any fallible lookup or ledger reopen.
+fn publish_partial_pending<B: PullBridge>(bridge: &B, head_sha: &str) -> Result<()> {
+    bridge.report_status(
+        head_sha,
+        "pending",
+        "Partial verification cannot answer the current plan; starting a full run",
+        None,
+    )
+}
+
+/// Failed-only rows, source-less Rest rows, and carried rows without whole proof.
+fn invalid_legacy_proof(
+    ledger: &Ledger,
+    head_sha: &str,
+    base_sha: &str,
+    entry: &LedgerEntry,
+) -> Result<bool> {
+    if entry
+        .repeats
+        .as_ref()
+        .is_some_and(Repeat::needs_full_restart)
+    {
+        return Ok(true);
+    }
+    Ok(entry.state == VerificationState::Verified
+        && entry.pipeline_id.is_none()
+        && !ledger.whole_proof(head_sha, base_sha)?)
+}
+
 fn settled_status(entry: &LedgerEntry) -> Option<(&'static str, &str)> {
     let detail = entry.detail.as_deref()?;
     let state = match entry.state {
@@ -905,17 +937,12 @@ fn restart_partial<B: PullBridge>(
         if let (true, Some(pipeline_id)) = (whole, entry.pipeline_id) {
             ledger.clear_repeats(head_sha, base_sha, entry.attempt, pipeline_id)?;
         } else {
+            publish_partial_pending(bridge, head_sha)?;
             if entry.state == VerificationState::Verified {
                 ledger.retry(head_sha, base_sha)?;
             } else {
                 ledger.restart_unproven(head_sha, base_sha, entry.attempt)?;
             }
-            bridge.report_status(
-                head_sha,
-                "pending",
-                "Partial verification cannot answer the current plan; starting a full run",
-                None,
-            )?;
             return Ok(true);
         }
     }
@@ -931,18 +958,10 @@ fn verify_pull<B: PullBridge>(
     options: VerifyOptions<'_>,
 ) -> Result<()> {
     require_sha("GitHub pull request", &pull.head_sha)?;
-    if ledger
-        .get(&pull.head_sha, base_sha)?
-        .as_ref()
-        .and_then(|entry| entry.repeats.as_ref())
-        .is_some_and(Repeat::needs_full_restart)
+    if let Some(entry) = ledger.get(&pull.head_sha, base_sha)?
+        && invalid_legacy_proof(ledger, &pull.head_sha, base_sha, &entry)?
     {
-        bridge.report_status(
-            &pull.head_sha,
-            "pending",
-            "Partial verification cannot answer the current plan; starting a full run",
-            None,
-        )?;
+        publish_partial_pending(bridge, &pull.head_sha)?;
     }
     let size = bridge.report_review_size(pull, options.target_sha);
     if let Some(entry) = ledger.get(&pull.head_sha, base_sha)?
@@ -959,6 +978,7 @@ fn verify_pull<B: PullBridge>(
                 && entry.state == VerificationState::Verified
                 && !ledger.whole_proof(&pull.head_sha, base_sha)?)
         {
+            publish_partial_pending(bridge, &pull.head_sha)?;
             ledger.retry(&pull.head_sha, base_sha)?;
         } else {
             if let Some((state, detail)) = settled_status(&entry) {
@@ -4490,19 +4510,37 @@ mod tests {
 
     #[test]
     fn a_required_rerun_removes_old_green_even_if_admission_fails() {
-        let directory = tempfile::tempdir().unwrap();
-        let ledger = Ledger::new(directory.path()).unwrap();
-        let bridge = green_pull(&ledger);
-        bridge
-            .report_status(consts::PULL_HEAD, "success", "old green", None)
-            .unwrap();
-        bridge.moved.borrow_mut().push("Cargo.lock".into());
-        bridge
-            .review_size_error
-            .set(Some("review-size read failed"));
-        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
-        assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
-        assert!(bridge.created_pipelines.borrow().is_empty());
+        for repeats in [
+            None,
+            Some(
+                serde_json::json!({"failed": {"from": format!("{}:{}", consts::PULL_HEAD, consts::OLDER_BASE), "jobs": ["linux:lint"], "pipeline": 41}}),
+            ),
+            Some(serde_json::json!({"rest_of_draft": {"tests": null}})),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let bridge = green_pull(&ledger);
+            if let Some(repeats) = repeats {
+                mutate_ledger_entry(
+                    directory.path(),
+                    consts::PULL_HEAD,
+                    consts::OLDER_BASE,
+                    |entry| {
+                        entry.insert("repeats".to_owned(), repeats);
+                    },
+                );
+            }
+            bridge
+                .report_status(consts::PULL_HEAD, "success", "old green", None)
+                .unwrap();
+            bridge.moved.borrow_mut().push("Cargo.lock".into());
+            bridge
+                .review_size_error
+                .set(Some("review-size read failed"));
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
+            assert!(bridge.created_pipelines.borrow().is_empty());
+        }
     }
 
     #[test]
@@ -5575,13 +5613,22 @@ mod tests {
             .tree_per_head
             .borrow_mut()
             .insert(head.to_owned(), "prior-tree".to_owned());
+        bridge
+            .report_status(head, "success", "old green", None)
+            .unwrap();
+        bridge
+            .review_size_error
+            .set(Some("review-size read failed"));
 
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
 
         let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
         assert_eq!(entry.state, VerificationState::Testing);
         assert_eq!(entry.carried_from, None);
-        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
     }
 
     /// A `LOW_RISK_DISJOINT` check cannot promote a draft past the ready gate.
