@@ -390,7 +390,7 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
         .await
     {
         let progress = progress_report(&events, &observed.diagnostics);
-        let snapshot = startup.detach().await;
+        let snapshot = startup.snapshot().await;
         panic!(
             "the owner never admitted the old item; {progress}; \
              output startup snapshot taken after the deadline={snapshot:?}"
@@ -499,7 +499,7 @@ async fn analyzing_again_starts_a_new_revision_sequence_and_silences_the_old_pas
         .await;
     if !settled {
         let progress = progress_report(&events, &observed.diagnostics);
-        let snapshot = startup.detach().await;
+        let snapshot = startup.snapshot().await;
         panic!(
             "the first pass never settled within {DEADLINE:?}; {progress}; \
              output startup snapshot taken after the deadline={snapshot:?}"
