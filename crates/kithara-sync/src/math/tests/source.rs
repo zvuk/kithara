@@ -462,7 +462,7 @@ fn a_renewal_from_the_planned_position_continues_the_unbounded_plan() {
 }
 
 /// Analytical source clock: 48 kHz, media origin zero, 256 beats. Only the
-/// published nanosecond rounding may depart from 127.14 BPM.
+/// published nanosecond rounding can depart from 127.14 BPM.
 #[kithara::test]
 fn steady_lattice_clock_rounding_has_one_source_interval() {
     let period = 60.0 / 127.14;

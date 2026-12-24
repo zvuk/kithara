@@ -523,39 +523,42 @@ fn none_confidence_markers_do_not_confirm_or_shift_the_fitted_lattice() {
 }
 
 /// A repeated marker of one beat adds no window evidence, so the source keeps
-/// one constant law.
+/// one constant law with the repeated marker after beat 0 or after beat 40.
 #[kithara::test]
 fn a_repeated_marker_keeps_one_constant_source_law() {
-    let mut marks = quantized_marks(BEAT_COUNT, Some(1.0));
-    let first = marks[0].0;
-    marks.insert(1, (first + 1, Some(1.0)));
-    let analysis = publication(
-        "steady-lattice-v1",
-        STEADY_BPM,
-        marks,
-        quantized_extent(BEAT_COUNT),
-    );
-    let model = published_grid(&analysis);
-    let source = source_grid(model);
-    let last = i64::from(BEAT_COUNT - 1);
-    let mut tempos: Vec<f64> = Vec::new();
-    for beat in &model.as_raw().beats {
-        if (0..=last).contains(&beat.ordinal) {
-            tempos.push(
-                source
-                    .bpm_at_frame(beat.at * f64::from(RATE))
-                    .expect("source tempo on a listed beat"),
-            );
+    for after in [0_usize, 40] {
+        let mut marks = quantized_marks(BEAT_COUNT, Some(1.0));
+        let repeated = (marks[after].0 + 1, Some(1.0));
+        marks.insert(after + 1, repeated);
+        let analysis = publication(
+            "steady-lattice-v1",
+            STEADY_BPM,
+            marks,
+            quantized_extent(BEAT_COUNT),
+        );
+        let model = published_grid(&analysis);
+        let source = source_grid(model);
+        let last = i64::from(BEAT_COUNT - 1);
+        let mut tempos: Vec<f64> = Vec::new();
+        for beat in &model.as_raw().beats {
+            if (0..=last).contains(&beat.ordinal) {
+                tempos.push(
+                    source
+                        .bpm_at_frame(beat.at * f64::from(RATE))
+                        .expect("source tempo on a listed beat"),
+                );
+            }
         }
+        assert_eq!(
+            tempos.len(),
+            usize::try_from(BEAT_COUNT).expect("count fits usize"),
+            "repeated after beat {after}"
+        );
+        assert!(
+            tempos.iter().all(|bpm| *bpm == tempos[0]),
+            "repeated after beat {after}: the source law must stay constant: {tempos:?}"
+        );
     }
-    assert_eq!(
-        tempos.len(),
-        usize::try_from(BEAT_COUNT).expect("count fits usize")
-    );
-    assert!(
-        tempos.iter().all(|bpm| *bpm == tempos[0]),
-        "a repeated marker must not split the constant source law: {tempos:?}"
-    );
 }
 
 /// Builds the immutable 48 kHz fixture: first onset at 2 s, 24,000-frame

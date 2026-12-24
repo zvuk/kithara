@@ -171,12 +171,13 @@ impl TrackAnalysis {
                                 support.period_seconds,
                             )
                         })
-                        || measured_observations
-                            .last()
-                            .is_some_and(|(_, _, previous)| {
-                                repeats_lattice_beat(*previous, nearest_ordinal)
-                            })
                 });
+                let repeated = last_measured_frame.is_some()
+                    && measured_observations
+                        .last()
+                        .is_some_and(|(_, _, previous)| {
+                            repeats_lattice_beat(*previous, nearest_ordinal)
+                        });
                 if broken {
                     finish_measured_run(
                         &mut measured_run,
@@ -185,7 +186,9 @@ impl TrackAnalysis {
                         support.drift_step_beats,
                     );
                 }
-                measured_run.push((frame, observed_at));
+                if broken || !repeated {
+                    measured_run.push((frame, observed_at));
+                }
                 last_measured_frame = Some(frame);
                 measured_observations.push((frame, observed_at, nearest_ordinal));
             }

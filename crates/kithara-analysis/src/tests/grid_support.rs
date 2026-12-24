@@ -543,17 +543,24 @@ fn selected_lattice_publishes_period_phase_residuals_and_supported_bounds() {
     round_trip(&analysis);
 }
 
-/// A second observation of beat 0 adds no window evidence, so the lattice
-/// stays steady.
+/// A second observation of one beat adds no window evidence. The lattice stays
+/// steady with the repeated observation after beat 0 or after beat 16.
 #[kithara::test]
 fn a_near_duplicate_observation_keeps_a_steady_lattice_steady() {
-    let mut observations = marks(33);
-    observations.insert(1, (ORIGIN + 1, Some(1.0)));
-    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(33));
-    let support = analysis.grid_support();
-    assert_eq!(support.observed_beats(), 34);
-    assert_eq!(support.classification(), GridSupportClass::Steady);
-    round_trip(&analysis);
+    for after in [0_usize, 16] {
+        let mut observations = marks(33);
+        let frame = observations[after].0 + 1;
+        observations.insert(after + 1, (frame, Some(1.0)));
+        let analysis = publication(observations, full_coverage(), Vec::new(), geometry(33));
+        let support = analysis.grid_support();
+        assert_eq!(support.observed_beats(), 34, "repeated after beat {after}");
+        assert_eq!(
+            support.classification(),
+            GridSupportClass::Steady,
+            "repeated after beat {after}"
+        );
+        round_trip(&analysis);
+    }
 }
 
 /// 65 markers sit 24,015 frames apart, or one frame more. Against the 120 BPM

@@ -1496,40 +1496,49 @@ fn a_small_tempo_island_cannot_hide_behind_agreeing_edge_windows() {
     assert!((local.last().expect("closing tempo") - 120.0).abs() < 0.1);
 }
 
-/// A tempo change inside the first 16 markers of a 41-marker stretch still
-/// splits the stretch, because the split falls back to the middle.
+/// A drifting window that starts inside the first 16 markers of a 41-marker
+/// stretch still splits the stretch at its middle. The window starts at beat 8;
+/// the tempo changes at beat 12 or at beat 20.
 #[kithara::test(native)]
-fn an_early_tempo_change_in_a_short_stretch_still_splits() {
-    let mut frame = 0_u64;
-    let beats: Vec<u64> = (0..41)
-        .map(|beat| {
-            let current = frame;
-            frame += if beat < 20 { 24_000 } else { 24_096 };
-            current
-        })
-        .collect();
-    let model = grid(&analysis(
-        consts::RATE_48,
-        &beats,
-        &[],
-        None,
-        BeatState::Final,
-    ));
-    assert!(
-        off_global_lattice(&model.as_raw().beats),
-        "an early tempo change must not stay on one lattice"
-    );
-    let local = tempos(&model);
-    assert!((local[0] - 120.0).abs() < 0.1);
-    assert!((local.last().expect("closing tempo") - 60.0 / 0.502).abs() < 0.1);
+fn a_drift_window_inside_the_first_16_markers_still_splits() {
+    for change in [12_u64, 20] {
+        let mut frame = 0_u64;
+        let beats: Vec<u64> = (0..41)
+            .map(|beat| {
+                let current = frame;
+                frame += if beat < change { 24_000 } else { 24_096 };
+                current
+            })
+            .collect();
+        let model = grid(&analysis(
+            consts::RATE_48,
+            &beats,
+            &[],
+            None,
+            BeatState::Final,
+        ));
+        assert!(
+            off_global_lattice(&model.as_raw().beats),
+            "a drift window at beat 8 must split, change at {change}"
+        );
+        let local = tempos(&model);
+        assert!(
+            (local.last().expect("closing tempo") - 60.0 / 0.502).abs() < 0.1,
+            "change at {change}"
+        );
+        if change == 20 {
+            assert!((local[0] - 120.0).abs() < 0.1);
+        }
+    }
 }
 
 /// A window drift of exactly 10 ms over 32 beats keeps one lattice. One more
-/// frame per interval splits the stretch.
+/// frame per interval splits the stretch. The track starts at frame 96,000,
+/// where the unrounded drift of the first case lands just above the limit.
 #[kithara::test(native)]
 fn window_drift_at_ten_milliseconds_splits_only_beyond_the_limit() {
     for (interval, splits) in [(24_015, false), (24_016, true)] {
-        let mut frame = 0_u64;
+        let mut frame = 96_000_u64;
         let beats: Vec<u64> = (0..128)
             .map(|beat| {
                 let current = frame;

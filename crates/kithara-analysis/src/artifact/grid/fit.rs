@@ -386,8 +386,8 @@ fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
     correction.filter(|(_, delta)| delta.abs() > STEADY_WINDOW_DRIFT_SECONDS)
 }
 
-/// Windows of a supported run. Two markers that name the same lattice beat
-/// end the run, so a repeated marker adds no window evidence.
+/// Windows of a supported run. A marker that names the same lattice beat as
+/// the last kept marker adds no window evidence and leaves the run intact.
 fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize, f64)> {
     let window = consts::DRIFT_WINDOW_BEATS;
     let step = consts::DRIFT_STEP_BEATS;
@@ -396,19 +396,18 @@ fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize
     let mut previous: Option<f64> = None;
     for (index, (_, beat)) in markers.iter().enumerate() {
         let supports = line.supports(beat.at);
-        let lattice_beat = line.coordinate(beat.at).round();
         let broken = previous.is_some_and(|at| {
             let gap = beat.at - at;
             !gap.is_finite() || gap <= 0.0 || gap > line.period * 1.5
         });
-        let repeated = run
-            .last()
-            .is_some_and(|(_, at)| line.coordinate(*at).round() == lattice_beat);
-        if !supports || broken || repeated {
+        if !supports || broken {
             push_run_windows(&run, window, step, &mut windows);
             run.clear();
         }
-        if supports {
+        let repeated = run.last().is_some_and(|(_, at)| {
+            line.coordinate(*at).round() == line.coordinate(beat.at).round()
+        });
+        if supports && !repeated {
             run.push((index, beat.at));
         }
         previous = Some(beat.at);
