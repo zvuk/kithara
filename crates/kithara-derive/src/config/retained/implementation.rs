@@ -139,6 +139,43 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         .iter()
         .map(|field| field::expand(field, &item, !options.construction, &options.fields))
         .collect::<Result<Vec<_>>>()?;
+    validate_owner_access(&item, &options, &members)?;
+    validate_debug(&options, &members)?;
+    let check = validation(&item.attrs, item.ident.span())?;
+    let error = declared_check(&item.attrs)?;
+    validate_live(&item, &members, error.is_some(), check.is_some())?;
+    let fallible = options.validate_builder;
+    if fallible && check.is_none() {
+        return Err(Error::new_spanned(
+            &item.ident,
+            "validate_builder requires check(error = ...) or patch(validate = ..., error = ...)",
+        ));
+    }
+    let builder = selected_builder(
+        &item,
+        &options,
+        &members,
+        if fallible { check } else { None },
+    );
+    let accessors = accessors(&item, &members);
+    let owner_accessors = options
+        .owner_access
+        .then(|| owner_accessors(&item, &members))
+        .flatten();
+    let default = options
+        .built_default
+        .then(|| built_default(&item, fallible));
+    let debug = options.debug.then(|| debug(&item, &members));
+    let snapshot = (!options.construction).then(|| snapshot(&item, &options, &members));
+    let live = live::expand(&item, &members, error.as_ref())?;
+    Ok(quote! { #builder #accessors #owner_accessors #default #debug #snapshot #live })
+}
+
+fn validate_owner_access(
+    item: &DeriveInput,
+    options: &Options,
+    members: &[Member<'_>],
+) -> Result<()> {
     if options.owner_access && members.iter().all(|member| member.owner_accessor.is_none()) {
         return Err(Error::new_spanned(
             &item.ident,
@@ -155,6 +192,10 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
             "owner_access cannot generate a getter named config, which ConfigOwner declares",
         ));
     }
+    Ok(())
+}
+
+fn validate_debug(options: &Options, members: &[Member<'_>]) -> Result<()> {
     if !options.debug
         && let Some(member) = members.iter().find(|member| !member.debugged)
     {
@@ -163,38 +204,20 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
             "debug(skip) requires `#[config(debug)]` on the type",
         ));
     }
-    let check = validation(&item.attrs, item.ident.span())?;
-    let error = declared_check(&item.attrs)?;
-    validate_live(&item, &members, error.is_some(), check.is_some())?;
-    let fallible = options.validate_builder;
-    if fallible && check.is_none() {
-        return Err(Error::new_spanned(
-            &item.ident,
-            "validate_builder requires check(error = ...) or patch(validate = ..., error = ...)",
-        ));
-    }
-    let builder = if options.existing_builder || options.no_builder {
+    Ok(())
+}
+
+fn selected_builder(
+    item: &DeriveInput,
+    options: &Options,
+    members: &[Member<'_>],
+    check: Option<Check>,
+) -> Option<TokenStream> {
+    if options.existing_builder || options.no_builder {
         None
     } else {
-        Some(builder(
-            &item,
-            &options,
-            &members,
-            if fallible { check } else { None },
-        ))
-    };
-    let accessors = accessors(&item, &members);
-    let owner_accessors = options
-        .owner_access
-        .then(|| owner_accessors(&item, &members))
-        .flatten();
-    let default = options
-        .built_default
-        .then(|| built_default(&item, fallible));
-    let debug = options.debug.then(|| debug(&item, &members));
-    let snapshot = (!options.construction).then(|| snapshot(&item, &options, &members));
-    let live = live::expand(&item, &members, error.as_ref())?;
-    Ok(quote! { #builder #accessors #owner_accessors #default #debug #snapshot #live })
+        Some(builder(item, options, members, check))
+    }
 }
 
 /// Field checks need the struct's error type and live fields on a struct that
@@ -610,17 +633,44 @@ mod tests {
 
     #[kithara::test(native)]
     fn shared_field_grammar_rejects_conflicts_at_both_scopes() {
-        for options in [
-            quote!(value, nested),
-            quote!(value, get(ref), get(copy)),
-            quote!(value, get(clone)),
-            quote!(value, live, live),
-            quote!(value, live, live(owner)),
-            quote!(value, check = first, check = second),
-            quote!(value, builder(default), builder(required)),
-            quote!(value, patch(skip), patch(nested)),
-            quote!(value, debug(skip), debug(skip)),
-            quote!(value, skip = ""),
+        for (options, message) in [
+            (
+                quote!(value, nested),
+                "select exactly one config field role",
+            ),
+            (
+                quote!(value, get(ref), get(copy)),
+                "duplicate config getter",
+            ),
+            (
+                quote!(value, get(clone)),
+                "expected get(ref), get(copy), or get(skip)",
+            ),
+            (quote!(value, live, live), "duplicate config field option"),
+            (
+                quote!(value, live, live(owner)),
+                "duplicate config field option",
+            ),
+            (
+                quote!(value, check = first, check = second),
+                "duplicate config field option",
+            ),
+            (
+                quote!(value, builder(default), builder(required)),
+                "duplicate config field attribute group",
+            ),
+            (
+                quote!(value, patch(skip), patch(nested)),
+                "duplicate config field attribute group",
+            ),
+            (
+                quote!(value, debug(skip), debug(skip)),
+                "duplicate config field attribute group",
+            ),
+            (
+                quote!(value, skip = ""),
+                "select exactly one config field role",
+            ),
         ] {
             for input in [
                 quote!(
@@ -637,10 +687,7 @@ mod tests {
                     }
                 ),
             ] {
-                assert!(
-                    expand(input).is_err(),
-                    "conflicting options accepted: {options}"
-                );
+                assert_eq!(refusal(input), message, "conflicting options: {options}");
             }
         }
     }
@@ -757,23 +804,57 @@ mod tests {
 
     #[kithara::test(native)]
     fn malformed_field_declarations_are_rejected() {
-        for field in [
-            quote!(#[config(value, builder(default), builder(required))] field: u32),
-            quote!(#[config(value, builder())] field: u32),
-            quote!(#[config(value, builder(skip, default))] field: u32),
-            quote!(#[config(value, field)] field: u32),
-            quote!(#[config(value, field(get))] field: u32),
-            quote!(#[config(value, field(set))] field: u32),
-            quote!(#[config(value, field(copy))] field: u32),
-            quote!(#[config(value, debug(show))] field: u32),
-            quote!(#[config(value(u32, self.field.0), wrap(default = 1))] field: Wrapped),
-            quote!(#[config(value, wrap(default = 1, with = Wrapped::new))] field: Wrapped),
-            quote!(#[config(value(u32, self.field.0), wrap(default = 1, with = Wrapped::new), builder(required))] field: Wrapped),
-            quote!(field: u32),
+        for (field, message) in [
+            (
+                quote!(#[config(value, builder(default), builder(required))] field: u32),
+                "duplicate config field attribute group",
+            ),
+            (
+                quote!(#[config(value, builder())] field: u32),
+                "empty config group",
+            ),
+            (
+                quote!(#[config(value, builder(skip, default))] field: u32),
+                "builder(skip) takes no other builder options",
+            ),
+            (
+                quote!(#[config(value, field)] field: u32),
+                "select exactly one config field role",
+            ),
+            (
+                quote!(#[config(value, field(get))] field: u32),
+                "select exactly one config field role",
+            ),
+            (
+                quote!(#[config(value, field(set))] field: u32),
+                "select exactly one config field role",
+            ),
+            (
+                quote!(#[config(value, field(copy))] field: u32),
+                "select exactly one config field role",
+            ),
+            (
+                quote!(#[config(value, debug(show))] field: u32),
+                "expected debug(skip)",
+            ),
+            (
+                quote!(#[config(value(u32, self.field.0), wrap(default = 1))] field: Wrapped),
+                "wrap requires default = expression and with = constructor",
+            ),
+            (
+                quote!(#[config(value, wrap(default = 1, with = Wrapped::new))] field: Wrapped),
+                "wrap requires value(Type, expression)",
+            ),
+            (
+                quote!(#[config(value(u32, self.field.0), wrap(default = 1, with = Wrapped::new), builder(required))] field: Wrapped),
+                "wrap replaces the builder group",
+            ),
+            (quote!(field: u32), "missing config field role"),
         ] {
-            assert!(
-                expand(quote!(#[config(debug)] struct Settings { #field })).is_err(),
-                "malformed field declaration was accepted: {field}"
+            assert_eq!(
+                refusal(quote!(#[config(debug)] struct Settings { #field })),
+                message,
+                "{field}"
             );
         }
     }
@@ -801,14 +882,24 @@ mod tests {
         });
         assert!(!projected.contains("sdk"));
 
-        for field in [
-            quote!(#[config(value, sdk(max = 0))] capacity: usize),
-            quote!(#[config(value, sdk(max = 64), sdk(max = 128))] capacity: usize),
-            quote!(#[config(skip = "resource", sdk(max = 64))] capacity: usize),
+        for (field, message) in [
+            (
+                quote!(#[config(value, sdk(max = 0))] capacity: usize),
+                "unexpected end of input, expected sdk(max = positive integer)",
+            ),
+            (
+                quote!(#[config(value, sdk(max = 64), sdk(max = 128))] capacity: usize),
+                "duplicate config field option",
+            ),
+            (
+                quote!(#[config(skip = "resource", sdk(max = 64))] capacity: usize),
+                "SDK exposure requires a value or projected value field",
+            ),
         ] {
-            assert!(
-                expand(quote!(struct Source { #field })).is_err(),
-                "invalid SDK field declaration was accepted: {field}"
+            assert_eq!(
+                refusal(quote!(struct Source { #field })),
+                message,
+                "{field}"
             );
         }
     }

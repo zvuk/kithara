@@ -588,15 +588,19 @@ fn refusal_from_attributes(
     }
 }
 
-fn classify<'a>(field: &'a Field, defaults: &[Attribute]) -> Result<Classified<'a>> {
-    let mut skip = false;
-    let mut deserialize = None;
-    let mut nested = false;
-    let mut fallible = false;
-    let mut wire: Option<Type> = None;
-    let mut from: Option<Path> = None;
-    let mut added: Vec<TokenStream2> = Vec::new();
+#[derive(Default)]
+struct Flags {
+    deserialize: Option<Path>,
+    from: Option<Path>,
+    wire: Option<Type>,
+    added: Vec<TokenStream2>,
+    fallible: bool,
+    nested: bool,
+    skip: bool,
+}
 
+fn read_flags(field: &Field, defaults: &[Attribute]) -> Result<Flags> {
+    let mut flags = Flags::default();
     let mut attributes = patch_attributes(&field.attrs, false)?;
     if attributes.is_empty() {
         attributes.extend_from_slice(defaults);
@@ -604,22 +608,22 @@ fn classify<'a>(field: &'a Field, defaults: &[Attribute]) -> Result<Classified<'
     for attribute in &attributes {
         attribute.parse_nested_meta(|meta| {
             if meta.path.is_ident("skip") {
-                skip = true;
+                flags.skip = true;
             } else if meta.path.is_ident("nested") {
-                nested = true;
+                flags.nested = true;
             } else if meta.path.is_ident("fallible") {
-                fallible = true;
+                flags.fallible = true;
             } else if meta.path.is_ident("wire") {
-                wire = Some(meta.value()?.parse()?);
+                flags.wire = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("from") {
-                from = Some(meta.value()?.parse()?);
+                flags.from = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("attribute") {
                 let content;
                 parenthesized!(content in meta.input);
-                attribute::collect(&content.parse()?, &mut added, &mut deserialize)?;
+                attribute::collect(&content.parse()?, &mut flags.added, &mut flags.deserialize)?;
             } else if meta.path.is_ident("humantime") {
                 attribute::set(
-                    &mut deserialize,
+                    &mut flags.deserialize,
                     parse_quote!(::kithara_config::duration::option::deserialize),
                 )?;
             } else {
@@ -631,7 +635,40 @@ fn classify<'a>(field: &'a Field, defaults: &[Attribute]) -> Result<Classified<'
             Ok(())
         })?;
     }
+    Ok(flags)
+}
 
+fn merge_kind(field: &Field, flags: &Flags) -> Result<(Merge, Type)> {
+    let wired = wire_of(field, flags.wire.clone(), flags.from.clone())?;
+    if wired.is_some() && flags.nested {
+        return Err(Error::new(
+            field.span(),
+            "`wire` replaces the field's type on the document side, so it has no nested patch to \
+             recurse into: drop one of `wire` and `nested`",
+        ));
+    }
+    let source = &field.ty;
+    if let Some((wire, from)) = wired {
+        Ok((
+            Merge::Wire { from },
+            parse_quote!(::core::option::Option<#wire>),
+        ))
+    } else if flags.nested {
+        Ok((
+            Merge::Nested {
+                fallible: flags.fallible,
+            },
+            renamed(source, "Patch", "`nested` needs a named configuration type")?,
+        ))
+    } else if is_option(source) {
+        Ok((Merge::Optional, source.clone()))
+    } else {
+        Ok((Merge::Value, parse_quote!(::core::option::Option<#source>)))
+    }
+}
+
+fn classify<'a>(field: &'a Field, defaults: &[Attribute]) -> Result<Classified<'a>> {
+    let flags = read_flags(field, defaults)?;
     let Some(ident) = field.ident.as_ref() else {
         return Err(Error::new(
             field.span(),
@@ -639,58 +676,30 @@ fn classify<'a>(field: &'a Field, defaults: &[Attribute]) -> Result<Classified<'
         ));
     };
 
-    if skip {
+    if flags.skip {
         return Ok(Classified::Skipped);
     }
 
-    if fallible && !nested {
+    if flags.fallible && !flags.nested {
         return Err(Error::new(
             field.span(),
             "`fallible` describes a nested configuration that judges itself, so it needs `nested`",
         ));
     }
 
-    if deserialize.is_some() && nested {
+    if flags.deserialize.is_some() && flags.nested {
         return Err(Error::new(
             field.span(),
             "a custom field deserializer cannot replace a nested patch",
         ));
     }
-    let wired = wire_of(field, wire, from)?;
-
-    if wired.is_some() && nested {
-        return Err(Error::new(
-            field.span(),
-            "`wire` replaces the field's type on the document side, so it has no nested patch to \
-             recurse into: drop one of `wire` and `nested`",
-        ));
-    }
-
     let source = field.ty.clone();
-    let (merge, ty) = if let Some((wire, from)) = wired {
-        (
-            Merge::Wire { from },
-            parse_quote!(::core::option::Option<#wire>),
-        )
-    } else if nested {
-        (
-            Merge::Nested { fallible },
-            renamed(
-                &source,
-                "Patch",
-                "`nested` needs a named configuration type",
-            )?,
-        )
-    } else if is_option(&source) {
-        (Merge::Optional, source.clone())
-    } else {
-        (Merge::Value, parse_quote!(::core::option::Option<#source>))
-    };
+    let (merge, ty) = merge_kind(field, &flags)?;
 
     Ok(Classified::Key(Box::new(DocumentField {
         ident,
-        added,
-        deserialize,
+        added: flags.added,
+        deserialize: flags.deserialize,
         merge,
         source,
         ty,

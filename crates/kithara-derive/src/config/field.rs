@@ -51,6 +51,32 @@ pub(super) struct Declaration {
 }
 
 impl Declaration {
+    fn debug(&mut self, meta: &ParseNestedMeta<'_>) -> Result<()> {
+        let mode: Path = syn::parse2(group(meta)?)?;
+        if !mode.is_ident("skip") {
+            return Err(meta.error("expected debug(skip)"));
+        }
+        if self.debug_skipped {
+            return Err(meta.error("duplicate config field attribute group"));
+        }
+        self.debug_skipped = true;
+        Ok(())
+    }
+
+    fn get(&mut self, meta: &ParseNestedMeta<'_>) -> Result<()> {
+        let mode = Ident::parse_any.parse2(group(meta)?)?;
+        let accessor = match mode.to_string().as_str() {
+            "ref" => Accessor::Ref,
+            "copy" => Accessor::Copy,
+            "skip" => Accessor::Skip,
+            _ => return Err(meta.error("expected get(ref), get(copy), or get(skip)")),
+        };
+        if self.accessor.replace(accessor).is_some() {
+            return Err(meta.error("duplicate config getter"));
+        }
+        Ok(())
+    }
+
     pub(super) fn group(arguments: TokenStream) -> Result<Self> {
         let mut declaration = Self::default();
         meta::parser(|meta| declaration.option(&meta)).parse2(arguments)?;
@@ -73,6 +99,22 @@ impl Declaration {
         self
     }
 
+    fn live(&mut self, meta: &ParseNestedMeta<'_>) -> Result<()> {
+        let live = if meta.input.peek(Paren) {
+            let mode: Path = syn::parse2(group(meta)?)?;
+            if !mode.is_ident("owner") {
+                return Err(meta.error("expected live or live(owner)"));
+            }
+            Live::Owner
+        } else {
+            Live::Shared
+        };
+        if self.live.replace(live).is_some() {
+            return Err(meta.error("duplicate config field option"));
+        }
+        Ok(())
+    }
+
     fn option(&mut self, meta: &ParseNestedMeta<'_>) -> Result<()> {
         let name = meta
             .path
@@ -83,34 +125,16 @@ impl Declaration {
                 if self.builder.replace(group(meta)?).is_some() {
                     return Err(meta.error("duplicate config field attribute group"));
                 }
+                Ok(())
             }
             "patch" => {
                 if self.patch.replace(group(meta)?).is_some() {
                     return Err(meta.error("duplicate config field attribute group"));
                 }
+                Ok(())
             }
-            "get" => {
-                let mode = Ident::parse_any.parse2(group(meta)?)?;
-                let accessor = match mode.to_string().as_str() {
-                    "ref" => Accessor::Ref,
-                    "copy" => Accessor::Copy,
-                    "skip" => Accessor::Skip,
-                    _ => return Err(meta.error("expected get(ref), get(copy), or get(skip)")),
-                };
-                if self.accessor.replace(accessor).is_some() {
-                    return Err(meta.error("duplicate config getter"));
-                }
-            }
-            "debug" => {
-                let mode: Path = syn::parse2(group(meta)?)?;
-                if !mode.is_ident("skip") {
-                    return Err(meta.error("expected debug(skip)"));
-                }
-                if self.debug_skipped {
-                    return Err(meta.error("duplicate config field attribute group"));
-                }
-                self.debug_skipped = true;
-            }
+            "get" => self.get(meta),
+            "debug" => self.debug(meta),
             "wrap" => {
                 if self
                     .wrap
@@ -119,41 +143,24 @@ impl Declaration {
                 {
                     return Err(meta.error("duplicate config field wrap"));
                 }
+                Ok(())
             }
-            "live" => {
-                let live = if meta.input.peek(Paren) {
-                    let mode: Path = syn::parse2(group(meta)?)?;
-                    if !mode.is_ident("owner") {
-                        return Err(meta.error("expected live or live(owner)"));
-                    }
-                    Live::Owner
-                } else {
-                    Live::Shared
-                };
-                if self.live.replace(live).is_some() {
-                    return Err(meta.error("duplicate config field option"));
-                }
-            }
+            "live" => self.live(meta),
             "check" => {
                 if self.check.replace(meta.value()?.parse()?).is_some() {
                     return Err(meta.error("duplicate config field option"));
                 }
+                Ok(())
             }
-            "sdk" => {
-                if self.sdk {
-                    return Err(meta.error("duplicate config field option"));
-                }
-                self.sdk = true;
-                parse_sdk(meta)?;
-            }
+            "sdk" => self.sdk(meta),
             _ => {
                 if self.role.is_some() {
                     return Err(meta.error("select exactly one config field role"));
                 }
                 self.role = Some(parse_role(meta)?);
+                Ok(())
             }
         }
-        Ok(())
     }
 
     pub(super) fn parse(attributes: &[Attribute]) -> Result<Self> {
@@ -165,6 +172,14 @@ impl Declaration {
             attr.parse_nested_meta(|meta| declaration.option(&meta))?;
         }
         Ok(declaration)
+    }
+
+    fn sdk(&mut self, meta: &ParseNestedMeta<'_>) -> Result<()> {
+        if self.sdk {
+            return Err(meta.error("duplicate config field option"));
+        }
+        self.sdk = true;
+        parse_sdk(meta)
     }
 }
 

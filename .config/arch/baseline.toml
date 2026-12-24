@@ -29,26 +29,12 @@ schema_version = 1
 
 [fn_cyclomatic]
 "crates/kithara-broadcast/src/service/task.rs::BroadcastTask::process" = 3
-"crates/kithara-decode/src/android/codec.rs::AndroidCodec::read_output" = 1
-"crates/kithara-decode/src/ape.rs::ApeDecoder::prepare_chunk" = 1
-"crates/kithara-decode/src/apple/demuxer.rs::AppleAudioFileDemuxer::open" = 8
-"crates/kithara-decode/src/apple/demuxer.rs::AppleAudioFileDemuxer::read_frame" = 1
-"crates/kithara-decode/src/apple/file/callbacks.rs::CallbackCtx::read_at" = 2
-"crates/kithara-decode/src/composed/decoder.rs::ComposedDecoder::next_chunk_inner" = 9
-"crates/kithara-decode/src/fmp4/sample.rs::read_esds_decoder_specific_info" = 3
-"crates/kithara-derive/src/config/field.rs::Declaration::option" = 15
-"crates/kithara-derive/src/config/patch/implementation.rs::classify" = 2
-"crates/kithara-derive/src/config/retained/implementation.rs::expand" = 4
-"crates/kithara-fixture-gen/src/hls_hydrate.rs::hydrate" = 12
-"crates/kithara-fixture-media/src/store.rs::collect_files" = 2
 "crates/kithara-hls/src/stream/transition/prepare.rs::HlsCoord::prepare_planned_variant_reader" = 5
 "crates/kithara-hls/src/variant/io/dispatch.rs::HlsVariant::dispatch_from" = 6
 "crates/kithara-hls/src/variant/io/read.rs::HlsVariant::range_ready_published_with" = 4
 "crates/kithara-hls/src/variant/io/read.rs::HlsVariant::range_wait_phase_published" = 9
 "crates/kithara-host/src/host/offline.rs::OfflineRuntime::render" = 4
 "crates/kithara-host/src/session/transport/control.rs::prepare_route_restart" = 1
-"crates/kithara-platform/src/flash/system/dump.rs::FlashInner::fmt" = 21
-"crates/kithara-platform/src/flash/system/sched.rs::Core::try_advance_once" = 2
 "crates/kithara-record/src/live/task.rs::RecordingTask::process" = 5
 "crates/kithara-storage/src/backend/mmap/io.rs::MmapDriver::commit" = 11
 
