@@ -11,7 +11,7 @@ use kithara::{
         TrackSettings, TransportOrigin as TO,
     },
     queue::{TrackEntry, TrackStatus},
-    signal::ChannelLayout,
+    signal::{AudioSpec, ChannelLayout},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
 use kithara_app_library::Playable as Cat;
@@ -27,9 +27,9 @@ pub(crate) struct SignalOutputContext {
     pub(crate) device: Option<DeviceStage>,
     pub(crate) pitch: Option<Pitch>,
     pub(crate) stretch_backend: Option<SBK>,
+    pub(crate) crossfade_active: bool,
     pub(crate) eq_active: bool,
     pub(crate) limiter_active: bool,
-    pub(crate) crossfade_active: bool,
 }
 
 impl SignalOutputContext {
@@ -94,13 +94,109 @@ impl TrackSignalFacts {
     const fn has_generation(&self) -> bool {
         self.decoder_seq.is_some() || self.source_layout.is_some()
     }
+
+    fn observe_decoder_changed(&mut self, seq: u64, event: &DeE) {
+        const FLOOR: u32 = 10_000;
+        const SCALE: u32 = 1_000;
+        let DeE::DecoderChanged {
+            codec,
+            container,
+            sample_rate,
+            channels,
+            bit_depth,
+            bitrate,
+            variant,
+            ..
+        } = *event
+        else {
+            return;
+        };
+        self.discard_resamplers_through(seq);
+        self.decoder_seq = Some(seq);
+        self.source_bit_depth = bit_depth;
+        self.source_layout = self
+            .source_layout
+            .filter(|(stamp, layout)| *stamp > seq && layout.channels() == channels);
+        self.native_sample_rate = self.native_sample_rate.filter(|(stamp, _)| *stamp > seq);
+        let mut media = MediaInfo::default();
+        (media.codec, media.container, media.variant_index) = (codec, container, variant);
+        media.channels = (channels > 0).then_some(channels);
+        media.sample_rate = self
+            .native_sample_rate
+            .map(|(_, rate)| rate)
+            .or_else(|| {
+                self.playback_resampler
+                    .and_then(|(_, stage)| stage.input_rate_hz)
+            })
+            .or((sample_rate > 0).then_some(sample_rate));
+        self.media = media;
+        let kbps = |r| if r >= FLOOR { r / SCALE } else { r };
+        self.source_bitrate_kbps = bitrate.filter(|&x| x > 0).map(kbps);
+    }
+
+    fn observe_decoder_resampler(&mut self, seq: u64, before_route: bool, event: &DeE) {
+        let DeE::ResamplerConfigured {
+            input_rate,
+            output_rate,
+            bypassed,
+            ..
+        } = *event
+        else {
+            return;
+        };
+        if input_rate > 0
+            && self
+                .native_sample_rate
+                .is_none_or(|(stamp, _)| seq >= stamp)
+        {
+            self.native_sample_rate = Some((seq, input_rate));
+            self.media.sample_rate = Some(input_rate);
+        }
+        if before_route || self.decoder_resampler.is_some_and(|(stamp, _)| seq < stamp) {
+            return;
+        }
+        let stage = resampler((input_rate, output_rate), bypassed);
+        self.decoder_resampler = Some((seq, stage));
+    }
+
+    fn observe_format(&mut self, seq: u64, spec: AudioSpec) {
+        if self.source_layout.is_some_and(|(stamp, _)| seq < stamp) {
+            return;
+        }
+        self.source_layout = Some((seq, spec.layout));
+        self.media
+            .sample_rate
+            .get_or_insert_with(|| spec.sample_rate.get());
+        if spec.channels() > 0 {
+            self.media.channels.get_or_insert(spec.channels());
+        }
+    }
+
+    fn observe_playback_resampler(&mut self, seq: u64, event: &AuE) {
+        let AuE::PlaybackResamplerConfigured {
+            host_sample_rate,
+            source_sample_rate,
+            active,
+            ..
+        } = *event
+        else {
+            return;
+        };
+        if self
+            .playback_resampler
+            .is_some_and(|(stamp, _)| seq < stamp)
+        {
+            return;
+        }
+        if source_sample_rate > 0 && self.native_sample_rate.is_none() {
+            self.media.sample_rate = Some(source_sample_rate);
+        }
+        let stage = resampler((source_sample_rate, host_sample_rate), !active);
+        self.playback_resampler = Some((seq, stage));
+    }
 }
 
 impl SignalObservation {
-    pub(crate) fn remove(&mut self, id: TrackId) {
-        self.tracks.remove(&id);
-    }
-
     pub(crate) fn clear_route_facts(&mut self, seq: u64) {
         self.route_seq = self.route_seq.max(Some(seq));
         for facts in self.tracks.values_mut().flat_map(BTreeMap::values_mut) {
@@ -114,8 +210,6 @@ impl SignalObservation {
         meta: &EventMeta,
         current: Option<(TrackId, u64)>,
     ) {
-        const FLOOR: u32 = 10_000;
-        const SCALE: u32 = 1_000;
         let seq = meta.seq;
         let before_route = self.route_seq.is_some_and(|route| seq <= route);
         if before_route && matches!(event, AE::Audio(AuE::PlaybackResamplerConfigured { .. })) {
@@ -140,98 +234,25 @@ impl SignalObservation {
         if facts.decoder_seq.is_some_and(|decoder| seq < decoder) {
             return;
         }
-        match *event {
+        match event {
             AE::Audio(AuE::FormatDetected { spec } | AuE::FormatChanged { new: spec, .. }) => {
-                if facts.source_layout.is_some_and(|(stamp, _)| seq < stamp) {
-                    return;
-                }
-                facts.source_layout = Some((seq, spec.layout));
-                facts
-                    .media
-                    .sample_rate
-                    .get_or_insert_with(|| spec.sample_rate.get());
-                if spec.channels() > 0 {
-                    facts.media.channels.get_or_insert(spec.channels());
-                }
+                facts.observe_format(seq, *spec);
             }
-            AE::Audio(AuE::PlaybackResamplerConfigured {
-                host_sample_rate,
-                source_sample_rate,
-                active,
-                ..
-            }) => {
-                if facts
-                    .playback_resampler
-                    .is_some_and(|(stamp, _)| seq < stamp)
-                {
-                    return;
-                }
-                if source_sample_rate > 0 && facts.native_sample_rate.is_none() {
-                    facts.media.sample_rate = Some(source_sample_rate);
-                }
-                let stage = resampler((source_sample_rate, host_sample_rate), !active);
-                facts.playback_resampler = Some((seq, stage));
+            AE::Audio(audio @ AuE::PlaybackResamplerConfigured { .. }) => {
+                facts.observe_playback_resampler(seq, audio);
             }
-            AE::Decoder(DeE::DecoderChanged {
-                codec,
-                container,
-                sample_rate,
-                channels,
-                bit_depth,
-                bitrate,
-                variant,
-                ..
-            }) => {
-                facts.discard_resamplers_through(seq);
-                facts.decoder_seq = Some(seq);
-                facts.source_bit_depth = bit_depth;
-                facts.source_layout = facts
-                    .source_layout
-                    .filter(|(stamp, layout)| *stamp > seq && layout.channels() == channels);
-                facts.native_sample_rate =
-                    facts.native_sample_rate.filter(|(stamp, _)| *stamp > seq);
-                let mut media = MediaInfo::default();
-                (media.codec, media.container, media.variant_index) = (codec, container, variant);
-                media.channels = (channels > 0).then_some(channels);
-                media.sample_rate = facts
-                    .native_sample_rate
-                    .map(|(_, rate)| rate)
-                    .or_else(|| {
-                        facts
-                            .playback_resampler
-                            .and_then(|(_, stage)| stage.input_rate_hz)
-                    })
-                    .or((sample_rate > 0).then_some(sample_rate));
-                facts.media = media;
-                let kbps = |r| if r >= FLOOR { r / SCALE } else { r };
-                facts.source_bitrate_kbps = bitrate.filter(|&x| x > 0).map(kbps);
+            AE::Decoder(decoder @ DeE::DecoderChanged { .. }) => {
+                facts.observe_decoder_changed(seq, decoder);
             }
-            AE::Decoder(DeE::ResamplerConfigured {
-                input_rate,
-                output_rate,
-                bypassed,
-                ..
-            }) => {
-                if input_rate > 0
-                    && facts
-                        .native_sample_rate
-                        .is_none_or(|(stamp, _)| seq >= stamp)
-                {
-                    facts.native_sample_rate = Some((seq, input_rate));
-                    facts.media.sample_rate = Some(input_rate);
-                }
-                if before_route
-                    || facts
-                        .decoder_resampler
-                        .is_some_and(|(stamp, _)| seq < stamp)
-                {
-                    return;
-                }
-                let stage = resampler((input_rate, output_rate), bypassed);
-                facts.decoder_resampler = Some((seq, stage));
+            AE::Decoder(decoder @ DeE::ResamplerConfigured { .. }) => {
+                facts.observe_decoder_resampler(seq, before_route, decoder);
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn remove(&mut self, id: TrackId) {
+        self.tracks.remove(&id);
     }
 }
 

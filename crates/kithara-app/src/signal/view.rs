@@ -1,8 +1,9 @@
 use kithara::{
     play::{
         AlterationReason as AR, AppliedDither::Tpdf, ConversionPreservation::PrecisionLoss as Loss,
-        OutputMode as OM, ResamplerStage, SignalPathSnapshot, SignalPathStage as Stage,
-        SignalPathVerdict as Verdict, StageEvidence, TransportOrigin as TO,
+        DeviceStage, OutputMode as OM, ResamplerStage, SignalPathSnapshot,
+        SignalPathStage as Stage, SignalPathVerdict as Verdict, StageEvidence,
+        TransportOrigin as TO,
     },
     signal::SampleDomain as SD,
     stream::{AudioCodec as AC, ContainerFormat as CF},
@@ -176,13 +177,6 @@ fn join<const N: usize>(parts: [Option<String>; N]) -> String {
 
 fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) -> SignalStageRow {
     const EQ_TXT: [&str; 4] = ["Flat", "FX active", "EQ active", "EQ + FX"];
-
-    const DYN_TXT: [&str; 4] = [
-        "Active",
-        "Crossfade active",
-        "Limiter active",
-        "Limiter + Crossfade",
-    ];
     match stage {
         Stage::TransportAndCodec {
             origin,
@@ -195,14 +189,7 @@ fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) 
             source_bit_depth,
             ..
         } => {
-            let s = match origin {
-                TO::Local => "Local",
-                TO::RemoteProgressive => "Remote",
-                TO::Hls { adaptive: true } => "HLS auto",
-                TO::Hls { adaptive: false } => "HLS manual",
-                TO::Cached => "Cached",
-                _ => "Unknown",
-            };
+            let s = transport_origin_label(*origin);
             let (p0, p1) = (Some(s.into()), variant_index.map(|i| format!("v{i}")));
             let (p2, p3) = (container.map(cf_str), codec.map(ac_str));
             let p4 = bitrate_kbps.map(|k| format!("{k} kbps"));
@@ -214,13 +201,7 @@ fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) 
             gain_db: g,
             bypassed: b,
             evidence: ev,
-        } => {
-            let alt = altered(ev);
-            let (on, off) = (*b == Some(false) || alt, *b == Some(true) && !alt);
-            let default_txt = if off { "0.0 dB" } else { "Unverified" };
-            let txt = on.then(|| g.map_or_else(|| "Active".into(), |db| format!("{db:+.1} dB")));
-            row(txt.unwrap_or_else(|| default_txt.into()), on, off)
-        }
+        } => loudness_row(*g, *b, ev),
         Stage::TimeStretch {
             speed,
             keylock,
@@ -248,21 +229,7 @@ fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) 
             crossfade_active: xf,
             bypassed: b,
             evidence: ev,
-        } => {
-            let on = !*b || altered(ev);
-            let ver = ev.conversion.is_some() || ev.graph.is_some() || ev.dither.is_some();
-            let off = !on && *b && ver;
-            let idx = (usize::from(*lim) << 1) | usize::from(*xf);
-            let act = DYN_TXT[idx];
-            let txt = if on {
-                act
-            } else if off {
-                "Bypassed"
-            } else {
-                "Unverified"
-            };
-            row(txt, on, off)
-        }
+        } => dynamics_row((*lim, *xf), *b, ev),
         Stage::Resampling {
             decoder_resampler: d,
             playback_resampler: p,
@@ -270,26 +237,76 @@ fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) 
             bypassed: b,
             ..
         } => resampling_row((*d, *p), *os, *b, (source_rate, device_rate)),
-        Stage::OutputDevice(dev, ev) => {
-            let mode = if dev.mode == OM::ExclusiveDirect {
-                "Exclusive"
-            } else {
-                "Shared mixer"
-            };
-            let p = dev.sample_format.map(|f| {
-                let ch = match f.domain {
-                    SD::Float => 'f',
-                    SD::SignedInt => 'i',
-                    SD::UnsignedInt => 'u',
-                };
-                format!("{ch}{}", f.bit_depth)
-            });
-            let (n, h) = (dev.name.clone(), dev.sample_rate_hz.map(khz));
-            let d = (ev.dither == Some(Tpdf)).then(|| "TPDF".into());
-            row(join([Some(mode.into()), n, h, p, d]), true, false)
-        }
+        Stage::OutputDevice(dev, ev) => output_row(dev, ev),
         _ => row("Unverified", false, false),
     }
+}
+
+const fn transport_origin_label(origin: TO) -> &'static str {
+    match origin {
+        TO::Local => "Local",
+        TO::RemoteProgressive => "Remote",
+        TO::Hls { adaptive: true } => "HLS auto",
+        TO::Hls { adaptive: false } => "HLS manual",
+        TO::Cached => "Cached",
+        _ => "Unknown",
+    }
+}
+
+fn loudness_row(
+    gain_db: Option<f32>,
+    bypassed: Option<bool>,
+    ev: &StageEvidence,
+) -> SignalStageRow {
+    let alt = altered(ev);
+    let (on, off) = (
+        bypassed == Some(false) || alt,
+        bypassed == Some(true) && !alt,
+    );
+    let default_txt = if off { "0.0 dB" } else { "Unverified" };
+    let txt = on.then(|| gain_db.map_or_else(|| "Active".into(), |db| format!("{db:+.1} dB")));
+    row(txt.unwrap_or_else(|| default_txt.into()), on, off)
+}
+
+fn dynamics_row((lim, xf): (bool, bool), bypassed: bool, ev: &StageEvidence) -> SignalStageRow {
+    const DYN_TXT: [&str; 4] = [
+        "Active",
+        "Crossfade active",
+        "Limiter active",
+        "Limiter + Crossfade",
+    ];
+    let on = !bypassed || altered(ev);
+    let ver = ev.conversion.is_some() || ev.graph.is_some() || ev.dither.is_some();
+    let off = !on && bypassed && ver;
+    let idx = (usize::from(lim) << 1) | usize::from(xf);
+    let act = DYN_TXT[idx];
+    let txt = if on {
+        act
+    } else if off {
+        "Bypassed"
+    } else {
+        "Unverified"
+    };
+    row(txt, on, off)
+}
+
+fn output_row(dev: &DeviceStage, ev: &StageEvidence) -> SignalStageRow {
+    let mode = if dev.mode == OM::ExclusiveDirect {
+        "Exclusive"
+    } else {
+        "Shared mixer"
+    };
+    let p = dev.sample_format.map(|f| {
+        let ch = match f.domain {
+            SD::Float => 'f',
+            SD::SignedInt => 'i',
+            SD::UnsignedInt => 'u',
+        };
+        format!("{ch}{}", f.bit_depth)
+    });
+    let (n, h) = (dev.name.clone(), dev.sample_rate_hz.map(khz));
+    let d = (ev.dither == Some(Tpdf)).then(|| "TPDF".into());
+    row(join([Some(mode.into()), n, h, p, d]), true, false)
 }
 
 fn resampling_row(
