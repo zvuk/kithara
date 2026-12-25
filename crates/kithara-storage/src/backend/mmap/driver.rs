@@ -555,10 +555,14 @@ mod tests {
     }
 
     #[kithara::test]
-    #[case::sized(Some(6), b"second")]
-    #[case::truncated(Some(4), b"seco")]
-    #[case::unbounded(None, b"second")]
-    fn a_rewrite_commit_replaces_the_file(#[case] final_len: Option<u64>, #[case] expected: &[u8]) {
+    #[case::sized(Some(6), b"second", 6)]
+    #[case::truncated(Some(4), b"seco", 4)]
+    #[case::unbounded(None, b"second", 64)]
+    fn a_rewrite_commit_replaces_the_file(
+        #[case] final_len: Option<u64>,
+        #[case] expected: &[u8],
+        #[case] expected_file_len: u64,
+    ) {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("rewrite.dat");
         let (driver, _) =
@@ -580,7 +584,7 @@ mod tests {
         );
         assert_eq!(&bytes[..expected_len], expected);
         assert_eq!(&fs::read(&path).unwrap()[..expected_len], expected);
-        assert_eq!(fs::metadata(&path).unwrap().len(), final_len.unwrap_or(64));
+        assert_eq!(fs::metadata(&path).unwrap().len(), expected_file_len);
         assert!(!dir.path().join("rewrite.dat.kithara-rewrite").exists());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }

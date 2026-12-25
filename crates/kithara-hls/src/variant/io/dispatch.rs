@@ -262,7 +262,7 @@ where
                 },
             ) {
                 SegmentCommand::Emit(cmd) => {
-                    out.push(cmd);
+                    out.push(*cmd);
                     remaining -= 1;
                 }
                 SegmentCommand::Skip => {}
@@ -358,7 +358,7 @@ where
         if is_owed_planned(planned, emit.audible, emit.owed_through) {
             cmd.set_priority(RequestPriority::High);
         }
-        SegmentCommand::Emit(cmd)
+        SegmentCommand::Emit(Box::new(cmd))
     }
 
     fn segment_window_entry_byte(&self, ctx: &PlanCtx<S>, seg_idx: u32) -> Option<u64> {
@@ -443,7 +443,7 @@ struct SegmentEmit<'tokens> {
 
 enum SegmentCommand {
     Defer,
-    Emit(FetchCmd),
+    Emit(Box<FetchCmd>),
     Skip,
 }
 

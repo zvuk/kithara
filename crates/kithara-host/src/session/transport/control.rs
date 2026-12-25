@@ -52,7 +52,7 @@ fn restart_target<T, S>(
     state: &mut SessionState<T, S>,
     was_running: bool,
 ) -> Result<SessionGridGeneration, SessionError> {
-    let current = state.root.grid();
+    let current = state.root.grid().clone();
     let MapAxis::Session(axis) = current.axis() else {
         return Err(SessionError::Graph(
             "session host published a non-session grid axis".to_owned(),
