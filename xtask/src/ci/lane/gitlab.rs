@@ -884,6 +884,10 @@ mod tests {
 
     #[test]
     fn manual_scope_is_checked_and_excludes_declared_unavailable_lanes() {
+        let mut manual_only = validation_lane(&["nightly"], &["nightly"], &[], None);
+        manual_only.semantics.as_mut().unwrap().automatic_kinds = Some(BTreeSet::new());
+        let mut non_validation = validation_lane(&["main"], &["main"], &[], None);
+        non_validation.semantics.as_mut().unwrap().kind = CiCheckKind::Publication;
         let mut config = CiProjectConfig::default();
         config.lanes = BTreeMap::from([
             (
@@ -906,6 +910,8 @@ mod tests {
                 "unavailable-win".to_owned(),
                 validation_lane(&[], &["main"], &[], Some("no windows runner")),
             ),
+            ("manual-only".to_owned(), manual_only),
+            ("non-validation".to_owned(), non_validation),
         ]);
         let expected_gitlab = BTreeSet::from([
             "apple-lint".to_owned(),
@@ -922,10 +928,23 @@ mod tests {
             );
         }
         let github_all = manual_lanes(&config, super::super::select::Fleet::Github, "all").unwrap();
-        assert!(github_all.contains("unavailable-win"));
+        assert_eq!(
+            github_all,
+            BTreeSet::from([
+                "apple-lint".to_owned(),
+                "consumer".to_owned(),
+                "lint".to_owned(),
+                "producer".to_owned(),
+                "unavailable-win".to_owned(),
+            ])
+        );
         assert_eq!(
             manual_lanes(&config, super::super::select::Fleet::Gitlab, "consumer").unwrap(),
             BTreeSet::from(["consumer".to_owned(), "producer".to_owned()])
+        );
+        assert_eq!(
+            manual_lanes(&config, super::super::select::Fleet::Gitlab, "manual-only").unwrap(),
+            BTreeSet::from(["manual-only".to_owned()])
         );
         assert_eq!(
             manual_lanes(
@@ -936,7 +955,7 @@ mod tests {
             .unwrap(),
             BTreeSet::from(["apple-lint".to_owned(), "lint".to_owned()])
         );
-        for invalid in ["", "all lint", "typo", "unavailable-win"] {
+        for invalid in ["", "all lint", "typo", "unavailable-win", "non-validation"] {
             assert!(
                 manual_lanes(&config, super::super::select::Fleet::Gitlab, invalid).is_err(),
                 "{invalid}"
