@@ -29,8 +29,13 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     fn capacity(&self) -> NonZeroUsize {
-        self.cache_capacity
-            .unwrap_or(consts::DEFAULT_CACHE_CAPACITY)
+        self.cache_capacity.unwrap_or_else(|| {
+            if self.uses_ephemeral_cache() {
+                consts::DEFAULT_EPHEMERAL_CACHE_CAPACITY
+            } else {
+                consts::DEFAULT_CACHE_CAPACITY
+            }
+        })
     }
 
     fn max_bytes(&self) -> Option<u64> {

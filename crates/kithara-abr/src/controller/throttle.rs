@@ -12,13 +12,14 @@ use super::{
     core::{AbrController, AbrPeerId},
     peer::PeerEntry,
 };
-use crate::{AbrEvent, BandwidthSource, state::AbrView};
+use crate::{AbrEvent, AbrReason, BandwidthSource, state::AbrView};
 
-/// Per-peer throttling state for sample / estimate / buffer events.
+/// Per-peer throttling state for sample, estimate, buffer, and skip events.
 #[derive(Default)]
 pub(super) struct EventThrottleCache {
     pub(super) last_bandwidth_emit: Option<(Instant, u64)>,
     pub(super) last_buffer_emit: Option<(Instant, Option<Duration>)>,
+    pub(super) last_skipped_reason: Option<AbrReason>,
     pub(super) last_throughput_sample_at: Option<Instant>,
 }
 

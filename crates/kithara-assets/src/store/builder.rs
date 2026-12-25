@@ -140,6 +140,15 @@ where
     pub segment_reservation: Option<u64>,
 }
 
+impl<S> AssetStoreConfig<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    pub(crate) fn uses_ephemeral_cache(&self) -> bool {
+        platform::uses_ephemeral_cache(self.backend.as_ref())
+    }
+}
+
 impl<S, State> AssetStoreBuilder<S, State>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -324,6 +333,10 @@ mod platform {
             })),
         }
     }
+
+    pub(super) const fn uses_ephemeral_cache(backend: Option<&StorageBackend>) -> bool {
+        matches!(backend, Some(StorageBackend::Memory))
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -345,6 +358,11 @@ mod platform {
         S: HasPool<u8> + Send + Sync + 'static,
     {
         None
+    }
+
+    pub(super) const fn uses_ephemeral_cache(backend: Option<&StorageBackend>) -> bool {
+        let _ = backend;
+        true
     }
 }
 
@@ -383,6 +401,21 @@ mod tests {
         assert!(std::ptr::eq(store.config(), clone.config()));
         assert_eq!(store.config().cache_capacity, Some(capacity));
         assert_eq!(store.ephemeral_cache_capacity(), Some(capacity));
+    }
+
+    #[kithara::test]
+    fn memory_store_defaults_to_ephemeral_cache_capacity() {
+        use kithara_config::ConfigOwner;
+
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Memory)
+            .build();
+
+        assert_eq!(store.config().cache_capacity, None);
+        assert_eq!(
+            store.ephemeral_cache_capacity(),
+            Some(consts::DEFAULT_EPHEMERAL_CACHE_CAPACITY)
+        );
     }
 
     fn write_commit(acq: TestResourceAcquisition, data: &[u8]) {

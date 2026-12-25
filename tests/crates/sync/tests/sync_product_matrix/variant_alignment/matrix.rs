@@ -6,6 +6,7 @@ use kithara::{
     audio::DecoderBackend as EventDecoderBackend,
     command::When,
     decode::DecoderBackend,
+    events::{EventReceiver, TryRecvError},
     hls::AbrMode,
     platform::{
         sync::mpsc,
@@ -491,6 +492,42 @@ async fn run_seek_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], t
     take.window(rig, probes, "after seek", RATE * 2).await;
 }
 
+fn drain_abr_events(
+    events: &mut EventReceiver<AbrEvent>,
+    mut on_event: impl FnMut(AbrEvent),
+) -> u64 {
+    let mut lagged = 0u64;
+    loop {
+        match events.try_recv() {
+            Ok(envelope) => on_event(envelope.event),
+            Err(TryRecvError::Lagged(lost)) => {
+                lagged = lagged.saturating_add(lost);
+            }
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        }
+    }
+    lagged
+}
+
+fn record_abr_lag(take: &mut Take, label: &str, lagged: u64) {
+    if lagged > 0 {
+        take.failures.push(format!(
+            "{label}: AbrEvent receiver lagged by {lagged} events; suspected owner=kithara-abr"
+        ));
+    }
+}
+
+fn is_manual_applied(event: &AbrEvent, next: usize) -> bool {
+    matches!(
+        event,
+        AbrEvent::VariantApplied {
+            to,
+            reason: AbrReason::ManualOverride,
+            ..
+        } if to.get() == next
+    )
+}
+
 async fn run_switch_scenario(
     rig: &mut ProductHarness,
     probes: &mut [DeckProbe],
@@ -514,8 +551,15 @@ async fn run_switch_scenario(
                 .set_mode(AbrMode::manual(next))
                 .expect("manual variant exists");
             let mut switched = false;
+            let mut applied = false;
             for _ in 0..SWITCH_BUDGET_BLOCKS {
                 take.capture(rig, probes, BLOCK).await;
+                let lagged = drain_abr_events(&mut events, |event| {
+                    if is_manual_applied(&event, next) {
+                        applied = true;
+                    }
+                });
+                record_abr_lag(take, &label, lagged);
                 let snapshot = rig.decks[1].read_snapshot().await;
                 if snapshot[0]
                     .1
@@ -533,22 +577,18 @@ async fn run_switch_scenario(
             }
             take.window(rig, probes, &format!("after {label}"), RATE)
                 .await;
+            let lagged = drain_abr_events(&mut events, |event| {
+                if is_manual_applied(&event, next) {
+                    applied = true;
+                }
+            });
+            record_abr_lag(take, &label, lagged);
             if handle.current_variant_index() != Some(next) {
                 take.failures.push(format!(
                     "{label}: selected variant is {:?}; suspected owner=kithara-decode",
                     handle.current_variant_index()
                 ));
             }
-            let applied = std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-                matches!(
-                    event.event,
-                    AbrEvent::VariantApplied {
-                        to,
-                        reason: AbrReason::ManualOverride,
-                        ..
-                    } if to.get() == next
-                )
-            });
             if !applied {
                 take.failures.push(format!(
                     "{label}: must apply an actual quality transition; suspected owner=kithara-decode"
@@ -699,9 +739,10 @@ async fn run_auto_scenario(
         let start = take.pcm[0].len() / 2;
         take.window(rig, probes, "automatic quality window", RATE)
             .await;
-        for event in std::iter::from_fn(|| events.try_recv().ok()) {
-            note_auto_variant(take, &event.event, start, &mut changes);
-        }
+        let lagged = drain_abr_events(&mut events, |event| {
+            note_auto_variant(take, &event, start, &mut changes);
+        });
+        record_abr_lag(take, "automatic quality window", lagged);
         if changes >= 2 && !auto_proven && !auto_failed {
             match verify_auto_consumed(rig, take, capture_origin, auto_start, &mut extra) {
                 AutoConsumption::Proven => {

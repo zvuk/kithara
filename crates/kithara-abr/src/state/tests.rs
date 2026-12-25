@@ -1471,6 +1471,71 @@ async fn lock_refcount_holds_across_record_bandwidth() {
     drop(handle);
 }
 
+#[kithara::test]
+fn manual_steady_state_ticks_do_not_publish_decision_skipped() {
+    let bus = EventBus::new(DEFAULT_EVENT_BUS_CAPACITY);
+    let mut rx = bus.subscribe();
+    let controller = AbrController::new(settings_fast());
+    let state = Arc::new(AbrState::new(AbrMode::Manual(VariantIndex::new(1))));
+    let peer = abr_peer(&state, test_variants_3());
+    let handle = controller.register(&peer).with_bus(bus);
+
+    for _ in 0..32 {
+        controller.record_bandwidth(
+            handle.peer_id(),
+            64 * 1024,
+            Duration::from_millis(20),
+            BandwidthSource::Network,
+        );
+    }
+
+    let skipped = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|env| matches!(env.event, AbrEvent::DecisionSkipped { .. }))
+        .count();
+    assert_eq!(
+        skipped, 0,
+        "steady-state manual pin must not emit DecisionSkipped"
+    );
+    drop(handle);
+}
+
+#[kithara::test]
+fn consecutive_identical_skip_reasons_emit_once_per_hold_episode() {
+    let bus = EventBus::new(DEFAULT_EVENT_BUS_CAPACITY);
+    let mut rx = bus.subscribe();
+    let controller = AbrController::new(settings_fast());
+    let state = Arc::new(AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0)))));
+    state.lock();
+    let peer = abr_peer(&state, test_variants_3());
+    let handle = controller.register(&peer).with_bus(bus);
+
+    for _ in 0..10 {
+        controller.record_bandwidth(
+            handle.peer_id(),
+            256 * 1024,
+            Duration::from_millis(20),
+            BandwidthSource::Network,
+        );
+    }
+    state.unlock();
+    controller.run_tick(handle.peer_id(), Instant::now());
+    state.lock();
+    controller.run_tick(handle.peer_id(), Instant::now());
+
+    let skipped: Vec<AbrReason> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|env| match env.event {
+            AbrEvent::DecisionSkipped { reason } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        skipped,
+        vec![AbrReason::Locked, AbrReason::Locked],
+        "DecisionSkipped must emit once per hold episode and re-arm after unlock"
+    );
+    drop(handle);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Op {
     Lock,

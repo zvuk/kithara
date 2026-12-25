@@ -70,7 +70,15 @@ impl AbrController {
                 current,
             } => {
                 ctx.entry.clear_tick_deadline();
+                ctx.entry.clear_skipped_reason();
                 state.retract_throughput_pending(current);
+            }
+            AbrDecision::Stay {
+                reason: AbrReason::ManualOverride,
+                ..
+            } => {
+                ctx.entry.clear_tick_deadline();
+                ctx.entry.clear_skipped_reason();
             }
             AbrDecision::Stay {
                 reason: AbrReason::MinInterval,
@@ -79,7 +87,9 @@ impl AbrController {
                 let deadline =
                     now + state.switch_interval_remaining(now, self.settings.min_switch_interval);
                 ctx.entry.set_tick_deadline(deadline);
-                if let Some(ref bus) = bus {
+                if ctx.entry.note_skipped_reason(AbrReason::MinInterval)
+                    && let Some(ref bus) = bus
+                {
                     bus.publish(AbrEvent::DecisionSkipped {
                         reason: AbrReason::MinInterval,
                     });
@@ -87,12 +97,15 @@ impl AbrController {
             }
             AbrDecision::Stay { reason, .. } => {
                 ctx.entry.clear_tick_deadline();
-                if let Some(ref bus) = bus {
+                if ctx.entry.note_skipped_reason(reason)
+                    && let Some(ref bus) = bus
+                {
                     bus.publish(AbrEvent::DecisionSkipped { reason });
                 }
             }
             change => {
                 ctx.entry.clear_tick_deadline();
+                ctx.entry.clear_skipped_reason();
                 state.request_target(change.target(), change.reason());
                 ctx.peer.wake();
             }

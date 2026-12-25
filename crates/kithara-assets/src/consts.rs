@@ -31,8 +31,10 @@ pub(crate) const REMOTE_DOMAIN: &[u8] = b"kithara.asset-root.remote.v1\0";
 pub(crate) const MAX_COMPONENT_LEN: usize = 96;
 pub(crate) const HASH_PREFIX_BYTES: usize = 16;
 
-/// Default in-memory LRU cache capacity (init + 2-3 media segments).
+/// Default handle-cache capacity for durable stores (init + 2-3 media segments).
 pub(crate) const DEFAULT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(5).unwrap();
+/// Default entry capacity for ephemeral memory stores where the cache holds all bytes.
+pub(crate) const DEFAULT_EPHEMERAL_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 pub(crate) const DEFAULT_SEGMENT_RESERVATION: u64 = 1024 * 1024;
 
 /// Startup marks an available-offline pin failed when a required payload is gone.
