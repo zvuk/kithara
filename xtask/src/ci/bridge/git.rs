@@ -15,7 +15,7 @@ use super::{
     command::BridgeConfig,
     intersection::{Member, Workspace},
 };
-use crate::{ci::process::path_text, config::KitharaExt, consts};
+use crate::{ci::process::path_text, consts};
 
 pub(super) struct GitRepo {
     root: PathBuf,
@@ -233,9 +233,6 @@ impl GitRepo {
             .with_context(|| format!("missing .config/xtask.toml at {commit}"))?;
         let project: ProjectConfig = toml::from_str(&text)
             .with_context(|| format!("parsing .config/xtask.toml at {commit}"))?;
-        let ci = KitharaExt::from_project_config(&project)
-            .with_context(|| format!("reading the CI catalog at {commit}"))?
-            .ci;
         let tooling_paths = project
             .lint_exclude
             .tooling_paths
@@ -246,17 +243,9 @@ impl GitRepo {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut jobs: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (entrypoint, lanes) in ci.planning.bindings {
-            if let Some((_, job)) = entrypoint.split_once("::") {
-                jobs.entry(job.to_owned()).or_default().extend(lanes);
-            }
-        }
         Ok(Workspace {
             members,
             tooling_paths,
-            jobs,
-            lanes: ci.lanes,
         })
     }
 
@@ -1267,11 +1256,7 @@ steps = [{ args = ["lint", "fast"], label = "lint" }]
                 },
             ]
         );
-        assert_eq!(
-            workspace.jobs.get("linux:lint"),
-            Some(&vec!["linux-lint".to_owned()])
-        );
-        assert!(workspace.lanes.contains_key("linux-lint"));
+        assert!(workspace.tooling_paths.is_empty());
     }
 
     #[test]
