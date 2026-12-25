@@ -421,91 +421,12 @@ rtsan-file FILTER="phase_continuity": (_rtsan "-p kithara-decode-tests --test de
 
 rtsan-hls FILTER="phase_continuity": (_rtsan "-p kithara-hls-tests --test hls_stress" "apple-fused-src" FILTER)
 
-# Scoped RTSan admission for the native outer audio callback boundary
-# and the enabled raw USDT emitter without permit masking.
-# This recipe requires macOS and `dtrace`. If the host is unsupported,
-# or if the emitter is disabled, the recipe must exit with an error.
-# The recipe must not substitute a generic filter or tracing.
-#
-# The recipe checks the explicit `kithara-host --lib` inventory with
-# `kithara-host/usdt`. It runs every positive case through `_rtsan`.
-# It then runs the isolated negative allocation control through `_rtsan`.
-# After those controls, it runs `xtask` checks for DTrace `KTH_CB` records
-# and disabled-emitter rejection on the same RTSan binary.
+# Explicitly scoped RTSan admission for the native outer audio callback boundary
+# and enabled raw USDT emitter (no permit masking). The whole flow - macOS,
+# `dtrace` and symbolizer admission, the RTSan build, the DOF section check, the
+# nextest inventory, the positive and negative controls, and the typed `KTH_CB`
+# records each enabled run must publish - lives in `xtask`, which owns the
+# callback-tail collector. Unsupported platforms or disabled emitters fail
+# explicitly rather than falling back to tracing.
 rtsan-callback-tail:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    [ "$(uname -s)" = Darwin ] || { echo "rtsan-callback-tail: requires macOS + USDT" >&2; exit 1; }
-    command -v dtrace >/dev/null 2>&1 || { echo "rtsan-callback-tail: requires dtrace for enabled-emitter admission" >&2; exit 1; }
-    target="$(rustc -vV | sed -n 's/^host: //p')"
-    backend="${KITHARA_RTSAN_BACKEND:-instrumented}"
-    case "$backend" in
-    instrumented)
-        toolchain="+${KITHARA_NIGHTLY_TOOLCHAIN:-nightly}"
-        flags="-Zsanitizer=realtime --cfg rtsan"
-        ;;
-    standalone)
-        toolchain=""
-        flags="--cfg rtsan --cfg rtsan_standalone"
-        export RTSAN_ENABLE=1
-        if [ -z "${RTSAN_LIB_PATH:-}" ] && [ -n "${KITHARA_RTSAN_LIB_DIR:-}" ]; then
-            case "$target" in
-            *-apple-darwin) library=libclang_rt.rtsan_osx_dynamic.dylib ;;
-            *)
-                echo "rtsan-callback-tail: no staged runtime name for target '$target'" >&2
-                exit 1
-                ;;
-            esac
-            export RTSAN_LIB_PATH="$KITHARA_RTSAN_LIB_DIR/$library"
-            if [ ! -f "$RTSAN_LIB_PATH" ]; then
-                echo "rtsan-callback-tail: staged runtime missing at $RTSAN_LIB_PATH" >&2
-                exit 1
-            fi
-        fi
-        ;;
-    *)
-        echo "rtsan-callback-tail: unknown backend '$backend' (instrumented | standalone)" >&2
-        exit 1
-        ;;
-    esac
-    module="session::native_engine::cpal::tests::"
-    positives=(
-        f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit
-        converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit
-        converted_output_converts_a_trailing_partial_chunk_before_its_end_record
-        enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls
-        start_with_play_registers_probes_off_rt_before_first_callback_runs
-        converted_multi_subchunk_stream_retains_geometry_error_wire_and_on_time_period
-        enabled_raw_emitter_preserves_transport_event_publication_order_and_timestamps
-    )
-    negative="deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan"
-    rejections=(
-        a_registered_emitter_publishes_no_record_without_an_invocation
-        an_unsupported_pause_disables_pausing_for_the_stream
-    )
-    inventory="$(RUSTFLAGS="$flags" RUSTDOCFLAGS="$flags" cargo ${toolchain:+"$toolchain"} nextest list --profile rtsan -p kithara-host --lib --features kithara-host/usdt --target "$target" --run-ignored=all)"
-    for name in "${positives[@]}" "$negative" "${rejections[@]}"; do
-        printf '%s\n' "$inventory" | grep -Fq "${module}${name}" || { echo "rtsan-callback-tail: missing expected case ${module}${name}" >&2; exit 1; }
-    done
-    work="$(mktemp -d)"
-    trap 'rm -rf "$work"' EXIT
-    pos_filter=""
-    for name in "${positives[@]}"; do
-        pos_filter="${pos_filter:+$pos_filter }${module}${name}"
-    done
-    pos_log="$work/positive.log"
-    just test _rtsan "-p kithara-host --lib" "kithara-host/usdt" "$pos_filter" >"$pos_log" 2>&1 || { cat "$pos_log" >&2; exit 1; }
-    cat "$pos_log"
-    for name in "${positives[@]}"; do
-        grep -Eq "PASS .*${module}${name}" "$pos_log" || { echo "rtsan-callback-tail: positive control did not execute: ${module}${name}" >&2; exit 1; }
-    done
-    neg_log="$work/negative.log"
-    set +e
-    just test _rtsan "-p kithara-host --lib" "kithara-host/usdt" "--run-ignored=only ${module}${negative}" >"$neg_log" 2>&1
-    neg_rc=$?
-    set -e
-    cat "$neg_log"
-    [ "$neg_rc" -ne 0 ] || { echo "rtsan-callback-tail: negative control did not fail" >&2; exit 1; }
-    grep -Fq "${module}${negative}" "$neg_log" || { echo "rtsan-callback-tail: negative control did not execute" >&2; exit 1; }
-    grep -Fq "ERROR: RealtimeSanitizer" "$neg_log" || { echo "rtsan-callback-tail: negative control did not abort under RealtimeSanitizer" >&2; exit 1; }
     just _xtask perf callback-tail rtsan-admit
