@@ -29,6 +29,8 @@ mod layout;
 /// workspace path. A re-export can become a local type later without caller
 /// changes.
 pub mod param;
+/// Typed PCM gain, add, scale-add and downmix without float staging.
+pub mod pcm;
 /// Real FFT lengths supported by every backend. With `spectrum`, also adds
 /// Hann-windowed real FFT, complex spectral difference, and frame
 /// autocorrelation.
@@ -40,7 +42,10 @@ pub mod window;
 #[cfg(feature = "routes")]
 pub use backend::route::table::measured as routes;
 pub use backend::sanitize;
-pub use buffer::{append_interleaved, deinterleave_channels_into_at, interleave_into};
+pub use buffer::{
+    append_interleaved, append_interleaved_typed, deinterleave_channels_into_at,
+    deinterleave_typed_into_at, interleave_into, interleave_typed_into, permute_typed_channels,
+};
 pub use conversion::{f32_to_pcm16, f32_to_pcm16_dithered, pcm16le_to_f32};
 pub use layout::{deinterleave_channel_major, deinterleave_variable, downmix};
 pub use vector::{

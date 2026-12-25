@@ -230,6 +230,43 @@ macro_rules! routes {
     (@platform) => { None };
 }
 
+/// `true` when `Level::new` selected a non-fallback SIMD backend.
+#[must_use]
+pub(crate) fn simd_native() -> bool {
+    !fearless_simd::Level::new().is_fallback()
+}
+
+/// SIMD target name for route metadata, or `none` on the fallback level.
+#[must_use]
+pub(crate) fn simd_target() -> &'static str {
+    let level = fearless_simd::Level::new();
+    #[cfg(target_arch = "aarch64")]
+    if level.as_neon().is_some() {
+        return "neon";
+    }
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if level.as_avx512().is_some() {
+            return "avx512";
+        }
+        if level.as_avx2().is_some() {
+            return "avx2";
+        }
+        if level.as_sse4_2().is_some() {
+            return "sse4.2";
+        }
+        if level.as_sse2().is_some() {
+            return "sse2";
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if level.as_wasm_simd128().is_some() {
+        return "wasm-simd128";
+    }
+    let _ = level;
+    "none"
+}
+
 pub(crate) use dispatch_simd;
 pub(crate) use route;
 pub(super) use routes;

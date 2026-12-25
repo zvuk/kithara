@@ -7,4 +7,4 @@ pub(crate) mod table;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use mechanism::{Route, route};
+pub(crate) use mechanism::{Route, dispatch_simd, route, simd_native, simd_target};

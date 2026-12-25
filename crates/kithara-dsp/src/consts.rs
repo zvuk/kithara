@@ -58,3 +58,6 @@ pub(crate) const FAST_MAX_LEN: usize = MAX_FAST_CHUNKS * FAST_LANE_LEN;
 pub(crate) const FAST_MAX_PAST: usize = 32;
 /// Capacity of the FIR fast input stream, including past frames.
 pub(crate) const PAST_STREAM_CAP: usize = FAST_MAX_LEN + FAST_MAX_PAST;
+
+/// Largest binary shift that a typed PCM gain can request.
+pub(crate) const MAX_FRACTIONAL_BITS: u32 = 126;
