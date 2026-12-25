@@ -336,8 +336,7 @@ async fn await_common_onset(rig: &mut ProductHarness, probes: &mut [DeckProbe]) 
     let declick = i64::try_from(ProductHarness::declick_frames(sample_rate))
         .expect("configured declick fits i64")
         .max(1);
-    let pre_play_frame =
-        i64::try_from(rig.output_frames()).expect("observed session frame fits i64");
+    let pre_play_frame = i64::try_from(rig.output_frames).expect("observed session frame fits i64");
     let mut prior_starts = [0usize; 2];
     for (index, deck) in rig.decks.iter().enumerate() {
         prior_starts[index] = deck.observe(|observation| observation.starts.len());
@@ -377,7 +376,7 @@ async fn await_common_onset(rig: &mut ProductHarness, probes: &mut [DeckProbe]) 
                 && mark_b >= start_b + declick
             {
                 let onset =
-                    i64::try_from(rig.output_frames()).expect("observed session frame fits i64");
+                    i64::try_from(rig.output_frames).expect("observed session frame fits i64");
                 assert!(
                     onset >= start_a + declick && onset > start_a,
                     "shared onset frame {onset} must lie strictly after start {start_a} and declick {declick}"
@@ -602,7 +601,7 @@ fn verify_auto_consumed(
         );
         return AutoConsumption::Failed;
     }
-    let Ok(end) = i64::try_from(rig.output_frames()) else {
+    let Ok(end) = i64::try_from(rig.output_frames) else {
         take.failures.push(
             "Auto output frame overflows session axis; suspected owner=kithara-decode".to_owned(),
         );
@@ -769,7 +768,7 @@ async fn run_tempo_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], 
 fn measure_consumed_transitions(rig: &mut ProductHarness, take: &mut Take, capture_origin: i64) {
     let (events, overflowed) = usdt_trace::recorded();
     assert!(!overflowed, "capture requires complete native observations");
-    let end = i64::try_from(rig.output_frames()).expect("observed session frame fits i64");
+    let end = i64::try_from(rig.output_frames).expect("observed session frame fits i64");
     let geometry = rig
         .source_geometry_from_range(CASE, capture_origin, end, &events)
         .expect("complete native consumption coordinates for the take");

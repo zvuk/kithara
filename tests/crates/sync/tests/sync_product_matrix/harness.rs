@@ -167,7 +167,7 @@ pub(crate) struct ProductHarness {
     block_frames: usize,
     pub(crate) host: OfflineHostHarness<TestPools, LinkedOwner<TestPools>>,
     master: TapProbe,
-    output_frames: u64,
+    pub(super) output_frames: u64,
     provider: Provider,
     grids: Vec<Arc<BeatGridModel>>,
     worker: PlayWorker<TestPools>,
@@ -813,8 +813,8 @@ impl ProductHarness {
             )
             .downloader(
                 prepared
-                    .downloader()
-                    .cloned()
+                    .downloader
+                    .clone()
                     .unwrap_or_else(|| prepared.server.modeled_downloader()),
             )
             .store(memory_asset_store())
@@ -1154,10 +1154,6 @@ impl ProductHarness {
 
     pub(super) fn declick_frames(sample_rate: NonZeroU32) -> usize {
         linked_mixer().declick_frames(sample_rate).get()
-    }
-
-    pub(super) const fn output_frames(&self) -> u64 {
-        self.output_frames
     }
 
     pub(super) fn captured_source_geometry(

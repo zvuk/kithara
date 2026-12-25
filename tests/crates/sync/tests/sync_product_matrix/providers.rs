@@ -125,11 +125,11 @@ impl Provider {
 }
 
 pub(crate) struct PreparedSources {
-    provider: Provider,
     pub(crate) server: TestServerHelper,
     pub(crate) paths: Vec<String>,
+    pub(super) downloader: Option<Downloader>,
     grids: OnceLock<Vec<Arc<BeatGridModel>>>,
-    downloader: Option<Downloader>,
+    provider: Provider,
 }
 
 impl PreparedSources {
@@ -145,15 +145,6 @@ impl PreparedSources {
     pub(super) fn with_grid(mut self, grid: Arc<BeatGridModel>) -> Self {
         self.grids = OnceLock::from(vec![grid]);
         self
-    }
-
-    pub(super) fn with_downloader(mut self, downloader: Downloader) -> Self {
-        self.downloader = Some(downloader);
-        self
-    }
-
-    pub(super) fn downloader(&self) -> Option<&Downloader> {
-        self.downloader.as_ref()
     }
 
     pub(crate) fn start_seconds(&self, deck: usize, start: Start) -> f64 {
@@ -188,11 +179,11 @@ pub(crate) async fn prepared_sources(provider: Provider) -> PreparedSources {
     let paths = paths.expect("fixture sources arrive within their liveness budget");
     hang_reset!();
     PreparedSources {
-        provider,
         server,
         paths,
-        grids: OnceLock::new(),
         downloader: None,
+        grids: OnceLock::new(),
+        provider,
     }
 }
 

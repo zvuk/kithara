@@ -172,7 +172,7 @@ pub(super) async fn sources(ladder_kind: AlignmentLadder, throttled: bool) -> Pr
     sources = sources.with_grid(click_track_grid());
     if throttled {
         let downloader = throttled_downloader(&sources);
-        sources = sources.with_downloader(downloader);
+        sources.downloader = Some(downloader);
     }
     sources
 }
