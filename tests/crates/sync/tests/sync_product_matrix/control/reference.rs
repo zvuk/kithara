@@ -1013,6 +1013,9 @@ pub(in super::super) struct DecodedRecorder {
 }
 
 fn same_decoded_chunk(previous: &AudioChunkInfo, incoming: &AudioChunkInfo) -> bool {
+    if previous.media_end.is_some() && incoming.media_end.is_none() {
+        return false;
+    }
     let mut normalized = *incoming;
     normalized.media_end = previous.media_end;
     *previous == normalized
@@ -3460,11 +3463,24 @@ fn decoded_capture_conflicting_fact_is_visible(#[case] change_metadata: bool) {
 #[kithara::test(native)]
 fn decoded_capture_accepts_media_end_refinement_for_identical_chunk() {
     let (recording, mut observer) = DecodedRecorder::with_limits(2, 16);
-    let mut first = decoded_test_chunk(0, &[0.125, -0.25, 0.5, -0.75]);
-    first.meta.media_end = Some(Duration::from_millis(61_504));
-    first.meta.variant_index = Some(1);
-    observer.try_observe(&first).expect("initial fact");
-    let mut refined = decoded_test_chunk(0, first.as_ref());
+    let mut initial = decoded_test_chunk(0, &[0.125, -0.25, 0.5, -0.75]);
+    initial.meta.media_end = None;
+    initial.meta.variant_index = Some(1);
+    observer.try_observe(&initial).expect("initial fact");
+    let mut populated = decoded_test_chunk(0, initial.as_ref());
+    populated.meta.media_end = Some(Duration::from_millis(61_504));
+    populated.meta.variant_index = Some(1);
+    observer
+        .try_observe(&populated)
+        .expect("populated media_end");
+    let mid = recording.lock().view().clone();
+    assert!(!mid.rejected);
+    assert_eq!(mid.chunks.len(), 1);
+    assert_eq!(
+        mid.chunks[&(7, 0)].0.media_end,
+        Some(Duration::from_millis(61_504))
+    );
+    let mut refined = decoded_test_chunk(0, initial.as_ref());
     refined.meta.media_end = Some(Duration::from_millis(61_440));
     refined.meta.variant_index = Some(1);
     observer.try_observe(&refined).expect("refined media_end");
@@ -3475,13 +3491,27 @@ fn decoded_capture_accepts_media_end_refinement_for_identical_chunk() {
         after.chunks[&(7, 0)].0.media_end,
         Some(Duration::from_millis(61_440))
     );
-    let mut conflicting_variant = decoded_test_chunk(0, first.as_ref());
+    let mut dropped = decoded_test_chunk(0, initial.as_ref());
+    dropped.meta.media_end = None;
+    dropped.meta.variant_index = Some(1);
+    observer.try_observe(&dropped).expect("dropped media_end");
+    let regressed = recording.lock().view().clone();
+    assert!(regressed.rejected);
+    assert_eq!(
+        regressed.chunks[&(7, 0)].0.media_end,
+        Some(Duration::from_millis(61_440))
+    );
+    let (variant_recording, mut variant_observer) = DecodedRecorder::with_limits(2, 16);
+    variant_observer
+        .try_observe(&refined)
+        .expect("baseline fact");
+    let mut conflicting_variant = decoded_test_chunk(0, initial.as_ref());
     conflicting_variant.meta.media_end = Some(Duration::from_millis(61_440));
     conflicting_variant.meta.variant_index = Some(2);
-    observer
+    variant_observer
         .try_observe(&conflicting_variant)
         .expect("conflicting variant fact");
-    assert!(recording.lock().view().rejected);
+    assert!(variant_recording.lock().view().rejected);
 }
 
 #[kithara::test(native)]

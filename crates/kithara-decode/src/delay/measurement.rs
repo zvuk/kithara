@@ -87,20 +87,31 @@ fn refine(
     anchor_at: i64,
     ranges: [Option<RangeInclusive<i64>>; 2],
 ) -> Result<i64, DelayReason> {
+    let max_start = playing
+        .len()
+        .checked_sub(reference.len())
+        .ok_or(DelayReason::ShortHead)?;
+    let max_start = i64::try_from(max_start).map_err(|_| DelayReason::ShortHead)?;
+    let min_lag = -anchor_at;
+    let max_lag = max_start - anchor_at;
     let reference_energy: f64 = reference
         .iter()
         .map(|sample| f64::from(*sample).powi(2))
         .sum();
     let mut best = None;
     for range in ranges.into_iter().flatten() {
-        for lag in range {
+        let (range_start, range_end) = range.into_inner();
+        for lag in range_start.max(min_lag)..=range_end.min(max_lag) {
             let Some(start) = anchor_at
                 .checked_add(lag)
                 .and_then(|start| usize::try_from(start).ok())
             else {
                 continue;
             };
-            let Some(window) = playing.get(start..start + reference.len()) else {
+            let Some(window) = start
+                .checked_add(reference.len())
+                .and_then(|end| playing.get(start..end))
+            else {
                 continue;
             };
             let (dot, energy) = dot_energy(reference, window);
