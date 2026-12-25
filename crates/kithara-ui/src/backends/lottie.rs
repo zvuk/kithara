@@ -159,7 +159,10 @@ fn admitted_external_animation_preserves_the_reference_at_authored_checkpoints()
     }
 }
 
-#[kithara::test]
+/// Same cold wgpu + vello setup as its `timeout(Long)` siblings: one
+/// `Apart::at` builds a full instance, adapter, device and renderer, which
+/// does not fit the default budget under host contention.
+#[kithara::test(timeout(Long))]
 fn the_flat_paint_of_the_artwork_is_the_same_colour_in_both() {
     let apart = Apart::at(0.0);
 
@@ -170,14 +173,17 @@ fn the_flat_paint_of_the_artwork_is_the_same_colour_in_both() {
 /// differences can cross rounding boundaries across adapters. Exact bytes
 /// over-constrain the instrument; this checks all available precision while
 /// catching wrong rules.
-#[kithara::test]
+///
+/// Same cold wgpu + vello setup as its `timeout(Long)` siblings.
+#[kithara::test(timeout(Long))]
 fn no_pixel_of_the_artwork_is_off_by_more_than_the_target_can_hold() {
     let apart = Apart::at(0.0);
 
     assert!(apart.worst <= 1, "{apart}");
 }
 
-#[kithara::test]
+/// Same cold wgpu + vello setup as its `timeout(Long)` siblings.
+#[kithara::test(timeout(Long))]
 fn the_flat_paint_stays_the_same_colour_partway_through() {
     let apart = Apart::at(30.0);
 
