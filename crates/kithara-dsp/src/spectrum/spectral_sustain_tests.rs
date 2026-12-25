@@ -323,6 +323,20 @@ fn assert_loudness_and_flatness(label: &str, len: usize, window: &[f32]) {
             );
             start = end;
         }
+        let half_quarter = quarter.checked_div(2).expect("half quarter hop");
+        let mut shifted = half_quarter;
+        while shifted.saturating_add(quarter) <= frames {
+            let end = shifted.saturating_add(quarter);
+            let segment = output
+                .get(shifted..end)
+                .expect("shifted quarter-hop segment");
+            let delta = rms_delta_db(f64::from(rms(segment)), overall).abs();
+            assert!(
+                delta <= FIRST_HOP_DB,
+                "{label} {len} {hop_fraction:?}: shifted segment {shifted} RMS {delta} dB"
+            );
+            shifted = end;
+        }
     }
 }
 
@@ -352,45 +366,69 @@ fn hop_fractions_and_thread_safety_hold() {
 
 #[kithara::test]
 fn pool_region_accounts_for_buffers_and_refuses_tight_budget() {
-    let min_bytes = N_2048.saturating_mul(4).saturating_mul(size_of::<f32>());
+    let min_bytes = N_2048.saturating_mul(5).saturating_mul(size_of::<f32>());
     let region = pools();
     let before = region.stats().allocated_bytes;
-    let taken = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
+    let first = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
         .expect("the kernel fits the region");
     let held = region.stats().allocated_bytes;
     assert!(
         held >= before.saturating_add(min_bytes),
         "the region accounts for the kernel buffers"
     );
-    let first_pool = region.pool_stats::<f32>();
-    drop(taken);
-    let reused = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
-        .expect("returned buffers fit the same region");
-    let second_pool = region.pool_stats::<f32>();
+    drop(first);
+    assert_eq!(
+        region.stats().allocated_bytes,
+        held,
+        "returned buffers stay retained in the pool"
+    );
+    for _ in 0..8 {
+        drop(
+            SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
+                .expect("returned buffers fit the same region"),
+        );
+    }
+    let settled = region.stats().allocated_bytes;
+    let settled_peak = region.stats().peak_allocated_bytes;
+    drop(
+        SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
+            .expect("returned buffers fit the same region"),
+    );
+    assert_eq!(
+        region.stats().allocated_bytes,
+        settled,
+        "settled reuse adds zero allocated bytes"
+    );
+    assert_eq!(
+        region.stats().peak_allocated_bytes,
+        settled_peak,
+        "settled reuse raises no peak byte mark"
+    );
+    let tight = pools_with_budget(settled_peak);
+    for _ in 0..4 {
+        drop(
+            SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &tight)
+                .expect("returned buffers fit the settled budget"),
+        );
+        assert!(
+            tight.stats().allocated_bytes <= settled_peak,
+            "tight reuse stays within the settled byte budget"
+        );
+        assert!(
+            tight.stats().peak_allocated_bytes <= settled_peak,
+            "tight reuse stays within the settled peak byte mark"
+        );
+    }
+    let live = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &tight)
+        .expect("one live kernel fits settled budget");
     assert!(
-        second_pool.home_hits > first_pool.home_hits,
-        "reuse hits the home shard"
+        SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &tight).is_err(),
+        "a second live kernel exceeds the single-kernel budget"
     );
-    assert_eq!(
-        second_pool.alloc_misses, first_pool.alloc_misses,
-        "reuse allocates no fresh Vec"
-    );
-    assert_eq!(
-        second_pool.put_drops, first_pool.put_drops,
-        "returned buffers stay in the shard"
-    );
-    drop(reused);
-    let third = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
-        .expect("returned buffers fit the same region");
-    drop(third);
-    let third_bytes = region.stats().allocated_bytes;
-    let fourth = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
-        .expect("returned buffers fit the same region");
-    drop(fourth);
-    let fourth_bytes = region.stats().allocated_bytes;
-    assert_eq!(
-        fourth_bytes, third_bytes,
-        "settled cycles add zero allocated bytes"
+    drop(live);
+    assert!(
+        SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &tight).is_ok(),
+        "dropped kernel buffers are reusable under the single-kernel budget"
     );
     assert!(
         SpectralSustain::new(

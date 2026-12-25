@@ -38,6 +38,27 @@ impl HopFraction {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LevelStage {
+    env_seeded: bool,
+    gain_seeded: bool,
+    env_power: f64,
+    gain_state: f64,
+}
+
+impl LevelStage {
+    const PASSES: usize = 3;
+
+    const fn initial() -> Self {
+        Self {
+            env_seeded: false,
+            gain_seeded: false,
+            env_power: 0.0,
+            gain_state: 1.0,
+        }
+    }
+}
+
 /// Random-phase STFT overlap-add sustain for one mono stream.
 ///
 /// Each hop preserves bin magnitudes, replaces each interior phase with a
@@ -53,10 +74,7 @@ pub struct SpectralSustain {
     output: SampleBuffer,
     synthesis: SampleBuffer,
     spectrum: Spectrum,
-    env_seeded: bool,
-    gain_seeded: bool,
-    env_power: f64,
-    gain_state: f64,
+    levels: [LevelStage; LevelStage::PASSES],
     hop_index: u64,
     seed: u64,
     cursor: usize,
@@ -96,10 +114,7 @@ impl SpectralSustain {
             synthesis,
             spectrum,
             seed,
-            env_seeded: false,
-            gain_seeded: false,
-            env_power: 0.0,
-            gain_state: 1.0,
+            levels: [LevelStage::initial(); LevelStage::PASSES],
             hop_index: 0,
             cursor: 0,
             until_hop: 0,
@@ -193,10 +208,7 @@ impl SpectralSustain {
         self.hop_index = 0;
         self.until_hop = 0;
         self.warm_hops = 0;
-        self.env_power = 0.0;
-        self.gain_state = 1.0;
-        self.env_seeded = false;
-        self.gain_seeded = false;
+        self.levels.fill(LevelStage::initial());
     }
 
     /// FFT length of this kernel.
@@ -235,10 +247,7 @@ fn apply_hop_level(sustain: &mut SpectralSustain, target_rms: f64) -> Result<(),
     const SILENT_RMS: f64 = 1.0e-12;
 
     if target_rms <= SILENT_RMS {
-        sustain.env_seeded = false;
-        sustain.gain_seeded = false;
-        sustain.env_power = 0.0;
-        sustain.gain_state = 1.0;
+        sustain.levels.fill(LevelStage::initial());
         return Ok(());
     }
     let hop = sustain.hop();
@@ -246,56 +255,7 @@ fn apply_hop_level(sustain: &mut SpectralSustain, target_rms: f64) -> Result<(),
     let second = hop.saturating_sub(first);
     copy_hop_to_frame(sustain, first, second)?;
     smooth_hop_gain(sustain, hop, target_rms)?;
-    apply_quarter_bumps(sustain, hop, target_rms)?;
     copy_hop_from_frame(sustain, first, second)
-}
-
-fn apply_quarter_bumps(
-    sustain: &mut SpectralSustain,
-    hop: usize,
-    target_rms: f64,
-) -> Result<(), SpectrumError> {
-    const BUMP_FLOOR: f64 = 1.0e-8;
-    const DELTA_MAX: f64 = 15.0;
-    const DELTA_MIN: f64 = -0.95;
-    const QUARTER_DIV: usize = 4;
-
-    let quarter = hop.checked_div(QUARTER_DIV).unwrap_or(0);
-    if quarter == 0 {
-        return Ok(());
-    }
-    let target_p = target_rms * target_rms;
-    let q_f64 = quarter.to_f64().unwrap_or(1.0);
-    let frame_hop = sustain.frame.get_mut(..hop).ok_or(SpectrumError::Shape)?;
-    for chunk in frame_hop.chunks_exact_mut(quarter) {
-        let (mut sum_sb2, mut sum_s_sb, mut sum_s2) = (0.0_f64, 0.0_f64, 0.0_f64);
-        for (idx, val) in chunk.iter().enumerate() {
-            let bump = (PI * idx.to_f64().unwrap_or(0.0) / q_f64).sin().powi(2);
-            let s = f64::from(*val);
-            let sb = s * bump;
-            sum_sb2 += sb * sb;
-            sum_s_sb += s * sb;
-            sum_s2 += s * s;
-        }
-        let a = sum_sb2 / q_f64;
-        let b = sum_s_sb / q_f64;
-        let c = (sum_s2 / q_f64) - target_p;
-        if a <= target_p * BUMP_FLOOR {
-            continue;
-        }
-        let disc = b.mul_add(b, -(a * c));
-        if disc < 0.0 {
-            continue;
-        }
-        let delta = ((-b + disc.sqrt()) / a).clamp(DELTA_MIN, DELTA_MAX);
-        for (idx, sample) in chunk.iter_mut().enumerate() {
-            let bump = (PI * idx.to_f64().unwrap_or(0.0) / q_f64).sin().powi(2);
-            *sample = (f64::from(*sample) * delta.mul_add(bump, 1.0))
-                .to_f32()
-                .unwrap_or(0.0);
-        }
-    }
-    Ok(())
 }
 
 fn copy_hop_from_frame(
@@ -512,66 +472,74 @@ fn smooth_hop_gain(
     hop: usize,
     target_rms: f64,
 ) -> Result<(), SpectrumError> {
-    const ENV_TAU: f64 = 128.0;
-    const GAIN_MAX: f64 = 64.0;
-    const GAIN_MIN: f64 = 0.125;
-    const GAIN_TAU: f64 = 48.0;
-    const HALF_WEIGHT: f64 = 0.5;
-    const REG_FLOOR: f64 = 1.0e-24;
-    const REG_SCALE: f64 = 1.0e-7;
-    const TAIL_MAX: usize = 256;
+    const PASS_PARAMS: [(f64, f64, usize); LevelStage::PASSES] =
+        [(32.0, 8.0, 64), (48.0, 12.0, 96), (64.0, 16.0, 128)];
 
     let target_p = target_rms * target_rms;
-    let alpha = 1.0 - (-1.0_f64 / ENV_TAU).exp();
-    let g_alpha = 1.0 - (-1.0_f64 / GAIN_TAU).exp();
-    let reg_p = (target_p * REG_SCALE).max(REG_FLOOR);
-    let tail_len = hop.min(TAIL_MAX);
-    let tail_start = hop.saturating_sub(tail_len);
-    let mut p_b = {
-        let tail = sustain
-            .frame
-            .get(tail_start..hop)
-            .ok_or(SpectrumError::Shape)?;
-        slice_energy(tail) / tail_len.to_f64().unwrap_or(1.0)
-    };
-    {
-        let frame_hop = sustain.frame.get(..hop).ok_or(SpectrumError::Shape)?;
-        let bwd = sustain
-            .envelope
-            .get_mut(..hop)
-            .ok_or(SpectrumError::Shape)?;
-        for (sample, slot) in frame_hop.iter().rev().zip(bwd.iter_mut().rev()) {
-            p_b += alpha * (f64::from(*sample) * f64::from(*sample) - p_b);
-            *slot = p_b.to_f32().unwrap_or(0.0);
-        }
-        if !sustain.env_seeded {
-            sustain.env_power = f64::from(bwd.first().copied().unwrap_or(0.0));
-            sustain.env_seeded = true;
-        }
+    let frame_hop = sustain.frame.get_mut(..hop).ok_or(SpectrumError::Shape)?;
+    let bwd = sustain
+        .envelope
+        .get_mut(..hop)
+        .ok_or(SpectrumError::Shape)?;
+    for (stage, &(env_tau, gain_tau, tail_max)) in sustain.levels.iter_mut().zip(&PASS_PARAMS) {
+        smooth_level_pass(
+            frame_hop,
+            bwd,
+            stage,
+            (target_p, env_tau, gain_tau, tail_max),
+        );
     }
-    let mut p_f = sustain.env_power;
-    let mut g = sustain.gain_state;
-    {
-        let frame_hop = sustain.frame.get_mut(..hop).ok_or(SpectrumError::Shape)?;
-        let bwd = sustain.envelope.get(..hop).ok_or(SpectrumError::Shape)?;
-        for (sample, b_val) in frame_hop.iter_mut().zip(bwd) {
-            let s = f64::from(*sample);
-            p_f += alpha * (s * s - p_f);
-            let raw_g = (target_p / (HALF_WEIGHT * (p_f + f64::from(*b_val)) + reg_p))
-                .sqrt()
-                .clamp(GAIN_MIN, GAIN_MAX);
-            if sustain.gain_seeded {
-                g += g_alpha * (raw_g - g);
-            } else {
-                g = raw_g;
-                sustain.gain_seeded = true;
-            }
-            *sample = (s * g).to_f32().unwrap_or(0.0);
-        }
-    }
-    sustain.env_power = p_f;
-    sustain.gain_state = g;
     Ok(())
+}
+
+fn smooth_level_pass(
+    frame_hop: &mut [f32],
+    bwd: &mut [f32],
+    stage: &mut LevelStage,
+    (target_p, env_tau, gain_tau, tail_max): (f64, f64, f64, usize),
+) {
+    const GAIN_MAX: f64 = 64.0;
+    const GAIN_MIN: f64 = 0.0625;
+    const HALF_WEIGHT: f64 = 0.5;
+    const REG_FLOOR: f64 = 1.0e-24;
+    const REG_SCALE: f64 = 1.0e-8;
+
+    let alpha = 1.0 - (-1.0_f64 / env_tau).exp();
+    let g_alpha = 1.0 - (-1.0_f64 / gain_tau).exp();
+    let reg_p = (target_p * REG_SCALE).max(REG_FLOOR);
+    let tail_len = frame_hop.len().min(tail_max);
+    let tail_start = frame_hop.len().saturating_sub(tail_len);
+    let Some(tail) = frame_hop.get(tail_start..) else {
+        return;
+    };
+    let mut p_b = slice_energy(tail) / tail_len.to_f64().unwrap_or(1.0);
+    for (sample, slot) in frame_hop.iter().rev().zip(bwd.iter_mut().rev()) {
+        let s = f64::from(*sample);
+        p_b += alpha * (s * s - p_b);
+        *slot = p_b.to_f32().unwrap_or(0.0);
+    }
+    if !stage.env_seeded {
+        stage.env_power = f64::from(bwd.first().copied().unwrap_or(0.0));
+        stage.env_seeded = true;
+    }
+    let mut p_f = stage.env_power;
+    let mut g = stage.gain_state;
+    for (sample, b_val) in frame_hop.iter_mut().zip(&*bwd) {
+        let s = f64::from(*sample);
+        p_f += alpha * (s * s - p_f);
+        let raw_g = (target_p / (HALF_WEIGHT * (p_f + f64::from(*b_val)) + reg_p))
+            .sqrt()
+            .clamp(GAIN_MIN, GAIN_MAX);
+        if stage.gain_seeded {
+            g += g_alpha * (raw_g - g);
+        } else {
+            g = raw_g;
+            stage.gain_seeded = true;
+        }
+        *sample = (s * g).to_f32().unwrap_or(0.0);
+    }
+    stage.env_power = p_f;
+    stage.gain_state = g;
 }
 
 fn splitmix64(state: &mut u64) -> u64 {
