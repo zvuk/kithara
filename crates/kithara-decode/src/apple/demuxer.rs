@@ -117,11 +117,9 @@ impl AppleAudioFileDemuxer {
             (AudioCodec::Pcm, ContainerFormat::Aiff) => consts::FILE_AIFF_TYPE,
             (AudioCodec::Pcm | AudioCodec::Alac, ContainerFormat::Caf) => consts::FILE_CAF_TYPE,
             (AudioCodec::Flac, ContainerFormat::Flac) => consts::FILE_FLAC_TYPE,
-            (AudioCodec::Alac, ContainerFormat::Mp4 | ContainerFormat::Fmp4) => {
-                consts::FILE_M4A_TYPE
-            }
-            (
-                AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2,
+            (AudioCodec::Flac, ContainerFormat::Mp4)
+            | (
+                AudioCodec::Alac | AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2,
                 ContainerFormat::Mp4 | ContainerFormat::Fmp4,
             ) => consts::FILE_M4A_TYPE,
             (
@@ -260,7 +258,10 @@ impl AppleAudioFileDemuxer {
                 })?;
                 AppleAudioFile::open_segmented(source, hint, end, pools, origin)
             }
-            (SourceOpenMode::Streaming, AudioCodec::Flac | AudioCodec::Pcm) => {
+            (SourceOpenMode::Streaming, AudioCodec::Pcm)
+            | (SourceOpenMode::Streaming, AudioCodec::Flac)
+                if codec == AudioCodec::Pcm || hint == Some(consts::FILE_FLAC_TYPE) =>
+            {
                 AppleAudioFile::open_sized_streaming(source, hint, pools)
             }
             _ => AppleAudioFile::open(source, hint, pools),
@@ -749,6 +750,7 @@ mod tests {
     #[case(AudioCodec::Pcm, Some(ContainerFormat::Wav), true)]
     #[case(AudioCodec::Mp3, Some(ContainerFormat::MpegAudio), false)]
     #[case(AudioCodec::Flac, Some(ContainerFormat::Flac), true)]
+    #[case(AudioCodec::Flac, Some(ContainerFormat::Mp4), true)]
     #[case(AudioCodec::Alac, Some(ContainerFormat::Mp4), true)]
     #[case(AudioCodec::AacLc, Some(ContainerFormat::Mp4), true)]
     #[case(AudioCodec::Flac, Some(ContainerFormat::Fmp4), false)]
@@ -762,6 +764,67 @@ mod tests {
             AppleAudioFileDemuxer::supports(codec, container),
             expected,
             "supports({codec:?}, {container:?})"
+        );
+    }
+
+    #[kithara::test(platform = apple)]
+    fn standalone_mp4_flac_decodes_to_pcm_via_factory() {
+        use std::fs;
+
+        use kithara_stream::MediaInfo;
+        use kithara_test_fixtures::hls;
+
+        use crate::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory};
+
+        let bundle = hls::long_plain();
+        let mut mp4_flac = fs::read(
+            bundle
+                .get("/hls/init-slossless-a1.mp4")
+                .expect("FLAC MP4 init")
+                .path(),
+        )
+        .expect("read FLAC MP4 init");
+        mp4_flac.extend_from_slice(
+            &fs::read(
+                bundle
+                    .get("/hls/segment-1-slossless-a1.m4s")
+                    .expect("FLAC MP4 segment")
+                    .path(),
+            )
+            .expect("read FLAC MP4 segment"),
+        );
+
+        let info = MediaInfo::builder()
+            .codec(AudioCodec::Flac)
+            .container(ContainerFormat::Mp4)
+            .build();
+        let config: DecoderConfig<kithara_resampler::NoResamplerBackend, test_pools::TestPools> =
+            DecoderConfig::builder()
+                .backend(DecoderBackend::Apple)
+                .pools(test_pools::pools())
+                .build();
+        let mut decoder =
+            DecoderFactory::create_from_media_info(Cursor::new(mp4_flac), &info, config)
+                .expect("Apple decoder factory must open standalone MP4-FLAC");
+
+        let mut pcm = Vec::new();
+        for _ in 0..8 {
+            match decoder.next_chunk().expect("decode MP4-FLAC chunk") {
+                DecoderChunkOutcome::Chunk(chunk) => {
+                    assert!(chunk.samples.iter().all(|s| s.is_finite()));
+                    pcm.extend_from_slice(&chunk.samples);
+                    if pcm.len() >= 4096 {
+                        break;
+                    }
+                }
+                DecoderChunkOutcome::Pending(_) | DecoderChunkOutcome::Advanced => continue,
+                DecoderChunkOutcome::Eof => break,
+            }
+        }
+        assert!(
+            pcm.iter().any(|s| s.abs() > 1e-6),
+            "standalone MP4-FLAC must decode non-zero PCM, got {} samples",
+            pcm.len()
         );
     }
 
