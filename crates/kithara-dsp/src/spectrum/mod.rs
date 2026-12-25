@@ -15,8 +15,6 @@ mod short_time_tests;
 #[cfg(feature = "spectrum")]
 pub mod spectral_sustain;
 #[cfg(all(test, feature = "spectrum"))]
-mod spectral_sustain_tests;
-#[cfg(all(test, feature = "spectrum"))]
 mod tests;
 
 #[cfg(feature = "spectrum")]

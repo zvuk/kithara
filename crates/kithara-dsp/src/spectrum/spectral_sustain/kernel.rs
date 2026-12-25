@@ -3,8 +3,10 @@ use std::f64::consts::{PI, TAU};
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 use num_traits::ToPrimitive;
 
-use super::{Fft, FftLen, Spectrum, SpectrumError};
-use crate::backend::route::table::fft_dft::Dft;
+use crate::{
+    backend::route::table::fft_dft::Dft,
+    spectrum::{Fft, FftLen, Spectrum, SpectrumError},
+};
 
 /// Hop advance as a fraction of the FFT frame length.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

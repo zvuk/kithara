@@ -10,7 +10,8 @@ use kithara_test_utils::{
 };
 use num_traits::ToPrimitive;
 
-use super::{Fft, FftLen, HopFraction, SpectralSustain, SpectrumError, oracle};
+use super::{HopFraction, SpectralSustain};
+use crate::spectrum::{Fft, FftLen, SpectrumError, oracle};
 
 const BIAS: f32 = 0.4;
 const CORRELATION_LIMIT: f64 = 0.06;
