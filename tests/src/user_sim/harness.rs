@@ -934,7 +934,7 @@ impl SimHarness {
         }
         let track_id = self.current_track_id();
         let mut rx = self.queue.subscribe();
-        let mut observed_cursor = self.rig.queue.host().position();
+        let mut observed_frames = self.rig.queue.host().rendered_frames();
         let rendered = {
             let step = async {
                 tracing::debug!(
@@ -963,27 +963,27 @@ impl SimHarness {
                         break rendered;
                     }
                     () = sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {
-                        let cursor = self.rig.queue.host().position();
-                        if cursor > observed_cursor {
-                            observed_cursor = cursor;
+                        let rendered_frames = self.rig.queue.host().rendered_frames();
+                        if rendered_frames > observed_frames {
+                            observed_frames = rendered_frames;
                             hang_reset!();
                         }
+                        let active_track = track_id.or_else(|| self.current_track_id());
                         loop {
                             match rx.try_recv() {
                                 Ok(ev) => {
-                                    let source_progress = ev.meta.track.is_some_and(|id| {
-                                        is_track_source_progress(&ev, id)
-                                            && track_id.is_none_or(|current| current == id)
-                                    });
-                                    let status_progress = matches!(
-                                        &ev.event,
-                                        TestEvent::Queue(QueueEvent::TrackStatusChanged {
-                                            id,
-                                            ..
-                                        }) if track_id.is_none_or(|current| current == *id)
-                                    );
-                                    if source_progress || status_progress {
-                                        hang_reset!();
+                                    if let Some(current) = active_track {
+                                        let source_progress = is_track_source_progress(&ev, current);
+                                        let status_progress = matches!(
+                                            &ev.event,
+                                            TestEvent::Queue(QueueEvent::TrackStatusChanged {
+                                                id,
+                                                ..
+                                            }) if *id == current
+                                        );
+                                        if source_progress || status_progress {
+                                            hang_reset!();
+                                        }
                                     }
                                 }
                                 Err(TryRecvError::Lagged(_)) => {}

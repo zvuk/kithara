@@ -659,12 +659,13 @@ impl Fixture {
             let remaining = (before - 1) - self.cursor();
             self.render_blocks(1, STEP.min(remaining)).await;
         }
-        let _ = wait_until(
+        wait_until(
             Duration::from_secs(5),
             "producer frontier past pending aborts tempo vote",
             || guard.state() != PublicationState::Preparing,
         )
-        .await;
+        .await
+        .expect("producer frontier must settle unpublished tempo vote");
         guard.state()
     }
 
