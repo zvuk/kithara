@@ -899,6 +899,7 @@ impl TapProbe {
         self.pcm.pop_iter().collect()
     }
 
+    #[cfg(any(test, all(feature = "all", not(target_arch = "wasm32"))))]
     pub(crate) fn drain_exact_into(
         &mut self,
         samples: &mut Vec<f32>,
