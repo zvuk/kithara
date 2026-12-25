@@ -36,6 +36,12 @@ impl From<&crate::playlist::MediaPlaylist> for PlaylistTail {
     }
 }
 
+/// A read scope whose publication revision is checked before return.
+#[derive(Debug)]
+pub(in crate::variant) struct Published {
+    _private: (),
+}
+
 #[derive(Clone)]
 struct PendingPublication {
     playlist: Arc<crate::playlist::MediaPlaylist>,
@@ -291,7 +297,7 @@ impl Frame {
 /// Mutators (`activate_*`, `reset`, `apply_commit`) serialize on `write_lock`, clone, mutate, and `store` a fresh frame.
 ///
 /// `total` is a lock-free snapshot of `total_bytes`, republished after every write-lock mutation.
-/// Produce-core reads (`wait_range`, `range_ready`, `read_at`) load it lock-free, avoiding `rtsan` spin contention.
+/// Produce-core reads (`wait_range`, `range_gate`, `read_at`) load it lock-free, avoiding `rtsan` spin contention.
 pub(in crate::variant) struct Layout {
     frame: ArcSwap<Frame>,
     sizes_complete: AtomicBool,
@@ -438,27 +444,7 @@ impl Layout {
     /// `store` runs the caller-owned size store and returns post-store `init_size` for recompute.
     /// It runs under `write_lock`, so readers never see new sizes with stale offsets.
     pub(in crate::variant) fn apply_commit(&self, store: impl FnOnce() -> u64) {
-        self.apply_commit_with(store, || {});
-    }
-
-    #[cfg(test)]
-    pub(in crate::variant) fn apply_commit_before_publish(
-        &self,
-        store: impl FnOnce() -> u64,
-        before_publish: impl FnOnce(),
-    ) {
-        self.apply_commit_with(store, before_publish);
-    }
-
-    fn apply_commit_with(&self, store: impl FnOnce() -> u64, before_publish: impl FnOnce()) {
-        self.mutate_frame(
-            || {
-                let init_size = store();
-                before_publish();
-                init_size
-            },
-            Frame::recompute,
-        );
+        self.mutate_frame(store, Frame::recompute);
     }
 
     fn begin_publication(&self) {
@@ -605,9 +591,9 @@ impl Layout {
 
     pub(in crate::variant) fn try_published<T>(
         &self,
-        read: impl FnOnce() -> Option<T>,
+        read: impl FnOnce(&Published) -> Option<T>,
     ) -> Option<T> {
-        match self.poll_published(read) {
+        match self.poll_published(|| read(&Published { _private: () })) {
             Poll::Ready(value) => value,
             Poll::Pending => None,
         }
@@ -638,6 +624,11 @@ impl Layout {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        sync::{Arc, Barrier},
+        thread,
+    };
+
     use kithara_platform::sync::Weak;
 
     use super::*;
@@ -685,5 +676,41 @@ mod tests {
         drop(reader);
         layout.apply_commit(|| 0);
         assert!(displaced.upgrade().is_none());
+    }
+
+    #[kithara::test]
+    fn try_published_rejects_a_commit_during_read() {
+        let layout = Layout::new(0, Arc::from([]), PlaylistTail::Complete);
+        let read = layout.try_published(|_| {
+            layout.apply_commit(|| 0);
+            Some(())
+        });
+        assert!(read.is_none());
+        assert!(layout.try_published(|_| Some(())).is_some());
+    }
+
+    #[kithara::test]
+    fn try_published_rejects_an_in_flight_commit() {
+        let layout = Arc::new(Layout::new(0, Arc::from([]), PlaylistTail::Complete));
+        let writer_started = Arc::new(Barrier::new(2));
+        let writer_finished = Arc::new(Barrier::new(2));
+        let publisher = {
+            let layout = Arc::clone(&layout);
+            let writer_started = Arc::clone(&writer_started);
+            let writer_finished = Arc::clone(&writer_finished);
+            thread::spawn(move || {
+                layout.apply_commit(|| {
+                    writer_started.wait();
+                    writer_finished.wait();
+                    0
+                });
+            })
+        };
+
+        writer_started.wait();
+        assert!(layout.try_published(|_| Some(())).is_none());
+        writer_finished.wait();
+        publisher.join().expect("layout publisher");
+        assert!(layout.try_published(|_| Some(())).is_some());
     }
 }

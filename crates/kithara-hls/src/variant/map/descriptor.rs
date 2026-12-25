@@ -29,13 +29,13 @@ where
 
     pub(crate) fn descriptor(&self, idx: usize) -> Option<SegmentDescriptor> {
         self.layout
-            .try_published(|| self.descriptor_published(idx, self.seek.alias.load()))
+            .try_published(|_| self.descriptor_published(idx, self.seek.alias.load()))
     }
 
     #[kithara::probe(variant = self.variant as u64, byte)]
     pub(crate) fn descriptor_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
         self.layout
-            .try_published(|| self.descriptor_after_byte_published(byte))
+            .try_published(|_| self.descriptor_after_byte_published(byte))
     }
 
     fn descriptor_after_byte_published(&self, byte: u64) -> Option<SegmentDescriptor> {
@@ -55,7 +55,7 @@ where
     #[kithara::probe(variant = self.variant as u64, byte)]
     pub(crate) fn descriptor_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
         self.layout
-            .try_published(|| self.descriptor_at_byte_published(byte))
+            .try_published(|_| self.descriptor_at_byte_published(byte))
     }
 
     fn descriptor_at_byte_published(&self, byte: u64) -> Option<SegmentDescriptor> {
@@ -76,7 +76,7 @@ where
     #[kithara::probe(variant = self.variant as u64)]
     pub(crate) fn descriptor_at_time(&self, t: Duration) -> Option<SegmentDescriptor> {
         self.layout
-            .try_published(|| self.descriptor(self.index_at_time(t)?))
+            .try_published(|_| self.descriptor(self.index_at_time(t)?))
     }
 
     #[kithara::probe(idx)]

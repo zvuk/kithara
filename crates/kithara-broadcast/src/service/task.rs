@@ -130,6 +130,10 @@ where
         }
     }
 
+    fn next_take(&mut self, pcm: &[f32]) -> usize {
+        self.formats.next_span(pcm, self.frames, None).len()
+    }
+
     fn open_encoder(config: &BroadcastConfig<S>) -> BroadcastResult<StreamEncoder> {
         Ok(StreamEncoder::builder()
             .backend(StreamBackend::Fdk)
@@ -150,9 +154,8 @@ where
             if sample >= samples.len() {
                 break;
             }
-            let span = self
-                .formats
-                .next_span(&samples[sample..], self.frames, None);
+            let take = self.next_take(&samples[sample..]);
+            let span = &samples[sample..sample + take];
             if let Some(encoder) = self.encoder.as_mut() {
                 for unit in encoder.push(span)? {
                     if let Some(segment) = self.segmenter.push(&unit)? {

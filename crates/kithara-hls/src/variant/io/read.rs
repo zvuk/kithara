@@ -1,10 +1,14 @@
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 use kithara_bufpool::HasPool;
 use kithara_net::NetError;
 use kithara_stream::{SourceError, SourcePhase, StreamError, needs_exact_byte_sizes};
 
-use crate::{error::HlsError, segment::PlannedFetch, variant::HlsVariant};
+use crate::{
+    error::HlsError,
+    segment::PlannedFetch,
+    variant::{HlsVariant, map::offsets::Published},
+};
 
 /// The terminal error a failed slot hands its reader.
 /// Returns the typed fetch cause (HTTP status and `Retry-After`), or an untyped absence.
@@ -20,6 +24,12 @@ pub(in crate::variant) enum RangeGate {
     Metadata(SourcePhase),
     Pending,
     Ready,
+}
+
+enum WalkEnd {
+    Covered,
+    Stopped,
+    Unmapped(u64),
 }
 
 /// Clamped end for a published byte range under seek-alias / EOF rules.
@@ -46,6 +56,13 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    fn chunk_present(&self, fetch: PlannedFetch, local: Range<u64>) -> bool {
+        match fetch {
+            PlannedFetch::Init => self.init_contains(local),
+            PlannedFetch::Segment(seg_idx) => self.segment_contains(seg_idx, local),
+        }
+    }
+
     /// Reads the membership mirror instead of the queue lock.
     /// Runs inside `phase_at` on the produce core, where blocking locks spin into `sched_yield`.
     pub(in crate::variant) fn fetch_is_planned(&self, planned: PlannedFetch) -> bool {
@@ -57,11 +74,7 @@ where
     }
 
     pub(crate) fn phase_at(&self, range: Range<u64>) -> SourcePhase {
-        self.phase_at_with(range, || {})
-    }
-
-    fn phase_at_with(&self, range: Range<u64>, after_eof: impl FnOnce()) -> SourcePhase {
-        match self.range_gate_with(&range, after_eof) {
+        match self.range_gate(&range) {
             Some(RangeGate::Eof) => SourcePhase::Eof,
             Some(RangeGate::Metadata(phase)) => phase,
             Some(RangeGate::Ready) => SourcePhase::Ready,
@@ -79,42 +92,19 @@ where
         (uses_seek_alias, clamp_alias_to_eof)
     }
 
-    pub(in crate::variant) fn range_gate(&self, range: &Range<u64>) -> Option<RangeGate> {
-        self.range_gate_with(range, || {})
-    }
-
-    fn range_gate_with(&self, range: &Range<u64>, after_eof: impl FnOnce()) -> Option<RangeGate> {
-        self.layout.try_published(|| {
-            let uses_seek_alias = self.seek_alias_at(range.start).is_some();
-            let total = self.total_bytes();
-            let eof = !uses_seek_alias && self.eof_at_published(range.start, total);
-            after_eof();
-            if eof {
-                return Some(RangeGate::Eof);
-            }
-            if let Some(phase) = self.exact_seek_metadata_phase() {
-                return Some(RangeGate::Metadata(phase));
-            }
-            if let Some(phase) = self.exact_byte_metadata_phase() {
-                return Some(RangeGate::Metadata(phase));
-            }
-            Some(if self.range_ready_published_with(range, || {}) {
-                RangeGate::Ready
-            } else {
-                RangeGate::Pending
-            })
-        })
-    }
-
     /// The terminal error covering `range`, once settled.
     /// Uses the typed fetch cause so HTTP 401/403 classifies instead of looking absent.
     /// Falls back to an untyped absence for live tails or unpublished inits.
     pub(in crate::variant) fn range_failure(&self, range: &Range<u64>) -> Option<StreamError> {
         self.layout
-            .try_published(|| self.range_failure_published(range))
+            .try_published(|published| self.range_failure_published(range, published))
     }
 
-    fn range_failure_published(&self, range: &Range<u64>) -> Option<StreamError> {
+    fn range_failure_published(
+        &self,
+        range: &Range<u64>,
+        _published: &Published,
+    ) -> Option<StreamError> {
         if self.layout.live_failed() && range.start >= self.total_bytes() {
             return Some(terminal_error(None));
         }
@@ -128,77 +118,66 @@ where
         } else {
             range.end
         };
-        let mut cursor = range.start;
-        if let Some(init_range) = self.init_descriptor_at(cursor) {
-            if self.init_failed() {
-                return Some(terminal_error(self.init_fetch_cause()));
-            }
-            cursor = init_range.end;
+        if range.start >= end {
+            return (self.init_descriptor_at(range.start).is_some() && self.init_failed())
+                .then(|| terminal_error(self.init_fetch_cause()));
         }
-        while cursor < end {
-            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
+        let mut failure = None;
+        match self.walk_published(range.start, end, |fetch, _local| {
+            let failed = match fetch {
+                PlannedFetch::Init => self.init_failed(),
+                PlannedFetch::Segment(seg_idx) => self.segment_failed(seg_idx),
+            };
+            if failed {
+                failure = Some(terminal_error(match fetch {
+                    PlannedFetch::Init => self.init_fetch_cause(),
+                    PlannedFetch::Segment(seg_idx) => self.segment_fetch_cause(seg_idx),
+                }));
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }) {
+            WalkEnd::Stopped => failure,
+            WalkEnd::Unmapped(cursor) => {
                 let catalogue = self.segments();
                 let before_first = !self.init_prefix_is_unsized()
                     && catalogue.first_segment() > 0
                     && catalogue
                         .segment_byte_offset(catalogue.first_segment())
                         .is_some_and(|start| cursor < start);
-                return before_first.then(|| terminal_error(None));
-            };
-            if self.segment_failed(seg_idx) {
-                return Some(terminal_error(self.segment_fetch_cause(seg_idx)));
+                before_first.then(|| terminal_error(None))
             }
-            cursor = (seg_off + seg_size).max(cursor + 1);
+            WalkEnd::Covered => None,
         }
-        None
     }
 
-    #[cfg(test)]
-    pub(crate) fn range_ready(&self, range: &Range<u64>) -> bool {
-        self.range_ready_with(range, || {})
-    }
-
-    /// Walks `[start, end)` over init and segments; `on_missing` sees each piece whose bytes are
-    /// absent and returns whether to keep walking. Returns `true` only when the walk reaches `end`.
-    fn walk_published(
-        &self,
-        start: u64,
-        end: u64,
-        mut on_missing: impl FnMut(PlannedFetch) -> bool,
-    ) -> bool {
-        let mut cursor = start;
-        while let Some(init_range) = self.init_descriptor_at(cursor) {
-            if cursor >= init_range.end {
-                break;
+    pub(in crate::variant) fn range_gate(&self, range: &Range<u64>) -> Option<RangeGate> {
+        self.layout.try_published(|published| {
+            let uses_seek_alias = self.seek_alias_at(range.start).is_some();
+            let total = self.total_bytes();
+            let eof = !uses_seek_alias && self.eof_at_published(range.start, total, published);
+            if eof {
+                return Some(RangeGate::Eof);
             }
-            let (local, slice_end) = coverage_slice(cursor, end, init_range.start, init_range.end);
-            if !self.init_contains(local) && !on_missing(PlannedFetch::Init) {
-                return false;
+            if let Some(phase) = self.exact_seek_metadata_phase() {
+                return Some(RangeGate::Metadata(phase));
             }
-            cursor = slice_end;
-            if cursor >= end {
-                return true;
+            if let Some(phase) = self.exact_byte_metadata_phase() {
+                return Some(RangeGate::Metadata(phase));
             }
-        }
-        while cursor < end {
-            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
-                return false;
-            };
-            let (local, slice_end) = coverage_slice(cursor, end, seg_off, seg_off + seg_size);
-            if !self.segment_contains(seg_idx, local) && !on_missing(PlannedFetch::Segment(seg_idx))
-            {
-                return false;
-            }
-            cursor = slice_end;
-        }
-        true
+            Some(if self.range_ready_published(range, published) {
+                RangeGate::Ready
+            } else {
+                RangeGate::Pending
+            })
+        })
     }
 
     /// Treats an incomplete total as only a lower bound: treating it as EOF would admit a
     /// zero-width ready range before an unsized segment arrives.
-    fn range_ready_published_with(&self, range: &Range<u64>, after_total: impl FnOnce()) -> bool {
+    fn range_ready_published(&self, range: &Range<u64>, _published: &Published) -> bool {
         let total = self.total_bytes();
-        after_total();
         let (uses_seek_alias, clamp_alias_to_eof) = self.published_alias_clamp(range.start);
         if !uses_seek_alias && total > 0 && range.start >= total && !self.eof_ready() {
             return false;
@@ -211,14 +190,16 @@ where
             return false;
         }
 
-        self.walk_published(range.start, end, |_| false)
-    }
-
-    #[cfg(test)]
-    fn range_ready_with(&self, range: &Range<u64>, after_total: impl FnOnce()) -> bool {
-        self.layout
-            .try_published(|| Some(self.range_ready_published_with(range, after_total)))
-            .unwrap_or(false)
+        matches!(
+            self.walk_published(range.start, end, |fetch, local| {
+                if self.chunk_present(fetch, local) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            }),
+            WalkEnd::Covered
+        )
     }
 
     fn range_wait_phase(&self, range: &Range<u64>) -> SourcePhase {
@@ -229,6 +210,7 @@ where
         &self,
         range: &Range<u64>,
         mut on_demand: impl FnMut(PlannedFetch),
+        _published: &Published,
     ) -> SourcePhase {
         let total = self.total_bytes();
         let (uses_seek_alias, clamp_alias_to_eof) = self.published_alias_clamp(range.start);
@@ -255,7 +237,10 @@ where
             };
         }
         let mut waiting_on_demand = false;
-        let walked = self.walk_published(range.start, end, |fetch| {
+        let walked = self.walk_published(range.start, end, |fetch, local| {
+            if self.chunk_present(fetch, local) {
+                return ControlFlow::Continue(());
+            }
             let demanded = match fetch {
                 PlannedFetch::Init => self.init_has_demand(),
                 PlannedFetch::Segment(seg_idx) => self.segment_has_demand(seg_idx),
@@ -263,10 +248,12 @@ where
             if demanded {
                 on_demand(fetch);
                 waiting_on_demand = true;
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
             }
-            demanded
         });
-        if !walked {
+        if matches!(walked, WalkEnd::Stopped | WalkEnd::Unmapped(_)) {
             SourcePhase::Waiting
         } else if waiting_on_demand {
             SourcePhase::WaitingDemand
@@ -284,27 +271,48 @@ where
         on_demand: impl FnMut(PlannedFetch),
     ) -> SourcePhase {
         self.layout
-            .try_published(|| Some(self.range_wait_phase_published(range, on_demand)))
+            .try_published(|published| {
+                Some(self.range_wait_phase_published(range, on_demand, published))
+            })
             .unwrap_or(SourcePhase::WaitingDemand)
     }
 
-    delegate::delegate! {
-        to self {
-            #[cfg(test)]
-            #[call(phase_at_with)]
-            pub(crate) fn phase_at_after_eof(
-                &self,
-                range: Range<u64>,
-                after_eof: impl FnOnce(),
-            ) -> SourcePhase;
-            #[cfg(test)]
-            #[call(range_ready_with)]
-            pub(crate) fn range_ready_after_total(
-                &self,
-                range: &Range<u64>,
-                after_total: impl FnOnce(),
-            ) -> bool;
+    /// Walks `[start, end)` over published init and segments.
+    /// `visit` sees each overlapping piece and can stop the walk.
+    fn walk_published(
+        &self,
+        start: u64,
+        end: u64,
+        mut visit: impl FnMut(PlannedFetch, Range<u64>) -> ControlFlow<()>,
+    ) -> WalkEnd {
+        if start >= end {
+            return WalkEnd::Covered;
         }
+        let mut cursor = start;
+        while let Some(init_range) = self.init_descriptor_at(cursor) {
+            if cursor >= init_range.end {
+                break;
+            }
+            let (local, slice_end) = coverage_slice(cursor, end, init_range.start, init_range.end);
+            if visit(PlannedFetch::Init, local).is_break() {
+                return WalkEnd::Stopped;
+            }
+            cursor = slice_end;
+            if cursor >= end {
+                return WalkEnd::Covered;
+            }
+        }
+        while cursor < end {
+            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
+                return WalkEnd::Unmapped(cursor);
+            };
+            let (local, slice_end) = coverage_slice(cursor, end, seg_off, seg_off + seg_size);
+            if visit(PlannedFetch::Segment(seg_idx), local).is_break() {
+                return WalkEnd::Stopped;
+            }
+            cursor = slice_end;
+        }
+        WalkEnd::Covered
     }
 }
 

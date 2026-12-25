@@ -1,6 +1,6 @@
 use kithara_config::ConfigOwner;
 use kithara_render::rt::converge_fx_slots;
-use kithara_warp::{BeatGridState, MapAxis};
+use kithara_warp::{BeatGridSnapshot, BeatGridState, MapAxis, SessionAxis};
 
 use super::{
     commit::{SessionGridGeneration, TransportObservation},
@@ -52,13 +52,27 @@ fn restart_target<T, S>(
     state: &mut SessionState<T, S>,
     was_running: bool,
 ) -> Result<SessionGridGeneration, SessionError> {
-    let current = state.root.grid();
+    let current = state.root.grid().clone();
     let MapAxis::Session(axis) = current.axis() else {
         return Err(SessionError::Graph(
             "session host published a non-session grid axis".to_owned(),
         ));
     };
-    let mut target = if let Some(target) = state.reserved_session_grid {
+    let mut target = restart_target_grid(state, &current, axis)?;
+    if was_running || (state.reserved_session_grid.is_none() && target.epoch() == axis.epoch()) {
+        target
+            .advance_restart()
+            .map_err(|error| SessionError::Graph(error.message().to_owned()))?;
+    }
+    Ok(target)
+}
+
+fn restart_target_grid<T, S>(
+    state: &mut SessionState<T, S>,
+    current: &BeatGridSnapshot,
+    axis: SessionAxis,
+) -> Result<SessionGridGeneration, SessionError> {
+    if let Some(target) = state.reserved_session_grid {
         let target_stamp = target
             .stamp()
             .map_err(|error| SessionError::Graph(error.message().to_owned()))?;
@@ -70,7 +84,7 @@ fn restart_target<T, S>(
                 "reserved route boundary does not match the stopped session".to_owned(),
             ));
         }
-        target
+        Ok(target)
     } else {
         let observed = state
             .transport_observation
@@ -85,14 +99,8 @@ fn restart_target<T, S>(
                 "session transport generation trails the published host grid".to_owned(),
             ));
         }
-        observed
-    };
-    if was_running || (state.reserved_session_grid.is_none() && target.epoch() == axis.epoch()) {
-        target
-            .advance_restart()
-            .map_err(|error| SessionError::Graph(error.message().to_owned()))?;
+        Ok(observed)
     }
-    Ok(target)
 }
 
 fn finish_route_restart<T, S>(

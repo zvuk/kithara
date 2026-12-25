@@ -10,6 +10,7 @@ use kithara_assets::{
     AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, ResourceKey,
     StorageBackend, WriteSide,
 };
+use kithara_download::RequestPriority;
 use kithara_drm::DecryptContext;
 use kithara_events::EventBus;
 use kithara_net::NetError;
@@ -28,7 +29,10 @@ use kithara_stream::{
 use kithara_test_utils::{kithara, test::usdt};
 use url::Url;
 
-use super::{DispatchTokens, SizeDemand, VariantParts, segment_placeholder_size};
+use super::{
+    DispatchTokens, PlaylistTail, SizeDemand, VariantParts, io::read::RangeGate,
+    segment_placeholder_size,
+};
 use crate::{
     HlsEvent,
     config::HlsConfig,
@@ -280,6 +284,10 @@ fn seek_projection_is_live(v: &HlsVariant) -> bool {
     v.seek.alias.load().is_some() || v.seek.exact_seek.load().is_some()
 }
 
+fn range_is_ready(v: &HlsVariant, range: &std::ops::Range<u64>) -> bool {
+    matches!(v.range_gate(range), Some(RangeGate::Ready))
+}
+
 fn queue_has_init(v: &HlsVariant) -> bool {
     v.flow
         .queue
@@ -364,10 +372,74 @@ async fn range_ready_clamps_tail_seek_alias_to_eof() {
     let anchor = v.segment_byte_offset(1).expect("segment 1 offset");
     v.set_seek_alias(anchor, 1);
 
+    let range = anchor..anchor + 64;
     assert!(
-        v.range_ready(&(anchor..anchor + 64)),
+        range_is_ready(&v, &range),
         "tail range that starts in a seek alias must clamp to ready EOF"
     );
+    assert_eq!(v.phase_at(range.clone()), SourcePhase::Ready);
+    assert!(v.range_failure(&range).is_none());
+}
+
+fn load_init(v: &HlsVariant, ctx: &PlanCtx, size: usize) {
+    let init = v.init().expect("declared init");
+    commit_key(&ctx.scope, init.resource_id(), &vec![0_u8; size]);
+    init.state().mark_loaded();
+}
+
+#[kithara::test(tokio)]
+async fn published_range_walk_answers_both_gates() {
+    let rows = [
+        (0..8, false, vec![], true, SourcePhase::Ready, vec![]),
+        (8..18, false, vec![], false, SourcePhase::Waiting, vec![]),
+        (
+            8..28,
+            false,
+            vec![0, 1],
+            false,
+            SourcePhase::WaitingDemand,
+            vec![PlannedFetch::Segment(0), PlannedFetch::Segment(1)],
+        ),
+        (
+            0..0,
+            true,
+            vec![0],
+            false,
+            SourcePhase::WaitingDemand,
+            vec![PlannedFetch::Segment(0)],
+        ),
+    ];
+    for (mut range, incomplete, planned, ready, phase, expected_demand) in rows {
+        let ctx = test_ctx(3);
+        let v = if incomplete {
+            VariantParts {
+                init: make_init(8, &ctx.scope),
+                segments: (0..3)
+                    .map(|idx| make_placeholder_seg(idx, 10, &ctx.scope))
+                    .collect(),
+                codec: None,
+                container: None,
+            }
+            .into_variant(0, &ctx, PlaylistTail::Complete)
+        } else {
+            make_var(0, 8, &[10, 10, 10], &ctx)
+        };
+        load_init(&v, &ctx, 8);
+        if incomplete {
+            assert!(!v.sizes_complete());
+            range = v.total_bytes()..v.total_bytes() + 1;
+        }
+        for segment in planned {
+            push_planned(&v, segment);
+        }
+        let mut demand = Vec::new();
+        assert_eq!(range_is_ready(&v, &range), ready);
+        assert_eq!(
+            v.range_wait_phase_with(&range, |fetch| demand.push(fetch)),
+            phase
+        );
+        assert_eq!(demand, expected_demand);
+    }
 }
 
 #[kithara::test(tokio)]
@@ -1138,7 +1210,7 @@ async fn failed_init_prevents_loaded_media_from_satisfying_the_read(#[case] init
         ReadOutcome::Pending(_)
     ));
     assert_eq!(buf, [0xa5; 16]);
-    assert!(!v.range_ready(&range));
+    assert!(!range_is_ready(&v, &range));
     assert!(matches!(
         v.wait_range(range.clone(), Some(Duration::ZERO)),
         Err(StreamError::Source(SourceError::SegmentUnavailable))
@@ -1786,21 +1858,6 @@ async fn dispatch_respects_segment_lookahead_cap() {
 }
 
 #[kithara::test(tokio)]
-async fn dispatch_skips_non_missing_segments() {
-    let ctx = test_ctx(5);
-    let v = make_var(0, 0, &[100, 100, 100], &ctx);
-    v.segments()[1].state().mark_loaded();
-    v.flow.queue.lock().clear();
-    for seg in 0..3_u32 {
-        push_planned(&v, seg);
-    }
-    let session = active_session(&v, &ctx, 0);
-    let cmds = session.dispatch(&ctx, 10);
-    assert_eq!(cmds.len(), 2);
-    assert!(v.segments()[1].state().is_loaded());
-}
-
-#[kithara::test(tokio)]
 async fn dispatch_requeues_orphaned_downloading_segment() {
     // Root C seek-rebuild race: a seek re-queues the target segment while an
     // old (now-orphaned) prefetch still holds it `Downloading`. `dispatch`
@@ -1961,16 +2018,6 @@ async fn phase_at_reports_waiting_demand_for_claimed_segment() {
 
     claim.into_missing();
     assert_eq!(v.phase_at(0..16), SourcePhase::Waiting);
-}
-
-#[kithara::test(tokio)]
-async fn phase_at_reports_waiting_demand_for_queued_segment() {
-    let ctx = test_ctx(3);
-    let v = make_var(0, 0, &[100, 100], &ctx);
-
-    push_planned(&v, 0);
-
-    assert_eq!(v.phase_at(0..16), SourcePhase::WaitingDemand);
 }
 
 fn claim_segment_zero(v: &Arc<HlsVariant>, ctx: &PlanCtx) -> FetchClaim<Downloading> {
@@ -2384,7 +2431,7 @@ async fn exact_byte_seek_to_segment_start_during_layout_publication_probes_nothi
     let phase_during_publication = variant.exact_byte_metadata_phase();
 
     resume.wait();
-    assert!(publisher.join().expect("size publisher"));
+    publisher.join().expect("size publisher");
 
     assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
     assert_eq!(variant.exact_byte_metadata_phase(), None);
@@ -2428,7 +2475,7 @@ async fn exact_byte_seek_mid_segment_during_layout_publication_probes_only_targe
     variant.register_session_seek(150, true);
 
     resume.wait();
-    assert!(publisher.join().expect("size publisher"));
+    publisher.join().expect("size publisher");
 
     let session = active_session(&variant, &ctx, 150);
     let probed: Vec<Url> = session
@@ -2522,12 +2569,28 @@ fn publish_exact_size_while_paused(
     demand: SizeDemand,
     stored: Arc<Barrier>,
     resume: Arc<Barrier>,
-) -> thread::JoinHandle<bool> {
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        variant.apply_resolved_size_before_layout_publication(demand, 100, || {
+        variant.layout.apply_commit(|| {
+            let planned = match demand {
+                SizeDemand::Init => PlannedFetch::Init,
+                SizeDemand::Segment(index) => PlannedFetch::Segment(index),
+            };
+            variant.apply_loaded_size(planned, 100);
             stored.wait();
             resume.wait();
-        })
+            variant.init_route_size()
+        });
+        let size = variant.layout.try_published(|_| match demand {
+            SizeDemand::Init => variant
+                .init()
+                .map(|segment| (segment.size().is_exact(), segment.size().get())),
+            SizeDemand::Segment(index) => variant
+                .segments()
+                .segment(index as usize)
+                .map(|segment| (segment.size().is_exact(), segment.size().get())),
+        });
+        assert_eq!(size, Some((true, 100)));
     })
 }
 
@@ -2569,11 +2632,18 @@ async fn exact_seek_metadata_gate_publishes_the_resolved_alias_before_opening() 
 
     v.apply_resolved_size(SizeDemand::Segment(0), 100);
     v.apply_resolved_size(SizeDemand::Segment(1), 100);
-    assert!(v.apply_resolved_size_without_seek_completion(SizeDemand::Segment(2), 100));
+    v.layout.apply_commit(|| {
+        v.apply_loaded_size(PlannedFetch::Segment(2), 100);
+        v.init_route_size()
+    });
+    let published = v.layout.try_published(|_| {
+        v.segments()
+            .segment(2)
+            .map(|segment| (segment.size().is_exact(), segment.size().get()))
+    });
+    assert_eq!(published, Some((true, 100)));
     assert_eq!(session.position(), stale_anchor);
-
     assert_eq!(v.exact_seek_metadata_phase(), None);
-
     assert_eq!(session.position(), 200);
 }
 
@@ -2680,7 +2750,7 @@ async fn exact_seek_gate_stays_closed_until_exact_layout_is_published() {
     let position_during_publication = session.position();
 
     resume.wait();
-    assert!(publisher.join().expect("size publisher"));
+    publisher.join().expect("size publisher");
 
     assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
     assert_eq!(position_during_publication, stale_anchor);
@@ -2710,7 +2780,7 @@ async fn exact_byte_gate_stays_closed_until_exact_layout_is_published() {
     let phase_during_publication = v.exact_byte_metadata_phase();
 
     resume.wait();
-    assert!(publisher.join().expect("size publisher"));
+    publisher.join().expect("size publisher");
 
     assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
     assert_eq!(v.exact_byte_metadata_phase(), None);
@@ -2747,7 +2817,7 @@ async fn exact_init_gate_stays_closed_until_layout_is_published() {
     let phase_during_publication = v.exact_byte_metadata_phase();
 
     resume.wait();
-    assert!(publisher.join().expect("init size publisher"));
+    publisher.join().expect("init size publisher");
 
     assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
     assert_eq!(v.exact_byte_metadata_phase(), None);
@@ -2772,24 +2842,25 @@ async fn eof_gate_rejects_a_torn_layout_publication() {
         let writer_started = Arc::clone(&writer_started);
         let writer_finished = Arc::clone(&writer_finished);
         thread::spawn(move || {
-            writer_started.wait();
             v.layout.apply_commit(|| {
+                writer_started.wait();
                 for segment in v.segments().iter() {
                     segment.set_loaded_size(256);
                 }
+                writer_finished.wait();
                 v.init_route_size()
             });
-            writer_finished.wait();
         })
     };
 
-    let torn_eof = v.eof_at_before_ready_check(250, || {
-        writer_started.wait();
-        writer_finished.wait();
-    });
+    writer_started.wait();
+    let torn_eof = v.eof_at(250);
+    let torn_published = v.layout.try_published(|_| Some(()));
+    writer_finished.wait();
     publisher.join().expect("layout publisher");
 
     assert!(!torn_eof);
+    assert!(torn_published.is_none());
     assert_ne!(v.phase_at(250..251), SourcePhase::Eof);
 }
 
@@ -2812,25 +2883,26 @@ async fn ready_gate_rejects_a_torn_layout_publication() {
         let writer_started = Arc::clone(&writer_started);
         let writer_finished = Arc::clone(&writer_finished);
         thread::spawn(move || {
-            writer_started.wait();
             v.layout.apply_commit(|| {
+                writer_started.wait();
                 for segment in v.segments().iter() {
                     segment.set_loaded_size(256);
                 }
+                writer_finished.wait();
                 v.init_route_size()
             });
-            writer_finished.wait();
         })
     };
     let range = 250..251;
 
-    let torn_ready = v.range_ready_after_total(&range, || {
-        writer_started.wait();
-        writer_finished.wait();
-    });
+    writer_started.wait();
+    let torn_ready = range_is_ready(&v, &range);
+    let torn_gate = v.range_gate(&range);
+    writer_finished.wait();
     publisher.join().expect("layout publisher");
 
     assert!(!torn_ready);
+    assert!(torn_gate.is_none());
     assert_ne!(v.phase_at(range), SourcePhase::Ready);
 }
 
@@ -2853,21 +2925,20 @@ async fn range_gate_rejects_eof_ready_cross_publication() {
         let writer_started = Arc::clone(&writer_started);
         let writer_finished = Arc::clone(&writer_finished);
         thread::spawn(move || {
-            writer_started.wait();
             v.layout.apply_commit(|| {
+                writer_started.wait();
                 for segment in v.segments().iter() {
                     segment.set_loaded_size(100);
                 }
+                writer_finished.wait();
                 v.init_route_size()
             });
-            writer_finished.wait();
         })
     };
 
-    let phase = v.phase_at_after_eof(250..251, || {
-        writer_started.wait();
-        writer_finished.wait();
-    });
+    writer_started.wait();
+    let phase = v.phase_at(250..251);
+    writer_finished.wait();
     publisher.join().expect("layout publisher");
 
     assert_eq!(phase, SourcePhase::WaitingDemand);
@@ -3361,81 +3432,44 @@ async fn dispatch_owed_stops_after_the_next_segment() {
     );
 }
 
-/// Look-ahead caps are optional, but the owed window is a debt.
-/// During a transition, outgoing fetches must cover up to the latch for the splice to land.
-#[kithara::test(tokio)]
-async fn dispatch_owed_overrides_the_segment_lookahead_cap() {
-    let mut ctx = test_ctx(10);
-    ctx.look_ahead_segments = Some(2);
-    let v = make_var(0, 0, &[100, 100, 100, 100, 100, 100], &ctx);
-    v.rebuild(&ctx, 0);
-    let session = active_session(&v, &ctx, 0);
-
-    let cmds = session.dispatch_owed(&ctx, 10, Duration::from_secs(5));
-
-    let got: Vec<Url> = cmds.iter().map(|cmd| cmd.url().clone()).collect();
-    assert_eq!(
-        got,
-        vec![
-            v.segments()[0].url().clone(),
-            v.segments()[1].url().clone(),
-            v.segments()[2].url().clone(),
-            v.segments()[3].url().clone(),
-        ],
-        "the owed debt runs to the latch through a narrower segment window"
-    );
+#[derive(Clone, Copy, Debug)]
+enum OwedCap {
+    Bytes(u64),
+    None,
+    Segments(usize),
 }
 
-/// Same debt against the byte-sized prefetch window: bytes the splice still
-/// needs dispatch even when they lie past `look_ahead_bytes`.
-#[kithara::test(tokio)]
-async fn dispatch_owed_overrides_the_byte_lookahead_cap() {
-    let mut ctx = test_ctx(10);
-    Arc::get_mut(&mut ctx.config)
-        .expect("unshared test config")
-        .look_ahead_bytes = Some(150);
-    let v = make_var(0, 0, &[100, 100, 100, 100, 100, 100], &ctx);
-    v.rebuild(&ctx, 0);
-    let session = active_session(&v, &ctx, 0);
-
-    let cmds = session.dispatch_owed(&ctx, 10, Duration::from_secs(5));
-
-    let got: Vec<Url> = cmds.iter().map(|cmd| cmd.url().clone()).collect();
-    assert_eq!(
-        got,
-        vec![
-            v.segments()[0].url().clone(),
-            v.segments()[1].url().clone(),
-            v.segments()[2].url().clone(),
-            v.segments()[3].url().clone(),
-        ],
-        "the owed debt runs to the latch through a narrower byte window"
-    );
-}
-
-/// The owed window follows the latch when the cut lies ahead of the reader.
-/// A seek can park reads past the cursor; starving them stalls both outgoing and incoming.
+/// Outgoing fetches must cover the transition boundary and the next segment.
+/// Look-ahead caps do not limit these required fetches.
 #[kithara::test(tokio)]
 async fn dispatch_owed_reaches_the_transition_latch() {
-    let ctx = test_ctx(8);
-    let v = make_var(0, 0, &[100, 100, 100, 100, 100, 100], &ctx);
-    v.rebuild(&ctx, 0);
-    let session = active_session(&v, &ctx, 0);
-
-    // Reader at segment 0; the latch sits at 5s, inside segment 2.
-    let cmds = session.dispatch_owed(&ctx, 10, Duration::from_secs(5));
-
-    let got: Vec<Url> = cmds.iter().map(|cmd| cmd.url().clone()).collect();
-    assert_eq!(
-        got,
-        vec![
-            v.segments()[0].url().clone(),
-            v.segments()[1].url().clone(),
-            v.segments()[2].url().clone(),
-            v.segments()[3].url().clone(),
-        ],
-        "the owed window runs through the latch segment and its successor"
-    );
+    for cap in [OwedCap::None, OwedCap::Segments(2), OwedCap::Bytes(150)] {
+        let mut ctx = test_ctx(10);
+        match cap {
+            OwedCap::None => {}
+            OwedCap::Segments(window) => ctx.look_ahead_segments = Some(window),
+            OwedCap::Bytes(bytes) => {
+                Arc::get_mut(&mut ctx.config)
+                    .expect("unshared test config")
+                    .look_ahead_bytes = Some(bytes);
+            }
+        }
+        let v = make_var(0, 0, &[100, 100, 100, 100, 100, 100], &ctx);
+        v.rebuild(&ctx, 0);
+        let session = active_session(&v, &ctx, 0);
+        let cmds = session.dispatch_owed(&ctx, 10, Duration::from_secs(5));
+        let got: Vec<Url> = cmds.iter().map(|cmd| cmd.url().clone()).collect();
+        assert_eq!(
+            got,
+            vec![
+                v.segments()[0].url().clone(),
+                v.segments()[1].url().clone(),
+                v.segments()[2].url().clone(),
+                v.segments()[3].url().clone(),
+            ],
+            "the owed window runs through the latch segment and its successor ({cap:?})"
+        );
+    }
 }
 
 /// A parked read is owed regardless of the projection.
@@ -3589,8 +3623,8 @@ async fn a_session_seek_clears_the_parked_read_debt() {
     );
 }
 
-/// Retiring look-ahead burns tokens past the owed window.
-/// The downloader frees those slots instead of finishing dead bytes past the latched cut.
+/// Cancel look-ahead fetches beyond the required segment and its successor.
+/// Keep the required segment active with `RequestPriority::High`.
 #[kithara::test(tokio)]
 async fn retire_lookahead_burns_fetches_beyond_the_owed_window() {
     let ctx = test_ctx(8);
@@ -3600,49 +3634,27 @@ async fn retire_lookahead_burns_fetches_beyond_the_owed_window() {
     let cmds = session.dispatch(&ctx, 10);
     assert_eq!(cmds.len(), 6, "precondition: every segment dispatches");
 
+    for cmd in &cmds {
+        let seg = seg_idx_by_url(&v, cmd.url());
+        assert_eq!(
+            cmd.priority() == Some(RequestPriority::High),
+            seg == 0,
+            "segment {seg}: only the owed segment is high priority"
+        );
+    }
+
     for token in session.take_retired_lookahead(Duration::ZERO) {
         token.cancel();
     }
 
     for cmd in &cmds {
         let seg = seg_idx_by_url(&v, cmd.url());
-        if seg <= 1 {
-            continue;
-        }
-        assert!(
+        assert_eq!(
             cmd.cancel()
                 .expect("segment cmd carries a cancel token")
                 .is_cancelled(),
-            "look-ahead fetch for segment {seg} must be retired"
-        );
-    }
-}
-
-/// The owed window survives a look-ahead retire: the reader is still
-/// consuming those bytes and cancelling them would underrun the splice.
-#[kithara::test(tokio)]
-async fn retire_lookahead_spares_the_owed_window() {
-    let ctx = test_ctx(8);
-    let v = make_var(0, 0, &[100, 100, 100, 100, 100, 100], &ctx);
-    v.rebuild(&ctx, 0);
-    let session = active_session(&v, &ctx, 0);
-    let cmds = session.dispatch(&ctx, 10);
-    assert_eq!(cmds.len(), 6, "precondition: every segment dispatches");
-
-    for token in session.take_retired_lookahead(Duration::ZERO) {
-        token.cancel();
-    }
-
-    for cmd in &cmds {
-        let seg = seg_idx_by_url(&v, cmd.url());
-        if seg > 1 {
-            continue;
-        }
-        assert!(
-            !cmd.cancel()
-                .expect("segment cmd carries a cancel token")
-                .is_cancelled(),
-            "owed fetch for segment {seg} must stay live"
+            seg > 1,
+            "segment {seg}: cancelled after retire exactly past the owed window and its successor"
         );
     }
 }
@@ -4539,8 +4551,6 @@ async fn a_failed_open_preserves_another_projections_download(
         assert_eq!(bytes, [7; 8]);
     }
 }
-
-use crate::variant::PlaylistTail;
 
 fn build_live_variant(
     ctx: &PlanCtx,

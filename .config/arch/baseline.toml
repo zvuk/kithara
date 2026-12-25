@@ -28,14 +28,6 @@ schema_version = 1
 "crates/kithara-hls/src/stream/coord.rs::HlsCoord::new" = 1
 
 [fn_cyclomatic]
-"crates/kithara-broadcast/src/service/task.rs::BroadcastTask::process" = 3
-"crates/kithara-hls/src/stream/transition/prepare.rs::HlsCoord::prepare_planned_variant_reader" = 5
-"crates/kithara-hls/src/variant/io/dispatch.rs::HlsVariant::dispatch_from" = 6
-"crates/kithara-hls/src/variant/io/read.rs::HlsVariant::range_ready_published_with" = 4
-"crates/kithara-hls/src/variant/io/read.rs::HlsVariant::range_wait_phase_published" = 9
-"crates/kithara-host/src/host/offline.rs::OfflineRuntime::render" = 4
-"crates/kithara-host/src/session/transport/control.rs::prepare_route_restart" = 1
-"crates/kithara-record/src/live/task.rs::RecordingTask::process" = 5
 "crates/kithara-storage/src/backend/mmap/io.rs::MmapDriver::commit" = 11
 
 [generic_param_count]

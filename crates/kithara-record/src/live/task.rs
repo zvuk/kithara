@@ -136,6 +136,19 @@ where
         Ok(())
     }
 
+    fn next_take(&mut self, pcm: &[f32], cut_at: u64) -> usize {
+        let cut_bound = (cut_at != consts::NO_CUT).then(|| cut_at - self.frames);
+        let rotation_bound = self
+            .rotation_frames
+            .map(|rotation| rotation.get() - self.part_frames);
+        let bound = cut_bound
+            .into_iter()
+            .chain(rotation_bound)
+            .min()
+            .and_then(NonZeroU64::new);
+        self.formats.next_span(pcm, self.frames, bound).len()
+    }
+
     fn open_part(&mut self) -> Result<(), LiveRecordingError> {
         if self.core.is_some() {
             return Ok(());
@@ -177,20 +190,9 @@ where
             if sample >= samples.len() {
                 break;
             }
-            let cut_bound = (cut_at != consts::NO_CUT).then(|| cut_at - self.frames);
-            let rotation_bound = self
-                .rotation_frames
-                .map(|rotation| rotation.get() - self.part_frames);
-            let bound = cut_bound
-                .into_iter()
-                .chain(rotation_bound)
-                .min()
-                .and_then(NonZeroU64::new);
-            let span = self
-                .formats
-                .next_span(&samples[sample..], self.frames, bound);
-            self.push(span)?;
-            sample += span.len();
+            let take = self.next_take(&samples[sample..], cut_at);
+            self.push(&samples[sample..sample + take])?;
+            sample += take;
 
             let cut_at = self.control.cut_at.load(Ordering::Acquire);
             if cut_at != consts::NO_CUT && cut_at == self.frames {
