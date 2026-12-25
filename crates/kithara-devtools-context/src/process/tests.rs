@@ -7,13 +7,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nix::sys::signal::Signal;
 use signal_hook::{
-    consts::signal::{SIGINT, SIGTERM},
+    consts::signal::{SIGKILL, SIGUSR1, SIGUSR2},
     low_level,
 };
 
-use super::{Cancel, bounded_output, check, consts, output, spawn, stop, supervise, terminate};
+use super::{
+    Cancel, bounded_output, check, consts, output, spawn, stop, supervise, terminate, wait,
+};
 
 pub(super) fn signals() -> std::sync::MutexGuard<'static, ()> {
     static SIGNALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -72,7 +73,7 @@ fn terminate_kills_a_command_that_outlives_its_grace() {
 
     let status = terminate(&mut child, Duration::from_millis(200)).unwrap();
 
-    assert_eq!(status.signal(), Some(Signal::SIGKILL as i32), "{status}");
+    assert_eq!(status.signal(), Some(SIGKILL), "{status}");
 }
 
 #[test]
@@ -147,21 +148,49 @@ fn bounded_output_stops_a_writer_before_it_exits() {
 }
 
 #[test]
-fn cancellation_stops_the_child_group_and_preserves_an_unrelated_child() {
-    let mut unrelated = shell("sleep 30");
-    let _signals = signals();
-    let cancel = Cancel::install().unwrap();
+fn timeout_stops_a_ready_descendant_and_reaps_its_leader() {
+    let cancel = Cancel::install_signals(&[]).unwrap();
+    let (mut owned, closed) = ready_group();
+    let outcome = wait(&mut owned, &cancel, Duration::ZERO).unwrap();
+    assert!(outcome.timed_out);
+    assert_eq!(outcome.status.signal(), Some(SIGKILL));
+    assert_eq!(owned.try_wait().unwrap(), Some(outcome.status));
+    closed
+        .recv_timeout(Duration::from_secs(2))
+        .expect("descendant still holds stdout");
+}
+
+fn ready_group() -> (Child, mpsc::Receiver<()>) {
     let mut owned = spawn(
         Command::new("sh")
-            .args(["-c", "sleep 30 & echo ready; wait"])
+            .args(["-c", "(echo ready; exec sleep 30) & wait"])
             .stdout(Stdio::piped()),
     )
     .unwrap();
     let mut stdout = std::io::BufReader::new(owned.stdout.take().unwrap());
-    let mut ready = String::new();
-    std::io::BufRead::read_line(&mut stdout, &mut ready).unwrap();
-    assert_eq!(ready, "ready\n");
-    for signal in [SIGINT, SIGTERM] {
+    let (ready, started) = mpsc::channel();
+    let (closed, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+        ready.send(line).unwrap();
+        assert_eq!(stdout.read_to_end(&mut Vec::new()).unwrap(), 0);
+        closed.send(()).unwrap();
+    });
+    assert_eq!(
+        started.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "ready\n"
+    );
+    (owned, receive)
+}
+
+#[test]
+fn cancellation_stops_the_child_group_and_preserves_an_unrelated_child() {
+    let mut unrelated = shell("sleep 30");
+    let _signals = signals();
+    let cancel = Cancel::install_signals(&[SIGUSR1, SIGUSR2]).unwrap();
+    let (mut owned, closed) = ready_group();
+    for signal in [SIGUSR1, SIGUSR2] {
         low_level::raise(signal).unwrap();
         assert_eq!(
             check(Some(&cancel)).unwrap_err().to_string(),
@@ -171,15 +200,9 @@ fn cancellation_stops_the_child_group_and_preserves_an_unrelated_child() {
     let error = supervise(&mut owned, Some(&cancel), None).unwrap_err();
     assert!(error.to_string().contains("cancelled"));
     assert!(owned.try_wait().unwrap().is_some());
-    let (closed, receive) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        closed.send(stdout.read_to_end(&mut bytes)).unwrap();
-    });
-    receive
+    closed
         .recv_timeout(Duration::from_secs(2))
-        .expect("descendant still holds stdout")
-        .unwrap();
+        .expect("descendant still holds stdout");
     assert!(unrelated.try_wait().unwrap().is_none());
     stop(&mut unrelated, "unrelated test process").unwrap();
 }

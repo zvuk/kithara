@@ -232,17 +232,17 @@ pub struct ProcessOutcome {
     pub timed_out: bool,
 }
 
-/// Wait for a command and report a timeout after its group stops.
-///
-/// # Errors
-/// Returns a wait or cleanup error.
-pub fn wait(child: &mut Child, timeout: Duration) -> Result<ProcessOutcome> {
+pub(crate) fn wait(
+    child: &mut Child,
+    cancel: &Cancel,
+    timeout: Duration,
+) -> Result<ProcessOutcome> {
     supervise_controlled(
         child,
-        None,
+        Some(cancel),
         Some(timeout),
         || Ok(()),
-        |child| stop(child, "timed-out command"),
+        |child| stop(child, "cancelled or timed-out command"),
     )
 }
 
@@ -479,7 +479,8 @@ mod tests {
             thread::sleep(consts::CHILD_POLL);
         }
 
-        let outcome = wait(&mut child, Duration::ZERO).unwrap();
+        let cancel = Cancel::install_signals(&[]).unwrap();
+        let outcome = wait(&mut child, &cancel, Duration::ZERO).unwrap();
 
         assert!(outcome.status.success());
         assert!(!outcome.timed_out);

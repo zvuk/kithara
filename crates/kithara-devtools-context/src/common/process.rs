@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use crate::consts;
+use crate::{consts, process};
 
 #[derive(Debug, derive_more::Display, derive_more::Error)]
 #[error(ignore)]
@@ -37,14 +37,14 @@ pub fn owned_cmd_args(args: &[&str]) -> Vec<String> {
 
 /// Run a child process with captured files.
 /// # Errors
-/// Returns [`ProcessError`] on spawn failure.
+/// Returns a file, launch, cancellation, or supervision error.
 pub fn run_process(request: &ProcessRequest<'_>) -> Result<ProcessOutcome, ProcessError> {
     run_process_with_env(request, &[])
 }
 
 /// Run a child process with extra environment variables.
 /// # Errors
-/// Returns [`ProcessError`] on spawn failure.
+/// Returns a file, launch, cancellation, or supervision error.
 pub fn run_process_with_env(
     request: &ProcessRequest<'_>,
     environment: &[(&str, &OsStr)],
@@ -60,7 +60,9 @@ pub fn run_process_with_env(
         .stderr(Stdio::from(stderr));
     remove_secret_environment(&mut command);
     command.envs(environment.iter().copied());
-    crate::process::isolate(&mut command);
+    let cancel =
+        process::Cancel::install().map_err(|error| ProcessError::Io(io::Error::other(error)))?;
+    process::isolate(&mut command);
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             ProcessError::MissingExecutable(request.program.to_owned())
@@ -69,7 +71,7 @@ pub fn run_process_with_env(
         }
     })?;
 
-    crate::process::wait(&mut child, request.timeout)
+    process::wait(&mut child, &cancel, request.timeout)
         .map_err(|error| ProcessError::Io(io::Error::other(error)))
 }
 
@@ -225,30 +227,92 @@ mod tests {
 
     #[cfg(unix)]
     mod native {
+        use std::{
+            io::{BufRead as _, BufReader, Read as _},
+            sync::mpsc,
+        };
+
+        use nix::{
+            sys::signal::{Signal, killpg},
+            unistd::Pid,
+        };
+        use signal_hook::consts::signal::{SIGINT, SIGTERM};
+
         use super::*;
+        use crate::common::child_test_args;
 
         #[test]
-        fn a_timeout_stops_descendants_before_they_write() {
+        fn interrupt_stops_the_captured_group_and_spares_an_unrelated_command() {
+            for signal in [SIGINT, SIGTERM] {
+                interrupt_runner(signal);
+            }
+        }
+
+        fn interrupt_runner(signal: i32) {
             let temp = tempdir().unwrap();
-            let marker = temp.path().join("survivor");
-            let args = owned_cmd_args(&[
-                "-c",
-                "(sleep 0.3; echo survived > \"$1\") & wait",
-                "sh",
-                marker.to_str().unwrap(),
-            ]);
-            let outcome = run_process(&ProcessRequest {
-                program: "sh",
-                args: &args,
-                cwd: temp.path(),
-                stdout_path: &temp.path().join("stdout"),
-                stderr_path: &temp.path().join("stderr"),
-                timeout: Duration::from_millis(50),
-            })
+            let pipe = temp.path().join("stdout");
+            assert!(
+                Command::new("mkfifo")
+                    .arg(&pipe)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let (send, receive) = mpsc::channel();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(File::open(pipe).unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                send.send(line).unwrap();
+                let mut rest = String::new();
+                reader.read_to_string(&mut rest).unwrap();
+                send.send(rest).unwrap();
+            });
+            let mut runner = process::spawn(
+                Command::new(env::current_exe().unwrap())
+                    .args(child_test_args(module_path!(), "interrupted_runner"))
+                    .env(consts::PROCESS_CHILD_ENV, signal.to_string())
+                    .current_dir(temp.path()),
+            )
             .unwrap();
-            assert!(outcome.timed_out);
-            thread::sleep(Duration::from_millis(500));
-            assert!(!marker.exists());
+            let group = Pid::from_raw(i32::try_from(runner.id()).unwrap());
+            let bound = Duration::from_secs(5);
+            assert_eq!(receive.recv_timeout(bound).unwrap(), "ready\n");
+            let mut unrelated = process::spawn(Command::new("sleep").arg("30")).unwrap();
+            killpg(group, Signal::try_from(signal).unwrap()).unwrap();
+            let status = process::supervise(&mut runner, None, Some(bound));
+            let survived = unrelated.try_wait().unwrap().is_none();
+            process::stop(&mut unrelated, "unrelated command").unwrap();
+            assert!(survived);
+            assert!(status.unwrap().success());
+            assert_eq!(
+                receive
+                    .recv_timeout(bound)
+                    .expect("descendant kept stdout open"),
+                ""
+            );
+        }
+
+        #[test]
+        #[ignore = "subprocess entrypoint"]
+        fn interrupted_runner() {
+            let signal = env::var(consts::PROCESS_CHILD_ENV).unwrap();
+            let error = run_process(&ProcessRequest {
+                program: "sh",
+                args: &owned_cmd_args(&[
+                    "-c",
+                    "(trap '' INT TERM; echo ready; exec sleep 30) & wait",
+                ]),
+                cwd: Path::new("."),
+                stdout_path: Path::new("stdout"),
+                stderr_path: Path::new("stderr"),
+                timeout: Duration::from_secs(20),
+            })
+            .expect_err("the caller received a termination signal");
+            assert_eq!(
+                error.to_string(),
+                format!("run cancelled by signal {signal}")
+            );
         }
     }
 }
