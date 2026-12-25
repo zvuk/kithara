@@ -6575,6 +6575,7 @@ dependencies = [
  "kithara-play",
  "kithara-render",
  "kithara-signal",
+ "kithara-source",
  "kithara-storage",
  "kithara-stream",
  "kithara-sync",
@@ -6903,6 +6904,27 @@ dependencies = [
  "proptest",
  "rangemap",
  "serde",
+]
+
+[[package]]
+name = "kithara-source"
+version = "0.0.1-alpha5"
+dependencies = [
+ "bytes",
+ "derive_more",
+ "futures",
+ "kithara-bufpool",
+ "kithara-download",
+ "kithara-file",
+ "kithara-hls",
+ "kithara-net",
+ "kithara-platform",
+ "kithara-stream",
+ "kithara-test-utils",
+ "kithara-workspace-hack",
+ "thiserror 2.0.21",
+ "url",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

@@ -11,7 +11,9 @@ use kithara_signal::FrameCount;
 use kithara_stream::StreamType;
 
 use super::{
-    super::{PlaybackResamplerBackend, ResourceConfig, ResourceLane, SourceType},
+    super::{
+        PlaybackResamplerBackend, ResourceConfig, ResourceLane, SourceType, source::decode_error,
+    },
     core::{LaneGeometry, OpenedTrack, ResourceLoad, geometry},
 };
 use crate::PlayWorker;
@@ -29,7 +31,7 @@ pub fn resource_audio<S>(
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    let track = match SourceType::detect(&config.src)? {
+    let track = match SourceType::detect(&config.src).map_err(decode_error)? {
         SourceType::RemoteFile(_) | SourceType::LocalFile(_) => {
             let audio = config.clone().build_file_config(None, None);
             Either::Left(audio)

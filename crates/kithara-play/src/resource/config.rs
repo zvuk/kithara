@@ -120,9 +120,11 @@ mod tests {
     }
 
     fn test_config<S: AsRef<str>>(input: S) -> Result<ResourceConfig<TestPools>, DecodeError> {
-        Ok(ResourceConfig::for_src(ResourceSrc::parse(input)?)
-            .store(store())
-            .build())
+        Ok(ResourceConfig::for_src(
+            ResourceSrc::parse(input).map_err(crate::resource::source::decode_error)?,
+        )
+        .store(store())
+        .build())
     }
 
     #[kithara::test]

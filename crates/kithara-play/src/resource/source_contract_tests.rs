@@ -361,7 +361,7 @@ async fn cancellation_interrupts_a_stalled_probe(#[case] stall: ProbeStall) {
 #[kithara::test(native, tokio)]
 async fn playlist_marker_past_the_prefix_limit_is_not_inspected() {
     let body = [
-        vec![b' '; crate::consts::PROBE_PREFIX_BYTES],
+        vec![b' '; kithara_source::PROBE_PREFIX_BYTES],
         MASTER.as_bytes().to_vec(),
     ]
     .concat();

@@ -58,7 +58,7 @@ crates = ["kithara-decode", "kithara-encode", "kithara-file", "kithara-hls"]
 [[layer]]
 index = 6
 name = "engine"
-crates = ["kithara-audio", "kithara-effects", "kithara-warp"]
+crates = ["kithara-audio", "kithara-effects", "kithara-source", "kithara-warp"]
 
 [[layer]]
 index = 7

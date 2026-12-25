@@ -15,6 +15,7 @@ default = ["symphonia", "resample-rubato", "stretch-signalsmith", "client-reqwes
 client-reqwest = [
     "kithara-net/client-reqwest",
     "kithara-download/client-reqwest",
+    "kithara-source/client-reqwest",
     "kithara-stream/client-reqwest",
     "kithara-file/client-reqwest",
     "kithara-hls/client-reqwest",
@@ -25,6 +26,7 @@ client-reqwest = [
 client-wreq = [
     "kithara-net/client-wreq",
     "kithara-download/client-wreq",
+    "kithara-source/client-wreq",
     "kithara-stream/client-wreq",
     "kithara-file/client-wreq",
     "kithara-hls/client-wreq",
@@ -35,6 +37,7 @@ client-wreq = [
 tls-rustls = [
     "kithara-net/tls-rustls",
     "kithara-download/tls-rustls",
+    "kithara-source/tls-rustls",
     "kithara-stream/tls-rustls",
     "kithara-file/tls-rustls",
     "kithara-hls/tls-rustls",
@@ -45,6 +48,7 @@ tls-rustls = [
 tls-native = [
     "kithara-net/tls-native",
     "kithara-download/tls-native",
+    "kithara-source/tls-native",
     "kithara-stream/tls-native",
     "kithara-file/tls-native",
     "kithara-hls/tls-native",
@@ -96,6 +100,7 @@ kithara-net = { workspace = true, default-features = false }
 kithara-platform = { workspace = true }
 kithara-render = { workspace = true }
 kithara-signal = { workspace = true }
+kithara-source = { workspace = true }
 kithara-storage = { workspace = true }
 kithara-stream = { workspace = true, default-features = false }
 kithara-sync = { workspace = true }

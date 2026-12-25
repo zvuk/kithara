@@ -80,6 +80,20 @@ pub trait Peer: Abr {
     }
 }
 
+/// A non-adaptive fetch peer tied to its owner's cancellation token.
+pub struct FetchPeer {
+    /// Cancellation token owned by the fetch scope.
+    pub cancel: CancelToken,
+}
+
+impl Abr for FetchPeer {
+    fn cancel(&self) -> CancelToken {
+        self.cancel.clone()
+    }
+}
+
+impl Peer for FetchPeer {}
+
 /// How the Downloader delivers the response for a command.
 pub(super) enum ResponseTarget {
     /// Imperative path: send through oneshot (`execute` / `batch`). Carries a

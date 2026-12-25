@@ -5,7 +5,6 @@
 mod error;
 mod failure;
 mod guard;
-mod peer;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 use serde as _;
@@ -64,6 +63,7 @@ pub use kithara_render::{
         StreamShape,
     },
 };
+pub use kithara_source::ResolveError;
 pub use kithara_sync::{MIN_SPEED, TempoTrajectory};
 pub use kithara_warp::{
     BeatGrid, BeatGridId, BeatGridSnapshot, Pitch, PitchStep, Semitones, StretchKind, WarpControls,
