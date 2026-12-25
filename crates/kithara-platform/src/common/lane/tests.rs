@@ -124,8 +124,18 @@ mod native {
 
     #[kithara::test(native, tokio, multi_thread, timeout(Long))]
     async fn queued_jobs_on_one_lane_yield_between_turns_to_a_sibling_lane() {
+        let sibling_runtime = Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("sibling runtime");
+        let sibling_thread = platform::tokio::task::spawn_on(sibling_runtime.handle(), async {
+            std::thread::current().id()
+        })
+        .await
+        .expect("sibling runtime thread");
         let first = SerialLane::default();
-        let second = SerialLane::default();
+        let second = SerialLane::new(sibling_runtime.handle().clone());
         let hold_first = Hold::new();
         let hold_second = Hold::new();
         let order = Arc::new(Mutex::new(Vec::new()));
@@ -157,11 +167,9 @@ mod native {
         });
         trace
             .wait_for(|events| {
-                events
-                    .iter()
-                    .filter(|event| event.probe == "serial_lane_submitted")
-                    .count()
-                    >= 2
+                events.iter().any(|event| {
+                    event.probe == "serial_lane_submitted" && event.thread == sibling_thread
+                })
             })
             .await;
         drop(trace);
@@ -176,6 +184,7 @@ mod native {
         hold_second.release();
         a2_task.await.expect("a2");
         assert_eq!(*order.lock(), ["a1", "b1", "a2"]);
+        sibling_runtime.shutdown_background();
     }
 
     #[kithara::test(native, tokio, multi_thread, timeout(Long))]
