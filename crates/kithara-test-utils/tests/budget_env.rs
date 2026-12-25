@@ -15,16 +15,16 @@ use kithara_test_utils::{TestBudget, kithara};
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
 
-const ENV: [&str; 5] = [
-    "KITHARA_TEST_FLASH_TIMEOUT_SECS",
-    "KITHARA_TEST_QUICK_TIMEOUT_SECS",
-    "KITHARA_TEST_LONG_TIMEOUT_SECS",
-    "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
-    "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
-];
-
 #[test]
 fn wall_budgets_follow_the_process_environment() {
+    const ENV: [&str; 5] = [
+        "KITHARA_TEST_FLASH_TIMEOUT_SECS",
+        "KITHARA_TEST_QUICK_TIMEOUT_SECS",
+        "KITHARA_TEST_LONG_TIMEOUT_SECS",
+        "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
+        "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
+    ];
+
     if let Ok(value) = env::var("KITHARA_BUDGET_TEST_CASE") {
         kithara_test_utils::test::setup_tracing();
         let override_secs = value.parse::<u64>().ok().filter(|secs| *secs > 0);
@@ -103,11 +103,11 @@ fn hard_timeout_report_returns_while_stderr_is_locked() {
 }
 
 const WALL_SECS: u64 = 1;
-const GRACE_SECS: u64 = 3;
 const ABORT_SLACK: Duration = Duration::from_secs(2);
-const POLL: Duration = Duration::from_millis(10);
 
 fn hard_deadline() -> Duration {
+    const GRACE_SECS: u64 = 3;
+
     let floor = if cfg!(any(coverage, rtsan, target_os = "android")) {
         TestBudget::Quick.timeout(false)
     } else {
@@ -143,6 +143,8 @@ fn hard_timeout_dump(dir: &Path) -> Option<PathBuf> {
 }
 
 fn run_child(name: &str, dump_dir: &Path, limit: Duration) -> ChildRun {
+    const POLL: Duration = Duration::from_millis(10);
+
     let mut command = Command::new(env::current_exe().expect("hard-timeout test executable"));
     command.args(["--exact", name, "--ignored", "--nocapture"]);
     command.env("KITHARA_TEST_QUICK_TIMEOUT_SECS", WALL_SECS.to_string());

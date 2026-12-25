@@ -2,6 +2,7 @@ use std::{ffi::OsString, fs, io::Write as _, path::Path, process::Command};
 
 use anyhow::{Context, Result};
 use tempfile::NamedTempFile;
+use toml::{Table, Value};
 
 pub(super) fn apply(
     root: &Path,
@@ -50,7 +51,7 @@ fn configure(
             args.push(arg.to_owned());
         }
     }
-    let mut doc: toml::Value = toml::from_str(
+    let mut doc: Value = toml::from_str(
         &fs::read_to_string(&source)
             .with_context(|| format!("read nextest config {}", source.display()))?,
     )?;
@@ -58,7 +59,7 @@ fn configure(
         .as_table_mut()
         .context("nextest config requires a table")?
         .entry("profile")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .or_insert_with(|| Value::Table(Table::new()))
         .as_table_mut()
         .context("nextest profiles require a table")?;
     let inherited = profiles
@@ -66,38 +67,35 @@ fn configure(
         .and_then(|profile| profile.get("slow-timeout"))
         .cloned()
         .unwrap_or_else(|| {
-            toml::Value::Table(toml::Table::from_iter([(
+            Value::Table(Table::from_iter([(
                 "terminate-after".to_owned(),
-                toml::Value::Integer(1),
+                Value::Integer(1),
             )]))
         });
     let flash = profiles
         .entry("flash")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .or_insert_with(|| Value::Table(Table::new()))
         .as_table_mut()
         .context("Flash profile requires a table")?;
     let period = flash.entry("slow-timeout").or_insert(inherited);
     if let Some(table) = period.as_table_mut() {
-        table.insert("period".to_owned(), toml::Value::String(format!("{secs}s")));
+        table.insert("period".to_owned(), Value::String(format!("{secs}s")));
     } else {
-        *period = toml::Value::String(format!("{secs}s"));
+        *period = Value::String(format!("{secs}s"));
     }
-    if let Some(overrides) = flash
-        .get_mut("overrides")
-        .and_then(toml::Value::as_array_mut)
-    {
+    if let Some(overrides) = flash.get_mut("overrides").and_then(Value::as_array_mut) {
         for timeout in overrides
             .iter_mut()
             .filter(|rule| {
-                rule.get("platform").and_then(toml::Value::as_str) == Some("cfg(windows)")
-                    && rule.get("filter").and_then(toml::Value::as_str) == Some("all()")
+                rule.get("platform").and_then(Value::as_str) == Some("cfg(windows)")
+                    && rule.get("filter").and_then(Value::as_str) == Some("all()")
             })
             .filter_map(|rule| rule.get_mut("slow-timeout"))
         {
             if let Some(table) = timeout.as_table_mut() {
-                table.insert("period".to_owned(), toml::Value::String(format!("{secs}s")));
+                table.insert("period".to_owned(), Value::String(format!("{secs}s")));
             } else {
-                *timeout = toml::Value::String(format!("{secs}s"));
+                *timeout = Value::String(format!("{secs}s"));
             }
         }
     }
@@ -135,7 +133,7 @@ mod tests {
     fn flash_override_changes_only_the_period_and_keeps_the_file_alive() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let source = fs::read_to_string(root.join(".config/nextest.toml")).unwrap();
-        let original: toml::Value = toml::from_str(&source).unwrap();
+        let original: Value = toml::from_str(&source).unwrap();
         for (value, expected) in [
             (None, None),
             (Some("3"), Some("3s")),
@@ -153,7 +151,7 @@ mod tests {
                 let config = config.unwrap();
                 let path = config.path().to_owned();
                 assert!(command.get_args().any(|arg| arg == path.as_os_str()));
-                let mut actual: toml::Value =
+                let mut actual: Value =
                     toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
                 assert_eq!(
                     actual["profile"]["flash"]["slow-timeout"]["period"].as_str(),
@@ -167,13 +165,15 @@ mod tests {
                 let act_overrides = actual["profile"]["flash"]["overrides"]
                     .as_array_mut()
                     .unwrap();
-                for (act_rule, orig_rule) in act_overrides.iter_mut().zip(orig_overrides).filter(
-                    |(act_rule, _)| {
-                        act_rule.get("platform").and_then(toml::Value::as_str)
-                            == Some("cfg(windows)")
-                            && act_rule.get("filter").and_then(toml::Value::as_str) == Some("all()")
-                    },
-                ) {
+                for (act_rule, orig_rule) in
+                    act_overrides
+                        .iter_mut()
+                        .zip(orig_overrides)
+                        .filter(|(act_rule, _)| {
+                            act_rule.get("platform").and_then(Value::as_str) == Some("cfg(windows)")
+                                && act_rule.get("filter").and_then(Value::as_str) == Some("all()")
+                        })
+                {
                     assert_eq!(act_rule["slow-timeout"]["period"].as_str(), Some(expected));
                     act_rule["slow-timeout"]["period"] =
                         orig_rule["slow-timeout"]["period"].clone();
@@ -205,7 +205,7 @@ mod tests {
         ] {
             let source = format!("[profile.default]\n{defaults}\n[profile.flash]\n");
             fs::write(&explicit, &source).unwrap();
-            let original: toml::Value = toml::from_str(&source).unwrap();
+            let original: Value = toml::from_str(&source).unwrap();
             let mut command = Command::new("cargo-nextest");
             command
                 .args(["nextest", "run", "--config-file"])
@@ -214,15 +214,12 @@ mod tests {
             let config = configure(root.path(), "unused.toml", &mut command, Some("3"))
                 .unwrap()
                 .unwrap();
-            let actual: toml::Value =
+            let actual: Value =
                 toml::from_str(&fs::read_to_string(config.path()).unwrap()).unwrap();
             let timeout = &actual["profile"]["flash"]["slow-timeout"];
             assert_eq!(timeout["period"].as_str(), Some("3s"));
             assert_eq!(timeout["terminate-after"].as_integer(), Some(terminate));
-            assert_eq!(
-                timeout.get("grace-period").and_then(toml::Value::as_str),
-                grace
-            );
+            assert_eq!(timeout.get("grace-period").and_then(Value::as_str), grace);
             assert_eq!(actual["profile"]["default"], original["profile"]["default"]);
         }
     }
@@ -235,7 +232,7 @@ mod tests {
             "",
         ] {
             fs::write(root.path().join("nextest.toml"), source).unwrap();
-            let original: toml::Value = toml::from_str(source).unwrap();
+            let original: Value = toml::from_str(source).unwrap();
             let mut command = Command::new("cargo-nextest");
             command
                 .args(["nextest", "run"])
@@ -243,7 +240,7 @@ mod tests {
             let config = configure(root.path(), "nextest.toml", &mut command, Some("3"))
                 .unwrap()
                 .unwrap();
-            let actual: toml::Value =
+            let actual: Value =
                 toml::from_str(&fs::read_to_string(config.path()).unwrap()).unwrap();
             let timeout = &actual["profile"]["flash"]["slow-timeout"];
             assert_eq!(timeout["period"].as_str(), Some("3s"));

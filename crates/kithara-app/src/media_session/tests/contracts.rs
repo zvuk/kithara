@@ -82,17 +82,17 @@ struct MockSmtcBackend {
 }
 
 impl MockSmtcBackend {
+    fn counts(&self) -> (usize, usize, usize) {
+        (self.set_thumbnail, self.clear_thumbnail, self.update)
+    }
+
     fn with_fail(fail: SmtcFail) -> Self {
         Self {
+            fail,
             set_thumbnail: 0,
             clear_thumbnail: 0,
             update: 0,
-            fail,
         }
-    }
-
-    fn counts(&self) -> (usize, usize, usize) {
-        (self.set_thumbnail, self.clear_thumbnail, self.update)
     }
 }
 
