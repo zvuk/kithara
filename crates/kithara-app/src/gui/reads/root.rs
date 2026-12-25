@@ -126,12 +126,10 @@ mod tests {
         effects::GainDb,
         platform::{time::Duration, tokio::runtime::Handle},
         play::{
-            AppliedDither, ConversionPreservation, DeviceStage, OutputMode, PathEvidence,
-            PathInputs, PcmRepresentation, Pitch, ResamplerStage, SignalPathSnapshot,
-            StageEvidence, TrackSettings, TransportOrigin,
+            AppliedDither, ConversionPreservation, PathInputs, Pitch, SignalPathSnapshot,
+            TrackSettings, TransportOrigin,
         },
-        signal::{ChannelLayout, SampleDomain},
-        stream::{AudioCodec, ContainerFormat, MediaInfo},
+        stream::{AudioCodec, ContainerFormat},
         ui::{
             render::{ReadValue, Reads, TableCell, Walk, WaveBands, WaveBucket},
             skin::ColorRole,
@@ -163,7 +161,10 @@ mod tests {
         },
         mix::{MixState, MixStrip},
         pools::AppTrackSource,
-        signal::SignalPathView,
+        signal::{
+            SignalPathView,
+            tests::{base_inputs, consts as sc, resamp_stage},
+        },
         sources::build_resource_config,
         state::{AbrVariant, UiState, covered},
     };
@@ -1142,109 +1143,12 @@ mod tests {
         );
     }
 
-    fn pcm_repr(domain: SampleDomain, bit_depth: u16) -> PcmRepresentation {
-        PcmRepresentation { domain, bit_depth }
-    }
-
-    fn resamp(src: u32, dst: u32, bypassed: bool) -> Option<ResamplerStage> {
-        Some(ResamplerStage {
-            input_rate_hz: Some(src),
-            output_rate_hz: Some(dst),
-            bypassed: Some(bypassed),
-        })
-    }
-
-    fn exclusive_pcm16() -> PathInputs {
-        let g = StageEvidence {
-            graph: Some(pcm_repr(SampleDomain::Float, 32)),
-            significant_bits: Some(16),
-            conversion: Some(ConversionPreservation::Exact),
-            dither: Some(AppliedDither::None),
-            ..StageEvidence::default()
-        };
-        let i16_repr = pcm_repr(SampleDomain::SignedInt, 16);
-        let bypass = resamp(48_000, 48_000, true);
-        let mut media = MediaInfo::from(AudioCodec::Pcm);
-        media.container = Some(ContainerFormat::Wav);
-        media.sample_rate = Some(48_000);
-        media.channels = Some(2);
-        PathInputs {
-            transport: TransportOrigin::Local,
-            media,
-            source_bit_depth: Some(16),
-            source_bitrate_kbps: None,
-            source_format: Some(i16_repr),
-            source_layout: Some(ChannelLayout::STEREO),
-            loudness_trim_db: Some(0.0),
-            speed: 1.0,
-            keylock: false,
-            stretch_active: false,
-            stretch_backend: None,
-            eq_active: false,
-            fx_active: false,
-            limiter_active: false,
-            crossfade_active: false,
-            decoder_resampler: bypass,
-            playback_resampler: bypass,
-            os_resampler_active: Some(false),
-            device: DeviceStage {
-                name: Some("exclusive".into()),
-                sample_rate_hz: Some(48_000),
-                block_frames: Some(256),
-                channels: Some(2),
-                layout: Some(ChannelLayout::STEREO),
-                sample_format: Some(i16_repr),
-                mode: OutputMode::ExclusiveDirect,
-            },
-            evidence: PathEvidence {
-                transport: g,
-                loudness: g,
-                stretch: g,
-                eq_fx: g,
-                dynamics: g,
-                resampling: g,
-                output: g,
-            },
-        }
-    }
-
-    fn shared_flac() -> PathInputs {
-        let mut inputs = exclusive_pcm16();
-        inputs.device.mode = OutputMode::SharedMixer;
-        inputs.device.sample_format = Some(pcm_repr(SampleDomain::SignedInt, 24));
-        inputs.media.codec = Some(AudioCodec::Flac);
-        inputs.media.container = Some(ContainerFormat::Flac);
-        inputs
-    }
-
     fn observe_decks(decks: &mut [DeckSnapshot]) {
-        let inputs = shared_flac();
+        let inputs = base_inputs(false);
         for deck in decks {
-            set_deck(deck, &inputs);
-        }
-    }
-
-    fn set_deck(deck: &mut DeckSnapshot, inputs: &PathInputs) {
-        let snap = SignalPathSnapshot::from(inputs);
-        deck.signal_path_view = SignalPathView::from(Some(&snap));
-        deck.signal_path = Some(snap);
-    }
-
-    fn set_path(shown: &mut EngineSnapshot, inputs: &PathInputs) {
-        set_deck(&mut shown.decks[0], inputs);
-    }
-
-    fn chk<'a>(fx: &'a Fixture, s: &'a EngineSnapshot, key: &str, exp: ReadValue<'a>) {
-        let root = fx.root(s);
-        let full = format!("deck.signal_path.{key}");
-        assert_eq!(Walk::new(&root).get(&full), Some(exp), "{full}");
-    }
-
-    fn txt(fx: &Fixture, s: &EngineSnapshot, key: &str) -> String {
-        let root = fx.root(s);
-        match Walk::new(&root).get(&format!("deck.signal_path.{key}")) {
-            Some(ReadValue::Text(v)) => v.to_owned(),
-            _ => String::new(),
+            let snap = SignalPathSnapshot::from(&inputs);
+            deck.signal_path_view = SignalPathView::from(Some(&snap));
+            deck.signal_path = Some(snap);
         }
     }
 
@@ -1253,63 +1157,60 @@ mod tests {
         use ReadValue::{Bool, Scalar, Text};
         let fx = Fixture::new(["+0.0%", "+0.0%"]);
         let mut s = fx.shown();
-        chk(&fx, &s, "hidden@deck=a", Bool(true));
-        chk(&fx, &s, "stage_count@deck=a", Scalar(0.0));
-        chk(&fx, &s, "verdict@deck=a", Text(""));
-        chk(&fx, &s, "stage_hidden@deck=a,stage=0", Bool(true));
-        let mut src = shared_flac();
-        src.media.sample_rate = Some(44_100);
-        src.decoder_resampler = resamp(44_100, 48_000, false);
-        src.playback_resampler = src.decoder_resampler;
-        set_path(&mut s, &src);
-        chk(&fx, &s, "verdict@deck=a", Text("ALTERED"));
-        chk(&fx, &s, "stage_label@deck=a,stage=5", Text("Resampling"));
-        chk(&fx, &s, "stage_active@deck=a,stage=5", Bool(true));
-        let mut aac = shared_flac();
-        aac.transport = TransportOrigin::Hls { adaptive: true };
-        aac.media.codec = Some(AudioCodec::AacLc);
-        aac.media.container = Some(ContainerFormat::Fmp4);
-        aac.media.variant_index = Some(0);
-        aac.source_bitrate_kbps = Some(128);
-        set_path(&mut s, &aac);
-        chk(&fx, &s, "stage_count@deck=a", Scalar(7.0));
-        chk(&fx, &s, "verdict@deck=a", Text("ALTERED"));
-        let first = txt(&fx, &s, "stage_detail@deck=a,stage=0");
-        let mut flac = shared_flac();
-        flac.transport = TransportOrigin::Hls { adaptive: true };
-        flac.media.variant_index = Some(1);
-        set_path(&mut s, &flac);
-        assert_ne!(txt(&fx, &s, "stage_detail@deck=a,stage=0"), first);
-        chk(&fx, &s, "verdict@deck=a", Text("SHARED"));
-        chk(&fx, &s, "stage_bypassed@deck=a,stage=5", Bool(true));
-        chk(&fx, &s, "stage_status@deck=a,stage=2", Text("BYPASSED"));
-        chk(&fx, &s, "stage_status@deck=a,stage=3", Text("BYPASSED"));
-        let mut dsp = shared_flac();
-        dsp.eq_active = true;
-        dsp.keylock = true;
-        set_path(&mut s, &dsp);
-        chk(&fx, &s, "stage_status@deck=a,stage=2", Text("ACTIVE"));
-        chk(&fx, &s, "stage_status@deck=a,stage=3", Text("ACTIVE"));
-        chk(&fx, &s, "verdict@deck=a", Text("ALTERED"));
-        set_path(&mut s, &exclusive_pcm16());
-        chk(&fx, &s, "verdict@deck=a", Text("BIT-PERFECT"));
-        chk(&fx, &s, "clean@deck=a", Bool(true));
-        let mut absent = exclusive_pcm16();
-        absent.evidence.eq_fx.conversion = None;
-        set_path(&mut s, &absent);
-        chk(&fx, &s, "verdict@deck=a", Text("UNVERIFIED"));
-        chk(&fx, &s, "unverified@deck=a", Bool(true));
-        chk(&fx, &s, "clean@deck=a", Bool(false));
-        let mut dither = exclusive_pcm16();
-        dither.source_bit_depth = Some(24);
-        dither.source_format = Some(pcm_repr(SampleDomain::SignedInt, 24));
-        dither.evidence.output.dither = Some(AppliedDither::Tpdf);
-        dither.evidence.output.conversion = Some(ConversionPreservation::PrecisionLoss);
-        dither.evidence.output.significant_bits = Some(16);
-        dither.device.sample_format = Some(pcm_repr(SampleDomain::SignedInt, 16));
-        set_path(&mut s, &dither);
-        chk(&fx, &s, "verdict@deck=a", Text("ALTERED"));
-        assert!(txt(&fx, &s, "summary@deck=a").contains("Applied dither"));
-        assert!(txt(&fx, &s, "stage_detail@deck=a,stage=6").contains("TPDF"));
+        let chk = |s: &EngineSnapshot, k: &str, exp: ReadValue<'_>| {
+            let (root, key) = (fx.root(s), format!("deck.signal_path.{k}"));
+            assert_eq!(Walk::new(&root).get(&key), Some(exp));
+        };
+        let put = |s: &mut EngineSnapshot, p: &PathInputs| {
+            let snap = SignalPathSnapshot::from(p);
+            s.decks[0].signal_path_view = SignalPathView::from(Some(&snap));
+            s.decks[0].signal_path = Some(snap);
+        };
+        chk(&s, "hidden@deck=a", Bool(true));
+        chk(&s, "stage_count@deck=a", Scalar(0.0));
+        chk(&s, "verdict@deck=a", Text(""));
+        chk(&s, "stage_hidden@deck=a,stage=0", Bool(true));
+        let mut p = base_inputs(false);
+        p.transport = TransportOrigin::Hls { adaptive: true };
+        p.media.variant_index = Some(1);
+        put(&mut s, &p);
+        let shared_t0 = s.decks[0].signal_path_view.stages[0].detail.clone();
+        chk(&s, "stage_count@deck=a", Scalar(sc::STAGES));
+        chk(&s, "verdict@deck=a", Text("SHARED"));
+        chk(&s, "stage_status@deck=a,stage=1", Text("UNVERIFIED"));
+        chk(&s, "stage_bypassed@deck=a,stage=5", Bool(true));
+        chk(&s, "stage_status@deck=a,stage=5", Text("BYPASSED"));
+        chk(&s, "stage_status@deck=a,stage=2", Text("BYPASSED"));
+        chk(&s, "stage_status@deck=a,stage=3", Text("BYPASSED"));
+        p.media.codec = Some(AudioCodec::AacLc);
+        p.media.container = Some(ContainerFormat::Fmp4);
+        p.media.sample_rate = Some(sc::R44);
+        p.media.variant_index = Some(0);
+        p.decoder_resampler = resamp_stage(sc::R44, sc::R48, false);
+        p.playback_resampler = p.decoder_resampler;
+        p.eq_active = true;
+        p.keylock = true;
+        put(&mut s, &p);
+        assert_ne!(s.decks[0].signal_path_view.stages[0].detail, shared_t0);
+        chk(&s, "verdict@deck=a", Text("ALTERED"));
+        chk(&s, "stage_label@deck=a,stage=5", Text("Resampling"));
+        chk(&s, "stage_active@deck=a,stage=5", Bool(true));
+        chk(&s, "stage_status@deck=a,stage=2", Text("ACTIVE"));
+        chk(&s, "stage_status@deck=a,stage=3", Text("ACTIVE"));
+        let mut ex = base_inputs(true);
+        put(&mut s, &ex);
+        chk(&s, "verdict@deck=a", Text("BIT-PERFECT"));
+        chk(&s, "clean@deck=a", Bool(true));
+        ex.evidence.eq_fx.conversion = None;
+        put(&mut s, &ex);
+        chk(&s, "verdict@deck=a", Text("UNVERIFIED"));
+        chk(&s, "unverified@deck=a", Bool(true));
+        chk(&s, "clean@deck=a", Bool(false));
+        ex.evidence.eq_fx.conversion = Some(ConversionPreservation::Exact);
+        ex.evidence.output.dither = Some(AppliedDither::Tpdf);
+        put(&mut s, &ex);
+        chk(&s, "verdict@deck=a", Text("ALTERED"));
+        let view = &s.decks[0].signal_path_view;
+        assert!(view.summary.contains("Applied dither") && view.stages[6].detail.contains("TPDF"));
     }
 }

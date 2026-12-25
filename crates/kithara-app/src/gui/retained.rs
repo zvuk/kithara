@@ -189,13 +189,20 @@ mod tests {
 
 #[cfg(test)]
 mod library {
-    use ::kithara::ui::app::Ui;
+    use ::kithara::ui::{
+        app::{App as _, Ui},
+        render::ReadValue,
+    };
     use kithara_test_utils::kithara;
 
     use super::{Studio, window_size};
-    use crate::gui::test_fixture::{
-        self,
-        retained::{click, laid, press, studio, tree_row},
+    use crate::{
+        engine::EngineSnapshot,
+        gui::test_fixture::{
+            self,
+            retained::{click, laid, press, studio, studio_with_snapshot, tree_row},
+        },
+        signal::tests::fixture_deck,
     };
 
     fn mounted(check: impl FnOnce(&mut Ui<'_, Studio>)) {
@@ -272,19 +279,25 @@ mod library {
     #[kithara::test(native)]
     fn signal_path_popover_toggles_per_deck_in_retained_studio() {
         const WIDE_STUDIO: (u32, u32) = (1800, 900);
-        studio(
-            Vec::<kithara_app_library::Registration>::new(),
-            WIDE_STUDIO,
-            |ui| {
-                assert!(laid(ui, "deck-a/signal-path/cell").is_some());
-                press(ui, "deck-a/signal-path/cell");
-                assert!(laid(ui, "deck-a/signal-path/head-label").is_some());
-                press(ui, "deck-a/signal-path/cell");
-                assert!(laid(ui, "deck-a/signal-path/head-label").is_none());
-                press(ui, "deck-b/signal-path/cell");
-                assert!(laid(ui, "deck-b/signal-path/head-label").is_some());
-                assert!(laid(ui, "deck-a/signal-path/head-label").is_none());
-            },
-        );
+        let mut engine = EngineSnapshot::unpublished();
+        engine.decks = vec![fixture_deck("a", 0, true), fixture_deck("b", 1, false)];
+        let plugins: Vec<kithara_app_library::Registration> = Vec::new();
+        studio_with_snapshot(plugins, WIDE_STUDIO, engine, |ui| {
+            assert!(laid(ui, "deck-a/signal-path/cell").is_some());
+            assert!(laid(ui, "deck-b/signal-path/cell").is_none());
+            ui.app().reads(|r| {
+                let v = r.get("deck.signal_path.verdict@deck=a");
+                assert_eq!(v, Some(ReadValue::Text("SHARED")));
+                let s0 = r.get("deck.signal_path.stage_label@deck=a,stage=0");
+                assert_eq!(s0, Some(ReadValue::Text("Transport & Codec")));
+            });
+            press(ui, "deck-a/signal-path/cell");
+            assert!(
+                laid(ui, "deck-a/signal-path/head-label").is_some()
+                    && laid(ui, "deck-a/signal-path/stage-5/detail").is_some()
+            );
+            press(ui, "deck-a/signal-path/cell");
+            assert!(laid(ui, "deck-a/signal-path/head-label").is_none());
+        });
     }
 }

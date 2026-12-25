@@ -7,9 +7,9 @@ use kithara::{
     host::{OutputDeviceSnapshot, SessionSampleRate},
     platform::sync::Mutex,
     play::{
-        DeviceStage, EngineEvent, OutputMode, PathEvidence, PathInputs, Pitch, ResamplerStage,
-        SessionEvent, SignalPathSnapshot, SourceProtocol, StretchBackendKind, StretchKind,
-        TrackSettings, TransportOrigin,
+        CrossfadeLength, DeviceStage, ItemRole, OutputMode, PathEvidence, PathInputs, Pitch,
+        PlayerEvent, ResamplerStage, SessionEvent, SignalPathSnapshot, SourceProtocol,
+        StretchBackendKind, StretchKind, TrackSettings, TransportOrigin,
     },
     queue::{QueueEvent, TrackEntry},
     signal::ChannelLayout,
@@ -21,13 +21,14 @@ use crate::{analysis::AnalysisEvent, deck::EqMode, engine::StreamView, state::Ui
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SignalOutputContext {
     pub(crate) eq_mode: EqMode,
-    pub(crate) block_frames: Option<u32>,
-    pub(crate) channels: Option<u16>,
-    pub(crate) device_name: Option<String>,
     pub(crate) mode: Option<OutputMode>,
-    pub(crate) sample_rate_hz: Option<u32>,
+    pub(crate) device_name: Option<String>,
     pub(crate) stretch_backend: Option<StretchBackendKind>,
+    pub(crate) channels: Option<u16>,
+    pub(crate) block_frames: Option<u32>,
+    pub(crate) sample_rate_hz: Option<u32>,
     pub(crate) eq_killed: bool,
+    pub(crate) tempo_bpm: f64,
 }
 
 impl SignalOutputContext {
@@ -41,26 +42,29 @@ impl SignalOutputContext {
         let blocked = device.active.is_none()
             && device.reroute_reason.is_some()
             && sample_rate.measured.is_none();
-        let rate = sample_rate
-            .measured
-            .or_else(|| (sample_rate.requested > 0).then_some(sample_rate.requested))
-            .filter(|hz| !blocked && *hz > 0);
         let active = device.active.as_ref();
         Self {
             eq_mode: EqMode::default(),
-            block_frames: block_frames.map(NonZeroU32::get),
-            channels: active.map(|info| info.channels).filter(|ch| *ch > 0),
-            device_name: active.map(|info| info.name.clone()),
             mode: Some(OutputMode::SharedMixer),
-            sample_rate_hz: rate,
+            device_name: active.map(|info| info.name.clone()),
             stretch_backend: Some(match u8::from(backend) {
                 1 => StretchBackendKind::Signalsmith,
                 BUNGEE_ID => StretchBackendKind::Bungee,
                 _ => StretchBackendKind::Unknown,
             }),
+            channels: active.map(|info| info.channels).filter(|ch| *ch > 0),
+            block_frames: block_frames.map(NonZeroU32::get),
+            sample_rate_hz: sample_rate.measured.filter(|hz| !blocked && *hz > 0),
             eq_killed: false,
+            tempo_bpm: 0.0,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Fade {
+    Armed(CrossfadeLength),
+    Live(TrackId, CrossfadeLength, Option<f64>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,34 +80,32 @@ pub(crate) struct TrackSignalFacts {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SignalObservation {
     pub(crate) tracks: BTreeMap<TrackId, TrackSignalFacts>,
-    pub(crate) unscoped: TrackSignalFacts,
-    pub(crate) crossfade_active: bool,
+    pub(crate) crossfade: Option<Fade>,
 }
 
 impl SignalObservation {
-    pub(crate) fn facts_for(&self, track: Option<TrackId>) -> &TrackSignalFacts {
-        track
-            .and_then(|id| self.tracks.get(&id))
-            .unwrap_or(&self.unscoped)
-    }
-
-    fn entry_mut(&mut self, track: Option<TrackId>) -> &mut TrackSignalFacts {
-        track.map_or(&mut self.unscoped, |id| self.tracks.entry(id).or_default())
-    }
-
     pub(crate) fn retain_tracks(&mut self, tracks: &[TrackEntry]) {
         self.tracks
             .retain(|id, _| tracks.iter().any(|track| track.id == *id));
     }
 
-    pub(crate) fn clear_route_facts(&mut self) {
+    pub(crate) fn sync_crossfade(&mut self, cur: Option<TrackId>, pos: f64) {
+        if let Some(Fade::Live(id, len, origin)) = self.crossfade {
+            self.crossfade = if cur == Some(id) {
+                let start = origin.unwrap_or(pos);
+                (pos >= start).then_some(Fade::Live(id, len, Some(start)))
+            } else {
+                None
+            };
+        }
+    }
+
+    fn clear_route_facts(&mut self) {
         for facts in self.tracks.values_mut() {
             facts.decoder_resampler = None;
             facts.playback_resampler = None;
         }
-        self.unscoped.decoder_resampler = None;
-        self.unscoped.playback_resampler = None;
-        self.crossfade_active = false;
+        self.crossfade = None;
     }
 
     pub(crate) fn observe_in(
@@ -112,33 +114,45 @@ impl SignalObservation {
         track: Option<TrackId>,
     ) {
         match event {
-            AnalysisEvent::Decoder(
-                d
-                @ (DecoderEvent::DecoderChanged { .. } | DecoderEvent::ResamplerConfigured { .. }),
-            ) => state.lock().signal.observe_decoder(d, track),
-            AnalysisEvent::Audio(
-                a @ (AudioEvent::FormatDetected { .. }
-                | AudioEvent::FormatChanged { .. }
-                | AudioEvent::PlaybackResamplerConfigured { .. }),
-            ) => state.lock().signal.observe_audio(a, track),
+            AnalysisEvent::Decoder(d) => state.lock().signal.observe_decoder(d, track),
+            AnalysisEvent::Audio(a) if !matches!(a, AudioEvent::PlaybackProgress { .. }) => {
+                state.lock().signal.observe_audio(a, track);
+            }
             AnalysisEvent::Session(SessionEvent::RouteChanged { .. }) => {
                 state.lock().signal.clear_route_facts();
             }
-            AnalysisEvent::Queue(QueueEvent::CrossfadeStarted { .. })
-            | AnalysisEvent::Engine(EngineEvent::CrossfadeStarted { .. }) => {
-                state.lock().signal.crossfade_active = true;
+            AnalysisEvent::Queue(QueueEvent::CrossfadeStarted { settings })
+                if !settings.duration.is_zero() =>
+            {
+                state.lock().signal.crossfade = Some(Fade::Armed(settings.duration));
             }
-            AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { .. })
-            | AnalysisEvent::Engine(
-                EngineEvent::CrossfadeCompleted { .. } | EngineEvent::CrossfadeCancelled,
-            ) => state.lock().signal.crossfade_active = false,
+            AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
+                let mut st = state.lock();
+                st.signal.crossfade = match (st.signal.crossfade, *id) {
+                    (Some(Fade::Armed(len)), Some(t)) => Some(Fade::Live(t, len, None)),
+                    _ => None,
+                };
+            }
+            AnalysisEvent::Queue(QueueEvent::QueueEnded)
+            | AnalysisEvent::Player(
+                PlayerEvent::ItemDidPlayToEnd {
+                    item: ItemRole::Outgoing(_),
+                }
+                | PlayerEvent::ItemDidFail {
+                    item: ItemRole::Outgoing(_),
+                    ..
+                },
+            ) => state.lock().signal.crossfade = None,
             _ => {}
         }
     }
 
     fn observe_decoder(&mut self, event: &DecoderEvent, track: Option<TrackId>) {
-        const BITRATE_BPS_FLOOR: u32 = 10_000;
-        const BPS_PER_KBPS: u32 = 1_000;
+        const FLOOR: u32 = 10_000;
+        const SCALE: u32 = 1_000;
+        let Some(id) = track else {
+            return;
+        };
         match event {
             DecoderEvent::DecoderChanged {
                 codec,
@@ -150,23 +164,18 @@ impl SignalObservation {
                 variant,
                 ..
             } => {
-                let entry = self.entry_mut(track);
-                entry.media = MediaInfo {
-                    channels: (*channels > 0).then_some(*channels),
-                    codec: *codec,
-                    container: *container,
-                    sample_rate: (*sample_rate > 0).then_some(*sample_rate),
-                    variant_index: *variant,
-                };
+                let entry = self.tracks.entry(id).or_default();
+                let mut media = MediaInfo::default();
+                media.channels = (*channels > 0).then_some(*channels);
+                media.codec = *codec;
+                media.container = *container;
+                media.sample_rate = (*sample_rate > 0).then_some(*sample_rate);
+                media.variant_index = *variant;
+                entry.media = media;
                 entry.source_bit_depth = *bit_depth;
-                let norm = |r| {
-                    if r >= BITRATE_BPS_FLOOR {
-                        r / BPS_PER_KBPS
-                    } else {
-                        r
-                    }
-                };
-                entry.source_bitrate_kbps = bitrate.filter(|v| *v > 0).map(norm);
+                entry.source_bitrate_kbps = bitrate
+                    .filter(|v| *v > 0)
+                    .map(|r| if r >= FLOOR { r / SCALE } else { r });
             }
             DecoderEvent::ResamplerConfigured {
                 input_rate,
@@ -174,7 +183,7 @@ impl SignalObservation {
                 bypassed,
                 ..
             } => {
-                self.entry_mut(track).decoder_resampler =
+                self.tracks.entry(id).or_default().decoder_resampler =
                     Some(resampler(*input_rate, *output_rate, *bypassed));
             }
             _ => {}
@@ -182,14 +191,17 @@ impl SignalObservation {
     }
 
     fn observe_audio(&mut self, event: &AudioEvent, track: Option<TrackId>) {
+        let Some(id) = track else {
+            return;
+        };
         match event {
             AudioEvent::FormatDetected { spec } | AudioEvent::FormatChanged { new: spec, .. } => {
-                let entry = self.entry_mut(track);
+                let entry = self.tracks.entry(id).or_default();
                 entry.source_layout = Some(spec.layout);
                 entry.media.sample_rate = Some(spec.sample_rate.get());
-                entry.media.channels = (spec.channels() > 0)
-                    .then_some(spec.channels())
-                    .or(entry.media.channels);
+                if spec.channels() > 0 {
+                    entry.media.channels = Some(spec.channels());
+                }
             }
             AudioEvent::PlaybackResamplerConfigured {
                 host_sample_rate,
@@ -197,7 +209,7 @@ impl SignalObservation {
                 active,
                 ..
             } => {
-                self.entry_mut(track).playback_resampler =
+                self.tracks.entry(id).or_default().playback_resampler =
                     Some(resampler(*source_sample_rate, *host_sample_rate, !*active));
             }
             _ => {}
@@ -228,7 +240,8 @@ pub(crate) fn project_deck_signal_path(query: &DeckSignalQuery<'_>) -> Option<Si
     let track = state
         .current_track_index
         .and_then(|idx| state.tracks.get(idx))?;
-    let facts = state.signal.facts_for(Some(track.id));
+    let default_facts = TrackSignalFacts::default();
+    let facts = state.signal.tracks.get(&track.id).unwrap_or(&default_facts);
     let pitch = query.settings.controls().pitch();
     let keylock = query.warp_controls_available && pitch.keylock();
     let shift = query.warp_controls_available
@@ -262,7 +275,7 @@ pub(crate) fn project_deck_signal_path(query: &DeckSignalQuery<'_>) -> Option<Si
         eq_active,
         fx_active: false,
         limiter_active: false,
-        crossfade_active: state.signal.crossfade_active,
+        crossfade_active: crossfade_is_active(state, track.id, out.tempo_bpm),
         decoder_resampler: facts.decoder_resampler,
         playback_resampler: facts.playback_resampler,
         os_resampler_active: None,
@@ -277,6 +290,29 @@ pub(crate) fn project_deck_signal_path(query: &DeckSignalQuery<'_>) -> Option<Si
         },
         evidence: PathEvidence::default(),
     }))
+}
+
+fn crossfade_is_active(state: &UiState, track_id: TrackId, tempo_bpm: f64) -> bool {
+    const DEFAULT_BPM: f64 = 120.0;
+    const SECS_PER_BAR_BPM: f64 = 240.0;
+    match state.signal.crossfade {
+        None => false,
+        Some(Fade::Armed(_)) => true,
+        Some(Fade::Live(id, length, origin)) => {
+            let bpm = if tempo_bpm > 0.0 {
+                tempo_bpm
+            } else {
+                DEFAULT_BPM
+            };
+            let dur = match length {
+                CrossfadeLength::Seconds(secs) => f64::from(secs),
+                CrossfadeLength::Bars(bars) => f64::from(bars.get()) * SECS_PER_BAR_BPM / bpm,
+            };
+            id == track_id
+                && dur > 0.0
+                && origin.is_none_or(|start| (0.0..dur).contains(&(state.position - start)))
+        }
+    }
 }
 
 fn url_path(track: &TrackEntry) -> &str {

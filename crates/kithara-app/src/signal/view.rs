@@ -19,12 +19,10 @@ pub(crate) struct SignalStageRow {
 
 impl SignalStageRow {
     fn new(label: &'static str, detail: String, active: bool, bypassed: bool) -> Self {
-        let status = if active {
-            "ACTIVE"
-        } else if bypassed {
-            "BYPASSED"
-        } else {
-            "UNVERIFIED"
+        let status = match (active, bypassed) {
+            (true, _) => "ACTIVE",
+            (_, true) => "BYPASSED",
+            _ => "UNVERIFIED",
         };
         Self {
             label,
@@ -95,9 +93,8 @@ fn altered(ev: &StageEvidence) -> bool {
 }
 
 fn khz(hz: u32) -> String {
-    const HZ_PER_KHZ: u32 = 1_000;
-    const KHZ_TENTHS: u32 = 100;
-    format!("{}.{} kHz", hz / HZ_PER_KHZ, (hz % HZ_PER_KHZ) / KHZ_TENTHS)
+    const SCALE: f64 = 1_000.0;
+    format!("{:.1} kHz", f64::from(hz) / SCALE)
 }
 
 fn join_parts<const N: usize>(parts: [Option<String>; N]) -> String {
@@ -118,7 +115,7 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
             source_bit_depth,
             ..
         } => {
-            let org = match origin {
+            let src = match origin {
                 TransportOrigin::Local => "Local",
                 TransportOrigin::RemoteProgressive => "Remote",
                 TransportOrigin::Hls { adaptive: true } => "HLS auto",
@@ -127,7 +124,7 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
                 _ => "Unknown",
             };
             let detail = join_parts([
-                Some(org.into()),
+                Some(src.into()),
                 variant_index.map(|idx| format!("v{idx}")),
                 container.map(|c| container_name(c).into()),
                 codec.map(|c| codec_name(c).into()),
@@ -144,14 +141,13 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
             evidence,
         } => {
             let active = *bypassed == Some(false) || altered(evidence);
-            let detail = if active {
-                gain_db.map_or_else(|| "Active".into(), |db| format!("{db:+.1} dB"))
-            } else if *bypassed == Some(true) {
-                "0.0 dB".into()
-            } else {
-                "Off".into()
+            let off = !active && *bypassed == Some(true);
+            let detail = match (active, off) {
+                (true, _) => gain_db.map_or_else(|| "Active".into(), |db| format!("{db:+.1} dB")),
+                (false, true) => "0.0 dB".into(),
+                _ => "Unverified".into(),
             };
-            SignalStageRow::new("Loudness Trim", detail, active, !active)
+            SignalStageRow::new("Loudness Trim", detail, active, off)
         }
         SignalPathStage::TimeStretch {
             speed,
@@ -166,14 +162,14 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
                 StretchBackendKind::Bungee => "Bungee".into(),
                 _ => "Unknown".into(),
             });
-            let parts = [
+            let detail = join_parts([
                 Some(format!("{speed:.2}x")),
                 keylock.then(|| "Keylock on".into()),
                 kind,
-            ];
+            ]);
             SignalStageRow::new(
                 "Time-Stretch",
-                join_parts(parts),
+                detail,
                 active,
                 !active && *bypassed == Some(true),
             )
@@ -213,18 +209,27 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
             os_resampler_active,
             bypassed,
             evidence,
-        } => {
-            let active = *bypassed == Some(false) || altered(evidence);
-            let off = !active && *bypassed == Some(true);
-            let chosen = (*playback_resampler).or(*decoder_resampler);
-            SignalStageRow::new(
-                "Resampling",
-                resample_detail(chosen, *os_resampler_active, (active, off)),
-                active,
-                off,
-            )
+        } => resampling_row(
+            (*decoder_resampler, *playback_resampler),
+            *os_resampler_active,
+            *bypassed,
+            altered(evidence),
+        ),
+        SignalPathStage::OutputDevice(device, evidence) => {
+            let mode = if device.mode == OutputMode::ExclusiveDirect {
+                "Exclusive"
+            } else {
+                "Shared mixer"
+            };
+            let detail = join_parts([
+                Some(mode.into()),
+                device.name.clone(),
+                device.sample_rate_hz.map(khz),
+                device.sample_format.map(format_label),
+                (evidence.dither == Some(AppliedDither::Tpdf)).then(|| "TPDF".into()),
+            ]);
+            SignalStageRow::new("Output Device", detail, true, false)
         }
-        SignalPathStage::OutputDevice(device, evidence) => output_row(device, evidence),
         _ => SignalStageRow::new("Stage", "Unverified".into(), false, false),
     }
 }
@@ -241,52 +246,57 @@ const fn pair(
     }
 }
 
-fn resample_detail(
-    chosen: Option<ResamplerStage>,
-    os_active: Option<bool>,
-    state: (bool, bool),
-) -> String {
-    if os_active == Some(true) {
-        return "OS resampler".into();
-    }
-    let (in_hz, out_hz) = (
-        chosen.and_then(|s| s.input_rate_hz),
-        chosen.and_then(|s| s.output_rate_hz),
-    );
-    match state {
-        (true, _) => match (in_hz, out_hz) {
-            (Some(src), Some(dst)) => format!("{} -> {}", khz(src), khz(dst)),
-            (_, Some(r)) | (Some(r), None) => khz(r),
-            _ => "Active".into(),
-        },
-        (false, true) => out_hz.or(in_hz).map_or_else(|| "Bypassed".into(), khz),
-        (false, false) => "Unverified".into(),
-    }
+fn active_span(stage: Option<ResamplerStage>) -> Option<String> {
+    let s = stage?;
+    let converts = s.bypassed == Some(false)
+        || matches!((s.input_rate_hz, s.output_rate_hz), (Some(a), Some(b)) if a != b);
+    converts.then(|| match (s.input_rate_hz, s.output_rate_hz) {
+        (Some(src), Some(dst)) => format!("{} -> {}", khz(src), khz(dst)),
+        (_, Some(r)) | (Some(r), None) => khz(r),
+        _ => "Active".into(),
+    })
 }
 
-fn output_row(device: &DeviceStage, evidence: &StageEvidence) -> SignalStageRow {
-    let mode = if device.mode == OutputMode::ExclusiveDirect {
-        "Exclusive"
+fn resampling_row(
+    sw: (Option<ResamplerStage>, Option<ResamplerStage>),
+    os_active: Option<bool>,
+    bypassed: Option<bool>,
+    ev_altered: bool,
+) -> SignalStageRow {
+    let (dec, play) = sw;
+    let d_span = active_span(dec);
+    let p_span = active_span(play).filter(|p| d_span.as_ref() != Some(p));
+    let os_on = os_active == Some(true);
+    let active =
+        bypassed == Some(false) || ev_altered || os_on || d_span.is_some() || p_span.is_some();
+    let sw_off = (dec.is_some() || play.is_some())
+        && [dec, play]
+            .into_iter()
+            .flatten()
+            .all(|s| s.bypassed == Some(true));
+    let off = !active && (bypassed == Some(true) || sw_off);
+    let detail = if active {
+        let s = join_parts([d_span, p_span, os_on.then(|| "OS resampler".into())]);
+        if s.is_empty() { "Active".into() } else { s }
+    } else if off {
+        let r = play
+            .or(dec)
+            .and_then(|s| s.output_rate_hz.or(s.input_rate_hz))
+            .map_or_else(|| "Bypassed".into(), khz);
+        if bypassed == Some(true) {
+            r
+        } else {
+            format!("{r} / OS unverified")
+        }
     } else {
-        "Shared mixer"
+        "Unverified".into()
     };
-    let dither = (evidence.dither == Some(AppliedDither::Tpdf)).then(|| "TPDF".into());
-    let detail = join_parts([
-        Some(mode.into()),
-        device.name.clone(),
-        device.sample_rate_hz.map(khz),
-        device.sample_format.map(format_label),
-        dither,
-    ]);
-    SignalStageRow::new("Output Device", detail, true, false)
+    SignalStageRow::new("Resampling", detail, active, off)
 }
 
 fn format_label(fmt: PcmRepresentation) -> String {
-    const F32_BITS: u16 = 32;
-    const F64_BITS: u16 = 64;
     match (fmt.domain, fmt.bit_depth) {
-        (SampleDomain::Float, F32_BITS) => "f32".into(),
-        (SampleDomain::Float, F64_BITS) => "f64".into(),
+        (SampleDomain::Float, bits) => format!("f{bits}"),
         (SampleDomain::SignedInt, bits) => format!("i{bits}"),
         (SampleDomain::UnsignedInt, bits) => format!("u{bits}"),
         (_, bits) => format!("{bits}-bit"),

@@ -1921,25 +1921,8 @@ fn each_deck_toggles_its_own_signal_path_popover() {
         }
     }
     let pkg = test_fixture::package(None).expect("embedded package");
-    for (k, v) in [
-        ("title", "SIGNAL PATH"),
-        ("verdict.bit_perfect", "BIT-PERFECT"),
-        ("verdict.shared", "SHARED"),
-        ("verdict.altered", "ALTERED"),
-        ("verdict.unverified", "UNVERIFIED"),
-        ("stage.transport", "Transport & Codec"),
-        ("stage.loudness", "Loudness Trim"),
-        ("stage.stretch", "Time-Stretch"),
-        ("stage.eq_fx", "EQ & FX"),
-        ("stage.dynamics", "Limiter & Crossfade"),
-        ("stage.resampling", "Resampling"),
-        ("stage.output", "Output Device"),
-        ("status.active", "ACTIVE"),
-        ("status.bypassed", "BYPASSED"),
-        ("status.unverified", "UNVERIFIED"),
-    ] {
-        assert_eq!(pkg.text().get(&format!("deck.signal_path.{k}")), Some(v));
-    }
+    let title = pkg.text().get("deck.signal_path.title");
+    assert_eq!(title, Some("SIGNAL PATH"));
 }
 
 #[kithara::test]

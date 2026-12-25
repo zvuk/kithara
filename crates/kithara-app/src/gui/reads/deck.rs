@@ -327,7 +327,7 @@ impl<'deck> SignalPathNode<'deck> {
     }
 }
 
-impl_child_node!(SignalPathNode<'deck>, |this, segment, scope| {
+impl_child_node!(SignalPathNode<'a>, |this, segment, scope| {
     let path = *this;
     let view = &path.shown.signal_path_view;
     let value = match segment {

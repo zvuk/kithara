@@ -107,6 +107,19 @@ impl UiState {
         }
     }
 
+    pub(crate) fn sync_signal(&mut self) {
+        let cur = self
+            .current_track_index
+            .and_then(|idx| self.tracks.get(idx))
+            .map(|track| track.id);
+        self.signal.retain_tracks(&self.tracks);
+        self.signal.sync_crossfade(cur, self.position);
+    }
+
+    fn prune_signal(&mut self) {
+        self.signal.retain_tracks(&self.tracks);
+    }
+
     #[cfg(test)]
     pub(crate) fn empty() -> Self {
         let beat_marks = empty_marks();
@@ -339,7 +352,7 @@ impl StateController {
         st.abr_variants = variants.iter().map(AbrVariant::from).collect();
         st.abr_mode = mode;
         st.active_variant = current_variant;
-        st.signal.retain_tracks(&st.tracks);
+        st.sync_signal();
         let snapshot = st.clone();
         drop(st);
         self.publish_dj_events(&snapshot);
@@ -468,7 +481,7 @@ pub(crate) async fn listen(
             () = cancel.cancelled() => break,
             closed = held.changed() => held.mirror(&state, closed),
             event = rx.recv() => match event {
-                Ok(Envelope { event, meta }) => {
+                Ok(Envelope { event, meta, .. }) => {
                     apply_event(&event, meta.track, &queue, &state);
                     match event {
                         AnalysisEvent::Queue(
@@ -681,22 +694,21 @@ pub(crate) fn apply_event(
     state: &Mutex<UiState>,
 ) {
     SignalObservation::observe_in(state, event, track);
-    match event {
+    match *event {
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
             let mut st = state.lock();
-            let current_index =
-                id.and_then(|id| st.tracks.iter().position(|track| track.id == *id));
+            let current_index = id.and_then(|id| st.tracks.iter().position(|track| track.id == id));
             st.current_track_index = current_index;
             st.track_name = current_index
                 .and_then(|idx| st.tracks.get(idx).map(caption))
                 .unwrap_or_default();
         }
         AnalysisEvent::Player(PlayerEvent::RateChanged { rate }) => {
-            state.lock().playing = *rate > 0.0;
+            state.lock().playing = rate > 0.0;
         }
         AnalysisEvent::Player(PlayerEvent::VolumeChanged { volume }) => {
             let mut st = state.lock();
-            st.volume = *volume;
+            st.volume = volume;
         }
         AnalysisEvent::Queue(
             QueueEvent::TrackAdded { .. }
@@ -719,7 +731,7 @@ fn apply_list(queue: &AppQueueControl, state: &Mutex<UiState>) {
         .current_track_index
         .and_then(|idx| st.tracks.get(idx).map(caption))
         .unwrap_or_default();
-    st.signal.retain_tracks(&st.tracks);
+    st.prune_signal();
 }
 
 fn caption(track: &TrackEntry) -> String {
