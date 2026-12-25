@@ -587,6 +587,101 @@ struct KitharaPlayerTests {
         #expect(itemId == item.audioId)
     }
 
+    @Test("late rate subscriber receives the current paused value once")
+    func lateRateSubscriberReceivesCurrentPausedValueOnce() {
+        let player = KitharaPlayer()
+        let observed = LockedValue<[Float]>([])
+        let cancellable = player.rate.sink { rate in
+            observed.withLock { $0.append(rate) }
+        }
+
+        #expect(player.currentRate == 0.0)
+        #expect(observed.withLock { $0 } == [0.0])
+        _ = cancellable
+    }
+
+    @Test("late rate subscriber joining during active playback receives non-zero rate then pause")
+    func lateRateSubscriberDuringActivePlaybackReceivesCurrentRateThenPause() throws {
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let fixtureURL = try makeSilentWav()
+        defer { try? FileManager.default.removeItem(at: fixtureURL) }
+        try player.insert(KitharaPlayerItem(url: fixtureURL.absoluteString))
+        let driver = RateRecorder(player.rate)
+
+        player.playingRate = 1.5
+        player.play()
+        #expect(driver.wait { $0.last == 1.5 } == [0.0, 1.5])
+
+        let late = RateRecorder(player.rate)
+        #expect(late.values == [1.5])
+
+        player.pause()
+        #expect(driver.wait { $0.last == 0.0 } == [0.0, 1.5, 0.0])
+        #expect(late.wait { $0.last == 0.0 } == [1.5, 0.0])
+    }
+
+    @Test("late rate subscribers receive current and subsequent real changes")
+    func lateRateSubscribersReceiveCurrentAndSubsequentRealChanges() throws {
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let first = RateRecorder(player.rate)
+        #expect(first.values == [0.0])
+
+        let fixtureURL = try makeSilentWav()
+        defer { try? FileManager.default.removeItem(at: fixtureURL) }
+        try player.insert(KitharaPlayerItem(url: fixtureURL.absoluteString))
+
+        player.play()
+        #expect(first.wait { $0.last == 1.0 } == [0.0, 1.0])
+        player.pause()
+        #expect(first.wait { $0.last == 0.0 } == [0.0, 1.0, 0.0])
+
+        let second = RateRecorder(player.rate)
+        #expect(second.values == [0.0])
+
+        player.playingRate = 1.5
+        player.play()
+        #expect(first.wait { $0.last == 1.5 } == [0.0, 1.0, 0.0, 1.5])
+        #expect(second.wait { $0.last == 1.5 } == [0.0, 1.5])
+    }
+
+    @Test("late rate subscriber never replays a queued transition older than its first value")
+    func lateRateSubscriberObservesContiguousSuffixOfEventOrder() throws {
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let fixtureURL = try makeSilentWav()
+        defer { try? FileManager.default.removeItem(at: fixtureURL) }
+        try player.insert(KitharaPlayerItem(url: fixtureURL.absoluteString))
+        let driver = RateRecorder(player.rate)
+
+        player.play()
+        #expect(driver.wait { $0.last == 1.0 } == [0.0, 1.0])
+
+        // Issue a burst of transitions and subscribe while their events can
+        // still be queued in the FFI pump.
+        player.pause()
+        player.playingRate = 1.5
+        player.play()
+        player.pause()
+        let deliveredBeforeSubscribe = driver.values.count
+        let late = RateRecorder(player.rate)
+
+        // A final distinct transition acts as a delivery barrier for both.
+        player.playingRate = 2.0
+        player.play()
+        let all = driver.wait { $0.last == 2.0 }
+        let suffix = late.wait { $0.last == 2.0 }
+
+        #expect(all.last == 2.0)
+        #expect(suffix.last == 2.0)
+        let start = all.count - suffix.count
+        #expect(start >= deliveredBeforeSubscribe - 1,
+                "late subscriber started before its subscription point: all=\(all) late=\(suffix)")
+        #expect(start >= 0 && Array(all[max(start, 0)...]) == suffix,
+                "late subscriber must observe a contiguous suffix of event order: all=\(all) late=\(suffix)")
+    }
+
     @Test("item.load() resolves local WAV metadata before queue insertion")
     func itemLoadResolvesMetadataBeforeInsert() async throws {
         let wavURL = try Self.makeTemporaryWavFile(durationSeconds: 1.0)
@@ -673,6 +768,39 @@ struct KitharaPlayerTests {
             .appendingPathExtension("wav")
         try data.write(to: url)
         return url
+    }
+}
+
+/// Records every value a rate publisher delivers. Each delivery signals a
+/// semaphore, so waits block on real deliveries instead of polling a clock.
+private final class RateRecorder: @unchecked Sendable {
+    private let observed = LockedValue<[Float]>([])
+    private let delivered = DispatchSemaphore(value: 0)
+    private var cancellable: AnyCancellable?
+
+    init(_ publisher: AnyPublisher<Float, Never>) {
+        let observed = observed
+        let delivered = delivered
+        cancellable = publisher.sink { rate in
+            observed.withLock { $0.append(rate) }
+            delivered.signal()
+        }
+    }
+
+    var values: [Float] {
+        observed.withLock { $0 }
+    }
+
+    /// Blocks until `predicate` holds for the delivered values or a
+    /// delivery does not arrive within `timeout`.
+    func wait(timeout: DispatchTimeInterval = .seconds(5), until predicate: ([Float]) -> Bool) -> [Float] {
+        while !predicate(values) {
+            guard delivered.wait(timeout: .now() + timeout) == .success else {
+                Issue.record("rate delivery timed out; observed \(values)")
+                break
+            }
+        }
+        return values
     }
 }
 

@@ -31,6 +31,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     private let _eventSubject = PassthroughSubject<FfiPlayerEvent, Never>()
     private let _commandErrorSubject = PassthroughSubject<KitharaPlayerError, Never>()
     private let _currentItemPublication = CurrentItemPublication()
+    private let _rateSubject: CurrentValueSubject<Float, Never>
     private var _eventCancellable: AnyCancellable?
 #if canImport(AVFoundation) && (os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst))
     private var _audioSessionCancellables = Set<AnyCancellable>()
@@ -160,10 +161,11 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     }
 
     /// Current playback rate publisher. `0.0` while paused, otherwise
-    /// equal to ``playingRate``. Combine equivalent of the iOS
-    /// an Rx `rxRate` bridge.
+    /// equal to ``playingRate``. A new subscriber receives the last rate
+    /// delivered by the Rust event stream first, then every later change
+    /// in event order. Combine equivalent of an iOS Rx `rxRate` bridge.
     public var rate: AnyPublisher<Float, Never> {
-        eventValue { if case let .rateChanged(rate) = $0 { return rate }; return nil }
+        _rateSubject.eraseToAnyPublisher()
     }
 
     /// Live playback-time tick publisher (seconds). Mirrors the iOS
@@ -456,13 +458,20 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         } catch {
             preconditionFailure("validated player configuration was rejected: \(error)")
         }
+        self._rateSubject = CurrentValueSubject(_inner.rate())
 
+        _eventCancellable = _eventSubject.sink { [weak self] event in
+            switch event {
+            case .currentItemChanged:
+                self?.publishCurrentItem()
+            case let .rateChanged(rate):
+                self?._rateSubject.send(rate)
+            default:
+                break
+            }
+        }
         let bridge = PlayerObserverBridge(subject: _eventSubject)
         _inner.setObserver(observer: bridge)
-        _eventCancellable = _eventSubject.sink { [weak self] event in
-            guard case .currentItemChanged = event else { return }
-            self?.publishCurrentItem()
-        }
         bindPlatformAudioSession()
     }
 
