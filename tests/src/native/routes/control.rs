@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Path, Request, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -237,7 +237,6 @@ pub(crate) fn offline_response(state: &TestServerState) -> Option<Response> {
 fn severed_response() -> Response {
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_LENGTH, "1")
         .body(Body::from_stream(stream::once(async {
             Err::<Bytes, io::Error>(io::Error::other("network severed"))
         })))

@@ -78,7 +78,7 @@ async fn live_remote_resource_decodes_with_duration(
     temp_dir: TestTempDir,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let server = TestServerHelper::new().await;
     let source_url = server
@@ -181,7 +181,7 @@ async fn player_mp3_duration_matches_app_flow(
     temp_dir: TestTempDir,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let pools = pools();
     let store = asset_store(&temp_dir, true, pools.clone());

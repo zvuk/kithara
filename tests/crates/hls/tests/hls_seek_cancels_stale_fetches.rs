@@ -107,7 +107,7 @@ async fn hls_seek_near_end_skips_prefix(
     #[case] backend: DecoderBackend,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let probe_recorder = usdt_trace::scope();
 

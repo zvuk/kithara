@@ -619,7 +619,7 @@ async fn stress_seek_audio_hls(
     #[case] prepared: (TestServerHelper, CreatedHls),
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
     let expected_dur = matches!(fixture, SeekAudioFixture::WavFileLike)
         .then(|| expected_duration_secs(segment_count));
     let (helper, hls) = prepared;

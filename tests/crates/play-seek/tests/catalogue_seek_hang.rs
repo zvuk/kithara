@@ -170,7 +170,7 @@ async fn prepared_zvuk_112355726_seek_middle_hang_10x(
     #[case] abr: AbrMode,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let server = TestServerHelper::new().await;
     let urls = [server.asset("hls-zvuk-112355726/master.m3u8").to_string()];

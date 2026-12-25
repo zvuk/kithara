@@ -121,7 +121,7 @@ async fn audio_file_mp3_decodes_with_duration(
     #[case] backend: DecoderBackend,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let helper = TestServerHelper::new().await;
     let handle = helper.register_behavior(FixtureBehavior {
@@ -201,7 +201,7 @@ async fn streamed_mp3_plays_to_the_length_it_was_built_to(
     const END_TOLERANCE_SECS: f64 = 0.25;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let helper = TestServerHelper::new().await;
     let handle = helper.register_behavior(FixtureBehavior {
@@ -267,7 +267,7 @@ async fn headerless_mp3_whose_bitrate_changes_plays_past_its_opening_estimate(
     const LANDING_TOLERANCE_SECS: f64 = 0.25;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let bytes = headerless_bitrate_change(
         assets::signal_mp3_saw_2s_320k().bytes(),

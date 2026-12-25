@@ -489,7 +489,7 @@ async fn hls_seek_near_end_fresh_player_stress(
     #[case] source: (TestServerHelper, Url),
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (_helper, url) = source;
 

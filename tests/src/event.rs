@@ -1,4 +1,4 @@
-#[cfg(any(feature = "all", feature = "wasm"))]
+#[cfg(any(feature = "all", feature = "offline", feature = "wasm"))]
 use kithara::queue::{ItemEvent, QueueEvent};
 use kithara::{
     abr::AbrEvent,
@@ -24,10 +24,10 @@ pub enum TestEvent {
     Downloader(DownloaderEvent),
     File(FileEvent),
     Hls(HlsEvent),
-    #[cfg(any(feature = "all", feature = "wasm"))]
+    #[cfg(any(feature = "all", feature = "offline", feature = "wasm"))]
     Item(ItemEvent),
     Player(PlayerEvent),
-    #[cfg(any(feature = "all", feature = "wasm"))]
+    #[cfg(any(feature = "all", feature = "offline", feature = "wasm"))]
     Queue(QueueEvent),
     Transport(TransportEvent),
 }

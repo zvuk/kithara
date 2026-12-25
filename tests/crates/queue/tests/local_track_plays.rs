@@ -237,7 +237,7 @@ async fn local_track_plays_end_to_end(
     #[case] abr: AbrMode,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (kind, _server, url) = source;
     let label = format!("{kind:?}/{backend:?}");
@@ -490,7 +490,7 @@ async fn local_queue_playlist_behavior(
     #[case] backend: DecoderBackend,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (_server, urls) = local_playlist;
 

@@ -335,7 +335,7 @@ fn wait_failed(rig: &mut Rig, source: &str) {
 
 async fn spawn_pipeline_rig(backend: DecoderBackend, forbid_first_key: bool) -> PipelineFixture {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
     let server = PrivateTestServer::start().await;
     let helper = server.helper();
     let hls = helper

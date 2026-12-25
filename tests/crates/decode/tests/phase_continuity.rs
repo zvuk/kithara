@@ -69,7 +69,7 @@ mod apple_fused {
     }
 
     pub(super) async fn local_apple_fused_run_case(source: (SignalAsset, TestTempDir, PathBuf)) {
-        kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple);
+        kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple).await;
 
         let (_asset, temp_dir, fixture_path) = source;
         let pools = pools();
@@ -181,7 +181,7 @@ async fn run_case(
     seek_count: usize,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (asset, _helper, url) = source;
 
@@ -275,7 +275,7 @@ async fn run_case(
 /// end to end. Asserts the same phase-continuity contract.
 async fn local_run_case(source: (SignalAsset, TestTempDir, PathBuf), backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (asset, temp_dir, fixture_path) = source;
     let pools = pools();
@@ -393,7 +393,7 @@ async fn phase_continuity_file_apple_fused_src_44k_to_host_48k(
 
 async fn decode_pcm_seconds(source: ServedSignal, backend: DecoderBackend, secs: f64) -> Vec<f32> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (asset, _helper, url) = source;
     let pools = pools();
@@ -918,7 +918,7 @@ async fn build_aac_sine_audio(
     url: Url,
 ) -> LaneAudio<Stream<File<TestPools>>, TestPools> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let pools = pools();
     let store = AssetStore::builder(pools.clone())

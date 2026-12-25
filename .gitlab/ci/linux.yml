@@ -7,7 +7,7 @@ linux:pr-tests:
   needs: []
   rules:
     - !reference [.linux-pool, rules]
-    - if: $KITHARA_PIPELINE_KIND == "branch" && $KITHARA_PR_TESTS
+    - if: $KITHARA_PIPELINE_KIND == "branch" && $KITHARA_PR_TESTS != null && $KITHARA_PR_TESTS != ""
   script:
     - just ci pr-tests
 

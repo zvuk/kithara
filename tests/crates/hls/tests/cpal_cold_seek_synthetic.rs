@@ -34,7 +34,7 @@ async fn cold_seek_far_segment_hls_offline(
     #[future(awt)] cold_hls: (TestServerHelper, Url),
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (helper, master) = cold_hls;
 
