@@ -232,6 +232,16 @@ fn sine_stimulus(len: usize) -> Vec<f32> {
         .to_vec()
 }
 
+fn transient(len: usize, start: usize) -> Vec<f32> {
+    let pair = oracle::nyquist(2);
+    let mut window = vec![0.0; len];
+    window
+        .get_mut(start..start.saturating_add(pair.len()))
+        .expect("the transient fits the window")
+        .copy_from_slice(&pair);
+    window
+}
+
 fn band_energy(bins: &[(f64, f64)], start: usize, end: usize) -> f64 {
     (start..=end).map(|bin| bin_energy(bins, bin)).sum()
 }
@@ -293,51 +303,39 @@ fn octant_shares(phases: &[f64]) -> [f64; OCTANT_COUNT] {
     counts.map(|count| count.to_f64().unwrap_or(f64::NAN) / total)
 }
 
-fn assert_loudness_and_flatness(label: &str, len: usize, window: &[f32]) {
+fn assert_loudness_and_flatness(
+    label: &str,
+    window: &[f32],
+    hop_fraction: HopFraction,
+    seed: u64,
+    hops: usize,
+) {
+    let len = window.len();
+    let mut sustain = kernel(len, hop_fraction, seed);
+    let hop = sustain.hop();
+    let output = render(&mut sustain, window, hop.saturating_mul(hops));
     let want = ac_rms(window);
-    for hop_fraction in [HopFraction::Half, HopFraction::Quarter] {
-        let mut sustain = kernel(len, hop_fraction, SEED);
-        let hop = sustain.hop();
-        let frames = hop.saturating_mul(HOP_SPAN);
-        let output = render(&mut sustain, window, frames);
-        let overall = f64::from(rms(&output));
-        let overall_delta = rms_delta_db(overall, want).abs();
+    let overall = f64::from(rms(&output));
+    let overall_delta = rms_delta_db(overall, want).abs();
+    assert!(
+        overall_delta <= LOUDNESS_DB,
+        "{label} {len} {hop_fraction:?} seed {seed}: overall RMS {overall_delta} dB"
+    );
+    let quarter = hop.checked_div(4).expect("quarter hop");
+    let first = output.get(..quarter).expect("first quarter hop");
+    let first_delta = rms_delta_db(f64::from(rms(first)), want).abs();
+    assert!(
+        first_delta <= FIRST_HOP_DB,
+        "{label} {len} {hop_fraction:?} seed {seed}: first quarter-hop RMS {first_delta} dB"
+    );
+    let stride = quarter.checked_div(2).expect("half quarter hop");
+    for (index, segment) in output.windows(quarter).step_by(stride).enumerate() {
+        let start = index.saturating_mul(stride);
+        let delta = rms_delta_db(f64::from(rms(segment)), overall).abs();
         assert!(
-            overall_delta <= LOUDNESS_DB,
-            "{label} {len} {hop_fraction:?}: overall RMS {overall_delta} dB"
+            delta <= FIRST_HOP_DB,
+            "{label} {len} {hop_fraction:?} seed {seed}: segment {start} RMS {delta} dB"
         );
-        let quarter = hop.checked_div(4).expect("quarter hop");
-        let first = output.get(..quarter).expect("first quarter hop");
-        let first_delta = rms_delta_db(f64::from(rms(first)), want).abs();
-        assert!(
-            first_delta <= FIRST_HOP_DB,
-            "{label} {len} {hop_fraction:?}: first quarter-hop RMS {first_delta} dB"
-        );
-        let mut start = 0_usize;
-        while start < frames {
-            let end = start.saturating_add(quarter).min(frames);
-            let segment = output.get(start..end).expect("quarter-hop segment");
-            let delta = rms_delta_db(f64::from(rms(segment)), overall).abs();
-            assert!(
-                delta <= FIRST_HOP_DB,
-                "{label} {len} {hop_fraction:?}: segment {start} RMS {delta} dB"
-            );
-            start = end;
-        }
-        let half_quarter = quarter.checked_div(2).expect("half quarter hop");
-        let mut shifted = half_quarter;
-        while shifted.saturating_add(quarter) <= frames {
-            let end = shifted.saturating_add(quarter);
-            let segment = output
-                .get(shifted..end)
-                .expect("shifted quarter-hop segment");
-            let delta = rms_delta_db(f64::from(rms(segment)), overall).abs();
-            assert!(
-                delta <= FIRST_HOP_DB,
-                "{label} {len} {hop_fraction:?}: shifted segment {shifted} RMS {delta} dB"
-            );
-            shifted = end;
-        }
     }
 }
 
@@ -524,11 +522,95 @@ fn constant_and_biased_inputs_never_freeze_at_dc() {
 
 #[kithara::test]
 fn loudness_and_envelope_flatness_hold_from_frame_zero() {
+    const LONG_HOPS: usize = 128;
+    const SHIFTED_SEED: u64 = 3;
+
     for len in [N_2048, N_4096, N_8192] {
         let mix = mix_stimulus(len);
         let sine = sine_stimulus(len);
         for (label, window) in [("mix", mix.as_slice()), ("sine", sine.as_slice())] {
-            assert_loudness_and_flatness(label, len, window);
+            for fraction in [HopFraction::Half, HopFraction::Quarter] {
+                assert_loudness_and_flatness(label, window, fraction, SEED, HOP_SPAN);
+            }
+            if len == N_2048 {
+                let quarter = HopFraction::Quarter;
+                assert_loudness_and_flatness(label, window, quarter, SHIFTED_SEED, HOP_SPAN);
+                assert_loudness_and_flatness(label, window, quarter, SEED, LONG_HOPS);
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn transient_loudness_holds_at_both_edges_and_the_center() {
+    for len in [N_2048, N_4096, N_8192] {
+        for start in [0, len / 2, len.saturating_sub(2)] {
+            let window = transient(len, start);
+            let want = ac_rms(&window);
+            for fraction in [HopFraction::Half, HopFraction::Quarter] {
+                let mut sustain = kernel(len, fraction, SEED);
+                let frames = sustain.hop().saturating_mul(HOP_SPAN);
+                let output = render(&mut sustain, &window, frames);
+                let delta = rms_delta_db(f64::from(rms(&output)), want).abs();
+                assert!(
+                    delta <= LOUDNESS_DB,
+                    "{len} {fraction:?} transient at {start}: RMS {delta} dB"
+                );
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn edge_transient_gain_does_not_amplify_the_next_tone() {
+    let pair = transient(N_2048, 0);
+    let sine = sine_stimulus(N_2048);
+    for fraction in [HopFraction::Half, HopFraction::Quarter] {
+        let mut sustain = kernel(N_2048, fraction, SEED);
+        let hop = sustain.hop();
+        let prior = render(&mut sustain, &pair, hop.saturating_mul(2));
+        assert!(rms(&prior) > 0.0);
+        let first = render(&mut sustain, &sine, hop);
+        let level = peak(&first);
+        let delta = rms_delta_db(f64::from(rms(&first)), ac_rms(&sine)).abs();
+        assert!(level < PEAK_LIMIT, "{fraction:?}: peak {level}");
+        assert!(
+            delta <= FIRST_HOP_DB,
+            "{fraction:?}: first tone hop {delta} dB"
+        );
+    }
+}
+
+#[kithara::test]
+fn invalid_and_extreme_samples_do_not_poison_later_hops() {
+    let clean = sine_stimulus(N_2048);
+    let want = ac_rms(&clean);
+    for sample in [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::MIN_POSITIVE / 2.0,
+        f32::MAX,
+        f32::MIN,
+    ] {
+        let mut window = vec![0.0; N_2048];
+        *window.get_mut(N_2048 / 2).expect("center sample") = sample;
+        for fraction in [HopFraction::Half, HopFraction::Quarter] {
+            let mut sustain = kernel(N_2048, fraction, SEED);
+            let hop = sustain.hop();
+            let initial = render(&mut sustain, &window, hop);
+            assert!(initial.iter().all(|value| value.is_finite()));
+            if !sample.is_normal() {
+                assert!(initial.iter().all(|value| *value == 0.0));
+            }
+            let output = render(&mut sustain, &clean, hop.saturating_mul(HOP_SPAN));
+            assert!(output.iter().all(|value| value.is_finite()));
+            let last = output.rchunks_exact(hop).next().expect("last clean hop");
+            let delta = rms_delta_db(f64::from(rms(last)), want).abs();
+            assert!(
+                delta <= LOUDNESS_DB,
+                "{fraction:?} after {sample}: RMS {delta} dB"
+            );
         }
     }
 }

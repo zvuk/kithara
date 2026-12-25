@@ -42,30 +42,16 @@ impl HopFraction {
 
 #[derive(Clone, Copy)]
 struct LevelStage {
-    env_seeded: bool,
-    gain_seeded: bool,
     env_power: f64,
     gain_state: f64,
 }
 
-impl LevelStage {
-    const PASSES: usize = 3;
-
-    const fn initial() -> Self {
-        Self {
-            env_seeded: false,
-            gain_seeded: false,
-            env_power: 0.0,
-            gain_state: 1.0,
-        }
-    }
-}
-
 /// Random-phase STFT overlap-add sustain for one mono stream.
 ///
-/// Each hop preserves bin magnitudes, replaces each interior phase with a
-/// uniform draw in `[0, TAU)`, and overlap-adds the inverse frame. Stream
-/// buffers come from the caller region at construction.
+/// Analysis replaces nonfinite and subnormal samples with zero, limits input
+/// to `[-2, 2]`, and removes DC. Each hop preserves the non-DC magnitudes
+/// of the Hamming-windowed frame and draws interior phases in `[0, TAU)`.
+/// Overlap-add targets the input AC RMS. The caller region supplies all buffers.
 #[non_exhaustive]
 pub struct SpectralSustain {
     fft: Fft,
@@ -76,7 +62,7 @@ pub struct SpectralSustain {
     output: SampleBuffer,
     synthesis: SampleBuffer,
     spectrum: Spectrum,
-    levels: [LevelStage; LevelStage::PASSES],
+    levels: [Option<LevelStage>; SpectralSustain::LEVEL_PASSES.len()],
     hop_index: u64,
     seed: u64,
     cursor: usize,
@@ -85,6 +71,9 @@ pub struct SpectralSustain {
 }
 
 impl SpectralSustain {
+    // Envelope time in samples and maximum gain. Total gain cannot exceed 64.
+    const LEVEL_PASSES: [(u16, f64); 3] = [(16, 16.0), (24, 2.0), (32, 2.0)];
+
     /// Builds analysis and synthesis windows and takes stream buffers from `pools`.
     ///
     /// # Errors
@@ -116,7 +105,7 @@ impl SpectralSustain {
             synthesis,
             spectrum,
             seed,
-            levels: [LevelStage::initial(); LevelStage::PASSES],
+            levels: [None; Self::LEVEL_PASSES.len()],
             hop_index: 0,
             cursor: 0,
             until_hop: 0,
@@ -210,7 +199,7 @@ impl SpectralSustain {
         self.hop_index = 0;
         self.until_hop = 0;
         self.warm_hops = 0;
-        self.levels.fill(LevelStage::initial());
+        self.levels.fill(None);
     }
 
     /// FFT length of this kernel.
@@ -249,7 +238,7 @@ fn apply_hop_level(sustain: &mut SpectralSustain, target_rms: f64) -> Result<(),
     const SILENT_RMS: f64 = 1.0e-12;
 
     if target_rms <= SILENT_RMS {
-        sustain.levels.fill(LevelStage::initial());
+        sustain.levels.fill(None);
         return Ok(());
     }
     let hop = sustain.hop();
@@ -349,8 +338,10 @@ where
 
 fn fill_windows(analysis: &mut [f32], synthesis: &mut [f32], hop_fraction: HopFraction) {
     const HALF_SUM_SYN2: f64 = 1.0;
+    const HAMMING_A0: f64 = 0.54;
+    const HAMMING_A1: f64 = 1.0 - HAMMING_A0;
+    const HAMMING_MEAN_SQ: f64 = HAMMING_A0 * HAMMING_A0 + 0.5 * HAMMING_A1 * HAMMING_A1;
     const HANN_HALF: f64 = 0.5;
-    const HANN_MEAN_SQ: f64 = 0.375;
     const QUARTER_SUM_SYN2: f64 = 1.5;
 
     let len_f64 = analysis.len().to_f64().unwrap_or(0.0);
@@ -359,14 +350,16 @@ fn fill_windows(analysis: &mut [f32], synthesis: &mut [f32], hop_fraction: HopFr
         HopFraction::Half => HALF_SUM_SYN2,
         HopFraction::Quarter => QUARTER_SUM_SYN2,
     };
-    let base_gain = 1.0 / (HANN_MEAN_SQ * sum_syn2).sqrt();
+    let base_gain = 1.0 / (HAMMING_MEAN_SQ * sum_syn2).sqrt();
     for (n, (a_slot, s_slot)) in analysis.iter_mut().zip(synthesis.iter_mut()).enumerate() {
         let n_f64 = n.to_f64().unwrap_or(0.0);
-        let hann_n = HANN_HALF - HANN_HALF * (TAU * n_f64 / len_f64).cos();
-        *a_slot = (hann_n * dft_scale).to_f32().unwrap_or(0.0);
+        let cosine = (TAU * n_f64 / len_f64).cos();
+        // The Hamming floor retains edge transients under bounded gain.
+        let hamming = HAMMING_A0 - HAMMING_A1 * cosine;
+        *a_slot = (hamming * dft_scale).to_f32().unwrap_or(0.0);
         let syn_n = match hop_fraction {
             HopFraction::Half => (PI * n_f64 / len_f64).sin(),
-            HopFraction::Quarter => hann_n,
+            HopFraction::Quarter => HANN_HALF - HANN_HALF * cosine,
         };
         *s_slot = (syn_n * base_gain).to_f32().unwrap_or(0.0);
     }
@@ -428,19 +421,18 @@ fn randomize_spectrum(sustain: &mut SpectralSustain) -> Result<(), SpectrumError
 }
 
 fn remove_dc_and_rms(frame: &mut [f32]) -> f64 {
-    let len_f64 = frame.len().to_f64().unwrap_or(0.0);
-    if frame.is_empty() {
-        return 0.0;
+    const INPUT_LIMIT: f32 = 2.0;
+
+    crate::sanitize(frame);
+    let len_f64 = frame.len().to_f64().unwrap_or(1.0);
+    let mut sum = 0.0_f64;
+    for sample in &mut *frame {
+        *sample = sample.clamp(-INPUT_LIMIT, INPUT_LIMIT);
+        sum += f64::from(*sample);
     }
-    let sum = frame
-        .iter()
-        .fold(0.0_f64, |acc, &sample| acc + f64::from(sample));
-    let mean = sum / len_f64;
-    if mean.is_finite() {
-        let mean_f32 = mean.to_f32().unwrap_or(0.0);
-        for sample in &mut *frame {
-            *sample -= mean_f32;
-        }
+    let mean = (sum / len_f64).to_f32().unwrap_or(0.0);
+    for sample in &mut *frame {
+        *sample -= mean;
     }
     (slice_energy(frame) / len_f64).sqrt()
 }
@@ -474,22 +466,14 @@ fn smooth_hop_gain(
     hop: usize,
     target_rms: f64,
 ) -> Result<(), SpectrumError> {
-    const PASS_PARAMS: [(f64, f64, usize); LevelStage::PASSES] =
-        [(32.0, 8.0, 64), (48.0, 12.0, 96), (64.0, 16.0, 128)];
-
     let target_p = target_rms * target_rms;
     let frame_hop = sustain.frame.get_mut(..hop).ok_or(SpectrumError::Shape)?;
     let bwd = sustain
         .envelope
         .get_mut(..hop)
         .ok_or(SpectrumError::Shape)?;
-    for (stage, &(env_tau, gain_tau, tail_max)) in sustain.levels.iter_mut().zip(&PASS_PARAMS) {
-        smooth_level_pass(
-            frame_hop,
-            bwd,
-            stage,
-            (target_p, env_tau, gain_tau, tail_max),
-        );
+    for (stage, params) in sustain.levels.iter_mut().zip(SpectralSustain::LEVEL_PASSES) {
+        smooth_level_pass(frame_hop, bwd, stage, target_p, params);
     }
     Ok(())
 }
@@ -497,19 +481,23 @@ fn smooth_hop_gain(
 fn smooth_level_pass(
     frame_hop: &mut [f32],
     bwd: &mut [f32],
-    stage: &mut LevelStage,
-    (target_p, env_tau, gain_tau, tail_max): (f64, f64, f64, usize),
+    stage: &mut Option<LevelStage>,
+    target_p: f64,
+    (env_samples, gain_limit): (u16, f64),
 ) {
-    const GAIN_MAX: f64 = 64.0;
-    const GAIN_MIN: f64 = 0.0625;
+    const GAIN_RATE: f64 = 4.0;
     const HALF_WEIGHT: f64 = 0.5;
     const REG_FLOOR: f64 = 1.0e-24;
     const REG_SCALE: f64 = 1.0e-8;
+    const TAIL_TIME_CONSTANTS: usize = 2;
 
-    let alpha = 1.0 - (-1.0_f64 / env_tau).exp();
-    let g_alpha = 1.0 - (-1.0_f64 / gain_tau).exp();
+    let env_tau = f64::from(env_samples);
+    let alpha = 1.0 - (-1.0 / env_tau).exp();
+    let g_alpha = 1.0 - (-GAIN_RATE / env_tau).exp();
     let reg_p = (target_p * REG_SCALE).max(REG_FLOOR);
-    let tail_len = frame_hop.len().min(tail_max);
+    let tail_len = frame_hop
+        .len()
+        .min(usize::from(env_samples).saturating_mul(TAIL_TIME_CONSTANTS));
     let tail_start = frame_hop.len().saturating_sub(tail_len);
     let Some(tail) = frame_hop.get(tail_start..) else {
         return;
@@ -520,10 +508,10 @@ fn smooth_level_pass(
         p_b += alpha * (s * s - p_b);
         *slot = p_b.to_f32().unwrap_or(0.0);
     }
-    if !stage.env_seeded {
-        stage.env_power = f64::from(bwd.first().copied().unwrap_or(0.0));
-        stage.env_seeded = true;
-    }
+    let stage = stage.get_or_insert_with(|| LevelStage {
+        env_power: f64::from(bwd.first().copied().unwrap_or(0.0)),
+        gain_state: gain_limit,
+    });
     let mut p_f = stage.env_power;
     let mut g = stage.gain_state;
     for (sample, b_val) in frame_hop.iter_mut().zip(&*bwd) {
@@ -531,13 +519,9 @@ fn smooth_level_pass(
         p_f += alpha * (s * s - p_f);
         let raw_g = (target_p / (HALF_WEIGHT * (p_f + f64::from(*b_val)) + reg_p))
             .sqrt()
-            .clamp(GAIN_MIN, GAIN_MAX);
-        if stage.gain_seeded {
-            g += g_alpha * (raw_g - g);
-        } else {
-            g = raw_g;
-            stage.gain_seeded = true;
-        }
+            .min(gain_limit);
+        // Reduce gain immediately when source energy rises. Smooth only the release.
+        g = (g + g_alpha * (raw_g - g)).min(raw_g);
         *sample = (s * g).to_f32().unwrap_or(0.0);
     }
     stage.env_power = p_f;
