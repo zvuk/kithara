@@ -13,6 +13,7 @@ use num_traits::ToPrimitive;
 use super::{Fft, FftLen, HopFraction, SpectralSustain, SpectrumError, oracle};
 
 const BIAS: f32 = 0.4;
+const CORRELATION_LIMIT: f64 = 0.06;
 const DC_LIMIT: f32 = 1.0e-6;
 const FIRST_HOP_DB: f64 = 1.5;
 const HIGH_BIN: usize = 128;
@@ -20,10 +21,16 @@ const HOP_SPAN: usize = 8;
 const LOW_BIN: usize = 16;
 const LOUDNESS_DB: f64 = 1.0;
 const MEAN_LIMIT: f64 = 0.02;
+const MOMENT_LIMIT: f64 = 0.05;
 const N_2048: usize = 2048;
 const N_4096: usize = 4096;
 const N_8192: usize = 8192;
+const NYQUIST_BAND: usize = 1008;
 const NYQUIST_BIN: usize = 1024;
+const NYQUIST_SHARE: f64 = 0.95;
+const OCTANT_COUNT: usize = 8;
+const OCTANT_SHARE: f64 = 0.125;
+const OCTANT_TOLERANCE: f64 = 0.03;
 const OTHER_SEED: u64 = 2;
 const PEAK_LIMIT: f32 = 8.0;
 const SEED: u64 = 1;
@@ -33,6 +40,7 @@ const SOURCE_HALF: usize = 8192;
 const SPAN: usize = 6144;
 const TONE_PERIOD: usize = 2048;
 const UNEVEN_BLOCKS: [usize; 11] = [0, 1, 7, 3, 256, 1, 1024, 13, 64, 0, 511];
+const ZERO_CROSSING_MIN: f64 = 0.98;
 
 fn fft(len: usize) -> Fft {
     Fft::new(FftLen::new(len).expect("the test lengths are FFT lengths"))
@@ -200,6 +208,124 @@ fn overlap_hops(hop_fraction: HopFraction) -> usize {
     }
 }
 
+fn doubled_mix_8192() -> Vec<f32> {
+    let half = oracle::mix(N_4096);
+    let mut full = Vec::with_capacity(N_8192);
+    full.extend_from_slice(&half);
+    full.extend_from_slice(&half);
+    full
+}
+
+fn mix_stimulus(len: usize) -> Vec<f32> {
+    if len == N_8192 {
+        doubled_mix_8192()
+    } else {
+        oracle::mix(len)
+    }
+}
+
+fn sine_stimulus(len: usize) -> Vec<f32> {
+    sine_440()
+        .get(..len)
+        .expect("prepared harmonic extent")
+        .to_vec()
+}
+
+fn band_energy(bins: &[(f64, f64)], start: usize, end: usize) -> f64 {
+    (start..=end).map(|bin| bin_energy(bins, bin)).sum()
+}
+
+fn interior_phases(frame: &[f32]) -> Vec<f64> {
+    let bins = oracle::dft(frame);
+    (1..NYQUIST_BIN)
+        .map(|bin| {
+            let (re, im) = bins.get(bin).copied().expect("interior bin");
+            im.atan2(re).rem_euclid(std::f64::consts::TAU)
+        })
+        .collect()
+}
+
+fn circular_resultant(phases: &[f64], harmonic: f64) -> f64 {
+    let count = phases.len().to_f64().unwrap_or(f64::NAN);
+    let (sum_re, sum_im) = phases.iter().fold((0.0, 0.0), |(sum_re, sum_im), phase| {
+        let angle = harmonic * *phase;
+        (sum_re + angle.cos(), sum_im + angle.sin())
+    });
+    (sum_re / count).hypot(sum_im / count)
+}
+
+fn adjacent_phase_deltas(phases: &[f64]) -> Vec<f64> {
+    phases
+        .windows(2)
+        .map(|pair| {
+            let left = pair.first().copied().expect("left phase");
+            let right = pair.get(1).copied().expect("right phase");
+            right - left
+        })
+        .collect()
+}
+
+fn paired_phase_deltas(left: &[f64], right: &[f64]) -> Vec<f64> {
+    left.iter()
+        .zip(right)
+        .map(|(left_phase, right_phase)| *right_phase - *left_phase)
+        .collect()
+}
+
+fn octant_index(phase: f64) -> usize {
+    let width = std::f64::consts::TAU / OCTANT_COUNT.to_f64().unwrap_or(f64::NAN);
+    (phase / width)
+        .floor()
+        .to_usize()
+        .unwrap_or(0)
+        .min(OCTANT_COUNT.saturating_sub(1))
+}
+
+fn octant_shares(phases: &[f64]) -> [f64; OCTANT_COUNT] {
+    let mut counts = [0_usize; OCTANT_COUNT];
+    for phase in phases {
+        if let Some(count) = counts.get_mut(octant_index(*phase)) {
+            *count = count.saturating_add(1);
+        }
+    }
+    let total = phases.len().to_f64().unwrap_or(f64::NAN);
+    counts.map(|count| count.to_f64().unwrap_or(f64::NAN) / total)
+}
+
+fn assert_loudness_and_flatness(label: &str, len: usize, window: &[f32]) {
+    let want = ac_rms(window);
+    for hop_fraction in [HopFraction::Half, HopFraction::Quarter] {
+        let mut sustain = kernel(len, hop_fraction, SEED);
+        let hop = sustain.hop();
+        let frames = hop.saturating_mul(HOP_SPAN);
+        let output = render(&mut sustain, window, frames);
+        let overall = f64::from(rms(&output));
+        let overall_delta = rms_delta_db(overall, want).abs();
+        assert!(
+            overall_delta <= LOUDNESS_DB,
+            "{label} {len} {hop_fraction:?}: overall RMS {overall_delta} dB"
+        );
+        let quarter = hop.checked_div(4).expect("quarter hop");
+        let first = output.get(..quarter).expect("first quarter hop");
+        let first_delta = rms_delta_db(f64::from(rms(first)), want).abs();
+        assert!(
+            first_delta <= FIRST_HOP_DB,
+            "{label} {len} {hop_fraction:?}: first quarter-hop RMS {first_delta} dB"
+        );
+        let mut start = 0_usize;
+        while start < frames {
+            let end = start.saturating_add(quarter).min(frames);
+            let segment = output.get(start..end).expect("quarter-hop segment");
+            let delta = rms_delta_db(f64::from(rms(segment)), overall).abs();
+            assert!(
+                delta <= FIRST_HOP_DB,
+                "{label} {len} {hop_fraction:?}: segment {start} RMS {delta} dB"
+            );
+            start = end;
+        }
+    }
+}
+
 #[kithara::test]
 fn hop_fractions_and_thread_safety_hold() {
     fn send_and_sync<T: Send + Sync>() {}
@@ -360,44 +486,10 @@ fn constant_and_biased_inputs_never_freeze_at_dc() {
 #[kithara::test]
 fn loudness_and_envelope_flatness_hold_from_frame_zero() {
     for len in [N_2048, N_4096, N_8192] {
-        let window = if len <= N_4096 {
-            oracle::mix(len)
-        } else {
-            sine_440()
-                .get(..len)
-                .expect("prepared harmonic extent")
-                .to_vec()
-        };
-        let want = ac_rms(&window);
-        for hop_fraction in [HopFraction::Half, HopFraction::Quarter] {
-            let mut sustain = kernel(len, hop_fraction, SEED);
-            let hop = sustain.hop();
-            let frames = hop.saturating_mul(HOP_SPAN);
-            let output = render(&mut sustain, &window, frames);
-            let overall = f64::from(rms(&output));
-            let overall_delta = rms_delta_db(overall, want).abs();
-            assert!(
-                overall_delta <= LOUDNESS_DB,
-                "{len} {hop_fraction:?}: overall RMS {overall_delta} dB"
-            );
-            let quarter = hop.checked_div(4).expect("quarter hop");
-            let first = output.get(..quarter).expect("first quarter hop");
-            let first_delta = rms_delta_db(f64::from(rms(first)), want).abs();
-            assert!(
-                first_delta <= FIRST_HOP_DB,
-                "{len} {hop_fraction:?}: first quarter-hop RMS {first_delta} dB"
-            );
-            let mut start = 0_usize;
-            while start < frames {
-                let end = start.saturating_add(quarter).min(frames);
-                let segment = output.get(start..end).expect("quarter-hop segment");
-                let delta = rms_delta_db(f64::from(rms(segment)), overall).abs();
-                assert!(
-                    delta <= FIRST_HOP_DB,
-                    "{len} {hop_fraction:?}: segment {start} RMS {delta} dB"
-                );
-                start = end;
-            }
+        let mix = mix_stimulus(len);
+        let sine = sine_stimulus(len);
+        for (label, window) in [("mix", mix.as_slice()), ("sine", sine.as_slice())] {
+            assert_loudness_and_flatness(label, len, window);
         }
     }
 }
@@ -496,22 +588,85 @@ fn nyquist_preserves_magnitude_and_loudness() {
     let want = ac_rms(&window);
     for hop_fraction in [HopFraction::Half, HopFraction::Quarter] {
         let hop = hop_fraction.frames(FftLen::new(N_2048).expect("2048 is an FFT length"));
-        let frames = hop.saturating_mul(4);
+        let frames = hop.saturating_mul(HOP_SPAN);
         let output = render(&mut kernel(N_2048, hop_fraction, SEED), &window, frames);
         let delta = rms_delta_db(f64::from(rms(&output)), want).abs();
         assert!(
             delta <= LOUDNESS_DB,
             "{hop_fraction:?}: nyquist RMS {delta} dB"
         );
+        assert!(
+            zero_crossing_rate(&output) > ZERO_CROSSING_MIN,
+            "{hop_fraction:?}: nyquist zero-crossing rate {}",
+            zero_crossing_rate(&output)
+        );
         let bins = oracle::dft(output.get(..N_2048).expect("first frame"));
-        let nyquist_energy = bin_energy(&bins, NYQUIST_BIN);
-        for (bin, _) in bins.iter().enumerate() {
-            if bin != NYQUIST_BIN {
-                assert!(
-                    nyquist_energy > bin_energy(&bins, bin),
-                    "{hop_fraction:?}: nyquist bin dominates bin {bin}"
-                );
-            }
+        let high_energy = band_energy(&bins, NYQUIST_BAND, NYQUIST_BIN);
+        let total_energy = band_energy(&bins, 0, NYQUIST_BIN);
+        assert!(
+            total_energy > 0.0,
+            "{hop_fraction:?}: nyquist spectrum energy"
+        );
+        assert!(
+            high_energy > total_energy * NYQUIST_SHARE,
+            "{hop_fraction:?}: nyquist band energy {high_energy} of {total_energy}"
+        );
+    }
+}
+
+#[kithara::test]
+fn uniform_phase_distribution_and_decorrelation_hold() {
+    let mut window = vec![0.0_f32; N_2048];
+    *window.first_mut().expect("first sample") = -1.0;
+    *window.get_mut(NYQUIST_BIN).expect("center sample") = 1.0;
+    for hop_fraction in [HopFraction::Half, HopFraction::Quarter] {
+        let frames = N_2048.saturating_mul(HOP_SPAN);
+        let output = render(&mut kernel(N_2048, hop_fraction, SEED), &window, frames);
+        let mut all_phases = Vec::new();
+        let mut frame_phases = Vec::new();
+        for frame_idx in 0..HOP_SPAN {
+            let start = frame_idx.saturating_mul(N_2048);
+            let end = start.saturating_add(N_2048);
+            let frame = output.get(start..end).expect("sustain frame");
+            let phases = interior_phases(frame);
+            all_phases.extend_from_slice(&phases);
+            frame_phases.push(phases);
         }
+        let first_moment = circular_resultant(&all_phases, 1.0);
+        let second_moment = circular_resultant(&all_phases, 2.0);
+        assert!(
+            first_moment < MOMENT_LIMIT,
+            "{hop_fraction:?}: first trigonometric moment {first_moment}"
+        );
+        assert!(
+            second_moment < MOMENT_LIMIT,
+            "{hop_fraction:?}: second trigonometric moment {second_moment}"
+        );
+        for (octant, share) in octant_shares(&all_phases).into_iter().enumerate() {
+            assert!(
+                (share - OCTANT_SHARE).abs() < OCTANT_TOLERANCE,
+                "{hop_fraction:?}: octant {octant} share {share}"
+            );
+        }
+        let mut neighbor_deltas = Vec::new();
+        for phases in &frame_phases {
+            neighbor_deltas.extend(adjacent_phase_deltas(phases));
+        }
+        let neighbor_corr = circular_resultant(&neighbor_deltas, 1.0);
+        assert!(
+            neighbor_corr < CORRELATION_LIMIT,
+            "{hop_fraction:?}: neighboring-bin phase correlation {neighbor_corr}"
+        );
+        let mut frame_deltas = Vec::new();
+        for pair in frame_phases.windows(2) {
+            let left = pair.first().expect("left frame phases");
+            let right = pair.get(1).expect("right frame phases");
+            frame_deltas.extend(paired_phase_deltas(left, right));
+        }
+        let frame_corr = circular_resultant(&frame_deltas, 1.0);
+        assert!(
+            frame_corr < CORRELATION_LIMIT,
+            "{hop_fraction:?}: inter-frame phase correlation {frame_corr}"
+        );
     }
 }
