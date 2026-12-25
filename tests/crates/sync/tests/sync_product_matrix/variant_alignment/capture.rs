@@ -64,6 +64,8 @@ impl DeckEffect for PassthroughCapture {
         &[]
     }
 
+    fn reset(&mut self) {}
+
     fn set(&mut self, _change: FxParamChange) {}
 
     fn tail_exhausted(&self) -> bool {
