@@ -68,7 +68,7 @@ async fn zvuk_prod_flac_no_swallow(#[case] backend: DecoderBackend) {
     const COMMIT_DEADLINE: Duration = Duration::from_secs(10);
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let pools = app_pools(&PoolsSection::default()).expect("build app pool region");
     let net = NetOptions::builder().is_insecure(true).build();

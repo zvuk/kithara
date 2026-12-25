@@ -112,7 +112,7 @@ async fn flac_swallow_fixture(
     const MIN_DELAYED_PLAYHEAD_SECS: f64 = 14.0;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (helper, master) = flac_source;
 

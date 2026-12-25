@@ -2,6 +2,7 @@ use std::{io::Cursor, sync::Once};
 
 use kithara::{
     decode::{DecoderBackend, DecoderConfig, DecoderFactory},
+    platform::tokio::task::spawn_blocking,
     resampler::NoResamplerBackend,
 };
 use kithara_test_fixtures::{SignalAsset, assets::by_name};
@@ -9,9 +10,15 @@ use kithara_test_fixtures::{SignalAsset, assets::by_name};
 use crate::bufpool_ext::pools;
 
 /// Initializes the native AAC path before a fixture starts its progress deadline.
-pub fn warm_if_apple(backend: DecoderBackend) {
+///
+/// Converter construction is a synchronous `AudioToolbox` first-use load, so it
+/// runs on the blocking pool: a caller on a tokio poll thread would otherwise
+/// stall that poll past the no-block budget.
+pub async fn warm_if_apple(backend: DecoderBackend) {
     if matches!(backend, DecoderBackend::Apple) {
-        ensure_apple_decoder_warm();
+        spawn_blocking(ensure_apple_decoder_warm)
+            .await
+            .expect("the native Apple decoder warm-up completes");
     }
 }
 

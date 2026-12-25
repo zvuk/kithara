@@ -505,7 +505,7 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset) {
 #[case::case_95(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
 async fn decoder_file_seek_multiple(#[case] asset: SignalAsset, #[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (_server, url) = source(asset).await;
     let Some(mut decoder) = open_test_audio(asset, &url, backend, None).await else {

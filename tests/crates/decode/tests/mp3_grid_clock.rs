@@ -161,7 +161,7 @@ async fn original_and_sought_markers_expose_the_raw_media_basis(
     #[case] mode: GaplessMode,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let encoded = rhythm_mp3_deck_b_120bpm_48k();
     let score = reference::mp3_clock_markers();

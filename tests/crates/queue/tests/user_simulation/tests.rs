@@ -858,7 +858,7 @@ async fn user_sim_three_track_bounce_with_seeks(#[case] kinds: PreparedTracks) {
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
 async fn user_sim_seek_storm_apple(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
-    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple);
+    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple).await;
     run_single_backend(kind, abr, DecoderBackend::Apple, scenarios::seek_storm()).await;
 }
 
@@ -869,7 +869,7 @@ async fn user_sim_long_play_then_seek_backward_apple(
     #[case] kind: PreparedTrack,
     #[case] abr: AbrMode,
 ) {
-    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple);
+    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple).await;
     run_single_backend(
         kind,
         abr,

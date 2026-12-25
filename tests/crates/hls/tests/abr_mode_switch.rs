@@ -2482,7 +2482,7 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
     #[future(awt)] retained_mixed: CreatedHls,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let server = retained_mixed;
     let url = server.master_url();
@@ -2677,7 +2677,7 @@ async fn seek_backwards_after_manual_switch_to_uncached_variant_does_not_hang(
     #[future(awt)] retained_mixed: CreatedHls,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let server = retained_mixed;
     let url = server.master_url();

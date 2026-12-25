@@ -370,7 +370,7 @@ async fn observe_scrub_outcome(obs: ScrubObservation<'_>) -> ScrubOutcome {
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn rapid_scrub_does_not_silently_advance(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let ctx = build_ctx().await;
     let warmup_chunks = Arc::new(AtomicUsize::new(0));
