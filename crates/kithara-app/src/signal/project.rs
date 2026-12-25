@@ -61,7 +61,8 @@ pub(crate) const fn shared_device() -> DeviceStage {
 }
 
 pub(crate) fn loaded_track_id(queue: &AppQueueControl) -> Option<TrackId> {
-    (queue.status() == PlayerStatus::ReadyToPlay).then(|| queue.current()?.id)
+    (queue.status() == PlayerStatus::ReadyToPlay).then_some(())?;
+    queue.current().map(|t| t.id)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,7 +70,7 @@ enum XS {
     #[default]
     Idle,
     Starting,
-    Active(Option<TrackId>),
+    Active(TrackId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,14 +92,13 @@ pub(crate) struct SignalObservation {
 
 impl SignalObservation {
     pub(crate) fn crossfade_active(&self, track: TrackId) -> bool {
-        matches!(self.crossfade, XS::Starting | XS::Active(None))
-            || self.crossfade == XS::Active(Some(track))
+        self.crossfade == XS::Starting || self.crossfade == XS::Active(track)
     }
 
     pub(crate) fn retain_tracks(&mut self, tracks: &[TrackEntry]) {
         let has = |id: TrackId| tracks.iter().any(|t| t.id == id);
         self.tracks.retain(|id, _| has(*id));
-        if matches!(self.crossfade, XS::Active(Some(id)) if !has(id)) {
+        if matches!(self.crossfade, XS::Active(id) if !has(id)) {
             self.crossfade = XS::Idle;
         }
     }
@@ -121,14 +121,14 @@ impl SignalObservation {
     }
 
     fn observe_crossfade(&mut self, event: &AE, current: Option<TrackId>) {
-        let begun = current.map_or(XS::Starting, |id| XS::Active(Some(id)));
-        let hit = |id: TrackId| self.crossfade == XS::Active(Some(id));
+        let begun = current.map_or(XS::Starting, XS::Active);
+        let hit = |id: TrackId| self.crossfade == XS::Active(id);
         self.crossfade = match event {
             AE::Queue(QE::CrossfadeStarted { settings }) if !settings.duration.is_zero() => begun,
             AE::Engine(EE::CrossfadeStarted { duration, .. }) if !duration.is_zero() => begun,
             AE::Queue(QE::CurrentTrackChanged { id: Some(id) }) => match self.crossfade {
-                XS::Starting => XS::Active(Some(*id)),
-                XS::Active(Some(cur)) if cur == *id => self.crossfade,
+                XS::Starting => XS::Active(*id),
+                XS::Active(cur) if cur == *id => self.crossfade,
                 _ => XS::Idle,
             },
             AE::Player(PE::ItemDidPlayToEnd { item } | PE::ItemDidFail { item, .. })

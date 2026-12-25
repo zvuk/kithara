@@ -93,12 +93,7 @@ fn join<const N: usize>(parts: [Option<String>; N]) -> String {
 
 fn stage_row(stage: &Stage) -> SignalStageRow {
     const EQ_TXT: [&str; 4] = ["Flat", "FX active", "EQ active", "EQ + FX"];
-    const DYN_TXT: [&str; 4] = [
-        "Active",
-        "Crossfade active",
-        "Limiter active",
-        "Limiter + Crossfade",
-    ];
+    const DYN_TXT: &str = "Active|Crossfade active|Limiter active|Limiter + Crossfade";
     match stage {
         Stage::TransportAndCodec {
             origin,
@@ -179,7 +174,7 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
             let off = !on && *bypassed && ver;
             let idx = (usize::from(*limiter_active) << 1) | usize::from(*crossfade_active);
             let txt = match (on, off) {
-                (true, _) => DYN_TXT[idx],
+                (true, _) => DYN_TXT.split('|').nth(idx).unwrap_or("Active"),
                 (false, true) => "Bypassed",
                 (false, false) => "Unverified",
             };

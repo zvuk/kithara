@@ -59,6 +59,7 @@ fn receipt_change(r: &TR<'_>, cur: Option<ActiveFade>) -> Option<(Option<ActiveF
             ..
         } => {
             let (mut fin, mut fout, mut det) = (None, None, false);
+            let hits = |s: Slot| cur.is_some_and(|c| s == c.0 || s == c.1);
             for p in &batch.commands {
                 match *p {
                     DP::Fade {
@@ -66,16 +67,18 @@ fn receipt_change(r: &TR<'_>, cur: Option<ActiveFade>) -> Option<(Option<ActiveF
                         ref envelope,
                         dir,
                     } => match (envelope.settings().duration.is_zero(), dir) {
-                        (true, _) => det |= cur.is_some_and(|c| slot == c.0 || slot == c.1),
+                        (true, _) => det |= hits(slot),
                         (false, FadeDir::In) => fin = Some(slot),
                         (false, FadeDir::Out) => fout = Some(slot),
                     },
+                    DP::Start { slot, .. } => {
+                        fin = fin.or(Some(slot));
+                        det |= hits(slot);
+                    }
                     DP::Stop { slot, .. }
                     | DP::Detach { slot }
                     | DP::Replace { slot, .. }
-                    | DP::Returned(Returned::Pcm { slot, .. }) => {
-                        det |= cur.is_some_and(|c| slot == c.0 || slot == c.1);
-                    }
+                    | DP::Returned(Returned::Pcm { slot, .. }) => det |= hits(slot),
                     _ => {}
                 }
             }

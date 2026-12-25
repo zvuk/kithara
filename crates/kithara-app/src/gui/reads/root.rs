@@ -1141,40 +1141,39 @@ mod tests {
         use ReadValue::{Bool, Scalar, Text};
         let fx = Fixture::new(["+0.0%", "+0.0%"]);
         let mut s = fx.shown();
-        let v = |s: &EngineSnapshot, k: &str| {
-            let (r, key) = (fx.root(s), format!("deck.signal_path.{k}"));
-            Walk::new(&r).get(&key).expect("read")
+        let is = |s: &EngineSnapshot, k: &str, exp: ReadValue<'static>| {
+            let (r, (id, t)) = (fx.root(s), k.split_once(',').unwrap_or((k, "")));
+            let sep = if t.is_empty() { "" } else { "," };
+            Walk::new(&r).get(&format!("deck.signal_path.{id}@deck=a{sep}{t}")) == Some(exp)
         };
-        let vd = |s: &EngineSnapshot, k: &str| v(s, &format!("{k}@deck=a"));
-        let vs =
-            |s: &EngineSnapshot, i: usize, k: &str| v(s, &format!("stage_{k}@deck=a,stage={i}"));
         let put = |s: &mut EngineSnapshot, snap: SignalPathSnapshot| {
             (s.decks[0].signal_path_view, s.decks[0].signal_path) =
                 (SignalPathView::from(Some(&snap)), Some(snap));
         };
-        assert!(vd(&s, "hidden") == Bool(true) && vs(&s, 0, "hidden") == Bool(true));
-        assert!(vd(&s, "stage_count") == Scalar(0.0) && vd(&s, "verdict") == Text(""));
+        assert!(is(&s, "hidden", Bool(true)) && is(&s, "stage_hidden,stage=0", Bool(true)));
+        assert!(is(&s, "stage_count", Scalar(0.0)) && is(&s, "verdict", Text("")));
         let mut p = base_inputs(false);
         put(&mut s, SignalPathSnapshot::from(&p));
-        assert!(vd(&s, "stage_count") == Scalar(STAGES) && vd(&s, "verdict") == Text("SHARED"));
-        assert!(vs(&s, 5, "bypassed") == Bool(true) && vs(&s, 4, "status") == Text("UNVERIFIED"));
+        assert!(is(&s, "stage_count", Scalar(STAGES)) && is(&s, "verdict", Text("SHARED")));
+        assert!(is(&s, "stage_bypassed,stage=5", Bool(true)));
+        assert!(is(&s, "stage_status,stage=4", Text("UNVERIFIED")));
         p.decoder_resampler = resamp_stage(R44, R48, false);
         put(&mut s, SignalPathSnapshot::from(&p));
-        assert!(vd(&s, "verdict") == Text("ALTERED") && vs(&s, 5, "active") == Bool(true));
-        assert_eq!(vs(&s, 5, "label"), Text("Resampling"));
+        assert!(is(&s, "verdict", Text("ALTERED")) && is(&s, "stage_active,stage=5", Bool(true)));
+        assert!(is(&s, "stage_label,stage=5", Text("Resampling")));
         let mut ex = base_inputs(true);
         put(&mut s, SignalPathSnapshot::from(&ex));
-        assert!(vd(&s, "verdict") == Text("BIT-PERFECT") && vd(&s, "clean") == Bool(true));
-        assert_eq!(vs(&s, 4, "status"), Text("BYPASSED"));
+        assert!(is(&s, "verdict", Text("BIT-PERFECT")) && is(&s, "clean", Bool(true)));
+        assert!(is(&s, "stage_status,stage=4", Text("BYPASSED")));
         ex.evidence.eq_fx.conversion = None;
         put(&mut s, SignalPathSnapshot::from(&ex));
-        assert!(vd(&s, "verdict") == Text("UNVERIFIED") && vd(&s, "unverified") == Bool(true));
-        assert_eq!(vd(&s, "clean"), Bool(false));
+        assert!(is(&s, "verdict", Text("UNVERIFIED")) && is(&s, "unverified", Bool(true)));
+        assert!(is(&s, "clean", Bool(false)));
         ex.evidence.eq_fx.conversion = Some(ConversionPreservation::Exact);
         ex.evidence.output.dither = Some(AppliedDither::Tpdf);
         put(&mut s, SignalPathSnapshot::from(&ex));
         let view = &s.decks[0].signal_path_view;
-        assert!(vd(&s, "verdict") == Text("ALTERED") && view.stages[6].detail.contains("TPDF"));
+        assert!(is(&s, "verdict", Text("ALTERED")) && view.stages[6].detail.contains("TPDF"));
         assert!(view.summary.contains("Applied dither"));
     }
 }

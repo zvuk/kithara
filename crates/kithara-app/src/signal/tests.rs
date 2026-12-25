@@ -77,11 +77,11 @@ pub(crate) fn base_inputs(exclusive: bool) -> PathInputs {
     let c = if exclusive { AC::Pcm } else { AC::Flac };
     let f = if exclusive { CF::Wav } else { CF::Flac };
     let mode = if exclusive { Excl } else { Shared };
+    let lay = Some(ChannelLayout::STEREO);
     let mut device = shared_device();
     (device.name, device.sample_rate_hz) = (Some("dac".into()), Some(R48));
     (device.block_frames, device.channels) = (Some(BLOCK_256), Some(STEREO));
-    (device.layout, device.sample_format, device.mode) =
-        (Some(ChannelLayout::STEREO), i16_opt, mode);
+    (device.layout, device.sample_format, device.mode) = (lay, i16_opt, mode);
     let mut media = MediaInfo::default();
     (media.codec, media.container) = (Some(c), Some(f));
     (media.sample_rate, media.channels) = (Some(R48), Some(STEREO));
@@ -92,7 +92,7 @@ pub(crate) fn base_inputs(exclusive: bool) -> PathInputs {
         source_bit_depth: Some(BIT_16),
         source_bitrate_kbps: None,
         source_format: i16_opt,
-        source_layout: Some(ChannelLayout::STEREO),
+        source_layout: lay,
         loudness_trim_db: exclusive.then_some(0.0),
         speed: 1.0,
         keylock: false,
