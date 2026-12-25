@@ -178,11 +178,9 @@ pub(in crate::pipeline::source) async fn route_signal_source_with_gapless_eof(
     .await
 }
 
-/// Both sides of a transition run out of source, on the same media length.
-///
-/// Two variants of one track end together, so an incoming that lands at the container origin
-/// stages to the very frame the outgoing frontier stops at. Which decoder reports its exhaustion
-/// first is then a race, and this fixture pins the order the race can take.
+/// Both variants end at the same frame. The incoming decoder starts at the
+/// container origin and stages frames up to that point. The chunk limits
+/// control which decoder reports the end first.
 pub(in crate::pipeline::source) async fn route_signal_source_with_finite_sides(
     route_pcm: &RoutePcm,
     initial_host_rate: u32,

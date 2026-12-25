@@ -588,10 +588,9 @@ impl VariantControl for TestControl {
     }
 }
 
-/// Optional park inside `wait_range`, letting a test hold the stream's
-/// control mutex the way a real construction read does: `Stream::read`
-/// enters `Source::wait_range` under the `SharedStream` mutex and stays
-/// there until data lands. Disarmed by default — no other test changes.
+/// When armed, parks a read in `Source::wait_range` with the `SharedStream`
+/// control mutex held. This models `Stream::read` during construction.
+/// The park starts disarmed.
 #[derive(Default)]
 pub(in crate::pipeline::source) struct WaitPark {
     pub(in crate::pipeline::source) armed: AtomicBool,
@@ -639,8 +638,7 @@ impl WaitPark {
         self.condvar.notify_all();
     }
 
-    /// Wait until the holder is inside `wait_range` — i.e. the control
-    /// mutex is held by a parked blocking read.
+    /// Wait until the blocking read parks in `wait_range` with the control mutex held.
     #[kithara_test_utils::kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     pub(in crate::pipeline::source) async fn wait_entered(&self) {
@@ -704,8 +702,7 @@ impl TestSource {
     }
 }
 
-/// Byte-space probe sharing the test source's scripted cells — the same
-/// phase, cursor, and byte-map gating as the `Source` impl below.
+/// This probe shares the phase, cursor, and byte map gate with the test source.
 pub(in crate::pipeline::source) struct SharedPhaseProbe {
     pub(in crate::pipeline::source) byte_map: Arc<TestByteMap>,
     pub(in crate::pipeline::source) control: Arc<TestControl>,
@@ -1000,11 +997,9 @@ pub(in crate::pipeline::source) async fn test_source_with_mode(
     }
 }
 
-/// `segmented` vends the byte map HLS supplies plus an init-bearing
-/// decoder factory: the rebuilt demuxer parses only when it is rooted at
-/// the container origin, exactly like the Apple fMP4 segment path. A flat
-/// source has neither, so no recreate origin other than `base_offset` is
-/// even reachable on it.
+/// With `segmented`, the source supplies an HLS byte map and a decoder factory
+/// with initialization data. The rebuilt demuxer must start at the container
+/// origin, as for Apple fMP4 segments. A flat source can restart only at `base_offset`.
 pub(in crate::pipeline::source) struct RouteParams {
     pub(in crate::pipeline::source) chunks_before_eof: Option<usize>,
     pub(in crate::pipeline::source) gapless: Option<GaplessInfo>,

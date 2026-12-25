@@ -436,6 +436,8 @@ fn default_tracked_text_exclude_paths() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use kithara_devtools_ratchet::walker::{compile_globs, matches_any};
+
     use super::*;
 
     #[test]
@@ -476,15 +478,42 @@ shorthand_first = false
         assert_eq!(thresholds.struct_init_order.max_fix_passes, 8);
     }
 
-    #[test]
-    fn workspace_style_policy_reports_field_order_and_caps_doc_prose_at_a_dozen() {
+    fn workspace_thresholds() -> ThresholdsConfig {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.config/style/thresholds.toml");
         let text = std::fs::read_to_string(&path).expect("read style thresholds");
-        let thresholds: ThresholdsConfig = toml::from_str(&text).expect("parse style thresholds");
+        toml::from_str(&text).expect("parse style thresholds")
+    }
+
+    #[test]
+    fn workspace_style_policy_reports_field_order_and_caps_doc_prose_at_a_dozen() {
+        let thresholds = workspace_thresholds();
         assert!(thresholds.struct_field_order.enabled);
         assert_eq!(thresholds.comment_hygiene.doc_block_max_lines, 12);
         assert_eq!(thresholds.comment_hygiene.inline_max_lines, 4);
+    }
+
+    #[test]
+    fn kithara_doc_ste_policy_is_explicit() {
+        let ste = workspace_thresholds().doc_ste;
+        assert!(ste.forbid_non_ascii_punctuation);
+        assert_eq!(ste.max_sentence_words, 25);
+        assert_eq!(ste.max_procedural_sentence_words, 20);
+        assert_eq!(ste.max_paragraph_sentences, 6);
+        assert!(ste.include_globs.iter().any(|glob| glob == "**/*.rs"));
+        assert_eq!(ste.banned_terms["verify"], "check");
+        assert_eq!(ste.banned_terms["e.g."], "for example");
+        assert_eq!(ste.banned_terms["don't"], "do not");
+
+        let includes = compile_globs(&ste.include_globs);
+        let excludes = compile_globs(&ste.exclude_paths);
+        for path in [
+            "crates/kithara-test-fixtures/src/fixtures/unit/limiter.rs",
+            "crates/kithara-devtools-style/src/checks/doc_ste/tests.rs",
+        ] {
+            assert!(matches_any(&includes, Path::new(path)), "missing {path}");
+            assert!(!matches_any(&excludes, Path::new(path)), "excluded {path}");
+        }
     }
 
     #[test]

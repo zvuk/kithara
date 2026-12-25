@@ -151,8 +151,6 @@ exclude_paths = [
   "ARCHITECTURE.md",
   "CHANGELOG.md",
   "crates/kithara-app/assets/ui/stage-table.md",
-  "crates/kithara-devtools-style/src/checks/doc_ste/tests.rs",
-  "**/fixtures/**",
   "docs/plans/**",
   "docs/specs/**",
   "docs/superpowers/**",

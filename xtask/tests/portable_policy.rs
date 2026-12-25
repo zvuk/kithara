@@ -398,21 +398,3 @@ fn kithara_readme_policy_is_explicit() {
         ["Usage", "Key Types", "Features", "Integration"]
     );
 }
-
-#[test]
-fn kithara_doc_ste_policy_is_explicit() {
-    let style = config("style");
-    let ste = &style["doc_ste"];
-    assert_eq!(ste["forbid_non_ascii_punctuation"].as_bool(), Some(true));
-    assert_eq!(ste["max_sentence_words"].as_integer(), Some(25));
-    assert_eq!(ste["max_procedural_sentence_words"].as_integer(), Some(20));
-    assert_eq!(ste["max_paragraph_sentences"].as_integer(), Some(6));
-    assert!(!strings(&ste["include_globs"]).is_empty());
-    assert!(strings(&ste["include_globs"]).contains(&"**/*.rs"));
-    let banned = ste["banned_terms"]
-        .as_table()
-        .expect("doc_ste banned_terms table");
-    assert_eq!(banned["verify"].as_str(), Some("check"));
-    assert_eq!(banned["e.g."].as_str(), Some("for example"));
-    assert_eq!(banned["don't"].as_str(), Some("do not"));
-}

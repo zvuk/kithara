@@ -76,7 +76,8 @@ enum LinuxCommand {
         #[arg(long = "keep")]
         keep: Vec<String>,
     },
-    /// Install the Windows guest and wait until it registers.
+    /// If a guest has the configured name, delete it and its disk files.
+    /// Install the new Windows guest and wait for it to register.
     InstallWindows,
     /// Re-register the Windows guest and wait for it.
     EnrolWindows,
