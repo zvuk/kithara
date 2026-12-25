@@ -38,23 +38,28 @@ fn wall_budgets_follow_the_process_environment() {
         .enumerate()
         {
             for flash in [false, true] {
-                let expected = override_secs.map_or_else(
-                    || tier.timeout(flash).as_secs(),
-                    |secs| {
-                        secs + if flash && !cfg!(any(coverage, rtsan, target_os = "android")) {
+                let default_secs = tier.timeout(flash).as_secs();
+                let expected = override_secs.map_or(default_secs, |secs| {
+                    let instrumented = cfg!(any(coverage, rtsan, target_os = "android"));
+                    let configured = secs
+                        + if flash && !instrumented {
                             0
                         } else {
                             index as u64 + 1
-                        }
-                    },
-                );
+                        };
+                    if instrumented {
+                        configured.max(default_secs)
+                    } else {
+                        configured
+                    }
+                });
                 let timeout = assert_no_alloc(|| tier.wall_timeout(flash));
                 assert_eq!(timeout, Duration::from_secs(expected));
             }
         }
         return;
     }
-    for value in ["unset", "3", "0", "invalid", "18446744073709551616"] {
+    for value in ["unset", "3", "610", "0", "invalid", "18446744073709551616"] {
         let mut command = Command::new(env::current_exe().expect("test executable"));
         command.args(["--exact", "wall_budgets_follow_the_process_environment"]);
         command.env("KITHARA_BUDGET_TEST_CASE", value);
@@ -99,12 +104,20 @@ fn hard_timeout_report_returns_while_stderr_is_locked() {
 
 const WALL_SECS: u64 = 1;
 const GRACE_SECS: u64 = 3;
-const CHILD_LIMIT: Duration = Duration::from_secs(8);
 const ABORT_SLACK: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
 
 fn hard_deadline() -> Duration {
-    Duration::from_secs(WALL_SECS + GRACE_SECS)
+    let floor = if cfg!(any(coverage, rtsan, target_os = "android")) {
+        TestBudget::Quick.timeout(false)
+    } else {
+        Duration::ZERO
+    };
+    Duration::from_secs(WALL_SECS).max(floor) + Duration::from_secs(GRACE_SECS)
+}
+
+fn child_limit() -> Duration {
+    hard_deadline() + Duration::from_secs(4)
 }
 
 struct ChildRun {
@@ -205,7 +218,7 @@ fn hard_timeout_delivers_evidence_before_abort() {
     let run = run_child(
         "hard_timeout_child_blocks_runtime",
         dump_dir.path(),
-        CHILD_LIMIT,
+        child_limit(),
     );
 
     assert_aborted_on_deadline(&run);
@@ -253,7 +266,7 @@ fn hard_timeout_aborts_while_stderr_is_locked() {
     let run = run_child(
         "hard_timeout_child_blocks_runtime_with_locked_stderr",
         dump_dir.path(),
-        CHILD_LIMIT,
+        child_limit(),
     );
 
     assert_aborted_on_deadline(&run);
@@ -265,7 +278,7 @@ fn hard_timeout_watchdog_disarms_after_normal_completion() {
     let run = run_child(
         "hard_timeout_child_observes_completed_wrapper",
         dump_dir.path(),
-        CHILD_LIMIT,
+        child_limit(),
     );
 
     assert!(
