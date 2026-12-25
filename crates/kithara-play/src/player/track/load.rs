@@ -23,6 +23,21 @@ use super::{
 use crate::{OpenedTrack, PlayError, ResourceLoad, SourceFailure};
 
 impl PlayerImpl {
+    pub(super) fn awaits_open(&self) -> bool {
+        !self.attached()
+            && self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| loading.opened.is_none())
+    }
+
+    /// Keep one batch for the speed and rate accepted before the PCM arrives.
+    pub(super) fn lane_room(&self) -> usize {
+        self.lane
+            .available()
+            .saturating_sub(usize::from(self.awaits_open()))
+    }
+
     fn accept_opened(
         &mut self,
         seq: Seq,
@@ -358,11 +373,8 @@ impl PlayerImpl {
         rate: NonZeroU32,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        let unopened = !self.attached();
-        if let Some(loading) = self
-            .loading
-            .as_mut()
-            .filter(|loading| unopened && loading.opened.is_none())
+        if self.awaits_open()
+            && let Some(loading) = self.loading.as_mut()
         {
             loading.host_rate = Some(rate);
             return Ok(None);

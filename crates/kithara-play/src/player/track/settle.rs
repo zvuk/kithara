@@ -117,11 +117,8 @@ impl PlayerImpl {
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         if !matches!(self.status, TrackStatus::Playing { .. }) {
-            let unopened = !self.attached();
-            if let Some(loading) = self
-                .loading
-                .as_mut()
-                .filter(|loading| unopened && loading.opened.is_none())
+            if self.awaits_open()
+                && let Some(loading) = self.loading.as_mut()
             {
                 loading.speed = Some((speed, target));
                 return Ok(None);
@@ -154,10 +151,7 @@ impl PlayerImpl {
                 "a segment adoption cannot join a timed group".into(),
             ));
         }
-        let lane = self.lane.sender().ok_or(PlayError::NotReady)?;
-        if lane.available() == 0 {
-            return Err(PlayError::Full("lane"));
-        }
+        self.check_lane_room()?;
         if attached && out.deck_available() == 0 {
             return Err(PlayError::Full("deck"));
         }

@@ -945,14 +945,12 @@ async fn assert_source_end_resume_endpoint() {
     use kithara_audio::{Audio, AudioConfig, AudioSource, Fetch, SourceEnd, TrackStep};
     use kithara_file::{File, FileConfig, FileSrc};
 
-    use super::{AssetStore, TestTempDir};
-
     let old_rate = NonZeroU32::new(48_000).expect("old host rate");
     let rate = NonZeroU32::new(44_100).expect("new host rate");
     let native_spec = AudioSpec::stereo(rate);
     let old_spec = AudioSpec::stereo(old_rate);
     let pools = pools();
-    let directory = TestTempDir::new();
+    let directory = super::TestTempDir::new();
     let path = directory.path().join("source-end-resume.wav");
     std::fs::write(
         &path,
@@ -960,7 +958,7 @@ async fn assert_source_end_resume_endpoint() {
     )
     .expect("twenty milliseconds of PCM");
     let file = FileConfig::for_src(FileSrc::Local(path))
-        .store(AssetStore::builder(pools.clone()).build())
+        .store(super::AssetStore::builder(pools.clone()).build())
         .extension("wav")
         .build();
     let config = AudioConfig::<File<TestPools>, crate::PlaybackResamplerBackend>::for_stream(file)

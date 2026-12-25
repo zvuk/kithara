@@ -182,7 +182,23 @@ where
         let leaving = parked.track.snapshot().as_ref().status == PlayingStatus::Released;
         if matches!(receipt.outcome(), Outcome::Applied { .. }) {
             let seq = receipt.seq();
-            Self::settle_source(&mut parked.track, receipt, out);
+            if let Settled::Rejected { reason, .. } =
+                Self::settle_source(&mut parked.track, receipt, out)
+            {
+                parked.load = None;
+                if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
+                    warn!(%error, "refused background open waits for release");
+                }
+                if !leaving && !self.tracks.is_changing_source(id) {
+                    let failure = self.tracks.fail(id, &refusal(&reason).into());
+                    self.announce(QueueEvent::TrackLoadFailed {
+                        id,
+                        failure,
+                        auto_skipped: false,
+                    });
+                }
+                return;
+            }
             parked.load = Some(LoadState::Attaching(seq));
             let snapshot = parked.track.snapshot();
             if !leaving {
@@ -240,7 +256,7 @@ where
                         ));
                     }
                 } else {
-                    if opened {
+                    if opened && !matches!(settled, Settled::Rejected { .. }) {
                         self.accept_load(index, seq);
                     }
                     outcomes.push((index, settled));
