@@ -48,13 +48,6 @@ use super::{
 };
 use crate::bufpool_ext::pools;
 
-const WARMUP: Duration = Duration::from_millis(500);
-/// Idle budget of the sequential-source-response load. The three withheld
-/// responses wait `SOURCE_RESPONSE_GAP` each, so the whole load outlasts it
-/// while no single gap does.
-const LOADING_IDLE_BUDGET: Duration = Duration::from_millis(500);
-const SOURCE_RESPONSE_GAP: Duration = Duration::from_millis(200);
-
 #[kithara::test(native)]
 fn source_load_progress_includes_attributed_hls_settlement() {
     let id = TrackId(7);
@@ -184,6 +177,8 @@ async fn build_hls_abr(helper: &TestServerHelper, drm: bool, mixed_codec: bool) 
 }
 
 async fn run_scenario(specs: Vec<TrackSpec>, actions: Vec<Action>) {
+    const WARMUP: Duration = Duration::from_millis(500);
+
     let temp = temp_dir();
     let closing = {
         let mut harness = SimHarness::new(temp.path(), &specs).await;
@@ -227,6 +222,9 @@ async fn run_multi(kinds: PreparedTracks, actions: Vec<Action>) {
 
 #[kithara::test(tokio, multi_thread, timeout(Long), platform = not(android), flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 async fn loading_progress_survives_sequential_source_responses() {
+    const SOURCE_RESPONSE_GAP: Duration = Duration::from_millis(200);
+    const LOADING_IDLE_BUDGET: Duration = Duration::from_millis(500);
+
     let helper = TestServerHelper::new().await;
     let fixture = build_hls_abr(&helper, false, false).await;
     let playlist = helper.register_media_playlist_gate(fixture.token(), 0);

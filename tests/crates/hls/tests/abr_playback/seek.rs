@@ -559,7 +559,6 @@ async fn fetch_burst(
     assert!(failures.is_empty(), "burst fetches failed: {failures:?}");
 }
 
-// The contract compares real completion intervals with the real watchdog budget.
 #[kithara::test(
     tokio,
     native,

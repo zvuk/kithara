@@ -824,9 +824,6 @@ mod tests {
             "pub fn v() -> u32 { 1 }\n",
         )
         .expect("demo lib");
-        // The fixture has no dependencies, so its lockfile is a constant. Shelling
-        // out to `cargo generate-lockfile` waits on the shared Cargo locks, and a
-        // parallel nextest run can then sit until the harness kills the test.
         fs::write(
             root.join("Cargo.lock"),
             concat!(

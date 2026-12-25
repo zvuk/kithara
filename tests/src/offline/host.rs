@@ -554,6 +554,20 @@ where
             .await
     }
 
+    /// Render one callback and return thread CPU duration (wall time fallback).
+    pub async fn render_cpu_elapsed(&self, frames: usize) -> (Duration, Vec<f32>) {
+        assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
+        self.call(move |state| {
+            let render_started = state.render_started.subscribe();
+            let start = state.position.load(Ordering::Relaxed);
+            let samples = render_on(state, frames);
+            let stamp = (*render_started.borrow()).expect("rendered callback");
+            assert_eq!(stamp.position, start);
+            (stamp.cpu.unwrap_or(stamp.wall), samples)
+        })
+        .await
+    }
+
     /// Render `frames` forward on one owner turn; returns frames advanced.
     pub async fn render_forward(&self, frames: u64) -> u64 {
         self.render_forward_with_block(frames, self.max_block_frames)
@@ -608,20 +622,6 @@ where
             );
             let observation = observe(&mut state.host);
             (stamp.started, samples, observation)
-        })
-        .await
-    }
-
-    /// Render one callback and return thread CPU duration (wall time fallback).
-    pub async fn render_cpu_elapsed(&self, frames: usize) -> (Duration, Vec<f32>) {
-        assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
-        self.call(move |state| {
-            let render_started = state.render_started.subscribe();
-            let start = state.position.load(Ordering::Relaxed);
-            let samples = render_on(state, frames);
-            let stamp = (*render_started.borrow()).expect("rendered callback");
-            assert_eq!(stamp.position, start);
-            (stamp.cpu.unwrap_or(stamp.wall), samples)
         })
         .await
     }

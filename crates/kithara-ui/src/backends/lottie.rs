@@ -92,6 +92,21 @@ impl Apart {
         Self::pixels(&reference, &rendered)
     }
 
+    /// Whether a pixel sits in flat paint: every neighbour it has is the very
+    /// colour it is. Nothing there is part-covered, so its colour is a fill's
+    /// own and an antialiased edge cannot be what moved it.
+    fn flat_at(picture: &[u8], at: usize) -> bool {
+        let (x, y) = (at % Self::CANVAS, at / Self::CANVAS);
+        if x == 0 || y == 0 || x + 1 == Self::CANVAS || y + 1 == Self::CANVAS {
+            return false;
+        }
+        let pixel = |at: usize| picture.get(at * 4..at * 4 + 4);
+        let here = pixel(at);
+        [at - 1, at + 1, at - Self::CANVAS, at + Self::CANVAS]
+            .into_iter()
+            .all(|neighbour| pixel(neighbour) == here)
+    }
+
     fn pixels(oracle: &[u8], seam: &[u8]) -> Self {
         assert_eq!(oracle.len(), seam.len(), "the two pictures are one size");
 
@@ -123,21 +138,6 @@ impl Apart {
         }
         apart
     }
-
-    /// Whether a pixel sits in flat paint: every neighbour it has is the very
-    /// colour it is. Nothing there is part-covered, so its colour is a fill's
-    /// own and an antialiased edge cannot be what moved it.
-    fn flat_at(picture: &[u8], at: usize) -> bool {
-        let (x, y) = (at % Self::CANVAS, at / Self::CANVAS);
-        if x == 0 || y == 0 || x + 1 == Self::CANVAS || y + 1 == Self::CANVAS {
-            return false;
-        }
-        let pixel = |at: usize| picture.get(at * 4..at * 4 + 4);
-        let here = pixel(at);
-        [at - 1, at + 1, at - Self::CANVAS, at + Self::CANVAS]
-            .into_iter()
-            .all(|neighbour| pixel(neighbour) == here)
-    }
 }
 
 #[kithara::test(timeout(Long))]
@@ -159,9 +159,6 @@ fn admitted_external_animation_preserves_the_reference_at_authored_checkpoints()
     }
 }
 
-/// Same cold wgpu + vello setup as its `timeout(Long)` siblings: one
-/// `Apart::at` builds a full instance, adapter, device and renderer, which
-/// does not fit the default budget under host contention.
 #[kithara::test(timeout(Long))]
 fn the_flat_paint_of_the_artwork_is_the_same_colour_in_both() {
     let apart = Apart::at(0.0);
@@ -173,8 +170,6 @@ fn the_flat_paint_of_the_artwork_is_the_same_colour_in_both() {
 /// differences can cross rounding boundaries across adapters. Exact bytes
 /// over-constrain the instrument; this checks all available precision while
 /// catching wrong rules.
-///
-/// Same cold wgpu + vello setup as its `timeout(Long)` siblings.
 #[kithara::test(timeout(Long))]
 fn no_pixel_of_the_artwork_is_off_by_more_than_the_target_can_hold() {
     let apart = Apart::at(0.0);
@@ -182,7 +177,6 @@ fn no_pixel_of_the_artwork_is_off_by_more_than_the_target_can_hold() {
     assert!(apart.worst <= 1, "{apart}");
 }
 
-/// Same cold wgpu + vello setup as its `timeout(Long)` siblings.
 #[kithara::test(timeout(Long))]
 fn the_flat_paint_stays_the_same_colour_partway_through() {
     let apart = Apart::at(30.0);
