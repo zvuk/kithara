@@ -183,12 +183,16 @@ impl DeckEffect for GlueCompressor {
         }
     }
 
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
+
     fn set(&mut self, change: FxParamChange) {
         let _ = Self::set(self, change);
     }
 
     fn tail_exhausted(&self) -> bool {
-        self.dynamics.tail_exhausted()
+        self.amount.has_settled() && self.dynamics.tail_exhausted()
     }
 
     fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {

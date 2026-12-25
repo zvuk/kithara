@@ -19,8 +19,9 @@ pub use mix::{CrossfaderGain, DeckMixSettings, DeckMixSettingsChange, DeckMixSet
 pub use offline::OfflineDeckError;
 pub(crate) use program::{CurveCursor, ParameterCurve};
 pub use program::{
-    DeckParameter, DeckProgram, FxRackSnapshot, FxSlotAddress, FxSlotChange, FxSlotParamSnapshot,
-    FxSlotRefusal, FxSlotSnapshot, FxTarget, LayoutRevision, ParameterCurveError, ParameterKnot,
+    DeckParameter, DeckProgram, FxCellChange, FxRackSnapshot, FxSlotAddress, FxSlotChange,
+    FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, FxTarget, LayoutRevision,
+    ParameterCurveError, ParameterKnot,
 };
 pub use protocol::{
     DeckEqChange, DeckEvent, DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Fade, FadeDir,

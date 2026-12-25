@@ -13,10 +13,10 @@ use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_play::{
-    FxRackSnapshot, FxSlotAddress, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, PlayError,
+    FxRackSnapshot, FxSlotAddress, FxSlotParamSnapshot, FxSlotRefusal, PlayError,
     SessionOutputView, SessionSampleRate, StreamShape,
 };
-use kithara_render::bridge::DeckProtocol;
+use kithara_render::bridge::{DeckProtocol, FxCellChange};
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_warp::{
     BeatGridId, BeatGridRevision, BeatGridSnapshot, BeatGridStamp, MapAxis, SessionAxis,
@@ -485,7 +485,7 @@ impl<T, S> SessionState<T, S> {
         FrameCount::new(publication_frames.saturating_add(block_frames))
     }
 
-    pub(crate) fn mark_fx_user_set(&mut self, change: FxSlotChange) {
+    pub(crate) fn mark_fx_user_set(&mut self, change: FxCellChange) {
         let set = (change.slot, change.change.index);
         if !self.fx_user_set.contains(&set) {
             self.fx_user_set.push(set);
@@ -618,7 +618,9 @@ fn build_fx_activation_init<S: 'static>(
     Box::new(move |rate| {
         let defaults = FxRackSnapshot::new(
             rack.iter().map(|slot| slot.parameters_at(rate)),
-            master.iter().map(|slot| slot.parameters_at(rate)),
+            master
+                .iter()
+                .map(|slot| (slot.parameters_at(rate), slot.choices())),
         );
         let mut settled = base.clone();
         merge_fx_defaults(&mut settled, &defaults, &user_set)?;
@@ -633,14 +635,15 @@ fn merge_fx_defaults(
 ) -> Result<(), FxSlotRefusal> {
     base.validate_defaults(defaults)?;
     for (slot, params) in defaults.slots() {
-        for (index, param) in params.params().iter().enumerate() {
+        for (index, param) in params.cells().iter().enumerate() {
             let overridden = user_set.contains(&(slot, index));
             let has_authority = base
-                .parameter(slot, index)
+                .slot(slot)
+                .and_then(|slot| slot.cells().get(index))
                 .and_then(FxSlotParamSnapshot::authority)
                 .is_some();
             if !overridden && !has_authority {
-                base.apply(FxSlotChange::new(slot, index, param.value()), None);
+                base.apply(FxCellChange::new(slot, index, param.value()), None);
             }
         }
     }

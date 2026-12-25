@@ -518,6 +518,8 @@ mod tests {
             }
         }
 
+        fn reset(&mut self) {}
+
         fn set(&mut self, _: FxParamChange) {}
 
         fn tail_exhausted(&self) -> bool {
@@ -544,6 +546,8 @@ mod tests {
                 wet.fill(self.1);
             }
         }
+
+        fn reset(&mut self) {}
 
         fn set(&mut self, _: FxParamChange) {}
 

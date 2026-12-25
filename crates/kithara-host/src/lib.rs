@@ -21,8 +21,9 @@ pub use consts::DEFAULT_MAX_SAMPLE_RATE;
 pub use error::PlayError;
 pub use host::{Host, HostConfig, HostCore, HostOwned, HostPoster};
 pub use kithara_play::{
-    FxRackSnapshot, FxSlotAddress, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal,
-    FxSlotSnapshot, SessionSampleRate,
+    FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxRackSnapshot, FxSlotAddress,
+    FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, MasterFx,
+    SessionSampleRate,
 };
 pub use output_device::{
     OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection, OutputDeviceSnapshot, RealtimeOutput,

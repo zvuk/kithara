@@ -135,7 +135,7 @@ const fn advance_cursor(write_pos: usize, capacity: usize) -> usize {
     if next >= capacity { 0 } else { next }
 }
 
-fn read_modulated_scalar_at(
+pub(super) fn read_modulated_scalar_at(
     plane: &[f32],
     capacity: usize,
     mut write_pos: usize,

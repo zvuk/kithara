@@ -414,6 +414,59 @@ fn a_comb_rings_out_once_its_window_passes_without_a_loud_write(#[case] section:
 }
 
 #[kithara::test]
+fn a_tap_crossfade_holds_ring_out_until_the_second_cross_ends() {
+    let mut comb = comb(high_pass(), GAIN);
+    assert!(comb.rung_out(), "a fresh comb has rung out");
+    let tap_b = comb.tap(80.0).expect("tap b fits the line");
+    let tap_c = comb.tap(200.0).expect("tap c fits the line");
+    comb.retime(tap_b);
+    assert!(!comb.rung_out(), "a tap crossfade holds the comb at once");
+    let silent = planes(1, |_, _| 0.0);
+    let mut wet = planes(1, |_, _| 0.0);
+    let mid = CROSS.get() / 2;
+    for frame in 0..mid {
+        comb.process(&silent, &mut wet, 0..1)
+            .expect("both plane sets cover the frame");
+        assert!(
+            !comb.rung_out(),
+            "frame {frame}: the first cross still holds the comb"
+        );
+    }
+    comb.retime(tap_c);
+    assert!(
+        !comb.rung_out(),
+        "a waiting tap keeps the comb from ringing out"
+    );
+    let spans = CROSS.get().saturating_mul(2);
+    for frame in mid..spans {
+        comb.process(&silent, &mut wet, 0..1)
+            .expect("both plane sets cover the frame");
+        let done = frame.saturating_add(1) == spans;
+        assert_eq!(
+            comb.rung_out(),
+            done,
+            "frame {frame}: the comb rings out on the last frame of the second cross"
+        );
+    }
+    comb.retime(tap_b);
+    assert!(!comb.rung_out(), "a new cross holds the comb again");
+    for _ in 0..mid {
+        comb.process(&silent, &mut wet, 0..1)
+            .expect("both plane sets cover the frame");
+    }
+    comb.retime(tap_c);
+    assert!(
+        !comb.rung_out(),
+        "an active cross with a waiting tap holds the comb"
+    );
+    comb.reset();
+    assert!(
+        comb.rung_out(),
+        "reset restores ring-out during an active and waiting cross"
+    );
+}
+
+#[kithara::test]
 fn a_mismatched_plane_set_is_refused_untouched() {
     let input = signal(256);
     let mut refused = comb(high_pass(), GAIN);
@@ -461,7 +514,7 @@ mod native {
     static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
     #[kithara::test(native)]
-    fn feedback_comb_process_retime_and_retune_never_allocate() {
+    fn feedback_comb_process_retime_reset_and_retune_never_allocate() {
         use assert_no_alloc::assert_no_alloc;
 
         const FRAMES: usize = 1024;
@@ -488,6 +541,7 @@ mod native {
                 comb.process(&input, &mut output, 0..FRAMES)
                     .expect("planes cover the block");
             }
+            comb.reset();
             comb.set_gain(0.25);
             comb.set_cross(TWO);
             let design = SvfDesign::new(

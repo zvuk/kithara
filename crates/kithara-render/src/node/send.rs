@@ -260,6 +260,10 @@ mod tests {
             }
         }
 
+        fn reset(&mut self) {
+            self.line.fill(0.0);
+        }
+
         fn set(&mut self, _: FxParamChange) {}
 
         fn tail_exhausted(&self) -> bool {

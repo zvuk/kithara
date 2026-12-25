@@ -1,3 +1,4 @@
+use super::kernels::read_modulated_scalar_at;
 use crate::backend::route::{route, table};
 
 pub(crate) fn diffuse(
@@ -15,10 +16,15 @@ pub(crate) fn blend(newer: &[f32], older: &[f32], fraction: f32, output: &mut [f
 
 pub(crate) fn read_modulated(
     plane: &[f32],
+    capacity: usize,
     cursor: usize,
     delays: &[f64],
     output: &mut [f32],
 ) -> usize {
+    if plane.len() < capacity {
+        read_modulated_scalar_at(plane, capacity, cursor, delays, output);
+        return delays.len().min(output.len());
+    }
     route!(table::delay_read_modulated => (plane, cursor, delays, output))
 }
 

@@ -154,6 +154,10 @@ impl SubMono {
         Ok(())
     }
 
+    fn is_reset(&self) -> bool {
+        self.low_cut.is_reset() && self.side.is_reset()
+    }
+
     /// Prepared native domain of the crossover frequency.
     #[must_use]
     pub fn parameters(&self) -> &[FxParamDescriptor] {
@@ -185,7 +189,7 @@ impl SubMono {
         let [in_left, in_right] = input;
         let [out_left, out_right] = wet;
         let count = out_left.len();
-        if self.tail_exhausted() && input.iter().all(|plane| last_loud(plane, 0.0).is_none()) {
+        if self.is_reset() && input.iter().all(|plane| last_loud(plane, 0.0).is_none()) {
             advance_frequency(&mut self.frequency, count);
             out_left.fill(0.0);
             out_right.fill(0.0);
@@ -262,10 +266,10 @@ impl SubMono {
         Ok(())
     }
 
-    /// Whether both filters hold no history since their residual retired.
+    /// Whether the crossover has settled and both filters hold no history.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
-        self.low_cut.is_reset() && self.side.is_reset()
+        self.frequency.has_settled() && self.is_reset()
     }
 }
 

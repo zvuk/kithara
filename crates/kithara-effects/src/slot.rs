@@ -1,12 +1,11 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::{PoolError, PoolRegion};
-use kithara_dsp::filter::FilterError;
 
 use crate::{
-    DeckEffect, FxParamDescriptor, chorus::ChorusError, glue_compressor::GlueCompressorError,
-    phaser::PhaserError, reverb::ReverbError, saturator::SaturatorError,
-    spectral::SpectralDelayError, sub_mono::SubMonoError,
+    DeckEffect, FxChoices, FxParamDescriptor, MasterFx, chorus::ChorusError,
+    glue_compressor::GlueCompressorError, phaser::PhaserError, reverb::ReverbError,
+    saturator::SaturatorError, spectral::SpectralDelayError, sub_mono::SubMonoError,
 };
 
 /// One declared parameter of a rack slot: its immutable domain and initial value.
@@ -45,6 +44,12 @@ impl FxSlotParam {
 /// An immutable definition that prepares a fresh processor for each deck,
 /// shared send or master chain position it serves.
 pub trait FxSlot<S>: Send + Sync {
+    /// The processors this slot lets the user choose from, or `None` when its
+    /// processor is fixed.
+    fn choices(&self) -> Option<FxChoices> {
+        None
+    }
+
     /// Declared parameter domains and starting values of this slot, in index order.
     fn parameters(&self) -> Vec<FxSlotParam> {
         Vec::new()
@@ -88,10 +93,10 @@ pub enum FxPrepareError {
     Saturator(#[from] SaturatorError),
     #[error("FX slot {slot} declared parameters disagree with prepared processor")]
     ParameterMismatch { slot: usize },
+    #[error("FX choice {choice:?} parameters disagree with prepared processor")]
+    ChoiceMismatch { choice: MasterFx },
     #[error(transparent)]
     GlueCompressor(#[from] GlueCompressorError),
-    #[error(transparent)]
-    Filter(#[from] FilterError),
     #[error(transparent)]
     SpectralDelay(SpectralDelayError),
 }

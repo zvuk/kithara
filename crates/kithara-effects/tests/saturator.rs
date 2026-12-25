@@ -1079,11 +1079,11 @@ fn saturator_slot_prepares_independent_processors_retunes_resets_and_retires_tai
     assert!(effect.tail_exhausted());
 
     effect.set(param(0, f64::from(Drive::DEFAULT))).unwrap();
-    assert!(effect.tail_exhausted());
-    DeckEffect::update_sample_rate(&mut effect, rate_of(44_100));
-    assert!(effect.tail_exhausted());
-    DeckEffect::update_sample_rate(&mut effect, rate_of(FS));
-    let after = process_stereo(&mut effect, &[0.0; 64], &[0.0; 64]);
+    for hz in [44_100, FS] {
+        DeckEffect::update_sample_rate(&mut effect, rate_of(hz));
+        assert!(!effect.tail_exhausted(), "the glide needs calls");
+    }
+    let after = process_stereo(&mut effect, &[0.0; 4_096], &[0.0; 4_096]);
     assert!(after.iter().flatten().all(|sample| sample.to_bits() == 0));
     assert!(effect.tail_exhausted());
 }
