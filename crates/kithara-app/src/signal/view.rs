@@ -181,10 +181,12 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
             evidence,
         } => {
             let active = !*bypassed || altered(evidence);
-            let txt = pair(
-                (*eq_active, *fx_active),
-                ("EQ + FX", "EQ active", "FX active", "Flat"),
-            );
+            let txt = match (*eq_active, *fx_active) {
+                (true, true) => "EQ + FX",
+                (true, false) => "EQ active",
+                (false, true) => "FX active",
+                (false, false) => "Flat",
+            };
             SignalStageRow::new("EQ & FX", txt.into(), active, !active)
         }
         SignalPathStage::DynamicsAndMix {
@@ -194,14 +196,19 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
             evidence,
         } => {
             let active = !*bypassed || altered(evidence);
-            let labels = (
-                "Limiter + Crossfade",
-                "Limiter active",
-                "Crossfade active",
-                "Bypassed",
-            );
-            let txt = pair((*limiter_active, *crossfade_active), labels);
-            SignalStageRow::new("Limiter & Crossfade", txt.into(), active, !active)
+            let verified = evidence.conversion.is_some()
+                || evidence.graph.is_some()
+                || evidence.dither.is_some();
+            let off = !active && *bypassed && verified;
+            let txt = match (active, *limiter_active, *crossfade_active, off) {
+                (true, true, true, _) => "Limiter + Crossfade",
+                (true, true, false, _) => "Limiter active",
+                (true, false, true, _) => "Crossfade active",
+                (true, false, false, _) => "Active",
+                (false, _, _, true) => "Bypassed",
+                _ => "Unverified",
+            };
+            SignalStageRow::new("Limiter & Crossfade", txt.into(), active, off)
         }
         SignalPathStage::Resampling {
             decoder_resampler,
@@ -234,18 +241,6 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
     }
 }
 
-const fn pair(
-    flags: (bool, bool),
-    labels: (&'static str, &'static str, &'static str, &'static str),
-) -> &'static str {
-    match flags {
-        (true, true) => labels.0,
-        (true, false) => labels.1,
-        (false, true) => labels.2,
-        (false, false) => labels.3,
-    }
-}
-
 fn active_span(stage: Option<ResamplerStage>) -> Option<String> {
     let s = stage?;
     let converts = s.bypassed == Some(false)
@@ -254,6 +249,13 @@ fn active_span(stage: Option<ResamplerStage>) -> Option<String> {
         (Some(src), Some(dst)) => format!("{} -> {}", khz(src), khz(dst)),
         (_, Some(r)) | (Some(r), None) => khz(r),
         _ => "Active".into(),
+    })
+}
+
+fn stage_bypassed(stage: Option<ResamplerStage>) -> bool {
+    stage.is_some_and(|s| {
+        s.bypassed == Some(true)
+            && matches!((s.input_rate_hz, s.output_rate_hz), (Some(a), Some(b)) if a > 0 && a == b)
     })
 }
 
@@ -269,11 +271,9 @@ fn resampling_row(
     let os_on = os_active == Some(true);
     let active =
         bypassed == Some(false) || ev_altered || os_on || d_span.is_some() || p_span.is_some();
-    let sw_off = (dec.is_some() || play.is_some())
-        && [dec, play]
-            .into_iter()
-            .flatten()
-            .all(|s| s.bypassed == Some(true));
+    let sw_off = stage_bypassed(dec)
+        && stage_bypassed(play)
+        && dec.and_then(|s| s.output_rate_hz) == play.and_then(|s| s.output_rate_hz);
     let off = !active && (bypassed == Some(true) || sw_off);
     let detail = if active {
         let s = join_parts([d_span, p_span, os_on.then(|| "OS resampler".into())]);

@@ -330,6 +330,7 @@ impl<'deck> SignalPathNode<'deck> {
 impl_child_node!(SignalPathNode<'a>, |this, segment, scope| {
     let path = *this;
     let view = &path.shown.signal_path_view;
+    let row = || path.stage(scope.get("stage")?);
     let value = match segment {
         "hidden" => ReadValue::Bool(path.shown.signal_path.is_none()),
         "clean" => ReadValue::Bool(view.clean),
@@ -337,16 +338,12 @@ impl_child_node!(SignalPathNode<'a>, |this, segment, scope| {
         "verdict" => ReadValue::Text(path.word(view.verdict, false)),
         "summary" => ReadValue::Text(&view.summary),
         "stage_count" => ReadValue::Scalar(view.stages.len().as_()),
-        "stage_hidden" => ReadValue::Bool(path.stage(scope.get("stage")?).is_none()),
-        "stage_active" => {
-            ReadValue::Bool(path.stage(scope.get("stage")?).is_some_and(|r| r.active))
-        }
-        "stage_bypassed" => {
-            ReadValue::Bool(path.stage(scope.get("stage")?).is_some_and(|r| r.bypassed))
-        }
-        "stage_label" => ReadValue::Text(path.word(path.stage(scope.get("stage")?)?.label, false)),
-        "stage_detail" => ReadValue::Text(&path.stage(scope.get("stage")?)?.detail),
-        "stage_status" => ReadValue::Text(path.word(path.stage(scope.get("stage")?)?.status, true)),
+        "stage_hidden" => ReadValue::Bool(row().is_none()),
+        "stage_active" => ReadValue::Bool(row().is_some_and(|r| r.active)),
+        "stage_bypassed" => ReadValue::Bool(row().is_some_and(|r| r.bypassed)),
+        "stage_label" => ReadValue::Text(path.word(row()?.label, false)),
+        "stage_detail" => ReadValue::Text(&row()?.detail),
+        "stage_status" => ReadValue::Text(path.word(row()?.status, true)),
         _ => return None,
     };
     Some(Box::new(Value(value)))

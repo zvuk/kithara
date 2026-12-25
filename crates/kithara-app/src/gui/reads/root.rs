@@ -1166,40 +1166,41 @@ mod tests {
             s.decks[0].signal_path_view = SignalPathView::from(Some(&snap));
             s.decks[0].signal_path = Some(snap);
         };
+        let st = |s: &EngineSnapshot, idx: &str, exp: &str| {
+            chk(s, &format!("stage_status@deck=a,stage={idx}"), Text(exp));
+        };
         chk(&s, "hidden@deck=a", Bool(true));
         chk(&s, "stage_count@deck=a", Scalar(0.0));
         chk(&s, "verdict@deck=a", Text(""));
         chk(&s, "stage_hidden@deck=a,stage=0", Bool(true));
         let mut p = base_inputs(false);
-        p.transport = TransportOrigin::Hls { adaptive: true };
-        p.media.variant_index = Some(1);
+        (p.transport, p.media.variant_index) = (TransportOrigin::Hls { adaptive: true }, Some(1));
         put(&mut s, &p);
         let shared_t0 = s.decks[0].signal_path_view.stages[0].detail.clone();
         chk(&s, "stage_count@deck=a", Scalar(sc::STAGES));
         chk(&s, "verdict@deck=a", Text("SHARED"));
-        chk(&s, "stage_status@deck=a,stage=1", Text("UNVERIFIED"));
         chk(&s, "stage_bypassed@deck=a,stage=5", Bool(true));
-        chk(&s, "stage_status@deck=a,stage=5", Text("BYPASSED"));
-        chk(&s, "stage_status@deck=a,stage=2", Text("BYPASSED"));
-        chk(&s, "stage_status@deck=a,stage=3", Text("BYPASSED"));
-        p.media.codec = Some(AudioCodec::AacLc);
-        p.media.container = Some(ContainerFormat::Fmp4);
-        p.media.sample_rate = Some(sc::R44);
-        p.media.variant_index = Some(0);
+        for k in ["1", "4"] {
+            st(&s, k, "UNVERIFIED");
+        }
+        for k in ["2", "3", "5"] {
+            st(&s, k, "BYPASSED");
+        }
+        (p.media.codec, p.media.container) = (Some(AudioCodec::AacLc), Some(ContainerFormat::Fmp4));
+        (p.media.sample_rate, p.media.variant_index) = (Some(sc::R44), Some(0));
         p.decoder_resampler = resamp_stage(sc::R44, sc::R48, false);
-        p.playback_resampler = p.decoder_resampler;
-        p.eq_active = true;
-        p.keylock = true;
+        (p.playback_resampler, p.eq_active, p.keylock) = (p.decoder_resampler, true, true);
         put(&mut s, &p);
         assert_ne!(s.decks[0].signal_path_view.stages[0].detail, shared_t0);
         chk(&s, "verdict@deck=a", Text("ALTERED"));
         chk(&s, "stage_label@deck=a,stage=5", Text("Resampling"));
         chk(&s, "stage_active@deck=a,stage=5", Bool(true));
-        chk(&s, "stage_status@deck=a,stage=2", Text("ACTIVE"));
-        chk(&s, "stage_status@deck=a,stage=3", Text("ACTIVE"));
+        st(&s, "2", "ACTIVE");
+        st(&s, "3", "ACTIVE");
         let mut ex = base_inputs(true);
         put(&mut s, &ex);
         chk(&s, "verdict@deck=a", Text("BIT-PERFECT"));
+        st(&s, "4", "BYPASSED");
         chk(&s, "clean@deck=a", Bool(true));
         ex.evidence.eq_fx.conversion = None;
         put(&mut s, &ex);

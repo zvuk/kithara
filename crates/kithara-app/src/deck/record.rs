@@ -5,7 +5,8 @@ use kithara::{
     host::{DeckId, HostOwned},
     platform::CancelToken,
     play::{
-        Pitch, PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
+        Pitch, PitchStep, PlayError, PlayerStatus, ResourcePrep, TrackSettings,
+        TrackSettingsChange, WarpControls,
     },
     queue::{QueueConfig, QueueConfigPatch, Transition},
 };
@@ -264,6 +265,11 @@ impl DeckRecord {
     pub(crate) fn snapshot(&self, mut signal_output: SignalOutputContext) -> DeckSnapshot {
         let synced = self.shows_sync();
         let queue = self.queue();
+        signal_output.active_track = Some(
+            (queue.status() == PlayerStatus::ReadyToPlay)
+                .then(|| queue.current().map(|track| track.id))
+                .flatten(),
+        );
         signal_output.eq_killed = signal_output
             .eq_mode
             .bands()

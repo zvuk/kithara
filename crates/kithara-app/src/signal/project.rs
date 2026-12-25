@@ -12,7 +12,7 @@ use kithara::{
         SignalPathSnapshot, SourceProtocol, StretchBackendKind, StretchKind, TrackSettings,
         TransportOrigin,
     },
-    queue::TrackEntry,
+    queue::{QueueEvent, TrackEntry, TrackStatus},
     signal::ChannelLayout,
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
@@ -22,6 +22,7 @@ use crate::{analysis::AnalysisEvent, deck::EqMode, state::UiState};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SignalOutputContext {
+    pub(crate) active_track: Option<Option<TrackId>>,
     pub(crate) eq_mode: EqMode,
     pub(crate) mode: Option<OutputMode>,
     pub(crate) device_name: Option<String>,
@@ -40,11 +41,9 @@ impl SignalOutputContext {
         backend: StretchKind,
     ) -> Self {
         const BUNGEE_ID: u8 = 2;
-        let blocked = device.active.is_none()
-            && device.reroute_reason.is_some()
-            && sample_rate.measured.is_none();
         let active = device.active.as_ref();
         Self {
+            active_track: None,
             eq_mode: EqMode::default(),
             mode: Some(OutputMode::SharedMixer),
             device_name: active.map(|info| info.name.clone()),
@@ -55,7 +54,7 @@ impl SignalOutputContext {
             }),
             channels: active.map(|info| info.channels).filter(|ch| *ch > 0),
             block_frames: block_frames.map(NonZeroU32::get),
-            sample_rate_hz: sample_rate.measured.filter(|hz| !blocked && *hz > 0),
+            sample_rate_hz: sample_rate.measured.filter(|hz| *hz > 0),
             eq_killed: false,
         }
     }
@@ -74,12 +73,19 @@ pub(crate) struct TrackSignalFacts {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SignalObservation {
     pub(crate) tracks: BTreeMap<TrackId, TrackSignalFacts>,
+    pub(crate) current_track: Option<TrackId>,
 }
 
 impl SignalObservation {
     pub(crate) fn retain_tracks(&mut self, tracks: &[TrackEntry]) {
         self.tracks
             .retain(|id, _| tracks.iter().any(|track| track.id == *id));
+        if self
+            .current_track
+            .is_some_and(|cur| !tracks.iter().any(|track| track.id == cur))
+        {
+            self.current_track = None;
+        }
     }
 
     fn clear_route_facts(&mut self) {
@@ -101,6 +107,12 @@ impl SignalObservation {
             }
             AnalysisEvent::Session(SessionEvent::RouteChanged { .. }) => {
                 state.lock().signal.clear_route_facts();
+            }
+            AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
+                state.lock().signal.current_track = *id;
+            }
+            AnalysisEvent::Queue(QueueEvent::QueueEnded) => {
+                state.lock().signal.current_track = None;
             }
             _ => {}
         }
@@ -204,9 +216,20 @@ pub(crate) struct DeckSignalQuery<'deck> {
 pub(crate) fn project_deck_signal_path(query: &DeckSignalQuery<'_>) -> Option<SignalPathSnapshot> {
     const BPS_PER_KBPS: u64 = 1_000;
     let state = query.state;
-    let track = state
-        .current_track_index
-        .and_then(|idx| state.tracks.get(idx))?;
+    let out = query.output;
+    let active_id = match out.active_track {
+        Some(id) => id?,
+        None => state.signal.current_track?,
+    };
+    let track = state.tracks.iter().find(|item| item.id == active_id)?;
+    if matches!(
+        track.status,
+        TrackStatus::Failed(_) | TrackStatus::Cancelled
+    ) || (!matches!(track.status, TrackStatus::Loaded | TrackStatus::Consumed)
+        && !state.signal.tracks.contains_key(&track.id))
+    {
+        return None;
+    }
     let default_facts = TrackSignalFacts::default();
     let facts = state.signal.tracks.get(&track.id).unwrap_or(&default_facts);
     let hls = is_hls(state, query.catalogue, track);
@@ -216,7 +239,6 @@ pub(crate) fn project_deck_signal_path(query: &DeckSignalQuery<'_>) -> Option<Si
         && match pitch {
             Pitch::Vinyl { shift } | Pitch::Held { shift } => i8::from(shift) != 0,
         };
-    let out = query.output;
     let eq_active = out.eq_killed
         || query
             .eq_bands
