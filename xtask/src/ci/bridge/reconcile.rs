@@ -985,7 +985,7 @@ fn settled_reusable<B: PullBridge>(
     {
         return Ok(false);
     }
-    if entry.scope == Scope::Full && entry.state == VerificationState::Verified {
+    if entry.state == VerificationState::Verified {
         return actual_answering_proof(bridge, ledger, &pull.head_sha, base_sha);
     }
     Ok(true)
@@ -5793,46 +5793,38 @@ mod tests {
             );
         }
 
-        let directory = tempfile::tempdir().unwrap();
-        let ledger = Ledger::new(directory.path()).unwrap();
-        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
-        let head = consts::PULL_HEAD;
-        bridge.pulls.borrow_mut().push(pull_with(
-            1,
-            head,
-            1001,
-            "owner",
-            Some("owner/repo"),
-            Some(1001),
-            true,
-        ));
-        ledger
-            .reserve(head, consts::CURRENT_BASE, Scope::Full)
-            .unwrap();
-        ledger.attach(head, consts::CURRENT_BASE, 1, 42).unwrap();
-        ledger
-            .finish(
-                head,
-                consts::CURRENT_BASE,
-                1,
-                42,
-                VerificationState::Verified,
-                None,
-            )
-            .unwrap();
-        bridge
-            .pipeline_recovered_scope
-            .borrow_mut()
-            .insert(42, RecoveredScope::Jobs);
-        bridge
-            .report_status(head, "success", "old green", None)
-            .unwrap();
-        bridge
-            .review_size_error
-            .set(Some("review-size read failed"));
-        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
-        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
-        assert_ne!(bridge.statuses.borrow()[head].0, "success");
+        for scope in [Scope::Full, Scope::Draft] {
+            for unavailable in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let ledger = Ledger::new(directory.path()).unwrap();
+                let bridge = green_pull(&ledger);
+                let head = consts::PULL_HEAD;
+                bridge.pulls.borrow_mut()[0].scope = scope;
+                mutate_ledger_entry(directory.path(), head, consts::OLDER_BASE, |entry| {
+                    entry.insert("scope".to_owned(), serde_json::to_value(scope).unwrap());
+                    entry.insert("detail".to_owned(), serde_json::json!("cached success"));
+                });
+                if unavailable {
+                    bridge.full_scope_error.set(true);
+                } else {
+                    bridge
+                        .pipeline_recovered_scope
+                        .borrow_mut()
+                        .insert(41, RecoveredScope::Jobs);
+                }
+                bridge
+                    .report_status(head, "success", "old green", None)
+                    .unwrap();
+                bridge.success_attempts.borrow_mut().clear();
+                bridge
+                    .review_size_error
+                    .set(Some("review-size read failed"));
+                verify_open_pulls_with(&bridge, &ledger, consts::OLDER_BASE).unwrap();
+                assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+                assert_ne!(bridge.statuses.borrow()[head].0, "success");
+                assert!(bridge.success_attempts.borrow().is_empty());
+            }
+        }
 
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
@@ -5963,10 +5955,12 @@ mod tests {
         );
         assert!(bridge.created_pipelines.borrow().is_empty());
 
-        for unavailable in [false, true] {
+        for (unavailable, cached_draft) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
             let directory = tempfile::tempdir().unwrap();
             let ledger = Ledger::new(directory.path()).unwrap();
-            let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+            let bridge = green_pull(&ledger);
             let source = consts::PULL_HEAD;
             let carried = consts::RETIRED_HEAD;
             *bridge.pulls.borrow_mut() = vec![pull_with(
@@ -5978,30 +5972,38 @@ mod tests {
                 Some(1001),
                 true,
             )];
-            ledger
-                .reserve(source, consts::CURRENT_BASE, Scope::Full)
-                .unwrap();
-            ledger
-                .record_tree(source, consts::CURRENT_BASE, 1, "shared-tree")
-                .unwrap();
-            ledger.attach(source, consts::CURRENT_BASE, 1, 42).unwrap();
-            ledger
-                .finish(
-                    source,
-                    consts::CURRENT_BASE,
-                    1,
-                    42,
-                    VerificationState::Verified,
-                    None,
-                )
-                .unwrap();
+            mutate_ledger_entry(directory.path(), source, consts::OLDER_BASE, |entry| {
+                entry.insert("tree".to_owned(), serde_json::json!("shared-tree"));
+            });
+            if cached_draft {
+                bridge.pulls.borrow_mut()[0].scope = Scope::Draft;
+                ledger
+                    .reserve(carried, consts::CURRENT_BASE, Scope::Draft)
+                    .unwrap();
+                ledger
+                    .carry(
+                        carried,
+                        consts::CURRENT_BASE,
+                        1,
+                        &format!("{source}:{}", consts::OLDER_BASE),
+                        "cached Full tree".to_owned(),
+                    )
+                    .unwrap();
+                bridge
+                    .report_status(carried, "success", "old green", None)
+                    .unwrap();
+                bridge.success_attempts.borrow_mut().clear();
+                bridge
+                    .review_size_error
+                    .set(Some("review-size read failed"));
+            }
             if unavailable {
                 bridge.full_scope_error.set(true);
             } else {
                 bridge
                     .pipeline_recovered_scope
                     .borrow_mut()
-                    .insert(42, RecoveredScope::Jobs);
+                    .insert(41, RecoveredScope::Jobs);
             }
             bridge
                 .tree_per_head
@@ -6009,12 +6011,16 @@ mod tests {
                 .insert(carried.to_owned(), "shared-tree".to_owned());
             verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
             assert_eq!(bridge.statuses.borrow()[carried].0, "pending");
-            assert!(
-                ledger
-                    .get(carried, consts::CURRENT_BASE)
-                    .unwrap()
-                    .is_none_or(|entry| entry.carried_from.is_none())
-            );
+            if cached_draft {
+                assert!(bridge.success_attempts.borrow().is_empty());
+            } else {
+                assert!(
+                    ledger
+                        .get(carried, consts::CURRENT_BASE)
+                        .unwrap()
+                        .is_none_or(|entry| entry.carried_from.is_none())
+                );
+            }
         }
     }
 
