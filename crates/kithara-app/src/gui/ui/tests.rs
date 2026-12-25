@@ -1900,6 +1900,49 @@ fn the_layouts_head_opens_and_folds_the_layouts_block() {
 }
 
 #[kithara::test]
+fn each_deck_toggles_its_own_signal_path_popover() {
+    for layout in LAYOUTS {
+        let ui = compile_ui(layout).expect("layout compiles");
+        let letters = layout.letters();
+        let mut view = ViewState::new();
+        for &letter in letters {
+            let cell = format!("deck-{letter}/signal-path/cell");
+            let flag = format!("deck-{letter}/signal-path");
+            assert!(pressables(&ui).contains(&(cell.as_str(), flag.as_str())));
+            assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
+            assert!(view.flag(&flag));
+            for &other in letters {
+                if other != letter {
+                    assert!(!view.flag(&format!("deck-{other}/signal-path")));
+                }
+            }
+            assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
+            assert!(!view.flag(&flag));
+        }
+    }
+    let pkg = test_fixture::package(None).expect("embedded package");
+    for (k, v) in [
+        ("title", "SIGNAL PATH"),
+        ("verdict.bit_perfect", "BIT-PERFECT"),
+        ("verdict.shared", "SHARED"),
+        ("verdict.altered", "ALTERED"),
+        ("verdict.unverified", "UNVERIFIED"),
+        ("stage.transport", "Transport & Codec"),
+        ("stage.loudness", "Loudness Trim"),
+        ("stage.stretch", "Time-Stretch"),
+        ("stage.eq_fx", "EQ & FX"),
+        ("stage.dynamics", "Limiter & Crossfade"),
+        ("stage.resampling", "Resampling"),
+        ("stage.output", "Output Device"),
+        ("status.active", "ACTIVE"),
+        ("status.bypassed", "BYPASSED"),
+        ("status.unverified", "UNVERIFIED"),
+    ] {
+        assert_eq!(pkg.text().get(&format!("deck.signal_path.{k}")), Some(v));
+    }
+}
+
+#[kithara::test]
 fn each_deck_picks_its_own_stream_quality() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
@@ -4717,6 +4760,7 @@ mod size_stability {
         layouts_active: String,
         module_state: String,
         quality: String,
+        signal_path: String,
         on_air: bool,
         playing: bool,
         gain: f64,
@@ -4737,6 +4781,7 @@ mod size_stability {
                 layouts_active: "CLUB".to_owned(),
                 module_state: "OFF".to_owned(),
                 quality: "AUTO".to_owned(),
+                signal_path: "SHARED".to_owned(),
                 on_air: false,
                 playing: false,
                 gain: 0.0,
@@ -4757,6 +4802,7 @@ mod size_stability {
                 layouts_active: "STUDIO - 4 DECKS + VST".to_owned(),
                 module_state: "OPEN".to_owned(),
                 quality: "AUTO\u{b7}320k".to_owned(),
+                signal_path: "BIT-PERFECT".to_owned(),
                 on_air: true,
                 playing: true,
                 gain: 1.0,
@@ -4787,6 +4833,7 @@ mod size_stability {
                 "ui.layouts.active" => Some(ReadValue::Text(&self.layouts_active)),
                 "ui.module.state" => Some(ReadValue::Text(&self.module_state)),
                 "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
+                "deck.signal_path.verdict" => Some(ReadValue::Text(&self.signal_path)),
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
                 "mixer.gain" | "deck.tempo.rate" | "mix.crossfader" | "player.output.volume" => {
                     Some(ReadValue::Scalar(self.gain))
@@ -5203,7 +5250,7 @@ mod size_stability {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
         let view = ViewState::new();
-        for width in [466.0, 528.0, 660.0] {
+        for width in [466.0, 528.0, 660.0, 780.0] {
             let bounds = Size::new(width, 280.0);
             let before = lay_out_module(
                 &ui,
@@ -5225,6 +5272,12 @@ mod size_stability {
                     before.contains_key("deck-a/stream/value"),
                     "the deck must lay out stream quality at width {width}: {:?}",
                     before.keys().collect::<Vec<_>>()
+                );
+            }
+            if width >= 780.0 {
+                assert!(
+                    before.contains_key("deck-a/signal-path/value"),
+                    "deck-a@{width}"
                 );
             }
             assert_same_boxes(&before, &after, &format!("deck-a@{width}"));

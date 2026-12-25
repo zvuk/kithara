@@ -1,0 +1,29 @@
+(
+    schema: "kithara.module", version: 1, id: "deck-signal-path", chrome: Plain, parameters: ["deck"],
+    root: Popover(id: "pop", open: View(id: "signal-path"), align: End,
+        anchor: Pressable(id: "cell", press: View(id: "signal-path"), child: Row(
+            size: (w: Shrink, h: Fill), pad_x: 9.0, gap: 5.0, active: View(id: "signal-path"), active_background: BgSelect,
+            frame: (top: false, right: false, bottom: false, left: true), frame_color: LineInner, children: [
+                Row(id: "dot", size: (w: Fixed(5.0), h: Fixed(5.0)), gap: 0.0, background: Line, active_background: Success,
+                    active: Telemetry(id: "deck.signal_path.clean", with: { "deck": "$deck" }), children: []),
+                Text(id: "value", style: Mono, elide: End, color: TextDim, size: (w: Fixed(68.0), h: Shrink), read: Telemetry(id: "deck.signal_path.verdict", with: { "deck": "$deck" })),
+                Glyph(id: "chevron", icon: ChevronDown, style: MenuCell, color: Muted),
+            ])),
+        content: Column(id: "surface", size: (w: Fixed(248.0), h: Shrink), gap: 0.0, children: [
+            Row(id: "head", size: (w: Fill, h: Fixed(22.0)), pad_x: 10.0, gap: 6.0, frame: (top: false, right: false, bottom: true, left: false), frame_color: LinePop, children: [
+                Text(id: "head-label", size: (w: Fill, h: Fill), style: MicroLabel, label: "@deck.signal_path.title"),
+                Text(id: "head-verdict", size: (w: Fixed(76.0), h: Fill), style: Mono, align: End, read: Telemetry(id: "deck.signal_path.verdict", with: { "deck": "$deck" })),
+            ]),
+            Row(id: "summary-row", size: (w: Fill, h: Fixed(22.0)), pad_x: 10.0, gap: 0.0, frame: (top: false, right: false, bottom: true, left: false), frame_color: LineInner, children: [
+                Text(id: "summary", size: (w: Fill, h: Fill), style: MicroLabel, elide: End, align: Start, read: Telemetry(id: "deck.signal_path.summary", with: { "deck": "$deck" })),
+            ]),
+            Optional(id: "stage-0-block", hidden: Telemetry(id: "deck.signal_path.stage_hidden", with: { "deck": "$deck", "stage": "0" }), child: Include(id: "stage-0", source: "signal-path/row.kmodule.ron", with: { "deck": "$deck", "stage": "0" })),
+            Optional(id: "stage-1-block", hidden: Telemetry(id: "deck.signal_path.stage_hidden", with: { "deck": "$deck", "stage": "1" }), child: Include(id: "stage-1", source: "signal-path/row.kmodule.ron", with: { "deck": "$deck", "stage": "1" })),
+            Optional(id: "stage-2-block", hidden: Telemetry(id: "deck.signal_path.stage_hidden", with: { "deck": "$deck", "stage": "2" }), child: Include(id: "stage-2", source: "signal-path/row.kmodule.ron", with: { "deck": "$deck", "stage": "2" })),
+            Optional(id: "stage-3-block", hidden: Telemetry(id: "deck.signal_path.stage_hidden", with: { "deck": "$deck", "stage": "3" }), child: Include(id: "stage-3", source: "signal-path/row.kmodule.ron", with: { "deck": "$deck", "stage": "3" })),
+            Optional(id: "stage-4-block", hidden: Telemetry(id: "deck.signal_path.stage_hidden", with: { "deck": "$deck", "stage": "4" }), child: Include(id: "stage-4", source: "signal-path/row.kmodule.ron", with: { "deck": "$deck", "stage": "4" })),
+            Optional(id: "stage-5-block", hidden: Telemetry(id: "deck.signal_path.stage_hidden", with: { "deck": "$deck", "stage": "5" }), child: Include(id: "stage-5", source: "signal-path/row.kmodule.ron", with: { "deck": "$deck", "stage": "5" })),
+            Optional(id: "stage-6-block", hidden: Telemetry(id: "deck.signal_path.stage_hidden", with: { "deck": "$deck", "stage": "6" }), child: Include(id: "stage-6", source: "signal-path/row.kmodule.ron", with: { "deck": "$deck", "stage": "6" })),
+        ]),
+    ),
+)

@@ -28,6 +28,7 @@ use tracing::{error, warn};
 use crate::{
     analysis::{AnalysisEvent, AnalysisHandle, GridState, TrackArtifacts},
     pools::{AppPools, AppQueueControl},
+    signal::SignalObservation,
 };
 
 /// Snapshot of player state shared between the queue, the listener task,
@@ -52,6 +53,8 @@ pub struct UiState {
     pub position: f64,
     pub(crate) speed: f32,
     pub(crate) analysis: Option<TrackArtifacts>,
+    pub(crate) signal: SignalObservation,
+    pub(crate) active_variant: Option<VariantInfo>,
 }
 
 #[derive(Clone)]
@@ -99,6 +102,8 @@ impl UiState {
             analysis: None,
             unready_ranges: Arc::default(),
             engine_load: EngineLoadSnapshot::default(),
+            signal: SignalObservation::default(),
+            active_variant: None,
         }
     }
 
@@ -123,6 +128,8 @@ impl UiState {
             position: 0.0,
             speed: 1.0,
             engine_load: EngineLoadSnapshot::default(),
+            signal: SignalObservation::default(),
+            active_variant: None,
         }
     }
 
@@ -331,6 +338,8 @@ impl StateController {
             .map(|info| info.variant_index.get());
         st.abr_variants = variants.iter().map(AbrVariant::from).collect();
         st.abr_mode = mode;
+        st.active_variant = current_variant;
+        st.signal.retain_tracks(&st.tracks);
         let snapshot = st.clone();
         drop(st);
         self.publish_dj_events(&snapshot);
@@ -459,8 +468,8 @@ pub(crate) async fn listen(
             () = cancel.cancelled() => break,
             closed = held.changed() => held.mirror(&state, closed),
             event = rx.recv() => match event {
-                Ok(Envelope { event, .. }) => {
-                    apply_event(&event, &queue, &state);
+                Ok(Envelope { event, meta }) => {
+                    apply_event(&event, meta.track, &queue, &state);
                     match event {
                         AnalysisEvent::Queue(
                             QueueEvent::NextTrackReady { .. }
@@ -665,22 +674,29 @@ fn same_revision(shown: Option<&TrackArtifacts>, next: Option<&TrackArtifacts>) 
     }
 }
 
-pub(crate) fn apply_event(event: &AnalysisEvent, queue: &AppQueueControl, state: &Mutex<UiState>) {
-    match *event {
+pub(crate) fn apply_event(
+    event: &AnalysisEvent,
+    track: Option<TrackId>,
+    queue: &AppQueueControl,
+    state: &Mutex<UiState>,
+) {
+    SignalObservation::observe_in(state, event, track);
+    match event {
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
             let mut st = state.lock();
-            let current_index = id.and_then(|id| st.tracks.iter().position(|track| track.id == id));
+            let current_index =
+                id.and_then(|id| st.tracks.iter().position(|track| track.id == *id));
             st.current_track_index = current_index;
             st.track_name = current_index
                 .and_then(|idx| st.tracks.get(idx).map(caption))
                 .unwrap_or_default();
         }
         AnalysisEvent::Player(PlayerEvent::RateChanged { rate }) => {
-            state.lock().playing = rate > 0.0;
+            state.lock().playing = *rate > 0.0;
         }
         AnalysisEvent::Player(PlayerEvent::VolumeChanged { volume }) => {
             let mut st = state.lock();
-            st.volume = volume;
+            st.volume = *volume;
         }
         AnalysisEvent::Queue(
             QueueEvent::TrackAdded { .. }
@@ -703,6 +719,7 @@ fn apply_list(queue: &AppQueueControl, state: &Mutex<UiState>) {
         .current_track_index
         .and_then(|idx| st.tracks.get(idx).map(caption))
         .unwrap_or_default();
+    st.signal.retain_tracks(&st.tracks);
 }
 
 fn caption(track: &TrackEntry) -> String {

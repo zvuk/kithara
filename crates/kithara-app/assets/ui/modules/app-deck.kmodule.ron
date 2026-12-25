@@ -119,6 +119,10 @@
                             ],
                         ),
                     ),
+                    Reveal(from: 740.0, child: Row(gap: 0.0, size: (w: Shrink, h: Fill), children: [
+                        Optional(id: "signal-path-block", hidden: Telemetry(id: "deck.signal_path.hidden", with: { "deck": "$deck" }),
+                            child: Include(id: "signal-path", source: "app-deck/signal-path.kmodule.ron", with: { "deck": "$deck" })),
+                    ])),
                     Row(
                         id: "tempo",
                         gap: 7.0,

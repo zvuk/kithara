@@ -12,6 +12,7 @@ impl Endpoint {
     const DECK: &[&str] = &["deck"];
     const EQ_MODE: &[&str] = &["deck", "bands"];
     const GLOBAL: &[&str] = &[];
+    const SIGNAL_STAGE: &[&str] = &["deck", "stage"];
     const LAYOUT: &[&str] = &["layout"];
     const MODULE: &[&str] = &["module"];
     const SOURCE: &[&str] = &["source"];
@@ -51,6 +52,19 @@ impl Endpoint {
             .fold(EndpointDesc::new(self.value), |desc, scope| {
                 desc.with_scope(scope)
             })
+    }
+
+    const fn deck_telemetry(id: &'static str, value: ValueKind) -> Self {
+        Self::telemetry(id, value).scoped(Self::DECK)
+    }
+
+    const fn stage_telemetry(id: &'static str, value: ValueKind) -> Self {
+        Self::telemetry(id, value).scoped(Self::SIGNAL_STAGE)
+    }
+
+    const fn scoped(mut self, scopes: &'static [&'static str]) -> Self {
+        self.scopes = scopes;
+        self
     }
 
     const fn telemetry(id: &'static str, value: ValueKind) -> Self {
@@ -869,6 +883,18 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Trigger,
         scopes: Endpoint::VARIANT,
     },
+    Endpoint::deck_telemetry("deck.signal_path.hidden", ValueKind::Bool),
+    Endpoint::deck_telemetry("deck.signal_path.clean", ValueKind::Bool),
+    Endpoint::deck_telemetry("deck.signal_path.unverified", ValueKind::Bool),
+    Endpoint::deck_telemetry("deck.signal_path.verdict", ValueKind::Text),
+    Endpoint::deck_telemetry("deck.signal_path.summary", ValueKind::Text),
+    Endpoint::deck_telemetry("deck.signal_path.stage_count", ValueKind::Scalar),
+    Endpoint::stage_telemetry("deck.signal_path.stage_hidden", ValueKind::Bool),
+    Endpoint::stage_telemetry("deck.signal_path.stage_active", ValueKind::Bool),
+    Endpoint::stage_telemetry("deck.signal_path.stage_bypassed", ValueKind::Bool),
+    Endpoint::stage_telemetry("deck.signal_path.stage_label", ValueKind::Text),
+    Endpoint::stage_telemetry("deck.signal_path.stage_detail", ValueKind::Text),
+    Endpoint::stage_telemetry("deck.signal_path.stage_status", ValueKind::Text),
 ];
 
 #[cfg(test)]

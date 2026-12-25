@@ -21,6 +21,7 @@ use crate::{
     engine::DeckSnapshot,
     mix::MixStrip,
     pools::{self, AppHost, AppQueue, AppQueueControl},
+    signal::SignalOutputContext,
     state::{GridPost, StateController},
 };
 
@@ -260,9 +261,24 @@ impl DeckRecord {
         self.queue().follows_host().unwrap_or(self.synced)
     }
 
-    pub(crate) fn snapshot(&self) -> DeckSnapshot {
+    pub(crate) fn snapshot(&self, mut signal_output: SignalOutputContext) -> DeckSnapshot {
         let synced = self.shows_sync();
         let queue = self.queue();
+        signal_output.eq_killed = signal_output
+            .eq_mode
+            .bands()
+            .iter()
+            .enumerate()
+            .any(|(band, _)| queue.eq_killed(band) == Some(true));
+        let settings = queue.applied_controls().map_or_else(
+            || queue.track_settings(),
+            |controls| {
+                TrackSettings::builder()
+                    .speed(queue.track_settings().speed())
+                    .controls(controls)
+                    .build()
+            },
+        );
         self.controller.read(|state| {
             let tempo = if self.synced && !synced {
                 TempoPercent::at_speed(state.speed)
@@ -276,8 +292,9 @@ impl DeckRecord {
                 .eq_bands(self.eq_bands.clone())
                 .tempo(tempo)
                 .synced(synced)
-                .settings(queue.track_settings())
+                .settings(settings)
                 .warp_controls_available(queue.warp_controls().is_some())
+                .signal_output(signal_output.clone())
                 .state(state)
                 .maybe_catalogue(
                     state

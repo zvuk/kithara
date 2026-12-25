@@ -1,0 +1,17 @@
+(
+    schema: "kithara.module", version: 1, id: "deck-signal-path-row", parameters: ["deck", "stage"],
+    root: Column(id: "row", size: (w: Fill, h: Fixed(36.0)), pad_x: 10.0, pad_y: 4.0, gap: 2.0, children: [
+        Row(id: "top", size: (w: Fill, h: Fixed(13.0)), gap: 6.0, children: [
+            Row(id: "dot", size: (w: Fixed(6.0), h: Fixed(6.0)), gap: 0.0, background: Line,
+                active: Telemetry(id: "deck.signal_path.stage_active", with: { "deck": "$deck", "stage": "$stage" }),
+                active_background: Accent, children: []),
+            Text(id: "label", size: (w: Fill, h: Fill), style: Mono, elide: End, align: Start,
+                active: Telemetry(id: "deck.signal_path.stage_active", with: { "deck": "$deck", "stage": "$stage" }), active_color: Text,
+                read: Telemetry(id: "deck.signal_path.stage_label", with: { "deck": "$deck", "stage": "$stage" })),
+            Text(id: "status", size: (w: Fixed(68.0), h: Fill), style: MicroLabel, align: End,
+                read: Telemetry(id: "deck.signal_path.stage_status", with: { "deck": "$deck", "stage": "$stage" })),
+        ]),
+        Text(id: "detail", size: (w: Fill, h: Fixed(12.0)), style: MicroLabel, elide: End, align: Start,
+            read: Telemetry(id: "deck.signal_path.stage_detail", with: { "deck": "$deck", "stage": "$stage" })),
+    ]),
+)

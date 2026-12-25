@@ -195,7 +195,7 @@ mod library {
     use super::{Studio, window_size};
     use crate::gui::test_fixture::{
         self,
-        retained::{click, laid, studio, tree_row},
+        retained::{click, laid, press, studio, tree_row},
     };
 
     fn mounted(check: impl FnOnce(&mut Ui<'_, Studio>)) {
@@ -267,5 +267,24 @@ mod library {
             click(ui, chevron);
             assert_eq!(labels(ui), closed);
         });
+    }
+
+    #[kithara::test(native)]
+    fn signal_path_popover_toggles_per_deck_in_retained_studio() {
+        const WIDE_STUDIO: (u32, u32) = (1800, 900);
+        studio(
+            Vec::<kithara_app_library::Registration>::new(),
+            WIDE_STUDIO,
+            |ui| {
+                assert!(laid(ui, "deck-a/signal-path/cell").is_some());
+                press(ui, "deck-a/signal-path/cell");
+                assert!(laid(ui, "deck-a/signal-path/head-label").is_some());
+                press(ui, "deck-a/signal-path/cell");
+                assert!(laid(ui, "deck-a/signal-path/head-label").is_none());
+                press(ui, "deck-b/signal-path/cell");
+                assert!(laid(ui, "deck-b/signal-path/head-label").is_some());
+                assert!(laid(ui, "deck-a/signal-path/head-label").is_none());
+            },
+        );
     }
 }

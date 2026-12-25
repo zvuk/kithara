@@ -5,6 +5,7 @@ use kithara::{
         builtin::{MAJOR_KEY_COLORS, MINOR_KEY_COLORS},
         render::{Node, ReadValue, Scope, WaveBands, WaveformView},
         skin::ColorRole,
+        text::TextDoc,
     },
 };
 use num_traits::cast::AsPrimitive;
@@ -14,6 +15,7 @@ use crate::{
     deck::{EqMode, TempoPercent},
     engine::DeckSnapshot,
     gui::{deck::consts::TEMPO_RANGE, ui::cache::DeckCache},
+    signal::SignalStageRow,
     state::AbrVariant,
 };
 
@@ -48,6 +50,7 @@ pub(super) struct DeckNode<'a> {
     cache: &'a DeckCache,
     shown: &'a DeckSnapshot,
     eq_mode: EqMode,
+    text: Option<&'a TextDoc>,
     focused: bool,
 }
 
@@ -62,8 +65,14 @@ impl<'a> DeckNode<'a> {
             cache,
             shown,
             eq_mode,
+            text: None,
             focused,
         }
+    }
+
+    pub(super) const fn with_text(mut self, text: &'a TextDoc) -> Self {
+        self.text = Some(text);
+        self
     }
 }
 
@@ -92,6 +101,10 @@ impl_child_node!(DeckNode<'a>, |this, segment, _scope| {
         "stream" => Box::new(StreamNode {
             shown: this.shown,
             cache: this.cache,
+        }),
+        "signal_path" => Box::new(SignalPathNode {
+            shown: this.shown,
+            text: this.text,
         }),
         "view" => Box::new(ViewNode { cache: this.cache }),
         "focused" => Box::new(Value(ReadValue::Bool(this.focused))),
@@ -273,6 +286,67 @@ impl_child_node!(StreamNode<'a>, |this, segment, scope| {
         }
         "variant_label" => ReadValue::Text(&stream.rung(scope.get("variant")?)?.label),
         "variant_sub" => ReadValue::Text(&stream.rung(scope.get("variant")?)?.detail),
+        _ => return None,
+    };
+    Some(Box::new(Value(value)))
+});
+
+#[derive(Clone, Copy)]
+struct SignalPathNode<'deck> {
+    shown: &'deck DeckSnapshot,
+    text: Option<&'deck TextDoc>,
+}
+
+impl<'deck> SignalPathNode<'deck> {
+    fn stage(self, slot: &str) -> Option<&'deck SignalStageRow> {
+        self.shown
+            .signal_path_view
+            .stages
+            .get(slot.parse::<usize>().ok()?)
+    }
+
+    fn word(self, token: &'deck str, status: bool) -> &'deck str {
+        let key = match (token, status) {
+            ("UNVERIFIED", true) => "deck.signal_path.status.unverified",
+            ("BIT-PERFECT", _) => "deck.signal_path.verdict.bit_perfect",
+            ("SHARED", _) => "deck.signal_path.verdict.shared",
+            ("ALTERED", _) => "deck.signal_path.verdict.altered",
+            ("UNVERIFIED", false) => "deck.signal_path.verdict.unverified",
+            ("Transport & Codec", _) => "deck.signal_path.stage.transport",
+            ("Loudness Trim", _) => "deck.signal_path.stage.loudness",
+            ("Time-Stretch", _) => "deck.signal_path.stage.stretch",
+            ("EQ & FX", _) => "deck.signal_path.stage.eq_fx",
+            ("Limiter & Crossfade", _) => "deck.signal_path.stage.dynamics",
+            ("Resampling", _) => "deck.signal_path.stage.resampling",
+            ("Output Device", _) => "deck.signal_path.stage.output",
+            ("ACTIVE", _) => "deck.signal_path.status.active",
+            ("BYPASSED", _) => "deck.signal_path.status.bypassed",
+            _ => return token,
+        };
+        self.text.and_then(|t| t.get(key)).unwrap_or(token)
+    }
+}
+
+impl_child_node!(SignalPathNode<'deck>, |this, segment, scope| {
+    let path = *this;
+    let view = &path.shown.signal_path_view;
+    let value = match segment {
+        "hidden" => ReadValue::Bool(path.shown.signal_path.is_none()),
+        "clean" => ReadValue::Bool(view.clean),
+        "unverified" => ReadValue::Bool(view.unverified),
+        "verdict" => ReadValue::Text(path.word(view.verdict, false)),
+        "summary" => ReadValue::Text(&view.summary),
+        "stage_count" => ReadValue::Scalar(view.stages.len().as_()),
+        "stage_hidden" => ReadValue::Bool(path.stage(scope.get("stage")?).is_none()),
+        "stage_active" => {
+            ReadValue::Bool(path.stage(scope.get("stage")?).is_some_and(|r| r.active))
+        }
+        "stage_bypassed" => {
+            ReadValue::Bool(path.stage(scope.get("stage")?).is_some_and(|r| r.bypassed))
+        }
+        "stage_label" => ReadValue::Text(path.word(path.stage(scope.get("stage")?)?.label, false)),
+        "stage_detail" => ReadValue::Text(&path.stage(scope.get("stage")?)?.detail),
+        "stage_status" => ReadValue::Text(path.word(path.stage(scope.get("stage")?)?.status, true)),
         _ => return None,
     };
     Some(Box::new(Value(value)))

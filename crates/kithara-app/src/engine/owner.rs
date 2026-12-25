@@ -33,6 +33,7 @@ use crate::{
     master_outputs::MasterOutputsHandle,
     pools::AppPools,
     recording::{RecordingController, RecordingStopOutcome},
+    signal::SignalOutputContext,
 };
 
 #[derive(fieldwork::Fieldwork)]
@@ -257,15 +258,23 @@ impl Engine {
     }
 
     fn snapshot(&self) -> EngineSnapshot {
+        let output_device = self.session.host().output_device();
+        let mut signal_output = SignalOutputContext::new(
+            &output_device,
+            self.session.host().output_sample_rate(),
+            self.config.output_block_frames,
+            self.config.warp.backend(),
+        );
+        signal_output.eq_mode = self.eq_mode;
         EngineSnapshot {
-            output_device: self.session.host().output_device(),
+            output_device,
             output_devices: self.output_devices.clone(),
             track_facts: Arc::clone(&self.analysis.track_facts()),
             decks: self
                 .session
                 .records()
                 .iter()
-                .map(DeckRecord::snapshot)
+                .map(|record| record.snapshot(signal_output.clone()))
                 .collect(),
             broadcast: BroadcastPhase::new(&self.broadcast),
             recording: self.recording.snapshot(),

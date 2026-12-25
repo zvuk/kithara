@@ -1,4 +1,5 @@
 use kithara::{
+    audio::{AudioEvent, DecoderEvent},
     play::{EngineEvent, PlayerEvent, SessionEvent},
     queue::QueueEvent,
 };
@@ -11,4 +12,6 @@ pub(crate) enum AnalysisEvent {
     Player(PlayerEvent),
     Engine(EngineEvent),
     Session(SessionEvent),
+    Audio(AudioEvent),
+    Decoder(DecoderEvent),
 }
