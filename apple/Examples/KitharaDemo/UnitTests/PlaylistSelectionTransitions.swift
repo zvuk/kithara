@@ -6,6 +6,50 @@ import Testing
 
 extension IntegrationRegressionsIOS {
     @MainActor
+    @Test("Refused player creation preserves the loading queue and its events", arguments: DemoBinding.allCases)
+    func refusedReplacementKeepsLoadingQueue(binding: DemoBinding) async throws {
+        let model = makeSelectionModel(binding: binding)
+        defer { model.stop() }
+        let first = validCatalog(id: "first", title: "First", trackIds: ["1001"])
+        let second = validCatalog(id: "second", title: "Second", trackIds: ["1001", "1002"])
+        try installCatalogs(model, [first, second])
+        model.selectPlaylist(first.id)
+        let original = try #require(model.playlist.first)
+        model.removeTrack(original.id)
+        let fixture = try await TestServerFixture.registerBehavior(.init(
+            content: .signal(name: "signal_mp3_track_sine440_187s.mp3", shape: .tagged),
+            delivery: .gated(afterBytes: 0)
+        ))
+        do {
+            let url = fixture.childURL("loading.mp3").absoluteString
+            let edited = try #require(model.appendTrack(url: url, autoPlay: true))
+            try #require(try await contractFact { try await TestServerFixture.pending(fixture) > 0 })
+            let player = model.player
+            let revision = model.generation
+            let rate = model.selectedRate
+            model.selectedRate = .nan
+            model.selectPlaylist(second.id)
+            model.selectedRate = rate
+            try #require(model.errorMessage?.contains("speed") == true)
+            #expect(model.player === player)
+            #expect(model.generation == revision)
+            #expect(model.selectedPlaylistId == first.id)
+            #expect(model.currentTrackId == edited.id)
+            #expect(model.hasQueueEdits)
+            #expect(model.playlist.map(\.id) == [edited.id])
+            #expect(player.items().map(\.uuid) == [edited.id])
+        } catch {
+            try await TestServerFixture.release(fixture)
+            throw error
+        }
+        try await TestServerFixture.release(fixture)
+        try #require(await contractFact { model.isPlaying && model.currentTime > 0.1 && model.canSeek })
+        model.selectPlaylist(second.id)
+        #expect(model.selectedPlaylistId == second.id)
+        #expect(!model.hasQueueEdits)
+    }
+
+    @MainActor
     @Test("An event during catalog publication survives the window reset", arguments: DemoBinding.allCases)
     func selectionRetainsInitialPlayerEvent(binding: DemoBinding) async throws {
         let model = makeSelectionModel(binding: binding)
@@ -20,7 +64,6 @@ extension IntegrationRegressionsIOS {
         var attempted = false
         let observation = model.$playlist.dropFirst().prefix(1).sink { _ in
             guard let item = model.player.items().first else { return }
-            // AVPlayer reports a duplicate synchronously, before the window reset.
             attempted = true
             model.player.insert(item, after: nil)
         }
@@ -43,17 +86,21 @@ extension IntegrationRegressionsIOS {
         try installCatalogs(model, [a, b])
         model.selectPlaylist(a.id)
         let retired = try #require(model.player as? KitharaAudioPlayer)
+        let previous = try #require(retired.items().first)
         var retiredErrors: [String] = []
         let subscription = retired.eventPublisher.sink { event in
             if case .error(let message) = event, message.contains("speed") { retiredErrors.append(message) }
         }
         defer { subscription.cancel() }
 
-        // Queue one error before the switch and emit another after retirement.
         retired.native.playingRate = .nan
         model.selectPlaylist(b.id)
         let active = try #require(model.kithara)
         try #require(active !== retired.native)
+        let current = try #require(model.player.items().first)
+        #expect(current.uuid != previous.uuid)
+        #expect(current.audioId == previous.audioId)
+        #expect(current.url == previous.url)
         retired.native.playingRate = .infinity
         try #require(await contractFact { retiredErrors.count == 2 })
         await withCheckedContinuation { continuation in
@@ -76,7 +123,6 @@ extension IntegrationRegressionsIOS {
         model.togglePlayPause()
         try #require(await contractFact { model.isPlaying && model.player.currentTime > 0.1 && model.canSeek })
 
-        // A first seek proves that this queue admits a seek and reports the landing.
         model.onSeekStarted()
         model.onSeekEnded(10)
         try #require(await contractFact { !model.isSeeking && model.errorMessage == nil && model.currentTime >= 9 })
@@ -85,7 +131,6 @@ extension IntegrationRegressionsIOS {
         let previousMaxId = model.playlist.map(\.id).max() ?? 0
         model.onSeekStarted()
         #expect(model.isSeeking)
-        // A seek into the track and a seek to a negative position both deliver their completions on the next MainActor turn, after the switch. The generation guard must reject both.
         model.onSeekEnded(120)
         model.onSeekEnded(-1)
         try installCatalogs(model, [catalog])
@@ -145,7 +190,6 @@ extension IntegrationRegressionsIOS {
     }
 }
 
-// The native owner must hold the new window, paused, with the new first occurrence current.
 @MainActor
 private func assertNativeWindow(_ model: PlayerViewModelBase) async throws {
     let ids = model.playlist.map(\.id)

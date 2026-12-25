@@ -74,7 +74,7 @@ class PlayerViewModelBase: ObservableObject {
     static let defaultRate: Float = 1
     static let crossfadeRange: ClosedRange<Float> = 0...32
 
-    static func makePlayer() -> KitharaPlayer {
+    private static let playerConfig: KitharaPlayer.Config = {
         let rules = bundledDrmProviders().map { provider -> KitharaPlayer.KeyRule in
             let salt = provider.salt
             let cipherKey = provider.cipherKey
@@ -85,8 +85,8 @@ class PlayerViewModelBase: ObservableObject {
         layouts.register(AssetLayouts.queryIdentity(rules: [
             CacheIdentityRule(domains: ["cdn-edge.zvq.me"], queryParameters: ["id"]),
         ]), for: .file)
-        return KitharaPlayer(config: .init(keyRules: rules, store: AssetStore(root: defaultCacheDir, layouts: layouts)))
-    }
+        return KitharaPlayer.Config(keyRules: rules, store: AssetStore(root: defaultCacheDir, layouts: layouts))
+    }()
 
     static var defaultCacheDir: String? {
         guard let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("kithara", isDirectory: true) else { return nil }
@@ -101,7 +101,7 @@ class PlayerViewModelBase: ObservableObject {
     }
 
     init(loadPlaylist: Bool = true) {
-        player = KitharaAudioPlayer(player: Self.makePlayer())
+        player = KitharaAudioPlayer(player: KitharaPlayer(config: Self.playerConfig))
         configureKithara()
         bindEvents()
         guard loadPlaylist else { return }
@@ -124,8 +124,7 @@ class PlayerViewModelBase: ObservableObject {
         }
         do {
             let entries = try makePlaylistEntries(from: catalog)
-            // Late native errors can lose their item identity. Keep each catalog on its own player.
-            let replacement = makeBackend(backend)
+            let replacement = try makeBackend(backend)
             let revision = generation + 1
             let observation = observePlayer(replacement, revision: revision)
             if let native = (replacement as? KitharaAudioPlayer)?.native {
@@ -172,7 +171,7 @@ class PlayerViewModelBase: ObservableObject {
         return entries
     }
 
-    // Deliver on a later main-queue turn so staged events see the committed window.
+    /// Deliver events on the main queue after the window commits.
     func observe<Value: Sendable>(_ events: DemoEvents<Value>, receive: @escaping (Value) -> Void) -> DemoObservation {
         preconditionFailure("A binding scheme must install observations")
     }
@@ -245,11 +244,17 @@ class PlayerViewModelBase: ObservableObject {
         }
     }
 
-    private func makeBackend(_ backend: DemoBackend) -> any AudioPlayerProtocol {
-        let replacement: any AudioPlayerProtocol = backend == .kithara
-            ? KitharaAudioPlayer(player: Self.makePlayer())
-            : AVQueuePlayerAdapter(player: AVQueuePlayer())
-        replacement.playingRate = selectedRate
+    private func makeBackend(_ backend: DemoBackend) throws -> any AudioPlayerProtocol {
+        let replacement: any AudioPlayerProtocol
+        switch backend {
+        case .kithara:
+            var config = Self.playerConfig
+            config.playingRate = selectedRate
+            replacement = KitharaAudioPlayer(player: try KitharaPlayer(opening: config))
+        case .avPlayer:
+            replacement = AVQueuePlayerAdapter(player: AVQueuePlayer())
+            replacement.playingRate = selectedRate
+        }
         replacement.volume = isMuted ? 0 : volume
         return replacement
     }
@@ -275,6 +280,13 @@ class PlayerViewModelBase: ObservableObject {
 
     func setBackend(_ value: DemoBackend) {
         guard value != backend else { return }
+        let replacement: any AudioPlayerProtocol
+        do {
+            replacement = try makeBackend(value)
+        } catch {
+            errorMessage = String(describing: error)
+            return
+        }
         let selected = player.currentAudioItem?.uuid ?? currentTrackId
         let position: Double?
         if let restore, restore.id == selected {
@@ -286,7 +298,7 @@ class PlayerViewModelBase: ObservableObject {
         clearBindings()
         player.stop()
         backend = value
-        player = makeBackend(value)
+        player = replacement
         appliedTempo = nil
         synchronization = nil
         outgoingTrackId = nil

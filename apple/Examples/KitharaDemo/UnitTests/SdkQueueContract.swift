@@ -187,8 +187,12 @@ private func confirmedSessionTempo(_ player: KitharaPlayer, beatsPerMinute: Doub
 
 @MainActor
 private func restoreHostTempo(_ player: KitharaPlayer, to beatsPerMinute: Double) {
-    try? player.setSessionTempo(beatsPerMinute)
-    _ = confirmedSessionTempo(player, beatsPerMinute: beatsPerMinute)
+    do {
+        try player.setSessionTempo(beatsPerMinute)
+        #expect(confirmedSessionTempo(player, beatsPerMinute: beatsPerMinute))
+    } catch {
+        Issue.record(error, "Could not restore the Host tempo")
+    }
 }
 
 @MainActor
