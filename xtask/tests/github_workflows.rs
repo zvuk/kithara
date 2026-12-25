@@ -4210,7 +4210,7 @@ fn the_windows_lane_runs_the_backend_the_platform_ships() {
         .expect("the lane runs the suite");
 
     assert_eq!(
-        tests, "just ci cache-exec windows-test just test run --net-backend=none",
+        tests, "just ci cache-exec windows-test just test run --net-backend=none --test-threads=3",
         "the suite takes the default backend, which this guest cannot build"
     );
 }
@@ -4561,7 +4561,7 @@ fn windows_filtered_probes_route_lane_load_and_repetitions_to_the_harness() {
             "Run tests"
         )["run"]
             .as_str(),
-        Some("just ci cache-exec windows-test just test run --net-backend=none")
+        Some("just ci cache-exec windows-test just test run --net-backend=none --test-threads=3")
     );
     let upload = named_step(job, "Upload probe evidence")["with"]["path"]
         .as_str()

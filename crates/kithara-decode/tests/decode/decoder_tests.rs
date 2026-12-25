@@ -6,7 +6,10 @@ use kithara_decode::{DecoderChunkOutcome, DecoderConfig, DecoderFactory};
 use kithara_resampler::NoResamplerBackend;
 use kithara_signal::{AudioChunk, AudioSpec};
 use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
-use kithara_test_fixtures::fixtures::{tone_mp3, tone_wav};
+use kithara_test_fixtures::{
+    assets::signal_mp3_saw_2s,
+    fixtures::{tone_mp3, tone_wav},
+};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
@@ -16,6 +19,11 @@ type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 
 fn test_config() -> TestDecoderConfig {
     TestDecoderConfig::builder().pools(pools()).build()
+}
+
+#[kithara::fixture]
+fn short_mp3() -> &'static [u8] {
+    signal_mp3_saw_2s().bytes()
 }
 
 #[kithara::fixture]
@@ -63,9 +71,9 @@ fn decode_complete(
     #[case] use_wav: bool,
     #[case] ext: &str,
     tone_wav: &'static [u8],
-    tone_mp3: &'static [u8],
+    short_mp3: &'static [u8],
 ) {
-    let data = if use_wav { tone_wav } else { tone_mp3 };
+    let data = if use_wav { tone_wav } else { short_mp3 };
     let reader = Cursor::new(data);
 
     let mut decoder = DecoderFactory::create_with_probe(reader, Some(ext), test_config()).unwrap();

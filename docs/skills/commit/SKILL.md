@@ -37,13 +37,14 @@ workflows. Do not use to draft PR descriptions (`pr`) or push unasked.
 ### 2. Run lint and format gates
 
 ```bash
+just lint fix <path>
 just lint fast
 ```
 
-- Covers `just fmt check`, `just check clippy`, `ast-grep`, `typos`, `arch`,
-  and `style`.
-- Mechanical fixes: run `just lint fix <path>`, inspect the diff, and rerun
-  `just lint fast`.
+- Run `just lint fix <path>` on edited paths first to strip excess comments
+  and apply mechanical fixes.
+- Inspect `git diff`, then run `just lint fast` (`fmt check`, `clippy`,
+  `ast-grep`, `typos`, `arch`, `style`, fast `idioms`).
 - Format-only failure: run `just fmt`, inspect the diff, and rerun
   `just lint fast`.
 - Fix new errors; never suppress lints.
@@ -73,8 +74,9 @@ EOF
 ## Examples
 
 - **Trigger - split edits**: *"Commit my work."* (`loader.rs` and
-  `docs/guides/tooling.md`). Run `just lint fast`, make two commits
-  (`fix(hls): ...`, `docs(tooling): ...`), and check `git status --short`.
+  `docs/guides/tooling.md`). Run `just lint fix <path>` and `just lint fast`,
+  make two commits (`fix(hls): ...`, `docs(tooling): ...`), and check
+  `git status --short`.
 - **Trigger - format diff**: run `just fmt`, rerun `just lint fast`, stage,
   commit.
 - **Do NOT trigger**: *"Write a PR description"* -> use `pr`.

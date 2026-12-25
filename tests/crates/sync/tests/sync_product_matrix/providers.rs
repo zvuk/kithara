@@ -178,6 +178,13 @@ pub(crate) async fn prepared_sources(provider: Provider) -> PreparedSources {
     }
 }
 
+pub(crate) async fn try_prepared_sources(provider: Provider) -> Option<PreparedSources> {
+    if provider.build_reported_absent() {
+        return None;
+    }
+    Some(prepared_sources(provider).await)
+}
+
 #[kithara::test(native)]
 fn prepared_grids_preserve_every_model_field_and_the_provider_cycle() {
     let provider = Provider::Rhythm(&[

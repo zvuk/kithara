@@ -5,7 +5,7 @@ use ::kithara::{
     platform::{
         CancelScope,
         sync::{
-            Arc, Mutex,
+            Arc, Mutex, Notify,
             atomic::{AtomicUsize, Ordering},
         },
         time::{self, Duration},
@@ -43,16 +43,21 @@ pub(super) struct MockMediaAdapter(
     pub(super) Arc<Mutex<Vec<ProjectedMediaState>>>,
     Arc<AtomicUsize>,
     pub(super) Arc<Mutex<Vec<f64>>>,
+    Arc<Mutex<Option<time::Instant>>>,
+    Arc<Notify>,
 );
 
 impl MediaSessionAdapter for MockMediaAdapter {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
         self.0.lock().push(state.clone());
+        *self.3.lock() = Some(time::Instant::now());
+        self.4.notify_one();
         Ok(())
     }
 
     fn refresh_position(&mut self, position_secs: f64) -> Result<(), MediaAdapterError> {
         self.2.lock().push(position_secs);
+        self.4.notify_one();
         Ok(())
     }
 
@@ -77,17 +82,17 @@ struct MockSmtcBackend {
 }
 
 impl MockSmtcBackend {
+    fn counts(&self) -> (usize, usize, usize) {
+        (self.set_thumbnail, self.clear_thumbnail, self.update)
+    }
+
     fn with_fail(fail: SmtcFail) -> Self {
         Self {
+            fail,
             set_thumbnail: 0,
             clear_thumbnail: 0,
             update: 0,
-            fail,
         }
-    }
-
-    fn counts(&self) -> (usize, usize, usize) {
-        (self.set_thumbnail, self.clear_thumbnail, self.update)
     }
 }
 
@@ -389,6 +394,7 @@ async fn bridge_refreshes_observed_position_while_smooth_playback_suppresses_pub
     let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
     let adapter = MockMediaAdapter::default();
     let (published, refreshed) = (Arc::clone(&adapter.0), Arc::clone(&adapter.2));
+    let (published_at, woke) = (Arc::clone(&adapter.3), Arc::clone(&adapter.4));
     let mut bridge = MediaSessionBridge::builder()
         .adapter(adapter)
         .snapshots(snap_rx)
@@ -400,29 +406,40 @@ async fn bridge_refreshes_observed_position_while_smooth_playback_suppresses_pub
     let handle = task::spawn(async move { bridge.run().await });
     let budget = TestBudget::Quick.timeout(false);
     time::timeout(budget, async {
-        while published.lock().is_empty() {
-            task::yield_now().await;
+        loop {
+            let notified = woke.notified();
+            if !published.lock().is_empty() {
+                break;
+            }
+            notified.await;
         }
     })
     .await
     .expect("initial publish");
     assert_eq!(published.lock().len(), 1);
 
+    let initial_at = (*published_at.lock()).expect("initial publish timestamp");
     let publishes = published.lock().len();
-    for position in [10.2, 10.4, 10.6] {
+    let mut submitted = [0.0; 3];
+    for (step, offset) in [0.2, 0.4, 0.6].into_iter().enumerate() {
+        let position = 10.0 + initial_at.elapsed().as_secs_f64() + offset;
+        submitted[step] = position;
         snap.decks[0].position = position;
         let _ = snap_tx.send(Arc::new(snap.clone()));
-        task::yield_now().await;
+        time::timeout(budget, async {
+            loop {
+                let notified = woke.notified();
+                assert_eq!(published.lock().len(), publishes);
+                if refreshed.lock().len() > step {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("observed position reaches the adapter");
     }
-    time::timeout(budget, async {
-        while refreshed.lock().last().copied() != Some(10.6) {
-            task::yield_now().await;
-        }
-    })
-    .await
-    .expect("observed position reaches the adapter");
-    assert_eq!(published.lock().len(), publishes);
-    assert!(refreshed.lock().iter().all(|p| *p >= 10.2));
+    assert_eq!(refreshed.lock().as_slice(), &submitted);
 
     scope.cancel();
     time::timeout(budget, handle)

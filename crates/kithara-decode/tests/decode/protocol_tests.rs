@@ -6,7 +6,7 @@ use kithara_signal::AudioChunk;
 use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use kithara_test_fixtures::assets::{alac_silence_1s, flac_unknown_length_saw_1s};
-use kithara_test_fixtures::{assets::sine_wav_a440_full_scale_2s, fixtures::tone_mp3};
+use kithara_test_fixtures::assets::{signal_mp3_saw_2s, sine_wav_a440_full_scale_2s};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
@@ -95,10 +95,10 @@ fn l2_norm(samples: &[f32]) -> f64 {
 #[case::apple(platform = apple, Backend::Apple)]
 fn spec_after_create_is_consistent_across_backends(
     #[case] backend: Backend,
-    tone_mp3: &'static [u8],
+    protocol_mp3: &'static [u8],
 ) {
-    let reference = Backend::Default.make_mp3(tone_mp3).spec();
-    let spec = backend.make_mp3(tone_mp3).spec();
+    let reference = Backend::Default.make_mp3(protocol_mp3).spec();
+    let spec = backend.make_mp3(protocol_mp3).spec();
     assert_eq!(
         spec,
         reference,
@@ -112,15 +112,15 @@ fn spec_after_create_is_consistent_across_backends(
 #[case::apple(platform = apple, Backend::Apple)]
 fn duration_after_create_is_consistent_across_backends(
     #[case] backend: Backend,
-    tone_mp3: &'static [u8],
+    protocol_mp3: &'static [u8],
 ) {
     let Some(kithara_decode::DecoderDuration::RawLength(first)) =
-        Backend::Default.make_mp3(tone_mp3).duration()
+        Backend::Default.make_mp3(protocol_mp3).duration()
     else {
         panic!("the default decoder must report a raw PCM length");
     };
     let Some(kithara_decode::DecoderDuration::RawLength(other)) =
-        backend.make_mp3(tone_mp3).duration()
+        backend.make_mp3(protocol_mp3).duration()
     else {
         panic!("backend {backend:?} must report a raw PCM length for a complete MP3 file")
     };
@@ -140,13 +140,17 @@ fn duration_after_create_is_consistent_across_backends(
 #[kithara::test]
 #[case::default(platform = all, Backend::Default)]
 #[case::apple(platform = apple, Backend::Apple)]
-fn total_frames_are_consistent_across_backends(#[case] backend: Backend, tone_mp3: &'static [u8]) {
+fn total_frames_are_consistent_across_backends(
+    #[case] backend: Backend,
+    protocol_mp3: &'static [u8],
+) {
     let frames = |backend: Backend| {
-        let mut dec = backend.make_mp3(tone_mp3);
+        let mut dec = backend.make_mp3(protocol_mp3);
         let samples = drain_all(&mut *dec);
         samples.len() / dec.spec().channels().max(1) as usize
     };
     let first = frames(Backend::Default);
+    assert!(first > 0, "default decoder must produce non-zero frames");
     let other = frames(backend);
     let tol = first.max(other) / 100;
     let diff = first.abs_diff(other);
@@ -162,12 +166,12 @@ fn total_frames_are_consistent_across_backends(#[case] backend: Backend, tone_mp
 #[case::apple(platform = apple, Backend::Apple)]
 fn seek_then_first_chunk_timestamp_is_after_target(
     #[case] backend: Backend,
-    tone_mp3: &'static [u8],
+    protocol_mp3: &'static [u8],
 ) {
     const TARGET: Duration = Duration::from_millis(500);
     let tol = Duration::from_millis(200);
 
-    let mut dec = backend.make_mp3(tone_mp3);
+    let mut dec = backend.make_mp3(protocol_mp3);
     dec.seek(TARGET).expect("seek should succeed");
     let outcome = dec.next_chunk().expect("next_chunk after seek");
     let chunk = AudioChunk::try_from(outcome).expect("at least one chunk after a 0.5s seek");
@@ -182,8 +186,8 @@ fn seek_then_first_chunk_timestamp_is_after_target(
 #[kithara::test]
 #[case::default(platform = all, Backend::Default)]
 #[case::apple(platform = apple, Backend::Apple)]
-fn end_of_stream_returns_none_repeatedly(#[case] backend: Backend, tone_mp3: &'static [u8]) {
-    let mut dec = backend.make_mp3(tone_mp3);
+fn end_of_stream_returns_none_repeatedly(#[case] backend: Backend, protocol_mp3: &'static [u8]) {
+    let mut dec = backend.make_mp3(protocol_mp3);
     while matches!(
         dec.next_chunk().expect("decode before EOF should succeed"),
         DecoderChunkOutcome::Chunk(_)
@@ -307,11 +311,11 @@ fn apple_decodes_standalone(#[case] case: StandaloneCase, standalone_audio: [&'s
 }
 
 #[kithara::test(platform = apple)]
-fn full_decode_l2_norm_matches_within_tolerance(tone_mp3: &'static [u8]) {
+fn full_decode_l2_norm_matches_within_tolerance(protocol_mp3: &'static [u8]) {
     const TOL_REL: f64 = 0.02;
 
-    let mut sym = Backend::Default.make_mp3(tone_mp3);
-    let mut apl = Backend::Apple.make_mp3(tone_mp3);
+    let mut sym = Backend::Default.make_mp3(protocol_mp3);
+    let mut apl = Backend::Apple.make_mp3(protocol_mp3);
 
     let sym_samples = drain_all(&mut *sym);
     let apl_samples = drain_all(&mut *apl);
@@ -331,6 +335,11 @@ fn full_decode_l2_norm_matches_within_tolerance(tone_mp3: &'static [u8]) {
         rel,
         TOL_REL
     );
+}
+
+#[kithara::fixture]
+fn protocol_mp3() -> &'static [u8] {
+    signal_mp3_saw_2s().bytes()
 }
 
 #[kithara::fixture]
