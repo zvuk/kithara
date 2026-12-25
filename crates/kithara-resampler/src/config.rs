@@ -3,7 +3,7 @@ use std::{
     num::{NonZeroU32, NonZeroUsize},
 };
 
-use kithara_bufpool::PoolRegion;
+use kithara_bufpool::{PoolKey, PoolRegion};
 use kithara_config::Config;
 use serde::Deserialize;
 
@@ -86,10 +86,12 @@ impl<S> ResamplerSettings<S> {
     /// Returns [`ResamplerBuildError`] when the selected backend does not
     /// support the requested placement or mode, or when numeric tunables are
     /// invalid.
-    pub fn validate<B, T, K>(&self, backend: &B) -> Result<(), ResamplerBuildError>
+    pub fn validate<B, T, K: PoolKey, P: PoolKey, O: PoolKey>(
+        &self,
+        backend: &B,
+    ) -> Result<(), ResamplerBuildError>
     where
-        B: ResamplerBackend<T, K>,
-        K: kithara_bufpool::PoolKey,
+        B: ResamplerBackend<T, K, P, O>,
     {
         validate_settings(backend.name(), backend.capabilities(), self)
     }
@@ -125,10 +127,9 @@ impl<B, S> ResamplerConfig<B, S> {
     ///
     /// Returns [`ResamplerBuildError`] when the backend does not support the
     /// requested placement or mode, or when numeric tunables are invalid.
-    pub fn validate<T, K>(&self) -> Result<(), ResamplerBuildError>
+    pub fn validate<T, K: PoolKey, P: PoolKey, O: PoolKey>(&self) -> Result<(), ResamplerBuildError>
     where
-        B: ResamplerBackend<T, K>,
-        K: kithara_bufpool::PoolKey,
+        B: ResamplerBackend<T, K, P, O>,
     {
         self.settings.validate(&self.backend)
     }

@@ -7,11 +7,13 @@ use kithara_dsp::{
     envelope::AttackRelease,
     fade::{self, FadeCurve},
     filter::Fir,
+    pcm::{self, Store},
     routes::{
         add, affine, attack_release, fir_begin_block, fir_magnitude, fir_process,
         multiply_in_place, scale_add, scale_in_place, sub,
     },
 };
+use kithara_sample::Sample;
 use num_traits::ToPrimitive;
 
 use crate::signal::{SIZES, tone};
@@ -453,39 +455,32 @@ fn routed_vector_fade(c: &mut Criterion) {
 }
 
 fn typed_vector_gain(c: &mut Criterion) {
+    let scale = |samples: &mut [Sample<f32>]| {
+        pcm::scale_in_place(samples, -1.0, Store::Checked).expect("finite gain")
+    };
     let mut group = c.benchmark_group("typed_gain");
     for size in [128_usize, 513] {
         let mut float = tone(size);
         let mut typed: Vec<_> = float
             .iter()
-            .map(|&code| kithara_sample::Sample::<f32>::new(code).expect("finite tone"))
+            .map(|&code| Sample::<f32>::new(code).expect("finite tone"))
             .collect();
         kithara_dsp::scale_in_place(&mut float, -1.0);
-        kithara_dsp::pcm::scale_in_place(&mut typed, -1.0, kithara_dsp::pcm::Store::Checked)
-            .expect("finite gain");
-        assert!(
-            float
-                .iter()
-                .zip(&typed)
-                .all(|(a, b)| a.to_bits() == b.get().to_bits())
-        );
+        scale(&mut typed);
+        for (reference, sample) in float.iter().zip(&typed) {
+            assert_eq!(reference.to_bits(), sample.get().to_bits());
+        }
         group.throughput(Throughput::Elements(u64::try_from(size).expect("size")));
         group.bench_function(BenchmarkId::new("f32_float_entry", size), |b| {
             b.iter(|| kithara_dsp::scale_in_place(std::hint::black_box(&mut float), -1.0));
         });
         group.bench_function(BenchmarkId::new("f32_typed_entry", size), |b| {
-            b.iter(|| {
-                kithara_dsp::pcm::scale_in_place(
-                    std::hint::black_box(&mut typed),
-                    -1.0,
-                    kithara_dsp::pcm::Store::Checked,
-                )
-                .expect("finite gain")
-            });
+            b.iter(|| scale(std::hint::black_box(&mut typed)));
         });
     }
     group.finish();
 }
+
 fn criterion_benchmarks(c: &mut Criterion) {
     vector(c);
     fade_gains(c);

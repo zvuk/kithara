@@ -1,4 +1,4 @@
-use kithara_bufpool::HasPool;
+use kithara_bufpool::{HasPool, PoolKey};
 
 use crate::{ResamplerBackend, ResamplerBuildError, ResamplerConfig};
 
@@ -6,13 +6,12 @@ use crate::{ResamplerBackend, ResamplerBuildError, ResamplerConfig};
 ///
 /// Returns [`ResamplerBuildError`] when config validation fails or when the
 /// selected backend fails to construct the processor.
-pub fn create_resampler<B, S, T, K>(
+pub fn create_resampler<B, S, T, K: PoolKey, P: PoolKey, O: PoolKey>(
     config: &ResamplerConfig<B, S>,
-) -> Result<<B as ResamplerBackend<T, K>>::Resampler, ResamplerBuildError>
+) -> Result<B::Resampler, ResamplerBuildError>
 where
-    B: ResamplerBackend<T, K>,
-    K: kithara_bufpool::PoolKey,
-    S: HasPool<K>,
+    B: ResamplerBackend<T, K, P, O>,
+    S: HasPool<K> + HasPool<P> + HasPool<O>,
 {
     config.settings.validate(&config.backend)?;
     config.backend.build(&config.settings)

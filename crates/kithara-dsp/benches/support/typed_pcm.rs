@@ -1,46 +1,60 @@
-use kithara_dsp::pcm::{PcmError, Route, Store, routes};
+use kithara_dsp::{
+    deinterleave_typed_into_at,
+    pcm::{self, BinaryGain, PcmError, Route, Store, routes},
+};
+use kithara_sample::{Sample, SampleRepr, SampleSlice};
+use kithara_signal::Interleaved;
 
 const TYPED_SIZES: [usize; 3] = [128, 512, 513];
-fn typed_codes<T: kithara_sample::SampleRepr>(codes: &[T::Raw]) -> Vec<kithara_sample::Sample<T>> {
+
+fn typed_codes<T: SampleRepr>(codes: &[T::Raw]) -> Vec<Sample<T>> {
     codes
         .iter()
-        .map(|&code| kithara_sample::Sample::new(code).expect("valid benchmark code"))
+        .map(|&code| Sample::new(code).expect("valid benchmark code"))
         .collect()
 }
+
 fn even_i16(len: usize) -> Vec<i16> {
     (0..len)
         .map(|i| (i16::try_from(i % 32).unwrap_or(0) - 16) * 2)
         .collect()
 }
+
+fn dyadic_f64(len: usize) -> Vec<f64> {
+    dyadic_f32(len).into_iter().map(f64::from).collect()
+}
+
 fn bench_layout<T, F>(c: &mut Criterion, name: &str, poison: T::Raw, fill: F, wide: bool)
 where
-    T: kithara_sample::SampleRepr,
-    kithara_sample::Sample<T>: PartialEq,
+    T: SampleRepr,
+    Sample<T>: PartialEq,
     F: Fn(usize) -> Vec<T::Raw>,
 {
     let mut group = c.benchmark_group(name);
     let channels = consts::TWO;
-    let poison = kithara_sample::Sample::<T>::new(poison).expect("valid poison");
+    let poison = Sample::<T>::new(poison).expect("valid poison");
     let spec = AudioSpec::stereo(NonZeroU32::MIN);
+    let split = |source: Interleaved<'_, T>, planes: &mut [Vec<Sample<T>>]| {
+        let [left, right] = planes else {
+            unreachable!("stereo")
+        };
+        let mut slices = [left.as_mut_slice(), right.as_mut_slice()];
+        deinterleave_typed_into_at(source, &mut slices, 0).expect("split");
+    };
     for frames in TYPED_SIZES {
         let size = frames * channels.get();
         for off in [0_usize, 1] {
             let (input, start) = prefixed(&typed_codes::<T>(&fill(size)), off, poison);
-            let mut expect = vec![vec![poison; frames]; channels.get()];
-            for (frame, pair) in input[start..].chunks_exact(2).enumerate() {
-                expect[0][frame] = pair[0];
-                expect[1][frame] = pair[1];
-            }
+            let source = || {
+                let samples = SampleSlice::try_from_samples(&input[start..]).expect("samples");
+                Interleaved::new(samples, spec, FrameCount::new(frames)).expect("stereo shape")
+            };
             let mut planes = vec![vec![poison; frames]; channels.get()];
-            let source = || kithara_signal::Interleaved::<T>::new(
-                kithara_sample::SampleSlice::try_from_samples(&input[start..]).expect("samples"),
-                spec,
-                FrameCount::new(frames),
-            )
-            .expect("stereo shape");
-            let mut slices: Vec<_> = planes.iter_mut().map(Vec::as_mut_slice).collect();
-            kithara_dsp::deinterleave_typed_into_at(source(), &mut slices, 0).expect("split");
-            assert!(planes.iter().zip(&expect).all(|(a, b)| a == b));
+            split(source(), &mut planes);
+            for (channel, plane) in planes.iter().enumerate() {
+                let expected = input[start + channel..].iter().step_by(channels.get());
+                assert!(plane.iter().eq(expected));
+            }
             assert!(input[..start].iter().all(|code| *code == poison));
             let mut joined = vec![poison; size + SUFFIX];
             for (frame, pair) in joined[..size].chunks_exact_mut(2).enumerate() {
@@ -50,36 +64,29 @@ where
             assert!(joined[size..].iter().all(|code| *code == poison));
             throughput(&mut group, size);
             let id = case_id(channels.get(), off, "split", size, lane_width(wide));
-            let mut work = planes.clone();
             group.bench_function(id, move |b| {
-                b.iter(|| {
-                    let [left, right] = work.as_mut_slice() else {
-                        unreachable!("stereo")
-                    };
-                    kithara_dsp::deinterleave_typed_into_at(
-                        std::hint::black_box(source()),
-                        &mut [left.as_mut_slice(), right.as_mut_slice()],
-                        0,
-                    )
-                    .expect("split");
-                });
+                b.iter(|| split(std::hint::black_box(source()), &mut planes));
             });
         }
     }
     group.finish();
 }
-fn gain_pair<T, F>(
+
+fn gain_pair<T: pcm::Kernel>(
     c: &mut Criterion,
     name: &str,
-    input: Vec<kithara_sample::Sample<T>>,
+    input: Vec<Sample<T>>,
     gain: T::Gain,
-    scalar: F,
+    scale: impl Fn(Sample<T>) -> Sample<T>,
 ) where
-    T: kithara_dsp::pcm::Kernel,
-    kithara_sample::Sample<T>: PartialEq,
-    F: Fn(&mut [kithara_sample::Sample<T>]) + Copy,
+    Sample<T>: PartialEq,
 {
-    let mut group = c.benchmark_group(name);
+    let mut group = c.benchmark_group(format!("typed_gain_{name}_{}", input.len()));
+    let scalar = |samples: &mut [Sample<T>]| {
+        for sample in samples {
+            *sample = scale(*sample);
+        }
+    };
     let mut expected = input.clone();
     scalar(&mut expected);
     throughput(&mut group, input.len());
@@ -108,53 +115,24 @@ fn gain_pair<T, F>(
     }
     group.finish();
 }
-fn bench_typed_gain(c: &mut Criterion) {
-    for size in TYPED_SIZES {
-        gain_pair(
-            c,
-            &format!("typed_gain_i16_{size}"),
-            typed_codes::<i16>(&even_i16(size)),
-            kithara_dsp::pcm::BinaryGain::try_new(1, 1).expect("half"),
-            |samples| {
-                for slot in samples {
-                    *slot = kithara_sample::Sample::new(slot.get() / 2).expect("even half");
-                }
-            },
-        );
-        gain_pair(
-            c,
-            &format!("typed_gain_f32_{size}"),
-            typed_codes::<f32>(&dyadic_f32(size)),
-            GAIN32,
-            |samples| {
-                for slot in samples {
-                    *slot = slot.checked_scale(GAIN32).expect("finite gain");
-                }
-            },
-        );
-        let codes: Vec<_> = dyadic_f32(size).into_iter().map(f64::from).collect();
-        gain_pair(
-            c,
-            &format!("typed_gain_f64_{size}"),
-            typed_codes::<f64>(&codes),
-            GAIN64,
-            |samples| {
-                for slot in samples {
-                    *slot = slot.checked_scale(GAIN64).expect("finite gain");
-                }
-            },
-        );
-    }
-}
+
 fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_layout::<f32, _>(c, "typed_layout_f32", POISON32, dyadic_f32, false);
     bench_layout::<i16, _>(c, "typed_layout_i16", POISON16, even_i16, false);
-    bench_layout::<f64, _>(
-        c,
-        "typed_layout_f64",
-        7.0,
-        |n| dyadic_f32(n).into_iter().map(f64::from).collect(),
-        true,
-    );
-    bench_typed_gain(c);
+    bench_layout::<f64, _>(c, "typed_layout_f64", 7.0, dyadic_f64, true);
+    for size in TYPED_SIZES {
+        let integer = typed_codes::<i16>(&even_i16(size));
+        let half = BinaryGain::try_new(1, 1).expect("half");
+        gain_pair(c, "i16", integer, half, |x| {
+            Sample::new(x.get() / 2).expect("even half")
+        });
+        let single = typed_codes::<f32>(&dyadic_f32(size));
+        gain_pair(c, "f32", single, GAIN32, |x| {
+            x.checked_scale(GAIN32).expect("finite gain")
+        });
+        let double = typed_codes::<f64>(&dyadic_f64(size));
+        gain_pair(c, "f64", double, GAIN64, |x| {
+            x.checked_scale(GAIN64).expect("finite gain")
+        });
+    }
 }

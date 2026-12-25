@@ -278,27 +278,19 @@ fn bench_typed(c: &mut Criterion) {
         };
         run(&mut typed, &mut actual, 0..frames);
         for start in (0..frames).step_by(31) {
-            run(
-                &mut partitioned,
-                &mut expected,
-                start..(start + 31).min(frames),
-            );
+            let end = (start + 31).min(frames);
+            run(&mut partitioned, &mut expected, start..end);
         }
         assert_eq!(actual, expected);
         let mut raw_output = raw_template.clone();
         raw.process(&mut raw_output, 0..frames)
             .expect("prepared planes");
-        assert!(
-            actual
-                .iter()
-                .flatten()
-                .zip(raw_output.iter().flatten())
-                .all(|(a, b)| (a.get() - b).abs() < 0.003)
-        );
+        for (sample, reference) in actual.iter().flatten().zip(raw_output.iter().flatten()) {
+            assert!((sample.get() - reference).abs() < 0.003);
+        }
         let bytes = typed.storage_bytes();
-        group.throughput(Throughput::Elements(
-            u64::try_from(frames * PLANES.get()).expect("bounded block"),
-        ));
+        let elements = u64::try_from(frames * PLANES.get()).expect("bounded block");
+        group.throughput(Throughput::Elements(elements));
         let id = BenchmarkId::new(format!("checked_bytes_{bytes}"), frames);
         group.bench_function(id, |b| {
             b.iter_batched_ref(
@@ -324,6 +316,7 @@ fn bench_typed(c: &mut Criterion) {
     }
     group.finish();
 }
+
 fn criterion_benchmarks(c: &mut Criterion) {
     bench_planes(c);
     bench_windows(c);

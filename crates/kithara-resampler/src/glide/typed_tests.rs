@@ -1,6 +1,8 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolSlot, VecKey};
+use kithara_bufpool::{
+    HasPool, OverallBudget, Pool, PoolConfig, PoolError, PoolRegion, PoolSlot, VecKey,
+};
 use kithara_dsp::{
     filter::{Coefficients, Hertz, Type},
     interp::Interpolation,
@@ -10,18 +12,36 @@ use kithara_test_utils::kithara;
 
 use super::{GlideBackend, GlideConfig, GlideResampler, GlideSample};
 use crate::{
-    RatioGlide, Resampler, ResamplerBackend, ResamplerConfig, ResamplerError, ResamplerMode,
+    RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError, ResamplerError, ResamplerMode,
     ResamplerOptions, ResamplerSettings, create_resampler,
 };
 
-#[derive(Pool)]
-struct TypedPools {
-    integer: PoolSlot<VecKey<i128, 8>>,
-    double: PoolSlot<VecKey<f64, 8>>,
+macro_rules! typed_pools {
+    ($($name:ident: $ty:ty),+ $(,)?) => {
+        #[derive(Pool)]
+        struct TypedPools {
+            raw: PoolSlot<f32>,
+            integer: PoolSlot<VecKey<i128, 8>>,
+            double: PoolSlot<VecKey<f64, 8>>,
+            $($name: PoolSlot<VecKey<Sample<$ty>, 8>>,)+
+        }
+        fn pools(bytes: usize) -> PoolRegion<TypedPools> {
+            let config = PoolConfig::builder().max_buffers(64).build();
+            TypedPools::builder(OverallBudget(bytes))
+                .raw(config).integer(config).double(config)
+                $(.$name(config))+
+                .build().expect("typed pool budget")
+        }
+    };
 }
+typed_pools!(
+    s8: i8, u8s: u8, s16: i16, u16s: u16, s24: I24, u24s: U24,
+    s32: i32, u32s: u32, s64: i64, u64s: u64, f32s: f32, f64s: f64,
+);
+
 fn processor<T: GlideSample>(ratio: f64, anti_alias: bool) -> GlideResampler<T>
 where
-    TypedPools: HasPool<T::Pool>,
+    TypedPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
     configured_processor(ratio, anti_alias, 1, Interpolation::Linear)
 }
@@ -32,19 +52,21 @@ fn configured_processor<T: GlideSample>(
     interpolation: Interpolation,
 ) -> GlideResampler<T>
 where
-    TypedPools: HasPool<T::Pool>,
+    TypedPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
-    let pools = TypedPools::builder(OverallBudget(4 * 1024 * 1024))
-        .integer(PoolConfig::builder().max_buffers(64).build())
-        .double(PoolConfig::builder().max_buffers(64).build())
-        .build()
-        .expect("typed pool budget");
     let backend = GlideBackend::with_config(GlideConfig {
         anti_alias,
         interpolation,
     })
     .for_sample::<T>();
-    let settings = ResamplerSettings::builder()
+    let config = ResamplerConfig::builder()
+        .backend(backend)
+        .settings(settings(ratio, channels, 4 * 1024 * 1024))
+        .build();
+    create_resampler(&config).expect("typed Glide preparation")
+}
+fn settings(ratio: f64, channels: usize, bytes: usize) -> ResamplerSettings<TypedPools> {
+    ResamplerSettings::builder()
         .channels(NonZeroUsize::new(channels).expect("channels"))
         .mode(ResamplerMode::VariableRatio {
             sample_rate: NonZeroU32::new(48_000).expect("rate"),
@@ -52,19 +74,34 @@ where
             glide: None,
         })
         .options(ResamplerOptions::builder().chunk_size(32).build())
-        .pools(pools)
-        .build();
-    let config = ResamplerConfig::builder()
-        .backend(backend)
-        .settings(settings)
-        .build();
-    create_resampler(&config).expect("typed Glide preparation")
+        .pools(pools(bytes))
+        .build()
 }
+
+#[kithara::test(native)]
+fn position_and_output_planes_share_the_region_budget() {
+    let backend = GlideBackend::new();
+    let typed = backend.for_sample::<Sample<i64>>();
+    for error in [
+        backend.build(&settings(1.0, 2, 2_700)).err(),
+        typed.build(&settings(1.0, 2, 6_000)).err(),
+    ] {
+        assert!(matches!(
+            error,
+            Some(ResamplerBuildError::Pool(
+                PoolError::OverallBudgetExceeded { .. }
+            ))
+        ));
+    }
+}
+
 fn native_control<T>(raw: [T::Raw; 5], midpoint: T::Raw)
 where
     T: SampleRepr,
     Sample<T>: GlideSample,
-    TypedPools: HasPool<<Sample<T> as GlideSample>::Pool>,
+    TypedPools: HasPool<<Sample<T> as GlideSample>::Pool>
+        + HasPool<<Sample<T> as GlideSample>::Positions>
+        + HasPool<<Sample<T> as GlideSample>::Output>,
     T::Raw: PartialEq,
 {
     let input = raw.map(|raw| Sample::<T>::new(raw).expect("native fixture"));
@@ -243,20 +280,26 @@ fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
 }
 
 #[kithara::test(native)]
-fn partitioned_flush_consumes_the_last_frame_at_one_sixth() {
+fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
     let sample = Sample::<i64>::new(123).expect("sample");
-    for capacity in [1, 2, 3, 6] {
-        let mut resampler = processor::<Sample<i64>>(1.0 / 6.0, false);
-        for end in (capacity..=6).step_by(capacity) {
-            let mut output = [Sample::<i64>::new(0).expect("sentinel"); 6];
-            let counts = resampler
-                .flush_into_buffer(&[&[sample]], &mut [&mut output[..capacity]])
-                .expect("partial flush");
-            assert_eq!(
-                (counts.first(), counts.second()),
-                (usize::from(end == 6), capacity)
-            );
-            assert_eq!(output[..capacity], [sample; 6][..capacity]);
+    for (frames, total) in [(1_u16, 6_u16), (1, 7), (3, 21), (3, 7)] {
+        let ratio = f64::from(frames) / f64::from(total);
+        let (frames, total) = (usize::from(frames), usize::from(total));
+        let input = [sample; 3];
+        for capacity in 1..=total + 1 {
+            let mut resampler = processor::<Sample<i64>>(ratio, false);
+            let mut consumed = 0;
+            for start in (0..total).step_by(capacity) {
+                let mut output = [Sample::<i64>::new(0).expect("sentinel"); 22];
+                let counts = resampler
+                    .flush_into_buffer(&[&input[consumed..frames]], &mut [&mut output[..capacity]])
+                    .expect("partial flush");
+                let end = (start + capacity).min(total);
+                consumed += counts.first();
+                assert_eq!(consumed, end * frames / total);
+                assert_eq!(counts.second(), end - start);
+                assert_eq!(output[..end - start], [sample; 22][..end - start]);
+            }
         }
     }
 }
@@ -315,46 +358,31 @@ async fn typed_rejection_preserves_all_planes_and_stream_state() {
             Sample::<f64>::new(if frame % 2 == 0 { f64::MAX } else { -f64::MAX }).expect("finite")
         });
         let sentinel = Sample::<f64>::new(42.0).expect("sentinel");
-        let mut left = [sentinel; 10];
-        let mut right = left;
+        let mut output = [[sentinel; 10]; 2];
         for ratio in [f64::NAN, 0.0, 9.0] {
             assert!(matches!(
                 live.control_mut().expect("control").set_ratio(ratio),
                 Err(ResamplerError::InvalidRatio(_))
             ));
         }
+        let mut planes = output.each_mut().map(<[_; 10]>::as_mut_slice);
         let failure = if exact {
-            live.process_exact_span(&[&good[..], &bad[..]], &mut [&mut left[..], &mut right[..]])
+            live.process_exact_span(&[&good[..], &bad[..]], &mut planes)
         } else {
-            live.process_into_buffer(&[&good, &bad], &mut [&mut left, &mut right])
+            live.process_into_buffer(&[&good, &bad], &mut planes)
                 .map(|_| ())
         };
-        assert!(
-            failure.is_err(),
-            "native arithmetic must reject the extreme block"
-        );
-        assert!(
-            left.iter().chain(&right).all(|s| s.get() == sentinel.get()),
-            "rejected output must stay untouched"
-        );
-        let mut expected_left = left;
-        let mut expected_right = right;
-        let a = live
-            .process_into_buffer(&[&good, &good], &mut [&mut left, &mut right])
-            .expect("retry");
-        let b = fresh
-            .process_into_buffer(
-                &[&good, &good],
-                &mut [&mut expected_left, &mut expected_right],
-            )
-            .expect("fresh");
-        assert_eq!(a, b);
-        for (actual, expected) in [(left, expected_left), (right, expected_right)] {
-            assert_eq!(
-                actual.map(|s| s.get().to_bits()),
-                expected.map(|s| s.get().to_bits())
-            );
-        }
+        assert!(failure.is_err(), "extreme input must fail");
+        assert_eq!(output, [[sentinel; 10]; 2]);
+        let retry = |processor: &mut GlideResampler<Sample<f64>>| {
+            let mut result = output;
+            let mut planes = result.each_mut().map(<[_; 10]>::as_mut_slice);
+            let counts = processor
+                .process_into_buffer(&[&good, &good], &mut planes)
+                .expect("retry");
+            (counts, result.map(|plane| plane.map(|s| s.get().to_bits())))
+        };
+        assert_eq!(retry(live), retry(fresh));
     }
     for anti_alias in [false, true] {
         for exact in [false, true] {

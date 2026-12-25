@@ -3,7 +3,7 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use kithara_bufpool::HasPool;
+use kithara_bufpool::{HasPool, PoolKey};
 use kithara_dsp::{
     filter::{Coefficients, Errors, FilterError, Hertz, Type},
     interp::Interpolation,
@@ -13,6 +13,8 @@ use smallvec::SmallVec;
 
 use super::sample::{GlideSample, WindowFilter};
 use crate::{ResamplerBuildError, ResamplerError, ResamplerMode, ResamplerSettings};
+
+type Buffer<K> = <K as PoolKey>::Buffer;
 
 pub(in crate::glide) struct RenderRequest<'a, I, O> {
     pub(in crate::glide) input: &'a [I],
@@ -34,14 +36,14 @@ mod consts {
 /// A lookahead copy filters the rest, keeping output chunk-independent.
 #[derive(fieldwork::Fieldwork)]
 pub(in crate::glide) struct GlideEngine<T: GlideSample = f32> {
-    windows: SmallVec<[T::Buffer; 8]>,
-    positions: Box<[T::Position]>,
-    levels: T::Buffer,
-    history: T::Buffer,
+    windows: SmallVec<[Buffer<T::Pool>; 8]>,
+    positions: Buffer<T::Positions>,
+    levels: Buffer<T::Pool>,
+    history: Buffer<T::Pool>,
     filter: T::Filter,
     lookahead: T::Filter,
     candidate: T::Filter,
-    output: Box<[Box<[T]>]>,
+    output: SmallVec<[Buffer<T::Output>; 8]>,
     tuned: Option<f64>,
     seeded: bool,
     interpolation: Interpolation,
@@ -56,10 +58,9 @@ impl<T: GlideSample> GlideEngine<T> {
         settings: &ResamplerSettings<S>,
         max_input_frames: usize,
         interpolation: Interpolation,
-        backend: &'static str,
     ) -> Result<Self, ResamplerBuildError>
     where
-        S: HasPool<T::Pool>,
+        S: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
     {
         let pools = &settings.pools;
         let channels = settings.channels;
@@ -69,29 +70,20 @@ impl<T: GlideSample> GlideEngine<T> {
             })?;
         let max_output_frames =
             max_output_frames(max_input_frames, settings.options.max_ratio_adjustment);
-        let mut positions = Vec::<T::Position>::new();
-        positions
-            .try_reserve_exact(max_output_frames)
-            .map_err(|error| ResamplerBuildError::BackendBuild {
-                backend,
-                detail: error.to_string(),
-            })?;
-        positions.resize(max_output_frames, T::Position::default());
-        let positions = positions.into_boxed_slice();
-        let levels = T::buffer(pools, channels.get())?;
-        let history = T::buffer(pools, channels.get())?;
+        let positions = pools.get_with_len::<T::Positions>(max_output_frames)?;
+        let levels = pools.get_with_len::<T::Pool>(channels.get())?;
+        let history = pools.get_with_len::<T::Pool>(channels.get())?;
         let mut windows = SmallVec::new();
+        let mut output = SmallVec::new();
+        let window_len = max_input_frames
+            .saturating_add(2)
+            .saturating_add(usize::from(interpolation.padding().1));
         for _ in 0..channels.get() {
-            let window_len = max_input_frames
-                .saturating_add(2)
-                .saturating_add(usize::from(interpolation.padding().1));
-            windows.push(T::buffer(pools, window_len)?);
+            windows.push(pools.get_with_len::<T::Pool>(window_len)?);
+            output.push(T::output_buffer(pools, max_output_frames)?);
         }
-        let silence = T::silence()?;
         Ok(Self {
-            output: (0..channels.get())
-                .map(|_| vec![silence; max_output_frames].into_boxed_slice())
-                .collect(),
+            output,
             windows,
             positions,
             levels,

@@ -45,7 +45,7 @@ impl<T> GlideBackend<T> {
     }
 }
 
-impl<T: GlideSample> ResamplerBackend<T, T::Pool> for GlideBackend<T> {
+impl<T: GlideSample> ResamplerBackend<T, T::Pool, T::Positions, T::Output> for GlideBackend<T> {
     type Resampler = GlideResampler<T>;
 
     fn build<S>(
@@ -53,7 +53,7 @@ impl<T: GlideSample> ResamplerBackend<T, T::Pool> for GlideBackend<T> {
         settings: &ResamplerSettings<S>,
     ) -> Result<Self::Resampler, ResamplerBuildError>
     where
-        S: HasPool<T::Pool>,
+        S: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
     {
         settings.validate(self)?;
         GlideResampler::new(self.name(), self.config, settings)

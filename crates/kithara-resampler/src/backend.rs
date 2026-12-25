@@ -1,8 +1,9 @@
-use kithara_bufpool::HasPool;
+use kithara_bufpool::{HasPool, PoolKey};
 
 use crate::{Resampler, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
 
-pub trait ResamplerBackend<T = f32, K: kithara_bufpool::PoolKey = f32>:
+/// Backends can share one pool key or use separate history, position and output keys.
+pub trait ResamplerBackend<T = f32, K: PoolKey = f32, P: PoolKey = K, O: PoolKey = K>:
     Clone + Send + Sync + 'static
 {
     type Resampler: Resampler<T>;
@@ -16,7 +17,7 @@ pub trait ResamplerBackend<T = f32, K: kithara_bufpool::PoolKey = f32>:
         settings: &ResamplerSettings<S>,
     ) -> Result<Self::Resampler, ResamplerBuildError>
     where
-        S: HasPool<K>;
+        S: HasPool<K> + HasPool<P> + HasPool<O>;
     /// Reject a format mismatch before any stream state exists.
     /// No conversion adapter or alternate backend is selected.
     /// # Errors

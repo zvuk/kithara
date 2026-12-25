@@ -3,7 +3,9 @@ use std::{
     ops::{DerefMut, Range},
 };
 
-use kithara_bufpool::{HasPool, PoolKey, PoolRegion, PooledVec, SampleBuffer, VecKey};
+use kithara_bufpool::{
+    HasPool, PoolKey, PoolKeyWithLen, PoolRegion, PooledVec, SampleBuffer, VecKey,
+};
 use kithara_dsp::{
     filter::{Biquad, Coefficients, StatefulSample, TypedFilter},
     interp::{Interpolation, RateRamp, interpolate, interpolate_working},
@@ -89,18 +91,18 @@ where
 #[doc(hidden)]
 pub trait GlideSample: Copy + Send + Sync + 'static {
     type Working: Copy + Send + 'static;
-    type Position: Copy + Default + Send + 'static;
+    type Position: Copy + Send + 'static;
     fn positions(ramp: RateRamp, start: f64, end: f64, output: &mut [Self::Position]) -> usize;
-    type Pool: PoolKey;
-    type Buffer: DerefMut<Target = [Self::Working]> + Send + 'static;
+    type Pool: PoolKeyWithLen<Buffer: DerefMut<Target = [Self::Working]> + Send + 'static>;
+    type Positions: PoolKeyWithLen<Buffer: DerefMut<Target = [Self::Position]> + Send + 'static>;
+    type Output: PoolKey<Buffer: DerefMut<Target = [Self]> + Send + 'static>;
     type Filter: WindowFilter<Self::Working>;
     fn passthrough(ratio: f64, tolerance: f64) -> bool;
     fn supports_format<R: kithara_sample::SampleRepr>() -> bool;
-    fn buffer<S: HasPool<Self::Pool>>(
+    fn output_buffer<S: HasPool<Self::Output>>(
         pools: &PoolRegion<S>,
         frames: usize,
-    ) -> Result<Self::Buffer, ResamplerBuildError>;
-    fn silence() -> Result<Self, ResamplerBuildError>;
+    ) -> Result<<Self::Output as PoolKey>::Buffer, ResamplerBuildError>;
     fn read(self) -> Result<Self::Working, ResamplerError>;
     fn render(
         method: Interpolation,
@@ -117,7 +119,8 @@ impl GlideSample for f32 {
         ramp.positions(start, end, output)
     }
     type Pool = f32;
-    type Buffer = SampleBuffer;
+    type Positions = f32;
+    type Output = f32;
     type Filter = Biquad;
     fn passthrough(ratio: f64, tolerance: f64) -> bool {
         (ratio - 1.0).abs() <= tolerance
@@ -125,18 +128,11 @@ impl GlideSample for f32 {
     fn supports_format<R: kithara_sample::SampleRepr>() -> bool {
         std::any::TypeId::of::<R>() == std::any::TypeId::of::<f32>()
     }
-    fn buffer<S: HasPool<f32>>(
+    fn output_buffer<S: HasPool<f32>>(
         pools: &PoolRegion<S>,
         frames: usize,
     ) -> Result<SampleBuffer, ResamplerBuildError> {
-        let mut buffer = pools.get::<f32>();
-        buffer.ensure_len(frames).map_err(build_error)?;
-        buffer.shrink_to_fit();
-        buffer.fill(0.0);
-        Ok(buffer)
-    }
-    fn silence() -> Result<Self, ResamplerBuildError> {
-        Ok(0.0)
+        Ok(pools.get_with_len::<f32>(frames)?)
     }
     fn read(self) -> Result<f32, ResamplerError> {
         Ok(self)
@@ -174,7 +170,8 @@ where
         written
     }
     type Pool = VecKey<T::History, 8>;
-    type Buffer = PooledVec<T::History, 8>;
+    type Positions = VecKey<f64, 8>;
+    type Output = VecKey<Self, 8>;
     type Filter = TypedFilter<T, P>;
     fn passthrough(ratio: f64, _: f64) -> bool {
         ratio == 1.0
@@ -182,17 +179,15 @@ where
     fn supports_format<R: kithara_sample::SampleRepr>() -> bool {
         std::any::TypeId::of::<R>() == std::any::TypeId::of::<T>()
     }
-    fn buffer<S: HasPool<Self::Pool>>(
+    fn output_buffer<S: HasPool<Self::Output>>(
         pools: &PoolRegion<S>,
         frames: usize,
-    ) -> Result<Self::Buffer, ResamplerBuildError> {
-        let mut buffer = pools.get::<Self::Pool>();
-        buffer.ensure_len(frames).map_err(build_error)?;
-        buffer.fill(T::ZERO);
+    ) -> Result<PooledVec<Self, 8>, ResamplerBuildError> {
+        let silence = Sample::silence().map_err(build_error)?;
+        let mut buffer = pools.get::<Self::Output>();
+        buffer.try_reserve(frames)?;
+        buffer.try_extend(std::iter::repeat_n(silence, frames))?;
         Ok(buffer)
-    }
-    fn silence() -> Result<Self, ResamplerBuildError> {
-        Sample::silence().map_err(build_error)
     }
     fn read(self) -> Result<T::History, ResamplerError> {
         T::input(self).map_err(Into::into)

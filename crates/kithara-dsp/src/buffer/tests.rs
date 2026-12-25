@@ -44,7 +44,15 @@ trait Codes: SampleRepr {
     fn code(channel: usize, frame: usize) -> Self::Raw;
 }
 macro_rules! codes {
-    ($($ty:ty => |$channel:ident, $frame:ident| $e:expr),+ $(,)?) => {$( impl Codes for $ty { fn code($channel: usize, $frame: usize) -> Self::Raw { $e } } )+};
+    ($($ty:ty => |$channel:ident, $frame:ident| $e:expr),+ $(,)?) => {
+        $(impl Codes for $ty {
+            fn code($channel: usize, $frame: usize) -> Self::Raw { $e }
+        })+
+        #[kithara::test]
+        fn typed_layout_preserves_independent_codes_for_every_format() {
+            $(check::<$ty>();)+
+        }
+    };
 }
 codes! {
     f32 => |channel, frame| f32::from(n(channel)) - f32::from(n(frame)) * 0.25,
@@ -62,10 +70,9 @@ codes! {
 }
 fn fill<T: Codes, P: SamplePolicy<T>>(planar: &mut Planar<T, P>, frames: usize) {
     for channel in 0..usize::from(planar.spec().channels()) {
-        for frame in 0..frames {
-            if let Some(slot) = planar.channel_mut(channel).expect("ch").get_mut(frame) {
-                *slot = admit(T::code(channel, frame));
-            }
+        let plane = planar.channel_mut(channel).expect("fixture channel");
+        for (frame, slot) in plane[..frames].iter_mut().enumerate() {
+            *slot = admit(T::code(channel, frame));
         }
     }
 }
@@ -117,29 +124,24 @@ where
     )
     .expect("v");
     let mark = sample(2, 2);
-    let mut planes = vec![vec![mark; END + 2]; WIDTH];
-    {
-        let mut dest: Vec<_> = planes.iter_mut().map(Vec::as_mut_slice).collect();
-        deinterleave_typed_into_at(src, &mut dest, OFFSET).expect("d");
-    }
+    let mut planes = [[mark; END + 2]; WIDTH];
+    let mut dest = planes.each_mut().map(<[_; END + 2]>::as_mut_slice);
+    deinterleave_typed_into_at(src, &mut dest, OFFSET).expect("d");
     for (channel, plane) in planes.iter().enumerate() {
         assert_eq!(plane.first().copied(), Some(mark));
         check_channel(plane, channel, OFFSET, FRAMES);
         assert_eq!(plane.last().copied(), Some(mark));
     }
-    let kept = planes.clone();
-    {
-        let mut dest: Vec<_> = planes.iter_mut().map(Vec::as_mut_slice).collect();
-        dest.pop();
-        assert!(deinterleave_typed_into_at(src, &mut dest, OFFSET).is_err());
-    }
+    let kept = planes;
+    let mut dest = planes.each_mut().map(<[_; END + 2]>::as_mut_slice);
+    assert!(deinterleave_typed_into_at(src, &mut dest[..WIDTH - 1], OFFSET).is_err());
     assert_eq!(planes, kept);
-    let mut short = vec![vec![mark; END - 1]; WIDTH];
-    let before = short.clone();
-    let mut slices: Vec<_> = short.iter_mut().map(Vec::as_mut_slice).collect();
+    let mut short = [[mark; END - 1]; WIDTH];
+    let before = short;
+    let mut slices = short.each_mut().map(<[_; END - 1]>::as_mut_slice);
     assert!(deinterleave_typed_into_at(src, &mut slices, OFFSET).is_err());
     assert_eq!(short, before);
-    let mut slices: Vec<_> = planes.iter_mut().map(Vec::as_mut_slice).collect();
+    let mut slices = planes.each_mut().map(<[_; END + 2]>::as_mut_slice);
     assert!(deinterleave_typed_into_at(src, &mut slices, usize::MAX).is_err());
     assert_eq!(planes, kept);
     let mut dest = Planar::<T>::new(&pools, spec(3), FrameCount::new(1)).expect("a");
@@ -166,22 +168,6 @@ where
     let snap = planar.as_samples().to_vec();
     assert!(permute_typed_channels(&mut planar, &[0, 0, 1]).is_err());
     assert_eq!(planar.as_samples(), snap.as_slice());
-}
-
-#[kithara::test]
-fn typed_layout_preserves_independent_codes_for_every_format() {
-    check::<f32>();
-    check::<f64>();
-    check::<i8>();
-    check::<i16>();
-    check::<I24>();
-    check::<i32>();
-    check::<i64>();
-    check::<u8>();
-    check::<u16>();
-    check::<U24>();
-    check::<u32>();
-    check::<u64>();
 }
 
 #[kithara::test]

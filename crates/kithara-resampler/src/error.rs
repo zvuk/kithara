@@ -3,6 +3,9 @@ use thiserror::Error;
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum ResamplerBuildError {
+    #[error("resampler scratch allocation failed: {0}")]
+    Pool(#[from] kithara_bufpool::PoolError),
+
     #[error("resampler backend {backend} does not accept {domain:?} {bits}-bit PCM")]
     UnsupportedFormat {
         backend: &'static str,
