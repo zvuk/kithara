@@ -178,6 +178,11 @@ impl Chorus {
         Ok(())
     }
 
+    pub fn reset(&mut self) {
+        finish_silent_cross(self, false);
+        self.phase = 0.0;
+    }
+
     /// Moves the running chorus to `sample_rate` inside prepared storage.
     ///
     /// # Errors

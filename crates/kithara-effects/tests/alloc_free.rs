@@ -5,8 +5,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
-    Ceiling, DeckEffect, FxParamChange, FxSlot, GainDb, LimiterConfig, LimiterControls,
-    LookaheadMs, PeakLimiter, Switch,
+    Ceiling, DeckEffect, FxChoices, FxParamChange, FxSlot, GainDb, LimiterConfig, LimiterControls,
+    LookaheadMs, MasterFx, MasterSlot, PeakLimiter, Switch,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     delay::Feedback,
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
@@ -17,6 +17,7 @@ use kithara_effects::{
     saturator::{Drive, Saturator, SaturatorConfig},
     spectral::{Longest, SpectralDelay, SpectralDelayConfig, Tilt},
     sub_mono::{Frequency, SubMono, SubMonoConfig},
+    tone::ToneConfig,
 };
 use kithara_test_utils::{bufpool::pools, kithara};
 
@@ -101,7 +102,7 @@ fn reverb_process_reset_and_tail_retirement_never_allocate() {
 }
 
 #[kithara::test(native)]
-fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
+fn chorus_process_set_retune_reset_and_tail_retirement_never_allocate() {
     let mut chorus = Chorus::new(
         NonZeroU32::new(44_100).unwrap(),
         NonZeroU32::new(96_000).unwrap(),
@@ -150,6 +151,7 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
             .process([&silence, &silence], [&mut left, &mut right])
             .unwrap();
         assert!(chorus.tail_exhausted());
+        chorus.reset();
     });
     exercise_silent_sizes(&silence, &mut left, &mut right, |input, wet| {
         chorus.process(input, wet).unwrap();
@@ -157,7 +159,7 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
 }
 
 #[kithara::test(native)]
-fn phaser_process_set_retune_and_tail_retirement_never_allocate() {
+fn phaser_process_set_retune_reset_and_tail_retirement_never_allocate() {
     let mut phaser = Phaser::new(
         NonZeroU32::new(44_100).unwrap(),
         NonZeroU32::new(96_000).unwrap(),
@@ -192,6 +194,7 @@ fn phaser_process_set_retune_and_tail_retirement_never_allocate() {
                 .process([&silence, &silence], [&mut left, &mut right])
                 .unwrap();
         }
+        phaser.reset();
     });
     exercise_silent_sizes(&silence, &mut left, &mut right, |input, wet| {
         phaser.process(input, wet).unwrap();
@@ -498,7 +501,7 @@ fn glue_compressor_process_controls_reset_tail_and_retune_never_allocate() {
 }
 
 #[kithara::test(native)]
-fn graphic_eq_switch_recall_glide_retune_drain_and_reenable_never_allocate() {
+fn graphic_eq_switch_recall_glide_retune_and_reenable_never_allocate() {
     const ENABLED: usize = 11;
     let mut eq = Switch::new(GraphicEqConfig::default())
         .prepare(
@@ -612,4 +615,50 @@ fn spectral_delay_process_set_retune_reset_and_tail_retirement_never_allocate() 
     exercise_silent_sizes(&silence, &mut left, &mut right, |input, wet| {
         delay.process(input, wet).unwrap();
     });
+}
+
+#[kithara::test(native)]
+fn master_slot_choices_edits_and_retunes_never_allocate() {
+    let rate = |hz| NonZeroU32::new(hz).unwrap();
+    let mut slot = MasterSlot::new(MasterFx::Sub)
+        .offer(MasterFx::Sub, SubMonoConfig::default())
+        .offer(MasterFx::Tone, ToneConfig::default())
+        .offer(MasterFx::Glue, GlueCompressorConfig::default())
+        .offer(MasterFx::Drive, SaturatorConfig::default())
+        .prepare(rate(48_000), rate(192_000), &pools())
+        .unwrap();
+    let ends: Vec<_> = slot.parameters().iter().map(|p| *p.range().end()).collect();
+    let active = [0.25_f32; 513];
+    let silence = [0.0_f32; 4096];
+    let mut left = [0.0_f32; 4096];
+    let mut right = left;
+    assert_no_alloc(|| {
+        let mut edit = |slot: &mut dyn DeckEffect, index, value, frames: usize| {
+            slot.set(FxParamChange { index, value });
+            slot.process(
+                [&active[..frames], &active[..frames]],
+                [&mut left[..frames], &mut right[..frames]],
+            );
+        };
+        for hz in [48_000, 192_000, 44_100] {
+            slot.update_sample_rate(rate(hz));
+            edit(&mut *slot, FxChoices::ENABLED, 1.0, 17);
+            for choice in [1.0, 2.0, 3.0, 4.0, 2.0, 0.0, 3.0] {
+                edit(&mut *slot, FxChoices::SELECTOR, choice, 100);
+                for (index, end) in ends.iter().enumerate().skip(2) {
+                    edit(&mut *slot, index, *end, 7);
+                }
+                edit(&mut *slot, FxChoices::SELECTOR, choice, 513);
+            }
+            edit(&mut *slot, FxChoices::ENABLED, 0.0, 1);
+        }
+        while !slot.tail_exhausted() {
+            slot.process([&silence, &silence], [&mut left, &mut right]);
+        }
+    });
+    assert!(
+        left.iter()
+            .chain(&right)
+            .all(|sample| sample.to_bits() == 0)
+    );
 }

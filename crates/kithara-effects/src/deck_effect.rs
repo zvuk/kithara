@@ -104,12 +104,16 @@ pub trait DeckEffect: Send {
     /// signal.
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
 
+    /// Starts afresh with the present parameter values. No history, glide or
+    /// fade remains. Neither allocates nor frees.
+    fn reset(&mut self);
+
     /// Applies a declared change validated against [`DeckEffect::parameters`]
     /// from the next frame processed, without allocating or freeing.
     fn set(&mut self, change: FxParamChange);
 
-    /// Reports whether silent input stays silent with no pending fade or tail.
-    /// Until true, the owner keeps calling on silent input.
+    /// Reports whether silent input stays silent with no pending glide, fade
+    /// or tail. Until true, the owner keeps calling on silent input.
     fn tail_exhausted(&self) -> bool;
 
     /// Retunes all the effect derives from the sample rate to `sample_rate`,
@@ -140,6 +144,10 @@ macro_rules! impl_deck_effect {
 
             fn set(&mut self, change: $crate::FxParamChange) {
                 let _ = Self::set(self, change);
+            }
+
+            fn reset(&mut self) {
+                Self::reset(self);
             }
 
             fn tail_exhausted(&self) -> bool {

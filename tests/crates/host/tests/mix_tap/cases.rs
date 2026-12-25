@@ -1123,6 +1123,7 @@ impl kithara::effects::DeckEffect for CountingEffect {
     delegate::delegate! {
         to self.inner {
             fn parameters(&self) -> &[kithara::effects::FxParamDescriptor];
+            fn reset(&mut self);
             fn set(&mut self, change: kithara::effects::FxParamChange);
             fn tail_exhausted(&self) -> bool;
             fn update_sample_rate(&mut self, sample_rate: std::num::NonZeroU32);
@@ -1246,7 +1247,11 @@ async fn assert_idle_production_rack(h: &OfflinePlayer, rate_hz: u32) {
     use kithara::play::{DeckParameter, FxTarget};
 
     let rack = h.host().fx_snapshot().await;
-    let counts: Vec<_> = rack.rack().iter().map(|slot| slot.params().len()).collect();
+    let counts: Vec<_> = rack
+        .rack()
+        .iter()
+        .map(|slot| slot.params().count())
+        .collect();
     assert_eq!(counts, vec![3, 3, 4, 4, 3]);
     assert_eq!(
         rack.value(Rack(1), 0),

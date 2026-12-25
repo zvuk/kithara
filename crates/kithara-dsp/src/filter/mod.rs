@@ -20,6 +20,9 @@ pub(crate) use svf::coefficients;
 pub(crate) use self::biquad::in_f32;
 pub use self::{
     biquad::Biquad,
-    svf::{Response, SVF_CHUNK_FRAMES, StateVariableFilter, SvfDesign, decay_frames},
+    svf::{
+        BandShape, Response, SVF_CHUNK_FRAMES, StateVariableFilter, SvfBand, SvfDesign,
+        decay_frames,
+    },
 };
 pub use crate::backend::Fir;

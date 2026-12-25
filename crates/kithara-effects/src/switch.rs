@@ -5,7 +5,7 @@ use num_traits::AsPrimitive;
 
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError, FxSlot, FxSlotParam,
-    consts,
+    consts, deck_effect::stereo_frame_count,
 };
 
 /// A slot definition that puts the processor `inner` prepares behind a switch.
@@ -13,8 +13,8 @@ use crate::{
 /// It declares the parameters of `inner` in their order, then Enabled: a
 /// stepped 0 or 1 that starts at 0. Its processor crossfades linearly over
 /// 5 ms between input and `inner`. While audible, `inner` receives full input;
-/// when on, its output passes whole. Switched off, the input passes bit for bit while
-/// `inner` hears silence until its tail is exhausted, and then no calls.
+/// when on, its output passes whole. Switched off, the input passes bit for bit
+/// and `inner` gets no audio. On its return `inner` starts reset.
 #[derive(Clone, Copy, Debug)]
 pub struct Switch<C>(C);
 
@@ -43,70 +43,146 @@ impl<S, C: FxSlot<S>> FxSlot<S> for Switch<C> {
         pools: &PoolRegion<S>,
     ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
         let inner = self.0.prepare(rate, max_rate, pools)?;
-        let parameters = inner.parameters().iter().cloned().chain([enabled()]);
-        Ok(Box::new(Switched {
-            parameters: parameters.collect(),
-            inner,
-            on: false,
-            fade: 0,
-            steps: fade_steps(rate),
-        }))
+        let controls = inner.parameters().iter().cloned().enumerate();
+        let cells = controls
+            .map(|(index, domain)| (Cell::Control { index, choice: 0 }, domain))
+            .chain([(Cell::Enabled, enabled())])
+            .collect();
+        Ok(Box::new(Switched::new([inner].into(), cells, 1, rate)))
     }
 }
 
-/// A prepared processor behind its switch.
-struct Switched {
-    inner: Box<dyn DeckEffect>,
+/// What one parameter of a [`Switched`] controls.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Cell {
+    /// The choice that stands behind the switch, counted from 1; 0 is EMPTY.
+    Selector,
+    Enabled,
+    /// Native parameter `index` of the choice at position `choice`.
+    Control {
+        choice: usize,
+        index: usize,
+    },
+}
+
+/// Prepared processors behind one switch, of which at most one stands there.
+///
+/// The output sums the input and every choice by shares that move linearly over
+/// 5 ms to one source. A choice without a share is absent: it takes edits but no
+/// audio, and it starts reset when the fade to it starts.
+pub(crate) struct Switched {
+    choices: Box<[Box<dyn DeckEffect>]>,
+    cells: Box<[Cell]>,
     parameters: Box<[FxParamDescriptor]>,
-    /// The position Enabled sets the fade moving toward.
+    selected: usize,
     on: bool,
-    /// Frames into the fade, from 0 (the input) to `steps` (the processed output).
-    fade: usize,
+    /// The source the fade moves to: 0 is the input, then the choices.
+    target: usize,
+    /// The share of the input and of each choice where the fade started.
+    from: Box<[f32]>,
+    step: usize,
     steps: usize,
+    scratch: [[f32; consts::SWITCH_CHUNK_FRAMES]; 2],
 }
 
 impl Switched {
-    /// Mixes the processed `output` with `input` while the fade moves, one frame at a time.
-    fn crossfade(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let [in_left, in_right] = input;
-        let [out_left, out_right] = output;
-        let steps: f32 = self.steps.as_();
-        let frames = in_left
-            .iter()
-            .zip(in_right)
-            .zip(out_left.iter_mut().zip(out_right));
-        for ((dry_left, dry_right), (left, right)) in frames {
-            if self.on && self.fade == self.steps {
-                return;
-            }
-            self.fade = if self.on {
-                self.fade + 1
-            } else {
-                self.fade - 1
-            };
-            let fade: f32 = self.fade.as_();
-            let share = fade / steps;
-            *left = (1.0 - share) * dry_left + share * *left;
-            *right = (1.0 - share) * dry_right + share * *right;
+    /// Puts `choices` behind a switch that starts off, with `selected`
+    /// standing there. `cells` declares its parameters in index order.
+    pub(crate) fn new(
+        choices: Box<[Box<dyn DeckEffect>]>,
+        cells: Vec<(Cell, FxParamDescriptor)>,
+        selected: usize,
+        rate: NonZeroU32,
+    ) -> Self {
+        let (cells, parameters): (Vec<_>, Vec<_>) = cells.into_iter().unzip();
+        let steps = fade_steps(rate);
+        Self {
+            from: [1.0]
+                .into_iter()
+                .chain(choices.iter().map(|_| 0.0))
+                .collect(),
+            choices,
+            cells: cells.into(),
+            parameters: parameters.into(),
+            selected,
+            on: false,
+            target: 0,
+            step: steps,
+            steps,
+            scratch: [[0.0; consts::SWITCH_CHUNK_FRAMES]; consts::STEREO.get()],
         }
     }
 
-    /// Feeds `inner` up to `frames` of silence while its tail lasts, discarding what it writes.
-    fn drain(&mut self, mut frames: usize) {
-        if frames == 0 || self.inner.tail_exhausted() {
+    const fn goal(&self) -> usize {
+        if self.on { self.selected } else { 0 }
+    }
+
+    fn mix(&mut self, input: [&[f32]; 2], [left, right]: [&mut [f32]; 2]) {
+        let frames = input[0].len();
+        for (dry, out) in input.into_iter().zip([&mut *left, &mut *right]) {
+            for (frame, (dry, out)) in dry.iter().zip(out).enumerate() {
+                *out = self.share(0, frame + 1) * dry;
+            }
+        }
+        for index in 0..self.choices.len() {
+            let source = index + 1;
+            if source != self.target && self.from[source] == 0.0 {
+                continue;
+            }
+            let [wet_left, wet_right] = &mut self.scratch;
+            let wet = [&mut wet_left[..frames], &mut wet_right[..frames]];
+            self.choices[index].process(input, wet);
+            for (wet, out) in self.scratch.iter().zip([&mut *left, &mut *right]) {
+                for (frame, (wet, out)) in wet.iter().zip(out).enumerate() {
+                    *out += self.share(source, frame + 1) * wet;
+                }
+            }
+        }
+        self.step += frames;
+    }
+
+    /// Starts a fade from the present shares when the goal has moved.
+    /// A choice that still has a share runs on; an absent one starts reset.
+    fn retarget(&mut self) {
+        let goal = self.goal();
+        if goal == self.target {
             return;
         }
-        let silence = [0.0; consts::SWITCH_CHUNK_FRAMES];
-        let mut discard = [[0.0; consts::SWITCH_CHUNK_FRAMES]; 2];
-        while frames > 0 && !self.inner.tail_exhausted() {
-            let count = frames.min(consts::SWITCH_CHUNK_FRAMES);
-            let [left, right] = &mut discard;
-            self.inner.process(
-                [&silence[..count], &silence[..count]],
-                [&mut left[..count], &mut right[..count]],
-            );
-            frames -= count;
+        for source in 0..self.from.len() {
+            self.from[source] = self.share(source, 0);
         }
+        self.target = goal;
+        self.step = 0;
+        if self.from[goal] == 0.0
+            && let Some(choice) = self.target_choice()
+        {
+            choice.reset();
+        }
+    }
+
+    fn settle(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        self.step = self.steps;
+        if let Some(choice) = self.target_choice() {
+            choice.process(input, output);
+        } else {
+            for (dry, out) in input.into_iter().zip(output) {
+                out.copy_from_slice(dry);
+            }
+        }
+    }
+
+    fn share(&self, source: usize, frames: usize) -> f32 {
+        let goal = if source == self.target { 1.0 } else { 0.0 };
+        let step = self.step + frames;
+        if step >= self.steps {
+            return goal;
+        }
+        let (step, steps): (f32, f32) = (step.as_(), self.steps.as_());
+        self.from[source] + step / steps * (goal - self.from[source])
+    }
+
+    fn target_choice(&mut self) -> Option<&mut Box<dyn DeckEffect>> {
+        self.choices.get_mut(self.target.checked_sub(1)?)
     }
 }
 
@@ -115,67 +191,82 @@ impl DeckEffect for Switched {
         &self.parameters
     }
 
-    /// Silences `output` when the planes disagree in length.
     fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let [in_left, in_right] = input;
-        let [out_left, out_right] = output;
-        let frames = in_left.len();
-        if [in_right.len(), out_left.len(), out_right.len()] != [frames; 3] {
-            out_left.fill(0.0);
-            out_right.fill(0.0);
+        let Some(frames) = stereo_frame_count(input, &output) else {
+            for out in output {
+                out.fill(0.0);
+            }
+            return;
+        };
+        if frames == 0 {
             return;
         }
-        let heard = if self.on {
-            frames
-        } else {
-            self.fade.saturating_sub(1).min(frames)
-        };
-        let (heard_left, rest_left) = out_left.split_at_mut(heard);
-        let (heard_right, rest_right) = out_right.split_at_mut(heard);
-        let (dry_left, other_left) = in_left.split_at(heard);
-        let (dry_right, other_right) = in_right.split_at(heard);
-        if heard > 0 {
-            self.inner
-                .process([dry_left, dry_right], [&mut *heard_left, &mut *heard_right]);
-            self.crossfade([dry_left, dry_right], [heard_left, heard_right]);
-        }
-        if heard < frames {
-            self.fade = 0;
-            rest_left.copy_from_slice(other_left);
-            rest_right.copy_from_slice(other_right);
-            self.drain(frames - heard);
+        self.retarget();
+        let [left, right] = output;
+        let mut start = 0;
+        while start < frames {
+            let rest = frames - start;
+            let fading = self.steps.saturating_sub(self.step + 1);
+            let span = if fading == 0 {
+                rest
+            } else {
+                rest.min(fading).min(consts::SWITCH_CHUNK_FRAMES)
+            };
+            let end = start + span;
+            let input = input.map(|plane| &plane[start..end]);
+            let output = [&mut left[start..end], &mut right[start..end]];
+            if fading == 0 {
+                self.settle(input, output);
+            } else {
+                self.mix(input, output);
+            }
+            start = end;
         }
     }
 
+    fn reset(&mut self) {
+        self.target = self.goal();
+        self.step = self.steps;
+        if let Some(choice) = self.target_choice() {
+            choice.reset();
+        }
+    }
+
+    /// Keeps the selection or Enabled when `change` lies outside its domain.
+    /// The next frame processed starts one fade for all edits before it.
     fn set(&mut self, change: FxParamChange) {
-        let enabled = self.inner.parameters().len();
-        if change.index < enabled {
-            self.inner.set(change);
-        } else if change.index == enabled
-            && self
-                .parameters
-                .get(enabled)
-                .is_some_and(|domain| domain.contains(change.value))
-        {
-            self.on = change.value == 1.0;
+        let FxParamChange { index, value } = change;
+        let declared = |domain: &FxParamDescriptor| domain.contains(value);
+        if !self.parameters.get(index).is_some_and(declared) {
+            return;
+        }
+        match self.cells[index] {
+            Cell::Selector => self.selected = value.as_(),
+            Cell::Enabled => self.on = value == 1.0,
+            Cell::Control { choice, index } => {
+                self.choices[choice].set(FxParamChange { index, value });
+            }
         }
     }
 
-    /// Unfinished while the fade moves or `inner` still holds a tail.
     fn tail_exhausted(&self) -> bool {
-        let settled = if self.on { self.steps } else { 0 };
-        self.fade == settled && self.inner.tail_exhausted()
+        let choice = self.target.checked_sub(1).map(|index| &self.choices[index]);
+        self.goal() == self.target
+            && self.step == self.steps
+            && choice.is_none_or(|choice| choice.tail_exhausted())
     }
 
     fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
-        self.inner.update_sample_rate(sample_rate);
+        for choice in &mut self.choices {
+            choice.update_sample_rate(sample_rate);
+        }
         let steps = fade_steps(sample_rate);
-        self.fade = (self.fade * steps + self.steps / 2) / self.steps;
+        self.step = (self.step * steps + self.steps / 2) / self.steps;
         self.steps = steps;
     }
 }
 
-fn enabled() -> FxParamDescriptor {
+pub(crate) fn enabled() -> FxParamDescriptor {
     FxParamDescriptor::checked(0.0..=1.0, FxParamUnit::Ratio, None)
         .expect("invariant: 0..=1 is an integral ordered range")
 }
@@ -185,7 +276,6 @@ fn with_enabled(mut parameters: Vec<FxSlotParam>) -> Vec<FxSlotParam> {
     parameters
 }
 
-/// Frames the fade takes at `rate`, rounded up.
 fn fade_steps(rate: NonZeroU32) -> usize {
     (u64::from(rate.get()) * consts::SWITCH_FADE_MS)
         .div_ceil(1_000)

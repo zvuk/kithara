@@ -21,6 +21,7 @@ pub struct DelayLine {
     channels: NonZeroUsize,
     capacity: NonZeroUsize,
     cursor: usize,
+    valid: usize,
 }
 
 impl std::fmt::Debug for DelayLine {
@@ -77,6 +78,7 @@ impl DelayLine {
             channels,
             capacity,
             cursor: 0,
+            valid: 0,
         })
     }
 
@@ -125,6 +127,10 @@ impl DelayLine {
             return Err(DelayError::Shape);
         }
         let plane = self.plane(channel)?;
+        if tap.reach() > self.valid {
+            read_unfilled(plane, self.valid, tap, output);
+            return Ok(());
+        }
         let start = self.behind(tap.whole);
         if tap.fraction == 0.0 {
             copy_wrapped(plane, start, output);
@@ -158,14 +164,16 @@ impl DelayLine {
         let plane = self.plane(channel)?;
         validate_modulated_delays(delays, self.capacity.get())?;
         if !output.is_empty() {
-            backend::delay_read_modulated(plane, self.cursor, delays, output);
+            let written = plane.get(..self.valid).unwrap_or_default();
+            backend::delay_read_modulated(written, plane.len(), self.cursor, delays, output);
         }
         Ok(())
     }
 
+    /// Discards written history in constant time so later reads return silence.
     pub fn reset(&mut self) {
-        self.samples.fill(0.0);
         self.cursor = 0;
+        self.valid = 0;
     }
 
     /// A position `frames` behind the next write.
@@ -224,6 +232,7 @@ impl DelayLine {
             }
         }
         self.cursor = wrap(cursor.wrapping_add(kept), capacity);
+        self.valid = self.valid.saturating_add(kept).min(capacity);
         Ok(())
     }
 }
@@ -261,4 +270,41 @@ fn copy_wrapped(plane: &[f32], start: usize, output: &mut [f32]) {
     let (first, second) = output.split_at_mut(output.len().min(head.len()));
     first.copy_from_slice(head.get(..first.len()).unwrap_or_default());
     second.copy_from_slice(plane.get(..second.len()).unwrap_or_default());
+}
+
+/// Before the first wrap, the first written frame has silence as its older neighbour.
+fn read_unfilled(plane: &[f32], valid: usize, tap: Tap, output: &mut [f32]) {
+    let missing = tap.whole.saturating_sub(valid).min(output.len());
+    let (silent, written) = output.split_at_mut(missing);
+    silent.fill(0.0);
+    if tap.fraction == 0.0 {
+        copy_wrapped(plane, 0, written);
+    } else if let Some((edge, rest)) = written.split_first_mut() {
+        let newer = plane.first().copied().unwrap_or(0.0);
+        *edge = tap.fraction.mul_add(0.0 - newer, newer);
+        backend::delay_read(plane, 1, 0, tap.fraction, rest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use kithara_test_utils::{bufpool::pools, kithara};
+
+    use super::DelayLine;
+
+    #[kithara::test]
+    fn reset_keeps_the_backing_samples_intact() {
+        const HISTORY: [f32; 8] = [1.0; 8];
+        let capacity = NonZeroUsize::new(HISTORY.len()).expect("eight frames");
+        let mut line =
+            DelayLine::new(NonZeroUsize::MIN, capacity, &pools()).expect("small line fits");
+        line.write(&[&HISTORY[..]], 0..HISTORY.len())
+            .expect("one plane");
+        line.write(&[&HISTORY[..]], 0..1).expect("one frame");
+        line.reset();
+        assert_eq!((line.cursor, line.valid), (0, 0));
+        assert_eq!(&line.samples[..], &HISTORY);
+    }
 }

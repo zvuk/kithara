@@ -23,6 +23,6 @@ impl<S> FxSlot<S> for GraphicEqConfig {
         _: NonZeroU32,
         _: &PoolRegion<S>,
     ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
-        Ok(Box::new(GraphicEq::try_new(rate)?))
+        Ok(Box::new(GraphicEq::new(rate)))
     }
 }

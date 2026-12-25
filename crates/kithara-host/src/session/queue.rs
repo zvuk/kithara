@@ -6,7 +6,7 @@ use kithara_command::{
 };
 use kithara_config::ConfigOwner;
 use kithara_play::{FxSlotChange, PlayError};
-use kithara_render::rt::converge_fx_slots;
+use kithara_render::{bridge::FxCellChange, rt::converge_fx_slots};
 use kithara_signal::{SessionEpoch, SessionFrame};
 use tracing::{error, warn};
 
@@ -27,7 +27,7 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum HostPart {
     Settings(HostSettingsChange),
-    Fx(FxSlotChange),
+    Fx(FxCellChange),
     TempoProposal { value: Tempo, epoch: SessionEpoch },
 }
 
@@ -122,18 +122,18 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
 }
 
 impl<T, S> SessionState<T, S> {
-    /// Validates a batch of session FX slot parameter changes as a whole.
+    /// Checks a batch of session FX slot edits as a whole.
     /// Places it on the root queue, or applies it directly when no stream
     /// or held deck exists.
     pub(crate) fn exec_fx(
         &mut self,
         at: When<SessionFrame>,
-        changes: Vec<FxSlotChange>,
+        changes: &[FxSlotChange],
     ) -> Result<Option<Seq>, PlayError>
     where
         S: 'static,
     {
-        self.fx_values.validate(&changes)?;
+        let changes = self.fx_values.resolve(changes)?;
         self.check_when(at)?;
         if changes.is_empty() {
             return Ok(None);
@@ -150,18 +150,8 @@ impl<T, S> SessionState<T, S> {
             self.publish_root();
             return Ok(None);
         }
-        let mut uniq: Vec<FxSlotChange> = Vec::with_capacity(changes.len());
-        for c in changes {
-            match uniq
-                .iter_mut()
-                .find(|p| (p.slot, p.change.index) == (c.slot, c.change.index))
-            {
-                Some(prev) => *prev = c,
-                None => uniq.push(c),
-            }
-        }
         let channel = self.channel.as_mut().ok_or(PlayError::Closed)?;
-        let commands = uniq.into_iter().map(HostPart::Fx).collect();
+        let commands = changes.into_iter().map(HostPart::Fx).collect();
         let batch = Batch {
             commands,
             basis: Vec::new(),

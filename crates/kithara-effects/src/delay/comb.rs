@@ -174,6 +174,15 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
         Ok(())
     }
 
+    /// Clears the history and moves to the last requested tap at once.
+    pub(super) fn reset(&mut self) {
+        self.line.reset();
+        self.filter.reset();
+        self.cross = None;
+        self.delay = self.pending.take().unwrap_or(self.delay);
+        self.quiet = usize::MAX;
+    }
+
     pub(super) fn retime(&mut self, delay: Tap) {
         if self.cross.is_some() {
             self.pending = Some(delay);
@@ -197,10 +206,10 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
     }
 
     /// Whether nothing above -120 dBFS has entered the history over the
-    /// ring-out window; a fresh comb has rung out.
+    /// ring-out window and no tap crossfade is active or waiting.
     #[must_use]
     pub(super) const fn rung_out(&self) -> bool {
-        self.quiet >= self.window
+        self.quiet >= self.window && self.cross.is_none() && self.pending.is_none()
     }
 
     /// Ends a running cross already beyond its new length.

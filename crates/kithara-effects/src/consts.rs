@@ -1,9 +1,6 @@
 use core::num::NonZeroUsize;
 
-use kithara_dsp::{
-    filter::Coefficients,
-    param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig},
-};
+use kithara_dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig};
 
 pub(crate) const EQ_BLOCK_FRAMES: usize = 256;
 /// Highest cutoff of the deck filter knob map as a share of sample rate.
@@ -94,35 +91,25 @@ pub(crate) const GRAPHIC_EQ_CENTRES: [f32; GRAPHIC_EQ_BANDS] = [
 ];
 /// Largest cut or boost of the graphic EQ preamp and band gains, in dB.
 pub(crate) const GRAPHIC_EQ_RANGE_DB: f64 = 12.0;
-/// Glide of the graphic EQ preamp and band gains, like the other master
-/// processors. It is a one-pole that snaps onto its target within the
-/// smallest share of its span.
-pub(crate) const GRAPHIC_EQ_SMOOTHING: SmootherConfig = SmootherConfig {
+/// Q of the octave-spaced graphic EQ peaks: about one octave wide.
+pub(crate) const GRAPHIC_EQ_PEAK_Q: f32 = core::f32::consts::SQRT_2;
+
+pub(crate) const TONE_BANDS: usize = 3;
+pub(crate) const TONE_LOW_HZ: f32 = 100.0;
+pub(crate) const TONE_MID_HZ: f32 = 1_000.0;
+pub(crate) const TONE_HIGH_HZ: f32 = 8_000.0;
+pub(crate) const TONE_RANGE_DB: f64 = 6.0;
+
+/// Each of the two poles of a master EQ glide. It snaps onto its target within
+/// the smallest share of its span, like the other master processors.
+pub(crate) const EQ_GAIN_SMOOTHING: SmootherConfig = SmootherConfig {
     smooth_seconds: DEFAULT_SMOOTH_SECONDS,
     settle_ratio: MIN_SETTLE_RATIO,
 };
-/// Frames between two retunes of a gliding graphic EQ band.
-pub(crate) const GRAPHIC_EQ_RETUNE_FRAMES: usize = 16;
-/// Q of the octave-spaced graphic EQ peaks: about one octave wide.
-pub(crate) const GRAPHIC_EQ_PEAK_Q: f32 = core::f32::consts::SQRT_2;
-/// A biquad section that passes its input unchanged.
-pub(crate) const BIQUAD_IDENTITY: Coefficients<f64> = Coefficients {
-    a1: 0.0,
-    a2: 0.0,
-    b0: 1.0,
-    b1: 0.0,
-    b2: 0.0,
-};
-/// Distance of an `f64` biquad design from the stability edge. Rounding
-/// its coefficients to `f32` cannot cross that distance. The margin is
-/// 2^-21, more than the five times 2^-24 that the rounded stability check
-/// can lose.
-pub(crate) const BIQUAD_ROUNDING_MARGIN: f64 = 1.0 / 2_097_152.0;
 
-/// Largest share of a design's DC or Nyquist gain that rounding its
-/// coefficients to `f32` can move. The sums of the coefficients set these
-/// gains, and a design whose sums cancel in `f32` loses the gain it states.
-pub(crate) const BIQUAD_RESPONSE_MARGIN: f64 = 1.0 / 32.0;
+/// Span of a master EQ band gain, in dB. Sets how close to its value a glide
+/// ends, so that the last step stays below 0.001 dB.
+pub(crate) const EQ_BAND_SPAN_DB: f64 = 1.0;
 
 pub(crate) const CHORUS_CHUNK_FRAMES: usize = 128;
 

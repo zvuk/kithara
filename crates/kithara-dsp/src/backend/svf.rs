@@ -12,6 +12,14 @@ use crate::{
     filter::Response,
 };
 
+/// What a step writes from its input and the two integrator outputs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Tap {
+    Response(Response),
+    /// Gains of the input, the band-pass and the low-pass integrator output.
+    Mix([f64; 3]),
+}
+
 pub(crate) fn svf_gains(cutoffs: &[f64], rate: f64, gains: &mut [f64]) {
     route!(table::svf_gains => (cutoffs, rate, gains));
 }
@@ -23,7 +31,7 @@ pub(super) fn step<S: Simd>(
     [s1, s2]: [f64x2<S>; 2],
     coefficients: [f64; 3],
     damping: f64,
-    response: Response,
+    tap: Tap,
 ) -> ([f64x2<S>; 2], f64x2<S>) {
     let [a1, a2, a3] = coefficients.map(|value| f64x2::splat(simd, value));
     let damping = f64x2::splat(simd, damping);
@@ -32,10 +40,14 @@ pub(super) fn step<S: Simd>(
     let v1 = a1.mul(s1).add(a2.mul(v3));
     let v2 = s2.add(a2.mul(s1)).add(a3.mul(v3));
     let state = [two.mul(v1).sub(s1), two.mul(v2).sub(s2)];
-    let output = match response {
-        Response::LowPass => v2,
-        Response::HighPass => x.sub(damping.mul(v1)).sub(v2),
-        Response::AllPass => x.sub(two.mul(damping).mul(v1)),
+    let output = match tap {
+        Tap::Response(Response::LowPass) => v2,
+        Tap::Response(Response::HighPass) => x.sub(damping.mul(v1)).sub(v2),
+        Tap::Response(Response::AllPass) => x.sub(two.mul(damping).mul(v1)),
+        Tap::Mix(gains) => {
+            let [direct, band, low] = gains.map(|gain| f64x2::splat(simd, gain));
+            direct.mul(x).add(band.mul(v1)).add(low.mul(v2))
+        }
     };
     (state, output)
 }
@@ -50,7 +62,7 @@ pub(crate) fn step_pair<S: Simd>(
     state2: &mut [f64],
     coefficients: [f64; 3],
     damping: f64,
-    response: Response,
+    tap: Tap,
 ) -> bool {
     let s1 = f64x2::from_fn(simd, |lane| state1.get(lane).copied().unwrap_or(0.0));
     let s2 = f64x2::from_fn(simd, |lane| state2.get(lane).copied().unwrap_or(0.0));
@@ -61,7 +73,7 @@ pub(crate) fn step_pair<S: Simd>(
             .copied()
             .map_or(0.0, f64::from)
     });
-    let ([next1, next2], output) = step(simd, x, [s1, s2], coefficients, damping, response);
+    let ([next1, next2], output) = step(simd, x, [s1, s2], coefficients, damping, tap);
     for (state, value) in state1.iter_mut().zip(next1.as_slice()) {
         *state = *value;
     }
@@ -79,23 +91,24 @@ pub(crate) fn step_pair<S: Simd>(
     quiet
 }
 
-/// One scalar-`f64` TPT step: the next state and the `response` output, in the
-/// same operation order as [`step`].
+/// One scalar-`f64` TPT step: the next state and the `tap` output, in the same
+/// operation order as [`step`].
 #[inline(always)]
 pub(super) fn step_scalar(
     x: f64,
     [s1, s2]: [f64; 2],
     [a1, a2, a3]: [f64; 3],
     damping: f64,
-    response: Response,
+    tap: Tap,
 ) -> ([f64; 2], f64) {
     let v3 = x - s2;
     let v1 = a1 * s1 + a2 * v3;
     let v2 = s2 + a2 * s1 + a3 * v3;
-    let output = match response {
-        Response::LowPass => v2,
-        Response::HighPass => x - damping * v1 - v2,
-        Response::AllPass => x - 2.0 * damping * v1,
+    let output = match tap {
+        Tap::Response(Response::LowPass) => v2,
+        Tap::Response(Response::HighPass) => x - damping * v1 - v2,
+        Tap::Response(Response::AllPass) => x - 2.0 * damping * v1,
+        Tap::Mix([direct, band, low]) => direct * x + band * v1 + low * v2,
     };
     ([2.0 * v1 - s1, 2.0 * v2 - s2], output)
 }
@@ -109,7 +122,7 @@ pub(crate) fn step_pair_scalar(
     state2: &mut [f64],
     coefficients: [f64; 3],
     damping: f64,
-    response: Response,
+    tap: Tap,
 ) -> bool {
     let mut quiet = true;
     for (sample, (s1, s2)) in samples
@@ -117,13 +130,8 @@ pub(crate) fn step_pair_scalar(
         .zip(state1.iter_mut().zip(state2.iter_mut()))
     {
         let input = sample.as_deref().copied().unwrap_or(0.0);
-        let ([next1, next2], output) = step_scalar(
-            f64::from(input),
-            [*s1, *s2],
-            coefficients,
-            damping,
-            response,
-        );
+        let ([next1, next2], output) =
+            step_scalar(f64::from(input), [*s1, *s2], coefficients, damping, tap);
         *s1 = next1;
         *s2 = next2;
         if let Some(sample) = sample.as_deref_mut() {
@@ -234,7 +242,12 @@ mod tests {
 
     #[kithara::test]
     fn simd_and_scalar_pair_steps_keep_the_same_state_output_and_quiet() {
-        for response in [Response::LowPass, Response::HighPass, Response::AllPass] {
+        for tap in [
+            Tap::Response(Response::LowPass),
+            Tap::Response(Response::HighPass),
+            Tap::Response(Response::AllPass),
+            Tap::Mix([1.1, -0.3, 0.7]),
+        ] {
             for damping in [0.1, 1.0, 10.0] {
                 let gain = 0.4_f64;
                 let a1 = (1.0 + gain * (gain + damping)).recip();
@@ -260,7 +273,7 @@ mod tests {
                         &mut simd_state2,
                         coefficients,
                         damping,
-                        response,
+                        tap,
                     );
                     scalar_quiet = step_pair_scalar(
                         &mut scalar_samples,
@@ -268,7 +281,7 @@ mod tests {
                         &mut scalar_state2,
                         coefficients,
                         damping,
-                        response,
+                        tap,
                     );
                 });
                 assert_eq!(simd_quiet, scalar_quiet);

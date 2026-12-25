@@ -187,6 +187,12 @@ impl Phaser {
         Ok(())
     }
 
+    /// Clears the cascade history and restarts the LFO.
+    pub fn reset(&mut self) {
+        self.cascade.reset();
+        self.phase = 0.0;
+    }
+
     /// Moves the running phaser to `sample_rate`, keeping its history and center.
     /// # Errors
     /// [`PhaserError::SampleRate`] when `sample_rate` exceeds the prepared

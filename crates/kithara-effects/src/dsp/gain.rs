@@ -5,7 +5,7 @@ use kithara_dsp::param::{
 };
 use num_traits::cast::AsPrimitive;
 
-use crate::GainDb;
+use crate::{GainDb, consts};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kill {
@@ -223,6 +223,15 @@ impl GainBank {
     }
 }
 
+pub(crate) fn amplitude(db: f64) -> f64 {
+    let base = f64::from(consts::DB_LOG_BASE);
+    base.powf(db / f64::from(consts::DB_DIVISOR))
+}
+
+pub(crate) fn decibels(ratio: f64) -> f64 {
+    f64::from(consts::DB_DIVISOR) * ratio.log10()
+}
+
 fn smoothing_coeff(sample_rate: f32, smoothing: SmootherConfig) -> SmoothingFilterCoeff {
     let rate: u32 = sample_rate.max(1.0).as_();
     let rate = NonZeroU32::new(rate).unwrap_or(NonZeroU32::MIN);
@@ -245,7 +254,7 @@ mod tests {
         let mut bank = GainBank::new(
             [GainDb::DEFAULT; 3].into_iter(),
             44_100.0,
-            crate::consts::DEFAULT_EQ_SMOOTHING,
+            consts::DEFAULT_EQ_SMOOTHING,
         );
         assert_eq!(linear(&bank, 0), 1.0);
         bank.set(0, GainDb::MAX);
@@ -261,7 +270,7 @@ mod tests {
         let mut bank = GainBank::new(
             [GainDb::DEFAULT; 3].into_iter(),
             44_100.0,
-            crate::consts::DEFAULT_EQ_SMOOTHING,
+            consts::DEFAULT_EQ_SMOOTHING,
         );
         bank.set(0, GainDb::MAX);
         let mut planes = vec![vec![0.0; eq_silence.len()]; 3];
