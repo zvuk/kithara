@@ -1236,7 +1236,6 @@ pub fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> boo
                         ..
                     }
                     | DownloaderEvent::BodyResumed { .. }
-                    | DownloaderEvent::LoadSlow { .. }
                     | DownloaderEvent::RequestCompleted {
                         bytes_transferred: 1..,
                         ..
@@ -1357,7 +1356,6 @@ mod capture_tests {
     #[kithara::test(native)]
     fn source_progress_accepts_post_fetch_load_work_for_awaited_track() {
         let id = TrackId(7);
-        let request_id = RequestId::new(NonZeroU64::MIN);
         for (track, expected) in [(Some(id), true), (Some(TrackId(8)), false), (None, false)] {
             let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
                 track,
@@ -1384,31 +1382,17 @@ mod capture_tests {
                     "track={track:?}"
                 );
             }
-            for event in [DownloaderEvent::LoadSlow {
-                request_id,
-                elapsed: Duration::ZERO,
-            }] {
-                bus.publish(event);
-                let envelope = receiver.try_recv().expect("source envelope");
-                assert_eq!(
-                    is_track_source_progress(&envelope, id),
-                    expected,
-                    "track={track:?}"
-                );
-            }
-            for event in [AssetEvent::Committed {
+            bus.publish(AssetEvent::Committed {
                 asset_root: String::new(),
                 rel_path: String::new(),
                 final_len: None,
-            }] {
-                bus.publish(event);
-                let envelope = receiver.try_recv().expect("source envelope");
-                assert_eq!(
-                    is_track_source_progress(&envelope, id),
-                    expected,
-                    "track={track:?}"
-                );
-            }
+            });
+            let envelope = receiver.try_recv().expect("source envelope");
+            assert_eq!(
+                is_track_source_progress(&envelope, id),
+                expected,
+                "track={track:?}"
+            );
         }
     }
 
@@ -1444,6 +1428,10 @@ mod capture_tests {
                 ttfb: Duration::ZERO,
                 status: 503,
                 partial: false,
+            },
+            DownloaderEvent::LoadSlow {
+                request_id,
+                elapsed: Duration::ZERO,
             },
         ] {
             bus.publish(event);
