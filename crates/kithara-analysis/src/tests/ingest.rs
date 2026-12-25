@@ -106,7 +106,7 @@ pub(crate) mod local_peak_rms {
     use super::super::fixtures::FakeReader;
     use crate::{
         AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder,
-        LocalPeakRms, TrackAnalysis,
+        LocalPeakRms, PassError, TrackAnalysis,
         analyzer::{Extent, Ingest, TrackAnalyzers},
     };
 
@@ -288,6 +288,23 @@ pub(crate) mod local_peak_rms {
             .expect("ring PCM")
     }
 
+    fn try_ingest(
+        pass: &mut Pass,
+        pools: &Pools,
+        audio: &AudioChunk,
+        extent: &mut Extent,
+        via_ring: bool,
+    ) -> Result<Ingest, PassError> {
+        if !via_ring {
+            return pass.push(audio, extent, None);
+        }
+        let (mut writer, mut reader) = crate::producer::ring::open(pools, 4_096, 2).expect("ring");
+        let mut out = pools.get::<f32>();
+        assert!(writer.push(&audio.meta, &audio.samples[..]));
+        let span = reader.pop(&mut out).expect("span");
+        pass.push_ingest(&out[..], span, extent, None)
+    }
+
     #[kithara::test]
     fn rejected_media_origin_does_not_set_the_beat_origin() {
         let pools = pools();
@@ -359,6 +376,224 @@ pub(crate) mod local_peak_rms {
             assert_eq!(weighted.bars()[0].power(), None);
             assert!(analysis.loudness().is_none());
         }
+    }
+
+    #[kithara::test]
+    fn rejected_nonfinite_or_oversized_trimmed_chunk_leaves_pass_unchanged() {
+        let pools = pools();
+        let origin = AudioSpec::mono(rate()).duration_for(1_024).expect("origin");
+        let valid = chunk(&pools, &stereo_tone(512, 0.5, false), 0);
+        let built = builder(&pools);
+        for bad in [f32::NAN, f32::INFINITY] {
+            let mut pcm = stereo_tone(1_024, 0.5, false);
+            pcm[0] = bad;
+            for via_ring in [false, true] {
+                let mut pass = built
+                    .build(
+                        rate(),
+                        "rejected-trimmed".into(),
+                        0,
+                        AnalysisDemand::LOCAL_PEAK_RMS,
+                    )
+                    .expect("pass");
+                let mut audio = chunk(&pools, &pcm, 1_024);
+                audio.meta.media_origin = Some(origin);
+                audio.meta.visible_origin = Some(origin);
+                let mut extent = Extent::restore(0);
+                assert!(try_ingest(&mut pass, &pools, &audio, &mut extent, via_ring).is_err());
+                assert_eq!(extent.frames(), Some(0));
+                assert_eq!(pass.visible_origin(), None);
+                assert_eq!(pass.covered_frames(), 0);
+                assert_eq!(pass.ordered_next(), Some(0));
+                assert!(
+                    pass.snapshot(None, false, Some(2_048))
+                        .expect("snapshot")
+                        .local_peak_rms()
+                        .is_none()
+                );
+                let progress = pass
+                    .progress(None, false, NonZeroU64::MIN, Some(2_048))
+                    .expect("progress");
+                built.restore(&progress, NonZeroU64::MIN).expect("restore");
+                assert_eq!(
+                    try_ingest(&mut pass, &pools, &valid, &mut extent, via_ring)
+                        .expect("valid PCM"),
+                    Ingest::Accepted
+                );
+            }
+        }
+        let mut pass = built
+            .build(
+                rate(),
+                "oversized-trimmed".into(),
+                0,
+                AnalysisDemand::LOCAL_PEAK_RMS,
+            )
+            .expect("pass");
+        let mut oversized = chunk(
+            &pools,
+            &stereo_tone(32, 0.5, false),
+            crate::consts::LOCAL_MAX_SOURCE_FRAMES - 16,
+        );
+        oversized.meta.media_origin = Some(Duration::ZERO);
+        let mut extent = Extent::restore(0);
+        assert!(pass.push(&oversized, &mut extent, None).is_err());
+        assert_eq!(pass.covered_frames(), 0);
+        assert_eq!(pass.ordered_next(), Some(0));
+        assert_eq!(extent.frames(), Some(0));
+        assert_eq!(
+            pass.push(&valid, &mut extent, None).expect("valid PCM"),
+            Ingest::Accepted
+        );
+    }
+
+    #[kithara::test]
+    fn trimmed_local_combined_pass_backfills_raw_prefix_across_chunks_and_checkpoints() {
+        let pools = pools();
+        let origin_frames = 1_024;
+        let total = u64::from(RATE) + origin_frames;
+        let origin = AudioSpec::new(ChannelLayout::STEREO, rate())
+            .duration_for(origin_frames)
+            .expect("origin");
+        let mut pcm = vec![2.0; origin_frames.to_usize().expect("origin") * CHANNELS];
+        pcm.extend(stereo_tone(u64::from(RATE), 0.5, false));
+        let bars = vec![origin_frames..total];
+        let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
+        let built = builder(&pools).with_weighted_loudness(preparation);
+        let mut baseline = built
+            .build(rate(), "backfill-baseline".into(), 0, AnalysisDemand::ALL)
+            .expect("baseline pass");
+        let mut whole = chunk(&pools, &pcm, 0);
+        whole.meta.media_origin = Some(origin);
+        whole.meta.visible_origin = Some(Duration::ZERO);
+        assert_eq!(
+            baseline
+                .push(&whole, &mut Extent::default(), None)
+                .expect("baseline PCM"),
+            Ingest::Accepted
+        );
+        let expected = finish(&mut baseline, total);
+        let at = |span: Range<u64>| {
+            let start = span.start.to_usize().expect("start") * CHANNELS;
+            let end = span.end.to_usize().expect("end") * CHANNELS;
+            let mut audio = chunk(&pools, &pcm[start..end], span.start);
+            audio.meta.media_origin = Some(origin);
+            audio.meta.visible_origin = Some(Duration::ZERO);
+            audio
+        };
+        let mut pass = built
+            .build(rate(), "backfill".into(), 0, AnalysisDemand::ALL)
+            .expect("combined pass");
+        assert_eq!(
+            pass.push(&at(1_024..9_844), &mut Extent::default(), None)
+                .expect("trimmed PCM"),
+            Ingest::Accepted
+        );
+        assert_eq!(pass.ordered_next(), Some(9_844));
+        assert_eq!(
+            pass.push(&at(0..512), &mut Extent::default(), None)
+                .expect("raw prefix"),
+            Ingest::Accepted
+        );
+        let checkpoint = pass
+            .progress(None, false, NonZeroU64::MIN, Some(total))
+            .expect("prefix checkpoint");
+        let mut bytes = Vec::new();
+        checkpoint.write_to(&mut bytes).expect("write checkpoint");
+        let checkpoint =
+            crate::AnalysisProgress::try_from((bytes.as_slice(), &built.fingerprint()))
+                .expect("read checkpoint");
+        let mut pass = built
+            .restore(&checkpoint, NonZeroU64::MIN)
+            .expect("two-run restore");
+        assert_eq!(
+            pass.push(&at(512..4_096), &mut Extent::default(), None)
+                .expect("raw continuation"),
+            Ingest::Accepted
+        );
+        let checkpoint = pass
+            .progress(None, false, NonZeroU64::MIN, Some(total))
+            .expect("merged checkpoint");
+        assert!(!checkpoint.analysis().is_complete());
+        assert_eq!(
+            checkpoint
+                .analysis()
+                .weighted_loudness()
+                .expect("weighted")
+                .covered_frames(),
+            4_096
+        );
+        let mut bytes = Vec::new();
+        checkpoint.write_to(&mut bytes).expect("write checkpoint");
+        let checkpoint =
+            crate::AnalysisProgress::try_from((bytes.as_slice(), &built.fingerprint()))
+                .expect("read checkpoint");
+        let mut pass = built
+            .restore(&checkpoint, NonZeroU64::MIN)
+            .expect("merged restore");
+        assert!(
+            !pass
+                .snapshot(None, false, Some(9_844))
+                .expect("merged snapshot")
+                .is_complete()
+        );
+        assert_eq!(
+            pass.push(&at(4_096..9_844), &mut Extent::default(), None)
+                .expect("covered media"),
+            Ingest::Accepted
+        );
+        assert_eq!(
+            pass.push(&at(9_844..total), &mut Extent::default(), None)
+                .expect("tail PCM"),
+            Ingest::Accepted
+        );
+        let analysis = finish(&mut pass, total);
+        assert!(analysis.is_complete());
+        assert_eq!(analysis.local_peak_rms(), expected.local_peak_rms());
+        assert_eq!(analysis.weighted_loudness(), expected.weighted_loudness());
+        assert_eq!(analysis.loudness(), expected.loudness());
+    }
+
+    #[kithara::test]
+    fn trailing_partial_frame_admits_only_whole_frames_on_combined_pass() {
+        let pools = pools();
+        let frames = 512;
+        let pcm = stereo_tone(frames, 0.5, false);
+        let mut samples = pcm.clone();
+        samples.push(0.75);
+        let bars = vec![0..frames];
+        let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
+        let built = builder(&pools).with_weighted_loudness(preparation);
+        let mut expected_pass = built
+            .build(rate(), "whole-frames".into(), 0, AnalysisDemand::ALL)
+            .expect("whole pass");
+        expected_pass
+            .push(&chunk(&pools, &pcm, 0), &mut Extent::default(), None)
+            .expect("whole PCM");
+        let expected = finish(&mut expected_pass, frames);
+        let mut pass = built
+            .build(rate(), "partial-frame".into(), 0, AnalysisDemand::ALL)
+            .expect("combined pass");
+        let audio = AudioChunk::new(
+            AudioChunkInfo {
+                spec: AudioSpec::new(ChannelLayout::STEREO, rate()),
+                frame_offset: 0,
+                frames: u32::try_from(frames).expect("chunk frames"),
+                media_origin: Some(Duration::ZERO),
+                visible_origin: Some(Duration::ZERO),
+                ..Default::default()
+            },
+            sample_buffer(&pools, &samples),
+        );
+        assert_eq!(
+            pass.push(&audio, &mut Extent::default(), None)
+                .expect("partial PCM"),
+            Ingest::Accepted
+        );
+        let analysis = finish(&mut pass, frames);
+        assert_eq!(analysis.local_peak_rms(), expected.local_peak_rms());
+        assert_eq!(analysis.weighted_loudness(), expected.weighted_loudness());
+        assert_eq!(analysis.loudness(), expected.loudness());
     }
 
     #[kithara::test]

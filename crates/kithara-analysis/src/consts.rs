@@ -26,6 +26,9 @@ pub(crate) const LOCAL_METHOD: &str = "local:unweighted:kaiser64:tp4:500ms:refle
 pub(crate) const LOCAL_PROFILE: &str = "sinc-kaiser-64:factor1:beta9:reflect:tp4:v1";
 /// Largest consecutive integer that `f64` can represent exactly.
 pub(crate) const LOCAL_MAX_EXACT: u64 = 1 << 53;
+/// Largest native source frame count whose 4x clock stays exact in `f64`.
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const LOCAL_MAX_SOURCE_FRAMES: u64 = 1 << 51;
 /// Relative error permitted at the peak and power bounds.
 pub(crate) const LOCAL_POWER_SLACK: f64 = 1e-12;
 /// Two one-byte bounds and two `f64` values.

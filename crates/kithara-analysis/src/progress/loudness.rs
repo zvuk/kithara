@@ -160,16 +160,47 @@ impl LoudnessResume {
             if local.origin != origin {
                 return Err(BlobError::Corrupt);
             }
-            let start = coverage.iter().next().map_or(0, |run| run.start);
-            let raw_prefix = if start == 0 { local.next } else { 0 };
-            if local.next != coverage.frontier()
-                || self
-                    .continuous
-                    .as_ref()
-                    .is_some_and(|state| state.cursor != raw_prefix)
-                || (start != 0 && Some(start) != origin)
-                || !coverage.covers(&(start..local.next))
-            {
+            let mut runs = coverage.iter().cloned();
+            let valid_coverage = match (runs.next(), runs.next(), runs.next()) {
+                (None, None, None) => {
+                    local.next == 0
+                        && self
+                            .continuous
+                            .as_ref()
+                            .is_none_or(|state| state.cursor == 0)
+                }
+                (Some(run), None, None) if run.start == 0 => {
+                    let min_cursor = match origin {
+                        Some(origin) if origin > 0 && local.next > origin => origin,
+                        _ => local.next,
+                    };
+                    run.end == local.next
+                        && self
+                            .continuous
+                            .as_ref()
+                            .is_none_or(|state| (min_cursor..=local.next).contains(&state.cursor))
+                }
+                (Some(run), None, None) => {
+                    Some(run.start) == origin
+                        && run.end == local.next
+                        && self
+                            .continuous
+                            .as_ref()
+                            .is_none_or(|state| state.cursor == 0)
+                }
+                (Some(prefix), Some(tail), None) => {
+                    prefix.start == 0
+                        && Some(tail.start) == origin
+                        && prefix.end < tail.start
+                        && tail.end == local.next
+                        && self
+                            .continuous
+                            .as_ref()
+                            .is_none_or(|state| state.cursor == prefix.end)
+                }
+                _ => false,
+            };
+            if !valid_coverage {
                 return Err(BlobError::Corrupt);
             }
             let channels = self
@@ -402,7 +433,7 @@ impl LocalResume {
             u64::try_from(crate::consts::LOCAL_LOOKAHEAD).map_err(|_| BlobError::TooLarge)?;
         let taps = u64::try_from(crate::consts::LOCAL_TAPS).map_err(|_| BlobError::TooLarge)?;
         if (self.next > 0 && self.origin.is_none())
-            || self.next > 1 << 51
+            || self.next > crate::consts::LOCAL_MAX_SOURCE_FRAMES
             || self.output != self.next.saturating_sub(origin).saturating_sub(lookahead) * 4
             || !self.output.is_multiple_of(4)
             || self.frames != self.output % span

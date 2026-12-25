@@ -122,6 +122,9 @@ impl Slot {
             #[expr($.and_then(LoudnessAnalyzer::ordered_next))]
             #[call(as_ref)]
             pub(crate) fn ordered_next(&self) -> Option<u64>;
+            #[expr($.and_then(LoudnessAnalyzer::weighted_next))]
+            #[call(as_ref)]
+            pub(crate) fn weighted_next(&self) -> Option<u64>;
             #[expr($.map_or(Ok(None), LoudnessAnalyzer::weighted_snapshot))]
             #[call(as_ref)]
             pub(crate) fn weighted_snapshot(&self) -> Result<Option<crate::WeightedLoudness>, BlobError>;
@@ -129,6 +132,18 @@ impl Slot {
             #[call(as_ref)]
             pub(crate) fn write_resume(&self) -> Option<Vec<u8>>;
         }
+    }
+
+    pub(crate) fn needs_weighted(&self, range: &Range<u64>) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|meter| meter.needs_weighted(range))
+    }
+
+    pub(crate) fn validate_input(&self, pcm: &[f32], range: &Range<u64>) -> Result<(), PassError> {
+        self.0
+            .as_ref()
+            .map_or(Ok(()), |meter| meter.validate_input(pcm, range))
     }
 }
 

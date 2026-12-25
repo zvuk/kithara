@@ -116,8 +116,13 @@ impl TrackAnalysis {
     /// Whether the whole known extent sits in one covered run.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.extent
-            .is_some_and(|extent| self.coverage.covers(&(0..extent)))
+        self.extent.is_some_and(|extent| {
+            self.coverage.covers(&(0..extent))
+                && self
+                    .weighted_loudness
+                    .as_ref()
+                    .is_none_or(|weighted| weighted.covered_frames() >= extent)
+        })
     }
 
     /// Whether the pass ran out of positions the source can deliver. A gap

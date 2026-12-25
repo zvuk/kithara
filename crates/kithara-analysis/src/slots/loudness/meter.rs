@@ -106,6 +106,35 @@ impl LoudnessAnalyzer {
             .or_else(|| self.weighted.as_ref().map(WeightedStream::cursor))
     }
 
+    #[must_use]
+    pub(crate) fn weighted_next(&self) -> Option<u64> {
+        self.weighted.as_ref().map(WeightedStream::cursor)
+    }
+
+    #[must_use]
+    pub(crate) fn needs_weighted(&self, range: &Range<u64>) -> bool {
+        self.weighted
+            .as_ref()
+            .is_some_and(|stream| range.start <= stream.cursor() && range.end > stream.cursor())
+    }
+
+    pub(crate) fn validate_input(&self, pcm: &[f32], range: &Range<u64>) -> Result<(), PassError> {
+        if (self.local.is_some() || self.summary)
+            && !range.is_empty()
+            && pcm.iter().any(|sample| !sample.is_finite())
+        {
+            return if self.local.is_some() {
+                Err(BlobError::Corrupt.into())
+            } else {
+                Err(FilterError::Parameters.into())
+            };
+        }
+        if self.local.is_some() && range.end > crate::consts::LOCAL_MAX_SOURCE_FRAMES {
+            return Err(BlobError::TooLarge.into());
+        }
+        Ok(())
+    }
+
     /// Un-gated powers for the ordered prefix, once its native layout is known.
     ///
     /// # Errors
@@ -325,8 +354,7 @@ impl LoudnessAnalyzer {
         }
         if let Some(stream) = &self.weighted {
             let cursor = stream.cursor();
-            // The local stream can start after priming. The K filter needs raw frame zero.
-            if self.local.is_some() && cursor == 0 && at != 0 {
+            if self.local.is_some() && at > cursor {
                 return Ok(());
             }
             return self.push_prepared(pools, pcm, at, cursor);

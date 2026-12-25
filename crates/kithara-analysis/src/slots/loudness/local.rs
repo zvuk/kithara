@@ -6,15 +6,17 @@ use num_traits::ToPrimitive;
 use super::oversample::{CENTER, LOOKAHEAD, Oversampler, TAPS};
 use crate::{BlobError, LocalPeakRms, LocalPeakRmsBlock, progress::LocalResume};
 
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(super) struct LocalStream {
-    rate: NonZeroU32,
+    #[field(get = capture, vis = "pub(super)")]
     state: LocalResume,
+    rate: NonZeroU32,
 }
 
 impl LocalStream {
     pub(super) fn new(rate: NonZeroU32) -> Self {
         Self {
-            rate,
             state: LocalResume {
                 origin: None,
                 next: 0,
@@ -25,6 +27,7 @@ impl LocalStream {
                 peak: 0.0,
                 sum: 0.0,
             },
+            rate,
         }
     }
 
@@ -35,12 +38,13 @@ impl LocalStream {
         }
     }
 
-    pub(super) fn origin(&self) -> Option<u64> {
-        self.state.origin
-    }
-
-    pub(super) fn cursor(&self) -> u64 {
-        self.state.next
+    delegate::delegate! {
+        to self.state {
+            #[field]
+            pub(super) fn origin(&self) -> Option<u64>;
+            #[field(next)]
+            pub(super) fn cursor(&self) -> u64;
+        }
     }
 
     pub(super) fn push(
@@ -58,16 +62,23 @@ impl LocalStream {
         {
             return Err(BlobError::Corrupt);
         }
-        let skip = self.state.next.checked_sub(at).ok_or(BlobError::Corrupt)?;
-        let skip = usize::try_from(skip).map_err(|_| BlobError::TooLarge)?;
+        let frames = u64::try_from(pcm.len() / channels).map_err(|_| BlobError::TooLarge)?;
+        let end = at.checked_add(frames).ok_or(BlobError::TooLarge)?;
+        if end > crate::consts::LOCAL_MAX_SOURCE_FRAMES {
+            return Err(BlobError::TooLarge);
+        }
+        if at > self.state.next {
+            return Err(BlobError::Corrupt);
+        }
+        if end <= self.state.next {
+            return Ok(());
+        }
+        let skip = usize::try_from(self.state.next - at).map_err(|_| BlobError::TooLarge)?;
         let pcm = pcm
             .get(skip.checked_mul(channels).ok_or(BlobError::TooLarge)?..)
             .ok_or(BlobError::Corrupt)?;
         for frame in pcm.chunks_exact(channels) {
             self.state.next = self.state.next.checked_add(1).ok_or(BlobError::TooLarge)?;
-            if self.state.next > (1 << 51) {
-                return Err(BlobError::TooLarge);
-            }
             if self.state.next <= origin {
                 continue;
             }
@@ -190,8 +201,8 @@ impl LocalStream {
         filter: &Oversampler,
     ) -> Result<LocalPeakRms, BlobError> {
         let mut stream = Self {
-            rate: self.rate,
             state: self.state.clone(),
+            rate: self.rate,
         };
         if end == Some(stream.state.next) && stream.state.next > 0 {
             stream.drain(filter, usize::from(layout.channels()), true)?;
@@ -209,10 +220,6 @@ impl LocalStream {
             frames,
             stream.state.blocks,
         )
-    }
-
-    pub(super) fn capture(&self) -> &LocalResume {
-        &self.state
     }
 
     pub(super) fn restore(

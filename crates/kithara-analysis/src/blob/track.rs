@@ -662,7 +662,7 @@ mod tests {
         oversized[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(decode(&oversized), Err(BlobError::TooLarge)));
         let original = read_frame(&bytes, *b"KAD\0").unwrap();
-        for id in [0, 10, 255] {
+        for id in [0, 10, 11, 255] {
             let mut body = original.clone();
             body.extend([id, 0, 0, 0, 0, 0, 0, 0, 0]);
             let mut corrupt = Vec::new();

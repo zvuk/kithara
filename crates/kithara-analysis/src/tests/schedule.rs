@@ -101,6 +101,11 @@ impl Source {
         }
     }
 
+    #[cfg(feature = "analysis-loudness")]
+    fn chunking(self, chunk: u64) -> Self {
+        Self { chunk, ..self }
+    }
+
     fn echoing(self) -> Self {
         Self {
             echoes: true,
@@ -377,6 +382,25 @@ where
         );
     }
 
+    #[cfg(feature = "analysis-loudness")]
+    fn offer_with_origins(
+        &mut self,
+        at: u64,
+        frames: u64,
+        media_origin: Option<Duration>,
+        visible_origin: Option<Duration>,
+    ) {
+        let frames = frames.to_usize().unwrap_or(0);
+        let mut info = fixtures::info(at);
+        info.media_origin = media_origin;
+        info.visible_origin = visible_origin;
+        assert_eq!(
+            self.producer.offer(sine_from(self.pcm, at, frames), &info),
+            Ok(()),
+            "the transport takes a range on its own axis"
+        );
+    }
+
     fn open(source: Source, builder: AnalyzerBuilder<B, TestPools>) -> Self {
         Self::open_with_settings(
             source,
@@ -625,6 +649,80 @@ async fn local_pass_skips_removed_priming_after_seek_to_zero(analysis_pcm: &'sta
             assert!(analysis.loudness().is_none());
         }
     }
+}
+
+#[kithara::test(cfg(feature = "analysis-loudness"))]
+async fn trimmed_producer_offer_still_backfills_reachable_priming(analysis_pcm: &'static [f32]) {
+    let origin = spec().duration_for(1_024).expect("origin");
+    for prepared in [false, true] {
+        let mut source = Source::new(analysis_pcm, 45_124)
+            .chunking(512)
+            .reporting(Some(45_124));
+        source.media_origin = Some(origin);
+        source.visible_origin = Some(Duration::ZERO);
+        let mut builder =
+            AnalyzerBuilder::<NoResamplerBackend, _>::new(pools()).with_local_peak_rms();
+        if prepared {
+            builder = builder.with_weighted_loudness(
+                crate::WeightedPreparation::new(7, vec![1_024..45_124]).expect("bar"),
+            );
+        } else {
+            builder = builder.with_loudness();
+        }
+        let mut pass = Pass::open(source, builder);
+        pass.offer_with_origins(1_024, 8_820, Some(origin), Some(Duration::ZERO));
+        assert_eq!(pass.drive(consts::TICKS).await, Drive::Ended);
+        assert!(targets(&pass.calls()).contains(&0));
+        let completion = pass.completion.take().expect("completion");
+        let AnalysisOutcome::Complete(progress) = completion.outcome().await else {
+            panic!("reachable priming must complete");
+        };
+        let analysis = progress.analysis();
+        assert!(analysis.missing().is_empty());
+        let series = analysis.local_peak_rms().expect("local result");
+        assert_eq!(series.mapping_offset(), 1_024);
+        assert_eq!(series.blocks().len(), 2);
+        assert!(analysis.loudness().is_some());
+        if prepared {
+            let weighted = analysis.weighted_loudness().expect("prepared powers");
+            assert_eq!(weighted.covered_frames(), 45_124);
+            assert!(weighted.bars()[0].power().is_some());
+        }
+    }
+}
+
+#[kithara::test(cfg(feature = "analysis-loudness"))]
+async fn trimmed_producer_offer_on_stripped_priming_retires_zero_once(
+    analysis_pcm: &'static [f32],
+) {
+    let origin = spec().duration_for(1_024).expect("origin");
+    let mut source = Source::new(analysis_pcm, 1_152)
+        .flooring(1_024)
+        .reporting(Some(128));
+    source.media_origin = Some(origin);
+    source.visible_origin = Some(origin);
+    let bars = std::iter::once(1_024..1_152).collect();
+    let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools())
+        .with_local_peak_rms()
+        .with_weighted_loudness(preparation);
+    let mut pass = Pass::open(source, builder);
+    pass.offer_with_origins(1_024, 64, Some(origin), Some(origin));
+    assert_eq!(pass.drive(consts::TICKS).await, Drive::Ended);
+    assert_eq!(targets(&pass.calls()), vec![0]);
+    let completion = pass.completion.take().expect("completion");
+    let AnalysisOutcome::Incomplete(progress) = completion.outcome().await else {
+        panic!("stripped priming must remain uncovered");
+    };
+    let analysis = progress.analysis();
+    assert_eq!(analysis.missing(), vec![0..1_024]);
+    let series = analysis.local_peak_rms().expect("local result");
+    assert_eq!(series.blocks().len(), 1);
+    assert_eq!(series.blocks()[0].range(), 0..512);
+    let weighted = analysis.weighted_loudness().expect("prepared powers");
+    assert_eq!(weighted.covered_frames(), 0);
+    assert_eq!(weighted.bars()[0].power(), None);
+    assert!(analysis.loudness().is_none());
 }
 
 #[kithara::test(cfg(feature = "analysis-loudness"))]

@@ -60,6 +60,9 @@ impl Sections {
             let tag = (!tag.is_empty()).then_some(tag);
             let len = reader.read_u32()? as usize;
             let bytes = reader.read_slice(len)?;
+            if tag.is_none() && bytes.is_empty() {
+                return Err(BlobError::Corrupt);
+            }
             match id {
                 1 | 7 | consts::BEAT_EVIDENCE_TLV => {
                     merge_beat_tag(&mut beat_tag, tag, seen_before)?;

@@ -160,9 +160,13 @@ where
         if let Some(pass) = &self.analyzers
             && let Some(next) = pass.ordered_next()
         {
-            // The decoder can remove priming before it delivers the first frame.
-            let start = pass.coverage().iter().next().map_or(0, |run| run.start);
-            if let Some(gap) = self.schedule.extend_from(coverage, start..next) {
+            if let Some(weighted_next) = pass.weighted_next()
+                && weighted_next < next
+                && let Some(at) = self.schedule.ordered(weighted_next, extent)
+            {
+                return Some(at);
+            }
+            if let Some(gap) = self.schedule.extend_from(coverage, 0..next) {
                 return Some(gap);
             }
             return self.schedule.ordered(next, extent);
@@ -322,9 +326,12 @@ where
         let Some(extent) = self.extent.frames() else {
             return false;
         };
-        self.analyzers
-            .as_ref()
-            .is_some_and(|analyzers| analyzers.analysed().covers(&(0..extent)))
+        self.analyzers.as_ref().is_some_and(|analyzers| {
+            analyzers.analysed().covers(&(0..extent))
+                && analyzers
+                    .weighted_next()
+                    .is_none_or(|cursor| cursor >= extent)
+        })
     }
 
     fn is_covered(&self, range: Range<u64>) -> bool {
@@ -458,7 +465,8 @@ where
             .as_ref()
             .and_then(TrackAnalyzers::ordered_next)
             .is_some();
-        if !run.grew && (!run.deferred || ordered) {
+        let missed = run.started && run.at > run.chosen;
+        if missed || (!run.grew && (!run.deferred || ordered)) {
             debug!(at = run.chosen, "analysis: position added nothing; retired");
             self.schedule.barren(run.chosen);
         }

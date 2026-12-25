@@ -109,11 +109,16 @@ where
         }
         let channels =
             NonZeroUsize::new(usize::from(layout.channels())).unwrap_or(NonZeroUsize::MIN);
-        extent.deliver(&range);
         let seen = self.coverage.covers(&range);
-        if !seen {
+        let weighted_before = self.loudness.weighted_next();
+        let needs_loudness = !seen || self.loudness.needs_weighted(&range);
+        if needs_loudness {
             self.loudness
                 .push(&self.pools, pcm, range.clone(), &self.coverage)?;
+        }
+        let loudness_grew = self.loudness.weighted_next() != weighted_before;
+        extent.deliver(&range);
+        if !seen {
             self.coverage.insert(range.clone());
             waveform::push(
                 &mut self.waveform,
@@ -136,22 +141,19 @@ where
         tracing::debug!(
             ?range,
             seen,
+            loudness_grew,
             beat_took = took,
             coverage = ?self.coverage,
             beat_coverage = ?self.beat.coverage(&RangeSet::new()),
             "analysis: PCM admission completed"
         );
-        if took || !seen {
+        if took || !seen || loudness_grew {
             return Ok(Ingest::Accepted);
         }
         if analysed {
             return Ok(Ingest::Covered);
         }
         Ok(Ingest::Deferred)
-    }
-
-    pub(crate) fn ordered_next(&self) -> Option<u64> {
-        self.loudness.ordered_next()
     }
 
     pub(crate) fn prepare_detection(&mut self, trailing: bool) -> Option<beat::DetectRequest> {
@@ -205,32 +207,37 @@ where
             return Ok(Ingest::ForeignRate);
         }
         let layout = chunk.spec().layout;
+        let channels = usize::from(layout.channels());
         let frames = u64::from(chunk.meta.frames);
-        let samples = frames
-            .checked_mul(u64::from(layout.channels()))
-            .and_then(|count| usize::try_from(count).ok());
-        if samples != Some(chunk.samples.len())
-            || chunk.meta.frame_offset.checked_add(frames).is_none()
-        {
-            return Err(BlobError::Corrupt.into());
-        }
-        let range = chunk.meta.frame_range();
+        let end = chunk
+            .meta
+            .frame_offset
+            .checked_add(frames)
+            .ok_or(BlobError::Corrupt)?;
+        let range = chunk.meta.frame_offset..end;
         if self.foreign_layout(layout, &range) {
             return Ok(Ingest::ForeignLayout);
         }
+        let whole_samples = if channels == 0 {
+            if frames != 0 || !chunk.samples.is_empty() {
+                return Err(BlobError::Corrupt.into());
+            }
+            0
+        } else {
+            let whole_frames = chunk.samples.len() / channels;
+            if u64::try_from(whole_frames).ok() != Some(frames) {
+                return Err(BlobError::Corrupt.into());
+            }
+            whole_frames * channels
+        };
+        let pcm = &chunk.samples[..whole_samples];
+        self.loudness.validate_input(pcm, &range)?;
         if let Err(reason) =
             self.take_origins(&range, chunk.meta.media_origin, chunk.meta.visible_origin)
         {
             return Ok(reason);
         }
-        self.ingest(
-            &chunk.samples[..],
-            layout,
-            range,
-            Opens::Run,
-            extent,
-            detector,
-        )
+        self.ingest(pcm, layout, range, Opens::Run, extent, detector)
     }
 
     pub(crate) fn push_ingest(
@@ -249,6 +256,7 @@ where
         if self.foreign_layout(span.spec.layout, &range) {
             return Ok(Ingest::ForeignLayout);
         }
+        self.loudness.validate_input(pcm, &range)?;
         if let Err(reason) = self.take_origins(&range, span.media_origin, span.visible_origin) {
             return Ok(reason);
         }
@@ -393,14 +401,19 @@ where
         let starts_at_media_zero =
             self.coverage.is_empty() && !range.is_empty() && local_origin == Some(range.start);
         if let Some(next) = self.ordered_next() {
-            if range.start > next && !self.coverage.covers(range) && !starts_at_media_zero {
-                return Err(Ingest::Deferred);
-            }
-            // Only a full raw prefix can replace a trimmed start.
-            if let Some(first) = self.coverage.iter().next()
-                && range.start < first.start
-                && (range.start != 0 || range.end < next)
-            {
+            let raw_prefix = self.coverage.get(&0).map_or(0, |run| run.end);
+            let weighted_next = self.loudness.weighted_next();
+            let extends_raw =
+                range.start <= weighted_next.map_or(raw_prefix, |cursor| cursor.min(raw_prefix));
+            let extends_local = local_origin.is_some_and(|origin| {
+                !self.coverage.is_empty() && range.start >= origin && range.start <= next
+            });
+            let admitted = starts_at_media_zero
+                || extends_raw
+                || extends_local
+                || (self.coverage.covers(range)
+                    && weighted_next.is_none_or(|cursor| range.end <= cursor));
+            if !admitted {
                 return Err(Ingest::Deferred);
             }
         }
@@ -429,6 +442,10 @@ where
             pub(crate) fn apply_detection(&mut self, output: beat::DetectOutput);
             #[call(intake)]
             pub(crate) fn beat_intake(&self) -> Intake;
+        }
+        to self.loudness {
+            pub(crate) fn ordered_next(&self) -> Option<u64>;
+            pub(crate) fn weighted_next(&self) -> Option<u64>;
         }
     }
 }

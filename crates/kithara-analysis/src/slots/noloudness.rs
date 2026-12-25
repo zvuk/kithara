@@ -37,6 +37,22 @@ impl Slot {
         self.0.as_ref().map(|never| match *never {})
     }
 
+    pub(crate) fn weighted_next(&self) -> Option<u64> {
+        self.0.as_ref().map(|never| match *never {})
+    }
+
+    pub(crate) fn needs_weighted(&self, _range: &Range<u64>) -> bool {
+        self.0.as_ref().is_some_and(|never| match *never {})
+    }
+
+    pub(crate) fn validate_input(
+        &self,
+        _pcm: &[f32],
+        _range: &Range<u64>,
+    ) -> Result<(), PassError> {
+        self.0.as_ref().map_or(Ok(()), |never| match *never {})
+    }
+
     pub(crate) fn push<S>(
         &mut self,
         _pools: &PoolRegion<S>,
