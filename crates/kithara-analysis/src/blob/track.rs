@@ -1629,4 +1629,42 @@ mod tests {
         write_frame(&mut bytes, *b"KAD\0", &body).unwrap();
         assert!(matches!(decode(&bytes), Err(BlobError::Corrupt)));
     }
+
+    #[kithara::test]
+    fn evidence_tlv_validates_inferred_seams() {
+        let base_doc = analysis(Some(steady_grid()), None, 8 * consts::PERIOD_44_1);
+        let base = strip_tlv_9(&kad_body(&base_doc));
+        let (v3, f_seams, f_anchor, f_ext) = (
+            consts::BEAT_EVIDENCE_VERSION_V3,
+            consts::BEAT_EVIDENCE_FLAG_INFERRED_SEAMS,
+            consts::BEAT_EVIDENCE_FLAG_ANCHOR,
+            consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED,
+        );
+        let ok_payload = [v3, f_anchor | f_seams, 0, 2, 4, 10];
+        let decoded = decode_with_tlv(&base, 9, consts::BEAT_TAG, &ok_payload).unwrap();
+        let evidence = decoded.beat().and_then(BeatSnapshot::evidence).unwrap();
+        assert_eq!(
+            evidence.inferred_seams(),
+            &[
+                crate::artifact::InferredSeam::new(2),
+                crate::artifact::InferredSeam::new(5),
+            ]
+        );
+        assert_eq!(evidence.anchor(), Some(0));
+
+        for bad in [
+            vec![v3, f_seams, 0],
+            vec![v3, f_seams, 1, u8::MAX],
+            vec![v3, f_seams, 2, 4, 4],
+            vec![v3, f_seams, 2, 8, 4],
+            vec![v3, f_seams, 2, 4, 6],
+            vec![v3, f_seams, 1, 0],
+            vec![v3, f_seams, 1, 14],
+            vec![v3, f_seams, 1, 40],
+            vec![v3, f_anchor | f_seams, 4, 1, 4],
+            vec![v3, f_ext | f_seams, 1, 0, 2, 1, 4],
+        ] {
+            assert_corrupt_with_tlv(&base, 9, consts::BEAT_TAG, &bad);
+        }
+    }
 }

@@ -732,3 +732,177 @@ fn a_tail_continues_from_the_stored_end_of_a_coalesced_lattice() {
         }
     }
 }
+
+fn assert_one_constant_law(curve: &SpeedCurve) {
+    match curve {
+        SpeedCurve::Constant(_) => {}
+        SpeedCurve::Approach(law) => {
+            assert_eq!(law.time_constant(), 0.0);
+            assert_eq!(law.initial(), law.target());
+        }
+        other => panic!("expected one constant advance law, received {other:?}"),
+    }
+}
+
+#[kithara::test]
+fn complete_steady_lattice_near_beat_multiple_extent_stays_within_decoded_end() {
+    let rate = NonZeroU32::new(RATE).expect("rate");
+    let scale = f64::from(RATE);
+    let bpm = 127.14;
+    let period = 60.0 / bpm;
+    let beat_frames = scale * 60.0 / bpm;
+    let beats: Vec<_> = (0..=47_i32)
+        .map(|ordinal| TrackBeat {
+            at: (f64::from(ordinal) * period * 1e9).round() / 1e9,
+            ordinal: i64::from(ordinal),
+        })
+        .collect();
+    let last = beats.last().expect("last beat");
+    let last_frame = last.at * scale;
+    let duration = last.at + 256.0 * period;
+    let horizon = duration * scale;
+    let decoded_frames = horizon.ceil().to_u64().expect("decoded frames");
+    assert_eq!(((horizon - last_frame) / beat_frames).floor(), 256.0);
+    assert!(beat_frames.mul_add(256.0, last_frame) > horizon);
+    let grid =
+        TrackGrid::new(beats, Vec::new(), None, bpm, Some(duration)).expect("steady lattice grid");
+    let source =
+        SourceGrid::new(&grid, rate, Some(decoded_frames), true).expect("complete steady grid");
+    assert!(
+        source
+            .intervals
+            .iter()
+            .all(|interval| *interval.frames.end() <= horizon),
+        "every interval end must stay inside the horizon"
+    );
+    let tail = source.intervals.last().expect("stated tempo tail");
+    assert_eq!(tail.lattice, Some(beat_frames));
+    assert_eq!(*tail.beats.end() - *tail.beats.start(), 255.0);
+    let (curve, _, _) = curve(
+        &steady_host(),
+        &source,
+        0.0,
+        Span {
+            start: SessionFrame::new(0),
+            landing: None,
+            horizon: u64::MAX,
+        },
+        &[(0, 0.0)],
+        None,
+    )
+    .expect("planned source curve");
+    assert_one_constant_law(&curve);
+    let one_hz = NonZeroU32::new(1).expect("rate");
+    let huge_horizon = 6_184_943_488_255_489.0;
+    let huge_grid = TrackGrid::new(
+        vec![
+            TrackBeat {
+                at: 0.0,
+                ordinal: 0,
+            },
+            TrackBeat {
+                at: 2.0,
+                ordinal: 3,
+            },
+        ],
+        Vec::new(),
+        None,
+        90.0,
+        Some(huge_horizon),
+    )
+    .expect("huge horizon grid");
+    assert_eq!(
+        SourceGrid::new(&huge_grid, one_hz, Some(6_184_943_488_255_490), true).err(),
+        Some(SourceGridError::Ordinal { ordinal: 3 })
+    );
+}
+
+#[kithara::test]
+fn complete_steady_lattice_with_lead_in_and_tail_uses_one_constant_speed_law() {
+    let rate = NonZeroU32::new(RATE).expect("rate");
+    let scale = f64::from(RATE);
+    let bpm = 127.14;
+    let period = 60.0 / bpm;
+    let first_at = 0.5;
+    let make = |drift: bool| {
+        let beats: Vec<_> = (-4..=80_i32)
+            .map(|ordinal| {
+                let mut at = first_at + f64::from(ordinal + 4) * period;
+                if drift && ordinal > 32 {
+                    at += f64::from(ordinal - 32) * 0.0005;
+                }
+                TrackBeat {
+                    at: (at * 1e9).round() / 1e9,
+                    ordinal: i64::from(ordinal),
+                }
+            })
+            .collect();
+        let last_at = beats.last().expect("last beat").at;
+        let duration = ((last_at + 3.0 * period) * 1e9).round() / 1e9;
+        TrackGrid::new(beats, Vec::new(), None, bpm, Some(duration)).expect("steady lattice grid")
+    };
+    let grid = make(false);
+    let duration = grid.duration().expect("stated duration");
+    let decoded_frames = (duration * scale).ceil().to_u64().expect("decoded frames");
+    assert_eq!(
+        SourceGrid::new(&grid, rate, None, true).err(),
+        Some(SourceGridError::IncompleteAxis)
+    );
+    let source =
+        SourceGrid::new(&grid, rate, Some(decoded_frames), true).expect("complete steady grid");
+    assert_eq!(source.intervals.len(), 3);
+    assert!(
+        source
+            .intervals
+            .iter()
+            .all(|interval| interval.lattice.is_some())
+    );
+    let first_at = grid.beats().first().expect("first beat").at;
+    let zero_at = grid
+        .beats()
+        .iter()
+        .find(|beat| beat.ordinal == 0)
+        .expect("ordinal 0")
+        .at;
+    for media in [0.25, first_at, zero_at] {
+        let (curve, _, _) = curve(
+            &steady_host(),
+            &source,
+            media,
+            Span {
+                start: SessionFrame::new(0),
+                landing: None,
+                horizon: u64::MAX,
+            },
+            &[(0, 0.0)],
+            None,
+        )
+        .expect("planned source curve");
+        assert_one_constant_law(&curve);
+    }
+    let drifted = make(true);
+    let drifted_duration = drifted.duration().expect("stated duration");
+    let drifted_frames = (drifted_duration * scale)
+        .ceil()
+        .to_u64()
+        .expect("decoded frames");
+    let drifted_source =
+        SourceGrid::new(&drifted, rate, Some(drifted_frames), true).expect("complete drifted grid");
+    let (curve, _, _) = curve(
+        &steady_host(),
+        &drifted_source,
+        0.25,
+        Span {
+            start: SessionFrame::new(0),
+            landing: None,
+            horizon: u64::MAX,
+        },
+        &[(0, 0.0)],
+        None,
+    )
+    .expect("planned drifted curve");
+    assert!(
+        matches!(curve, SpeedCurve::ApproachSteps(_)),
+        "drift must produce stepped laws, received {curve:?}"
+    );
+}

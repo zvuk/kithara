@@ -24,6 +24,7 @@ pub(in crate::artifact) struct PlacedStretch {
 
 pub(super) struct Placement {
     pub(super) measured: Vec<(u64, GridBeat)>,
+    pub(super) seams: Vec<GridBeat>,
     pub(super) stretches: Vec<PlacedStretch>,
     pub(super) bpm: f64,
     /// Ordinal of the first published beat of the longest stretch. That
@@ -82,6 +83,13 @@ impl SearchBudget {
 }
 
 impl TempoLine {
+    /// The lattice time of a whole beat, rounded to nanoseconds.
+    pub(super) fn at(self, ordinal: i64) -> Option<f64> {
+        Some(Self::round_nanos(
+            self.intercept + ordinal.to_f64()? * self.period,
+        ))
+    }
+
     fn coordinate(self, at: f64) -> f64 {
         (at - self.intercept) / self.period
     }
@@ -136,6 +144,10 @@ impl TempoLine {
         (beat - beat.round()).abs() * self.period
     }
 
+    pub(super) fn round_nanos(at: f64) -> f64 {
+        (at * consts::NANOS_PER_SECOND).round() / consts::NANOS_PER_SECOND
+    }
+
     fn score(self, markers: &[(u64, GridBeat)]) -> (usize, f64) {
         markers.iter().fold((0, 0.0), |(count, error), (_, beat)| {
             let residual = self.residual(beat.at);
@@ -145,23 +157,6 @@ impl TempoLine {
                 (count, error)
             }
         })
-    }
-
-    pub(super) fn round_nanos(at: f64) -> f64 {
-        (at * consts::NANOS_PER_SECOND).round() / consts::NANOS_PER_SECOND
-    }
-
-    /// The lattice time of a whole beat, rounded to nanoseconds.
-    pub(super) fn at(self, ordinal: i64) -> Option<f64> {
-        Some(Self::round_nanos(
-            self.intercept + ordinal.to_f64()? * self.period,
-        ))
-    }
-
-    /// The same period through the published beat `ordinal` at `at`.
-    pub(super) fn through(self, ordinal: i64, at: f64) -> Option<Self> {
-        let intercept = at - ordinal.to_f64()? * self.period;
-        intercept.is_finite().then_some(Self { intercept, ..self })
     }
 
     fn snap(self, mut beat: GridBeat) -> Option<GridBeat> {
@@ -176,6 +171,12 @@ impl TempoLine {
 
     fn supports(self, at: f64) -> bool {
         self.residual(at) <= consts::STEADY_TOLERANCE_SECONDS
+    }
+
+    /// The same period through the published beat `ordinal` at `at`.
+    pub(super) fn through(self, ordinal: i64, at: f64) -> Option<Self> {
+        let intercept = at - ordinal.to_f64()? * self.period;
+        intercept.is_finite().then_some(Self { intercept, ..self })
     }
 }
 
@@ -221,7 +222,7 @@ fn departure(markers: &[(u64, GridBeat)], line: TempoLine) -> Option<Range<usize
         if index >= window {
             on_line -= usize::from(line.supports(markers[index - window].1.at));
         }
-        if index + 1 >= window && on_line * 2 < window {
+        if index + 1 >= window && on_line * 2 <= window {
             let start = index + 1 - window;
             let range = run.get_or_insert(start..index + 1);
             range.end = index + 1;
@@ -260,6 +261,123 @@ fn separate(markers: &[(u64, GridBeat)], parent: TempoLine, child: TempoLine) ->
     best
 }
 
+fn seam_supported(at: f64, line: TempoLine, other: TempoLine) -> bool {
+    other.supports(at)
+        && line.supports(other.intercept + other.coordinate(at).round() * other.period)
+}
+
+fn omitted_left_seam(
+    prev_line_at: f64,
+    first_other_at: f64,
+    line: TempoLine,
+    other: TempoLine,
+) -> bool {
+    let seam = other.intercept + (other.coordinate(first_other_at).round() - 1.0) * other.period;
+    seam.is_finite()
+        && seam > prev_line_at
+        && seam < first_other_at
+        && line.supports(seam)
+        && (line.coordinate(seam).round() - line.coordinate(prev_line_at).round()) == 1.0
+}
+
+fn omitted_right_seam(
+    last_other_at: f64,
+    next_line_at: f64,
+    line: TempoLine,
+    other: TempoLine,
+) -> bool {
+    let seam = other.intercept + (other.coordinate(last_other_at).round() + 1.0) * other.period;
+    seam.is_finite()
+        && seam > last_other_at
+        && seam < next_line_at
+        && line.supports(seam)
+        && (line.coordinate(next_line_at).round() - line.coordinate(seam).round()) == 1.0
+}
+
+fn connects_at_seam(
+    markers: &[(u64, GridBeat)],
+    abs_range: &Range<usize>,
+    (line, other): (TempoLine, TempoLine),
+) -> bool {
+    if abs_range.is_empty() {
+        return false;
+    }
+    let base_seam =
+        other.intercept + other.coordinate(markers[abs_range.start].1.at).round() * other.period;
+    if line.supports(base_seam) {
+        return true;
+    }
+    let left = abs_range.start > 0
+        && (seam_supported(markers[abs_range.start - 1].1.at, line, other)
+            || omitted_left_seam(
+                markers[abs_range.start - 1].1.at,
+                markers[abs_range.start].1.at,
+                line,
+                other,
+            ));
+    let right = abs_range.end < markers.len()
+        && (seam_supported(markers[abs_range.end - 1].1.at, line, other)
+            || seam_supported(markers[abs_range.end].1.at, line, other)
+            || omitted_right_seam(
+                markers[abs_range.end - 1].1.at,
+                markers[abs_range.end].1.at,
+                line,
+                other,
+            ));
+    left || right
+}
+
+fn claims_trailing_beat(
+    markers: &[(u64, GridBeat)],
+    end: usize,
+    (line, other): (TempoLine, TempoLine),
+) -> bool {
+    if end == 0 || end + 1 >= markers.len() {
+        return false;
+    }
+    let (prev_at, cur_at, next_at) = (
+        markers[end - 1].1.at,
+        markers[end].1.at,
+        markers[end + 1].1.at,
+    );
+    let tolerance = consts::STEADY_TOLERANCE_SECONDS;
+    other.supports(cur_at)
+        && (cur_at - prev_at - other.period).abs() <= tolerance
+        && (next_at - cur_at - line.period).abs() > tolerance
+}
+
+fn departure_range(
+    markers: &[(u64, GridBeat)],
+    range: &Range<usize>,
+    changed: &[(u64, GridBeat)],
+    (line, other): (TempoLine, TempoLine),
+) -> Range<usize> {
+    let mut bounds = separate(changed, line, other);
+    if bounds.start > 0 {
+        let previous = changed[bounds.start - 1].1.at;
+        let precision = 1e-9 + 8.0 * f64::EPSILON * previous.abs();
+        if line.residual(previous) <= precision && other.residual(previous) <= precision {
+            bounds.start -= 1;
+        }
+    }
+    let mut abs_range = range.start + bounds.start..range.start + bounds.end;
+    if claims_trailing_beat(markers, abs_range.end, (line, other)) {
+        abs_range.end += 1;
+    }
+    abs_range
+}
+
+fn departure_period_seed(changed: &[(u64, GridBeat)], line: TempoLine) -> Option<f64> {
+    let mut gaps: Vec<_> = changed
+        .windows(2)
+        .filter(|pair| !line.supports(pair[0].1.at) || !line.supports(pair[1].1.at))
+        .map(|pair| pair[1].1.at - pair[0].1.at)
+        .filter(|&gap| gap.is_finite() && gap > 0.0)
+        .collect();
+    gaps.sort_by(f64::total_cmp);
+    gaps.get(gaps.len() / 2).copied()
+}
+
 /// Measure adjacent observations around departures. Keep parent-line matches
 /// so they do not become missing-beat gaps.
 fn stretches<'a>(
@@ -283,43 +401,26 @@ fn stretches<'a>(
             .copied()
             .filter(|(_, beat)| !line.supports(beat.at))
             .collect();
-        if departures.len() >= 2 {
-            let mut gaps: Vec<_> = changed
-                .windows(2)
-                .filter(|pair| !line.supports(pair[0].1.at) || !line.supports(pair[1].1.at))
-                .map(|pair| {
-                    let gap = pair[1].1.at - pair[0].1.at;
-                    gap / (gap / line.period).round().max(1.0)
-                })
-                .collect();
-            gaps.sort_by(f64::total_cmp);
-            let Some(other) = search(&departures, gaps[gaps.len() / 2], budget) else {
+        if departures.len() >= 2
+            && let Some(departure_seed) = departure_period_seed(changed, line)
+        {
+            let Some(other) = search(&departures, departure_seed, budget) else {
                 return false;
             };
             let support = other.score(changed).0;
-            let mut bounds = separate(changed, line, other);
-            if bounds.start > 0 {
-                let previous = changed[bounds.start - 1].1.at;
-                let precision = 1e-9 + 8.0 * f64::EPSILON * previous.abs();
-                if line.residual(previous) <= precision && other.residual(previous) <= precision {
-                    bounds.start -= 1;
-                }
-            }
-            let seam = other.intercept
-                + other.coordinate(changed[bounds.start].1.at).round() * other.period;
+            let abs_range = departure_range(markers, &range, changed, (line, other));
             if support >= consts::MIN_STEADY_BEATS
                 && support > line.score(changed).0
-                && line.supports(seam)
+                && connects_at_seam(markers, &abs_range, (line, other))
             {
-                let range = range.start + bounds.start..range.start + bounds.end;
-                if !stretches(&markers[..range.start], line.period, budget, out) {
+                if !stretches(&markers[..abs_range.start], line.period, budget, out) {
                     return false;
                 }
                 out.push((
-                    &markers[range.clone()],
-                    other.refine(&markers[range.clone()]),
+                    &markers[abs_range.clone()],
+                    other.refine(&markers[abs_range.clone()]),
                 ));
-                return stretches(&markers[range.end..], line.period, budget, out);
+                return stretches(&markers[abs_range.end..], line.period, budget, out);
             }
         }
     }
@@ -587,12 +688,23 @@ pub(super) fn place(
         return None;
     }
     let mut measured: Vec<(u64, GridBeat)> = Vec::with_capacity(markers.len());
+    let mut seams: Vec<GridBeat> = Vec::new();
     let mut placed_stretches: Vec<PlacedStretch> = Vec::with_capacity(pieces.len());
     let mut longest = 0;
     let mut tempo = bpm;
     let mut anchor = None;
-    for (markers, line) in pieces {
-        if let Some(stretch) = append(markers, line, duration, &mut measured) {
+    for (piece_markers, line) in pieces {
+        let prev_line = placed_stretches.last().map(|stretch| stretch.line);
+        if let Some((stretch, seam)) =
+            append(piece_markers, line, prev_line, duration, &mut measured)
+        {
+            if let Some(seam) = seam.filter(|seam| {
+                markers.iter().all(|(_, marker)| {
+                    (marker.at - seam.at).abs() > consts::STEADY_TOLERANCE_SECONDS
+                })
+            }) {
+                seams.push(seam);
+            }
             let count = stretch.range.len();
             if count > longest {
                 longest = count;
@@ -606,6 +718,7 @@ pub(super) fn place(
     }
     Some(Placement {
         measured,
+        seams,
         stretches: placed_stretches,
         bpm: tempo,
         anchor,
@@ -613,26 +726,135 @@ pub(super) fn place(
     })
 }
 
+struct SeamStep {
+    inferred_at: Option<f64>,
+    step: i64,
+}
+
+fn eval_seam_candidate(
+    last: GridBeat,
+    prev: TempoLine,
+    (first_at, first_coord): (f64, f64),
+    line: TempoLine,
+    (prev_steps, next_steps): (i64, i64),
+) -> Option<(f64, SeamStep)> {
+    let tolerance = consts::STEADY_TOLERANCE_SECONDS;
+    let prev_seam = last.at + prev_steps.to_f64()? * prev.period;
+    if prev_seam > first_at + tolerance || !line.supports(prev_seam) {
+        return None;
+    }
+    let seam_coord = line.coordinate(prev_seam).round();
+    if (first_coord - seam_coord).to_i64()? != next_steps {
+        return None;
+    }
+    let inferred_at = (prev_steps == 1 && next_steps == 1).then(|| {
+        let line_seam = line.intercept + seam_coord * line.period;
+        TempoLine::round_nanos(0.5 * (prev_seam + line_seam))
+    });
+    Some((
+        TempoLine::round_nanos(line.residual(prev_seam)),
+        SeamStep {
+            inferred_at,
+            step: prev_steps + next_steps,
+        },
+    ))
+}
+
+fn best_seam_candidate(
+    last: GridBeat,
+    prev: TempoLine,
+    first: (f64, f64),
+    line: TempoLine,
+    candidates: &[(i64, i64)],
+) -> Option<(f64, SeamStep)> {
+    candidates
+        .iter()
+        .filter_map(|&steps| eval_seam_candidate(last, prev, first, line, steps))
+        .min_by(|left, right| left.0.total_cmp(&right.0))
+}
+
+fn seam_step(
+    last: GridBeat,
+    prev_line: Option<TempoLine>,
+    first: GridBeat,
+    line: TempoLine,
+) -> Option<SeamStep> {
+    let tolerance = consts::STEADY_TOLERANCE_SECONDS;
+    let gap = first.at - last.at;
+    if let Some(prev) = prev_line {
+        let first_point = (first.at, line.coordinate(first.at).round());
+        let primary_max = prev.period + line.period + 2.0 * tolerance;
+        let primary = (0.0..=primary_max)
+            .contains(&gap)
+            .then(|| best_seam_candidate(last, prev, first_point, line, &[(0, 1), (1, 0), (1, 1)]))
+            .flatten()
+            .map(|(residual, step)| (residual, false, step));
+        let two_beat_max = 2.0 * prev.period.max(line.period) + 2.0 * tolerance;
+        let two_beat = (0.0..=two_beat_max)
+            .contains(&gap)
+            .then(|| best_seam_candidate(last, prev, first_point, line, &[(2, 0), (0, 2)]))
+            .flatten()
+            .map(|(residual, step)| (residual, true, step));
+        if let Some((_, _, transition)) =
+            [primary, two_beat]
+                .into_iter()
+                .flatten()
+                .min_by(|left, right| {
+                    left.0
+                        .total_cmp(&right.0)
+                        .then_with(|| left.1.cmp(&right.1))
+                })
+        {
+            return Some(transition);
+        }
+    }
+    Some(SeamStep {
+        inferred_at: None,
+        step: (gap / line.period).round().max(1.0).to_i64()?,
+    })
+}
+
+fn verified_seam(
+    last: GridBeat,
+    first_at: f64,
+    first_ordinal: i64,
+    duration: Option<f64>,
+    inferred_at: Option<f64>,
+) -> Option<GridBeat> {
+    let at = inferred_at?;
+    let ordinal = last.ordinal.checked_add(1)?;
+    let in_time = at > last.at && at < first_at && !duration.is_some_and(|limit| at > limit);
+    (in_time && ordinal < first_ordinal).then_some(GridBeat { at, ordinal })
+}
+
 fn append(
     markers: &[(u64, GridBeat)],
     line: TempoLine,
+    prev_line: Option<TempoLine>,
     duration: Option<f64>,
     kept: &mut Vec<(u64, GridBeat)>,
-) -> Option<PlacedStretch> {
+) -> Option<(PlacedStretch, Option<GridBeat>)> {
     let mut snapped = markers
         .iter()
         .filter_map(|(frame, beat)| line.snap(*beat).map(|beat| (*frame, beat)))
         .filter(|(_, beat)| !duration.is_some_and(|limit| beat.at > limit));
     let first = snapped.next()?;
-    let shift = match kept.last() {
-        Some((_, last)) => ((first.1.at - last.at) / line.period)
-            .round()
-            .max(1.0)
-            .to_i64()
-            .and_then(|step| last.ordinal.checked_add(step))
-            .and_then(|ordinal| ordinal.checked_sub(first.1.ordinal)),
-        None => first.1.ordinal.checked_neg(),
-    }?;
+    let (shift, inferred_seam) = match kept.last() {
+        Some((_, last)) => {
+            let transition = seam_step(*last, prev_line, first.1, line)?;
+            let first_ordinal = last.ordinal.checked_add(transition.step)?;
+            let shift = first_ordinal.checked_sub(first.1.ordinal)?;
+            let seam = verified_seam(
+                *last,
+                first.1.at,
+                first_ordinal,
+                duration,
+                transition.inferred_at,
+            );
+            (shift, seam)
+        }
+        None => (first.1.ordinal.checked_neg()?, None),
+    };
     let start = kept.len();
     for (frame, mut beat) in std::iter::once(first).chain(snapped) {
         let Some(ordinal) = beat.ordinal.checked_add(shift) else {
@@ -649,10 +871,13 @@ fn append(
     }
     let end = kept.len();
     let line = line.through(shift, line.intercept)?;
-    (end > start).then_some(PlacedStretch {
-        line,
-        range: start..end,
-    })
+    (end > start).then_some((
+        PlacedStretch {
+            line,
+            range: start..end,
+        },
+        inferred_seam,
+    ))
 }
 
 #[cfg(test)]

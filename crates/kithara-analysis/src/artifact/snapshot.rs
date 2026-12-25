@@ -15,12 +15,28 @@ pub enum BeatState {
     Final,
 }
 
+/// Interior synthetic seam ordinal recorded in [`BeatEvidence`].
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct InferredSeam(i64);
+
+impl InferredSeam {
+    pub(crate) const fn new(ordinal: i64) -> Self {
+        Self(ordinal)
+    }
+
+    pub(crate) const fn ordinal(self) -> i64 {
+        self.0
+    }
+}
+
 /// Immutable projection provenance stored alongside a [`BeatSnapshot`].
 #[derive(Clone, Debug, Default, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub(crate) struct BeatEvidence {
     #[field(get, deref = "[Range<i64>]", vis = "pub(crate)")]
     extrapolated: Vec<Range<i64>>,
+    #[field(get, deref = "[InferredSeam]", vis = "pub(crate)")]
+    inferred_seams: Vec<InferredSeam>,
     period_witness: Option<PeriodWitness>,
     /// Ordinal of the first published beat of the stretch that states the grid
     /// tempo. The support lattice is read from that beat, because a published
@@ -30,16 +46,6 @@ pub(crate) struct BeatEvidence {
 }
 
 impl BeatEvidence {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.extrapolated.is_empty() && self.period_witness.is_none() && self.anchor.is_none()
-    }
-
-    pub(crate) fn is_extrapolated(&self, ordinal: i64) -> bool {
-        self.extrapolated
-            .iter()
-            .any(|range| range.contains(&ordinal))
-    }
-
     pub(crate) const fn new(
         extrapolated: Vec<Range<i64>>,
         period_witness: Option<PeriodWitness>,
@@ -49,11 +55,36 @@ impl BeatEvidence {
             extrapolated,
             period_witness,
             anchor,
+            inferred_seams: Vec::new(),
         }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.extrapolated.is_empty()
+            && self.inferred_seams.is_empty()
+            && self.period_witness.is_none()
+            && self.anchor.is_none()
+    }
+
+    pub(crate) fn is_extrapolated(&self, ordinal: i64) -> bool {
+        self.extrapolated
+            .iter()
+            .any(|range| range.contains(&ordinal))
+            || self
+                .inferred_seams
+                .binary_search(&InferredSeam::new(ordinal))
+                .is_ok()
     }
 
     pub(crate) const fn period_witness(&self) -> Option<&PeriodWitness> {
         self.period_witness.as_ref()
+    }
+
+    pub(crate) fn with_inferred_seams(mut self, mut inferred_seams: Vec<InferredSeam>) -> Self {
+        inferred_seams.sort_unstable();
+        inferred_seams.dedup();
+        self.inferred_seams = inferred_seams;
+        self
     }
 }
 

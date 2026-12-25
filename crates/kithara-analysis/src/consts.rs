@@ -78,6 +78,8 @@ pub(crate) const EXTRAPOLATION_EDGE_WINDOW_BEATS: i64 = 32;
 pub(crate) const EXTRAPOLATION_MIN_INLIERS: usize = 24;
 /// Maximum extrapolated ordinal spans per track (intro prefix and/or outro suffix).
 pub(crate) const EXTRAPOLATION_MAX_RANGES: usize = 2;
+/// Maximum interior inferred seam ordinals recorded per track.
+pub(crate) const EXTRAPOLATION_MAX_INFERRED_SEAMS: usize = 4_096;
 /// Maximum intro/outro extrapolation horizon in quarter-note beats (8 bars of 4/4).
 pub(crate) const EXTRAPOLATION_MAX_HORIZON_BEATS: i64 = 32;
 /// Maximum accumulated period uncertainty allowed across the extrapolated horizon.
@@ -100,11 +102,14 @@ pub(crate) const BEAT_EVIDENCE_FLAG_PERIOD_WITNESS: u8 = 1 << 2;
 /// TLV 0x09 flag bit for the ordinal of the first beat of the stretch that
 /// states the grid tempo.
 pub(crate) const BEAT_EVIDENCE_FLAG_ANCHOR: u8 = 1 << 3;
+/// TLV 0x09 flag bit for interior inferred seam ordinals.
+pub(crate) const BEAT_EVIDENCE_FLAG_INFERRED_SEAMS: u8 = 1 << 4;
 /// Allowed TLV 0x09 flag mask.
 pub(crate) const BEAT_EVIDENCE_ALLOWED_FLAGS: u8 = BEAT_EVIDENCE_FLAG_EXTRAPOLATED
     | BEAT_EVIDENCE_FLAG_OBSERVATIONS
     | BEAT_EVIDENCE_FLAG_PERIOD_WITNESS
-    | BEAT_EVIDENCE_FLAG_ANCHOR;
+    | BEAT_EVIDENCE_FLAG_ANCHOR
+    | BEAT_EVIDENCE_FLAG_INFERRED_SEAMS;
 /// Bitmask of beat-related TLV sections sharing the beat fingerprint tag.
 pub(crate) const BEAT_TAG_MASK: u16 = (1 << 1) | (1 << 7) | (1 << BEAT_EVIDENCE_TLV);
 

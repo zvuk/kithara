@@ -153,21 +153,32 @@ fn extend_intervals(
         (bound, None) | (None, bound) => bound,
     };
     if let Some(horizon) = horizon.filter(|end| *end > last.0) {
-        let beats = ((horizon - last.0) / beat_frames)
+        let mut beats = ((horizon - last.0) / beat_frames)
             .floor()
             .to_i64()
             .ok_or(SourceGridError::Tempo)?
             .max(0);
-        if beats != 0 {
+        let beat_span = ordinal(beats).ok_or(SourceGridError::Ordinal { ordinal: last.1 })?;
+        let mut end_frame = beat_frames.mul_add(beat_span, last.0);
+        if !end_frame.is_finite() {
+            return Err(SourceGridError::Coordinate);
+        }
+        if end_frame > horizon {
+            beats -= 1;
+            let beat_span = ordinal(beats).ok_or(SourceGridError::Ordinal { ordinal: last.1 })?;
+            end_frame = beat_frames.mul_add(beat_span, last.0);
+            if !end_frame.is_finite() {
+                return Err(SourceGridError::Coordinate);
+            }
+            if end_frame > horizon {
+                return Err(SourceGridError::Ordinal { ordinal: last.1 });
+            }
+        }
+        if beats > 0 {
             let end_ordinal = last
                 .1
                 .checked_add(beats)
                 .ok_or(SourceGridError::Ordinal { ordinal: last.1 })?;
-            let end_frame =
-                beat_frames.mul_add(beats.to_f64().ok_or(SourceGridError::Tempo)?, last.0);
-            if !end_frame.is_finite() {
-                return Err(SourceGridError::Coordinate);
-            }
             let start =
                 ordinal(last.1).ok_or(SourceGridError::InexactStartOrdinal { ordinal: last.1 })?;
             let end = ordinal(end_ordinal).ok_or(SourceGridError::InexactEndOrdinal {
