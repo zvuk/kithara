@@ -1684,6 +1684,104 @@ async fn a_background_rate_rebuild_refused_by_the_lane_fails_and_retires(
 }
 
 #[kithara::test(tokio)]
+async fn an_incoming_rate_rebuild_refused_by_the_lane_does_not_block_current_configuration(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, first, second, mut rig, dir) =
+        crate::mock::selected(&worker_owner.0, FixtureSource::Synthetic).await;
+    let seq = crate::mock::load_seq(&queue, second);
+    let mut events = queue.subscribe::<QueueEvent>();
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::Select {
+            id: second,
+            transition: Transition::None,
+        },
+    )
+    .expect("select incoming track");
+    assert_eq!(queue.current, Some(first));
+    assert!(
+        queue
+            .active
+            .iter()
+            .any(|active| active.item == second && active.role == Role::Incoming)
+    );
+    let mut output = mock::output(None).get();
+    output.sample_rate = kithara_play::SessionSampleRate::new(Some(48_000), 44_100);
+    drain_live_output(&mut queue, &mut rig, &output);
+    let mut lane = crate::mock::requested_load(&mut rig, seq).inbox;
+    let (loaded, _packets) = crate::mock::synthetic_loaded(
+        seq,
+        &fixture_uri(dir.path(), "entry.wav"),
+        crate::mock::fixture_chunk(),
+    );
+    crate::mock::answer_open(&mut queue, &mut rig, seq, loaded);
+    assert_eq!(
+        queue.track(second).expect("incoming record").status,
+        TrackStatus::Loading
+    );
+    let pending_events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .map(|envelope| envelope.event)
+        .collect();
+    assert!(!pending_events.iter().any(|event| matches!(
+        event,
+        QueueEvent::NextTrackReady { id, .. } | QueueEvent::TrackLoadFailed { id, .. }
+            if *id == second
+    )));
+    lane.drain();
+    let due = lane
+        .next_due(LaneFrame::default(), 1)
+        .expect("deferred incoming rate rebuild");
+    assert!(matches!(
+        due.commands(),
+        [LaneCommand::Segment { .. }, LaneCommand::SetHostRate { .. },]
+    ));
+    due.refuse(TrackFailureKind::Render);
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.25), When::Next),
+    )
+    .expect("configure current track before tick");
+    assert_eq!(queue.config.track.speed(), 1.25);
+    tick_live_output(&mut queue, &mut rig, &output);
+    assert!(matches!(
+        queue.track(second).expect("failed incoming record").status,
+        TrackStatus::Failed(_)
+    ));
+    let announced: Vec<_> = pending_events
+        .into_iter()
+        .chain(std::iter::from_fn(|| events.try_recv().ok()).map(|envelope| envelope.event))
+        .collect();
+    assert_eq!(
+        announced
+            .iter()
+            .filter(
+                |event| matches!(event, QueueEvent::TrackLoadFailed { id, .. } if *id == second)
+            )
+            .count(),
+        1
+    );
+    assert_eq!(
+        announced
+            .iter()
+            .filter(|event| matches!(event, QueueEvent::NextTrackReady { id, .. } if *id == second))
+            .count(),
+        0
+    );
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.5), When::Next),
+    )
+    .expect("configure current track after tick");
+    assert_eq!(queue.config.track.speed(), 1.5);
+    drop((queue, rig, lane));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
 async fn host_rate_change_during_loading_forwards_set_host_rate_to_loading_track(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {

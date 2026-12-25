@@ -863,8 +863,7 @@ where
                 continue;
             }
             match active.track.apply(TrackCommand::SetHostRate { rate }, out) {
-                Ok(_) => {}
-                Err(PlayError::Lane(_)) if active.role != Role::Current => {}
+                Ok(_) | Err(PlayError::Lane(_)) => {}
                 Err(error) => return Err(error),
             }
         }
