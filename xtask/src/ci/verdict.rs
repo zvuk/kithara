@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use kithara_devtools::{
     common::project::TestCommandConfig,
     io::remove_file_if_exists,
@@ -22,7 +22,7 @@ use tracing::{info, warn};
 
 use super::{environment::process_var, partial, run::PipelineKind};
 use crate::{
-    config::{AfterDraft, CiProjectConfig},
+    config::{AfterDraft, CiLaneConfig, CiProjectConfig},
     consts,
 };
 
@@ -49,7 +49,7 @@ enum VerdictCommand {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Clone, Debug, Args)]
 struct Common {
     /// Directory holding this run's `JUnit` reports.
     #[arg(long, default_value = ".ci-artifacts/junit")]
@@ -57,10 +57,11 @@ struct Common {
     /// Journal kept on the executor, outliving artifact expiry.
     #[arg(long, env = "KITHARA_VERDICT_JOURNAL")]
     journal: PathBuf,
-    /// Commit this run is based on. When the journal remembers that exact
-    /// commit, the comparison is against what it failed rather than against
-    /// the window alone.
-    #[arg(long, env = "CI_MERGE_REQUEST_DIFF_BASE_SHA")]
+    /// Commit this run is based on.
+    /// An explicit value takes precedence over pipeline variables.
+    /// When the journal remembers that commit, the report names failures
+    /// that the commit already had.
+    #[arg(long)]
     base: Option<String>,
 }
 
@@ -328,6 +329,24 @@ fn journal_path(shared_root: &Path) -> PathBuf {
     shared_root.join("verdict/journal.json")
 }
 
+fn pipeline_base(
+    kind: Option<PipelineKind>,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<String>> {
+    let read = |key| Ok(env_utf8(key, var)?.filter(|value| !value.is_empty()));
+    match kind {
+        Some(PipelineKind::Quarantine | PipelineKind::Branch) => {
+            read("KITHARA_QUARANTINE_BASE_SHA")
+        }
+        Some(PipelineKind::MergeRequest) => read("KITHARA_MERGE_REQUEST_BASE_SHA")?.map_or_else(
+            || read("CI_MERGE_REQUEST_DIFF_BASE_SHA"),
+            |base| Ok(Some(base)),
+        ),
+        None => read("CI_MERGE_REQUEST_DIFF_BASE_SHA"),
+        _ => Ok(None),
+    }
+}
+
 fn resolve_journal_path(shared_root: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
     var("KITHARA_VERDICT_JOURNAL")
         .filter(|value| !value.is_empty())
@@ -357,13 +376,17 @@ pub(crate) fn lane_in(
     let common = Common {
         reports: root.join(consts::REPORT_DIR),
         journal: resolve_journal_path(shared_root, var),
-        base: var("CI_MERGE_REQUEST_DIFF_BASE_SHA").and_then(|value| value.into_string().ok()),
+        base: pipeline_base(Some(kind), var)?,
     };
     let jobs = partial::repeated_jobs_in(var)?;
+    let draft_jobs = partial::draft_jobs_in(var)?;
     let required_checks = required_checks(kind, ci, jobs.as_ref(), var)?;
     let part = Part {
         follows_draft: partial::follows_draft_in(var),
+        gitlab_only: gitlab_only_in(var)?,
+        full_share: full_share_in(var)?,
         jobs,
+        draft_jobs,
         required_checks,
     };
     let sha = var("CI_COMMIT_SHA").and_then(|value| value.into_string().ok());
@@ -375,10 +398,32 @@ pub(crate) fn lane_in(
 struct Part {
     /// It follows its draft's passed run of the same merge.
     follows_draft: bool,
+    /// GitLab runs GitHub Draft jobs from the GitHub lane list.
+    gitlab_only: bool,
+    /// An explicit name or `KITHARA_AFFECTED=all` keeps the whole suite.
+    full_share: bool,
     /// It repeats only these jobs.
     jobs: Option<BTreeSet<String>>,
+    /// Jobs the prior draft ran with success, when that evidence is known.
+    draft_jobs: Option<BTreeSet<String>>,
     /// Checks whose declared `JUnit` reports must be present and non-empty.
     required_checks: BTreeSet<String>,
+}
+
+fn gitlab_only_in(var: &dyn Fn(&str) -> Option<OsString>) -> Result<bool> {
+    Ok(env_utf8("KITHARA_CI_PROFILE", var)?.as_deref() == Some("gitlab-only"))
+}
+
+fn full_share_in(var: &dyn Fn(&str) -> Option<OsString>) -> Result<bool> {
+    let only = env_utf8("KITHARA_ONLY", var)?;
+    let affected = env_utf8("KITHARA_AFFECTED", var)?;
+    Ok(only.is_some_and(|value| !value.is_empty()) || affected.as_deref() == Some("all"))
+}
+
+fn lane_runs_on_gitlab(lane: &CiLaneConfig, kind: PipelineKind, gitlab_only: bool) -> bool {
+    let name = kind.name();
+    lane.kinds_gitlab.iter().any(|candidate| candidate == name)
+        || (gitlab_only && lane.gitlab_only_kinds().contains(name))
 }
 
 fn env_utf8(name: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Result<Option<String>> {
@@ -407,6 +452,27 @@ fn repeated_checks<'a>(
             .flat_map(|(_, lanes)| lanes.iter().map(String::as_str))
             .collect()
     })
+}
+
+/// Whether a bound GitLab job of `lane` succeeded in the prior draft.
+fn lane_answered_by_draft(
+    ci: &CiProjectConfig,
+    lane: &str,
+    draft_jobs: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(jobs) = draft_jobs else {
+        return false;
+    };
+    let bound = ci
+        .planning
+        .bindings
+        .iter()
+        .filter(|(entrypoint, targets)| {
+            entrypoint.starts_with(".gitlab/") && targets.contains(lane)
+        })
+        .filter_map(|(entrypoint, _)| entrypoint.split_once("::").map(|(_, job)| job))
+        .collect::<Vec<_>>();
+    !bound.is_empty() && bound.iter().all(|job| jobs.contains(*job))
 }
 
 fn required_checks(
@@ -539,7 +605,17 @@ pub(crate) fn run(args: &VerdictArgs) -> Result<()> {
     let aliases = BTreeMap::new();
     match &args.command {
         VerdictCommand::Record { common, sha } => record(common, sha, &aliases, &[]),
-        VerdictCommand::Check { common } => check(common, &aliases, &[]),
+        VerdictCommand::Check { common } => {
+            let mut common = common.clone();
+            if common.base.is_none() {
+                let kind = env_utf8("KITHARA_PIPELINE_KIND", &process_var)?
+                    .filter(|value| !value.is_empty())
+                    .map(|value| PipelineKind::from_str(&value, true).map_err(anyhow::Error::msg))
+                    .transpose()?;
+                common.base = pipeline_base(kind, &process_var)?;
+            }
+            check(&common, &aliases, &[])
+        }
     }
 }
 
@@ -756,20 +832,20 @@ fn expected_producers<'a>(
     let repeated = repeated_checks(ci, part.jobs.as_ref());
     let mut producers = Vec::new();
     for (name, lane) in &ci.lanes {
-        if !lane
-            .kinds_gitlab
-            .iter()
-            .any(|candidate| candidate == kind.name())
+        if !lane_runs_on_gitlab(lane, kind, part.gitlab_only)
             || repeated
                 .as_ref()
                 .is_some_and(|lanes| !lanes.contains(name.as_str()))
         {
             continue;
         }
+        let reuse = part.follows_draft
+            && !part.full_share
+            && lane_answered_by_draft(ci, name, part.draft_jobs.as_ref());
         let share = match kind {
             PipelineKind::Branch => Share::Draft,
             PipelineKind::Quarantine
-                if part.follows_draft && lane.after_draft() == AfterDraft::Rest =>
+                if reuse && lane.after_draft(part.gitlab_only) == AfterDraft::Rest =>
             {
                 Share::Rest
             }
@@ -1029,6 +1105,25 @@ mod tests {
         assert!(attested_at_base(&journal, None, &BTreeMap::new()).is_empty());
         // The window is untouched by either: it is what the verdict compares to.
         assert_eq!(journal.tests(), BTreeSet::from(["suite::b"]));
+    }
+
+    #[test]
+    fn pipeline_base_keeps_imported_and_native_changes_separate() -> Result<()> {
+        let both = |key: &str| match key {
+            "KITHARA_QUARANTINE_BASE_SHA" => Some(OsString::from("imported")),
+            "CI_MERGE_REQUEST_DIFF_BASE_SHA" => Some(OsString::from("native")),
+            _ => None,
+        };
+        assert_eq!(
+            pipeline_base(Some(PipelineKind::Quarantine), &both)?.as_deref(),
+            Some("imported")
+        );
+        assert_eq!(
+            pipeline_base(Some(PipelineKind::MergeRequest), &both)?.as_deref(),
+            Some("native")
+        );
+        assert_eq!(pipeline_base(Some(PipelineKind::Main), &both)?, None);
+        Ok(())
     }
 
     #[test]
@@ -1378,6 +1473,7 @@ mod tests {
         use tempfile::TempDir;
 
         use super::*;
+        use crate::config::CiLaneStep;
 
         const PASSING: &str = r#"<testsuites><testsuite name="suite"><testcase classname="suite" name="pass" time="0.1"/></testsuite></testsuites>"#;
 
@@ -1716,6 +1812,8 @@ mod tests {
                 follows_draft: false,
                 jobs: part_jobs,
                 required_checks,
+                draft_jobs: None,
+                ..Part::default()
             };
             judge(common, (kind, &part), &ci, &test, Some("current"))
         }
@@ -1826,6 +1924,7 @@ mod tests {
                 jobs: None,
                 required_checks: required_checks(PipelineKind::Platforms, &ci, None, &android_env)
                     .unwrap(),
+                ..Part::default()
             };
             assert!(
                 judge(
@@ -1860,6 +1959,7 @@ mod tests {
                     &android_env,
                 )
                 .unwrap(),
+                ..Part::default()
             };
             judge(
                 &empty_common,
@@ -2044,7 +2144,11 @@ mod tests {
             for key in [
                 "KITHARA_REQUIRED_CHECKS",
                 "KITHARA_PLATFORMS",
+                "KITHARA_CI_PROFILE",
+                "KITHARA_ONLY",
+                "KITHARA_AFFECTED",
                 consts::QUARANTINE_JOBS_ENV,
+                consts::QUARANTINE_DRAFT_JOBS_ENV,
             ] {
                 let bad_var = |asked: &str| (asked == key).then(|| OsString::from_vec(vec![0xff]));
                 let err = lane_in(
@@ -2058,6 +2162,169 @@ mod tests {
                 .unwrap_err();
                 assert!(err.to_string().contains("UTF-8"), "{key}: {err}");
             }
+        }
+
+        fn github_draft_suite() -> (CiProjectConfig, TestCommandConfig) {
+            let mut ci = CiProjectConfig::default();
+            ci.lanes.insert(
+                "apple-test".to_owned(),
+                CiLaneConfig {
+                    program: "just".to_owned(),
+                    steps: vec![CiLaneStep {
+                        args: vec![
+                            "test".to_owned(),
+                            "run".to_owned(),
+                            "--selection-output=.ci-artifacts/junit/apple-test.selection.json"
+                                .to_owned(),
+                        ],
+                        label: "suite".to_owned(),
+                        ..CiLaneStep::default()
+                    }],
+                    kinds_gitlab: vec!["merge-request".to_owned()],
+                    kinds_github: vec!["branch".to_owned(), "merge-request".to_owned()],
+                    ..CiLaneConfig::default()
+                },
+            );
+            ci.planning.bindings.insert(
+                ".gitlab/ci/apple.yml::apple:test".to_owned(),
+                BTreeSet::from(["apple-test".to_owned()]),
+            );
+            let test = TestCommandConfig {
+                default_lane: "workspace".to_owned(),
+                lanes: BTreeMap::from([(
+                    "workspace".to_owned(),
+                    kithara_devtools::common::project::TestLaneConfig::default(),
+                )]),
+                ..TestCommandConfig::default()
+            };
+            (ci, test)
+        }
+
+        #[test]
+        fn gitlab_only_profile_expects_github_draft_suite_evidence() {
+            let (ci, test) = github_draft_suite();
+            let split = Part::default();
+            let gitlab_only = Part {
+                gitlab_only: true,
+                ..Part::default()
+            };
+            assert!(
+                expected_producers(&ci, &test, PipelineKind::Branch, &split)
+                    .unwrap()
+                    .is_empty()
+            );
+            let draft = expected_producers(&ci, &test, PipelineKind::Branch, &gitlab_only).unwrap();
+            assert_eq!(draft.len(), 1);
+            assert_eq!(draft[0].share, Share::Draft);
+
+            let ready =
+                expected_producers(&ci, &test, PipelineKind::Quarantine, &gitlab_only).unwrap();
+            assert_eq!(ready.len(), 1);
+            assert_eq!(ready[0].share, Share::Whole);
+
+            let unknown = Part {
+                follows_draft: true,
+                gitlab_only: true,
+                ..Part::default()
+            };
+            let unknown_ready =
+                expected_producers(&ci, &test, PipelineKind::Quarantine, &unknown).unwrap();
+            assert_eq!(unknown_ready[0].share, Share::Whole);
+
+            let rest = Part {
+                follows_draft: true,
+                gitlab_only: true,
+                draft_jobs: Some(BTreeSet::from(["apple:test".to_owned()])),
+                ..Part::default()
+            };
+            let rest_ready =
+                expected_producers(&ci, &test, PipelineKind::Quarantine, &rest).unwrap();
+            assert_eq!(rest_ready[0].share, Share::Rest);
+
+            let other_job = Part {
+                follows_draft: true,
+                gitlab_only: true,
+                draft_jobs: Some(BTreeSet::from(["linux:lint".to_owned()])),
+                ..Part::default()
+            };
+            let split_ready =
+                expected_producers(&ci, &test, PipelineKind::Quarantine, &other_job).unwrap();
+            assert_eq!(split_ready[0].share, Share::Whole);
+
+            let explicit = Part {
+                follows_draft: true,
+                gitlab_only: true,
+                full_share: true,
+                draft_jobs: Some(BTreeSet::from(["apple:test".to_owned()])),
+                ..Part::default()
+            };
+            let full_ready =
+                expected_producers(&ci, &test, PipelineKind::Quarantine, &explicit).unwrap();
+            assert_eq!(full_ready[0].share, Share::Whole);
+
+            let (_directory, common) = fixture(&[]);
+            let missing = judge(
+                &common,
+                (PipelineKind::Branch, &gitlab_only),
+                &ci,
+                &test,
+                Some("current"),
+            );
+            assert!(missing.is_err(), "{missing:?}");
+
+            fs::write(common.reports.join("apple-test.selection.json"), "[]").unwrap();
+            judge(
+                &common,
+                (PipelineKind::Branch, &gitlab_only),
+                &ci,
+                &test,
+                Some("current"),
+            )
+            .unwrap();
+
+            fs::write(common.reports.join("apple-test.selection.json"), "[]").unwrap();
+            judge(
+                &common,
+                (PipelineKind::Quarantine, &rest),
+                &ci,
+                &test,
+                Some("current"),
+            )
+            .unwrap();
+
+            assert!(
+                judge(
+                    &common,
+                    (PipelineKind::Quarantine, &unknown),
+                    &ci,
+                    &test,
+                    Some("current"),
+                )
+                .is_err(),
+                "unknown draft evidence still expects the full suite"
+            );
+            assert!(
+                judge(
+                    &common,
+                    (PipelineKind::Quarantine, &other_job),
+                    &ci,
+                    &test,
+                    Some("current"),
+                )
+                .is_err(),
+                "a split draft that never ran this job still expects the full suite"
+            );
+
+            assert!(
+                judge(
+                    &common,
+                    (PipelineKind::Quarantine, &explicit),
+                    &ci,
+                    &test,
+                    Some("current"),
+                )
+                .is_err()
+            );
         }
     }
 }

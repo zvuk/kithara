@@ -44,7 +44,7 @@ pub(crate) fn run(
     if consume && !process.is_recording() {
         prebuilt::require(process, name)?;
     }
-    let share = share_flag(lane, kind);
+    let share = share_flag(lane, kind)?;
     let kind = kind_name(kind);
     admit(lane, &kind, narrow)?;
     if !lane.os.is_empty() {
@@ -233,7 +233,7 @@ pub(crate) fn runs_anything(
     project: &ProjectConfig,
     pr_tests: Option<&str>,
 ) -> Result<bool> {
-    let share = share_flag(lane, kind);
+    let share = share_flag(lane, kind)?;
     let kind = kind_name(kind);
     admit(lane, &kind, narrow)?;
     for step in &lane.steps {
@@ -254,11 +254,29 @@ pub(crate) fn runs_anything(
 
 /// Draft scope fraction for the lane's suites. Runs that scope in a draft,
 /// or the remainder after a passed draft on the same merge.
-fn share_flag(lane: &CiLaneConfig, kind: PipelineKind) -> Option<&'static str> {
+fn share_flag(lane: &CiLaneConfig, kind: PipelineKind) -> Result<Option<&'static str>> {
+    Ok(share_flag_in(
+        lane,
+        kind,
+        partial::current_job_answered()?
+            && env::var_os("KITHARA_ONLY").is_none_or(|value| value.is_empty())
+            && env::var_os("KITHARA_AFFECTED").is_none_or(|value| value != "all"),
+        env::var("KITHARA_CI_PROFILE").as_deref() == Ok("gitlab-only"),
+    ))
+}
+
+/// Same share as [`share_flag`], from explicit reuse and profile flags.
+/// `answered` is true only when this job succeeded in the prior draft.
+fn share_flag_in(
+    lane: &CiLaneConfig,
+    kind: PipelineKind,
+    answered: bool,
+    gitlab_only: bool,
+) -> Option<&'static str> {
     match kind {
         PipelineKind::Branch => Some(consts::DRAFT_FLAG),
         PipelineKind::Quarantine
-            if partial::follows_draft() && lane.after_draft() == AfterDraft::Rest =>
+            if answered && lane.after_draft(gitlab_only) == AfterDraft::Rest =>
         {
             Some(consts::REST_OF_DRAFT_FLAG)
         }
@@ -681,6 +699,52 @@ mod tests {
                 "test run --narrow=test(seek) --no-run --cargo-verbose --color never",
                 "fmt",
             ]
+        );
+    }
+
+    #[test]
+    fn gitlab_only_ready_reuses_draft_scope_only_with_job_evidence() {
+        let mut lane = suite_lane();
+        lane.kinds_gitlab = vec!["merge-request".to_owned()];
+        lane.kinds_github = vec!["branch".to_owned(), "merge-request".to_owned()];
+
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, true, true),
+            Some(consts::REST_OF_DRAFT_FLAG)
+        );
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, true, false),
+            None
+        );
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, false, true),
+            None,
+            "a split draft that never ran this GitHub job leaves the full suite"
+        );
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::MergeRequest, true, true),
+            None
+        );
+
+        lane.gitlab.skip_draft = true;
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, true, true),
+            None
+        );
+    }
+
+    #[test]
+    fn same_profile_ready_reuses_draft_scope_when_the_job_succeeded() {
+        let mut lane = suite_lane();
+        lane.kinds_gitlab = vec!["branch".to_owned(), "quarantine".to_owned()];
+
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, true, false),
+            Some(consts::REST_OF_DRAFT_FLAG)
+        );
+        assert_eq!(
+            share_flag_in(&lane, PipelineKind::Quarantine, false, false),
+            None
         );
     }
 

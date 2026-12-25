@@ -68,14 +68,16 @@
     - if: $KITHARA_CI_PROFILE == "github-only" && ($KITHARA_ONLY == null || $KITHARA_ONLY == "") && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == "")
       when: never
 
-# A ready verification that follows its draft's passed run of the same merge
-# tree carries `KITHARA_QUARANTINE_REUSED`. A job whose draft run was this very
-# plan - both kinds, the same arguments, no suite the draft scope narrows, no
-# artifacts a kept job reads - already answered on that tree, so it is not
-# created again. A job with such a suite runs it less the draft's scope.
+# A ready run that follows a passed draft of the same merge carries
+# `KITHARA_QUARANTINE_REUSED` and `KITHARA_QUARANTINE_DRAFT_JOBS`.
+# The job pattern names jobs that draft finished with success.
+# Skip a named job whose draft plan matches this ready plan.
+# That job has no suite the draft scope narrows and no kept consumer.
+# A named suite job runs less the draft scope.
+# Missing evidence creates the job.
 .reused-from-draft:
   rules:
-    - if: $KITHARA_QUARANTINE_REUSED == "1"
+    - if: $KITHARA_QUARANTINE_REUSED == "1" && $KITHARA_QUARANTINE_DRAFT_JOBS && $CI_JOB_NAME =~ $KITHARA_QUARANTINE_DRAFT_JOBS
       when: never
 
 # A rejected verification the default branch moved under, reaching every job

@@ -243,15 +243,37 @@ fn jobs_carrying_reuse(config: &GitlabConfig) -> BTreeSet<String> {
 /// Jobs a draft already answered. They are automatic in `branch` and
 /// `quarantine`, use the same args, skip draft narrowing, and expose no
 /// downstream artifacts.
-fn jobs_the_draft_answered(config: &GitlabConfig, catalog: &toml::Table) -> BTreeSet<String> {
+fn jobs_the_draft_answered(
+    config: &GitlabConfig,
+    catalog: &toml::Table,
+    gitlab_only: bool,
+) -> BTreeSet<String> {
     let producers = artifact_producers(config, "quarantine");
     let mut answered = BTreeSet::new();
     for (job, lane) in config.lane_jobs() {
         let Some(entry) = catalog.get(lane.as_str()) else {
             continue;
         };
-        let admitted = config.admitted_kinds(&job);
-        let placed = declared_kinds(entry);
+        let admitted = if gitlab_only {
+            config.admitted_kinds_alone(&job)
+        } else {
+            config.admitted_kinds(&job)
+        };
+        let mut placed = declared_kinds(entry);
+        if gitlab_only {
+            placed.extend(
+                entry
+                    .get("kinds_github")
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_owned),
+            );
+            if placed.contains("merge-request") {
+                placed.insert("quarantine".to_owned());
+            }
+        }
         let in_both = ["branch", "quarantine"]
             .iter()
             .all(|kind| admitted.contains(*kind) && placed.contains(*kind));
@@ -270,11 +292,18 @@ fn jobs_the_draft_answered(config: &GitlabConfig, catalog: &toml::Table) -> BTre
                     .unwrap_or_else(|| &step["args"])
                     .clone()
             };
-            let suite = args("quarantine")
-                .as_array()
-                .and_then(|args| args.first().cloned())
-                .is_some_and(|first| first.as_str() == Some("test"));
-            args("branch") == args("quarantine") && !suite
+            let program = step
+                .get("program")
+                .or_else(|| entry.get("program"))
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default();
+            let ready = args("quarantine");
+            let suite = program == "just"
+                && ready.as_array().is_some_and(|args| {
+                    matches!(args.as_slice(), [test, run, ..]
+                        if test.as_str() == Some("test") && run.as_str() == Some("run"))
+                });
+            args("branch") == ready && !suite
         });
         if same_plan {
             answered.insert(job);
@@ -293,6 +322,13 @@ fn quarantine_env(reused: bool) -> BTreeMap<&'static str, &'static str> {
         env.insert("KITHARA_QUARANTINE_REUSED", "1");
     }
     env
+}
+
+fn draft_jobs_pattern(jobs: &BTreeSet<String>) -> String {
+    format!(
+        "/^({})$/",
+        jobs.iter().cloned().collect::<Vec<_>>().join("|")
+    )
 }
 
 fn scheduled(
@@ -321,10 +357,19 @@ fn a_ready_run_skips_exactly_the_jobs_its_draft_answered_for() {
     let config = GitlabConfig::load(&root);
     let catalog = lane_catalog(&root);
     let reused = jobs_carrying_reuse(&config);
-    let answered = jobs_the_draft_answered(&config, &catalog);
+    let split = jobs_the_draft_answered(&config, &catalog, false);
+    let gitlab_only = jobs_the_draft_answered(&config, &catalog, true);
 
-    assert!(!answered.is_empty(), "no job is answered for by its draft");
-    assert_eq!(reused, answered);
+    assert!(!split.is_empty(), "the split profile has no reusable jobs");
+    assert!(
+        !gitlab_only.is_empty(),
+        "the GitLab-only profile has no reusable jobs"
+    );
+    let eligible = split.union(&gitlab_only).cloned().collect::<BTreeSet<_>>();
+    assert_eq!(
+        reused, eligible,
+        "reuse rules must match exact eligibility across both profiles"
+    );
 }
 
 /// A same-head green draft becoming ready sets `KITHARA_QUARANTINE_REUSED`.
@@ -336,12 +381,25 @@ fn a_same_head_ready_run_reuses_draft_answered_jobs_and_still_runs_ios() {
     let config = GitlabConfig::load(&root);
     let catalog = lane_catalog(&root);
     let fresh = quarantine_env(false);
-    let reused = quarantine_env(true);
+    let answered = jobs_the_draft_answered(&config, &catalog, false);
+    let draft_jobs = draft_jobs_pattern(&answered);
+    let mut reused = quarantine_env(true);
+    reused.insert("KITHARA_QUARANTINE_DRAFT_JOBS", draft_jobs.as_str());
 
-    for job in jobs_the_draft_answered(&config, &catalog) {
+    for job in &answered {
         assert!(
-            scheduled(&config, &job, &reused).is_none(),
+            scheduled(&config, job, &reused).is_none(),
             "a same-head ready run reuses `{job}`"
+        );
+        let mut missing = quarantine_env(true);
+        assert!(
+            scheduled(&config, job, &missing).is_some(),
+            "missing draft job evidence must create `{job}`"
+        );
+        missing.insert("KITHARA_QUARANTINE_DRAFT_JOBS", "");
+        assert!(
+            scheduled(&config, job, &missing).is_some(),
+            "empty draft job evidence must create `{job}`"
         );
     }
 

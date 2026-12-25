@@ -239,14 +239,40 @@ pub(crate) enum AfterDraft {
 }
 
 impl CiLaneConfig {
-    pub(crate) fn after_draft(&self) -> AfterDraft {
+    /// Add GitHub jobs to GitLab. Use quarantine for imported pull requests.
+    pub(crate) fn gitlab_only_kinds(&self) -> BTreeSet<&str> {
+        let mut additional: BTreeSet<_> = self
+            .kinds_github
+            .iter()
+            .map(String::as_str)
+            .filter(|kind| !self.kinds_gitlab.iter().any(|own| own == kind))
+            .collect();
+        if self
+            .kinds_github
+            .iter()
+            .any(|kind| kind == PipelineKind::MergeRequest.name())
+            && !self
+                .kinds_gitlab
+                .iter()
+                .any(|kind| kind == PipelineKind::Quarantine.name())
+        {
+            additional.insert(PipelineKind::Quarantine.name());
+        }
+        additional
+    }
+
+    pub(crate) fn after_draft(&self, gitlab_only: bool) -> AfterDraft {
         let draft = PipelineKind::Branch.name();
         let ready = PipelineKind::Quarantine.name();
-        if !self.kinds_gitlab.iter().any(|kind| kind == draft)
+        let eligible = self.kinds_gitlab.iter().any(|kind| kind == draft)
+            || (gitlab_only && self.kinds_github.iter().any(|kind| kind == draft));
+        if !eligible
+            || self.gitlab.skip_draft
+            || self.gitlab.manual_only
             || self
                 .semantics
                 .as_ref()
-                .and_then(|semantics| semantics.automatic_kinds.as_ref())
+                .and_then(|s| s.automatic_kinds.as_ref())
                 .is_some_and(|kinds| !kinds.contains(draft))
             || self
                 .steps

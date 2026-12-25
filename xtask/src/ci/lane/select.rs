@@ -156,6 +156,11 @@ fn membership(lane: &CiLaneConfig, fleet: Fleet, profile: Profile) -> BTreeSet<&
         Fleet::Gitlab => Profile::GitlabOnly,
     };
     match profile {
+        Profile::GitlabOnly if fleet == Fleet::Gitlab => own
+            .iter()
+            .map(String::as_str)
+            .chain(lane.gitlab_only_kinds())
+            .collect(),
         Profile::Split => own.iter().map(String::as_str).collect(),
         profile if profile == alone => own.iter().chain(other).map(String::as_str).collect(),
         _ => BTreeSet::new(),
