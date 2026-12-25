@@ -82,7 +82,7 @@ pub(crate) struct Switched {
     from: Box<[f32]>,
     step: usize,
     steps: usize,
-    scratch: [Box<[f32]>; 2],
+    scratch: [[f32; consts::SWITCH_CHUNK_FRAMES]; 2],
 }
 
 impl Switched {
@@ -109,7 +109,7 @@ impl Switched {
             target: 0,
             step: steps,
             steps,
-            scratch: [(); 2].map(|()| vec![0.0; consts::SWITCH_CHUNK_FRAMES].into()),
+            scratch: [[0.0; consts::SWITCH_CHUNK_FRAMES]; consts::STEREO.get()],
         }
     }
 

@@ -17,7 +17,7 @@ use kithara_effects::{
     phaser::PhaserConfig,
     reverb::ReverbConfig,
     saturator::SaturatorConfig,
-    spectral::SpectralDelayConfig,
+    spectral::{Longest, SpectralDelayConfig},
     sub_mono::SubMonoConfig,
     tone::ToneConfig,
 };
@@ -484,34 +484,55 @@ fn a_rack_unit_comes_back_like_a_new_one() {
         .high_pass(FeedbackHighPass::checked(200.0).expect("a high-pass cutoff"))
         .build()
         .expect("a delay within its capacity");
-    let spectral = SpectralDelayConfig::default();
+    let spectral = SpectralDelayConfig::builder()
+        .longest(Longest::checked(0.032).expect("a spectral delay"))
+        .build()
+        .expect("longest fits max_delay");
     let scenes: [(Box<Slot>, [f64; 2]); 5] = [
         (Box::new(Switch::new(ReverbConfig::default())), [0.5, 3.0]),
         (Box::new(Switch::new(delay)), [900.0, 500.0]),
         (Box::new(Switch::new(ChorusConfig::default())), [0.03, 0.02]),
         (Box::new(Switch::new(PhaserConfig::default())), [0.1, 2.0]),
-        (Box::new(Switch::new(spectral)), [0.5, 0.3]),
+        (Box::new(Switch::new(spectral)), [0.043, 0.022]),
     ];
     for (scene, (slot, [first, last])) in scenes.into_iter().enumerate() {
         let on = slot.parameters().len() - 1;
         let prepare = || slot.prepare(RATE, RATE, &pools()).expect("prepared");
-        let (mut used, mut new) = (prepare(), prepare());
+        let (mut used, mut new, mut stale) = (prepare(), prepare(), prepare());
         let set = |effect: &mut dyn DeckEffect, index, value| {
             effect.set(FxParamChange { index, value });
         };
-        set(&mut *used, on, 1.0);
-        let _ = play(&mut *used, 0..4_000);
-        set(&mut *used, 0, first);
+        for effect in [&mut used, &mut stale] {
+            set(&mut **effect, on, 1.0);
+            let _ = play(&mut **effect, 0..4_000);
+            set(&mut **effect, 0, first);
+        }
         set(&mut *used, on, 0.0);
-        let _ = play(&mut *used, 4_000..4_000 + FADE / 2);
-        set(&mut *used, 0, last);
-        let _ = play(&mut *used, 4_000 + FADE / 2..5_000);
+        for effect in [&mut used, &mut stale] {
+            let _ = play(&mut **effect, 4_000..4_000 + FADE / 2);
+            set(&mut **effect, 0, last);
+        }
         set(&mut *new, 0, last);
+        let _ = play(&mut *used, 4_000 + FADE / 2..5_000);
+        let _ = play(&mut *stale, 4_000 + FADE / 2..4_000 + FADE - 1);
         let [back, expected] = [&mut used, &mut new].map(|effect| {
             set(&mut **effect, on, 1.0);
-            play(&mut **effect, 5_000..9_000)
+            play(&mut **effect, 5_000..10_000)
         });
+        let unreset = play(&mut *stale, 5_000..10_000);
         assert!(bits(&back) == bits(&expected), "scene {scene}");
+        assert!(
+            back[0][FADE..].iter().any(|sample| sample.abs() > 1e-3),
+            "scene {scene}: fresh delayed output is observable"
+        );
+        let stale_diff = back[0][FADE..]
+            .iter()
+            .zip(&unreset[0][FADE..])
+            .fold(0.0_f32, |diff, (a, b)| diff.max((a - b).abs()));
+        assert!(
+            stale_diff > 1e-2,
+            "scene {scene}: unreset history must diverge, got {stale_diff}"
+        );
     }
 }
 

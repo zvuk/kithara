@@ -524,3 +524,74 @@ fn modulated_read_refuses_out_of_range_and_bad_shapes_untouched() {
     let mut empty: [f32; 0] = [];
     assert_eq!(line.read_modulated(0, &[], &mut empty), Ok(()));
 }
+
+fn check_reset_history(line: &DelayLine, history: &[[f32; 2]], span: usize) {
+    let capacity = line.capacity().get();
+    let mut actual = vec![f32::NAN; span];
+    let mut expected = vec![0.0; span];
+    let mut delays = vec![0.0; span];
+    for channel in 0..TWO.get() {
+        let check = |actual: &[f32], expected: &[f32]| {
+            for (got, want) in actual.iter().zip(expected) {
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "channel {channel}, span {span}, written {}",
+                    history.len()
+                );
+            }
+        };
+        let fractional = [1.5, 2.25, delay(capacity) - 0.5];
+        let taps = (span..=capacity).map(delay).chain(fractional);
+        for frames in taps {
+            let tap = line.tap(frames).expect("tap in range");
+            if span > tap.whole() {
+                continue;
+            }
+            delays.fill(frames);
+            modulated_reference(history, channel, history.len(), &delays, &mut expected);
+            actual.fill(f32::NAN);
+            line.read(channel, tap, &mut actual).expect("span fits");
+            check(&actual, &expected);
+            actual.fill(f32::NAN);
+            line.read_modulated(channel, &delays, &mut actual)
+                .expect("constant delay");
+            check(&actual, &expected);
+        }
+        for (offset, value) in delays.iter_mut().enumerate() {
+            *value = 1.5 + delay(offset);
+        }
+        modulated_reference(history, channel, history.len(), &delays, &mut expected);
+        actual.fill(f32::NAN);
+        line.read_modulated(channel, &delays, &mut actual)
+            .expect("sweep fits");
+        check(&actual, &expected);
+    }
+}
+
+#[kithara::test]
+fn reset_masks_unwritten_frames_until_the_ring_wraps() {
+    for capacity in [FIVE, NonZeroUsize::new(16).expect("nonzero")] {
+        let mut used = line(capacity);
+        let limit = capacity.get().wrapping_mul(3);
+        let history: Vec<_> = (0..limit).map(input).collect();
+        let planes: [Vec<f32>; 2] =
+            std::array::from_fn(|channel| (0..limit).map(|n| sample(n, channel)).collect());
+        for span in 1_usize..=4 {
+            for _ in 0..capacity.get() {
+                push(&mut used, [9.0, -9.0]);
+            }
+            used.reset();
+            for start in (0..limit).step_by(span) {
+                check_reset_history(&used, &history[..start], span);
+                let end = start.saturating_add(span).min(limit);
+                used.write(&planes, start..end)
+                    .expect("planes cover the span");
+            }
+            check_reset_history(&used, &history, span);
+            used.reset();
+            used.write(&planes, 0..13).expect("planes cover the range");
+            check_reset_history(&used, &history[..13], span);
+        }
+    }
+}
