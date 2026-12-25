@@ -7,8 +7,8 @@ use kithara_platform::sync::Arc;
 use kithara_play::{
     DeckEvent, DeckMixerConfig, DeckPart, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
     HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError, PlayWorker,
-    PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, Settled, SourceFailure,
-    TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt, TrackRef,
+    PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, SessionSampleRate, Settled,
+    SourceFailure, TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt, TrackRef,
     TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
@@ -438,7 +438,7 @@ where
 
     #[kithara_test_utils::kithara::hang_watchdog]
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.accept_host_pass(pass, out);
+        let output = self.accept_host_pass(pass, out);
         for post in self.mailbox.drain() {
             hang_tick!();
             if let Err(error) = self.validate_command(&post.command) {
@@ -447,7 +447,7 @@ where
                 hang_reset!();
                 continue;
             }
-            match self.apply_with_output(post.command, Some(pass.output), out) {
+            match self.apply_with_output(post.command, Some(&output), out) {
                 Ok(seq) => {
                     tracing::debug!(?seq, "queue owner admitted command");
                     post.answer.answer(Ok(()));
@@ -474,8 +474,8 @@ where
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.accept_host_pass(pass, out);
-        self.settle_with_output(receipt, Some(pass.output), out);
+        let output = self.accept_host_pass(pass, out);
+        self.settle_with_output(receipt, Some(&output), out);
     }
 
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {
@@ -487,8 +487,8 @@ where
     }
 
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.accept_host_pass(pass, out);
-        self.tick_with_output(pass.now, Some(pass.output), out);
+        let output = self.accept_host_pass(pass, out);
+        self.tick_with_output(pass.now, Some(&output), out);
     }
 
     fn wants_output(&self) -> bool {
@@ -518,10 +518,12 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    fn accept_host_pass(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+    /// Keep the last output rate while the device is stopped to avoid repeated seeks.
+    fn accept_host_pass(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) -> OutputSnapshot {
         let had_clock = self.clock.is_some();
         self.clock = out.pass().map(|pass| (pass.now, pass.delivery));
-        let rate = pass.output.sample_rate.output();
+        let output = self.resolve_output(pass.output);
+        let rate = output.sample_rate.output();
         if self.deck.mixer.sample_rate != 0
             && self.deck.mixer.sample_rate != rate
             && let Some(rate) = NonZeroU32::new(rate)
@@ -529,7 +531,7 @@ where
         {
             self.deck.mixer.output_meter = None;
             warn!(%error, "queue tracks could not adopt the output rate");
-            return;
+            return output;
         }
         self.deck.mix = pass.mix;
         self.deck.suspended = pass.suspended;
@@ -550,9 +552,10 @@ where
                 mixer_blocks = self.deck.mixer.blocks,
                 "queue accepted initial host pass"
             );
-            self.arm_initial_load(Some(pass.output), out);
-            self.pump_loads(Some(pass.output), out);
+            self.arm_initial_load(Some(&output), out);
+            self.pump_loads(Some(&output), out);
         }
+        output
     }
 
     fn classify_load(
@@ -750,11 +753,28 @@ where
         })
     }
 
+    fn resolve_output(&self, output: &OutputSnapshot) -> OutputSnapshot {
+        let mut resolved = *output;
+        if resolved.sample_rate.measured.is_none()
+            && self.clock.is_none()
+            && self.deck.mixer.sample_rate != 0
+        {
+            resolved.sample_rate = SessionSampleRate::new(None, self.deck.mixer.sample_rate);
+            if let Some(rate) = NonZeroU32::new(self.deck.mixer.sample_rate)
+                && let Some(shape) = &mut resolved.stream_shape
+            {
+                shape.sample_rate = rate;
+            }
+        }
+        resolved
+    }
+
     fn set_host_rate(&mut self, rate: NonZeroU32, out: &mut Outbox<'_>) -> Result<(), PlayError> {
         let loaded = self.active.tracks().filter(|track| {
             matches!(
                 track.snapshot().as_ref().status,
-                PlayingStatus::Loaded
+                PlayingStatus::Loading
+                    | PlayingStatus::Loaded
                     | PlayingStatus::Playing { .. }
                     | PlayingStatus::Paused { .. }
                     | PlayingStatus::Faded { .. }
@@ -765,7 +785,9 @@ where
         for track in loaded {
             let snapshot = track.snapshot();
             attached += usize::from(snapshot.as_ref().attached);
-            if snapshot.as_ref().lane_room == 0 {
+            if snapshot.as_ref().status != PlayingStatus::Loading
+                && snapshot.as_ref().lane_room == 0
+            {
                 return Err(PlayError::Full("lane"));
             }
         }
@@ -775,7 +797,8 @@ where
         for track in self.active.tracks_mut() {
             if matches!(
                 track.snapshot().as_ref().status,
-                PlayingStatus::Loaded
+                PlayingStatus::Loading
+                    | PlayingStatus::Loaded
                     | PlayingStatus::Playing { .. }
                     | PlayingStatus::Paused { .. }
                     | PlayingStatus::Faded { .. }

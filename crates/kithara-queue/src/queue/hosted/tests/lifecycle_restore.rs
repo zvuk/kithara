@@ -1217,3 +1217,249 @@ async fn a_late_timed_next_is_refused_without_a_future_target(
     drop((queue, rig));
     dir.finish().await;
 }
+
+#[kithara::test(tokio)]
+async fn suspended_output_keeps_the_last_measured_rate(#[by_ref] worker_owner: &WorkerOwner) {
+    let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
+    for (measured, expected) in [
+        (Some(48_000), 48_000),
+        (None, 48_000),
+        (Some(44_100), 44_100),
+    ] {
+        let mut output = mock::output(None).get();
+        output.sample_rate = kithara_play::SessionSampleRate::new(measured, 44_100);
+        let pass = DeckPass {
+            mix: queue.deck.mix,
+            suspended: measured.is_none(),
+            now: SessionFrame::new(0),
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &output,
+            deck: &queue.deck.mixer.clone(),
+            planned_tempo: &mock::planned_tempo(),
+        };
+        let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+        let mut out = Outbox::new(&mut scope, &mut rig.dispatcher);
+        HostedDeck::drain(&mut queue, pass, &mut out);
+        assert_eq!(queue.deck.mixer.sample_rate, expected);
+    }
+    drop(queue);
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn suspended_output_prepares_new_loads_at_the_last_measured_rate(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
+    let mut live_output = mock::output(None).get();
+    live_output.sample_rate = kithara_play::SessionSampleRate::new(Some(48_000), 44_100);
+    {
+        let deck = queue.deck.mixer.clone();
+        let pass = DeckPass {
+            mix: queue.deck.mix,
+            suspended: false,
+            now: SessionFrame::new(0),
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &live_output,
+            deck: &deck,
+            planned_tempo: &mock::planned_tempo(),
+        };
+        let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+        let mut out = Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass);
+        HostedDeck::drain(&mut queue, pass, &mut out);
+    }
+    assert_eq!(queue.deck.mixer.sample_rate, 48_000);
+
+    let id = TrackId::allocate();
+    let _append = queue
+        .control()
+        .post(QueueCommand::Append {
+            id,
+            source: TrackSource::Uri(fixture_uri(dir.path(), "entry.wav")),
+            position: kithara_play::Position::ZERO,
+        })
+        .expect("post append");
+    let _select = queue
+        .control()
+        .post(QueueCommand::Select {
+            id,
+            transition: Transition::None,
+        })
+        .expect("post select");
+
+    let mut suspended_output = mock::output(None).get();
+    suspended_output.sample_rate = kithara_play::SessionSampleRate::new(None, 44_100);
+    {
+        let deck = queue.deck.mixer.clone();
+        let pass = DeckPass {
+            mix: queue.deck.mix,
+            suspended: true,
+            now: SessionFrame::new(0),
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &suspended_output,
+            deck: &deck,
+            planned_tempo: &mock::planned_tempo(),
+        };
+        let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+        let mut out = Outbox::new(&mut scope, &mut rig.dispatcher);
+        HostedDeck::drain(&mut queue, pass, &mut out);
+    }
+
+    let expected_48k = kithara_render::TrackConfig::default()
+        .declick_frames(NonZeroU32::new(48_000).expect("48 kHz"));
+    let expected_44k = kithara_render::TrackConfig::default()
+        .declick_frames(NonZeroU32::new(44_100).expect("44.1 kHz"));
+    assert_ne!(expected_48k, expected_44k);
+    let active = queue
+        .active
+        .iter()
+        .find(|active| active.item == id)
+        .expect("loading track");
+    assert_eq!(
+        active.track.snapshot().as_ref().declick,
+        expected_48k,
+        "a load prepared while suspended must keep the last measured rate"
+    );
+    drop((queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn host_rate_change_during_loading_forwards_set_host_rate_to_loading_track(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
+    let mut output_44 = mock::output(None).get();
+    output_44.sample_rate = kithara_play::SessionSampleRate::new(Some(44_100), 44_100);
+    let id = TrackId::allocate();
+    let _append = queue
+        .control()
+        .post(QueueCommand::Append {
+            id,
+            source: TrackSource::Uri(fixture_uri(dir.path(), "entry.wav")),
+            position: kithara_play::Position::ZERO,
+        })
+        .expect("post append");
+    let _select = queue
+        .control()
+        .post(QueueCommand::Select {
+            id,
+            transition: Transition::None,
+        })
+        .expect("post select");
+    {
+        let deck = queue.deck.mixer.clone();
+        let pass = DeckPass {
+            mix: queue.deck.mix,
+            suspended: false,
+            now: SessionFrame::new(0),
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &output_44,
+            deck: &deck,
+            planned_tempo: &mock::planned_tempo(),
+        };
+        let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+        let mut out = Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass);
+        HostedDeck::drain(&mut queue, pass, &mut out);
+    }
+
+    let seq = crate::mock::selected_load_seq(&queue);
+    let request = crate::mock::requested_load(&mut rig, seq);
+    let mut lane_inbox = request.inbox;
+
+    let mut output_48 = mock::output(None).get();
+    output_48.sample_rate = kithara_play::SessionSampleRate::new(Some(48_000), 44_100);
+    {
+        let deck = queue.deck.mixer.clone();
+        let pass = DeckPass {
+            mix: queue.deck.mix,
+            suspended: false,
+            now: SessionFrame::new(0),
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &output_48,
+            deck: &deck,
+            planned_tempo: &mock::planned_tempo(),
+        };
+        let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+        let mut out = Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass);
+        HostedDeck::drain(&mut queue, pass, &mut out);
+    }
+    assert_eq!(queue.deck.mixer.sample_rate, 48_000);
+    let loading = queue
+        .active
+        .iter()
+        .find(|active| active.item == id)
+        .expect("loading track");
+    assert!(
+        loading.track.snapshot().as_ref().pending_lane,
+        "queue must forward SetHostRate to the loading track"
+    );
+
+    let (loaded, _packets) = crate::mock::synthetic_loaded(
+        seq,
+        &fixture_uri(dir.path(), "entry.wav"),
+        crate::mock::fixture_chunk(),
+    );
+    rig.opens
+        .resume(seq, (), ())
+        .expect("owner load command")
+        .apply(kithara_render::Dispatched::Loaded(loaded));
+    let receipt = rig.dispatcher.receipts().next().expect("load receipt");
+    {
+        let deck = queue.deck.mixer.clone();
+        let pass = DeckPass {
+            mix: queue.deck.mix,
+            suspended: false,
+            now: SessionFrame::new(0),
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &output_48,
+            deck: &deck,
+            planned_tempo: &mock::planned_tempo(),
+        };
+        let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+        let mut out = Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass);
+        HostedDeck::settle(&mut queue, TrackReceipt::Loaded(receipt), pass, &mut out);
+    }
+
+    lane_inbox.drain();
+    let due = lane_inbox
+        .next_due(LaneFrame::default(), 1)
+        .expect("rate rebuild batch");
+    let expected_segment = kithara_signal::SegmentId::FIRST.next();
+    assert!(
+        matches!(
+            due.commands(),
+            [
+                kithara_render::LaneCommand::Segment { id: seg_id, from, .. },
+                kithara_render::LaneCommand::SetHostRate { id: rate_id, rate },
+            ] if *seg_id == expected_segment
+                && *rate_id == expected_segment
+                && *from == Duration::ZERO
+                && rate.get() == 48_000
+        ),
+        "unexpected rate rebuild batch: {:?}",
+        due.commands()
+    );
+    drop(due);
+
+    rig.ring.publish().expect("publish attach batch");
+    rig.inbox.drain();
+    let mut scope = rig.inbox.scope(rig.scope).expect("deck scope");
+    let mut due = scope
+        .next_due(SessionFrame::new(0), 1)
+        .expect("attach batch");
+    let attached = due.commands_mut().drain(..).find_map(|part| match part {
+        DeckPart::Attach { segment, .. } => Some(segment),
+        _ => None,
+    });
+    assert_eq!(attached, Some(expected_segment));
+    drop(due);
+    drop((queue, rig));
+    dir.finish().await;
+}

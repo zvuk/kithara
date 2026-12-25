@@ -226,7 +226,7 @@ impl Player for PlayerImpl {
                 || self
                     .loading
                     .as_ref()
-                    .is_some_and(|loading| loading.speed.is_some()),
+                    .is_some_and(|loading| loading.speed.is_some() || loading.host_rate.is_some()),
             attached: self.attached(),
             declick: self.geometry.declick,
         }
@@ -258,7 +258,7 @@ impl PlayerImpl {
                 let to = self.raw_position(to)?;
                 self.segment(to, None, out)
             }
-            TrackCommand::SetHostRate { rate } => self.segment(self.position, Some(rate), out),
+            TrackCommand::SetHostRate { rate } => self.set_host_rate(rate, out),
             TrackCommand::Jump { to, at } => {
                 let to = self.raw_position(to)?;
                 let when = self.jump_when(at, out)?;
