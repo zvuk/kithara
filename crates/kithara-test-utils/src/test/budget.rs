@@ -73,7 +73,7 @@ impl TestBudget {
     /// Apply an environment override to the tier's own allowance.
     ///
     /// Under instrumentation the allowance [`Self::timeout`] documents is a
-    /// floor: an override may raise it but never lower it below the headroom
+    /// floor: an override can raise it but never lower it below the headroom
     /// that mode needs. Every other mode takes the override as given.
     #[must_use]
     fn resolve_wall(self, flash: bool, configured: Option<Duration>) -> Duration {
@@ -266,7 +266,7 @@ mod tests {
         }
     }
 
-    /// An environment override may raise an instrumented budget but never lower
+    /// An environment override can raise an instrumented budget but never lower
     /// it below the headroom `timeout` documents for that mode. Every other
     /// mode takes the override as given.
     #[kithara::test]

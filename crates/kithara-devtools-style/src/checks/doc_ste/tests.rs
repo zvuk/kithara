@@ -1,12 +1,17 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, path::Path};
 
-use kithara_devtools_ratchet::violation::Severity;
+use cargo_metadata::MetadataCommand;
+use kithara_devtools_context::common::scope::Scope;
+use kithara_devtools_ratchet::{SharedIndexes, scan::Scan, violation::Severity};
 
 use super::{
     check::{DocSte, compile_banned_terms, scan_content},
     prose::{count_words, sanitize_inline, split_sentences},
 };
-use crate::{checks::Check as _, config::DocSteConfig};
+use crate::{
+    checks::{Check as _, Context},
+    config::{DocSteConfig, StyleConfig},
+};
 
 fn sample_cfg() -> DocSteConfig {
     let banned_terms = BTreeMap::from([
@@ -101,14 +106,46 @@ fn scan(src: &str) -> Vec<String> {
         .collect()
 }
 
+fn run_doc_ste_on_sample(include_globs: Vec<String>) -> Vec<String> {
+    let root = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(root.path().join("docs")).expect("docs dir");
+    fs::write(root.path().join("docs/sample.md"), "Please verify this.\n").expect("write sample");
+    fs::write(root.path().join("lib.rs"), "pub fn fixture() {}\n").expect("write lib");
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"doc-ste-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [workspace]\n\n[lib]\npath = \"lib.rs\"\n",
+    )
+    .expect("write manifest");
+    let metadata = MetadataCommand::new()
+        .manifest_path(root.path().join("Cargo.toml"))
+        .no_deps()
+        .exec()
+        .expect("fixture metadata");
+    let mut config = StyleConfig::default();
+    config.thresholds.doc_ste = sample_cfg();
+    config.thresholds.doc_ste.include_globs = include_globs;
+    let scan = Scan::new(root.path()).for_file(Path::new("docs/sample.md"));
+    let scope = Scope::new(Vec::new(), Vec::new());
+    let indexes = SharedIndexes::default();
+    let ctx = Context::new(&config, &metadata, root.path(), &scope, &scan, &indexes);
+    DocSte
+        .run(&ctx)
+        .expect("doc_ste run")
+        .into_iter()
+        .map(|violation| violation.key)
+        .collect()
+}
+
 #[test]
 fn empty_include_globs_disable_the_check() {
     let check = DocSte;
     assert_eq!(check.id(), "doc_ste");
-    let cfg = DocSteConfig::default();
-    let terms = compile_banned_terms(&cfg).expect("empty terms");
-    assert!(cfg.include_globs.is_empty());
-    assert!(scan_content(&cfg, &terms, "docs/sample.md", "Please verify this.").is_empty());
+    assert!(run_doc_ste_on_sample(Vec::new()).is_empty());
+    assert_eq!(
+        run_doc_ste_on_sample(vec!["**/*.md".to_owned()]),
+        ["docs/sample.md:1:term:verify"]
+    );
 }
 
 #[test]
@@ -238,8 +275,22 @@ fn demo() {
 
 #[test]
 fn checks_rust_doc_reference_links_without_merging_paragraphs() {
-    let src = "/// Short sentence.\n/// [`Bar`]: crate::Bar\n/// Another short sentence.\npub struct Bar;\n";
+    let src = "\
+/// First sentence. Second sentence. Third sentence. Fourth sentence.
+/// [`Bar`]: crate::Bar
+/// Fifth sentence. Sixth sentence. Seventh sentence. Eighth sentence.
+pub struct Bar;
+";
     assert!(scan_as("crates/demo/src/bar.rs", src).is_empty());
+    let merged = "\
+/// First sentence. Second sentence. Third sentence. Fourth sentence. \
+Fifth sentence. Sixth sentence. Seventh sentence. Eighth sentence.
+pub struct Bar;
+";
+    assert_eq!(
+        scan_as("crates/demo/src/bar.rs", merged),
+        ["crates/demo/src/bar.rs:1:paragraph"]
+    );
 }
 
 #[test]
@@ -301,7 +352,7 @@ fn demo() {
 
 #[test]
 fn checks_kdoc_after_kotlin_character_literals() {
-    for literal in [r#"'"'"#, r"'\''", r"'\\'", r"'\u0022'", "'é'"] {
+    for literal in [r#"'"'"#, r"'\''", r"'\\'", r"'\u0022'", "'\u{e9}'"] {
         let src = format!("val quote = {literal}\n/** Verify state. */\nfun load() {{}}\n");
         for path in ["android/src/Player.kt", "android/src/player.kts"] {
             assert_eq!(
@@ -328,4 +379,81 @@ fn checks_swift_docs_after_regex_with_backtick() {
         scan_as("apple/Sources/Player.swift", src),
         ["apple/Sources/Player.swift:2:term:verify"]
     );
+}
+
+#[test]
+fn checks_rust_docs_after_escaped_byte_quote_in_matches() {
+    let src = r#"fn quote(first: u8) -> bool {
+    matches!(first, b'\'' | b'"')
+}
+/// Verify the quote.
+fn after() {}
+"#;
+    assert_eq!(
+        scan_as("crates/demo/src/lib.rs", src),
+        ["crates/demo/src/lib.rs:4:term:verify"]
+    );
+}
+
+#[test]
+fn checks_rust_docs_after_escaped_chars_and_lifetimes() {
+    let src = r#"fn demo<'a>(x: &'a str) -> &'a str {
+    let _ = '\\';
+    let _ = '\'';
+    let _ = '\u{0022}';
+    let _ = b'\'';
+    x
+}
+/// Verify lifetimes and chars.
+"#;
+    assert_eq!(
+        scan_as("crates/demo/src/lib.rs", src),
+        ["crates/demo/src/lib.rs:8:term:verify"]
+    );
+}
+
+#[test]
+fn rust_string_with_char_literal_text_does_not_desync() {
+    let src = r#"fn demo() {
+    let quote = "looks like '\\'' and 'x' here";
+}
+/// Verify the string.
+"#;
+    assert_eq!(
+        scan_as("crates/demo/src/lib.rs", src),
+        ["crates/demo/src/lib.rs:4:term:verify"]
+    );
+}
+
+#[test]
+fn unclosed_mobile_doc_ending_in_wide_utf8_is_checked() {
+    for (label, tail) in [("three", "\u{20ac}"), ("four", "\u{1f600}")] {
+        let src = format!("/** Verify state. {tail}");
+        assert_eq!(
+            scan_as("android/src/Player.kt", &src),
+            ["android/src/Player.kt:1:term:verify"],
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn nested_mobile_block_docs_keep_inner_text_and_skip_strings() {
+    let src = "/** Verify /* nested don't */ state should hold. */\nval note = \"verify this\"\n";
+    for path in ["android/src/Player.kt", "apple/Sources/Player.swift"] {
+        let keys = scan_as(path, src);
+        assert_eq!(
+            keys,
+            [
+                format!("{path}:1:term:don't"),
+                format!("{path}:1:term:should"),
+                format!("{path}:1:term:verify"),
+            ],
+            "{path}"
+        );
+        assert!(
+            keys.iter().all(|key| !key.contains(":2:")),
+            "string after the comment must stay out of prose: {keys:?}"
+        );
+    }
 }

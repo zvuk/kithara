@@ -227,7 +227,10 @@ fn extract_mobile_doc_units(src: &str, kotlin: bool) -> Vec<ProseUnit> {
             let is_doc = peek(bytes, pos + 2) == Some(b'*') && peek(bytes, pos + 3) != Some(b'/');
             let (next_pos, next_line) = find_block_comment_end(bytes, pos, line);
             if is_doc {
-                let inner_end = next_pos.saturating_sub(2).max(pos + 3);
+                let closed = next_pos >= 2
+                    && peek(bytes, next_pos - 2) == Some(b'*')
+                    && peek(bytes, next_pos - 1) == Some(b'/');
+                let inner_end = if closed { next_pos - 2 } else { next_pos }.max(pos + 3);
                 let block_lines = mobile_block_lines(&src[pos + 3..inner_end], line);
                 units.extend(extract_mobile_block_lines(&block_lines));
             }
@@ -425,22 +428,20 @@ fn skip_triple_quoted(bytes: &[u8], start: usize, mut line: usize) -> (usize, us
     (bytes.len(), line)
 }
 
-fn skip_rust_char_or_lifetime(bytes: &[u8], start: usize, mut line: usize) -> (usize, usize) {
+fn skip_rust_char_or_lifetime(bytes: &[u8], start: usize, line: usize) -> (usize, usize) {
     let body = start + 1;
     if body >= bytes.len() {
         return (bytes.len(), line);
     }
+    if bytes[body] == b'\n' {
+        return (body, line);
+    }
     if bytes[body] == b'\\' {
-        let end = (body + 13).min(bytes.len());
-        let mut p = body + 1;
-        while p < end && bytes[p] != b'\'' && bytes[p] != b'\n' {
-            p += 1;
-        }
-        if p < end && bytes[p] == b'\'' {
-            return (p + 1, line);
-        }
-        if p < bytes.len() && bytes[p] == b'\n' {
-            line += 1;
+        let Some(end) = skip_rust_char_escape(bytes, body + 1) else {
+            return (body, line);
+        };
+        if peek(bytes, end) == Some(b'\'') {
+            return (end + 1, line);
         }
         return (body, line);
     }
@@ -456,6 +457,40 @@ fn skip_rust_char_or_lifetime(bytes: &[u8], start: usize, mut line: usize) -> (u
         p += 1;
     }
     (body, line)
+}
+
+fn skip_rust_char_escape(bytes: &[u8], start: usize) -> Option<usize> {
+    let first = *bytes.get(start)?;
+    match first {
+        b'\n' => None,
+        b'x' => {
+            let hi = *bytes.get(start + 1)?;
+            let lo = *bytes.get(start + 2)?;
+            if hi.is_ascii_hexdigit() && lo.is_ascii_hexdigit() {
+                Some(start + 3)
+            } else {
+                None
+            }
+        }
+        b'u' if peek(bytes, start + 1) == Some(b'{') => {
+            let mut p = start + 2;
+            let mut digits = 0usize;
+            while p < bytes.len() {
+                match bytes[p] {
+                    b'}' if digits > 0 => return Some(p + 1),
+                    b if b.is_ascii_hexdigit() || b == b'_' => {
+                        if b.is_ascii_hexdigit() {
+                            digits += 1;
+                        }
+                        p += 1;
+                    }
+                    _ => return None,
+                }
+            }
+            None
+        }
+        _ => Some(start + 1),
+    }
 }
 
 fn skip_rust_block_comment(bytes: &[u8], start: usize, mut line: usize) -> (usize, usize) {
@@ -481,19 +516,25 @@ fn skip_rust_block_comment(bytes: &[u8], start: usize, mut line: usize) -> (usiz
 }
 
 fn find_block_comment_end(bytes: &[u8], start: usize, mut line: usize) -> (usize, usize) {
+    let mut depth = 1usize;
     let mut p = start + 2;
-    while p < bytes.len() {
+    while p < bytes.len() && depth > 0 {
         if bytes[p] == b'\n' {
             line += 1;
             p += 1;
             continue;
         }
-        if bytes[p] == b'*' && peek(bytes, p + 1) == Some(b'/') {
-            return (p + 2, line);
+        if bytes[p] == b'/' && peek(bytes, p + 1) == Some(b'*') {
+            depth += 1;
+            p += 2;
+        } else if bytes[p] == b'*' && peek(bytes, p + 1) == Some(b'/') {
+            depth -= 1;
+            p += 2;
+        } else {
+            p += 1;
         }
-        p += 1;
     }
-    (bytes.len(), line)
+    (p, line)
 }
 
 /// Extracts prose units from Markdown lines while keeping each line's 1-based
