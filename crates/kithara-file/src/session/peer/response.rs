@@ -178,7 +178,7 @@ where
     }
 
     /// Settle a fetch against its writer epoch and current byte coverage.
-    /// Cancellation relinquishes; fatal or initial zero-progress errors fail.
+    /// A timeout can leave a gap that the peer can request again.
     pub(super) fn finalize_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
         if !completion.invalid_response
             && matches!(completion.error, Some(NetError::Cancelled))
@@ -208,6 +208,8 @@ where
         let _ = self.commit_fetch_if_complete(epoch);
     }
 
+    /// Keep a timed-out range open if it added bytes or playback already
+    /// advanced. The player can pause while it waits for the next range.
     fn settle_fetch_error(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) -> bool {
         let Some(error) = completion.error else {
             return false;
@@ -225,8 +227,17 @@ where
             }
             return true;
         }
-        let unknown_exhausted =
-            self.declared_total_bytes().is_none() && completion.end_exclusive.is_none();
+        let total = self.declared_total_bytes();
+        if total.is_some()
+            && self.accepts_ranges()
+            && matches!(error.cause(), NetError::Timeout)
+            && (completion.bytes_written > 0
+                || (completion.resume_from > 0
+                    && !self.source.coord.playhead_read().position().is_zero()))
+        {
+            return false;
+        }
+        let unknown_exhausted = total.is_none() && completion.end_exclusive.is_none();
         if unknown_exhausted
             || error.retryability() == Retryability::Fatal
             || (completion.resume_from == 0 && completion.bytes_written == 0)

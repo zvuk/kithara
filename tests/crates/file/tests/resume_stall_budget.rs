@@ -1,9 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-//! A file gap-resume loop that makes zero progress must surface a terminal
-//! `FileEvent::Error` within a bounded number of re-fetches. Models a host
-//! that serves the head of a file and then blackholes every follow-up.
+//! A server sends a prefix and stalls. Resume from the gap if it recovers.
+//! A download without playback must stop after it spends its retry budget.
 use std::{
     io,
     sync::{
@@ -57,6 +56,7 @@ mod consts {
 struct StallState {
     data: Arc<Vec<u8>>,
     gets: Arc<AtomicUsize>,
+    recover_at: Option<usize>,
 }
 
 fn range_start(headers: &HeaderMap) -> usize {
@@ -70,7 +70,7 @@ fn range_start(headers: &HeaderMap) -> usize {
 }
 
 async fn serve_head_then_stall(State(state): State<StallState>, headers: HeaderMap) -> Response {
-    state.gets.fetch_add(1, Ordering::SeqCst);
+    let attempt = state.gets.fetch_add(1, Ordering::SeqCst);
     let total = state.data.len();
     let start = range_start(&headers).min(total);
     let head_end = consts::HEAD.clamp(start, total);
@@ -95,11 +95,31 @@ async fn serve_head_then_stall(State(state): State<StallState>, headers: HeaderM
     } else {
         builder.status(StatusCode::OK)
     };
+    let body = if state.recover_at.is_some_and(|at| attempt >= at) {
+        assert_eq!(start, consts::HEAD);
+        Body::from(state.data[start..].to_vec())
+    } else {
+        body
+    };
     builder.body(body).expect("stall response")
 }
 
 #[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn zero_progress_resume_loop_fails_terminally() {
+    check_resume(None, consts::INACTIVITY, Duration::ZERO).await;
+}
+
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
+async fn partial_download_resumes_after_transport_timeout() {
+    check_resume(Some(2), Duration::from_millis(75), Duration::ZERO).await;
+}
+
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
+async fn playback_resumes_after_a_range_exhausts_its_timeout_budget() {
+    check_resume(Some(4), Duration::from_millis(50), Duration::from_secs(1)).await;
+}
+
+async fn check_resume(recover_at: Option<usize>, inactivity: Duration, played: Duration) {
     let data: Vec<u8> = (0..consts::TOTAL)
         .map(|i| u8::try_from(i % 256).unwrap_or(0))
         .collect();
@@ -109,6 +129,7 @@ async fn zero_progress_resume_loop_fails_terminally() {
         .with_state(StallState {
             data: Arc::new(data),
             gets: Arc::clone(&gets),
+            recover_at,
         });
     let server = TestHttpServer::new(app).await;
     let url = server.url("/audio.mp3");
@@ -119,7 +140,7 @@ async fn zero_progress_resume_loop_fails_terminally() {
     let downloader = Downloader::new(
         DownloaderConfig::for_client(HttpClient::new(
             NetOptions::builder()
-                .inactivity_timeout(consts::INACTIVITY)
+                .inactivity_timeout(inactivity)
                 .retry_policy(
                     RetryPolicy::builder()
                         .max_retries(1)
@@ -153,14 +174,19 @@ async fn zero_progress_resume_loop_fails_terminally() {
         .look_ahead_bytes(consts::TOTAL as u64)
         .downloader(downloader)
         .build();
-    let _stream = Stream::<File<TestPools>>::new(config)
+    let stream = Stream::<File<TestPools>>::new(config)
         .await
         .expect("stream opens on the reachable head");
 
+    stream.playhead_write().advance_partial(played, None);
+    let recover = recover_at.is_some();
     let terminal = kithara::platform::time::timeout(consts::ERROR_DEADLINE, async {
         loop {
             match rx.recv().await.map(|env| env.event) {
-                Ok(TestEvent::File(FileEvent::Error { .. })) => return true,
+                Ok(TestEvent::File(FileEvent::Error { .. })) => return !recover,
+                Ok(TestEvent::File(FileEvent::CacheComplete { total_bytes })) => {
+                    return recover && total_bytes == consts::TOTAL as u64;
+                }
                 Ok(_) => {}
                 Err(_) => return false,
             }
@@ -170,14 +196,13 @@ async fn zero_progress_resume_loop_fails_terminally() {
 
     assert!(
         matches!(terminal, Ok(true)),
-        "zero-progress gap-resume must fail terminally within {:?} \
-         (server saw {} fetches and the loop was still spinning)",
+        "expected gap-resume outcome (recover={recover}) within {:?} \
+         (server saw {} fetches)",
         consts::ERROR_DEADLINE,
         gets.load(Ordering::SeqCst),
     );
-    assert!(
-        gets.load(Ordering::SeqCst) >= 2,
-        "expected at least one zero-progress resume fetch, got {}",
+    assert_eq!(
         gets.load(Ordering::SeqCst),
+        recover_at.map_or(4, |at| at + 1)
     );
 }
