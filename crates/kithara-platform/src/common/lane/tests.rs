@@ -328,4 +328,52 @@ mod native {
             .expect("subsequent abandoned job must resolve");
         assert_eq!(later, Err(LaneError::Abandoned));
     }
+
+    #[kithara::test(native, tokio, multi_thread, timeout(Long))]
+    async fn a_started_drain_finishes_queued_cleanup_when_its_owner_runtime_stops() {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("owner runtime");
+        let lane = SerialLane::new(runtime.handle().clone());
+        let hold = Hold::new();
+        let cleaned = Arc::new(Mutex::new(false));
+        let (started, running) = oneshot::channel();
+        let first = lane.spawn({
+            let hold = Arc::clone(&hold);
+            move || {
+                started.send(()).expect("first job started");
+                hold.wait();
+                11
+            }
+        });
+        let cleanup = lane.spawn({
+            let cleaned = Arc::clone(&cleaned);
+            move || {
+                assert!(platform::tokio::runtime::Handle::try_current().is_ok());
+                *cleaned.lock() = true;
+                22
+            }
+        });
+        running.await.expect("first job is running");
+        runtime.shutdown_background();
+        assert!(!*cleaned.lock());
+        hold.release();
+
+        let first_res = platform::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("running job finishes");
+        let cleanup_res = platform::time::timeout(Duration::from_secs(5), cleanup)
+            .await
+            .expect("queued cleanup finishes");
+        assert_eq!(first_res, Ok(11));
+        assert_eq!(cleanup_res, Ok(22));
+        assert!(*cleaned.lock());
+
+        let post_shutdown = platform::time::timeout(Duration::from_secs(5), lane.spawn(|| 33))
+            .await
+            .expect("new drain after shutdown abandons");
+        assert_eq!(post_shutdown, Err(LaneError::Abandoned));
+    }
 }

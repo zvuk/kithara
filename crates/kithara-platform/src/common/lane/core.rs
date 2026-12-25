@@ -120,36 +120,33 @@ mod platform {
     pub(super) struct Spawner(Handle);
 
     impl Spawner {
-        pub(super) fn spawn(self, mut pending: PendingDrain) {
+        pub(super) fn spawn(self, pending: PendingDrain) {
             let Self(runtime) = self;
             blocking::set_max_blocking_threads(NonZeroUsize::MIN);
             let context = runtime.clone();
             drop(spawn_on(&runtime, async move {
-                let mut submitted = false;
-                loop {
-                    let Some(queue) = pending.0.clone() else {
-                        break;
-                    };
-                    let entered = context.clone();
-                    let work = crate::thread::wrap_pool_task(move || {
-                        let _entered = entered.enter();
-                        serve_one(&queue)
-                    });
-                    let work = blocking::unblock(work);
-                    if !submitted {
-                        tracing::trace!(
-                            target: "kithara_platform_probe",
-                            probe = "serial_lane_submitted"
-                        );
-                        submitted = true;
-                    }
-                    if !work.await {
-                        pending.0 = None;
-                        break;
-                    }
-                }
+                let task = submit_turn(context, pending);
+                tracing::trace!(
+                    target: "kithara_platform_probe",
+                    probe = "serial_lane_submitted"
+                );
+                task.detach();
             }));
         }
+    }
+
+    fn submit_turn(context: Handle, mut pending: PendingDrain) -> blocking::Task<()> {
+        let next_context = context.clone();
+        let work = crate::thread::wrap_pool_task(move || {
+            let _entered = context.enter();
+            let more = pending.0.as_deref().is_some_and(serve_one);
+            if more {
+                submit_turn(next_context, pending).detach();
+            } else {
+                pending.0 = None;
+            }
+        });
+        blocking::unblock(work)
     }
 }
 

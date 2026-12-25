@@ -932,7 +932,6 @@ impl SimHarness {
                 .expect("render batch samples");
             capture.pcm.reserve(samples);
         }
-        let track_id = self.current_track_id();
         let mut rx = self.queue.subscribe();
         let mut observed_frames = self.rig.queue.host().rendered_frames();
         let rendered = {
@@ -968,7 +967,7 @@ impl SimHarness {
                             observed_frames = rendered_frames;
                             hang_reset!();
                         }
-                        let active_track = track_id.or_else(|| self.current_track_id());
+                        let active_track = self.current_track_id();
                         loop {
                             match rx.try_recv() {
                                 Ok(ev) => {
