@@ -6,15 +6,19 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_dsp::{
     curve::CurveShape,
+    delay::TypedDelay,
     fade::{self, FadeCurve},
     filter::{
         Biquad, Coefficients, Crossover, FilterError, Hertz, Response, StateVariableFilter, Type,
+        TypedFilter,
     },
     interp::{
         InterpError, Interpolation, RateRamp, interpolate, interpolate_frame, weighted_frames,
     },
+    pcm::Store,
     window,
 };
+use kithara_sample::Sample;
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, InterleavedView, PlanarBuffer};
 use kithara_test_utils::{bufpool::pools, kithara};
 
@@ -708,8 +712,6 @@ mod pcm16_routes {
 }
 #[kithara::test(native)]
 fn typed_filter_and_delay_commit_retry_and_reset_never_allocate() {
-    use kithara_dsp::{delay::TypedDelay, filter::TypedFilter, pcm::Store};
-    use kithara_sample::Sample;
     let channels = NonZeroUsize::new(2).unwrap();
     let block = NonZeroUsize::new(17).unwrap();
     let c = Coefficients {

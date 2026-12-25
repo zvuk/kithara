@@ -16,7 +16,8 @@ fn integer_coefficient(value: f64) -> Result<i128, StatefulError> {
         .to_i128()
         .ok_or(StatefulError::Parameters)
 }
-pub(super) fn integer_dot(values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
+
+fn integer_dot(base: i128, values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
     const SCALE: i128 = 1_i128 << COEFFICIENT_BITS;
     let (whole, fraction) =
         values
@@ -36,6 +37,7 @@ pub(super) fn integer_dot(values: &[i128], gains: &[i128]) -> Result<i128, Sampl
     let increment = remainder > SCALE / 2 || (remainder == SCALE / 2 && floor >= 0);
     let result = floor
         .checked_add(i128::from(increment))
+        .and_then(|delta| base.checked_add(delta))
         .ok_or(SampleError::ArithmeticOverflow)?;
     if result.unsigned_abs() > STATE_LIMIT.unsigned_abs() {
         return Err(SampleError::ArithmeticOverflow);
@@ -72,8 +74,7 @@ macro_rules! integer {
             fn lerp(a: i128, b: i128, fraction: f64) -> Result<i128, SampleError> {
                 let gain = integer_coefficient(fraction).map_err(|_| SampleError::ArithmeticOverflow)?;
                 let difference = b.checked_sub(a).ok_or(SampleError::ArithmeticOverflow)?;
-                a.checked_add(integer_dot(&[difference], &[gain])?)
-                    .ok_or(SampleError::ArithmeticOverflow)
+                integer_dot(a, &[difference], &[gain])
             }
             fn weighted_from(base: i128, values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
                 let mut differences = [0_i128; 4];
@@ -81,14 +82,13 @@ macro_rules! integer {
                 for (slot, &value) in deltas.iter_mut().zip(values) {
                     *slot = value.checked_sub(base).ok_or(SampleError::ArithmeticOverflow)?;
                 }
-                base.checked_add(integer_dot(deltas, gains)?)
-                    .ok_or(SampleError::ArithmeticOverflow)
+                integer_dot(base, deltas, gains)
             }
             fn weighted(values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
-                integer_dot(values, gains)
+                integer_dot(0, values, gains)
             }
             fn dot(values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
-                integer_dot(values, gains)
+                integer_dot(0, values, gains)
             }
         }
     )+};

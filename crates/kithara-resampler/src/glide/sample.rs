@@ -20,12 +20,6 @@ fn build_error(error: impl std::fmt::Display) -> ResamplerBuildError {
         detail: error.to_string(),
     }
 }
-fn process_error(error: impl std::fmt::Display) -> ResamplerError {
-    ResamplerError::Backend {
-        op: "glide arithmetic",
-        detail: error.to_string(),
-    }
-}
 
 #[doc(hidden)]
 pub trait WindowFilter<W>: Send + 'static {
@@ -51,16 +45,16 @@ impl WindowFilter<f32> for Biquad {
         planes: &mut [B],
         range: Range<usize>,
     ) -> Result<(), ResamplerError> {
-        self.process(planes, range).map_err(process_error)
+        self.process(planes, range).map_err(Into::into)
     }
     fn copy_state(&mut self, source: &Self) -> Result<(), ResamplerError> {
-        self.copy_state(source).map_err(process_error)
+        self.copy_state(source).map_err(Into::into)
     }
     fn retune(&mut self, c: Coefficients<f64>) -> Result<(), ResamplerError> {
-        self.retune(0, c).map_err(process_error)
+        self.retune(0, c).map_err(Into::into)
     }
     fn settle(&mut self, levels: &[f32]) -> Result<(), ResamplerError> {
-        self.settle(levels).map_err(process_error)
+        self.settle(levels).map_err(Into::into)
     }
 }
 
@@ -79,16 +73,16 @@ where
         planes: &mut [B],
         range: Range<usize>,
     ) -> Result<(), ResamplerError> {
-        self.process_working(planes, range).map_err(process_error)
+        self.process_working(planes, range).map_err(Into::into)
     }
     fn copy_state(&mut self, source: &Self) -> Result<(), ResamplerError> {
-        self.copy_state(source).map_err(process_error)
+        self.copy_state(source).map_err(Into::into)
     }
     fn retune(&mut self, c: Coefficients<f64>) -> Result<(), ResamplerError> {
-        self.retune(c).map_err(process_error)
+        self.retune(c).map_err(Into::into)
     }
     fn settle(&mut self, levels: &[T::History]) -> Result<(), ResamplerError> {
-        self.settle_working(levels).map_err(process_error)
+        self.settle_working(levels).map_err(Into::into)
     }
 }
 /// Storage and arithmetic binding for native Glide processing.
@@ -153,7 +147,7 @@ impl GlideSample for f32 {
         positions: &[f32],
         output: &mut [f32],
     ) -> Result<(), ResamplerError> {
-        interpolate(method, window, positions, output).map_err(process_error)?;
+        interpolate(method, window, positions, output)?;
         Ok(())
     }
 }
@@ -201,7 +195,7 @@ where
         Sample::silence().map_err(build_error)
     }
     fn read(self) -> Result<T::History, ResamplerError> {
-        T::input(self).map_err(process_error)
+        T::input(self).map_err(Into::into)
     }
     fn render(
         method: Interpolation,
@@ -231,9 +225,8 @@ where
                 tap(base + 1),
                 tap(base + 2),
             ];
-            let value =
-                interpolate_working::<T>(method, taps, position.fract()).map_err(process_error)?;
-            *slot = T::output(value, Store::Saturating).map_err(process_error)?;
+            let value = interpolate_working::<T>(method, taps, position.fract())?;
+            *slot = T::output(value, Store::Saturating)?;
         }
         Ok(())
     }

@@ -460,7 +460,8 @@ mod tests {
         if backend == TestBackend::Rubato {
             let delay = resampler.output_delay();
             for channel in &mut output {
-                channel.drain(..delay.min(channel.len()));
+                assert_eq!(channel.len(), contract_frames + 2 * delay);
+                channel.drain(..delay);
                 channel.truncate(contract_frames);
             }
         }

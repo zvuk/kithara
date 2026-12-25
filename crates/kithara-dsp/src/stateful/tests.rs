@@ -1,11 +1,14 @@
 use std::num::NonZeroUsize;
 
-use kithara_sample::{I24, IntSample, Sample, SampleRepr, U24};
+use kithara_sample::{Bounded, I24, IntSample, RatioBound, Sample, SampleError, SampleRepr, U24};
 use kithara_test_utils::kithara;
+use num_traits::ToPrimitive;
 
 use crate::{
+    consts::{COEFFICIENT_BITS, STATE_LIMIT},
     delay::TypedDelay,
-    filter::{Coefficients, TypedFilter},
+    filter::{Biquad, Coefficients, Hertz, Type, TypedFilter},
+    interp::{Interpolation, interpolate_working},
     pcm::Store,
     stateful::{StatefulError, StatefulSample},
 };
@@ -250,7 +253,6 @@ fn clipped_outputs_do_not_clip_recursive_history() {
 
 #[kithara::test]
 fn floating_overflow_and_policy_failure_preserve_next_block() {
-    use kithara_sample::{Bounded, RatioBound};
     type Narrow = Bounded<RatioBound<1, 1>>;
     let mut a = TypedFilter::<f64, Narrow>::new(n(2), n(3), identity(2.0)).unwrap();
     let mut b = TypedFilter::<f64, Narrow>::new(n(2), n(3), identity(2.0)).unwrap();
@@ -287,9 +289,6 @@ fn floating_overflow_and_policy_failure_preserve_next_block() {
 
 #[kithara::test]
 fn biquad_retune_impulse_dc_and_nyquist_match_scalar_and_raw_float() {
-    use num_traits::ToPrimitive;
-
-    use crate::filter::{Biquad, Hertz, Type};
     for cutoff in [20.0, 1000.0, 23_900.0] {
         let coefficients = Coefficients::from_params(
             Type::LowPass,
@@ -377,20 +376,33 @@ fn denormal_tails_flush_and_f64_low_bits_survive() {
 
 #[kithara::test]
 fn split_products_keep_wide_fractional_cancellation_and_signed_ties() {
-    use super::integer::integer_dot;
-    use crate::consts::{COEFFICIENT_BITS, STATE_LIMIT};
     const UNITY: i128 = 1_i128 << COEFFICIENT_BITS;
     for limit in [STATE_LIMIT, -STATE_LIMIT] {
-        assert_eq!(integer_dot(&[limit], &[UNITY]).unwrap(), limit);
+        assert_eq!(i64::dot(&[limit], &[UNITY]), Ok(limit));
     }
     let weights = [UNITY, UNITY, UNITY / 2];
     for tie in [1, -1] {
         let terms = [STATE_LIMIT, -STATE_LIMIT, tie];
-        assert_eq!(integer_dot(&terms, &weights).unwrap(), tie);
+        assert_eq!(i64::dot(&terms, &weights), Ok(tie));
     }
-    assert!(integer_dot(&[STATE_LIMIT], &[UNITY + 1]).is_err());
+    assert!(i64::dot(&[STATE_LIMIT], &[UNITY + 1]).is_err());
     let a = 1.0 - f64::EPSILON;
     assert_eq!(i64::coefficient_value(i64::coefficient(a).unwrap()), a);
+}
+
+#[kithara::test]
+fn interpolation_bounds_include_the_anchor() {
+    let interpolate = interpolate_working::<i64>;
+    for (a, b) in [(-STATE_LIMIT, STATE_LIMIT), (STATE_LIMIT, -STATE_LIMIT)] {
+        assert_eq!(
+            interpolate(Interpolation::Hermite, [a, b, b, a], 0.5),
+            Err(StatefulError::Sample(SampleError::ArithmeticOverflow))
+        );
+        assert_eq!(
+            interpolate(Interpolation::Linear, [a, a, b, b], 0.75),
+            Ok(b / 2)
+        );
+    }
 }
 
 #[kithara::test]

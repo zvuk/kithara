@@ -14,6 +14,7 @@ use crate::{
 
 /// Fractional delay. The ring stores unpacked input plus feedback times output.
 /// A block journal preserves tentative writes across wraps until all planes pass.
+#[non_exhaustive]
 pub struct TypedDelay<T: StatefulSample, P: SamplePolicy<T> = <T as SampleRepr>::DefaultPolicy> {
     ring: Box<[T::History]>,
     journal: Box<[T::History]>,

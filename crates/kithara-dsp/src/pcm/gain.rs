@@ -4,6 +4,7 @@ use crate::consts::MAX_FRACTIONAL_BITS;
 
 /// Failure preparing or running a typed PCM arithmetic kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PcmError {
     /// Two element-wise slices have different lengths.
     #[error("typed PCM length mismatch: left {left}, right {right}")]
@@ -30,6 +31,7 @@ pub enum PcmError {
 }
 /// Destination write policy after working-precision accumulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Store {
     /// Reject output outside the representation or policy.
     Checked,
@@ -38,6 +40,7 @@ pub enum Store {
 }
 /// Requested execution form for a typed PCM kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Route {
     /// Use the promoted entry form. Unmeasured kernels use scalar arithmetic.
     Default,
@@ -48,6 +51,7 @@ pub enum Route {
 }
 /// Working arithmetic selected for a typed PCM kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Working {
     /// Native `f32` arithmetic.
     F32,
@@ -58,6 +62,7 @@ pub enum Working {
 }
 /// Route metadata recorded for one typed PCM call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RouteMeta {
     /// Execution form that ran.
     pub form: Route,
@@ -68,6 +73,7 @@ pub struct RouteMeta {
 }
 /// Signed mantissa and binary shift. Gain equals `mantissa / 2^fractional_bits`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BinaryGain {
     mantissa: i64,
     fractional_bits: u32,

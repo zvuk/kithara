@@ -14,6 +14,7 @@ use crate::{
 
 /// Direct form I filter. The recurrence keeps unpacked input and output history.
 /// All planes commit together after validation.
+#[non_exhaustive]
 pub struct TypedFilter<T: StatefulSample, P: SamplePolicy<T> = <T as SampleRepr>::DefaultPolicy> {
     coefficients: [T::History; 5],
     history: Box<[[T::History; 4]]>,

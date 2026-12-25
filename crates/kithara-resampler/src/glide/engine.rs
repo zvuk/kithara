@@ -25,8 +25,6 @@ pub(in crate::glide) struct RenderRequest<'a, I, O> {
 mod consts {
     pub(super) const CUTOFF_TO_NYQUIST: f64 = 0.9;
     pub(super) const LOW_PASS_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
-    pub(super) const INPUT_OP: &str = "glide input";
-    pub(super) const POSITIONS_OP: &str = "glide positions";
 }
 
 /// Each scratch window is `[history | input | tail]`.
@@ -65,6 +63,10 @@ impl<T: GlideSample> GlideEngine<T> {
     {
         let pools = &settings.pools;
         let channels = settings.channels;
+        let frames =
+            NonZeroUsize::new(max_input_frames).ok_or(ResamplerBuildError::InvalidOptions {
+                detail: "empty Glide window",
+            })?;
         let max_output_frames =
             max_output_frames(max_input_frames, settings.options.max_ratio_adjustment);
         let mut positions = Vec::<T::Position>::new();
@@ -97,24 +99,9 @@ impl<T: GlideSample> GlideEngine<T> {
             interpolation,
             max_input_frames,
             max_output_frames,
-            filter: T::Filter::new(
-                channels,
-                NonZeroUsize::new(max_input_frames).ok_or(ResamplerBuildError::InvalidOptions {
-                    detail: "empty Glide window",
-                })?,
-            )?,
-            lookahead: T::Filter::new(
-                channels,
-                NonZeroUsize::new(max_input_frames).ok_or(ResamplerBuildError::InvalidOptions {
-                    detail: "empty Glide window",
-                })?,
-            )?,
-            candidate: T::Filter::new(
-                channels,
-                NonZeroUsize::new(max_input_frames).ok_or(ResamplerBuildError::InvalidOptions {
-                    detail: "empty Glide window",
-                })?,
-            )?,
+            filter: T::Filter::new(channels, frames)?,
+            lookahead: T::Filter::new(channels, frames)?,
+            candidate: T::Filter::new(channels, frames)?,
             tuned: None,
             seeded: false,
             sample_rate: sample_rate(settings.mode),
@@ -131,8 +118,8 @@ impl<T: GlideSample> GlideEngine<T> {
         end: usize,
     ) -> Result<f64, ResamplerError> {
         let cutoff = low_pass_cutoff(self.sample_rate, ratio);
-        let low_pass = low_pass_design(self.sample_rate, cutoff)
-            .map_err(|_| filter_error(FilterError::Parameters))?;
+        let low_pass =
+            low_pass_design(self.sample_rate, cutoff).map_err(|_| FilterError::Parameters)?;
         self.candidate.copy_state(&self.filter)?;
         self.candidate.retune(low_pass)?;
         self.lookahead.retune(low_pass)?;
@@ -170,9 +157,8 @@ impl<T: GlideSample> GlideEngine<T> {
         frames: usize,
     ) -> Result<&mut [T::Position], ResamplerError> {
         if frames > self.max_output_frames {
-            return Err(ResamplerError::Backend {
-                op: consts::POSITIONS_OP,
-                detail: "output frame request exceeds preallocated position buffer".into(),
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "output frame request exceeds preallocated position buffer",
             });
         }
         Ok(&mut self.positions[..frames])
@@ -195,9 +181,8 @@ impl<T: GlideSample> GlideEngine<T> {
         } = request;
         let frames = input.first().map_or(0, |channel| channel.deref().len());
         if frames > self.max_input_frames {
-            return Err(ResamplerError::Backend {
-                op: consts::INPUT_OP,
-                detail: "input frame count exceeds preallocated source buffer".into(),
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "input frame count exceeds preallocated source buffer",
             });
         }
         let end = frames.saturating_add(1);
@@ -260,13 +245,6 @@ fn low_pass_design(sample_rate: f64, cutoff: f64) -> Result<Coefficients<f64>, E
         Hertz::from_hz(cutoff)?,
         consts::LOW_PASS_Q,
     )
-}
-
-fn filter_error(err: FilterError) -> ResamplerError {
-    ResamplerError::Backend {
-        op: "glide anti-alias filter",
-        detail: err.to_string(),
-    }
 }
 
 fn low_pass_cutoff(sample_rate: f64, ratio: f64) -> f64 {

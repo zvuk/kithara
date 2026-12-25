@@ -5,10 +5,17 @@ use kithara_bufpool::HasPool;
 use super::{RubatoAlgorithm, RubatoConfig, resampler::RubatoResampler};
 use crate::{ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct RubatoBackend<T = f32> {
     sample: PhantomData<T>,
     config: RubatoConfig,
+}
+
+impl Default for RubatoBackend<f32> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RubatoBackend<f32> {

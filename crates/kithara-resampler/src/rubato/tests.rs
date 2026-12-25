@@ -13,6 +13,7 @@ use crate::{
 
 #[kithara::test(native)]
 fn rubato_backend_reports_fixed_ratio_standalone_support() {
+    assert_eq!(RubatoBackend::default().name(), "rubato");
     let capabilities = RubatoBackend::new().capabilities();
 
     assert!(capabilities.contains(ResamplerCapabilities::FIXED_RATIO));

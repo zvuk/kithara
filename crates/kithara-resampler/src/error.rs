@@ -41,6 +41,26 @@ pub enum ResamplerError {
     #[error("resampler sample buffer allocation failed: {0}")]
     Pool(#[from] kithara_bufpool::PoolError),
 
+    #[cfg(feature = "resample-glide")]
+    #[error("ratio outside the configured Glide range: {0}")]
+    InvalidRatio(f64),
+
+    #[cfg(feature = "resample-glide")]
+    #[error("glide anti-alias filter failed: {0}")]
+    Filter(#[from] kithara_dsp::filter::FilterError),
+
+    #[cfg(feature = "resample-glide")]
+    #[error("glide interpolation failed: {0}")]
+    Interpolation(#[from] kithara_dsp::interp::InterpError),
+
+    #[cfg(feature = "resample-glide")]
+    #[error("glide arithmetic failed: {0}")]
+    Stateful(#[from] kithara_dsp::filter::StatefulError),
+
+    #[cfg(feature = "resample-glide")]
+    #[error("glide sample rejected: {0}")]
+    Sample(#[from] kithara_sample::SampleError),
+
     #[error("resampler backend failed during {op}: {detail}")]
     Backend { op: &'static str, detail: String },
 }

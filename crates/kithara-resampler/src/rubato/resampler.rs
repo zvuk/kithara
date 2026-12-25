@@ -8,6 +8,9 @@ use crate::{
     ResamplerMode, ResamplerProcess, ResamplerSettings,
 };
 
+/// Flush and drain use each output plane as scratch for a full Rubato quantum.
+/// Only the reported prefix contains valid output frames.
+#[non_exhaustive]
 pub struct RubatoResampler<T: RubatoSample = f32> {
     channels: NonZeroUsize,
     mode: ResamplerMode,

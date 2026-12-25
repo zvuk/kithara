@@ -2,6 +2,7 @@ use kithara_sample::SampleError;
 
 /// Refusal of a prepared stateful operation. Refusal commits no state or output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum StatefulError {
     /// A plane, range or prepared block size does not match.
     #[error("invalid stateful block shape")]

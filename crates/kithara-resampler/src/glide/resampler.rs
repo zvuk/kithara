@@ -17,6 +17,7 @@ use crate::{
     ResamplerError, ResamplerMode, ResamplerOptions, ResamplerProcess, ResamplerSettings,
 };
 
+#[non_exhaustive]
 pub struct GlideResampler<T: GlideSample = f32> {
     config: GlideConfig,
     engine: GlideEngine<T>,
@@ -154,15 +155,17 @@ impl<T: GlideSample> GlideResampler<T> {
         let ramp = self.ramp;
         let produced = T::positions(ramp, self.cursor + 1.0, end, positions);
         let cursor = self.cursor + ramp.offset(produced);
-        let consumed = cursor
-            .floor()
-            .to_usize()
-            .unwrap_or(usize::MAX)
-            .min(if final_input {
-                input_frames
-            } else {
-                input_frames.saturating_sub(1)
-            });
+        // Check the next position in the same window coordinates as the renderer.
+        let complete = final_input && (produced < position_capacity || cursor + 1.0 >= end);
+        let consumed = if complete {
+            input_frames
+        } else {
+            cursor
+                .floor()
+                .to_usize()
+                .unwrap_or(usize::MAX)
+                .min(input_frames.saturating_sub(1))
+        };
         if produced == 0 && consumed == 0 {
             return Ok((0, 0));
         }
@@ -173,7 +176,11 @@ impl<T: GlideSample> GlideResampler<T> {
             consumed,
             filter_ratio: self.config.anti_alias.then_some(self.filter_ratio),
         })?;
-        self.cursor = cursor - consumed.to_f64().unwrap_or(0.0);
+        self.cursor = if complete {
+            0.0
+        } else {
+            cursor - consumed.to_f64().unwrap_or(0.0)
+        };
         self.ramp = ramp.after(produced);
         Ok((consumed, produced))
     }
@@ -408,8 +415,7 @@ fn validate_ratio_bounds(
             resource: "glide",
         });
     }
-    let min = 1.0 / options.max_ratio_adjustment;
-    if ratio < min || ratio > options.max_ratio_adjustment {
+    if validate_runtime_ratio(options, ratio).is_err() {
         return Err(ResamplerBuildError::BackendBuild {
             backend,
             detail: "glide ratio exceeds configured max_ratio_adjustment".into(),
@@ -419,18 +425,9 @@ fn validate_ratio_bounds(
 }
 
 fn validate_runtime_ratio(options: ResamplerOptions, ratio: f64) -> Result<(), ResamplerError> {
-    if !ratio.is_finite() || ratio <= 0.0 {
-        return Err(ResamplerError::Backend {
-            op: "glide ratio",
-            detail: "ratio must be finite and positive".into(),
-        });
-    }
-    let min = 1.0 / options.max_ratio_adjustment;
-    if ratio < min || ratio > options.max_ratio_adjustment {
-        return Err(ResamplerError::Backend {
-            op: "glide ratio",
-            detail: "ratio exceeds configured max_ratio_adjustment".into(),
-        });
+    let max = options.max_ratio_adjustment;
+    if !(max.recip()..=max).contains(&ratio) {
+        return Err(ResamplerError::InvalidRatio(ratio));
     }
     Ok(())
 }

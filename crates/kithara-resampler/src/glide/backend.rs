@@ -7,6 +7,7 @@ use super::{GlideConfig, resampler::GlideResampler, sample::GlideSample};
 use crate::{ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct GlideBackend<T = f32> {
     sample: PhantomData<T>,
     config: GlideConfig,
