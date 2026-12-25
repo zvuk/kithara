@@ -215,22 +215,7 @@ impl Gitlab {
         base_sha: &str,
         run: Run<'_>,
     ) -> Result<u64> {
-        let answered = answered_draft_jobs(run, |id| {
-            if !self.draft_reuse_scope_matches(run, id) {
-                return Vec::new();
-            }
-            match self.downstream_jobs(id).and_then(|jobs| jobs.succeeded()) {
-                Ok(jobs) => jobs,
-                Err(error) => {
-                    warn!(
-                        pipeline = id,
-                        error = %format_args!("{error:#}"),
-                        "draft job evidence is unavailable; the ready run keeps the full plan"
-                    );
-                    Vec::new()
-                }
-            }
-        });
+        let answered = self.proven_draft_jobs(run);
         let form = pipeline_form(reference, head_sha, base_sha, run, &answered);
         let payload = Payload::Form(&form);
         let response = self.request(&Method::POST, "pipeline", Some(&payload))?;
@@ -360,13 +345,6 @@ impl Gitlab {
             #[expr(full_scope_variables(&$?))]
             #[call(pipeline_variables)]
             pub(in crate::ci::bridge) fn has_full_scope(&self, pipeline_id: u64) -> Result<bool>;
-            /// Classify stored quarantine controls for a recovered or attached run.
-            #[expr(recovered_scope_from_variables(&$?))]
-            #[call(pipeline_variables)]
-            pub(in crate::ci::bridge) fn recovered_scope(
-                &self,
-                pipeline_id: u64,
-            ) -> Result<RecoveredScope>;
             /// Draft test scope bound to `pipeline_id`, including a proven empty block.
             #[expr(draft_tests_from_variables(&$?))]
             #[call(pipeline_variables)]
@@ -375,6 +353,35 @@ impl Gitlab {
                 pipeline_id: u64,
             ) -> Result<BoundDraftTests>;
         }
+    }
+
+    /// Jobs the source Draft proved, using the same owner as create.
+    pub(in crate::ci::bridge) fn proven_draft_jobs(&self, run: Run<'_>) -> Vec<String> {
+        answered_draft_jobs(run, |id| {
+            if !self.draft_reuse_scope_matches(run, id) {
+                return Vec::new();
+            }
+            match self.downstream_jobs(id).and_then(|jobs| jobs.succeeded()) {
+                Ok(jobs) => jobs,
+                Err(error) => {
+                    warn!(
+                        pipeline = id,
+                        error = %format_args!("{error:#}"),
+                        "draft job evidence is unavailable; the ready run keeps the full plan"
+                    );
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    /// Classify stored controls for the expected run.
+    pub(in crate::ci::bridge) fn recovered_scope(
+        &self,
+        pipeline_id: u64,
+        _run: Run<'_>,
+    ) -> Result<RecoveredScope> {
+        recovered_scope_from_variables(&self.pipeline_variables(pipeline_id)?)
     }
 
     /// Whether Ready can reuse `pipeline_id` for the recorded Draft tests.
@@ -561,8 +568,11 @@ pub(in crate::ci::bridge) enum BoundDraftTests {
 pub(in crate::ci::bridge) enum RecoveredScope {
     /// Empty selection flags. `draft` is the stored Draft bit.
     Whole { draft: bool },
-    /// Ready reuse of a proven Draft run.
-    Rest { tests: BoundDraftTests },
+    /// Ready reuse of a proven Draft run and its stored job selector.
+    Rest {
+        tests: BoundDraftTests,
+        draft_jobs: String,
+    },
     /// Retired failed-only job selection.
     Jobs,
 }
@@ -720,8 +730,10 @@ fn recovered_scope_from_variables(value: &Value) -> Result<RecoveredScope> {
         bail!("GitLab pipeline mixes failed-only jobs with reuse controls");
     }
     if reused == "1" && !draft_jobs.is_empty() && !draft {
+        rest_selector_jobs(draft_jobs)?;
         return Ok(RecoveredScope::Rest {
             tests: draft_tests_from_variables(value)?,
+            draft_jobs: draft_jobs.to_owned(),
         });
     }
     if reused.is_empty() && draft_jobs.is_empty() {
@@ -739,11 +751,13 @@ pub(in crate::ci::bridge) fn recovered_scope_matches(
     scope: Scope,
     repeat: Option<&Repeat>,
     actual: &RecoveredScope,
+    proven: &[String],
 ) -> bool {
     match actual {
         RecoveredScope::Whole { draft } => *draft == (scope == Scope::Draft),
-        RecoveredScope::Rest { tests } => {
+        RecoveredScope::Rest { tests, draft_jobs } => {
             scope == Scope::Full
+                && rest_selector_matches(draft_jobs, proven).unwrap_or(false)
                 && matches!(
                     repeat,
                     Some(Repeat::RestOfDraft {
@@ -759,6 +773,23 @@ pub(in crate::ci::bridge) fn recovered_scope_matches(
 fn require_present<'a>(variables: &'a [Value], key: &str) -> Result<&'a str> {
     optional_variable(variables, key)?
         .with_context(|| format!("GitLab pipeline variable {key} is missing"))
+}
+
+/// Parse a stored Draft job selector with the existing job-list owner.
+fn rest_selector_jobs(selector: &str) -> Result<std::collections::BTreeSet<String>> {
+    crate::ci::partial::draft_jobs_in(&|key| {
+        (key == consts::QUARANTINE_DRAFT_JOBS_ENV).then(|| std::ffi::OsString::from(selector))
+    })?
+    .context("GitLab pipeline Rest selector names no job list")
+}
+
+/// Whether a Rest selector is exactly the proven Draft success list.
+fn rest_selector_matches(selector: &str, answered: &[String]) -> Result<bool> {
+    if answered.is_empty() {
+        return Ok(false);
+    }
+    let parsed = rest_selector_jobs(selector)?;
+    Ok(parsed == answered.iter().cloned().collect() && selector == partial::pattern(answered))
 }
 
 /// Read the Draft test block GitLab stored on the pipeline.
@@ -1556,7 +1587,20 @@ mod tests {
             recovered("", "", "1", "/^(linux:lint)$/", Some("nightly")).unwrap(),
             RecoveredScope::Rest {
                 tests: BoundDraftTests::Block("nightly".into()),
+                draft_jobs: "/^(linux:lint)$/".into(),
             }
+        );
+        assert!(
+            recovered("", "", "1", "apple:ios-test", Some("nightly")).is_err(),
+            "a malformed Rest selector fails closed"
+        );
+        assert!(
+            rest_selector_matches("/^(linux:lint)$/", &["linux:lint".into()]).unwrap(),
+            "a proven Draft selector matches"
+        );
+        assert!(
+            !rest_selector_matches("/^(apple:ios-test)$/", &["linux:lint".into()]).unwrap(),
+            "an unproven Rest selector cannot masquerade as known Rest"
         );
         assert_eq!(
             recovered("", "/^(linux:lint)$/", "", "", None).unwrap(),
@@ -1569,13 +1613,15 @@ mod tests {
         );
         assert!(recovered("", "/^(linux:lint)$/", "1", "/^(linux:lint)$/", None).is_err());
         assert!(recovered("", "", "1", "", None).is_err());
+        let proven = ["linux:lint".to_owned()];
         assert!(recovered_scope_matches(
             Scope::Full,
             None,
-            &RecoveredScope::Whole { draft: false }
+            &RecoveredScope::Whole { draft: false },
+            &proven
         ));
         assert!(
-            !recovered_scope_matches(Scope::Full, None, &RecoveredScope::Jobs),
+            !recovered_scope_matches(Scope::Full, None, &RecoveredScope::Jobs, &proven),
             "a job subset cannot inherit whole intent"
         );
         assert!(
@@ -1584,7 +1630,9 @@ mod tests {
                 None,
                 &RecoveredScope::Rest {
                     tests: BoundDraftTests::Absent,
-                }
+                    draft_jobs: "/^(linux:lint)$/".into(),
+                },
+                &proven
             ),
             "Rest controls cannot masquerade as whole intent"
         );
@@ -1597,12 +1645,27 @@ mod tests {
             Some(&rest),
             &RecoveredScope::Rest {
                 tests: BoundDraftTests::Block("nightly".into()),
-            }
+                draft_jobs: "/^(linux:lint)$/".into(),
+            },
+            &proven
         ));
+        assert!(
+            !recovered_scope_matches(
+                Scope::Full,
+                Some(&rest),
+                &RecoveredScope::Rest {
+                    tests: BoundDraftTests::Block("nightly".into()),
+                    draft_jobs: "/^(apple:ios-test)$/".into(),
+                },
+                &proven
+            ),
+            "an unproven Rest selector cannot become combined whole proof"
+        );
         assert!(recovered_scope_matches(
             Scope::Full,
             Some(&rest),
-            &RecoveredScope::Whole { draft: false }
+            &RecoveredScope::Whole { draft: false },
+            &proven
         ));
         for index in 0..controls.len() {
             let mut missing = controls.to_vec();
