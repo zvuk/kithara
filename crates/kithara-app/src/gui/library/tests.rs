@@ -269,13 +269,10 @@ fn a_startup_list_without_tracks_reports_empty() {
     assert_eq!(source.status(), PageStatus::Empty);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod startup {
     use std::convert::Infallible;
 
     use ::kithara::ui::render::{ReadValue, Reads, TableCell, TableRow, TableValue, Walk};
-    use axum::Router;
-    use kithara_integration_tests::ModeledServer;
     use kithara_test_utils::{kithara, off_thread::OffThread};
 
     use crate::{
@@ -373,21 +370,23 @@ mod startup {
         );
     }
 
-    pub(super) async fn with_rig(check: impl FnOnce(&mut Rig) + Send + 'static) {
-        let rig = OffThread::spawn("app-host", || {
-            Ok::<_, Infallible>(Rig::offline_with(|config| {
-                config.downloader = ModeledServer::new(Router::new()).downloader();
-            }))
-        })
-        .await
-        .expect("rig fixture is infallible");
+    pub(super) async fn with_rig(init: fn() -> Rig, check: impl FnOnce(&mut Rig) + Send + 'static) {
+        let rig = OffThread::spawn("app-host", move || Ok::<_, Infallible>(init()))
+            .await
+            .expect("rig fixture is infallible");
         rig.call(check).await;
         rig.close().await;
     }
 
     #[kithara::test(native, tokio)]
     async fn a_startup_stream_dragged_onto_deck_b_loads_there() {
-        with_rig(|rig| {
+        let stream_rig = || {
+            Rig::offline_with(|config| {
+                config.downloader =
+                    kithara_integration_tests::ModeledServer::new(axum::Router::new()).downloader();
+            })
+        };
+        with_rig(stream_rig, |rig| {
             let drag = listed(rig, "startup")
                 .into_iter()
                 .find_map(|row| row.drag.filter(|drag| drag.contains("m3u8")))
@@ -630,7 +629,7 @@ mod explorer {
 
     #[kithara::test(native, tokio)]
     async fn an_explorer_row_dropped_on_deck_a_loads_there_and_becomes_current() {
-        with_rig(|rig| {
+        with_rig(Rig::offline, |rig| {
             let dir = crate_with(&[]);
             fs::write(
                 dir.path().join("track.mp3"),
