@@ -18,7 +18,7 @@ use super::{
 use crate::{
     analysis::{
         AnalysisEvent as AE, DeckSignalEvent as DSE,
-        fixtures::{queue_off, track},
+        fixtures::{queue_off, short_wav, track},
     },
     deck::TempoPercent,
     engine::DeckSnapshot,
@@ -163,7 +163,7 @@ fn check_t0(d: &DeckSnapshot, (o, v, c, hz): &(TO, Option<u32>, AC, u32)) -> boo
 }
 
 #[kithara::test(native, tokio)]
-async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() {
+async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue(short_wav: String) {
     use ::kithara::{abr::*, audio::AudioEvent, host::*, play::*, signal::*};
     assert_eq!(SignalPathView::from(None), SignalPathView::default());
     assert!(fixture_deck("b", 1, true).signal_path.is_some());
@@ -184,9 +184,17 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
     assert!(!applied_eq_active(&q) && sh(loaded_track_id(&q)).signal_path.is_none());
     let hls_url = "https://example.test/live.m3u8";
     let flac_url = "https://example.test/direct.flac";
-    let (id, _) = track(&host, 1, hls_url).await;
-    let (t2, _) = track(&host, 2, flac_url).await;
+    let (id, _) = track(&host, 1, &short_wav).await;
+    let (t2, _) = track(&host, 2, &short_wav).await;
+    let sync_urls = || {
+        let mut st = state.lock();
+        st.tracks[0].url = Some(hls_url.into());
+        if let Some(t) = st.tracks.get_mut(1) {
+            t.url = Some(flac_url.into());
+        }
+    };
     q_ev(id, QueueEvent::TrackAdded { id, index: 0 });
+    sync_urls();
     let previewed = state.lock().current_track_index == Some(0);
     q_ev(id, QueueEvent::CurrentTrackChanged { id: Some(id) });
     assert!(previewed && sh(loaded_track_id(&q)).signal_path.is_none());
@@ -232,6 +240,7 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
     let hv = build_snap((&state.lock(), None, cur), &[], held, sh_flat);
     assert_eq!(hv.signal_path_view.verdict, "ALTERED");
     q_ev(t2, QueueEvent::TrackAdded { id: t2, index: 1 });
+    sync_urls();
     media((c2, 20, false), cur, flac48, (R48, R48), both);
     assert_eq!(state.lock().signal.tracks[&id].media.codec, Some(AC::Flac));
     let mk = |u: &str, adaptive| PlaybackChoice {
@@ -274,9 +283,10 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
     };
     on(t2, 0, AE::Session(rc));
     let ex = (OM::ExclusiveDirect, false);
-    assert!(status(c2, 5) == "UNVERIFIED" && status(cur, 5) == "UNVERIFIED");
-    assert_eq!(verdict(cur, &[], ex), "UNVERIFIED");
+    assert!(status(cur, 5) == "UNVERIFIED" && verdict(cur, &[], ex) == "UNVERIFIED");
+    assert_eq!(sh(c2).signal_path_view.stages[5].detail, "Active");
     resync_after_lag(&q, &state);
+    sync_urls();
     media((c2, 23, true), c2, mp3_44, (R44, R48), (true, false));
     assert!(state.lock().signal.tracks.is_empty() && verdict(c2, &[], sh_flat) == "SHARED");
     sig(DSE::SourceRestored(t2));
