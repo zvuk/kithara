@@ -1,7 +1,7 @@
 use kithara::{
     play::{
-        AlterationReason, AppliedDither, ConversionPreservation, OutputMode, PcmRepresentation,
-        ResamplerStage, SignalPathSnapshot, SignalPathStage, SignalPathVerdict, StageEvidence,
+        AlterationReason, AppliedDither, ConversionPreservation, OutputMode, ResamplerStage,
+        SignalPathSnapshot, SignalPathStage, SignalPathVerdict as Verdict, StageEvidence,
         StretchBackendKind, TransportOrigin,
     },
     signal::SampleDomain,
@@ -49,13 +49,11 @@ impl From<Option<&SignalPathSnapshot>> for SignalPathView {
             return Self::default();
         };
         let (verdict, summary) = match snap.verdict.as_ref() {
-            Some(SignalPathVerdict::BitPerfect) => {
+            Some(Verdict::BitPerfect) => {
                 ("BIT-PERFECT", "Exclusive lossless bit-perfect path".into())
             }
-            Some(SignalPathVerdict::Shared) => {
-                ("SHARED", "Transparent path via shared OS mixer".into())
-            }
-            Some(SignalPathVerdict::Altered(reasons)) => {
+            Some(Verdict::Shared) => ("SHARED", "Transparent path via shared OS mixer".into()),
+            Some(Verdict::Altered(reasons)) => {
                 let items: Vec<&str> = reasons.iter().map(reason_label).collect();
                 ("ALTERED", items.join(", "))
             }
@@ -228,11 +226,16 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
             } else {
                 "Shared mixer"
             };
+            let pcm = device.sample_format.map(|f| match (f.domain, f.bit_depth) {
+                (SampleDomain::Float, b) => format!("f{b}"),
+                (SampleDomain::SignedInt, b) => format!("i{b}"),
+                (SampleDomain::UnsignedInt, b) => format!("u{b}"),
+            });
             let detail = join_parts([
                 Some(mode.into()),
                 device.name.clone(),
                 device.sample_rate_hz.map(khz),
-                device.sample_format.map(format_label),
+                pcm,
                 (evidence.dither == Some(AppliedDither::Tpdf)).then(|| "TPDF".into()),
             ]);
             SignalStageRow::new("Output Device", detail, true, false)
@@ -241,8 +244,7 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
     }
 }
 
-fn active_span(stage: Option<ResamplerStage>) -> Option<String> {
-    let s = stage?;
+fn active_span(s: ResamplerStage) -> Option<String> {
     let converts = s.bypassed == Some(false)
         || matches!((s.input_rate_hz, s.output_rate_hz), (Some(a), Some(b)) if a != b);
     converts.then(|| match (s.input_rate_hz, s.output_rate_hz) {
@@ -252,11 +254,9 @@ fn active_span(stage: Option<ResamplerStage>) -> Option<String> {
     })
 }
 
-fn stage_bypassed(stage: Option<ResamplerStage>) -> bool {
-    stage.is_some_and(|s| {
-        s.bypassed == Some(true)
-            && matches!((s.input_rate_hz, s.output_rate_hz), (Some(a), Some(b)) if a > 0 && a == b)
-    })
+fn stage_bypassed(s: ResamplerStage) -> bool {
+    s.bypassed == Some(true)
+        && matches!((s.input_rate_hz, s.output_rate_hz), (Some(a), Some(b)) if a > 0 && a == b)
 }
 
 fn resampling_row(
@@ -266,13 +266,15 @@ fn resampling_row(
     ev_altered: bool,
 ) -> SignalStageRow {
     let (dec, play) = sw;
-    let d_span = active_span(dec);
-    let p_span = active_span(play).filter(|p| d_span.as_ref() != Some(p));
+    let d_span = dec.and_then(active_span);
+    let p_span = play
+        .and_then(active_span)
+        .filter(|p| d_span.as_ref() != Some(p));
     let os_on = os_active == Some(true);
     let active =
         bypassed == Some(false) || ev_altered || os_on || d_span.is_some() || p_span.is_some();
-    let sw_off = stage_bypassed(dec)
-        && stage_bypassed(play)
+    let sw_off = dec.is_some_and(stage_bypassed)
+        && play.is_some_and(stage_bypassed)
         && dec.and_then(|s| s.output_rate_hz) == play.and_then(|s| s.output_rate_hz);
     let off = !active && (bypassed == Some(true) || sw_off);
     let detail = if active {
@@ -292,14 +294,6 @@ fn resampling_row(
         "Unverified".into()
     };
     SignalStageRow::new("Resampling", detail, active, off)
-}
-
-fn format_label(fmt: PcmRepresentation) -> String {
-    match (fmt.domain, fmt.bit_depth) {
-        (SampleDomain::Float, bits) => format!("f{bits}"),
-        (SampleDomain::SignedInt, bits) => format!("i{bits}"),
-        (SampleDomain::UnsignedInt, bits) => format!("u{bits}"),
-    }
 }
 
 const fn container_name(c: ContainerFormat) -> &'static str {

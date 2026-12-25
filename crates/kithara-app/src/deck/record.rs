@@ -5,8 +5,7 @@ use kithara::{
     host::{DeckId, HostOwned},
     platform::CancelToken,
     play::{
-        Pitch, PitchStep, PlayError, PlayerStatus, ResourcePrep, TrackSettings,
-        TrackSettingsChange, WarpControls,
+        Pitch, PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
     },
     queue::{QueueConfig, QueueConfigPatch, Transition},
 };
@@ -22,7 +21,7 @@ use crate::{
     engine::DeckSnapshot,
     mix::MixStrip,
     pools::{self, AppHost, AppQueue, AppQueueControl},
-    signal::SignalOutputContext,
+    signal::{SignalOutputContext, loaded_track_id},
     state::{GridPost, StateController},
 };
 
@@ -265,26 +264,16 @@ impl DeckRecord {
     pub(crate) fn snapshot(&self, mut signal_output: SignalOutputContext) -> DeckSnapshot {
         let synced = self.shows_sync();
         let queue = self.queue();
-        signal_output.active_track = Some(
-            (queue.status() == PlayerStatus::ReadyToPlay)
-                .then(|| queue.current().map(|track| track.id))
-                .flatten(),
-        );
-        signal_output.eq_killed = signal_output
-            .eq_mode
-            .bands()
-            .iter()
-            .enumerate()
-            .any(|(band, _)| queue.eq_killed(band) == Some(true));
-        let settings = queue.applied_controls().map_or_else(
-            || queue.track_settings(),
-            |controls| {
-                TrackSettings::builder()
-                    .speed(queue.track_settings().speed())
-                    .controls(controls)
-                    .build()
-            },
-        );
+        signal_output.active_track = loaded_track_id(&queue);
+        let n_bands = signal_output.eq_mode.bands().len();
+        signal_output.eq_killed = (0..n_bands).any(|band| queue.eq_killed(band) == Some(true));
+        let base = queue.track_settings();
+        let settings = queue.applied_controls().map_or(base, |c| {
+            TrackSettings::builder()
+                .speed(base.speed())
+                .controls(c)
+                .build()
+        });
         self.controller.read(|state| {
             let tempo = if self.synced && !synced {
                 TempoPercent::at_speed(state.speed)

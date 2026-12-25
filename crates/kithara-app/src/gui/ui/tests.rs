@@ -1902,27 +1902,31 @@ fn the_layouts_head_opens_and_folds_the_layouts_block() {
 #[kithara::test]
 fn each_deck_toggles_its_own_signal_path_popover() {
     for layout in LAYOUTS {
-        let ui = compile_ui(layout).expect("layout compiles");
-        let letters = layout.letters();
-        let mut view = ViewState::new();
-        for &letter in letters {
-            let cell = format!("deck-{letter}/signal-path/cell");
-            let flag = format!("deck-{letter}/signal-path");
+        let (ui, letters, mut view) = (
+            compile_ui(layout).expect("ui"),
+            layout.letters(),
+            ViewState::new(),
+        );
+        for &l in letters {
+            let (cell, flag) = (
+                format!("deck-{l}/signal-path/cell"),
+                format!("deck-{l}/signal-path"),
+            );
             assert!(pressables(&ui).contains(&(cell.as_str(), flag.as_str())));
             assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
             assert!(view.flag(&flag));
-            for &other in letters {
-                if other != letter {
-                    assert!(!view.flag(&format!("deck-{other}/signal-path")));
-                }
+            for &o in letters {
+                assert!(o == l || !view.flag(&format!("deck-{o}/signal-path")));
             }
             assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
             assert!(!view.flag(&flag));
         }
     }
     let pkg = test_fixture::package(None).expect("embedded package");
-    let title = pkg.text().get("deck.signal_path.title");
-    assert_eq!(title, Some("SIGNAL PATH"));
+    assert_eq!(
+        pkg.text().get("deck.signal_path.title"),
+        Some("SIGNAL PATH")
+    );
 }
 
 #[kithara::test]
@@ -5230,10 +5234,11 @@ mod size_stability {
 
     #[::kithara::test(native, tokio, timeout(Long))]
     async fn deck_size_stability_holds_when_tempo_and_bpm_change() {
+        const SIGNAL_W: f32 = 780.0;
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
         let view = ViewState::new();
-        for width in [466.0, 528.0, 660.0, 780.0] {
+        for width in [466.0, 528.0, 660.0, SIGNAL_W] {
             let bounds = Size::new(width, 280.0);
             let before = lay_out_module(
                 &ui,
@@ -5257,12 +5262,7 @@ mod size_stability {
                     before.keys().collect::<Vec<_>>()
                 );
             }
-            if width >= 780.0 {
-                assert!(
-                    before.contains_key("deck-a/signal-path/value"),
-                    "deck-a@{width}"
-                );
-            }
+            assert!(width < SIGNAL_W || before.contains_key("deck-a/signal-path/value"));
             assert_same_boxes(&before, &after, &format!("deck-a@{width}"));
         }
     }

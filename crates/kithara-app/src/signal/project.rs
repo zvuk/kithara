@@ -1,28 +1,28 @@
 use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
 
 use kithara::{
-    abr::AbrMode,
+    abr::{AbrMode, VariantInfo},
     audio::{AudioEvent, DecoderEvent},
     effects::GainDb,
     events::TrackId,
     host::{OutputDeviceSnapshot, SessionSampleRate},
     platform::sync::Mutex,
     play::{
-        DeviceStage, OutputMode, PathEvidence, PathInputs, Pitch, ResamplerStage, SessionEvent,
-        SignalPathSnapshot, SourceProtocol, StretchBackendKind, StretchKind, TrackSettings,
-        TransportOrigin,
+        DeviceStage, OutputMode, PathEvidence, PathInputs, Pitch, PlayerStatus, ResamplerStage,
+        SessionEvent, SignalPathSnapshot, SourceProtocol, StretchBackendKind, StretchKind,
+        TrackSettings, TransportOrigin,
     },
-    queue::{QueueEvent, TrackEntry, TrackStatus},
+    queue::{TrackEntry, TrackStatus},
     signal::ChannelLayout,
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
 use kithara_app_library::Playable;
 
-use crate::{analysis::AnalysisEvent, deck::EqMode, state::UiState};
+use crate::{analysis::AnalysisEvent, deck::EqMode, pools::AppQueueControl, state::UiState};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SignalOutputContext {
-    pub(crate) active_track: Option<Option<TrackId>>,
+    pub(crate) active_track: Option<TrackId>,
     pub(crate) eq_mode: EqMode,
     pub(crate) mode: Option<OutputMode>,
     pub(crate) device_name: Option<String>,
@@ -60,6 +60,12 @@ impl SignalOutputContext {
     }
 }
 
+pub(crate) fn loaded_track_id(queue: &AppQueueControl) -> Option<TrackId> {
+    (queue.status() == PlayerStatus::ReadyToPlay)
+        .then(|| queue.current().map(|track| track.id))
+        .flatten()
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TrackSignalFacts {
     pub(crate) media: MediaInfo,
@@ -68,24 +74,18 @@ pub(crate) struct TrackSignalFacts {
     pub(crate) source_bit_depth: Option<u16>,
     pub(crate) source_bitrate_kbps: Option<u32>,
     pub(crate) source_layout: Option<ChannelLayout>,
+    pub(crate) has_generation: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SignalObservation {
     pub(crate) tracks: BTreeMap<TrackId, TrackSignalFacts>,
-    pub(crate) current_track: Option<TrackId>,
 }
 
 impl SignalObservation {
     pub(crate) fn retain_tracks(&mut self, tracks: &[TrackEntry]) {
         self.tracks
             .retain(|id, _| tracks.iter().any(|track| track.id == *id));
-        if self
-            .current_track
-            .is_some_and(|cur| !tracks.iter().any(|track| track.id == cur))
-        {
-            self.current_track = None;
-        }
     }
 
     fn clear_route_facts(&mut self) {
@@ -107,12 +107,6 @@ impl SignalObservation {
             }
             AnalysisEvent::Session(SessionEvent::RouteChanged { .. }) => {
                 state.lock().signal.clear_route_facts();
-            }
-            AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
-                state.lock().signal.current_track = *id;
-            }
-            AnalysisEvent::Queue(QueueEvent::QueueEnded) => {
-                state.lock().signal.current_track = None;
             }
             _ => {}
         }
@@ -136,15 +130,16 @@ impl SignalObservation {
                 ..
             } => {
                 let entry = self.tracks.entry(id).or_default();
-                let mut media = MediaInfo::default();
-                media.channels = (*channels > 0).then_some(*channels);
-                media.codec = *codec;
-                media.container = *container;
-                media.sample_rate = (*sample_rate > 0).then_some(*sample_rate);
-                media.variant_index = *variant;
-                entry.media = media;
-                entry.decoder_resampler = None;
-                entry.playback_resampler = None;
+                let mut m = MediaInfo::default();
+                (m.codec, m.container, m.variant_index) = (*codec, *container, *variant);
+                m.channels = (*channels > 0).then_some(*channels);
+                m.sample_rate = (*sample_rate > 0).then_some(*sample_rate);
+                entry.media = m;
+                (
+                    entry.has_generation,
+                    entry.decoder_resampler,
+                    entry.playback_resampler,
+                ) = (true, None, None);
                 if entry
                     .source_layout
                     .is_some_and(|l| l.channels() != *channels)
@@ -176,9 +171,12 @@ impl SignalObservation {
         match event {
             AudioEvent::FormatDetected { spec } | AudioEvent::FormatChanged { new: spec, .. } => {
                 let entry = self.tracks.entry(id).or_default();
+                entry.has_generation = true;
                 entry.source_layout = Some(spec.layout);
-                entry.media.sample_rate = Some(spec.sample_rate.get());
-                if spec.channels() > 0 {
+                if entry.media.sample_rate.is_none() {
+                    entry.media.sample_rate = Some(spec.sample_rate.get());
+                }
+                if entry.media.channels.is_none() && spec.channels() > 0 {
                     entry.media.channels = Some(spec.channels());
                 }
             }
@@ -217,28 +215,19 @@ pub(crate) fn project_deck_signal_path(query: &DeckSignalQuery<'_>) -> Option<Si
     const BPS_PER_KBPS: u64 = 1_000;
     let state = query.state;
     let out = query.output;
-    let active_id = match out.active_track {
-        Some(id) => id?,
-        None => state.signal.current_track?,
-    };
-    let track = state.tracks.iter().find(|item| item.id == active_id)?;
-    if matches!(
-        track.status,
-        TrackStatus::Failed(_) | TrackStatus::Cancelled
-    ) || (!matches!(track.status, TrackStatus::Loaded | TrackStatus::Consumed)
-        && !state.signal.tracks.contains_key(&track.id))
-    {
-        return None;
-    }
+    let active_id = out.active_track?;
+    let track = state
+        .tracks
+        .iter()
+        .find(|item| item.id == active_id)
+        .filter(|t| !matches!(t.status, TrackStatus::Failed(_) | TrackStatus::Cancelled))?;
     let default_facts = TrackSignalFacts::default();
     let facts = state.signal.tracks.get(&track.id).unwrap_or(&default_facts);
     let hls = is_hls(state, query.catalogue, track);
     let pitch = query.settings.controls().pitch();
+    let (Pitch::Vinyl { shift } | Pitch::Held { shift }) = pitch;
     let keylock = query.warp_controls_available && pitch.keylock();
-    let shift = query.warp_controls_available
-        && match pitch {
-            Pitch::Vinyl { shift } | Pitch::Held { shift } => i8::from(shift) != 0,
-        };
+    let shifted = query.warp_controls_available && i8::from(shift) != 0;
     let eq_active = out.eq_killed
         || query
             .eq_bands
@@ -250,10 +239,7 @@ pub(crate) fn project_deck_signal_path(query: &DeckSignalQuery<'_>) -> Option<Si
         media: merged_media(state, track, facts, hls),
         source_bit_depth: facts.source_bit_depth,
         source_bitrate_kbps: facts.source_bitrate_kbps.or_else(|| {
-            if !hls {
-                return None;
-            }
-            let bps = state.active_variant.as_ref()?.bandwidth_bps?;
+            let bps = matching_abr_variant(state, facts, hls)?.bandwidth_bps?;
             u32::try_from(bps / BPS_PER_KBPS).ok()
         }),
         source_format: None,
@@ -262,7 +248,7 @@ pub(crate) fn project_deck_signal_path(query: &DeckSignalQuery<'_>) -> Option<Si
         speed: state.speed,
         keylock,
         stretch_active: keylock
-            || shift
+            || shifted
             || (state.speed.is_finite() && !state.speed.total_cmp(&1.0).is_eq()),
         stretch_backend: out.stretch_backend,
         eq_active,
@@ -292,20 +278,18 @@ fn url_path(track: &TrackEntry) -> &str {
 
 fn is_hls(state: &UiState, catalogue: Option<&Playable>, track: &TrackEntry) -> bool {
     let m3u8 = url_path(track).ends_with(".m3u8");
-    match track.protocol {
-        Some(SourceProtocol::Hls) => true,
-        Some(SourceProtocol::File) => false,
-        None => match catalogue.and_then(|cat| {
-            cat.choices
-                .iter()
-                .find(|choice| track.url.as_deref() == Some(choice.source.as_str()))
-        }) {
-            Some(choice) => choice.adaptive || m3u8,
-            None => {
-                m3u8 || (!track.source_changing
-                    && (state.active_variant.is_some() || !state.abr_variants.is_empty()))
-            }
-        },
+    let choice = catalogue.and_then(|cat| {
+        cat.choices
+            .iter()
+            .find(|ch| track.url.as_deref() == Some(ch.source.as_str()))
+    });
+    let abr_live = !track.source_changing
+        && (state.active_variant.is_some() || !state.abr_variants.is_empty());
+    match (track.protocol, choice) {
+        (Some(SourceProtocol::Hls), _) => true,
+        (Some(SourceProtocol::File), _) => false,
+        (None, Some(ch)) => ch.adaptive || m3u8,
+        (None, None) => m3u8 || abr_live,
     }
 }
 
@@ -322,6 +306,30 @@ fn transport_origin(state: &UiState, track: &TrackEntry, hls: bool) -> Transport
     }
 }
 
+fn parse_variant(v: &VariantInfo) -> (Option<u32>, Option<AudioCodec>, Option<ContainerFormat>) {
+    (
+        u32::try_from(v.variant_index.get()).ok(),
+        v.codecs.as_deref().and_then(AudioCodec::parse_hls_codec),
+        v.container.as_deref().and_then(ContainerFormat::parse_mime),
+    )
+}
+
+fn matching_abr_variant<'state>(
+    state: &'state UiState,
+    facts: &TrackSignalFacts,
+    hls: bool,
+) -> Option<&'state VariantInfo> {
+    let active = hls.then_some(state.active_variant.as_ref()).flatten()?;
+    if !facts.has_generation {
+        return Some(active);
+    }
+    let (idx, codec, _) = parse_variant(active);
+    (facts.media.variant_index.is_some()
+        && facts.media.variant_index == idx
+        && codec.is_none_or(|c| facts.media.codec.is_none_or(|fc| fc == c)))
+    .then_some(active)
+}
+
 fn merged_media(
     state: &UiState,
     track: &TrackEntry,
@@ -329,34 +337,31 @@ fn merged_media(
     hls: bool,
 ) -> MediaInfo {
     let mut media = facts.media.clone();
-    let active = hls.then_some(state.active_variant.as_ref()).flatten();
-    let active_idx = active.and_then(|v| u32::try_from(v.variant_index.get()).ok());
-    let active_codec = active
-        .and_then(|v| v.codecs.as_deref())
-        .and_then(AudioCodec::parse_hls_codec);
-    if hls {
-        if active_idx.is_some() && active_idx != media.variant_index {
-            media.variant_index = active_idx;
-            media.codec = active_codec.or(media.codec);
-        }
-        let cur = state
-            .current_variant
-            .and_then(|idx| u32::try_from(idx).ok());
-        media.variant_index = media.variant_index.or(active_idx).or(cur);
+    let (idx, v_codec, v_cont) =
+        matching_abr_variant(state, facts, hls).map_or((None, None, None), parse_variant);
+    let cur = (!facts.has_generation)
+        .then_some(state.current_variant)
+        .flatten()
+        .and_then(|i| u32::try_from(i).ok());
+    media.variant_index = if hls {
+        media.variant_index.or(idx).or(cur)
     } else {
-        media.variant_index = None;
-    }
-    let mime = active.and_then(|v| v.container.as_deref());
-    let ext = Path::new(url_path(track))
-        .extension()
-        .and_then(|e| e.to_str());
+        None
+    };
+    let ext = (!hls || !facts.has_generation)
+        .then(|| {
+            Path::new(url_path(track))
+                .extension()
+                .and_then(|e| e.to_str())
+        })
+        .flatten();
     media.codec = media
         .codec
-        .or(active_codec)
+        .or(v_codec)
         .or_else(|| ext.and_then(AudioCodec::parse_extension));
     media.container = media
         .container
-        .or_else(|| mime.and_then(ContainerFormat::parse_mime))
+        .or(v_cont)
         .or_else(|| ext.and_then(ContainerFormat::parse_extension));
     media
 }

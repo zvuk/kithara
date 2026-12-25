@@ -1144,11 +1144,10 @@ mod tests {
     }
 
     fn observe_decks(decks: &mut [DeckSnapshot]) {
-        let inputs = base_inputs(false);
-        for deck in decks {
-            let snap = SignalPathSnapshot::from(&inputs);
-            deck.signal_path_view = SignalPathView::from(Some(&snap));
-            deck.signal_path = Some(snap);
+        let snap = SignalPathSnapshot::from(&base_inputs(false));
+        for d in decks {
+            (d.signal_path_view, d.signal_path) =
+                (SignalPathView::from(Some(&snap)), Some(snap.clone()));
         }
     }
 

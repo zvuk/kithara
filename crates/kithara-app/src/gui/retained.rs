@@ -281,21 +281,22 @@ mod library {
         const WIDE_STUDIO: (u32, u32) = (1800, 900);
         let mut engine = EngineSnapshot::unpublished();
         engine.decks = vec![fixture_deck("a", 0, true), fixture_deck("b", 1, false)];
-        let plugins: Vec<kithara_app_library::Registration> = Vec::new();
-        studio_with_snapshot(plugins, WIDE_STUDIO, engine, |ui| {
+        studio_with_snapshot(Vec::new(), WIDE_STUDIO, engine, |ui| {
             assert!(laid(ui, "deck-a/signal-path/cell").is_some());
             assert!(laid(ui, "deck-b/signal-path/cell").is_none());
             ui.app().reads(|r| {
-                let v = r.get("deck.signal_path.verdict@deck=a");
-                assert_eq!(v, Some(ReadValue::Text("SHARED")));
-                let s0 = r.get("deck.signal_path.stage_label@deck=a,stage=0");
-                assert_eq!(s0, Some(ReadValue::Text("Transport & Codec")));
+                assert_eq!(
+                    r.get("deck.signal_path.verdict@deck=a"),
+                    Some(ReadValue::Text("SHARED"))
+                );
+                assert_eq!(
+                    r.get("deck.signal_path.stage_label@deck=a,stage=0"),
+                    Some(ReadValue::Text("Transport & Codec"))
+                );
             });
             press(ui, "deck-a/signal-path/cell");
-            assert!(
-                laid(ui, "deck-a/signal-path/head-label").is_some()
-                    && laid(ui, "deck-a/signal-path/stage-5/detail").is_some()
-            );
+            assert!(laid(ui, "deck-a/signal-path/head-label").is_some());
+            assert!(laid(ui, "deck-a/signal-path/stage-5/detail").is_some());
             press(ui, "deck-a/signal-path/cell");
             assert!(laid(ui, "deck-a/signal-path/head-label").is_none());
         });

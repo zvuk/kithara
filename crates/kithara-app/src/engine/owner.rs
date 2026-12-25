@@ -760,4 +760,33 @@ mod tests {
         assert!((snapshot.recording.pre_gain - 0.5).abs() < f32::EPSILON);
         assert!(!snapshot.recording.clipped && !snapshot.recording.is_recording);
     }
+
+    #[kithara::test(native, tokio)]
+    async fn signal_path_stays_empty_on_unopened_queue_until_track_loads(tone_mp3: String) {
+        use ::kithara::queue::Transition;
+        const STEP_FRAMES: u64 = 512;
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig");
+        rig.call(move |rig| {
+            let id = rig.queues[0].append(tone_mp3.as_str()).expect("append");
+            let step = |rig: &mut Rig| {
+                let _ = rig.queues[0].tick();
+                crate::mock::render_rig(rig, STEP_FRAMES);
+                rig.engine.tick();
+                rig.engine.publish();
+            };
+            let row0 = |r: &Rig| r.snapshots.load().decks[0].current_track_index == Some(0);
+            rig.until("preview", Rig::DEADLINE, step, row0);
+            assert!(rig.snapshots.load().decks[0].signal_path.is_none());
+            rig.queues[0].select(id, Transition::None).expect("open");
+            let live = |r: &Rig| r.snapshots.load().decks[0].signal_path.is_some();
+            rig.until("open", Rig::DEADLINE, step, live);
+            let verdict = rig.snapshots.load().decks[0].signal_path_view.verdict;
+            assert_eq!(verdict, "ALTERED");
+            close(rig);
+        })
+        .await;
+        rig.close().await;
+    }
 }
