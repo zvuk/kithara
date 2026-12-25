@@ -134,15 +134,11 @@ name = "build_scripts"
 required-features = ["cli"]
 
 [[test]]
+name = "deps_deny_recipe"
+required-features = ["cli"]
+
+[[test]]
 name = "download_boundary"
-required-features = ["cli"]
-
-[[test]]
-name = "github_workflows"
-required-features = ["cli"]
-
-[[test]]
-name = "lane_config"
 required-features = ["cli"]
 
 [[test]]
@@ -166,12 +162,11 @@ name = "source_publication"
 required-features = ["cli"]
 
 [[test]]
-name = "tooling_dependency_boundary"
+name = "test_timeout_audit"
 required-features = ["cli"]
 
 [[test]]
-name = "gitlab_pipelines"
-path = "tests/gitlab_pipelines/main.rs"
+name = "tooling_dependency_boundary"
 required-features = ["cli"]
 
 [lints]

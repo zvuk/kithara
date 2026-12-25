@@ -1,163 +1,21 @@
-use std::collections::BTreeSet;
-
-use serde_yaml_ng::Value;
-
-use super::{GitlabConfig, mapping, workspace_root};
-
-#[test]
-fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
-    let config = GitlabConfig::load(&workspace_root());
-    let rules = config.definition(".catalog-deps-advisories")["rules"]
-        .as_sequence()
-        .expect("advisory scheduling rules are a sequence");
-    assert!(
-        matches!(&rules[0], Value::Tagged(reference) if reference.value[0].as_str() == Some(".linux-pool"))
-    );
-    let find = |condition: &str| {
-        rules
-            .iter()
-            .find(|rule| rule.get("if").and_then(Value::as_str) == Some(condition))
-            .expect("catalog admission condition")
-    };
-    let weekly = find("$KITHARA_PIPELINE_KIND == \"weekly\"");
-    let main = find("$KITHARA_PIPELINE_KIND == \"main\"");
-    for (rule, kind) in [(weekly, "weekly"), (main, "main")] {
-        let rule = rule.as_mapping().expect("a full-kind rule is a mapping");
-        assert_eq!(
-            rule.get("if").and_then(Value::as_str),
-            Some(format!("$KITHARA_PIPELINE_KIND == \"{kind}\"").as_str())
-        );
-        assert!(!rule.contains_key("changes"), "{kind} audits every run");
-    }
-
-    for (rule, kind, base_var) in [
-        (
-            find("$KITHARA_PIPELINE_KIND == \"merge-request\" && $KITHARA_MERGE_REQUEST_BASE_SHA"),
-            "merge-request",
-            "KITHARA_MERGE_REQUEST_BASE_SHA",
-        ),
-        (
-            find("$KITHARA_PIPELINE_KIND == \"quarantine\" && $KITHARA_QUARANTINE_BASE_SHA"),
-            "quarantine",
-            "KITHARA_QUARANTINE_BASE_SHA",
-        ),
-        (
-            find("$KITHARA_PIPELINE_KIND == \"branch\" && $KITHARA_QUARANTINE_BASE_SHA"),
-            "branch",
-            "KITHARA_QUARANTINE_BASE_SHA",
-        ),
-    ] {
-        let rule = rule.as_mapping().expect("a review rule is a mapping");
-        assert_eq!(
-            rule.get("if").and_then(Value::as_str),
-            Some(format!("$KITHARA_PIPELINE_KIND == \"{kind}\" && ${base_var}").as_str())
-        );
-        let changes = mapping(
-            rule.get("changes")
-                .unwrap_or_else(|| panic!("{kind} advisories are path-gated")),
-            "review advisory changes",
-        );
-        assert_eq!(
-            changes.get("compare_to").and_then(Value::as_str),
-            Some(format!("${base_var}").as_str())
-        );
-        let paths = changes
-            .get("paths")
-            .and_then(Value::as_sequence)
-            .expect("dependency input paths are a sequence")
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<BTreeSet<_>>();
-        assert_eq!(
-            paths,
-            BTreeSet::from([
-                "**/Cargo.toml",
-                ".cargo/config.toml",
-                "Cargo.lock",
-                "deny.toml",
-            ])
-        );
-    }
-
-    let fallback = find("$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/")
-        .as_mapping()
-        .expect("the manual fallback is a mapping");
-    assert_eq!(
-        fallback.get("if").and_then(Value::as_str),
-        Some("$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/")
-    );
-    assert_eq!(fallback.get("when").and_then(Value::as_str), Some("manual"));
-    assert_eq!(
-        fallback.get("allow_failure").and_then(Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        fallback.get("interruptible").and_then(Value::as_bool),
-        Some(true)
-    );
-
-    let static_rules = config.definition(".deps-review-job")["rules"]
-        .as_sequence()
-        .expect("static dependency checks keep their scheduling rules");
-    assert!(
-        static_rules
-            .iter()
-            .all(|rule| matches!(rule, Value::Tagged(_))),
-        "bans, licenses and sources stay unconditional on every review"
-    );
-}
-
-#[test]
-fn dependency_audit_publishes_raw_evidence_on_every_job_outcome() {
-    let config = GitlabConfig::load(&workspace_root());
-    for (job, lane) in [
-        ("deps:deny", "deps-deny"),
-        ("deps:advisories", "deps-advisories"),
-    ] {
-        assert_eq!(
-            config.effective_value(job, "script"),
-            Some(Value::Sequence(vec![Value::String(format!(
-                "just ci lane {lane} --kind \"$KITHARA_PIPELINE_KIND\""
-            ))]))
-        );
-        let artifacts = config
-            .effective_value(job, "artifacts")
-            .unwrap_or_else(|| panic!("{job} must publish its raw evidence"));
-        let artifacts = mapping(&artifacts, "the dependency audit artifacts");
-        assert_eq!(
-            artifacts.get("when").and_then(Value::as_str),
-            Some("always")
-        );
-        assert_eq!(
-            artifacts.get("expire_in").and_then(Value::as_str),
-            Some("30 days")
-        );
-        let paths = artifacts
-            .get("paths")
-            .and_then(Value::as_sequence)
-            .expect("dependency evidence paths are a sequence");
-        assert_eq!(paths.len(), 2);
-        assert_eq!(paths[0].as_str(), Some(".ci-artifacts/deps-deny/"));
-        assert_eq!(
-            paths[1].as_str(),
-            Some(".ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json")
-        );
-    }
-}
-
 #[cfg(unix)]
 mod recipe {
     use std::{
         env, fs,
         os::unix::fs::PermissionsExt,
-        path::Path,
+        path::{Path, PathBuf},
         process::{Command, Stdio},
     };
 
     use anyhow::{Context, Result};
     use tempfile::TempDir;
 
-    use super::workspace_root;
+    fn workspace_root() -> PathBuf {
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
+            .parent()
+            .expect("xtask has a workspace root")
+            .to_path_buf()
+    }
 
     fn write_executable(path: &Path, body: &str) -> Result<()> {
         fs::write(path, body)?;

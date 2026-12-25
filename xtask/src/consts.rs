@@ -381,8 +381,8 @@ pub(crate) const PINS_PATH: &str = ".config/ci-pins.toml";
 pub(crate) const CACHE_COMPOSE_FILE: &str = "docker/ci-cache.compose.yml";
 
 /// Local image tag declared by [`CACHE_COMPOSE_FILE`] for the shared cache
-/// service. Pinned by test against that Compose file so cleanup and installed
-/// service policy protect the cache image even without a repository checkout.
+/// service. Cleanup and installed service policy protect the cache image even
+/// without a repository checkout.
 pub(crate) const CACHE_SERVICE_IMAGE: &str = "kithara-ci-cache:local";
 
 /// Where the cache stack's own processes reach the store: beside them, in
@@ -422,12 +422,6 @@ pub(crate) const AUDIT_BODY_LIMIT: u64 = 1 << 20;
 #[cfg(test)]
 pub(crate) const ENTRY_HASH: &str =
     "abc0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc";
-
-/// Keys nextest reads on a profile. Inside a `junit` table it drops them
-/// with a warning, which is how `[profile.ci.junit]` swallowed two of them.
-#[cfg(test)]
-pub(crate) const PROFILE_KEYS: &[&str] =
-    &["fail-fast", "leak-timeout", "slow-timeout", "test-threads"];
 
 /// The integration suite opens far more files across its cache and segment
 /// fixtures than the 256 descriptor soft limit a macOS session starts
@@ -812,12 +806,6 @@ pub(crate) const SIMCTL_INVALID_DEVICE: &str = "Invalid device";
 
 pub(crate) const SIMCTL_INVALID_DEVICE_EXIT: i32 = 148;
 
-/// Lanes no pipeline schedules and no fleet claims. Empty membership declares
-/// that each lane runs only by name. Listing them here catches lanes that only
-/// forgot their membership.
-#[cfg(test)]
-pub(crate) const BY_NAME_ONLY: [&str; 1] = ["deep-ui"];
-
 /// Current default linker for Linux CI jobs, as target-scoped Cargo variables.
 ///
 /// Cargo timing shows builds dominate the test lane, without splitting codegen
@@ -882,8 +870,7 @@ pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";
 
 /// The pipeline kinds a lane can name. Kept beside cache groups, which the
 /// catalog validates by name for the same reason. The executor enum lives in
-/// `ci::run`, and config load rejects unknown kinds early. `lane_config.rs`
-/// pins the two lists together.
+/// `ci::run`, and config load rejects unknown kinds early.
 pub(crate) const PIPELINE_KINDS: [&str; 9] = [
     "bench",
     "branch",

@@ -858,57 +858,107 @@ mod tests {
         );
     }
 
+    fn validation_lane(
+        kinds_gitlab: &[&str],
+        kinds_github: &[&str],
+        needs: &[&str],
+        unavailable: Option<&str>,
+    ) -> CiLaneConfig {
+        let mut lane = CiLaneConfig {
+            kinds_gitlab: kinds_gitlab.iter().map(|kind| (*kind).to_owned()).collect(),
+            kinds_github: kinds_github.iter().map(|kind| (*kind).to_owned()).collect(),
+            needs: needs.iter().map(|need| (*need).to_owned()).collect(),
+            semantics: Some(crate::config::CiCheckSemantics {
+                kind: CiCheckKind::Validation,
+                acceptance: "native-exit".to_owned(),
+                automatic_kinds: None,
+                capabilities: BTreeSet::new(),
+                reports: BTreeSet::new(),
+                path_globs: Vec::new(),
+            }),
+            ..CiLaneConfig::default()
+        };
+        lane.gitlab.unavailable = unavailable.map(str::to_owned);
+        lane
+    }
+
     #[test]
     fn manual_scope_is_checked_and_excludes_declared_unavailable_lanes() {
-        let config = KitharaExt::load(&root()).unwrap();
-        let all = manual_lanes(&config.ci, super::super::select::Fleet::Gitlab, "all").unwrap();
+        let mut manual_only = validation_lane(&["nightly"], &["nightly"], &[], None);
+        manual_only.semantics.as_mut().unwrap().automatic_kinds = Some(BTreeSet::new());
+        let mut non_validation = validation_lane(&["main"], &["main"], &[], None);
+        non_validation.semantics.as_mut().unwrap().kind = CiCheckKind::Publication;
+        let mut config = CiProjectConfig::default();
+        config.lanes = BTreeMap::from([
+            (
+                "lint".to_owned(),
+                validation_lane(&["main"], &["main"], &[], None),
+            ),
+            (
+                "apple-lint".to_owned(),
+                validation_lane(&["main"], &["main"], &[], None),
+            ),
+            (
+                "producer".to_owned(),
+                validation_lane(&["main"], &["main"], &[], None),
+            ),
+            (
+                "consumer".to_owned(),
+                validation_lane(&["main"], &["main"], &["producer"], None),
+            ),
+            (
+                "unavailable-win".to_owned(),
+                validation_lane(&[], &["main"], &[], Some("no windows runner")),
+            ),
+            ("manual-only".to_owned(), manual_only),
+            ("non-validation".to_owned(), non_validation),
+        ]);
+        let expected_gitlab = BTreeSet::from([
+            "apple-lint".to_owned(),
+            "consumer".to_owned(),
+            "lint".to_owned(),
+            "producer".to_owned(),
+        ]);
+        let all = manual_lanes(&config, super::super::select::Fleet::Gitlab, "all").unwrap();
+        assert_eq!(all, expected_gitlab);
         for raw in [" all ", "\tall\n", "all all"] {
             assert_eq!(
-                manual_lanes(&config.ci, super::super::select::Fleet::Gitlab, raw).unwrap(),
-                all
+                manual_lanes(&config, super::super::select::Fleet::Gitlab, raw).unwrap(),
+                expected_gitlab
             );
         }
+        let github_all = manual_lanes(&config, super::super::select::Fleet::Github, "all").unwrap();
         assert_eq!(
-            manual_lanes(&config.ci, super::super::select::Fleet::Gitlab, "apple-ios").unwrap(),
-            BTreeSet::from(["apple-ios".to_owned(), "apple-xcframework".to_owned()])
+            github_all,
+            BTreeSet::from([
+                "apple-lint".to_owned(),
+                "consumer".to_owned(),
+                "lint".to_owned(),
+                "producer".to_owned(),
+                "unavailable-win".to_owned(),
+            ])
         );
-        let unavailable = config
-            .ci
-            .lanes
-            .iter()
-            .filter(|(_, l)| full_lane(l) && l.gitlab.unavailable.is_some())
-            .map(|(n, _)| n.as_str())
-            .collect::<BTreeSet<_>>();
         assert_eq!(
-            unavailable,
-            BTreeSet::from(["windows-arm64", "windows-x64-build"])
+            manual_lanes(&config, super::super::select::Fleet::Gitlab, "consumer").unwrap(),
+            BTreeSet::from(["consumer".to_owned(), "producer".to_owned()])
         );
-        let github = config
-            .ci
-            .lanes
-            .iter()
-            .filter(|(_, l)| full_lane(l))
-            .map(|(n, _)| n.clone())
-            .collect::<BTreeSet<_>>();
         assert_eq!(
-            all,
-            github
-                .into_iter()
-                .filter(|n| !unavailable.contains(n.as_str()))
-                .collect()
+            manual_lanes(&config, super::super::select::Fleet::Gitlab, "manual-only").unwrap(),
+            BTreeSet::from(["manual-only".to_owned()])
         );
         assert_eq!(
             manual_lanes(
-                &config.ci,
+                &config,
                 super::super::select::Fleet::Gitlab,
-                "linux-lint apple-lint"
+                "lint apple-lint"
             )
             .unwrap(),
-            BTreeSet::from(["linux-lint".to_owned(), "apple-lint".to_owned()])
+            BTreeSet::from(["apple-lint".to_owned(), "lint".to_owned()])
         );
-        for invalid in ["", "all linux-lint", "typo", "windows-arm64"] {
+        for invalid in ["", "all lint", "typo", "unavailable-win", "non-validation"] {
             assert!(
-                manual_lanes(&config.ci, super::super::select::Fleet::Gitlab, invalid).is_err()
+                manual_lanes(&config, super::super::select::Fleet::Gitlab, invalid).is_err(),
+                "{invalid}"
             );
         }
     }

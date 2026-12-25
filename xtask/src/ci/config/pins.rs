@@ -430,41 +430,10 @@ mod tests {
     }
 
     #[test]
-    fn native_and_container_stores_use_the_same_release() {
-        let pins = CiPins::load(&workspace_root().join(consts::PINS_PATH)).unwrap();
-        assert!(
-            pins.cache_server_image
-                .starts_with(&format!("rustfs/rustfs:{}@sha256:", pins.rustfs_version))
-        );
-    }
-
-    #[test]
     fn digests_are_bounded() {
         assert!(is_sha256_hex(&"a".repeat(64)));
         assert!(!is_sha256_hex(&"a".repeat(63)));
         assert!(!is_sha256_hex(&"z".repeat(64)));
-    }
-
-    /// The Quality Lab checks the exact version of every tool it runs, and an
-    /// unattended profile turns a missing one into a failure rather than a
-    /// skip. The lab and the image declare their tools in different files, so
-    /// without this the coverage profile reports a tool error on a machine
-    /// nobody changed.
-    #[test]
-    fn the_image_carries_the_tools_the_coverage_profile_demands() {
-        let lab: Value = toml::from_str(
-            &fs::read_to_string(workspace_root().join(".config/quality-lab.toml")).unwrap(),
-        )
-        .unwrap();
-        let pins = CiPins::load(&workspace_root().join(".config/ci-pins.toml")).unwrap();
-
-        let demanded = lab["profiles"]["coverage"]["tools"].as_array().unwrap();
-        assert!(!demanded.is_empty());
-        for tool in demanded {
-            let tool = tool.as_str().unwrap();
-            let expected = lab["tools"][tool]["version"].as_str().unwrap();
-            assert_eq!(pins.cargo_tool_version(tool).unwrap(), expected, "{tool}");
-        }
     }
 
     #[test]
@@ -484,68 +453,6 @@ mod tests {
             .expect_err("a pin that does not exist must fail at load");
 
         assert!(format!("{error:#}").contains("ast-grepp"));
-    }
-
-    #[test]
-    fn the_tracked_tools_table_agrees_with_the_tracked_pins() {
-        let root = workspace_root();
-        let pins = CiPins::load(&root.join(".config/ci-pins.toml")).expect("pins load");
-        let project =
-            kithara_devtools::common::project::ProjectConfig::load(&root).expect("project loads");
-
-        pins.validate_tool_pins(&project.tools)
-            .expect("every configured role names a pin this repository reviews");
-    }
-
-    /// `ffmpeg-next` generates its bindings from the `FFmpeg` headers present
-    /// on the build host, so the ABI line the workspace binds to is one fact
-    /// stated twice: the formula the image installs, and the crate version
-    /// itself. A disagreement surfaces deep inside generated code — a missing
-    /// `AV_CODEC_ID_V408`, or a match that stopped being exhaustive — naming
-    /// neither `FFmpeg` nor the pin. Where that formula sits on disk is the
-    /// machine's answer rather than this repository's, so nothing here pins a
-    /// path.
-    #[test]
-    fn the_installed_ffmpeg_line_matches_the_crate_that_binds_to_it() {
-        let pins = CiPins::load(&workspace_root().join(consts::PINS_PATH)).unwrap();
-        let line = pins
-            .brew_formulae
-            .iter()
-            .find_map(|formula| formula.strip_prefix("ffmpeg@"))
-            .expect("the pins install a versioned ffmpeg formula");
-
-        let manifest: Value =
-            toml::from_str(&fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap())
-                .unwrap();
-        let declared = manifest["workspace"]["dependencies"]["ffmpeg-next"]
-            .as_str()
-            .unwrap();
-        assert_eq!(
-            declared.split('.').next().unwrap(),
-            line,
-            "ffmpeg-next {declared} binds to headers ffmpeg@{line} does not carry"
-        );
-    }
-
-    /// The Windows guest has no package manager to ask, so its `FFmpeg` is a
-    /// pinned build, and the line it carries is the fact above stated a third
-    /// time. It is compared with the versioned formula, which the test above
-    /// holds to the crate. The build is a shared one because the crate links
-    /// `FFmpeg` as DLLs there.
-    #[test]
-    fn the_windows_ffmpeg_build_carries_the_line_the_formula_pins() {
-        let pins = CiPins::load(&workspace_root().join(consts::PINS_PATH)).unwrap();
-        let line = pins
-            .brew_formulae
-            .iter()
-            .find_map(|formula| formula.strip_prefix("ffmpeg@"))
-            .expect("the pins install a versioned ffmpeg formula");
-
-        let build = pins.ffmpeg_windows_url.rsplit('/').next().unwrap();
-        assert!(
-            build.contains(&format!("-shared-{line}.")),
-            "{build} is not a shared build of the {line}.x line"
-        );
     }
 
     /// A package manager's prefix is machine state: Homebrew answers

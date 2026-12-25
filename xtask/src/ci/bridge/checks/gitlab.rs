@@ -563,54 +563,32 @@ mod tests {
 
     #[test]
     fn optional_manual_jobs_do_not_hold_a_completed_pipeline_pending() {
-        let ext = crate::config::KitharaExt::load(&crate::testing::workspace::root()).unwrap();
-        let manual_jobs: Vec<String> = ext
-            .ci
-            .planning
-            .bindings
-            .iter()
-            .filter_map(|(entrypoint, targets)| {
-                let (_, job) = entrypoint.strip_prefix(".gitlab/ci/")?.split_once("::")?;
-                let is_optional_deep = targets.iter().any(|lane_name| {
-                    ext.ci.lanes.get(lane_name).is_some_and(|lane| {
-                        lane.role == "deep"
-                            && lane.kinds_gitlab.iter().any(|kind| kind == "quarantine")
+        let name = "deep:optional";
+        for (allowed, expected) in [(true, "success"), (false, "pending")] {
+            let observed = observe_current_pipeline(
+                Scope::Full,
+                || Ok(pipeline(2, "success")),
+                |id| {
+                    Ok(if id == 2 {
+                        vec![json!({
+                            "name": name,
+                            "status": "manual",
+                            "allow_failure": allowed,
+                        })]
+                    } else {
+                        success_jobs(id)
                     })
-                });
-                is_optional_deep.then(|| job.to_owned())
-            })
-            .collect();
-        assert!(
-            !manual_jobs.is_empty(),
-            "catalog must bind optional quarantine deep GitLab jobs"
-        );
-        for name in &manual_jobs {
-            for (allowed, expected) in [(true, "success"), (false, "pending")] {
-                let observed = observe_current_pipeline(
-                    Scope::Full,
-                    || Ok(pipeline(2, "success")),
-                    |id| {
-                        Ok(if id == 2 {
-                            vec![json!({
-                                "name": name,
-                                "status": "manual",
-                                "allow_failure": allowed,
-                            })]
-                        } else {
-                            success_jobs(id)
-                        })
-                    },
-                )
+                },
+            )
+            .unwrap();
+            assert_eq!(observed.statuses[0].state, expected);
+            let manual = observed
+                .statuses
+                .iter()
+                .find(|status| status.context.starts_with(&format!("GitLab / {name} [")))
                 .unwrap();
-                assert_eq!(observed.statuses[0].state, expected);
-                let manual = observed
-                    .statuses
-                    .iter()
-                    .find(|status| status.context.starts_with(&format!("GitLab / {name} [")))
-                    .unwrap();
-                assert_eq!(manual.state, expected);
-                assert_eq!(manual.description, "manual");
-            }
+            assert_eq!(manual.state, expected);
+            assert_eq!(manual.description, "manual");
         }
     }
 

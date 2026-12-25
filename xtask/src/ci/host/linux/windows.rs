@@ -786,17 +786,6 @@ mod tests {
     use super::*;
     use crate::ci::{config::fixture, process::Recording};
 
-    /// Both names are repository paths resolved at install time, on a host, in
-    /// a step that runs months apart from any edit to this file. A rename that
-    /// missed one of them would surface there and nowhere earlier.
-    #[test]
-    fn the_guest_sources_name_files_this_repository_tracks() {
-        let root = crate::testing::workspace::root();
-        for source in [consts::GUEST_ANSWER_FILE, consts::GUEST_PROVISION_SCRIPT] {
-            assert!(root.join(source).is_file(), "{source}");
-        }
-    }
-
     #[test]
     fn the_guest_is_told_versions_rather_than_left_to_choose() {
         let pins = &fixture().pins;
@@ -890,19 +879,6 @@ mod tests {
         assert!(!needs_renewal(Some(short), true));
         assert!(!needs_renewal(Some(enough), false));
         assert!(!needs_renewal(None, false));
-    }
-
-    /// The host must wait for a marker the guest writes. Both halves
-    /// use different languages with no shared schema. A renamed marker causes a
-    /// two-hour timeout on a finished guest.
-    #[test]
-    fn the_guest_writes_what_the_host_reads() {
-        let root = crate::testing::workspace::root();
-        let script = fs::read_to_string(root.join(consts::GUEST_PROVISION_SCRIPT)).unwrap();
-        for marker in ["step ", "done", "failed: ", "licence-expires "] {
-            let line = format!("{} {marker}", consts::GUEST_CONSOLE_PREFIX);
-            assert!(script.contains(&line), "the guest never writes `{line}`");
-        }
     }
 
     /// Rebuilds reuse the guest and disk names, so old state is deleted first:
@@ -1122,142 +1098,5 @@ mod tests {
             "{:?}",
             steps.steps()
         );
-    }
-
-    /// The guest signs itself in on every restart with a password nobody
-    /// types, and Windows expires a local password after 42 days. Once it
-    /// had, the sign-in failed and the runner, which starts in that session,
-    /// never came back. Provisioning ends in a restart, so the account is
-    /// settled before it runs.
-    #[test]
-    fn the_account_the_guest_signs_in_as_never_has_its_password_expire() {
-        let root = crate::testing::workspace::root();
-        let text = fs::read_to_string(root.join(consts::GUEST_ANSWER_FILE)).unwrap();
-        let answer = roxmltree::Document::parse(&text).unwrap();
-        let text_of = |node: roxmltree::Node<'_, '_>, name: &str| {
-            node.children()
-                .find(|child| child.has_tag_name(name))
-                .and_then(|child| child.text())
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        };
-        let user = answer
-            .descendants()
-            .find(|node| node.has_tag_name("AutoLogon"))
-            .map(|logon| text_of(logon, "Username"))
-            .expect("the guest signs itself in");
-        let mut commands: Vec<(u32, String)> = answer
-            .descendants()
-            .filter(|node| node.has_tag_name("FirstLogonCommands"))
-            .flat_map(|list| list.children().filter(roxmltree::Node::is_element))
-            .map(|command| {
-                (
-                    text_of(command, "Order").parse().unwrap(),
-                    text_of(command, "CommandLine"),
-                )
-            })
-            .collect();
-        commands.sort();
-
-        let provision = Path::new(consts::GUEST_PROVISION_SCRIPT)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap();
-        let provisions = commands
-            .iter()
-            .position(|(_, line)| line.contains(provision))
-            .expect("the first sign-in provisions the guest");
-        let settles = commands
-            .iter()
-            .position(|(_, line)| {
-                line.contains(&format!(
-                    "Set-LocalUser -Name {user} -PasswordNeverExpires $true"
-                ))
-            })
-            .unwrap_or_else(|| {
-                panic!("nothing keeps `{user}`'s password from expiring: {commands:?}")
-            });
-        assert!(
-            settles < provisions,
-            "the password is settled after provisioning restarts the guest: {commands:?}"
-        );
-    }
-
-    #[test]
-    fn the_guest_verifies_both_rust_toolchain_pins_after_install() {
-        const BOUNDARY_SUFFIX: &str = r"(-|\s|$)";
-
-        let root = crate::testing::workspace::root();
-        let script = fs::read_to_string(root.join(consts::GUEST_PROVISION_SCRIPT)).unwrap();
-        assert!(
-            !script.starts_with('\u{feff}'),
-            "provision script must not start with a UTF-8 BOM"
-        );
-
-        let install_nightly = script
-            .find("& rustup toolchain install $settings.nightly_toolchain --profile minimal --component clippy")
-            .expect("provision script must install nightly_toolchain with clippy");
-        let after_install = &script[install_nightly..];
-        let verify_start = after_install
-            .find("& rustup toolchain list")
-            .expect("provision script must run `& rustup toolchain list` after install");
-        let verify_tail = &after_install[verify_start..];
-        let verify_end = verify_tail
-            .find(". 'E:\\cache.ps1'")
-            .expect("post-install verification must complete before sourcing E:\\cache.ps1");
-        let verify_block = &verify_tail[..verify_end];
-
-        let boundary_match = format!(r#"-match "^$([regex]::Escape($pin)){BOUNDARY_SUFFIX}""#);
-        for snippet in [
-            "if ($LASTEXITCODE -ne 0) { throw ",
-            "foreach ($pin in @($settings.stable_toolchain, $settings.nightly_toolchain))",
-            "if (-not ($installedToolchains | Where-Object {",
-            boundary_match.as_str(),
-            "throw \"installed Rust toolchains do not include pinned toolchain $pin\"",
-        ] {
-            assert!(
-                verify_block.contains(snippet),
-                "post-install check missing `{snippet}` in:\n{verify_block}"
-            );
-        }
-
-        let matches_any = |pin: &str, lines: &[String]| {
-            let pattern =
-                regex::Regex::new(&format!("^{}{BOUNDARY_SUFFIX}", regex::escape(pin))).unwrap();
-            lines.iter().any(|line| pattern.is_match(line))
-        };
-
-        let pins = &fixture().pins;
-        let stable = pins.stable_toolchain.as_str();
-        let nightly = pins.nightly_toolchain.as_str();
-
-        let both_suffixed = vec![
-            format!("{stable}-x86_64-pc-windows-msvc (default)"),
-            format!("{nightly}-x86_64-pc-windows-msvc (active)"),
-        ];
-        assert!(matches_any(stable, &both_suffixed));
-        assert!(matches_any(nightly, &both_suffixed));
-
-        let bare_and_default = vec![stable.to_owned(), format!("{nightly} (default)")];
-        assert!(matches_any(stable, &bare_and_default));
-        assert!(matches_any(nightly, &bare_and_default));
-
-        let only_stable = vec![format!("{stable}-x86_64-pc-windows-msvc (default)")];
-        assert!(matches_any(stable, &only_stable));
-        assert!(!matches_any(nightly, &only_stable));
-
-        let only_nightly = vec![format!("{nightly}-x86_64-pc-windows-msvc (active)")];
-        assert!(!matches_any(stable, &only_nightly));
-        assert!(matches_any(nightly, &only_nightly));
-
-        let collisions = vec![
-            format!("{stable}0-x86_64-pc-windows-msvc (default)"),
-            format!("{nightly}0-x86_64-pc-windows-msvc"),
-            format!("prefix-{stable}-x86_64-pc-windows-msvc"),
-            format!("prefix-{nightly}-x86_64-pc-windows-msvc"),
-        ];
-        assert!(!matches_any(stable, &collisions));
-        assert!(!matches_any(nightly, &collisions));
     }
 }

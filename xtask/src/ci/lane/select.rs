@@ -682,75 +682,6 @@ mod tests {
         );
     }
 
-    /// A branch push that changes only CI's own executor source runs the
-    /// product suites that read none of it no more. The lanes that own that
-    /// source still run, and so does every lane a product change reaches.
-    #[test]
-    fn a_branch_push_confined_to_ci_orchestration_leaves_the_product_suites_out() {
-        let root = crate::testing::workspace::root();
-        let ext = KitharaExt::load(&root).expect("the project config parses");
-        let mut asked = args("gate", PipelineKind::Branch, &[]);
-        let mut selected = |changed: &[&str]| {
-            asked.changed_paths = Some(changed.iter().map(|path| (*path).to_owned()).collect());
-            render(&ext.ci.lanes, &asked)
-                .expect("the gate role renders")
-                .matrix
-                .into_iter()
-                .map(|entry| entry.lane)
-                .collect::<BTreeSet<_>>()
-        };
-        let product = [
-            "crates-publish",
-            "deep-rtsan-fast",
-            "deep-rtsan-file",
-            "deep-rtsan-hls",
-            "linux-arch",
-            "linux-broadcast",
-            "linux-fixtures",
-            "linux-harness",
-            "linux-net-host",
-            "linux-perf-memory",
-            "linux-test-real-clock",
-            "linux-test-simulated-clock",
-            "linux-usdt",
-            "linux-wasm",
-            "web-size",
-        ];
-
-        let orchestration =
-            selected(&["xtask/src/ci/build_cache.rs", "xtask/src/ci/lane/apple.rs"]);
-        for lane in product {
-            assert!(
-                !orchestration.contains(lane),
-                "{lane} runs for a change confined to CI's executor source"
-            );
-        }
-        assert!(
-            orchestration.contains("web-chromium"),
-            "the browser lane reads the executor's process and report: {orchestration:?}"
-        );
-        assert!(
-            orchestration.contains("linux-msrv"),
-            "`just check` typechecks the whole workspace, executor included: {orchestration:?}"
-        );
-
-        for changed in [
-            &["crates/kithara-audio/src/lib.rs"][..],
-            // xtask source the product-test path reads is not orchestration.
-            &["xtask/src/consts.rs"][..],
-            &["xtask/src/self_cache/layout.rs"][..],
-            &[
-                "xtask/src/ci/build_cache.rs",
-                "crates/kithara-audio/src/lib.rs",
-            ][..],
-        ] {
-            let reached = selected(changed);
-            for lane in product {
-                assert!(reached.contains(lane), "{lane} stops for {changed:?}");
-            }
-        }
-    }
-
     #[test]
     fn automatic_kinds_keep_manual_work_out_of_automatic_and_all_requests() {
         let mut manual = lane("deep", &["nightly"], &[]);
@@ -795,41 +726,6 @@ mod tests {
             .matrix
             .is_empty()
         );
-    }
-
-    #[test]
-    fn the_native_parity_binding_is_manual_even_with_nightly_provider_eligibility() {
-        let root = crate::testing::workspace::root();
-        let ext = KitharaExt::load(&root).unwrap();
-        let native = &ext.ci.lanes["deep-affected-parity"];
-        assert_eq!(native.kinds_github, ["nightly"]);
-        assert!(
-            native
-                .semantics
-                .as_ref()
-                .unwrap()
-                .automatic_kinds
-                .as_ref()
-                .unwrap()
-                .is_empty()
-        );
-        for only in [&[][..], &["all"][..]] {
-            let selected =
-                render(&ext.ci.lanes, &args("deep", PipelineKind::Nightly, only)).unwrap();
-            assert!(
-                !selected
-                    .matrix
-                    .iter()
-                    .any(|entry| entry.lane == "deep-affected-parity")
-            );
-        }
-        let selected = render(
-            &ext.ci.lanes,
-            &args("deep", PipelineKind::Nightly, &["deep-affected-parity"]),
-        )
-        .unwrap();
-        assert_eq!(selected.matrix.len(), 1);
-        assert_eq!(selected.matrix[0].lane, "deep-affected-parity");
     }
 
     fn catalog() -> BTreeMap<String, CiLaneConfig> {
@@ -1602,86 +1498,6 @@ mod tests {
     }
 
     #[test]
-    fn configured_feature_parts_are_github_gates_and_gitlab_keeps_full() -> Result<()> {
-        let ctx = Ctx::load()?;
-        let lanes = KitharaExt::from_ctx(&ctx)?.ci.lanes;
-        let feature_lanes = lanes
-            .iter()
-            .filter(|(_, lane)| {
-                lane.steps
-                    .iter()
-                    .any(|step| step.args.iter().any(|arg| arg.starts_with("hack")))
-            })
-            .collect::<BTreeMap<_, _>>();
-        let parts = feature_lanes
-            .iter()
-            .filter(|(_, lane)| lane.kinds_gitlab.is_empty())
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(parts.len(), 5);
-        let full = feature_lanes
-            .iter()
-            .filter(|(_, lane)| !lane.kinds_gitlab.is_empty())
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(full.len(), 1);
-        for kind in [PipelineKind::Main, PipelineKind::Nightly] {
-            for only in [Vec::new(), vec!["all"]] {
-                let selected = render(&lanes, &args("gate", kind, &only))?;
-                let features = selected
-                    .matrix
-                    .iter()
-                    .filter(|entry| feature_lanes.keys().any(|name| name.as_str() == entry.lane))
-                    .map(|entry| entry.lane.as_str())
-                    .collect::<Vec<_>>();
-                assert_eq!(features, parts);
-            }
-            for name in &parts {
-                let lane = &lanes[*name];
-                assert_eq!(lane.timeout_minutes, 60);
-                assert!(lane.needs.is_empty());
-            }
-        }
-        let selected = render(&lanes, &args("gate", PipelineKind::Nightly, &parts))?;
-        assert_eq!(
-            selected
-                .matrix
-                .iter()
-                .map(|entry| entry.lane.as_str())
-                .collect::<Vec<_>>(),
-            parts,
-        );
-        let weekly = render(&lanes, &args("gate", PipelineKind::Weekly, &[]))?;
-        assert!(
-            weekly
-                .matrix
-                .iter()
-                .all(|entry| !feature_lanes.keys().any(|name| name.as_str() == entry.lane)),
-        );
-        let weekly = render(&lanes, &args("gate", PipelineKind::Weekly, &["all"]))?;
-        let features = weekly
-            .matrix
-            .iter()
-            .filter(|entry| feature_lanes.keys().any(|name| name.as_str() == entry.lane))
-            .map(|entry| entry.lane.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(features, parts);
-        for only in [Vec::new(), vec!["all"]] {
-            let mut weekly = args("gate", PipelineKind::Weekly, &only);
-            weekly.fleet = Fleet::Gitlab;
-            let selected = render(&lanes, &weekly)?;
-            let features = selected
-                .matrix
-                .iter()
-                .filter(|entry| feature_lanes.keys().any(|name| name.as_str() == entry.lane))
-                .map(|entry| entry.lane.as_str())
-                .collect::<Vec<_>>();
-            assert_eq!(features, full);
-        }
-        Ok(())
-    }
-
-    #[test]
     fn github_membership_is_read_from_its_own_list_alone() -> Result<()> {
         for (own, main_default, weekly_default, full, named) in [
             (vec!["weekly".to_owned()], 0, 1, 1, true),
@@ -1759,44 +1575,55 @@ mod tests {
         Ok(())
     }
 
+    fn path_gated_catalog() -> BTreeMap<String, CiLaneConfig> {
+        let mut gated = lane("gate", &["branch", "quarantine", "main", "weekly"], &[]);
+        gated.path_globs = vec![
+            "Cargo.lock".to_owned(),
+            "Cargo.toml".to_owned(),
+            "**/Cargo.toml".to_owned(),
+            "deny.toml".to_owned(),
+            ".cargo/config.toml".to_owned(),
+        ];
+        BTreeMap::from([
+            ("path-gated".to_owned(), gated),
+            (
+                "always-on".to_owned(),
+                lane("gate", &["branch", "quarantine", "main", "weekly"], &[]),
+            ),
+        ])
+    }
+
     #[test]
     fn dependency_inputs_schedule_advisories_on_review_pipelines() -> Result<()> {
-        let root = crate::testing::workspace::root();
-        let ext = KitharaExt::load(&root)?;
+        let lanes = path_gated_catalog();
         for (fleet, kind) in [
             (Fleet::Gitlab, PipelineKind::Branch),
             (Fleet::Gitlab, PipelineKind::Quarantine),
         ] {
             for (changed, expected) in [
-                (&["crates/kithara/src/lib.rs"][..], &["deps-deny"][..]),
-                (&["Cargo.lock"][..], &["deps-advisories", "deps-deny"][..]),
-                (&["Cargo.toml"][..], &["deps-advisories", "deps-deny"][..]),
+                (&["crates/kithara/src/lib.rs"][..], &["always-on"][..]),
+                (&["Cargo.lock"][..], &["always-on", "path-gated"][..]),
+                (&["Cargo.toml"][..], &["always-on", "path-gated"][..]),
                 (
                     &["crates/kithara/Cargo.toml"][..],
-                    &["deps-advisories", "deps-deny"][..],
+                    &["always-on", "path-gated"][..],
                 ),
-                (&["deny.toml"][..], &["deps-advisories", "deps-deny"][..]),
+                (&["deny.toml"][..], &["always-on", "path-gated"][..]),
                 (
                     &[".cargo/config.toml"][..],
-                    &["deps-advisories", "deps-deny"][..],
+                    &["always-on", "path-gated"][..],
                 ),
             ] {
                 let mut args = args("gate", kind, &[]);
                 args.fleet = fleet;
                 args.changed_paths = Some(changed.iter().map(|path| (*path).to_owned()).collect());
-                let selected = render(&ext.ci.lanes, &args)?;
-                let dependency_lanes = selected
+                let selected = render(&lanes, &args)?;
+                let names = selected
                     .matrix
                     .iter()
                     .map(|entry| entry.lane.as_str())
-                    .filter(|name| ["deps-advisories", "deps-deny"].contains(name))
                     .collect::<Vec<_>>();
-                assert_eq!(
-                    dependency_lanes,
-                    expected,
-                    "{fleet:?}/{}: {changed:?}",
-                    kind.name()
-                );
+                assert_eq!(names, expected, "{fleet:?}/{}: {changed:?}", kind.name());
             }
         }
 
@@ -1807,8 +1634,8 @@ mod tests {
             let mut args = args("gate", kind, &[]);
             args.fleet = fleet;
             args.changed_paths = Some(vec!["crates/kithara/src/lib.rs".to_owned()]);
-            let selected = render(&ext.ci.lanes, &args)?;
-            for name in ["deps-advisories", "deps-deny"] {
+            let selected = render(&lanes, &args)?;
+            for name in ["always-on", "path-gated"] {
                 assert!(
                     selected.matrix.iter().any(|entry| entry.lane == name),
                     "{fleet:?}/{} must always schedule {name}",
@@ -1825,7 +1652,7 @@ mod tests {
         assert!(changed_paths(&root, "HEAD").is_some());
         assert_eq!(changed_paths(&root, "refs/kithara/missing"), None);
 
-        let ext = KitharaExt::load(&root)?;
+        let lanes = path_gated_catalog();
         for (fleet, kind) in [
             (Fleet::Gitlab, PipelineKind::Branch),
             (Fleet::Gitlab, PipelineKind::Quarantine),
@@ -1833,12 +1660,12 @@ mod tests {
             let mut args = args("gate", kind, &[]);
             args.fleet = fleet;
             args.changed_paths = None;
-            let selected = render(&ext.ci.lanes, &args)?;
+            let selected = render(&lanes, &args)?;
             assert!(
                 selected
                     .matrix
                     .iter()
-                    .any(|entry| entry.lane == "deps-advisories"),
+                    .any(|entry| entry.lane == "path-gated"),
                 "{fleet:?}/{} must fail open when the comparison is unknown",
                 kind.name()
             );

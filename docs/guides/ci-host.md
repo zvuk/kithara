@@ -7,7 +7,7 @@ Mac mini runs `xtask ci`. Untracked profiles live outside repo (`xtask/tests/fix
 - `xtask ci host mac`: run `bootstrap`, `install-host-tools`, `finish` (`sudo -E`) from a reviewed commit into `/Volumes/KitharaCI/services`; continue in `kithara-ci` GUI.
 - Linux images pin `RUST_VERSION`, `RUST_BASE_DIGEST`, and tool args. Apple lanes need Xcode license/first-launch. Lanes prepend nextest pin to `PATH`.
 - `ci host provision` never runs on push (`host:provision` needs default branch + `KITHARA_PROVISION=1`; GitHub uses manual `Host`). Unreviewed/quarantine refs never provision shared hosts.
-- Needs non-ephemeral Linux runner (`KITHARA_HOST_RUNNER_LABEL`, Docker, `systemctl`), Rust, passwordless `sudo -n` (macOS runs `toolchains/shared-bin/kithara-ci`, never per-generation xtask cache).
+- Needs non-ephemeral Linux runner (`vars.KITHARA_HOST_RUNNER_LABEL`, Docker, `systemctl`), Rust, passwordless `sudo -n` (macOS runs `toolchains/shared-bin/kithara-ci`, never per-generation xtask cache).
 
 `/etc/sudoers.d/kithara-ci` (`sudo visudo -cf /etc/sudoers.d/kithara-ci`, no wildcard):
 

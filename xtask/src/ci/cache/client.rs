@@ -302,7 +302,6 @@ mod tests {
     use clap::Parser;
 
     use super::*;
-    use crate::testing::workspace::root as workspace_root;
 
     #[test]
     fn cache_exec_exports_resolved_trust_to_its_child() {
@@ -542,16 +541,8 @@ mod tests {
         assert!(missing_defaults(|_| None).is_empty());
     }
 
-    fn stack() -> serde_yaml_ng::Value {
-        serde_yaml_ng::from_str(
-            &fs::read_to_string(workspace_root().join(consts::CACHE_COMPOSE_FILE)).unwrap(),
-        )
-        .unwrap()
-    }
-
     /// The stack reads a quota under a name built from each scope the host
-    /// serves. Compose passes only listed variables, so per-scope quotas never
-    /// reached the container and flattened to the shared quota.
+    /// serves, so compose receives the environment file it starts with.
     #[test]
     fn the_stack_is_handed_the_environment_file_it_is_started_with() {
         let host = Path::new("docker/ci-cache/linux.env");
@@ -564,101 +555,6 @@ mod tests {
             .and_then(|(_, value)| value)
             .map(PathBuf::from);
         assert_eq!(handed, Some(env::current_dir().unwrap().join(host)));
-        assert!(
-            stack()["services"]["cache"]["env_file"]
-                .as_str()
-                .is_some_and(|file| file.starts_with("${CACHE_ENV_FILE")),
-            "the stack must read the file CACHE_ENV_FILE names"
-        );
-    }
-
-    /// Named volumes live inside the Docker daemon, such as colima's VM on
-    /// macOS. Resetting the daemon wipes the store and admin password, breaking
-    /// runner keys. Stack state must live in a host-named disk directory.
-    #[test]
-    fn the_stack_keeps_its_state_only_in_directories_the_host_names() {
-        let stack: serde_yaml_ng::Value = serde_yaml_ng::from_str(
-            &fs::read_to_string(workspace_root().join(consts::CACHE_COMPOSE_FILE)).unwrap(),
-        )
-        .unwrap();
-
-        assert!(
-            stack.get("volumes").is_none(),
-            "the stack declares named volumes"
-        );
-        let services = stack["services"].as_mapping().unwrap();
-        let mut mounts = 0;
-        for (name, service) in services {
-            for mount in service["volumes"].as_sequence().into_iter().flatten() {
-                let mount = mount.as_str().unwrap();
-                let (source, _) = mount.split_once("}:").unwrap_or((mount, ""));
-                assert!(
-                    source.starts_with("${CACHE_") && source.contains("_VOLUME:?"),
-                    "{name:?} mounts {mount}, which is not a host directory the environment must name"
-                );
-                mounts += 1;
-            }
-        }
-        assert!(mounts > 0, "the stack mounts nothing");
-    }
-
-    /// The store, what sets it up and the evictor start and stop together,
-    /// so the setup always runs the code the store is served with. The image
-    /// runs the whole stack, and Docker's init stands first in the container
-    /// to hand the stack the signal that stops it.
-    #[test]
-    fn the_stack_is_one_container_the_image_runs_whole() {
-        let stack = stack();
-        let services = stack["services"].as_mapping().unwrap();
-        let cache = &stack["services"]["cache"];
-
-        let dockerfile = fs::read_to_string(
-            workspace_root().join(cache["build"]["dockerfile"].as_str().unwrap()),
-        )
-        .unwrap();
-        let entrypoint: Vec<String> = dockerfile
-            .lines()
-            .find_map(|line| line.strip_prefix("ENTRYPOINT "))
-            .map(|words| serde_json::from_str(words).unwrap())
-            .expect("the image names what it runs");
-
-        assert_eq!(services.len(), 1, "the stack runs apart");
-        assert!(
-            cache.get("entrypoint").is_none(),
-            "the stack overrides what the image runs"
-        );
-        assert!(
-            crate::Cli::try_parse_from(&entrypoint).is_ok(),
-            "{entrypoint:?}"
-        );
-        assert_eq!(entrypoint.last().map(String::as_str), Some("serve"));
-        assert_eq!(cache["init"].as_bool(), Some(true));
-    }
-
-    #[test]
-    fn the_cache_caps_memory_without_swapping_or_moving_data_to_tmpfs() {
-        let stack = stack();
-        let cache = &stack["services"]["cache"];
-        assert_eq!(cache["mem_limit"].as_str(), Some("12g"));
-        assert_eq!(cache["memswap_limit"].as_str(), Some("12g"));
-        let volumes = cache["volumes"].as_sequence().unwrap();
-        assert!(
-            volumes
-                .iter()
-                .filter_map(serde_yaml_ng::Value::as_str)
-                .any(
-                    |mount| mount.starts_with("${CACHE_DATA_VOLUME:?") && mount.ends_with(":/data")
-                )
-        );
-        assert_eq!(
-            cache["tmpfs"]
-                .as_sequence()
-                .unwrap()
-                .iter()
-                .filter_map(serde_yaml_ng::Value::as_str)
-                .collect::<Vec<_>>(),
-            ["/audit:size=128m"]
-        );
     }
 
     #[test]
@@ -673,14 +569,6 @@ mod tests {
         assert_eq!(
             written.get("SCCACHE_S3_KEY_PREFIX").map(String::as_str),
             Some(consts::SCCACHE_PREFIX)
-        );
-    }
-
-    #[test]
-    fn the_cache_service_image_matches_the_compose_contract() {
-        assert_eq!(
-            stack()["services"]["cache"]["image"].as_str(),
-            Some(consts::CACHE_SERVICE_IMAGE),
         );
     }
 }

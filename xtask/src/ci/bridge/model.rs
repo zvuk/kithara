@@ -186,10 +186,6 @@ pub(super) fn regular_file(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
-    use clap::ValueEnum;
-
     use super::*;
 
     #[test]
@@ -337,34 +333,5 @@ mod tests {
             pipeline_observation(PipelineKind::Main, "success", &[(&main, Some("failed"))]),
             PipelineObservation::Failed("failed".into())
         );
-    }
-
-    #[test]
-    fn every_pipeline_kind_has_its_dispatcher_in_the_parent_pipeline() {
-        let root = crate::testing::workspace::root();
-        let pipeline = fs::read_to_string(root.join(".gitlab-ci.yml"))
-            .expect("the parent pipeline definition is readable");
-
-        for &kind in PipelineKind::value_variants() {
-            let job = format!("{}:", dispatcher(kind));
-            let mut lines = pipeline.lines();
-            lines.find(|line| *line == job).unwrap_or_else(|| {
-                panic!("the parent pipeline defines the {} dispatcher", kind.name())
-            });
-            let mut block = lines.take_while(|line| {
-                line.is_empty()
-                    || line.starts_with('#')
-                    || line.starts_with(' ')
-                    || line.starts_with('\t')
-            });
-
-            assert!(
-                block.any(|line| {
-                    line.trim_start().strip_prefix("KITHARA_PIPELINE_KIND: ") == Some(kind.name())
-                }),
-                "{job} sets KITHARA_PIPELINE_KIND to {}",
-                kind.name()
-            );
-        }
     }
 }

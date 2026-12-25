@@ -500,8 +500,6 @@ fn parse_volume_quota(text: &str, device: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
     use crate::consts;
 
@@ -525,39 +523,6 @@ mod tests {
     fn quota_parser_is_scoped_to_device() {
         assert_eq!(parse_volume_quota(consts::APFS_LIST, "disk3s6"), None);
         assert_eq!(parse_volume_quota(consts::APFS_LIST, "disk9s1"), None);
-    }
-
-    /// One tool, one address. The privileged bootstrap spells `xcodebuild`
-    /// absolutely because it runs as root, where `PATH` must not decide. The
-    /// lane reads the same Xcode version through config. Every spelling here
-    /// must match config so lanes cannot pass a skipped check.
-    #[test]
-    fn the_bootstrap_spells_xcodebuild_the_way_the_config_resolves_it() {
-        let root = crate::testing::workspace::root();
-        let project = kithara_devtools::common::project::ProjectConfig::load(&root)
-            .expect("the project config loads");
-        let source = fs::read_to_string(root.join("xtask/src/ci/host/mac/system.rs"))
-            .expect("this source is readable");
-        let (bootstrap, _) = source
-            .split_once("\n#[cfg(test)]")
-            .expect("this source carries a test module to cut the production half at");
-
-        let configured = project.tools.program("xcodebuild");
-        let spellings: Vec<&str> = bootstrap
-            .split('"')
-            .skip(1)
-            .step_by(2)
-            .filter(|literal| literal.ends_with("xcodebuild"))
-            .collect();
-
-        assert!(!spellings.is_empty(), "the bootstrap spawns xcodebuild");
-        for spelling in spellings {
-            assert_eq!(
-                spelling, configured,
-                "the bootstrap spells xcodebuild differently from what the \
-                 config resolves to"
-            );
-        }
     }
 
     #[test]

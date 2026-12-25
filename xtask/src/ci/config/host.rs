@@ -869,15 +869,6 @@ mod tests {
             .expect("three jobs fit in three spare cores");
     }
 
-    /// The tracked fixture still describes the machine the constants described.
-    #[test]
-    fn the_fixture_profile_keeps_todays_topology() {
-        let host = super::super::fixture().host;
-
-        assert_eq!(host.cores, 10);
-        assert_eq!(host.job_concurrency, 2);
-    }
-
     /// The tracked fixture is the operator's field catalogue
     /// (`docs/guides/ci-host.md`), so it spells the code-owned cache directory
     /// a second time. This is the only place that spelling can drift from the

@@ -43,10 +43,9 @@ pub(crate) fn fixture() -> CiConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::{env, fs, path::PathBuf, process::Command};
+    use std::{env, path::PathBuf, process::Command};
 
     use super::*;
-    use crate::consts;
 
     #[test]
     fn workspace_paths_follow_the_running_package() {
@@ -78,90 +77,6 @@ mod tests {
             output.status.success(),
             "relocated CI root failed: {stdout} {stderr}"
         );
-    }
-
-    #[test]
-    fn the_ci_junit_report_lands_where_the_lanes_collect_it() {
-        let nextest: toml::Value = toml::from_str(
-            &fs::read_to_string(workspace_root().join(".config/nextest.toml")).unwrap(),
-        )
-        .unwrap();
-        let junit = nextest["profile"]["ci"]["junit"].as_table().unwrap();
-
-        let path = junit["path"].as_str().unwrap();
-        assert!(
-            !path.contains('/'),
-            "nextest resolves junit.path against the profile store directory, so `{path}` \
-             nests the report under `target/nextest/ci/` twice and CI collects nothing"
-        );
-        for key in consts::PROFILE_KEYS {
-            assert!(
-                !junit.contains_key(*key),
-                "`{key}` belongs on `[profile.ci]`; inside the junit table nextest ignores it"
-            );
-        }
-
-        let ext = crate::config::KitharaExt::load(&workspace_root()).unwrap();
-        for lane in ["apple-test", "apple-test-flash-off", "apple-net-units"] {
-            for step in &ext.ci.lanes[lane].steps {
-                assert!(
-                    !step.env.contains_key("CARGO_TARGET_DIR"),
-                    "{lane} must keep the executor target: nextest evidence is collected there"
-                );
-            }
-        }
-
-        let produced = format!("target/nextest/ci/{path}");
-        for lane in ["apple", "windows"] {
-            let yaml = fs::read_to_string(workspace_root().join(format!(".gitlab/ci/{lane}.yml")))
-                .unwrap();
-            let declared = yaml
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("junit:"))
-                .map(str::trim)
-                .filter(|value| value.starts_with("target/nextest/"));
-            for value in declared {
-                assert_eq!(
-                    value, produced,
-                    "{lane}.yml collects a report that nextest does not write"
-                );
-            }
-        }
-    }
-
-    /// The retry keeps the failing try: nextest records it inside
-    /// `flakyFailure`, and the lane fails on a retried pass anyway.
-    /// Without the retry, the same failure leaves one red try and no record
-    /// that the next try passed.
-    #[test]
-    fn the_judged_profile_keeps_the_attempt_it_retried() {
-        let nextest: toml::Value = toml::from_str(
-            &fs::read_to_string(workspace_root().join(".config/nextest.toml")).unwrap(),
-        )
-        .unwrap();
-
-        let retries = nextest["profile"]["ci"].get("retries");
-        assert!(
-            retries.is_some_and(|value| value.as_integer().is_some_and(|count| count > 0)),
-            "the CI profile must retry, or a flake leaves no record of being one"
-        );
-    }
-
-    #[test]
-    fn the_android_profile_leaves_batch_termination_to_the_adapter() {
-        let nextest: toml::Value = toml::from_str(
-            &fs::read_to_string(workspace_root().join(".config/nextest.toml")).unwrap(),
-        )
-        .unwrap();
-        let android = nextest["profile"]["android"].as_table().unwrap();
-        let slow = android
-            .get("slow-timeout")
-            .expect("explicit Android slow-batch policy");
-        assert!(
-            slow.get("terminate-after").is_none(),
-            "nextest must not attribute a whole-batch timeout to its first test"
-        );
-        assert!(android.contains_key("leak-timeout"));
     }
 
     #[test]

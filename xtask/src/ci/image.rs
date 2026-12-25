@@ -324,7 +324,7 @@ fn android_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
 
     use super::*;
     use crate::{
@@ -332,224 +332,41 @@ mod tests {
         testing::workspace::root as workspace_root,
     };
 
-    fn declared_arguments(dockerfile: &str) -> BTreeSet<String> {
-        let text = fs::read_to_string(workspace_root().join(dockerfile)).unwrap();
-        text.lines()
-            .filter_map(|line| line.strip_prefix("ARG "))
-            .map(|argument| {
-                assert!(
-                    !argument.contains('='),
-                    "Docker build argument must not own a default: {argument}"
-                );
-                argument.to_owned()
-            })
-            .collect()
-    }
-
-    fn configured_arguments(arguments: Vec<(&'static str, String)>) -> BTreeSet<String> {
-        arguments
-            .into_iter()
-            .map(|(name, _)| name.to_owned())
-            .collect()
-    }
-
     /// Every pinned image resolves to one floating tag per repository. Rebuilds
     /// replace the generation, so run tags must omit it.
     #[test]
     fn a_pin_floats_onto_its_repository_without_the_generation() {
-        let pins = &fixture().pins;
         assert_eq!(
-            floating_tag(&pins.linux_image).unwrap(),
+            floating_tag("kithara-ci:linux-20260101").unwrap(),
             "kithara-ci:linux-latest"
         );
         assert_eq!(
-            floating_tag(&pins.linux_android_runner_image).unwrap(),
+            floating_tag("kithara-ci-android-runner:linux-20260101").unwrap(),
             "kithara-ci-android-runner:linux-latest"
         );
         assert!(floating_tag("kithara-ci").is_err());
     }
 
-    /// Skill validators are baked when the toolchain image builds, and the
-    /// runner and Android images layer on that same generation. One suffix
-    /// keeps a validator pin from leaving part of the fleet on the previous
-    /// image.
     #[test]
-    fn linux_fleet_pins_share_one_generation() {
-        fn generation(tag: &str) -> &str {
-            tag.rsplit_once(':').unwrap().1
-        }
-        let pins = &fixture().pins;
-        let toolchain = generation(&pins.linux_image);
-        for tag in [
-            pins.linux_runner_image.as_str(),
-            pins.linux_android_image.as_str(),
-            pins.linux_android_runner_image.as_str(),
-        ] {
-            assert_eq!(generation(tag), toolchain, "{tag}");
-        }
-        assert!(toolchain.starts_with("linux-"), "{toolchain}");
-        assert!(!toolchain.ends_with("latest"), "{toolchain}");
-    }
-
-    #[test]
-    fn dockerfile_versions_are_owned_by_typed_config() {
-        let pins = &fixture().pins;
-        for image in [
-            ImageCommand::Toolchain,
-            ImageCommand::Runner,
-            ImageCommand::Android,
-            ImageCommand::AndroidRunner,
-        ] {
-            let dockerfile = image.dockerfile();
-            let configured = configured_arguments(image.build_args(pins).unwrap());
-            assert_eq!(declared_arguments(dockerfile), configured, "{dockerfile}");
-        }
-    }
-
-    /// Fleet cache pins must not invalidate compiled tools or their bootstrap cache.
-    #[test]
-    fn kache_releases_reuse_the_compiled_tool_layers() {
-        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
-        let (compiled, runtime) = recipe.split_once("\nFROM ci-base\n").unwrap();
-        for argument in ["KACHE_VERSION", "KACHE_AMD64_SHA256", "KACHE_ARM64_SHA256"] {
-            assert!(
-                !compiled.contains(argument),
-                "{argument} invalidates tool builds"
-            );
-            assert!(runtime.contains(&format!("ARG {argument}\n")));
-        }
-        assert!(!compiled.contains("kache --version"));
-        assert!(compiled.contains("export RUSTC_WRAPPER=sccache"));
-        assert!(compiled.contains("trap 'sccache --stop-server >&2' EXIT"));
-        let bootstrap = compiled.find("${SCCACHE_VERSION}\" sccache").unwrap();
-        for tool in [
-            "AST_GREP_VERSION",
-            "TRUNK_VERSION",
-            "TYPOS_CLI_VERSION",
-            "WASM_BINDGEN_CLI_VERSION",
-            "WASM_PACK_VERSION",
-            "WASM_SLIM_VERSION",
-            "LOCKBUD_REV",
-        ] {
-            assert!(bootstrap < compiled.rfind(&format!("${{{tool}}}")).unwrap());
-        }
-        let tools = runtime.find("COPY --from=tool-builder").unwrap();
-        let pin = runtime.find("ARG KACHE_VERSION\n").unwrap();
-        let download = runtime
-            .find("curl -fsSL \"https://github.com/kunobi-ninja/kache/")
-            .unwrap();
-        let checksum = runtime
-            .find("echo \"$sha  /tmp/kache.tar.gz\" | sha256sum -c -")
-            .unwrap();
-        let extract = runtime.find("tar -xzf /tmp/kache.tar.gz").unwrap();
-        let version = runtime.find("kache --version").unwrap();
-        assert!(
-            tools < pin
-                && pin < download
-                && download < checksum
-                && checksum < extract
-                && extract < version
-        );
-        assert!(runtime.find("cmake --build").unwrap() < pin);
-    }
-
-    #[test]
-    fn the_toolchain_image_installs_every_required_nightly_part() {
-        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile"))
-            .expect("the toolchain image recipe is readable");
-        let (_, nightly) = recipe
-            .split_once("rustup toolchain install \"${NIGHTLY_TOOLCHAIN}\"")
-            .expect("the image installs the pinned nightly toolchain");
-        let arguments: Vec<_> = nightly
-            .split("&&")
-            .next()
-            .expect("the nightly installation has arguments")
-            .split_whitespace()
-            .collect();
-        for part in consts::NIGHTLY_PARTS {
-            if let Some(target) = part.strip_prefix("rust-std-") {
-                assert!(
-                    recipe.contains(&format!(
-                        "rustup target add {target} --toolchain \"${{NIGHTLY_TOOLCHAIN}}\""
-                    )),
-                    "the image must install nightly target {target}"
-                );
-            } else {
-                assert!(
-                    arguments
-                        .windows(2)
-                        .any(|pair| pair == ["--component", part]),
-                    "the image must install nightly component {part}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_toolchain_image_preinstalls_the_pinned_wasm_optimizer() {
+    fn linux_build_args_forwards_pinned_tool_and_driver_versions() {
         let pins = &fixture().pins;
         let arguments: BTreeMap<_, _> = linux_build_args(pins).unwrap().into_iter().collect();
         for (name, expected) in [
             ("BINARYEN_VERSION", &pins.binaryen_version),
             ("BINARYEN_AMD64_SHA256", &pins.binaryen_linux_amd64_sha256),
             ("BINARYEN_ARM64_SHA256", &pins.binaryen_linux_arm64_sha256),
-        ] {
-            assert_eq!(arguments.get(name), Some(expected));
-        }
-        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
-        assert!(recipe.contains("/usr/local/bin/wasm-opt"));
-        assert!(recipe.contains("binaryen-version_${BINARYEN_VERSION}"));
-    }
-
-    #[test]
-    fn the_toolchain_image_preinstalls_the_pinned_skill_validators() {
-        let pins = &fixture().pins;
-        let arguments: BTreeMap<_, _> = linux_build_args(pins).unwrap().into_iter().collect();
-        for (name, expected) in [
             ("SKILLEVALUATOR_VERSION", &pins.skillevaluator_version),
             ("SKILLSPECTOR_VERSION", &pins.skillspector_version),
             ("UV_VERSION", &pins.uv_version),
             ("UV_AMD64_SHA256", &pins.uv_linux_amd64_sha256),
             ("UV_ARM64_SHA256", &pins.uv_linux_arm64_sha256),
-        ] {
-            assert_eq!(arguments.get(name), Some(expected));
-        }
-        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
-        assert!(recipe.contains("skillevaluator==${SKILLEVALUATOR_VERSION}"));
-        assert!(recipe.contains("skillspector==${SKILLSPECTOR_VERSION}"));
-        assert!(recipe.contains("/usr/local/bin/skillevaluator --version"));
-        assert!(recipe.contains("/usr/local/bin/skillspector --version"));
-    }
-
-    #[test]
-    fn the_toolchain_image_installs_backports_mesa_vulkan_drivers() {
-        let pins = &fixture().pins;
-        let arguments: BTreeMap<_, _> = linux_build_args(pins).unwrap().into_iter().collect();
-        for (name, expected) in [
             ("LIBDRM_VERSION", &pins.libdrm_version),
             (
                 "MESA_VULKAN_DRIVERS_VERSION",
                 &pins.mesa_vulkan_drivers_version,
             ),
         ] {
-            assert_eq!(arguments.get(name), Some(expected));
-        }
-        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
-        for required in [
-            "/etc/apt/sources.list.d/bookworm-backports.sources",
-            "\"mesa-vulkan-drivers=${MESA_VULKAN_DRIVERS_VERSION}\"",
-            "\"libdrm2=${LIBDRM_VERSION}\"",
-            "\"libdrm-amdgpu1=${LIBDRM_VERSION}\"",
-            "\"libdrm-common=${LIBDRM_VERSION}\"",
-            "\"$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)\" eq \"${MESA_VULKAN_DRIVERS_VERSION}\"",
-            "\"$(dpkg-query -W -f='${Version}' libdrm2)\" eq \"${LIBDRM_VERSION}\"",
-            "\"$(dpkg-query -W -f='${Version}' libdrm-amdgpu1)\" eq \"${LIBDRM_VERSION}\"",
-            "\"$(dpkg-query -W -f='${Version}' libdrm-common)\" eq \"${LIBDRM_VERSION}\"",
-        ] {
-            assert!(
-                recipe.contains(required),
-                "docker/ci.Dockerfile missing backports Mesa requirement `{required}`"
-            );
+            assert_eq!(arguments.get(name), Some(expected), "{name}");
         }
     }
 

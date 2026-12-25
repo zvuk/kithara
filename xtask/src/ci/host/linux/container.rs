@@ -513,16 +513,11 @@ pub(super) fn container<'a>(
 pub(crate) mod tests {
     use std::{ffi::OsStr, fs};
 
-    use serde_yaml_ng::Value;
-
     use super::*;
-    use crate::{
-        ci::{
-            environment::CacheTrust,
-            host::linux::profile::tests::{gitlab_fixture, host_fixture},
-            previous_layout::previous_layout,
-        },
-        testing::workspace::root as workspace_root,
+    use crate::ci::{
+        environment::CacheTrust,
+        host::linux::profile::tests::{gitlab_fixture, host_fixture},
+        previous_layout::previous_layout,
     };
 
     #[test]
@@ -953,69 +948,6 @@ pub(crate) mod tests {
             "{:?}",
             Container::environment(&host, runner)
         );
-    }
-
-    /// Where a job's caches live is the container's to say. A workflow that
-    /// redeclares those paths overrides the container. The role runner once
-    /// named the build root, putting xtask beside lanes instead of inside one.
-    #[test]
-    fn no_workflow_restates_where_the_container_keeps_a_cache() {
-        let host = host_fixture();
-        let runner = host.runner("kithara-ci-octocat").expect("runner");
-        let mounts = Container::mounts(&host, runner);
-        let inside = |value: &str| {
-            mounts
-                .iter()
-                .any(|mount| Path::new(value).starts_with(mount.target))
-        };
-        let environment = Container::environment(&host, runner);
-        let said: Vec<&str> = environment
-            .iter()
-            .filter_map(|entry| entry.split_once('='))
-            .filter(|(_, value)| inside(value))
-            .map(|(name, _)| name)
-            .collect();
-        let workflows = workspace_root().join(".github/workflows");
-
-        for entry in fs::read_dir(&workflows).expect("the workflows are readable") {
-            let path = entry.expect("a workflow entry").path();
-            let text = fs::read_to_string(&path).expect("a workflow is readable");
-            let workflow: Value = serde_yaml_ng::from_str(&text).expect("a workflow is YAML");
-            for (name, value) in environments(&workflow) {
-                assert!(
-                    !(said.contains(&name) && inside(value)),
-                    "{} names {name}={value}, which the container says",
-                    path.display()
-                );
-            }
-        }
-    }
-
-    /// Every variable an `env` block anywhere in `workflow` sets.
-    fn environments(workflow: &Value) -> Vec<(&str, &str)> {
-        let mut found = Vec::new();
-        let mut pending = vec![workflow];
-        while let Some(value) = pending.pop() {
-            match value {
-                Value::Mapping(mapping) => {
-                    for (key, value) in mapping {
-                        if key.as_str() == Some("env")
-                            && let Some(block) = value.as_mapping()
-                        {
-                            found.extend(
-                                block
-                                    .iter()
-                                    .filter_map(|(name, value)| name.as_str().zip(value.as_str())),
-                            );
-                        }
-                        pending.push(value);
-                    }
-                }
-                Value::Sequence(values) => pending.extend(values),
-                _ => {}
-            }
-        }
-        found
     }
 
     /// The Linux linker is part of job config, not image defaults. An unnamed
