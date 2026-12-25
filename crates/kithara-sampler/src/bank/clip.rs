@@ -43,14 +43,14 @@ impl Clip {
         let frames = self.pcm.frames().get();
         if region.start >= region.end || region.end > frames {
             return Err(SliceError {
+                frames,
                 start: region.start,
                 end: region.end,
-                frames,
             });
         }
         Ok(Slice {
-            clip: self.clone(),
             region,
+            clip: self.clone(),
         })
     }
 }
@@ -117,7 +117,7 @@ pub enum AdmitError {
 #[error("region {start}..{end} is empty or exceeds {frames} clip frames")]
 #[non_exhaustive]
 pub struct SliceError {
-    start: usize,
     end: usize,
     frames: usize,
+    start: usize,
 }

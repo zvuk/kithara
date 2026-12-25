@@ -72,14 +72,14 @@ impl Start {
     #[must_use]
     pub fn new(voice: VoiceId, slot: SlotId) -> Self {
         Self {
+            slot,
+            voice,
             adsr: Adsr::default(),
             direction: Direction::Forward,
             lfo: Lfo::default(),
             span: None,
-            slot,
             routes: Vec::new(),
             filter: VoiceFilter::bypass(),
-            voice,
             zero_rate: ZeroRateMode::Refuse,
             gain: 1.0,
             rate: 1.0,
@@ -182,7 +182,7 @@ pub enum Refusal {
     Epoch,
 }
 
-/// `kithara-command` protocol executed by [`Sampler`](crate::Sampler).
+/// `kithara-command` protocol run by [`Sampler`](crate::Sampler).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Voices {}

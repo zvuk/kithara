@@ -82,6 +82,29 @@ impl State {
             Command::Stop(id) => {
                 self.clear_finished(self.slot_index_of(*id).ok_or(Refusal::Unknown(*id))?);
             }
+            Command::Gain { .. }
+            | Command::Rate { .. }
+            | Command::Scrub { .. }
+            | Command::Loop { .. } => self.step_motion(table, command)?,
+            Command::Epoch(epoch) => require(*epoch == output.session_epoch(), Refusal::Epoch)?,
+            Command::Bind { slot, .. } => {
+                require(slot.0 < table.len(), Refusal::Slot(*slot))?;
+                let removed = self
+                    .voices
+                    .iter_mut()
+                    .filter_map(|e| e.take_if(|v| v.slot == *slot)?.dfd);
+                for idx in removed {
+                    self.dfd_busy[idx] = None;
+                }
+            }
+            Command::Cancel(_) => {}
+            _ => self.step_dsp(table, command, rate)?,
+        }
+        Ok(())
+    }
+
+    fn step_motion(&mut self, table: &Bank, command: &Command) -> Result<(), Refusal> {
+        match command {
             Command::Gain { voice, gain } => {
                 require(gain.is_finite(), Refusal::Gain(*voice))?;
                 self.live_mut(*voice)?.gain = *gain;
@@ -97,6 +120,19 @@ impl State {
                 let v = self.live_mut(*voice)?;
                 v.span = checked_span(entry(table, v.slot)?, *voice, span.as_ref())?;
             }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn step_dsp(
+        &mut self,
+        table: &Bank,
+        command: &Command,
+        rate: NonZeroU32,
+    ) -> Result<(), Refusal> {
+        let _ = table;
+        match command {
             Command::Envelope { voice, adsr } => {
                 require(adsr.is_valid(), Refusal::Envelope(*voice))?;
                 self.live_mut(*voice)?.envelope.update(*adsr);
@@ -126,18 +162,7 @@ impl State {
                     require(tail.covers(d), Refusal::Tail)?;
                 }
             }
-            Command::Epoch(epoch) => require(*epoch == output.session_epoch(), Refusal::Epoch)?,
-            Command::Bind { slot, .. } => {
-                require(slot.0 < table.len(), Refusal::Slot(*slot))?;
-                let removed = self
-                    .voices
-                    .iter_mut()
-                    .filter_map(|e| e.take_if(|v| v.slot == *slot)?.dfd);
-                for idx in removed {
-                    self.dfd_busy[idx] = None;
-                }
-            }
-            Command::Cancel(_) => {}
+            _ => {}
         }
         Ok(())
     }

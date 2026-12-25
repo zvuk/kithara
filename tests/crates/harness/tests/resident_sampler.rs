@@ -53,10 +53,8 @@ struct Probe {
 
 impl Probe {
     fn new() -> Self {
-        let cfg = SamplerConfig::builder()
-            .max_drone_voices(1)
-            .dfd_streams(1)
-            .build();
+        let b = SamplerConfig::builder().max_drone_voices(1);
+        let cfg = b.dfd_streams(1).build();
         let (control, sampler) = sampler(cfg);
         Self {
             control,
@@ -74,10 +72,8 @@ impl Probe {
                 .expect("submit")
         });
         let (mut left, mut right) = ([0.0; 128], [0.0; 128]);
-        let render = || {
-            self.sampler
-                .render(&block, &mut [left.as_mut_slice(), right.as_mut_slice()])
-        };
+        let out = &mut [left.as_mut_slice(), right.as_mut_slice()];
+        let render = || self.sampler.render(&block, out);
         let report = assert_no_alloc(|| realtime(render)).expect("render");
         self.applied = block;
         assert_eq!(report.active_voices(), active);
@@ -92,13 +88,7 @@ impl Probe {
             assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
             if unbind {
                 for cmd in &receipt.batch().commands {
-                    assert!(matches!(
-                        cmd,
-                        Command::Bind {
-                            backing: Some(_),
-                            ..
-                        }
-                    ));
+                    assert!(matches!(cmd, Command::Bind { backing, .. } if backing.is_some()));
                 }
             }
         }
@@ -122,7 +112,6 @@ fn resident_sampler_callback_starts_mixes_stops_ends_and_retires_without_allocat
     let mut next = |slot| Start::new(p.control.voice().expect("generation"), SlotId(slot));
     let (dry, env, drone) = (next(0), next(0), next(0));
     let (voice, release, pad) = (dry.voice(), env.voice(), drone.voice());
-    let hp = VoiceFilter::biquad(Type::HighPass, 600.0, 0.707);
     let starts = [
         dry,
         modulated(env),
@@ -131,7 +120,7 @@ fn resident_sampler_callback_starts_mixes_stops_ends_and_retires_without_allocat
         next(0).with_span(0..64),
         next(0).with_rate(1.5),
         next(1),
-        next(0).with_filter(hp),
+        next(0).with_filter(VoiceFilter::biquad(Type::HighPass, 600.0, 0.707)),
     ];
     let starts = starts.into_iter().map(Command::Start).collect();
     assert_ne!(p.step(starts, 7, 0), [0.0; 128]);
@@ -161,9 +150,8 @@ async fn ready(
     std::fs::write(&path, wav_from_fn(48_000, 2, FRAMES, |_| value)).expect("write WAV");
     let store = AssetStore::builder(worker.pools().clone());
     let store = store.backend(StorageBackend::Memory).build();
-    let file = FileConfig::for_src(FileSrc::Local(path))
-        .store(store)
-        .build();
+    let file = FileConfig::for_src(FileSrc::Local(path));
+    let file = file.store(store).build();
     let audio = AudioConfig::<File<TestPools>, NoResamplerBackend>::for_stream(file).build();
     let request = dispatcher.request(audio, TrackConfig::default(), Duration::ZERO, 0);
     let seq = request.expect("open");
@@ -204,14 +192,12 @@ async fn resident_sampler_recycles_starves_replaces_and_retires_tails() {
     assert!(p.control.reclaim_dfd().is_empty());
     assert_eq!(p.step(vec![attach(Some(second.opened))], 1, 0), [-0.5; 128]);
     assert_eq!(p.control.reclaim_dfd(), [first.lane]);
-    dispatcher
-        .release(first.lane)
-        .expect("release replaced lane");
+    let released = dispatcher.release(first.lane);
+    released.expect("release replaced lane");
     assert_eq!(p.step(vec![Command::Stop(voice)], 0, 0), [0.0; 128]);
     assert_eq!(p.control.reclaim_dfd(), [second.lane]);
-    dispatcher
-        .release(second.lane)
-        .expect("release stopped lane");
+    let released = dispatcher.release(second.lane);
+    released.expect("release stopped lane");
     drop(dispatcher);
     worker.shutdown_and_join().expect("worker shutdown");
 }
@@ -242,15 +228,11 @@ fn resident_sampler_negative_controls_abort() {
         #[cfg(rtsan)]
         ("block", "unsafe function `read` in real-time context"),
     ] {
-        let out = process::Command::new(&exe)
-            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
-            .env(KEY, case)
-            .output()
-            .expect("control");
+        let mut cmd = process::Command::new(&exe);
+        cmd.args(["--exact", TEST, "--nocapture", "--test-threads=1"]);
+        let out = cmd.env(KEY, case).output().expect("control");
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success() && err.contains(reason),
-            "{case}: {err}"
-        );
+        let failed = !out.status.success() && err.contains(reason);
+        assert!(failed, "{case}: {err}");
     }
 }

@@ -6897,6 +6897,7 @@ dependencies = [
  "kithara-bufpool",
  "kithara-command",
  "kithara-config",
+ "kithara-derive",
  "kithara-dsp",
  "kithara-events",
  "kithara-file",

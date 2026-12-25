@@ -25,9 +25,9 @@ impl Control {
             horizon,
             retired,
             sender,
+            max_batch,
             minted: 0,
             submitted: 0,
-            max_batch,
         }
     }
 
@@ -103,8 +103,8 @@ impl Control {
             When::Next => {}
         }
         let batch = Batch {
-            basis: Vec::new(),
             commands,
+            basis: Vec::new(),
         };
         let seq = self.sender.send(when, batch).map_err(|error| {
             let (kind, mut batch): (fn(Vec<Command>) -> SubmitError, _) = match error {

@@ -39,7 +39,7 @@ engine.render(&block, &mut [out.as_mut_slice()]).expect("render");
 assert_eq!(out, [2.0, 3.0, 0.0, 0.0]);
 ```
 
-## Bounded horizon
+### Bounded horizon
 
 The caller owns the schedule. Refill from each applied `OutputContext`.
 Submit timed work in `[applied.end, applied.end + horizon)`.
@@ -80,4 +80,4 @@ Drain `reclaim_dfd` after receipts. Pass each lane to `DfdDispatcher::release` a
 
 Unbuffered entries support forward playback and loops inside one resident head.
 They refuse reverse, scrub and zero rate. Missing tail frames contribute silence while the cursor advances.
-At zero rate, `DronePad` currently sustains resident PCM with two overlapping windowed grains.
+At zero rate, `DronePad` now sustains resident PCM with two overlapping windowed grains.

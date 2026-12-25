@@ -5,7 +5,7 @@ use kithara_audio::{
 };
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_platform::{CancelToken, sync::Arc, thread, time::Duration};
-use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SampleCount, SignalError};
+use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SampleCount, SignalError, SourceSpan};
 
 use super::{AdmitError, Clip, DfdError, DfdSlice};
 use crate::consts;
@@ -27,8 +27,8 @@ impl Load {
     #[must_use]
     pub const fn new(budget: NonZeroUsize) -> Self {
         Self {
-            start: Duration::ZERO,
             budget,
+            start: Duration::ZERO,
             frames: None,
         }
     }
@@ -67,10 +67,10 @@ impl Load {
         Ok(Loader {
             cancel,
             landing,
-            buffer: PlanarBuffer::new(pools, spec, FrameCount::new(0))?,
             scratch,
-            exact: self.frames.is_some(),
             limit,
+            buffer: PlanarBuffer::new(pools, spec, FrameCount::new(0))?,
+            exact: self.frames.is_some(),
         })
     }
 }
@@ -93,8 +93,8 @@ impl DfdLoad {
     #[must_use]
     pub const fn new(head_frames: NonZeroUsize) -> Self {
         Self {
-            start: Duration::ZERO,
             head_frames,
+            start: Duration::ZERO,
             frames: None,
             loop_span: None,
         }
@@ -189,7 +189,6 @@ impl Loader {
             if remaining == 0 && self.exact {
                 break;
             }
-            // Probe one frame at the budget boundary without extending resident storage.
             let capacity = self.scratch.len().min(remaining.max(1) * channels);
             let outcome = reader.read(&mut self.scratch[..capacity])?;
             check_reader(&self.cancel, spec, reader.spec())?;
@@ -205,31 +204,8 @@ impl Loader {
                     source_span,
                 } => (count.get(), position, source_span),
             };
-            let frames = spec.frame_count(SampleCount::new(count))?.get();
-            if count > capacity {
-                return Err(SignalError::Capacity {
-                    required_samples: count,
-                    available_samples: capacity,
-                }
-                .into());
-            }
-            if remaining == 0 {
-                return Err(LoadError::Budget { budget: self.limit });
-            }
-            let skip = match self.landing {
-                Landing::Skip(skip) => skip,
-                Landing::Pending(target) => {
-                    let start = match span {
-                        Some(span) => {
-                            frame_index(spec, span.position_at(0).ok_or(LoadError::Landing)?)?
-                        }
-                        None => frame_index(spec, end)?
-                            .checked_sub(frames)
-                            .ok_or(LoadError::Landing)?,
-                    };
-                    preroll(target, start)?
-                }
-            };
+            let frames = self.admit_frames(spec, count, capacity, remaining)?;
+            let skip = self.landing_skip(spec, end, span, frames)?;
             let discard = skip.min(frames);
             self.landing = Landing::Skip(skip - discard);
             if frames > discard {
@@ -240,6 +216,50 @@ impl Loader {
         let clip = Clip::try_new(Arc::new(self.buffer))?;
         check_cancel(&self.cancel)?;
         Ok(Progress::Ready(clip))
+    }
+
+    fn landing_skip(
+        &self,
+        spec: AudioSpec,
+        end: Duration,
+        span: Option<SourceSpan>,
+        frames: usize,
+    ) -> Result<usize, LoadError> {
+        match self.landing {
+            Landing::Skip(skip) => Ok(skip),
+            Landing::Pending(target) => {
+                let start = match span {
+                    Some(span) => {
+                        frame_index(spec, span.position_at(0).ok_or(LoadError::Landing)?)?
+                    }
+                    None => frame_index(spec, end)?
+                        .checked_sub(frames)
+                        .ok_or(LoadError::Landing)?,
+                };
+                preroll(target, start)
+            }
+        }
+    }
+
+    fn admit_frames(
+        &self,
+        spec: AudioSpec,
+        count: usize,
+        capacity: usize,
+        remaining: usize,
+    ) -> Result<usize, LoadError> {
+        let frames = spec.frame_count(SampleCount::new(count))?.get();
+        if count > capacity {
+            return Err(SignalError::Capacity {
+                required_samples: count,
+                available_samples: capacity,
+            }
+            .into());
+        }
+        if remaining == 0 {
+            return Err(LoadError::Budget { budget: self.limit });
+        }
+        Ok(frames)
     }
 
     fn append(&mut self, skip: usize, frames: usize, channels: usize) -> Result<(), SignalError> {

@@ -7,7 +7,7 @@ use kithara_signal::AudioSpec;
 use num_traits::AsPrimitive;
 
 /// Per-voice attack, decay, sustain, and release amplitude envelope settings.
-#[derive(Clone, Copy, Debug, PartialEq, Config)]
+#[derive(Clone, Copy, Debug, PartialEq, Config, kithara_derive::BuiltDefault)]
 #[config(fields(value, get(copy)))]
 #[non_exhaustive]
 pub struct Adsr {
@@ -25,12 +25,6 @@ pub struct Adsr {
     release: Duration,
     #[config(builder(default = 1.0))]
     sustain: f32,
-}
-
-impl Default for Adsr {
-    fn default() -> Self {
-        Self::builder().build()
-    }
 }
 
 impl Adsr {

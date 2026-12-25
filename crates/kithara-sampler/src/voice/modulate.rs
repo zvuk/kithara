@@ -39,8 +39,8 @@ impl Lfo {
     pub const fn new(wave: LfoWave, rate_hz: f64) -> Self {
         Self {
             wave,
-            initial_phase: 0.0,
             rate_hz,
+            initial_phase: 0.0,
         }
     }
 
@@ -157,10 +157,10 @@ impl ModValues {
             }
         }
         Self {
+            q_offset,
             gain_scale: (1.0 + gain_off).clamp(0.0, limit).as_(),
             cutoff_oct: cutoff_oct.clamp(-limit, limit),
             pitch_oct: pitch_oct.clamp(-limit, limit),
-            q_offset,
         }
     }
 }

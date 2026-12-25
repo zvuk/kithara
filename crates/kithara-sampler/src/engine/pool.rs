@@ -50,7 +50,7 @@ mod inner {
         let (retire, cons) = HeapRb::new(streams.saturating_add(commands)).split();
         let slots = (0..streams).map(|_| None).collect();
         (
-            DfdPool { slots, retire },
+            DfdPool { retire, slots },
             RetirementRx {
                 cons,
                 lanes: Vec::new(),
@@ -137,17 +137,10 @@ mod inner {
                     self.failed = true;
                     return None;
                 };
-                let start = usize::try_from(chunk.meta.frame_offset).ok()?;
-                let frames = usize::try_from(chunk.meta.frames).ok()?;
-                let end = start.checked_add(frames)?;
-                if chunk.spec() != dfd.attack_head().pcm().spec()
-                    || frames == 0
-                    || frames.checked_mul(dfd.channels()) != Some(chunk.samples.len())
-                    || start > frame
-                {
+                let Some((start, end)) = chunk_bounds(chunk, dfd, frame) else {
                     self.failed = true;
                     return None;
-                }
+                };
                 if frame < end {
                     return Some(copy_frame(chunk, frame - start));
                 }
@@ -169,6 +162,17 @@ mod inner {
     fn copy_frame(chunk: &AudioChunk, frame: usize) -> Frame {
         let channels = usize::from(chunk.spec().channels());
         std::array::from_fn(|ch| chunk.samples[frame * channels + ch % channels])
+    }
+
+    fn chunk_bounds(chunk: &AudioChunk, dfd: &DfdSlice, frame: usize) -> Option<(usize, usize)> {
+        let start = usize::try_from(chunk.meta.frame_offset).ok()?;
+        let frames = usize::try_from(chunk.meta.frames).ok()?;
+        let end = start.checked_add(frames)?;
+        (chunk.spec() == dfd.attack_head().pcm().spec()
+            && frames != 0
+            && frames.checked_mul(dfd.channels()) == Some(chunk.samples.len())
+            && start <= frame)
+            .then_some((start, end))
     }
 }
 
@@ -237,8 +241,8 @@ impl DfdPool {
         let Some(p) = sample(prev) else { return };
         let Some(c) = sample(curr) else { return };
         let Some(n) = sample(next) else { return };
-        for ch in 0..channels {
-            out[ch] = interp::quadratic([p[ch], c[ch], n[ch]], fraction);
+        for (idx, dst) in out.iter_mut().take(channels).enumerate() {
+            *dst = interp::quadratic([p[idx], c[idx], n[idx]], fraction);
         }
     }
 }

@@ -21,6 +21,7 @@ kithara-audio = { workspace = true, default-features = false, optional = true }
 kithara-bufpool = { workspace = true }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
+kithara-derive = { workspace = true, features = ["built-default"] }
 kithara-dsp = { workspace = true }
 kithara-events = { workspace = true, optional = true }
 kithara-platform = { workspace = true }

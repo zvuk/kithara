@@ -30,6 +30,17 @@ pub struct DfdTail {
 }
 
 impl DfdTail {
+    /// Wraps an opened [`PcmReceiver`] whose stream begins at `start_frame` in slice coordinates.
+    #[must_use]
+    pub fn new(mut receiver: PcmReceiver, start_frame: usize) -> Self {
+        receiver.set_playing(true);
+        Self {
+            start_frame,
+            receiver: Box::new(receiver),
+            lane: None,
+        }
+    }
+
     pub(crate) fn covers(&self, dfd: &DfdSlice) -> bool {
         let spec = dfd.attack_head().pcm().spec();
         let end = dfd.source_start() + dfd.head_frames();
@@ -38,17 +49,6 @@ impl DfdTail {
             && self.receiver.next_chunk_info().is_none_or(|info| {
                 info.spec == spec && usize::try_from(info.frame_offset).is_ok_and(|at| at <= end)
             })
-    }
-
-    /// Wraps an opened [`PcmReceiver`] whose stream begins at `start_frame` in slice coordinates.
-    #[must_use]
-    pub fn new(mut receiver: PcmReceiver, start_frame: usize) -> Self {
-        receiver.set_playing(true);
-        Self {
-            receiver: Box::new(receiver),
-            lane: None,
-            start_frame,
-        }
     }
 }
 
@@ -116,10 +116,11 @@ where
     /// Returns [`LoadRefusal`] if `worker` already runs a dispatcher or stopped.
     pub fn try_new(worker: PlayWorker<S>) -> Result<Self, LoadRefusal> {
         let (sender, inbox) = channel(ChannelConfig::builder().capacity(consts::COMMANDS).build());
+        let task = worker.start_dispatcher(inbox)?;
         Ok(Self {
-            _task: worker.start_dispatcher(inbox)?,
             worker,
             sender,
+            _task: task,
         })
     }
 
@@ -135,14 +136,14 @@ where
         start_frame: usize,
     ) -> Result<Seq, SendError<DispatcherProtocol<DfdOpen<S, T>>>> {
         let cmd = DispatcherCommand::Load(Box::new(LoadRequest {
+            position,
             item: DfdOpen {
                 audio,
-                worker: self.worker.clone(),
                 track,
                 start_frame,
+                worker: self.worker.clone(),
             },
             class: ServiceClass::Warm,
-            position,
             start: LaneStart::default(),
             inbox: self.worker.lane_channel().1,
         }));

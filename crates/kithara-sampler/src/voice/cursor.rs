@@ -91,10 +91,10 @@ impl Voice {
         dfd: Option<usize>,
     ) -> Self {
         Self {
-            envelope: EnvelopeState::start(start.adsr(), rate),
-            lfo: LfoState::start(start.lfo()),
             dfd,
             span,
+            envelope: EnvelopeState::start(start.adsr(), rate),
+            lfo: LfoState::start(start.lfo()),
             slot: start.slot(),
             filter: start.filter(),
             id: start.voice(),
@@ -237,8 +237,8 @@ impl Voice {
         let fade: f32 = self.drone_fade.as_();
         let span: f32 = consts::DRONE_FADE_FRAMES.as_();
         let (g_dry, g_wet) = gains_at(FadeCurve::EqualPower3dB, fade / span);
-        for ch in 0..out_channels {
-            dry[ch] = dry[ch].mul_add(g_dry, wet[ch] * g_wet);
+        for (d, &w) in dry[..out_channels].iter_mut().zip(&wet[..out_channels]) {
+            *d = d.mul_add(g_dry, w * g_wet);
         }
         dry
     }
