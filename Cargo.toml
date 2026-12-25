@@ -397,7 +397,7 @@ kithara-render = { path = "crates/kithara-render", version = "0.0.1-alpha5", def
 kithara-resampler = { path = "crates/kithara-resampler", version = "0.0.1-alpha5", default-features = false }
 kithara-ring = { path = "crates/kithara-ring", version = "0.0.1-alpha5" }
 kithara-sample = { path = "crates/kithara-sample", version = "0.0.1-alpha5" }
-kithara-sampler = { path = "crates/kithara-sampler", version = "0.0.1-alpha5" }
+kithara-sampler = { path = "crates/kithara-sampler", version = "0.0.1-alpha5", default-features = false }
 kithara-signal = { path = "crates/kithara-signal", version = "0.0.1-alpha5" }
 kithara-source = { path = "crates/kithara-source", version = "0.0.1-alpha5", default-features = false }
 kithara-storage = { path = "crates/kithara-storage", version = "0.0.1-alpha5", default-features = false }

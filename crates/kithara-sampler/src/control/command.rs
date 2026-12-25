@@ -1,7 +1,7 @@
 use std::{convert::Infallible, ops::Range};
 
 use kithara_command::{Batch, Protocol, Seq, When};
-use kithara_signal::SessionFrame;
+use kithara_signal::{SessionEpoch, SessionFrame};
 
 #[cfg(feature = "dfd")]
 use crate::DfdTail;
@@ -10,13 +10,7 @@ use crate::{Adsr, Lfo, ModRoute, SampleBacking, VoiceFilter};
 /// Monotonic generational identity of one voice minted by
 /// [`Control::voice`](crate::Control::voice).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct VoiceId(u64);
-
-impl VoiceId {
-    pub(crate) const fn new(value: u64) -> Self {
-        Self(value)
-    }
-}
+pub struct VoiceId(pub(crate) u64);
 
 /// Index of one bank slot below the configured slot capacity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,7 +34,7 @@ pub enum ZeroRateMode {
     /// Zero playback rate is refused; playback rates must stay strictly positive.
     #[default]
     Refuse,
-    /// Zero playback rate crossfades into scrubbable `DronePad` sustain within `max_drone_voices`.
+    /// Sustain resident PCM with two overlapping windowed grains at zero rate.
     DronePad,
 }
 
@@ -49,28 +43,28 @@ pub enum ZeroRateMode {
 #[fieldwork(opt_in, get, with)]
 #[non_exhaustive]
 pub struct Start {
-    #[field(get, copy)]
-    voice: VoiceId,
-    #[field(get, copy)]
-    slot: SlotId,
-    #[field(get, copy, with)]
-    direction: Direction,
-    #[field(get, copy, with)]
-    zero_rate: ZeroRateMode,
-    #[field(get, copy, with)]
-    rate: f64,
-    #[field(get, copy, with)]
-    gain: f32,
-    #[field(get, with, option_set_some)]
-    span: Option<Range<usize>>,
     #[field(get, copy, with)]
     adsr: Adsr,
     #[field(get, copy, with)]
-    filter: VoiceFilter,
+    direction: Direction,
     #[field(get, copy, with)]
     lfo: Lfo,
+    #[field(get, with, option_set_some)]
+    span: Option<Range<usize>>,
+    #[field(get, copy)]
+    slot: SlotId,
     #[field(get, with)]
     routes: Vec<ModRoute>,
+    #[field(get, copy, with)]
+    filter: VoiceFilter,
+    #[field(get, copy)]
+    voice: VoiceId,
+    #[field(get, copy, with)]
+    zero_rate: ZeroRateMode,
+    #[field(get, copy, with)]
+    gain: f32,
+    #[field(get, copy, with)]
+    rate: f64,
 }
 
 impl Start {
@@ -78,17 +72,17 @@ impl Start {
     #[must_use]
     pub fn new(voice: VoiceId, slot: SlotId) -> Self {
         Self {
-            voice,
-            slot,
-            direction: Direction::Forward,
-            zero_rate: ZeroRateMode::Refuse,
-            rate: 1.0,
-            gain: 1.0,
-            span: None,
             adsr: Adsr::default(),
-            filter: VoiceFilter::bypass(),
+            direction: Direction::Forward,
             lfo: Lfo::default(),
+            span: None,
+            slot,
             routes: Vec::new(),
+            filter: VoiceFilter::bypass(),
+            voice,
+            zero_rate: ZeroRateMode::Refuse,
+            gain: 1.0,
+            rate: 1.0,
         }
     }
 }
@@ -136,7 +130,9 @@ pub enum Command {
         slot: SlotId,
         backing: Option<SampleBacking>,
     },
-    /// Cancels an earlier unapplied batch `Seq`.
+    /// Requires the render epoch to match this snapshot.
+    Epoch(SessionEpoch),
+    /// Cancels an earlier unapplied batch. Submit alone at the next block.
     Cancel(Seq),
 }
 
@@ -150,8 +146,6 @@ pub enum Refusal {
     DfdStreams,
     #[error("all zero-rate DronePad voice slots are occupied")]
     DroneVoices,
-    #[error("voice {0:?} is already active")]
-    Live(VoiceId),
     #[error("voice {0:?} is not active")]
     Unknown(VoiceId),
     #[error("slot {0:?} exceeds bank slot capacity")]
@@ -174,12 +168,16 @@ pub enum Refusal {
     Lfo(VoiceId),
     #[error("modulation routes for voice {0:?} exceed configured capacity")]
     ModCapacity(VoiceId),
-    #[error("modulation route amount for voice {0:?} is not finite")]
+    #[error("modulation depth for voice {0:?} exceeds bounds")]
     ModRoute(VoiceId),
     #[error("reverse playback on unbuffered DFD backing refused for voice {0:?}")]
     ReverseDfd(VoiceId),
     #[error("voice {0:?} is not backed by an unbuffered DFD slot")]
     NotDfd(VoiceId),
+    #[error("DFD tail format or coverage differs from the slot")]
+    Tail,
+    #[error("operation on voice {0:?} requires resident PCM")]
+    Unbuffered(VoiceId),
     #[error("session epoch changed before timed batch frame")]
     Epoch,
 }
@@ -204,10 +202,9 @@ impl Protocol for Voices {
         later: (Seq, When<SessionFrame>, &Batch<Self>),
         earlier: (Seq, When<SessionFrame>, &Batch<Self>),
     ) -> bool {
-        later
-            .2
-            .commands
-            .iter()
-            .any(|command| matches!(command, Command::Cancel(seq) if *seq == earlier.0))
+        later.0 > earlier.0
+            && later.1 == When::Next
+            && matches!(later.2.commands.as_slice(), [Command::Cancel(seq)] if *seq == earlier.0)
+            && !matches!(earlier.2.commands.as_slice(), [Command::Cancel(_)])
     }
 }

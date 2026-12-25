@@ -1,48 +1,54 @@
 use kithara_dsp::interp;
 
-use crate::{DfdSlice, consts, voice::StepOutcome};
+use crate::{Command, DfdSlice, consts, voice::StepOutcome};
+
+type Frame = [f32; consts::MAX_CHANNELS];
 
 #[cfg(feature = "dfd")]
 mod inner {
-    use std::ops::Range;
-
-    use kithara_render::PcmPacket;
+    use kithara_render::{LaneId, PcmPacket};
+    use kithara_signal::AudioChunk;
     use ringbuf::{
         HeapCons, HeapProd, HeapRb,
-        traits::{Consumer, Producer, Split},
+        traits::{Consumer, Observer, Producer, Split},
     };
 
-    use super::{StepOutcome, consts};
-    use crate::{DfdTail, bank::RetiredDfd};
+    use super::{Command, DfdSlice, Frame, StepOutcome, consts};
+    use crate::DfdTail;
+
+    type Retired = (DfdTail, Option<PcmPacket>);
 
     pub(crate) struct RetirementRx {
-        cons: HeapCons<RetiredDfd>,
-        lanes: Vec<kithara_render::LaneId>,
+        cons: HeapCons<Retired>,
+        lanes: Vec<LaneId>,
     }
 
     impl RetirementRx {
         pub(crate) fn drain(&mut self) {
-            while let Some(retired) = self.cons.try_pop() {
-                if let Some(lane) = retired.lane {
-                    self.lanes.push(lane);
-                }
-                drop((retired.packet, retired.overflow, retired.receiver));
+            while let Some((tail, _)) = self.cons.try_pop() {
+                self.lanes.extend(tail.lane);
             }
         }
 
-        pub(crate) fn take_lanes(&mut self) -> Vec<kithara_render::LaneId> {
+        pub(crate) fn collect(&mut self, commands: &[Command]) {
+            self.lanes
+                .extend(commands.iter().filter_map(|command| match command {
+                    Command::AttachTail {
+                        tail: Some(tail), ..
+                    } => tail.lane,
+                    _ => None,
+                }));
+        }
+
+        pub(crate) fn take_lanes(&mut self) -> Vec<LaneId> {
             self.drain();
             std::mem::take(&mut self.lanes)
         }
     }
 
-    pub(crate) fn dfd_channel(dfd_streams: usize, commands: usize) -> (DfdPool, RetirementRx) {
-        let ring_len = dfd_streams
-            .saturating_mul(consts::RETIRE_MULTIPLIER)
-            .saturating_add(commands)
-            .saturating_add(consts::RETIRE_SLACK);
-        let (retire, cons) = HeapRb::new(ring_len).split();
-        let slots = (0..dfd_streams).map(|_| DfdStreamSlot::default()).collect();
+    pub(crate) fn dfd_channel(streams: usize, commands: usize) -> (DfdPool, RetirementRx) {
+        let (retire, cons) = HeapRb::new(streams.saturating_add(commands)).split();
+        let slots = (0..streams).map(|_| None).collect();
         (
             DfdPool { slots, retire },
             RetirementRx {
@@ -53,189 +59,128 @@ mod inner {
     }
 
     pub(crate) struct DfdPool {
-        slots: Vec<DfdStreamSlot>,
-        retire: HeapProd<RetiredDfd>,
+        retire: HeapProd<Retired>,
+        slots: Vec<Option<StreamSlot>>,
     }
 
-    #[derive(Default)]
-    struct DfdStreamSlot {
-        tail: Option<DfdTail>,
-        curr: Option<PcmPacket>,
-        curr_range: Range<usize>,
-        stream_cursor: usize,
-        prev: [[f32; consts::MAX_CHANNELS]; consts::DFD_HISTORY],
-        prev_start: Option<usize>,
+    struct StreamSlot {
+        tail: DfdTail,
+        packet: Option<PcmPacket>,
+        history: [Option<(usize, Frame)>; consts::DFD_HISTORY],
         failed: bool,
-        overflow: Option<PcmPacket>,
     }
 
     impl DfdPool {
+        pub(crate) fn admits(&self, commands: &[Command]) -> bool {
+            let incoming = commands
+                .iter()
+                .filter(|cmd| matches!(cmd, Command::AttachTail { tail: Some(_), .. }))
+                .count();
+            self.slots.iter().flatten().count() + incoming <= self.retire.vacant_len()
+        }
+
         pub(crate) fn install(&mut self, index: usize, tail: DfdTail) {
             self.retire_slot(index);
-            if let Some(slot) = self.slots.get_mut(index) {
-                *slot = DfdStreamSlot {
-                    stream_cursor: tail.start_frame,
-                    tail: Some(tail),
-                    ..DfdStreamSlot::default()
-                };
-            }
+            self.slots[index] = Some(StreamSlot {
+                tail,
+                packet: None,
+                history: [None; consts::DFD_HISTORY],
+                failed: false,
+            });
         }
 
         pub(crate) fn retire_slot(&mut self, index: usize) {
-            let Some(slot) = self.slots.get_mut(index) else {
-                return;
-            };
-            let Some(tail) = slot.tail.take() else { return };
-            let mut receiver = tail.receiver;
-            receiver.set_playing(false);
-            let packet = slot.curr.take().and_then(|pkt| receiver.recycle(pkt).err());
-            let overflow = slot
-                .overflow
-                .take()
-                .and_then(|pkt| receiver.recycle(pkt).err());
-            let _ = self.retire.try_push(RetiredDfd {
-                receiver,
-                packet,
-                overflow,
-                lane: tail.lane,
-            });
-            *slot = DfdStreamSlot::default();
+            if let Some(mut slot) = self.slots[index].take() {
+                slot.tail.receiver.set_playing(false);
+                self.retire
+                    .try_push((slot.tail, slot.packet))
+                    .expect("invariant: admission reserves one retirement per installed receiver");
+            }
         }
 
         pub(super) fn read_tail(
             &mut self,
-            slot_idx: Option<usize>,
-            source_start: usize,
-            (frame, chs): (usize, usize),
-            dest: (&mut [f32; consts::MAX_CHANNELS], Option<&mut StepOutcome>),
-        ) -> bool {
-            let Some(slot) = slot_idx.and_then(|idx| self.slots.get_mut(idx)) else {
-                if let Some(outcome) = dest.1 {
-                    outcome.underruns += 1;
+            index: Option<usize>,
+            dfd: &DfdSlice,
+            frame: usize,
+            status: &mut StepOutcome,
+        ) -> Option<Frame> {
+            let slot = index.and_then(|idx| self.slots[idx].as_mut());
+            if let Some(slot) = slot {
+                if let Some(pcm) = slot.read(dfd, dfd.source_start() + frame) {
+                    return Some(pcm);
                 }
-                return false;
-            };
-            slot.read(source_start.saturating_add(frame), chs, dest)
+                if slot.failed || slot.tail.receiver.is_closed() {
+                    status.failures += 1;
+                    return None;
+                }
+            }
+            status.underruns += 1;
+            None
         }
     }
 
-    impl DfdStreamSlot {
-        fn read(
-            &mut self,
-            frame: usize,
-            chs: usize,
-            (out, outcome): (&mut [f32; consts::MAX_CHANNELS], Option<&mut StepOutcome>),
-        ) -> bool {
-            while !self.copy_frame(frame, chs, out) {
-                let ready = !self.failed
-                    && (self.curr.is_none() || frame >= self.curr_range.end)
-                    && self.tail.as_ref().and_then(|t| t.receiver.peek()).is_some();
-                if !ready {
-                    if let Some(o) = outcome {
-                        if self.failed {
-                            o.failures += 1;
-                        } else {
-                            o.underruns += 1;
-                        }
-                    }
-                    return false;
-                }
-                self.pop_next();
+    impl StreamSlot {
+        fn read(&mut self, dfd: &DfdSlice, frame: usize) -> Option<Frame> {
+            if let Some((_, pcm)) = self.history.iter().flatten().find(|(at, _)| *at == frame) {
+                return Some(*pcm);
             }
-            true
-        }
-
-        fn copy_frame(
-            &self,
-            frame: usize,
-            chs: usize,
-            out: &mut [f32; consts::MAX_CHANNELS],
-        ) -> bool {
-            if let Some(s) = self.prev_start
-                && (s..s + consts::DFD_HISTORY).contains(&frame)
-            {
-                *out = self.prev[frame - s];
-                return true;
-            }
-            let Some(PcmPacket::Chunk(chunk)) = self
-                .curr
-                .as_ref()
-                .filter(|_| self.curr_range.contains(&frame))
-            else {
-                return false;
-            };
-            copy_chunk(chunk, frame - self.curr_range.start, chs, out);
-            true
-        }
-
-        fn pop_next(&mut self) {
-            let Some(tail) = self.tail.as_mut() else {
-                return;
-            };
-            if let Some(old) = self.curr.take() {
-                if let PcmPacket::Chunk(ref chunk) = old {
-                    self.save_history(chunk);
+            for _ in 0..consts::PACKETS_PER_TAP {
+                if self.failed {
+                    return None;
                 }
-                if let Err(returned) = tail.receiver.recycle(old) {
-                    self.overflow = Some(returned);
+                let receiver = &mut self.tail.receiver;
+                if self.packet.is_none() {
+                    self.packet = receiver.pop();
+                }
+                let PcmPacket::Chunk(chunk) = self.packet.as_ref()? else {
+                    self.failed = true;
+                    return None;
+                };
+                let start = usize::try_from(chunk.meta.frame_offset).ok()?;
+                let frames = usize::try_from(chunk.meta.frames).ok()?;
+                let end = start.checked_add(frames)?;
+                if chunk.spec() != dfd.attack_head().pcm().spec()
+                    || frames == 0
+                    || frames.checked_mul(dfd.channels()) != Some(chunk.samples.len())
+                    || start > frame
+                {
+                    self.failed = true;
+                    return None;
+                }
+                if frame < end {
+                    return Some(copy_frame(chunk, frame - start));
+                }
+                for at in start.max(end.saturating_sub(self.history.len()))..end {
+                    self.history[at % consts::DFD_HISTORY] =
+                        Some((at, copy_frame(chunk, at - start)));
+                }
+                let old = self.packet.take()?;
+                if let Err(packet) = receiver.recycle(old) {
+                    self.packet = Some(packet);
+                    self.failed = true;
+                    return None;
                 }
             }
-            match tail.receiver.pop() {
-                Some(PcmPacket::Chunk(chunk)) => {
-                    let abs = usize::try_from(chunk.meta.frame_offset).ok();
-                    let start = abs
-                        .filter(|&a| a > 0 || self.stream_cursor == 0)
-                        .unwrap_or(self.stream_cursor);
-                    self.curr_range = start..start + chunk.frames();
-                    self.stream_cursor = self.curr_range.end;
-                    self.curr = Some(PcmPacket::Chunk(chunk));
-                }
-                Some(PcmPacket::Failed { .. }) => self.failed = true,
-                None => {}
-            }
-        }
-
-        fn save_history(&mut self, chunk: &kithara_signal::AudioChunk) {
-            let frames = chunk.frames();
-            if frames >= consts::DFD_HISTORY {
-                for (h, dst) in self.prev.iter_mut().enumerate() {
-                    let at = frames - consts::DFD_HISTORY + h;
-                    copy_chunk(chunk, at, consts::MAX_CHANNELS, dst);
-                }
-                self.prev_start = Some(self.curr_range.end - consts::DFD_HISTORY);
-            } else if frames == 1 {
-                self.prev[0] = self.prev[1];
-                copy_chunk(chunk, 0, consts::MAX_CHANNELS, &mut self.prev[1]);
-                self.prev_start = self.curr_range.end.checked_sub(consts::DFD_HISTORY);
-            }
+            None
         }
     }
 
-    fn copy_chunk(
-        chunk: &kithara_signal::AudioChunk,
-        frame: usize,
-        out_channels: usize,
-        out: &mut [f32; consts::MAX_CHANNELS],
-    ) {
-        let chs = usize::from(chunk.spec().channels()).max(1);
-        for (ch, dst) in out.iter_mut().enumerate().take(out_channels) {
-            *dst = chunk
-                .samples
-                .get(frame * chs + (ch % chs))
-                .copied()
-                .unwrap_or(0.0);
-        }
+    fn copy_frame(chunk: &AudioChunk, frame: usize) -> Frame {
+        let channels = usize::from(chunk.spec().channels());
+        std::array::from_fn(|ch| chunk.samples[frame * channels + ch % channels])
     }
 }
 
 #[cfg(not(feature = "dfd"))]
 mod inner {
-    use super::{StepOutcome, consts};
+    use super::{Command, DfdSlice, Frame, StepOutcome};
 
     pub(crate) struct RetirementRx;
 
     impl RetirementRx {
         pub(crate) const fn drain(&mut self) {}
+        pub(crate) const fn collect(&mut self, _: &[Command]) {}
     }
 
     pub(crate) const fn dfd_channel(_: usize, _: usize) -> (DfdPool, RetirementRx) {
@@ -245,19 +190,21 @@ mod inner {
     pub(crate) struct DfdPool;
 
     impl DfdPool {
+        pub(crate) const fn admits(&self, _: &[Command]) -> bool {
+            true
+        }
+
         pub(crate) const fn retire_slot(&mut self, _: usize) {}
 
         pub(super) fn read_tail(
             &mut self,
             _: Option<usize>,
+            _: &DfdSlice,
             _: usize,
-            _: (usize, usize),
-            dest: (&mut [f32; consts::MAX_CHANNELS], Option<&mut StepOutcome>),
-        ) -> bool {
-            if let Some(o) = dest.1 {
-                o.underruns += 1;
-            }
-            false
+            status: &mut StepOutcome,
+        ) -> Option<Frame> {
+            status.underruns += 1;
+            None
         }
     }
 }
@@ -267,45 +214,31 @@ pub(crate) use inner::{DfdPool, RetirementRx, dfd_channel};
 impl DfdPool {
     pub(crate) fn interpolate(
         &mut self,
-        slot_idx: Option<usize>,
+        slot: Option<usize>,
         dfd: &DfdSlice,
-        ([t_prev, t_curr, t_next], fraction): ([usize; 3], f64),
-        (out_channels, out, outcome): (usize, &mut [f32; consts::MAX_CHANNELS], &mut StepOutcome),
+        ([prev, curr, next], fraction): ([usize; 3], f64),
+        (channels, out, status): (usize, &mut Frame, &mut StepOutcome),
     ) {
-        let Some(c) = self.sample(slot_idx, dfd, (t_curr, out_channels), Some(outcome)) else {
-            return;
+        let mut sample = |frame| {
+            if dfd.resident_sample(0, frame).is_some() {
+                Some(std::array::from_fn(|ch| {
+                    dfd.resident_sample(ch, frame).unwrap_or_default()
+                }))
+            } else {
+                self.read_tail(slot, dfd, frame, status)
+            }
         };
         if fraction == 0.0 {
-            *out = c;
+            if let Some(pcm) = sample(curr) {
+                *out = pcm;
+            }
             return;
         }
-        let p = self
-            .sample(slot_idx, dfd, (t_prev, out_channels), None)
-            .unwrap_or(c);
-        let Some(n) = self.sample(slot_idx, dfd, (t_next, out_channels), Some(outcome)) else {
-            return;
-        };
-        for ch in 0..out_channels {
+        let Some(p) = sample(prev) else { return };
+        let Some(c) = sample(curr) else { return };
+        let Some(n) = sample(next) else { return };
+        for ch in 0..channels {
             out[ch] = interp::quadratic([p[ch], c[ch], n[ch]], fraction);
         }
-    }
-
-    fn sample(
-        &mut self,
-        slot_idx: Option<usize>,
-        dfd: &DfdSlice,
-        (frame, out_channels): (usize, usize),
-        outcome: Option<&mut StepOutcome>,
-    ) -> Option<[f32; consts::MAX_CHANNELS]> {
-        let mut out = [0.0_f32; consts::MAX_CHANNELS];
-        if dfd.resident_sample(0, frame).is_some() {
-            for (ch, dst) in out.iter_mut().enumerate().take(out_channels) {
-                *dst = dfd.resident_sample(ch, frame).unwrap_or(0.0);
-            }
-            return Some(out);
-        }
-        let start = dfd.source_start();
-        self.read_tail(slot_idx, start, (frame, out_channels), (&mut out, outcome))
-            .then_some(out)
     }
 }

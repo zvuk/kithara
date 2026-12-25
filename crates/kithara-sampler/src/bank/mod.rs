@@ -12,6 +12,4 @@ pub use dfd::{DfdError, DfdSlice};
 #[cfg(feature = "stream")]
 pub use load::{DfdLoad, Load, LoadError, Loader, Progress};
 #[cfg(feature = "dfd")]
-pub(crate) use tail::RetiredDfd;
-#[cfg(feature = "dfd")]
-pub use tail::{DfdDispatcher, DfdOpen, DfdTail, LoadedTail};
+pub use tail::{DfdDispatcher, DfdOpen, DfdTail};

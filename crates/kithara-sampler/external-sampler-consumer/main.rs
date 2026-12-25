@@ -1,23 +1,36 @@
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::{
+    error::Error,
+    num::{NonZeroU32, NonZeroUsize},
+};
 
+use consts::DATA;
 #[cfg(feature = "stream")]
 use kithara_audio::mock::TestPcmReader;
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
-use kithara_command::{Outcome, Rejection, Seq, When};
+use kithara_command::{Outcome, Rejection, When};
 use kithara_dsp::filter::Response;
 #[cfg(feature = "stream")]
 use kithara_platform::CancelScope;
 use kithara_platform::{sync::Arc, time::Duration};
+#[cfg(feature = "dfd")]
+use kithara_render::{
+    PcmPacket,
+    mock::{PacketRing, chunk},
+};
+#[cfg(feature = "dfd")]
+use kithara_sampler::DfdTail;
 use kithara_sampler::{
     Adsr, Clip, Command, Control, DfdSlice, Direction, Lfo, LfoWave, ModRoute, ModSource,
-    ModTarget, Refusal, SamplerConfig, SlotId, Start, SubmitError, VoiceFilter, ZeroRateMode,
-    sampler,
+    ModTarget, Refusal, Sampler, SamplerConfig, SlotId, Start, SubmitError, VoiceFilter, VoiceId,
+    Voices, ZeroRateMode, sampler,
 };
 #[cfg(feature = "stream")]
 use kithara_sampler::{DfdLoad, Load, Progress};
-use kithara_signal::{
-    AudioSpec, FrameCount, OutputContext, PlanarBuffer, SessionEpoch, SessionFrame,
-};
+#[cfg(feature = "dfd")]
+use kithara_signal::SegmentId;
+use kithara_signal::{AudioSpec, OutputContext, SessionEpoch, SessionFrame};
+#[cfg(not(feature = "stream"))]
+use kithara_signal::{FrameCount, PlanarBuffer};
 
 #[derive(Pool)]
 struct Pools {
@@ -36,6 +49,7 @@ fn region() -> kithara_bufpool::PoolRegion<Pools> {
         .expect("invariant: pool")
 }
 
+#[cfg(not(feature = "stream"))]
 fn pcm(samples: &[f32]) -> Arc<PlanarBuffer> {
     let (spec, len) = (AudioSpec::mono(rate()), FrameCount::new(samples.len()));
     let mut b = PlanarBuffer::new(&region(), spec, len).expect("invariant: pcm");
@@ -50,152 +64,222 @@ fn ctx(start: i64, end: i64) -> OutputContext {
     OutputContext::new(span, rate(), SessionEpoch::new(0), None).expect("invariant: ctx")
 }
 
-fn send(c: &mut Control, n: &OutputContext, w: When, xs: Vec<Command>) -> Seq {
-    c.submit(n, w, xs).expect("invariant: send")
+fn voice(c: &mut Control) -> VoiceId {
+    c.voice().expect("invariant: finite scenario")
 }
 
-fn main() {
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn refused(reason: Refusal) -> Outcome<Voices> {
+    Outcome::Rejected(Rejection::Refused(reason))
+}
+
+fn scenario(clip: Clip, dfd: DfdSlice) -> Result<()> {
     let nz = |v| NonZeroUsize::new(v).expect("invariant: nz");
     let bind = |s, backing| Command::Bind {
         slot: SlotId(s),
         backing,
     };
     let at = |f| When::At(SessionFrame::new(f));
-    let data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
-    let clip = Clip::try_new(pcm(&data)).expect("invariant: clip");
-    let w = clip.slice(0..8).expect("invariant: w");
-    let m = clip.slice(2..6).expect("invariant: m");
-    let t = clip.slice(4..8).expect("invariant: t");
+
+    let w = clip.slice(0..8)?;
+    let m = clip.slice(2..6)?;
+    let t = clip.slice(4..8)?;
     let (wp, mp, tp) = (w.clip().pcm(), m.clip().pcm(), t.clip().pcm());
     assert!(Arc::ptr_eq(clip.pcm(), wp) && Arc::ptr_eq(wp, mp) && Arc::ptr_eq(mp, tp));
-    let head = Clip::try_new(pcm(&data[..2])).expect("invariant: head");
-    let dfd = DfdSlice::try_new(head, 0, 8, None).expect("invariant: dfd");
     let cfg = SamplerConfig::builder().voices(nz(2)).slots(nz(4));
-    let cfg = cfg.commands(nz(12)).horizon(nz(16));
+    let cfg = cfg.commands(nz(4)).horizon(nz(16)).dfd_streams(1);
     let (mut c, mut s) = sampler(cfg.max_drone_voices(1).build());
     let n0 = ctx(0, 0);
     assert!(matches!(
         c.submit(&n0, at(16), vec![]),
         Err(SubmitError::Horizon { .. })
     ));
-    let (b0, b1) = (bind(0, Some(w.into())), bind(1, Some(m.into())));
-    let (b2, b3) = (bind(2, Some(t.into())), bind(3, Some(dfd.into())));
-    send(&mut c, &n0, When::Next, vec![b0, b1, b2, b3]);
-    let (v1, v2, vr, vo) = (c.voice(), c.voice(), c.voice(), c.voice());
-    let s1 = Command::Start(Start::new(v1, SlotId(1)));
-    let s2 = Command::Start(Start::new(v2, SlotId(2)));
-    let sr = Command::Start(Start::new(vr, SlotId(0)));
-    send(&mut c, &n0, at(1), vec![s1]);
-    send(&mut c, &n0, at(2), vec![s2]);
-    let cap = send(&mut c, &n0, at(3), vec![sr]);
+    let binds = vec![
+        bind(0, Some(w.into())),
+        bind(1, Some(m.into())),
+        bind(2, Some(t.into())),
+        bind(3, Some(dfd.into())),
+    ];
+    c.submit(&n0, When::Next, binds)?;
+    let (one, two, third) = (voice(&mut c), voice(&mut c), voice(&mut c));
+    for (id, slot, frame) in [(one, 1, 1), (two, 2, 2), (third, 0, 3)] {
+        let start = Command::Start(Start::new(id, SlotId(slot)));
+        c.submit(&n0, at(frame), vec![start])?;
+    }
     let mut out = [0.0; 4];
-    s.render(&ctx(0, 3), &mut [&mut out[..3]])
-        .expect("invariant: r0");
-    assert_eq!(&out[..3], &[0.0, 3.0, 9.0]);
-    let n3 = ctx(0, 3);
+    let applied = ctx(0, 4);
+    s.render(&applied, &mut [out.as_mut_slice()])?;
+    assert_eq!(out, [0.0, 3.0, 9.0, 11.0]);
+    let receipts: Vec<_> = c.receipts().collect();
+    for r in &receipts[..3] {
+        assert!(matches!(r.outcome(), Outcome::Applied { .. }));
+    }
+    assert_eq!(receipts[3].outcome(), &refused(Refusal::Voices));
+    assert_eq!(c.available(), 4);
     assert!(matches!(
-        c.submit(&n3, at(2), vec![]),
+        c.submit(&applied, at(3), vec![]),
         Err(SubmitError::Late { .. })
     ));
-    let orig = send(
-        &mut c,
-        &n3,
-        at(11),
-        vec![Command::Start(Start::new(vo, SlotId(0)))],
-    );
-    let unbind = send(
-        &mut c,
-        &n3,
-        When::Next,
-        vec![Command::Cancel(orig), bind(1, None)],
-    );
-    send(
-        &mut c,
-        &n3,
-        When::Next,
-        vec![Command::Stop(v2), Command::Release(v1)],
-    );
-    let adsr = Adsr::builder()
-        .sustain(1.0)
-        .release(Duration::from_millis(1))
-        .build();
+    let trigger = Command::Start(Start::new(voice(&mut c), SlotId(0)));
+    let pending = c.submit(&applied, at(5), vec![trigger])?;
+    c.submit(&applied, When::Next, vec![Command::Cancel(pending)])?;
+    let stop = vec![Command::Release(one), Command::Stop(two)];
+    c.submit(&applied, When::Next, stop)?;
+    let adsr = Adsr::builder().release(Duration::from_millis(1)).build();
     let f = VoiceFilter::svf(Response::LowPass, 800.0, 0.707);
     let lfo = Lfo::new(LfoWave::Sine, 4.0).with_phase(0.0);
-    let routes = vec![ModRoute::new(ModSource::Lfo, ModTarget::Gain, 0.0)];
-    let (dv, voice, position) = (c.voice(), c.voice(), 3.0);
+    let routes = vec![ModRoute::new(ModSource::Lfo, ModTarget::Gain, 0.25)];
+    let (dv, pad) = (voice(&mut c), voice(&mut c));
     let sp = Start::new(dv, SlotId(0)).with_adsr(adsr).with_filter(f);
     let sp = sp.with_lfo(lfo).with_routes(routes);
-    let pd = Start::new(voice, SlotId(0)).with_rate(0.0);
-    let pd = pd.with_zero_rate(ZeroRateMode::DronePad);
-    let scrub = Command::Scrub { voice, position };
-    send(
-        &mut c,
-        &n3,
-        When::Next,
-        vec![Command::Start(sp), Command::Start(pd), scrub],
-    );
-    s.render(&ctx(3, 7), &mut [out.as_mut_slice()])
-        .expect("invariant: r1");
-    let (n7, vd, rv) = (ctx(3, 7), c.voice(), c.voice());
-    send(
-        &mut c,
-        &n7,
-        When::Next,
-        vec![Command::Stop(dv), Command::Stop(voice)],
-    );
-    send(
-        &mut c,
-        &n7,
-        When::Next,
-        vec![Command::Start(Start::new(vd, SlotId(3)))],
-    );
-    let rev = Start::new(rv, SlotId(3)).with_direction(Direction::Reverse);
-    let rev_seq = send(&mut c, &n7, When::Next, vec![Command::Start(rev)]);
-    let rep = s
-        .render(&ctx(7, 11), &mut [out.as_mut_slice()])
-        .expect("invariant: r2");
-    assert!(rep.tail_underruns() > 0 && (out[0] != 0.0 || out[1] != 0.0));
-    let ret = vec![bind(0, None), bind(2, None), bind(3, None)];
-    let retired = send(&mut c, &ctx(7, 11), When::Next, ret);
-    s.render(&ctx(11, 13), &mut [&mut out[..2]])
-        .expect("invariant: r3");
-    let (mut s_cap, mut s_stale, mut s_rev, mut s_un) = (false, false, false, false);
-    for r in c.receipts() {
-        let (sq, o) = (r.seq(), r.outcome());
-        let cap_r = matches!(o, Outcome::Rejected(Rejection::Refused(Refusal::Voices)));
-        let rev_r =
-            matches!(o, Outcome::Rejected(Rejection::Refused(Refusal::ReverseDfd(x))) if *x == rv);
-        s_cap |= sq == cap && cap_r;
-        s_stale |= sq == orig && matches!(o, Outcome::Rejected(Rejection::Stale));
-        s_rev |= sq == rev_seq && rev_r;
-        s_un |= sq == retired || sq == unbind;
+    let pd = Start::new(pad, SlotId(0))
+        .with_rate(0.0)
+        .with_zero_rate(ZeroRateMode::DronePad);
+    let scrub = Command::Scrub {
+        voice: pad,
+        position: 3.0,
+    };
+    let cmds = vec![Command::Start(sp), Command::Start(pd), scrub];
+    c.submit(&applied, When::Next, cmds)?;
+    let applied = ctx(4, 8);
+    let report = s.render(&applied, &mut [out.as_mut_slice()])?;
+    assert_eq!(report.active_voices(), 2);
+    assert!(out.iter().all(|v| v.is_finite()) && out.iter().any(|v| *v != 0.0));
+    let receipts: Vec<_> = c.receipts().collect();
+    let stale = &receipts[0];
+    assert_eq!(stale.seq(), pending);
+    assert_eq!(stale.outcome(), &Outcome::Rejected(Rejection::Stale));
+    assert_eq!(receipts.len(), 4);
+    for r in &receipts[1..] {
+        assert!(matches!(r.outcome(), Outcome::Applied { .. }));
     }
-    assert!(s_cap && s_stale && s_rev && s_un);
-    stream_load(&data);
+    let stream = voice(&mut c);
+    let tail = Command::Start(Start::new(stream, SlotId(3)));
+    let cmds = vec![Command::Stop(dv), Command::Stop(pad), tail];
+    c.submit(&applied, When::Next, cmds)?;
+    let id = voice(&mut c);
+    let reverse = Start::new(id, SlotId(3)).with_direction(Direction::Reverse);
+    c.submit(&applied, When::Next, vec![Command::Start(reverse)])?;
+    let applied = ctx(8, 12);
+    let report = s.render(&applied, &mut [out.as_mut_slice()])?;
+    assert_eq!(out, [1.0, 2.0, 0.0, 0.0]);
+    assert_eq!(report.tail_underruns(), 2);
+    let receipts: Vec<_> = c.receipts().collect();
+    assert!(matches!(receipts[0].outcome(), Outcome::Applied { .. }));
+    assert_eq!(receipts[1].outcome(), &refused(Refusal::ReverseDfd(id)));
+    let applied = finish_stream(&mut c, &mut s, stream, applied)?;
+    let retire = (0..4).map(|i| bind(i, None)).collect();
+    c.submit(&applied, When::Next, retire)?;
+    s.render(&ctx(16, 20), &mut [out.as_mut_slice()])?;
+    assert_eq!(out, [0.0; 4]);
+    let retired = c.receipts().next().expect("retirement");
+    assert!(matches!(retired.outcome(), Outcome::Applied { .. }));
+    assert_eq!(retired.batch().commands.len(), 4);
+    for cmd in &retired.batch().commands {
+        assert!(matches!(
+            cmd,
+            Command::Bind {
+                backing: Some(_),
+                ..
+            }
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "dfd"))]
+fn finish_stream(
+    c: &mut Control,
+    s: &mut Sampler,
+    voice: VoiceId,
+    applied: OutputContext,
+) -> Result<OutputContext> {
+    c.submit(&applied, When::Next, vec![Command::Stop(voice)])?;
+    let block = ctx(12, 16);
+    let report = s.render(&block, &mut [&mut [0.0; 4]])?;
+    assert_eq!(report.active_voices(), 0);
+    assert!(matches!(
+        c.receipts().next().expect("stop").outcome(),
+        Outcome::Applied { .. }
+    ));
+    Ok(block)
+}
+
+#[cfg(feature = "dfd")]
+fn finish_stream(
+    c: &mut Control,
+    s: &mut Sampler,
+    voice: VoiceId,
+    applied: OutputContext,
+) -> Result<OutputContext> {
+    let spec = AudioSpec::mono(rate());
+    let attach = || {
+        let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
+        let chunk = chunk(spec, SegmentId::FIRST, 0, 4, &DATA[2..]);
+        ring.push(PcmPacket::Chunk(Box::new(chunk)));
+        let tail = DfdTail::new(ring.receiver.take().expect("receiver"), 2);
+        Command::AttachTail {
+            voice,
+            tail: Some(tail),
+        }
+    };
+    c.submit(&applied, When::Next, (0..6).map(|_| attach()).collect())?;
+    c.submit(&applied, When::Next, vec![attach()])?;
+    let block = ctx(12, 16);
+    let mut pcm = [0.0; 4];
+    let report = s.render(&block, &mut [pcm.as_mut_slice()])?;
+    assert_eq!(pcm, [5.0, 6.0, 7.0, 8.0]);
+    assert_eq!(report.active_voices(), 0);
+    let receipts: Vec<_> = c.receipts().collect();
+    assert_eq!(receipts[0].outcome(), &refused(Refusal::DfdStreams));
+    assert_eq!(receipts[0].batch().commands.len(), 6);
+    assert!(
+        receipts[0]
+            .batch()
+            .commands
+            .iter()
+            .all(|cmd| matches!(cmd, Command::AttachTail { tail: Some(_), .. }))
+    );
+    assert!(matches!(receipts[1].outcome(), Outcome::Applied { .. }));
+    Ok(block)
+}
+
+mod consts {
+    pub(super) const DATA: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
 }
 
 #[cfg(not(feature = "stream"))]
-fn stream_load(_: &[f32]) {}
+fn main() -> Result<()> {
+    let head = Clip::try_new(pcm(&DATA[..2]))?;
+    scenario(
+        Clip::try_new(pcm(&DATA))?,
+        DfdSlice::try_new(head, 0, 8, None)?,
+    )
+}
 
 #[cfg(feature = "stream")]
-fn stream_load(data: &[f32]) {
-    let nz = |v| NonZeroUsize::new(v).expect("invariant: nz");
+fn main() -> Result<()> {
+    let n = NonZeroUsize::new(DATA.len()).expect("fixture size");
     let (p, tk) = (region(), CancelScope::new(None).token());
-    let sp = AudioSpec::mono(rate());
-    let mut rd = TestPcmReader::with_samples(sp, data.to_vec());
-    let req = Load::new(nz(8))
-        .with_frames(nz(8))
-        .with_start(Duration::ZERO);
-    let mut ld = req.open(&mut rd, &p, tk.clone()).expect("invariant: open");
+    let spec = AudioSpec::mono(rate());
+    let mut rd = TestPcmReader::with_samples(spec, [&[0.0, 0.0][..], &DATA].concat());
+    let req = Load::new(n)
+        .with_frames(n)
+        .with_start(spec.duration_for(2)?);
+    let mut loader = req.open(&mut rd, &p, tk.clone())?;
     let clip = loop {
-        match ld.step(&mut rd).expect("invariant: step") {
-            Progress::Pending(next) => ld = next,
-            Progress::Ready(c) => break c,
+        match loader.step(&mut rd)? {
+            Progress::Pending(next) => loader = next,
+            Progress::Ready(clip) => break clip,
+            _ => panic!("unexpected loader state"),
         }
     };
-    assert_eq!(clip.slice(0..8).expect("invariant: slice").region(), 0..8);
-    let mut rd = TestPcmReader::with_samples(sp, data.to_vec());
-    let dfd = DfdLoad::new(nz(2)).with_frames(nz(8)).with_loop_span(4..8);
-    let s = dfd.materialize(&mut rd, &p, tk).expect("invariant: dfd");
-    assert_eq!(s.total_frames(), 8);
+    assert_eq!(clip.pcm().channel(0)?, DATA);
+    let dfd = DfdLoad::new(NonZeroUsize::new(2).expect("head"))
+        .with_start(spec.duration_for(2)?)
+        .with_frames(n);
+    let dfd = dfd.materialize(&mut rd, &p, tk)?;
+    assert_eq!(dfd.total_frames(), DATA.len());
+    scenario(clip, dfd)
 }

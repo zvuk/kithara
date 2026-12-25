@@ -1,33 +1,30 @@
-use std::num::NonZeroU32;
-
 use super::Clip;
 
 /// Direct-from-disk sample entry with a resident attack head and optional loop-start head.
 #[derive(Clone, Debug, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
+#[fieldwork(get)]
 #[non_exhaustive]
 pub struct DfdSlice {
-    #[field(get)]
     attack_head: Clip,
-    #[field(get)]
     loop_head: Option<(usize, Clip)>,
-    #[field(get, copy)]
+    #[field(copy)]
     source_start: usize,
-    #[field(get, copy)]
+    #[field(copy)]
     total_frames: usize,
 }
 
 impl DfdSlice {
-    /// Builds a DFD entry from a preloaded resident `attack_head`.
-    ///
     /// # Errors
-    /// Returns [`DfdError`] when `total_frames` or `loop_head` is invalid.
+    /// Returns [`DfdError`] for an invalid source range or incompatible heads.
     pub fn try_new(
         attack_head: Clip,
         source_start: usize,
         total_frames: usize,
         loop_head: Option<(usize, Clip)>,
     ) -> Result<Self, DfdError> {
+        source_start
+            .checked_add(total_frames)
+            .ok_or(DfdError::SourceOverflow)?;
         let head_frames = attack_head.pcm().frames().get();
         if total_frames < head_frames {
             return Err(DfdError::TotalFrames {
@@ -39,13 +36,12 @@ impl DfdSlice {
             if clip.pcm().spec() != attack_head.pcm().spec() {
                 return Err(DfdError::LoopSpecMismatch);
             }
-            loop_start
-                .checked_add(clip.pcm().frames().get())
-                .filter(|&end| end <= total_frames)
-                .ok_or(DfdError::LoopBounds {
+            if clip.pcm().frames().get() > total_frames.saturating_sub(loop_start) {
+                return Err(DfdError::LoopBounds {
                     loop_start,
                     total_frames,
-                })?;
+                });
+            }
         }
         Ok(Self {
             attack_head,
@@ -69,20 +65,18 @@ impl DfdSlice {
         usize::from(self.attack_head.pcm().spec().channels())
     }
 
-    pub(crate) fn sample_rate(&self) -> NonZeroU32 {
-        self.attack_head.pcm().spec().sample_rate
-    }
-
     pub(crate) fn resident_sample(&self, channel: usize, frame: usize) -> Option<f32> {
-        let ch = channel % self.channels();
-        if frame < self.head_frames() {
-            return self.attack_head.pcm().channel(ch).ok()?.get(frame).copied();
-        }
-        let (loop_start, clip) = self.loop_head.as_ref()?;
-        let offset = frame.checked_sub(*loop_start)?;
-        (offset < clip.pcm().frames().get())
-            .then(|| clip.pcm().channel(ch).ok()?.get(offset).copied())
-            .flatten()
+        let (offset, clip) = if frame < self.head_frames() {
+            (frame, &self.attack_head)
+        } else {
+            let (start, clip) = self.loop_head.as_ref()?;
+            (frame.checked_sub(*start)?, clip)
+        };
+        clip.pcm()
+            .channel(channel % self.channels())
+            .ok()?
+            .get(offset)
+            .copied()
     }
 }
 
@@ -90,6 +84,8 @@ impl DfdSlice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DfdError {
+    #[error("DFD source endpoint exceeds the frame address space")]
+    SourceOverflow,
     #[error("total frames ({total_frames}) must be at least attack head ({head_frames})")]
     TotalFrames {
         total_frames: usize,

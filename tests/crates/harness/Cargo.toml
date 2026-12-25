@@ -21,7 +21,7 @@ kithara = { workspace = true, features = ["test", "platform"] }
 kithara-command = { workspace = true }
 kithara-dsp = { workspace = true }
 kithara-integration-tests = { workspace = true, features = ["all"] }
-kithara-sampler = { workspace = true }
+kithara-sampler = { workspace = true, features = ["dfd"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock"] }
 
 assert_no_alloc = { workspace = true }
@@ -31,7 +31,7 @@ serial_test = { workspace = true }
 tempfile = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-kithara = { workspace = true, features = ["test", "assets", "mock", "offline", "signal", "stretch-glide", "warp"] }
+kithara = { workspace = true, features = ["test", "assets", "audio", "file", "mock", "offline", "render", "signal", "stretch-glide", "warp"] }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["signal"] }
 
 cochlea-features = { workspace = true }
@@ -54,7 +54,7 @@ name = "suite_light"
 path = "tests/suite_light.rs"
 
 [[test]]
-name = "resident_sampler"
+name = "play"
 path = "tests/resident_sampler.rs"
 
 [[test]]

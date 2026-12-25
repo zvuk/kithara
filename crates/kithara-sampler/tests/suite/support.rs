@@ -35,8 +35,8 @@ pub(crate) fn mono_clip(samples: &[f32], rate: NonZeroU32) -> Clip {
 }
 
 pub(crate) fn output(epoch: u64, start: i64, frames: usize) -> OutputContext {
-    let end = start + i64::try_from(frames).expect("invariant: block");
-    let span = SessionFrame::new(start)..SessionFrame::new(end);
+    let start = SessionFrame::new(start);
+    let span = start..start + FrameCount::new(frames);
     OutputContext::new(span, hz(RATE), SessionEpoch::new(epoch), None).expect("invariant: range")
 }
 
@@ -48,12 +48,12 @@ pub(crate) fn config(voices: usize, commands: usize, horizon: usize) -> SamplerC
 }
 
 pub(crate) struct Rig {
-    pub(crate) control: Control,
-    pub(crate) sampler: Sampler,
     pub(crate) clip: Clip,
+    pub(crate) control: Control,
+    pub(crate) applied: OutputContext,
     pub(crate) last_report: RenderReport,
-    applied: OutputContext,
-    epoch: u64,
+    pub(crate) epoch: u64,
+    sampler: Sampler,
 }
 
 impl Rig {
@@ -64,31 +64,23 @@ impl Rig {
     pub(crate) fn with_clip(config: SamplerConfig, clip: Clip) -> Self {
         let (mut control, sampler) = sampler(config);
         let (applied, frames) = (output(0, 0, 0), clip.pcm().frames().get());
-        let (mid_end, bind) = (frames.min(6), |s, b| Command::Bind {
-            slot: SlotId(s),
-            backing: Some(b),
-        });
-        let mid_start = mid_end.min(2).min(mid_end.saturating_sub(1));
-        let whole = clip.slice(0..frames).expect("invariant: whole").into();
-        let mid = clip
-            .slice(mid_start..mid_end)
-            .expect("invariant: mid")
-            .into();
+        let bind = |slot, range| Command::Bind {
+            slot: SlotId(slot),
+            backing: Some(clip.slice(range).expect("fixture slice").into()),
+        };
+        let mid = 2.min(frames - 1)..6.min(frames);
+        let bindings = vec![bind(0, 0..frames), bind(1, mid)];
         control
-            .submit(&applied, When::Next, vec![bind(0, whole), bind(1, mid)])
-            .expect("invariant: bind");
+            .submit(&applied, When::Next, bindings)
+            .expect("bind");
         Self {
-            control,
-            sampler,
             clip,
-            last_report: RenderReport::default(),
+            control,
             applied,
+            last_report: RenderReport::default(),
             epoch: 0,
+            sampler,
         }
-    }
-
-    pub(crate) const fn applied(&self) -> &OutputContext {
-        &self.applied
     }
 
     pub(crate) fn at(&mut self, frame: i64, commands: Vec<Command>) -> Seq {
@@ -101,10 +93,6 @@ impl Rig {
         self.control
             .submit(&self.applied, When::Next, commands)
             .expect("invariant: next")
-    }
-
-    pub(crate) fn set_epoch(&mut self, epoch: u64) {
-        self.epoch = epoch;
     }
 
     pub(crate) fn render(&mut self, frames: usize) -> Vec<f32> {

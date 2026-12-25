@@ -9,7 +9,7 @@ mod voice;
 
 pub use bank::{AdmitError, Clip, DfdError, DfdSlice, SampleBacking, Slice, SliceError};
 #[cfg(feature = "dfd")]
-pub use bank::{DfdDispatcher, DfdOpen, DfdTail, LoadedTail};
+pub use bank::{DfdDispatcher, DfdOpen, DfdTail};
 #[cfg(feature = "stream")]
 pub use bank::{DfdLoad, Load, LoadError, Loader, Progress};
 pub use control::{

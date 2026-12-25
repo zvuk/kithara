@@ -1,13 +1,12 @@
 use std::num::NonZeroU32;
 
-use kithara_dsp::filter::{
-    Biquad, Coefficients, Hertz, Response, StateVariableFilter, SvfDesign, Type,
-};
+use kithara_dsp::filter::{Biquad, Coefficients, Response, StateVariableFilter, SvfDesign, Type};
+use num_traits::AsPrimitive;
 
 use crate::{VoiceId, consts};
 
 /// Per-voice filter topology.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum FilterKind {
     /// Disabled filter: signal passes unmodified.
@@ -16,19 +15,16 @@ pub enum FilterKind {
     /// Second-order trapezoidal state-variable filter (`kithara-dsp::filter::StateVariableFilter`).
     Svf(Response),
     /// Second-order RBJ biquad section (`kithara-dsp::filter::Biquad`).
-    Biquad(Type),
+    Biquad(Type<f64>),
 }
 
 /// Per-voice filter settings applied before the amplitude envelope.
 #[derive(Clone, Copy, Debug, PartialEq, fieldwork::Fieldwork)]
-#[fieldwork(get)]
+#[fieldwork(get, copy)]
 #[non_exhaustive]
 pub struct VoiceFilter {
-    #[field(copy)]
     kind: FilterKind,
-    #[field(copy)]
     cutoff_hz: f64,
-    #[field(copy)]
     q: f64,
 }
 
@@ -61,7 +57,7 @@ impl VoiceFilter {
 
     /// Single-section biquad filter with `kind`, `cutoff_hz`, and resonance `q`.
     #[must_use]
-    pub const fn biquad(kind: Type, cutoff_hz: f64, q: f64) -> Self {
+    pub const fn biquad(kind: Type<f64>, cutoff_hz: f64, q: f64) -> Self {
         Self {
             kind: FilterKind::Biquad(kind),
             cutoff_hz,
@@ -69,20 +65,35 @@ impl VoiceFilter {
         }
     }
 
-    pub(crate) fn is_valid(&self) -> bool {
-        match self.kind {
-            FilterKind::Bypass => true,
-            FilterKind::Svf(_) | FilterKind::Biquad(_) => {
-                self.cutoff_hz.is_finite()
-                    && self.cutoff_hz >= consts::MIN_CUTOFF_HZ
-                    && self.q.is_finite()
-                    && (consts::MIN_Q..=consts::MAX_Q).contains(&self.q)
-            }
+    pub(crate) fn is_valid(&self, rate: NonZeroU32) -> bool {
+        if self.kind == FilterKind::Bypass {
+            return true;
         }
+        if !(consts::MIN_CUTOFF_HZ..=SvfDesign::max_cutoff(rate)).contains(&self.cutoff_hz)
+            || !(consts::MIN_Q..=consts::MAX_Q).contains(&self.q)
+        {
+            return false;
+        }
+        let FilterKind::Biquad(kind) = self.kind else {
+            return true;
+        };
+        let Some(c) = design(kind, rate, self.cutoff_hz, self.q) else {
+            return false;
+        };
+        let [a1, a2, b0, b1, b2]: [f32; 5] = [c.a1, c.a2, c.b0, c.b1, c.b2].map(|v| v.as_());
+        a2.abs() < 1.0 && a1.abs() < 1.0 + a2 && [b0, b1, b2].into_iter().all(f32::is_finite)
     }
 }
 
-#[derive(Default)]
+fn design(kind: Type<f64>, rate: NonZeroU32, hz: f64, q: f64) -> Option<Coefficients<f64>> {
+    if let Type::LowShelf(db) | Type::HighShelf(db) | Type::PeakingEQ(db) = kind
+        && !db.is_finite()
+    {
+        return None;
+    }
+    Coefficients::from_normalized_params(kind, hz / (f64::from(rate.get()) * 0.5), q).ok()
+}
+
 pub(crate) struct ChunkMod {
     pub(crate) cutoffs_oct: [f64; consts::VOICE_CHUNK],
     pub(crate) q_offsets: [f64; consts::VOICE_CHUNK],
@@ -90,20 +101,20 @@ pub(crate) struct ChunkMod {
 }
 
 pub(crate) struct FilterSlot {
+    biquad: Biquad,
+    cached_biquad: Option<(Type<f64>, f64, f64, NonZeroU32)>,
     owner: Option<VoiceId>,
     svf: StateVariableFilter<{ consts::MAX_CHANNELS }>,
-    biquad: Biquad,
-    cached_biquad: Option<(Type, u64, u64, u32)>,
 }
 
 impl Default for FilterSlot {
     fn default() -> Self {
         Self {
-            owner: None,
-            svf: StateVariableFilter::new(),
             biquad: Biquad::new(consts::FILTER_CHANNELS, consts::BIQUAD_SECTIONS)
                 .expect("invariant: 8-channel 1-section biquad shape is valid"),
             cached_biquad: None,
+            owner: None,
+            svf: StateVariableFilter::new(),
         }
     }
 }
@@ -118,10 +129,6 @@ impl FilterSlot {
         }
     }
 
-    pub(crate) fn clear_owner(&mut self) {
-        self.owner = None;
-    }
-
     pub(crate) fn process_chunk(
         &mut self,
         filter: VoiceFilter,
@@ -129,79 +136,61 @@ impl FilterSlot {
         mods: &ChunkMod,
         rate: NonZeroU32,
     ) {
-        if mods.len == 0 {
+        if filter.kind == FilterKind::Bypass {
             return;
         }
-        match filter.kind {
-            FilterKind::Bypass => {}
-            FilterKind::Svf(response) => self.run_svf(filter, response, planes, (mods, rate)),
-            FilterKind::Biquad(kind) => self.run_biquad(filter, kind, planes, (mods, rate)),
-        }
-    }
-
-    fn run_svf(
-        &mut self,
-        filter: VoiceFilter,
-        response: Response,
-        planes: &mut [[f32; consts::VOICE_CHUNK]; consts::MAX_CHANNELS],
-        (mods, rate): (&ChunkMod, NonZeroU32),
-    ) {
-        let (len, max_hz) = (mods.len, SvfDesign::max_cutoff(rate));
-        if mods.q_offsets[..len].iter().all(|&dq| dq == 0.0) {
-            let mut hz = [0.0_f64; consts::VOICE_CHUNK];
-            for (dst, &oct) in hz[..len].iter_mut().zip(&mods.cutoffs_oct[..len]) {
-                *dst = clamp_cutoff(filter.cutoff_hz, oct, max_hz);
+        let max_hz = SvfDesign::max_cutoff(rate).max(consts::MIN_CUTOFF_HZ);
+        let mut cutoffs = [filter.cutoff_hz; consts::VOICE_CHUNK];
+        for (hz, &oct) in cutoffs[..mods.len].iter_mut().zip(&mods.cutoffs_oct) {
+            if oct != 0.0 {
+                *hz *= oct.exp2();
             }
-            let q = filter.q.clamp(consts::MIN_Q, consts::MAX_Q);
-            let mut refs = planes.each_mut().map(|p| &mut p[..len]);
-            let _ = self
-                .svf
-                .process(&mut refs, 0..len, &hz[..len], rate, q, response);
-            return;
+            *hz = (*hz).clamp(consts::MIN_CUTOFF_HZ, max_hz);
         }
-        for i in 0..len {
-            let hz = clamp_cutoff(filter.cutoff_hz, mods.cutoffs_oct[i], max_hz);
-            let q = (filter.q + mods.q_offsets[i]).clamp(consts::MIN_Q, consts::MAX_Q);
-            let mut refs = planes.each_mut().map(|p| &mut p[i..i + 1]);
-            self.svf
-                .process(&mut refs, 0..1, &[hz], rate, q, response)
-                .ok();
-        }
-    }
-
-    fn run_biquad(
-        &mut self,
-        filter: VoiceFilter,
-        kind: Type,
-        planes: &mut [[f32; consts::VOICE_CHUNK]; consts::MAX_CHANNELS],
-        (mods, rate): (&ChunkMod, NonZeroU32),
-    ) {
-        let Ok(fs) = Hertz::<f64>::from_hz(f64::from(rate.get())) else {
-            return;
-        };
-        let max_hz = SvfDesign::max_cutoff(rate);
-        for i in 0..mods.len {
-            let hz = clamp_cutoff(filter.cutoff_hz, mods.cutoffs_oct[i], max_hz);
-            let q = (filter.q + mods.q_offsets[i]).clamp(consts::MIN_Q, consts::MAX_Q);
-            let key = (kind, hz.to_bits(), q.to_bits(), rate.get());
-            if self.cached_biquad != Some(key)
-                && let Ok(fc) = Hertz::<f64>::from_hz(hz)
-                && let Ok(coeffs) = Coefficients::<f64>::from_params(kind, fs, fc, q)
-                && self.biquad.retune(0, coeffs).is_ok()
+        let mut refs = planes.each_mut().map(|p| &mut p[..]);
+        let mut start = 0;
+        while start < mods.len {
+            let hz = cutoffs[start];
+            let dq = mods.q_offsets[start];
+            let q = (filter.q + dq).clamp(consts::MIN_Q, consts::MAX_Q);
+            let mut end = start + 1;
+            while end < mods.len
+                && mods.q_offsets[end] == dq
+                && (matches!(filter.kind, FilterKind::Svf(_)) || cutoffs[end] == hz)
             {
-                self.cached_biquad = Some(key);
+                end += 1;
             }
-            let mut refs = planes.each_mut().map(|p| &mut p[i..i + 1]);
-            let _ = self.biquad.process(&mut refs, 0..1);
+            let run = start..end;
+            let hz_run = &cutoffs[run.clone()];
+            let ok = match filter.kind {
+                FilterKind::Bypass => return,
+                FilterKind::Svf(response) => self
+                    .svf
+                    .process(&mut refs, run.clone(), hz_run, rate, q, response)
+                    .is_ok(),
+                FilterKind::Biquad(kind) => {
+                    self.retune(kind, rate, hz, q)
+                        && self.biquad.process(&mut refs, run.clone()).is_ok()
+                }
+            };
+            if !ok {
+                for plane in &mut refs {
+                    plane[run.clone()].fill(0.0);
+                }
+            }
+            start = end;
         }
     }
-}
 
-fn clamp_cutoff(base_hz: f64, octaves: f64, max_hz: f64) -> f64 {
-    let shifted = if octaves == 0.0 {
-        base_hz
-    } else {
-        base_hz * octaves.exp2()
-    };
-    shifted.clamp(consts::MIN_CUTOFF_HZ, max_hz.max(consts::MIN_CUTOFF_HZ))
+    fn retune(&mut self, kind: Type<f64>, rate: NonZeroU32, hz: f64, q: f64) -> bool {
+        let key = (kind, hz, q, rate);
+        if self.cached_biquad == Some(key) {
+            return true;
+        }
+        if !design(kind, rate, hz, q).is_some_and(|c| self.biquad.retune(0, c).is_ok()) {
+            return false;
+        }
+        self.cached_biquad = Some(key);
+        true
+    }
 }

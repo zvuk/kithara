@@ -1,4 +1,4 @@
-use std::{fmt, future::Future};
+use std::fmt;
 
 use kithara_audio::{Audio, AudioConfig, NoResamplerBackend};
 use kithara_bufpool::HasPool;
@@ -9,13 +9,13 @@ use kithara_events::EventBus;
 use kithara_platform::time::Duration;
 use kithara_render::{
     DecoderNode, Dispatched, DispatcherCommand, DispatcherProtocol, LaneId, LaneProtocol,
-    LaneStart, LoadRefusal, LoadRequest, Open, OpenResult, OpenedPcm, PcmPacket, PcmReceiver,
-    PlayWorker, ServiceClass, TrackConfig,
+    LaneStart, LoadRefusal, LoadRequest, Loaded, Open, OpenResult, PcmReceiver, PlayWorker,
+    ServiceClass, TrackConfig,
 };
 use kithara_stream::{Stream, StreamType};
 use kithara_worker::TaskHandle;
 
-use crate::consts;
+use crate::{DfdSlice, consts};
 
 /// Prepared off-RT streaming tail backed by [`PcmReceiver`] for one DFD voice.
 #[derive(Debug, fieldwork::Fieldwork)]
@@ -24,49 +24,41 @@ use crate::consts;
 pub struct DfdTail {
     pub(crate) receiver: Box<PcmReceiver>,
     #[field(get, copy)]
-    pub(crate) start_frame: usize,
-    #[field(get, copy)]
     pub(crate) lane: Option<LaneId>,
+    #[field(get, copy)]
+    pub(crate) start_frame: usize,
 }
 
 impl DfdTail {
+    pub(crate) fn covers(&self, dfd: &DfdSlice) -> bool {
+        let spec = dfd.attack_head().pcm().spec();
+        let end = dfd.source_start() + dfd.head_frames();
+        self.receiver.spec() == spec
+            && self.start_frame <= dfd.head_frames()
+            && self.receiver.next_chunk_info().is_none_or(|info| {
+                info.spec == spec && usize::try_from(info.frame_offset).is_ok_and(|at| at <= end)
+            })
+    }
+
     /// Wraps an opened [`PcmReceiver`] whose stream begins at `start_frame` in slice coordinates.
     #[must_use]
     pub fn new(mut receiver: PcmReceiver, start_frame: usize) -> Self {
         receiver.set_playing(true);
         Self {
             receiver: Box::new(receiver),
-            start_frame,
             lane: None,
+            start_frame,
         }
-    }
-}
-
-/// Completed off-RT tail open from [`DfdDispatcher::poll`].
-#[derive(Debug, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
-#[non_exhaustive]
-pub struct LoadedTail {
-    #[field(get, copy)]
-    seq: Seq,
-    #[field(get, copy)]
-    lane: LaneId,
-    pub(crate) tail: Option<DfdTail>,
-}
-
-impl LoadedTail {
-    /// Extracts the prepared [`DfdTail`] to attach to a voice command.
-    pub fn take_tail(&mut self) -> Option<DfdTail> {
-        self.tail.take()
     }
 }
 
 /// Source open request dispatched onto [`PlayWorker`] for a DFD tail.
 #[non_exhaustive]
 pub struct DfdOpen<S, T: StreamType> {
-    worker: PlayWorker<S>,
     audio: AudioConfig<T, NoResamplerBackend>,
+    worker: PlayWorker<S>,
     track: TrackConfig,
+    start_frame: usize,
 }
 
 impl<S, T: StreamType> fmt::Debug for DfdOpen<S, T> {
@@ -81,26 +73,35 @@ where
     T: StreamType<Events = EventBus>,
 {
     type Lane = DecoderNode<Audio<Stream<T>>, S>;
-    type Opened = OpenedPcm;
+    type Opened = DfdTail;
 
-    fn open(
+    async fn open(
         self,
         position: Duration,
         start: LaneStart,
         inbox: Inbox<LaneProtocol>,
-    ) -> impl Future<Output = OpenResult<Self::Opened, Self::Lane>> {
-        self.worker
+    ) -> OpenResult<Self::Opened, Self::Lane> {
+        let (opened, lane, latency) = self
+            .worker
             .load(self.audio, self.track, position, start, inbox)
+            .await?;
+        Ok((
+            DfdTail::new(opened.receiver, self.start_frame),
+            lane,
+            latency,
+        ))
     }
 }
 
 /// Off-RT coordinator opening and retiring [`PcmReceiver`] tails on a [`PlayWorker`].
 #[non_exhaustive]
-pub struct DfdDispatcher<S, T: StreamType> {
+pub struct DfdDispatcher<S, T: StreamType>
+where
+    DfdOpen<S, T>: Open,
+{
     worker: PlayWorker<S>,
     sender: Sender<DispatcherProtocol<DfdOpen<S, T>>>,
     _task: TaskHandle,
-    pending: Vec<(Seq, usize)>,
 }
 
 impl<S, T> DfdDispatcher<S, T>
@@ -119,7 +120,6 @@ where
             _task: worker.start_dispatcher(inbox)?,
             worker,
             sender,
-            pending: Vec::new(),
         })
     }
 
@@ -136,9 +136,10 @@ where
     ) -> Result<Seq, SendError<DispatcherProtocol<DfdOpen<S, T>>>> {
         let cmd = DispatcherCommand::Load(Box::new(LoadRequest {
             item: DfdOpen {
-                worker: self.worker.clone(),
                 audio,
+                worker: self.worker.clone(),
                 track,
+                start_frame,
             },
             class: ServiceClass::Warm,
             position,
@@ -152,7 +153,6 @@ where
                 commands: vec![cmd],
             },
         )?;
-        self.pending.push((seq, start_frame));
         self.worker.wake();
         Ok(seq)
     }
@@ -160,30 +160,21 @@ where
     /// Drains ready tail opens or load refusals from [`PlayWorker`].
     pub fn poll(
         &mut self,
-    ) -> impl Iterator<Item = Result<LoadedTail, (Seq, Rejection<LoadRefusal>)>> + '_ {
-        let pending = &mut self.pending;
+    ) -> impl Iterator<Item = Result<(Seq, Loaded<DfdTail>), (Seq, Rejection<LoadRefusal>)>> + '_
+    {
         self.sender.receipts().filter_map(move |receipt| {
             let seq = receipt.seq();
-            let start_frame = pending
-                .iter()
-                .position(|(id, _)| *id == seq)
-                .map_or(0, |idx| pending.swap_remove(idx).1);
             let (outcome, _): (
                 Outcome<DispatcherProtocol<DfdOpen<S, T>>>,
                 Batch<DispatcherProtocol<DfdOpen<S, T>>>,
             ) = receipt.into();
             match outcome {
                 Outcome::Applied {
-                    data: Dispatched::Loaded(loaded),
+                    data: Dispatched::Loaded(mut loaded),
                     ..
                 } => {
-                    let mut tail = DfdTail::new(loaded.opened.receiver, start_frame);
-                    tail.lane = Some(loaded.lane);
-                    Some(Ok(LoadedTail {
-                        seq,
-                        lane: loaded.lane,
-                        tail: Some(tail),
-                    }))
+                    loaded.opened.lane = Some(loaded.lane);
+                    Some(Ok((seq, loaded)))
                 }
                 Outcome::Applied { .. } => None,
                 Outcome::Rejected(rejection) => Some(Err((seq, rejection))),
@@ -192,20 +183,16 @@ where
     }
 
     /// Releases a retired worker lane off-RT.
-    pub fn release(&mut self, lane: LaneId) {
+    ///
+    /// # Errors
+    /// Returns the lane for retry if the dispatcher is full or closed.
+    pub fn release(&mut self, lane: LaneId) -> Result<(), LaneId> {
         let batch = Batch {
             basis: Vec::new(),
             commands: vec![DispatcherCommand::Release(lane)],
         };
-        if self.sender.send(When::Next, batch).is_ok() {
-            self.worker.wake();
-        }
+        self.sender.send(When::Next, batch).map_err(|_| lane)?;
+        self.worker.wake();
+        Ok(())
     }
-}
-
-pub(crate) struct RetiredDfd {
-    pub(crate) receiver: Box<PcmReceiver>,
-    pub(crate) packet: Option<PcmPacket>,
-    pub(crate) overflow: Option<PcmPacket>,
-    pub(crate) lane: Option<LaneId>,
 }

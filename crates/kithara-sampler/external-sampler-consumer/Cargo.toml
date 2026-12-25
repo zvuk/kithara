@@ -12,7 +12,8 @@ path = "main.rs"
 
 [features]
 default = []
-stream = ["kithara-sampler/stream", "kithara-sampler/symphonia", "kithara-sampler/client-reqwest", "kithara-sampler/tls-rustls", "dep:kithara-audio"]
+stream = ["kithara-sampler/stream", "dep:kithara-audio"]
+dfd = ["stream", "kithara-sampler/dfd", "dep:kithara-render"]
 
 [dependencies]
 kithara-sampler = { path = "..", default-features = false }
@@ -22,3 +23,4 @@ kithara-signal = { path = "../../kithara-signal" }
 kithara-platform = { path = "../../kithara-platform" }
 kithara-bufpool = { path = "../../kithara-bufpool" }
 kithara-audio = { path = "../../kithara-audio", default-features = false, features = ["mock", "symphonia", "client-reqwest", "tls-rustls"], optional = true }
+kithara-render = { path = "../../kithara-render", default-features = false, features = ["mock"], optional = true }

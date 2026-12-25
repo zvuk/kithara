@@ -1,4 +1,4 @@
-use std::{fmt, num::NonZeroU32, ops::Range};
+use std::{fmt, ops::Range};
 
 use kithara_platform::sync::Arc;
 use kithara_signal::{PlanarBuffer, SignalError};
@@ -22,7 +22,8 @@ impl Clip {
         if pcm.frames().get() == 0 {
             return Err(AdmitError::Empty);
         }
-        pcm.view()
+        let invalid = pcm
+            .view()
             .channels()
             .enumerate()
             .find_map(|(channel, plane)| {
@@ -30,8 +31,8 @@ impl Clip {
                     .iter()
                     .position(|sample| !sample.is_finite())
                     .map(|frame| AdmitError::NonFinite { channel, frame })
-            })
-            .map_or(Ok(Self { pcm }), Err)
+            });
+        invalid.map_or(Ok(Self { pcm }), Err)
     }
 
     /// Binds `region` as one playable slice of this clip without copying PCM.
@@ -89,16 +90,12 @@ impl Slice {
     }
 
     pub(crate) fn plane(&self, channel: usize) -> &[f32] {
-        self.clip
+        let plane = self
+            .clip
             .pcm
             .channel(channel)
-            .ok()
-            .and_then(|p| p.get(self.region.clone()))
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn sample_rate(&self) -> NonZeroU32 {
-        self.clip.pcm.spec().sample_rate
+            .expect("invariant: mapped clip channel");
+        &plane[self.region.clone()]
     }
 }
 
@@ -116,14 +113,11 @@ pub enum AdmitError {
 
 /// A slice region that is empty or exceeds its clip length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, fieldwork::Fieldwork, thiserror::Error)]
-#[fieldwork(get)]
+#[fieldwork(get, copy)]
 #[error("region {start}..{end} is empty or exceeds {frames} clip frames")]
 #[non_exhaustive]
 pub struct SliceError {
-    #[field(copy)]
     start: usize,
-    #[field(copy)]
     end: usize,
-    #[field(copy)]
     frames: usize,
 }

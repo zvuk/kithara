@@ -6,10 +6,12 @@ use crate::{Command, VoiceId, Voices, engine::RetirementRx};
 /// Control half: mints [`VoiceId`] handles, enforces the bounded horizon, and reclaims off-RT.
 #[non_exhaustive]
 pub struct Control {
-    sender: Sender<Voices>,
     horizon: FrameCount,
-    minted: u64,
     retired: RetirementRx,
+    sender: Sender<Voices>,
+    minted: u64,
+    submitted: u64,
+    max_batch: usize,
 }
 
 impl Control {
@@ -17,21 +19,22 @@ impl Control {
         sender: Sender<Voices>,
         horizon: FrameCount,
         retired: RetirementRx,
+        max_batch: usize,
     ) -> Self {
         Self {
-            sender,
             horizon,
-            minted: 0,
             retired,
+            sender,
+            minted: 0,
+            submitted: 0,
+            max_batch,
         }
     }
 
-    delegate::delegate! {
-        to self.sender {
-            /// Remaining batch credits before [`SubmitError::Full`].
-            #[must_use]
-            pub fn available(&self) -> usize;
-        }
+    /// Remaining command batch credits.
+    #[must_use]
+    pub fn available(&self) -> usize {
+        self.sender.available()
     }
 
     /// Reclaims retired DFD receivers off-RT and returns retired worker lanes.
@@ -43,7 +46,10 @@ impl Control {
     /// Drains receipts since the last check and reclaims retired DFD tails off-RT.
     pub fn receipts(&mut self) -> impl Iterator<Item = Receipt<Voices>> + '_ {
         self.retired.drain();
-        self.sender.receipts()
+        let retired = &mut self.retired;
+        self.sender.receipts().inspect(move |receipt| {
+            retired.collect(&receipt.batch().commands);
+        })
     }
 
     /// Submits `commands` as one atomic batch within the bounded forward horizon of `applied`.
@@ -55,9 +61,28 @@ impl Control {
         &mut self,
         applied: &OutputContext,
         when: When<SessionFrame>,
-        commands: Vec<Command>,
+        mut commands: Vec<Command>,
     ) -> Result<Seq, SubmitError> {
         self.retired.drain();
+        if commands.len() > self.max_batch {
+            return Err(SubmitError::Full(commands));
+        }
+        let mut submitted = self.submitted;
+        for command in &commands {
+            match command {
+                Command::Cancel(_) if when != When::Next || commands.len() != 1 => {
+                    return Err(SubmitError::Cancel(commands));
+                }
+                Command::Start(start) => {
+                    let id = start.voice().0;
+                    if id <= submitted || id > self.minted {
+                        return Err(SubmitError::Generation(commands));
+                    }
+                    submitted = id;
+                }
+                _ => {}
+            }
+        }
         match when {
             When::At(at) => {
                 let end = applied.output_frames().end;
@@ -72,29 +97,33 @@ impl Control {
                         commands,
                     });
                 }
+                commands.insert(0, Command::Epoch(applied.session_epoch()));
             }
             When::Deferred => return Err(SubmitError::Deferred(commands)),
             When::Next => {}
         }
-        Ok(self.sender.send(
-            when,
-            Batch {
-                basis: Vec::new(),
-                commands,
-            },
-        )?)
+        let batch = Batch {
+            basis: Vec::new(),
+            commands,
+        };
+        let seq = self.sender.send(when, batch).map_err(|error| {
+            let (kind, mut batch): (fn(Vec<Command>) -> SubmitError, _) = match error {
+                SendError::Full(b) => (SubmitError::Full, b),
+                SendError::Target(b) | SendError::Closed(b) => (SubmitError::Closed, b),
+            };
+            if matches!(when, When::At(_)) {
+                batch.commands.remove(0);
+            }
+            kind(batch.commands)
+        })?;
+        self.submitted = submitted;
+        Ok(seq)
     }
 
-    /// Mints a unique [`VoiceId`] never reused by any other voice of this sampler.
-    pub const fn voice(&mut self) -> VoiceId {
-        self.minted = self.minted.saturating_add(1);
-        VoiceId::new(self.minted)
-    }
-}
-
-impl Drop for Control {
-    fn drop(&mut self) {
-        self.retired.drain();
+    /// Returns the next single-use generation, or `None` after the last generation.
+    pub fn voice(&mut self) -> Option<VoiceId> {
+        self.minted = self.minted.checked_add(1)?;
+        Some(VoiceId(self.minted))
     }
 }
 
@@ -116,17 +145,12 @@ pub enum SubmitError {
     },
     #[error("sampler protocol does not accept deferred batches")]
     Deferred(Vec<Command>),
-    #[error("command channel capacity is full")]
+    #[error("cancellation requires one immediate command")]
+    Cancel(Vec<Command>),
+    #[error("submit starts once in voice generation order")]
+    Generation(Vec<Command>),
+    #[error("command capacity is full")]
     Full(Vec<Command>),
     #[error("sampler render half is closed")]
     Closed(Vec<Command>),
-}
-
-impl From<SendError<Voices>> for SubmitError {
-    fn from(error: SendError<Voices>) -> Self {
-        match error {
-            SendError::Full(batch) => Self::Full(batch.commands),
-            SendError::Target(batch) | SendError::Closed(batch) => Self::Closed(batch.commands),
-        }
-    }
 }

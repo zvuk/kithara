@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use kithara_signal::AudioSpec;
 
 use super::{DfdSlice, Slice};
 
@@ -14,10 +14,10 @@ pub enum SampleBacking {
 }
 
 impl SampleBacking {
-    pub(crate) fn channels(&self) -> usize {
+    pub(crate) fn spec(&self) -> AudioSpec {
         match self {
-            Self::Resident(slice) => slice.channels(),
-            Self::Dfd(dfd) => dfd.channels(),
+            Self::Resident(slice) => slice.clip().pcm().spec(),
+            Self::Dfd(dfd) => dfd.attack_head().pcm().spec(),
         }
     }
 
@@ -25,17 +25,6 @@ impl SampleBacking {
         match self {
             Self::Resident(slice) => slice.frames(),
             Self::Dfd(dfd) => dfd.total_frames(),
-        }
-    }
-
-    pub(crate) fn is_unbuffered_dfd(&self) -> bool {
-        matches!(self, Self::Dfd(dfd) if !dfd.is_fully_resident())
-    }
-
-    pub(crate) fn sample_rate(&self) -> NonZeroU32 {
-        match self {
-            Self::Resident(slice) => slice.sample_rate(),
-            Self::Dfd(dfd) => dfd.sample_rate(),
         }
     }
 

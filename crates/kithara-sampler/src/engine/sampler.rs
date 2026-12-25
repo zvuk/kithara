@@ -6,7 +6,7 @@ use std::{
 
 use kithara_command::{ChannelConfig, Due, Inbox, Step, channel};
 use kithara_config::Config;
-use kithara_signal::{FrameCount, OutputContext, SessionEpoch};
+use kithara_signal::{FrameCount, OutputContext};
 
 use super::{
     pool::{DfdPool, dfd_channel},
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     Command, Control, ModRoute, Refusal, SampleBacking, VoiceId, Voices, consts,
-    voice::{DronePool, FilterSlot, VoiceRender},
+    voice::{DroneWindow, FilterSlot, VoiceRender},
 };
 
 /// Finite preallocated capacities of one sampler instance.
@@ -22,40 +22,37 @@ use crate::{
 #[config(fields(value))]
 #[non_exhaustive]
 pub struct SamplerConfig {
-    /// Maximum concurrent voices; exceeding it refuses without stealing.
-    #[config(builder(default = consts::VOICES))]
-    pub(crate) voices: NonZeroUsize,
-    /// Maximum bank slots.
-    #[config(builder(default = consts::SLOTS))]
-    pub(crate) slots: NonZeroUsize,
     /// Maximum in-flight command batches.
     #[config(builder(default = consts::COMMANDS))]
     pub(crate) commands: NonZeroUsize,
     /// Forward horizon in frames beyond applied output end.
     #[config(builder(default = consts::HORIZON_FRAMES))]
     pub(crate) horizon: NonZeroUsize,
-    /// Maximum per-voice modulation routes.
-    #[config(builder(default = consts::MOD_ROUTES))]
-    pub(crate) mod_routes: usize,
+    /// Maximum bank slots.
+    #[config(builder(default = consts::SLOTS))]
+    pub(crate) slots: NonZeroUsize,
+    /// Maximum concurrent voices; exceeding it refuses without stealing.
+    #[config(builder(default = consts::VOICES))]
+    pub(crate) voices: NonZeroUsize,
     /// Maximum concurrent DFD streaming tails.
     #[config(builder(default = consts::DFD_STREAMS))]
     pub(crate) dfd_streams: usize,
-    /// Maximum concurrent zero-rate `DronePad` voices (`0` allocates none).
+    /// Maximum concurrent `DronePad` voices, including fade-outs.
     #[config(builder(default))]
     pub(crate) max_drone_voices: usize,
+    /// Maximum per-voice modulation routes.
+    #[config(builder(default = consts::MOD_ROUTES))]
+    pub(crate) mod_routes: usize,
 }
 
 /// Summary status returned by one [`Sampler::render`] pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, fieldwork::Fieldwork)]
-#[fieldwork(get)]
+#[fieldwork(get, copy)]
 #[non_exhaustive]
 pub struct RenderReport {
-    #[field(copy)]
     pub(crate) active_voices: usize,
-    #[field(copy)]
-    pub(crate) tail_underruns: usize,
-    #[field(copy)]
     pub(crate) tail_failures: usize,
+    pub(crate) tail_underruns: usize,
 }
 
 /// Builds the [`Control`] and [`Sampler`] halves for `config`.
@@ -65,32 +62,31 @@ pub fn sampler(config: SamplerConfig) -> (Control, Sampler) {
         channel::<Voices>(ChannelConfig::builder().capacity(config.commands).build());
     let (dfd_pool, retired) = dfd_channel(config.dfd_streams, config.commands.get());
     let (voices, slots, mod_cap) = (config.voices.get(), config.slots.get(), config.mod_routes);
-    let control = Control::new(sender, FrameCount::new(config.horizon.get()), retired);
+    let control = Control::new(
+        sender,
+        FrameCount::new(config.horizon.get()),
+        retired,
+        slots
+            .saturating_add(voices)
+            .saturating_add(config.dfd_streams),
+    );
     let engine = Engine {
-        state: State::new(&config),
-        scratch: State::new(&config),
-        table: vec![None; slots],
-        routes: (0..voices).map(|_| Vec::with_capacity(mod_cap)).collect(),
-        filters: (0..voices).map(|_| FilterSlot::default()).collect(),
-        drones: DronePool::new(config.max_drone_voices),
         dfd_pool,
+        window: DroneWindow::default(),
+        scratch: State::new(&config),
+        state: State::new(&config),
+        filters: (0..voices).map(|_| FilterSlot::default()).collect(),
+        routes: (0..voices).map(|_| Vec::with_capacity(mod_cap)).collect(),
+        table: vec![None; slots],
     };
-    (
-        control,
-        Sampler {
-            inbox,
-            engine,
-            epoch: None,
-        },
-    )
+    (control, Sampler { engine, inbox })
 }
 
 /// Real-time render half owning active voices, DSP state, and bound slots.
 #[non_exhaustive]
 pub struct Sampler {
-    inbox: Inbox<Voices>,
     engine: Engine,
-    epoch: Option<SessionEpoch>,
+    inbox: Inbox<Voices>,
 }
 
 impl Sampler {
@@ -104,7 +100,7 @@ impl Sampler {
         planes: &mut [&mut [f32]],
     ) -> Result<RenderReport, RenderError> {
         let frames = output.frame_count().ok_or(RenderError::Frames)?;
-        if planes.is_empty() {
+        if !(1..=consts::MAX_CHANNELS).contains(&planes.len()) {
             return Err(RenderError::Channels);
         }
         for plane in planes.iter_mut() {
@@ -114,79 +110,70 @@ impl Sampler {
                 .ok_or(RenderError::Plane { frames, len })?
                 .fill(0.0);
         }
-        let epoch = output.session_epoch();
-        if self.epoch.is_some_and(|previous| previous != epoch) {
-            self.inbox.refuse_timed(Refusal::Epoch);
-        }
-        self.epoch = Some(epoch);
         let mut report = RenderReport::default();
-        let Self { inbox, engine, .. } = self;
+        let Self { engine, inbox } = self;
         inbox.run_block(output.output_frames().start, frames, |step| match step {
             Step::Run(range) => engine.mix(planes, range, output.sample_rate(), &mut report),
-            Step::Due(due) => engine.execute(due, output.sample_rate()),
+            Step::Due(due) => engine.execute(due, output),
         });
-        report.active_voices = self.engine.state.voices().iter().flatten().count();
+        report.active_voices = self.engine.state.voices.iter().flatten().count();
         Ok(report)
     }
 }
 
 struct Engine {
-    state: State,
-    scratch: State,
-    table: Vec<Option<SampleBacking>>,
-    routes: Vec<Vec<ModRoute>>,
-    filters: Vec<FilterSlot>,
-    drones: DronePool,
     dfd_pool: DfdPool,
+    window: DroneWindow,
+    scratch: State,
+    state: State,
+    filters: Vec<FilterSlot>,
+    routes: Vec<Vec<ModRoute>>,
+    table: Vec<Option<SampleBacking>>,
 }
 
 impl Engine {
-    fn execute(&mut self, mut due: Due<'_, Voices>, rate: NonZeroU32) {
-        self.scratch.copy_from(&self.state);
-        match due
-            .commands()
-            .iter()
-            .try_for_each(|command| self.scratch.step(command, rate))
-        {
-            Ok(()) => {
-                self.reconcile_retired_pools();
-                mem::swap(&mut self.state, &mut self.scratch);
-                self.apply_side_effects(due.commands_mut());
-                due.apply(());
-            }
-            Err(refusal) => due.refuse(refusal),
+    fn execute(&mut self, mut due: Due<'_, Voices>, output: &OutputContext) {
+        if !self.dfd_pool.admits(due.commands()) {
+            return due.refuse(Refusal::DfdStreams);
         }
+        self.scratch.copy_from(&self.state);
+        let commands = due.commands_mut();
+        for index in 0..commands.len() {
+            if let Err(reason) = self.scratch.step(&self.table, &commands[index], output) {
+                for earlier in commands[..index].iter_mut().rev() {
+                    self.swap_binding(earlier);
+                }
+                return due.refuse(reason);
+            }
+            self.swap_binding(&mut commands[index]);
+        }
+        let changes = self.state.dfd_busy.iter().zip(&self.scratch.dfd_busy);
+        let retired = changes
+            .enumerate()
+            .filter(|(_, (old, new))| old.is_some() && old != new);
+        for (index, _) in retired {
+            self.dfd_pool.retire_slot(index);
+        }
+        mem::swap(&mut self.state, &mut self.scratch);
+        self.apply_side_effects(commands);
+        due.apply(());
     }
 
-    fn reconcile_retired_pools(&mut self) {
-        for (idx, _) in retired_aux(&self.state.dfd_busy, &self.scratch.dfd_busy) {
-            self.dfd_pool.retire_slot(idx);
-        }
-        for (idx, old_id) in retired_aux(&self.state.drone_busy, &self.scratch.drone_busy) {
-            self.drones.release(idx, old_id);
+    fn swap_binding(&mut self, command: &mut Command) {
+        if let Command::Bind { slot, backing } = command {
+            mem::swap(&mut self.table[slot.0], backing);
         }
     }
 
     fn apply_side_effects(&mut self, commands: &mut [Command]) {
         for command in commands {
             match command {
-                Command::Start(start) => {
-                    if let Some(idx) = self.state.slot_index_of(start.voice()) {
-                        self.routes[idx].clear();
-                        self.routes[idx].extend_from_slice(start.routes());
-                        self.filters[idx].bind_voice(start.voice());
-                    }
-                }
-                Command::Modulate { voice, routes } => {
-                    if let Some(idx) = self.state.slot_index_of(*voice) {
-                        self.routes[idx].clear();
-                        self.routes[idx].extend_from_slice(routes);
-                    }
-                }
+                Command::Start(start) => self.set_routes(start.voice(), start.routes()),
+                Command::Modulate { voice, routes } => self.set_routes(*voice, routes),
                 #[cfg(feature = "dfd")]
                 Command::AttachTail { voice, tail } => {
                     if let Some(idx) = self.state.slot_index_of(*voice)
-                        && let Some(dfd_idx) = self.state.voices()[idx].and_then(|v| v.slots.dfd)
+                        && let Some(dfd_idx) = self.state.voices[idx].and_then(|v| v.dfd)
                     {
                         match tail.take() {
                             Some(t) => self.dfd_pool.install(dfd_idx, t),
@@ -194,13 +181,15 @@ impl Engine {
                         }
                     }
                 }
-                Command::Bind { slot, backing } => {
-                    if let Some(entry) = self.table.get_mut(slot.0) {
-                        mem::swap(entry, backing);
-                    }
-                }
                 _ => {}
             }
+        }
+    }
+
+    fn set_routes(&mut self, voice: VoiceId, routes: &[ModRoute]) {
+        if let Some(idx) = self.state.slot_index_of(voice) {
+            self.routes[idx].clear();
+            self.routes[idx].extend_from_slice(routes);
         }
     }
 
@@ -211,59 +200,31 @@ impl Engine {
         rate: NonZeroU32,
         report: &mut RenderReport,
     ) {
-        for idx in 0..self.state.voices().len() {
-            let Some(slot_id) = self.state.voices()[idx].map(|voice| voice.slot) else {
+        for idx in 0..self.state.voices.len() {
+            let Some(voice) = &mut self.state.voices[idx] else {
                 continue;
             };
-            let Some(Some(backing)) = self.table.get(slot_id.0) else {
-                self.retire_finished_voice(idx);
-                continue;
+            let backing = self.table[voice.slot.0]
+                .as_ref()
+                .expect("invariant: unbind stops voices");
+            let mut ctx = VoiceRender {
+                backing,
+                routes: &self.routes[idx],
+                filter: &mut self.filters[idx],
+                window: &self.window,
+                dfd: &mut self.dfd_pool,
+                rate,
             };
-            let step = {
-                let mut ctx = VoiceRender {
-                    backing,
-                    routes: &self.routes[idx],
-                    filter: &mut self.filters[idx],
-                    drones: &mut self.drones,
-                    dfd: &mut self.dfd_pool,
-                    rate,
-                };
-                match self.state.voices_mut()[idx].as_mut() {
-                    Some(voice) => voice.render(&mut ctx, planes, range.clone()),
-                    None => continue,
-                }
-            };
+            let step = voice.render(&mut ctx, planes, range.clone());
             report.tail_underruns += step.underruns;
             report.tail_failures += step.failures;
-            if !step.live {
-                self.retire_finished_voice(idx);
+            if !step.live
+                && let Some(slot) = self.state.clear_finished(idx)
+            {
+                self.dfd_pool.retire_slot(slot);
             }
         }
     }
-
-    fn retire_finished_voice(&mut self, idx: usize) {
-        let Some((id, slots)) = self.state.clear_finished(idx) else {
-            return;
-        };
-        if let Some(dfd_idx) = slots.dfd {
-            self.dfd_pool.retire_slot(dfd_idx);
-        }
-        if let Some(drone_idx) = slots.drone {
-            self.drones.release(drone_idx, id);
-        }
-        self.filters[idx].clear_owner();
-        self.routes[idx].clear();
-    }
-}
-
-fn retired_aux<'state>(
-    old: &'state [Option<VoiceId>],
-    next: &'state [Option<VoiceId>],
-) -> impl Iterator<Item = (usize, VoiceId)> + 'state {
-    old.iter()
-        .zip(next)
-        .enumerate()
-        .filter_map(|(idx, (&prev, &curr))| prev.filter(|_| prev != curr).map(|id| (idx, id)))
 }
 
 /// Why a [`Sampler::render`] call wrote no audio.
@@ -272,7 +233,7 @@ fn retired_aux<'state>(
 pub enum RenderError {
     #[error("output frame span is not representable")]
     Frames,
-    #[error("output channel plane list is empty")]
+    #[error("output requires one to eight planes")]
     Channels,
     #[error("output plane holds {len} frames; block requires {frames}")]
     Plane { frames: usize, len: usize },
