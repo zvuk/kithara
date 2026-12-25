@@ -1,0 +1,19 @@
+[perf]
+primary_lane = "flash-on-wreq"
+nextest_profile = "perf"
+
+[[perf.lanes]]
+flash = true
+backend = "wreq"
+
+[[perf.lanes]]
+flash = false
+backend = "wreq"
+
+[[perf.lanes]]
+flash = true
+backend = "apple"
+
+[[perf.lanes]]
+flash = false
+backend = "apple"

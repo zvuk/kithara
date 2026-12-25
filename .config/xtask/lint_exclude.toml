@@ -1,0 +1,40 @@
+[lint_exclude]
+# Test code dropped from EVERY lint namespace (arch, style, idioms) so baselines
+# show production debt only. `#[cfg(test)]` blocks (inline `mod tests {}`, test
+# `fn`/`impl`) are stripped automatically through AST on top of these globs.
+# build.rs is compile-time, never a production-runtime path, so it is excluded too.
+# Only crate paths belong here: the source walker's default scope is the `crates`
+# tree, so the top-level `tests` and `tests/fuzz` packages never reach a glob.
+paths = [
+  "**/tests/**",
+  "**/tests.rs",
+  "**/*_test.rs",
+  "**/*_tests.rs",
+  "**/test_*.rs",
+  "**/benches/**",
+  "**/build.rs",
+  "crates/kithara-test-utils/**",
+  "crates/kithara-test-macros/**",
+]
+# Build tooling. It is not a runtime path, so the runtime-architecture rules do
+# not apply: `arch`, `idioms`, and ast-grep drop these on top of `paths`. Its
+# lexical checks would also misfire on the lint engine's own sources, which
+# carry the very patterns they detect. `style` does NOT drop them - comment
+# hygiene, doc size, and ordering are about the source an agent reads, and
+# tooling source is read like any other.
+tooling_paths = ["crates/kithara-devtools/**", "crates/kithara-devtools-*/**"]
+modules = []
+# Hard-correctness rules that must scan the FULL tree (tests included),
+# bypassing the `paths` exclusions above. Each runs in a second ast-grep pass
+# with no exclude globs; the rule's own `files:`/`ignores:` scope it.
+scan_all_rules = [
+  "arch.no-direct-time",
+  "arch.no-direct-thread-wait",
+  "arch.no-flash-time-hacks",
+  "arch.no-raw-test",
+  "arch.no-raw-test-block-on",
+  "arch.test-modules-use-shared-primitives",
+  "arch.tests-use-shared-primitives",
+  "perf.no-local-test-pools",
+  "style.no-items-in-lib-or-mod-rs",
+]

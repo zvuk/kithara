@@ -1,0 +1,8 @@
+[workspace-scan]
+# The Rust sources the ratchets walk by default: every library crate and the
+# integration test package. `xtask` stays out; it is the tooling, not the product
+# the architecture and idiom ratchets judge.
+default_roots = ["crates", "tests"]
+# Cargo build output can also live below an individual crate (for example the
+# multi-target FFI builds). Generated bindings are not workspace source.
+exclude = ["target/**", "**/target/**"]
