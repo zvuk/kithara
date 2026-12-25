@@ -340,17 +340,14 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
         duration: VariantDuration::Unknown,
         variant_index: VariantIndex::new(1),
     });
-    dec(id, AudioCodec::Flac, ContainerFormat::Flac, R48);
-    assert_eq!(sh().signal_path_view.stages[RES_IDX].status, "UNVERIFIED");
+    for flags in [(false, false), (true, false), (false, true)] {
+        dec(id, AudioCodec::Flac, ContainerFormat::Flac, R48);
+        res(id, (R48, R48), flags);
+        assert_eq!(sh().signal_path_view.stages[RES_IDX].status, "UNVERIFIED");
+    }
     res(id, (R48, R48), (true, false));
-    assert_eq!(sh().signal_path_view.stages[RES_IDX].status, "UNVERIFIED");
-    dec(id, AudioCodec::Flac, ContainerFormat::Flac, R48);
-    res(id, (R48, R48), (false, true));
-    assert_eq!(sh().signal_path_view.stages[RES_IDX].status, "UNVERIFIED");
-    res(id, (R48, R48), (true, false));
-    let settled = sh();
-    assert_eq!(settled.signal_path_view.verdict, "SHARED");
-    assert_eq!(settled.signal_path_view.stages[RES_IDX].status, "BYPASSED");
+    let settled = sh().signal_path_view;
+    assert!(settled.verdict == "SHARED" && settled.stages[RES_IDX].status == "BYPASSED");
     let g = GainDb::default();
     let boost = [g, g, g, GainDb::from(BOOST_DB)];
     assert_eq!(v_of(&boost, def, OM::SharedMixer, EM::ThreeBand), "SHARED");
