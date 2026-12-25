@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Public graphic EQ contract. `master_eq.rs` holds the response of each band.
-//!
-//! The preamp and the 31 Hz shelf alone move a steady signal. The second edit
-//! of the block size test lands in the middle of a glide.
-
 use std::{f64::consts::TAU, num::NonZeroU32};
 
 use kithara_effects::{DeckEffect, FxParamChange, FxSlot, graphic_eq::GraphicEqConfig};
@@ -58,7 +53,6 @@ fn step(plane: &[f32]) -> f32 {
     steps.fold(0.0, f32::max)
 }
 
-/// A step bends `plane` by its height, and a glide by the change of its slope.
 fn bend(plane: &[f32]) -> f32 {
     let bends = plane.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
     bends.fold(0.0, f32::max)
@@ -139,7 +133,6 @@ fn graphic_eq_glides_alike_in_any_block_size() {
 
 #[kithara::test]
 fn graphic_eq_returns_a_raised_band_to_flat_without_a_step() {
-    /// High, so that a dropped history shows as a step.
     const LEVEL: f32 = 0.4;
 
     for rate in [44_100, 48_000, 96_000, 192_000, 384_000] {

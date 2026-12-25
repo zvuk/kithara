@@ -206,10 +206,10 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
     }
 
     /// Whether nothing above -120 dBFS has entered the history over the
-    /// ring-out window; a fresh comb has rung out.
+    /// ring-out window and no tap crossfade is active or waiting.
     #[must_use]
     pub(super) const fn rung_out(&self) -> bool {
-        self.quiet >= self.window
+        self.quiet >= self.window && self.cross.is_none() && self.pending.is_none()
     }
 
     /// Ends a running cross already beyond its new length.

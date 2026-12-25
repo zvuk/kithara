@@ -198,6 +198,9 @@ impl DeckEffect for Switched {
             }
             return;
         };
+        if frames == 0 {
+            return;
+        }
         self.retarget();
         let [left, right] = output;
         let mut start = 0;

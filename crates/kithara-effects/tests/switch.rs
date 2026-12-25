@@ -205,12 +205,8 @@ fn switch_fades_the_full_signal_in_and_out_and_never_calls_the_processor_while_o
     assert_eq!(bits(&again), bits(&on), "on again fades in alike");
 }
 
-/// Frames of the scripted session.
 const SESSION: usize = 4_000;
 
-/// Edits of an [`offer`]: frame, selector, Enabled and the gain the output then
-/// moves to. In turn they replace, return in the middle of a fade, clear, refill,
-/// switch off and on within one fade and repeat a choice.
 const SCRIPT: [(usize, f64, f64, f32); 11] = [
     (5, 2.0, 1.0, 2.0),
     (600, 3.0, 1.0, 3.0),
@@ -234,8 +230,6 @@ fn offer(probes: &[Probe; 4]) -> MasterSlot<TestPools> {
         .offer(MasterFx::Drive, fourth)
 }
 
-/// The gain of the scripted output at each frame. Every edit that changes the
-/// choice moves it in a line from its present value.
 fn scripted_gains() -> Vec<f32> {
     let mut gains = vec![1.0_f32; SESSION];
     let moves = SCRIPT.chunk_by(|a, b| (a.1, a.2) == (b.1, b.2));
@@ -254,8 +248,6 @@ fn scripted_gains() -> Vec<f32> {
 
 #[kithara::test]
 fn master_slot_moves_between_full_signals_and_calls_only_what_is_heard() {
-    /// Edits of [`SCRIPT`] between which each probe hears the input. It also hears
-    /// the fade that starts at the second edit to its end.
     const HEARD: [&[(usize, usize)]; 4] = [
         &[(1_350, 1_800)],
         &[(5, 600)],
@@ -391,7 +383,6 @@ fn play(effect: &mut dyn DeckEffect, span: Range<usize>) -> Planes {
     output
 }
 
-/// A processor alone at `rate`, settled in silence with `change` in place.
 fn alone(slot: &Slot, rate: NonZeroU32, change: FxParamChange) -> Box<dyn DeckEffect> {
     let mut effect = slot.prepare(rate, FAST, &pools()).expect("prepared");
     effect.set(change);
@@ -526,10 +517,7 @@ fn a_rack_unit_comes_back_like_a_new_one() {
 
 #[kithara::test]
 fn production_choices_rest_only_when_silence_changes_nothing() {
-    /// The silences of the signal: before it starts and while it pauses. The
-    /// pause is too short for the level averages of Glue and Drive to rest.
     const SILENCES: [Range<usize>; 2] = [0..4_500, 5_524..13_800];
-    /// Its glide ends before the fade it opens.
     const FAINT_DRIVE: f64 = 0.0008;
 
     let slot = MasterSlot::new(MasterFx::Sub)
@@ -612,4 +600,87 @@ fn production_choices_rest_only_when_silence_changes_nothing() {
             );
         }
     }
+}
+
+#[kithara::test]
+fn empty_process_calls_do_not_commit_pending_switch_edits() {
+    const ENABLED: usize = 3;
+    let slot = Switch::new(ToneConfig::default());
+    let prepare = || slot.prepare(RATE, RATE, &pools()).expect("prepared");
+    let settle = |effect: &mut dyn DeckEffect| {
+        effect.set(FxParamChange {
+            index: 0,
+            value: 1.9,
+        });
+        effect.set(FxParamChange {
+            index: ENABLED,
+            value: 1.0,
+        });
+        let _ = play(effect, 0..4_000);
+        effect.set(FxParamChange {
+            index: ENABLED,
+            value: 0.0,
+        });
+        let _ = play(effect, 4_000..4_000 + 2 * FADE);
+    };
+    let start = 4_000 + 2 * FADE;
+    let end = start + 4_000;
+
+    let mut plain = prepare();
+    settle(&mut *plain);
+    plain.set(FxParamChange {
+        index: ENABLED,
+        value: 1.0,
+    });
+    plain.set(FxParamChange {
+        index: 0,
+        value: 0.6,
+    });
+    let without = play(&mut *plain, start..end);
+
+    let mut interrupted = prepare();
+    settle(&mut *interrupted);
+    interrupted.set(FxParamChange {
+        index: ENABLED,
+        value: 1.0,
+    });
+    interrupted.process([&[], &[]], [&mut [], &mut []]);
+    interrupted.set(FxParamChange {
+        index: 0,
+        value: 0.6,
+    });
+    interrupted.process([&[], &[]], [&mut [], &mut []]);
+    let with_empty = play(&mut *interrupted, start..end);
+
+    assert_eq!(bits(&without), bits(&with_empty));
+
+    let change = FxParamChange {
+        index: 0,
+        value: 0.6,
+    };
+    let mut reference = alone(&ToneConfig::default(), RATE, change);
+    let expected = play(&mut *reference, start..end);
+    for (heard, expected) in without.iter().zip(&expected) {
+        let pairs = heard.iter().zip(expected).skip(FADE);
+        let drift = pairs.fold(0.0_f32, |drift, (a, b)| drift.max((a - b).abs()));
+        assert!(drift <= 1e-6);
+    }
+
+    let probe = Probe::new();
+    let mut switch = Switch::new(probe.clone())
+        .prepare(RATE, RATE, &pools())
+        .expect("prepared");
+    switch.set(FxParamChange {
+        index: 1,
+        value: 1.0,
+    });
+    switch.process([&[], &[]], [&mut [], &mut []]);
+    switch.set(FxParamChange {
+        index: 1,
+        value: 0.0,
+    });
+    assert!(switch.tail_exhausted());
+    assert!(probe.heard().is_empty());
+    let input = [vec![0.5; FRAMES], vec![-0.25; FRAMES]];
+    assert_bypass(&mut *switch, &probe, &input);
 }

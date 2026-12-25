@@ -563,7 +563,11 @@ fn raised_bands_match_the_cookbook_at_every_rate(
             let input: Vec<_> = DC_AND_NYQUIST.into_iter().cycle().take(4_096).collect();
             let mut actual = input.clone();
             StateVariableFilter::<1>::new()
-                .process_fixed(&mut [&mut actual[..]], 0..input.len(), &band.raised(gain))
+                .process_fixed(
+                    &mut [&mut actual[..]],
+                    0..input.len(),
+                    &band.raised(gain).expect("representable gain"),
+                )
                 .expect("equal extent");
             let mut memory = [0.0_f64; 2];
             for (frame, (input, actual)) in input.iter().zip(&actual).enumerate() {
@@ -580,6 +584,68 @@ fn raised_bands_match_the_cookbook_at_every_rate(
     for (centre, q) in [(24_000.0, Q), (0.0, Q), (1_000.0, 0.0), (1_000.0, f64::NAN)] {
         let refused = SvfBand::new(SVF_RATE, centre, q, shape);
         assert!(matches!(refused, Err(FilterError::Parameters)));
+    }
+}
+
+#[kithara::test]
+#[case(BandShape::Bell)]
+#[case(BandShape::LowShelf)]
+#[case(BandShape::HighShelf)]
+fn raised_bands_reject_unrepresentable_gain(#[case] shape: BandShape) {
+    let band = SvfBand::new(SVF_RATE, 1_000.0, Q, shape).expect("a band");
+    for gain in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        -30_000.0,
+        -759.0,
+        771.0,
+        30_000.0,
+    ] {
+        assert!(matches!(band.raised(gain), Err(FilterError::Parameters)));
+    }
+}
+
+#[kithara::test]
+fn a_bell_rejects_damping_that_overflows_when_raised() {
+    assert!(matches!(
+        SvfBand::new(SVF_RATE, 1_000.0, 1e-305, BandShape::Bell)
+            .expect("band")
+            .raised(-200.0),
+        Err(FilterError::Parameters)
+    ));
+}
+
+#[kithara::test]
+#[case(BandShape::Bell)]
+#[case(BandShape::LowShelf)]
+#[case(BandShape::HighShelf)]
+fn raised_bands_accept_boundary_representable_gain(#[case] shape: BandShape) {
+    let band = SvfBand::new(SVF_RATE, 1_000.0, Q, shape).expect("a band");
+    for gain in [-758.0, 0.0, 770.0] {
+        let design = band.raised(gain).expect("representable gain");
+        let mut samples = [0.5_f32, -0.25, 0.0, 0.125];
+        let len = samples.len();
+        StateVariableFilter::<1>::new()
+            .process_fixed(&mut [&mut samples[..]], 0..len, &design)
+            .expect("equal extent");
+        assert!(samples.iter().all(|sample| !sample.is_nan()));
+        if gain == 770.0 {
+            let mut tiny = [1e-38_f32, 0.0];
+            let len = tiny.len();
+            StateVariableFilter::<1>::new()
+                .process_fixed(&mut [&mut tiny[..]], 0..len, &design)
+                .expect("equal extent");
+            assert!(tiny.iter().all(|sample| sample.is_finite()));
+        }
+        if gain == -758.0 || gain == 0.0 {
+            let mut unit = [0.5_f32, -0.25];
+            let len = unit.len();
+            StateVariableFilter::<1>::new()
+                .process_fixed(&mut [&mut unit[..]], 0..len, &design)
+                .expect("equal extent");
+            assert!(unit.iter().all(|sample| sample.is_finite()));
+        }
     }
 }
 

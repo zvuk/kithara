@@ -126,15 +126,24 @@ impl SvfBand {
         })
     }
 
-    /// The design that raises the band by a finite `gain` in dB. The raised
-    /// samples must fit `f32`. The design matches the RBJ cookbook, and at
-    /// 0 dB it passes the signal.
-    #[must_use]
-    pub fn raised(&self, gain: f64) -> SvfDesign {
+    /// Builds the design that raises the band by `gain` in dB.
+    /// At 0 dB it passes the signal, and nonzero gains match the RBJ cookbook.
+    ///
+    /// # Errors
+    /// [`FilterError::Parameters`] if `gain` is non-finite, its linear amplitude
+    /// lies outside `[f32::MIN_POSITIVE, f32::MAX]`, or the design overflows `f64`.
+    pub fn raised(&self, gain: f64) -> Result<SvfDesign, FilterError> {
+        if !gain.is_finite() {
+            return Err(FilterError::Parameters);
+        }
         let Self { damping, .. } = *self;
         let quarter = (gain * consts::QUARTER_NEPERS_PER_DB).exp();
         let root = quarter * quarter;
-        let excess = root * root - 1.0;
+        let scale = root * root;
+        if !(f64::from(f32::MIN_POSITIVE)..=f64::from(f32::MAX)).contains(&scale) {
+            return Err(FilterError::Parameters);
+        }
+        let excess = scale - 1.0;
         let (gain, damping, mix) = match self.shape {
             BandShape::Bell => {
                 let damping = damping / root;
@@ -149,7 +158,18 @@ impl SvfBand {
                 (self.gain * quarter, damping, mix)
             }
         };
-        SvfDesign::with(gain, damping, Tap::Mix(mix))
+        let design = SvfDesign::with(gain, damping, Tap::Mix(mix));
+        if !(gain.is_finite()
+            && (self.gain == 0.0 || gain > 0.0)
+            && damping.is_finite()
+            && damping > 0.0
+            && design.coefficients[0] > 0.0
+            && design.coefficients.into_iter().all(f64::is_finite)
+            && mix.into_iter().all(f64::is_finite))
+        {
+            return Err(FilterError::Parameters);
+        }
+        Ok(design)
     }
 }
 
@@ -759,7 +779,11 @@ mod tests {
             .collect::<Result<_, _>>()
             .expect("valid designs");
         let band = SvfBand::new(rate, 2_000.0, FRAC_1_SQRT_2, BandShape::HighShelf);
-        designs.push(band.expect("valid band").raised(6.0));
+        designs.push(
+            band.expect("valid band")
+                .raised(6.0)
+                .expect("representable gain"),
+        );
         for design in designs {
             let mut fixed_baseline: Option<[Vec<f32>; 2]> = None;
             for (name, run) in crate::backend::route::table::svf_fixed::routes() {

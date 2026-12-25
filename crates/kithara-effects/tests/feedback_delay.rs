@@ -150,6 +150,62 @@ fn bits(samples: &[f32]) -> Vec<u32> {
     samples.iter().map(|sample| sample.to_bits()).collect()
 }
 
+fn silent(length: usize) -> [Vec<f32>; 2] {
+    [vec![0.0; length], vec![0.0; length]]
+}
+
+fn play_owner(
+    effect: &mut FeedbackDelay,
+    input: &[Vec<f32>; 2],
+    block: usize,
+    changes: &[(usize, FxParamChange)],
+    cuts: &[usize],
+    skip: bool,
+) -> ([Vec<f32>; 2], usize, bool) {
+    let length = input[0].len();
+    let mut wet = silent(length);
+    let mut changes = changes.iter().peekable();
+    let mut start = 0_usize;
+    let mut skipped = 0_usize;
+    let mut spent_in_silence = false;
+    while start < length {
+        while let Some((_, change)) = changes.next_if(|(at, _)| *at == start) {
+            assert!(
+                effect.parameters()[change.index].contains(change.value),
+                "the delay takes {change:?}"
+            );
+            effect.set(*change);
+        }
+        let next_change = changes.peek().map_or(length, |(at, _)| *at);
+        let next_cut = cuts
+            .iter()
+            .copied()
+            .filter(|at| *at > start)
+            .min()
+            .unwrap_or(length);
+        let due = next_change.min(next_cut).min(length);
+        let end = start.saturating_add(block).min(due);
+        let quiet = input[0][start..end]
+            .iter()
+            .chain(&input[1][start..end])
+            .all(|sample| *sample == 0.0);
+        if skip && quiet && effect.tail_exhausted() {
+            skipped = skipped.saturating_add(1);
+        } else {
+            let [left, right] = &mut wet;
+            effect.process(
+                [&input[0][start..end], &input[1][start..end]],
+                [&mut left[start..end], &mut right[start..end]],
+            );
+        }
+        if quiet && effect.tail_exhausted() {
+            spent_in_silence = true;
+        }
+        start = end;
+    }
+    (wet, skipped, spent_in_silence)
+}
+
 fn assert_near(actual: &[f32], expected: &[f64], what: &str) {
     assert_eq!(actual.len(), expected.len(), "{what}: length");
     let worst = actual
@@ -936,4 +992,102 @@ fn initial_delay_exceeding_capacity_is_refused_before_preparation() {
     };
     assert!(config(1.5).is_err());
     assert!(config(1.0).is_ok());
+}
+
+#[kithara::test]
+fn feedback_delay_finishes_silent_time_crossfades_before_reporting_exhaustion() {
+    const INITIAL: u32 = 8;
+    const FIRST: f64 = 48.0;
+    const LAST: f64 = 64.0;
+    const BLOCKS: [usize; 4] = [1, 7, 64, 513];
+    let settings = settings(INITIAL, 128, 0.5, f32::from(FeedbackHighPass::MIN));
+    let ramp = frames(RAMP);
+    let silent_len = 2 * ramp + 600;
+    let pause = ramp / 3;
+    let echo_tail = 4 * frames(64);
+    let mut prepared = delay(settings);
+    assert!(prepared.tail_exhausted(), "a prepared delay holds silence");
+    prepared.set(time(FIRST));
+    assert!(
+        !prepared.tail_exhausted(),
+        "a time change holds the tail at once"
+    );
+    let single = [(0, time(FIRST))];
+    let chained = [(0, time(FIRST)), (ramp / 2, time(LAST))];
+    let leads = [(&single[..], FIRST), (&chained[..], LAST)];
+    for (changes, final_tap) in leads {
+        let mut input = silent(silent_len + echo_tail);
+        input[0][silent_len] = 1.0;
+        input[1][silent_len] = -0.5;
+        let cuts = [silent_len];
+        let tap = final_tap.to_usize().expect("a whole tap");
+        for block in BLOCKS {
+            let (full, _, spent) =
+                play_owner(&mut delay(settings), &input, block, changes, &cuts, false);
+            let (owned, skipped, _) =
+                play_owner(&mut delay(settings), &input, block, changes, &cuts, true);
+            assert_eq!(
+                full.each_ref().map(|plane| bits(plane)),
+                owned.each_ref().map(|plane| bits(plane)),
+                "block {block}: owner-skipped silence matches uninterrupted processing"
+            );
+            assert!(
+                spent,
+                "block {block}: the tail turns spent during the silent lead"
+            );
+            assert!(
+                skipped >= 1,
+                "block {block}: at least one silent block was skipped once exhausted"
+            );
+            let [left, right] = &full;
+            assert_eq!(
+                left[silent_len + frames(INITIAL)],
+                0.0,
+                "block {block}: the left impulse leaves the initial tap silent"
+            );
+            assert_eq!(
+                right[silent_len + frames(INITIAL)],
+                0.0,
+                "block {block}: the right impulse leaves the initial tap silent"
+            );
+            assert_eq!(
+                left[silent_len + tap],
+                1.0,
+                "block {block}: the left impulse echoes at the final tap"
+            );
+            assert_eq!(
+                right[silent_len + tap],
+                -0.5,
+                "block {block}: the right impulse echoes at the final tap"
+            );
+        }
+    }
+    let mut mid = silent(pause + echo_tail);
+    mid[0][pause] = 1.0;
+    mid[1][pause] = -0.5;
+    let mid_changes = [(0, time(FIRST))];
+    let mid_cuts = [pause];
+    for block in BLOCKS {
+        let (full, _, _) = play_owner(
+            &mut delay(settings),
+            &mid,
+            block,
+            &mid_changes,
+            &mid_cuts,
+            false,
+        );
+        let (owned, _, _) = play_owner(
+            &mut delay(settings),
+            &mid,
+            block,
+            &mid_changes,
+            &mid_cuts,
+            true,
+        );
+        assert_eq!(
+            full.each_ref().map(|plane| bits(plane)),
+            owned.each_ref().map(|plane| bits(plane)),
+            "block {block}: a mid-crossfade impulse matches with owner-skipped silence"
+        );
+    }
 }

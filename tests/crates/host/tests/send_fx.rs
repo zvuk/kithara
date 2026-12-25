@@ -683,6 +683,7 @@ mod slot_params_and_production_rack {
     use kithara::{
         effects::{
             FxPrepareError, FxSlotParam,
+            MasterFx::{Drive, Glue, Sub, Tone},
             chorus::{BaseDelay, ChorusConfig, Depth},
             glue_compressor::{Amount, GlueCompressor},
         },
@@ -986,8 +987,6 @@ mod slot_params_and_production_rack {
 
     #[kithara::test(tokio, platform = all)]
     async fn master_positions_recall_one_value_per_processor() {
-        use MasterFx::{Drive, Glue, Sub, Tone};
-
         let h = mastered_deck(Vec::new(), production_master_fx(), SessionDuckingMode::Off).await;
         let edit = async |edits: Vec<FxSlotChange>| {
             h.host().fx(When::Next, edits).await.expect("an edit");

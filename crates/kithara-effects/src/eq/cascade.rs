@@ -79,7 +79,7 @@ impl Band {
             if gain == 0.0 && self.gain.has_settled() {
                 self.filter.reset();
             } else if let Some(shape) = &self.shape {
-                let design = shape.raised(gain);
+                let design = shape.raised(gain)?;
                 self.filter
                     .process_fixed(&mut planes, start..end, &design)?;
             }
