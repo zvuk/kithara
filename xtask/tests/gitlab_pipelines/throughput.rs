@@ -292,11 +292,18 @@ fn jobs_the_draft_answered(
                     .unwrap_or_else(|| &step["args"])
                     .clone()
             };
-            let suite = args("quarantine")
-                .as_array()
-                .and_then(|args| args.first().cloned())
-                .is_some_and(|first| first.as_str() == Some("test"));
-            args("branch") == args("quarantine") && !suite
+            let program = step
+                .get("program")
+                .or_else(|| entry.get("program"))
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default();
+            let ready = args("quarantine");
+            let suite = program == "just"
+                && ready.as_array().is_some_and(|args| {
+                    matches!(args.as_slice(), [test, run, ..]
+                        if test.as_str() == Some("test") && run.as_str() == Some("run"))
+                });
+            args("branch") == ready && !suite
         });
         if same_plan {
             answered.insert(job);
