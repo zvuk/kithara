@@ -1007,11 +1007,7 @@ mod tests {
         cancel: CancelToken,
         registry: Option<KeyProcessorRegistry>,
     ) -> TestKeyStore {
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Memory)
-            .cancel(cancel.clone())
-            .build();
-        make_store_with_assets(bus, cancel, registry, &store)
+        make_store_with_options(bus, cancel, registry, NetOptions::default())
     }
 
     fn make_store_with_options(
@@ -1024,21 +1020,7 @@ mod tests {
             .backend(StorageBackend::Memory)
             .cancel(cancel.clone())
             .build();
-        let downloader = crate::test_downloader::downloader_with_options(options, cancel);
-        let handle = downloader.register(
-            Arc::new(MockPeer {
-                cancel: CancelToken::never(),
-            }),
-            Some(bus.clone()),
-        );
-        KeyStore::new(
-            handle,
-            test_scope(&store),
-            bus.clone(),
-            None,
-            registry,
-            crate::test_pools::pools(),
-        )
+        make_store_with_assets_and_options(bus, cancel, registry, &store, options)
     }
 
     fn test_scope(store: &TestAssetStore) -> TestAssetScope {
@@ -1056,7 +1038,23 @@ mod tests {
         registry: Option<KeyProcessorRegistry>,
         store: &TestAssetStore,
     ) -> TestKeyStore {
-        let downloader = crate::test_downloader::downloader(network_cancel);
+        make_store_with_assets_and_options(
+            bus,
+            network_cancel,
+            registry,
+            store,
+            NetOptions::default(),
+        )
+    }
+
+    fn make_store_with_assets_and_options(
+        bus: &EventBus,
+        network_cancel: CancelToken,
+        registry: Option<KeyProcessorRegistry>,
+        store: &TestAssetStore,
+        options: NetOptions,
+    ) -> TestKeyStore {
+        let downloader = crate::test_downloader::downloader_with_options(options, network_cancel);
         let handle = downloader.register(
             Arc::new(MockPeer {
                 cancel: CancelToken::never(),

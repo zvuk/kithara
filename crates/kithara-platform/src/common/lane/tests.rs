@@ -359,6 +359,7 @@ mod native {
         running.await.expect("first job is running");
         runtime.shutdown_background();
         assert!(!*cleaned.lock());
+        let trace = usdt::scope();
         hold.release();
 
         let first_res = platform::time::timeout(Duration::from_secs(5), first)
@@ -370,6 +371,10 @@ mod native {
         assert_eq!(first_res, Ok(11));
         assert_eq!(cleanup_res, Ok(22));
         assert!(*cleaned.lock());
+        trace
+            .wait_for(|events| events.iter().any(|event| event.probe == "serial_lane_idle"))
+            .await;
+        drop(trace);
 
         let post_shutdown = platform::time::timeout(Duration::from_secs(5), lane.spawn(|| 33))
             .await
