@@ -40,6 +40,7 @@ fn protect_directory(path: &Path) -> io::Result<()> {
 and reaps a running child before the lease drops.
 
 `FileLock::shared` and `FileLock::exclusive` wait without a deadline.
-`Protocol::hold` uses `FileLock::shared_until` with a deadline.
+`Protocol::hold` takes a shared lock with a deadline and preserves file contents.
+Lease and heartbeat markers must be regular files with one link.
 `Protocol::evict` uses `FileLock::try_exclusive` without waiting.
 `kithara-devtools-context` re-exports this crate as `lease` and its `lock` module.

@@ -5537,10 +5537,12 @@ name = "kithara-devtools-lease"
 version = "0.0.1-alpha5"
 dependencies = [
  "fs4",
+ "libc",
  "same-file",
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

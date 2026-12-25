@@ -36,7 +36,7 @@ pub struct Eviction {
 struct Heartbeat {
     failures: Receiver<Error>,
     stop: Sender<()>,
-    beating: JoinHandle<()>,
+    beating: JoinHandle<File>,
 }
 
 /// Claim a shared lease on `directory` until the guard drops.
@@ -107,6 +107,9 @@ impl<'a> Protocol<'a> {
             {
                 return Ok(lease);
             }
+            if Instant::now() >= deadline {
+                return Err(Error::new(ErrorKind::TimedOut, "lease marker moved"));
+            }
         }
     }
 }
@@ -119,17 +122,22 @@ fn take_named(
 ) -> io::Result<Option<Lease>> {
     let probe = file.try_clone()?;
     let subject = format!("the build directory lease {}", path.display());
-    let lock = FileLock::shared_until(file, &subject, deadline)?;
+    let lock = FileLock::shared_without_record(file, &subject, Some(deadline), || Ok(()))?;
     if !still_at(&probe, path)? {
         return Ok(None);
     }
-    probe.set_modified(SystemTime::now())?;
     let directory = path
         .parent()
         .ok_or_else(|| Error::other(format!("{} names no directory", path.display())))?
         .to_path_buf();
+    let heartbeat_path = directory.join(&heartbeat_file);
+    let heartbeat = open(&heartbeat_path)?;
+    if !still_at(&probe, path)? {
+        return Ok(None);
+    }
+    probe.set_modified(SystemTime::now())?;
     Ok(Some(Lease {
-        heartbeat: Some(Heartbeat::start(directory.join(&heartbeat_file))?),
+        heartbeat: Some(Heartbeat::start(heartbeat, heartbeat_path)?),
         file: path
             .file_name()
             .ok_or_else(|| Error::other("lease has no filename"))?
@@ -160,26 +168,98 @@ fn fence(file: File, path: &Path) -> io::Result<Option<Eviction>> {
 }
 
 fn still_at(file: &File, path: &Path) -> io::Result<bool> {
-    let current = match Handle::from_path(path) {
+    let current = match checked_open(path, &mut OpenOptions::new()) {
         Ok(current) => current,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    Ok(Handle::from_file(file.try_clone()?)? == current)
+    Ok(Handle::from_file(file.try_clone()?)? == Handle::from_file(current)?)
 }
 
 fn open(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)
+    checked_open(path, OpenOptions::new().create(true))
+}
+
+fn checked_open(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidData,
+            format!("invalid lease marker {}", path.display()),
+        )
+    };
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => return Err(invalid()),
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let file = platform::open(path, options.read(true).write(true).truncate(false))?;
+    if !platform::valid(&file)? {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+mod platform {
+    use std::{
+        fs::{File, OpenOptions},
+        io,
+        os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
+        path::Path,
+    };
+
+    pub(super) fn open(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+        options
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)
+    }
+
+    pub(super) fn valid(file: &File) -> io::Result<bool> {
+        let metadata = file.metadata()?;
+        Ok(metadata.is_file() && metadata.nlink() == 1)
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::{
+        fs::{File, OpenOptions},
+        io,
+        os::windows::{fs::OpenOptionsExt as _, io::AsRawHandle as _},
+        path::Path,
+    };
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
+    };
+
+    pub(super) fn open(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    pub(super) fn valid(file: &File) -> io::Result<bool> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        let handle = file.as_raw_handle();
+        // SAFETY: file keeps the handle live and info is writable result storage.
+        unsafe {
+            if GetFileType(handle) != FILE_TYPE_DISK {
+                return Ok(false);
+            }
+            if GetFileInformationByHandle(handle, &mut info) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let invalid = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        Ok(info.nNumberOfLinks == 1 && info.dwFileAttributes & invalid == 0)
+    }
 }
 
 impl Heartbeat {
-    fn start(path: PathBuf) -> io::Result<Self> {
-        beat(&path)?;
+    fn start(file: File, path: PathBuf) -> io::Result<Self> {
+        beat(&file, &path)?;
         let (stop, stopped) = mpsc::channel::<()>();
         let (failed, failures) = mpsc::sync_channel(1);
         let beating = Builder::new()
@@ -188,8 +268,9 @@ impl Heartbeat {
                 while let Err(RecvTimeoutError::Timeout) =
                     stopped.recv_timeout(consts::LEASE_HEARTBEAT)
                 {
-                    Self::refresh(&path, &failed);
+                    Self::refresh(&file, &path, &failed);
                 }
+                file
             })?;
         Ok(Self {
             failures,
@@ -198,8 +279,13 @@ impl Heartbeat {
         })
     }
 
-    fn refresh(path: &Path, failed: &SyncSender<Error>) {
-        if let Err(error) = beat(path) {
+    fn stop(self) -> Option<File> {
+        drop(self.stop);
+        self.beating.join().ok()
+    }
+
+    fn refresh(file: &File, path: &Path, failed: &SyncSender<Error>) {
+        if let Err(error) = beat(file, path) {
             warn!("lease heartbeat {} not refreshed: {error}", path.display());
             let _ = failed.try_send(error);
         }
@@ -245,16 +331,16 @@ impl Lease {
     }
 }
 
-fn beat(path: &Path) -> io::Result<()> {
-    open(path)?.set_modified(SystemTime::now())
+fn beat(file: &File, path: &Path) -> io::Result<()> {
+    if !still_at(file, path)? {
+        return Err(Error::other("lease heartbeat marker moved"));
+    }
+    file.set_modified(SystemTime::now())
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Some(Heartbeat { stop, beating, .. }) = self.heartbeat.take() {
-            drop(stop);
-            let _ = beating.join();
-        }
+        let heartbeat = self.heartbeat.take().and_then(Heartbeat::stop);
         drop(self.lock.take());
         let lease = self.directory.join(&self.file);
         let fenced = self.probe.try_clone().and_then(|file| fence(file, &lease));
@@ -262,7 +348,13 @@ impl Drop for Lease {
             if let Err(error) = self.probe.set_modified(SystemTime::now()) {
                 warn!(path = %lease.display(), %error, "lease completion not recorded");
             }
-            let _ = fs::remove_file(self.directory.join(&self.heartbeat_file));
+            let path = self.directory.join(&self.heartbeat_file);
+            if let Some(file) = heartbeat
+                && file.metadata().is_ok_and(|metadata| metadata.len() == 0)
+                && matches!(still_at(&file, &path), Ok(true))
+            {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 }
@@ -272,6 +364,7 @@ mod tests {
     use std::{
         fs,
         io::{self, BufRead as _, Write as _},
+        path::Path,
         process::{Command, Stdio},
         sync::mpsc,
         thread,
@@ -283,16 +376,153 @@ mod tests {
     use super::{Protocol, evict, fence, hold, open};
     use crate::{FILE, HEARTBEAT};
 
-    fn hold_within(directory: &std::path::Path, bound: Duration) -> io::Result<super::Lease> {
+    fn hold_within(directory: &Path, bound: Duration) -> io::Result<super::Lease> {
         Protocol::default().hold_within(directory, bound)
     }
 
-    fn take(
-        file: fs::File,
-        path: &std::path::Path,
-        deadline: Instant,
-    ) -> io::Result<Option<super::Lease>> {
+    fn take(file: fs::File, path: &Path, deadline: Instant) -> io::Result<Option<super::Lease>> {
         super::take_named(file, path, deadline, HEARTBEAT.to_owned())
+    }
+
+    #[test]
+    fn directory_locks_preserve_existing_marker_contents() {
+        let temp = TempDir::new().unwrap();
+        for name in [FILE, HEARTBEAT] {
+            fs::write(temp.path().join(name), b"unrelated").unwrap();
+        }
+
+        let lease = hold(temp.path()).unwrap();
+        assert!(evict(temp.path()).unwrap().is_none());
+        drop(lease);
+        assert!(evict(temp.path()).unwrap().is_some());
+        for name in [FILE, HEARTBEAT] {
+            assert_eq!(fs::read(temp.path().join(name)).unwrap(), b"unrelated");
+        }
+    }
+
+    fn reject_link(link: fn(&Path, &Path) -> io::Result<()>) {
+        for name in [FILE, HEARTBEAT] {
+            let temp = TempDir::new().unwrap();
+            let victim = temp.path().join("unrelated");
+            fs::write(&victim, b"preserve me").unwrap();
+            let modified = UNIX_EPOCH + Duration::from_secs(10);
+            open(&victim).unwrap().set_modified(modified).unwrap();
+            let marker = temp.path().join(name);
+            link(&victim, &marker).unwrap();
+
+            assert!(hold(temp.path()).is_err());
+            if name == FILE {
+                assert!(evict(temp.path()).is_err());
+            }
+            assert_eq!(fs::read(&victim).unwrap(), b"preserve me");
+            assert_eq!(fs::metadata(&victim).unwrap().modified().unwrap(), modified);
+            assert!(marker.symlink_metadata().is_ok());
+        }
+    }
+
+    #[test]
+    fn markers_cannot_be_hard_links() {
+        reject_link(|source, marker| fs::hard_link(source, marker));
+    }
+
+    #[test]
+    fn markers_cannot_be_directories() {
+        for name in [FILE, HEARTBEAT] {
+            let temp = TempDir::new().unwrap();
+            fs::create_dir(temp.path().join(name)).unwrap();
+            assert!(hold(temp.path()).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use std::os::unix::fs::symlink;
+
+        use super::*;
+
+        #[test]
+        fn markers_cannot_be_symlinks() {
+            reject_link(|source, marker| symlink(source, marker));
+        }
+
+        #[test]
+        fn dangling_symlinks_cannot_create_files() {
+            for name in [FILE, HEARTBEAT] {
+                let temp = TempDir::new().unwrap();
+                let missing = temp.path().join("missing");
+                symlink(&missing, temp.path().join(name)).unwrap();
+                assert!(hold(temp.path()).is_err());
+                assert!(!missing.exists());
+            }
+        }
+
+        #[test]
+        fn a_symlink_back_to_the_open_file_is_not_the_marker() {
+            let temp = TempDir::new().unwrap();
+            let path = temp.path().join(FILE);
+            let waiting = open(&path).unwrap();
+            let moved = temp.path().join("moved");
+            fs::rename(&path, &moved).unwrap();
+            symlink(&moved, &path).unwrap();
+
+            assert!(take(waiting, &path, Instant::now()).is_err());
+            assert!(!temp.path().join(HEARTBEAT).exists());
+        }
+    }
+
+    #[test]
+    fn a_hard_link_added_after_open_invalidates_the_lock() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join(FILE);
+        fs::write(&path, b"preserve me").unwrap();
+        let waiting = open(&path).unwrap();
+        let victim = temp.path().join("unrelated");
+        fs::hard_link(&path, &victim).unwrap();
+
+        assert!(take(waiting, &path, Instant::now()).is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"preserve me");
+        assert!(!temp.path().join(HEARTBEAT).exists());
+    }
+
+    #[test]
+    fn refresh_and_release_reject_new_hard_links() {
+        let temp = TempDir::new().unwrap();
+        let lease = hold(temp.path()).unwrap();
+        let path = temp.path().join(HEARTBEAT);
+        let original = open(&path).unwrap();
+        let modified = UNIX_EPOCH + Duration::from_secs(10);
+        original.set_modified(modified).unwrap();
+        fs::hard_link(&path, temp.path().join("other")).unwrap();
+
+        assert!(super::beat(&original, &path).is_err());
+        drop(lease);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    }
+
+    #[test]
+    fn refresh_and_release_leave_a_replacement_heartbeat_alone() {
+        let temp = TempDir::new().unwrap();
+        let lease = hold(temp.path()).unwrap();
+        let path = temp.path().join(HEARTBEAT);
+        let original = open(&path).unwrap();
+        fs::rename(&path, temp.path().join("previous")).unwrap();
+        let replacement = open(&path).unwrap();
+        let modified = UNIX_EPOCH + Duration::from_secs(10);
+        replacement.set_modified(modified).unwrap();
+
+        assert!(super::beat(&original, &path).is_err());
+        drop(lease);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    }
+
+    fn fail_heartbeat(lease: &mut super::Lease, directory: &Path) {
+        let path = directory.join(HEARTBEAT);
+        let original = open(&path).unwrap();
+        fs::rename(&path, directory.join("previous")).unwrap();
+        fs::create_dir(&path).unwrap();
+        let (failed, failures) = mpsc::sync_channel(1);
+        lease.heartbeat.as_mut().unwrap().failures = failures;
+        super::Heartbeat::refresh(&original, &path, &failed);
     }
 
     #[test]
@@ -315,12 +545,7 @@ mod tests {
                 .lines()
                 .any(|line| line.unwrap().contains("lease child ready"))
         );
-        let path = temp.path().join(HEARTBEAT);
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        let (failed, failures) = mpsc::sync_channel(1);
-        lease.heartbeat.as_mut().unwrap().failures = failures;
-        super::Heartbeat::refresh(&path, &failed);
+        fail_heartbeat(&mut lease, temp.path());
 
         assert!(lease.wait(&mut child).is_err());
         assert!(!child.try_wait().unwrap().unwrap().success());
@@ -344,12 +569,7 @@ mod tests {
             .unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(7));
 
-        let path = temp.path().join(HEARTBEAT);
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        let (failed, failures) = mpsc::sync_channel(1);
-        lease.heartbeat.as_mut().unwrap().failures = failures;
-        super::Heartbeat::refresh(&path, &failed);
+        fail_heartbeat(&mut lease, temp.path());
 
         let status = lease
             .wait(&mut child)
@@ -484,9 +704,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let build = temp.path().join("lane");
         let mut lease = hold(&build).unwrap();
-        let heartbeat = lease.heartbeat.take().unwrap();
-        drop(heartbeat.stop);
-        heartbeat.beating.join().unwrap();
+        drop(lease.heartbeat.take().unwrap().stop().unwrap());
         drop(lease.lock.take());
 
         let eviction = evict(&build).unwrap().unwrap();
@@ -543,13 +761,17 @@ mod tests {
         let build = temp.path().join("lane");
         fs::create_dir_all(&build).unwrap();
         let path = build.join(FILE);
+        fs::write(&path, b"preserve me").unwrap();
         let waiting = open(&path).unwrap();
-        fs::rename(&build, temp.path().join(".evicting-lane")).unwrap();
+        let moved = temp.path().join(".evicting-lane");
+        fs::rename(&build, &moved).unwrap();
         fs::create_dir_all(&build).unwrap();
 
         let taken = take(waiting, &path, Instant::now()).unwrap();
 
         assert!(taken.is_none(), "a lock on the moved lease guards nothing");
+        assert_eq!(fs::read(moved.join(FILE)).unwrap(), b"preserve me");
+        assert!(!build.join(HEARTBEAT).exists());
     }
 
     #[test]

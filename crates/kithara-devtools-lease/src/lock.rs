@@ -101,6 +101,22 @@ impl FileLock {
     where
         F: FnMut() -> io::Result<()>,
     {
+        let lock = Self::shared_without_record(file, subject, deadline, check)?;
+        if let Err(error) = clear_record(&lock.file) {
+            warn!("took {subject}, but a dead holder's record stays in its lock file: {error}");
+        }
+        Ok(lock)
+    }
+
+    pub(crate) fn shared_without_record<F>(
+        file: File,
+        subject: &str,
+        deadline: Option<Instant>,
+        check: F,
+    ) -> io::Result<Self>
+    where
+        F: FnMut() -> io::Result<()>,
+    {
         acquire(
             &file,
             subject,
@@ -108,9 +124,6 @@ impl FileLock {
             deadline,
             check,
         )?;
-        if let Err(error) = clear_record(&file) {
-            warn!("took {subject}, but a dead holder's record stays in its lock file: {error}");
-        }
         Ok(Self {
             file,
             recorded: false,
