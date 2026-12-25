@@ -125,6 +125,12 @@ extension IntegrationRegressionsIOS {
         model.selectPlaylist(catalogB.id)
         try assertOpenedCatalog(model, catalog: catalogB, previousMaxId: firstA.max() ?? 0)
         #expect(MixControls(model) == controls)
+        let native = try #require(model.kithara)
+        #expect(native.playingRate == model.selectedRate)
+        #expect(native.volume == 0)
+        #expect(native.eqGain(band: 0) == 3)
+        #expect(native.keyLock == model.keyLockRequested)
+        #expect(native.crossfadeSettings.curve == .linear)
 
         let idsB = model.playlist.map(\.id)
         model.selectPlaylist(catalogA.id)

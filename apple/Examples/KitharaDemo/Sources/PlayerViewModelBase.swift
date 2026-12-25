@@ -21,17 +21,6 @@ struct PlaylistEntry: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
-private struct Selection {
-    let playlist: [PlaylistEntry]
-    let selectedPlaylistId: String
-    let hasQueueEdits: Bool
-    let currentTrackId: Int64?
-    let variants: [Int64: [(index: UInt32, label: String)]]
-    let synchronization: PlayerSynchronization?
-    let outgoingTrackId: Int64?
-    let restore: (id: Int64, seconds: Double)?
-}
-
 @MainActor
 class PlayerViewModelBase: ObservableObject {
     @Published var backend: DemoBackend = .kithara
@@ -130,33 +119,34 @@ class PlayerViewModelBase: ObservableObject {
         }
         do {
             let entries = try makePlaylistEntries(from: catalog)
-            let previous = Selection(playlist: playlist, selectedPlaylistId: selectedPlaylistId, hasQueueEdits: hasQueueEdits, currentTrackId: currentTrackId, variants: variants, synchronization: synchronization, outgoingTrackId: outgoingTrackId, restore: restore)
+            // Late native errors can lose their item identity. Keep each catalog on its own player.
+            let replacement = makeBackend(backend)
+            if let native = (replacement as? KitharaAudioPlayer)?.native {
+                try applyMix(to: native)
+                for (band, gain) in eqGains.enumerated() where band < native.eqBandCount {
+                    native.setEqGain(band: band, gainDb: gain)
+                }
+            }
+            let window = entries.prefix(2).map(makeItem)
+            for item in window { replacement.insert(item, after: replacement.items().last) }
+            guard replacement.items().map(\.uuid) == window.map(\.uuid) else {
+                replacement.stop()
+                errorMessage = "Catalog '\(id)' could not replace the active queue."
+                return
+            }
+            generation += 1
+            clearBindings()
+            player.stop()
+            player = replacement
             playlist = entries
             selectedPlaylistId = catalog.id
             variants = [:]
             synchronization = nil
-            outgoingTrackId = nil
-            restore = nil
             hasQueueEdits = false
-            openWindow(at: entries[0].id, playing: false)
-            // The native owner can refuse a clear or an insert. The previous selection stays active in that case.
-            guard player.items().map(\.uuid) == Array(entries.prefix(2).map(\.id)) else {
-                restoreSelection(previous, failedCatalog: catalog.id)
-                return
-            }
+            status = .unknown
+            openWindow(at: entries[0], restoreTime: nil)
+            for item in window { subscribeItem(item) }
         } catch { errorMessage = "Catalog '\(catalog.id)' could not be loaded. \(error)" }
-    }
-
-    private func restoreSelection(_ previous: Selection, failedCatalog: String) {
-        playlist = previous.playlist
-        selectedPlaylistId = previous.selectedPlaylistId
-        hasQueueEdits = previous.hasQueueEdits
-        variants = previous.variants
-        synchronization = previous.synchronization
-        outgoingTrackId = previous.outgoingTrackId
-        restore = previous.restore
-        if let currentTrackId = previous.currentTrackId { openWindow(at: currentTrackId, playing: false) } else { stop() }
-        errorMessage = "Catalog '\(failedCatalog)' could not replace the active queue."
     }
 
     private func makePlaylistEntries(from catalog: DemoPlaylist) throws -> [PlaylistEntry] {
@@ -218,15 +208,28 @@ class PlayerViewModelBase: ObservableObject {
         }
     }
 
+    private func makeBackend(_ backend: DemoBackend) -> any AudioPlayerProtocol {
+        let replacement: any AudioPlayerProtocol = backend == .kithara
+            ? KitharaAudioPlayer(player: Self.makePlayer())
+            : AVQueuePlayerAdapter(player: AVQueuePlayer())
+        replacement.playingRate = selectedRate
+        replacement.volume = isMuted ? 0 : volume
+        return replacement
+    }
+
+    private func applyMix(to kithara: KitharaPlayer) throws {
+        try kithara.setSync(syncRequested)
+        try kithara.setKeyLock(keyLockRequested)
+        try kithara.setCrossfadeSettings(CrossfadeSettings(duration: .seconds(crossfadeEnabled ? crossfadeDuration : 0), curve: crossfadeCurve, depth: crossfadeDepth, position: crossfadePivot))
+    }
+
     private func configureKithara() {
         guard let kithara else { return }
         do {
-            try kithara.setSync(syncRequested)
-            try kithara.setKeyLock(keyLockRequested)
+            try applyMix(to: kithara)
             if let requestedTempo { try kithara.setSessionTempo(requestedTempo) }
             appliedTempo = try kithara.sessionTempo()
             tempoEdit = requestedTempo ?? appliedTempo ?? tempoEdit
-            try kithara.setCrossfadeSettings(CrossfadeSettings(duration: .seconds(crossfadeEnabled ? crossfadeDuration : 0), curve: crossfadeCurve, depth: crossfadeDepth, position: crossfadePivot))
             keyLockApplied = kithara.keyLock
             eqGains = (0..<kithara.eqBandCount).map { kithara.eqGain(band: $0) }
             gainCurve = try (0...64).map { try kithara.crossfadeGains(at: Float($0) / 64) }
@@ -246,13 +249,11 @@ class PlayerViewModelBase: ObservableObject {
         clearBindings()
         player.stop()
         backend = value
-        player = value == .kithara ? KitharaAudioPlayer(player: Self.makePlayer()) : AVQueuePlayerAdapter(player: AVQueuePlayer())
+        player = makeBackend(value)
         appliedTempo = nil
         synchronization = nil
         outgoingTrackId = nil
         keyLockApplied = false
-        player.playingRate = selectedRate
-        player.volume = isMuted ? 0 : volume
         configureKithara()
         isPlaying = false
         if let selected, playlist.contains(where: { $0.id == selected }) {
@@ -266,10 +267,20 @@ class PlayerViewModelBase: ObservableObject {
         clearBindings()
         player.pause()
         player.removeAllItems()
+        openWindow(at: playlist[index], restoreTime: restoreTime)
+        for entry in playlist[index..<min(index + 2, playlist.count)] {
+            let item = makeItem(entry)
+            subscribeItem(item)
+            player.insert(item, after: player.items().last)
+        }
+        if playing { player.play() }
+    }
+
+    private func openWindow(at entry: PlaylistEntry, restoreTime: Double?) {
         outgoingTrackId = nil
-        currentTrackId = id
+        currentTrackId = entry.id
         currentTime = 0
-        duration = playlist[index].duration
+        duration = entry.duration
         isPlaying = false
         isSeeking = false
         errorMessage = nil
@@ -277,14 +288,8 @@ class PlayerViewModelBase: ObservableObject {
         discoveredVariants = []
         selectedVariantIndex = nil
         abrIsAuto = true
-        restore = restoreTime.map { (id, $0) }
+        restore = restoreTime.map { (entry.id, $0) }
         bindEvents()
-        for entry in playlist[index..<min(index + 2, playlist.count)] {
-            let item = makeItem(entry)
-            subscribeItem(item)
-            player.insert(item, after: player.items().last)
-        }
-        if playing { player.play() }
     }
 
     private func prepareNext(prune: Bool) {

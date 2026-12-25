@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 @testable import Kithara
 @testable import KitharaDemo
@@ -5,11 +6,45 @@ import Testing
 
 extension IntegrationRegressionsIOS {
     @MainActor
+    @Test("Retired queue errors stay isolated and active errors still reach the UI", arguments: DemoBinding.allCases)
+    func retiredQueueErrorsStayIsolated(binding: DemoBinding) async throws {
+        let model = makeSelectionModel(binding: binding)
+        defer { model.stop() }
+        let a = validCatalog(id: "a", title: "First", trackIds: ["1001"])
+        let b = validCatalog(id: "b", title: "Second", trackIds: ["1001"])
+        try installCatalogs(model, [a, b])
+        model.selectPlaylist(a.id)
+        let retired = try #require(model.player as? KitharaAudioPlayer)
+        var retiredErrors: [String] = []
+        let subscription = retired.eventPublisher.sink { event in
+            if case .error(let message) = event, message.contains("speed") { retiredErrors.append(message) }
+        }
+        defer { subscription.cancel() }
+
+        // Queue one error before the switch and emit another after retirement.
+        retired.native.playingRate = .nan
+        model.selectPlaylist(b.id)
+        let active = try #require(model.kithara)
+        try #require(active !== retired.native)
+        retired.native.playingRate = .infinity
+        try #require(await contractFact { retiredErrors.count == 2 })
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(model.selectedPlaylistId == b.id)
+        for message in retiredErrors { #expect(model.errorMessage != message) }
+
+        active.playingRate = .nan
+        try #require(await contractFact { model.errorMessage == retiredErrors.first })
+    }
+
+    @MainActor
     @Test("Switching playlists during a seek rejects the stale completion", arguments: DemoBinding.allCases)
     func switchDuringSeekRejectsStaleCallback(binding: DemoBinding) async throws {
         let model = makeSelectionModel(binding: binding)
         defer { model.stop() }
-        try #require(model.appendTrack(url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString, autoPlay: false))
+        let url = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+        try #require(model.appendTrack(url: url, autoPlay: false))
         model.togglePlayPause()
         try #require(await contractFact { model.isPlaying && model.player.currentTime > 0.1 && model.canSeek })
 
@@ -85,9 +120,9 @@ extension IntegrationRegressionsIOS {
 private func assertNativeWindow(_ model: PlayerViewModelBase) async throws {
     let ids = model.playlist.map(\.id)
     let first = try #require(ids.first)
-    try #require(await contractFact { model.player.currentAudioItem?.uuid == first.id })
+    try #require(await contractFact { model.player.currentAudioItem?.uuid == first })
     #expect(model.player.items().map(\.uuid) == Array(ids.prefix(2)))
-    #expect(model.player.playingRate == 0)
-    #expect(model.currentTrackId == first.id)
+    #expect(model.kithara?.currentRate == 0)
+    #expect(model.currentTrackId == first)
     #expect(model.currentTime < 0.5)
 }
