@@ -4,16 +4,7 @@ import Kithara
 import Testing
 
 extension IntegrationRegressionsIOS {
-    /// A seek taken while the network is down must not strand playback once
-    /// connectivity returns.
-    ///
-    /// This is the scenario `transient503DoesNotFailCurrentItemAndPlaybackResumes`
-    /// does not reach: it never seeks, and it takes the network down as a
-    /// reachable server answering `503`. On a device, a transport outage and a
-    /// seek leave the track at a position whose bytes failed while offline.
-    ///
-    /// Seeking past the drained buffer guarantees the target is not already
-    /// cached, so recovery has to fetch for it rather than replay.
+    /// A seek during a network outage must resume once connectivity returns.
     @Test("A seek during an outage still resumes once connectivity returns")
     func seekDuringOutageResumesAfterConnectivityReturns() async throws {
         try await withOutagePlayback(cacheName: "connectivity-seek") { fixture in
@@ -44,17 +35,10 @@ extension IntegrationRegressionsIOS {
             ) {
                 observation.sawDownloadGiveUp
             }
-            // Deliberately not waiting for an underrun as well. A buried segment
-            // ends the read rather than starving it, so on broken code the buffer
-            // never drains and a precondition resting on that reports a missing
-            // underrun instead of the defect - the trap would go red for the wrong
-            // reason. Giving up on a request already proves the outage arrived.
-            //
-            // Far past the reader, so the target's bytes are ones the outage was
-            // in a position to write off rather than anything already cached.
+            // Skip underrun wait: a buried segment ends reads without draining.
+            // Target far past the reader so outage bytes are uncached.
             let seekTarget = player.currentTime + 30
-            // Acceptance is reported synchronously from the queue's own verdict,
-            // not when the seek lands, so this resumes even with the radio away.
+            // Acceptance is synchronous from the queue verdict.
             let accepted = await withCheckedContinuation { continuation in
                 player.seek(to: seekTarget, tolerance: nil) { finished in
                     continuation.resume(returning: finished)

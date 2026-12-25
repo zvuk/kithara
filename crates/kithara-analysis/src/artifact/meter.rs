@@ -121,9 +121,9 @@ pub(crate) fn voted_bar(ordinals: impl Iterator<Item = i64>) -> Option<(i64, i64
 }
 
 /// Confirm that the globally voted 4/4 `phase` has at least one qualifying
-/// 16-beat measured window (4 complete consecutive supported bars), returning
-/// the starting ordinal of the qualifying window nearest the track's observed
-/// source midpoint.
+/// 16-beat measured window. That window is 4 complete consecutive supported
+/// bars. Return the starting ordinal of the qualifying window nearest the
+/// track's observed source midpoint.
 pub(crate) fn central_four(input: &CentralBarInput<'_>, phase: i64) -> Option<i64> {
     let expected = usize::try_from(phase.rem_euclid(4)).ok()?;
     let (Some(first), Some(last)) = (input.measured.first(), input.measured.last()) else {

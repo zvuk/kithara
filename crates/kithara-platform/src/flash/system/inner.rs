@@ -137,9 +137,9 @@ pub(in crate::flash) struct Registry {
     /// reads this set so those tasks do not pin a clock only it can move
     /// ([`Registry::pinning_async`]).
     pub(super) bridged: BTreeSet<ThreadKey>,
-    /// Monotonic condvar-id mint - see`Registry::fresh_cv`.
+    /// Monotonic condvar-id mint - see `Registry::fresh_cv`.
     pub(super) next_cv: u64,
-    /// Monotonic waiter-id mint - see`Registry::fresh_id`.
+    /// Monotonic waiter-id mint - see `Registry::fresh_id`.
     pub(super) next_id: u64,
     /// Monotonic async-task-id mint (one per [`crate::flash::participate`]).
     pub(super) next_task_id: u64,

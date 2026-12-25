@@ -2,6 +2,7 @@
 //! Each window has 25 frames. Level limits are `-72..0` `dB`.
 //! The caller sets the occupancy cut to -36 `dBFS`.
 //! Low-band sample `255` means 0 `dBFS`. Sample `0` means -72 `dBFS`.
+//!
 //! The token is `bass-v1`. Default snapshot and grid revisions are `9`.
 //! The default media origin is source frame `0`.
 //! Bars use `4/4` meter at 120 `BPM`. Media boundaries are 0, 2, and 4 seconds.

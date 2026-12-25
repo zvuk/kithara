@@ -26,7 +26,6 @@ pub struct SharedIndexes {
 
 impl SharedIndexes {
     /// Resolve declarations from the same source generations used by checks.
-    ///
     /// # Errors
     /// Returns an error when the workspace declaration graph cannot be read.
     pub fn declarations<C>(&self, ctx: &CheckContext<'_, C>) -> Result<&DeclarationIndex> {
@@ -37,7 +36,6 @@ impl SharedIndexes {
     }
 
     /// Reuse struct facts only for the same scope and exemption policy.
-    ///
     /// # Errors
     /// Returns a declaration, scan or poisoned-lock error.
     pub fn structs<C>(

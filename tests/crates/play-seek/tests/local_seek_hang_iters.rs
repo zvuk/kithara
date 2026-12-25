@@ -131,7 +131,7 @@ async fn render_until_audio(
 ) {
     let block_frames: f64 = consts::BLOCK_FRAMES.as_();
     let block_budget = Duration::from_secs_f64(block_frames / f64::from(consts::SAMPLE_RATE));
-    // ms threshold computed via `Duration` so no float->int cast is needed.
+    // ms threshold computed through `Duration` so no float->int cast is needed.
     let min_position_ms = Duration::from_secs_f64(min_position_secs).as_millis();
 
     loop {
@@ -245,7 +245,7 @@ async fn local_seek_middle_hang_iters(
         player.load_config(resource).await;
 
         // TestEvent-driven warmup: drive the render pull until the worker has
-        // actually produced PCM (position advances past the warmup horizon),
+        // produced PCM (position advances past the warmup horizon),
         // instead of burning a fixed number of blocks that - under flash -
         // can finish before the worker primes the pipeline. Parks the body on
         // the virtual clock so the engine advances and the worker delivers.

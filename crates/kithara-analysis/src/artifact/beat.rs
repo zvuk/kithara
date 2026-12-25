@@ -6,9 +6,8 @@ use crate::{
     consts,
 };
 
-/// One artifact marker: its source frame, and the confidence the detector
-/// reported for it - `None` where analysis placed it by extrapolation and no
-/// detector saw it.
+/// One artifact marker: its source frame and the detector confidence.
+/// `None` means analysis placed it by extrapolation and no detector saw it.
 pub(crate) type MarkedBeat = (u64, Option<f32>);
 
 /// One private tempo-fit region retained by the versioned artifact codec.

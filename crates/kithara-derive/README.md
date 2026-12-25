@@ -14,16 +14,14 @@
 
 # kithara-derive
 
-Proc-macro crate for Kithara's production code. It generates configuration,
-bounded-value, event, model-conversion, typestate, vocabulary, and UI trait
-implementations while their product types remain in the owning crates.
+Proc-macros for Kithara production code: configuration, bounded values, events,
+model conversion, typestate, vocabulary, and UI traits. Product types stay in
+the owning crates.
 
-The crate has no default features. Enable each derive explicitly with its
-matching feature. The available features are `built-default`, `control`,
-`control-painter`, `enum-str`, `event`, `mirror`, `patch`,
-`phase`, `pool`, `ranged`, `skin-walk`, and `variants`.
-The `event` feature exports both `Event` and `EventSet` because they form one
-event contract.
+No default features. Enable each derive with its matching feature:
+`built-default`, `control`, `control-painter`, `enum-str`, `event`, `mirror`,
+`patch`, `phase`, `pool`, `ranged`, `skin-walk`, and `variants`. Feature
+`event` exports `Event` and `EventSet` as one event contract.
 
 ## Usage
 
@@ -56,10 +54,9 @@ assert_eq!(config.download_batch_size, 5);
 
 `Ranged` accepts one attribute on a concrete numeric tuple newtype:
 `#[ranged(min = <literal>, max = <literal>, default = <literal>, clamp)]`.
-The bounds are required; `default` and `clamp` are optional. Bounds use float
-literals for `f32`/`f64` and integer literals for integer fields, optionally
-negated. Generics, repeated keys, and bounds outside their declared order are
-refused.
+Bounds are required; `default` and `clamp` are optional. Float fields use float
+literals; integer fields use integer literals, optionally negated. Generics,
+repeated keys, and out-of-order bounds are refused.
 
 ```rust
 use kithara_derive::Ranged;
@@ -82,8 +79,8 @@ assert_eq!(u8::from(Share::default()), 100);
 ### Events
 
 `Event` implements the event marker for a concrete struct or enum. It refuses
-unions and all type, lifetime, or const parameters. `EventSet` accepts a nonempty
-concrete enum whose variants each wrap one event type in a tuple field.
+unions and type, lifetime, or const parameters. `EventSet` accepts a nonempty
+concrete enum of tuple variants, each wrapping one event type.
 
 ```rust
 use kithara_derive::{Event, EventSet};
@@ -105,13 +102,13 @@ assert!(matches!(event, ObserverEvent::Playback(PlaybackEvent::Started)));
 
 ### Buffer-Pool Schemas
 
-`Pool` accepts a concrete, nonempty struct whose private named fields are
-written as `PoolSlot<K>` (any path ending in `PoolSlot`, one key argument). It
-keeps the struct as declared and adds a module-private
-`builder(OverallBudget)` with one required `PoolConfig` setter per field, plus
-one `HasPool<K>` implementation per field. Enums, tuple or unit structs,
-generics, visible fields, other field types, and fields named `builder`,
-`build`, `__build_region`, or `overall_budget` are refused.
+`Pool` accepts a concrete nonempty struct whose private named fields are
+`PoolSlot<K>` (any path ending in `PoolSlot`, one key argument). It keeps the
+declared struct and adds module-private `builder(OverallBudget)` with one
+required `PoolConfig` setter per field, plus one `HasPool<K>` impl per field.
+Refused: enums, tuple or unit structs, generics, visible fields, other field
+types, and fields named `builder`, `build`, `__build_region`, or
+`overall_budget`.
 
 ```rust
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
@@ -133,44 +130,35 @@ bytes.try_extend_from_slice(b"pcm").expect("within budget");
 assert_eq!(&bytes[..], b"pcm");
 ```
 
-`kithara-bufpool` re-exports the derive beside `PoolSlot`. The expansion names
-the pool owner as the declaring crate reaches it: `kithara::bufpool` through
+`kithara-bufpool` re-exports the derive beside `PoolSlot`. Expansion names the
+pool owner as the declaring crate reaches it: `kithara::bufpool` through
 `kithara`, or `kithara_bufpool` directly. A manifest that names both owners is
-refused, because the facade's `bufpool` module is optional and such a crate
-cannot say which owner it means. A repeated key, including one reached through
-two type aliases, fails to compile.
+refused because the facade `bufpool` module is optional and the crate cannot
+say which owner it means. A repeated key, including one through two type
+aliases, fails to compile.
 
 ## Key Types
 
-Derive macros:
-
-- `#[derive(BuiltDefault)]` - implements `Default` through an existing builder
-- `#[derive(Control)]` - implements the document-owned UI size contract
+- `#[derive(BuiltDefault)]` - `Default` through an existing builder
+- `#[derive(Control)]` - document-owned UI size contract
 - `#[derive(ControlPainter)]` - forwards structural draw arguments
-- `#[derive(EnumStr)]` - implements a closed enum string vocabulary
-- `#[derive(Mirror)]` - converts between structurally matching product models
-- `#[derive(Patch)]` - generates `<Struct>Patch` and `<Struct>::apply`
-- `#[derive(Phase)]` - implements a closed typestate phase trait
-- `#[derive(Pool)]` - generates a buffer-pool schema builder and `HasPool<K>` dispatch
-- `#[derive(Ranged)]` - generates bounded scalar construction and deserialization
-- `#[derive(SkinWalk)]` - traverses skin frame and text-role fields
-- `#[derive(Variants)]` - exposes unit enum variants in declaration order
+- `#[derive(EnumStr)]` - closed enum vocabulary
+- `#[derive(Mirror)]` - matching product conversion
+- `#[derive(Patch)]` - `<Struct>Patch` and `<Struct>::apply`
+- `#[derive(Phase)]` - closed typestate phase trait
+- `#[derive(Pool)]` - pool schema builder and `HasPool<K>` dispatch
+- `#[derive(Ranged)]` - bounded scalar construction and deserialization
+- `#[derive(SkinWalk)]` - skin frame and text-role traversal
+- `#[derive(Variants)]` - unit enum variants in declaration order
 - `#[derive(Event)]` - registers a concrete event type
-- `#[derive(EventSet)]` - generates a consumer adapter over event channels
-
-Field attributes:
-
-- `#[patch(skip)]` - the field is not a document key. Naming it is refused by
-  name rather than dropped silently.
-- `#[patch(nested)]` - the field's own type has a patch; the document names it
-  under a key of the same name and the merge recurses.
-- `#[patch(attribute(...))]` - one attribute added to the generated patch field
-  alone, for example `serde(with = "kithara_config::duration::option")` on a `Duration`.
+- `#[derive(EventSet)]` - consumer adapter over event channels
+- `#[patch(skip)]` - not a document key; naming it is refused by name, not dropped silently
+- `#[patch(nested)]` - field type has a patch; document names it under the same key; merge recurses
+- `#[patch(attribute(...))]` - one generated patch-field attribute, for example `serde(with = "kithara_config::duration::option")` on `Duration`
 
 ## Integration
 
-Used by crates that own configurations reached by documents. `kithara-app`
-deserializes the generated patches from `app.yaml` and applies them to the
-configurations it built.
+Document-configuration owners use this crate. `kithara-app` deserializes
+generated patches from `app.yaml` and applies them.
 
-See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-derive) for the contract the generated code keeps.
+See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-derive).

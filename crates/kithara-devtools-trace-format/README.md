@@ -14,8 +14,9 @@
 
 # kithara-devtools-trace-format
 
-Versioned architecture trace records and a JSONL writer. Runtime scenarios depend
-on this format crate without building the devtools command infrastructure.
+Versioned architecture trace records and a JSONL writer without the devtools command stack.
+
+## Usage
 
 ```rust
 use kithara_devtools_trace_format::{TraceRecord, TraceWriter};
@@ -35,6 +36,6 @@ assert!(std::fs::read_to_string(&path).expect("read trace").contains("queue.appe
 let _ = std::fs::remove_file(&path);
 ```
 
-The schema version, optional record fields, and IO errors are retained from the
-architecture trace format. Devtools owns importing, correlation, source matching,
-and graph rendering. See the [architecture trace contract](https://github.com/zvuk/kithara/wiki/kithara-devtools).
+## Integration
+
+Devtools owns importing, correlation, and graph rendering. See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-devtools).

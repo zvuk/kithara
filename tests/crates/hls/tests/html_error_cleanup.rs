@@ -191,7 +191,7 @@ async fn html_master_playlist_does_not_retry_storm(temp_dir: TestTempDir) {
 
     let _ = Stream::<Hls<TestPools>>::new(config).await;
 
-    // Subscribe AFTER the initial (failed) attempt so `rx` only carries FUTURE
+    // Subscribe AFTER the initial (failed) try so `rx` only carries FUTURE
     // requests - a retry storm. The `request_count` delta is the backstop in
     // case a retry races the subscribe.
     let mut rx = bus.subscribe();

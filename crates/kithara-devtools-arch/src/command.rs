@@ -23,10 +23,8 @@ use super::{
     config::ArchConfig,
 };
 
-/// Collect redundant public-field accessor keys for cross-check deduplication.
-///
 /// # Errors
-/// Returns an error if architecture configuration fails to load or the check fails.
+/// Fails if config loading or checking fails.
 pub fn redundant_accessor_keys(
     metadata: &Metadata,
     workspace_root: &Path,
@@ -54,50 +52,37 @@ pub fn redundant_accessor_keys(
 
 #[derive(Debug, Default, Args)]
 pub struct ArchArgs {
-    /// Write a markdown report to the given path.
     #[arg(long)]
     pub report: Option<PathBuf>,
-    /// Override config directory (default `.config/arch`).
     #[arg(long, default_value = ".config/arch")]
     pub config_dir: PathBuf,
-    /// Run only one check by id (for example `direction`, `canonical_types`). Repeatable.
     #[arg(long = "check")]
     pub check: Vec<String>,
-    /// Restrict scan to specific crate(s) by name. Repeatable.
     #[arg(long = "crate", value_name = "NAME")]
     pub crates: Vec<String>,
-    /// Restrict scan to workspace-relative path(s). Repeatable.
     #[arg(long = "path", value_name = "PATH")]
     pub paths: Vec<PathBuf>,
-    /// With `--fix`, write changes to disk (otherwise only report the plan).
     #[arg(long)]
     pub apply: bool,
-    /// Run each selected check's autofix instead of reporting. Dry run unless
-    /// `--apply` is also passed.
+    /// Run autofixes (dry run unless `--apply`).
     #[arg(long)]
     pub fix: bool,
-    /// Emit JSON to stdout (suppresses human output).
     #[arg(long)]
     pub json: bool,
-    /// Re-write baseline.toml from current observations (does not fail on regressions).
     #[arg(long = "update-baseline")]
     pub update_baseline: bool,
 }
 
-/// Run architectural checks according to `args`.
-///
 /// # Errors
-/// Returns an error if configuration loading, checking, fixing, or reporting fails.
+/// Fails on config, check, fix, or report error.
 pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
     let scan = kithara_devtools_ratchet::scan::Scan::new(&workspace.root);
     let indexes = kithara_devtools_ratchet::SharedIndexes::default();
     run_with_checks(args, workspace, &[], &scan, &indexes)
 }
 
-/// Run built-ins and registered workspace checks in one namespace.
-///
 /// # Errors
-/// Returns configuration, check, fix or report errors.
+/// Fails on config, check, fix, or report error.
 pub fn run_with_checks(
     args: &ArchArgs,
     workspace: &Ctx,

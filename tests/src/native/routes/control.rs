@@ -37,18 +37,12 @@ pub(crate) enum ContentSpec {
         base64: String,
         content_type: Option<String>,
     },
-    /// Serve one generated body, named the way `/signal/*` names it.
-    ///
-    /// An out-of-process client cannot upload a multi-megabyte body. Generated
-    /// bodies are resolved by accessor name instead.
+    /// Resolves a generated body by accessor name for out-of-process clients.
     Signal {
         name: String,
         shape: Mp3Shape,
     },
-    /// Serve one file of the generated HLS bundle, named the way the
-    /// `assets` route names it. A paced-segment fixture needs the same
-    /// playlists and segments that route serves, and no client can upload
-    /// them.
+    /// Serves one file from the generated HLS bundle for paced fixtures.
     Asset {
         name: String,
     },
@@ -208,11 +202,7 @@ async fn create_behavior(
     }
 }
 
-/// Fail every data route while the global network switch is offline, in the
-/// shape the active [`NetworkMode`] asks for.
-///
-/// `/control/*` stays reachable to restore the network. `/health` checks
-/// liveness. `/store/*` is the fixture origin, not a simulated network path.
+/// Fails data routes when offline; `/control/*`, `/health`, `/store/*` stay open.
 pub(crate) async fn network_guard(
     State(state): State<Arc<TestServerState>>,
     request: Request,
@@ -242,16 +232,8 @@ pub(crate) fn offline_response(state: &TestServerState) -> Option<Response> {
     }
 }
 
-/// Announce a body and then fail it, so the client reports a transport failure
-/// rather than an HTTP status.
-///
-/// The body stream errors before byte one, aborting mid-flight short of
-/// `Content-Length`, like a lost radio link. Ending quietly leaves the
-/// message unfinished. Drainers (playlists) would wait forever instead of
-/// failing.
-///
-/// Content type stays absent. `text/html` fails as a captive-portal page
-/// (`reject_html_response`), hiding the transport error class.
+/// Errors before byte one with no content type so clients see transport
+/// failure instead of hanging or matching `reject_html_response`.
 fn severed_response() -> Response {
     Response::builder()
         .status(StatusCode::OK)
@@ -296,8 +278,6 @@ mod tests {
         );
     }
 
-    /// Both shapes come off the same generated body, so the client never
-    /// uploads one.
     #[kithara::test]
     #[case::tagged(Mp3Shape::Tagged)]
     #[case::headerless(Mp3Shape::Headerless)]

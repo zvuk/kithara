@@ -705,7 +705,7 @@ impl WasmPlayerSelenium {
                 Err(_) => warn!("webdriver quit timed out"),
             }
         }
-        // Quit has one bounded attempt. Do not retry it synchronously in Drop
+        // Quit has one bounded try. Do not retry it synchronously in Drop
         // after timeout or when no time remains.
         let _ = self.driver.leak();
     }
@@ -1821,15 +1821,15 @@ fn selenium_dist_dir() -> PathBuf {
 /// Build outputs every test in this process shares.
 ///
 /// The `test_server` binary and the trunk dist do not change between tests.
-/// Building them per test took longer than the `Heavy` wall budget allows, and
-/// a test that budget dropped left its build running behind the next test.
+/// Building them per test took longer than the `Heavy` wall budget allows.
+/// A test that budget dropped left its build running behind the next test.
 static TEST_SERVER_BIN: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 static TRUNK_DIST: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 /// Run `build` once per process, in a blocking task that owns the cell.
 ///
 /// The blocking task keeps the init alive when the awaiting test is dropped by
-/// the wall budget: the next test waits for the same build instead of starting
+/// the wall budget. The next test waits for the same build instead of starting
 /// a second one that competes for the cargo lock.
 async fn shared_build(
     cell: &'static OnceLock<Result<PathBuf, String>>,
@@ -1975,10 +1975,11 @@ async fn wait_test_server_port(receiver: Receiver<u16>, timeout: Duration) -> Re
 
 /// Create a [`WasmPlayerSelenium`] session with its owning harness.
 ///
-/// Returns both the harness (which keeps the webdriver and test-server
-/// processes alive through [`ChildGuard`], and the page server alive by owning
-/// it) and the `WebDriver` session. The caller must keep the harness alive for
-/// the session's lifetime and drop it **after** the session is closed.
+/// Returns both the harness and the `WebDriver` session.
+/// The harness keeps the webdriver and test-server processes alive through
+/// [`ChildGuard`]. It keeps the page server alive by owning it.
+/// The caller must keep the harness alive for the session's lifetime and
+/// drop it **after** the session is closed.
 #[kithara::fixture]
 async fn selenium_setup() -> (SeleniumHarness, WasmPlayerSelenium) {
     start_selenium_session(false).await

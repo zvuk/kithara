@@ -12,20 +12,15 @@ public typealias AssetResource = FfiAssetResource
 /// Maps asset sources and resources to paths inside Kithara's cache.
 ///
 /// Implementations must be `Sendable`, pure, deterministic, fast,
-/// non-blocking, and non-throwing. Callbacks can run on background threads.
-/// Returned paths must not contain query parameters, credentials, or secrets.
+/// non-blocking, and non-throwing. Paths cannot hold queries or secrets.
+/// `root` runs once per scope; `path` runs once per resource key. A `.url`
+/// resource holds the full URL without stripping query text.
 ///
-/// `root` runs once per new store scope. `path` runs once per new resource
-/// key. Cache reads and writes with that key do not call either callback
-/// again. A `.url` resource contains the full URL; custom layouts must keep
-/// required query identity without raw query text.
-///
-/// `root` returns one non-empty component other than `_index`. `path` returns
-/// a non-empty relative `/`-separated path with no component ending in `.tmp`.
-/// Components are ASCII, at most 96 bytes, and never `.` or `..`. They cannot
-/// end in a dot or space, use Windows device names, or contain control bytes
-/// or `< > : " / \ | ? *`. Reserved-name checks are case-insensitive. Invalid
-/// output fails scope or key creation without fallback or rewriting.
+/// `root` returns one non-empty part other than `_index`. `path` returns a
+/// non-empty relative `/`-separated path. Parts must be ASCII, at most 96
+/// bytes, and not `.`, `..`, Windows device names, or end in `.`, space, or
+/// `.tmp`. Forbid control bytes and `< > : " / \ | ? *`. Checks ignore case.
+/// Invalid output fails creation without rewrite or fallback.
 public typealias AssetLayout = FfiAssetLayout
 
 /// Query parameters included in cache identity for exact, `*.domain`, or `*`

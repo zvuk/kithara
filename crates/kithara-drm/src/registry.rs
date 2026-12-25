@@ -29,7 +29,7 @@ impl KeyRequest {
 pub struct PreparedKeyRequest {
     pub headers: HashMap<String, String>,
     pub processor: KeyProcessor,
-    /// Verified provider name from the resolver that prepared this request.
+    /// Checked provider name from the resolver that prepared this request.
     pub provider: Option<String>,
     pub url: Url,
 }
@@ -56,7 +56,7 @@ impl PreparedKeyRequest {
         }
     }
 
-    /// Attach the verified provider name that prepared this request.
+    /// Attach the checked provider name that prepared this request.
     ///
     /// An empty name stays absent so callers cannot invent a provider.
     #[must_use]

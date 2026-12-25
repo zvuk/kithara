@@ -1,4 +1,4 @@
-//! Explicit checker contracts shared by built-ins and workspace plugins.
+//! Checker contracts for built-ins and plugins.
 
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
@@ -11,7 +11,6 @@ use crate::{
     verdict_cache::VerdictCache, violation::Violation,
 };
 
-/// The baseline and configuration namespace of a check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Namespace {
     Arch,
@@ -20,7 +19,6 @@ pub enum Namespace {
 }
 
 impl Namespace {
-    /// Directory name beneath `.config`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -31,7 +29,6 @@ impl Namespace {
     }
 }
 
-/// Whether a check retains test and tooling findings.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ScanPolicy {
     #[default]
@@ -55,10 +52,8 @@ impl ScanPolicy {
     }
 }
 
-/// Existing cross-check deduplication supplied by the architecture owner.
 pub type RedundantAccessorsLookup = fn(&Metadata, &Path, &Scope) -> Result<BTreeSet<String>>;
 
-/// Inputs to a check, sharing source snapshots and lazy workspace indexes.
 pub struct CheckContext<'a, C = Thresholds> {
     pub config: &'a C,
     pub metadata: &'a Metadata,
@@ -96,7 +91,6 @@ impl<'a, C> CheckContext<'a, C> {
         self.indexes.declarations(self)
     }
 
-    /// Parsed syntax from the shared snapshot, absent for unreadable or invalid Rust.
     #[must_use]
     pub fn parsed_file(&self, path: &Path) -> Option<syn::File> {
         self.scan
@@ -104,7 +98,6 @@ impl<'a, C> CheckContext<'a, C> {
             .and_then(|source| syn::parse_file(&source).ok())
     }
 
-    /// Source and syntax belonging to the same captured generation.
     #[must_use]
     pub fn parsed_source(&self, path: &Path) -> Option<(Arc<String>, syn::File)> {
         self.scan
@@ -113,7 +106,7 @@ impl<'a, C> CheckContext<'a, C> {
     }
 
     /// # Errors
-    /// Returns an error when the source cannot be read.
+    /// Returns a read error.
     pub fn source_file(&self, path: &Path) -> Result<(Arc<String>, Option<syn::File>)> {
         let source = self
             .scan
@@ -123,7 +116,6 @@ impl<'a, C> CheckContext<'a, C> {
         Ok((source, file))
     }
 
-    /// Use the same workspace snapshot with another configuration owner.
     #[must_use]
     pub fn with_config<'b, D>(&'b self, config: &'b D) -> CheckContext<'b, D> {
         CheckContext {
@@ -138,10 +130,8 @@ impl<'a, C> CheckContext<'a, C> {
     }
 }
 
-/// An executable rewrite; `apply` distinguishes preview from writing.
 pub type Fixer<C = Thresholds> = fn(&CheckContext<'_, C>, bool) -> Result<FixOutcome>;
 
-/// Family defaults retained by typed built-in configurations.
 pub trait CheckConfig: Sync {
     const CACHES_BY_FILE: bool = false;
 
@@ -153,8 +143,7 @@ pub trait CheckConfig: Sync {
 
 impl CheckConfig for Thresholds {}
 
-/// One explicitly registered check. Cross-file checks must keep the default
-/// `caches_by_file` answer because neighbours are absent from per-file keys.
+/// Cross-file checks must keep default `caches_by_file`.
 pub trait Check<C: CheckConfig = Thresholds>: Sync {
     #[must_use]
     fn autofix_hint(&self, namespace: Namespace) -> Option<String> {
@@ -200,8 +189,6 @@ pub trait Check<C: CheckConfig = Thresholds>: Sync {
     /// Returns a checker or input error.
     fn run(&self, ctx: &CheckContext<'_, C>) -> Result<Vec<Violation>>;
 
-    /// Reject configuration fields unsupported by this plugin before execution.
-    ///
     /// # Errors
     /// Returns a plugin schema error.
     fn validate_config(&self, thresholds: &Thresholds) -> Result<()> {
@@ -212,10 +199,8 @@ pub trait Check<C: CheckConfig = Thresholds>: Sync {
     }
 }
 
-/// Run a check using the shared verdict algorithm.
-///
 /// # Errors
-/// Returns a check, scan or cache publication error.
+/// Returns a check, scan, or cache error.
 pub fn run_check<C: CheckConfig>(
     check: &dyn Check<C>,
     ctx: &CheckContext<'_, C>,
@@ -230,8 +215,6 @@ pub fn run_check<C: CheckConfig>(
     })
 }
 
-/// Return no findings when a check is disabled.
-///
 /// # Errors
 /// Propagates collection errors when enabled.
 pub fn gated<F>(enabled: bool, collect: F) -> Result<Vec<Violation>>

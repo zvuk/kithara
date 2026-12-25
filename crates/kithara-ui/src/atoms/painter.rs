@@ -27,10 +27,10 @@ pub(crate) struct IndexedVisual {
 
 /// A neutral painter, drawn the same way by every host.
 ///
-/// The skin is resolved when the painter is built; everything that changes
+/// The skin is resolved when the painter is built. Everything that changes
 /// while it is mounted arrives as `Data`. A host that keeps its widgets also
-/// needs to be told when that data changes — see the `Retained` half of the
-/// contract, which only such a host implements.
+/// needs to be told when that data changes. See the `Retained` half of the
+/// contract. Only such a host implements that half.
 pub(crate) trait ControlPainter: Clone + PartialEq {
     type Data: Clone + PartialEq;
 
@@ -74,8 +74,8 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
 
     /// The part of its box the pointer works, when that is not all of it.
     ///
-    /// A fader is a rail with a caption beside it, and the hand drives the rail
-    /// alone — measuring the gesture against the whole control would put the
+    /// A fader is a rail with a caption beside it. The hand drives the rail
+    /// alone. Measuring the gesture against the whole control would put the
     /// zero of the value under the caption. Only the painter knows where it put
     /// the rail, so it is asked rather than told.
     fn grip_bounds(&self, _data: &Self::Data, bounds: Rect) -> Rect {
@@ -86,12 +86,12 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
         hit.uniform_horizontal_index(count)
     }
 
-    /// How big it actually is, on the axes it settles for itself.
+    /// How big it is, on the axes it settles for itself.
     ///
-    /// A zero on an axis means the painter has no opinion there and the row
-    /// decides — which is what both hosts already do with a leaf that does not
-    /// measure. Only the painters whose host length can answer `Shrink` or a
-    /// measured `Fixed` need this; the rest fill what they are given.
+    /// A zero on an axis means the painter has no opinion there. The row then
+    /// decides. Both hosts already do that with a leaf that does not measure.
+    /// Only the painters whose host length can answer `Shrink` or a measured
+    /// `Fixed` need this. The rest fill what they are given.
     fn measure(&self, _text: &mut TextContext, _data: &Self::Data) -> Size {
         Size::ZERO
     }
@@ -175,9 +175,9 @@ impl ControlPainter for Select {
         self.paint(list, text, &data.label, bounds);
     }
 
-    /// As wide as every declared option and the shown word, so swapping
-    /// between declared options cannot change the box while an undeclared
-    /// word still clears the chevron.
+    /// As wide as every declared option and the shown word. Swapping between
+    /// declared options cannot change the box. An undeclared word still clears
+    /// the chevron.
     fn measure(&self, text: &mut TextContext, data: &Self::Data) -> Size {
         let width = self.width(
             text,

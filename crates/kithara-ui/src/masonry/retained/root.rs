@@ -63,11 +63,12 @@ pub struct MasonryRoot<Action> {
     /// moment, so a frame it finished has to be followed by another.
     ///
     /// The tree answers for the widgets it owns: a leaf that repaints of its own
-    /// accord asks for the next frame through it. What the tree cannot answer is
-    /// the document, whose values are read afresh against a clock the host
-    /// advances — the tree is only ever told what this frame turned out to be,
-    /// never that the next one will differ. So the document says so here, or it
-    /// is drawn once and then only when something unrelated wakes the window.
+    /// accord asks for the next frame through it. What the tree cannot answer
+    /// is the document, whose values are read afresh against a clock the host
+    /// advances. The tree is only ever told what this frame turned out to be.
+    /// It is never told that the next one will differ. So the document says so
+    /// here, or it is drawn once and then only when something unrelated wakes
+    /// the window.
     #[field(with, vis = "pub")]
     animates: bool,
     drag: DragSession,
@@ -379,11 +380,11 @@ where
 
     /// Re-reads the box every mounted surface that answers a hand stands in.
     ///
-    /// A control an engine drives answers the pointer against a box, and that
-    /// box moves without the control being told: Masonry recomputes a whole
-    /// subtree itself when a window above it scrolls and calls no widget back.
-    /// So the boxes are read out of the tree here, after every event, the same
-    /// way a popover reads its anchor.
+    /// A control an engine drives answers the pointer against a box. That box
+    /// moves without the control being told. Masonry recomputes a whole subtree
+    /// itself when a window above it scrolls, and it calls no widget back. So
+    /// the boxes are read out of the tree here, after every event, the same way
+    /// a popover reads its anchor.
     fn sync_boxes(&self) {
         for stood in &self.boxes {
             stood
@@ -394,9 +395,9 @@ where
 
     /// Repaints the layer of every engine whose menu has changed.
     ///
-    /// The menu is drawn above the tree by a layer of its own, so the widget
-    /// that routed the press cannot mark it: a press that opens a menu is,
-    /// from Masonry's side, a press that changed nothing on screen.
+    /// The menu is drawn above the tree by a layer of its own. The widget that
+    /// routed the press cannot mark that layer. From Masonry's side, a press
+    /// that opens a menu is a press that changed nothing on screen.
     fn sync_menus(&mut self) {
         let changed: Vec<WidgetId> = self
             .engines
@@ -429,12 +430,13 @@ where
 
     /// Takes the cursor the tree last asked its window to show, if it asked.
     ///
-    /// Every cursor the tree resolves reaches a host this way: the shape a
-    /// widget answers a hover with, the resize edge, the text caret, and the
-    /// shape [`Self::show_cursor`] takes from a router. A host that never reads
-    /// them shows one cursor for the life of its window and keeps them queued
-    /// forever, so a window runner takes them here. Only the last one is worth
-    /// showing, and every other platform signal is left where it stands.
+    /// Every cursor the tree resolves reaches a host this way. That includes
+    /// the shape a widget answers a hover with, the resize edge, the text
+    /// caret, and the shape [`Self::show_cursor`] takes from a router. A host
+    /// that never reads them shows one cursor for the life of its window. It
+    /// also keeps them queued forever, so a window runner takes them here. Only
+    /// the last one is worth showing. Every other platform signal is left where
+    /// it stands.
     pub fn take_cursor(&mut self) -> Option<CursorIcon> {
         let mut cursor = None;
         self.platform.retain(|signal| {

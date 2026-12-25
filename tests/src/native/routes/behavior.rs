@@ -315,8 +315,7 @@ mod tests {
         let server = TestHttpServer::new(router().with_state(Arc::clone(&state))).await;
         let client = reqwest::Client::new();
 
-        // Sequential GET advertises the full length (1000) but closes after 400
-        // bytes, so draining the body surfaces a premature end-of-stream.
+        // Advertises 1000 bytes but closes after 400 to trigger premature EOF.
         let resp = client
             .get(server.url(&format!("/behavior/{token}")))
             .send()

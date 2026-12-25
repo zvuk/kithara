@@ -69,10 +69,10 @@ impl PlayerImpl {
             .map(Some)
     }
 
-    /// Arbitrates that custody against an entry that is about to commit: an
-    /// unpublished candidate yields to it and can no longer publish behind it,
-    /// and a published one stands. One CAS decides the two, so the answer
-    /// holds for whatever the entry does next.
+    /// Arbitrates that custody against an entry that is about to commit.
+    /// An unpublished candidate yields to it and can no longer publish behind it.
+    /// A published candidate stands.
+    /// One CAS decides the two, so the answer holds for whatever the entry does next.
     pub(super) fn arbitrate_custody(&mut self) -> bool {
         self.cancel_speed();
         self.tempo_custody()

@@ -53,7 +53,7 @@ fn collected_into_response((headers, bytes, url): CollectedResponse) -> FetchRes
 /// interface without knowing domain specifics.
 ///
 /// All methods have defaults so that simple peers (File) only need
-/// to exist - the Downloader drives everything through`execute()`.
+/// to exist - the Downloader drives everything through `execute()`.
 /// Complex peers (HLS) override `poll_next` to let the Downloader
 /// drive media segment downloads through per-command `writer`/`on_complete`
 /// closures in [`FetchCmd`].

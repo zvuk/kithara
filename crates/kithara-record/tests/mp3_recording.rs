@@ -5,18 +5,18 @@
 //! Fixture provenance: PCM is generated in this file as deterministic stereo
 //! samples from frame index. No host fixture store is used.
 //!
-//! Axes: MPEG Layer III at 44100 Hz, 2 channels, and 320000 bps; ragged PCM
-//! chunking; `SidecarFormat::Cue` versus `SidecarFormat::JsonChapters`;
-//! clean finish, finalization failure, and drop before finish.
+//! Axes: MPEG Layer III at 44100 Hz, 2 channels, and 320000 bps.
+//! Other axes: ragged PCM chunking, `SidecarFormat::Cue` versus
+//! `SidecarFormat::JsonChapters`, clean finish, finalization failure, and drop before finish.
 //!
-//! Coverage: incremental `write_at` of MPEG frames, Xing/Info header rewrite
-//! at finish, sidecar publication after audio commit, JSON chapter output,
-//! frame-count mismatch, header-rewrite sink failure, commit sink failure,
-//! and abort of an unfinished transaction.
+//! Coverage: incremental `write_at` of MPEG frames, Xing/Info header
+//! rewrite at finish, and sidecar publication after audio commit.
+//! Also JSON chapter output, frame-count mismatch, header-rewrite sink
+//! failure, commit sink failure, and abort of an unfinished transaction.
 //!
-//! Numerical thresholds: 88200 input frames (2 seconds at 44100 Hz), a
-//! reserved Info header of 1044 bytes so incremental writes start at offset
-//! 1044, and a two-track mix sidecar.
+//! Numerical thresholds: 88200 input frames (2 seconds at 44100 Hz).
+//! Also a reserved Info header of 1044 bytes, so incremental writes start
+//! at offset 1044, and a two-track mix sidecar.
 
 use std::{
     io,

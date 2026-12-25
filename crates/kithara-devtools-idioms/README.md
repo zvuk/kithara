@@ -18,17 +18,9 @@ Idiomatic Rust AST checks and comment-preserving autofixes (`derivable_*`, guard
 
 ## Usage
 
-Invoked by `kithara-devtools` under `lint idioms` (`just lint idioms`).
+Runs through `kithara-devtools` under `lint idioms` against `.config/idioms/baseline.toml`, or applies comment-preserving rewrites with `--fix`.
 
 ```sh
 just lint idioms
 just lint idioms --fix
 ```
-
-Prints AST idiom findings against `.config/idioms/baseline.toml`, or applies comment-preserving rewrites under `--fix`.
-
-## Key Types
-
-- `IdiomsArgs`: CLI arguments controlling check selection, baselines, and `--fix`.
-- `RedundantAccessorsLookup`: Callback signature injected for cross-file accessor exclusion.
-- `run`: Runs idiomatic checks against a workspace `Ctx`.

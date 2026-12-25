@@ -570,7 +570,7 @@ async fn supersede_while_loading_cancels_slow_track(
         .unwrap_or_else(|e| panic!("fast load: {e}"));
 
     // EMPIRICAL PROOF the gate holds slow in a loading state: the init GET
-    // reached the gate, and slow is NOT `Loaded` (it is parked, not merely
+    // reached the gate, and slow is NOT `Loaded` (it is parked, not just
     // slow). Without this, the supersede path below would not be taken.
     wait_for_init_requested(&slow_init, consts::OBSERVE_DEADLINE)
         .await
@@ -888,7 +888,7 @@ async fn completion_observer_keeps_current_changes_in_bus_order(
 // `select(fast)` mid-flight, around slow's loader-completion `select_item`), not
 // a wait for a settled state - synchronising on slow reaching `Loaded` would
 // order the completion before the select and dissolve the contended window this
-// gate exists to probe. It therefore has no state-wait equivalent and is left
+// gate exists to probe. So it has no state-wait equivalent and is left
 // as a timer on purpose.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
@@ -906,7 +906,7 @@ async fn concurrent_completion_race_does_not_barge_in(
         let temp = temp_dir();
         let (queue, downloader, store) = build_queue(&temp).await;
         // The queue pauses where `fast` ends, so `slow` can only become
-        // current via the loader-completion race we are probing.
+        // current through the loader-completion race we are probing.
         queue
             .run(|q| q.set_action_at_item_end(ActionAtItemEnd::Pause))
             .await;

@@ -95,8 +95,8 @@ pub(crate) const GRAPHIC_EQ_CENTRES: [f32; GRAPHIC_EQ_BANDS] = [
 /// Largest cut or boost of the graphic EQ preamp and band gains, in dB.
 pub(crate) const GRAPHIC_EQ_RANGE_DB: f64 = 12.0;
 /// Glide of the graphic EQ preamp and band gains, like the other master
-/// processors: a one-pole that snaps onto its target within the smallest
-/// share of its span.
+/// processors. It is a one-pole that snaps onto its target within the
+/// smallest share of its span.
 pub(crate) const GRAPHIC_EQ_SMOOTHING: SmootherConfig = SmootherConfig {
     smooth_seconds: DEFAULT_SMOOTH_SECONDS,
     settle_ratio: MIN_SETTLE_RATIO,
@@ -113,13 +113,14 @@ pub(crate) const BIQUAD_IDENTITY: Coefficients<f64> = Coefficients {
     b1: 0.0,
     b2: 0.0,
 };
-/// Distance of an `f64` biquad design from the stability edge that rounding
-/// its coefficients to `f32` cannot cross: 2^-21, more than the five times
-/// 2^-24 that the rounded stability check can lose.
+/// Distance of an `f64` biquad design from the stability edge. Rounding
+/// its coefficients to `f32` cannot cross that distance. The margin is
+/// 2^-21, more than the five times 2^-24 that the rounded stability check
+/// can lose.
 pub(crate) const BIQUAD_ROUNDING_MARGIN: f64 = 1.0 / 2_097_152.0;
 
 /// Largest share of a design's DC or Nyquist gain that rounding its
-/// coefficients to `f32` may move. The sums of the coefficients set these
+/// coefficients to `f32` can move. The sums of the coefficients set these
 /// gains, and a design whose sums cancel in `f32` loses the gain it states.
 pub(crate) const BIQUAD_RESPONSE_MARGIN: f64 = 1.0 / 32.0;
 

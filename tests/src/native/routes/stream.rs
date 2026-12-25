@@ -94,10 +94,7 @@ async fn init_segment(
             if let Some(rule) = fixture.match_http_error(HlsRouteKind::Init, Some(variant), None) {
                 return inject_error(rule);
             }
-            // Deterministic withhold gate (release-driven, not timer-driven):
-            // park the init GET body until the test releases it. `Hls::create`
-            // awaits this body before returning, so the owning track's loader
-            // stays in `Loading` while withheld.
+            // Release-driven gate parks init body so loader stays in `Loading`.
             if let Some(gate) = state.init_gate(&hls_spec, variant) {
                 gate.mark_requested();
                 gate.wait_until_released().await;
@@ -113,7 +110,6 @@ async fn init_segment(
     }
 }
 
-/// Whether the request is a GET (full body) or HEAD (metadata only).
 #[derive(Clone, Copy)]
 enum SegmentMethod {
     Get,
@@ -138,20 +134,14 @@ async fn serve_media_segment(
             {
                 return inject_error(rule);
             }
-            // Count size-probes (always live, no gate registration): every
-            // HEAD, and any single-byte ranged GET (`Range: bytes=0-0`). Lets a
-            // test observe the up-front estimation pass that probes every
-            // segment of every variant at `PlayWorker::load`.
+            // Count HEAD and `Range: bytes=0-0` size probes even without a gate.
             let is_range_size_probe = matches!(method, SegmentMethod::Get)
                 && parse_range_header(headers) == Some((0, Some(1)));
             if matches!(method, SegmentMethod::Head) || is_range_size_probe {
                 state.mark_size_probe(hls_spec, variant, segment);
             }
             if matches!(method, SegmentMethod::Get) && !is_range_size_probe {
-                // Deterministic withhold gate (release-driven, not timer-driven):
-                // park the full-body GET until the test releases it. Size probes
-                // (HEAD and `Range: bytes=0-0`) stay unblocked so the consumer
-                // can still learn the segment size.
+                // Park full-body GET only; keep HEAD and `Range: bytes=0-0` unblocked.
                 if let Some(gate) = state.segment_gate(hls_spec, variant, segment) {
                     gate.mark_requested();
                     gate.wait_until_released().await;
@@ -177,12 +167,8 @@ async fn serve_media_segment(
                         fixture.segment_content_type(),
                     ),
                     SegmentMethod::Head => {
-                        // Size/HEAD withhold gate: report Content-Length: 0 so the
-                        // up-front size-estimation pass learns a zero size for this
-                        // segment (models "seek before its size is known"). HEAD is
-                        // counted but never parked - parking it would block stream
-                        // construction, since estimation HEADs every segment
-                        // synchronously at creation.
+                        // Report `Content-Length: 0` while withheld; never park HEAD or
+                        // stream construction blocks during estimation.
                         let head_withheld = state
                             .segment_gate(hls_spec, variant, segment)
                             .is_some_and(|gate| {
@@ -212,10 +198,6 @@ async fn serve_media_segment(
     }
 }
 
-/// Single GET / HEAD entry point for media segments. The handler picks
-/// the [`SegmentMethod`] from the request method so the per-method
-/// branches stay in [`serve_media_segment`] instead of being duplicated
-/// at the route level.
 async fn media_segment(
     State(state): State<Arc<TestServerState>>,
     Path((hls_spec, media_segment)): Path<(String, String)>,

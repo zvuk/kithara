@@ -1057,9 +1057,9 @@ fn stress_mixed_waits_no_underflow_no_lost_wakeup() {
         // Untimed waiters are released by the main thread after they register.
         // Collect their cvids to re-signal, and track how many have not yet woken
         // so the main thread keeps signalling until EVERY untimed worker has been
-        // released. Polling `indef_count() == 0` alone is racy: a slow untimed
-        // worker may not have called `register_condvar_untimed` when the loop
-        // first observes an empty map, so it would exit before that worker parks
+        // released. Polling `indef_count() == 0` alone is racy: the loop can
+        // first observe an empty map before a slow untimed worker calls
+        // `register_condvar_untimed`, so it would exit before that worker parks
         // and then the worker would wait forever. The counter closes that window -
         // it starts non-zero and only the worker itself decrements it post-wake.
         let mut untimed_cvids: Vec<super::ids::CvId> = Vec::new();
@@ -1203,7 +1203,7 @@ fn stress_mixed_waits_no_underflow_no_lost_wakeup() {
             })
             .collect();
 
-        // Drop the coordinator. Timed/thread waiters self-release via their
+        // Drop the coordinator. Timed/thread waiters self-release through their
         // deadlines once the engine reaches quiescence. Untimed waiters have NO
         // deadline, so keep re-signalling each registered cvid until every untimed
         // worker has woken (`untimed_left == 0`). Signalling an unregistered or
@@ -1820,7 +1820,7 @@ fn unpark_from_flash_callstack_reaches_real_parked_thread() {
     assert_fast(start);
 }
 
-/// PIN -`park_for` resumes through the bare TLS `mark_running`, NOT
+/// PIN - `park_for` resumes through the bare TLS `mark_running`, NOT
 /// `WaitGuard::resume`. The un-bracketed harness `park_for` site lacks a
 /// spawn bracket, so the non-dedicated `resume` arm would wrongly settle
 /// the firer's wake bump (`active -= 1` + advance). The bump

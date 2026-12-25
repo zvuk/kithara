@@ -13,7 +13,6 @@ use url::Url;
 
 use super::ResolvedLane;
 
-/// A version-checked Cargo unit graph for one build command.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnitGraph {
@@ -54,7 +53,6 @@ enum CompileMode {
     DocScrape,
 }
 
-/// A test-build root, with an identity independent of graph indices.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct GraphTarget {
     pub package: String,
@@ -64,7 +62,6 @@ pub struct GraphTarget {
 }
 
 impl UnitGraph {
-    /// Finds the graph roots that reach the units selected by `matches`.
     pub fn affected_targets<F>(&self, mut matches: F) -> BTreeSet<GraphTarget>
     where
         F: FnMut(&str, &Path, &[String]) -> bool,
@@ -99,10 +96,8 @@ impl UnitGraph {
         self.selected_roots(&self.units.iter().map(|u| u.pkg_id.clone()).collect())
     }
 
-    /// Finds the current roots with a different build closure from the base.
-    ///
     /// # Errors
-    /// Returns an error when either graph cannot be normalized or hashed.
+    /// Fails if either graph cannot be normalized or hashed.
     pub fn changed_targets(
         &self,
         checkout: &Path,
@@ -197,10 +192,8 @@ impl UnitGraph {
             .collect()
     }
 
-    /// Runs a rendered Cargo unit-graph command and checks its output.
-    ///
     /// # Errors
-    /// Returns Cargo diagnostics on failure or rejects a malformed graph.
+    /// Fails on Cargo error or malformed graph.
     pub fn from_command(mut command: Command) -> Result<Self> {
         let output = command.output().context("resolve Cargo unit graph")?;
         if !output.status.success() {
@@ -219,7 +212,6 @@ impl UnitGraph {
             .any(|&root| packages.contains(&self.units[root].pkg_id))
     }
 
-    /// Visits paths Cargo compiles in this configuration.
     pub fn inputs(&self) -> impl Iterator<Item = (&str, &Path)> {
         self.units.iter().filter_map(|unit| {
             Some((
@@ -229,10 +221,8 @@ impl UnitGraph {
         })
     }
 
-    /// Reads the pinned Cargo unit graph with the test lane's native rustc.
-    ///
     /// # Errors
-    /// Returns Cargo diagnostics on a failed invocation or rejects a malformed graph.
+    /// Fails on Cargo error or malformed graph.
     pub fn load(lane: &ResolvedLane, root: &Path, cargo: &Path) -> Result<Self> {
         let mut command = cargo_test_command(lane, root, cargo);
         command
@@ -305,10 +295,8 @@ impl UnitGraph {
         Ok(graph)
     }
 
-    /// Digests each root in a way that can be compared between checkouts.
-    ///
     /// # Errors
-    /// Returns an error when the graph cannot be hashed or the root is not an absolute path.
+    /// Fails if hashing fails or `root` is relative.
     fn root_digests(
         &self,
         checkout: &Path,
@@ -346,7 +334,6 @@ impl UnitGraph {
         Ok(selected)
     }
 
-    /// The targets Cargo identifies as graph roots.
     #[must_use]
     pub fn targets(&self) -> BTreeSet<GraphTarget> {
         self.roots
@@ -355,10 +342,8 @@ impl UnitGraph {
             .collect()
     }
 
-    /// Compares the graph with the native Cargo artifact stream.
-    ///
     /// # Errors
-    /// Returns an error when any artifact is missing, unexpected, or malformed.
+    /// Fails on missing, unexpected, or malformed artifacts.
     pub fn verify_artifacts(&self, output: &[u8]) -> Result<()> {
         let expected = self
             .units
@@ -481,10 +466,8 @@ pub(super) fn cargo_test_command(lane: &ResolvedLane, root: &Path, cargo: &Path)
     command
 }
 
-/// Locates a pinned Cargo binary without changing the lane's native rustc.
-///
 /// # Errors
-/// Returns an error with the Rustup diagnostics when the pin is unavailable.
+/// Fails if the pinned Cargo binary is unavailable.
 pub fn pinned_cargo(toolchain: &str, environment: &BTreeMap<String, String>) -> Result<PathBuf> {
     let output = Command::new("rustup")
         .args(["which", "--toolchain", toolchain, "cargo"])

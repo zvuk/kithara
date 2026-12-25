@@ -1,10 +1,6 @@
 use std::ops::Range;
 
-/// Byte ranges describing one item plus its attached trivia.
-///
-/// `bytes` is the slice that must be moved as a single opaque blob when
-/// the item is reordered. `item_bytes` points to the bare item span and is
-/// kept around for diagnostics and ordering keys.
+/// Byte ranges for one item and its attached trivia (`bytes` moves; `item_bytes` is the bare item).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlockRange {
     pub bytes: Range<usize>,
@@ -14,29 +10,19 @@ pub struct BlockRange {
 /// Reasons the engine refuses to compute block ranges for a sequence.
 #[derive(Debug, Eq, PartialEq)]
 pub enum ExpansionError {
-    /// A line-comment was found between two items, separated from both by a
-    /// blank line. Reordering would silently break its visual association.
+    /// Standalone comment separated by blank lines from adjacent items.
     FloatingComment { line: usize, snippet: String },
-    /// An item span fell outside the source text. Indicates a programming
-    /// error in the caller (wrong source string, wrong span).
+    /// Item span fell outside source bounds.
     SpanOutOfRange { range: Range<usize>, src_len: usize },
     /// Item spans were not given in source order.
     ItemsOutOfOrder,
-    /// Two adjacent block ranges overlap after trivia expansion. This
-    /// happens when one item's span (as reported by syn) extends past
-    /// the start of the next item - usually attribute or doc-comment
-    /// spans behaving unexpectedly. Skipping the scope keeps the source
-    /// safe.
+    /// Adjacent expanded blocks overlap, so the scope is skipped.
     OverlappingBlocks { a: Range<usize>, b: Range<usize> },
 }
 
-/// Expands source-ordered sibling item spans into blocks inside `scope_bytes`.
-/// The scope covers container contents without braces; trivia stays inside it
-/// so outside comments cannot leak into a block. Every item must fit the scope.
-///
+/// Expand source-ordered item spans into blocks inside `scope_bytes`.
 /// # Errors
-/// Returns an error for out-of-range or unordered spans, overlapping expanded
-/// blocks, or a floating comment that would be detached from its item.
+/// Returns an error for invalid, unordered, overlapping spans or floating comments.
 pub fn expand_blocks(
     src: &str,
     scope_bytes: Range<usize>,
@@ -105,8 +91,7 @@ pub fn expand_blocks(
     Ok(blocks)
 }
 
-/// Start of outer comments directly above `item_start`, never before
-/// `lower_bound`. These bytes move with the item.
+/// Start of outer comments above `item_start`, clamped at `lower_bound`.
 #[must_use]
 pub fn leading_trivia_start(src: &str, item_start: usize, lower_bound: usize) -> usize {
     expand_leading(src, item_start, lower_bound)
@@ -118,8 +103,7 @@ pub fn line_start(src: &str, at: usize) -> usize {
     src[..at].rfind('\n').map_or(0, |pos| pos + 1)
 }
 
-/// Bytes to remove when deleting `range`. Includes leading indentation if it
-/// starts the line, plus trailing whitespace up to the next non-blank line.
+/// Deletion range including leading indent and trailing blank lines.
 #[must_use]
 pub fn deletion_range(src: &str, range: Range<usize>) -> Range<usize> {
     let line = line_start(src, range.start);
@@ -143,11 +127,6 @@ pub fn deletion_range(src: &str, range: Range<usize>) -> Range<usize> {
     start..end
 }
 
-/// Walk backwards from `item_start` absorbing contiguous outer comments
-/// that immediately precede the item (no blank line between them and the
-/// item). Stops at `lower_bound`. Returns the first comment's start, never its
-/// indentation. Every block starts at a token whether it absorbed a comment,
-/// keeping the target slot's indentation.
 fn expand_leading(src: &str, item_start: usize, lower_bound: usize) -> usize {
     let bytes = src.as_bytes();
     let mut cursor = item_start;
@@ -178,9 +157,6 @@ fn expand_leading(src: &str, item_start: usize, lower_bound: usize) -> usize {
     }
 }
 
-/// Walk forwards from `item_end` absorbing trailing comma and any inline
-/// `// ...` comment on the same line. Stops before the next non-trivia
-/// content but never crosses `upper_bound`.
 fn expand_trailing(src: &str, item_end: usize, upper_bound: usize) -> usize {
     let bytes = src.as_bytes();
     let mut cursor = item_end;
@@ -275,8 +251,6 @@ fn count_newlines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|b| **b == b'\n').count()
 }
 
-/// Range of the line that contains byte position `pos` (or the line ending
-/// at `pos` if `pos` sits at a newline). Bounded by `lower`.
 fn preceding_line(bytes: &[u8], pos: usize, lower: usize) -> Range<usize> {
     let mut start = pos;
     while start > lower && bytes[start - 1] != b'\n' {
@@ -301,10 +275,6 @@ fn is_block_comment_only(line: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Find byte ranges of substrings using `<<` and `>>` markers in the
-    /// fixture string. Returns (`cleaned_src`, `item_spans`). Scope bytes cover
-    /// the entire cleaned source so leading and trailing trivia outside the
-    /// items can be exercised end-to-end.
     fn parse_markers(input: &str) -> (String, Vec<Range<usize>>) {
         let mut out = String::with_capacity(input.len());
         let mut spans = Vec::new();

@@ -621,7 +621,7 @@ fn scrolling_wave_even_bars_keep_steady_brightness_and_visible_gap(
     let step_norm = step_px * norm_per_device_pixel(scale);
     let start_pos = 0.48;
 
-    // Width is an exact multiple of pitch_px so the same number of bars and
+    // Width is evenly divisible by `pitch_px` so the same number of bars and
     // gaps stay inside the ROI in every frame.
     let x0 = ROI_X_START * scale_usize;
     let x1 = ROI_X_END * scale_usize;

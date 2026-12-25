@@ -11,13 +11,9 @@ use toml::Table;
 use super::toggle::{ToggleConfig, ToggleSchema};
 use crate::consts;
 
-/// Read, deserialize and validate a TOML config file, labeling read and parse
-/// errors with the caller's `label` and the config `path`.
-///
+/// Read, deserialize, and validate a TOML config file.
 /// # Errors
-///
-/// Returns an error if reading or parsing the config file fails, or if the
-/// caller-supplied `validate` rejects the parsed config.
+/// Returns read, parse, or validation errors.
 pub fn load_config<T, F>(path: &Path, label: &str, validate: F) -> Result<T>
 where
     T: DeserializeOwned,
@@ -31,11 +27,9 @@ where
     Ok(config)
 }
 
-/// Read and deserialize an optional TOML config file, returning `T::default()` if absent.
-///
+/// Read an optional TOML config file, or `T::default()` if absent.
 /// # Errors
-///
-/// Returns an error if reading or parsing an existing config file fails.
+/// Returns read or parse errors for an existing file.
 pub fn load_optional_config<T: Default + DeserializeOwned>(path: &Path, label: &str) -> Result<T> {
     if !path.exists() {
         return Ok(T::default());
@@ -43,10 +37,7 @@ pub fn load_optional_config<T: Default + DeserializeOwned>(path: &Path, label: &
     load_config(path, label, |_| Ok(()))
 }
 
-/// Project-specific identity and per-tool settings for the otherwise
-/// project-agnostic xtask. Loaded from `.config/xtask.toml`; every field
-/// defaults to empty so a fresh project starts with no baked-in names and
-/// fills in only what it uses.
+/// Project-specific xtask settings loaded from `.config/xtask.toml`.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectConfig {
@@ -77,7 +68,7 @@ pub struct ProjectConfig {
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
 pub struct AstGrepConfig {
-    /// Retain an AST domain that also covers non-Rust project files.
+    /// Default scan roots, including non-Rust files.
     pub default_roots: Vec<PathBuf>,
 }
 
@@ -121,10 +112,7 @@ impl Default for ArchitectureRenderBudgets {
 #[serde(default, deny_unknown_fields)]
 pub struct ArchitectureRuntimeConfig {
     pub scenarios: Vec<RuntimeScenarioConfig>,
-    /// Wall-clock budget for the rust-analyzer session the semantic overlay
-    /// runs on. Workspace loading and every call-hierarchy request share the
-    /// one deadline, so the overlay reports `timed_out` rather than holding
-    /// the visualization open indefinitely.
+    /// Shared rust-analyzer budget in seconds for workspace load and queries.
     #[serde(default = "default_semantic_timeout_secs")]
     pub semantic_timeout_secs: u64,
 }
@@ -256,25 +244,20 @@ pub struct AuditClippyConfig {
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
 pub struct ClippyConfig {
-    /// Apple-only product surfaces need an explicit gate on their build host.
+    /// Apple-only features gated on macOS builds.
     pub macos_features: Vec<String>,
 }
 
-/// How much of each measurement the consolidated CI report inlines before it
-/// sends the reader to the artifact it was rendered from.
+/// Row limits inlined in the CI quality report.
 #[derive(Debug, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
 pub struct CiReportConfig {
-    /// Rows of the CRAP table carried into the report. The whole table runs to
-    /// five figures of lines and a step summary is capped at a megabyte.
+    /// Max CRAP rows inlined in the report.
     pub crap_rows: usize,
-    /// Lines of the duplication report carried into the report. It leads with
-    /// the crate-level map and the explainable candidates, which is the part
-    /// worth reading without opening the artifact.
+    /// Max similarity report lines inlined.
     pub similarity_rows: usize,
-    /// Lines of the parallel-chain section carried into the report: its
-    /// counts, then the longest chains first.
+    /// Max parallel-chain lines inlined.
     pub chain_rows: usize,
     /// Contours listed under the architecture complexity index, worst first.
     pub top_contours: usize,
@@ -295,12 +278,10 @@ impl Default for CiReportConfig {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkspaceScan {
-    /// Empty selects Cargo target roots; explicit lint scopes override these roots.
+    /// Default roots; empty selects Cargo target roots.
     pub default_roots: Vec<PathBuf>,
     pub exclude: Vec<String>,
-    /// Directories a scope token can name outside `crates/`. A token whose
-    /// first component is one of these resolves to a workspace path rather
-    /// than to a crate.
+    /// Top-level dirs outside `crates/` accepted as scope tokens.
     #[serde(default = "default_top_level_dirs")]
     pub top_level_dirs: Vec<String>,
 }
@@ -322,13 +303,9 @@ fn default_top_level_dirs() -> Vec<String> {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct OrphansConfig {
-    /// Packages excluded from the default `cargo modules orphans` sweep
-    /// (generated/helper/macro crates and per-target-gated crates that the
-    /// default rust-analyzer view flags as false-positive orphans).
+    /// Packages excluded from `cargo modules orphans`.
     pub exclude_packages: Vec<String>,
-    /// Upper bound on concurrent `cargo modules` runs. Each holds a whole
-    /// rust-analyzer database, so the sweep is capped by what the job's
-    /// memory holds and by its cores.
+    /// Max concurrent `cargo modules` runs.
     #[serde(default = "default_orphans_max_parallelism")]
     pub max_parallelism: usize,
 }
@@ -405,30 +382,18 @@ pub struct QualityAssessmentToolPolicyConfig {
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct LintExcludeConfig {
-    /// Inline-module names / `::`-paths whose violations are dropped from every
-    /// lint namespace, regardless of file.
+    /// Inline module paths dropped from every lint namespace.
     pub modules: Vec<String>,
-    /// Workspace-relative globs whose violations are dropped from every lint
-    /// namespace (`arch`, `style`, `idioms`) so baselines measure production
-    /// debt, not test code. `#[cfg(test)]` blocks are stripped automatically
-    /// (AST) on top of this - no glob can match inline test modules.
+    /// Globs dropped from `arch`, `style`, and `idioms` (tests stripped by AST).
     pub paths: Vec<String>,
-    /// ast-grep rule IDs that must scan the FULL tree - tests included -
-    /// bypassing [`Self::paths`]. Hard-correctness bans (for example `arch.no-direct-time`)
-    /// where test code is NOT exempt: routing time through one primitive only
-    /// works if tests obey it too. Run in a second ast-grep pass per rule with
-    /// no exclude globs; the rule's own `files:` / `ignores:` scope it.
+    /// ast-grep rule IDs scanned across the full tree, including tests.
     pub scan_all_rules: Vec<String>,
-    /// Build tooling dropped only by [`Self::runtime_paths`]. It is not a
-    /// runtime path, and arch or idiom lexical rules misfire on the lint
-    /// engine's own sources. `style` keeps these files.
+    /// Build-tooling paths dropped by [`Self::runtime_paths`] (kept by `style`).
     pub tooling_paths: Vec<String>,
 }
 
 impl LintExcludeConfig {
-    /// What `arch`, `idioms`, and ast-grep drop: test code plus build tooling.
-    /// `style` applies [`Self::paths`] alone, so tooling source stays under the
-    /// comment, document, and ordering rules.
+    /// Paths dropped by `arch`, `idioms`, and ast-grep (`paths` plus `tooling_paths`).
     #[must_use]
     pub fn runtime_paths(&self) -> Vec<String> {
         let mut out = self.paths.clone();
@@ -459,17 +424,13 @@ pub struct HealthConfig {
     pub feature_invariants: Vec<FeatureInvariant>,
     /// Crates excluded from the `cargo hack --feature-powerset` stage.
     pub feature_powerset_exclude: Vec<String>,
-    /// Crates whose deadlock findings the stage reports without failing on.
-    /// List only workspace crates here. Dependencies are excluded already;
-    /// this list tracks owned findings with an active fix.
+    /// Workspace crates whose lockbud findings are advisory.
     pub lockbud_exclude: Vec<String>,
-    /// Crates whose manifest a generator owns, so "is this dependency used?"
-    /// is a question about the generator rather than about the code.
+    /// Crates excluded from `cargo machete` (generator-owned manifests).
     pub machete_exclude: Vec<String>,
     /// Packages the semver stage compares against the baseline branch.
     pub semver_packages: Vec<String>,
-    /// Trailing log lines each stage inlines into the report before it sends
-    /// the reader to the full log on disk.
+    /// Trailing log lines inlined per health stage.
     #[serde(default = "default_health_stdout_tail_lines")]
     pub stdout_tail_lines: usize,
 }
@@ -502,26 +463,19 @@ const fn default_health_stdout_tail_lines() -> usize {
     80
 }
 
-/// A rule some crates state with `compile_error!` about their own feature set.
-///
-/// The crate it applies to is not named here. It is found by the feature that
-/// names the group, so the rule follows the workspace rather than being
-/// repeated beside it.
+/// Feature-set invariant matched by [`Self::when_feature`].
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FeatureInvariant {
     /// Feature whose presence marks a crate as carrying this rule.
     pub when_feature: String,
-    /// Features every combination carries. Express a group of one here.
-    /// `--at-least-one-of` needs two or more names, leaving no choice when
-    /// only one backend survives its target gate.
+    /// Features every combination carries (use for groups of one).
     pub always: Vec<String>,
     /// Groups the powerset must pick from rather than leave empty.
     pub at_least_one_of: Vec<Vec<String>>,
     /// Groups the powerset must pick at most one member of.
     pub mutually_exclusive: Vec<Vec<String>>,
-    /// Features no combination carries: a shared name that selects nothing,
-    /// or one whose input no runner can produce.
+    /// Features excluded from every combination.
     pub never: Vec<String>,
 }
 
@@ -593,18 +547,13 @@ pub struct TestCommandConfig {
     pub default_backend: String,
     pub default_lane: String,
     pub loom_lane: String,
-    /// The file that owns every runner profile. The lane verdict reads the
-    /// retry count and report path from here instead of duplicating them.
+    /// Path to the nextest config owning runner profiles.
     pub nextest_config: String,
     pub flash: TestFlashConfig,
     pub no_block: TestNoBlockConfig,
     pub load: TestLoadConfig,
     pub features: Vec<String>,
-    /// Tests whose retried pass a lane tolerates, each naming the issue that
-    /// owns the defect.
-    ///
-    /// Empty is the intended state. Retries keep the failing try's evidence,
-    /// not a green lane. Each entry is a visible, owned exception in the diff.
+    /// Retried-pass tests tolerated by a lane, each tied to an owning issue.
     pub known_flakes: Vec<KnownFlake>,
     /// Selection receipts that require a run case from a given namespace.
     pub required_case_prefixes: BTreeMap<String, String>,
@@ -612,8 +561,7 @@ pub struct TestCommandConfig {
     pub required: TestRequiredConfig,
 }
 
-/// The test packages most likely to fail, chosen from CI failure history and
-/// reviewed by hand. A draft runs them beside the tests its pull request names.
+/// Test packages run by every draft.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct TestRequiredConfig {
@@ -625,7 +573,7 @@ pub struct TestRequiredConfig {
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
 pub struct KnownFlake {
-    /// The issue that owns the defect, so the entry names who removes it.
+    /// Issue owning this flake.
     pub issue: String,
     /// `<suite>::<test>`, exactly as the `JUnit` report names the case.
     pub test: String,
@@ -662,8 +610,7 @@ pub type TestLoadConfig = ToggleConfig<TestLoad>;
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct TestPlatformConfig {
-    /// The filterset selecting the tests declared for the platform; a
-    /// restricted run intersects it with the lane's selection.
+    /// Filterset intersected with restricted platform runs.
     pub filter: String,
 }
 
@@ -676,14 +623,12 @@ pub struct TestNetBackendConfig {
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct TestLaneConfig {
-    /// Environment the lane runs with, so what the lane exercises is named by
-    /// the lane rather than by whatever the caller happened to export.
+    /// Environment variables set for this lane.
     pub env: BTreeMap<String, String>,
     /// Backend profile used when the caller does not select one.
     pub default_backend: Option<String>,
     pub default_flash: Option<bool>,
-    /// Poll-blocking detector default for this lane, so two schedulers cannot
-    /// run the same lane under different rules.
+    /// Default poll-blocking detector toggle for this lane.
     pub default_no_block: Option<bool>,
     pub default_load: Option<bool>,
     /// What the lane builds: its packages, targets and Cargo profile.
@@ -691,19 +636,11 @@ pub struct TestLaneConfig {
     /// What runs the built tests: nextest unless the lane names `cargo`.
     pub runner: TestRunner,
     pub default_features: Vec<String>,
-    /// Toggles whose feature none of this lane's packages declares.
-    ///
-    /// `default_flash`/`default_no_block`/`default_load` set defaults a caller
-    /// can override. This list marks toggles the lane cannot carry at all.
-    /// Cargo fails if an unqualified feature applies to packages without it, so
-    /// run-wide requests skip this lane. Valid entries are `flash`, `no-block`,
-    /// and `load`.
+    /// Toggles (`flash`, `no-block`, `load`) absent from this lane's packages.
     pub undeclared_toggles: Vec<String>,
 }
 
-/// The cargo half of a test lane: what it builds, and so what every runner of
-/// the lane builds. Exactly one of `workspace` and `packages` selects the
-/// packages.
+/// Cargo build options for a test lane. Set exactly one of `workspace` or `packages`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TestCargoOptions {
@@ -729,8 +666,7 @@ pub struct TestCargoOptions {
 pub enum TestRunner {
     /// `cargo nextest`.
     Nextest(TestNextestRunner),
-    /// `cargo test`: doctests, which nextest cannot run, and suites the lane
-    /// runs under libtest.
+    /// `cargo test` runner for doctests and libtest suites.
     Cargo(TestCargoRunner),
 }
 
@@ -744,8 +680,7 @@ impl Default for TestRunner {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TestNextestRunner {
-    /// A filterset every run of the lane is narrowed to; a caller's filterset
-    /// narrows it further.
+    /// Base filterset intersected with any caller filterset.
     pub filter: Option<String>,
     /// How many tests run at once; a listing takes none.
     pub test_threads: Option<u16>,
@@ -774,30 +709,21 @@ pub struct StressConfig {
     pub environment: StressEnvironmentConfig,
     pub evidence: StressEvidenceConfig,
     pub render: StressRenderBudgets,
-    /// The directory a lane builds into, relative to the checkout it builds.
-    ///
-    /// Inheriting `CARGO_TARGET_DIR` builds into a shared machine directory.
-    /// During long stress runs, other lanes cleared those binaries mid-run and
-    /// broke repeats. Naming a directory keeps artifacts tied to this revision.
+    /// Build directory relative to the checkout (avoids shared `CARGO_TARGET_DIR`).
     pub build_dir: String,
     pub default_filter: String,
     /// The tier a run repeats when it names neither a tier nor lanes.
     pub default_tier: String,
-    /// The campaigns a run can repeat, each a list of test lanes. A tier is a
-    /// cadence's question: what a night can afford to repeat is a smaller
-    /// selection than what a month can.
+    /// Named stress campaigns mapping to lane lists.
     pub tiers: BTreeMap<String, StressTierConfig>,
-    /// Domain lanes intentionally left out of repetition, each with its
-    /// reason. Lanes outside the campaign's domain need no exemption.
+    /// Domain lanes exempted from stress repetition, with reasons.
     pub not_stressed: BTreeMap<String, String>,
     pub nextest_config: String,
     pub nextest_profile: String,
     pub raw_output: String,
     pub report_output: String,
     pub test_threads: String,
-    /// The lanes one run is made of, run in order. More than one is normal.
-    /// Different clocks expose different failures, so testing only one cannot
-    /// classify a flake.
+    /// Ordered default lane modes run per stress campaign.
     pub default_modes: Vec<String>,
     pub workflow_job_timeout_minutes: u64,
     pub default_count: usize,
@@ -811,9 +737,7 @@ pub struct StressConfig {
 pub struct StressArtifactConfig {
     pub envelope_dir: Option<String>,
     pub line_log: Option<String>,
-    /// Per-try exit codes of a lane that repeats a command. A sanitizer
-    /// leaves no per-test verdict, so this is the whole of what such a lane
-    /// can be counted by.
+    /// Per-try exit-code log for command-based lanes.
     pub attempts: String,
     pub inventory: String,
     pub junit: String,
@@ -821,11 +745,7 @@ pub struct StressArtifactConfig {
     pub manifest: String,
     pub pressure: String,
     pub report: String,
-    /// Where the test runner leaves its report, relative to the subject
-    /// checkout.
-    ///
-    /// Nextest's store is rooted at the workspace root, not `CARGO_TARGET_DIR`.
-    /// So the report stays put while the build goes to the run directory.
+    /// `JUnit` report path relative to the subject checkout root.
     pub subject_junit: String,
 }
 
@@ -841,11 +761,9 @@ pub struct StressEnvironmentConfig {
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
 pub struct StressTierConfig {
-    /// The test lanes every lane mode repeats, in order. The repository owns
-    /// the campaign's domain and any distinct feature or backend selections.
+    /// Ordered test lanes repeated by each mode.
     pub lanes: Vec<String>,
-    /// The tier covers every lane the project does not exempt. Any unnamed
-    /// lane runs whole with its own features.
+    /// Include every non-exempt lane with its own features.
     pub covers_every_lane: bool,
 }
 
@@ -855,38 +773,18 @@ pub struct StressTierConfig {
 pub struct StressModeConfig {
     pub raw_path_env: BTreeMap<String, String>,
     pub set_env: BTreeMap<String, String>,
-    /// Where this command writes a `JUnit` report, relative to the checkout
-    /// root, not `build_dir`. The runner store anchors on the workspace, not
-    /// the build directory.
-    ///
-    /// An exit code names no test. A runner report shows which test aborted
-    /// and how often. The runner overwrites it on each run, so the lane copies
-    /// every run.
+    /// `JUnit` report path relative to checkout root (copied per run).
     pub attempt_junit: Option<String>,
-    /// A command this lane runs instead of the configured test runner.
-    ///
-    /// Some lanes are not feature sets. A sanitizer picks its own toolchain,
-    /// compiler flags, and runtime library, owned by its recipe.
-    /// The run launches the command and reads what it leaves behind. Empty
-    /// means the lane runs the configured test runner and is measured per test.
+    /// Custom command replacing the test runner; empty uses the runner.
     pub command: Vec<String>,
-    /// The clock this mode asks every lane for; unset keeps each lane's own.
-    ///
-    /// A mode sets one toggle, not a feature list. Lanes without that toggle
-    /// keep it off and keep their own backend and features.
+    /// Flash clock override for lanes declaring the toggle.
     pub flash: Option<bool>,
-    /// The blocking detector this mode asks every lane for; unset keeps each
-    /// lane's own.
+    /// Blocking-detector override for lanes declaring the toggle.
     pub no_block: Option<bool>,
     pub load: Option<bool>,
     /// Nextest concurrency for this lane mode; unset inherits the run's budget.
     pub test_threads: Option<String>,
-    /// Whether the command runs the repeats itself.
-    ///
-    /// A nextest command can take the count in `KITHARA_STRESS_REPEATS` and run
-    /// once. The workspace builds once, and one report holds per-test verdicts.
-    /// Launching once per repeat rebuilds and cold-starts each time, leaving
-    /// only an exit code that names no test.
+    /// Whether the command runs `KITHARA_STRESS_REPEATS` itself.
     pub owns_repeats: bool,
 }
 
@@ -906,16 +804,7 @@ pub struct StressEvidenceConfig {
     pub source_excludes: Vec<String>,
 }
 
-/// How much of a stress finding set the report asks a human to read.
-///
-/// A budget, not a guard: exceeding it truncates a table, it does not refuse an
-/// artifact. The guards that refuse are the `MAX_*_BYTES` in `stress_report`
-/// and stay in code.
-///
-/// `signature_examples` is the one that reads wider than its name. It bounds
-/// the frames `backtrace_signature` folds into a failure's key, so lowering it
-/// makes two failures that diverge deep in the stack cluster as one. It shapes
-/// what the evidence says, not how wide a column is.
+/// Stress-report truncation budgets (`signature_examples` bounds stack-frame keying).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
@@ -948,11 +837,9 @@ impl Default for StressRenderBudgets {
 }
 
 impl StressEvidenceConfig {
-    /// Validate that every configured evidence field and marker is non-blank.
-    ///
+    /// Check that every configured evidence field and marker is non-blank.
     /// # Errors
-    ///
-    /// Returns an error if any configured field or marker is empty or whitespace.
+    /// Returns an error if any field or marker is blank.
     pub fn validate(&self, owner: &str) -> Result<()> {
         for (field, value) in [
             ("envelope_schema", self.envelope_schema.as_deref()),
@@ -979,13 +866,9 @@ impl StressEvidenceConfig {
     }
 }
 
-/// Validate stress environment policy fields: non-blank unique removed keys,
-/// non-blank literal assignments, and non-conflicting safe relative raw paths.
-///
+/// Validate stress environment keys and safe relative paths.
 /// # Errors
-///
-/// Returns an error if any environment key is blank, duplicated in `remove_env`,
-/// assigned in both `set_env` and `raw_path_env`, or paired with an unsafe path.
+/// Returns an error for blank, duplicate, conflicting, or unsafe entries.
 pub fn validate_stress_env_policy(
     owner: &str,
     remove_env: &[String],
@@ -1018,18 +901,15 @@ impl StressConfig {
         self != &Self::default()
     }
 
-    /// Resolve one configured stress mode.
-    ///
+    /// Look up a configured stress mode.
     /// # Errors
-    ///
-    /// Returns an error when `name` is not configured.
+    /// Returns an error when `name` is missing.
     pub fn mode(&self, name: &str) -> Result<&StressModeConfig> {
         self.modes
             .get(name)
             .with_context(|| format!("stress mode `{name}` is not configured"))
     }
 
-    /// Every lane some tier repeats, each once.
     pub(crate) fn stressed_lanes(&self) -> BTreeSet<&str> {
         self.tiers
             .values()
@@ -1037,19 +917,16 @@ impl StressConfig {
             .collect()
     }
 
-    /// Resolve one configured stress tier.
-    ///
+    /// Look up a configured stress tier.
     /// # Errors
-    ///
-    /// Returns an error when `name` is not configured.
+    /// Returns an error when `name` is missing.
     pub fn tier(&self, name: &str) -> Result<&StressTierConfig> {
         self.tiers
             .get(name)
             .with_context(|| format!("stress tier `{name}` is not configured"))
     }
 
-    /// Each lane names its evidence directory. Listing a lane twice would let
-    /// the second run overwrite the first and lose results.
+    /// Rejects duplicate lanes sharing one evidence directory.
     pub(crate) fn validate(&self) -> Result<()> {
         require_value("stress.nextest_config", &self.nextest_config)?;
         require_value("stress.nextest_profile", &self.nextest_profile)?;
@@ -1261,12 +1138,9 @@ fn validate_relative_path(name: &str, value: &str) -> Result<()> {
 }
 
 impl ProjectConfig {
-    /// Load project-specific xtask settings from `.config/xtask.toml`.
-    ///
+    /// Load project settings from `.config/xtask.toml`.
     /// # Errors
-    ///
-    /// Returns an error if the config file cannot be read, parsed, or fails
-    /// validation.
+    /// Returns read, parse, or validation errors.
     pub fn load(workspace_root: &Path) -> Result<Self> {
         let path = workspace_root.join(consts::PROJECT_CONFIG_REL);
         if !path.exists() {
@@ -1499,9 +1373,6 @@ mod architecture_tests {
         assert_eq!(error.to_string(), "caller policy refused the config");
     }
 
-    /// `workers` clamps into `1..=max_parallelism`, and `usize::clamp` panics
-    /// when the range is empty, so zero reaches the sweep as an abort rather
-    /// than as a setting.
     #[test]
     fn a_zero_orphan_worker_ceiling_is_refused() {
         let error = load(
@@ -1536,8 +1407,6 @@ unknown = true
         assert!(error.to_string().contains("parse project config"));
     }
 
-    /// Owned-path selection is gone: a catalog that still routes by path is
-    /// refused rather than read as if it did.
     #[test]
     fn owned_path_keys_are_unknown() {
         for text in [
@@ -1746,10 +1615,6 @@ pin = "ast-grep"
         assert_eq!(config.tools.program("ast-grep"), "ast-grep");
     }
 
-    /// Every moved value keeps today's setting, so an unconfigured project
-    /// behaves exactly as the constants did. These four structs take
-    /// `#[serde(default)]` at the container, which makes this impl the
-    /// authority for every key a project does not spell out.
     #[test]
     fn the_moved_defaults_match_the_constants_they_replace() {
         let config = ProjectConfig::default();
@@ -1765,8 +1630,6 @@ pin = "ast-grep"
         assert_eq!(config.architecture.runtime.semantic_timeout_secs, 120);
     }
 
-    /// Every moved budget keeps today's setting, so a project that configures
-    /// none of them renders exactly what the constants rendered.
     #[test]
     fn the_render_budget_defaults_match_the_constants_they_replace() {
         let config = ProjectConfig::default();

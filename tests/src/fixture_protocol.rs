@@ -1,8 +1,6 @@
 use std::num::NonZeroU32;
 
 use kithara::stream::AudioCodec;
-/// Part of the packaged-audio request shape below, owned by the mux that reads
-/// it.
 pub use kithara_test_fixtures::fmp4::GaplessEncoding;
 use kithara_test_fixtures::signal::Wave;
 use serde::{Deserialize, Serialize};
@@ -67,41 +65,31 @@ serde_wire_enum!(
     }
 );
 
-/// How media segment data is generated.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum DataMode {
-    /// `"V{v}-SEG-{s}:TEST_SEGMENT_DATA"` prefix + `0xFF` padding.
     TestPattern,
-    /// Saw-tooth WAV audio data.
-    SawWav { sample_rate: u32, channels: u16 },
-    /// Per-variant PCM data (no WAV header - init segment gives it).
+    SawWav {
+        sample_rate: u32,
+        channels: u16,
+    },
+    /// Per-variant PCM data; init segment carries the WAV header.
     PerVariantPcm {
         sample_rate: u32,
         channels: u16,
         patterns: Vec<PcmPattern>,
     },
-    /// Exact custom segment bytes for all variants.
     CustomData(Vec<u8>),
-    /// Exact custom segment bytes for each variant.
     CustomDataPerVariant(Vec<Vec<u8>>),
-    /// Shared media payload stored out-of-band and referenced by key.
     BlobRef(String),
-    /// Per-variant media payloads stored out-of-band and referenced by keys.
     BlobRefs(Vec<String>),
-    /// Compatibility-only ABR binary payload format used by historical integration tests.
-    ///
-    /// Prefer `PackagedAudioRequest` for new audio HLS fixtures.
+    /// Legacy ABR binary payload; prefer `PackagedAudioRequest`.
     AbrBinary,
 }
 
-/// PCM saw-tooth pattern for a variant.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub enum PcmPattern {
-    /// Ascending saw-tooth: frame 0 -> -32768, frame 65535 -> 32767.
     Ascending,
-    /// Descending saw-tooth: frame 0 -> 32767, frame 65535 -> -32768.
     Descending,
-    /// Ascending saw-tooth with the half-period phase offset.
     ShiftedAscending,
 }
 
@@ -115,35 +103,26 @@ impl From<PcmPattern> for Wave {
     }
 }
 
-/// How init segments are generated.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum InitMode {
-    /// No init segments.
     None,
-    /// Compatibility-only fixed-init payload: `V{variant}-INIT:TEST_INIT_DATA`.
-    ///
-    /// Prefer packaged init segments for new audio HLS fixtures.
+    /// Legacy fixed init `V{variant}-INIT:TEST_INIT_DATA`.
     TestInit,
-    /// 44-byte WAV header (streaming mode: size = 0xFFFFFFFF).
-    WavHeader { sample_rate: u32, channels: u16 },
-    /// Exact custom init bytes for each variant.
-    ///
-    /// Variant `v` uses `data[v]`; missing entries produce an empty init segment.
+    WavHeader {
+        sample_rate: u32,
+        channels: u16,
+    },
+    /// Missing entries produce an empty init segment.
     Custom(Vec<Vec<u8>>),
-    /// Per-variant init bytes stored out-of-band and referenced by keys.
     BlobRefs(Vec<String>),
 }
 
-/// Audio source description for packaged fMP4 HLS fixtures.
 #[derive(Serialize, Deserialize, Clone, Debug, derive_more::From)]
 pub enum PackagedAudioSource {
-    /// Single procedural signal used for every variant unless overridden.
     Signal(PackagedSignal),
-    /// Direct per-variant PCM patterns.
     PerVariantPcm { patterns: Vec<PcmPattern> },
 }
 
-/// Base procedural signal for packaged audio fixtures.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub enum PackagedSignal {
     Sawtooth,
@@ -153,11 +132,7 @@ pub enum PackagedSignal {
     Sweep { start_hz: f64, end_hz: f64 },
 }
 
-/// Per-variant override for packaged audio fixtures.
-///
-/// `codec = Some(_)` swaps the encoder for this variant only. ABR fixtures
-/// use it for mixed-codec playlists (for example AAC LQ/MQ/HQ + FLAC). Unset fields fall back
-/// to the spec-level [`PackagedAudioRequest`] defaults.
+/// Unset fields fall back to [`PackagedAudioRequest`] defaults.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct PackagedAudioVariantOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,7 +182,6 @@ mod serde_audio_codec_opt {
     }
 }
 
-/// Preferred description for real audio fMP4 packaging in new audio HLS fixtures.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct PackagedAudioRequest {
     #[serde(with = "serde_audio_codec")]
@@ -231,25 +205,16 @@ pub struct PackagedAudioRequest {
     pub sample_rate: u32,
 }
 
-/// Declarative delay rule for segment serving.
-///
-/// All conditions that are `Some` must match for the rule to apply.
-/// The first matching rule wins; if none matches, the delay is zero.
+/// First matching rule wins; `Some` fields are combined with AND.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct DelayRule {
-    /// Match only this exact segment index. `None` = any segment.
     pub segment_eq: Option<usize>,
-    /// Match segments with index >= N. `None` = no lower bound.
     pub segment_gte: Option<usize>,
-    /// Match only this variant index. `None` = any variant.
     pub variant: Option<usize>,
-    /// Delay in milliseconds.
     pub delay_ms: u64,
 }
 
 impl DelayRule {
-    /// Evaluate this rule against a given variant and segment index.
-    /// Returns `Some(delay_ms)` if the rule matches, `None` otherwise.
     #[must_use]
     pub const fn matches(&self, variant: usize, segment: usize) -> Option<u64> {
         if let Some(v) = self.variant
@@ -271,7 +236,6 @@ impl DelayRule {
     }
 }
 
-/// Evaluate delay rules: returns the `delay_ms` of the first matching rule, or 0.
 #[must_use]
 pub fn eval_delay(rules: &[DelayRule], variant: usize, segment: usize) -> u64 {
     rules
@@ -280,7 +244,6 @@ pub fn eval_delay(rules: &[DelayRule], variant: usize, segment: usize) -> u64 {
         .unwrap_or(0)
 }
 
-/// HLS route kind for [`HttpErrorRule`] matching.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HlsRouteKind {
@@ -292,22 +255,14 @@ pub enum HlsRouteKind {
     Key,
 }
 
-/// Declarative HTTP error rule for [`crate::HlsFixtureBuilder`].
-///
-/// Matches the request route kind plus optional variant/segment filters and
-/// makes the server respond with the configured status. Exercises fail-fast
-/// paths (for example 403 on key requests) that must report errors.
+/// Responds with `status` for matching requests to [`crate::HlsFixtureBuilder`].
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct HttpErrorRule {
     pub kind: HlsRouteKind,
-    /// Optional response body. Defaults to a generic message.
     pub body: Option<String>,
-    /// Match only this exact segment index (only for [`HlsRouteKind::Segment`]).
     pub segment_eq: Option<usize>,
-    /// Match only this variant index. `None` = any variant.
     /// Ignored for [`HlsRouteKind::Master`] and [`HlsRouteKind::Key`].
     pub variant: Option<usize>,
-    /// HTTP status code to return (for example 403, 503).
     pub status: u16,
 }
 
@@ -338,7 +293,6 @@ impl HttpErrorRule {
     }
 }
 
-/// Find the first matching error rule, if any.
 #[must_use]
 pub fn eval_http_error(
     rules: &[HttpErrorRule],
@@ -349,16 +303,13 @@ pub fn eval_http_error(
     rules.iter().find(|r| r.matches(kind, variant, segment))
 }
 
-/// Encryption parameters for HLS segments.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct EncryptionRequest {
-    /// Optional 16-byte IV as hex string. When `None`, derived from segment sequence.
+    /// When `None`, derived from segment sequence.
     pub iv_hex: Option<String>,
-    /// 16-byte AES key as hex string.
     pub key_hex: String,
 }
 
-/// Generate test-pattern segment data: `V{v}-SEG-{s}:TEST_SEGMENT_DATA` + `0xFF` padding.
 #[must_use]
 pub fn generate_segment(variant: usize, segment: usize, size: usize) -> Vec<u8> {
     let prefix = format!("V{variant}-SEG-{segment}:");
@@ -370,9 +321,7 @@ pub fn generate_segment(variant: usize, segment: usize, size: usize) -> Vec<u8> 
     data
 }
 
-/// Compute expected byte at a global offset for `TestPattern` data mode.
-///
-/// Byte stream layout: `[init_data][media_seg_0][media_seg_1]...[media_seg_N]`
+/// Layout: `[init_data][media_seg_0][media_seg_1]...[media_seg_N]`.
 #[must_use]
 pub fn expected_byte_at_test_pattern(
     variant: usize,

@@ -14,9 +14,7 @@ use crate::exclude::module_files;
 
 /// Recursively collect all `.rs` files under `dir`, returning them sorted.
 /// An absent initial root contains no sources.
-///
 /// # Errors
-///
 /// Returns an error if an existing root or any descendant cannot be inspected.
 pub fn walk_rs_files(root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
@@ -29,9 +27,6 @@ fn is_rs_file(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("rs")
 }
 
-/// A root is either a directory to walk or a single `.rs` file. Scope roots
-/// come from `--path`, which accepts a file, so a root that is not a directory
-/// must still be collected rather than silently yielding nothing.
 fn collect_rs_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let metadata = match fs::metadata(root) {
         Ok(metadata) => metadata,
@@ -79,12 +74,7 @@ pub fn matches_any(patterns: &[Pattern], rel: &Path) -> bool {
     patterns.iter().any(|p| p.matches(&s))
 }
 
-/// Match with `*` confined to a single path segment.
-///
-/// `matches_any` lets `*` cross `/`, so a pattern like `crates/*/README.md`
-/// there also selects a README nested any number of directories deeper. Use
-/// this when a pattern's depth is part of what it selects; `**` still spans
-/// segments.
+/// Match globs with `*` confined to one path segment (`**` crosses segments).
 #[must_use]
 pub fn matches_any_segmented(patterns: &[Pattern], rel: &Path) -> bool {
     const OPTIONS: MatchOptions = MatchOptions {
@@ -96,13 +86,9 @@ pub fn matches_any_segmented(patterns: &[Pattern], rel: &Path) -> bool {
     patterns.iter().any(|p| p.matches_with(&s, OPTIONS))
 }
 
-/// Walk scoped Rust sources using Cargo targets or the project's default roots.
-/// Explicit scopes override defaults; results are de-duplicated and sorted.
-///
+/// Walk deduplicated, sorted Rust sources for `scope`.
 /// # Errors
-///
-/// Returns an error if a directory entry cannot be read while walking any
-/// scoped root.
+/// Returns an error if a directory entry cannot be read.
 pub fn workspace_rs_files_scoped(workspace_root: &Path, scope: &Scope) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let excludes = WorkspaceScanExcludes::from_root(workspace_root)?;
@@ -120,16 +106,9 @@ pub fn workspace_rs_files_scoped(workspace_root: &Path, scope: &Scope) -> Result
     Ok(out)
 }
 
-/// Walk tracked text files under the workspace or requested scope.
-///
-/// Empty scope walks every tracked workspace file. Non-empty scope keeps files
-/// whose workspace-relative path is covered by the same `Scope` matching used
-/// for ratcheted lint keys. Git is the owner of "tracked" and ignored path
-/// state here, so ignored/untracked build outputs never enter the scan.
-///
+/// Walk git-tracked text files under `scope`.
 /// # Errors
-///
-/// Returns an error if `git ls-files` fails or emits a non-UTF-8 path.
+/// Returns an error if `git ls-files` fails or emits non-UTF-8.
 pub fn workspace_text_files_scoped(workspace_root: &Path, scope: &Scope) -> Result<Vec<PathBuf>> {
     let excludes = WorkspaceScanExcludes::from_root(workspace_root)?;
     let mut out = git_tracked_files(workspace_root)?;
@@ -145,9 +124,7 @@ pub fn workspace_text_files_scoped(workspace_root: &Path, scope: &Scope) -> Resu
 }
 
 /// Lists every git-tracked file under `workspace_root`.
-///
 /// # Errors
-///
 /// Returns an error if invoking `git` fails or returns non-UTF-8 output.
 pub fn workspace_tracked_files(workspace_root: &Path) -> Result<Vec<PathBuf>> {
     git_tracked_files(workspace_root)
@@ -196,8 +173,6 @@ fn scoped_path_match(workspace_root: &Path, scope: &Scope, path: &Path) -> bool 
     scope.key_in_scope(&rel)
 }
 
-/// Symlinked docs are pointers; their content is scanned at the real path,
-/// and relative links only resolve there.
 fn is_symlink(path: &Path) -> bool {
     path.symlink_metadata()
         .is_ok_and(|m| m.file_type().is_symlink())
@@ -227,6 +202,11 @@ fn is_lint_text_file(path: &Path) -> bool {
                     | "bash"
                     | "zsh"
                     | "fish"
+                    | "ron"
+                    | "txt"
+                    | "swift"
+                    | "kt"
+                    | "kts"
             )
         })
         || has_shell_shebang(path)
@@ -362,5 +342,17 @@ mod tests {
         let found = walk_rs_files(root.path()).expect("walk");
 
         assert_eq!(found, vec![top, nested]);
+    }
+
+    #[test]
+    fn lint_text_files_include_ron_txt_and_mobile_sources() {
+        assert!(is_lint_text_file(Path::new("assets/app-en.ktext.ron")));
+        assert!(is_lint_text_file(Path::new(
+            "xtask/src/release/app-readme.txt"
+        )));
+        assert!(is_lint_text_file(Path::new("apple/Sources/Player.swift")));
+        assert!(is_lint_text_file(Path::new("android/src/Player.kt")));
+        assert!(is_lint_text_file(Path::new("android/build.gradle.kts")));
+        assert!(!is_lint_text_file(Path::new("assets/logo.svg")));
     }
 }

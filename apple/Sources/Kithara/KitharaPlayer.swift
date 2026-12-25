@@ -6,23 +6,17 @@ import KitharaFFI
 import AVFoundation
 #endif
 
-/// A queue-based audio player with Combine-driven observation.
-///
-/// Thin wrapper over the Rust `AudioPlayer`. All state lives in Rust -
-/// Swift queries it on demand through ``snapshot`` or receives push
-/// updates through ``eventPublisher``.
+/// Queue-based audio player wrapping Rust `AudioPlayer` with Combine updates.
+/// Query state through ``snapshot`` or observe ``eventPublisher``.
 ///
 /// ```swift
 /// let player = KitharaPlayer()
-/// let item = KitharaPlayerItem(url: "https://example.com/song.mp3")
-/// try player.insert(item)
+/// try player.insert(KitharaPlayerItem(url: "https://example.com/song.mp3"))
 /// player.play()
 /// ```
 ///
-/// `open` for additive subclassing (extra state, methods, protocol
-/// conformances). Methods stay `public`, not `open`, so transport behavior
-/// cannot be overridden. Subclasses must preserve the `@unchecked Sendable`
-/// contract: do not add non-`Sendable` mutable state.
+/// `open` for additive subclassing; methods stay `public`.
+/// Subclasses must preserve `@unchecked Sendable` (no mutable non-`Sendable` state).
 open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// Convenience alias for the queue's item type, ``KitharaPlayerItem``.
     public typealias Item = KitharaPlayerItem

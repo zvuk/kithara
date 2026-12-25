@@ -134,7 +134,7 @@ fn assert_container_marker(target: BytesEncodeTarget, bytes: &[u8]) {
 }
 
 /// MP4 container boxes plus the sample-entry fourcc that names the codec. The
-/// boxes alone cannot tell an AAC body from a lossless one - both are`.m4a`.
+/// boxes alone cannot tell an AAC body from a lossless one - both are `.m4a`.
 fn assert_mp4(bytes: &[u8], sample_entry: [u8; 4], label: &str) {
     let has = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
     assert!(

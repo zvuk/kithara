@@ -49,17 +49,12 @@ impl Check<crate::config::ArchConfig> for GodStruct {
     }
 }
 
-/// One file's contribution: structs defined here (`name -> field count`) and
-/// substantial methods found here (`name -> count`). Thin forwarder/accessor
-/// methods, std-trait conformance, and `#[cfg(test)]` items are already
-/// filtered out by [`collect`].
 struct FileScan {
     methods: BTreeMap<String, usize>,
     structs: BTreeMap<String, usize>,
     rel: String,
 }
 
-/// A flagged type after cross-file aggregation. `key` is `<def-file>::<name>`.
 struct GodHit {
     key: String,
     name: String,
@@ -69,19 +64,11 @@ struct GodHit {
 
 #[derive(Default)]
 struct CrateScan {
-    /// `name -> substantial methods summed across this crate's files`.
     methods: BTreeMap<String, usize>,
-    /// `name -> (file where the struct is defined, field count)`.
     structs: BTreeMap<String, (String, usize)>,
 }
 
-/// Sum a type's substantial methods across every file of its owning crate.
-/// Moving `impl` blocks between sibling files cannot lower the count.
-/// Scoped per crate (`crates/<name>`) so same-named types stay separate.
-///
-/// The metric is substantial methods only. Field count is reported for context
-/// but is owned by `pub_struct_open_fields`; thin forwarders/accessors are
-/// idiomatic plumbing, not concentrated responsibility (see [`is_thin`]).
+/// Sums substantial methods per type within each crate (excludes thin forwarders).
 fn aggregate(scans: Vec<FileScan>, warn: usize) -> Vec<GodHit> {
     let mut crates: BTreeMap<String, CrateScan> = BTreeMap::new();
     for scan in scans {
@@ -114,8 +101,6 @@ fn aggregate(scans: Vec<FileScan>, warn: usize) -> Vec<GodHit> {
     hits
 }
 
-/// Owning-crate root (`crates/<name>`) used to scope per-type aggregation.
-/// Paths outside `crates/` fall back to the file itself (per-file scope).
 fn crate_key(rel: &str) -> &str {
     if let Some(rest) = rel.strip_prefix("crates/")
         && let Some(slash) = rest.find('/')
@@ -163,11 +148,7 @@ fn collect(
     }
 }
 
-/// A method body is "thin" - a forwarder or accessor, not concentrated
-/// behaviour - when it has at most three statements and no top-level control
-/// flow. Such methods (`fn x(&self) -> u32 { self.x.load(..) }`,
-/// `fn pause(&self) { self.send(..) }`) are idiomatic facade plumbing and do
-/// not count toward the god-struct total.
+/// Thin when <= 3 statements and no top-level control flow.
 fn is_thin(block: &Block) -> bool {
     block.stmts.len() <= 3 && !block.stmts.iter().any(stmt_has_control_flow)
 }
@@ -209,7 +190,6 @@ fn trait_name(im: &ItemImpl) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Returns `(fields, substantial_methods)` for `name` in a single source.
     fn counts(src: &str, name: &str) -> (usize, usize) {
         let std_traits: HashSet<&str> = ["Drop", "Default", "Debug", "From", "Add", "Ord"]
             .into_iter()
@@ -226,7 +206,6 @@ mod tests {
 
     #[test]
     fn substantial_methods_count_thin_forwarders_do_not() {
-        // `tall` has a 4-statement body; `forward`/`get` are thin plumbing.
         let src = "struct S { a: u8 }\n\
                    impl S {\n\
                        fn tall(&self) { let a = 1; let b = 2; let c = 3; let _ = a + b + c; }\n\
@@ -261,7 +240,6 @@ mod tests {
         let src = "struct S;\n\
                    impl std::ops::Add for S { type Output = S; fn add(self, o: S) -> S { if x() { o } else { o } } }\n\
                    impl Decoder for S { fn decode(&self) { while a() { b() } } fn reset(&self) { for _ in z() { w() } } }\n";
-        // Add is std plumbing (excluded); both Decoder methods are substantial.
         assert_eq!(counts(src, "S"), (0, 2));
     }
 
@@ -300,7 +278,6 @@ mod tests {
             ),
         ];
         let hits = aggregate(scans, 15);
-        // 9 + 8 = 17 substantial methods, keyed by the struct-def file, once.
         assert_eq!(
             hit(&hits, "crates/kithara-queue/src/queue/state.rs::Queue"),
             Some((6, 17))

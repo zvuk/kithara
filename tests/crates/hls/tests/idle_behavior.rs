@@ -87,13 +87,13 @@ async fn idle_does_not_panic_hang_detector(
     .expect("audio creation");
 
     // Mirror the user-facing app: opening the audio handle implicitly
-    // arms its scheduler slot via `preload()`. After that no consumer
+    // arms its scheduler slot through `preload()`. After that no consumer
     // pulls - exactly the "idle player" state where the watchdog must
     // not panic.
     let _ = audio.preload();
 
     // Absence-over-time assertion: the watchdog firing is not an event we
-    // can recv - it flips `watchdog_fired` via the global panic hook. So we
+    // can recv - it flips `watchdog_fired` through the global panic hook. So we
     // let a bounded window (6s = 3× the 2s budget) elapse with nothing to
     // resolve. The audio worker is itself a flash participant: idle, it
     // re-polls on its own virtual `thread_sleep` deadlines, emitting

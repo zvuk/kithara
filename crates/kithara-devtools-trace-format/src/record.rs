@@ -80,9 +80,7 @@ pub struct TraceWriter {
 
 impl TraceWriter {
     /// Creates a versioned JSONL trace at `path`.
-    ///
     /// # Errors
-    ///
     /// Returns an error when the trace file cannot be created.
     pub fn create(path: &Path) -> Result<Self> {
         let file =
@@ -93,18 +91,14 @@ impl TraceWriter {
     }
 
     /// Flushes the trace to disk.
-    ///
     /// # Errors
-    ///
     /// Returns an error when the underlying file cannot be flushed.
     pub fn finish(mut self) -> Result<()> {
         self.writer.flush().context("flush architecture trace")
     }
 
     /// Appends one neutral trace record.
-    ///
     /// # Errors
-    ///
     /// Returns an error when serialization or writing fails.
     pub fn write(&mut self, record: &TraceRecord) -> Result<()> {
         serde_json::to_writer(&mut self.writer, record)?;

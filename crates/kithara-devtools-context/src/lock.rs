@@ -19,45 +19,24 @@ pub struct Wait<'a> {
     pub holder: &'a str,
 }
 
-/// A `flock` held on an open file, released when this drops.
-///
-/// The release is explicit. The lock lives on the open file description,
-/// duplicated by forked processes until exec. Closing alone frees nothing while
-/// duplicates live. Unlocking acts on the description and is seen by every
-/// duplicate at once.
-///
-/// Waiting locks log progress instead of blocking silently. The first failed
-/// try logs the target and holder. Waits repeat every
-/// [`consts::LOCK_WAIT_HEARTBEAT`], and taking the lock logs the duration.
+/// Advisory `flock` released on drop; logs waiting heartbeats and lock duration.
 #[derive(Debug)]
 pub struct FileLock {
     file: File,
-    /// Whether this holder wrote its record into the file.
     recorded: bool,
 }
 
 impl FileLock {
-    /// Takes `file`'s exclusive lock, waiting out every other holder, and
-    /// records `wait.holder` in the file until the lock is released.
-    ///
-    /// `file` must be a lock file with no content of its own, open for
-    /// reading and writing. Write errors are logged, not returned. The record
-    /// only names the holder for waiters and never fails a job.
-    ///
+    /// Get exclusive lock and record `wait.holder` (write errors are logged only).
     /// # Errors
-    ///
-    /// When the lock cannot be taken.
+    /// Returns an error if locking fails.
     pub fn exclusive(file: File, wait: &Wait<'_>) -> io::Result<Self> {
         Self::exclusive_with_check(file, wait, || Ok(()))
     }
 
-    /// Takes an exclusive lock while `check` permits waiting.
-    ///
-    /// The checkpoint runs before each try, including an uncontended take.
-    /// Recording and release follow [`Self::exclusive`].
-    ///
+    /// Get exclusive lock, running `check` before each try.
     /// # Errors
-    /// Returns checkpoint errors unchanged, or an error taking the lock.
+    /// Returns checkpoint or locking errors.
     pub fn exclusive_with_check<F>(file: File, wait: &Wait<'_>, check: F) -> io::Result<Self>
     where
         F: FnMut() -> io::Result<()>,
@@ -93,34 +72,23 @@ impl FileLock {
         )
     }
 
-    /// Takes `file`'s shared lock, waiting out an exclusive holder.
-    ///
-    /// `file` must be open for reading and writing. No exclusive holder exists
-    /// under this lock, so any record belongs to a dead holder and is cleared.
-    /// Clear errors are logged, not returned: waiters still see `since`.
-    ///
+    /// Get shared lock and clear any stale dead-holder record.
     /// # Errors
-    ///
-    /// When the lock cannot be taken.
+    /// Returns an error if locking fails.
     pub fn shared(file: File, subject: &str) -> io::Result<Self> {
         Self::take_shared(file, subject, None, || Ok(()))
     }
 
-    /// Takes `file`'s shared lock like [`Self::shared`], giving up at
-    /// `deadline`.
-    ///
+    /// Get shared lock before `deadline`.
     /// # Errors
-    ///
-    /// [`io::ErrorKind::TimedOut`] when an exclusive holder still has the
-    /// file at `deadline`; otherwise when the lock cannot be taken.
+    /// Returns `TimedOut` at `deadline` or a locking error.
     pub fn shared_until(file: File, subject: &str, deadline: Instant) -> io::Result<Self> {
         Self::take_shared(file, subject, Some(deadline), || Ok(()))
     }
 
-    /// Takes a shared lock while `check` permits waiting.
-    ///
+    /// Get shared lock, running `check` before each try.
     /// # Errors
-    /// Returns checkpoint errors unchanged, or an error taking the lock.
+    /// Returns checkpoint or locking errors.
     pub fn shared_with_check<F>(file: File, subject: &str, check: F) -> io::Result<Self>
     where
         F: FnMut() -> io::Result<()>,
@@ -153,11 +121,9 @@ impl FileLock {
         })
     }
 
-    /// Takes `file`'s exclusive lock unless another holder has it.
-    ///
+    /// Try to take an exclusive lock without blocking.
     /// # Errors
-    ///
-    /// [`TryLockError::WouldBlock`] when a holder has the file.
+    /// Returns [`TryLockError::WouldBlock`] if held.
     pub fn try_exclusive(file: File) -> Result<Self, TryLockError> {
         FileExt::try_lock(&file)?;
         Ok(Self {
@@ -166,11 +132,9 @@ impl FileLock {
         })
     }
 
-    /// Takes `file`'s shared lock unless an exclusive holder has it.
-    ///
+    /// Try to take a shared lock without blocking.
     /// # Errors
-    ///
-    /// [`TryLockError::WouldBlock`] when a holder has the file.
+    /// Returns [`TryLockError::WouldBlock`] if held exclusively.
     pub fn try_shared(file: File) -> Result<Self, TryLockError> {
         FileExt::try_lock_shared(&file)?;
         Ok(Self {
@@ -180,7 +144,6 @@ impl FileLock {
     }
 }
 
-/// Empties a lock file of the record a holder left in it.
 fn clear_record(file: &File) -> io::Result<()> {
     if file.metadata()?.len() > 0 {
         file.set_len(0)?;
@@ -197,8 +160,6 @@ impl Drop for FileLock {
     }
 }
 
-/// Takes the lock `attempt` asks for, trying again every
-/// [`consts::LOCK_WAIT_POLL`] until `deadline`, and logging the wait.
 fn acquire(
     file: &File,
     subject: &str,
@@ -247,7 +208,6 @@ fn acquire(
     Ok(())
 }
 
-/// Who the record in `file` names, and for how long.
 fn holder_of(file: &File) -> String {
     read_record(file).map_or_else(
         |error| format!("a holder whose record is unreadable ({error})"),
@@ -325,7 +285,6 @@ mod tests {
         assert!(FileLock::try_exclusive(open(&directory)).is_ok());
     }
 
-    /// Log text captured from one thread's `tracing` calls.
     #[derive(Clone, Default)]
     struct Sink(Arc<(Mutex<Vec<u8>>, Condvar)>);
 
@@ -344,7 +303,6 @@ mod tests {
             String::from_utf8_lossy(&buffer.lock().unwrap()).into_owned()
         }
 
-        /// Blocks until a logged line contains `needle` and returns it.
         fn wait_for(&self, needle: &str) -> String {
             let (buffer, logged) = &*self.0;
             let mut bytes = buffer.lock().unwrap();
@@ -382,7 +340,6 @@ mod tests {
         }
     }
 
-    /// Takes `file` exclusively on another thread whose log goes to `sink`.
     fn contend(
         sink: &Sink,
         file: File,
@@ -438,8 +395,6 @@ mod tests {
         assert_eq!(record(&directory), "");
     }
 
-    /// A record left by a dead holder names no active holder.
-    /// Shared readers clear it when they take the lock.
     #[test]
     fn a_wait_on_shared_holders_says_they_left_no_record() {
         let directory = TempDir::new().expect("temporary directory");
@@ -531,8 +486,6 @@ mod tests {
         }
     }
 
-    /// The record only names the holder to a waiter.
-    /// An unwritable lock file still locks, and the job continues.
     #[test]
     fn a_lock_it_cannot_record_in_still_holds() {
         let directory = TempDir::new().expect("temp dir");
@@ -554,8 +507,6 @@ mod tests {
         ));
     }
 
-    /// Clearing a dead holder's record is housekeeping: a lock file this
-    /// reader cannot write still gives it the shared lock.
     #[test]
     fn a_stale_record_it_cannot_clear_still_gives_the_shared_lock() {
         let directory = TempDir::new().expect("temp dir");

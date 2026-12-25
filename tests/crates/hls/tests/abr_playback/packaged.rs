@@ -818,8 +818,8 @@ pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
         .initial_abr_mode(auto(0))
         .build();
 
-    // `block_on_underrun(true)` makes every `read()` park on the worker via
-    // `recv_outcome_blocking` (`#[kithara::flash(true)]` ->`park_timeout` on the
+    // `block_on_underrun(true)` makes every `read()` park on the worker through
+    // `recv_outcome_blocking` (`#[kithara::flash(true)]` -> `park_timeout` on the
     // virtual clock) rather than zero-filling on underrun. The park is what
     // advances virtual time, so the worker keeps delivering real decoded chunks
     // and the post-switch window accumulates true FLAC frames. A genuine
@@ -895,8 +895,8 @@ pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
     // reading a warm cache produces those frames in less wall-clock time than a
     // single fetch takes, so the whole budget can be spent on the OUTGOING
     // variant and the window closes before the switch it is meant to observe
-    // has issued one request. That measures nothing "post-switch". The blocking
-    // phase therefore paces the outgoing reader after the same 200 ms sample
+    // has issued one request. That measures nothing "post-switch". So the blocking
+    // phase paces the outgoing reader after the same 200 ms sample
     // floor as warmup, then resets its counter only after the exact Manual(3)
     // commit event. The harness timeout, not the sample budget, fails a switch
     // that never comes.

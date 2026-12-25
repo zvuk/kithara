@@ -36,24 +36,21 @@ pub struct ProcessRequest<'a> {
     pub timeout: Duration,
 }
 
-/// Own a sequence of command arguments.
 #[must_use]
 pub fn owned_cmd_args(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
 }
 
-/// Run a child process with captured files and no extra environment variables.
-///
+/// Run a child process with captured files.
 /// # Errors
-/// Returns `ProcessError` when spawning fails or the executable is missing.
+/// Returns [`ProcessError`] on spawn failure.
 pub fn run_process(request: &ProcessRequest<'_>) -> Result<ProcessOutcome, ProcessError> {
     run_process_with_env(request, &[])
 }
 
-/// Run a child process with captured files and more environment variables.
-///
+/// Run a child process with extra environment variables.
 /// # Errors
-/// Returns `ProcessError` when spawning fails or the executable is missing.
+/// Returns [`ProcessError`] on spawn failure.
 pub fn run_process_with_env(
     request: &ProcessRequest<'_>,
     environment: &[(&str, &OsStr)],

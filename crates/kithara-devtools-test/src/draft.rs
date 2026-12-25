@@ -13,19 +13,13 @@ use serde::Deserialize;
 /// block in, as the TOML between the fences.
 pub const PR_TESTS_ENV: &str = "KITHARA_PR_TESTS";
 
-/// What a pull request's `kithara-tests` block asks a draft to run beside the
-/// required packages.
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct PrTests {
-    /// Test packages to run whole.
     packages: Vec<String>,
-    /// A nextest filterset whose tests run too.
     filter: Option<String>,
 }
 
-/// The tests a draft runs: the required packages, and what its pull request
-/// names. Each lane runs the part of it the lane holds.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct DraftScope {
     packages: BTreeSet<String>,
@@ -34,7 +28,6 @@ pub(crate) struct DraftScope {
 }
 
 impl DraftScope {
-    /// The one filterset a draft lane adds to its command.
     pub(crate) fn filterset(&self) -> String {
         self.packages
             .iter()
@@ -44,15 +37,11 @@ impl DraftScope {
             .join(" | ")
     }
 
-    /// Whether a lane that builds `cargo` holds any of the scope. A block
-    /// filterset can select tests of any package, so a lane always holds it.
     pub(crate) fn holds(&self, cargo: &TestCargoOptions) -> bool {
         self.package_selection(cargo)
             .is_none_or(|packages| !packages.is_empty())
     }
 
-    /// An exact package filter can rule out the lane without a test inventory.
-    /// An arbitrary block filter can still select cases in that package.
     pub(super) fn holds_narrow(&self, narrow: Option<&str>) -> bool {
         self.filter.is_some() || self.includes_package(narrow)
     }
@@ -65,8 +54,6 @@ impl DraftScope {
             .is_none_or(|name| self.packages.contains(name))
     }
 
-    /// The draft scope of the workspace at `root`, with the pull request's
-    /// block `block` when it carries one.
     pub(crate) fn load(test: &TestCommandConfig, root: &Path, block: Option<&str>) -> Result<Self> {
         let (graph, named) = read_scope(root, block)?;
         Self::of(test, &graph, named)
@@ -124,9 +111,7 @@ impl DraftScope {
 
 /// Checks a pull request's test block against the workspace at `root`: the
 /// shape, every package it names, and its filterset.
-///
 /// # Errors
-///
 /// Returns the first thing wrong with the block, or why the workspace could
 /// not be read.
 pub fn validate_pr_tests(root: &Path, block: &str) -> Result<()> {
@@ -361,7 +346,6 @@ mod tests {
         assert!(scope.holds(&packages(&["kithara-devtools"])));
     }
 
-    /// The reviewed list names packages of this workspace.
     #[test]
     fn the_repository_required_list_names_workspace_packages() {
         let config =

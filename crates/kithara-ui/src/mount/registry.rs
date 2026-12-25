@@ -1,15 +1,14 @@
 /// Names every built-in control once, and builds its configuration.
 ///
-/// The one map from a document variant to the file that owns it, so teaching a
-/// control is one file and one arm, not an edit in every table. Each arm names
-/// the fields the size reads, then the fields only a host reads, then the mount:
-/// `painted` draws itself and nothing more, `apply` has its own mount. A control
-/// whose host reads more than its size gives a second record for the host; the
-/// host pattern names every field, so a new field cannot reach the document
-/// until a host decides what it means. A macro, not one generic, because each
-/// caller brings its own bound: `controls!(spec, with)` asks only the size half
-/// and compiles with no host, and `controls!(host: spec, with)` asks the host
-/// half. The list is written once, here.
+/// This map from a document variant to its owner file makes teaching a control
+/// one file and one arm, not an edit in every table. Each arm names size
+/// fields, host-only fields, and a mount: `painted` draws itself, and `apply`
+/// has its own mount. A control whose host reads more than its size gives a
+/// second host record. The host pattern names every field, so a new field
+/// cannot reach the document until a host decides what it means. A macro is
+/// used, not one generic, because each caller brings its own bound.
+/// `controls!(spec, with)` asks the size half and compiles with no host,
+/// `controls!(host: spec, with)` asks the host half, and the list is written once.
 macro_rules! controls {
     (@list $side:ident $args:tt) => {
         $crate::mount::controls!(@$side $args

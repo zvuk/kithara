@@ -3,34 +3,17 @@ import Kithara
 
 // MARK: - DRM provider config (mirrors `crates/kithara-app/app.yaml`)
 
-/// Per-provider DRM configuration, mirrored from
-/// `crates/kithara-app/app.yaml`'s `drm.providers` list. Each
-/// provider has its own cipher key, X-Encrypted-Key salt format,
-/// HTTP headers, and domain matcher.
-///
-/// Without registering BOTH providers here, prod (zvuk.com) and stage
-/// (zvq.me) tracks fail with HTTP 418 (WAF rejecting wrong-format
-/// salt) or HTTP 401 (missing X-Auth-Token).
+/// Mirrored from `crates/kithara-app/app.yaml` `drm.providers`.
 struct DrmProvider {
-    /// Display name (matches `app.yaml`'s `name:` field).
     let name: String
-    /// Domain patterns: `zvuk.com` (exact) or `*.zvuk.com` (subdomain
-    /// wildcard). Must list both forms when the key URL lives on the
-    /// bare host but media is on subdomains.
+    /// Include exact host and `*.host` when keys live on the bare host.
     let domains: [String]
-    /// Bytes of the cipher master key. The runtime decryptor builds
-    /// the working cipher from `cipherKey + salt` on every decrypt.
     let cipherKey: String
-    /// Rust-core generated `X-Encrypted-Key` salt for this provider.
     let salt: String
-    /// Static HTTP headers attached to every request matched by this
-    /// provider (playlist, segment, key URL).
     let headers: [String: String]
 }
 
-/// Build the prod and stage providers from secrets baked into the binary by
-/// `scripts/bake-secrets.swift`. If a slot is empty at build time, omit the
-/// provider. The player then reports a key-fetch failure, matching `kithara-app`.
+/// Builds providers from baked secrets; omits empty slots.
 func bundledDrmProviders() -> [DrmProvider] {
     var providers: [DrmProvider] = []
 
@@ -58,7 +41,6 @@ func bundledDrmProviders() -> [DrmProvider] {
     return providers
 }
 
-/// Build a provider when `cipherKey` is non-empty; omit optional headers that are empty.
 private func makeDrmProvider(
     name: String,
     domains: [String],
@@ -84,9 +66,6 @@ private func makeDrmProvider(
 
 // MARK: - KeyProcessor closure adapter
 
-/// Adapts a `(Data, String) -> Data` closure into a `KeyProcessor`
-/// so that per-provider decryptors built from the baked cipher key
-/// can be declared in `KitharaPlayer.Config.keyRules`.
 final class ClosureKeyProcessor: KeyProcessor, @unchecked Sendable {
     private let decrypt: (Data, String) -> Data
 

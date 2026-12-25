@@ -3,34 +3,23 @@ use std::{collections::BTreeMap, path::Path};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-/// External programs this project addresses by role rather than by a literal
-/// spelled at the call site.
-///
-/// A missing role resolves to its own name. An empty table matches hard-coded
-/// literals, so fresh projects need no config or redundant entries.
+/// External tool overrides keyed by role name.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(transparent)]
 pub struct ToolsConfig {
     roles: BTreeMap<String, ToolEntry>,
 }
 
-/// What one role is, where to get it, and what pins its version.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct ToolEntry {
-    /// What to tell an operator who does not have it.
     pub install_hint: String,
-    /// Key in `.config/ci-pins.toml` `[cargo_tools]` pinning this role's
-    /// version. Empty for a platform toolchain the machine owns rather than
-    /// this repository.
+    /// Key in `.config/ci-pins.toml` `[cargo_tools]` (empty for system tools).
     pub pin: String,
-    /// Program to spawn. Empty means the role name itself.
     pub program: String,
 }
 
 impl ToolsConfig {
-    /// What to print when `role` is missing, falling back to the caller's
-    /// compiled hint when the config carries none.
     #[must_use]
     pub fn install_hint<'a>(&'a self, role: &str, fallback: &'a str) -> &'a str {
         self.roles
@@ -40,10 +29,9 @@ impl ToolsConfig {
             .unwrap_or(fallback)
     }
 
-    /// Load only external program settings from the project configuration.
-    ///
+    /// Load `[tools]` from project config.
     /// # Errors
-    /// Returns an error when the file or its tools table cannot be read or parsed.
+    /// Returns read or parse errors.
     pub fn load(workspace_root: &Path) -> Result<Self> {
         let mut table: toml::Table = super::project::load_optional_config(
             &workspace_root.join(crate::consts::PROJECT_CONFIG_REL),
@@ -55,14 +43,12 @@ impl ToolsConfig {
         )
     }
 
-    /// Every role that claims a version pin, as `(role, pin key)`.
     pub fn pinned_roles(&self) -> impl Iterator<Item = (&str, &str)> {
         self.roles.iter().filter_map(|(role, entry)| {
             (!entry.pin.is_empty()).then_some((role.as_str(), entry.pin.as_str()))
         })
     }
 
-    /// The program for `role`, falling back to the role name.
     #[must_use]
     pub fn program<'a>(&'a self, role: &'a str) -> &'a str {
         self.roles
@@ -180,8 +166,6 @@ mod tests {
         );
     }
 
-    /// An entry that names no program is a hint carrier, not a rename. Falling
-    /// back to the role name keeps it behaving exactly like a bare literal.
     #[test]
     fn an_entry_without_a_program_still_resolves_to_the_role_name() {
         let tools: ToolsConfig = toml::from_str(

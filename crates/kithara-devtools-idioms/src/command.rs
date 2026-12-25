@@ -47,10 +47,9 @@ pub struct IdiomsArgs {
     pub update_baseline: bool,
 }
 
-/// Run idiomatic Rust checks and optional `--fix` passes according to `args`.
-///
+/// Run idiom checks and optional `--fix` passes.
 /// # Errors
-/// Returns an error if configuration loading, checks, fixing, or reporting fails.
+/// Returns config, check, fix, or report errors.
 pub fn run(
     args: &IdiomsArgs,
     workspace: &Ctx,
@@ -61,10 +60,9 @@ pub fn run(
     run_with_checks(args, workspace, redundant_accessors, &[], &scan, &indexes)
 }
 
-/// Run built-ins and registered workspace checks in one namespace.
-///
+/// Run built-in and registered checks.
 /// # Errors
-/// Returns configuration, check, fix or report errors.
+/// Returns config, check, fix, or report errors.
 pub fn run_with_checks(
     args: &IdiomsArgs,
     workspace: &Ctx,
@@ -258,8 +256,6 @@ mod tests {
         );
     }
 
-    /// Reports each file of its scope by its path, in key order, as a check
-    /// that sorts its findings does.
     struct EveryFile;
 
     impl Check<IdiomsConfig> for EveryFile {
@@ -285,9 +281,6 @@ mod tests {
         }
     }
 
-    /// A module file sorts before its directory's files by key, but after them
-    /// by path. So per-file checks visit files in a different order than
-    /// full-scope reporting.
     fn fake_redundant_accessors(
         _metadata: &cargo_metadata::Metadata,
         workspace_root: &Path,
@@ -358,11 +351,8 @@ mod tests {
         }
     }
 
-    /// Findings as sorted key and message pairs.
     type Findings = Vec<(String, String)>;
 
-    /// What the driver reports for `check` over the tree at `root`, and what
-    /// the check finds over its whole scope there.
     fn driver_and_whole(
         check: &dyn Check<IdiomsConfig>,
         root: &Path,
@@ -421,21 +411,12 @@ mod tests {
         (driver, whole)
     }
 
-    /// The driver judges `files`, then `neighbour` is written beside them,
-    /// and the driver must report what the check then finds over its whole
-    /// scope. The neighbour changes those findings, or agreeing would prove
-    /// nothing; a verdict kept per file for an unchanged file would miss it.
     fn the_driver_follows_a_neighbour(
         check: &dyn Check<IdiomsConfig>,
         files: &[(&str, &str)],
         neighbour: (&str, &str),
     ) {
-        // Cargo metadata canonicalizes the workspace root (on macOS, `/var`
-        // is a symlink to `/private/var`), and the driver pairs a source file
-        // with the metadata's spelling of it by path identity. The fixture
-        // must hand the driver the same spelling the metadata returns, or the
-        // pairing degrades identically before and after a neighbour write and
-        // the neighbour's effect on the verdict disappears.
+        // Canonicalize so fixture paths match cargo metadata (macOS `/var` -> `/private/var`).
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let write = |(rel, source): (&str, &str)| {
@@ -475,8 +456,6 @@ mod tests {
         use checks::derivable_event::DerivableEvent;
 
         let dir = tempfile::tempdir().unwrap();
-        // See `the_driver_follows_a_neighbour`: one canonical spelling of the
-        // fixture root, the spelling cargo metadata returns.
         let root = dir.path().canonicalize().unwrap();
         let src = root.join("crates/one/src");
         fs::create_dir_all(&src).unwrap();
@@ -643,8 +622,6 @@ mod tests {
         assert_eq!(restored[0].message, snapshot[0].message);
     }
 
-    /// A getter is redundant when its declaration's public field already
-    /// exposes it, even when that declaration lives in another module.
     #[test]
     fn a_getter_is_judged_with_the_fields_that_already_expose_it() {
         use checks::derivable_getter::DerivableGetter;
@@ -669,8 +646,6 @@ mod tests {
         );
     }
 
-    /// A wrapper's economy counts the calls and the namesakes across its
-    /// crate, so a second function of its name elsewhere makes it unknown.
     #[test]
     fn a_wrapper_is_judged_with_the_rest_of_its_crate() {
         use checks::thin_wrapper_economy::ThinWrapperEconomy;
@@ -686,8 +661,6 @@ mod tests {
         the_driver_follows_a_neighbour(
             &ThinWrapperEconomy,
             &[
-                // rustfmt measures what the wrapper saves under the
-                // workspace's own configuration.
                 ("rustfmt.toml", ""),
                 (
                     "crates/one/src/a.rs",

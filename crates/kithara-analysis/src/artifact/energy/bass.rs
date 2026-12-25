@@ -75,6 +75,7 @@ impl TrackAnalysis {
     /// source-frame range. Occupancy is `None` when that bar lacks full
     /// coverage. `None` means meter, origin, grid, or energy is missing.
     /// Only consecutive listed bar boundaries form a bar. No duration tail is added.
+    ///
     /// Extrapolated endpoints do not form measured bars.
     #[must_use]
     pub fn bass_per_bar(&self, threshold_db: f32) -> Option<(u64, Vec<BassBarOccupancy>)> {

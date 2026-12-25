@@ -252,7 +252,7 @@ mod tests {
     }
 
     /// A document that names `broadcast: {bit_rate: ...}` must parse under
-    /// the real configuration document schema, and the patch it carries must
+    /// the real configuration document schema. The patch it carries must
     /// reach a `BroadcastConfig` without disturbing fields the document left
     /// unnamed.
     #[kithara::test(native)]

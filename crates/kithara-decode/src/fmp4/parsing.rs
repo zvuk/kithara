@@ -40,7 +40,7 @@ pub(crate) struct Fmp4InitInfo {
     pub(crate) config: CodecConfig,
     /// Container-level gapless info derived from the init segment
     /// (`elst` edit-list trim or `udta` `iTunSMPB`). `None` when the
-    /// init blob carries neither - codec-side capture (Apple`PrimeInfo`
+    /// init blob carries neither - codec-side capture (Apple `PrimeInfo`
     /// refresh) supplements this when the codec exposes priming.
     pub(crate) gapless: Option<crate::gapless::DeclaredGapless>,
     pub(crate) channels: u16,

@@ -496,7 +496,7 @@ impl SimHarness {
         };
         let _ = handle.set_mode(AbrMode::Auto(None));
         // One turn of work for the mode to apply, rather than a fixed sleep
-        // that may fire before the engine reacts.
+        // that can fire before the engine reacts.
         self.render_step().await;
     }
 
@@ -645,8 +645,8 @@ impl SimHarness {
 
         // Settle on the seek by driving the product renderer forward: each
         // turn renders a batch and ticks the queue, so the playhead the queue
-        // publishes is the audio the sink actually consumed. `ACTION_TURNS`
-        // bounds the work one settle may cost and still fails a real hang
+        // publishes is the audio the sink consumed. `ACTION_TURNS`
+        // bounds the work one settle can cost and still fails a real hang
         // loudly. Per turn we re-check the Failed + track-flip invariants so a
         // false-EOF auto-advance is surfaced as the SPURIOUS AUTO-ADVANCE
         // panic below rather than as a misleading settle timeout.
@@ -670,7 +670,7 @@ impl SimHarness {
                 // last track played to natural EOF), the seek is a
                 // Superpowered-style revive: the cursor flips None->the revived
                 // track by design. Keep waiting for the seek target instead, so
-                // the revive is validated by actually reaching it.
+                // the revive is validated by reaching it.
                 if pre_track.is_some() && harness.current_track_id() != pre_track {
                     return true;
                 }
@@ -701,7 +701,7 @@ impl SimHarness {
             // (b) anything else - false-EOF auto-advance (Bug #5).
             //
             // The legitimacy carve-out is only for `SeekNearEnd`; a
-            // regular `SeekRatio` should never legitimately land close
+            // regular `SeekRatio` must never legitimately land close
             // enough to natural EOF to auto-advance, because seek
             // tolerance is well below NATURAL_EOF_WINDOW. Folding both
             // into the same branch was a mistake - it masked the bug.
@@ -726,7 +726,7 @@ impl SimHarness {
         wait_for_loaded(&self.queue, id, Duration::from_secs(20))
             .await
             .unwrap_or_else(|e| panic!("[SelectAt({bounded})] load: {e}"));
-        // Drive turns until the player actually becomes this track - the
+        // Drive turns until the player becomes this track - the
         // engine handover happens after `Loaded` and reaches the queue cursor
         // on a later tick. Without this step `do_render_for` captures
         // `pre_pos` from the *previous* track, racing the handover. A handover
@@ -764,7 +764,7 @@ impl SimHarness {
         if let Err(e) = handle.set_mode(AbrMode::manual(bounded)) {
             // Out-of-bounds is acceptable - fixtures with fewer
             // variants reject the request; this is expected user
-            // input on a track that doesn't expose that quality.
+            // input on a track that does not expose that quality.
             tracing::debug!(?e, idx = bounded, "set_mode out of range (expected)");
             return;
         }
@@ -1078,7 +1078,7 @@ async fn await_progress<S>(
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    // The current cached position may already satisfy the predicate
+    // The current cached position can already satisfy the predicate
     // (the tick driver updated it before we subscribed) - check before
     // blocking so a no-op wait returns immediately.
     if let Some(p) = queue.position_seconds()

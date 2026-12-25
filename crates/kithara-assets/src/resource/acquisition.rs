@@ -45,7 +45,7 @@ impl RawWriteHandle {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AcquisitionResult<A, R> {
-    /// Resource is pending - the writer must`commit` to make it readable.
+    /// Resource is pending - the writer must `commit` to make it readable.
     Pending(A),
     /// Resource is readable now.
     Ready(R),

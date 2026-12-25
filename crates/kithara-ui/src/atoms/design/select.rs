@@ -21,8 +21,8 @@ pub(crate) struct Select {
     role: TextRoleSkin,
 }
 
-/// What a select is handed each frame: the shown label and the full option list
-/// used to keep its box wide enough for the longest option.
+/// What a select is handed each frame: the shown label and the full option
+/// list. The list keeps the box wide enough for the longest option.
 #[derive(Clone, PartialEq)]
 pub(crate) struct SelectData {
     pub(crate) label: String,
@@ -82,8 +82,8 @@ impl Select {
         );
     }
 
-    /// How wide the box has to be to hold any of these options: the longest
-    /// label, padding on both edges, and the chevron with its own gap.
+    /// How wide the box has to be to hold any of these options. The width is
+    /// the longest label, padding on both edges, and the chevron with its gap.
     pub(crate) fn width<'a>(
         &self,
         text: &mut TextContext,

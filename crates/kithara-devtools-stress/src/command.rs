@@ -265,7 +265,6 @@ mod sharding_tests {
 
     fn project(names: &[&str]) -> ProjectConfig {
         let mut stress = StressConfig::default();
-        // Command modes repeat no lane, so the default tier names none.
         stress.default_tier = "nightly".to_owned();
         stress.tiers = BTreeMap::from([(
             "nightly".to_owned(),
@@ -723,7 +722,6 @@ mod subject {
         let mut stress = StressConfig::default();
         stress.modes = BTreeMap::from([("command".to_owned(), mode)]);
         stress.default_modes = vec!["command".to_owned()];
-        // Command modes repeat no lane, so the default tier names none.
         stress.default_tier = "nightly".to_owned();
         stress.tiers = BTreeMap::from([(
             "nightly".to_owned(),
@@ -1015,8 +1013,7 @@ pub struct RunArgs {
     /// Zero-based shard of the complete, deduplicated selection.
     #[arg(long, requires = "shard_count")]
     shard_index: Option<usize>,
-    /// Number of shards; lane modes follow requested order and command modes
-    /// share the following group.
+    /// Number of shards (lane modes first, then command modes).
     #[arg(long, requires = "shard_index")]
     shard_count: Option<usize>,
     /// Fresh raw evidence directory owned by this run.
@@ -1029,9 +1026,7 @@ pub struct RunArgs {
     /// project's own list.
     #[arg(long = "mode")]
     modes: Vec<String>,
-    /// Configured repeatable test lane; repeat the flag for several,
-    /// empty for the tier's lanes. A filter aimed at one lane's tests selects
-    /// nothing in the others, and a lane that selects nothing fails.
+    /// Configured repeatable test lane; empty uses the tier's lanes.
     #[arg(long = "lane", conflicts_with = "tier")]
     lanes: Vec<String>,
     /// Configured stress tier whose lanes the lane modes run on; empty for
@@ -1041,14 +1036,9 @@ pub struct RunArgs {
 }
 
 impl RunArgs {
-    /// Runs each unit after its executor admits the leased subject build.
-    ///
-    /// Admission receives the validated subject build while its lease is held.
-    /// Refusal prevents unit work; empty shards request no admission.
-    ///
+    /// Runs each unit after `admit` approves the leased subject build; empty shards skip admission.
     /// # Errors
-    ///
-    /// Returns validation, admission, execution, or evidence errors.
+    /// Returns validation, admission, run, or evidence errors.
     pub fn run_with_build_admission(
         &self,
         ctx: &Ctx,
@@ -1091,10 +1081,8 @@ pub struct ReportArgs {
 }
 
 /// Runs the selected stress command.
-///
 /// # Errors
-///
-/// Returns an error when execution, finalization, or verification fails.
+/// Returns an error if running, finalization, or checks fail.
 pub fn run(command: &StressCommand, ctx: &Ctx) -> Result<()> {
     match command {
         StressCommand::Run(args) => args.run_with_build_admission(ctx, &|_| Ok(())),
@@ -1102,20 +1090,16 @@ pub fn run(command: &StressCommand, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Runs `command` capturing its stdout and stderr to `path`.
-///
+/// Runs `command`, writing stdout and stderr to `path`.
 /// # Errors
-///
-/// Returns an error if spawning the command or writing `path` fails.
+/// Returns an error if spawning or writing `path` fails.
 pub fn run_output(command: &mut Command, path: &Path) -> Result<ExitStatus> {
     output::run(command, path)
 }
 
-/// Runs `command` capturing its stderr to `path`.
-///
+/// Runs `command`, writing stderr to `path`.
 /// # Errors
-///
-/// Returns an error if spawning the command or writing `path` fails.
+/// Returns an error if spawning or writing `path` fails.
 pub fn run_stderr_output(command: &mut Command, path: &Path) -> Result<ExitStatus> {
     output::run_stderr(command, path)
 }
@@ -1136,12 +1120,7 @@ struct Paths {
     report: PathBuf,
 }
 
-/// What the report expects a unit's manifest to say.
-///
-/// The unit comes from `units`, the same place the run took it from. It
-/// records the runner `units` gave it. Expecting anything else creates a
-/// conflict: a command mode runs its own command and would look foreign
-/// against the test runner's identity.
+/// Expected manifest runner identity for a unit.
 struct ReportExpectation<'a> {
     config: &'a StressConfig,
     unit: &'a Unit<'a>,
@@ -1167,11 +1146,7 @@ impl Paths {
     }
 }
 
-/// Runs every unit, in order, into one evidence directory.
-///
-/// A unit that fails does not stop later units. A run finds which mode and lane
-/// own a flake, so stopping early would hide that answer. The caller sees the
-/// first failure once every unit finishes.
+/// Runs every unit in order; returns the first failure after all finish.
 fn execute_run(args: &RunArgs, ctx: &Ctx, admit: &dyn Fn(&Path) -> Result<()>) -> Result<()> {
     let config = &ctx.config.stress;
     ensure!(config.is_configured(), "stress run is not configured");
@@ -1221,20 +1196,12 @@ fn execute_run(args: &RunArgs, ctx: &Ctx, admit: &dyn Fn(&Path) -> Result<()>) -
     failure.map_or(Ok(()), Err)
 }
 
-/// Where a lane building `root` leaves its artifacts.
-///
-/// The run sets this directory instead of inheriting `CARGO_TARGET_DIR`, owned
-/// by the checkout it builds. Shared build directories can evict binaries
-/// mid-run, and multi-hour stress runs are most exposed to that eviction.
+/// Per-run target dir; avoids eviction in shared `CARGO_TARGET_DIR`.
 fn build_root(root: &Path, config: &StressConfig) -> PathBuf {
     root.join(&config.build_dir)
 }
 
-/// Where the test runner leaves the report a lane is measured by.
-///
-/// Anchored at the checkout, not the build directory. Nextest's store lives at
-/// the workspace root and ignores `CARGO_TARGET_DIR`, so anchoring under the
-/// build directory misses every report.
+/// Anchored at checkout root (nextest ignores `CARGO_TARGET_DIR`).
 fn subject_junit(subject_root: &Path, config: &StressConfig) -> PathBuf {
     subject_root.join(&config.artifacts.subject_junit)
 }
@@ -1254,11 +1221,7 @@ fn validate_filter(filter: Option<&str>, default_filter: &str, units: &[Unit<'_>
     Ok(())
 }
 
-/// Records one exit code per try, in order.
-/// Separates one try's output from the next in the lane's shared log.
-///
-/// Tries append to one file. Without a boundary, a finding cannot be linked to
-/// its try, and a one-in-fifty violation looks constant.
+/// Writes a try marker separating appended output per try.
 fn mark_attempt(log: &Path, attempt: usize) -> Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -1274,13 +1237,7 @@ fn write_attempts(path: &Path, codes: &[i32]) -> Result<()> {
     fs::write(path, json).with_context(|| format!("write command lane attempts {}", path.display()))
 }
 
-/// Runs a lane's own command as many times as the lane needs, and records what
-/// each try did.
-///
-/// Repetition is the point: a violation firing on one try in two has a rate.
-/// One green run never proves it gone. Either side can run the repeats.
-/// Nextest-backed commands get the count once, building once into one report.
-/// Other commands launch once per repeat, leaving only exit codes per try.
+/// Runs a command lane for `count` repeats (single launch if self-repeating).
 fn run_command_lane(
     subject_root: &Path,
     mode: &StressModeConfig,
@@ -1323,19 +1280,12 @@ fn run_command_lane(
     Ok(codes)
 }
 
-/// How many times the run launches a command lane to buy `count` repeats.
-///
-/// One launch when the command repeats internally, `count` launches when it
-/// does not. Launches tell what an exit code covers; repeats define the rate.
-/// Mixing them makes a fifty-repeat lane look like one run.
+/// 1 launch if self-repeating, else `count` launches.
 fn command_lane_attempts(mode: &StressModeConfig, count: usize) -> usize {
     if mode.owns_repeats { 1 } else { count }
 }
 
-/// Keeps this attempt's report, if the command left one.
-///
-/// An aborted try can leave nothing behind. That absence is evidence, recorded
-/// by the missing copy rather than by an error here.
+/// Copies this try's report if present; missing copy records an abort.
 fn keep_attempt_report(report: &Path, directory: &Path, attempt: usize) -> Result<()> {
     if !report.is_file() {
         return Ok(());
@@ -1348,7 +1298,6 @@ fn keep_attempt_report(report: &Path, directory: &Path, attempt: usize) -> Resul
         .map(|_| ())
 }
 
-/// Immutable invocation inputs validated before any selected unit starts.
 struct RunInputs {
     build: PathBuf,
     config_file: PathBuf,
@@ -1436,8 +1385,7 @@ impl RunInputs {
     }
 }
 
-/// The build lease is held for the lane so the host's build-cache budget leaves these artifacts
-/// alone while the lane is still running them.
+/// Holds build lease so cache eviction spares artifacts while running.
 fn run_lane(
     inputs: &RunInputs,
     config: &StressConfig,
@@ -1577,12 +1525,6 @@ fn render_raw_report(paths: &Paths, count: usize, config: &StressConfig) -> Resu
     crate::report::run(&args)
 }
 
-/// Checks every unit of a downloaded run and renders them as one report.
-///
-/// Units are read independently. Each carries its own manifest, inventory, and
-/// `JUnit`, checked against what the project says it must be. They render
-/// together because a run answers a comparison, which must live in one
-/// document.
 fn run_report(args: &ReportArgs, ctx: &Ctx) -> Result<()> {
     let config = &ctx.config.stress;
     ensure!(config.is_configured(), "stress run is not configured");
@@ -1753,10 +1695,6 @@ impl ReportArgs {
     }
 }
 
-/// Places a unit's per-test rates in its lane's comparison, a column per mode.
-///
-/// Command modes share one comparison: they have no lane, and what they have in
-/// common is that each runs a recipe of its own.
 fn compare(
     comparisons: &mut Vec<crate::report::Comparison>,
     unit: &Unit<'_>,
@@ -1770,11 +1708,6 @@ fn compare(
     }
 }
 
-/// Why this lane is not clean, or `None` when it is.
-///
-/// A lane can be red for two reasons: untrusted evidence, or failing tests.
-/// The first already has a sentence. The second needs one, because a bare
-/// "the check did not pass" sends readers chasing unprinted output.
 fn unclean_reason(excluded: Option<&str>, verdict: &Result<()>) -> Option<String> {
     if let Some(reason) = excluded {
         return Some(reason.to_owned());
@@ -1785,12 +1718,6 @@ fn unclean_reason(excluded: Option<&str>, verdict: &Result<()>) -> Option<String
         .map(|_| "recorded a failed test or attempt".to_owned())
 }
 
-/// The verdict's findings, for the log the operator reads.
-///
-/// The report itself is a document a workflow puts in a step summary. The
-/// process that wrote it exits with "the check ran and did not pass. Its
-/// findings are above" - and above, in the job log, there was nothing. These
-/// lines are that "above": which lane, and why.
 fn unclean_summary(unclean: &[(String, String)], report: &Path) -> Option<String> {
     if unclean.is_empty() {
         return None;
@@ -1803,10 +1730,6 @@ fn unclean_summary(unclean: &[(String, String)], report: &Path) -> Option<String
     Some(summary)
 }
 
-/// Why this lane cannot stand beside the others, or `None` when it can.
-///
-/// Named rather than counted. Saying "one lane was dropped" forces readers back
-/// to per-lane sections to join lane and reason, which this document must do.
 fn exclusion_reason(trusted: bool, lane: &crate::report::LaneReport) -> Option<String> {
     if !trusted {
         return Some("failed provenance against its expected identity".to_owned());
@@ -1824,16 +1747,7 @@ fn exclusion_reason(trusted: bool, lane: &crate::report::LaneReport) -> Option<S
     None
 }
 
-/// Reads what a command lane recorded and states it as rates.
-///
-/// A lane that repeats internally has one report per repeat and reports
-/// per-test failure rates, joining cross-lane comparisons. A lane launched per
-/// repeat has only exit codes and rejected tries. Either way, one-shot gates
-/// miss rates: a sanitizer aborting on one try in two looks green half the
-/// time.
-///
-/// A lane launched per repeat records no retried passes: exit codes cannot
-/// show that a try failed and retried into a pass.
+/// Renders command-lane rates (per-test if self-repeating, else per-try).
 fn command_lane_report(
     paths: &Paths,
     mode: &StressModeConfig,
@@ -1943,12 +1857,6 @@ fn command_lane_report(
     }
 }
 
-/// Why a command lane cannot stand beside the others, or `None`.
-///
-/// Per-repeat launches fall short when the run rejects launches. Single-launch
-/// repeats fall short when the report records fewer repeats than requested.
-/// Both measure rates over fewer tries than requested, and the document must
-/// name which occurred.
 fn command_lane_shortfall(observed: usize, expected: usize, short: bool) -> Option<String> {
     if observed != expected {
         return Some(format!(
@@ -1958,22 +1866,11 @@ fn command_lane_shortfall(observed: usize, expected: usize, short: bool) -> Opti
     short.then(|| "the command recorded fewer repeats than it was given".to_owned())
 }
 
-/// The denominator a log finding can be reported against, or `None` when the
-/// log cannot say.
-///
-/// Findings use the try marker written before each launch. A single-launch lane
-/// writes one marker, tagging every finding `attempt 0`. Using that would
-/// claim 100% for a one-in-fifty violation. The per-test table carries that
-/// rate instead.
+/// Denominator for log findings; `None` for single-launch self-repeating lanes.
 fn attributable(mode: &StressModeConfig, observed: usize) -> Option<usize> {
     (!mode.owns_repeats).then_some(observed)
 }
 
-/// Reports what the sanitizer itself said, and says so when it said nothing.
-///
-/// A rejected try with no finding is not a smaller finding. The command failed
-/// for an unnamed reason, so printing only a count would imply a located
-/// cause.
 fn append_findings(
     markdown: &mut String,
     log: &Path,
@@ -2029,8 +1926,6 @@ fn append_findings(
     }
 }
 
-/// Lists each finding with the tries it appeared on, out of the tries the
-/// lane ran.
 fn append_rated_findings(
     markdown: &mut String,
     findings: &crate::report::Findings,
@@ -2054,7 +1949,6 @@ fn append_rated_findings(
     }
 }
 
-/// Lists each finding on its own, for a lane whose log cannot place it in time.
 fn append_unrated_findings(
     markdown: &mut String,
     findings: &crate::report::Findings,
@@ -2070,12 +1964,7 @@ fn append_unrated_findings(
     }
 }
 
-/// Checks the job's own result against the run as a whole.
-///
-/// A red job means some lane failed, which is a run-wide fact rather than a
-/// manifest fact. Checking per lane would blame passing lanes. Checking here
-/// catches a failed job whose lanes all report success, meaning the failure
-/// happened outside covered evidence.
+/// Catches a red job whose lanes all reported success.
 fn verify_run_result(execute_result: ExecuteResult, exit_codes: &[Option<i32>]) -> Result<()> {
     if matches!(execute_result, ExecuteResult::Success) {
         return Ok(());
@@ -2090,7 +1979,6 @@ fn verify_run_result(execute_result: ExecuteResult, exit_codes: &[Option<i32>]) 
     Ok(())
 }
 
-/// What one lane's manifest says about itself, and whether it is believable.
 struct LaneProvenance {
     /// The lane's own exit code, kept so the run can check the job's
     /// result against all of its lanes rather than against each one alone.
@@ -2191,10 +2079,6 @@ fn invalidate_result(markdown: &mut String) {
     markdown.push_str("\n- Result: **INVALID PROVENANCE**\n");
 }
 
-/// The directory the whole run writes into, one level above its lanes.
-///
-/// Freshness is demanded here rather than per lane. Lanes are created inside it
-/// as they run, so checking each lane would fail on the second one.
 fn prepare_run_root(root: &Path) -> Result<()> {
     ensure!(
         !root
@@ -2231,11 +2115,7 @@ fn prepare_raw_directory(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
-/// Removes what the previous lane left at the subject's one `JUnit` path.
-///
-/// Staging copies without proving freshness, so the path must start empty for
-/// each lane. Otherwise, a lane whose nextest died early could stage the
-/// previous lane's `JUnit` and attribute its failures to the wrong lane.
+/// Clears previous lane's `JUnit` so an early abort cannot stage stale data.
 fn clear_previous_lane_junit(junit: &Path) -> Result<()> {
     match fs::remove_file(junit) {
         Ok(()) => Ok(()),
@@ -2446,14 +2326,12 @@ mod tests {
     use super::*;
     use crate::selection::{unit_runner, validate_directory_name};
 
-    /// A lane the run launches once per repeat.
     fn per_repeat_mode() -> StressModeConfig {
         let mut mode = StressModeConfig::default();
         mode.command = vec!["just".to_owned(), "test".to_owned(), "rtsan".to_owned()];
         mode
     }
 
-    /// A lane whose command runs the run's repeats itself.
     fn self_repeating_mode() -> StressModeConfig {
         let mut mode = per_repeat_mode();
         mode.owns_repeats = true;
@@ -2470,8 +2348,6 @@ mod tests {
         (config, per_repeat_mode())
     }
 
-    /// A project with a default-backend lane, a separate-backend lane without
-    /// flash, and a lane whose detector defaults on.
     fn lanes_project() -> ProjectConfig {
         let lane = |package: &str| TestLaneConfig {
             cargo: TestCargoOptions {
@@ -2531,9 +2407,6 @@ mod tests {
         }
     }
 
-    /// A mode names its clock and detector; the rest stays the lane's. Forcing
-    /// one backend built undeclared backends, and appending raw mode features
-    /// gave lanes toggles their packages lack.
     #[test]
     fn a_mode_runs_each_lane_on_its_own_backend_and_toggles() {
         let project = lanes_project();
@@ -2671,9 +2544,6 @@ mod tests {
         );
     }
 
-    /// A run repeats every lane mode on each named lane and each command mode
-    /// once, in separate directories. A lane without flash resolves identically
-    /// under both clocks, so repeating it wastes hours on identical tests.
     #[test]
     fn a_run_is_each_mode_on_each_lane_without_repeating_what_it_ran() {
         let project = lanes_project();
@@ -2767,8 +2637,6 @@ mod tests {
         }
     }
 
-    /// A tier and a lane list each say what to repeat; a run told both would
-    /// have to drop one of them.
     #[test]
     fn a_run_names_a_tier_or_lanes_not_both() {
         #[derive(clap::Parser)]
@@ -2806,9 +2674,6 @@ mod tests {
         }
     }
 
-    /// The report must expect the command the mode ran. Expecting the test
-    /// runner condemns a valid unit and drops it from comparison. That hides
-    /// repeated sanitizer modes from the report.
     #[test]
     fn a_command_mode_is_expected_to_have_run_its_own_command() {
         let (config, _) = command_lane_config();
@@ -2831,9 +2696,6 @@ mod tests {
         );
     }
 
-    /// Nextest's store lives at the workspace root and ignores `CARGO_TARGET_DIR`,
-    /// so the report anchor stays on the checkout. Anchoring it under the build
-    /// directory points where no report is ever written.
     #[test]
     fn a_lane_is_measured_by_the_report_under_the_checkout_it_tests() {
         let mut config = StressConfig::default();
@@ -2856,8 +2718,6 @@ mod tests {
         paths
     }
 
-    /// A sanitizer that fires on one try in two is green half the time. The
-    /// run's job is to state that as a rate rather than as a verdict.
     #[test]
     fn a_command_lane_reports_how_many_attempts_the_command_rejected() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -2879,9 +2739,6 @@ mod tests {
         assert!(report.verdict.is_err());
     }
 
-    /// An exit code says a lane is red. It does not say which contract broke,
-    /// where, or on which tries - and without that the reader is back to
-    /// opening the log and guessing.
     #[test]
     fn a_command_lane_names_the_violation_the_sanitizer_reported() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -2916,8 +2773,6 @@ mod tests {
         assert!(report.markdown.contains("50.00%"), "{}", report.markdown);
     }
 
-    /// A rejected try the report cannot explain must say so. Printing only
-    /// a count there reads as though the cause had been located.
     #[test]
     fn a_rejection_without_a_sanitizer_report_is_declared_unexplained() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -2938,8 +2793,6 @@ mod tests {
         );
     }
 
-    /// Runs a lane whose command is this test binary, and reports what
-    /// `KITHARA_STRESS_REPEATS` held on each launch.
     fn recorded_repeats(mode: &StressModeConfig, count: usize) -> Vec<String> {
         let temp = tempfile::tempdir().expect("tempdir");
         let record = temp.path().join("repeats.txt");
@@ -2955,9 +2808,6 @@ mod tests {
             consts::REPEATS_RECORD_ENV.to_owned(),
             record.to_string_lossy().into_owned(),
         )]);
-        // The run clears the variable, as the project's own configuration
-        // does: a lane that is not handed a count must not inherit one from
-        // whatever launched the run.
         let mut config = StressConfig::default();
         config.environment.remove = vec![consts::REPEATS_ENV.to_owned()];
         let environment =
@@ -2976,16 +2826,11 @@ mod tests {
             .collect()
     }
 
-    /// A lane that repeats inside one launch pays for a rebuild and a cold start
-    /// per launch. Launched fifty times, it pays fifty of each for the fifty
-    /// repeats its own runner was going to run anyway.
     #[test]
     fn a_lane_that_owns_its_repeats_is_launched_once() {
         assert_eq!(recorded_repeats(&self_repeating_mode(), 3).len(), 1);
     }
 
-    /// The count has to reach the runner that runs the repeats. Without it
-    /// the lane runs its selection once and the report calls that fifty.
     #[test]
     fn a_lane_that_owns_its_repeats_is_handed_the_count() {
         assert_eq!(
@@ -3001,8 +2846,6 @@ mod tests {
         assert_eq!(recorded_repeats(&per_repeat_mode(), 3).len(), 3);
     }
 
-    /// Passing the count to a per-repeat launch multiplies them: three launches
-    /// of three repeats each for three requested.
     #[test]
     fn a_lane_that_does_not_own_its_repeats_is_not_handed_a_count() {
         assert!(
@@ -3026,8 +2869,6 @@ mod tests {
         writeln!(file, "{value}").expect("write repeats record");
     }
 
-    /// The report a lane's own runner leaves behind, one suite per repeat, which
-    /// is what nextest writes when it is given a repeat count.
     fn keep_repeats(paths: &Paths, attempt: usize, outcomes: &[bool]) {
         let suites = outcomes
             .iter()
@@ -3065,9 +2906,6 @@ mod tests {
         (consts::SUITE.to_owned(), consts::CASE.to_owned())
     }
 
-    /// A lane that repeats internally is measured per test like runner-driven
-    /// lanes. Without those rates, it contributes nothing to cross-lane
-    /// comparisons, leaving repeated sanitizer tests invisible.
     #[test]
     fn a_self_repeating_lane_reports_a_rate_per_test() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3091,8 +2929,6 @@ mod tests {
         );
     }
 
-    /// One lane, one denominator. A lane already reporting per-test rates must
-    /// not also enter the comparison as a lane with nothing but exit codes.
     #[test]
     fn a_self_repeating_lane_does_not_also_report_an_attempt_rate() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3109,9 +2945,6 @@ mod tests {
         assert!(report.attempts.is_none());
     }
 
-    /// A green lane's own runner did report, and how much it covered is the
-    /// reason the lane is green. A heading with nothing under it reads instead as
-    /// evidence that never arrived.
     #[test]
     fn a_self_repeating_lane_that_passed_says_what_its_runner_covered() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3135,9 +2968,6 @@ mod tests {
         );
     }
 
-    /// The verdict ends with "its findings are above". In the report job's log
-    /// there was nothing above, and the lane that made the run red had to be
-    /// found by downloading the artifact.
     #[test]
     fn a_run_that_is_not_clean_names_the_lane_in_its_own_output() {
         let summary = unclean_summary(
@@ -3155,14 +2985,11 @@ mod tests {
         );
     }
 
-    /// A summary that speaks on every run trains the reader to skip it.
     #[test]
     fn a_clean_run_prints_no_summary() {
         assert!(unclean_summary(&[], Path::new("/tmp/stress-report.md")).is_none());
     }
 
-    /// Evidence that cannot be trusted and tests that failed are different
-    /// problems; the reason a reader gets must be the one that applies.
     #[test]
     fn an_excluded_lane_keeps_the_reason_it_was_excluded_for() {
         assert_eq!(
@@ -3171,14 +2998,11 @@ mod tests {
         );
     }
 
-    /// A lane that checked and passed is not a finding.
     #[test]
     fn a_trustworthy_lane_that_passed_is_clean() {
         assert!(unclean_reason(None, &Ok(())).is_none());
     }
 
-    /// A lane launched per repeat has only its exit codes, and that rate is what
-    /// keeps it in the comparison rather than out of it.
     #[test]
     fn a_lane_launched_per_repeat_reports_the_rate_its_exit_codes_support() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3202,8 +3026,6 @@ mod tests {
         );
     }
 
-    /// An exit code says the command finished, not that it ran the repeats it was
-    /// handed. A run that stopped after two of three is not evidence about three.
     #[test]
     fn a_self_repeating_lane_that_ran_fewer_repeats_than_asked_is_not_complete() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3220,9 +3042,6 @@ mod tests {
         assert!(report.incomplete.is_some(), "{}", report.markdown);
     }
 
-    /// The run document tells readers why a lane was struck out. It used to
-    /// blame every shortfall on one cause: run 33752112563 printed "fewer
-    /// iterations than requested" for a lane reporting all fifty.
     #[test]
     fn an_excluded_lane_is_named_by_the_shortfall_it_reported() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3263,8 +3082,6 @@ mod tests {
         );
     }
 
-    /// A lane launched once writes one try marker, tagging every finding
-    /// `attempt 0`. Using that would claim 100% for a one-in-fifty violation.
     #[test]
     fn a_self_repeating_lane_does_not_rate_its_findings_by_attempt() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3578,9 +3395,7 @@ mod engine_selection_tests {
                 "rtsan-hls",
             ]
         );
-        // A tier that answers for every lane repeats the workspace on purpose;
-        // every other tier names engine packages, so a new workspace member
-        // stays out of it until reviewed.
+        // Only catch-all tiers list the full workspace.
         let named = project
             .stress
             .tiers
@@ -3610,8 +3425,6 @@ mod engine_selection_tests {
                 "{name} selects only existing packages"
             );
             for package in SUPPORT_PACKAGES {
-                // Core's deterministic PCM generators are tested in core's
-                // own lane, the one support package a domain tier repeats.
                 if name == "core" && *package == "kithara-core-test-fixtures" {
                     continue;
                 }

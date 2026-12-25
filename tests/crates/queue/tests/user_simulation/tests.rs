@@ -493,7 +493,7 @@ async fn user_sim_long_play_then_seek_forward(#[case] kind: PreparedTrack, #[cas
 /// status to `Loaded`, before the demuxer has parsed the mvhd box.
 /// `Queue::duration_seconds()` returns `Some(0.0)` in that window, and
 /// `Player::seek_seconds` then evaluates `target_secs >= dur` as
-/// `0 >= 0 == true` ->`SeekOutcome::PastEof` -> false-EOF auto-advance.
+/// `0 >= 0 == true` -> `SeekOutcome::PastEof` -> false-EOF auto-advance.
 ///
 /// This test loads a multi-variant HLS DRM track matching production.
 /// It seeks right when status flips to `Loaded`, like the UI.

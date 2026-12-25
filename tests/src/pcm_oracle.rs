@@ -1,10 +1,6 @@
-//! Independent `FFmpeg` decoding of media assembled by a test.
-
 use anyhow::{Context, Result, ensure};
 pub use cochlea_features::Audio;
 
-/// Read full independently decoded PCM prepared with an immutable named asset.
-///
 /// # Errors
 /// Returns an error for a missing or invalid prepared reference.
 pub fn prepared(asset: &kithara_test_fixtures::asset::Asset) -> Result<Audio> {
@@ -17,11 +13,8 @@ pub fn prepared(asset: &kithara_test_fixtures::asset::Asset) -> Result<Audio> {
     })
 }
 
-/// Read the exact independently probed presentation of an immutable named asset.
-///
 /// # Errors
-/// Returns an error if its declared presentation is not an exact native frame
-/// count, or if the prepared reference is missing or invalid.
+/// Returns an error if the presentation frame count is missing, invalid, or overflows.
 pub fn prepared_native(asset: &kithara_test_fixtures::asset::Asset) -> Result<Audio> {
     let reference =
         kithara_test_fixtures::reference::audio(asset).context("prepared native reference")?;
@@ -40,7 +33,6 @@ pub fn prepared_native(asset: &kithara_test_fixtures::asset::Asset) -> Result<Au
     Ok(audio)
 }
 
-/// Decode the supplied container bytes without using Kithara's decoder.
 pub async fn decode(bytes: &[u8]) -> Result<Vec<f32>> {
     decode_samples(&decode_bytes(bytes).await?)
 }
@@ -58,8 +50,7 @@ fn decode_samples(pcm: &[u8]) -> Result<Vec<f32>> {
         .collect())
 }
 
-/// FFmpeg-free decoding per target. Devices post media to the native test
-/// server. Desktop decodes locally and serves that decoder to devices.
+/// Devices post media to the native server; desktop runs `FFmpeg` locally.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod platform {
     use anyhow::{Context, Result, ensure};
@@ -150,8 +141,6 @@ mod tests {
 
     use super::*;
 
-    /// A real loopback server and a `reqwest` client: the test keeps the real
-    /// clock, where `Long` is its whole allowance.
     #[kithara::test(tokio, timeout(Long), flash(false))]
     async fn remote_oracle_decodes_submitted_media_and_rejects_invalid_input() {
         let server = TestHttpServer::bind("127.0.0.1:0", router()).await;

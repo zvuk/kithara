@@ -90,7 +90,7 @@ impl BeatSnapshot {
         &self.artifact
     }
 
-    /// Mean confidence over the markers the detector actually reported.
+    /// Mean confidence over the markers the detector reported.
     /// `None` when it reported none, since zero is a different answer.
     /// Independent of [`state`](Self::state).
     #[must_use]

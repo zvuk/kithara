@@ -11,9 +11,7 @@ use tempfile::NamedTempFile;
 use crate::lock::{FileLock, Wait};
 
 /// Reject `path` if it exists as a symbolic link.
-///
 /// # Errors
-///
 /// Returns an error if `path` is a symbolic link or its metadata cannot be read.
 pub fn reject_symlink(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
@@ -44,13 +42,9 @@ fn verify_real_dir(path: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Make sure `target` is a real non-symlinked directory located inside `root`,
-/// creating missing intermediate directories without removing prior contents.
-///
+/// Make sure `target` is a real directory under `root` without following symlinks.
 /// # Errors
-///
-/// Returns an error if `target` escapes `root`, traverses a symlink, or
-/// encounters a non-directory path component.
+/// Returns an error if `target` escapes `root`, hits a symlink, or is not a directory.
 pub fn ensure_real_dir_within(root: &Path, target: &Path, label: &str) -> Result<()> {
     verify_real_dir(root, "workspace root")?;
     let rel = target.strip_prefix(root).with_context(|| {
@@ -94,12 +88,9 @@ pub fn ensure_real_dir_within(root: &Path, target: &Path, label: &str) -> Result
     Ok(())
 }
 
-/// Atomically publish `bytes` to `path` through a synced sibling temporary file,
-/// rejecting symlinked destination files or parent directories.
-///
+/// Atomically write `bytes` with a synced sibling temp file; rejects symlinks.
 /// # Errors
-///
-/// Returns an error if `path` or its parent is a symlink or persistence fails.
+/// Returns an error on symlink or persistence failure.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
@@ -120,12 +111,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Append one newline-ended record to `path` and flush it to disk,
-/// rejecting symlinked destination files.
-///
+/// Append one synced line to `path`; rejects symlinks.
 /// # Errors
-///
-/// Returns an error if `path` is a symlink or opening, writing, or syncing fails.
+/// Returns an error on symlink or I/O failure.
 pub fn append_line_synced(path: &Path, line: &str) -> Result<()> {
     reject_symlink(path)?;
     let mut file = OpenOptions::new()
@@ -138,11 +126,9 @@ pub fn append_line_synced(path: &Path, line: &str) -> Result<()> {
         .with_context(|| format!("sync ledger {}", path.display()))
 }
 
-/// Get an exclusive advisory lock inside `directory`, rejecting symlinks.
-///
+/// Take exclusive lock inside `directory`; rejects symlinks.
 /// # Errors
-///
-/// Returns an error if `directory` or the lock file is a symlink or locking fails.
+/// Returns an error on symlink or locking failure.
 pub fn lock_publication(directory: &Path, lock_name: &str, subject: &str) -> Result<FileLock> {
     verify_real_dir(directory, "publication directory")?;
     let lock_path = directory.join(lock_name);
@@ -165,11 +151,7 @@ pub fn lock_publication(directory: &Path, lock_name: &str, subject: &str) -> Res
     .with_context(|| format!("acquire publication lock {}", lock_path.display()))
 }
 
-/// Resolves `.` and `..` lexically without touching the filesystem.
-///
-/// `Component::RootDir` and `Prefix` stay as ordinary components so climbed
-/// absolute paths remain absolute. Leading relative `..` components with
-/// nothing to pop are dropped.
+/// Resolve `.` and `..` lexically without filesystem access.
 #[must_use]
 pub fn normalize_lexical_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -185,9 +167,7 @@ pub fn normalize_lexical_path(path: &Path) -> PathBuf {
     out
 }
 
-/// Workspace-relative display path using forward slashes.
-///
-/// Paths outside `root` are returned unchanged apart from separator normalization.
+/// Workspace-relative forward-slash path (external paths normalized only).
 #[must_use]
 pub fn relative_display_path(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
@@ -196,20 +176,16 @@ pub fn relative_display_path(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// Write `content` to `path`.
-///
+/// Write `content` to `path`, including `action` in errors.
 /// # Errors
-/// Returns an error when `path` cannot be written. The error names `action`
-/// and the path so callers keep their diagnostic context.
+/// Returns an error if writing `path` fails.
 pub fn write_text_file(path: &Path, content: &[u8], action: &str) -> Result<()> {
     fs::write(path, content).with_context(|| format!("{action} {}", path.display()))
 }
 
-/// Remove `path` when it exists.
-///
+/// Remove `path` if present.
 /// # Errors
-/// Returns an error when an existing `path` cannot be removed. The error names
-/// the path. Absence is success.
+/// Returns an error if an existing file cannot be removed.
 pub fn remove_file_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -237,9 +213,7 @@ pub fn ensure_existing_file(path: &Path, label: &str) -> Result<()> {
 }
 
 /// Read a UTF-8 artifact whose byte length must not exceed `max_bytes`.
-///
 /// # Errors
-///
 /// Returns an error if the file cannot be opened or read, exceeds `max_bytes`,
 /// or does not contain valid UTF-8.
 pub fn read_bounded_utf8(path: &Path, max_bytes: u64, artifact: &str) -> Result<String> {

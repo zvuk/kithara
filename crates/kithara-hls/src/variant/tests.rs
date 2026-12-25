@@ -1499,7 +1499,7 @@ async fn an_init_less_reader_plans_the_header_segment_behind_its_tail() {
         .expect("incoming reader preparation");
 
     assert!(!v.reader_is_ready(&preparation).expect("readiness poll"));
-    // Readiness waits on the header as well as the forward window, and without an
+    // Readiness waits on the header and the forward window, and without an
     // `EXT-X-MAP` the header is segment 0 - behind the tail, so only this plan can
     // owe it. Dropped, it is neither downloading nor planned, and the wait never ends.
     assert_eq!(queue_seg_indices(&v), vec![0, 1, 2, 3, 4]);

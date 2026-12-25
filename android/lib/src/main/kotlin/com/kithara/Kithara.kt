@@ -21,14 +21,10 @@ enum class LogLevel {
 /**
  * Entry point for the Kithara audio engine.
  *
- * Call [initialize] once before using any Kithara API - typically in
- * `Application.onCreate`. After that, create players and items directly:
+ * Call [initialize] once (for example in `Application.onCreate`):
  *
  * ```kotlin
- * // In Application.onCreate, with the adapter from `kithara-okhttp`:
- * Kithara.initialize(applicationContext, OkHttpTransport(okHttpClient), logLevel = LogLevel.Debug)
- *
- * // Anywhere in the app:
+ * Kithara.initialize(applicationContext, OkHttpTransport(client), logLevel = LogLevel.Debug)
  * val player = KitharaPlayer()
  * val item = KitharaPlayerItem("https://example.com/audio.mp3")
  * lifecycleScope.launch {

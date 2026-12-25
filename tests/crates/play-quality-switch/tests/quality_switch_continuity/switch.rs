@@ -431,7 +431,7 @@ async fn prepare_player(
 
     // Render to a capture point fixed in *frames*, not to whichever frame the
     // warm-up happens to stop on. A cold start can hand back a short block, and
-    // then the capture drifts off the block grid by however much the pipeline
+    // then the capture drifts off the block grid by the number of frames the pipeline
     // owed - which turns "every render captures the same source frame" from a
     // property of the fixture into a property of the host's load. Every render
     // now asks for exactly the frames still missing, so it lands on

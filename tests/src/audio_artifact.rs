@@ -100,7 +100,6 @@ enum EvidenceValue {
     Json(String),
 }
 
-/// One opt-in disk `AssetStore` scope for related listening artifacts.
 pub struct AudioArtifactSet {
     channels: u16,
     sample_rate: u32,
@@ -109,8 +108,6 @@ pub struct AudioArtifactSet {
     scope: AssetScope<TestPools>,
 }
 
-/// One listening artifact per harness: PCM streamed through `RecordingCore`
-/// during render, markers stamped by control calls, manifest finalized on drop.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, get_mut)]
 pub struct AudioArtifactTap {
@@ -217,19 +214,16 @@ impl AudioArtifactTap {
         })
     }
 
-    /// Attach test-owned observed evidence to this artifact's manifest.
     pub fn evidence(&mut self, key: &str, value: Value) {
         self.evidence
             .insert(key.to_owned(), EvidenceValue::Value(value));
     }
 
-    /// Attach pre-serialized compact JSON evidence directly to the manifest.
     pub fn evidence_raw_json(&mut self, key: &str, json: String) {
         self.evidence
             .insert(key.to_owned(), EvidenceValue::Json(json));
     }
 
-    /// Serialize typed observed evidence once without building an intermediate `serde_json::Value`.
     pub fn evidence_typed<T: Serialize>(&mut self, key: &str, value: &T) {
         match serde_json::to_string(value) {
             Ok(json) => {
@@ -242,7 +236,6 @@ impl AudioArtifactTap {
         }
     }
 
-    /// Build a tap only when `KITHARA_AUDIO_ARTIFACT_DIR` is set.
     pub fn from_env(case: &str, sample_rate: u32, channels: u16) -> io::Result<Option<Self>> {
         let Some(root) = env::var_os(ARTIFACT_DIR_ENV).map(PathBuf::from) else {
             return Ok(None);
@@ -250,10 +243,7 @@ impl AudioArtifactTap {
         Self::create_in(&root, case, sample_rate, channels).map(Some)
     }
 
-    /// Build a tap in the opt-in directory, falling back to `fallback` when unset.
-    ///
-    /// A harness whose product is the recording itself must have somewhere to
-    /// write in every ordinary run, not only under the opt-in variable.
+    /// Uses `KITHARA_AUDIO_ARTIFACT_DIR`, falling back to `fallback`.
     pub fn from_env_or(
         fallback: &Path,
         case: &str,
@@ -284,7 +274,6 @@ impl AudioArtifactTap {
         }
     }
 
-    /// Retain the native tape that an output oracle used, including overflow status.
     pub fn retain_native(
         &mut self,
         label: &str,
@@ -361,10 +350,7 @@ impl AudioArtifactTap {
         self.source_grids.insert(track, grid);
     }
 
-    /// Per-track ledger of every starved render this capture observed.
-    ///
-    /// Each entry stores the silenced output interval and the stopped source
-    /// frontier. Starved captures are read by frames, not a bare counter.
+    /// Per-track frame ranges of starved renders and stopped source frontiers.
     #[must_use]
     pub fn underrun_ledger(&self) -> UnderrunLedger {
         UnderrunLedger::from_probes(&usdt_trace::events())
@@ -434,7 +420,6 @@ impl Drop for AudioArtifactTap {
     }
 }
 
-/// Return the running test's path as an artifact label.
 #[must_use]
 pub fn artifact_label() -> String {
     let name = std::thread::current()
@@ -474,7 +459,6 @@ fn validate_artifact_root(
 }
 
 impl AudioArtifactSet {
-    /// Build an artifact set in an explicit absolute directory.
     pub fn new(root: &Path, case: &str, sample_rate: u32, channels: u16) -> io::Result<Self> {
         validate_artifact_root(root, case, sample_rate, channels)?;
         fs::create_dir_all(root)?;
@@ -498,8 +482,6 @@ impl AudioArtifactSet {
         })
     }
 
-    /// Append this artifact to the run-wide index so a reader can find the
-    /// WAV and SVG of a named case without opening every hashed directory.
     pub fn append_index(
         &self,
         manifest: &Path,
@@ -517,12 +499,10 @@ impl AudioArtifactSet {
         )
     }
 
-    /// Finish and atomically publish one audio artifact.
     pub fn finish(recording: AudioArtifactRecording) -> io::Result<AssetReader<TestPools>> {
         recording.finish().map_err(io::Error::other)
     }
 
-    /// Build an artifact set only when the absolute opt-in directory is set.
     pub fn from_env(case: &str, sample_rate: u32, channels: u16) -> io::Result<Option<Self>> {
         let Some(root) = env::var_os(ARTIFACT_DIR_ENV).map(PathBuf::from) else {
             return Ok(None);
@@ -530,10 +510,7 @@ impl AudioArtifactSet {
         Self::new(&root, case, sample_rate, channels).map(Some)
     }
 
-    /// Build an artifact set in the opt-in directory, or in `fallback` when unset.
-    ///
-    /// A recorder whose whole product is the artifact must run in every
-    /// ordinary suite run, so it needs a directory unconditionally.
+    /// Uses `KITHARA_AUDIO_ARTIFACT_DIR`, falling back to `fallback`.
     pub fn from_env_or(
         fallback: &Path,
         case: &str,
@@ -555,7 +532,6 @@ impl AudioArtifactSet {
             .map_err(io::Error::other)
     }
 
-    /// Open one WAV float32 transaction.
     pub fn recording(
         &self,
         label: &str,
@@ -575,7 +551,6 @@ impl AudioArtifactSet {
         RecordingCore::new(&config, sink, expected_frames).map_err(io::Error::other)
     }
 
-    /// Atomically publish one non-audio artifact in this set.
     pub fn write_bytes(&self, name: &str, bytes: &[u8]) -> io::Result<AssetReader<TestPools>> {
         validate_artifact_name(name)?;
         let key = self.key(name)?;
@@ -602,14 +577,12 @@ impl AudioArtifactSet {
             .map_err(io::Error::other)
     }
 
-    /// Serialize and atomically publish the set manifest.
     pub fn write_manifest<T: Serialize>(&self, manifest: &T) -> io::Result<AssetReader<TestPools>> {
         let bytes = serde_json::to_vec(manifest).map_err(io::Error::other)?;
         self.write_bytes("manifest.json", &bytes)
     }
 }
 
-/// Return the absolute disk path of a committed artifact.
 pub fn audio_artifact_path(reader: &AssetReader<TestPools>) -> io::Result<PathBuf> {
     let path = reader
         .path()
@@ -620,7 +593,6 @@ pub fn audio_artifact_path(reader: &AssetReader<TestPools>) -> io::Result<PathBu
     Ok(path.to_path_buf())
 }
 
-/// Write listening WAV files and a manifest when the artifact directory is set.
 pub fn write_audio_artifact<T: Serialize>(
     case: &str,
     sample_rate: u32,

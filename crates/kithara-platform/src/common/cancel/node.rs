@@ -6,7 +6,7 @@ use crate::sync::{
 };
 
 /// A synchronous cancel-waker: invoked from the cancelling thread when the node
-/// is cancelled. Cheap, non-blocking, idempotent - typically a`Condvar`/`Notify`
+/// is cancelled. Cheap, non-blocking, idempotent - typically a `Condvar`/`Notify`
 /// wake.
 pub(super) type SyncWaker = Arc<dyn Fn() + Send + Sync>;
 

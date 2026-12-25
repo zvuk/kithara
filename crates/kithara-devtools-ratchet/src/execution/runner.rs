@@ -18,10 +18,8 @@ use crate::{
     violation::{Report, Violation},
 };
 
-/// Validate requested IDs and retain registry order, including for repeated IDs.
-///
 /// # Errors
-/// Returns the namespace's unknown-check diagnostic.
+/// Fails on unknown check ID.
 pub fn select_checks<'a, C: CheckConfig>(
     registry: &'a [Box<dyn Check<C> + '_>],
     requested: &[String],
@@ -45,12 +43,10 @@ pub fn select_checks<'a, C: CheckConfig>(
         .collect())
 }
 
-/// Run independent checks in parallel, collecting in registry order.
-/// Namespace exclusion sets and finding order retain their existing policies.
-/// Each check owns its AST and read-error policy.
+/// Runs checks in parallel; collects findings in registry order.
 ///
 /// # Errors
-/// Returns the first checker, scan or cache publication error.
+/// Returns the first checker, scan, or cache error.
 pub fn run_checks<C: CheckConfig>(
     selected: &[&dyn Check<C>],
     ctx: &CheckContext<'_, C>,
@@ -91,12 +87,10 @@ pub fn run_checks<C: CheckConfig>(
         .collect()
 }
 
-/// Run fixers sequentially against each check's effective scope.
-/// The caller owns write admission, repeat passes and output. It sees every
-/// selected check in registry order; `None` denotes a check without an autofix.
+/// Runs fixers sequentially (`None` = no autofix).
 ///
 /// # Errors
-/// Returns the first fix error, after delivering prior outcomes to the caller.
+/// Returns the first fix error after prior outcomes.
 pub fn fix_checks<C: CheckConfig, F>(
     selected: &[&dyn Check<C>],
     ctx: &CheckContext<'_, C>,
@@ -124,11 +118,10 @@ where
     Ok(())
 }
 
-/// Update the baseline or compare it within the invocation's scope.
-/// `None` means the update was written and the command is complete.
+/// Updates or compares baseline (`None` = updated).
 ///
 /// # Errors
-/// Returns baseline read, parse or write errors.
+/// Returns baseline read, parse, or write errors.
 pub fn baseline<'a>(
     report: &'a Report,
     config_dir: &Path,

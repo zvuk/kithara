@@ -100,7 +100,7 @@ async fn seamless_queue_advance_gapless_when_crossfade_is_zero(
     // but where their notifications landed is not a track length. A notification
     // is published by
     // whichever render block observed EOF, so its stamp is quantised to the
-    // block grid, and this asset is an exact multiple of that grid: both
+    // block grid, and this asset spans a whole number of grid blocks: both
     // stamps normally sit one block late and the delta lands on the tolerance
     // itself. One block of delivery jitter then fails a test whose audio is
     // untouched.
@@ -424,7 +424,7 @@ async fn render_until_second_item_end(
     let deadline = Instant::now() + Duration::from_secs(10);
     // Pace each rendered block at its real audio duration so the decode worker
     // stays ahead and the ring never underruns. Under flash a fixed sub-block
-    // sleep (e.g. 5 ms) advances virtual time faster than one block of audio is
+    // sleep (for example 5 ms) advances virtual time faster than one block of audio is
     // consumed, so the render loop outruns the producer - most visibly at the
     // gapless handover, inflating the second track with underrun zero-fill.
     let block_budget =

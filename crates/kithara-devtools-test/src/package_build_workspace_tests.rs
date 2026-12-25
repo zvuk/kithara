@@ -22,10 +22,8 @@ use super::{
     unit_graph::{UnitGraph, pinned_cargo},
 };
 
-/// What the Draft admission logged for the lane being qualified.
 static ADMISSION_LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-/// Appends formatted admission events to [`ADMISSION_LOG`].
 struct AdmissionLog;
 
 impl io::Write for AdmissionLog {
@@ -60,7 +58,6 @@ fn seconds(duration: Duration) -> f64 {
     duration.as_secs_f64()
 }
 
-/// The native test artifacts the lane compiles, and how long that took.
 fn native_artifacts(lane: &ResolvedLane, root: &Path) -> Result<(Vec<u8>, Duration)> {
     let started = Instant::now();
     let output = Command::new("cargo")
@@ -78,8 +75,6 @@ fn native_artifacts(lane: &ResolvedLane, root: &Path) -> Result<(Vec<u8>, Durati
     Ok((output.stdout, started.elapsed()))
 }
 
-/// The work a build's artifacts represent: how many the build produced and
-/// how many bytes they occupy, which no compiler cache state can change.
 fn artifact_work(output: &[u8]) -> Result<(usize, u64)> {
     let mut files = BTreeSet::new();
     let mut artifacts = 0;
@@ -105,30 +100,18 @@ fn artifact_work(output: &[u8]) -> Result<(usize, u64)> {
     Ok((artifacts, bytes))
 }
 
-/// The nextest profile a measured Draft execution runs under.
-///
-/// The lane resolves to `flash`, whose one-second timeout kills the stress
-/// suites the Draft selection names. Load, not the build, decides how many
-/// die. A measurement runs under the real-clock profile, so a run that ends
-/// is a workload that ran.
+/// Real-clock profile so `flash`'s 1 s timeout does not kill stress suites.
 const MEASURED_PROFILE: &str = "fast";
 
-/// The receipt field that reports a Draft execution, and the value it carries
-/// when that execution did not run to the end in both builds.
 const EXECUTION_FIELD: &str = "execution";
 const EXECUTION_INCOMPLETE: &str = "incomplete";
 
-/// What two Draft executions mean for the qualification.
 #[derive(Debug, Eq, PartialEq)]
 enum ExecutionVerdict {
-    /// Both builds ran the selection to the end.
     Complete,
-    /// Which builds failed to run their selection.
     Incomplete { full: bool, narrowed: bool },
 }
 
-/// A Draft execution counts only when both builds ran the selection to the
-/// end: two runs that both failed say nothing about the builds.
 fn execution_verdict(full_passed: bool, narrowed_passed: bool) -> ExecutionVerdict {
     if full_passed && narrowed_passed {
         return ExecutionVerdict::Complete;
@@ -139,8 +122,6 @@ fn execution_verdict(full_passed: bool, narrowed_passed: bool) -> ExecutionVerdi
     }
 }
 
-/// How long the lane's Draft selection takes to run in the build it has,
-/// and whether it ran to the end.
 fn draft_execution(
     lane: &ResolvedLane,
     scope: &DraftScope,
@@ -159,7 +140,6 @@ fn draft_execution(
     Ok((started.elapsed(), status.success()))
 }
 
-/// The cases the lane's Draft selection lists, each with its ignored flag.
 fn selected(
     lane: &ResolvedLane,
     scope: &DraftScope,
@@ -199,7 +179,6 @@ fn selected(
     Ok(cases)
 }
 
-/// Admits the lane's Draft package build, returning what it logged.
 fn admission(
     lane: &ResolvedLane,
     scope: &DraftScope,
@@ -219,7 +198,6 @@ fn admission(
     Ok((candidate, log, started.elapsed()))
 }
 
-/// Everything one lane's qualification is measured against.
 struct Qualification<'a> {
     test: &'a TestCommandConfig,
     scope: &'a DraftScope,
@@ -229,9 +207,6 @@ struct Qualification<'a> {
     pins: &'a Pins,
 }
 
-/// Records one lane's receipt. An execution that stopped early in both
-/// builds keeps its measured costs and fails qualification. The next
-/// admitted configuration then carries the controlled pair.
 fn record(name: &str, receipt: &Value, failures: &mut Vec<String>, measured_execution: &mut bool) {
     if receipt[EXECUTION_FIELD] == EXECUTION_INCOMPLETE {
         failures.push(format!(
@@ -242,9 +217,6 @@ fn record(name: &str, receipt: &Value, failures: &mut Vec<String>, measured_exec
     }
 }
 
-/// Qualifies one lane and removes its build directories regardless of
-/// verdict. One lane's build must not fill the host's temporary directory
-/// for the next lane.
 fn qualify(
     qualification: &Qualification<'_>,
     name: &str,
@@ -257,9 +229,6 @@ fn qualify(
     receipt
 }
 
-/// A retained full build is reported with its reason. An admitted package
-/// build is measured beside its full twin, one at a time. The admission's
-/// build is removed once proved, so the host never holds two cold builds.
 fn qualify_lane(
     qualification: &Qualification<'_>,
     name: &str,
@@ -296,9 +265,7 @@ fn qualify_lane(
         }));
     }
     let nightly = pinned_cargo(&pins.nightly, &full.env)?;
-    // Both twins share the host's compiler cache, so the first build of a lane
-    // would pay for work the second one finds cached. The whole lane is built
-    // once and thrown away first, so the two twins start from the same state.
+    // Warm the shared cache once so both twins start equal.
     let mut warm = full.clone();
     warm.env.insert(
         "CARGO_TARGET_DIR".to_owned(),
@@ -378,8 +345,6 @@ fn qualify_lane(
         receipt["full_run_passed"] = json!(full_passed);
         receipt["narrowed_run_passed"] = json!(narrowed_passed);
         receipt["execution_profile"] = json!(MEASURED_PROFILE);
-        // Two runs that both failed say nothing about the builds, so an
-        // execution only counts when both ran the selection to the end.
         if execution_verdict(full_passed, narrowed_passed) != ExecutionVerdict::Complete {
             receipt[EXECUTION_FIELD] = json!(EXECUTION_INCOMPLETE);
         }
@@ -398,9 +363,7 @@ fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
     let work = tempfile::tempdir().unwrap();
     let mut receipts = Vec::new();
     let mut failures = Vec::new();
-    // The first admitted configuration is the controlled pair whose execution
-    // cost is measured beside its retained-full twin; every admitted
-    // configuration reports its graph and build cost.
+    // First admitted config measures execution beside its full twin.
     let mut measured_execution = false;
     let qualification = Qualification {
         test: &project.test,
@@ -484,8 +447,6 @@ fn an_admitted_lane_compares_only_its_draft_selection() {
     assert_ne!(receipt[EXECUTION_FIELD], EXECUTION_INCOMPLETE, "{receipt}");
 }
 
-/// A Draft execution only counts when both builds ran the selection to the
-/// end, so two failed runs can never be reported as a measurement.
 #[test]
 fn an_execution_counts_only_when_both_builds_ran_the_selection() {
     assert_eq!(execution_verdict(true, true), ExecutionVerdict::Complete);
@@ -512,9 +473,6 @@ fn an_execution_counts_only_when_both_builds_ran_the_selection() {
     );
 }
 
-/// A receipt whose Draft execution stopped early in both builds still fails
-/// qualification. It keeps its measured costs and leaves the controlled pair
-/// to the next admitted configuration.
 #[test]
 fn an_incomplete_execution_fails_the_qualification_and_keeps_its_receipt() {
     for (full, narrowed) in [(true, false), (false, true), (false, false)] {

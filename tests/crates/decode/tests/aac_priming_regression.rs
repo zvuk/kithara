@@ -46,7 +46,7 @@ async fn aac_decoder_strips_algorithmic_delay_on_first_chunk(
         .expect("probe AAC decoder");
 
         // What we pin: the FIRST non-empty chunk delivered by
-        // `next_chunk` (which skips empty chunks via the `frames == 0`
+        // `next_chunk` (which skips empty chunks through the `frames == 0`
         // `continue` in `ComposedDecoder::next_chunk_inner`) must carry
         // real signal, not pure decoder-algorithmic silence.
         //

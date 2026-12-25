@@ -145,7 +145,6 @@ impl Default for DerivableConfig {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct EventConfig {
     pub(crate) enabled: bool,
-    /// The workspace-relative owner can implement the selected Event contract manually.
     pub(crate) owner_path: Option<PathBuf>,
 }
 
@@ -383,23 +382,14 @@ impl Default for NestedIfLetPyramidConfig {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct BranchChainsConfig {
-    /// Glob patterns relative to the workspace root that exempt a file from
-    /// the check.
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
-    /// If false, `if let` chains are excluded (they often have no `match` form).
     #[serde(default)]
     pub(crate) count_if_let: bool,
-    /// Threshold for any chain regardless of structure - generic cognitive-load
-    /// signal.
     #[serde(default = "default_general_arms")]
     pub(crate) general_arms: usize,
-    /// Threshold for heterogeneous chains (arms test unrelated predicates).
-    /// Hint: extract predicates or build a tag enum + match.
     #[serde(default = "default_heterogeneous_arms")]
     pub(crate) heterogeneous_arms: usize,
-    /// Threshold for homogeneous chains (all arms test the same expression
-    /// with the same operator) - strongest match-conversion hint.
     #[serde(default = "default_homogeneous_arms")]
     pub(crate) homogeneous_arms: usize,
 }
@@ -440,12 +430,8 @@ fn default_exempt_files() -> Vec<String> {
 pub(crate) struct GuardCascadeConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
-    /// Macro idents that count as terminators in the guard body
-    /// (`panic!()`, `bail!()`, ...).
     #[serde(default = "default_terminator_macros")]
     pub(crate) terminator_macros: Vec<String>,
-    /// Threshold for consecutive guard statements (early-return ifs and
-    /// let-else) inside one block to flag the block as a guard cascade.
     #[serde(default = "default_cascade_warn_streak")]
     pub(crate) warn_streak: usize,
 }
@@ -483,12 +469,7 @@ fn default_terminator_macros() -> Vec<String> {
 pub(crate) struct FunctionBranchDensityConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
-    /// Warn when a single function body owns more than this many branch
-    /// decisions (if / match-dispatch / loop / `&&` / `||` / let-else).
-    /// Density belongs to the function that *owns* the branches, not thin
-    /// callers that only route into dense callees. Always a warning - never
-    /// escalated. Existing breaches are technical debt, not a floor. The
-    /// detector keeps firing on every audit run until restructured.
+    /// Branch-decision warn threshold per function (warn only).
     #[serde(default = "default_density_warn_own")]
     pub(crate) warn_own: usize,
 }
@@ -509,14 +490,11 @@ const fn default_density_warn_own() -> usize {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct AccumulatorLoopsConfig {
-    /// Patterns to detect: `push`, `extend`, `sum` (numeric `+=`/`-=`),
-    /// `count` (conditional `+= 1` inside an `if`).
+    /// Patterns: `push`, `extend`, `sum`, `count`.
     #[serde(default = "default_accumulator_patterns")]
     pub(crate) detect: Vec<String>,
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
-    /// Skip loops with `break`/`continue`/`return` inside the body - converting
-    /// to an iterator chain there changes control flow semantics.
     #[serde(default = "default_true")]
     pub(crate) ignore_with_break: bool,
 }
@@ -543,10 +521,6 @@ fn default_accumulator_patterns() -> Vec<String> {
 pub(crate) struct NoPassthroughBuilderConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
-    /// Minimum number of input fields routed straight through to the
-    /// target builder before the function is flagged. Below this
-    /// threshold a 2-3 field carrier is considered too small to be
-    /// worth removing.
     #[serde(default = "default_min_passthrough_fields")]
     pub(crate) min_passthrough_fields: usize,
 }
@@ -592,7 +566,6 @@ const fn default_true() -> bool {
 pub(crate) struct MultiAccumulatorLoopConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
-    /// Skip loops with `break`/`continue`/`return` inside.
     #[serde(default = "default_true")]
     pub(crate) ignore_with_break: bool,
 }
@@ -613,12 +586,8 @@ pub(crate) struct RetryFallbackConfig {
     pub(crate) allowed_idents: Vec<String>,
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
-    /// Identifiers this check refuses outright. Matched case-insensitively
-    /// against the whole name, so only an exact spelling trips them.
     #[serde(default = "default_retry_forbidden_idents")]
     pub(crate) forbidden_idents: Vec<String>,
-    /// Name fragments this check refuses. Matched case-insensitively anywhere
-    /// in the name, which is what catches `read_or_fallback` and friends.
     #[serde(default = "default_retry_forbidden_substrings")]
     pub(crate) forbidden_substrings: Vec<String>,
 }

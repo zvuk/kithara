@@ -23,7 +23,7 @@ use crate::{
     consts,
 };
 
-/// How far a marker may sit from a whole beat and still name that beat without
+/// How far a marker can sit from a whole beat and still name that beat without
 /// a second reading. Past a quarter beat the nearest ordinal is a guess, and a
 /// guess is not an observation, so that marker is omitted from the grid.
 pub const ORDINAL_TOLERANCE_BEATS: f64 = 0.25;

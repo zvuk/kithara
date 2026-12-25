@@ -70,9 +70,6 @@ impl Stage {
         self
     }
 
-    /// Crates whose findings can fail this stage for non-failing reporters.
-    /// Those tools exit 0 whether they found bugs or not, so exit status alone
-    /// cannot decide. They also report compiled dependencies we cannot fix.
     fn own_crates(mut self, crates: &[String]) -> Self {
         self.own_crates = Some(crates.to_vec());
         self
@@ -86,16 +83,12 @@ impl Stage {
         self
     }
 
-    /// Directories the tool must walk, for tools that take no exclude flag.
     fn paths(mut self, paths: &[String]) -> Self {
         self.args.extend(paths.iter().cloned());
         self
     }
 
-    /// A stage whose tool CI tooling does not provision (see
-    /// `.config/ci-pins.toml` and `xtask/src/ci/image.rs`). `ENV_SKIP_MARKERS`
-    /// covers transient noise on provisioned tools. Strict stages never skip
-    /// on markers, because a missing tool means missing coverage.
+    /// Marks a stage whose tool is not pinned, so skip markers still fail.
     const fn strict(mut self) -> Self {
         self.strict = true;
         self
@@ -146,8 +139,6 @@ pub(crate) fn run(_args: &HealthArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// What the stage list cannot state as a literal: project policy, and the
-/// paths `cargo metadata` resolves it to.
 #[derive(Default)]
 struct Resolved {
     geiger_manifest: String,
@@ -183,7 +174,7 @@ fn lockbud_toolchain() -> String {
     std::env::var("KITHARA_LOCKBUD_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_owned())
 }
 
-/// Select each member by manifest so cargo-machete cannot walk excluded nested members.
+/// Selects members by manifest so cargo-machete skips excluded nested members.
 fn walkable_packages(metadata: &Metadata, excluded: &[String]) -> Vec<String> {
     let mut paths = Vec::new();
     for package in metadata.workspace_packages() {
@@ -196,9 +187,7 @@ fn walkable_packages(metadata: &Metadata, excluded: &[String]) -> Vec<String> {
     paths
 }
 
-/// Workspace member names spelled the way a compiled crate is named: cargo
-/// says `kithara-storage`, a tool reading MIR reports `kithara_storage`. The
-/// excluded packages are named the cargo way, as they are in the config.
+/// Member names using underscores to match MIR tool output.
 fn own_crate_names(metadata: &Metadata, excluded: &[String]) -> Vec<String> {
     let mut names: Vec<String> = metadata
         .workspace_packages()
@@ -210,8 +199,7 @@ fn own_crate_names(metadata: &Metadata, excluded: &[String]) -> Vec<String> {
     names
 }
 
-/// One package's manifest, absolute. cargo-geiger rejects a relative
-/// `--manifest-path` outright, so this cannot be a literal in the stage list.
+/// Absolute manifest path (cargo-geiger rejects relative paths).
 fn manifest_of(metadata: &Metadata, package: &str) -> Result<String> {
     metadata
         .workspace_packages()
@@ -221,10 +209,6 @@ fn manifest_of(metadata: &Metadata, package: &str) -> Result<String> {
         .with_context(|| format!("no workspace package named `{package}`"))
 }
 
-/// Checks not already owned by push-gate ratchets, tests, similarity or
-/// architecture jobs. Repeating those on the same commit adds no evidence.
-/// Health's powerset retains dev-dependencies, unlike `deps hack`; its semver
-/// comparison uses `origin/main`, unlike `deps semver`'s preceding commit.
 fn build_stages_with(resolved: &Resolved) -> Vec<Stage> {
     let Resolved {
         machete_paths,
@@ -302,9 +286,7 @@ fn build_stages_with(resolved: &Resolved) -> Vec<Stage> {
     stages
 }
 
-/// Runs one stage without the runner's own `CARGO_PKG_NAME`, which `cargo run`
-/// sets for the xtask binary. A cargo subcommand that sees it takes itself for
-/// a plain binary: `cargo machete` walked `machete` as a path and failed.
+/// Strips `CARGO_PKG_NAME` so nested cargo subcommands do not misread it as a path.
 fn run_stage(idx: usize, stage: &Stage, logs_dir: &Path, ctx: &Ctx) -> StageResult {
     let program = ctx.config.tools.program(stage.program);
     let cmdline = format!("{} {}", program, stage.args.join(" "));
@@ -551,9 +533,6 @@ fn write_report(
     Ok(())
 }
 
-/// Turn a non-zero exit into a status from any matched environment marker.
-/// Strict stages never treat a marker as SKIP. Their tool has no pin, so a
-/// marker means the tool is absent, not flaking.
 fn classify_failure(marker: Option<&'static str>, stage: &Stage, exit: i32) -> (Status, String) {
     match marker {
         Some(m) if stage.strict => (
@@ -566,12 +545,7 @@ fn classify_failure(marker: Option<&'static str>, stage: &Stage, exit: i32) -> (
     }
 }
 
-/// The finding a stage exited zero with, in a crate this repository owns.
-///
-/// lockbud reports on every compiled crate, including dependencies such as
-/// `tokio` and `tokio_util`. Its `-l` and `-b` filters do not restrict that
-/// output. Judging the whole log would fail on code we cannot change. So the
-/// verdict counts only per-crate summaries for workspace members.
+/// Counts lockbud per-crate summaries only for workspace members.
 fn reported_finding(stage: &Stage, path: &Path) -> Option<String> {
     let own = stage.own_crates.as_ref()?;
     let content = fs::read_to_string(path).ok()?;
@@ -583,8 +557,6 @@ fn reported_finding(stage: &Stage, path: &Path) -> Option<String> {
         .map(|(name, bugs)| format!("{name} ({bugs})"))
 }
 
-/// One `crate <name> contains bugs: { .. }, <kind>: { .. }, ..` line: the crate
-/// it names, and how many bugs it counts across every kind and confidence.
 fn crate_bug_summary(line: &str) -> Option<(&str, u64)> {
     let (_, named) = line.split_once("crate ")?;
     let (name, counts) = named.split_once(" contains bugs:")?;
@@ -1112,8 +1084,6 @@ mod tests {
         );
     }
 
-    /// A lane checks out only its own commit. The remote ref that semver
-    /// compares against exists only after an earlier stage fetches it.
     #[test]
     fn the_semver_baseline_is_fetched_before_semver_compares_against_it() {
         let stages = build_stages_with(&Resolved {
@@ -1143,8 +1113,6 @@ mod tests {
         );
     }
 
-    /// The shape lockbud prints once per crate it compiled, verbatim from a
-    /// run of the pinned driver over this workspace on 2026-08-17.
     fn summary(crate_name: &str, probably: u64, possibly: u64) -> String {
         format!(
             "[WARN  lockbud::callbacks] crate {crate_name} contains bugs: \

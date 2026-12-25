@@ -14,11 +14,9 @@
 
 # kithara-devtools-similarity
 
-Duplication and parallel-chain analysis over workspace Rust sources, backing `just lint similarity`.
+Duplication and parallel fallback-chain analysis over workspace Rust sources, backing `just lint similarity`.
 
 ## Usage
-
-Consumed by `kithara-devtools` to run structural twin and fallback-chain detection.
 
 ```sh
 just lint similarity
@@ -26,9 +24,3 @@ just lint similarity crates/kithara-play/src
 ```
 
 Prints structural twin clusters and parallel fallback-chain candidates ranked by similarity.
-
-## Key Types
-
-- `SimilarityArgs`: CLI arguments controlling scan profile and report outputs.
-- `Profile`: Analysis strictness level (`Audit`, `Advisory`, `Strict`).
-- `run`: Runs similarity checks against a workspace `Ctx`.

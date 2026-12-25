@@ -1,5 +1,4 @@
-//! Sine phase-continuity oracle: fits the phase of a known tone window by
-//! window and reports sample drops, repeats and seam drift.
+//! Sine phase-continuity oracle for sample drops, repeats, and seam drift.
 
 use std::f64::consts::{PI, TAU};
 
@@ -23,27 +22,17 @@ pub const SAMPLE_RATE: u32 = 44_100;
 pub const CHANNELS: u16 = 2;
 pub const FREQ_HZ: f64 = 440.0;
 pub const TOLERANCE_SAMPLES: f64 = 0.5;
-/// Minimum fitted amplitude for a scan window to carry a meaningful phase.
-/// The test sine is full-scale (amp about 1.0, >= 0.5 with lossy AAC).
-/// Leading silence fits amp about 1e-4, which is pure noise. Anchoring on
-/// noise causes random false positives, so windows below this floor are
-/// skipped.
+/// Amplitude floor to skip leading silence and noise windows.
 pub const MIN_SIGNAL_AMP: f64 = 0.1;
-/// Phase fit window. Needs >= one sine period (about 100 samples at 440 Hz /
-/// 44.1 kHz) so DFT leakage (`Σ cos(2δk+φ)`) drops below 1e-3 sample bias. 128 samples
-/// = 2.9 ms post-seek read budget - well within decoder warm-up.
+/// Fit window (>= 1 sine period at 440 Hz / 44.1 kHz, 2.9 ms).
 pub const READ_FRAMES_AFTER_SEEK: usize = 128;
 pub const READ_PENDING_RETRIES: usize = 4096;
 
-/// Retry budget for the post-seek segment readiness, in `READ_PENDING_POLL` steps.
 pub use crate::mock::PRELOAD_READY_RETRIES;
-/// Cadence between re-reads of a pending outcome, shared by both read twins
-/// and by the preload wait. One millisecond keeps `READ_PENDING_RETRIES`
-/// worth of retries (≈4 s) well inside every scan budget.
+/// Poll cadence for pending reads (about 4 s total budget).
 pub use crate::mock::READ_PENDING_POLL;
 
 pub const E2E_SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
-/// A complete AAC-LC output frame separates codec modulation from clock displacement.
 const E2E_PHASE_WINDOW_FRAMES: usize = 1_024;
 pub const SAFETY_END_MARGIN_FRAMES: u64 = 4096;
 
@@ -90,23 +79,14 @@ pub fn wrap_pi(x: f64) -> f64 {
     v
 }
 
-/// Estimate sine phase + amplitude through least-squares fit of model
-/// `s[k] = a · sin(δk) + b · cos(δk)` over the window. Returns
-/// `(phase_at_first_sample_rad, amplitude)` where the signal is
-/// reconstructed as `s[k] = A · sin(δk + φ)`, A = √(a²+b²), φ = atan2(b, a).
-///
-/// LS through the closed-form 2×2 normal equations:
+/// Fit sine phase and amplitude with a closed-form 2x2 least-squares solve.
 ///
 /// ```text
 ///   [Σsin²  Σsincos] [a]   [Σs·sin]
 ///   [Σsincos Σcos² ] [b] = [Σs·cos]
 /// ```
 ///
-/// Unlike single-bin DFT correlation (which assumes `Σsin² ≈ N/2`), the
-/// explicit inverse cancels leakage on non-integer periods (for example
-/// N=128, 440 Hz, 44.1 kHz). Bias for a clean sine is < 1e-9 samples
-/// at f64 precision. Robust to ~5-10% amplitude quantization noise
-/// (lossy AAC/MP3).
+/// Exact inverse cancels non-integer-period leakage (< 1e-9 sample bias).
 pub fn measure_phase_rad_window(mono: &[f64], delta_rad: f64) -> (f64, f64) {
     assert!(mono.len() >= 2, "phase window needs ≥2 samples");
     let mut ss = 0.0_f64;
@@ -132,14 +112,7 @@ pub fn measure_phase_rad_window(mono: &[f64], delta_rad: f64) -> (f64, f64) {
     (phase, amp)
 }
 
-/// Pull one block, retrying while the decoder has nothing yet.
-///
-/// The guard is what makes `READ_PENDING_RETRIES` a statement about the
-/// pipeline rather than about the machine. `paced_backoff` under flash
-/// yields in lockstep with the producer clock, spending retries only when
-/// nothing is ready. Unannotated, it sleeps 1 ms because the test macro
-/// rewrites only the test body. Loaded hosts then look starved.
-/// `consumer_pace` below carries the same guard.
+/// `flash(true)` keeps `paced_backoff` on the virtual clock instead of sleeping 1 ms.
 #[kithara::flash(true)]
 fn read_block<T>(
     audio: &mut LaneAudio<Stream<T>, TestPools>,
@@ -174,13 +147,7 @@ where
     }
 }
 
-/// Async twin of [`read_block`]; same reason for the guard, and
-/// the same budget.
-///
-/// The retry re-reads instead of awaiting `AudioEvent::OutputAvailable`.
-/// That event arms per ring push, but flushes at most once per producer
-/// pass. Published events do not bound pending reads. Consuming one event
-/// per pending read drains the subscription and hangs until timeout.
+/// Retries reads instead of awaiting `OutputAvailable` to avoid draining events.
 #[kithara::flash(true)]
 pub async fn read_block_async<A: AudioRead>(
     audio: &mut A,
@@ -213,7 +180,6 @@ pub async fn read_block_async<A: AudioRead>(
     }
 }
 
-/// Check exact source-clock continuity for one phase-scan window.
 pub fn check_source_continuity(
     previous: &mut Option<SourceSpan>,
     span: SourceSpan,
@@ -275,20 +241,12 @@ async fn consumer_pace(duration: Duration) {
     sleep(duration).await;
 }
 
-/// Sample displacement between two fitted windows on the same content clock.
 pub fn phase_jump_samples(before: (f64, f64), after: (f64, f64), sine: SinePhaseSpec) -> f64 {
     let expected = wrap_pi((TAU * sine.freq_hz).mul_add(after.0 - before.0, before.1));
     wrap_pi(after.1 - expected) / sine.delta_rad_per_sample()
 }
 
-/// Check phase continuity vs the **previous** scan, not a fixed anchor.
-///
-/// "Continuity" = no sudden glitch (sample drop, fragment skip, decoder
-/// restart). Lossy codecs (AAC/MP3) wobble by about +/-0.1 sample per
-/// window as a random walk. A fixed anchor would false-positive on that
-/// wobble. Measuring against the **last** scan
-/// captures only the inter-scan glitch, which is what we audibly care
-/// about. The last scan slides forward after every check.
+/// Compares to the previous scan so lossy codec wobble does not false-positive.
 pub fn check_against_previous(
     last: &mut Option<(f64, f64)>,
     source_seconds: f64,
@@ -305,13 +263,7 @@ pub fn check_against_previous(
     if frames_in_buf < 2 {
         return None;
     }
-    // The source is mono: both channels carry the same sine
-    // (`kithara_test_fixtures::signal`), so the timeline this asserts on is the
-    // channel mean.
-    // Reading one channel measures the decoder's stereo synthesis as well:
-    // HE-AAC v2 reconstructs L and R from a mono core plus quantised spatial
-    // parameters, and that reconstruction error is antisymmetric between the
-    // channels - it cancels in the mean and shows up in either channel alone.
+    // Use channel mean so HE-AAC v2 antisymmetric stereo error cancels out.
     let mono: Vec<f64> = (0..frames_in_buf)
         .map(|f| {
             let frame = &buf[f * chan..f * chan + chan];
@@ -449,16 +401,7 @@ where
     drifts
 }
 
-/// Scripted scan: walk an ordered `[(payload, seek_fraction)]` scenario.
-///
-/// Each step seeks to `seek_fraction` (0.0..=1.0) and calls
-/// `switch(payload)`. HLS callers flip `AbrMode` only when it differs.
-/// Then it reads and phase-scans continuously until the next seek or EOF.
-///
-/// One shared anchor tracks absolute sine phase across the scenario.
-/// Dropped or duplicated fragments at seeks, switches, or playback break
-/// continuity. Forward gaps are scanned through to catch swallowed fragments.
-/// Backward gaps check one post-seek window to catch seek glitches.
+/// Walks `[(payload, seek_fraction)]` with one shared sine-phase anchor.
 pub async fn scripted_phase_scan<T, S, F>(
     audio: &mut LaneAudio<Stream<T>, TestPools>,
     sine: SinePhaseSpec,
@@ -617,10 +560,7 @@ mod tests {
         assert!((amp - 0.8).abs() < 0.01, "amp {amp}");
     }
 
-    /// Checks LS fit error matches theory `σ_s` ≈ √(`2/N)·(σ_n/A)/δ`
-    /// for additive white Gaussian noise. If this passes, the LS fit is
-    /// correct. Larger errors on real AAC come from non-white noise, not
-    /// an estimator bug.
+    /// Checks LS fit error matches AWGN theory bound.
     #[kithara::test]
     fn measure_error_matches_theory_for_white_noise(phase_noise: Vec<f64>) {
         let spec = SinePhaseSpec::default_440();

@@ -279,7 +279,7 @@ async fn partial_cache_resume_works() {
     });
 
     // Await the join directly, bounded by the harness watchdogs: the blocking
-    // read performs REAL network I/O against the test server, while a
+    // read does REAL network I/O against the test server, while a
     // `time::timeout` here is virtual under flash - its deadline can burn to
     // zero in collapsed time and fire while the read is still doing real work.
     let stream1 = phase1.await.expect("Phase 1 panicked");

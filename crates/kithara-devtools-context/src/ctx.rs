@@ -12,7 +12,6 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// Creates a context for commands that do not require Cargo metadata.
     #[must_use]
     pub fn new(root: PathBuf, config: ProjectConfig) -> Self {
         Self {
@@ -22,22 +21,16 @@ impl Ctx {
         }
     }
 
-    /// Loads the xtask context for the current Cargo workspace.
-    ///
+    /// Load context for the current Cargo workspace.
     /// # Errors
-    ///
-    /// Returns an error if Cargo metadata cannot be resolved for the current
-    /// working directory or the project config cannot be loaded.
+    /// Returns metadata or config load errors.
     pub fn load() -> Result<Self> {
         Self::load_with_metadata(&mut MetadataCommand::new())
     }
 
-    /// Loads an xtask context from a specific Cargo manifest.
-    ///
+    /// Load context from `manifest_path`.
     /// # Errors
-    ///
-    /// Returns an error if Cargo metadata or the project config cannot be
-    /// loaded for the selected manifest.
+    /// Returns metadata or config load errors.
     pub fn load_from_manifest(manifest_path: &Path) -> Result<Self> {
         let manifest = manifest_path
             .canonicalize()
@@ -69,20 +62,16 @@ impl Ctx {
         })
     }
 
-    /// Returns the Cargo metadata loaded with this workspace context.
-    ///
     /// # Errors
-    /// Returns an error for a context created without Cargo metadata.
+    /// Returns an error if constructed without Cargo metadata.
     pub fn metadata(&self) -> Result<&Metadata> {
         self.metadata
             .as_ref()
             .context("workspace metadata is unavailable in this xtask context")
     }
 
-    /// Resolves the selected workspace dependency graph with Cargo metadata.
-    ///
     /// # Errors
-    /// Returns an error if running `cargo metadata` fails.
+    /// Returns an error if `cargo metadata` fails.
     pub fn resolved_metadata(&self) -> Result<Metadata> {
         MetadataCommand::new()
             .manifest_path(self.root.join("Cargo.toml"))

@@ -68,7 +68,7 @@ pub enum ExpandedNode {
     /// Offsets what its subtree draws, and nothing else.
     ///
     /// The pose is resolved per frame rather than at compile time, because the
-    /// endpoint behind it may move it between one frame and the next. Layout,
+    /// endpoint behind it can move it between one frame and the next. Layout,
     /// addresses, and pointer regions are the child's alone.
     Object {
         pose: Pose,
@@ -124,8 +124,8 @@ pub enum ExpandedNode {
     ///
     /// The point moves the child's box, not only what it draws, so the region
     /// that answers the pointer travels with the picture. `write` is where a
-    /// drag publishes the point it ends on, and `magnet` names the placements
-    /// of the same stage that take it while it is carried.
+    /// drag publishes the point it ends on. `magnet` names the placements of
+    /// the same stage that take it while it is carried.
     Placed {
         path: InternId,
         id: InternId,
@@ -409,9 +409,9 @@ pub(crate) struct ExpandedInclude {
     pub(crate) module: InternId,
 }
 
-/// What a placement snaps onto while a drag carries it: the placements of its
-/// own stage it names, and how near their centres must come before one of them
-/// takes it.
+/// What a placement snaps onto while a drag carries it.
+/// Targets are the named placements in its own stage.
+/// `within` states how close their centres must come before a target takes it.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct MagnetSpec {
@@ -419,7 +419,7 @@ pub struct MagnetSpec {
     pub within: f32,
 }
 
-/// A block the host may hide: the path that addresses it, and the Bool it
+/// A block the host can hide: the path that addresses it, and the Bool it
 /// reads. While that read is true the block is not laid out.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -542,10 +542,10 @@ pub(crate) struct Unprompted {
     /// Something here is placed by an endpoint rather than by the document
     /// alone, so re-reading the endpoints can move a tree already mounted.
     ///
-    /// An object needs both ends of a track and something driving it to move at
-    /// all: a far pose nobody travels towards, or a phase with nowhere to carry
-    /// the object, both leave it exactly where the document wrote it. A host
-    /// asks this to do no pose work on a page that cannot move.
+    /// An object needs both ends of a track and something driving it to move.
+    /// A far pose nobody travels towards leaves it where the document wrote it.
+    /// A phase with nowhere to carry the object does the same. A host asks this
+    /// to do no pose work on a page that cannot move.
     pub(crate) driven: bool,
 }
 

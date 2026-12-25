@@ -4,27 +4,31 @@
 //! or generated host-store fixture. Signals are 44100 Hz stereo `f32`. The
 //! bounded-duration cases use a 440 Hz tone at 320000 bps. The impulse case
 //! places amplitude 0.9 on both channels at input frame 22050 and silence
-//! elsewhere. Sidecar cases reuse the same 320000 bps encode of a 2-second
-//! tone and project three `MixTrackEntry` values, including ASCII title and
-//! artist strings that contain quotes, backslashes, and ampersands.
+//! elsewhere.
 //!
-//! Axes: source duration (2 s = 88200 frames, 10 s = 441000 frames), push
-//! partition (uniform 1024-frame chunks versus ragged 13 / 257 / 1152 /
-//! 3000 / 777 frames), sidecar format (`Cue` and `JsonChapters`), and
-//! portable profile/parameter rejection on every target including wasm32.
-//! Native encode and independent decode run only with `FFmpeg` on non-wasm
-//! targets.
+//! Sidecar cases reuse the same 320000 bps encode of a 2-second tone. They
+//! project three `MixTrackEntry` values, including ASCII title and artist
+//! strings that contain quotes, backslashes, and ampersands.
 //!
-//! Coverage: incremental MPEG packets during `push`, pending PCM bounded by
-//! 1152 frames after every push, u64 input-frame accounting, Info/`Lavc`
-//! header, 4-hour frame-count admission, impulse delay/padding, deterministic
-//! cue and JSON chapter projection, and rejection of invalid MP3 profiles,
-//! sidecar files, sample rates, and track frames.
+//! Axes are source duration, push partition, sidecar format, and portable
+//! profile/parameter rejection. Source duration is 2 s = 88200 frames or
+//! 10 s = 441000 frames. Push partition is uniform 1024-frame chunks or
+//! ragged 13 / 257 / 1152 / 3000 / 777 frames. Sidecar format is `Cue` or
+//! `JsonChapters`. Portable profile/parameter rejection runs on every
+//! target including wasm32. Native encode and independent decode run only
+//! with `FFmpeg` on non-wasm targets.
 //!
-//! Numerical thresholds: pending PCM <= 1152 frames, output bytes within
-//! +/-15% of the 320 kbps envelope, decoded audible length within 1 frame of
-//! the input, impulse peak within 1 output frame, and sidecar `coded_frame`
-//! equal to `session_frame + encoder_delay_frames`.
+//! Coverage includes incremental MPEG packets during `push`. Pending PCM
+//! stays bounded by 1152 frames after every push. Coverage also includes
+//! u64 input-frame accounting, the Info/`Lavc` header, 4-hour frame-count
+//! admission, impulse delay/padding, and deterministic cue and JSON
+//! chapter projection. It also includes rejection of invalid MP3
+//! profiles, sidecar files, sample rates, and track frames.
+//!
+//! Numerical thresholds: pending PCM <= 1152 frames. Output bytes stay
+//! within +/-15% of the 320 kbps envelope. Decoded audible length stays
+//! within 1 frame of the input. Impulse peak stays within 1 output frame.
+//! Sidecar `coded_frame` equals `session_frame + encoder_delay_frames`.
 
 use kithara_encode::{
     CodecTiming, ContainerSession, EncodeConfig, EncodeError, EncoderSession, MixSidecarSpec,

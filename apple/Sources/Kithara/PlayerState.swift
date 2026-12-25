@@ -164,10 +164,9 @@ public enum KitharaPlayerError: Error, Sendable {
 /// Error surfaced on the player / item error publishers
 /// (``KitharaPlayer/error`` and ``KitharaPlayerItem/error``).
 ///
-/// Distinct from ``KitharaError`` - that one is thrown synchronously
-/// from imperative APIs (`insert`, `remove`, `selectItem`). `PlayerError`
-/// is what reactive Combine subscribers see when a problem is observed
-/// during playback or item loading.
+/// Distinct from ``KitharaError``, which imperative APIs (`insert`, `remove`,
+/// `selectItem`) throw synchronously. `PlayerError` is what Combine
+/// subscribers see during playback or item loading.
 public enum PlayerError: Error, Sendable, Equatable {
     /// An item failed mid-load or mid-playback.
     case itemFailed(SourceFailure)

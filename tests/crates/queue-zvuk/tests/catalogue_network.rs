@@ -36,7 +36,7 @@ const AUTH_FAIL_DEADLINE: Duration = Duration::from_secs(15);
 const FIXTURE_SECRET: &str = "catalogue-fake-auth-secret-9911";
 const ZVUK_PROD_PROVIDER: &str = "zvuk-prod";
 
-/// Report the typed kind and verified registered-key facts when present.
+/// Report the typed kind and checked registered-key facts when present.
 fn failed_track_report(failure: &SourceFailure) -> String {
     failure.drm_auth.as_ref().map_or_else(
         || format!("catalogue track failed: {:?}", failure.kind),

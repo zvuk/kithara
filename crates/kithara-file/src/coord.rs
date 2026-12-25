@@ -14,7 +14,7 @@ pub(crate) struct FileCoord {
     /// Narrow activity handle (`is_playing`) read by the downloader peer.
     #[field(get, vis = "pub(crate)", deref = false)]
     activity: Activity,
-    /// Backing playhead state - the coord owns the`Arc` directly and
+    /// Backing playhead state - the coord owns the `Arc` directly and
     /// vends narrow trait-object handles from it.
     playhead: Arc<PlayheadState>,
     /// Authoritative byte cursor exposed through

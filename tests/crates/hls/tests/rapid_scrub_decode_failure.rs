@@ -317,7 +317,7 @@ async fn seek_into_cold_range_does_not_fail(
         panic!("[first] CRASHED before second scrub (src={src})");
     }
 
-    // Between scrubs, wait for the audio worker to actually render real
+    // Between scrubs, wait for the audio worker to render real
     // PCM past where the first seek landed - not a fixed timer. This is
     // the state the second scrub needs: post-first-seek recovery has run
     // and playback is progressing again. `PLAY_BETWEEN_SCRUBS` is the

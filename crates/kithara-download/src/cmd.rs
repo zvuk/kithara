@@ -79,7 +79,7 @@ pub struct FetchCmd {
     /// channel path (`execute`/`batch`).
     #[debug(skip)]
     pub(crate) on_response: Option<OnResponseFn>,
-    /// Streaming path slow hook - fires once at`soft_timeout` if the
+    /// Streaming path slow hook - fires once at `soft_timeout` if the
     /// fetch has not completed. `None` for callers that do not observe
     /// slowness. The request keeps running regardless.
     #[debug(skip)]

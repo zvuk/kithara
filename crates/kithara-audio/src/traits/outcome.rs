@@ -48,7 +48,7 @@ pub enum ReadOutcome {
         reason: PendingReason,
         position: Duration,
     },
-    /// Natural end of stream - the reader played up to`duration()`.
+    /// Natural end of stream - the reader played up to `duration()`.
     /// No more frames will be produced. `position` is the final
     /// position (usually `duration()`).
     Eof { position: Duration },

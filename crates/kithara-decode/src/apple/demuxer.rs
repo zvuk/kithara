@@ -54,7 +54,7 @@ pub(crate) struct AppleAudioFileDemuxer {
     byte_len: Option<Arc<AtomicU64>>,
     #[field(set(chain = false), vis = "pub(crate)")]
     byte_map: Option<Arc<dyn ByteMap>>,
-    /// `Some(packets_per_call)` for CBR (`LinearPCM`) - every`next_frame`
+    /// `Some(packets_per_call)` for CBR (`LinearPCM`) - every `next_frame`
     /// issues one batched `audio_file_read_packet_data` for that many
     /// packets. `None` for VBR: one packet per call so
     /// each `Frame` carries its own `AudioStreamPacketDescription`.
@@ -1419,7 +1419,7 @@ mod tests {
         }
     }
 
-    /// Streaming source that counts `seek(End)` calls - one per`get_size`
+    /// Streaming source that counts `seek(End)` calls - one per `get_size`
     /// re-query - to pin the size-query cost.`seek(End)` returns the full,
     /// fixed file length (the realistic case where `Content-Length` is known
     /// at open), so a correct decoder needs the size exactly once.

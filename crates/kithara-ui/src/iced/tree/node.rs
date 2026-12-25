@@ -255,15 +255,13 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
     /// The viewport is the declared box; the child keeps whatever height it
     /// asked for and iced moves it under that window.
     ///
-    /// The box is given to the viewport itself rather than to a container around
-    /// it. A scrollable shrinks to its content, and a container told to fill
-    /// would then centre that content in the leftover — a window whose first row
-    /// starts below its own top, by half of whatever the page did not use.
+    /// The box goes to the viewport itself, not a wrapping container. A
+    /// scrollable shrinks to its content. A fill container would centre that
+    /// content, so the first row starts below the top by half the unused page.
     ///
-    /// The window is this toolkit's own rather than the one iced ships: its
-    /// offset is the same neutral window the retained host keeps, so both draw
-    /// the indicator the skin describes instead of one host painting a bar of
-    /// its own theme that the other has no counterpart for.
+    /// The window is this toolkit's own, not the one iced ships. Its offset is
+    /// the same neutral window the retained host keeps. Both draw the skin
+    /// indicator, not a host-theme bar the other host cannot match.
     fn scroll(
         &mut self,
         id: InternId,

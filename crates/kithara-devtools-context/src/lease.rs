@@ -17,12 +17,10 @@ use crate::{consts, lock::FileLock};
 /// Lease filename protecting a build directory during compilation and execution.
 pub const FILE: &str = ".kithara-job-lease";
 
-/// Heartbeat filename refreshed every [`consts::LEASE_HEARTBEAT`] for reclaims
-/// outside the lock's virtual machine. The last holder removes the heartbeat.
+/// Heartbeat file refreshed while a build lease is held.
 pub const HEARTBEAT: &str = ".kithara-job-heartbeat";
 
-/// A live claim on a build directory, released when this drops or the process
-/// dies.
+/// Shared lock claim on a build directory.
 #[derive(Debug)]
 pub struct Lease {
     directory: PathBuf,
@@ -43,16 +41,9 @@ struct Heartbeat {
     beating: JoinHandle<()>,
 }
 
-/// Claims `directory` until the returned guard drops, creating it first.
-///
-/// Shared holders coexist with spawned harness runs; only an exclusive reclaim
-/// blocks a claim. Claims wait up to [`consts::LEASE_WAIT`] and mark the directory
-/// used now, which reclaim uses to order candidates.
-/// Bind the guard; dropping it immediately releases the claim.
-///
+/// Claim a shared lease on `directory` until the guard drops.
 /// # Errors
-/// Directory/lease creation fails, or a reclaim outlasts the wait. Never build
-/// without a lease: reclaim could delete the live directory.
+/// Returns I/O errors or wait timeout.
 pub fn hold(directory: &Path) -> io::Result<Lease> {
     hold_within(directory, consts::LEASE_WAIT)
 }
@@ -68,10 +59,6 @@ fn hold_within(directory: &Path, bound: Duration) -> io::Result<Lease> {
     }
 }
 
-/// Takes the shared lock on the open lease `file` at `path`.
-///
-/// A reclaim moves a directory away before releasing its lock. A waiter can
-/// get a lock on a file no longer at `path`. `None` tells the caller to reopen.
 fn take(file: File, path: &Path, deadline: Instant) -> io::Result<Option<Lease>> {
     let probe = file.try_clone()?;
     let subject = format!("the build directory lease {}", path.display());
@@ -92,21 +79,14 @@ fn take(file: File, path: &Path, deadline: Instant) -> io::Result<Option<Lease>>
     }))
 }
 
-/// Takes `directory`'s lease exclusively, so no job can claim it, unless a job
-/// holds it now or another eviction moved it away meanwhile.
-///
+/// Take an exclusive eviction lock if unheld and unmoved.
 /// # Errors
-///
-/// When the lease file cannot be opened or locked for a reason other than a
-/// holder.
+/// Returns unexpected open or lock errors.
 pub fn evict(directory: &Path) -> io::Result<Option<Eviction>> {
     let path = directory.join(FILE);
     fence(open(&path)?, &path)
 }
 
-/// Takes the exclusive lock on the open lease `file` at `path`.
-/// Returns `None` if held or moved away while opening. Otherwise the lock
-/// would guard the moved directory, not the current `path`.
 fn fence(file: File, path: &Path) -> io::Result<Option<Eviction>> {
     let probe = file.try_clone()?;
     let lock = match FileLock::try_exclusive(file) {
@@ -117,7 +97,6 @@ fn fence(file: File, path: &Path) -> io::Result<Option<Eviction>> {
     Ok(still_at(&probe, path)?.then_some(Eviction { _lock: lock }))
 }
 
-/// Whether the open lease `file` is still the one at `path`.
 fn still_at(file: &File, path: &Path) -> io::Result<bool> {
     let current = match Handle::from_path(path) {
         Ok(current) => current,
@@ -160,9 +139,6 @@ fn beat(path: &Path) -> io::Result<()> {
 }
 
 impl Drop for Lease {
-    /// Stops this holder's heartbeat before releasing its shared lock. Only the
-    /// last holder records completion and removes the heartbeat file, under an
-    /// exclusive eviction lock.
     fn drop(&mut self) {
         if let Some(Heartbeat { stop, beating }) = self.heartbeat.take() {
             drop(stop);
@@ -212,8 +188,6 @@ mod tests {
         drop((first, second));
     }
 
-    /// A lock does not cross a VM boundary. So a lease also marks liveness in
-    /// a file an evictor on the other side can read.
     #[test]
     fn a_held_lease_beats() {
         let temp = TempDir::new().unwrap();
@@ -318,8 +292,6 @@ mod tests {
         drop(eviction);
     }
 
-    /// An evictor moves a directory away before releasing its lease.
-    /// A waiting job's lock then guards a directory that is gone.
     #[test]
     fn a_lock_on_a_lease_moved_away_is_no_lease() {
         let temp = TempDir::new().unwrap();
@@ -335,9 +307,6 @@ mod tests {
         assert!(taken.is_none(), "a lock on the moved lease guards nothing");
     }
 
-    /// Two evictions race for one directory while a new build starts at the
-    /// old path. The loser's lock guards the moved directory. Treating it as
-    /// the new lease would evict a live build.
     #[test]
     fn an_eviction_lock_on_a_lease_moved_away_is_no_eviction() {
         let temp = TempDir::new().unwrap();

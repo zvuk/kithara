@@ -228,7 +228,7 @@ impl LiveRecordingHandle {
         }
     }
 
-    /// Linear pre-gain currently applied on the real-time path.
+    /// Linear pre-gain applied on the real-time path.
     #[must_use]
     pub fn pre_gain(&self) -> f32 {
         f32::from_bits(self.control.pre_gain_bits.load(Ordering::Relaxed))

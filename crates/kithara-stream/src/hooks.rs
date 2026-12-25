@@ -61,6 +61,6 @@ pub trait ReaderEventSink: Send + Sync {
 /// Single-owner event-sink handle. `Source::take_reader_event_sink` builds
 /// a fresh instance and relinquishes it; the decoder layer becomes the sole
 /// owner and invokes `on_chunk` / `on_seek` directly through `&mut`. No lock
-/// on the produce-core - the former`Arc<Mutex<dyn _>>` existed only for
+/// on the produce-core - the former `Arc<Mutex<dyn _>>` existed only for
 /// `dyn` + `&mut` ergonomics, never for real sharing.
 pub type BoxedEventSink = Box<dyn ReaderEventSink>;

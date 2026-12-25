@@ -69,7 +69,6 @@ const fn is_default_init_mode(value: &InitMode) -> bool {
     matches!(value, InitMode::None)
 }
 
-/// Public request shape for `/stream/*` URL construction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HlsSpec {
@@ -119,10 +118,7 @@ pub struct HlsSpec {
         skip_serializing_if = "is_default_variant_count"
     )]
     pub variant_count: usize,
-    /// Optional `CODECS` attribute to attach to every Legacy
-    /// `EXT-X-STREAM-INF`. Tests serving synthetic payloads under
-    /// non-matching URI extensions (for example raw PCM under `.m4s`) use
-    /// this to signal the actual container to the HLS parser.
+    /// Optional `CODECS` attribute for Legacy `EXT-X-STREAM-INF` entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codecs: Option<String>,
 }
@@ -155,61 +151,51 @@ pub fn encode_hls_spec(spec: &HlsSpec) -> String {
     URL_SAFE_NO_PAD.encode(json)
 }
 
-/// Build a `/stream/{spec}.m3u8` master playlist path.
 #[must_use]
 pub fn hls_master_path(spec: &HlsSpec) -> String {
     hls_master_path_from_ref(&encode_hls_spec(spec))
 }
 
-/// Build a `/stream/{spec_ref}.m3u8` master playlist path.
 #[must_use]
 pub fn hls_master_path_from_ref(spec_ref: &str) -> String {
     format!("/stream/{spec_ref}.m3u8")
 }
 
-/// Build a `/stream/{spec}/v{variant}.m3u8` media playlist path.
 #[must_use]
 pub fn hls_media_path(spec: &HlsSpec, variant: usize) -> String {
     hls_media_path_from_ref(&encode_hls_spec(spec), variant)
 }
 
-/// Build a `/stream/{spec_ref}/v{variant}.m3u8` media playlist path.
 #[must_use]
 pub fn hls_media_path_from_ref(spec_ref: &str, variant: usize) -> String {
     format!("/stream/{spec_ref}/v{variant}.m3u8")
 }
 
-/// Build a `/stream/{spec}/init/v{variant}.mp4` init path.
 #[must_use]
 pub fn hls_init_path(spec: &HlsSpec, variant: usize) -> String {
     hls_init_path_from_ref(&encode_hls_spec(spec), variant)
 }
 
-/// Build a `/stream/{spec_ref}/init/v{variant}.mp4` init path.
 #[must_use]
 pub fn hls_init_path_from_ref(spec_ref: &str, variant: usize) -> String {
     format!("/stream/{spec_ref}/init/v{variant}.mp4")
 }
 
-/// Build a `/stream/{spec}/seg/v{variant}_{segment}.m4s` segment path.
 #[must_use]
 pub fn hls_segment_path(spec: &HlsSpec, variant: usize, segment: usize) -> String {
     hls_segment_path_from_ref(&encode_hls_spec(spec), variant, segment)
 }
 
-/// Build a `/stream/{spec_ref}/seg/v{variant}_{segment}.m4s` segment path.
 #[must_use]
 pub fn hls_segment_path_from_ref(spec_ref: &str, variant: usize, segment: usize) -> String {
     format!("/stream/{spec_ref}/seg/v{variant}_{segment}.m4s")
 }
 
-/// Build a `/stream/{spec}/key.bin` key path.
 #[must_use]
 pub fn hls_key_path(spec: &HlsSpec) -> String {
     hls_key_path_from_ref(&encode_hls_spec(spec))
 }
 
-/// Build a `/stream/{spec_ref}/key.bin` key path.
 #[must_use]
 pub fn hls_key_path_from_ref(spec_ref: &str) -> String {
     format!("/stream/{spec_ref}/key.bin")

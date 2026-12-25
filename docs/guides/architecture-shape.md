@@ -1,105 +1,64 @@
 # Architecture Shape
 
-Use this guide for owner graphs, shared state, channels, god objects, and
-callback flows.
+Guide for owner graphs, shared state, channels, god objects, and callbacks.
 
 ## Owners
 
-- Give every mutable state one owner.
-- Shared handles observe or send commands. They do not become parallel owners.
-- `Arc<...>` is not ownership design. Use it only after you name the owner and
-  explain why borrowing, transfer, snapshots, or commands do not fit.
-- Treat `Arc<Atomic*>` as a red flag unless it is a small cross-thread signal.
-  One component must own it, with documented semantics and memory ordering.
-- Root types coordinate smaller owners. They do not collect every map, flag,
-  queue, counter, and protocol rule.
-
-File splits alone do not fix architecture. Ownership must move too.
+- Give each mutable state one owner; shared handles only observe or send
+  commands.
+- Use `Arc<...>` only after naming the owner and ruling out borrowing,
+  transfer, snapshots, or commands.
+- Treat `Arc<Atomic*>` as a red flag outside a small owned cross-thread signal
+  with documented memory ordering.
+- Root types coordinate smaller owners; they do not collect every map, flag,
+  queue, counter, and rule. File splits alone do not move ownership.
 
 ## Flow
 
-Components can talk only to adjacent owners:
-
-```text
-A -> B -> C
-A <- B <- C
-```
-
-Avoid non-adjacent access:
-
-```text
-A -> C
-C -> A
-```
-
-Avoid call spirals where owners know and mutate each other through callbacks:
+Components talk only to adjacent owners (`A -> B -> C`, `A <- B <- C`). Avoid
+jumps (`A -> C`, `C -> A`) and call spirals:
 
 ```text
 A.foo() -> B.bar() -> C.baz() -> B.daz() -> A.haz()
 ```
 
-If this shape appears, look for a missing coordinator or a wrong state owner.
-The state can also belong in a typed state machine.
+When this appears, add a coordinator, move state to one owner, or use a typed
+state machine.
 
 ## Channels
 
-Channels do not bypass ownership rules. A good channel creates one state owner:
+Good channels enforce one owner:
 
 ```text
 A --command--> B owner --command--> C
 A <--event/snapshot-- B <--result-- C
 ```
 
-A bad channel hides an async call spiral:
+Bad channels hide async spirals (`A -> B -> C -> B -> A` plus `Arc<Atomic*>`
+flags).
 
-```text
-A sends to B
-B sends to C
-C sends to B
-B sends to A
-plus Arc<Atomic*> side flags
-```
-
-Use channels when:
-
-- One owner holds mutable state.
-- Messages are typed enums.
-- Queue bounds and backpressure are explicit.
-- Lifecycle, cancel, drain, and shutdown have an owner.
-- Responses are typed results, snapshots, events, or `oneshot`s.
-
-Avoid channels when they:
-
-- Replace a simple function call.
-- Create unbounded queues.
-- Let more than one consumer mutate one domain state.
-- Need side-channel atomics to recover meaning.
+- Use channels when one owner holds state, messages are typed enums, and
+  bounds and backpressure are explicit. Lifecycle needs an owner, and replies
+  must be typed results, snapshots, events, or `oneshot`s.
+- Avoid channels that replace a simple call, stay unbounded, share mutable
+  state across consumers, or rely on side atomics.
 
 ## Coupling
 
-- Keep cache, network, orchestration, decode, and playback separate. Avoid
-  circular dependencies.
-- Point dependencies downward toward base abstractions, not upward into
-  orchestration.
-- Facade layers can aggregate components, but must not hide smart logic that
-  belongs lower in the stack.
-- External code must not depend on internal cache layout or a specific HTTP
-  client unless the contract says so.
+- Keep cache, network, orchestration, decode, and playback separate; avoid
+  cycles. Point dependencies downward toward base layers.
+- Facades aggregate components; do not hide lower-layer logic in them.
+- External code must not rely on internal cache layout or a specific HTTP
+  client unless part of the contract.
 
 ## Boundaries And State Spaces
 
-- Keep surface behavior (browser, Apple, Android, FFI, demo UI) in adapter or
-  app layers unless truly shared.
-- Keep protocol policy in protocol crates. Shared crates own reusable stream,
-  storage, decode, playback, and runtime abstractions.
-- Treat crate boundaries as architectural seams, not folders. If a change fits
-  two layers, stop and assign one owner.
+- Keep browser, Apple, Android, FFI, and demo UI code in adapter or app layers.
+- Keep protocol policy in protocol crates; keep reusable stream, storage,
+  decode, playback, and runtime types in shared crates.
+- Treat crate boundaries as seams; assign one owner before editing two layers.
 - Relays forward owner types directly instead of mirroring fields per method.
-  This stops schema drift and parallel ownership.
-- If more than one coordinate or state space exists (metadata, committed,
-  virtual-reader, or playback-time), add an explicit translation boundary. Do
-  not pass raw values across spaces.
-- Prefer explicit state or session objects over loose `pending_*` or shadow
-  flags when control flow spans more than one step or owner.
-- Before proposing a large rewrite, check whether a minimal fix or structural
-  middle path solves the bug without moving the contract.
+- Add explicit translation boundaries between coordinate spaces (metadata,
+  committed, virtual-reader, playback-time).
+- Prefer typed state or session objects over loose `pending_*` flags.
+- Check for a minimal fix before proposing a large rewrite.

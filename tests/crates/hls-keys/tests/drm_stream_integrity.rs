@@ -251,7 +251,7 @@ fn assert_phase1_read(phase1: &Phase1Result, stream_len: u64, is_auto_abr: bool,
     // streams `pre_switch_v0_bytes + post_switch_v_new_bytes`, while
     // `stream.len()` only reports the active variant's natural total.
     // The strict equality contract only holds for byte-continuous
-    // streams (single variant, or WAV ABR via `byte_shift`).
+    // streams (single variant, or WAV ABR through `byte_shift`).
     if is_auto_abr {
         assert!(
             saw_eof,
@@ -366,7 +366,7 @@ async fn drm_stream_byte_integrity(
         assert_phase1_read(&phase1, stream_len, is_auto_abr, label);
 
         // For ABR-auto streams Phase 2 re-scans bytes [0..stream_len) from
-        // the post-switch active variant. Phase 1's `total_read` may exceed
+        // the post-switch active variant. Phase 1's `total_read` can exceed
         // that because it accumulated pre-switch v_old bytes too (see Phase
         // 1 note above), so compare scan coverage against `stream_len`
         // instead. Single-variant cases keep the strict equality against
