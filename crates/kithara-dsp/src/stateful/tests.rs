@@ -78,7 +78,6 @@ where
     }
     Ok(())
 }
-
 #[kithara::test]
 fn every_integer_keeps_fractional_history_and_wraps() {
     macro_rules! run {
@@ -86,7 +85,6 @@ fn every_integer_keeps_fractional_history_and_wraps() {
     }
     run!(i8, u8, i16, u16, I24, U24, i32, u32, i64, u64);
 }
-
 #[kithara::test]
 fn final_plane_failure_preserves_filter_output_history_and_controls() {
     let c = coeff(2.0, -0.5, 0.0);
@@ -105,7 +103,6 @@ fn final_plane_failure_preserves_filter_output_history_and_controls() {
         assert_eq!(left, right);
     }
 }
-
 #[kithara::test]
 fn final_delay_failure_rolls_back_multiple_wraps_and_next_block() {
     let mut a = TypedDelay::<i8>::new(n(2), n(2), n(7)).unwrap();
@@ -130,7 +127,6 @@ fn final_delay_failure_rolls_back_multiple_wraps_and_next_block() {
         assert_eq!(left, right);
     }
 }
-
 #[kithara::test]
 fn wide_codes_do_not_pass_through_float() {
     let value = 9_007_199_254_740_993_i64;
@@ -146,7 +142,6 @@ fn wide_codes_do_not_pass_through_float() {
         .unwrap();
     assert_eq!(at(&plane[0], 1).get(), u64::MAX);
 }
-
 #[kithara::test]
 fn float64_decay_dc_and_allpass_match_independent_recurrences() {
     for a in [0.0, 0.5, 0.999_999, -0.999_999] {
@@ -173,7 +168,6 @@ fn float64_decay_dc_and_allpass_match_independent_recurrences() {
     filter.process(&mut plane, 0..4096, Store::Checked).unwrap();
     assert!((at(&plane[0], 4095).get() - 0.5).abs() < 1e-14);
 }
-
 #[kithara::test]
 fn fractional_delay_matches_independent_unbounded_history() {
     let mut line = TypedDelay::<f64>::new(n(1), n(5), n(257)).unwrap();
@@ -196,7 +190,6 @@ fn fractional_delay_matches_independent_unbounded_history() {
         assert!((x.get() - y).abs() < 1e-14);
     }
 }
-
 #[kithara::test]
 fn quantized_poles_and_bad_shapes_are_rejected_without_state_changes() {
     assert!(TypedFilter::<i64>::new(n(1), n(8), coeff(1.0, 1.0, 2.0_f64.powi(-58))).is_err());
@@ -215,7 +208,6 @@ fn quantized_poles_and_bad_shapes_are_rejected_without_state_changes() {
         .unwrap();
     assert_eq!(bad, expected);
 }
-
 #[kithara::test]
 fn clipped_outputs_do_not_clip_recursive_history() {
     let mut filter = TypedFilter::<i8>::new(n(1), n(4), coeff(2.0, -0.5, 0.0)).unwrap();
@@ -229,7 +221,6 @@ fn clipped_outputs_do_not_clip_recursive_history() {
         .unwrap();
     assert_eq!(plane[0], codes::<i8>(&[0, 127, 127, 95, 48]));
 }
-
 #[kithara::test]
 fn floating_overflow_and_policy_failure_preserve_next_block() {
     type Narrow = Bounded<RatioBound<1, 1>>;
@@ -265,7 +256,6 @@ fn floating_overflow_and_policy_failure_preserve_next_block() {
         .unwrap();
     assert!(valid[0].iter().all(|v| v.get() == 0.0));
 }
-
 #[kithara::test]
 fn biquad_retune_impulse_dc_and_nyquist_match_scalar_and_raw_float() {
     let rate = Hertz::from_hz(48_000.0).unwrap();
@@ -331,7 +321,6 @@ fn biquad_retune_impulse_dc_and_nyquist_match_scalar_and_raw_float() {
         }
     }
 }
-
 #[kithara::test]
 fn denormal_tails_flush_and_f64_low_bits_survive() {
     let mut filter = TypedFilter::<f64>::new(n(1), n(2), identity(1.0)).unwrap();
@@ -345,7 +334,6 @@ fn denormal_tails_flush_and_f64_low_bits_survive() {
         (1.0 + f64::EPSILON, 0.0)
     );
 }
-
 #[kithara::test]
 fn split_products_keep_wide_fractional_cancellation_and_signed_ties() {
     const UNITY: i128 = 1_i128 << COEFFICIENT_BITS;
@@ -363,7 +351,6 @@ fn split_products_keep_wide_fractional_cancellation_and_signed_ties() {
     let a = 1.0 - f64::EPSILON;
     assert_eq!(i64::coefficient_value(i64::coefficient(a).unwrap()), a);
 }
-
 #[kithara::test]
 fn interpolation_bounds_include_the_anchor() {
     for (a, b) in [(-STATE_LIMIT, STATE_LIMIT), (STATE_LIMIT, -STATE_LIMIT)] {
@@ -377,7 +364,6 @@ fn interpolation_bounds_include_the_anchor() {
         );
     }
 }
-
 #[kithara::test]
 fn state_range_failure_is_atomic_even_with_saturating_output() {
     let mut filter = TypedFilter::<i64>::new(n(1), n(1024), coeff(8.0, -0.999, 0.0)).unwrap();
@@ -393,7 +379,6 @@ fn state_range_failure_is_atomic_even_with_saturating_output() {
     filter.process(&mut plane, 0..1024, Store::Checked).unwrap();
     assert!(plane[0].iter().all(|v| v.get() == 0));
 }
-
 #[kithara::test]
 fn one_pole_quantized_complement_preserves_full_scale_dc() {
     let mut filter = TypedFilter::<i64>::one_pole(n(1), n(64), 0.1).unwrap();
@@ -404,7 +389,6 @@ fn one_pole_quantized_complement_preserves_full_scale_dc() {
     filter.process(&mut plane, 0..64, Store::Checked).unwrap();
     assert!(plane[0].iter().all(|sample| sample.get() == i64::MAX));
 }
-
 #[kithara::test]
 fn pole_stability_uses_exact_quantized_coefficients() {
     let stable = coeff(1.0, 1.0, 2.0_f64.powi(-56));
@@ -414,7 +398,6 @@ fn pole_stability_uses_exact_quantized_coefficients() {
     assert_eq!(impulse[0], codes::<i64>(&[1, -1, 1, -1]));
     assert!(filter.retune(coeff(1.0, 1.0, 2.0_f64.powi(-58))).is_err());
 }
-
 #[kithara::test]
 fn filter_preparation_rejects_allocation_layout_overflow() {
     for (c, b) in [(1, usize::MAX), (usize::MAX, 1)] {
@@ -424,7 +407,6 @@ fn filter_preparation_rejects_allocation_layout_overflow() {
         ));
     }
 }
-
 #[kithara::test]
 fn delay_preparation_rejects_allocation_layout_overflow() {
     for (c, cap, b) in [(1, 1, usize::MAX), (1, usize::MAX, 1), (usize::MAX, 1, 1)] {
@@ -434,7 +416,6 @@ fn delay_preparation_rejects_allocation_layout_overflow() {
         ));
     }
 }
-
 #[kithara::test]
 fn stateful_quadratic_ignores_zero_weight_extreme_tap() {
     let taps = [f64::MAX, f64::MAX, f64::MAX, -f64::MAX];

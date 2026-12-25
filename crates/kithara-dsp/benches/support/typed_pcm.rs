@@ -10,16 +10,14 @@ const TYPED_SIZES: [usize; 3] = [128, 512, 513];
 fn typed_codes<T: SampleRepr>(codes: &[T::Raw]) -> Vec<Sample<T>> {
     codes
         .iter()
-        .map(|&code| Sample::new(code).expect("valid benchmark code"))
+        .map(|&c| Sample::new(c).expect("code"))
         .collect()
 }
-
 fn even_i16(len: usize) -> Vec<i16> {
     (0..len)
         .map(|i| (i16::try_from(i % 32).unwrap_or(0) - 16) * 2)
         .collect()
 }
-
 fn dyadic_f64(len: usize) -> Vec<f64> {
     dyadic_f32(len).into_iter().map(f64::from).collect()
 }
@@ -35,19 +33,19 @@ where
     let poison = Sample::<T>::new(poison).expect("valid poison");
     let spec = AudioSpec::stereo(NonZeroU32::MIN);
     let split = |source: Interleaved<'_, T>, planes: &mut [Vec<Sample<T>>]| {
-        let [left, right] = planes else {
+        let [l, r] = planes else {
             unreachable!("stereo")
         };
-        let mut slices = [left.as_mut_slice(), right.as_mut_slice()];
-        deinterleave_typed_into_at(source, &mut slices, 0).expect("split");
+        deinterleave_typed_into_at(source, &mut [l.as_mut_slice(), r.as_mut_slice()], 0)
+            .expect("split");
     };
     for frames in TYPED_SIZES {
         let size = frames * channels.get();
         for off in [0_usize, 1] {
             let (input, start) = prefixed(&typed_codes::<T>(&fill(size)), off, poison);
             let source = || {
-                let samples = SampleSlice::try_from_samples(&input[start..]).expect("samples");
-                Interleaved::new(samples, spec, FrameCount::new(frames)).expect("stereo shape")
+                let s = SampleSlice::try_from_samples(&input[start..]).expect("samples");
+                Interleaved::new(s, spec, FrameCount::new(frames)).expect("stereo shape")
             };
             let mut planes = vec![vec![poison; frames]; channels.get()];
             split(source(), &mut planes);
@@ -102,7 +100,7 @@ fn gain_pair<T: pcm::Kernel>(
         }
         let (_, meta) = result.expect("available gain route");
         assert_eq!(actual, expected);
-        let id = format!("{:?}_{:?}_{}", route, meta.working, meta.target);
+        let id = format!("{route:?}_{:?}_{}", meta.working, meta.target);
         group.bench_function(id, |b| {
             b.iter_batched_ref(
                 || input.clone(),

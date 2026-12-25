@@ -71,7 +71,7 @@ codes! {
 fn fill<T: Codes, P: SamplePolicy<T>>(planar: &mut Planar<T, P>, frames: usize) {
     for channel in 0..usize::from(planar.spec().channels()) {
         let plane = planar.channel_mut(channel).expect("fixture channel");
-        for (frame, slot) in plane[..frames].iter_mut().enumerate() {
+        for (frame, slot) in plane.iter_mut().take(frames).enumerate() {
             *slot = admit(T::code(channel, frame));
         }
     }
@@ -172,14 +172,18 @@ fn bounded_i16_layout_keeps_policy_and_stride_padding() {
     type P = Bounded<IntOffset<64>>;
     let pools = pools::<i16, P>();
     let mut planar = Planar::<i16, P>::new(&pools, spec(2), FrameCount::new(4)).expect("p");
-    for channel in 0_usize..2 {
-        for frame in 0_usize..4 {
-            let raw = i16::try_from(channel.wrapping_mul(8).wrapping_add(frame))
+    for ch in 0_usize..2 {
+        for (f, slot) in planar
+            .channel_mut(ch)
+            .expect("ch")
+            .iter_mut()
+            .take(4)
+            .enumerate()
+        {
+            let raw = i16::try_from(ch.wrapping_mul(8).wrapping_add(f))
                 .unwrap_or(0)
                 .wrapping_sub(4);
-            if let Some(slot) = planar.channel_mut(channel).expect("ch").get_mut(frame) {
-                *slot = admit::<i16, P>(raw);
-            }
+            *slot = admit::<i16, P>(raw);
         }
     }
     planar.resize_frames(FrameCount::new(3)).expect("shrink");

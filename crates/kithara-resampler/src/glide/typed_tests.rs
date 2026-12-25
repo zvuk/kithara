@@ -38,7 +38,6 @@ typed_pools!(
     s8: i8, u8s: u8, s16: i16, u16s: u16, s24: I24, u24s: U24,
     s32: i32, u32s: u32, s64: i64, u64s: u64, f32s: f32, f64s: f64,
 );
-
 fn processor<T: GlideSample>(ratio: f64, anti_alias: bool) -> GlideResampler<T>
 where
     TypedPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
@@ -82,7 +81,6 @@ fn settings(
         .pools(pools(bytes))
         .build()
 }
-
 fn drain_partitions<T: GlideSample>(
     resampler: &mut GlideResampler<T>,
     input: &[T],
@@ -102,7 +100,6 @@ fn drain_partitions<T: GlideSample>(
     }
     (consumed, result)
 }
-
 #[kithara::test(native)]
 fn position_and_output_planes_share_the_region_budget() {
     let backend = GlideBackend::new();
@@ -119,7 +116,6 @@ fn position_and_output_planes_share_the_region_budget() {
         ));
     }
 }
-
 fn native_control<T>(raw: [T::Raw; 5], midpoint: T::Raw)
 where
     T: SampleRepr,
@@ -157,7 +153,6 @@ where
     backend.validate_format::<T>().expect("native capability");
     assert!(!backend.supports_format::<u8>() || T::BIT_DEPTH == 8);
 }
-
 macro_rules! native {
     ($($name:ident: $ty:ty = $base:expr),+ $(,)?) => {$(
         #[kithara::test(native)]
@@ -183,7 +178,6 @@ fn float_native_controls() {
         base + 0.25,
     );
 }
-
 #[kithara::test(native)]
 fn typed_unity_preserves_signed_zero_and_subnormal_bits() {
     let input = [-0.0, f64::from_bits(1), 1.0 + 2.0_f64.powi(-40)]
@@ -198,7 +192,6 @@ fn typed_unity_preserves_signed_zero_and_subnormal_bits() {
         output.map(|s| s.get().to_bits())
     );
 }
-
 #[kithara::test(native)]
 fn typed_ramp_capacity_and_reset_preserve_phase() {
     let input: Vec<_> = (0_i64..31)
@@ -256,7 +249,6 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
         );
     }
 }
-
 #[kithara::test(native)]
 fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
     let sample = Sample::<u64>::new(u64::MAX - 3).expect("sample");
@@ -293,20 +285,19 @@ fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
             .is_ok()
     );
 }
-
 #[kithara::test(native)]
 fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
     let sample = Sample::<i64>::new(123).expect("sample");
+    let backend = GlideBackend::with_config(GlideConfig {
+        anti_alias: false,
+        interpolation: Interpolation::Linear,
+    })
+    .for_sample::<Sample<i64>>();
     let check = |frames: u16, total: u16, capacities: &[usize]| {
         let ratio = f64::from(frames) / f64::from(total);
         let (frames, total) = (usize::from(frames), usize::from(total));
         let input = vec![sample; frames];
         let s = settings(ratio, 1, frames.max(32), 4 * 1024 * 1024);
-        let backend = GlideBackend::with_config(GlideConfig {
-            anti_alias: false,
-            interpolation: Interpolation::Linear,
-        })
-        .for_sample::<Sample<i64>>();
         for &capacity in capacities {
             let mut resampler = backend.build(&s).expect("flush resampler");
             let mut consumed = 0;
@@ -327,8 +318,25 @@ fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
         check(frames, total, &capacities);
     }
     check(63, 90, &[1, 30, 90, 91]);
+    let mut sub = processor::<Sample<i64>>(0.25_f64.next_down(), false);
+    let mut out = [sample; 5];
+    let c = sub
+        .flush_into_buffer(&[&[sample]], &mut [&mut out])
+        .expect("sub");
+    assert_eq!((c.first(), c.second()), (1, 4));
+    let mut stream = backend
+        .build(&settings(1.0_f64.next_down(), 1, 1, 4 * 1024 * 1024))
+        .expect("stream");
+    let mut consumed = 0;
+    for _ in 0..3 {
+        let c = stream
+            .process_into_buffer(&[&[sample; 2]], &mut [&mut out[..2]])
+            .expect("step");
+        assert!(c.first() > 0 || c.second() > 0);
+        consumed += c.first();
+    }
+    assert!(consumed >= 2);
 }
-
 #[kithara::test(native)]
 async fn typed_filter_retuning_uses_only_prepared_storage() {
     #[kithara::allow_block]
@@ -358,7 +366,6 @@ async fn typed_filter_retuning_uses_only_prepared_storage() {
     }
     release(resampler);
 }
-
 #[kithara::test(native)]
 async fn typed_rejection_preserves_all_planes_and_stream_state() {
     #[kithara::allow_block]
@@ -417,7 +424,6 @@ async fn typed_rejection_preserves_all_planes_and_stream_state() {
         }
     }
 }
-
 #[kithara::test(native)]
 fn anti_alias_glide_partitions_match_independent_recurrence() {
     let input: Vec<_> = (0..31)

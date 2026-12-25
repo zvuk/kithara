@@ -184,15 +184,15 @@ impl SamplePolicy<i16> for Reject {
     fn validate() -> Result<(), SampleError> {
         Ok(())
     }
-    fn check(value: i16) -> Result<(), SampleError> {
-        if value.unsigned_abs() > 50 || value == 30 {
+    fn check(v: i16) -> Result<(), SampleError> {
+        if v.unsigned_abs() > 50 || v == 30 {
             Err(SampleError::OutOfRange)
         } else {
             Ok(())
         }
     }
-    fn clip(value: i16) -> Result<i16, SampleError> {
-        Self::check(value).map(|()| value)
+    fn clip(v: i16) -> Result<i16, SampleError> {
+        Self::check(v).map(|()| v)
     }
 }
 
@@ -235,13 +235,14 @@ fn native_float_routes_keep_precision_fusion_and_signed_zero() {
                 }
                 let (_, meta) = result.unwrap();
                 assert_eq!(meta.working, $working);
-                for (a, b) in output.iter().zip(&input) {
-                    assert_eq!(a.get().to_bits(), (b.get() * g).to_bits());
-                }
+                let eq = |out: &[Sample<$ty>], f: &dyn Fn($ty) -> $ty| {
+                    for (a, b) in out.iter().zip(&input) {
+                        assert_eq!(a.get().to_bits(), f(b.get()).to_bits());
+                    }
+                };
+                eq(&output, &|v| v * g);
                 routes::add(&input, &mut output, Store::Checked, route).unwrap();
-                for (a, b) in output.iter().zip(&input) {
-                    assert_eq!(a.get().to_bits(), ((b.get() * g) + b.get()).to_bits());
-                }
+                eq(&output, &|v| (v * g) + v);
                 output.fill(sample::<$ty>(-1.0));
                 let result = routes::scale_add(&input, g, &mut output, Store::Checked, route);
                 if matches!(result, Err(PcmError::SimdUnavailable)) {
@@ -249,9 +250,7 @@ fn native_float_routes_keep_precision_fusion_and_signed_zero() {
                     continue;
                 }
                 result.unwrap();
-                for (a, b) in output.iter().zip(&input) {
-                    assert_eq!(a.get().to_bits(), b.get().mul_add(g, -1.0).to_bits());
-                }
+                eq(&output, &|v| v.mul_add(g, -1.0));
                 assert_ne!(x.mul_add(g, -1.0).to_bits(), (x * g - 1.0).to_bits());
             }
             let mut mono = [sample::<$ty>(0.0)];

@@ -46,6 +46,13 @@ impl Cursor {
     fn local(self) -> f64 {
         (self.position - self.consumed + self.residual).max(0.0)
     }
+
+    fn reached(self, ramp: RateRamp, span: f64, target: f64) -> bool {
+        self.local() + 1.0 >= span + 1.0
+            || ramp.held().map_or(self.position >= target, |ratio| {
+                self.position / ratio >= target / ratio
+            })
+    }
 }
 
 #[non_exhaustive]
@@ -186,21 +193,21 @@ impl<T: GlideSample> GlideResampler<T> {
         };
         let span = input_frames.saturating_sub(after).to_f64().unwrap_or(0.0);
         let target = self.cursor.consumed + span;
-        let at_end = |cursor: Cursor| match ramp.held() {
-            Some(ratio) => cursor.position / ratio >= target / ratio,
-            None => cursor.position >= target,
-        };
         let mut produced = T::positions(ramp, self.cursor.local() + 1.0, span + 1.0, positions);
-        while produced > 0 && at_end(self.cursor.advance(ramp, produced - 1)) {
+        while produced > 0
+            && self
+                .cursor
+                .advance(ramp, produced - 1)
+                .reached(ramp, span, target)
+        {
             produced -= 1;
         }
         let mut cursor = self.cursor.advance(ramp, produced);
-        let complete = final_input && at_end(cursor);
+        let complete = final_input && cursor.reached(ramp, span, target);
         let consumed = if complete {
             input_frames
         } else {
-            (cursor.position - cursor.consumed)
-                .floor()
+            ((cursor.local() + 1.0).floor() - 1.0)
                 .to_usize()
                 .unwrap_or(usize::MAX)
                 .min(input_frames.saturating_sub(1))
