@@ -66,15 +66,6 @@ impl SerialLane {
 /// Resets an unstarted or unwinding drain until the queue becomes idle.
 struct PendingDrain(Option<Arc<Mutex<Queue>>>);
 
-impl PendingDrain {
-    fn run(mut self) {
-        if let Some(queue) = &self.0 {
-            serve(queue);
-        }
-        self.0 = None;
-    }
-}
-
 impl Drop for PendingDrain {
     fn drop(&mut self) {
         if let Some(queue) = self.0.take() {
@@ -92,7 +83,7 @@ impl Drop for PendingDrain {
 mod platform {
     use std::num::NonZeroUsize;
 
-    use super::{PendingDrain, Queue, SerialLane};
+    use super::{PendingDrain, Queue, SerialLane, serve_one};
     use crate::{
         sync::{Arc, Mutex},
         tokio::{runtime::Handle, task::spawn_on},
@@ -129,18 +120,33 @@ mod platform {
     pub(super) struct Spawner(Handle);
 
     impl Spawner {
-        pub(super) fn spawn(self, pending: PendingDrain) {
+        pub(super) fn spawn(self, mut pending: PendingDrain) {
             let Self(runtime) = self;
             blocking::set_max_blocking_threads(NonZeroUsize::MIN);
-            let context = runtime.clone();
-            let work = crate::thread::wrap_pool_task(move || {
-                let _entered = context.enter();
-                pending.run();
-            });
             drop(spawn_on(&runtime, async move {
-                let work = blocking::unblock(work);
-                tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_submitted");
-                work.await;
+                let mut submitted = false;
+                loop {
+                    let Some(queue) = pending.0.clone() else {
+                        break;
+                    };
+                    let context = runtime.clone();
+                    let work = crate::thread::wrap_pool_task(move || {
+                        let _entered = context.enter();
+                        serve_one(&queue)
+                    });
+                    let work = blocking::unblock(work);
+                    if !submitted {
+                        tracing::trace!(
+                            target: "kithara_platform_probe",
+                            probe = "serial_lane_submitted"
+                        );
+                        submitted = true;
+                    }
+                    if !work.await {
+                        pending.0 = None;
+                        break;
+                    }
+                }
             }));
         }
     }
@@ -148,7 +154,7 @@ mod platform {
 
 #[cfg(target_arch = "wasm32")]
 mod platform {
-    use super::PendingDrain;
+    use super::{PendingDrain, serve_one};
     use crate::tokio::task::spawn_sync;
 
     /// A wasm lane binds no runtime: every drain runs as a blocking pool task.
@@ -164,27 +170,39 @@ mod platform {
     pub(super) struct Spawner;
 
     impl Spawner {
-        pub(super) fn spawn(self, pending: PendingDrain) {
-            drop(spawn_sync(move || pending.run()));
+        pub(super) fn spawn(self, mut pending: PendingDrain) {
+            drop(spawn_sync(move || {
+                if let Some(queue) = &pending.0 {
+                    while serve_one(queue) {}
+                }
+                pending.0 = None;
+            }));
         }
     }
 }
 
-fn serve(queue: &Mutex<Queue>) {
-    loop {
-        let job = {
-            let mut queue = queue.lock();
-            let Some(job) = queue.jobs.pop_front() else {
-                queue.serving = false;
-                drop(queue);
-                tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_idle");
-                return;
-            };
-            job
+fn serve_one(queue: &Mutex<Queue>) -> bool {
+    let job = {
+        let mut queue = queue.lock();
+        let Some(job) = queue.jobs.pop_front() else {
+            queue.serving = false;
+            drop(queue);
+            tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_idle");
+            return false;
         };
-        if catch_unwind(AssertUnwindSafe(job)).is_err() {
-            tracing::error!("lane job result handling panicked");
-        }
+        job
+    };
+    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+        tracing::error!("lane job result handling panicked");
+    }
+    let mut queue = queue.lock();
+    if queue.jobs.is_empty() {
+        queue.serving = false;
+        drop(queue);
+        tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_idle");
+        false
+    } else {
+        true
     }
 }
 

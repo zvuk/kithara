@@ -80,10 +80,7 @@ impl ItemRegistry {
         let pending = &self.pending;
         self.items.retain(|id, item| {
             let present = members.contains(id);
-            let was_inserted = {
-                let mut inserted = item.inserted.lock();
-                std::mem::replace(&mut *inserted, present)
-            };
+            let was_inserted = std::mem::replace(&mut item.state.lock().inserted, present);
             if present && !was_inserted {
                 prime.push(Arc::clone(item));
             } else if was_inserted && !present {
@@ -420,7 +417,7 @@ mod tests {
             items
                 .lock()
                 .get(new_id)
-                .is_some_and(|item| *item.inserted.lock())
+                .is_some_and(|item| item.state.lock().inserted)
         );
 
         let clear = control.post(QueueCommand::RemoveAll).expect("post clear");

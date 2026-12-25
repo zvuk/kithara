@@ -58,9 +58,9 @@ fn seconds(duration: Duration) -> f64 {
     duration.as_secs_f64()
 }
 
-fn native_artifacts(lane: &ResolvedLane, root: &Path) -> Result<(Vec<u8>, Duration)> {
+fn native_artifacts(lane: &ResolvedLane, cargo: &Path, root: &Path) -> Result<(Vec<u8>, Duration)> {
     let started = Instant::now();
-    let output = Command::new("cargo")
+    let output = Command::new(cargo)
         .args(["test", "--no-run", "--locked", "--message-format=json"])
         .args(lane.cargo_args("--profile", false))
         .envs(&lane.env)
@@ -250,6 +250,9 @@ fn qualify_lane(
         .insert("RUSTUP_TOOLCHAIN".to_owned(), pins.stable.clone());
     full.env
         .insert("KITHARA_NIGHTLY_TOOLCHAIN".to_owned(), pins.nightly.clone());
+    let stable = pinned_cargo(&pins.stable, &full.env)?;
+    full.env
+        .insert("CARGO".to_owned(), stable.display().to_string());
     let mut draft = full.clone();
     draft.env.insert(
         "CARGO_TARGET_DIR".to_owned(),
@@ -271,7 +274,7 @@ fn qualify_lane(
         "CARGO_TARGET_DIR".to_owned(),
         work.join(format!("{name}-warm")).display().to_string(),
     );
-    native_artifacts(&warm, root)?;
+    native_artifacts(&warm, &stable, root)?;
     let _ = fs::remove_dir_all(work.join(format!("{name}-warm")));
 
     let mut narrowed = candidate;
@@ -282,7 +285,7 @@ fn qualify_lane(
     let narrowed_graph_started = Instant::now();
     let narrowed_graph = UnitGraph::load(&narrowed, root, &nightly)?;
     let narrowed_graph_time = narrowed_graph_started.elapsed();
-    let (narrowed_artifacts, narrowed_build) = native_artifacts(&narrowed, root)?;
+    let (narrowed_artifacts, narrowed_build) = native_artifacts(&narrowed, &stable, root)?;
     narrowed_graph
         .verify_artifacts(&narrowed_artifacts)
         .context("narrowed nightly graph differs from native artifacts")?;
@@ -300,7 +303,7 @@ fn qualify_lane(
     let graph_started = Instant::now();
     let graph = UnitGraph::load(&full, root, &nightly)?;
     let graph_time = graph_started.elapsed();
-    let (artifacts, full_build) = native_artifacts(&full, root)?;
+    let (artifacts, full_build) = native_artifacts(&full, &stable, root)?;
     graph
         .verify_artifacts(&artifacts)
         .context("full nightly graph differs from native artifacts")?;

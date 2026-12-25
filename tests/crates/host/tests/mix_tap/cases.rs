@@ -1486,6 +1486,9 @@ async fn run_production_group_fx_rack_stress(
     .map(|(slot, index, value)| FxSlotChange::new(Rack(slot), index, value));
     set_slot_fx(&h, updates.to_vec(), "update all five production slots").await;
     route_decks(&h, &controls, insert, "insert").await;
+    let insert_prefill = h.render(frames).await;
+    assert!(finite_and_sounds(&insert_prefill));
+    tick_decks(&h, &controls).await;
     let phase_medians = sample_loaded_rack(&h, &controls, &counters, frames).await;
     if enforce_deadline {
         assert_callback_within_budget(rate, phase_medians, rate_hz, block_frames);

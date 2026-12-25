@@ -932,6 +932,9 @@ impl SimHarness {
                 .expect("render batch samples");
             capture.pcm.reserve(samples);
         }
+        let track_id = self.current_track_id();
+        let mut rx = self.queue.subscribe();
+        let mut observed_cursor = self.rig.queue.host().position();
         let rendered = {
             let step = async {
                 tracing::debug!(
@@ -959,7 +962,37 @@ impl SimHarness {
                         hang_reset!();
                         break rendered;
                     }
-                    () = sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {}
+                    () = sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {
+                        let cursor = self.rig.queue.host().position();
+                        if cursor > observed_cursor {
+                            observed_cursor = cursor;
+                            hang_reset!();
+                        }
+                        loop {
+                            match rx.try_recv() {
+                                Ok(ev) => {
+                                    let source_progress = ev.meta.track.is_some_and(|id| {
+                                        is_track_source_progress(&ev, id)
+                                            && track_id.is_none_or(|current| current == id)
+                                    });
+                                    let status_progress = matches!(
+                                        &ev.event,
+                                        TestEvent::Queue(QueueEvent::TrackStatusChanged {
+                                            id,
+                                            ..
+                                        }) if track_id.is_none_or(|current| current == *id)
+                                    );
+                                    if source_progress || status_progress {
+                                        hang_reset!();
+                                    }
+                                }
+                                Err(TryRecvError::Lagged(_)) => {
+                                    hang_reset!();
+                                }
+                                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                            }
+                        }
+                    }
                 }
             }
         };

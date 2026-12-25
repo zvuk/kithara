@@ -12,7 +12,7 @@ use kithara::{
     events::TrackId,
     host::{HostCommand, HostSettingsChange, HostSettled},
     link::SyncStatus,
-    platform::tokio::task::spawn_blocking,
+    platform::{time::sleep, tokio::task::spawn_blocking},
     play::{
         CrossfadeCurve, CrossfadeLength, CrossfadeSettings, DeckFxChange, DeckMixerConfig,
         PlayError, RouteKnob, Settled, TrackSettings, TrackSettingsChange, TrackStatus,
@@ -643,6 +643,34 @@ impl Fixture {
             .publication_guard()
             .map(|guard| guard.state());
         panic!("tempo vote did not reach {state:?}: {seen:?}");
+    }
+
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn render_until_vote_before(
+        &self,
+        guard: &PublicationGuard,
+        before: usize,
+    ) -> PublicationState {
+        const STEP: usize = 128;
+        for _ in 0..64 {
+            let state = guard.state();
+            if state != PublicationState::Preparing {
+                return state;
+            }
+            let cursor = self.cursor();
+            let remaining = before.saturating_sub(1).saturating_sub(cursor);
+            if remaining > 0 {
+                hang_tick!(format!("advance cursor {cursor} before {before}"));
+                self.host.render(STEP.min(self.block).min(remaining)).await;
+            } else {
+                hang_tick!(format!(
+                    "await producer frontier past {before} at cursor {cursor}"
+                ));
+                sleep(Duration::from_millis(2)).await;
+            }
+        }
+        guard.state()
     }
 
     fn lane_speed_applied(&self, deck: usize, at: usize) -> bool {
@@ -1551,14 +1579,7 @@ async fn a_producer_past_a_pending_frontier_refuses_the_tempo() {
         let end = fixture.axes.end;
         let warm = fixture.axes.warm;
         let (_ticket, root, guard) = fixture.hold_second_vote_at_pending().await;
-        let mut state = PublicationState::Preparing;
-        for _ in 0..48 {
-            state = guard.state();
-            if state != PublicationState::Preparing {
-                break;
-            }
-            fixture.render_blocks(1, fixture.block).await;
-        }
+        let state = fixture.render_until_vote_before(&guard, pending).await;
         assert_eq!(
             state,
             PublicationState::Aborted,

@@ -78,18 +78,24 @@ fn delay_plane(
     let bins = depth.len();
     let hops = history.len() / bins;
     let direct_gain = (1.0 - feedback).recip();
-    for (bin, (sample, depth)) in spectrum.iter_mut().zip(depth).enumerate() {
-        let delay = depth
+    let write_base = write * bins;
+    for (bin, (sample, &raw_depth)) in spectrum.iter_mut().zip(depth).enumerate() {
+        let delay = raw_depth
             .to_usize()
             .expect("invariant: depth is a whole hop count");
         let output = if delay == 0 {
             *sample * direct_gain
         } else if delay <= valid {
-            history[((write + hops - delay) % hops) * bins + bin]
+            let read = if write >= delay {
+                write - delay
+            } else {
+                write + hops - delay
+            };
+            history[read * bins + bin]
         } else {
             0.0
         };
-        history[write * bins + bin] = *sample + feedback * output;
+        history[write_base + bin] = *sample + feedback * output;
         *sample = output;
     }
 }

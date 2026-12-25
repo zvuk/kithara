@@ -130,8 +130,8 @@ mod tests {
         player.remove_all_items();
         assert_eq!(player.item_count(), 1);
         assert!(Arc::ptr_eq(&player.items()[0], &item));
-        assert!(*item.inserted.lock());
-        assert!(!*replacement.inserted.lock());
+        assert!(item.state.lock().inserted);
+        assert!(!replacement.state.lock().inserted);
     }
 
     #[kithara::test]

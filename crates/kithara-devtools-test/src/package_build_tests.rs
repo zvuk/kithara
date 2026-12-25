@@ -73,6 +73,15 @@ pub(super) fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
         "KITHARA_NIGHTLY_TOOLCHAIN".to_owned(),
         pins["nightly_toolchain"].as_str().unwrap().to_owned(),
     );
+    env.insert("CARGO_NET_OFFLINE".to_owned(), "true".to_owned());
+    env.insert("RUSTFLAGS".to_owned(), String::new());
+    env.insert("CARGO_ENCODED_RUSTFLAGS".to_owned(), String::new());
+    env.insert("RUSTC_WRAPPER".to_owned(), String::new());
+    env.insert("RUSTC_WORKSPACE_WRAPPER".to_owned(), String::new());
+    env.insert(
+        "LLVM_PROFILE_FILE".to_owned(),
+        root.join("fixture-%p.profraw").display().to_string(),
+    );
     let setup = Command::new("cargo")
         .args(["generate-lockfile", "--offline"])
         .envs(&ctx.config.test.lanes["workspace"].env)

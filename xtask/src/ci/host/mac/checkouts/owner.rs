@@ -231,10 +231,10 @@ fn retire(
     Ok(())
 }
 
-/// Retain a published iOS handoff, or a live native or Safari receipt.
+/// Reports the checkout age lease from an iOS handoff or a prebuilt receipt.
 ///
-/// An idle completed checkout has no age lease. A receipt adds a lease only
-/// while its consumer job is unfinished. Soft pressure drops that receipt lease.
+/// An iOS handoff or prebuilt receipt adds a lease only while its consumer
+/// job is unfinished and disk pressure is below soft.
 pub(super) fn checkout_retention(
     path: &Path,
     jobs: &[JobBody],
@@ -252,11 +252,13 @@ pub(super) fn checkout_retention(
                 bail!("checkout handoff inspection exceeded its deadline");
             }
             let entry = entry?;
-            if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER {
+            if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER
+                && handoff_holds_lease(consts::IOS_TEST_CONSUMER_JOB, jobs, under_pressure)
+            {
                 retention = retention.max(consts::IOS_BUILD_RETENTION);
             }
             if prebuilt_receipt_consumer(&entry.path())
-                .is_some_and(|consumer| receipt_holds_lease(consumer, jobs, under_pressure))
+                .is_some_and(|consumer| handoff_holds_lease(consumer, jobs, under_pressure))
             {
                 retention = retention.max(consts::PREBUILT_TEST_RETENTION);
             }
@@ -286,7 +288,7 @@ fn prebuilt_receipt_consumer(path: &Path) -> Option<&'static str> {
         .then_some(consumer)
 }
 
-fn receipt_holds_lease(consumer: &str, jobs: &[JobBody], under_pressure: bool) -> bool {
+fn handoff_holds_lease(consumer: &str, jobs: &[JobBody], under_pressure: bool) -> bool {
     !under_pressure
         && jobs
             .iter()

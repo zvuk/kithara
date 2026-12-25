@@ -123,6 +123,62 @@ mod native {
     }
 
     #[kithara::test(native, tokio, multi_thread, timeout(Long))]
+    async fn queued_jobs_on_one_lane_yield_between_turns_to_a_sibling_lane() {
+        let first = SerialLane::default();
+        let second = SerialLane::default();
+        let hold_first = Hold::new();
+        let hold_second = Hold::new();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let trace = usdt::scope();
+        let (started, running) = oneshot::channel();
+        let a1_task = first.spawn({
+            let hold_first = Arc::clone(&hold_first);
+            let order = Arc::clone(&order);
+            move || {
+                started.send(()).expect("a1 started");
+                hold_first.wait();
+                order.lock().push("a1");
+            }
+        });
+        let a2_task = first.spawn({
+            let hold_second = Arc::clone(&hold_second);
+            let order = Arc::clone(&order);
+            move || {
+                hold_second.wait();
+                order.lock().push("a2");
+            }
+        });
+        running.await.expect("a1 is running");
+        let b1_task = second.spawn({
+            let order = Arc::clone(&order);
+            move || {
+                order.lock().push("b1");
+            }
+        });
+        trace
+            .wait_for(|events| {
+                events
+                    .iter()
+                    .filter(|event| event.probe == "serial_lane_submitted")
+                    .count()
+                    >= 2
+            })
+            .await;
+        drop(trace);
+        hold_first.release();
+
+        platform::time::timeout(Duration::from_secs(2), b1_task)
+            .await
+            .expect("sibling lane runs before second queued job")
+            .expect("b1");
+        a1_task.await.expect("a1 completed");
+        assert_eq!(*order.lock(), ["a1", "b1"]);
+        hold_second.release();
+        a2_task.await.expect("a2");
+        assert_eq!(*order.lock(), ["a1", "b1", "a2"]);
+    }
+
+    #[kithara::test(native, tokio, multi_thread, timeout(Long))]
     async fn a_panicking_job_reports_and_the_lane_keeps_serving() {
         let lane = SerialLane::default();
         let hold = Hold::new();
