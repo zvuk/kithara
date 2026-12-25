@@ -25,7 +25,10 @@ extension IntegrationRegressionsIOS {
         model.discoveredVariants = [(index: 0, label: "128 kbps")]
         model.selectPlaylist(catalogB.id)
         try assertOpenedCatalog(model, catalog: catalogB, previousMaxId: firstIds.max() ?? 0)
-        #expect(model.synchronization == nil)
+        let snapshot = try #require(model.synchronization)
+        #expect(snapshot.requested == model.syncRequested)
+        #expect(snapshot.tracks.allSatisfy { !firstIds.contains($0.uuid) })
+        #expect(model.keyLockApplied == (snapshot.keyLock ?? false))
         #expect(model.outgoingTrackId == nil)
         #expect(model.currentVariantLabel == nil)
         #expect(model.discoveredVariants.isEmpty)

@@ -21,6 +21,9 @@ struct PlaylistEntry: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
+typealias DemoEvents<Value> = AnyPublisher<Value, Never>
+typealias DemoObservation = AnyCancellable
+
 @MainActor
 class PlayerViewModelBase: ObservableObject {
     @Published var backend: DemoBackend = .kithara
@@ -60,6 +63,8 @@ class PlayerViewModelBase: ObservableObject {
 
     private(set) var player: any AudioPlayerProtocol
     private(set) var generation: UInt64 = 0
+    private var playerObservation: DemoObservation?
+    private var itemObservations: [Int64: DemoObservation] = [:]
     private var nextOccurrence: Int64 = 1
     private var restore: (id: Int64, seconds: Double)?
     private var requestedTempo: Double?
@@ -121,6 +126,8 @@ class PlayerViewModelBase: ObservableObject {
             let entries = try makePlaylistEntries(from: catalog)
             // Late native errors can lose their item identity. Keep each catalog on its own player.
             let replacement = makeBackend(backend)
+            let revision = generation + 1
+            let observation = observePlayer(replacement, revision: revision)
             if let native = (replacement as? KitharaAudioPlayer)?.native {
                 try applyMix(to: native)
                 for (band, gain) in eqGains.enumerated() where band < native.eqBandCount {
@@ -128,24 +135,29 @@ class PlayerViewModelBase: ObservableObject {
                 }
             }
             let window = entries.prefix(2).map(makeItem)
-            for item in window { replacement.insert(item, after: replacement.items().last) }
+            var observations: [Int64: DemoObservation] = [:]
+            for item in window {
+                observations[item.uuid] = observeItem(item, revision: revision)
+                replacement.insert(item, after: replacement.items().last)
+            }
             guard replacement.items().map(\.uuid) == window.map(\.uuid) else {
                 replacement.stop()
                 errorMessage = "Catalog '\(id)' could not replace the active queue."
                 return
             }
-            generation += 1
-            clearBindings()
+            generation = revision
+            playerObservation = observation
+            itemObservations = observations
             player.stop()
             player = replacement
             playlist = entries
             selectedPlaylistId = catalog.id
             variants = [:]
-            synchronization = nil
+            synchronization = kithara?.synchronization
+            keyLockApplied = synchronization?.keyLock ?? false
             hasQueueEdits = false
             status = .unknown
             openWindow(at: entries[0], restoreTime: nil)
-            for item in window { subscribeItem(item) }
         } catch { errorMessage = "Catalog '\(catalog.id)' could not be loaded. \(error)" }
     }
 
@@ -160,10 +172,35 @@ class PlayerViewModelBase: ObservableObject {
         return entries
     }
 
-    func bindEvents() { preconditionFailure("A binding scheme must install observations") }
-    func subscribeItem(_ item: any AudioPlayerItemProtocol) { preconditionFailure("A binding scheme must install item observations") }
-    func unsubscribeItem(_ id: Int64) { preconditionFailure("A binding scheme must remove item observations") }
-    func clearBindings() { preconditionFailure("A binding scheme must release its observations") }
+    // Deliver on a later main-queue turn so staged events see the committed window.
+    func observe<Value: Sendable>(_ events: DemoEvents<Value>, receive: @escaping (Value) -> Void) -> DemoObservation {
+        preconditionFailure("A binding scheme must install observations")
+    }
+
+    private func observePlayer(_ source: any AudioPlayerProtocol, revision: UInt64) -> DemoObservation {
+        observe(source.eventPublisher) { [weak self] event in
+            guard let self, self.generation == revision else { return }
+            self.handlePlayerEvent(event)
+        }
+    }
+
+    private func observeItem(_ item: any AudioPlayerItemProtocol, revision: UInt64) -> DemoObservation {
+        observe(item.eventPublisher) { [weak self, weak item] event in
+            guard let self, let item, self.generation == revision else { return }
+            self.handleItemEvent(event, item: item)
+        }
+    }
+
+    private func bindEvents() { playerObservation = observePlayer(player, revision: generation) }
+
+    private func subscribeItem(_ item: any AudioPlayerItemProtocol) {
+        itemObservations[item.uuid] = observeItem(item, revision: generation)
+    }
+
+    func clearBindings() {
+        playerObservation = nil
+        itemObservations.removeAll()
+    }
 
     var kithara: KitharaPlayer? { (player as? KitharaAudioPlayer)?.native }
     var supportsDJ: Bool { backend == .kithara }
@@ -268,6 +305,7 @@ class PlayerViewModelBase: ObservableObject {
         player.pause()
         player.removeAllItems()
         openWindow(at: playlist[index], restoreTime: restoreTime)
+        bindEvents()
         for entry in playlist[index..<min(index + 2, playlist.count)] {
             let item = makeItem(entry)
             subscribeItem(item)
@@ -289,7 +327,6 @@ class PlayerViewModelBase: ObservableObject {
         selectedVariantIndex = nil
         abrIsAuto = true
         restore = restoreTime.map { (entry.id, $0) }
-        bindEvents()
     }
 
     private func prepareNext(prune: Bool) {
@@ -298,7 +335,7 @@ class PlayerViewModelBase: ObservableObject {
         if prune {
             for item in player.items() where item.uuid != current.uuid && item.uuid != next?.id {
                 player.remove(item)
-                unsubscribeItem(item.uuid)
+                itemObservations[item.uuid] = nil
             }
         }
         if let next, !player.items().contains(where: { $0.uuid == next.id }) {
@@ -501,7 +538,7 @@ class PlayerViewModelBase: ObservableObject {
         let wasPlaying = isPlaying
         let current = id == currentTrackId
         for item in player.items() where item.uuid == id { player.remove(item) }
-        unsubscribeItem(id)
+        itemObservations[id] = nil
         variants[id] = nil
         playlist.remove(at: index)
         hasQueueEdits = true

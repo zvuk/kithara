@@ -6,6 +6,34 @@ import Testing
 
 extension IntegrationRegressionsIOS {
     @MainActor
+    @Test("An event during catalog publication survives the window reset", arguments: DemoBinding.allCases)
+    func selectionRetainsInitialPlayerEvent(binding: DemoBinding) async throws {
+        let model = makeSelectionModel(binding: binding)
+        defer { model.stop() }
+        model.setBackend(.avPlayer)
+        let catalog = validCatalog(id: "early", title: "Early", trackIds: ["1001"])
+        try installCatalogs(model, [catalog])
+        model.keyLockApplied = true
+        var errors: [String] = []
+        let failures = model.$errorMessage.compactMap { $0 }.sink { errors.append($0) }
+        defer { failures.cancel() }
+        var attempted = false
+        let observation = model.$playlist.dropFirst().prefix(1).sink { _ in
+            guard let item = model.player.items().first else { return }
+            // AVPlayer reports a duplicate synchronously, before the window reset.
+            attempted = true
+            model.player.insert(item, after: nil)
+        }
+        defer { observation.cancel() }
+        model.selectPlaylist(catalog.id)
+        try #require(attempted)
+        #expect(!model.keyLockApplied)
+        #expect(model.player.items().count == 1)
+        #expect(errors.isEmpty)
+        try #require(await contractFact { errors.contains("This occurrence is already queued") })
+    }
+
+    @MainActor
     @Test("Retired queue errors stay isolated and active errors still reach the UI", arguments: DemoBinding.allCases)
     func retiredQueueErrorsStayIsolated(binding: DemoBinding) async throws {
         let model = makeSelectionModel(binding: binding)
@@ -105,7 +133,9 @@ extension IntegrationRegressionsIOS {
         model.selectPlaylist(catalog.id)
         try assertOpenedCatalog(model, catalog: catalog, previousMaxId: previousMaxId)
         #expect(model.outgoingTrackId == nil)
-        #expect(model.synchronization == nil)
+        let snapshot = try #require(model.synchronization)
+        #expect(!snapshot.requested)
+        #expect(snapshot.tracks.allSatisfy { $0.uuid > previousMaxId })
         #expect(!model.isPlaying)
 
         try await Task.sleep(for: .seconds(2))
