@@ -30,6 +30,9 @@ use crate::{
     types::{AcceptEncodingPolicy, Headers, NetOptions, RangeSpec, RetryPolicy},
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct FreshSession;
+
 async fn error_body(resp: Response<HttpBody>, inactivity: Duration) -> String {
     let body = timeout(inactivity, body_bytes(resp, inactivity))
         .await
@@ -98,7 +101,7 @@ impl RawHttp {
         url: Url,
         range: Option<RangeSpec>,
         headers: Option<Headers>,
-        accept_partial: bool,
+        fresh_session: bool,
         observer: Option<&Observer>,
     ) -> Result<crate::ByteStream, NetError> {
         let mut req = Self::request(
@@ -107,6 +110,7 @@ impl RawHttp {
             Bytes::new(),
             headers,
             AcceptEncodingPolicy::Identity,
+            fresh_session,
         )?;
         if let Some(range) = &range {
             req.headers_mut().insert(
@@ -118,7 +122,7 @@ impl RawHttp {
             );
         }
         let resp = self
-            .send_checked(req, url.clone(), accept_partial, observer)
+            .send_checked(req, url.clone(), range.is_some(), observer)
             .await?;
         Self::response_to_stream(resp, range.as_ref(), &url)
     }
@@ -129,6 +133,7 @@ impl RawHttp {
         body: Bytes,
         headers: Option<Headers>,
         encoding: AcceptEncodingPolicy,
+        fresh_session: bool,
     ) -> Result<Request<Bytes>, NetError> {
         let mut request = Request::builder()
             .method(method)
@@ -144,9 +149,13 @@ impl RawHttp {
         if encoding == AcceptEncodingPolicy::Identity {
             request = request.header("Accept-Encoding", "identity");
         }
-        request
+        let mut request = request
             .body(body)
-            .map_err(|error| NetError::Network(error.to_string()))
+            .map_err(|error| NetError::Network(error.to_string()))?;
+        if fresh_session {
+            request.extensions_mut().insert(FreshSession);
+        }
+        Ok(request)
     }
 
     fn response_to_stream(
@@ -363,6 +372,7 @@ impl RawNet for RawHttp {
         url: Url,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<Bytes, NetError> {
         let req = Self::request(
             Method::GET,
@@ -370,6 +380,7 @@ impl RawNet for RawHttp {
             Bytes::new(),
             headers,
             AcceptEncodingPolicy::Configured,
+            fresh_session,
         )?;
         let resp = self.send_checked(req, url, false, observer).await?;
         body_bytes(resp, self.options.inactivity_timeout).await
@@ -381,13 +392,14 @@ impl RawNet for RawHttp {
         range: RangeSpec,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<crate::ByteStream, NetError> {
         let first = self
             .raw_body(
                 url.clone(),
                 Some(range.clone()),
                 headers.clone(),
-                true,
+                fresh_session,
                 observer,
             )
             .await?;
@@ -399,6 +411,7 @@ impl RawNet for RawHttp {
         url: Url,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<Headers, NetError> {
         let req = Self::request(
             Method::HEAD,
@@ -406,6 +419,7 @@ impl RawNet for RawHttp {
             Bytes::new(),
             headers,
             AcceptEncodingPolicy::Identity,
+            fresh_session,
         )?;
         let resp = self.send_checked(req, url, true, observer).await?;
         let out = normalize_head_headers(extract_headers(&resp));
@@ -419,6 +433,7 @@ impl RawNet for RawHttp {
         body: Bytes,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<Bytes, NetError> {
         let req = Self::request(
             Method::POST,
@@ -426,6 +441,7 @@ impl RawNet for RawHttp {
             body,
             headers,
             AcceptEncodingPolicy::Configured,
+            fresh_session,
         )?;
         let resp = self.send_checked(req, url, false, observer).await?;
         body_bytes(resp, self.options.inactivity_timeout).await
@@ -436,9 +452,10 @@ impl RawNet for RawHttp {
         url: Url,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<crate::ByteStream, NetError> {
         let first = self
-            .raw_body(url.clone(), None, headers.clone(), false, observer)
+            .raw_body(url.clone(), None, headers.clone(), fresh_session, observer)
             .await?;
         Ok(self.wrap_resumable(first, url, 0, None, headers, observer))
     }
