@@ -20,7 +20,7 @@ pub const TWO_DECK_ALIGNMENT_CHANNELS: u16 = 2;
 pub const TWO_DECK_ALIGNMENT_FRAMES: usize = 18_432 * 160;
 
 mod consts {
-    /// Prepended pad plus FFmpeg's 1_024-sample AAC-LC codec delay equals 2_112.
+    /// Prepended pad so total AAC-LC delay equals 2112 samples.
     pub(super) const AAC_CHOSEN_PADDING: u32 = 1_088;
     pub(super) const AAC_HE_BIT_RATE: u64 = 64_000;
     pub(super) const AAC_HE_FRAME_SAMPLES: usize = 2_048;
