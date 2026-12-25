@@ -53,7 +53,7 @@ struct PowerSpan<'hop> {
 }
 
 impl<'hop> PowerSpan<'hop> {
-    const LENGTH: usize = 64;
+    const LENGTH: usize = 32;
 
     fn measure(samples: &'hop mut [f32], target: f64) -> Self {
         const MAX_CREST: f64 = 6.0;
@@ -79,16 +79,15 @@ impl<'hop> PowerSpan<'hop> {
         }
     }
 
-    fn deficit(&self) -> f64 {
-        (self.error - self.weighted_power * self.boost_limit).max(0.0)
-    }
+    fn correct(self, neighbors: f64) {
+        const NEIGHBOR_WEIGHT: f64 = 0.125;
 
-    fn correct(self, extra: f64) {
         if self.weighted_power == 0.0 {
             return;
         }
+        let error = self.error + NEIGHBOR_WEIGHT * (neighbors - 2.0 * self.error);
         // Scaling power by 1 + k*w changes its mean by k times the weighted power.
-        let k = ((self.error + extra) / self.weighted_power).clamp(-1.0, self.boost_limit);
+        let k = (error / self.weighted_power).clamp(-1.0, self.boost_limit);
         let weights = power_weights(self.samples.len());
         for (sample, weight) in self.samples.iter_mut().zip(weights) {
             let gain = (1.0 + k * weight).sqrt();
@@ -102,7 +101,8 @@ impl<'hop> PowerSpan<'hop> {
 /// Analysis replaces nonfinite and subnormal samples with zero, limits input
 /// to `[-2, 2]`, and removes DC. Each hop preserves the non-DC magnitudes
 /// of the Hamming-windowed frame and draws interior phases in `[0, TAU)`.
-/// Overlap-add targets the input AC RMS. The caller region supplies all buffers.
+/// Overlap-add selects one polarity per frame to limit cancellation and
+/// targets the input AC RMS. The caller region supplies all buffers.
 #[non_exhaustive]
 pub struct SpectralSustain {
     fft: Fft,
@@ -122,6 +122,8 @@ pub struct SpectralSustain {
 }
 
 impl SpectralSustain {
+    const LEVEL_GAIN_LIMIT: f64 = 16.0;
+
     /// Builds analysis and synthesis windows and takes stream buffers from `pools`.
     ///
     /// # Errors
@@ -408,12 +410,41 @@ fn fill_windows(analysis: &mut [f32], synthesis: &mut [f32], hop_fraction: HopFr
     }
 }
 
-fn overlap_add(sustain: &mut SpectralSustain) -> Result<(), SpectrumError> {
+fn invert_frame(pending: &[f32], frame: &[f32], window: &[f32], target_rms: f64) -> bool {
+    // Keep the drawn polarity unless a span falls below the first stage's gain range.
+    let mut normal = (target_rms / SpectralSustain::LEVEL_GAIN_LIMIT).powi(2);
+    let mut inverted = normal;
+    for ((prior, samples), gains) in pending
+        .chunks(PowerSpan::LENGTH)
+        .zip(frame.chunks(PowerSpan::LENGTH))
+        .zip(window.chunks(PowerSpan::LENGTH))
+    {
+        let mut sum = 0.0;
+        let mut difference = 0.0;
+        for ((&old, &sample), &gain) in prior.iter().zip(samples).zip(gains) {
+            let incoming = f64::from(sample) * f64::from(gain);
+            sum += (f64::from(old) + incoming).powi(2);
+            difference += (f64::from(old) - incoming).powi(2);
+        }
+        let scale = 1.0 / prior.len().to_f64().unwrap_or(1.0);
+        normal = normal.min(sum * scale);
+        inverted = inverted.min(difference * scale);
+    }
+    inverted > normal
+}
+
+fn overlap_add(sustain: &mut SpectralSustain, target_rms: f64) -> Result<(), SpectrumError> {
+    let hop = sustain.hop();
     let split = sustain.cursor;
     let (head, tail) = sustain
         .output
         .split_at_mut_checked(split)
         .ok_or(SpectrumError::Shape)?;
+    // Both hop lengths divide the ring. Synthesis starts at a hop boundary.
+    let pending = tail.get(..hop).ok_or(SpectrumError::Shape)?;
+    if invert_frame(pending, &sustain.frame, &sustain.synthesis, target_rms) {
+        let _ = crate::scale_in_place(&mut sustain.frame, -1.0);
+    }
     let (frame_tail, frame_head) = sustain
         .frame
         .split_at_checked(tail.len())
@@ -430,7 +461,7 @@ fn overlap_add(sustain: &mut SpectralSustain) -> Result<(), SpectrumError> {
 }
 
 fn power_weights(len: usize) -> impl Iterator<Item = f64> {
-    const RAMP: f64 = 8.0;
+    const RAMP: f64 = 4.0;
 
     (0..len)
         .zip((0..len).rev())
@@ -528,13 +559,12 @@ fn smooth_hop_gain(
         .chunks_mut(PowerSpan::LENGTH)
         .map(|samples| PowerSpan::measure(samples, target_p))
         .peekable();
-    // Share energy lost at the gain ceiling between adjacent spans in this hop.
     let mut left = 0.0;
     while let Some(span) = spans.next() {
-        let right = spans.peek().map_or(0.0, PowerSpan::deficit);
-        let deficit = span.deficit();
-        span.correct((left + right) * 0.5);
-        left = deficit;
+        let right = spans.peek().map_or(0.0, |next| next.error);
+        let error = span.error;
+        span.correct(left + right);
+        left = error;
     }
     Ok(())
 }
@@ -546,7 +576,6 @@ fn smooth_level_pass(
     target_p: f64,
 ) {
     const ENV_SAMPLES: u16 = 16;
-    const GAIN_LIMIT: f64 = 16.0;
     const GAIN_RATE: f64 = 4.0;
     const HALF_WEIGHT: f64 = 0.5;
     const REG_FLOOR: f64 = 1.0e-24;
@@ -572,7 +601,7 @@ fn smooth_level_pass(
     }
     let stage = stage.get_or_insert_with(|| LevelStage {
         env_power: f64::from(bwd.first().copied().unwrap_or(0.0)),
-        gain_state: GAIN_LIMIT,
+        gain_state: SpectralSustain::LEVEL_GAIN_LIMIT,
     });
     let mut p_f = stage.env_power;
     let mut g = stage.gain_state;
@@ -581,7 +610,7 @@ fn smooth_level_pass(
         p_f += alpha * (s * s - p_f);
         let raw_g = (target_p / (HALF_WEIGHT * (p_f + f64::from(*b_val)) + reg_p))
             .sqrt()
-            .min(GAIN_LIMIT);
+            .min(SpectralSustain::LEVEL_GAIN_LIMIT);
         // Reduce gain immediately when source energy rises. Smooth only the release.
         g = (g + g_alpha * (raw_g - g)).min(raw_g);
         *sample = (s * g).to_f32().unwrap_or(0.0);
@@ -616,7 +645,7 @@ fn synthesize_hop(sustain: &mut SpectralSustain, apply_level: bool) -> Result<()
     sustain
         .fft
         .inverse(&mut sustain.spectrum, &mut sustain.frame)?;
-    overlap_add(sustain)?;
+    overlap_add(sustain, target_rms)?;
     if apply_level {
         apply_hop_level(sustain, target_rms)?;
     }

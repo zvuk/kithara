@@ -328,14 +328,21 @@ fn assert_loudness_and_flatness(
         first_delta <= FIRST_HOP_DB,
         "{label} {len} {hop_fraction:?} seed {seed}: first quarter-hop RMS {first_delta} dB"
     );
-    let stride = quarter.checked_div(2).expect("half quarter hop");
-    for (index, segment) in output.windows(quarter).step_by(stride).enumerate() {
-        let start = index.saturating_mul(stride);
-        let delta = rms_delta_db(f64::from(rms(segment)), overall).abs();
+    let count = quarter.to_f64().expect("quarter hop fits f64");
+    let mut energy = first.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+    let reference = overall.powi(2) * count;
+    let ratio = 10.0_f64.powf(FIRST_HOP_DB / 10.0);
+    let range = (reference / ratio)..=(reference * ratio);
+    for (start, &outgoing) in output.iter().enumerate() {
         assert!(
-            delta <= FIRST_HOP_DB,
-            "{label} {len} {hop_fraction:?} seed {seed}: segment {start} RMS {delta} dB"
+            range.contains(&energy),
+            "{label} {len} {hop_fraction:?} seed {seed}: segment {start} RMS {} dB",
+            rms_delta_db((energy / count).sqrt(), overall)
         );
+        let Some(&incoming) = output.get(start.saturating_add(quarter)) else {
+            break;
+        };
+        energy += f64::from(incoming).powi(2) - f64::from(outgoing).powi(2);
     }
 }
 
@@ -540,9 +547,13 @@ fn loudness_and_envelope_flatness_hold_from_frame_zero() {
                 assert_loudness_and_flatness(label, window, quarter, SEED, LONG_HOPS);
             }
             assert_loudness_and_flatness("mix", &mix, quarter, 144, HOP_SPAN);
-            assert_loudness_and_flatness("mix", &mix, quarter, 15, LONG_HOPS);
             assert_loudness_and_flatness("sine", &sine, quarter, 267, HOP_SPAN);
-            assert_loudness_and_flatness("sine", &sine, quarter, 19, LONG_HOPS);
+            for seed in [15, 750] {
+                assert_loudness_and_flatness("mix", &mix, quarter, seed, LONG_HOPS);
+            }
+            for seed in [19, 417, 891] {
+                assert_loudness_and_flatness("sine", &sine, quarter, seed, LONG_HOPS);
+            }
         }
     }
 }
