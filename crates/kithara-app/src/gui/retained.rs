@@ -282,23 +282,23 @@ mod library {
         let mut engine = EngineSnapshot::unpublished();
         engine.decks = vec![fixture_deck("a", 0, true), fixture_deck("b", 1, false)];
         studio_with_snapshot(Vec::new(), WIDE_STUDIO, engine, |ui| {
-            assert!(laid(ui, "deck-a/signal-path/cell").is_some());
-            assert!(laid(ui, "deck-b/signal-path/cell").is_none());
+            let (cell_a, cell_b) = ("deck-a/signal-path/cell", "deck-b/signal-path/cell");
+            assert!(laid(ui, cell_a).is_some() && laid(ui, cell_b).is_none());
             ui.app().reads(|r| {
+                use ReadValue::Text;
                 assert_eq!(
                     r.get("deck.signal_path.verdict@deck=a"),
-                    Some(ReadValue::Text("SHARED"))
+                    Some(Text("SHARED"))
                 );
-                assert_eq!(
-                    r.get("deck.signal_path.stage_label@deck=a,stage=0"),
-                    Some(ReadValue::Text("Transport & Codec"))
-                );
+                let s0 = r.get("deck.signal_path.stage_label@deck=a,stage=0");
+                assert_eq!(s0, Some(Text("Transport & Codec")));
             });
-            press(ui, "deck-a/signal-path/cell");
-            assert!(laid(ui, "deck-a/signal-path/head-label").is_some());
-            assert!(laid(ui, "deck-a/signal-path/stage-5/detail").is_some());
-            press(ui, "deck-a/signal-path/cell");
-            assert!(laid(ui, "deck-a/signal-path/head-label").is_none());
+            press(ui, cell_a);
+            let head = "deck-a/signal-path/head-label";
+            let s5 = "deck-a/signal-path/stage-5/detail";
+            assert!(laid(ui, head).is_some() && laid(ui, s5).is_some());
+            press(ui, cell_a);
+            assert!(laid(ui, head).is_none());
         });
     }
 }

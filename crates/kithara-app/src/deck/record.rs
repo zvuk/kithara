@@ -21,7 +21,7 @@ use crate::{
     engine::DeckSnapshot,
     mix::MixStrip,
     pools::{self, AppHost, AppQueue, AppQueueControl},
-    signal::{SignalOutputContext, loaded_track_id},
+    signal::{ObservedDeck, SignalOutputContext, loaded_track_id},
     state::{GridPost, StateController},
 };
 
@@ -29,7 +29,7 @@ use crate::{
 pub struct DeckRecord {
     pub(super) letter: &'static str,
     pub(super) catalogue: Catalog,
-    pub(super) queue: HostOwned<AppQueue>,
+    pub(super) queue: HostOwned<ObservedDeck>,
     pub(super) strip: MixStrip,
     pub(super) eq_bands: Vec<GainDb>,
     cancel: CancelToken,
@@ -81,7 +81,7 @@ impl DeckRecord {
         strip: MixStrip,
         config: &AppConfig,
         host: &mut AppHost,
-        controller: impl FnOnce(&HostOwned<AppQueue>, &CancelToken, GridPost) -> StateController,
+        controller: impl FnOnce(&HostOwned<ObservedDeck>, &CancelToken, GridPost) -> StateController,
     ) -> Result<Self, PlayError> {
         let cancel = config.shutdown.child();
 
@@ -122,7 +122,7 @@ impl DeckRecord {
                 })?;
         }
 
-        let queue = host.insert(AppQueue::new(queue_config))?;
+        let queue = host.insert(ObservedDeck::new(AppQueue::new(queue_config)))?;
         let grids = GridPost::new(queue.id(), host.poster());
         let controller = controller(&queue, &cancel, grids);
         let eq_bands = vec![GainDb::default(); config.eq_bands];
@@ -268,12 +268,13 @@ impl DeckRecord {
         let n_bands = signal_output.eq_mode.bands().len();
         signal_output.eq_killed = (0..n_bands).any(|band| queue.eq_killed(band) == Some(true));
         let base = queue.track_settings();
-        let settings = queue.applied_controls().map_or(base, |c| {
+        let map_c = |c| {
             TrackSettings::builder()
                 .speed(base.speed())
                 .controls(c)
                 .build()
-        });
+        };
+        let settings = queue.applied_controls().map_or(base, map_c);
         self.controller.read(|state| {
             let tempo = if self.synced && !synced {
                 TempoPercent::at_speed(state.speed)

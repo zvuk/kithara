@@ -493,7 +493,7 @@ pub(crate) async fn listen(
                 }
                 Err(RecvError::Lagged(missed)) => {
                     warn!(missed, "queue events lagged; the deck resyncs from its queue");
-                    apply_list(&queue, &state);
+                    resync_after_lag(&queue, &state);
                     held.follow(&state).await;
                     held.warm(&state).await;
                 }
@@ -684,7 +684,8 @@ pub(crate) fn apply_event(
     queue: &AppQueueControl,
     state: &Mutex<UiState>,
 ) {
-    SignalObservation::observe_in(state, event, track);
+    let cur = queue.current().map(|t| t.id);
+    SignalObservation::observe_in(state, event, track, cur);
     match *event {
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
             let mut st = state.lock();
@@ -710,6 +711,11 @@ pub(crate) fn apply_event(
         ) => apply_list(queue, state),
         _ => {}
     }
+}
+
+pub(crate) fn resync_after_lag(queue: &AppQueueControl, state: &Mutex<UiState>) {
+    state.lock().signal = SignalObservation::default();
+    apply_list(queue, state);
 }
 
 fn apply_list(queue: &AppQueueControl, state: &Mutex<UiState>) {

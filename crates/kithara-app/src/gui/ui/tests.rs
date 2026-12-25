@@ -1902,20 +1902,14 @@ fn the_layouts_head_opens_and_folds_the_layouts_block() {
 #[kithara::test]
 fn each_deck_toggles_its_own_signal_path_popover() {
     for layout in LAYOUTS {
-        let (ui, letters, mut view) = (
-            compile_ui(layout).expect("ui"),
-            layout.letters(),
-            ViewState::new(),
-        );
-        for &l in letters {
-            let (cell, flag) = (
-                format!("deck-{l}/signal-path/cell"),
-                format!("deck-{l}/signal-path"),
-            );
+        let (ui, mut view) = (compile_ui(layout).expect("ui"), ViewState::new());
+        for &l in layout.letters() {
+            let cell = format!("deck-{l}/signal-path/cell");
+            let flag = format!("deck-{l}/signal-path");
             assert!(pressables(&ui).contains(&(cell.as_str(), flag.as_str())));
             assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
             assert!(view.flag(&flag));
-            for &o in letters {
+            for &o in layout.letters() {
                 assert!(o == l || !view.flag(&format!("deck-{o}/signal-path")));
             }
             assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);

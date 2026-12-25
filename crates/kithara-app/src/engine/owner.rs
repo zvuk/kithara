@@ -762,28 +762,41 @@ mod tests {
     }
 
     #[kithara::test(native, tokio)]
-    async fn signal_path_stays_empty_on_unopened_queue_until_track_loads(tone_mp3: String) {
-        use ::kithara::queue::Transition;
-        const STEP_FRAMES: u64 = 512;
-        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+    async fn signal_path_tracks_open_and_crossfade(tone_mp3: String, long_wav: String) {
+        use ::kithara::{
+            play::{CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings},
+            queue::Transition,
+        };
+        const DYN: usize = 4;
+        const HALF: f32 = 0.5;
+        const SECS: f32 = 0.25;
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::playback()))
             .await
             .expect("rig");
         rig.call(move |rig| {
-            let id = rig.queues[0].append(tone_mp3.as_str()).expect("append");
-            let step = |rig: &mut Rig| {
-                let _ = rig.queues[0].tick();
-                crate::mock::render_rig(rig, STEP_FRAMES);
-                rig.engine.tick();
-                rig.engine.publish();
-            };
-            let row0 = |r: &mut Rig| r.snapshots.load().decks[0].current_track_index == Some(0);
-            rig.until("preview", Rig::DEADLINE, step, row0);
+            let id1 = rig.queues[0].append(long_wav.as_str()).expect("append");
+            let step = |r: &mut Rig| drop(r.queues[0].tick());
+            rig.until("preview", Rig::DEADLINE, step, |r| {
+                r.snapshots.load().decks[0].current_track_index == Some(0)
+            });
             assert!(rig.snapshots.load().decks[0].signal_path.is_none());
-            rig.queues[0].select(id, Transition::None).expect("open");
-            let live = |r: &mut Rig| r.snapshots.load().decks[0].signal_path.is_some();
-            rig.until("open", Rig::DEADLINE, step, live);
-            let verdict = rig.snapshots.load().decks[0].signal_path_view.verdict;
-            assert_eq!(verdict, "ALTERED");
+            let xf = CrossfadeSettings::new(Seconds(SECS), CrossfadeCurve::Linear, 1.0, HALF);
+            let xf = xf.expect("xf");
+            rig.queues[0].set_crossfade_settings(xf).expect("cfg");
+            rig.queues[0].select(id1, Transition::None).expect("open");
+            rig.queues[0].play();
+            rig.until("play", Rig::DEADLINE, step, |r| {
+                r.queues[0].is_playing() && r.snapshots.load().decks[0].signal_path.is_some()
+            });
+            let id2 = rig.queues[0].append(tone_mp3.as_str()).expect("append2");
+            rig.queues[0]
+                .select(id2, Transition::Crossfade)
+                .expect("xf");
+            let st = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.stages[DYN].status;
+            rig.until("xfade_on", Rig::DEADLINE, step, |r| st(r) == "ACTIVE");
+            let detail = &rig.snapshots.load().decks[0].signal_path_view.stages[DYN].detail;
+            assert_eq!(detail, "Crossfade active");
+            rig.until("xfade_off", Rig::DEADLINE, step, |r| st(r) == "UNVERIFIED");
             close(rig);
         })
         .await;

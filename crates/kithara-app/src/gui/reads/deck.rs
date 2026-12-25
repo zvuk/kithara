@@ -298,32 +298,27 @@ struct SignalPathNode<'deck> {
 }
 
 impl<'deck> SignalPathNode<'deck> {
-    fn stage(self, slot: &str) -> Option<&'deck SignalStageRow> {
-        self.shown
-            .signal_path_view
-            .stages
-            .get(slot.parse::<usize>().ok()?)
+    fn stage(self, slot: &str) -> Option<(usize, &'deck SignalStageRow)> {
+        let idx = slot.parse::<usize>().ok()?;
+        Some((idx, self.shown.signal_path_view.stages.get(idx)?))
     }
 
-    fn word(self, token: &'deck str, status: bool) -> &'deck str {
-        let key = match (token, status) {
-            ("UNVERIFIED", true) => "deck.signal_path.status.unverified",
-            ("BIT-PERFECT", _) => "deck.signal_path.verdict.bit_perfect",
-            ("SHARED", _) => "deck.signal_path.verdict.shared",
-            ("ALTERED", _) => "deck.signal_path.verdict.altered",
-            ("UNVERIFIED", false) => "deck.signal_path.verdict.unverified",
-            ("Transport & Codec", _) => "deck.signal_path.stage.transport",
-            ("Loudness Trim", _) => "deck.signal_path.stage.loudness",
-            ("Time-Stretch", _) => "deck.signal_path.stage.stretch",
-            ("EQ & FX", _) => "deck.signal_path.stage.eq_fx",
-            ("Limiter & Crossfade", _) => "deck.signal_path.stage.dynamics",
-            ("Resampling", _) => "deck.signal_path.stage.resampling",
-            ("Output Device", _) => "deck.signal_path.stage.output",
-            ("ACTIVE", _) => "deck.signal_path.status.active",
-            ("BYPASSED", _) => "deck.signal_path.status.bypassed",
-            _ => return token,
-        };
-        self.text.and_then(|t| t.get(key)).unwrap_or(token)
+    fn word(self, group: &str, tok: &'deck str) -> &'deck str {
+        if tok.is_empty() {
+            return tok;
+        }
+        let slug = tok.to_ascii_lowercase().replace('-', "_");
+        let key = format!("deck.signal_path.{group}.{slug}");
+        self.text.and_then(|t| t.get(&key)).unwrap_or(tok)
+    }
+
+    fn stage_word(self, (idx, row): (usize, &'deck SignalStageRow)) -> &'deck str {
+        const SLUGS: &str = "transport,loudness,stretch,eq_fx,dynamics,resampling,output";
+        let key = format!(
+            "deck.signal_path.stage.{}",
+            SLUGS.split(',').nth(idx).unwrap_or("")
+        );
+        self.text.and_then(|t| t.get(&key)).unwrap_or(row.label)
     }
 }
 
@@ -333,17 +328,17 @@ impl_child_node!(SignalPathNode<'a>, |this, segment, scope| {
     let row = || path.stage(scope.get("stage")?);
     let value = match segment {
         "hidden" => ReadValue::Bool(path.shown.signal_path.is_none()),
-        "clean" => ReadValue::Bool(view.clean),
-        "unverified" => ReadValue::Bool(view.unverified),
-        "verdict" => ReadValue::Text(path.word(view.verdict, false)),
+        "clean" => ReadValue::Bool(matches!(view.verdict, "BIT-PERFECT" | "SHARED")),
+        "unverified" => ReadValue::Bool(view.verdict == "UNVERIFIED"),
+        "verdict" => ReadValue::Text(path.word("verdict", view.verdict)),
         "summary" => ReadValue::Text(&view.summary),
         "stage_count" => ReadValue::Scalar(view.stages.len().as_()),
         "stage_hidden" => ReadValue::Bool(row().is_none()),
-        "stage_active" => ReadValue::Bool(row().is_some_and(|r| r.active)),
-        "stage_bypassed" => ReadValue::Bool(row().is_some_and(|r| r.bypassed)),
-        "stage_label" => ReadValue::Text(path.word(row()?.label, false)),
-        "stage_detail" => ReadValue::Text(&row()?.detail),
-        "stage_status" => ReadValue::Text(path.word(row()?.status, true)),
+        "stage_active" => ReadValue::Bool(row().is_some_and(|(_, r)| r.status == "ACTIVE")),
+        "stage_bypassed" => ReadValue::Bool(row().is_some_and(|(_, r)| r.status == "BYPASSED")),
+        "stage_label" => ReadValue::Text(path.stage_word(row()?)),
+        "stage_detail" => ReadValue::Text(&row()?.1.detail),
+        "stage_status" => ReadValue::Text(path.word("status", row()?.1.status)),
         _ => return None,
     };
     Some(Box::new(Value(value)))

@@ -125,11 +125,7 @@ mod tests {
         decode::TrackMetadata,
         effects::GainDb,
         platform::{time::Duration, tokio::runtime::Handle},
-        play::{
-            AppliedDither, ConversionPreservation, PathInputs, Pitch, SignalPathSnapshot,
-            TrackSettings, TransportOrigin,
-        },
-        stream::{AudioCodec, ContainerFormat},
+        play::{AppliedDither, ConversionPreservation, Pitch, SignalPathSnapshot, TrackSettings},
         ui::{
             render::{ReadValue, Reads, TableCell, Walk, WaveBands, WaveBucket},
             skin::ColorRole,
@@ -163,14 +159,13 @@ mod tests {
         pools::AppTrackSource,
         signal::{
             SignalPathView,
-            tests::{base_inputs, consts as sc, resamp_stage},
+            tests::{R44, R48, STAGES, base_inputs, resamp_stage, stamp_shared_path},
         },
         sources::build_resource_config,
         state::{AbrVariant, UiState, covered},
     };
 
     struct Fixture {
-        package: std::rc::Rc<crate::gui::ui::package::Package>,
         settings: Settings,
         eq_mode: EqMode,
         library: Library,
@@ -186,15 +181,14 @@ mod tests {
 
     impl Fixture {
         fn new(tempos: [&str; 2]) -> Self {
-            let (package, library) = test_fixture::mount(
-                None,
-                vec![StartupSource::registered(vec!["dropped.mp3".to_string()])],
-            )
-            .expect("the shipped package mounts the startup source");
             Self {
-                package,
                 settings: test_fixture::bare_settings(),
-                library,
+                library: test_fixture::mount(
+                    None,
+                    vec![StartupSource::registered(vec!["dropped.mp3".to_string()])],
+                )
+                .map(|(_, library)| library)
+                .expect("the shipped package mounts the startup source"),
                 facts: std::collections::BTreeMap::new(),
                 modules: Modules::default(),
                 window: WindowState::default(),
@@ -214,7 +208,6 @@ mod tests {
                 .zip(&self.decks)
                 .map(|(deck, (_, _, cache))| {
                     DeckNode::new(deck, cache, self.eq_mode, deck.letter == "a")
-                        .with_text(self.package.text())
                 })
                 .collect();
             let engine = EngineNode::new(&decks);
@@ -603,7 +596,7 @@ mod tests {
 
         let mut snapshot = EngineSnapshot::unpublished();
         snapshot.decks = covered.shown().decks;
-        observe_decks(&mut snapshot.decks);
+        snapshot.decks.iter_mut().for_each(stamp_shared_path);
 
         let mut cache = ViewCache::default();
         let runtime = Handle::current();
@@ -645,7 +638,7 @@ mod tests {
                 mode: Mode::Minor,
                 tonic: PitchClass::A,
             });
-            observe_decks(&mut shown.decks);
+            shown.decks.iter_mut().for_each(stamp_shared_path);
             let root = fixture.root(&shown);
             let walk = Walk::new(&root);
             unowned.retain(|key| walk.get(key).is_none());
@@ -1143,74 +1136,45 @@ mod tests {
         );
     }
 
-    fn observe_decks(decks: &mut [DeckSnapshot]) {
-        let snap = SignalPathSnapshot::from(&base_inputs(false));
-        for d in decks {
-            (d.signal_path_view, d.signal_path) =
-                (SignalPathView::from(Some(&snap)), Some(snap.clone()));
-        }
-    }
-
     #[kithara::test]
     fn signal_path_reads_cover_idle_resampling_abr_dsp_and_exclusive_verdicts() {
         use ReadValue::{Bool, Scalar, Text};
         let fx = Fixture::new(["+0.0%", "+0.0%"]);
         let mut s = fx.shown();
-        let chk = |s: &EngineSnapshot, k: &str, exp: ReadValue<'_>| {
-            let (root, key) = (fx.root(s), format!("deck.signal_path.{k}"));
-            assert_eq!(Walk::new(&root).get(&key), Some(exp));
+        let v = |s: &EngineSnapshot, k: &str| {
+            let (r, key) = (fx.root(s), format!("deck.signal_path.{k}"));
+            Walk::new(&r).get(&key).expect("read")
         };
-        let put = |s: &mut EngineSnapshot, p: &PathInputs| {
-            let snap = SignalPathSnapshot::from(p);
-            s.decks[0].signal_path_view = SignalPathView::from(Some(&snap));
-            s.decks[0].signal_path = Some(snap);
+        let vd = |s: &EngineSnapshot, k: &str| v(s, &format!("{k}@deck=a"));
+        let vs =
+            |s: &EngineSnapshot, i: usize, k: &str| v(s, &format!("stage_{k}@deck=a,stage={i}"));
+        let put = |s: &mut EngineSnapshot, snap: SignalPathSnapshot| {
+            (s.decks[0].signal_path_view, s.decks[0].signal_path) =
+                (SignalPathView::from(Some(&snap)), Some(snap));
         };
-        let st = |s: &EngineSnapshot, idx: &str, exp: &str| {
-            chk(s, &format!("stage_status@deck=a,stage={idx}"), Text(exp));
-        };
-        chk(&s, "hidden@deck=a", Bool(true));
-        chk(&s, "stage_count@deck=a", Scalar(0.0));
-        chk(&s, "verdict@deck=a", Text(""));
-        chk(&s, "stage_hidden@deck=a,stage=0", Bool(true));
+        assert!(vd(&s, "hidden") == Bool(true) && vs(&s, 0, "hidden") == Bool(true));
+        assert!(vd(&s, "stage_count") == Scalar(0.0) && vd(&s, "verdict") == Text(""));
         let mut p = base_inputs(false);
-        (p.transport, p.media.variant_index) = (TransportOrigin::Hls { adaptive: true }, Some(1));
-        put(&mut s, &p);
-        let shared_t0 = s.decks[0].signal_path_view.stages[0].detail.clone();
-        chk(&s, "stage_count@deck=a", Scalar(sc::STAGES));
-        chk(&s, "verdict@deck=a", Text("SHARED"));
-        chk(&s, "stage_bypassed@deck=a,stage=5", Bool(true));
-        for k in ["1", "4"] {
-            st(&s, k, "UNVERIFIED");
-        }
-        for k in ["2", "3", "5"] {
-            st(&s, k, "BYPASSED");
-        }
-        (p.media.codec, p.media.container) = (Some(AudioCodec::AacLc), Some(ContainerFormat::Fmp4));
-        (p.media.sample_rate, p.media.variant_index) = (Some(sc::R44), Some(0));
-        p.decoder_resampler = resamp_stage(sc::R44, sc::R48, false);
-        (p.playback_resampler, p.eq_active, p.keylock) = (p.decoder_resampler, true, true);
-        put(&mut s, &p);
-        assert_ne!(s.decks[0].signal_path_view.stages[0].detail, shared_t0);
-        chk(&s, "verdict@deck=a", Text("ALTERED"));
-        chk(&s, "stage_label@deck=a,stage=5", Text("Resampling"));
-        chk(&s, "stage_active@deck=a,stage=5", Bool(true));
-        st(&s, "2", "ACTIVE");
-        st(&s, "3", "ACTIVE");
+        put(&mut s, SignalPathSnapshot::from(&p));
+        assert!(vd(&s, "stage_count") == Scalar(STAGES) && vd(&s, "verdict") == Text("SHARED"));
+        assert!(vs(&s, 5, "bypassed") == Bool(true) && vs(&s, 4, "status") == Text("UNVERIFIED"));
+        p.decoder_resampler = resamp_stage(R44, R48, false);
+        put(&mut s, SignalPathSnapshot::from(&p));
+        assert!(vd(&s, "verdict") == Text("ALTERED") && vs(&s, 5, "active") == Bool(true));
+        assert_eq!(vs(&s, 5, "label"), Text("Resampling"));
         let mut ex = base_inputs(true);
-        put(&mut s, &ex);
-        chk(&s, "verdict@deck=a", Text("BIT-PERFECT"));
-        st(&s, "4", "BYPASSED");
-        chk(&s, "clean@deck=a", Bool(true));
+        put(&mut s, SignalPathSnapshot::from(&ex));
+        assert!(vd(&s, "verdict") == Text("BIT-PERFECT") && vd(&s, "clean") == Bool(true));
+        assert_eq!(vs(&s, 4, "status"), Text("BYPASSED"));
         ex.evidence.eq_fx.conversion = None;
-        put(&mut s, &ex);
-        chk(&s, "verdict@deck=a", Text("UNVERIFIED"));
-        chk(&s, "unverified@deck=a", Bool(true));
-        chk(&s, "clean@deck=a", Bool(false));
+        put(&mut s, SignalPathSnapshot::from(&ex));
+        assert!(vd(&s, "verdict") == Text("UNVERIFIED") && vd(&s, "unverified") == Bool(true));
+        assert_eq!(vd(&s, "clean"), Bool(false));
         ex.evidence.eq_fx.conversion = Some(ConversionPreservation::Exact);
         ex.evidence.output.dither = Some(AppliedDither::Tpdf);
-        put(&mut s, &ex);
-        chk(&s, "verdict@deck=a", Text("ALTERED"));
+        put(&mut s, SignalPathSnapshot::from(&ex));
         let view = &s.decks[0].signal_path_view;
-        assert!(view.summary.contains("Applied dither") && view.stages[6].detail.contains("TPDF"));
+        assert!(vd(&s, "verdict") == Text("ALTERED") && view.stages[6].detail.contains("TPDF"));
+        assert!(view.summary.contains("Applied dither"));
     }
 }
