@@ -583,7 +583,11 @@ fn reset_masks_unwritten_frames_until_the_ring_wraps() {
             }
             used.reset();
             for start in (0..limit).step_by(span) {
-                check_reset_history(&used, &history[..start], span);
+                check_reset_history(
+                    &used,
+                    history.get(..start).expect("prefix within history"),
+                    span,
+                );
                 let end = start.saturating_add(span).min(limit);
                 used.write(&planes, start..end)
                     .expect("planes cover the span");
@@ -591,7 +595,11 @@ fn reset_masks_unwritten_frames_until_the_ring_wraps() {
             check_reset_history(&used, &history, span);
             used.reset();
             used.write(&planes, 0..13).expect("planes cover the range");
-            check_reset_history(&used, &history[..13], span);
+            check_reset_history(
+                &used,
+                history.get(..13).expect("thirteen frames within history"),
+                span,
+            );
         }
     }
 }
