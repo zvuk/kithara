@@ -28,6 +28,12 @@ just tooling xtask --help
 Load another workspace manifest with `Ctx::load_from_manifest(&manifest_path)` and pass it to `run`.
 Register project checks with `run_with_plugins(&command, &ctx, &registry)` and `PluginRegistry::add_check`.
 Project policy lives in optional `.config/xtask.toml`, and AST rules live in the caller's `sgconfig.yml`.
+
+The root can list TOML fragments with `include = ["xtask/tools.toml"]`.
+Use relative paths below `.config/` with forward slashes and no symlinks.
+`ProjectConfig` merges tables before schema validation. Each path and each
+leaf key must occur once. Fragments cannot include other files.
+
 See [tooling](../../docs/guides/tooling.md) for the command surface.
 
 ## Features

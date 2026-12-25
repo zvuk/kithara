@@ -141,6 +141,8 @@ fn close<'a>(
 
 #[cfg(test)]
 mod tests {
+    use kithara_devtools::common::project::ProjectConfig;
+
     use super::*;
 
     fn member(name: &str, dir: &str, dependencies: &[&str]) -> Member {
@@ -170,6 +172,7 @@ mod tests {
             "Cargo.lock",
             "Cargo.toml",
             ".config/ci-pins.toml",
+            ".config/xtask/lint_exclude.toml",
             "crates/kithara-stream/src/lib.rs",
             "crates/kithara-signal/src/lib.rs",
             "xtask/src/affected/command.rs",
@@ -250,11 +253,7 @@ mod tests {
 
     #[test]
     fn configured_project_tooling_paths_reach_all_pull_requests() {
-        let text =
-            std::fs::read_to_string(crate::testing::workspace::root().join(".config/xtask.toml"))
-                .unwrap();
-        let project: kithara_devtools::common::project::ProjectConfig =
-            toml::from_str(&text).unwrap();
+        let project = ProjectConfig::load(&crate::testing::workspace::root()).unwrap();
         let tooling_paths = project
             .lint_exclude
             .tooling_paths

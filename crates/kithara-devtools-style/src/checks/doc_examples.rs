@@ -607,6 +607,20 @@ mod tests {
     }
 
     #[test]
+    fn command_lanes_are_read_from_project_fragments() {
+        let readme = format!(
+            "{OK}\n```sh\njust test run --lane=core\njust test run --lane=linux-doc\n```\n"
+        );
+        let fx = Fx::demo(C, Some(&readme));
+        fx.w(".config/xtask.toml", "include = ['xtask/lanes.toml']\n");
+        fx.w(
+            ".config/xtask/lanes.toml",
+            "[test.lanes.core]\n[ext.ci.lanes.linux-doc]\n[stress.modes.future]\nfuture_budget = 1\n",
+        );
+        fx.ok(&[R]);
+    }
+
+    #[test]
     fn binary_examples_need_native_execution_and_a_selected_doc_lane() {
         let fx = Fx::new(&["crates/cli"]);
         fx.w(

@@ -1,5 +1,7 @@
 #![cfg(feature = "commands")]
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::{fs, path::Path};
 
 use kithara_devtools::common::{
@@ -13,6 +15,116 @@ fn write_config(root: &Path, text: &str) {
     let config_dir = root.join(".config");
     fs::create_dir_all(&config_dir).expect("create config dir");
     fs::write(config_dir.join("xtask.toml"), text).expect("write config");
+}
+
+#[test]
+fn fragments_merge_sibling_tables_and_reload_before_validation() {
+    let temp = tempdir().expect("workspace");
+    let root = temp.path();
+    write_config(
+        root,
+        "include = ['xtask/first.toml', 'xtask/second.toml']\n[ext.local]\nenabled = true",
+    );
+    let directory = root.join(".config/xtask");
+    fs::create_dir(&directory).expect("fragment directory");
+    fs::write(directory.join("first.toml"), "[ext.local]\nlimit = 2").expect("first fragment");
+    let second = directory.join("second.toml");
+    for workers in [2, 3] {
+        fs::write(&second, format!("[orphans]\nmax_parallelism = {workers}")).expect("workers");
+        let project = ProjectConfig::load(root).expect("composed project");
+        assert_eq!(project.orphans.max_parallelism, workers);
+        let local = project.ext.get("local").expect("local table");
+        assert_eq!(
+            local.get("enabled").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            local.get("limit").and_then(toml::Value::as_integer),
+            Some(2)
+        );
+    }
+    let document = ProjectConfig::load_document(root).expect("composed document");
+    assert!(!document.contains_key("include"));
+    fs::write(&second, "[orphans]\nmax_parallelism = 0").expect("invalid workers");
+    assert_config_error(root, "orphans.max_parallelism");
+    fs::write(&second, "[orphans]\nunknown_limit = 0").expect("invalid key");
+    assert_config_error(root, "unknown_limit");
+}
+
+fn assert_config_error(root: &Path, expected: &str) {
+    let error = ProjectConfig::load(root).expect_err("invalid project");
+    let message = format!("{error:#}");
+    assert!(message.contains(expected), "{expected}: {message}");
+}
+
+#[test]
+fn fragments_cannot_override_values_or_include_another_document() {
+    let temp = tempdir().expect("workspace");
+    let root = temp.path();
+    write_config(
+        root,
+        "include = ['one.toml', 'two.toml']\n[project]\nname = 'root'",
+    );
+    let one = root.join(".config/one.toml");
+    let two = root.join(".config/two.toml");
+    fs::write(&one, "[ext.demo]\nitems = [1]").expect("first fragment");
+    assert_config_error(root, "two.toml");
+    for (text, expected) in [
+        (
+            "[project]\nname = 'override'",
+            "duplicate project config key `project.name`",
+        ),
+        (
+            "[ext.demo]\nitems = [2]",
+            "duplicate project config key `ext.demo.items`",
+        ),
+        ("[ext]\ndemo = 1", "duplicate project config key `ext.demo`"),
+        ("include = []", "fragments cannot include"),
+        ("[invalid", "parse project config fragment"),
+    ] {
+        fs::write(&two, text).expect("second fragment");
+        assert_config_error(root, expected);
+    }
+    fs::write(&one, "").expect("empty fragment");
+    write_config(root, "include = ['one.toml', 'one.toml']");
+    assert_config_error(root, "duplicate project config include");
+    write_config(root, "include = 'one.toml'");
+    assert_config_error(root, "array of paths");
+}
+
+#[test]
+fn includes_reject_traversal_before_reading_a_valid_outside_document() {
+    let temp = tempdir().expect("workspace");
+    let root = temp.path();
+    let outside = root.join("outside.toml");
+    fs::write(&outside, "[project]\nname = 'outside'").expect("outside document");
+    for path in [
+        "../outside.toml",
+        "sub/../../outside.toml",
+        r"..\outside.toml",
+        "C:/outside.toml",
+        "sub/./file.toml",
+        "",
+        outside.to_str().expect("UTF-8 path"),
+    ] {
+        write_config(root, &format!("include = ['{path}']"));
+        assert_config_error(root, "safe relative path");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn includes_reject_file_and_directory_symlinks_outside_config() {
+    let temp = tempdir().expect("workspace");
+    let root = temp.path();
+    write_config(root, "include = ['link.toml']");
+    let outside = root.join("outside.toml");
+    fs::write(&outside, "[project]\nname = 'outside'").expect("outside document");
+    symlink(&outside, root.join(".config/link.toml")).expect("file link");
+    assert_config_error(root, "symlink");
+    symlink(root, root.join(".config/link")).expect("directory link");
+    write_config(root, "include = ['link/outside.toml']");
+    assert_config_error(root, "symlink");
 }
 
 #[test]
