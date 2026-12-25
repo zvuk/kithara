@@ -539,9 +539,6 @@ fn state_variable_outputs_match_the_cookbook_biquad(
     }
 }
 
-/// From 8 kHz to 768 kHz a raised band gives the output of its cookbook
-/// biquad run in `f64`. A constant and an alternating part cover both ends of
-/// the spectrum.
 #[kithara::test]
 #[case(BandShape::Bell, Type::PeakingEQ)]
 #[case(BandShape::LowShelf, Type::LowShelf)]
@@ -550,6 +547,8 @@ fn raised_bands_match_the_cookbook_at_every_rate(
     #[case] shape: BandShape,
     #[case] kind: fn(f64) -> Type<f64>,
 ) {
+    const DC_AND_NYQUIST: [f32; 2] = [0.75, 0.25];
+
     for (rate, centre) in [(8_000, 31.0), (48_000, 16_000.0), (768_000, 31.0)] {
         for gain in [-12.0, -0.25, 0.0, 12.0] {
             let rate = NonZeroU32::new(rate).expect("rate");
@@ -561,7 +560,7 @@ fn raised_bands_match_the_cookbook_at_every_rate(
             )
             .expect("cookbook design");
             let band = SvfBand::new(rate, centre, Q, shape).expect("a band");
-            let input: Vec<_> = [0.75_f32, 0.25].into_iter().cycle().take(4_096).collect();
+            let input: Vec<_> = DC_AND_NYQUIST.into_iter().cycle().take(4_096).collect();
             let mut actual = input.clone();
             StateVariableFilter::<1>::new()
                 .process_fixed(&mut [&mut actual[..]], 0..input.len(), &band.raised(gain))

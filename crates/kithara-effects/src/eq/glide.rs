@@ -5,9 +5,7 @@ use kithara_dsp::param::SmoothedParam64;
 use crate::consts;
 
 /// An EQ gain that glides to its target through two equal one-poles in series.
-///
-/// The second pole follows the first. A glide thus starts with no slope, and
-/// the output gets no corner.
+/// So a glide starts with no slope, and the output gets no corner.
 pub(crate) struct Glide {
     lead: SmoothedParam64,
     gain: SmoothedParam64,

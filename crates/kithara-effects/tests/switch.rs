@@ -51,6 +51,10 @@ impl Probe {
         Self::with_gain(GAIN)
     }
 
+    fn heard(&self) -> Vec<[f32; 2]> {
+        self.heard.lock().expect("heard log").clone()
+    }
+
     fn with_gain(gain: f32) -> Self {
         let linear = Some(FxParamMapping::Linear);
         let level = FxParamDescriptor::checked(0.0..=1.0, FxParamUnit::Ratio, linear);
@@ -60,10 +64,6 @@ impl Probe {
             parameters: [level.expect("0..=1 is a linear range")],
             tail: 0,
         }
-    }
-
-    fn heard(&self) -> Vec<[f32; 2]> {
-        self.heard.lock().expect("heard log").clone()
     }
 }
 
@@ -205,12 +205,12 @@ fn switch_fades_the_full_signal_in_and_out_and_never_calls_the_processor_while_o
     assert_eq!(bits(&again), bits(&on), "on again fades in alike");
 }
 
-/// Frames of the scripted session below.
+/// Frames of the scripted session.
 const SESSION: usize = 4_000;
 
-/// Edits of a slot that offers probes with the gains 1, 2, 3 and -1, with the
-/// second one in it at first: frame, selector, Enabled and the gain the output
-/// then moves to.
+/// Edits of an [`offer`]: frame, selector, Enabled and the gain the output then
+/// moves to. In turn they replace, return in the middle of a fade, clear, refill,
+/// switch off and on within one fade and repeat a choice.
 const SCRIPT: [(usize, f64, f64, f32); 11] = [
     (5, 2.0, 1.0, 2.0),
     (600, 3.0, 1.0, 3.0),
@@ -225,15 +225,6 @@ const SCRIPT: [(usize, f64, f64, f32); 11] = [
     (3_300, 3.0, 0.0, 1.0),
 ];
 
-/// Edits of [`SCRIPT`] between which each probe hears the input: from the one
-/// that selects it, then until the fade that starts at the other has ended.
-const HEARD: [&[(usize, usize)]; 4] = [
-    &[(1_350, 1_800)],
-    &[(5, 600)],
-    &[(600, 1_350), (2_300, 3_300)],
-    &[(1_200, 1_350)],
-];
-
 fn offer(probes: &[Probe; 4]) -> MasterSlot<TestPools> {
     let [first, second, third, fourth] = probes.clone();
     MasterSlot::new(MasterFx::Tone)
@@ -243,8 +234,8 @@ fn offer(probes: &[Probe; 4]) -> MasterSlot<TestPools> {
         .offer(MasterFx::Drive, fourth)
 }
 
-/// The gain of the scripted output at each frame: every edit that changes the
-/// choice moves it in a line from where it is.
+/// The gain of the scripted output at each frame. Every edit that changes the
+/// choice moves it in a line from its present value.
 fn scripted_gains() -> Vec<f32> {
     let mut gains = vec![1.0_f32; SESSION];
     let moves = SCRIPT.chunk_by(|a, b| (a.1, a.2) == (b.1, b.2));
@@ -261,12 +252,17 @@ fn scripted_gains() -> Vec<f32> {
     gains
 }
 
-/// Replacement, a return in the middle of a fade, clear, refill, off and on
-/// within one fade and a repeated choice in one session, in blocks of each
-/// size. Every fade carries full signals, and a choice gets calls only while
-/// it has a share of the output.
 #[kithara::test]
 fn master_slot_moves_between_full_signals_and_calls_only_what_is_heard() {
+    /// Edits of [`SCRIPT`] between which each probe hears the input. It also hears
+    /// the fade that starts at the second edit to its end.
+    const HEARD: [&[(usize, usize)]; 4] = [
+        &[(1_350, 1_800)],
+        &[(5, 600)],
+        &[(600, 1_350), (2_300, 3_300)],
+        &[(1_200, 1_350)],
+    ];
+
     let rate = |hz| NonZeroU32::new(hz).expect("a nonzero rate");
     let probes = || [1.0, 2.0, 3.0, -1.0].map(Probe::with_gain);
     let slot = offer(&probes());
@@ -347,8 +343,6 @@ fn master_slot_moves_between_full_signals_and_calls_only_what_is_heard() {
     assert_eq!(run(&mut *slot, FADE / 2), 2.0);
 }
 
-/// A second offer of a processor replaces the first one in its place, and a
-/// slot that offers nothing passes the input even when it is on.
 #[kithara::test]
 fn a_menu_names_each_processor_once_and_may_be_empty() {
     let input = [vec![0.5; FRAMES], vec![-0.25; FRAMES]];
@@ -409,10 +403,6 @@ fn alone(slot: &Slot, rate: NonZeroU32, change: FxParamChange) -> Box<dyn DeckEf
 
 const FAST: NonZeroU32 = NonZeroU32::new(96_000).expect("a nonzero rate");
 
-/// A choice is switched off, cleared or replaced, and then comes back with a
-/// value and a sample rate that changed meanwhile. One that was gone sounds
-/// like a new one with its present value. One that still fades out sounds
-/// like one that never left.
 #[kithara::test]
 #[case::still_fading(FADE / 2)]
 #[case::gone(2 * FADE)]
@@ -494,9 +484,6 @@ fn a_choice_comes_back_without_its_past_unless_it_still_sounds(#[case] away: usi
     }
 }
 
-/// Each unit of the deck rack behind a switch. Two edits reach it while it
-/// fades out, the second one during the glide of the first. After a pause it
-/// sounds like a new one with the last value, bit for bit.
 #[kithara::test]
 fn a_rack_unit_comes_back_like_a_new_one() {
     let delay = FeedbackDelayConfig::builder()
@@ -537,15 +524,14 @@ fn a_rack_unit_comes_back_like_a_new_one() {
     }
 }
 
-/// The silences of the signal below: before it starts and while it pauses.
-const SILENCES: [Range<usize>; 2] = [0..4_500, 5_524..13_800];
-
-/// Edits deep inside a silence, next to its ends and after it. An owner that
-/// stops calling at rest, as the session does, hears what one that never stops
-/// hears, in blocks of any size. Every choice rests before the signal starts;
-/// the pause is too short for the level averages of Glue and Drive.
 #[kithara::test]
 fn production_choices_rest_only_when_silence_changes_nothing() {
+    /// The silences of the signal: before it starts and while it pauses. The
+    /// pause is too short for the level averages of Glue and Drive to rest.
+    const SILENCES: [Range<usize>; 2] = [0..4_500, 5_524..13_800];
+    /// Its glide ends before the fade it opens.
+    const FAINT_DRIVE: f64 = 0.0008;
+
     let slot = MasterSlot::new(MasterFx::Sub)
         .offer(MasterFx::Sub, SubMonoConfig::default())
         .offer(MasterFx::Tone, ToneConfig::default())
@@ -562,8 +548,7 @@ fn production_choices_rest_only_when_silence_changes_nothing() {
         master(2.0, 3, [1.9, 0.6], [true, true]),
         master(3.0, 6, [0.2, 1.0], [true, false]),
         master(4.0, 7, [1.0, 0.1], [true, false]),
-        // The glide to so small a Drive ends before the fade it opens.
-        master(4.0, 7, [0.0, 0.0008], [true, true]),
+        master(4.0, 7, [0.0, FAINT_DRIVE], [true, true]),
         (&eq, flat, 0, [12.0, -12.0], [true, true]),
     ];
     let [lead, pause] = SILENCES;

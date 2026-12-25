@@ -44,6 +44,8 @@ use kithara_test_utils::{bufpool::pools, off_thread::OffThread};
 use crate::deck_fx::route_to;
 
 const SAMPLE_RATE: u32 = 44_100;
+/// Level of a constant deck. LOW of Tone scales it by its gain, and no master
+/// position clips it for the next one.
 const LEVEL: f32 = 0.2;
 
 /// Its wet signal is its left input `line.len()` frames late, with the right
@@ -265,9 +267,7 @@ fn control(slot: FxSlotAddress, choice: MasterFx, index: usize, value: f64) -> F
     FxSlotChange { edit, slot }
 }
 
-/// Blocks of a master chain take: longer than one beat, so a click sounds.
-const MASTERED_BLOCKS: usize = 48;
-
+/// Frames of a session block. The limiter looks for peaks inside one at a time.
 const BLOCK: usize = 512;
 
 /// The last frame of a block of a take, at which a live edit moves Drive.
@@ -275,11 +275,6 @@ const LIVE: usize = 17 * BLOCK - 1;
 
 const DRIVEN: f64 = 1.0;
 
-/// Frames of a take that tell a wrong chain from the right one.
-const WRONG_FRAMES: usize = 8 * BLOCK;
-
-/// While every slot is off, both taps match a session without a chain bit for
-/// bit.
 #[kithara::test(tokio, platform = all)]
 async fn an_idle_master_chain_leaves_both_taps_untouched() {
     let whole = SessionDuckingMode::Off;
@@ -290,17 +285,13 @@ async fn an_idle_master_chain_leaves_both_taps_untouched() {
     assert_eq!(bits(&absent.output), bits(&idle.output));
 }
 
-/// The production chain runs Sub, Tone, Glue, Drive and the graphic EQ over
-/// two decks and a return, ahead of ducking and the limiter. One batch recalls
-/// the EQ curve and keeps it on, and a live edit moves Drive on its frame. The
-/// session confirms them all. The click reaches the output tap alone.
-///
-/// The reference limiter looks for peaks inside one block at a time, as the
-/// session does. Both taps trail the mix by its lookahead.
 #[kithara::test(tokio, platform = all)]
 #[case::whole(SessionDuckingMode::Off)]
 #[case::ducked(SessionDuckingMode::Hard)]
 async fn the_master_chain_processes_the_mix_ahead_of_ducking(#[case] ducking: SessionDuckingMode) {
+    /// Frames of a take that tell a wrong chain from the right one.
+    const WRONG_FRAMES: usize = 8 * BLOCK;
+
     let whole = SessionDuckingMode::Off;
     let absent = mastered_take(Vec::new(), whole, &[], Vec::new()).await;
     assert!(absent.master.iter().all(|s| s.abs() < 0.98));
@@ -455,16 +446,18 @@ struct Mastered {
     fx: FxRackSnapshot,
 }
 
-/// Both taps of a sine deck and a constant deck sending half to [`Late`],
-/// under the metronome. Runs through `master` before `ducking`, after each
-/// batch of `edits`, with `live` scheduled at frame [`LIVE`]. Also returns the
-/// confirmed FX values.
+/// Both taps of a sine deck and a constant deck that sends half to [`Late`],
+/// under the metronome, and the confirmed FX values. Each batch of `edits`
+/// lands before the take, and `live` at its frame [`LIVE`].
 async fn mastered_take(
     master: Vec<FxSlot>,
     ducking: SessionDuckingMode,
     edits: &[Vec<FxSlotChange>],
     live: Vec<FxSlotChange>,
 ) -> Mastered {
+    /// Blocks of a master chain take: longer than one beat, so a click sounds.
+    const MASTERED_BLOCKS: usize = 48;
+
     let harness = load_source(
         session(vec![Late::slot(64)], master, ducking).await,
         asset_source(&assets::metronome_sine_wav_full()).into(),
@@ -991,13 +984,6 @@ mod slot_params_and_production_rack {
         (slot.choice(), values.collect())
     }
 
-    /// The production positions list the same choices and keep one value per
-    /// position, processor and control. Each value outlives another
-    /// processor, EMPTY and a new graph. A refused batch changes nothing, and
-    /// EMPTY switches its position off. The deck plays a constant, which
-    /// LOW scales by its gain, and the recalled Glue compresses it by its own
-    /// Amount. No position clips what the next one hears, and the limiter
-    /// holds the sum.
     #[kithara::test(tokio, platform = all)]
     async fn master_positions_recall_one_value_per_processor() {
         use MasterFx::{Drive, Glue, Sub, Tone};

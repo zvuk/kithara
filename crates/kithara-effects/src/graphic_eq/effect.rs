@@ -13,9 +13,8 @@ use crate::{
 /// Prepared stereo graphic EQ.
 ///
 /// The preamp scales the input once. Ten bands in series then apply a low
-/// shelf, eight peaks and a high shelf. A change glides: the preamp moves
-/// each frame, and the bands glide in their [`Cascade`]. The tail ends when
-/// every glide has ended and the bands retire their history on silence.
+/// shelf, eight peaks and a high shelf. The tail ends when every glide has
+/// ended and the bands retire their history on silence.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get(vis = ""))]
 pub(super) struct GraphicEq {
@@ -27,6 +26,16 @@ pub(super) struct GraphicEq {
 }
 
 impl GraphicEq {
+    pub(super) fn new(rate: NonZeroU32) -> Self {
+        let range = consts::GRAPHIC_EQ_RANGE_DB;
+        let span = amplitude(range) - amplitude(-range);
+        Self {
+            bands: Cascade::new(bands(), rate),
+            preamp: Glide::new(1.0, span, rate),
+            parameters: parameter_domains(),
+        }
+    }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), FilterError> {
         stereo_frame_count(input, &wet).ok_or(FilterError::Shape)?;
         let [left, right] = wet;
@@ -35,6 +44,16 @@ impl GraphicEq {
         }
         amplify(&mut self.preamp, [&mut *left, &mut *right]);
         self.bands.process([left, right])
+    }
+
+    fn reset(&mut self) {
+        self.preamp.reset_to_target();
+        self.bands.reset();
+    }
+
+    fn retune(&mut self, rate: NonZeroU32) {
+        self.preamp.update_sample_rate(rate);
+        self.bands.retune(rate);
     }
 
     fn set(&mut self, change: FxParamChange) -> Result<(), FilterError> {
@@ -50,26 +69,6 @@ impl GraphicEq {
         }
         self.preamp.set_value(amplitude(change.value));
         Ok(())
-    }
-
-    pub(super) fn new(rate: NonZeroU32) -> Self {
-        let range = consts::GRAPHIC_EQ_RANGE_DB;
-        let span = amplitude(range) - amplitude(-range);
-        Self {
-            bands: Cascade::new(bands(), rate),
-            preamp: Glide::new(1.0, span, rate),
-            parameters: parameter_domains(),
-        }
-    }
-
-    fn reset(&mut self) {
-        self.preamp.reset_to_target();
-        self.bands.reset();
-    }
-
-    fn retune(&mut self, rate: NonZeroU32) {
-        self.preamp.update_sample_rate(rate);
-        self.bands.retune(rate);
     }
 
     fn tail_exhausted(&self) -> bool {

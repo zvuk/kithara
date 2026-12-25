@@ -56,6 +56,12 @@ impl SvfDesign {
         Ok(Self::with(gain, damping, Tap::Response(response)))
     }
 
+    /// Largest cutoff accepted by [`Self::new`] at `rate`, in Hz.
+    #[must_use]
+    pub fn max_cutoff(rate: NonZeroU32) -> f64 {
+        (f64::from(rate.get()) / 2.0).next_down()
+    }
+
     fn tune(rate: NonZeroU32, cutoff: f64, q: f64) -> Result<(f64, f64), FilterError> {
         let damping = q.recip();
         if !(q.is_finite()
@@ -79,12 +85,6 @@ impl SvfDesign {
             gain,
             coefficients: coefficients(gain, damping),
         }
-    }
-
-    /// Largest cutoff accepted by [`Self::new`] at `rate`, in Hz.
-    #[must_use]
-    pub fn max_cutoff(rate: NonZeroU32) -> f64 {
-        (f64::from(rate.get()) / 2.0).next_down()
     }
 }
 

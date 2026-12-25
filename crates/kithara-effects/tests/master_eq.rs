@@ -17,12 +17,6 @@ use kithara_test_utils::{
 };
 use num_traits::ToPrimitive as _;
 
-/// Session rates in ascending order. The highest is the session ceiling. At
-/// 8, 16 and 32 kHz a band sits at Nyquist, and 33 kHz clears it by little.
-const RATES: [u32; 14] = [
-    8_000, 16_000, 32_000, 33_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800,
-    384_000, 705_600, 768_000,
-];
 const BLOCK: usize = 512;
 /// Level of the impulse, so that the quiet floor of the filters cuts a
 /// negligible part of its response.
@@ -34,7 +28,6 @@ enum Side {
     Right,
 }
 
-/// One band of an EQ and the design it states.
 struct Band {
     slot: Box<dyn FxSlot<TestPools>>,
     index: usize,
@@ -114,7 +107,6 @@ fn play(effect: &mut dyn DeckEffect, side: Side, input: &[f32]) -> Vec<f32> {
     out
 }
 
-/// The gain in dB that the impulse response `response` has at `hz`.
 fn gain_at(response: &[f32], hz: f64, rate: f64) -> f64 {
     let (sin, cos) = (TAU * hz / rate).sin_cos();
     let (mut re, mut im, mut turn) = (0.0, 0.0, (1.0, 0.0));
@@ -127,15 +119,6 @@ fn gain_at(response: &[f32], hz: f64, rate: f64) -> f64 {
     20.0 * (f64::hypot(re, im) / f64::from(IMPULSE)).log10()
 }
 
-/// Each band declares its range and starts flat.
-///
-/// One effect plays from 8 kHz up to 768 kHz and back down. At each rate the
-/// band has the gain of its cookbook design at the centre, an octave to each
-/// side and both ends of the spectrum, on both channels and at a small gain
-/// too. A centre at or above Nyquist passes the signal bit for bit, and so
-/// does a gain of 0 dB. A band that shapes the signal has a tail. It ends in
-/// silence. A rate that puts the centre above Nyquist ends it at once, and it
-/// does not come back with the first rate.
 #[kithara::test]
 #[case::graphic_31(graphic(1, FilterKind::LowShelf, 31.0))]
 #[case::graphic_62(graphic(2, FilterKind::Peaking, 62.0))]
@@ -151,6 +134,13 @@ fn gain_at(response: &[f32], hz: f64, rate: f64) -> f64 {
 #[case::tone_mid(tone(1, FilterKind::Peaking, 1_000.0))]
 #[case::tone_high(tone(2, FilterKind::HighShelf, 8_000.0))]
 fn each_band_states_its_gain_at_every_rate(#[case] band: Band) {
+    /// Session rates in ascending order. The highest is the session ceiling. At
+    /// 8, 16 and 32 kHz a band sits at Nyquist, and 33 kHz clears it by little.
+    const RATES: [u32; 14] = [
+        8_000, 16_000, 32_000, 33_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800,
+        384_000, 705_600, 768_000,
+    ];
+
     let declared = &band.slot.parameters()[band.index];
     let domain = declared.descriptor();
     let shape = (domain.unit(), domain.mapping(), declared.initial());
@@ -227,8 +217,6 @@ fn each_band_states_its_gain_at_every_rate(#[case] band: Band) {
     }
 }
 
-/// A rate change does not disturb a steady signal: the raised low shelf keeps
-/// its level from the first frame at the new rate.
 #[kithara::test]
 #[case::graphic(graphic(1, FilterKind::LowShelf, 31.0))]
 #[case::tone(tone(0, FilterKind::LowShelf, 100.0))]
@@ -246,9 +234,6 @@ fn a_rate_change_keeps_the_level_of_a_raised_band(#[case] band: Band) {
     }
 }
 
-/// A Tone knob moves a steady level from the frame of its edit without a step.
-/// Back at the centre each sample passes bit for bit, a signed zero too. A
-/// rate change before the edits leaves no trace.
 #[kithara::test]
 #[case::as_prepared(48_000, 48_000)]
 #[case::raised_rate(44_100, 192_000)]

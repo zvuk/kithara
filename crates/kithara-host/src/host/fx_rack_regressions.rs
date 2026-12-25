@@ -454,8 +454,7 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
     );
 }
 
-/// A slot whose declaration, negotiated parameters and processor each state
-/// their own schema. Each number is the upper bound of one parameter.
+/// Each number is the upper bound of one parameter.
 struct SchemaProbe {
     declared: &'static [f64],
     negotiated: &'static [f64],
@@ -503,10 +502,6 @@ impl FxSlot<TestPools> for SchemaProbe {
     }
 }
 
-/// A schema that differs at the negotiated rate or in the processor stops the
-/// first activation, also in a choice that does not stand in its master slot,
-/// and when the parameters of all choices together still match. The session
-/// keeps the declared values and delivers none.
 #[kithara::test]
 fn first_activation_refuses_negotiated_defaults_outside_the_declared_schema() {
     const ONE: &[f64] = &[1.0];

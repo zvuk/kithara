@@ -97,17 +97,14 @@ pub struct FxSlotParamSnapshot {
     value: f64,
 }
 
-/// Published state of one session FX slot.
-///
-/// A slot with a fixed processor publishes all its parameters. An assignable
-/// slot publishes its choice, and the native parameters of that choice alone
-/// followed by Enabled.
+/// Published state of one session FX slot. A slot with a fixed processor
+/// publishes all its parameters. An assignable slot publishes its choice, the
+/// native parameters of that choice alone and then Enabled.
 #[derive(Clone, Debug, Default, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct FxSlotSnapshot {
-    /// Every declared parameter in index order, with those of the choices
-    /// that do not stand in the slot.
+    /// Every declared parameter in index order, also those of absent choices.
     #[field(get)]
     cells: Box<[FxSlotParamSnapshot]>,
     /// The layout of an assignable slot, also of one that offers nothing.
@@ -259,27 +256,9 @@ impl FxRackSnapshot {
         self.slot(slot)?.parameter(index)
     }
 
-    /// The slot at `address`, if its target holds it.
-    #[must_use]
-    pub fn slot(&self, address: FxSlotAddress) -> Option<&FxSlotSnapshot> {
-        match address {
-            FxSlotAddress::Rack(index) => self.rack.get(index),
-            FxSlotAddress::Master(index) => self.master.get(index),
-        }
-    }
-
-    /// Every slot with its address, the rack first.
-    pub fn slots(&self) -> impl Iterator<Item = (FxSlotAddress, &FxSlotSnapshot)> {
-        let rack = self.rack.iter().enumerate();
-        let master = self.master.iter().enumerate();
-        rack.map(|(index, slot)| (FxSlotAddress::Rack(index), slot))
-            .chain(master.map(|(index, slot)| (FxSlotAddress::Master(index), slot)))
-    }
-
-    /// Checks a whole batch of edits and resolves it to cells.
-    ///
-    /// The last edit of a cell wins. The cells come in index order, so a
-    /// selection precedes the switch of its slot.
+    /// Checks a whole batch of edits and resolves it to cells. The last edit of
+    /// a cell wins. The cells come in index order, so a selection precedes the
+    /// switch of its slot.
     ///
     /// # Errors
     /// Returns [`FxSlotRefusal`] when a slot, choice or parameter is missing
@@ -302,6 +281,23 @@ impl FxRackSnapshot {
         }
         cells.sort_by_key(|cell| cell.change.index);
         Ok(cells)
+    }
+
+    /// The slot at `address`, if its target holds it.
+    #[must_use]
+    pub fn slot(&self, address: FxSlotAddress) -> Option<&FxSlotSnapshot> {
+        match address {
+            FxSlotAddress::Rack(index) => self.rack.get(index),
+            FxSlotAddress::Master(index) => self.master.get(index),
+        }
+    }
+
+    /// Every slot with its address, the rack first.
+    pub fn slots(&self) -> impl Iterator<Item = (FxSlotAddress, &FxSlotSnapshot)> {
+        let rack = self.rack.iter().enumerate();
+        let master = self.master.iter().enumerate();
+        rack.map(|(index, slot)| (FxSlotAddress::Rack(index), slot))
+            .chain(master.map(|(index, slot)| (FxSlotAddress::Master(index), slot)))
     }
 
     /// Validates the starting values the slots negotiate at a sample rate

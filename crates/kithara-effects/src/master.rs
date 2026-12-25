@@ -13,18 +13,15 @@ use crate::{
 #[non_exhaustive]
 pub enum MasterFx {
     Sub,
-    /// Three gentle bands. The menu shows it as EQ.
+    /// Three bands with gains within +/-6 dB. The menu shows it as EQ.
     Tone,
     Glue,
     Drive,
 }
 
 /// The cells of an assignable slot: a selector, Enabled and one range of
-/// native parameters per choice.
-///
-/// The selector holds the position of the chosen processor in the list,
-/// counted from 1, or 0 for EMPTY. Each choice keeps its own range, so its
-/// values stay in place while another processor stands in the slot.
+/// native parameters per choice. The selector counts the choices from 1, and 0
+/// is EMPTY. An absent choice keeps its values, because it keeps its range.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FxChoices(Box<[(MasterFx, Range<usize>)]>);
 
@@ -84,12 +81,9 @@ impl FxChoices {
     }
 }
 
-/// A slot definition in which one of several processors can stand.
-///
-/// It prepares every choice, so a selection prepares nothing. A change of the
-/// selection or of Enabled crossfades linearly over 5 ms from the full signal
-/// heard before to the full signal of the choice, or to the input when the
-/// slot is off or empty. An absent choice takes edits but no audio.
+/// A slot that prepares every choice, of which at most one stands in it. An edit
+/// of the selection or Enabled crossfades linearly over 5 ms to that choice, or
+/// to the input when off or empty. An absent choice takes edits but no audio.
 pub struct MasterSlot<S> {
     choices: Vec<Choice<S>>,
     initial: MasterFx,
@@ -101,8 +95,9 @@ struct Choice<S> {
 }
 
 impl<S> Choice<S> {
-    /// Prepares the processor. It must have the parameters its definition
-    /// declares, also at `rate`: the slot lays out its cells from these.
+    /// The processor must have the parameters its definition declares, also at
+    /// `rate`. The slot lays out its cells per choice, so equal totals over all
+    /// choices do not make up for a mismatch.
     fn prepare(
         &self,
         rate: NonZeroU32,
@@ -134,6 +129,18 @@ impl<S> MasterSlot<S> {
         }
     }
 
+    fn declare(&self, parameters: impl Fn(&dyn FxSlot<S>) -> Vec<FxSlotParam>) -> Vec<FxSlotParam> {
+        let slot = [
+            FxSlotParam::checked(self.selector(), self.position().as_()),
+            FxSlotParam::checked(enabled(), 0.0),
+        ];
+        let choices = self.choices.iter();
+        slot.into_iter()
+            .flatten()
+            .chain(choices.flat_map(|choice| parameters(&*choice.slot)))
+            .collect()
+    }
+
     /// Adds `fx`, prepared from `slot`, at the end of the menu. A processor
     /// already on the menu keeps its place and takes the new definition.
     #[must_use]
@@ -146,18 +153,6 @@ impl<S> MasterSlot<S> {
             None => self.choices.push(choice),
         }
         self
-    }
-
-    fn declare(&self, parameters: impl Fn(&dyn FxSlot<S>) -> Vec<FxSlotParam>) -> Vec<FxSlotParam> {
-        let slot = [
-            FxSlotParam::checked(self.selector(), self.position().as_()),
-            FxSlotParam::checked(enabled(), 0.0),
-        ];
-        let choices = self.choices.iter();
-        slot.into_iter()
-            .flatten()
-            .chain(choices.flat_map(|choice| parameters(&*choice.slot)))
-            .collect()
     }
 
     fn position(&self) -> usize {

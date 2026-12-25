@@ -10,10 +10,7 @@ use crate::{
 };
 
 /// Prepared stereo tone control: a low shelf, a mid bell and a high shelf in
-/// series.
-///
-/// The bands glide in their [`Cascade`]. With all three settled at unity the
-/// input passes bit for bit.
+/// series. With all three settled at unity the input passes bit for bit.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get(vis = ""))]
 pub(super) struct Tone {
@@ -23,6 +20,13 @@ pub(super) struct Tone {
 }
 
 impl Tone {
+    pub(super) fn new(rate: NonZeroU32) -> Self {
+        Self {
+            bands: Cascade::new(bands(), rate),
+            parameters: parameter_domains(),
+        }
+    }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), FilterError> {
         stereo_frame_count(input, &wet).ok_or(FilterError::Shape)?;
         let [left, right] = wet;
@@ -41,13 +45,6 @@ impl Tone {
             return Err(FilterError::Parameters);
         }
         self.bands.set(change.index, decibels(change.value))
-    }
-
-    pub(super) fn new(rate: NonZeroU32) -> Self {
-        Self {
-            bands: Cascade::new(bands(), rate),
-            parameters: parameter_domains(),
-        }
     }
 
     delegate::delegate! {

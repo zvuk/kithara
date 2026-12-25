@@ -424,12 +424,12 @@ impl DeckEffect for Saturator {
         }
     }
 
-    fn set(&mut self, change: FxParamChange) {
-        let _ = Self::set(self, change);
-    }
-
     fn reset(&mut self) {
         Self::reset(self);
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        let _ = Self::set(self, change);
     }
 
     fn tail_exhausted(&self) -> bool {

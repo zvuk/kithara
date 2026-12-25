@@ -154,6 +154,10 @@ impl SubMono {
         Ok(())
     }
 
+    fn is_reset(&self) -> bool {
+        self.low_cut.is_reset() && self.side.is_reset()
+    }
+
     /// Prepared native domain of the crossover frequency.
     #[must_use]
     pub fn parameters(&self) -> &[FxParamDescriptor] {
@@ -266,10 +270,6 @@ impl SubMono {
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
         self.frequency.has_settled() && self.is_reset()
-    }
-
-    fn is_reset(&self) -> bool {
-        self.low_cut.is_reset() && self.side.is_reset()
     }
 }
 

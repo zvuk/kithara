@@ -104,13 +104,13 @@ pub trait DeckEffect: Send {
     /// signal.
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
 
-    /// Applies a declared change validated against [`DeckEffect::parameters`]
-    /// from the next frame processed, without allocating or freeing.
-    fn set(&mut self, change: FxParamChange);
-
     /// Starts afresh with the present parameter values. No history, glide or
     /// fade remains. Neither allocates nor frees.
     fn reset(&mut self);
+
+    /// Applies a declared change validated against [`DeckEffect::parameters`]
+    /// from the next frame processed, without allocating or freeing.
+    fn set(&mut self, change: FxParamChange);
 
     /// Reports whether silent input stays silent with no pending glide, fade
     /// or tail. Until true, the owner keeps calling on silent input.

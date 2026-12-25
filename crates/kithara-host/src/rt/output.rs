@@ -120,10 +120,9 @@ fn production_spectral_slot(max_sample_rate: NonZeroU32) -> SpectralDelayConfig 
         .expect("invariant: a fitted history is a valid configuration")
 }
 
-/// Builds the production master chain: four assignable slots, then the
-/// graphic EQ behind its own switch, all switched off. Every slot offers the
-/// built-in processors in menu order. The slots start with one of each in
-/// that order.
+/// Builds the production master chain, all switched off: four assignable slots,
+/// then the graphic EQ behind its own switch. Every slot offers the built-in
+/// processors in menu order, and the slots start with one of each in that order.
 #[must_use]
 pub fn production_master_fx<S: 'static>() -> FxRack<S> {
     let slot = |initial| -> Arc<dyn FxSlot<S>> {

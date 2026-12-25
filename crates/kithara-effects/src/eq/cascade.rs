@@ -6,12 +6,10 @@ use super::{EqBandConfig, FilterKind, Glide};
 use crate::consts;
 
 /// Stereo EQ bands in series, each with a gain that glides frame by frame.
-///
 /// A band settled at 0 dB, or with its centre at or above Nyquist, passes the
 /// signal bit for bit and holds no history.
 pub(crate) struct Cascade<const N: usize>([Band; N]);
 
-/// One band and the filter that shapes it.
 struct Band {
     config: EqBandConfig,
     /// `None` at a rate that puts the centre at or above Nyquist.
@@ -35,16 +33,16 @@ impl<const N: usize> Cascade<N> {
         self.0.iter().all(rests)
     }
 
+    pub(crate) fn process(&mut self, [left, right]: [&mut [f32]; 2]) -> Result<(), FilterError> {
+        let mut bands = self.0.iter_mut();
+        bands.try_for_each(|band| band.process([&mut *left, &mut *right]))
+    }
+
     pub(crate) fn reset(&mut self) {
         for band in &mut self.0 {
             band.filter.reset();
             band.gain.reset_to_target();
         }
-    }
-
-    pub(crate) fn process(&mut self, [left, right]: [&mut [f32]; 2]) -> Result<(), FilterError> {
-        let mut bands = self.0.iter_mut();
-        bands.try_for_each(|band| band.process([&mut *left, &mut *right]))
     }
 
     /// Moves every band to `rate`. The glides continue, and so does the

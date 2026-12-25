@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Public graphic EQ contract.
+//! Public graphic EQ contract. `master_eq.rs` holds the response of each band.
 //!
-//! The preamp scales the whole curve. A live curve moves a steady signal
-//! without a step, an edit sounds on its own frame, and the block size does
-//! not change the output. `master_eq.rs` holds the response of each band.
+//! The preamp and the 31 Hz shelf alone move a steady signal. The second edit
+//! of the block size test lands in the middle of a glide.
 
 use std::{f64::consts::TAU, num::NonZeroU32};
 
@@ -54,23 +53,17 @@ fn set(eq: &mut dyn DeckEffect, changes: &[(usize, f64)]) {
     }
 }
 
-/// The largest move of `plane` from one sample to the next.
 fn step(plane: &[f32]) -> f32 {
     let steps = plane.windows(2).map(|w| (w[1] - w[0]).abs());
     steps.fold(0.0, f32::max)
 }
 
-/// The sharpest bend of `plane` at one sample. A step bends it by its height,
-/// and a glide by the change of its slope.
+/// A step bends `plane` by its height, and a glide by the change of its slope.
 fn bend(plane: &[f32]) -> f32 {
     let bends = plane.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
     bends.fold(0.0, f32::max)
 }
 
-/// One batch raises the preamp and every band by 12 dB on a steady signal,
-/// and another returns them to 0 dB. The output rises and falls without a
-/// step or a sharp bend. The preamp and the 31 Hz shelf alone move it by as
-/// much, also at a high rate.
 #[kithara::test]
 fn graphic_eq_moves_a_live_curve_without_a_step() {
     for (rate, moved) in [(44_100, 0..=10), (48_000, 0..=10), (384_000, 0..=1)] {
@@ -94,8 +87,6 @@ fn graphic_eq_moves_a_live_curve_without_a_step() {
     }
 }
 
-/// A curve change at frame 1 000 and a second one mid-glide at frame 3 001
-/// sound on their frames and give the same output in blocks of any size.
 #[kithara::test]
 fn graphic_eq_glides_alike_in_any_block_size() {
     const FRAMES: usize = 6_000;
@@ -146,14 +137,14 @@ fn graphic_eq_glides_alike_in_any_block_size() {
     }
 }
 
-/// A band that was raised and then returns to its flat gain moves no sample
-/// by a step and does not bend, from the last frame before the edit. The level
-/// is high so that a dropped history shows. Then the input passes bit for bit.
 #[kithara::test]
 fn graphic_eq_returns_a_raised_band_to_flat_without_a_step() {
+    /// High, so that a dropped history shows as a step.
+    const LEVEL: f32 = 0.4;
+
     for rate in [44_100, 48_000, 96_000, 192_000, 384_000] {
         let rate = NonZeroU32::new(rate).expect("a nonzero rate");
-        let steady = vec![0.4_f32; frames(rate, 0.125)];
+        let steady = vec![LEVEL; frames(rate, 0.125)];
         let clicks: Vec<_> = [0.4, -0.3, 0.2].into_iter().cycle().take(BLOCK).collect();
         for index in 1..=10 {
             for value in [12.0, -12.0] {

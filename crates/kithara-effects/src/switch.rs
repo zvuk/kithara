@@ -67,15 +67,13 @@ pub(crate) enum Cell {
 
 /// Prepared processors behind one switch, of which at most one stands there.
 ///
-/// The output is a weighted sum of the input and every choice. The shares
-/// move linearly over 5 ms to the input alone or to the selected choice
-/// alone. A choice without a share is absent: it takes edits but no audio,
-/// and it starts reset when the fade to it starts.
+/// The output sums the input and every choice by shares that move linearly over
+/// 5 ms to one source. A choice without a share is absent: it takes edits but no
+/// audio, and it starts reset when the fade to it starts.
 pub(crate) struct Switched {
     choices: Box<[Box<dyn DeckEffect>]>,
     cells: Box<[Cell]>,
     parameters: Box<[FxParamDescriptor]>,
-    /// The choice that stands behind the switch, counted from 1; 0 is EMPTY.
     selected: usize,
     on: bool,
     /// The source the fade moves to: 0 is the input, then the choices.
@@ -119,39 +117,6 @@ impl Switched {
         if self.on { self.selected } else { 0 }
     }
 
-    /// Starts a fade from the shares of the moment when the goal has moved.
-    /// A choice that still has a share runs on; an absent one starts reset.
-    fn retarget(&mut self) {
-        let goal = self.goal();
-        if goal == self.target {
-            return;
-        }
-        for source in 0..self.from.len() {
-            self.from[source] = self.share(source, 0);
-        }
-        self.target = goal;
-        self.step = 0;
-        if self.from[goal] == 0.0
-            && let Some(choice) = self.target_choice()
-        {
-            choice.reset();
-        }
-    }
-
-    fn target_choice(&mut self) -> Option<&mut Box<dyn DeckEffect>> {
-        self.choices.get_mut(self.target.checked_sub(1)?)
-    }
-
-    fn share(&self, source: usize, frames: usize) -> f32 {
-        let goal = if source == self.target { 1.0 } else { 0.0 };
-        let step = self.step + frames;
-        if step >= self.steps {
-            return goal;
-        }
-        let (step, steps): (f32, f32) = (step.as_(), self.steps.as_());
-        self.from[source] + step / steps * (goal - self.from[source])
-    }
-
     fn mix(&mut self, input: [&[f32]; 2], [left, right]: [&mut [f32]; 2]) {
         let frames = input[0].len();
         for (dry, out) in input.into_iter().zip([&mut *left, &mut *right]) {
@@ -176,6 +141,25 @@ impl Switched {
         self.step += frames;
     }
 
+    /// Starts a fade from the present shares when the goal has moved.
+    /// A choice that still has a share runs on; an absent one starts reset.
+    fn retarget(&mut self) {
+        let goal = self.goal();
+        if goal == self.target {
+            return;
+        }
+        for source in 0..self.from.len() {
+            self.from[source] = self.share(source, 0);
+        }
+        self.target = goal;
+        self.step = 0;
+        if self.from[goal] == 0.0
+            && let Some(choice) = self.target_choice()
+        {
+            choice.reset();
+        }
+    }
+
     fn settle(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         self.step = self.steps;
         if let Some(choice) = self.target_choice() {
@@ -185,6 +169,20 @@ impl Switched {
                 out.copy_from_slice(dry);
             }
         }
+    }
+
+    fn share(&self, source: usize, frames: usize) -> f32 {
+        let goal = if source == self.target { 1.0 } else { 0.0 };
+        let step = self.step + frames;
+        if step >= self.steps {
+            return goal;
+        }
+        let (step, steps): (f32, f32) = (step.as_(), self.steps.as_());
+        self.from[source] + step / steps * (goal - self.from[source])
+    }
+
+    fn target_choice(&mut self) -> Option<&mut Box<dyn DeckEffect>> {
+        self.choices.get_mut(self.target.checked_sub(1)?)
     }
 }
 
@@ -223,6 +221,14 @@ impl DeckEffect for Switched {
         }
     }
 
+    fn reset(&mut self) {
+        self.target = self.goal();
+        self.step = self.steps;
+        if let Some(choice) = self.target_choice() {
+            choice.reset();
+        }
+    }
+
     /// Keeps the selection or Enabled when `change` lies outside its domain.
     /// The next frame processed starts one fade for all edits before it.
     fn set(&mut self, change: FxParamChange) {
@@ -237,14 +243,6 @@ impl DeckEffect for Switched {
             Cell::Control { choice, index } => {
                 self.choices[choice].set(FxParamChange { index, value });
             }
-        }
-    }
-
-    fn reset(&mut self) {
-        self.target = self.goal();
-        self.step = self.steps;
-        if let Some(choice) = self.target_choice() {
-            choice.reset();
         }
     }
 
