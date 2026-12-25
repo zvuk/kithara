@@ -38,7 +38,7 @@ pub(super) fn record(phase: &str) -> Result<()> {
         "sccache statistics",
         cache_report::INPUT_LIMIT,
     );
-    retain(&process, &tools, &primary, &fallback, phase)
+    retain(&process, &tools, &primary, &fallback, None, phase)
 }
 
 /// Retain only typed observations before the caller stops its cache daemon.
@@ -47,8 +47,11 @@ pub(in crate::ci) fn retain(
     tools: &ToolsConfig,
     primary: &Result<String>,
     fallback: &Result<String>,
+    summary_markdown: Option<&str>,
     lane: &str,
 ) -> Result<()> {
+    const SUMMARY_MARKDOWN_LIMIT: usize = 32 * 1024;
+    const REPORT_BUDGET_WITH_SUMMARY: usize = 240 * 1024;
     let full = process.capture_bounded(
         tools.program("kache"),
         &["stats", "--full", "--json"],
@@ -82,6 +85,16 @@ pub(in crate::ci) fn retain(
         .environment_path("KACHE_RUNTIME_DIR")
         .and_then(|runtime| cache_report::transfer_history(&runtime))
         .unwrap_or(Value::Null);
+    if let Some(markdown) = summary_markdown
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let bounded = &markdown[..markdown.floor_char_boundary(SUMMARY_MARKDOWN_LIMIT)];
+        report["summary_markdown"] = json!(bounded);
+        if serde_json::to_vec(&report).is_ok_and(|bytes| bytes.len() > REPORT_BUDGET_WITH_SUMMARY) {
+            report["summary_markdown"] = Value::Null;
+        }
+    }
     Ok(cache_report::write(
         process.root(),
         lane,
@@ -458,6 +471,7 @@ mod tests {
             &tools,
             &Ok("{}".into()),
             &Ok(String::new()),
+            None,
             "test",
         )
         .unwrap();

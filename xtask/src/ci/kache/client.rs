@@ -205,6 +205,28 @@ pub(crate) fn require_remote(stats: &str) -> Result<()> {
     bootstrap::require_remote(stats).map_err(Into::into)
 }
 
+pub(crate) fn last_build_summary(
+    process: &Process,
+    tools: &ToolsConfig,
+    format: Option<&str>,
+) -> Result<String> {
+    const LAST_BUILD_SUMMARY_LIMIT: usize = 64 * 1024;
+    let mut command = process.command(tools.program("kache"));
+    command
+        .args(["stats", "--last-build", "--redact"])
+        .env("GITHUB_ACTIONS", "")
+        .env("GITLAB_CI", "");
+    if let Some(format) = format {
+        command.args(["--format", format]);
+    }
+    process.capture_bounded_command(
+        &mut command,
+        "kache last-build summary",
+        Duration::from_secs(15),
+        LAST_BUILD_SUMMARY_LIMIT,
+    )
+}
+
 /// Collect every local compiler store of the host, and account for what each
 /// one holds beside the target it is configured with.
 /// Guest locks do not exclude host writers on the shared volume.
