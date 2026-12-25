@@ -6,7 +6,8 @@ use std::{
 
 use ::kithara::{
     abr::{AbrHandle, AbrMode},
-    audio::{AudioEvent, SeekLifecycleStage},
+    assets::AssetEvent,
+    audio::{AudioEvent, DecoderEvent, SeekLifecycleStage},
     bufpool::HasPool,
     decode::DecoderBackend,
     download::DownloaderEvent,
@@ -1206,28 +1207,50 @@ where
 }
 
 /// Whether attributed source work advances the awaited track's load.
+///
+/// Every variant counted here proves the awaited track's load moved. Fetch
+/// edges are the obvious ones, but a load spends most of its wall time after
+/// the last fetch edge: waiting for a downloader slot, transferring a body that
+/// reports no per-chunk event, committing assets, and opening the decoder. A
+/// predicate that counts only fetch edges reads those stretches as a stall.
+/// Variants that report a stall or a failure stay excluded.
 pub fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> bool {
     event.meta.track == Some(id)
         && matches!(
             &event.event,
             TestEvent::Hls(
                 HlsEvent::PlaylistsLoaded { .. }
+                    | HlsEvent::SegmentReadStart { .. }
                     | HlsEvent::SegmentReadComplete {
                         bytes_read: 1..,
                         ..
                     }
+                    | HlsEvent::ReadProgress { .. }
+                    | HlsEvent::ReaderSeek { .. }
+                    | HlsEvent::CacheComplete { .. }
             ) | TestEvent::Downloader(
-                DownloaderEvent::RequestStarted { .. }
+                DownloaderEvent::RequestEnqueued { .. }
+                    | DownloaderEvent::RequestStarted { .. }
                     | DownloaderEvent::FirstByte {
                         status: 200..=299,
                         ..
                     }
                     | DownloaderEvent::BodyResumed { .. }
+                    | DownloaderEvent::LoadSlow { .. }
                     | DownloaderEvent::RequestCompleted {
                         bytes_transferred: 1..,
                         ..
                     }
-            )
+            ) | TestEvent::Asset(AssetEvent::Committed { .. })
+                | TestEvent::Decoder(
+                    DecoderEvent::DecoderChanged { .. }
+                        | DecoderEvent::GaplessResolved { .. }
+                        | DecoderEvent::ResamplerConfigured { .. }
+                )
+                | TestEvent::Audio(
+                    AudioEvent::FormatDetected { .. }
+                        | AudioEvent::PlaybackResamplerConfigured { .. }
+                )
         )
 }
 
@@ -1324,6 +1347,68 @@ mod capture_tests {
             bus.publish(event);
             let envelope = receiver.try_recv().expect("source envelope");
             assert!(is_track_source_progress(&envelope, id), "{envelope:?}");
+        }
+    }
+
+    /// A load spends most of its wall time after the last fetch edge: waiting
+    /// for a downloader slot, transferring a body that reports no per-chunk
+    /// event, committing assets, and opening the decoder. Those events prove
+    /// the awaited track's load moved and must reset the idle watchdog.
+    #[kithara::test(native)]
+    fn source_progress_accepts_post_fetch_load_work_for_awaited_track() {
+        let id = TrackId(7);
+        let request_id = RequestId::new(NonZeroU64::MIN);
+        for (track, expected) in [(Some(id), true), (Some(TrackId(8)), false), (None, false)] {
+            let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
+                track,
+                ..ScopeLabel::default()
+            });
+            let mut receiver = bus.subscribe::<TestEvent>();
+            for event in [
+                HlsEvent::SegmentReadStart {
+                    variant: 0,
+                    segment_index: 0,
+                    byte_offset: 0,
+                },
+                HlsEvent::ReadProgress {
+                    position: 0,
+                    total: None,
+                },
+                HlsEvent::CacheComplete { total_bytes: None },
+            ] {
+                bus.publish(event);
+                let envelope = receiver.try_recv().expect("source envelope");
+                assert_eq!(
+                    is_track_source_progress(&envelope, id),
+                    expected,
+                    "track={track:?}"
+                );
+            }
+            for event in [DownloaderEvent::LoadSlow {
+                request_id,
+                elapsed: Duration::ZERO,
+            }] {
+                bus.publish(event);
+                let envelope = receiver.try_recv().expect("source envelope");
+                assert_eq!(
+                    is_track_source_progress(&envelope, id),
+                    expected,
+                    "track={track:?}"
+                );
+            }
+            for event in [AssetEvent::Committed {
+                asset_root: String::new(),
+                rel_path: String::new(),
+                final_len: None,
+            }] {
+                bus.publish(event);
+                let envelope = receiver.try_recv().expect("source envelope");
+                assert_eq!(
+                    is_track_source_progress(&envelope, id),
+                    expected,
+                    "track={track:?}"
+                );
+            }
         }
     }
 
