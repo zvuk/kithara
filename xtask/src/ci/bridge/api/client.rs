@@ -270,6 +270,7 @@ impl Gitlab {
                 .context("GitLab pipeline list entry has no numeric id")?;
             let variables = self.pipeline_variables(id)?;
             verification_variables(&variables, head_sha, base_sha)?;
+            recovered_scope_from_variables(&variables)?;
             ids.push(id);
         }
         Ok(ids)
@@ -359,6 +360,13 @@ impl Gitlab {
             #[expr(full_scope_variables(&$?))]
             #[call(pipeline_variables)]
             pub(in crate::ci::bridge) fn has_full_scope(&self, pipeline_id: u64) -> Result<bool>;
+            /// Classify stored quarantine controls for a recovered or attached run.
+            #[expr(recovered_scope_from_variables(&$?))]
+            #[call(pipeline_variables)]
+            pub(in crate::ci::bridge) fn recovered_scope(
+                &self,
+                pipeline_id: u64,
+            ) -> Result<RecoveredScope>;
             /// Draft test scope bound to `pipeline_id`, including a proven empty block.
             #[expr(draft_tests_from_variables(&$?))]
             #[call(pipeline_variables)]
@@ -548,6 +556,17 @@ pub(in crate::ci::bridge) enum BoundDraftTests {
     Block(String),
 }
 
+/// Quarantine controls GitLab stored for one recovered pipeline.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::ci::bridge) enum RecoveredScope {
+    /// Empty selection flags. `draft` is the stored Draft bit.
+    Whole { draft: bool },
+    /// Ready reuse of a proven Draft run.
+    Rest { tests: BoundDraftTests },
+    /// Retired failed-only job selection.
+    Jobs,
+}
+
 /// Jobs the prior draft answered for. Unknown or failed evidence names none,
 /// so the ready run keeps the full newly eligible plan.
 fn answered_draft_jobs(run: Run<'_>, query: impl FnOnce(u64) -> Vec<String>) -> Vec<String> {
@@ -678,6 +697,68 @@ fn full_scope_variables(value: &Value) -> Result<bool> {
             && optional_variable(variables, consts::QUARANTINE_REUSED_ENV)? == Some("")
             && optional_variable(variables, consts::QUARANTINE_DRAFT_JOBS_ENV)? == Some(""),
     )
+}
+
+/// Classify stored controls. Missing, duplicate, or mixed flags fail closed.
+fn recovered_scope_from_variables(value: &Value) -> Result<RecoveredScope> {
+    let variables = value
+        .as_array()
+        .context("GitLab pipeline variables response was not an array")?;
+    let draft = require_present(variables, "KITHARA_QUARANTINE_DRAFT")?;
+    let jobs = require_present(variables, consts::QUARANTINE_JOBS_ENV)?;
+    let reused = require_present(variables, consts::QUARANTINE_REUSED_ENV)?;
+    let draft_jobs = require_present(variables, consts::QUARANTINE_DRAFT_JOBS_ENV)?;
+    let draft = match draft {
+        "1" => true,
+        "" => false,
+        other => bail!("GitLab pipeline Draft control is {other:?}"),
+    };
+    if !jobs.is_empty() {
+        if reused.is_empty() && draft_jobs.is_empty() {
+            return Ok(RecoveredScope::Jobs);
+        }
+        bail!("GitLab pipeline mixes failed-only jobs with reuse controls");
+    }
+    if reused == "1" && !draft_jobs.is_empty() && !draft {
+        return Ok(RecoveredScope::Rest {
+            tests: draft_tests_from_variables(value)?,
+        });
+    }
+    if reused.is_empty() && draft_jobs.is_empty() {
+        return Ok(RecoveredScope::Whole { draft });
+    }
+    bail!("GitLab pipeline reuse controls are inconsistent")
+}
+
+/// Whether stored controls can answer the ledger intent.
+///
+/// A whole run is valid even when the ledger still names Rest. That fallback
+/// is conservative. A Rest run is valid only for known Rest intent with the
+/// same Draft tests. Failed-only jobs never match.
+pub(in crate::ci::bridge) fn recovered_scope_matches(
+    scope: Scope,
+    repeat: Option<&Repeat>,
+    actual: &RecoveredScope,
+) -> bool {
+    match actual {
+        RecoveredScope::Whole { draft } => *draft == (scope == Scope::Draft),
+        RecoveredScope::Rest { tests } => {
+            scope == Scope::Full
+                && matches!(
+                    repeat,
+                    Some(Repeat::RestOfDraft {
+                        tests: recorded,
+                        pipeline: Some(_),
+                    }) if recorded_draft_tests_match(recorded.as_deref(), tests)
+                )
+        }
+        RecoveredScope::Jobs => false,
+    }
+}
+
+fn require_present<'a>(variables: &'a [Value], key: &str) -> Result<&'a str> {
+    optional_variable(variables, key)?
+        .with_context(|| format!("GitLab pipeline variable {key} is missing"))
 }
 
 /// Read the Draft test block GitLab stored on the pipeline.
@@ -1448,6 +1529,81 @@ mod tests {
         assert!(!full_scope_variables(&variables).unwrap());
         assert!(!whole(Vec::new()).unwrap());
         assert!(full_scope_variables(&json!({})).is_err());
+        let recovered =
+            |draft: &str, jobs: &str, reused: &str, draft_jobs: &str, tests: Option<&str>| {
+                let mut values = vec![
+                    json!({"key": "KITHARA_QUARANTINE_SHA", "value": "head"}),
+                    json!({"key": "KITHARA_QUARANTINE_BASE_SHA", "value": "base"}),
+                    json!({"key": "KITHARA_QUARANTINE_DRAFT", "value": draft}),
+                    json!({"key": consts::QUARANTINE_JOBS_ENV, "value": jobs}),
+                    json!({"key": consts::QUARANTINE_REUSED_ENV, "value": reused}),
+                    json!({"key": consts::QUARANTINE_DRAFT_JOBS_ENV, "value": draft_jobs}),
+                ];
+                if let Some(tests) = tests {
+                    values.push(json!({"key": PR_TESTS_ENV, "value": tests}));
+                }
+                recovered_scope_from_variables(&Value::Array(values))
+            };
+        assert_eq!(
+            recovered("", "", "", "", None).unwrap(),
+            RecoveredScope::Whole { draft: false }
+        );
+        assert_eq!(
+            recovered("1", "", "", "", Some("filter = \"x\"")).unwrap(),
+            RecoveredScope::Whole { draft: true }
+        );
+        assert_eq!(
+            recovered("", "", "1", "/^(linux:lint)$/", Some("nightly")).unwrap(),
+            RecoveredScope::Rest {
+                tests: BoundDraftTests::Block("nightly".into()),
+            }
+        );
+        assert_eq!(
+            recovered("", "/^(linux:lint)$/", "", "", None).unwrap(),
+            RecoveredScope::Jobs
+        );
+        assert!(recovered("", "", "", "", None).is_ok());
+        assert!(
+            recovered_scope_from_variables(&variables).is_err(),
+            "missing reuse controls fail closed"
+        );
+        assert!(recovered("", "/^(linux:lint)$/", "1", "/^(linux:lint)$/", None).is_err());
+        assert!(recovered("", "", "1", "", None).is_err());
+        assert!(recovered_scope_matches(
+            Scope::Full,
+            None,
+            &RecoveredScope::Whole { draft: false }
+        ));
+        assert!(
+            !recovered_scope_matches(Scope::Full, None, &RecoveredScope::Jobs),
+            "a job subset cannot inherit whole intent"
+        );
+        assert!(
+            !recovered_scope_matches(
+                Scope::Full,
+                None,
+                &RecoveredScope::Rest {
+                    tests: BoundDraftTests::Absent,
+                }
+            ),
+            "Rest controls cannot masquerade as whole intent"
+        );
+        let rest = Repeat::RestOfDraft {
+            tests: Some("nightly".into()),
+            pipeline: Some(41),
+        };
+        assert!(recovered_scope_matches(
+            Scope::Full,
+            Some(&rest),
+            &RecoveredScope::Rest {
+                tests: BoundDraftTests::Block("nightly".into()),
+            }
+        ));
+        assert!(recovered_scope_matches(
+            Scope::Full,
+            Some(&rest),
+            &RecoveredScope::Whole { draft: false }
+        ));
         for index in 0..controls.len() {
             let mut missing = controls.to_vec();
             missing.remove(index);

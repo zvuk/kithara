@@ -12,7 +12,7 @@ use kithara_devtools::{
 use tracing::{info, warn};
 
 use super::{
-    api::{BoundDraftTests, Github, Gitlab, Run},
+    api::{BoundDraftTests, Github, Gitlab, RecoveredScope, Run, recovered_scope_matches},
     checks::{self, GitlabTarget},
     command::{BridgeConfig, TrustedAuthors},
     git::{GitRepo, Judged},
@@ -156,6 +156,8 @@ trait PullBridge {
 
     fn has_full_scope(&self, pipeline_id: u64) -> Result<bool>;
 
+    fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope>;
+
     fn create_pipeline(&self, reference: &str, key: (&str, &str), run: Run<'_>) -> Result<u64>;
     fn cancel_pipelines(&self, reference: &str) -> Result<()>;
     fn gitlab_quarantine_refs(&self) -> Result<Vec<String>>;
@@ -198,6 +200,7 @@ impl PullBridge for Bridge {
             ) -> Result<Vec<u64>>;
             fn bound_draft_tests(&self, pipeline_id: u64) -> Result<BoundDraftTests>;
             fn has_full_scope(&self, pipeline_id: u64) -> Result<bool>;
+            fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope>;
             fn cancel_pipelines(&self, reference: &str) -> Result<()>;
         }
     }
@@ -1045,14 +1048,16 @@ fn verify_pull<B: PullBridge>(
         );
     };
 
-    bind_actual_scope(
+    if bind_actual_scope(
         bridge,
         ledger,
         &pull.head_sha,
         base_sha,
         entry.attempt,
         pipeline_id,
-    )?;
+    )? {
+        return Ok(());
+    }
     let entry = ledger
         .get(&pull.head_sha, base_sha)?
         .context("verification disappeared after full-scope bind")?;
@@ -1181,14 +1186,16 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
         .get(&pull.head_sha, base_sha)?
         .and_then(|bound| bound.pipeline_id)
     {
-        bind_actual_scope(
+        if bind_actual_scope(
             bridge,
             ledger,
             &pull.head_sha,
             base_sha,
             entry.attempt,
             pipeline_id,
-        )?;
+        )? {
+            return Ok(());
+        }
     }
     if entry.scope == Scope::Draft
         && let Some(pipeline_id) = ledger
@@ -1208,6 +1215,9 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
 }
 
 /// Normalize ledger repeats to the pipeline GitLab actually ran.
+///
+/// A recovered partial cannot inherit whole intent. Known Rest stays valid
+/// when stored reuse controls match. A whole fallback clears Rest intent.
 fn bind_actual_scope<B: PullBridge>(
     bridge: &B,
     ledger: &Ledger,
@@ -1215,11 +1225,33 @@ fn bind_actual_scope<B: PullBridge>(
     base_sha: &str,
     attempt: u64,
     pipeline_id: u64,
-) -> Result<()> {
-    if bridge.has_full_scope(pipeline_id)? {
-        ledger.clear_repeats(head_sha, base_sha, attempt, pipeline_id)?;
+) -> Result<bool> {
+    let Some(entry) = ledger.get(head_sha, base_sha)? else {
+        bail!("verification {head_sha}:{base_sha} is missing");
+    };
+    if entry.attempt != attempt || entry.pipeline_id != Some(pipeline_id) {
+        bail!("cannot bind scope from a pipeline this attempt does not own");
     }
-    Ok(())
+    let actual = match bridge.recovered_scope(pipeline_id) {
+        Ok(actual) => actual,
+        Err(error) => {
+            publish_partial_pending(bridge, head_sha)?;
+            return Err(error);
+        }
+    };
+    if recovered_scope_matches(entry.scope, entry.repeats.as_ref(), &actual) {
+        if matches!(actual, RecoveredScope::Whole { .. }) {
+            ledger.clear_repeats(head_sha, base_sha, attempt, pipeline_id)?;
+        }
+        return Ok(false);
+    }
+    publish_partial_pending(bridge, head_sha)?;
+    if entry.state == VerificationState::Verified {
+        ledger.retry(head_sha, base_sha)?;
+    } else {
+        ledger.release(head_sha, base_sha, attempt, pipeline_id)?;
+    }
+    Ok(true)
 }
 
 /// Bind Draft tests from the pipeline GitLab ran.
@@ -4108,6 +4140,7 @@ mod tests {
         discovered_pipelines: RefCell<Vec<(String, u64)>>,
         pipeline_draft_tests: RefCell<BTreeMap<u64, BoundDraftTests>>,
         pipeline_full_scope: RefCell<BTreeMap<u64, bool>>,
+        pipeline_recovered_scope: RefCell<BTreeMap<u64, RecoveredScope>>,
         full_scope_error: Cell<bool>,
         lose_create_response: Cell<bool>,
         cancelled_refs: RefCell<Vec<String>>,
@@ -4149,6 +4182,7 @@ mod tests {
                 discovered_pipelines: RefCell::new(Vec::new()),
                 pipeline_draft_tests: RefCell::new(BTreeMap::new()),
                 pipeline_full_scope: RefCell::new(BTreeMap::new()),
+                pipeline_recovered_scope: RefCell::new(BTreeMap::new()),
                 full_scope_error: Cell::new(false),
                 lose_create_response: Cell::new(false),
                 cancelled_refs: RefCell::new(Vec::new()),
@@ -4364,6 +4398,21 @@ mod tests {
                 .unwrap_or(false))
         }
 
+        fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope> {
+            if self.full_scope_error.get() {
+                bail!("pipeline scope evidence is unavailable");
+            }
+            if let Some(scope) = self.pipeline_recovered_scope.borrow().get(&pipeline_id) {
+                return Ok(scope.clone());
+            }
+            Ok(RecoveredScope::Whole {
+                draft: matches!(
+                    self.pipeline_draft_tests.borrow().get(&pipeline_id),
+                    Some(BoundDraftTests::Absent | BoundDraftTests::Block(_))
+                ),
+            })
+        }
+
         fn create_pipeline(
             &self,
             reference: &str,
@@ -4378,9 +4427,29 @@ mod tests {
                 base_sha.to_owned(),
             ));
             self.created_runs.borrow_mut().push(run.repeat.cloned());
+            let recovered = match (run.scope, run.repeat) {
+                (
+                    Scope::Full,
+                    Some(Repeat::RestOfDraft {
+                        tests,
+                        pipeline: Some(_),
+                    }),
+                ) => RecoveredScope::Rest {
+                    tests: match tests.as_deref() {
+                        None | Some("") => BoundDraftTests::Absent,
+                        Some(block) => BoundDraftTests::Block(block.to_owned()),
+                    },
+                },
+                (scope, _) => RecoveredScope::Whole {
+                    draft: scope == Scope::Draft,
+                },
+            };
             self.pipeline_full_scope
                 .borrow_mut()
-                .insert(id, run.repeat.is_none());
+                .insert(id, matches!(recovered, RecoveredScope::Whole { .. }));
+            self.pipeline_recovered_scope
+                .borrow_mut()
+                .insert(id, recovered);
             let evidence = match (run.scope, run.pr_tests) {
                 (Scope::Draft, Some(block)) if !block.is_empty() => {
                     BoundDraftTests::Block(block.to_owned())
@@ -4985,6 +5054,12 @@ mod tests {
                 serde_json::json!({"rest_of_draft": {"tests": "nightly", "pipeline": 41}}),
             );
         });
+        bridge.pipeline_recovered_scope.borrow_mut().insert(
+            42,
+            RecoveredScope::Rest {
+                tests: BoundDraftTests::Block("nightly".into()),
+            },
+        );
         bridge.moved.borrow_mut().push("CHANGELOG.md".into());
         bridge
             .pull_changed
@@ -5110,6 +5185,23 @@ mod tests {
         assert_eq!(recovered.pipeline_id, Some(42));
         assert_eq!(recovered.tests.as_deref(), Some("filter = \"x\""));
         assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+
+        bridge
+            .pipeline_recovered_scope
+            .borrow_mut()
+            .insert(42, RecoveredScope::Jobs);
+        bridge
+            .report_status(consts::PULL_HEAD, "success", "old green", None)
+            .unwrap();
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let reopened = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reopened.state, VerificationState::Testing);
+        assert_eq!(reopened.pipeline_id, None);
+        assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
     }
 
     #[test]
@@ -5419,6 +5511,10 @@ mod tests {
         });
         bridge.pipeline_full_scope.borrow_mut().insert(42, true);
         bridge
+            .pipeline_recovered_scope
+            .borrow_mut()
+            .insert(42, RecoveredScope::Whole { draft: false });
+        bridge
             .tree_per_head
             .borrow_mut()
             .insert(head.to_owned(), "ready-tree".to_owned());
@@ -5432,6 +5528,23 @@ mod tests {
         assert_eq!(entry.state, VerificationState::Verified);
         assert!(ledger.whole_proof(head, consts::CURRENT_BASE).unwrap());
         assert!(bridge.created_pipelines.borrow().is_empty());
+
+        ledger.retry(head, consts::CURRENT_BASE).unwrap();
+        ledger.attach(head, consts::CURRENT_BASE, 2, 43).unwrap();
+        bridge
+            .pipeline_recovered_scope
+            .borrow_mut()
+            .insert(43, RecoveredScope::Jobs);
+        bridge
+            .report_status(head, "success", "old green", None)
+            .unwrap();
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let rejected = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(rejected.state, VerificationState::Testing);
+        assert_eq!(rejected.pipeline_id, None);
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+        assert!(!ledger.whole_proof(head, consts::CURRENT_BASE).unwrap());
     }
 
     #[test]
@@ -5590,6 +5703,12 @@ mod tests {
                 serde_json::json!({"rest_of_draft": {"tests": "nightly", "pipeline": 41}}),
             );
         });
+        bridge.pipeline_recovered_scope.borrow_mut().insert(
+            42,
+            RecoveredScope::Rest {
+                tests: BoundDraftTests::Block("nightly".into()),
+            },
+        );
         bridge
             .tree_per_head
             .borrow_mut()
