@@ -244,7 +244,7 @@ class PlayerViewModelBase: ObservableObject {
         }
     }
 
-    private func makeBackend(_ backend: DemoBackend) throws -> any AudioPlayerProtocol {
+    func makeBackend(_ backend: DemoBackend) throws -> any AudioPlayerProtocol {
         let replacement: any AudioPlayerProtocol
         switch backend {
         case .kithara:

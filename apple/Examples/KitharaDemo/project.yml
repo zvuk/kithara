@@ -35,8 +35,6 @@ settingGroups:
 targetTemplates:
   DemoSources:
     type: application
-    sources:
-      - Sources
     dependencies:
       - package: Kithara
         product: Kithara
@@ -47,6 +45,8 @@ targetTemplates:
       properties:
         UILaunchScreen: {}
   DemoPackaging:
+    sources:
+      - Sources
     preBuildScripts:
       - name: Bake DRM secrets
         script: |
@@ -148,23 +148,30 @@ targets:
       - target: KitharaDemo_iOS
         link: false
         embed: false
+    sources:
+      - path: Sources
+        excludes:
+          - PlayerViewModel.swift
+      - PlaylistHost
+      - PlaylistFixtures
+      - ../../Tests/KitharaTests/AudioFixture.swift
     preBuildScripts:
-      - name: Package two local catalogs
+      - name: Package fixture catalogs
         script: |
           set -eu
-          first=$(/usr/bin/plutil -extract tracks.0 json -o - "$SCRIPT_INPUT_FILE_0")
-          second=$(/usr/bin/plutil -extract tracks.1 json -o - "$SCRIPT_INPUT_FILE_0")
           mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
+          shared='{"id":"11","title":"Shared Track","url":"https://playlist.invalid/11.mp3","grid":"https://playlist.invalid/11.json"}'
           cat > "$SCRIPT_OUTPUT_FILE_0" <<EOF
           {"v":1,"playlists":[
-            {"v":1,"id":"first","title":"First Mix","tracks":[$first]},
-            {"v":1,"id":"second","title":"Second Mix","tracks":[$second]}
+            {"v":1,"id":"first","title":"First Mix","tracks":[$shared,
+              {"id":"12","title":"First Track","url":"https://playlist.invalid/12.mp3","grid":"https://playlist.invalid/12.json"}]},
+            {"v":1,"id":"second","title":"Second Mix","tracks":[$shared,
+              {"id":"13","title":"Second Track","url":"https://playlist.invalid/13.mp3","grid":"https://playlist.invalid/13.json"}]}
           ]}
           EOF
-        inputFiles:
-          - $(SRCROOT)/Resources/MixPlaylist/playlist.json
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DemoPlaylists.json
+        basedOnDependencyAnalysis: false
   PlaylistSwitchUITests_iOS:
     type: bundle.ui-testing
     platform: iOS
@@ -183,6 +190,8 @@ targets:
     platform: iOS
     sources:
       - UnitTests
+      - PlaylistFixtures
+      - ../../Tests/KitharaTests/AudioFixture.swift
     dependencies:
       - target: KitharaDemo_iOS
     settings:

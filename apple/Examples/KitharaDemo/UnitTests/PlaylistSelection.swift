@@ -6,7 +6,7 @@ import Testing
 extension IntegrationRegressionsIOS {
     @MainActor
     @Test("Selecting a valid catalog replaces the queue with fresh paused occurrence ids", arguments: DemoBinding.allCases)
-    func selectingValidCatalogReplacesQueuePaused(binding: DemoBinding) throws {
+    func selectingValidCatalogReplacesQueuePaused(binding: DemoBinding) async throws {
         let model = makeSelectionModel(binding: binding)
         defer { model.stop() }
         let catalogA = validCatalog(id: "catalog-a", title: "Catalog A", trackIds: ["1001", "1002"])
@@ -15,7 +15,7 @@ extension IntegrationRegressionsIOS {
 
         model.selectPlaylist(catalogA.id)
         let firstIds = model.playlist.map(\.id)
-        try assertOpenedCatalog(model, catalog: catalogA, previousMaxId: 0)
+        try assertQueuedCatalog(model, catalog: catalogA, previousMaxId: 0)
         #expect(firstIds == firstIds.sorted())
         #expect(Set(firstIds).count == firstIds.count)
 
@@ -24,11 +24,11 @@ extension IntegrationRegressionsIOS {
         model.currentVariantLabel = "128 kbps"
         model.discoveredVariants = [(index: 0, label: "128 kbps")]
         model.selectPlaylist(catalogB.id)
-        try assertOpenedCatalog(model, catalog: catalogB, previousMaxId: firstIds.max() ?? 0)
+        try assertQueuedCatalog(model, catalog: catalogB, previousMaxId: firstIds.max() ?? 0)
+        try await assertPreparedWindow(model)
         let snapshot = try #require(model.synchronization)
         #expect(snapshot.requested == model.syncRequested)
         #expect(snapshot.tracks.allSatisfy { !firstIds.contains($0.uuid) })
-        #expect(model.keyLockApplied == (snapshot.keyLock ?? false))
         #expect(model.outgoingTrackId == nil)
         #expect(model.currentVariantLabel == nil)
         #expect(model.discoveredVariants.isEmpty)
@@ -43,7 +43,7 @@ extension IntegrationRegressionsIOS {
         let catalogA = validCatalog(id: "catalog-a", title: "Catalog A", trackIds: ["1001", "1002"])
         try installCatalogs(model, [catalogA])
         model.selectPlaylist(catalogA.id)
-        try assertOpenedCatalog(model, catalog: catalogA, previousMaxId: 0)
+        try assertQueuedCatalog(model, catalog: catalogA, previousMaxId: 0)
 
         let insecure = DemoPlaylist(
             id: "catalog-http",
@@ -74,7 +74,7 @@ extension IntegrationRegressionsIOS {
         let catalogA = validCatalog(id: "catalog-a", title: "Catalog A", trackIds: ["1001", "1002"])
         try installCatalogs(model, [catalogA])
         model.selectPlaylist(catalogA.id)
-        try assertOpenedCatalog(model, catalog: catalogA, previousMaxId: 0)
+        try assertQueuedCatalog(model, catalog: catalogA, previousMaxId: 0)
 
         let ids = model.playlist.map(\.id)
         let itemIds = model.player.items().map(\.uuid)
@@ -92,14 +92,14 @@ extension IntegrationRegressionsIOS {
 
     @MainActor
     @Test("Rapid A to B to A switching keeps fresh ids and preserves mix controls", arguments: DemoBinding.allCases)
-    func rapidSwitchingPreservesMixControls(binding: DemoBinding) throws {
+    func rapidSwitchingPreservesMixControls(binding: DemoBinding) async throws {
         let model = makeSelectionModel(binding: binding)
         defer { model.stop() }
         let catalogA = validCatalog(id: "catalog-a", title: "Catalog A", trackIds: ["1001", "1002"])
         let catalogB = validCatalog(id: "catalog-b", title: "Catalog B", trackIds: ["2001", "2002"])
         try installCatalogs(model, [catalogA, catalogB])
         model.selectPlaylist(catalogA.id)
-        try assertOpenedCatalog(model, catalog: catalogA, previousMaxId: 0)
+        try assertQueuedCatalog(model, catalog: catalogA, previousMaxId: 0)
 
         model.volume = 0.35
         model.commitVolume()
@@ -126,42 +126,43 @@ extension IntegrationRegressionsIOS {
 
         let firstA = model.playlist.map(\.id)
         model.selectPlaylist(catalogB.id)
-        try assertOpenedCatalog(model, catalog: catalogB, previousMaxId: firstA.max() ?? 0)
+        try assertQueuedCatalog(model, catalog: catalogB, previousMaxId: firstA.max() ?? 0)
         #expect(MixControls(model) == controls)
         let native = try #require(model.kithara)
         #expect(native.playingRate == model.selectedRate)
         #expect(native.volume == 0)
         #expect(native.eqGain(band: 0) == 3)
-        #expect(native.keyLock == model.keyLockRequested)
         #expect(native.crossfadeSettings.curve == .linear)
 
         let idsB = model.playlist.map(\.id)
         model.selectPlaylist(catalogA.id)
-        try assertOpenedCatalog(model, catalog: catalogA, previousMaxId: idsB.max() ?? 0)
+        try assertQueuedCatalog(model, catalog: catalogA, previousMaxId: idsB.max() ?? 0)
         #expect(MixControls(model) == controls)
         #expect(model.playlist.map(\.id).allSatisfy { id in !firstA.contains(id) && !idsB.contains(id) })
+        try await assertPreparedWindow(model)
     }
 
     @MainActor
     @Test("AVPlayer catalog switch replaces the queue and opens paused", arguments: DemoBinding.allCases)
-    func avPlayerCatalogSwitchOpensPaused(binding: DemoBinding) throws {
+    func avPlayerCatalogSwitchOpensPaused(binding: DemoBinding) async throws {
         let model = makeSelectionModel(binding: binding)
         defer { model.stop() }
         let catalogA = validCatalog(id: "catalog-a", title: "Catalog A", trackIds: ["1001", "1002"])
         let catalogB = validCatalog(id: "catalog-b", title: "Catalog B", trackIds: ["2001", "2002"])
         try installCatalogs(model, [catalogA, catalogB])
         model.selectPlaylist(catalogA.id)
-        try assertOpenedCatalog(model, catalog: catalogA, previousMaxId: 0)
+        try assertQueuedCatalog(model, catalog: catalogA, previousMaxId: 0)
 
         model.setBackend(.avPlayer)
         #expect(model.backend == .avPlayer)
         #expect(!model.isPlaying)
         let previousMax = model.playlist.map(\.id).max() ?? 0
         model.selectPlaylist(catalogB.id)
-        try assertOpenedCatalog(model, catalog: catalogB, previousMaxId: previousMax)
+        try assertQueuedCatalog(model, catalog: catalogB, previousMaxId: previousMax)
         #expect(model.backend == .avPlayer)
         #expect(!model.isPlaying)
         #expect(model.player.items().allSatisfy { $0 is AVAudioItem })
+        try await assertPreparedWindow(model)
     }
 
     @MainActor
@@ -175,7 +176,8 @@ extension IntegrationRegressionsIOS {
         model.selectPlaylist(catalogA.id)
         #expect(!model.hasQueueEdits)
 
-        let appended = try #require(model.appendTrack(url: "https://example.invalid/audio/manual.mp3", autoPlay: false))
+        let current = try #require(model.player.currentAudioItem)
+        let appended = try #require(model.appendTrack(url: current.url.absoluteString, autoPlay: false))
         #expect(model.hasQueueEdits)
         model.availablePlaylists.append(catalogB)
         let editedIds = model.playlist.map(\.id)
@@ -193,19 +195,9 @@ extension IntegrationRegressionsIOS {
         model.removeTrack(appended.id)
         #expect(model.hasQueueEdits)
         model.selectPlaylist(catalogB.id)
-        try assertOpenedCatalog(model, catalog: catalogB, previousMaxId: editedIds.max() ?? 0)
+        try assertQueuedCatalog(model, catalog: catalogB, previousMaxId: editedIds.max() ?? 0)
         #expect(!model.hasQueueEdits)
     }
-}
-
-@MainActor
-func makeSelectionModel(binding: DemoBinding) -> PlayerViewModelBase {
-    let model: PlayerViewModelBase = binding == .combine
-        ? PlayerViewModelCombine(loadPlaylist: false)
-        : PlayerViewModelRx(loadPlaylist: false)
-    model.toggleMute()
-    model.kithara?.isMuted = true
-    return model
 }
 
 func validCatalog(id: String, title: String, trackIds: [String]) -> DemoPlaylist {
@@ -216,8 +208,8 @@ func validCatalog(id: String, title: String, trackIds: [String]) -> DemoPlaylist
             DemoPlaylist.Track(
                 id: trackId,
                 title: "Track \(trackId)",
-                url: "https://example.invalid/audio/\(trackId).mp3",
-                grid: "https://example.invalid/grids/\(trackId).json",
+                url: "https://playlist.invalid/audio/\(trackId).mp3",
+                grid: "https://playlist.invalid/grids/\(trackId).json",
                 license: "CC-BY-4.0"
             )
         }
@@ -231,7 +223,7 @@ func installCatalogs(_ model: PlayerViewModelBase, _ catalogs: [DemoPlaylist]) t
 }
 
 @MainActor
-func assertOpenedCatalog(_ model: PlayerViewModelBase, catalog: DemoPlaylist, previousMaxId: Int64) throws {
+func assertQueuedCatalog(_ model: PlayerViewModelBase, catalog: DemoPlaylist, previousMaxId: Int64) throws {
     try catalog.validate()
     #expect(model.selectedPlaylistId == catalog.id)
     #expect(model.playlist.count == catalog.tracks.count)

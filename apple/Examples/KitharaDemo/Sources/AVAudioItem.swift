@@ -5,7 +5,7 @@ import Kithara
 import RxSwift
 
 @MainActor
-final class AVAudioItem: AudioPlayerItemProtocol {
+class AVAudioItem: AudioPlayerItemProtocol {
     let native: AVPlayerItem
     let audioId: TrackId
     let uuid: Int64

@@ -6,6 +6,78 @@ import Testing
 
 extension IntegrationRegressionsIOS {
     @MainActor
+    @Test("Refusing the second insertion keeps the edited queue and its observations", arguments: DemoBinding.allCases)
+    func secondInsertionRefusalKeepsActiveQueue(binding: DemoBinding) async throws {
+        let refusals = LockedValue<[TrackId]>([])
+        var command: AnyCancellable?
+        defer { command?.cancel() }
+        let model = makeSelectionModel(binding: binding) { fixture in
+            var firstCandidate: (any AudioPlayerItemProtocol)?
+            fixture.transform = { item in
+                guard item.audioId == 7001 || item.audioId == 7002 else { return item }
+                if let firstCandidate { return firstCandidate }
+                firstCandidate = item
+                return item
+            }
+            fixture.onReplacement = { player in
+                guard let adapter = player as? KitharaAudioPlayer else { return }
+                command = adapter.native.contextualError.sink { @Sendable error in
+                    if case .command(_, let id?) = error {
+                        refusals.withLock { $0.append(id) }
+                    }
+                }
+            }
+        }
+        defer { model.stop() }
+        let a = validCatalog(id: "active", title: "Active", trackIds: ["6001", "6002"])
+        let b = validCatalog(id: "refused", title: "Refused", trackIds: ["7001", "7002"])
+        try installCatalogs(model, [a, b])
+        model.selectPlaylist(a.id)
+        try await assertPreparedWindow(model)
+        let active = try #require(model.kithara)
+        let current = try #require(model.player.currentAudioItem)
+        try #require(model.appendTrack(url: current.url.absoluteString, autoPlay: false))
+        let revision = model.generation
+        let ids = model.playlist.map(\.id)
+        let window = model.player.items().map(\.uuid)
+
+        model.selectPlaylist(b.id)
+        #expect(refusals.withLock { $0 } == [7001])
+        try #require(model.errorMessage == "Catalog 'refused' could not replace the active queue.")
+        #expect(model.generation == revision)
+        #expect(model.kithara === active)
+        #expect(model.player.currentAudioItem === current)
+        #expect(model.selectedPlaylistId == a.id)
+        #expect(model.hasQueueEdits)
+        #expect(model.playlist.map(\.id) == ids)
+        #expect(model.player.items().map(\.uuid) == window)
+        active.playingRate = .nan
+        try #require(await contractFact { model.errorMessage?.contains("speed") == true })
+        #expect(model.currentTrackId == current.uuid)
+    }
+
+    @MainActor
+    @Test("The first item event emitted inside insert reaches the new window", arguments: DemoBinding.allCases)
+    func insertionRetainsInitialItemEvent(binding: DemoBinding) async throws {
+        let model = makeSelectionModel(binding: binding) { fixture in
+            fixture.transform = { item in
+                InsertionEventItem(url: item.url, audioId: item.audioId, uuid: item.uuid)
+            }
+        }
+        defer { model.stop() }
+        model.setBackend(.avPlayer)
+        let catalog = validCatalog(id: "early-item", title: "Early", trackIds: ["8001"])
+        try installCatalogs(model, [catalog])
+        model.selectPlaylist(catalog.id)
+        let inserted = try #require(model.player.currentAudioItem as? InsertionEventItem)
+        #expect(inserted.preparations == 1)
+        #expect(model.discoveredVariants.isEmpty)
+        try #require(await contractFact { model.discoveredVariants.first?.label == "Initial variant" })
+        #expect(model.discoveredVariants.map(\.index) == [7])
+        try await assertPreparedWindow(model)
+    }
+
+    @MainActor
     @Test("Refused player creation preserves the loading queue and its events", arguments: DemoBinding.allCases)
     func refusedReplacementKeepsLoadingQueue(binding: DemoBinding) async throws {
         let model = makeSelectionModel(binding: binding)
@@ -47,6 +119,7 @@ extension IntegrationRegressionsIOS {
         model.selectPlaylist(second.id)
         #expect(model.selectedPlaylistId == second.id)
         #expect(!model.hasQueueEdits)
+        try await assertPreparedWindow(model)
     }
 
     @MainActor
@@ -135,7 +208,7 @@ extension IntegrationRegressionsIOS {
         model.onSeekEnded(-1)
         try installCatalogs(model, [catalog])
         model.selectPlaylist(catalog.id)
-        try assertOpenedCatalog(model, catalog: catalog, previousMaxId: previousMaxId)
+        try assertQueuedCatalog(model, catalog: catalog, previousMaxId: previousMaxId)
         #expect(!model.isSeeking)
         #expect(!model.isPlaying)
         #expect(model.errorMessage == nil)
@@ -152,7 +225,7 @@ extension IntegrationRegressionsIOS {
         if model.isSeeking { sawSeeking = true }
         #expect(!sawSeekFailed)
         #expect(!sawSeeking)
-        try await assertNativeWindow(model)
+        try await assertPreparedWindow(model)
     }
 
     @MainActor
@@ -176,27 +249,32 @@ extension IntegrationRegressionsIOS {
         let previousMaxId = model.playlist.map(\.id).max() ?? 0
         try installCatalogs(model, [catalog])
         model.selectPlaylist(catalog.id)
-        try assertOpenedCatalog(model, catalog: catalog, previousMaxId: previousMaxId)
+        try assertQueuedCatalog(model, catalog: catalog, previousMaxId: previousMaxId)
+        #expect(model.outgoingTrackId == nil)
+        #expect(!model.isPlaying)
+
+        try await assertPreparedWindow(model)
         #expect(model.outgoingTrackId == nil)
         let snapshot = try #require(model.synchronization)
         #expect(!snapshot.requested)
         #expect(snapshot.tracks.allSatisfy { $0.uuid > previousMaxId })
-        #expect(!model.isPlaying)
-
-        try await Task.sleep(for: .seconds(2))
-        #expect(model.outgoingTrackId == nil)
-        #expect(!model.isPlaying)
-        try await assertNativeWindow(model)
     }
 }
 
 @MainActor
-private func assertNativeWindow(_ model: PlayerViewModelBase) async throws {
-    let ids = model.playlist.map(\.id)
-    let first = try #require(ids.first)
-    try #require(await contractFact { model.player.currentAudioItem?.uuid == first })
-    #expect(model.player.items().map(\.uuid) == Array(ids.prefix(2)))
-    #expect(model.kithara?.currentRate == 0)
-    #expect(model.currentTrackId == first)
-    #expect(model.currentTime < 0.5)
+private final class InsertionEventItem: AVAudioItem {
+    private let initialEvent = PassthroughSubject<ItemEvent, Never>()
+    private(set) var preparations = 0
+
+    override var eventPublisher: AnyPublisher<ItemEvent, Never> {
+        super.eventPublisher.merge(with: initialEvent).eraseToAnyPublisher()
+    }
+
+    override func prepareForQueue() {
+        super.prepareForQueue()
+        preparations += 1
+        initialEvent.send(.variantsDiscovered(variants: [
+            .init(name: "Initial variant", index: 7, bandwidthBps: 128_000),
+        ]))
+    }
 }
