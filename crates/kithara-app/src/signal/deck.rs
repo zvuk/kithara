@@ -24,16 +24,37 @@ type FadeStep = (Option<(Option<ActiveFade>, bool)>, bool);
 
 pub(crate) struct ObservedDeck {
     inner: AppQueue,
-    fading: Option<ActiveFade>,
     changing: Option<TrackId>,
+    fading: Option<ActiveFade>,
 }
 
 impl ObservedDeck {
     pub(crate) const fn new(inner: AppQueue) -> Self {
         Self {
             inner,
-            fading: None,
             changing: None,
+            fading: None,
+        }
+    }
+
+    fn after(&mut self, p: DeckPass<'_>, applied: bool) {
+        let ctrl = self.inner.control();
+        let cur = ctrl.current();
+        let now = cur.as_ref().filter(|t| t.source_changing).map(|t| t.id);
+        if let Some(id) = self.changing.filter(|&id| now != Some(id)) {
+            let live = cur.is_some_and(|t| {
+                (t.id, t.source_failed, t.status) == (id, false, TrackStatus::Consumed)
+            });
+            let (r, c) = (DSE::SourceRestored(id), DSE::SourceCommitted(id));
+            ctrl.bus().publish([r, c][usize::from(applied && live)]);
+        }
+        self.changing = now;
+        if let Some(c) = self.fading {
+            let slot = p.deck.slots.get(usize::from(c.0.get()));
+            let end = slot.and_then(|x| x.fade_end);
+            if p.deck.at > c.2 && !end.is_some_and(|e| e.is_after(p.deck.at, p.planned_tempo)) {
+                self.finish(c, true);
+            }
         }
     }
 
@@ -46,31 +67,6 @@ impl ObservedDeck {
         };
         let ev = if done { ok } else { EE::CrossfadeCancelled };
         self.inner.control().bus().publish(ev);
-    }
-
-    fn after(&mut self, p: DeckPass<'_>, applied: bool) {
-        let ctrl = self.inner.control();
-        let cur = ctrl.current();
-        let now = cur.as_ref().filter(|t| t.source_changing).map(|t| t.id);
-        if let Some(id) = self.changing.filter(|&id| now != Some(id)) {
-            let live = cur.is_some_and(|t| {
-                (t.id, t.source_failed, t.status) == (id, false, TrackStatus::Consumed)
-            });
-            let ev =
-                [DSE::SourceRestored(id), DSE::SourceCommitted(id)][usize::from(applied && live)];
-            ctrl.bus().publish(ev);
-        }
-        self.changing = now;
-        if let Some(c) = self.fading {
-            let end = p
-                .deck
-                .slots
-                .get(usize::from(c.0.get()))
-                .and_then(|x| x.fade_end);
-            if p.deck.at > c.2 && !end.is_some_and(|e| e.is_after(p.deck.at, p.planned_tempo)) {
-                self.finish(c, true);
-            }
-        }
     }
 }
 

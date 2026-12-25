@@ -12,10 +12,10 @@ impl Endpoint {
     const DECK: &[&str] = &["deck"];
     const EQ_MODE: &[&str] = &["deck", "bands"];
     const GLOBAL: &[&str] = &[];
-    const STAGE: &[&str] = &["deck", "stage"];
     const LAYOUT: &[&str] = &["layout"];
     const MODULE: &[&str] = &["module"];
     const SOURCE: &[&str] = &["source"];
+    const STAGE: &[&str] = &["deck", "stage"];
     const VARIANT: &[&str] = &["deck", "variant"];
     const WINDOW: &[&str] = &["window"];
 
@@ -46,16 +46,16 @@ impl Endpoint {
         }
     }
 
+    const fn deck_tl(id: &'static str, value: ValueKind) -> Self {
+        Self::tel(id, value, Self::DECK)
+    }
+
     pub(super) fn desc(&self) -> EndpointDesc {
         self.scopes
             .iter()
             .fold(EndpointDesc::new(self.value), |desc, scope| {
                 desc.with_scope(scope)
             })
-    }
-
-    const fn deck_tl(id: &'static str, value: ValueKind) -> Self {
-        Self::tel(id, value, Self::DECK)
     }
 
     const fn stage_tl(id: &'static str, value: ValueKind) -> Self {

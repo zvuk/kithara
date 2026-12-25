@@ -107,10 +107,6 @@ impl UiState {
         }
     }
 
-    fn prune_signal(&mut self) {
-        self.signal.retain_tracks(&self.tracks);
-    }
-
     #[cfg(test)]
     pub(crate) fn empty() -> Self {
         let beat_marks = empty_marks();
@@ -162,6 +158,10 @@ impl UiState {
             beats: frames_to_fractions(grid.artifact().beats(), frames),
             downbeats: frames_to_fractions(grid.artifact().downbeats(), frames),
         })
+    }
+
+    fn prune_signal(&mut self) {
+        self.signal.retain_tracks(&self.tracks);
     }
 
     pub(crate) fn set_analysis(&mut self, analysis: Option<TrackArtifacts>) {
@@ -684,10 +684,17 @@ pub(crate) fn apply_event(
     q: &AppQueueControl,
     state: &Mutex<UiState>,
 ) {
-    let chg = tr
-        .and_then(|id| q.track(id))
-        .is_some_and(|t| t.source_changing);
-    SignalObservation::observe_in(state, event, (tr, orig, chg), q.current().map(|t| t.id));
+    let (mut chg, mut cur) = (false, None);
+    if SignalObservation::wants_scope(event) {
+        let tid = match event {
+            AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => *id,
+            _ => tr,
+        };
+        let entry = tid.and_then(|id| q.track(id));
+        chg = entry.is_some_and(|t| t.source_changing);
+        cur = q.current().map(|t| t.id);
+    }
+    SignalObservation::observe_in(state, event, (tr, orig, chg), cur);
     match *event {
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
             let mut st = state.lock();

@@ -445,8 +445,8 @@ mod tests {
     use crate::{
         analysis::fixtures::{long_wav, tone_mp3},
         broadcast::BroadcastBindMode,
-        engine::{AppCmd, BroadcastPhase, Command, EngineSnapshot, Envelope},
-        gui::{deck::DeckMsg, message::Message, rig::Rig},
+        engine::{AppCmd, BroadcastPhase, Command, DeckCmd, EngineSnapshot, Envelope},
+        gui::rig::Rig,
         pools::AppStore,
         recording::RecordingPhase,
     };
@@ -777,12 +777,17 @@ mod tests {
             rig.queues[0].play();
             let live = |r: &mut Rig| r.snapshots.load().decks[0].signal_path.is_some();
             rig.until("play", Rig::DEADLINE, step, live);
-            let d0 = rig.deck("a");
-            let set_eq = |r: &mut Rig, db| {
-                r.ui.refresh();
-                let g = ::kithara::effects::GainDb::from(db);
-                r.message(Message::Deck(d0, DeckMsg::EqBandChanged(0, g)));
-                r.apply();
+            let deck = rig.deck("a");
+            let mut seq = 0;
+            let mut set_eq = |r: &mut Rig, db| {
+                seq += 1;
+                let cmd = DeckCmd::SetEqGain {
+                    layout: r.engine.eq_mode,
+                    band: 0,
+                    gain: ::kithara::effects::GainDb::from(db),
+                };
+                let command = Command::Deck { deck, cmd };
+                r.engine.apply(Envelope { command, seq });
             };
             set_eq(rig, EQ_DB);
             rig.engine.publish();

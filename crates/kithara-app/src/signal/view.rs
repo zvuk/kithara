@@ -1,7 +1,7 @@
 use kithara::{
     play::{
         AlterationReason as AR, AppliedDither::Tpdf, ConversionPreservation::PrecisionLoss as Loss,
-        OutputMode, ResamplerStage, SignalPathSnapshot, SignalPathStage as Stage,
+        OutputMode as OM, ResamplerStage, SignalPathSnapshot, SignalPathStage as Stage,
         SignalPathVerdict as Verdict, StageEvidence, TransportOrigin as TO,
     },
     signal::SampleDomain as SD,
@@ -42,7 +42,7 @@ impl From<Option<&SignalPathSnapshot>> for SignalPathView {
             Some(Verdict::BitPerfect) => bp,
             Some(Verdict::Shared) => ("SHARED", "Transparent path via shared OS mixer".into()),
             Some(Verdict::Altered(r)) => {
-                let list: Vec<&str> = r.iter().map(reason_label).collect();
+                let list: Vec<&str> = r.iter().copied().map(reason_label).collect();
                 ("ALTERED", list.join(", "))
             }
             None => ("UNVERIFIED", "Unverified exclusive signal path".into()),
@@ -53,7 +53,7 @@ impl From<Option<&SignalPathSnapshot>> for SignalPathView {
     }
 }
 
-fn reason_label(reason: &AR) -> &'static str {
+const fn reason_label(reason: AR) -> &'static str {
     match reason {
         AR::LossyCodec => "Lossy codec",
         AR::PrecisionReduction { .. } => "Precision reduction",
@@ -167,8 +167,7 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
             evidence: ev,
         } => resampling_row(*d, *p, *os == Some(true), *b, altered(ev)),
         Stage::OutputDevice(dev, ev) => {
-            let mode =
-                ["Shared mixer", "Exclusive"][usize::from(dev.mode == OutputMode::ExclusiveDirect)];
+            let mode = ["Shared mixer", "Exclusive"][usize::from(dev.mode == OM::ExclusiveDirect)];
             let p = dev.sample_format.map(|f| {
                 let ch = match f.domain {
                     SD::Float => 'f',
@@ -207,20 +206,13 @@ fn resampling_row(dec: RS, play: RS, os_on: bool, b: Option<bool>, alt: bool) ->
     let off = !on && (b == Some(true) || sw_off);
     let s = join([a, p_span, os_on.then(|| "OS resampler".into())]);
     let act = if s.is_empty() { "Active".into() } else { s };
-    let hz = play
-        .or(dec)
-        .and_then(|s| s.output_rate_hz.or(s.input_rate_hz));
+    let p1 = play.or(dec);
+    let hz = p1.and_then(|x| x.output_rate_hz.or(x.input_rate_hz));
     let r = hz.map_or_else(|| "Bypassed".into(), khz);
-    let byp = format!(
-        "{r}{}",
-        [" / OS unverified", ""][usize::from(b == Some(true))]
-    );
-    let fb = ["Unverified".into(), byp];
-    row(
-        [fb[usize::from(off)].as_str(), &act][usize::from(on)],
-        on,
-        off,
-    )
+    let suf = [" / OS unverified", ""][usize::from(b == Some(true))];
+    let fb = ["Unverified".into(), format!("{r}{suf}")];
+    let txt = [fb[usize::from(off)].as_str(), &act][usize::from(on)];
+    row(txt, on, off)
 }
 
 fn cf_str(c: CF) -> String {

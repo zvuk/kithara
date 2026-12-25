@@ -58,8 +58,10 @@ pub(crate) fn base_inputs(exclusive: bool) -> PathInputs {
     (media.sample_rate, media.channels) = (Some(R48), Some(2));
     let bypass = Some(resampler((R48, R48), true));
     PathInputs {
-        transport: TO::Local,
         media,
+        device,
+        evidence,
+        transport: TO::Local,
         source_bit_depth: Some(16),
         source_bitrate_kbps: None,
         source_format: i16_opt,
@@ -76,8 +78,6 @@ pub(crate) fn base_inputs(exclusive: bool) -> PathInputs {
         decoder_resampler: bypass,
         playback_resampler: bypass,
         os_resampler_active: exclusive.then_some(false),
-        device,
-        evidence,
     }
 }
 
@@ -167,11 +167,9 @@ fn check_t0(d: &DeckSnapshot, (o, v, c, hz): (TO, Option<u32>, AC, u32)) -> bool
 async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() {
     use ::kithara::{abr::*, audio::AudioEvent, host::*, play::*, signal::*};
     assert_eq!(SignalPathView::from(None), SignalPathView::default());
-    let s0 = SignalOutputContext::new(
-        &OutputDeviceSnapshot::default(),
-        SessionSampleRate::new(None, R48),
-        StretchKind::default(),
-    );
+    let od = OutputDeviceSnapshot::default();
+    let sr = SessionSampleRate::new(None, R48);
+    let s0 = SignalOutputContext::new(&od, sr, StretchKind::default());
     let d0 = s0.device.expect("device");
     assert!(d0.sample_rate_hz.is_none() && d0.block_frames.is_none());
     let (host, q) = queue_off().await;
@@ -239,10 +237,10 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
     media((c2, 20, false), cur, flac48, (R48, R48), both);
     assert_eq!(state.lock().signal.tracks[&id].media.codec, Some(AC::Flac));
     let mk = |u: &str, adaptive| PlaybackChoice {
+        adaptive,
         source: u.parse().expect("u"),
         headers: ::kithara::net::Headers::default(),
         label: String::new(),
-        adaptive,
     };
     let mut cat = Playable::new(flac_url.into());
     cat.choices = vec![mk(hls_url, true), mk(flac_url, false)];
@@ -280,6 +278,10 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
     let ex = (OM::ExclusiveDirect, false);
     assert!(status(c2, 5) == "UNVERIFIED" && verdict(c2, &[], ex) == "UNVERIFIED");
     resync_after_lag(&q, &state);
-    assert!(state.lock().signal.tracks.is_empty());
+    media((c2, 23, true), c2, mp3_44, (R44, R48), (true, false));
+    assert!(state.lock().signal.tracks.is_empty() && verdict(c2, &[], sh_flat) == "SHARED");
+    sig(DSE::SourceRestored(t2));
+    media((c2, 23, false), c2, None, (R44, R48), (false, true));
+    assert!(verdict(c2, &[], sh_flat) == "SHARED" && status(c2, 5) == "UNVERIFIED");
     host.close().await;
 }
