@@ -509,6 +509,96 @@ async fn real_event_receiver_preserves_resampler_evidence_across_channels(short_
 }
 
 #[kithara::test(native, tokio)]
+async fn buffered_same_rate_route_change_preserves_native_rate_mismatch(short_wav: String) {
+    let (host, q) = queue_off().await;
+    let (id, _) = track(&host, 1, &short_wav).await;
+    let state = Mutex::new(UiState::new(&q));
+    let bus = EventBus::default();
+    let scoped = scope(&bus, id);
+    let mut rx: EventReceiver<AE> = bus.subscribe();
+    scoped.publish(decoder_changed(AC::Flac, CF::Flac, R48, None));
+    scoped.publish(decoder_resampler(R44, R48));
+    scoped.publish(playback_resampler(R48, R48));
+    bus.publish(SessionEvent::RouteChanged {
+        reason: RouteChangeReason::Unknown,
+        previous_route: RouteDescription::default(),
+    });
+    let first = rx
+        .try_recv()
+        .expect("four events were published before the drain");
+    assert!(matches!(
+        first.event,
+        AE::Session(SessionEvent::RouteChanged { .. })
+    ));
+    apply_event(&first.event, &first.meta, &q, &state);
+    for _ in 0..3 {
+        let env = rx
+            .try_recv()
+            .expect("four events were published before the drain");
+        apply_event(&env.event, &env.meta, &q, &state);
+    }
+    let snap = shared_snapshot(&state, (id, scoped.id()));
+    assert!(check_t0(&snap, &(TO::Local, None, AC::Flac, R44)));
+    check_resamplers(&snap, None, None);
+    assert_eq!(
+        snap.signal_path.as_ref().and_then(|p| p.verdict.clone()),
+        Some(SignalPathVerdict::Altered(vec![
+            AlterationReason::SampleRateConversion
+        ]))
+    );
+    assert_eq!(snap.signal_path_view.verdict, VerdictKind::Altered);
+    assert_eq!(snap.signal_path_view.stages[5].status, StageStatus::Active);
+    scoped.publish(playback_resampler(R48, R48));
+    let post = rx
+        .try_recv()
+        .expect("the post-route playback event is queued");
+    apply_event(&post.event, &post.meta, &q, &state);
+    let after = shared_snapshot(&state, (id, scoped.id()));
+    assert!(check_t0(&after, &(TO::Local, None, AC::Flac, R44)));
+    assert_eq!(
+        after.signal_path.as_ref().and_then(|p| p.verdict.clone()),
+        Some(SignalPathVerdict::Altered(vec![
+            AlterationReason::SampleRateConversion
+        ]))
+    );
+    let before = state.lock().signal.clone();
+    let absent = TrackId::from(99);
+    assert!(state.lock().tracks.iter().all(|track| track.id != absent));
+    bus.publish(QueueEvent::TrackRemoved { id: absent });
+    scope(&bus, absent).publish(decoder_changed(AC::Flac, CF::Flac, R48, None));
+    for _ in 0..2 {
+        let env = rx.try_recv().expect("the absent-track events are queued");
+        apply_event(&env.event, &env.meta, &q, &state);
+    }
+    assert_eq!(state.lock().signal, before);
+    let mut mp4 = base_inputs(false);
+    mp4.device.sample_rate_hz = Some(R44);
+    mp4.media.sample_rate = Some(R44);
+    mp4.media.container = Some(CF::Mp4);
+    mp4.decoder_resampler = Some(resampler((R44, R44), true));
+    mp4.playback_resampler = Some(resampler((R44, R44), true));
+    mp4.media.codec = Some(AC::AacLc);
+    let aac = ::kithara::play::SignalPathSnapshot::from(&mp4);
+    assert_eq!(
+        aac.verdict,
+        Some(SignalPathVerdict::Altered(vec![
+            AlterationReason::LossyCodec
+        ]))
+    );
+    assert_eq!(
+        SignalPathView::from(Some(&aac)).verdict,
+        VerdictKind::Altered
+    );
+    mp4.media.codec = Some(AC::Alac);
+    let alac = ::kithara::play::SignalPathSnapshot::from(&mp4);
+    assert_eq!(
+        SignalPathView::from(Some(&alac)).verdict,
+        VerdictKind::Shared
+    );
+    host.close().await;
+}
+
+#[kithara::test(native, tokio)]
 async fn replacement_outcomes_select_only_the_accepted_receiver(short_wav: String) {
     let (host, q) = queue_off().await;
     let (id, _) = track(&host, 1, &short_wav).await;

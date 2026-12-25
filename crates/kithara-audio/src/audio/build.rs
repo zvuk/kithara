@@ -53,8 +53,10 @@ impl<B: Default + ResamplerBackend, S> DecoderDeps<B, S> {
     ) {
         let spec = decoder.spec();
         let track_info = decoder.track_info();
+        let codec = decoder.codec().or_else(|| info.and_then(|info| info.codec));
         bus.publish(decoder_changed_event(DecoderChangedEventData {
             media_info: info,
+            codec,
             spec,
             track_info: &track_info,
             duration,
@@ -62,7 +64,7 @@ impl<B: Default + ResamplerBackend, S> DecoderDeps<B, S> {
             cause: DecoderChangeCause::Initial,
             base_offset: 0,
         }));
-        if let Some(event) = decoder_gapless_event(info, spec, &track_info, FrameDomain::Output) {
+        if let Some(event) = decoder_gapless_event(codec, spec, &track_info, FrameDomain::Output) {
             bus.publish(event);
         }
         if let Some(host_rate) = rate {
@@ -376,6 +378,8 @@ mod tests {
     use kithara_file::{File, FileConfig, FileSrc};
     use kithara_resampler::NoResamplerBackend;
     use kithara_stream::mock::NoopWorkerWake;
+    #[cfg(all(feature = "symphonia", feature = "resample-rubato"))]
+    use kithara_stream::{AudioCodec, ContainerFormat};
     use kithara_test_fixtures::assets;
     use kithara_test_utils::kithara;
 
@@ -444,7 +448,7 @@ mod tests {
 
     #[cfg(all(feature = "symphonia", feature = "resample-rubato"))]
     #[kithara::test(native, tokio, timeout(Long))]
-    async fn local_flac_reports_one_conversion_on_open_and_route_change() {
+    async fn local_wav_reports_codec_and_one_conversion_on_open_and_route_change() {
         const FIRST_RATE: u32 = 48_000;
         const NEXT_RATE: u32 = 32_000;
 
@@ -452,9 +456,9 @@ mod tests {
         let bus = EventBus::default();
         let mut decoder = bus.subscribe::<DecoderEvent>();
         let mut playback = bus.subscribe::<AudioEvent>();
-        let path = assets::signal_profile_flac_flac_44100_2ch_16bit()
+        let path = assets::audio_wav_frames_44100()
             .path()
-            .expect("local FLAC fixture");
+            .expect("local WAV fixture");
         let stream = FileConfig::for_src(FileSrc::Local(path))
             .store(AssetStore::builder(pools.clone()).build())
             .events(bus)
@@ -469,24 +473,37 @@ mod tests {
             .build();
         let mut audio = Audio::prepare(config, Arc::new(NoopWorkerWake), pools)
             .await
-            .expect("prepare FLAC");
+            .expect("prepare WAV");
         for rate in [FIRST_RATE, NEXT_RATE] {
             audio.set_host_sample_rate(NonZeroU32::new(rate).expect("host rate"));
             let chunk = produced_audio(&mut audio).await;
             audio.finish_deferred();
             assert_eq!(chunk.spec().sample_rate.get(), rate);
-            let conversions: Vec<_> = std::iter::from_fn(|| decoder.try_recv().ok())
-                .filter_map(|envelope| match envelope.event {
+            let mut changes = Vec::new();
+            let mut conversions = Vec::new();
+            while let Ok(envelope) = decoder.try_recv() {
+                match envelope.event {
+                    DecoderEvent::DecoderChanged {
+                        codec, container, ..
+                    } => {
+                        changes.push((codec, container));
+                    }
                     DecoderEvent::ResamplerConfigured {
                         backend,
                         input_rate,
                         output_rate,
                         bypassed,
                         ..
-                    } => Some((backend, input_rate, output_rate, bypassed)),
-                    _ => None,
-                })
-                .collect();
+                    } => {
+                        conversions.push((backend, input_rate, output_rate, bypassed));
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                changes,
+                [(Some(AudioCodec::Pcm), Some(ContainerFormat::Wav))]
+            );
             assert_eq!(conversions, [(ResamplerKind::Rubato, 44_100, rate, false)]);
             let stages: Vec<_> = std::iter::from_fn(|| playback.try_recv().ok())
                 .filter_map(|envelope| match envelope.event {

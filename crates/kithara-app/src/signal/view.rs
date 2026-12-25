@@ -123,9 +123,23 @@ impl From<Option<&SignalPathSnapshot>> for SignalPathView {
             ),
             Some(_) => (VerdictKind::Unverified, "Unverified signal path".into()),
         };
+        let (mut source_rate, mut device_rate) = (None, None);
+        for stage in &snap.stages {
+            match stage {
+                Stage::TransportAndCodec { sample_rate_hz, .. } => {
+                    source_rate = *sample_rate_hz;
+                }
+                Stage::OutputDevice(dev, _) => device_rate = dev.sample_rate_hz,
+                _ => {}
+            }
+        }
         Self {
             summary,
-            stages: snap.stages.iter().map(stage_row).collect(),
+            stages: snap
+                .stages
+                .iter()
+                .map(|stage| stage_row(stage, source_rate, device_rate))
+                .collect(),
             verdict,
         }
     }
@@ -160,7 +174,7 @@ fn join<const N: usize>(parts: [Option<String>; N]) -> String {
     items.join(" / ")
 }
 
-fn stage_row(stage: &Stage) -> SignalStageRow {
+fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) -> SignalStageRow {
     const EQ_TXT: [&str; 4] = ["Flat", "FX active", "EQ active", "EQ + FX"];
 
     const DYN_TXT: [&str; 4] = [
@@ -255,7 +269,7 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
             os_resampler_active: os,
             bypassed: b,
             ..
-        } => resampling_row(*d, *p, *os, *b),
+        } => resampling_row(*d, *p, *os, *b, source_rate, device_rate),
         Stage::OutputDevice(dev, ev) => {
             let mode = if dev.mode == OM::ExclusiveDirect {
                 "Exclusive"
@@ -278,7 +292,14 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
     }
 }
 
-fn resampling_row(dec: RS, play: RS, os: Option<bool>, bypassed: Option<bool>) -> SignalStageRow {
+fn resampling_row(
+    dec: RS,
+    play: RS,
+    os: Option<bool>,
+    bypassed: Option<bool>,
+    source_rate: Option<u32>,
+    device_rate: Option<u32>,
+) -> SignalStageRow {
     let span = |s: ResamplerStage| {
         let (x, y) = (s.input_rate_hz, s.output_rate_hz);
         (s.bypassed == Some(false) || x.zip(y).is_some_and(|(i, o)| i != o)).then(|| match (x, y) {
@@ -307,7 +328,9 @@ fn resampling_row(dec: RS, play: RS, os: Option<bool>, bypassed: Option<bool>) -
             .and_then(|s| s.output_rate_hz)
             .map_or_else(|| "Bypassed".into(), khz),
         None => match (dec.and_then(bypass_rate), play.and_then(bypass_rate)) {
-            (Some(d), Some(p)) if d == p && os.is_none() => {
+            (Some(d), Some(p))
+                if d == p && os.is_none() && source_rate == Some(p) && device_rate == Some(p) =>
+            {
                 format!("{} / OS unverified", khz(p))
             }
             _ => "Unverified".into(),

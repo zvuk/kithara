@@ -129,6 +129,10 @@ impl<S> Decoder for ApeDecoder<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    fn codec(&self) -> Option<AudioCodec> {
+        Some(AudioCodec::Ape)
+    }
+
     fn duration(&self) -> Option<crate::DecoderDuration> {
         Some(crate::DecoderDuration::RawLength(self.duration))
     }

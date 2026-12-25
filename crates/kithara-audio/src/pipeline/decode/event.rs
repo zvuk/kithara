@@ -39,8 +39,12 @@ pub(crate) fn enqueue_generation_installed(
     let media_info = generation.media_info();
     let spec = decoder.spec();
     let track_info = decoder.track_info();
+    let codec = decoder
+        .codec()
+        .or_else(|| media_info.and_then(|info| info.codec));
     emit.enqueue(decoder_changed_event(DecoderChangedEventData {
         backend,
+        codec,
         media_info,
         spec,
         cause,
@@ -48,7 +52,7 @@ pub(crate) fn enqueue_generation_installed(
         track_info: &track_info,
         base_offset: generation.base_offset(),
     }));
-    if let Some(event) = decoder_gapless_event(media_info, spec, &track_info, FrameDomain::Output) {
+    if let Some(event) = decoder_gapless_event(codec, spec, &track_info, FrameDomain::Output) {
         emit.enqueue(event);
     }
     if let Some(host_rate) = NonZeroU32::new(host_sample_rate) {

@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use kithara_decode::{DecodeError, DecoderBackend as DecodeBackend, ErrorClass};
 use kithara_platform::time::Duration;
 use kithara_signal::AudioSpec;
-use kithara_stream::MediaInfo;
+use kithara_stream::{AudioCodec, MediaInfo};
 
 use crate::{
     AudioEvent, AudioReadError, DecodeErrorClass, DecodeErrorKind,
@@ -131,13 +131,16 @@ pub(crate) struct DecoderChangedEventData<'a> {
     pub(crate) cause: DecoderChangeCause,
     pub(crate) duration: Option<Duration>,
     pub(crate) media_info: Option<&'a MediaInfo>,
+    pub(crate) codec: Option<AudioCodec>,
     pub(crate) base_offset: u64,
 }
 
 pub(crate) fn decoder_changed_event(data: DecoderChangedEventData<'_>) -> DecoderEvent {
     DecoderEvent::DecoderChanged {
         backend: map_decoder_backend(data.backend),
-        codec: data.media_info.and_then(|info| info.codec),
+        codec: data
+            .codec
+            .or_else(|| data.media_info.and_then(|info| info.codec)),
         container: data.media_info.and_then(|info| info.container),
         sample_rate: data.spec.sample_rate.get(),
         channels: data.spec.channels(),
@@ -152,7 +155,7 @@ pub(crate) fn decoder_changed_event(data: DecoderChangedEventData<'_>) -> Decode
 }
 
 pub(crate) fn decoder_gapless_event(
-    media_info: Option<&MediaInfo>,
+    codec: Option<AudioCodec>,
     spec: AudioSpec,
     track_info: &kithara_decode::DecoderTrackInfo,
     domain: FrameDomain,
@@ -162,7 +165,7 @@ pub(crate) fn decoder_gapless_event(
         domain,
         leading_frames: gapless.leading_frames,
         trailing_frames: gapless.trailing_frames,
-        codec: media_info.and_then(|info| info.codec),
+        codec,
         sample_rate: spec.sample_rate.get(),
     })
 }

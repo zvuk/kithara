@@ -709,6 +709,7 @@ where
 
     delegate::delegate! {
         to self.decoder {
+            fn codec(&self) -> Option<kithara_stream::AudioCodec>;
             fn metadata(&self) -> crate::TrackMetadata;
             fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay>;
             fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;

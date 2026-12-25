@@ -692,7 +692,13 @@ pub(crate) fn apply_event(
             | AudioEvent::PlaybackResamplerConfigured { .. },
         ) => {
             let current = q.current_signal_origin();
-            state.lock().signal.observe_media(event, meta, current);
+            let mut st = state.lock();
+            if meta
+                .track
+                .is_some_and(|id| st.tracks.iter().any(|track| track.id == id))
+            {
+                st.signal.observe_media(event, meta, current);
+            }
         }
         AnalysisEvent::Session(SessionEvent::RouteChanged { .. }) => {
             state.lock().signal.clear_route_facts(meta.seq);

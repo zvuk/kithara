@@ -3,7 +3,7 @@ use std::{num::NonZeroU32, sync::atomic::Ordering, task::Poll};
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
-use kithara_stream::{PendingReason, ReaderSeekSignal};
+use kithara_stream::{AudioCodec, PendingReason, ReaderSeekSignal};
 use kithara_test_utils::kithara;
 
 use super::{ComposedDecoder, DecoderRuntime, HeadStrip, PcmOriginState, Prefill, state::SeekTrim};
@@ -456,6 +456,10 @@ where
     C: FrameCodec,
     S: HasPool<f32> + Send + Sync + 'static,
 {
+    fn codec(&self) -> Option<AudioCodec> {
+        Some(self.codec_kind())
+    }
+
     fn duration(&self) -> Option<crate::DecoderDuration> {
         match self.demuxer.duration()? {
             crate::DecoderDuration::MediaEnd(end) => {

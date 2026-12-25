@@ -72,6 +72,7 @@ struct TrackSignalFacts {
     media: MediaInfo,
     decoder_resampler: Option<(u64, ResamplerStage)>,
     decoder_seq: Option<u64>,
+    native_sample_rate: Option<(u64, u32)>,
     playback_resampler: Option<(u64, ResamplerStage)>,
     source_bit_depth: Option<u16>,
     source_bitrate_kbps: Option<u32>,
@@ -117,20 +118,13 @@ impl SignalObservation {
         const SCALE: u32 = 1_000;
         let seq = meta.seq;
         let before_route = self.route_seq.is_some_and(|route| seq <= route);
-        if before_route
-            && matches!(
-                event,
-                AE::Decoder(DeE::ResamplerConfigured { .. })
-                    | AE::Audio(AuE::PlaybackResamplerConfigured { .. })
-            )
-        {
+        if before_route && matches!(event, AE::Audio(AuE::PlaybackResamplerConfigured { .. })) {
             return;
         }
         let Some(id) = meta.track else {
             return;
         };
         let loads = self.tracks.entry(id).or_default();
-        // Keep the accepted load while a newer load opens or fails.
         let latest = loads
             .keys()
             .next_back()
@@ -172,7 +166,7 @@ impl SignalObservation {
                 {
                     return;
                 }
-                if source_sample_rate > 0 && facts.decoder_resampler.is_none() {
+                if source_sample_rate > 0 && facts.native_sample_rate.is_none() {
                     facts.media.sample_rate = Some(source_sample_rate);
                 }
                 let stage = resampler((source_sample_rate, host_sample_rate), !active);
@@ -194,13 +188,19 @@ impl SignalObservation {
                 facts.source_layout = facts
                     .source_layout
                     .filter(|(stamp, layout)| *stamp > seq && layout.channels() == channels);
+                facts.native_sample_rate =
+                    facts.native_sample_rate.filter(|(stamp, _)| *stamp > seq);
                 let mut media = MediaInfo::default();
                 (media.codec, media.container, media.variant_index) = (codec, container, variant);
                 media.channels = (channels > 0).then_some(channels);
                 media.sample_rate = facts
-                    .decoder_resampler
-                    .or(facts.playback_resampler)
-                    .and_then(|(_, stage)| stage.input_rate_hz)
+                    .native_sample_rate
+                    .map(|(_, rate)| rate)
+                    .or_else(|| {
+                        facts
+                            .playback_resampler
+                            .and_then(|(_, stage)| stage.input_rate_hz)
+                    })
                     .or((sample_rate > 0).then_some(sample_rate));
                 facts.media = media;
                 let kbps = |r| if r >= FLOOR { r / SCALE } else { r };
@@ -212,14 +212,20 @@ impl SignalObservation {
                 bypassed,
                 ..
             }) => {
-                if facts
-                    .decoder_resampler
-                    .is_some_and(|(stamp, _)| seq < stamp)
+                if input_rate > 0
+                    && facts
+                        .native_sample_rate
+                        .is_none_or(|(stamp, _)| seq >= stamp)
+                {
+                    facts.native_sample_rate = Some((seq, input_rate));
+                    facts.media.sample_rate = Some(input_rate);
+                }
+                if before_route
+                    || facts
+                        .decoder_resampler
+                        .is_some_and(|(stamp, _)| seq < stamp)
                 {
                     return;
-                }
-                if input_rate > 0 {
-                    facts.media.sample_rate = Some(input_rate);
                 }
                 let stage = resampler((input_rate, output_rate), bypassed);
                 facts.decoder_resampler = Some((seq, stage));

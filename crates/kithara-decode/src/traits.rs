@@ -205,6 +205,11 @@ pub enum InputState {
 /// decoder type is determined at runtime (for example, based on media info).
 #[kithara::mock(api = DecoderMock)]
 pub trait Decoder: Send + 'static {
+    /// Codec resolved by the decoder or demuxer.
+    fn codec(&self) -> Option<AudioCodec> {
+        None
+    }
+
     /// Prepared decoded profile, independent of container signalling.
     fn delay_profile(&self) -> Option<crate::delay::DelayProfile> {
         None
