@@ -125,7 +125,7 @@ mod tests {
         decode::TrackMetadata,
         effects::GainDb,
         platform::{time::Duration, tokio::runtime::Handle},
-        play::{AppliedDither, ConversionPreservation, Pitch, SignalPathSnapshot, TrackSettings},
+        play::{AppliedDither, ConversionPreservation, Pitch, TrackSettings},
         ui::{
             render::{ReadValue, Reads, TableCell, Walk, WaveBands, WaveBucket},
             skin::ColorRole,
@@ -157,10 +157,6 @@ mod tests {
         },
         mix::{MixState, MixStrip},
         pools::AppTrackSource,
-        signal::{
-            SignalPathView,
-            tests::{R44, R48, STAGES, base_inputs, resamp_stage, stamp_shared_path},
-        },
         sources::build_resource_config,
         state::{AbrVariant, UiState, covered},
     };
@@ -596,7 +592,10 @@ mod tests {
 
         let mut snapshot = EngineSnapshot::unpublished();
         snapshot.decks = covered.shown().decks;
-        snapshot.decks.iter_mut().for_each(stamp_shared_path);
+        snapshot
+            .decks
+            .iter_mut()
+            .for_each(crate::signal::tests::stamp_shared);
 
         let mut cache = ViewCache::default();
         let runtime = Handle::current();
@@ -638,7 +637,10 @@ mod tests {
                 mode: Mode::Minor,
                 tonic: PitchClass::A,
             });
-            shown.decks.iter_mut().for_each(stamp_shared_path);
+            shown
+                .decks
+                .iter_mut()
+                .for_each(crate::signal::tests::stamp_shared);
             let root = fixture.root(&shown);
             let walk = Walk::new(&root);
             unowned.retain(|key| walk.get(key).is_none());
@@ -1139,41 +1141,41 @@ mod tests {
     #[kithara::test]
     fn signal_path_reads_cover_idle_resampling_abr_dsp_and_exclusive_verdicts() {
         use ReadValue::{Bool, Scalar, Text};
+
+        use crate::signal::{project::resampler, tests::*};
+        const STAGES: f64 = 7.0;
         let fx = Fixture::new(["+0.0%", "+0.0%"]);
         let mut s = fx.shown();
         let is = |s: &EngineSnapshot, k: &str, exp: ReadValue<'static>| {
-            let (r, (id, t)) = (fx.root(s), k.split_once(',').unwrap_or((k, "")));
-            let sep = if t.is_empty() { "" } else { "," };
-            Walk::new(&r).get(&format!("deck.signal_path.{id}@deck=a{sep}{t}")) == Some(exp)
+            let (t, id) = k.split_once(':').unwrap_or(("", k));
+            let sep = ["", ",stage="][usize::from(!t.is_empty())];
+            Walk::new(&fx.root(s)).get(&format!("deck.signal_path.{id}@deck=a{sep}{t}"))
+                == Some(exp)
         };
-        let put = |s: &mut EngineSnapshot, snap: SignalPathSnapshot| {
-            (s.decks[0].signal_path_view, s.decks[0].signal_path) =
-                (SignalPathView::from(Some(&snap)), Some(snap));
-        };
-        assert!(is(&s, "hidden", Bool(true)) && is(&s, "stage_hidden,stage=0", Bool(true)));
+        assert!(is(&s, "hidden", Bool(true)) && is(&s, "0:stage_hidden", Bool(true)));
         assert!(is(&s, "stage_count", Scalar(0.0)) && is(&s, "verdict", Text("")));
         let mut p = base_inputs(false);
-        put(&mut s, SignalPathSnapshot::from(&p));
+        set_path(&mut s.decks[0], &p);
         assert!(is(&s, "stage_count", Scalar(STAGES)) && is(&s, "verdict", Text("SHARED")));
-        assert!(is(&s, "stage_bypassed,stage=5", Bool(true)));
-        assert!(is(&s, "stage_status,stage=4", Text("UNVERIFIED")));
-        p.decoder_resampler = resamp_stage(R44, R48, false);
-        put(&mut s, SignalPathSnapshot::from(&p));
-        assert!(is(&s, "verdict", Text("ALTERED")) && is(&s, "stage_active,stage=5", Bool(true)));
-        assert!(is(&s, "stage_label,stage=5", Text("Resampling")));
+        assert!(is(&s, "5:stage_bypassed", Bool(true)));
+        assert!(is(&s, "4:stage_status", Text("UNVERIFIED")));
+        p.decoder_resampler = Some(resampler((R44, R48), false));
+        set_path(&mut s.decks[0], &p);
+        assert!(is(&s, "verdict", Text("ALTERED")) && is(&s, "5:stage_active", Bool(true)));
+        assert!(is(&s, "5:stage_label", Text("Resampling")));
         let mut ex = base_inputs(true);
-        put(&mut s, SignalPathSnapshot::from(&ex));
+        set_path(&mut s.decks[0], &ex);
         assert!(is(&s, "verdict", Text("BIT-PERFECT")) && is(&s, "clean", Bool(true)));
-        assert!(is(&s, "stage_status,stage=4", Text("BYPASSED")));
+        assert!(is(&s, "4:stage_status", Text("BYPASSED")));
         ex.evidence.eq_fx.conversion = None;
-        put(&mut s, SignalPathSnapshot::from(&ex));
+        set_path(&mut s.decks[0], &ex);
         assert!(is(&s, "verdict", Text("UNVERIFIED")) && is(&s, "unverified", Bool(true)));
-        assert!(is(&s, "clean", Bool(false)));
         ex.evidence.eq_fx.conversion = Some(ConversionPreservation::Exact);
         ex.evidence.output.dither = Some(AppliedDither::Tpdf);
-        put(&mut s, SignalPathSnapshot::from(&ex));
+        let unc = !is(&s, "clean", Bool(true));
+        set_path(&mut s.decks[0], &ex);
         let view = &s.decks[0].signal_path_view;
-        assert!(is(&s, "verdict", Text("ALTERED")) && view.stages[6].detail.contains("TPDF"));
-        assert!(view.summary.contains("Applied dither"));
+        assert!(unc && is(&s, "verdict", Text("ALTERED")));
+        assert!(view.stages[6].detail.contains("TPDF") && view.summary.contains("Applied dither"));
     }
 }

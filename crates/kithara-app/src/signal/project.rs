@@ -1,15 +1,14 @@
-use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use kithara::{
     abr::{AbrMode, VariantInfo},
     audio::{AudioEvent as AuE, DecoderEvent as DeE},
-    effects::GainDb,
     events::TrackId,
     host::{OutputDeviceSnapshot as ODS, SessionSampleRate as SSR},
     platform::sync::Mutex,
     play::{
-        DeviceStage, EngineEvent as EE, ItemRole, OutputMode, PathEvidence, PathInputs, Pitch,
-        PlayerEvent as PE, PlayerStatus, ResamplerStage, SessionEvent, SignalPathSnapshot,
+        DeviceStage, EngineEvent as EE, ItemRole::Outgoing, OutputMode, PathEvidence, PathInputs,
+        Pitch, PlayerEvent as PE, PlayerStatus, ResamplerStage, SessionEvent, SignalPathSnapshot,
         SourceProtocol as SP, StretchBackendKind as SBK, StretchKind as SK, TrackSettings,
         TransportOrigin as TO,
     },
@@ -19,31 +18,36 @@ use kithara::{
 };
 use kithara_app_library::Playable;
 
-use crate::{analysis::AnalysisEvent as AE, deck::EqMode, pools::AppQueueControl, state::UiState};
+use crate::{
+    analysis::{AnalysisEvent as AE, DeckSignalEvent as DSE},
+    pools::AppQueueControl,
+    state::UiState,
+};
+
+pub(crate) type EventScope = (Option<TrackId>, u64, bool);
+pub(crate) type SignalSnapIn<'ui> = (
+    &'ui UiState,
+    Option<&'ui Playable>,
+    &'ui SignalOutputContext,
+);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SignalOutputContext {
     pub(crate) active_track: Option<TrackId>,
     pub(crate) device: Option<DeviceStage>,
-    pub(crate) eq_mode: EqMode,
     pub(crate) stretch_backend: Option<SBK>,
-    pub(crate) eq_killed: bool,
+    pub(crate) eq_active: bool,
 }
 
 impl SignalOutputContext {
-    pub(crate) fn new(dev: &ODS, rate: SSR, block: Option<NonZeroU32>, backend: SK) -> Self {
+    pub(crate) fn new(dev: &ODS, rate: SSR, backend: SK) -> Self {
         const KINDS: [SBK; 3] = [SBK::Unknown, SBK::Signalsmith, SBK::Bungee];
-        let a = dev.active.as_ref();
-        let kind = KINDS
-            .get(usize::from(u8::from(backend)))
-            .copied()
-            .unwrap_or(SBK::Unknown);
-        let mut d = shared_device();
-        (d.name, d.block_frames) = (a.map(|i| i.name.clone()), block.map(NonZeroU32::get));
-        d.sample_rate_hz = rate.measured.filter(|&h| h > 0);
+        let (a, mut d) = (dev.active.as_ref(), shared_device());
+        (d.name, d.sample_rate_hz) = (a.map(|i| i.name.clone()), rate.measured.filter(|&h| h > 0));
         d.channels = a.map(|i| i.channels).filter(|&c| c > 0);
+        let k = KINDS.get(usize::from(u8::from(backend))).copied();
         let mut out = Self::default();
-        (out.device, out.stretch_backend) = (Some(d), Some(kind));
+        (out.device, out.stretch_backend) = (Some(d), Some(k.unwrap_or(SBK::Unknown)));
         out
     }
 }
@@ -65,200 +69,233 @@ pub(crate) fn loaded_track_id(queue: &AppQueueControl) -> Option<TrackId> {
     queue.current().map(|t| t.id)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum XS {
-    #[default]
-    Idle,
-    Starting,
-    Active(TrackId),
+pub(crate) fn applied_eq_active(q: &AppQueueControl) -> bool {
+    let nz = |g: f32| g.is_finite() && !g.abs().total_cmp(&0.0).is_eq();
+    (0..q.eq_band_count()).any(|b| q.eq_killed(b) == Some(true) || q.eq_gain(b).is_some_and(nz))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TrackSignalFacts {
     pub(crate) media: MediaInfo,
-    decoder_resampler: Option<ResamplerStage>,
-    playback_resampler: Option<ResamplerStage>,
+    resamplers: (Option<ResamplerStage>, Option<ResamplerStage>),
     source_bit_depth: Option<u16>,
     source_bitrate_kbps: Option<u32>,
     source_layout: Option<ChannelLayout>,
+    scope: (u64, u64, u64),
     has_generation: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SignalObservation {
     pub(crate) tracks: BTreeMap<TrackId, TrackSignalFacts>,
-    crossfade: XS,
+    staged: BTreeMap<TrackId, TrackSignalFacts>,
+    crossfade: Option<Option<TrackId>>,
 }
 
 impl SignalObservation {
     pub(crate) fn crossfade_active(&self, track: TrackId) -> bool {
-        self.crossfade == XS::Starting || self.crossfade == XS::Active(track)
+        self.crossfade
+            .is_some_and(|x| x.is_none() || x == Some(track))
     }
 
     pub(crate) fn retain_tracks(&mut self, tracks: &[TrackEntry]) {
         let has = |id: TrackId| tracks.iter().any(|t| t.id == id);
         self.tracks.retain(|id, _| has(*id));
-        if matches!(self.crossfade, XS::Active(id) if !has(id)) {
-            self.crossfade = XS::Idle;
+        self.staged.retain(|id, _| has(*id));
+        if self.crossfade.flatten().is_some_and(|id| !has(id)) {
+            self.crossfade = None;
         }
     }
 
     fn clear_route_facts(&mut self) {
-        self.crossfade = XS::Idle;
-        for f in self.tracks.values_mut() {
-            (f.decoder_resampler, f.playback_resampler) = (None, None);
+        self.crossfade = None;
+        for f in self.tracks.values_mut().chain(self.staged.values_mut()) {
+            f.resamplers = (None, None);
         }
     }
 
-    pub(crate) fn observe_in(s: &Mutex<UiState>, e: &AE, t: Option<TrackId>, c: Option<TrackId>) {
+    fn commit_staged(&mut self, id: TrackId) {
+        let floor = self.tracks.get(&id).map_or(0, |f| f.scope.0.max(f.scope.1));
+        let mut next = self.staged.remove(&id).unwrap_or_default();
+        next.scope.2 = if floor > 0 { floor + 1 } else { 0 };
+        self.tracks.insert(id, next);
+    }
+
+    fn restore_staged(&mut self, id: TrackId) {
+        if let (Some(s), Some(c)) = (self.staged.remove(&id), self.tracks.get_mut(&id)) {
+            c.scope.1 = c.scope.1.max(s.scope.0);
+        }
+    }
+
+    fn target(&mut self, id: TrackId, s: (u64, bool, bool)) -> Option<&mut TrackSignalFacts> {
+        let (o, chg, cur) = s;
+        if let Some(&(co, rej, min)) = self.tracks.get(&id).map(|f| &f.scope) {
+            if o > 0 && (o < min || o != co && o <= rej) {
+                return None;
+            }
+            if (o == 0 || co == 0) && chg || o > 0 && co > 0 && co != o {
+                if chg || cur {
+                    let st = self.staged.entry(id).or_default();
+                    if o > 0 && st.scope.0 != o {
+                        *st = TrackSignalFacts::default();
+                        st.scope.0 = o;
+                    }
+                    return Some(st);
+                }
+                (o > co).then_some(())?;
+                self.tracks.remove(&id);
+            }
+        }
+        let e = self.tracks.entry(id).or_default();
+        if e.scope.0 == 0 {
+            e.scope.0 = o;
+        }
+        Some(e)
+    }
+
+    pub(crate) fn observe_in(s: &Mutex<UiState>, e: &AE, sc: EventScope, cur: Option<TrackId>) {
+        let is_cur = sc.0.is_some() && sc.0 == cur;
         match e {
-            AE::Decoder(d) => s.lock().signal.observe_decoder(d, t),
+            AE::Decoder(d) => drop(s.lock().signal.observe_decoder(d, sc, is_cur)),
             AE::Audio(AuE::PlaybackProgress { .. }) => {}
-            AE::Audio(a) => s.lock().signal.observe_audio(a, t),
+            AE::Audio(a) => drop(s.lock().signal.observe_audio(a, sc, is_cur)),
             AE::Session(SessionEvent::RouteChanged { .. }) => s.lock().signal.clear_route_facts(),
-            _ => s.lock().signal.observe_crossfade(e, c),
+            AE::Signal(DSE::SourceCommitted(id)) => s.lock().signal.commit_staged(*id),
+            AE::Signal(DSE::SourceRestored(id)) | AE::Queue(QE::TrackLoadFailed { id, .. }) => {
+                s.lock().signal.restore_staged(*id);
+            }
+            _ => s.lock().signal.observe_lifecycle(e, sc.2, cur),
         }
     }
 
-    fn observe_crossfade(&mut self, event: &AE, current: Option<TrackId>) {
-        let begun = current.map_or(XS::Starting, XS::Active);
-        let hit = |id: TrackId| self.crossfade == XS::Active(id);
+    fn observe_lifecycle(&mut self, event: &AE, changing: bool, current: Option<TrackId>) {
+        if let AE::Queue(QE::CurrentTrackChanged { id: Some(id) }) = event
+            && !changing
+            && self.staged.contains_key(id)
+        {
+            self.commit_staged(*id);
+        }
+        let begun = Some(current);
         self.crossfade = match event {
             AE::Queue(QE::CrossfadeStarted { settings }) if !settings.duration.is_zero() => begun,
             AE::Engine(EE::CrossfadeStarted { duration, .. }) if !duration.is_zero() => begun,
             AE::Queue(QE::CurrentTrackChanged { id: Some(id) }) => match self.crossfade {
-                XS::Starting => XS::Active(*id),
-                XS::Active(cur) if cur == *id => self.crossfade,
-                _ => XS::Idle,
+                Some(None) => Some(Some(*id)),
+                Some(Some(cur)) if cur == *id => self.crossfade,
+                _ => None,
             },
-            AE::Player(PE::ItemDidPlayToEnd { item } | PE::ItemDidFail { item, .. })
-                if matches!(item, ItemRole::Outgoing(_)) =>
-            {
-                XS::Idle
-            }
-            AE::Queue(QE::TrackRemoved { id }) if hit(*id) => XS::Idle,
-            AE::Queue(QE::CurrentTrackChanged { id: None } | QE::QueueEnded)
-            | AE::Engine(EE::CrossfadeCompleted { .. } | EE::CrossfadeCancelled | EE::Stopped) => {
-                XS::Idle
-            }
+            AE::Player(PE::ItemDidPlayToEnd { item: Outgoing(_) }) => None,
+            AE::Player(PE::ItemDidFail {
+                item: Outgoing(_), ..
+            }) => None,
+            AE::Queue(QE::TrackRemoved { id }) if self.crossfade == Some(Some(*id)) => None,
+            AE::Queue(QE::CurrentTrackChanged { id: None } | QE::QueueEnded) => None,
+            AE::Engine(EE::CrossfadeCompleted { .. }) => None,
+            AE::Engine(EE::CrossfadeCancelled | EE::Stopped) => None,
             _ => return,
         };
     }
 
-    fn observe_decoder(&mut self, event: &DeE, track: Option<TrackId>) {
+    fn observe_decoder(&mut self, ev: &DeE, (tr, orig, chg): EventScope, cur: bool) -> Option<()> {
         const FLOOR: u32 = 10_000;
         const SCALE: u32 = 1_000;
-        let Some(id) = track else { return };
-        if let DeE::DecoderChanged {
-            codec,
-            container,
-            sample_rate,
-            channels,
-            bit_depth,
-            bitrate,
-            variant,
-            ..
-        } = event
-        {
-            let (e, mut m) = (self.tracks.entry(id).or_default(), MediaInfo::default());
-            (m.codec, m.container, m.variant_index) = (*codec, *container, *variant);
-            m.channels = (*channels > 0).then_some(*channels);
-            m.sample_rate = (*sample_rate > 0).then_some(*sample_rate);
-            (e.media, e.has_generation, e.source_bit_depth) = (m, true, *bit_depth);
-            (e.decoder_resampler, e.playback_resampler) = (None, None);
-            e.source_layout = e.source_layout.filter(|l| l.channels() == *channels);
-            e.source_bitrate_kbps = bitrate
-                .filter(|&x| x > 0)
-                .map(|r| if r >= FLOOR { r / SCALE } else { r });
-        } else if let DeE::ResamplerConfigured {
-            input_rate,
-            output_rate,
-            bypassed,
-            ..
-        } = event
-        {
-            let e = self.tracks.entry(id).or_default();
-            e.media.sample_rate = (*input_rate > 0)
-                .then_some(*input_rate)
-                .or(e.media.sample_rate);
-            e.decoder_resampler = Some(resampler(*input_rate, *output_rate, *bypassed));
-        }
-    }
-
-    fn observe_audio(&mut self, event: &AuE, track: Option<TrackId>) {
-        let Some(id) = track else { return };
-        if let AuE::FormatDetected { spec } | AuE::FormatChanged { new: spec, .. } = event {
-            let e = self.tracks.entry(id).or_default();
-            (e.has_generation, e.source_layout) = (true, Some(spec.layout));
-            e.media.sample_rate.get_or_insert(spec.sample_rate.get());
-            let ch = (spec.channels() > 0).then_some(spec.channels());
-            e.media.channels = e.media.channels.or(ch);
-        } else if let AuE::PlaybackResamplerConfigured {
-            host_sample_rate: hr,
-            source_sample_rate: sr,
-            active,
-            ..
-        } = event
-        {
-            let e = self.tracks.entry(id).or_default();
-            if *sr > 0 && e.decoder_resampler.is_none() {
-                e.media.sample_rate = Some(*sr);
+        let e = self.target(tr?, (orig, chg, cur))?;
+        match *ev {
+            DeE::DecoderChanged {
+                codec,
+                container,
+                sample_rate: sr,
+                channels: ch,
+                bit_depth,
+                bitrate,
+                variant,
+                ..
+            } => {
+                let mut m = MediaInfo::default();
+                (m.codec, m.container, m.variant_index) = (codec, container, variant);
+                (m.channels, m.sample_rate) = ((ch > 0).then_some(ch), (sr > 0).then_some(sr));
+                (e.media, e.has_generation, e.source_bit_depth) = (m, true, bit_depth);
+                let sl = e.source_layout.filter(|l| l.channels() == ch);
+                (e.resamplers, e.source_layout) = ((None, None), sl);
+                let kbps = |r| if r >= FLOOR { r / SCALE } else { r };
+                e.source_bitrate_kbps = bitrate.filter(|&x| x > 0).map(kbps);
             }
-            e.playback_resampler = Some(resampler(*sr, *hr, !*active));
+            DeE::ResamplerConfigured {
+                input_rate: ir,
+                output_rate: or,
+                bypassed,
+                ..
+            } => {
+                e.media.sample_rate = (ir > 0).then_some(ir).or(e.media.sample_rate);
+                e.resamplers.0 = Some(resampler((ir, or), bypassed));
+            }
+            _ => {}
         }
+        Some(())
+    }
+
+    fn observe_audio(&mut self, ev: &AuE, (tr, orig, chg): EventScope, cur: bool) -> Option<()> {
+        let e = self.target(tr?, (orig, chg, cur))?;
+        match ev {
+            AuE::FormatDetected { spec } | AuE::FormatChanged { new: spec, .. } => {
+                (e.has_generation, e.source_layout) = (true, Some(spec.layout));
+                e.media.sample_rate.get_or_insert(spec.sample_rate.get());
+                let ch = (spec.channels() > 0).then_some(spec.channels());
+                e.media.channels = e.media.channels.or(ch);
+            }
+            AuE::PlaybackResamplerConfigured {
+                host_sample_rate: hr,
+                source_sample_rate: sr,
+                active,
+                ..
+            } => {
+                if *sr > 0 && e.resamplers.0.is_none() {
+                    e.media.sample_rate = Some(*sr);
+                }
+                e.resamplers.1 = Some(resampler((*sr, *hr), !*active));
+            }
+            _ => {}
+        }
+        Some(())
     }
 }
 
-fn resampler(src: u32, dst: u32, off: bool) -> ResamplerStage {
-    ResamplerStage {
-        input_rate_hz: (src > 0).then_some(src),
-        output_rate_hz: (dst > 0).then_some(dst),
-        bypassed: Some(off),
-    }
+pub(crate) fn resampler((src, dst): (u32, u32), off: bool) -> ResamplerStage {
+    let mut s = ResamplerStage::default();
+    (s.input_rate_hz, s.output_rate_hz) = ((src > 0).then_some(src), (dst > 0).then_some(dst));
+    s.bypassed = Some(off);
+    s
 }
 
-pub(crate) struct DeckSignalQuery<'deck> {
-    pub(crate) catalogue: Option<&'deck Playable>,
-    pub(crate) eq_bands: &'deck [GainDb],
-    pub(crate) output: &'deck SignalOutputContext,
-    pub(crate) state: &'deck UiState,
-    pub(crate) settings: TrackSettings,
-    pub(crate) warp_controls_available: bool,
-}
-
-pub(crate) fn project_deck_signal_path(q: &DeckSignalQuery<'_>) -> Option<SignalPathSnapshot> {
+pub(crate) fn project_deck_signal_path(
+    (st, cat, out): SignalSnapIn<'_>,
+    (cfg, warp): (TrackSettings, bool),
+) -> Option<SignalPathSnapshot> {
     const BPS_PER_KBPS: u64 = 1_000;
-    let (st, out) = (q.state, q.output);
-    let active_id = out.active_track?;
-    let bad = |s: &TrackStatus| matches!(s, TrackStatus::Failed(_) | TrackStatus::Cancelled);
-    let keep = |t: &&TrackEntry| t.id == active_id && !bad(&t.status);
-    let track = st.tracks.iter().find(keep)?;
-    let empty = TrackSignalFacts::default();
-    let facts = st.signal.tracks.get(&track.id).unwrap_or(&empty);
-    let hls = is_hls(st, q.catalogue, track);
-    let pitch = q.settings.controls().pitch();
+    let id = out.active_track?;
+    let bad = |t: &&TrackEntry| matches!(t.status, TrackStatus::Failed(_) | TrackStatus::Cancelled);
+    let track = st.tracks.iter().find(|t| t.id == id && !bad(t))?;
+    let facts = st.signal.tracks.get(&track.id).cloned().unwrap_or_default();
+    let (hls, pitch) = (is_hls(st, cat, track), cfg.controls().pitch());
     let (Pitch::Vinyl { shift } | Pitch::Held { shift }) = pitch;
-    let keylock = q.warp_controls_available && pitch.keylock();
-    let shifted = q.warp_controls_available && i8::from(shift) != 0;
-    let non_zero = |g: &GainDb| !f32::from(*g).abs().total_cmp(&0.0).is_eq();
-    let n_eq = out.eq_mode.bands().len();
-    let eq_on = q.eq_bands.iter().take(n_eq).any(non_zero);
+    let (keylock, shifted) = (warp && pitch.keylock(), warp && i8::from(shift) != 0);
     let bitrate = facts.source_bitrate_kbps.or_else(|| {
-        u32::try_from(matching_abr(st, facts, hls)?.bandwidth_bps? / BPS_PER_KBPS).ok()
+        u32::try_from(matching_abr(st, &facts, hls)?.bandwidth_bps? / BPS_PER_KBPS).ok()
     });
     let speed_on = st.speed.is_finite() && !st.speed.total_cmp(&1.0).is_eq();
     let url = track.url.as_deref().unwrap_or("");
     let adaptive = !matches!(st.abr_mode, Some(AbrMode::Manual(_)));
-    let transport = if hls {
-        TO::Hls { adaptive }
-    } else if url.starts_with("http://") || url.starts_with("https://") {
-        TO::RemoteProgressive
-    } else {
-        TO::Local
+    let transport = match (
+        hls,
+        url.starts_with("http://") || url.starts_with("https://"),
+    ) {
+        (true, _) => TO::Hls { adaptive },
+        (_, true) => TO::RemoteProgressive,
+        _ => TO::Local,
     };
     Some(SignalPathSnapshot::from(&PathInputs {
         transport,
-        media: merged_media(st, track, facts, hls),
+        media: merged_media(st, track, &facts, hls),
         source_bit_depth: facts.source_bit_depth,
         source_bitrate_kbps: bitrate,
         source_format: None,
@@ -268,12 +305,12 @@ pub(crate) fn project_deck_signal_path(q: &DeckSignalQuery<'_>) -> Option<Signal
         keylock,
         stretch_active: keylock || shifted || speed_on,
         stretch_backend: out.stretch_backend,
-        eq_active: out.eq_killed || eq_on,
+        eq_active: out.eq_active,
         fx_active: false,
         limiter_active: false,
         crossfade_active: st.signal.crossfade_active(track.id),
-        decoder_resampler: facts.decoder_resampler,
-        playback_resampler: facts.playback_resampler,
+        decoder_resampler: facts.resamplers.0,
+        playback_resampler: facts.resamplers.1,
         os_resampler_active: None,
         device: out.device.clone().unwrap_or_else(shared_device),
         evidence: PathEvidence::default(),
@@ -285,17 +322,22 @@ fn url_path(track: &TrackEntry) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
 }
 
-fn is_hls(state: &UiState, cat: Option<&Playable>, track: &TrackEntry) -> bool {
-    let (m3u8, src) = (url_path(track).ends_with(".m3u8"), track.url.as_deref());
-    let choice = cat.and_then(|c| c.choices.iter().find(|ch| src == Some(ch.source.as_str())));
-    let abr = !track.source_changing
-        && (state.active_variant.is_some() || !state.abr_variants.is_empty());
-    match (track.protocol, choice) {
-        (Some(SP::Hls), _) => true,
-        (Some(SP::File), _) => false,
-        (None, Some(ch)) => ch.adaptive || m3u8,
-        (None, None) => m3u8 || abr,
+fn url_ext(track: &TrackEntry) -> Option<&str> {
+    Path::new(url_path(track)).extension()?.to_str()
+}
+
+fn is_hls(st: &UiState, cat: Option<&Playable>, tr: &TrackEntry) -> bool {
+    let (m3u8, src) = (url_path(tr).ends_with(".m3u8"), tr.url.as_deref());
+    if let Some(ch) = cat.and_then(|c| c.choices.iter().find(|x| src == Some(x.source.as_str()))) {
+        return ch.adaptive || m3u8;
     }
+    let file = url_ext(tr).and_then(ContainerFormat::parse_extension);
+    if m3u8 || file.is_some() {
+        return m3u8;
+    }
+    let abr = st.active_variant.is_some() || !st.abr_variants.is_empty();
+    let p = (!tr.source_changing).then_some(tr.protocol).flatten();
+    p.map_or(abr, |x| x == SP::Hls)
 }
 
 fn parse_variant(v: &VariantInfo) -> (Option<u32>, Option<AudioCodec>, Option<ContainerFormat>) {
@@ -319,9 +361,7 @@ fn merged_media(st: &UiState, tr: &TrackEntry, facts: &TrackSignalFacts, hls: bo
     let mut m = facts.media.clone();
     let (idx, vc, vf) = matching_abr(st, facts, hls).map_or((None, None, None), parse_variant);
     m.variant_index = hls.then(|| m.variant_index.or(idx)).flatten();
-    let ext = (!hls || !facts.has_generation)
-        .then(|| Path::new(url_path(tr)).extension()?.to_str())
-        .flatten();
+    let ext = [None, url_ext(tr)][usize::from(!hls || !facts.has_generation)];
     let ec = ext.and_then(AudioCodec::parse_extension);
     let ef = ext.and_then(ContainerFormat::parse_extension);
     (m.codec, m.container) = (m.codec.or(vc).or(ec), m.container.or(vf).or(ef));

@@ -21,7 +21,7 @@ use crate::{
     engine::DeckSnapshot,
     mix::MixStrip,
     pools::{self, AppHost, AppQueue, AppQueueControl},
-    signal::{ObservedDeck, SignalOutputContext, loaded_track_id},
+    signal::{ObservedDeck, SignalOutputContext, applied_eq_active, loaded_track_id},
     state::{GridPost, StateController},
 };
 
@@ -265,16 +265,14 @@ impl DeckRecord {
         let synced = self.shows_sync();
         let queue = self.queue();
         signal_output.active_track = loaded_track_id(&queue);
-        let n_bands = signal_output.eq_mode.bands().len();
-        signal_output.eq_killed = (0..n_bands).any(|band| queue.eq_killed(band) == Some(true));
+        signal_output.eq_active = applied_eq_active(&queue);
         let base = queue.track_settings();
-        let map_c = |c| {
+        let settings = queue.applied_controls().map_or(base, |c| {
             TrackSettings::builder()
                 .speed(base.speed())
                 .controls(c)
                 .build()
-        };
-        let settings = queue.applied_controls().map_or(base, map_c);
+        });
         self.controller.read(|state| {
             let tempo = if self.synced && !synced {
                 TempoPercent::at_speed(state.speed)

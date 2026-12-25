@@ -1,8 +1,8 @@
 use kithara::{
     play::{
-        AlterationReason as AR, AppliedDither, ConversionPreservation, OutputMode, ResamplerStage,
-        SignalPathSnapshot, SignalPathStage as Stage, SignalPathVerdict as Verdict, StageEvidence,
-        TransportOrigin as TO,
+        AlterationReason as AR, AppliedDither::Tpdf, ConversionPreservation::PrecisionLoss as Loss,
+        OutputMode, ResamplerStage, SignalPathSnapshot, SignalPathStage as Stage,
+        SignalPathVerdict as Verdict, StageEvidence, TransportOrigin as TO,
     },
     signal::SampleDomain as SD,
     stream::{AudioCodec as AC, ContainerFormat as CF},
@@ -12,19 +12,13 @@ type RS = Option<ResamplerStage>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SignalStageRow {
-    pub(crate) label: &'static str,
     pub(crate) status: &'static str,
     pub(crate) detail: String,
 }
 
-fn row(label: &'static str, detail: impl Into<String>, on: bool, off: bool) -> SignalStageRow {
-    let status = match (on, off) {
-        (true, _) => "ACTIVE",
-        (false, true) => "BYPASSED",
-        (false, false) => "UNVERIFIED",
-    };
+fn row(detail: impl Into<String>, on: bool, off: bool) -> SignalStageRow {
+    let status = ["UNVERIFIED", "BYPASSED", "ACTIVE"][usize::from(on) + usize::from(on || off)];
     SignalStageRow {
-        label,
         status,
         detail: detail.into(),
     }
@@ -42,8 +36,9 @@ impl From<Option<&SignalPathSnapshot>> for SignalPathView {
         let Some(snap) = snapshot else {
             return Self::default();
         };
+        let mut out = Self::default();
         let bp = ("BIT-PERFECT", "Exclusive lossless bit-perfect path".into());
-        let (verdict, summary) = match snap.verdict.as_ref() {
+        (out.verdict, out.summary) = match snap.verdict.as_ref() {
             Some(Verdict::BitPerfect) => bp,
             Some(Verdict::Shared) => ("SHARED", "Transparent path via shared OS mixer".into()),
             Some(Verdict::Altered(r)) => {
@@ -53,11 +48,8 @@ impl From<Option<&SignalPathSnapshot>> for SignalPathView {
             None => ("UNVERIFIED", "Unverified exclusive signal path".into()),
             Some(_) => ("UNVERIFIED", "Unverified signal path".into()),
         };
-        Self {
-            verdict,
-            summary,
-            stages: snap.stages.iter().map(stage_row).collect(),
-        }
+        out.stages = snap.stages.iter().map(stage_row).collect();
+        out
     }
 }
 
@@ -77,8 +69,7 @@ fn reason_label(reason: &AR) -> &'static str {
 }
 
 fn altered(ev: &StageEvidence) -> bool {
-    ev.dither == Some(AppliedDither::Tpdf)
-        || ev.conversion == Some(ConversionPreservation::PrecisionLoss)
+    ev.dither == Some(Tpdf) || ev.conversion == Some(Loss)
 }
 
 fn khz(hz: u32) -> String {
@@ -119,77 +110,65 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
             let p4 = bitrate_kbps.map(|k| format!("{k} kbps"));
             let (p5, p6) = (sample_rate_hz.map(khz), channels.map(|n| format!("{n}ch")));
             let p7 = source_bit_depth.map(|n| format!("{n}-bit"));
-            let txt = join([p0, p1, p2, p3, p4, p5, p6, p7]);
-            row("Transport & Codec", txt, true, false)
+            row(join([p0, p1, p2, p3, p4, p5, p6, p7]), true, false)
         }
         Stage::LoudnessTrim {
-            gain_db,
-            bypassed,
-            evidence,
+            gain_db: g,
+            bypassed: b,
+            evidence: ev,
         } => {
-            let alt = altered(evidence);
-            let (on, off) = (
-                *bypassed == Some(false) || alt,
-                *bypassed == Some(true) && !alt,
-            );
-            let txt = match (on, off) {
-                (true, _) => gain_db.map_or_else(|| "Active".into(), |db| format!("{db:+.1} dB")),
-                (false, true) => "0.0 dB".into(),
-                (false, false) => "Unverified".into(),
-            };
-            row("Loudness Trim", txt, on, off)
+            let alt = altered(ev);
+            let (on, off) = (*b == Some(false) || alt, *b == Some(true) && !alt);
+            let fb = ["Unverified", "0.0 dB"][usize::from(off)];
+            let txt = on.then(|| g.map_or_else(|| "Active".into(), |db| format!("{db:+.1} dB")));
+            row(txt.unwrap_or_else(|| fb.into()), on, off)
         }
         Stage::TimeStretch {
             speed,
             keylock,
             backend,
-            bypassed,
-            evidence,
+            bypassed: b,
+            evidence: ev,
         } => {
-            let on = *bypassed == Some(false) || altered(evidence);
+            let on = *b == Some(false) || altered(ev);
             let a = Some(format!("{speed:.2}x"));
             let m = keylock.then(|| "Keylock on".into());
             let k = backend.filter(|_| on).map(|x| format!("{x:?}"));
-            let off = !on && *bypassed == Some(true);
-            row("Time-Stretch", join([a, m, k]), on, off)
+            row(join([a, m, k]), on, !on && *b == Some(true))
         }
         Stage::EqAndFx {
-            eq_active,
-            fx_active,
-            bypassed,
-            evidence,
-        } => {
-            let on = !*bypassed || altered(evidence);
-            let txt = EQ_TXT[(usize::from(*eq_active) << 1) | usize::from(*fx_active)];
-            row("EQ & FX", txt, on, !on)
-        }
-        Stage::DynamicsAndMix {
-            limiter_active,
-            crossfade_active,
-            bypassed,
+            eq_active: eq,
+            fx_active: fx,
+            bypassed: b,
             evidence: ev,
         } => {
-            let on = !*bypassed || altered(ev);
+            let on = !*b || altered(ev);
+            row(EQ_TXT[(usize::from(*eq) << 1) | usize::from(*fx)], on, !on)
+        }
+        Stage::DynamicsAndMix {
+            limiter_active: lim,
+            crossfade_active: xf,
+            bypassed: b,
+            evidence: ev,
+        } => {
+            let on = !*b || altered(ev);
             let ver = ev.conversion.is_some() || ev.graph.is_some() || ev.dither.is_some();
-            let off = !on && *bypassed && ver;
-            let idx = (usize::from(*limiter_active) << 1) | usize::from(*crossfade_active);
-            let txt = match (on, off) {
-                (true, _) => DYN_TXT.split('|').nth(idx).unwrap_or("Active"),
-                (false, true) => "Bypassed",
-                (false, false) => "Unverified",
-            };
-            row("Limiter & Crossfade", txt, on, off)
+            let off = !on && *b && ver;
+            let idx = (usize::from(*lim) << 1) | usize::from(*xf);
+            let act = DYN_TXT.split('|').nth(idx).unwrap_or("Active");
+            let txt = [["Unverified", "Bypassed"][usize::from(off)], act][usize::from(on)];
+            row(txt, on, off)
         }
         Stage::Resampling {
             decoder_resampler: d,
             playback_resampler: p,
             os_resampler_active: os,
-            bypassed,
-            evidence,
-        } => resampling_row(*d, *p, *os == Some(true), *bypassed, altered(evidence)),
+            bypassed: b,
+            evidence: ev,
+        } => resampling_row(*d, *p, *os == Some(true), *b, altered(ev)),
         Stage::OutputDevice(dev, ev) => {
-            let ex = dev.mode == OutputMode::ExclusiveDirect;
-            let mode = if ex { "Exclusive" } else { "Shared mixer" };
+            let mode =
+                ["Shared mixer", "Exclusive"][usize::from(dev.mode == OutputMode::ExclusiveDirect)];
             let p = dev.sample_format.map(|f| {
                 let ch = match f.domain {
                     SD::Float => 'f',
@@ -199,54 +178,49 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
                 format!("{ch}{}", f.bit_depth)
             });
             let (n, h) = (dev.name.clone(), dev.sample_rate_hz.map(khz));
-            let d = (ev.dither == Some(AppliedDither::Tpdf)).then(|| "TPDF".into());
-            let txt = join([Some(mode.into()), n, h, p, d]);
-            row("Output Device", txt, true, false)
+            let d = (ev.dither == Some(Tpdf)).then(|| "TPDF".into());
+            row(join([Some(mode.into()), n, h, p, d]), true, false)
         }
-        _ => row("Stage", "Unverified", false, false),
+        _ => row("Unverified", false, false),
     }
 }
 
 fn resampling_row(dec: RS, play: RS, os_on: bool, b: Option<bool>, alt: bool) -> SignalStageRow {
-    let pairs = |s: ResamplerStage| s.input_rate_hz.zip(s.output_rate_hz);
     let span = |s: ResamplerStage| {
-        let on = s.bypassed == Some(false) || pairs(s).is_some_and(|(x, y)| x != y);
-        on.then(|| match (s.input_rate_hz, s.output_rate_hz) {
+        let (x, y) = (s.input_rate_hz, s.output_rate_hz);
+        (s.bypassed == Some(false) || x.zip(y).is_some_and(|(i, o)| i != o)).then(|| match (x, y) {
             (Some(src), Some(dst)) => format!("{} -> {}", khz(src), khz(dst)),
             (_, Some(r)) | (Some(r), None) => khz(r),
             _ => "Active".into(),
         })
     };
     let ok = |s: ResamplerStage| {
-        s.bypassed == Some(true) && pairs(s).is_some_and(|(x, y)| x > 0 && x == y)
+        (s.bypassed, s.input_rate_hz) == (Some(true), s.output_rate_hz)
+            && s.output_rate_hz > Some(0)
     };
     let a = dec.and_then(span);
     let p_span = play.and_then(span).filter(|p| a.as_ref() != Some(p));
     let on = b == Some(false) || alt || os_on || a.is_some() || p_span.is_some();
-    let sw_off = dec.is_some_and(ok)
-        && play.is_some_and(ok)
-        && dec.and_then(|s| s.output_rate_hz) == play.and_then(|s| s.output_rate_hz);
+    let sw_off = dec
+        .zip(play)
+        .is_some_and(|(d, p)| ok(d) && ok(p) && d.output_rate_hz == p.output_rate_hz);
     let off = !on && (b == Some(true) || sw_off);
-    let txt = match (on, off) {
-        (true, _) => {
-            let s = join([a, p_span, os_on.then(|| "OS resampler".into())]);
-            if s.is_empty() { "Active".into() } else { s }
-        }
-        (false, true) => {
-            let hz = play
-                .or(dec)
-                .and_then(|s| s.output_rate_hz.or(s.input_rate_hz));
-            let r = hz.map_or_else(|| "Bypassed".into(), khz);
-            let suf = if b == Some(true) {
-                ""
-            } else {
-                " / OS unverified"
-            };
-            format!("{r}{suf}")
-        }
-        (false, false) => "Unverified".into(),
-    };
-    row("Resampling", txt, on, off)
+    let s = join([a, p_span, os_on.then(|| "OS resampler".into())]);
+    let act = if s.is_empty() { "Active".into() } else { s };
+    let hz = play
+        .or(dec)
+        .and_then(|s| s.output_rate_hz.or(s.input_rate_hz));
+    let r = hz.map_or_else(|| "Bypassed".into(), khz);
+    let byp = format!(
+        "{r}{}",
+        [" / OS unverified", ""][usize::from(b == Some(true))]
+    );
+    let fb = ["Unverified".into(), byp];
+    row(
+        [fb[usize::from(off)].as_str(), &act][usize::from(on)],
+        on,
+        off,
+    )
 }
 
 fn cf_str(c: CF) -> String {

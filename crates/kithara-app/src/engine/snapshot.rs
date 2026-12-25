@@ -22,7 +22,7 @@ use crate::{
     deck::{EqMode, TempoPercent},
     mix::{MixState, MixStrip},
     recording::RecordingPhase,
-    signal::{DeckSignalQuery, SignalOutputContext, SignalPathView, project_deck_signal_path},
+    signal::{SignalOutputContext, SignalPathView, project_deck_signal_path},
     state::{AbrVariant, UiState},
 };
 
@@ -193,22 +193,17 @@ impl DeckSnapshot {
         state: &UiState,
         catalogue: Option<&kithara_app_library::Playable>,
     ) -> Self {
-        let stream = StreamView::new(state, catalogue);
-        let signal_path = project_deck_signal_path(&DeckSignalQuery {
-            catalogue,
-            eq_bands: &eq_bands,
-            output: &signal_output,
-            settings,
-            state,
-            warp_controls_available,
-        });
+        let signal_path = project_deck_signal_path(
+            (state, catalogue, &signal_output),
+            (settings, warp_controls_available),
+        );
         Self {
             id,
             letter,
             strip,
             analysis: AnalysisView::new(state),
             eq_bands,
-            stream,
+            stream: StreamView::new(state, catalogue),
             signal_path_view: SignalPathView::from(signal_path.as_ref()),
             signal_path,
             track_name: state.track_name.clone(),

@@ -1917,10 +1917,8 @@ fn each_deck_toggles_its_own_signal_path_popover() {
         }
     }
     let pkg = test_fixture::package(None).expect("embedded package");
-    assert_eq!(
-        pkg.text().get("deck.signal_path.title"),
-        Some("SIGNAL PATH")
-    );
+    let title = pkg.text().get("deck.signal_path.title");
+    assert_eq!(title, Some("SIGNAL PATH"));
 }
 
 #[kithara::test]

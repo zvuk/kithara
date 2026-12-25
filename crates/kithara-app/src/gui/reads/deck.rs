@@ -15,7 +15,6 @@ use crate::{
     deck::{EqMode, TempoPercent},
     engine::DeckSnapshot,
     gui::{deck::consts::TEMPO_RANGE, ui::cache::DeckCache},
-    signal::SignalStageRow,
     state::AbrVariant,
 };
 
@@ -297,48 +296,38 @@ struct SignalPathNode<'deck> {
     text: Option<&'deck TextDoc>,
 }
 
-impl<'deck> SignalPathNode<'deck> {
-    fn stage(self, slot: &str) -> Option<(usize, &'deck SignalStageRow)> {
-        let idx = slot.parse::<usize>().ok()?;
-        Some((idx, self.shown.signal_path_view.stages.get(idx)?))
-    }
-
-    fn word(self, group: &str, tok: &'deck str) -> &'deck str {
-        if tok.is_empty() {
-            return tok;
-        }
-        let slug = tok.to_ascii_lowercase().replace('-', "_");
-        let key = format!("deck.signal_path.{group}.{slug}");
-        self.text.and_then(|t| t.get(&key)).unwrap_or(tok)
-    }
-
-    fn stage_word(self, (idx, row): (usize, &'deck SignalStageRow)) -> &'deck str {
-        const SLUGS: &str = "transport,loudness,stretch,eq_fx,dynamics,resampling,output";
-        let key = format!(
-            "deck.signal_path.stage.{}",
-            SLUGS.split(',').nth(idx).unwrap_or("")
-        );
-        self.text.and_then(|t| t.get(&key)).unwrap_or(row.label)
-    }
-}
-
 impl_child_node!(SignalPathNode<'a>, |this, segment, scope| {
-    let path = *this;
-    let view = &path.shown.signal_path_view;
-    let row = || path.stage(scope.get("stage")?);
+    const SLUGS: &str = "transport,loudness,stretch,eq_fx,dynamics,resampling,output";
+    const NAMES: &str = "Transport & Codec|Loudness Trim|Time-Stretch|EQ & FX|Limiter & Crossfade|Resampling|Output Device";
+    let view = &this.shown.signal_path_view;
+    let idx = || scope.get("stage")?.parse::<usize>().ok();
+    let row = || view.stages.get(idx()?);
+    let tr = |k: &str, fb: &'a str| {
+        this.text
+            .and_then(|t| (!fb.is_empty()).then(|| t.get(k))?)
+            .unwrap_or(fb)
+    };
+    let word = |g, t: &'a str| {
+        let s = t.to_ascii_lowercase().replace('-', "_");
+        tr(&format!("deck.signal_path.{g}.{s}"), t)
+    };
     let value = match segment {
-        "hidden" => ReadValue::Bool(path.shown.signal_path.is_none()),
+        "hidden" => ReadValue::Bool(this.shown.signal_path.is_none()),
         "clean" => ReadValue::Bool(matches!(view.verdict, "BIT-PERFECT" | "SHARED")),
         "unverified" => ReadValue::Bool(view.verdict == "UNVERIFIED"),
-        "verdict" => ReadValue::Text(path.word("verdict", view.verdict)),
+        "verdict" => ReadValue::Text(word("verdict", view.verdict)),
         "summary" => ReadValue::Text(&view.summary),
         "stage_count" => ReadValue::Scalar(view.stages.len().as_()),
         "stage_hidden" => ReadValue::Bool(row().is_none()),
-        "stage_active" => ReadValue::Bool(row().is_some_and(|(_, r)| r.status == "ACTIVE")),
-        "stage_bypassed" => ReadValue::Bool(row().is_some_and(|(_, r)| r.status == "BYPASSED")),
-        "stage_label" => ReadValue::Text(path.stage_word(row()?)),
-        "stage_detail" => ReadValue::Text(&row()?.1.detail),
-        "stage_status" => ReadValue::Text(path.word("status", row()?.1.status)),
+        "stage_active" => ReadValue::Bool(row().is_some_and(|r| r.status == "ACTIVE")),
+        "stage_bypassed" => ReadValue::Bool(row().is_some_and(|r| r.status == "BYPASSED")),
+        "stage_label" => {
+            let (_r, i) = (row()?, idx()?);
+            let (slug, fb) = (SLUGS.split(',').nth(i)?, NAMES.split('|').nth(i)?);
+            ReadValue::Text(tr(&format!("deck.signal_path.stage.{slug}"), fb))
+        }
+        "stage_detail" => ReadValue::Text(&row()?.detail),
+        "stage_status" => ReadValue::Text(word("status", row()?.status)),
         _ => return None,
     };
     Some(Box::new(Value(value)))

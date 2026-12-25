@@ -1,5 +1,5 @@
 mod event;
-pub(crate) use event::AnalysisEvent;
+pub(crate) use event::{AnalysisEvent, DeckSignalEvent};
 mod artifacts;
 mod entry;
 mod facts;

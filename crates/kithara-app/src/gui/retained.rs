@@ -189,20 +189,13 @@ mod tests {
 
 #[cfg(test)]
 mod library {
-    use ::kithara::ui::{
-        app::{App as _, Ui},
-        render::ReadValue,
-    };
+    use ::kithara::ui::app::Ui;
     use kithara_test_utils::kithara;
 
     use super::{Studio, window_size};
-    use crate::{
-        engine::EngineSnapshot,
-        gui::test_fixture::{
-            self,
-            retained::{click, laid, press, studio, studio_with_snapshot, tree_row},
-        },
-        signal::tests::fixture_deck,
+    use crate::gui::test_fixture::{
+        self,
+        retained::{click, laid, press, studio, studio_with_snapshot, tree_row},
     };
 
     fn mounted(check: impl FnOnce(&mut Ui<'_, Studio>)) {
@@ -278,20 +271,19 @@ mod library {
 
     #[kithara::test(native)]
     fn signal_path_popover_toggles_per_deck_in_retained_studio() {
+        use ::kithara::ui::{app::App as _, render::ReadValue::Text};
+
+        use crate::signal::tests::fixture_deck;
         const WIDE_STUDIO: (u32, u32) = (1800, 900);
-        let mut engine = EngineSnapshot::unpublished();
+        let mut engine = crate::engine::EngineSnapshot::unpublished();
         engine.decks = vec![fixture_deck("a", 0, true), fixture_deck("b", 1, false)];
         studio_with_snapshot(Vec::new(), WIDE_STUDIO, engine, |ui| {
             let (cell_a, cell_b) = ("deck-a/signal-path/cell", "deck-b/signal-path/cell");
             assert!(laid(ui, cell_a).is_some() && laid(ui, cell_b).is_none());
             ui.app().reads(|r| {
-                use ReadValue::Text;
-                assert_eq!(
-                    r.get("deck.signal_path.verdict@deck=a"),
-                    Some(Text("SHARED"))
-                );
+                let v = r.get("deck.signal_path.verdict@deck=a");
                 let s0 = r.get("deck.signal_path.stage_label@deck=a,stage=0");
-                assert_eq!(s0, Some(Text("Transport & Codec")));
+                assert!(v == Some(Text("SHARED")) && s0 == Some(Text("Transport & Codec")));
             });
             press(ui, cell_a);
             let head = "deck-a/signal-path/head-label";

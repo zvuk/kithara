@@ -258,14 +258,9 @@ impl Engine {
     }
 
     fn snapshot(&self) -> EngineSnapshot {
-        let output_device = self.session.host().output_device();
-        let mut signal_output = SignalOutputContext::new(
-            &output_device,
-            self.session.host().output_sample_rate(),
-            self.config.output_block_frames,
-            self.config.warp.backend(),
-        );
-        signal_output.eq_mode = self.eq_mode;
+        let (h, wb) = (self.session.host(), self.config.warp.backend());
+        let output_device = h.output_device();
+        let sig_out = SignalOutputContext::new(&output_device, h.output_sample_rate(), wb);
         EngineSnapshot {
             output_device,
             output_devices: self.output_devices.clone(),
@@ -274,7 +269,7 @@ impl Engine {
                 .session
                 .records()
                 .iter()
-                .map(|record| record.snapshot(signal_output.clone()))
+                .map(|record| record.snapshot(sig_out.clone()))
                 .collect(),
             broadcast: BroadcastPhase::new(&self.broadcast),
             recording: self.recording.snapshot(),
@@ -450,8 +445,8 @@ mod tests {
     use crate::{
         analysis::fixtures::{long_wav, tone_mp3},
         broadcast::BroadcastBindMode,
-        engine::{AppCmd, BroadcastPhase, Command, DeckCmd, EngineSnapshot, Envelope},
-        gui::rig::Rig,
+        engine::{AppCmd, BroadcastPhase, Command, EngineSnapshot, Envelope},
+        gui::{deck::DeckMsg, message::Message, rig::Rig},
         pools::AppStore,
         recording::RecordingPhase,
     };
@@ -764,16 +759,15 @@ mod tests {
     #[kithara::test(native, tokio)]
     async fn signal_path_tracks_open_and_crossfade(tone_mp3: String, long_wav: String) {
         const DYN: usize = 4;
+        const EQ_DB: f32 = 3.0;
         const SECS: f32 = 0.25;
-        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::playback()))
-            .await
-            .expect("rig");
+        let mk = || Ok::<_, Infallible>(Rig::playback());
+        let rig = OffThread::spawn("engine", mk).await.expect("rig");
         rig.call(move |rig| {
             let id1 = rig.queues[0].append(long_wav.as_str()).expect("append");
             let step = |r: &mut Rig| drop(r.queues[0].tick());
-            rig.until("preview", Rig::DEADLINE, step, |r| {
-                r.snapshots.load().decks[0].current_track_index == Some(0)
-            });
+            let idx0 = |r: &mut Rig| r.snapshots.load().decks[0].current_track_index == Some(0);
+            rig.until("preview", Rig::DEADLINE, step, idx0);
             assert!(rig.snapshots.load().decks[0].signal_path.is_none());
             let mut xf = CrossfadeSettings::default();
             xf.duration = Seconds(SECS);
@@ -781,15 +775,28 @@ mod tests {
             let sel = |r: &Rig, id, t| r.queues[0].select(id, t).expect("sel");
             sel(rig, id1, Transition::None);
             rig.queues[0].play();
-            rig.until("play", Rig::DEADLINE, step, |r| {
-                r.queues[0].is_playing() && r.snapshots.load().decks[0].signal_path.is_some()
-            });
+            let live = |r: &mut Rig| r.snapshots.load().decks[0].signal_path.is_some();
+            rig.until("play", Rig::DEADLINE, step, live);
+            let d0 = rig.deck("a");
+            let set_eq = |r: &mut Rig, db| {
+                r.ui.refresh();
+                let g = ::kithara::effects::GainDb::from(db);
+                r.message(Message::Deck(d0, DeckMsg::EqBandChanged(0, g)));
+                r.apply();
+            };
+            set_eq(rig, EQ_DB);
+            rig.engine.publish();
+            let verd = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.verdict;
+            assert_eq!(verd(rig), "SHARED");
+            rig.until("eq_on", Rig::DEADLINE, step, |r| verd(r) == "ALTERED");
+            set_eq(rig, 0.0);
+            rig.until("eq_off", Rig::DEADLINE, step, |r| verd(r) == "SHARED");
             let id2 = rig.queues[0].append(tone_mp3.as_str()).expect("append2");
             sel(rig, id2, Transition::Crossfade);
             let st = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.stages[DYN].status;
             rig.until("xfade_on", Rig::DEADLINE, step, |r| st(r) == "ACTIVE");
-            let detail = &rig.snapshots.load().decks[0].signal_path_view.stages[DYN].detail;
-            assert_eq!(detail, "Crossfade active");
+            let det = &rig.snapshots.load().decks[0].signal_path_view.stages[DYN].detail;
+            assert_eq!(det, "Crossfade active");
             rig.until("xfade_off", Rig::DEADLINE, step, |r| st(r) == "UNVERIFIED");
             sel(rig, id1, Transition::Crossfade);
             rig.until("xf2_on", Rig::DEADLINE, step, |r| st(r) == "ACTIVE");

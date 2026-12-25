@@ -1,97 +1,114 @@
 use std::task::Waker;
 
 use kithara::{
-    events::EventBus,
+    events::TrackId,
     link::{GridAnswer, LinkedPlayer, TempoTrajectory},
     play::{
         Bound, DeckControl, DeckEvent as DE, DeckMixerConfig, DeckPart as DP, DeckPass,
         EngineEvent as EE, FadeDir, HostedDeck, Outbox, PlayError, PlayWorker, Player,
-        ResourcePrep, Returned, Settled, Slot, SlotId, TempoBounds, TempoProposal,
+        ResourcePrep, Returned::Pcm, Settled, Slot, SlotId, TempoBounds, TempoProposal,
         TrackReceipt as TR,
     },
+    queue::TrackStatus,
     signal::{FrameCount, SessionFrame},
 };
-use kithara_command::{Outcome, Seq};
+use kithara_command::{Outcome::Applied, Seq};
 
-use crate::pools::{AppPools, AppQueue, AppQueueControl};
+use crate::{
+    analysis::DeckSignalEvent as DSE,
+    pools::{AppPools, AppQueue, AppQueueControl},
+};
 
 type ActiveFade = (Slot, Slot, SessionFrame);
+type FadeStep = (Option<(Option<ActiveFade>, bool)>, bool);
 
 pub(crate) struct ObservedDeck {
     inner: AppQueue,
-    bus: EventBus,
     fading: Option<ActiveFade>,
+    changing: Option<TrackId>,
 }
 
 impl ObservedDeck {
-    pub(crate) fn new(inner: AppQueue) -> Self {
-        let (bus, fading) = (inner.control().bus().clone(), None);
-        Self { inner, bus, fading }
+    pub(crate) const fn new(inner: AppQueue) -> Self {
+        Self {
+            inner,
+            fading: None,
+            changing: None,
+        }
     }
 
     fn finish(&mut self, (a, b, _): ActiveFade, done: bool) {
         self.fading = None;
         let id = |s: Slot| SlotId::new(u64::from(s.get()));
-        let (from, to) = (id(a), id(b));
-        let ev = if done {
-            EE::CrossfadeCompleted { from, to }
-        } else {
-            EE::CrossfadeCancelled
+        let ok = EE::CrossfadeCompleted {
+            from: id(a),
+            to: id(b),
         };
-        self.bus.publish(ev);
+        let ev = if done { ok } else { EE::CrossfadeCancelled };
+        self.inner.control().bus().publish(ev);
     }
 
-    fn check_pass(&mut self, p: DeckPass<'_>) {
-        let Some(c) = self.fading else { return };
-        let slot = p.deck.slots.get(usize::from(c.0.get()));
-        let f = slot.and_then(|s| s.fade_end);
-        if p.deck.at > c.2 && !f.is_some_and(|e| e.is_after(p.deck.at, p.planned_tempo)) {
-            self.finish(c, true);
+    fn after(&mut self, p: DeckPass<'_>, applied: bool) {
+        let ctrl = self.inner.control();
+        let cur = ctrl.current();
+        let now = cur.as_ref().filter(|t| t.source_changing).map(|t| t.id);
+        if let Some(id) = self.changing.filter(|&id| now != Some(id)) {
+            let live = cur.is_some_and(|t| {
+                (t.id, t.source_failed, t.status) == (id, false, TrackStatus::Consumed)
+            });
+            let ev =
+                [DSE::SourceRestored(id), DSE::SourceCommitted(id)][usize::from(applied && live)];
+            ctrl.bus().publish(ev);
+        }
+        self.changing = now;
+        if let Some(c) = self.fading {
+            let end = p
+                .deck
+                .slots
+                .get(usize::from(c.0.get()))
+                .and_then(|x| x.fade_end);
+            if p.deck.at > c.2 && !end.is_some_and(|e| e.is_after(p.deck.at, p.planned_tempo)) {
+                self.finish(c, true);
+            }
         }
     }
 }
 
-fn receipt_change(r: &TR<'_>, cur: Option<ActiveFade>) -> Option<(Option<ActiveFade>, bool)> {
-    match r {
-        TR::Deck {
-            outcome: Outcome::Applied { at, .. },
-            batch,
-            ..
-        } => {
-            let (mut fin, mut fout, mut det) = (None, None, false);
-            let hits = |s: Slot| cur.is_some_and(|c| s == c.0 || s == c.1);
-            for p in &batch.commands {
-                match *p {
-                    DP::Fade {
-                        slot,
-                        ref envelope,
-                        dir,
-                    } => match (envelope.settings().duration.is_zero(), dir) {
-                        (true, _) => det |= hits(slot),
-                        (false, FadeDir::In) => fin = Some(slot),
-                        (false, FadeDir::Out) => fout = Some(slot),
-                    },
-                    DP::Start { slot, .. } => {
-                        fin = fin.or(Some(slot));
-                        det |= hits(slot);
-                    }
-                    DP::Stop { slot, .. }
-                    | DP::Detach { slot }
-                    | DP::Replace { slot, .. }
-                    | DP::Returned(Returned::Pcm { slot, .. }) => det |= hits(slot),
-                    _ => {}
-                }
-            }
-            match (fout, fin) {
-                (Some(a), Some(b)) if a != b => Some((Some((a, b, *at)), false)),
-                _ => det.then_some((None, false)),
+fn receipt_change(r: &TR<'_>, cur: Option<ActiveFade>) -> FadeStep {
+    let hits = |s: Slot| cur.is_some_and(|c| s == c.0 || s == c.1);
+    if let TR::Deck {
+        outcome: Applied { at, .. },
+        batch,
+        ..
+    } = r
+    {
+        let (mut fin, mut fout, mut det) = (None, None, false);
+        for p in &batch.commands {
+            match *p {
+                DP::Fade {
+                    slot,
+                    ref envelope,
+                    dir,
+                } => match (envelope.settings().duration.is_zero(), dir) {
+                    (true, _) => det |= hits(slot),
+                    (false, FadeDir::In) => fin = Some(slot),
+                    (false, FadeDir::Out) => fout = Some(slot),
+                },
+                DP::Start { slot, .. } => (fin, det) = (fin.or(Some(slot)), det | hits(slot)),
+                DP::Stop { slot, .. }
+                | DP::Detach { slot }
+                | DP::Replace { slot, .. }
+                | DP::Returned(Pcm { slot, .. }) => det |= hits(slot),
+                _ => {}
             }
         }
-        TR::Event(
-            DE::Faded { slot, at } | DE::Ended { slot, at } | DE::Failed { slot, at, .. },
-        ) if cur.is_some_and(|c| *slot == c.0 && *at >= c.2) => Some((None, true)),
-        _ => None,
+        let pair = fout.zip(fin).filter(|(a, b)| a != b);
+        let mv = pair.map(|(a, b)| (Some((a, b, *at)), false));
+        return (mv.or_else(|| det.then_some((None, false))), true);
     }
+    let out_end = |s: Slot, t: SessionFrame| cur.is_some_and(|c| s == c.0 && t >= c.2);
+    let end = matches!(r, TR::Event(DE::Faded { slot, at } | DE::Ended { slot, at } | DE::Failed { slot, at, .. }) if out_end(*slot, *at));
+    (end.then_some((None, true)), false)
 }
 
 impl DeckControl for ObservedDeck {
@@ -140,25 +157,28 @@ impl HostedDeck<AppPools> for ObservedDeck {
         if let Some(cur) = self.fading {
             self.finish(cur, false);
         }
+        if let Some(id) = self.changing.take() {
+            self.inner.control().bus().publish(DSE::SourceRestored(id));
+        }
         res
     }
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::drain(&mut self.inner, pass, out);
-        self.check_pass(pass);
+        self.after(pass, false);
     }
     fn settle(&mut self, receipt: TR<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        let change = receipt_change(&receipt, self.fading);
+        let (change, applied) = receipt_change(&receipt, self.fading);
         HostedDeck::settle(&mut self.inner, receipt, pass, out);
         match (change, self.fading) {
             (Some((Some(next), _)), _) => self.fading = Some(next),
             (Some((None, done)), Some(cur)) => self.finish(cur, done),
             _ => {}
         }
-        self.check_pass(pass);
+        self.after(pass, applied);
     }
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::tick(&mut self.inner, pass, out);
-        self.check_pass(pass);
+        self.after(pass, false);
     }
     delegate::delegate! {
         to self.inner {

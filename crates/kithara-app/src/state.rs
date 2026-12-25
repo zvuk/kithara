@@ -473,7 +473,7 @@ pub(crate) async fn listen(
             closed = held.changed() => held.mirror(&state, closed),
             event = rx.recv() => match event {
                 Ok(Envelope { event, meta, .. }) => {
-                    apply_event(&event, meta.track, &queue, &state);
+                    apply_event(&event, (meta.track, meta.origin), &queue, &state);
                     match event {
                         AnalysisEvent::Queue(
                             QueueEvent::NextTrackReady { .. }
@@ -680,12 +680,14 @@ fn same_revision(shown: Option<&TrackArtifacts>, next: Option<&TrackArtifacts>) 
 
 pub(crate) fn apply_event(
     event: &AnalysisEvent,
-    track: Option<TrackId>,
-    queue: &AppQueueControl,
+    (tr, orig): (Option<TrackId>, u64),
+    q: &AppQueueControl,
     state: &Mutex<UiState>,
 ) {
-    let cur = queue.current().map(|t| t.id);
-    SignalObservation::observe_in(state, event, track, cur);
+    let chg = tr
+        .and_then(|id| q.track(id))
+        .is_some_and(|t| t.source_changing);
+    SignalObservation::observe_in(state, event, (tr, orig, chg), q.current().map(|t| t.id));
     match *event {
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
             let mut st = state.lock();
@@ -708,7 +710,7 @@ pub(crate) fn apply_event(
             | QueueEvent::TrackMetadataChanged { .. }
             | QueueEvent::TrackProtocolChanged { .. }
             | QueueEvent::TrackStatusChanged { .. },
-        ) => apply_list(queue, state),
+        ) => apply_list(q, state),
         _ => {}
     }
 }
