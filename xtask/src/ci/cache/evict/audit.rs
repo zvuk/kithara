@@ -101,6 +101,7 @@ mod tests {
     use std::{sync::mpsc, thread};
 
     use super::*;
+    use crate::testing::ENTRY_HASH;
 
     fn managed() -> Vec<String> {
         vec!["kithara-trusted".to_owned(), "kithara-review".to_owned()]
@@ -129,7 +130,7 @@ mod tests {
     }
 
     fn entry_object() -> String {
-        format!("sccache/a/b/c/{}", consts::ENTRY_HASH)
+        format!("sccache/a/b/c/{ENTRY_HASH}")
     }
 
     #[test]
@@ -172,8 +173,7 @@ mod tests {
 
     #[test]
     fn reading_a_snapshot_keeps_it_recent_in_its_scope() {
-        let hash = consts::ENTRY_HASH;
-        let object = format!("target-snapshots/{hash}/{hash}.tar");
+        let object = format!("target-snapshots/{ENTRY_HASH}/{ENTRY_HASH}.tar");
         let body = delivery("s3:GetObject", "kithara-review", &object, 200);
         let recorded = events(body.as_bytes(), &managed());
         assert_eq!(recorded.len(), 1);

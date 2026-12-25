@@ -310,7 +310,11 @@ fn manifest_field(manifest: &str, key: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consts;
+
+    mod consts {
+        pub(super) const MANIFEST_SAMPLE: &str =
+            "// header\nlet version = \"0.0.1-alpha3\"\nlet checksum = \"abc\"\nlet other = 1\n";
+    }
 
     fn remotes() -> [Remote; 2] {
         [

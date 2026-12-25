@@ -57,7 +57,14 @@ fn list(notes: &mut String, artifacts: &[(String, String)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consts;
+
+    mod consts {
+        pub(super) const CHANGELOG: &str = "# Changelog\n\n\
+            ## [0.0.2](https://github.com/zvuk/kithara/releases/tag/v0.0.2) - 2026-09-24\n\n\
+            ### Features\n\n- **audio**: Faster seeks\n\n\
+            ## [0.0.1](https://github.com/zvuk/kithara/releases/tag/v0.0.1) - 2026-07-01\n\n\
+            ### Fixed\n\n- Older fix\n";
+    }
 
     #[test]
     fn a_release_reads_its_own_changelog_section() {

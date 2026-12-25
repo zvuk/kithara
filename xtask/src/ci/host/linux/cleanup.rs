@@ -773,8 +773,13 @@ mod tests {
         }
     }
 
-    fn inventory_from_listed(listed: &str) -> ImageInventory {
-        let images = listed
+    fn listed_inventory() -> ImageInventory {
+        const LISTED: &str = "kithara-ci:linux-20260729\n\
+            kithara-ci:linux-20260806d\n\
+            kithara-ci-android:linux-20260806c\n\
+            kithara-ci-android-runner:linux-20260806c\n\
+            kithara-ci-runner:linux-20260806d\n";
+        let images = LISTED
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
@@ -1372,7 +1377,7 @@ mod tests {
             "kithara-ci-android-runner:linux-20260806c",
         ]);
         assert_eq!(
-            select_removals(&inventory_from_listed(consts::LISTED), &kept),
+            select_removals(&listed_inventory(), &kept),
             ["kithara-ci:linux-20260729"]
         );
     }
@@ -1386,7 +1391,7 @@ mod tests {
             "kithara-ci-android-runner:linux-20260806c",
         ]);
         assert!(
-            !select_removals(&inventory_from_listed(consts::LISTED), &kept)
+            !select_removals(&listed_inventory(), &kept)
                 .iter()
                 .any(|image| image == "kithara-ci-android:linux-20260806c")
         );
@@ -1399,14 +1404,14 @@ mod tests {
             "kithara-ci-runner:linux-20260810a",
         ]);
         assert!(
-            select_removals(&inventory_from_listed(consts::LISTED), &bumped)
+            select_removals(&listed_inventory(), &bumped)
                 .iter()
                 .any(|image| image == "kithara-ci-runner:linux-20260806d")
         );
 
         let installed = keep(&["kithara-ci-runner:linux-20260806d"]);
         assert!(
-            !select_removals(&inventory_from_listed(consts::LISTED), &installed)
+            !select_removals(&listed_inventory(), &installed)
                 .iter()
                 .any(|image| image == "kithara-ci-runner:linux-20260806d")
         );

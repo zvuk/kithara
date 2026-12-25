@@ -453,6 +453,12 @@ mod tests {
         fs::metadata(path).unwrap().modified().unwrap()
     }
 
+    fn probe_manifest() -> (&'static str, &'static str) {
+        const PROBE_MANIFEST: &str =
+            "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
+        ("Cargo.toml", PROBE_MANIFEST)
+    }
+
     fn compiles(checkout: &Path, dir: &Path) -> bool {
         let output = cargo_build(checkout, dir);
         assert!(output.status.success(), "{output:?}");
@@ -463,10 +469,7 @@ mod tests {
 
     #[test]
     fn cargo_reuses_what_the_directory_built_from_the_same_content() {
-        let checkout = git_checkout(&[
-            ("Cargo.toml", consts::PROBE_MANIFEST),
-            ("src/lib.rs", "pub fn probe() {}\n"),
-        ]);
+        let checkout = git_checkout(&[probe_manifest(), ("src/lib.rs", "pub fn probe() {}\n")]);
         let dir = tempfile::tempdir().unwrap();
         let lib = checkout.path().join("src/lib.rs");
         {
@@ -490,7 +493,7 @@ mod tests {
     #[test]
     fn cargo_reuses_a_build_script_whose_directory_holds_what_it_built_from() {
         let checkout = git_checkout(&[
-            ("Cargo.toml", consts::PROBE_MANIFEST),
+            probe_manifest(),
             (
                 "build.rs",
                 "fn main() { println!(\"cargo::rerun-if-changed=assets\"); }\n",

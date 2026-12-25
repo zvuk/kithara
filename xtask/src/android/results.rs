@@ -73,7 +73,6 @@ fn validate(xml: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consts;
 
     fn report(body: &str) -> String {
         format!("<testsuite>{body}</testsuite>")
@@ -87,7 +86,8 @@ mod tests {
 
     #[test]
     fn instrumentation_requires_reported_cases_to_pass() {
-        assert_eq!(validate(&report(&render(""))).unwrap(), [consts::RENDER]);
+        const RENDER: &str = "com.kithara.OfflineCaptureTest#rendersCleanWav";
+        assert_eq!(validate(&report(&render(""))).unwrap(), [RENDER]);
         for outcome in [
             "<skipped/>",
             "<failure/>",
