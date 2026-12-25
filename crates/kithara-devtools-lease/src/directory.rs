@@ -83,7 +83,7 @@ impl<'a> Protocol<'a> {
 
     /// Take an exclusive eviction lock if no holder is active.
     /// # Errors
-    /// Returns file or lock errors.
+    /// Returns prefix, file, or lock errors.
     pub fn evict(self, directory: &Path) -> io::Result<Option<Eviction>> {
         let file = self.filename("lease")?;
         let path = directory.join(file);
@@ -91,7 +91,7 @@ impl<'a> Protocol<'a> {
     }
 
     fn filename(self, suffix: &str) -> io::Result<String> {
-        if self.prefix.is_empty() || self.prefix.contains(['/', '\\']) {
+        if self.prefix.is_empty() || self.prefix.contains(['/', '\\', ':']) {
             return Err(Error::new(ErrorKind::InvalidInput, "invalid lease prefix"));
         }
         Ok(format!("{}-{suffix}", self.prefix))
@@ -392,7 +392,14 @@ mod tests {
     #[test]
     fn a_prefix_cannot_escape_the_directory() {
         let temp = TempDir::new().unwrap();
-        for prefix in ["", "../outside", "nested/file", "nested\\file"] {
+        for prefix in [
+            "",
+            "../outside",
+            "nested/file",
+            "nested\\file",
+            "C:job",
+            "job:stream",
+        ] {
             let protocol = Protocol::new(prefix);
             assert_eq!(
                 protocol.hold(temp.path()).unwrap_err().kind(),

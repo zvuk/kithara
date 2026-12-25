@@ -1,3 +1,17 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/zvuk/kithara/main/logo.svg" alt="kithara" width="300">
+
+</div>
+
+<div align="center">
+
+[![crates.io](https://img.shields.io/crates/v/kithara-devtools-lease.svg)](https://crates.io/crates/kithara-devtools-lease)
+[![docs.rs](https://docs.rs/kithara-devtools-lease/badge.svg)](https://docs.rs/kithara-devtools-lease)
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](https://github.com/zvuk/kithara/blob/main/LICENSE-MIT)
+
+</div>
+
 # kithara-devtools-lease
 
 File locks, shared build directory leases, and heartbeat guards for native tools.
@@ -5,19 +19,19 @@ This crate serves bootstrap commands without the full devtools dependency graph.
 
 ## Usage
 
-Use `Protocol` to select the lease filename prefix. Hold the returned `Lease`
-while a build uses its directory. Use the same protocol for `evict`.
-An eviction guard excludes holders while the caller moves or removes the directory.
+Use the same `Protocol` for `hold` and `evict`. Both reject empty prefixes and
+prefixes that contain `/`, `\`, or `:`. Keep the `Lease` while a build uses
+its directory. An eviction guard blocks new leases during removal or relocation.
 
 ```rust,no_run
 use std::{io, path::Path};
 
 use kithara_devtools_lease::Protocol;
 
-fn build_directory(path: &Path) -> io::Result<()> {
+fn protect_directory(path: &Path) -> io::Result<()> {
     let protocol = Protocol::new(".build");
     let _lease = protocol.hold(path)?;
-    // Build into path while the lease remains held.
+    assert!(protocol.evict(path)?.is_none());
     Ok(())
 }
 ```
@@ -25,5 +39,7 @@ fn build_directory(path: &Path) -> io::Result<()> {
 `Protocol::run` holds the lease while a child runs. A heartbeat failure stops
 and reaps a running child before the lease drops.
 
-The `lock` module supplies shared and exclusive file locks with bounded waits.
-Devtools context re-exports these owner types for other tooling crates.
+`FileLock::shared` and `FileLock::exclusive` wait without a deadline.
+`Protocol::hold` uses `FileLock::shared_until` with a deadline.
+`Protocol::evict` uses `FileLock::try_exclusive` without waiting.
+`kithara-devtools-context` re-exports this crate as `lease` and its `lock` module.
