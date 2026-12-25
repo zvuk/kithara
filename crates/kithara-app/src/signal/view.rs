@@ -269,7 +269,7 @@ fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) 
             os_resampler_active: os,
             bypassed: b,
             ..
-        } => resampling_row(*d, *p, *os, *b, source_rate, device_rate),
+        } => resampling_row((*d, *p), *os, *b, (source_rate, device_rate)),
         Stage::OutputDevice(dev, ev) => {
             let mode = if dev.mode == OM::ExclusiveDirect {
                 "Exclusive"
@@ -293,12 +293,10 @@ fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) 
 }
 
 fn resampling_row(
-    dec: RS,
-    play: RS,
+    (dec, play): (RS, RS),
     os: Option<bool>,
     bypassed: Option<bool>,
-    source_rate: Option<u32>,
-    device_rate: Option<u32>,
+    (source_rate, device_rate): (Option<u32>, Option<u32>),
 ) -> SignalStageRow {
     let span = |s: ResamplerStage| {
         let (x, y) = (s.input_rate_hz, s.output_rate_hz);

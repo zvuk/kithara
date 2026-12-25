@@ -16,12 +16,6 @@ where
     C: FrameCodec,
     S: HasPool<f32>,
 {
-    pub(in crate::composed) fn codec_kind(&self) -> AudioCodec {
-        self.codec
-            .decoded_codec()
-            .unwrap_or_else(|| self.demuxer.track_info().codec)
-    }
-
     pub(in crate::composed) fn codec_delay_profile(&self) -> Option<crate::delay::DelayProfile> {
         let codec = self.codec_kind();
         let sample_rate = self.codec_sample_rate();
@@ -35,6 +29,12 @@ where
                 .frame_at(self.codec.media_time_rebase()?)
                 .ok()?,
         })
+    }
+
+    pub(in crate::composed) fn codec_kind(&self) -> AudioCodec {
+        self.codec
+            .decoded_codec()
+            .unwrap_or_else(|| self.demuxer.track_info().codec)
     }
 
     pub(in crate::composed) fn codec_sample_rate(&self) -> NonZeroU32 {

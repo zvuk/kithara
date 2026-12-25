@@ -129,9 +129,9 @@ pub(crate) struct DecoderChangedEventData<'a> {
     pub(crate) spec: AudioSpec,
     pub(crate) backend: DecodeBackend,
     pub(crate) cause: DecoderChangeCause,
+    pub(crate) codec: Option<AudioCodec>,
     pub(crate) duration: Option<Duration>,
     pub(crate) media_info: Option<&'a MediaInfo>,
-    pub(crate) codec: Option<AudioCodec>,
     pub(crate) base_offset: u64,
 }
 
