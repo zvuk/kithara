@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use kithara_events::EventBus;
+use kithara_events::{EventBus, EventReceiver};
 use kithara_host::{
     Host, HostConfig, HostSettings, HostSettingsControl, PlayError, RealtimeOutput, api::Tempo,
 };
@@ -15,6 +15,22 @@ use kithara_test_utils::{
     probe,
     test::usdt,
 };
+
+fn session_queue() -> (Queue<TestPools>, EventReceiver<SessionEvent>) {
+    let bus = EventBus::default();
+    let rx = bus.subscribe::<SessionEvent>();
+    let queue = Queue::new(
+        QueueConfig::builder()
+            .prep(
+                ResourcePrep::builder()
+                    .bus(bus)
+                    .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+                    .build(),
+            )
+            .build(),
+    );
+    (queue, rx)
+}
 
 #[kithara::test]
 fn offline_host_with_registered_probes_retains_settings_without_callback_tracing() {
@@ -32,18 +48,7 @@ fn offline_host_with_registered_probes_retains_settings_without_callback_tracing
     host.set_tempo(Tempo::new(96.0).expect("fixture tempo"))
         .expect("set offline tempo");
     assert_eq!(host.tempo().beats_per_minute(), 96.0);
-    let bus = EventBus::default();
-    let _rx = bus.subscribe::<SessionEvent>();
-    let queue = Queue::new(
-        QueueConfig::builder()
-            .prep(
-                ResourcePrep::builder()
-                    .bus(bus)
-                    .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
-                    .build(),
-            )
-            .build(),
-    );
+    let (queue, _rx) = session_queue();
     let owned = host
         .insert(queue)
         .expect("host registers the session event bus");
@@ -71,18 +76,7 @@ async fn null_realtime_host_with_registered_probes_keeps_active_device_empty_wit
             .settings(HostSettings::builder().sample_rate(rate).build())
             .build();
         let mut host = Host::<TestPools>::new(config)?;
-        let bus = EventBus::default();
-        let _rx = bus.subscribe::<SessionEvent>();
-        let queue = Queue::new(
-            QueueConfig::builder()
-                .prep(
-                    ResourcePrep::builder()
-                        .bus(bus)
-                        .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
-                        .build(),
-                )
-                .build(),
-        );
+        let (queue, _rx) = session_queue();
         let owned = host.insert(queue)?;
         host.set_tempo(Tempo::new(110.0).expect("fixture tempo"))?;
         assert!(host.output_device().active.is_none());
