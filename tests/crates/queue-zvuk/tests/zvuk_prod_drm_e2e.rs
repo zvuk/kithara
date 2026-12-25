@@ -48,7 +48,7 @@ const PROD_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/
 #[case::android(platform = android, DecoderBackend::Android)]
 async fn zvuk_prod_drm_track_plays(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let ctx = build_prod_ctx();
     let queue = prod_queue(&ctx, Some(RENDER_PACE)).await;

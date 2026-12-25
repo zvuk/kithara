@@ -16,7 +16,7 @@ async fn player_resource_repeated_unavailable_mp3_does_not_panic(
     temp_dir: TestTempDir,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (_server, ok_url, bad_url) = mp3_endpoints;
     let region = pools();
@@ -75,7 +75,7 @@ async fn player_resource_mp3_reopen_same_cache_keeps_backward_seek(
     temp_dir: TestTempDir,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (_server, ok_url, _) = mp3_endpoints_for_bytes(shape.apply(tone_mp3)).await;
     let region = pools();
@@ -118,7 +118,7 @@ async fn player_worker_hls_then_unavailable_mp3_then_mp3_recovery(
     temp_dir: TestTempDir,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let hls_server = open_audio_hls_server;
     let (_server, ok_url, bad_url) = mp3_endpoints;
@@ -202,7 +202,7 @@ async fn sequential_hls_warmup_does_not_poison_next_ephemeral_session(
     #[case] backend: DecoderBackend,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (server_a, server_b) = audio_hls_pair;
     let temp_a = TestTempDir::new();
@@ -307,7 +307,7 @@ async fn packaged_hls_single_variant_continuity_is_stable(
     temp_dir: TestTempDir,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     use kithara_integration_tests::offline::OfflinePlayer;
 
@@ -437,7 +437,7 @@ async fn player_worker_hls_then_mp3_reopen_keeps_backward_seek(
     temp_dir: TestTempDir,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let hls_server = open_audio_hls_server;
     let (_server, ok_url, _) = mp3_endpoints;

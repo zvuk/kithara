@@ -231,7 +231,7 @@ async fn track_plays_end_to_end(
     #[case] abr: AbrMode,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let server = TestServerHelper::new().await;
     let source_url = server
@@ -343,7 +343,7 @@ where
 #[case::android(platform = android, DecoderBackend::Android)]
 async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let ctx = shared_test_ctx().await;
     let server = TestServerHelper::new().await;
@@ -593,7 +593,7 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
 #[kithara_test_utils::kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn prod_tracks_sequential_startup_latency() {
-    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple);
+    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple).await;
 
     const STARTUP_CEILING: Duration = Duration::from_secs(1);
     const TRACKS: &[&str] = &[
@@ -791,7 +791,7 @@ async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) 
     const LENGTH_SLACK_SECS: f64 = 1.0;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let server = TestServerHelper::new().await;
     let hls_url = server.asset("hls-tones/master.m3u8");

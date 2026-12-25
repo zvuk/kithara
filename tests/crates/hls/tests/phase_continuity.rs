@@ -202,7 +202,7 @@ async fn run_case_paced(
     pace: Option<Duration>,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (_helper, created) = server;
 

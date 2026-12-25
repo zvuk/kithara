@@ -374,7 +374,7 @@ async fn prepare_player(
     consumer: Consumer,
 ) -> PreparedPlayer {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let bus = EventBus::new(1_024);
     let mut events = bus.subscribe();

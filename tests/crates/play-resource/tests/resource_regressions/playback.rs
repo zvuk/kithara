@@ -121,7 +121,7 @@ async fn resource_mp3_no_hint_decodes_with_duration(
     temp_dir: TestTempDir,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (_helper, url) = mp3_source;
     let region = pools();

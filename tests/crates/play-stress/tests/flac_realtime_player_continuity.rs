@@ -105,7 +105,7 @@ async fn run_case(
     const SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (_helper, master, delay_ms) = source;
 

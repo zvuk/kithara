@@ -209,7 +209,7 @@ async fn render_until_current(
 }
 
 async fn prepare_desktop_player(master_url: &url::Url, label: &str) -> DesktopPrepared {
-    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple);
+    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple).await;
 
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()

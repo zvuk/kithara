@@ -56,7 +56,7 @@ async fn wait_for_position_at_least(
 #[case::android(platform = android, DecoderBackend::Android)]
 async fn cpal_cold_seek_catalogue_hls(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let server = TestServerHelper::new().await;
     let url = server.asset("hls-zvuk-112355726/master.m3u8");

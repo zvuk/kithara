@@ -265,7 +265,7 @@ async fn hls_seek_middle_repeated_seeks_long_stress(
     #[future(awt)] gated_source: (CreatedHls, Vec<SegmentGateHandle>),
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let (hls, handles) = gated_source;
     let mut gates: Vec<ControlledGate> = consts::GATED_SEGMENTS
@@ -393,7 +393,7 @@ async fn hls_rate_seek_stress_keeps_playback_live(
     #[future(awt)] ladder_source: (TestServerHelper, CreatedHls),
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
     let ladder_segments: f64 = consts::LADDER_SEGMENTS.as_();
     let ladder_secs = ladder_segments * consts::LADDER_SEGMENT_SECS;
