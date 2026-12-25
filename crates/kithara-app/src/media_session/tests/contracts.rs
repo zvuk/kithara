@@ -420,8 +420,11 @@ async fn bridge_refreshes_observed_position_while_smooth_playback_suppresses_pub
 
     let initial_at = (*published_at.lock()).expect("initial publish timestamp");
     let publishes = published.lock().len();
+    let mut submitted = [0.0; 3];
     for (step, offset) in [0.2, 0.4, 0.6].into_iter().enumerate() {
-        snap.decks[0].position = 10.0 + initial_at.elapsed().as_secs_f64() + offset;
+        let position = 10.0 + initial_at.elapsed().as_secs_f64() + offset;
+        submitted[step] = position;
+        snap.decks[0].position = position;
         let _ = snap_tx.send(Arc::new(snap.clone()));
         time::timeout(budget, async {
             loop {
@@ -436,10 +439,7 @@ async fn bridge_refreshes_observed_position_while_smooth_playback_suppresses_pub
         .await
         .expect("observed position reaches the adapter");
     }
-    let observed = refreshed.lock().clone();
-    assert_eq!(observed.len(), 3);
-    assert!(observed.iter().all(|p| *p >= 10.2));
-    assert!(observed.windows(2).all(|pair| pair[1] > pair[0]));
+    assert_eq!(refreshed.lock().as_slice(), &submitted);
 
     scope.cancel();
     time::timeout(budget, handle)

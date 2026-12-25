@@ -151,11 +151,7 @@ fn total_frames_are_consistent_across_backends(
     };
     let first = frames(Backend::Default);
     assert!(first > 0, "default decoder must produce non-zero frames");
-    let other = if backend == Backend::Default {
-        first
-    } else {
-        frames(backend)
-    };
+    let other = frames(backend);
     let tol = first.max(other) / 100;
     let diff = first.abs_diff(other);
     assert!(
