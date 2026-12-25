@@ -1012,6 +1012,12 @@ pub(in super::super) struct DecodedRecorder {
     sample_limit: usize,
 }
 
+fn same_decoded_chunk(previous: &AudioChunkInfo, incoming: &AudioChunkInfo) -> bool {
+    let mut normalized = *incoming;
+    normalized.media_end = previous.media_end;
+    *previous == normalized
+}
+
 impl DecodedRecorder {
     pub(in super::super) fn open() -> (Arc<Mutex<Self>>, DecodedObserver) {
         Self::with_limits(8_192, 16_777_216)
@@ -1035,8 +1041,8 @@ impl DecodedRecorder {
                 }
             };
             let key = (info.source_revision, info.frame_offset);
-            if let Some((previous, samples)) = self.capture.chunks.get(&key) {
-                let conflict = *previous != info || samples[..] != pcm[..];
+            if let Some((previous, samples)) = self.capture.chunks.get_mut(&key) {
+                let conflict = !same_decoded_chunk(previous, &info) || samples[..] != pcm[..];
                 if conflict && !self.capture.rejected {
                     tracing::warn!(
                         ?previous,
@@ -1046,6 +1052,8 @@ impl DecodedRecorder {
                         first_pcm_mismatch = ?samples.iter().zip(pcm.iter()).position(|(previous, incoming)| previous != incoming),
                         "decoder observation has conflicting source chunks"
                     );
+                } else if !conflict && info.media_end.is_some() {
+                    previous.media_end = info.media_end;
                 }
                 self.capture.rejected |= conflict;
             } else if self.capture.chunks.len() >= self.chunk_limit
@@ -3447,6 +3455,33 @@ fn decoded_capture_conflicting_fact_is_visible(#[case] change_metadata: bool) {
     assert_eq!(after.chunks[&(7, 0)].0, first.meta);
     assert_eq!(&after.chunks[&(7, 0)].1[..], first.as_ref());
     assert!(!before.rejected);
+}
+
+#[kithara::test(native)]
+fn decoded_capture_accepts_media_end_refinement_for_identical_chunk() {
+    let (recording, mut observer) = DecodedRecorder::with_limits(2, 16);
+    let mut first = decoded_test_chunk(0, &[0.125, -0.25, 0.5, -0.75]);
+    first.meta.media_end = Some(Duration::from_millis(61_504));
+    first.meta.variant_index = Some(1);
+    observer.try_observe(&first).expect("initial fact");
+    let mut refined = decoded_test_chunk(0, first.as_ref());
+    refined.meta.media_end = Some(Duration::from_millis(61_440));
+    refined.meta.variant_index = Some(1);
+    observer.try_observe(&refined).expect("refined media_end");
+    let after = recording.lock().view().clone();
+    assert!(!after.rejected);
+    assert_eq!(after.chunks.len(), 1);
+    assert_eq!(
+        after.chunks[&(7, 0)].0.media_end,
+        Some(Duration::from_millis(61_440))
+    );
+    let mut conflicting_variant = decoded_test_chunk(0, first.as_ref());
+    conflicting_variant.meta.media_end = Some(Duration::from_millis(61_440));
+    conflicting_variant.meta.variant_index = Some(2);
+    observer
+        .try_observe(&conflicting_variant)
+        .expect("conflicting variant fact");
+    assert!(recording.lock().view().rejected);
 }
 
 #[kithara::test(native)]

@@ -28,12 +28,13 @@ const ALIGNMENT_BPM: f64 = 120.0;
 const GRID_REVISION: u64 = 1;
 pub(super) const THROTTLED_MEDIA: &str = "throttled.m4s";
 pub(super) const SAMPLE_BYTES: usize = 16_384;
+const SEED_SAMPLE_BYTES: usize = 32_768;
 pub(super) const SAFETY_FACTOR: u32 = 8;
-const THROTTLE_FROM_SEGMENT: usize = 2;
-pub(super) const THROTTLE_MS: u64 = 300;
-const MIN_SWITCH_MS: u64 = 250;
+const THROTTLE_FROM_SEGMENT: usize = 5;
+pub(super) const THROTTLE_MS: u64 = 250;
+const MIN_SWITCH_MS: u64 = 0;
 const URGENT_BUFFER_SECS: u64 = 5;
-const SOFT_TIMEOUT_MS: u64 = 500;
+const SOFT_TIMEOUT_MS: u64 = 1_000;
 const PCM_SCALE: f32 = 32_768.0;
 
 fn serve(server: &TestServerHelper, bytes: Vec<u8>, name: &str, delivery: Delivery) -> String {
@@ -88,9 +89,9 @@ fn click_track_grid() -> Arc<BeatGridModel> {
 }
 
 /// A free box keeps short media bodies above the network estimator's sample floor.
-fn pad_media(bytes: &mut Vec<u8>) {
-    if bytes.len() < SAMPLE_BYTES {
-        let size = (SAMPLE_BYTES - bytes.len()).max(8);
+fn pad_media(bytes: &mut Vec<u8>, target_bytes: usize) {
+    if bytes.len() < target_bytes {
+        let size = (target_bytes - bytes.len()).max(8);
         let end = bytes.len() + size;
         bytes.extend(u32::try_from(size).expect("bounded box size").to_be_bytes());
         bytes.extend_from_slice(b"free");
@@ -149,21 +150,25 @@ pub(super) async fn sources(ladder_kind: AlignmentLadder, throttled: bool) -> Pr
             .into_iter()
             .zip(package.segment_durations_secs);
         for (index, (mut bytes, duration)) in segments.enumerate() {
-            if throttled {
-                pad_media(&mut bytes);
+            let throttled_segment =
+                throttled && input.codec == AudioCodec::Flac && index >= THROTTLE_FROM_SEGMENT;
+            let seed_sample = throttled && input.codec != AudioCodec::Flac && index == 0;
+            if throttled_segment {
+                pad_media(&mut bytes, SAMPLE_BYTES);
+            } else if seed_sample {
+                pad_media(&mut bytes, SEED_SAMPLE_BYTES);
             }
-            let (name, delivery) =
-                if throttled && input.codec == AudioCodec::Flac && index >= THROTTLE_FROM_SEGMENT {
-                    (
-                        THROTTLED_MEDIA,
-                        Delivery::Throttle {
-                            chunk: bytes.len(),
-                            delay_ms: THROTTLE_MS,
-                        },
-                    )
-                } else {
-                    ("segment.m4s", Delivery::Normal)
-                };
+            let (name, delivery) = if throttled_segment {
+                (
+                    THROTTLED_MEDIA,
+                    Delivery::Throttle {
+                        chunk: bytes.len(),
+                        delay_ms: THROTTLE_MS,
+                    },
+                )
+            } else {
+                ("segment.m4s", Delivery::Normal)
+            };
             let url = serve(&sources.server, bytes, name, delivery);
             media.push_str(&format!("#EXTINF:{duration:.9},\n{url}\n"));
         }

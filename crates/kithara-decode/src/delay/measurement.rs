@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, ops::RangeInclusive};
 
 use super::DelayReason;
 
@@ -30,7 +30,14 @@ pub(super) fn measure(
         .ok_or(DelayReason::OutsideBound)?;
     let onset = |samples: &[f32]| samples.iter().position(|sample| sample.abs() > 0.001);
     let playing_onset = onset(&playing.samples).ok_or(DelayReason::SilentHead)?;
-    let anchor_onset = onset(&anchor.samples).ok_or(DelayReason::SilentHead)?;
+    let anchor_start = usize::try_from(anchor_delay).map_err(|_| DelayReason::ShortHead)?;
+    let anchor_tail = anchor
+        .samples
+        .get(anchor_start..)
+        .ok_or(DelayReason::ShortHead)?;
+    let anchor_onset = anchor_start
+        .checked_add(onset(anchor_tail).ok_or(DelayReason::SilentHead)?)
+        .ok_or(DelayReason::ShortHead)?;
     let playing_at = i64::try_from(playing_onset).map_err(|_| DelayReason::ShortHead)?;
     let anchor_at = i64::try_from(anchor_onset).map_err(|_| DelayReason::ShortHead)?;
     let coarse = playing_at - anchor_at;
@@ -38,7 +45,10 @@ pub(super) fn measure(
         .samples
         .get(anchor_onset..anchor_onset + 4_096)
         .ok_or(DelayReason::ShortHead)?;
-    let lag = refine(&playing.samples, reference, anchor_at, coarse)?;
+    let anchor_delay_i64 = i64::try_from(anchor_delay).map_err(|_| DelayReason::OutsideBound)?;
+    let bound_i64 = i64::try_from(bound).map_err(|_| DelayReason::OutsideBound)?;
+    let ranges = search_ranges(anchor_delay_i64, bound_i64, coarse);
+    let lag = refine(&playing.samples, reference, anchor_at, ranges)?;
     let delay = i128::from(anchor_delay) + i128::from(lag);
     let delay = u64::try_from(delay).map_err(|_| DelayReason::OutsideBound)?;
     tracing::debug!(
@@ -57,35 +67,51 @@ pub(super) fn measure(
         .ok_or(DelayReason::OutsideBound)
 }
 
+fn search_ranges(anchor_delay: i64, bound: i64, coarse: i64) -> [Option<RangeInclusive<i64>>; 2] {
+    let in_bound = -anchor_delay..=(bound - anchor_delay);
+    let near_onset = coarse.saturating_sub(1_024)..=coarse.saturating_add(1_024);
+    if *near_onset.start() <= in_bound.end().saturating_add(1)
+        && near_onset.end().saturating_add(1) >= *in_bound.start()
+    {
+        let merged =
+            (*in_bound.start()).min(*near_onset.start())..=(*in_bound.end()).max(*near_onset.end());
+        [Some(merged), None]
+    } else {
+        [Some(in_bound), Some(near_onset)]
+    }
+}
+
 fn refine(
     playing: &[f32],
     reference: &[f32],
     anchor_at: i64,
-    coarse: i64,
+    ranges: [Option<RangeInclusive<i64>>; 2],
 ) -> Result<i64, DelayReason> {
     let reference_energy: f64 = reference
         .iter()
         .map(|sample| f64::from(*sample).powi(2))
         .sum();
     let mut best = None;
-    for lag in coarse.saturating_sub(1_024)..=coarse.saturating_add(1_024) {
-        let Some(start) = anchor_at
-            .checked_add(lag)
-            .and_then(|start| usize::try_from(start).ok())
-        else {
-            continue;
-        };
-        let Some(window) = playing.get(start..start + reference.len()) else {
-            continue;
-        };
-        let (dot, energy) = dot_energy(reference, window);
-        let scale = (reference_energy * energy).sqrt();
-        if scale == 0.0 || !scale.is_finite() {
-            continue;
-        }
-        let correlation = dot / scale;
-        if best.is_none_or(|(peak, _)| correlation > peak) {
-            best = Some((correlation, lag));
+    for range in ranges.into_iter().flatten() {
+        for lag in range {
+            let Some(start) = anchor_at
+                .checked_add(lag)
+                .and_then(|start| usize::try_from(start).ok())
+            else {
+                continue;
+            };
+            let Some(window) = playing.get(start..start + reference.len()) else {
+                continue;
+            };
+            let (dot, energy) = dot_energy(reference, window);
+            let scale = (reference_energy * energy).sqrt();
+            if scale == 0.0 || !scale.is_finite() {
+                continue;
+            }
+            let correlation = dot / scale;
+            if best.is_none_or(|(peak, _)| correlation > peak) {
+                best = Some((correlation, lag));
+            }
         }
     }
     let (correlation, lag) = best.ok_or(DelayReason::ShortHead)?;

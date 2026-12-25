@@ -51,6 +51,16 @@ fn encoder_delay_refines_a_pre_echo_onset() {
 }
 
 #[kithara::test]
+fn encoder_delay_refines_a_long_pre_echo_onset() {
+    let mut playing = head(1_536, 0);
+    playing.samples[298] = 0.002;
+    assert_eq!(measure(&playing, &head(0, 0), 0, 2_112), Ok(1_536));
+    let mut anchor = head(2_112, 0);
+    anchor.samples[874] = 0.002;
+    assert_eq!(measure(&head(1_536, 0), &anchor, 2_112, 2_112), Ok(1_536));
+}
+
+#[kithara::test]
 fn encoder_delay_rejects_silence_and_over_bound_measurements() {
     let mut playing = head(0, 0);
     playing.samples.fill(0.0);

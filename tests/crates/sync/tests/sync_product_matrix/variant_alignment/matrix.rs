@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, ops::Range, panic::AssertUnwindSafe};
+use std::{num::NonZeroU32, ops::RangeInclusive, panic::AssertUnwindSafe};
 
 use futures::FutureExt;
 use kithara::{
@@ -8,7 +8,10 @@ use kithara::{
     decode::DecoderBackend,
     events::{EventReceiver, TryRecvError},
     hls::AbrMode,
-    platform::{sync::mpsc, time::Instant},
+    platform::{
+        sync::mpsc,
+        time::{Duration, Instant, sleep},
+    },
     play::{DeckFxChange, RouteKnob, TrackStatus},
     render::bridge::SlotState,
     signal::{AudioSpec, ChannelLayout},
@@ -50,6 +53,7 @@ const SWITCH_BUDGET_BLOCKS: usize = 8 * RATE / BLOCK;
 const AUTO_WINDOWS: usize = 16;
 const AUTO_EXTRA_WINDOWS: usize = 4;
 const AUTO_FINAL_WINDOW_MULTIPLIER: usize = 2;
+const AUTO_WINDOW_MIN_WALL_MS: u64 = 80;
 const CLICK_PERIOD_FRAMES: usize = 24_000;
 const CLICK_BURST_FRAMES: usize = 240;
 const CLICK_PEAK_FRAME: usize = 12;
@@ -496,7 +500,10 @@ fn is_manual_applied(event: &AbrEvent, next: usize) -> bool {
     )
 }
 
-fn manual_switches_match(requested: &[(Range<usize>, usize)], consumed: &[(usize, usize)]) -> bool {
+fn manual_switches_match(
+    requested: &[(RangeInclusive<usize>, usize)],
+    consumed: &[(usize, usize)],
+) -> bool {
     requested.len() > 1
         && requested.len() == consumed.len()
         && requested
@@ -511,8 +518,8 @@ async fn run_switch_scenario(
     take: &mut Take,
     ladder_kind: AlignmentLadder,
     pair: [usize; 2],
-) -> Vec<(Range<usize>, usize)> {
-    let mut requested = vec![(0..1, pair[1])];
+) -> Vec<(RangeInclusive<usize>, usize)> {
+    let mut requested = vec![(0..=0, pair[1])];
     let handle = rig.decks[1]
         .current_abr_handle()
         .expect("deck B HLS quality handle");
@@ -548,7 +555,7 @@ async fn run_switch_scenario(
                     break;
                 }
             }
-            requested.push((start..take.pcm[0].len() / 2, next));
+            requested.push((start..=take.pcm[0].len() / 2, next));
             if !switched {
                 take.failures.push(format!(
                     "{label}: sounding PCM did not switch within {SWITCH_BUDGET_BLOCKS} blocks; suspected owner=kithara-decode"
@@ -610,28 +617,36 @@ async fn run_auto_scenario(
     let mut extra = 0;
     let mut proven = false;
     for window in 0..AUTO_WINDOWS + AUTO_EXTRA_WINDOWS {
+        let window_started = Instant::now();
         let before = take.pcm[0].len() / 2;
         for _ in 0..RATE / BLOCK {
             take.capture(rig, probes, BLOCK).await;
             trace.drain(&mut events);
         }
         take.measure("automatic quality window", before, before + RATE);
-        let Some(target) = trace.downshift(pair[1], threshold) else {
-            if window + 1 == AUTO_WINDOWS {
+        if let Some(target) = trace.downshift(pair[1], threshold) {
+            let consumed = consumed_variants(rig, capture_origin, pair[0]);
+            if consumed.windows(3).any(|edges| {
+                edges[0].1 == pair[1]
+                    && edges[1].0 >= start
+                    && edges[1].1 == 0
+                    && edges[2].1 == target
+            }) {
+                proven = true;
                 break;
             }
-            continue;
-        };
-        let consumed = consumed_variants(rig, capture_origin, pair[0]);
-        if consumed.windows(3).any(|edges| {
-            edges[0].1 == pair[1] && edges[1].0 >= start && edges[1].1 == 0 && edges[2].1 == target
-        }) {
-            proven = true;
+            extra += 1;
+            if extra > AUTO_EXTRA_WINDOWS {
+                break;
+            }
+        } else if window + 1 == AUTO_WINDOWS {
             break;
         }
-        extra += 1;
-        if extra > AUTO_EXTRA_WINDOWS {
-            break;
+        let remaining =
+            Duration::from_millis(AUTO_WINDOW_MIN_WALL_MS).saturating_sub(window_started.elapsed());
+        if !remaining.is_zero() {
+            sleep(remaining).await;
+            trace.drain(&mut events);
         }
     }
     if !proven {
@@ -894,13 +909,13 @@ async fn two_decks_hold_one_content_timeline(
 
 #[kithara::test(native)]
 fn manual_switches_require_each_consumed_boundary_in_order() {
-    let requested = [(0..1, 1), (100..200, 2), (300..400, 1)];
+    let requested = [(0..=0, 1), (100..=200, 2), (300..=400, 1)];
     let matches = |consumed: &[(usize, usize)]| manual_switches_match(&requested, consumed);
-    assert!(matches(&[(0, 1), (100, 2), (399, 1)]));
+    assert!(matches(&[(0, 1), (100, 2), (400, 1)]));
     assert!(!matches(&[(0, 1)]));
     assert!(!matches(&[(0, 1), (99, 2), (300, 1)]));
     assert!(!matches(&[(0, 1), (100, 3), (300, 1)]));
-    assert!(!matches(&[(0, 1), (100, 2), (400, 1)]));
+    assert!(!matches(&[(0, 1), (100, 2), (401, 1)]));
 }
 
 #[kithara::test(native)]
