@@ -8,11 +8,9 @@ use super::{
 };
 use crate::{
     BlobError, TrackAnalysis,
-    artifact::{LocalPeakRms, LocalPeakRmsBlock, local::OVERSAMPLE},
+    artifact::{LocalPeakRms, LocalPeakRmsBlock},
     consts,
 };
-
-const BLOCK_WIRE_MIN: usize = 18;
 
 impl LocalPeakRms {
     /// Decode exact processed-clock local peak and RMS blocks.
@@ -21,8 +19,7 @@ impl LocalPeakRms {
     /// Rejects invalid geometry, nonfinite samples and unsupported coverage.
     pub(crate) fn read_section(bytes: &[u8], rate: NonZeroU32) -> Result<Self, BlobError> {
         let mut reader = Reader::new(bytes);
-        if reader.read_str()? != crate::artifact::local::METHOD
-            || reader.read_str()? != crate::artifact::local::PROFILE
+        if reader.read_str()? != consts::LOCAL_METHOD || reader.read_str()? != consts::LOCAL_PROFILE
         {
             return Err(BlobError::Corrupt);
         }
@@ -72,7 +69,10 @@ impl TrackAnalysis {
         if origin.is_some_and(|origin| origin != Some(series.mapping_offset()))
             || series.source_sample_rate() != self.source_sample_rate()
             || series.processed_sample_rate().get()
-                != self.source_sample_rate().get().saturating_mul(OVERSAMPLE)
+                != self
+                    .source_sample_rate()
+                    .get()
+                    .saturating_mul(consts::LOCAL_OVERSAMPLE)
             || self
                 .extent()
                 .is_some_and(|end| series.source_frames() > end)
@@ -93,13 +93,13 @@ impl TrackAnalysis {
 
 fn read_blocks(reader: &mut Reader<'_>) -> Result<Vec<LocalPeakRmsBlock>, BlobError> {
     let count = usize::try_from(reader.read_varint()?).map_err(|_| BlobError::Corrupt)?;
-    if count > consts::MAX_DECODED_ANALYSIS_BYTES / BLOCK_WIRE_MIN {
+    if count > consts::MAX_DECODED_ANALYSIS_BYTES / consts::LOCAL_BLOCK_WIRE_MIN {
         return Err(BlobError::TooLarge);
     }
-    if count > reader.remaining() / BLOCK_WIRE_MIN {
+    if count > reader.remaining() / consts::LOCAL_BLOCK_WIRE_MIN {
         return Err(BlobError::Corrupt);
     }
-    let mut blocks = Vec::with_capacity(Reader::capacity_for(count));
+    let mut blocks: Vec<LocalPeakRmsBlock> = Vec::with_capacity(Reader::capacity_for(count));
     for _ in 0..count {
         blocks.push(read_block(reader)?);
     }
@@ -125,7 +125,8 @@ mod tests {
     use super::{Writer, write_layout};
     use crate::{
         AnalysisFingerprint, TrackAnalysis,
-        artifact::{LocalPeakRms, LocalPeakRmsBlock, local::PROFILE},
+        artifact::{LocalPeakRms, LocalPeakRmsBlock},
+        consts,
     };
 
     fn hz(rate: u32) -> NonZeroU32 {
@@ -172,23 +173,23 @@ mod tests {
         assert_eq!(read.blocks()[0].power(), 0.0);
         assert_eq!(read.blocks()[1].peak(), 1.25);
         assert_eq!(read.source_frames(), 150);
-        assert_eq!(read.profile(), PROFILE);
+        assert_eq!(read.profile(), consts::LOCAL_PROFILE);
 
-        let want = track(series, PROFILE);
+        let want = track(series, consts::LOCAL_METHOD);
         let mut bytes = Vec::new();
         want.write_to(&mut bytes).expect("document");
         let got = TrackAnalysis::try_from(bytes.as_slice()).expect("document decodes");
-        assert_eq!(got.fingerprint().local_peak_rms(), Some(PROFILE));
+        assert_eq!(
+            got.fingerprint().local_peak_rms(),
+            Some(consts::LOCAL_METHOD)
+        );
         let got_series = got.local_peak_rms().expect("series");
         assert_eq!(got_series.blocks()[1].range(), 400..600);
         assert_eq!(
             got_series.coverage(),
             want.local_peak_rms().unwrap().coverage()
         );
-        assert_eq!(
-            got.local_peak_rms().unwrap().method(),
-            crate::artifact::local::TAG
-        );
+        assert_eq!(got_series.method(), consts::LOCAL_METHOD);
     }
 
     #[kithara::test]
@@ -204,6 +205,8 @@ mod tests {
             section(&[(0, 200, f64::NAN, 0.0)]),
             section(&[(0, 200, 1.0, f64::INFINITY)]),
             section(&[(0, 200, 1.0, 1.5)]),
+            section(&[(0, 200, 1.0, 0.0)]),
+            section(&[(0, 200, 1.0, 0.004)]),
             section(&[(0, 100, 0.5, 0.1)]),
             section(&[(50, 200, 0.5, 0.1)]),
             section(&[(0, 200, 0.5, 0.1), (100, 200, 0.4, 0.1)]),
@@ -215,10 +218,8 @@ mod tests {
 
         let mut claimed = Vec::new();
         let mut writer = Writer::new(&mut claimed);
-        writer
-            .write_str(crate::artifact::local::METHOD)
-            .expect("method");
-        writer.write_str(PROFILE).expect("profile");
+        writer.write_str(consts::LOCAL_METHOD).expect("method");
+        writer.write_str(consts::LOCAL_PROFILE).expect("profile");
         write_layout(&mut writer, Some(ChannelLayout::MONO));
         writer.write_varint(0);
         writer.write_varint(100);
@@ -260,7 +261,7 @@ mod tests {
         hole.insert(0..50);
         assert!(base(hz(100), 150, hole).write_to(&mut bytes).is_err());
         bytes.clear();
-        track(series, PROFILE)
+        track(series, consts::LOCAL_METHOD)
             .write_to(&mut bytes)
             .expect("covered series stores");
     }
@@ -268,10 +269,8 @@ mod tests {
     fn section(blocks: &[(u64, u64, f64, f64)]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut writer = Writer::new(&mut out);
-        writer
-            .write_str(crate::artifact::local::METHOD)
-            .expect("method");
-        writer.write_str(PROFILE).expect("profile");
+        writer.write_str(consts::LOCAL_METHOD).expect("method");
+        writer.write_str(consts::LOCAL_PROFILE).expect("profile");
         write_layout(&mut writer, Some(ChannelLayout::MONO));
         writer.write_varint(0);
         writer.write_varint(100);

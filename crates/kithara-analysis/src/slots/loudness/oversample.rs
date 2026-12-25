@@ -2,7 +2,9 @@ use std::f64::consts::PI;
 
 use num_traits::ToPrimitive;
 
-pub(super) use crate::artifact::local::{CENTER, LOOKAHEAD, TAPS};
+pub(super) use crate::consts::{
+    LOCAL_CENTER as CENTER, LOCAL_LOOKAHEAD as LOOKAHEAD, LOCAL_TAPS as TAPS,
+};
 
 /// Four phases of the same unweighted source reconstruction filter.
 #[derive(Clone)]

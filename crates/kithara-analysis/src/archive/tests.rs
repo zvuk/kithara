@@ -13,7 +13,7 @@ use super::{AnalysisFile, AnalysisFileError, AnalysisFileSpec, AnalysisFileUpdat
 use crate::{
     AnalysisFingerprint, AnalysisProgress, KeyEstimate, Mode, MusicalKey, PitchClass,
     TrackAnalysis,
-    artifact::{LocalPeakRms, LocalPeakRmsBlock, local::PROFILE},
+    artifact::{LocalPeakRms, LocalPeakRmsBlock},
     blob::Writer,
     progress::AnalysisResume,
 };
@@ -697,7 +697,7 @@ fn local_peak_rms_archive_round_trips_and_rejects_tag_mismatch() {
     let fingerprint = AnalysisFingerprint::builder()
         .beat("beat:test:v1")
         .waveform("wave:test:v1")
-        .local_peak_rms(PROFILE)
+        .local_peak_rms(crate::consts::LOCAL_METHOD)
         .build();
     let mut coverage = RangeSet::new();
     coverage.insert(0..EXTENT);
@@ -727,7 +727,7 @@ fn local_peak_rms_archive_round_trips_and_rejects_tag_mismatch() {
     let restored = AnalysisFile::parse(&bytes, &fingerprint).expect("parse");
     assert_eq!(
         restored.latest().analysis().fingerprint().local_peak_rms(),
-        Some(PROFILE)
+        Some(crate::consts::LOCAL_METHOD)
     );
     assert_eq!(
         restored

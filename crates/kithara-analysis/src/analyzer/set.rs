@@ -146,7 +146,7 @@ where
             )
             .maybe_local_peak_rms(
                 (self.local_peak_rms && demand.local_peak_rms())
-                    .then_some(crate::artifact::local::TAG),
+                    .then_some(crate::consts::LOCAL_METHOD),
             )
             .maybe_key(demand.key().then(|| key::cache_tag(self.key)).flatten())
             .maybe_energy(

@@ -150,12 +150,6 @@ where
         Ok(Ingest::Deferred)
     }
 
-    fn missing_preceding_state(&self, range: &Range<u64>) -> bool {
-        self.loudness
-            .ordered_next()
-            .is_some_and(|next| !self.coverage.covers(range) && range.start > next)
-    }
-
     pub(crate) fn ordered_next(&self) -> Option<u64> {
         self.loudness.ordered_next()
     }
@@ -211,15 +205,23 @@ where
             return Ok(Ingest::ForeignRate);
         }
         let layout = chunk.spec().layout;
+        let frames = u64::from(chunk.meta.frames);
+        let samples = frames
+            .checked_mul(u64::from(layout.channels()))
+            .and_then(|count| usize::try_from(count).ok());
+        if samples != Some(chunk.samples.len())
+            || chunk.meta.frame_offset.checked_add(frames).is_none()
+        {
+            return Err(BlobError::Corrupt.into());
+        }
         let range = chunk.meta.frame_range();
         if self.foreign_layout(layout, &range) {
             return Ok(Ingest::ForeignLayout);
         }
-        if self.missing_preceding_state(&range) {
-            return Ok(Ingest::Deferred);
-        }
-        if !self.take_origins(chunk.meta.media_origin, chunk.meta.visible_origin) {
-            return Ok(Ingest::ForeignClock);
+        if let Err(reason) =
+            self.take_origins(&range, chunk.meta.media_origin, chunk.meta.visible_origin)
+        {
+            return Ok(reason);
         }
         self.ingest(
             &chunk.samples[..],
@@ -239,16 +241,16 @@ where
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
         let channels = usize::from(span.spec.channels());
-        let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
-        let range = span.start..span.start + frames;
+        if channels == 0 || !pcm.len().is_multiple_of(channels) {
+            return Err(BlobError::Corrupt.into());
+        }
+        let frames = (pcm.len() / channels).to_u64().ok_or(BlobError::TooLarge)?;
+        let range = span.start..span.start.checked_add(frames).ok_or(BlobError::TooLarge)?;
         if self.foreign_layout(span.spec.layout, &range) {
             return Ok(Ingest::ForeignLayout);
         }
-        if self.missing_preceding_state(&range) {
-            return Ok(Ingest::Deferred);
-        }
-        if !self.take_origins(span.media_origin, span.visible_origin) {
-            return Ok(Ingest::ForeignClock);
+        if let Err(reason) = self.take_origins(&range, span.media_origin, span.visible_origin) {
+            return Ok(reason);
         }
         self.ingest(
             pcm,
@@ -357,9 +359,10 @@ where
 
     fn take_origins(
         &mut self,
+        range: &Range<u64>,
         media_origin: Option<Duration>,
         visible_origin: Option<Duration>,
-    ) -> bool {
+    ) -> Result<(), Ingest> {
         if self
             .media_origin
             .zip(media_origin)
@@ -376,7 +379,26 @@ where
                 ?visible_origin,
                 "analysis: original source clock facts differ; range dropped"
             );
-            return false;
+            return Err(Ingest::ForeignClock);
+        }
+        let media_origin = self.media_origin.or(media_origin);
+        let local_origin = if self.fingerprint.local_peak_rms().is_some() {
+            let frame = media_origin
+                .and_then(|time| crate::artifact::local::media_frame(self.source_sample_rate, time))
+                .ok_or(Ingest::ForeignClock)?;
+            Some(frame)
+        } else {
+            None
+        };
+        let starts_at_media_zero = self.coverage.is_empty()
+            && !range.is_empty()
+            && self.fingerprint.weighted_loudness().is_none()
+            && local_origin == Some(range.start);
+        if self.ordered_next().is_some_and(|next| range.start > next)
+            && !self.coverage.covers(range)
+            && !starts_at_media_zero
+        {
+            return Err(Ingest::Deferred);
         }
         let visible_origin = self.visible_origin.or(visible_origin);
         #[cfg(feature = "analysis-beat")]
@@ -384,19 +406,18 @@ where
             let Ok(frame) = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate)
                 .frame_at(origin)
             else {
-                return false;
+                return Err(Ingest::ForeignClock);
             };
             if !self.beat.observe_origin(frame) {
-                return false;
+                return Err(Ingest::ForeignClock);
             }
         }
-        let media_origin = self.media_origin.or(media_origin);
-        if !self.loudness.set_origin(media_origin) {
-            return false;
+        if let Some(frame) = local_origin {
+            self.loudness.set_origin(frame, starts_at_media_zero);
         }
         self.media_origin = media_origin;
         self.visible_origin = visible_origin;
-        true
+        Ok(())
     }
 
     delegate::delegate! {

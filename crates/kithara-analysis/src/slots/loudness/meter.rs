@@ -833,14 +833,6 @@ impl TruePeak {
 }
 
 impl LoudnessAnalyzer {
-    pub(super) fn set_origin(&mut self, origin: Option<kithara_platform::time::Duration>) -> bool {
-        let origin =
-            origin.and_then(|origin| crate::artifact::local::media_frame(self.sample_rate, origin));
-        self.local
-            .as_mut()
-            .is_none_or(|local| origin.is_some_and(|origin| local.set_origin(origin)))
-    }
-
     pub(super) fn local_snapshot(
         &self,
         end: Option<u64>,

@@ -157,12 +157,12 @@ where
         let empty = RangeSet::new();
         let coverage = self.target().unwrap_or(&empty);
         let extent = self.extent.frames();
-        if let Some(next) = self
-            .analyzers
-            .as_ref()
-            .and_then(TrackAnalyzers::ordered_next)
+        if let Some(pass) = &self.analyzers
+            && let Some(next) = pass.ordered_next()
         {
-            if let Some(gap) = self.schedule.extend(coverage, Some(next)) {
+            // The decoder can remove priming before it delivers the first frame.
+            let start = pass.coverage().iter().next().map_or(0, |run| run.start);
+            if let Some(gap) = self.schedule.extend_from(coverage, start..next) {
                 return Some(gap);
             }
             return self.schedule.ordered(next, extent);

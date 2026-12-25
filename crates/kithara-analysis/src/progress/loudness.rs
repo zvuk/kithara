@@ -160,7 +160,11 @@ impl LoudnessResume {
             if local.origin != origin {
                 return Err(BlobError::Corrupt);
             }
-            if local.next != coverage.frontier() || !coverage.covers(&(0..local.next)) {
+            let start = coverage.iter().next().map_or(0, |run| run.start);
+            if local.next != coverage.frontier()
+                || (start != 0 && Some(start) != origin)
+                || !coverage.covers(&(start..local.next))
+            {
                 return Err(BlobError::Corrupt);
             }
             let channels = self
@@ -221,7 +225,10 @@ impl ContinuousResume {
         }) && self.delays.iter().flatten().all(|state| state.is_finite())
             && self.lead.iter().all(|sample| sample.is_finite())
             && self.lead.len()
-                == usize::try_from(self.cursor.min(63)).unwrap_or(0) * usize::from(channels)
+                == usize::try_from(self.cursor)
+                    .unwrap_or(usize::MAX)
+                    .min(crate::consts::LOCAL_TAPS - 1)
+                    * usize::from(channels)
             && self.bars.iter().all(|(_, sum)| finite(*sum))
             && self.samples.iter().all(|sample| finite(*sample))
             && self.windows.iter().all(|(_, power)| finite(*power))
@@ -382,11 +389,13 @@ impl LocalResume {
         layout: Option<ChannelLayout>,
     ) -> Result<(), BlobError> {
         let channels = layout.map_or(0, |layout| usize::from(layout.channels()));
+        let samples = self.frames.to_f64().ok_or(BlobError::Corrupt)?
+            * channels.to_f64().ok_or(BlobError::Corrupt)?;
         let origin = self.origin.unwrap_or(0);
         let span = u64::from(rate.get()) * 2;
         let lookahead =
-            u64::try_from(crate::artifact::local::LOOKAHEAD).map_err(|_| BlobError::TooLarge)?;
-        let taps = u64::try_from(crate::artifact::local::TAPS).map_err(|_| BlobError::TooLarge)?;
+            u64::try_from(crate::consts::LOCAL_LOOKAHEAD).map_err(|_| BlobError::TooLarge)?;
+        let taps = u64::try_from(crate::consts::LOCAL_TAPS).map_err(|_| BlobError::TooLarge)?;
         if (self.next > 0 && self.origin.is_none())
             || self.next > 1 << 51
             || self.output != self.next.saturating_sub(origin).saturating_sub(lookahead) * 4
@@ -399,11 +408,7 @@ impl LocalResume {
                     .ok()
                     .is_none_or(|index| block.range() != (index * span..(index + 1) * span))
             })
-            || !self.peak.is_finite()
-            || self.peak < 0.0
-            || !self.sum.is_finite()
-            || self.sum < 0.0
-            || (self.frames == 0 && (self.peak != 0.0 || self.sum != 0.0))
+            || !crate::artifact::local::valid_power_sum(self.peak, self.sum, samples)
             || self.history.iter().any(|sample| !sample.is_finite())
             || self.history.len()
                 != usize::try_from(self.next.saturating_sub(origin).min(taps))
@@ -490,6 +495,32 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{ChannelLayout, ContinuousResume};
+
+    #[kithara::test]
+    fn partial_power_matches_peak_and_sample_count() {
+        let rate = std::num::NonZeroU32::new(100).expect("test rate");
+        let valid = |peak, sum| {
+            super::LocalResume {
+                origin: Some(0),
+                next: 33,
+                output: 4,
+                history: vec![0.0; 66].into(),
+                blocks: Vec::new(),
+                frames: 4,
+                peak,
+                sum,
+            }
+            .validate(rate, Some(ChannelLayout::STEREO))
+            .is_ok()
+        };
+        assert!(valid(0.0, 0.0));
+        assert!(valid(1.0, 1.0 - 1e-15));
+        assert!(valid(1.0, 8.0 + 1e-14));
+        assert!(!valid(1.0, 0.99));
+        assert!(!valid(1.0, 8.01));
+        assert!(!valid(1.0, 0.0));
+        assert!(!valid(0.0, f64::MIN_POSITIVE));
+    }
 
     #[kithara::test]
     fn source_zero_requires_empty_filter_delays() {

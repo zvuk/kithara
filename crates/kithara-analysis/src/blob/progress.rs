@@ -159,7 +159,7 @@ mod tests {
     use crate::{
         AnalysisToken, BeatArtifact, BeatSnapshot, BeatState, Bucket, KeyEstimate, Mode,
         MusicalKey, PitchClass, Waveform,
-        artifact::{LocalPeakRms, LocalPeakRmsBlock, local::PROFILE},
+        artifact::{LocalPeakRms, LocalPeakRmsBlock},
     };
 
     fn analysis(settled: bool) -> TrackAnalysis {
@@ -492,7 +492,7 @@ mod tests {
             .extent(50)
             .settled(true)
             .coverage(coverage)
-            .fingerprint(tags(PROFILE))
+            .fingerprint(tags(crate::consts::LOCAL_METHOD))
             .waveform(wave())
             .beat(BeatSnapshot::new(beat(), BeatState::Final, Vec::new()))
             .key(a_minor())
@@ -501,7 +501,10 @@ mod tests {
 
         let got = cached(want.clone(), want.fingerprint()).expect("decodes");
         assert!(got.local_peak_rms().is_some());
-        assert_eq!(got.fingerprint().local_peak_rms(), Some(PROFILE));
+        assert_eq!(
+            got.fingerprint().local_peak_rms(),
+            Some(crate::consts::LOCAL_METHOD)
+        );
 
         let other = cached(want, &tags("other-profile:v1"))
             .expect("the beat, waveform and key tags still match");

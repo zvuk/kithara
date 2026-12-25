@@ -41,8 +41,10 @@ impl Slot {
             .map_or(Ok(None), |meter| meter.local_snapshot(end))
     }
 
-    pub(crate) fn set_origin(&mut self, origin: Option<kithara_platform::time::Duration>) -> bool {
-        self.0.as_mut().is_none_or(|meter| meter.set_origin(origin))
+    pub(crate) fn set_origin(&mut self, origin: u64, starts_at_media_zero: bool) {
+        if let Some(local) = self.0.as_mut().and_then(|meter| meter.local.as_mut()) {
+            local.set_origin(origin, starts_at_media_zero);
+        }
     }
 
     pub(crate) fn accepts(&self, layout: ChannelLayout) -> bool {

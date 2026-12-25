@@ -17,12 +17,7 @@ impl Slot {
         Self(None)
     }
 
-    pub(crate) const fn set_origin(
-        &mut self,
-        _origin: Option<kithara_platform::time::Duration>,
-    ) -> bool {
-        true
-    }
+    pub(crate) const fn set_origin(&mut self, _origin: u64, _starts_at_media_zero: bool) {}
 
     pub(crate) fn accepts(&self, _layout: ChannelLayout) -> bool {
         self.0.as_ref().is_none_or(|never| match *never {})

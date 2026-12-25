@@ -275,6 +275,108 @@ pub(crate) mod local_peak_rms {
         range.start < other.end && other.start < range.end
     }
 
+    fn offer(pass: &mut Pass, pools: &Pools, audio: &AudioChunk, via_ring: bool) -> Ingest {
+        let mut extent = Extent::default();
+        if !via_ring {
+            return pass.push(audio, &mut extent, None).expect("direct PCM");
+        }
+        let (mut writer, mut reader) = crate::producer::ring::open(pools, 4_096, 2).expect("ring");
+        let mut out = pools.get::<f32>();
+        assert!(writer.push(&audio.meta, &audio.samples[..]));
+        let span = reader.pop(&mut out).expect("span");
+        pass.push_ingest(&out[..], span, &mut extent, None)
+            .expect("ring PCM")
+    }
+
+    #[kithara::test]
+    fn rejected_media_origin_does_not_set_the_beat_origin() {
+        let pools = pools();
+        let pcm = stereo_tone(1_024, 0.5, false);
+        let mut bad = chunk(&pools, &pcm, 0);
+        bad.meta.media_origin = Some(Duration::from_nanos(10_000));
+        bad.meta.visible_origin = Some(Duration::from_millis(10));
+        let valid = chunk(&pools, &pcm, 0);
+        let demand = AnalysisDemand::BEAT | AnalysisDemand::LOCAL_PEAK_RMS;
+        for via_ring in [false, true] {
+            let mut pass = super::builder(&pools)
+                .with_local_peak_rms()
+                .build(rate(), "origins".into(), 0, demand)
+                .expect("combined pass");
+            assert_eq!(
+                offer(&mut pass, &pools, &bad, via_ring),
+                Ingest::ForeignClock
+            );
+            assert_eq!(pass.visible_origin(), None);
+            assert_eq!(pass.covered_frames(), 0);
+            assert_eq!(offer(&mut pass, &pools, &valid, via_ring), Ingest::Accepted);
+            assert_eq!(pass.visible_origin(), valid.meta.visible_origin);
+        }
+    }
+
+    #[kithara::test]
+    fn trimmed_media_resumes_without_covering_priming() {
+        let pools = pools();
+        let pcm = stereo_tone(128, 0.5, false);
+        let origin = AudioSpec::mono(rate()).duration_for(1_024).expect("origin");
+        let at = |samples: &[f32], start| {
+            let mut audio = chunk(&pools, samples, start);
+            audio.meta.media_origin = Some(origin);
+            audio.meta.visible_origin = Some(origin);
+            audio
+        };
+        let built = builder(&pools);
+        let expected = measure(&pcm);
+        for via_ring in [false, true] {
+            let mut pass = open(&pools);
+            let last = at(&pcm[128..], 1_088);
+            assert_eq!(offer(&mut pass, &pools, &last, via_ring), Ingest::Deferred);
+            assert_eq!(pass.ordered_next(), Some(0));
+            let first = at(&pcm[..128], 1_024);
+            assert_eq!(offer(&mut pass, &pools, &first, via_ring), Ingest::Accepted);
+            let checkpoint = pass
+                .progress(None, false, NonZeroU64::MIN, Some(1_152))
+                .expect("checkpoint");
+            let mut bytes = Vec::new();
+            checkpoint.write_to(&mut bytes).expect("write checkpoint");
+            let checkpoint =
+                crate::AnalysisProgress::try_from((bytes.as_slice(), &built.fingerprint()))
+                    .expect("read checkpoint");
+            let mut pass = built
+                .restore(&checkpoint, NonZeroU64::MIN)
+                .expect("restore");
+            assert_eq!(pass.ordered_next(), Some(1_088));
+            assert_eq!(offer(&mut pass, &pools, &last, via_ring), Ingest::Accepted);
+            let analysis = finish(&mut pass, 1_152);
+            assert_eq!(analysis.missing(), vec![0..1_024]);
+            assert_eq!(series(&analysis).mapping_offset(), 1_024);
+            assert_same_blocks(series(&analysis), series(&expected));
+        }
+    }
+
+    #[kithara::test]
+    fn short_stereo_pcm_leaves_the_pass_unchanged() {
+        let pools = pools();
+        let frames = source_frames(1, 2);
+        let pcm = stereo_tone(frames, 0.5, false);
+        let mut short = chunk(&pools, &pcm[..pcm.len() - CHANNELS], 0);
+        short.meta.frames = 22_050;
+        let mut pass = open(&pools);
+        let mut extent = Extent::restore(0);
+        let next = pass.ordered_next();
+        assert!(pass.push(&short, &mut extent, None).is_err());
+        assert_eq!(extent.frames(), Some(0));
+        assert_eq!(pass.visible_origin(), None);
+        assert_eq!(pass.covered_frames(), 0);
+        assert_eq!(pass.ordered_next(), next);
+        let valid = chunk(&pools, &pcm, 0);
+        assert!(matches!(
+            pass.push(&valid, &mut extent, None),
+            Ok(Ingest::Accepted)
+        ));
+        assert_eq!(extent.frames(), Some(frames));
+        assert_same_blocks(series(&finish(&mut pass, frames)), series(&measure(&pcm)));
+    }
+
     #[kithara::test]
     fn stereo_44100_series_uses_processed_half_second_blocks_and_the_actual_tail() {
         let frames = source_frames(5, 4);

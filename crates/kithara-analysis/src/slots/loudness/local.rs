@@ -28,12 +28,11 @@ impl LocalStream {
         }
     }
 
-    pub(super) fn set_origin(&mut self, origin: u64) -> bool {
-        if self.state.origin.is_some_and(|known| known != origin) {
-            return false;
-        }
+    pub(super) fn set_origin(&mut self, origin: u64, starts_at_media_zero: bool) {
         self.state.origin = Some(origin);
-        true
+        if starts_at_media_zero {
+            self.state.next = origin;
+        }
     }
 
     pub(super) fn origin(&self) -> Option<u64> {
