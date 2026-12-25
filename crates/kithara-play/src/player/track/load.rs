@@ -90,7 +90,7 @@ impl PlayerImpl {
         Settled::Pending
     }
 
-    pub(super) fn apply_opened_overrides(
+    fn apply_opened_overrides(
         &mut self,
         speed: Option<(SpeedCurve, f32)>,
         host_rate: Option<NonZeroU32>,
@@ -111,19 +111,34 @@ impl PlayerImpl {
             self.segment(self.position, Some(rate), out)?;
             return Ok(());
         };
-        let (final_speed, commands, track_speed) =
-            self.opened_rate_plan(speed, origin, rate, out)?;
-        let load_entry = self.segment.load_entry;
+        let track_speed = speed.is_some();
+        let (curve, target) = speed.unwrap_or_else(|| {
+            let current = self.projected_settings().speed();
+            (SpeedCurve::Constant(current), current)
+        });
+        let starting_speed = self.segment_start_speed(&curve)?;
+        self.check_segment(out)?;
         let segment = self.issued_segment.next();
-        let entry_speed = entry_speed_for(&commands, final_speed);
+        let entry_speed = starting_speed.unwrap_or(target);
+        let mut commands =
+            Vec::<LaneCommand>::with_capacity(2 + usize::from(starting_speed.is_some()));
+        if let Some(start) = starting_speed {
+            commands.push(LaneCommand::SetSpeed(SpeedCurve::Constant(start)));
+        }
+        commands.push(LaneCommand::Segment {
+            id: segment,
+            from: origin,
+            speed: curve,
+        });
+        commands.push(LaneCommand::SetHostRate { id: segment, rate });
         let seq = self.send_lane_batch(commands, When::Next)?;
         self.issued_segment = segment;
         if track_speed {
             self.settings
-                .track(seq, When::Next, TrackSettingsChange::Speed(final_speed));
+                .track(seq, When::Next, TrackSettingsChange::Speed(target));
         }
         self.select_segment(Segment::issued(segment, Some(origin), entry_speed).with_request(seq));
-        self.segment.load_entry = load_entry;
+        self.segment.load_entry = true;
         self.observed_source = None;
         self.mark = None;
         self.resume = None;
@@ -131,43 +146,6 @@ impl PlayerImpl {
             self.status = TrackStatus::Loading;
         }
         Ok(())
-    }
-
-    fn opened_rate_plan(
-        &self,
-        speed: Option<(SpeedCurve, f32)>,
-        origin: Position,
-        rate: NonZeroU32,
-        out: &Outbox<'_>,
-    ) -> Result<(f32, Vec<LaneCommand>, bool), PlayError> {
-        let (speed_curve, final_speed, starting_speed, track_speed) = match speed {
-            Some((mut curve, _)) => {
-                let final_speed = super::geometry::check_curve(&mut curve)?;
-                let starting_speed = self.segment_start_speed(&curve)?;
-                (Some(curve), final_speed, starting_speed, true)
-            }
-            None => (None, self.projected_settings().speed(), None, false),
-        };
-        self.check_segment(out)?;
-        let segment = self.issued_segment.next();
-        let entry_speed = starting_speed.unwrap_or(final_speed);
-        let mut commands = vec![
-            LaneCommand::Segment {
-                id: segment,
-                from: origin,
-                speed: SpeedCurve::Constant(entry_speed),
-            },
-            LaneCommand::SetHostRate { id: segment, rate },
-        ];
-        if track_speed {
-            if let Some(start) = starting_speed {
-                commands.push(LaneCommand::SetSpeed(SpeedCurve::Constant(start)));
-            }
-            if let Some(curve) = speed_curve {
-                commands.push(LaneCommand::SetSpeed(curve));
-            }
-        }
-        Ok((final_speed, commands, track_speed))
     }
 
     pub(super) fn attach(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
@@ -408,15 +386,5 @@ impl PlayerImpl {
                 warn!(?seq, "lane release received a non-release answer");
             }
         }
-    }
-}
-
-fn entry_speed_for(commands: &[LaneCommand], fallback: f32) -> f32 {
-    match commands.first() {
-        Some(LaneCommand::Segment {
-            speed: SpeedCurve::Constant(speed),
-            ..
-        }) => *speed,
-        _ => fallback,
     }
 }

@@ -2,7 +2,23 @@ use kithara_config::ConfigOwner;
 use kithara_stream::PlayheadRead;
 use kithara_warp::WarpControlsChange;
 
-use super::*;
+use super::{
+    A, AudioChunkInfo, AudioSpec, DeckMixSettings, DeckPart, DeckRig, Dispatched,
+    DispatcherCommand, Duration, FrameCount, Inbox, LaneCommand, LaneFrame, LaneProtocol,
+    NonZeroU32, OpenedTrack, Outbox, Outcome, Pitch, PlayError, Player, Position, Rejection,
+    Returned, Seat, SegmentId, Seq, Settled, SlotMark, SlotSnapshot, SlotState, SpeedCurve,
+    TestPools, Track, TrackCommand, TrackReceipt, TrackSettingsChange, TrackStatus, When,
+    arm_playing, command_at_zero, frame, in_deck_pass, in_pass, kithara, lane_applied,
+    lane_commands, load, loaded, mock, playing_mark, playing_prepared, pools, prepared_track, rig,
+    seated, settle, track,
+};
+#[cfg(any(
+    feature = "stretch-glide",
+    feature = "stretch-signalsmith",
+    feature = "stretch-bungee"
+))]
+use super::{Arc, StretchKind, core};
+use crate::player::Track as _;
 
 #[cfg(any(
     feature = "stretch-glide",
@@ -929,6 +945,8 @@ async fn assert_source_end_resume_endpoint() {
     use kithara_audio::{Audio, AudioConfig, AudioSource, Fetch, SourceEnd, TrackStep};
     use kithara_file::{File, FileConfig, FileSrc};
 
+    use super::{AssetStore, TestTempDir};
+
     let old_rate = NonZeroU32::new(48_000).expect("old host rate");
     let rate = NonZeroU32::new(44_100).expect("new host rate");
     let native_spec = AudioSpec::stereo(rate);
@@ -1438,40 +1456,21 @@ async fn cancelled_parked_repeat_restores_the_raw_coordinate_without_reapplying_
     assert_eq!(rig.mixer.held(A), Some(track.item));
 }
 
-#[kithara::test]
-#[case::seated_mismatch(true, 44_100, 48_000)]
-#[case::unseated_mismatch(false, 44_100, 48_000)]
-#[case::seated_matching(true, 48_000, 48_000)]
-fn accept_opened_rebuilds_when_live_pass_rate_differs_from_opened_pcm(
-    #[case] seated_slot: bool,
-    #[case] opened_rate: u32,
-    #[case] host_rate: u32,
-) {
-    let mut rig = rig();
-    let mut track = track(A);
-    if !seated_slot {
-        track.seat = Seat::Unseated;
-    }
+fn finish_open_at_rate(
+    rig: &mut DeckRig<TestPools>,
+    track: &mut Track,
+    load_seq: Seq,
+    opened_rate: u32,
+    host_rate: u32,
+) -> (Inbox<LaneProtocol>, Duration) {
     let origin = Duration::from_millis(13);
     let opened_spec = AudioSpec::stereo(NonZeroU32::new(opened_rate).expect("opened rate"));
-    let load_seq = rig
-        .with_outbox(|out| {
-            track.apply(
-                TrackCommand::Load {
-                    item: item(),
-                    position: Position::ZERO,
-                },
-                out,
-            )
-        })
-        .expect("live deck scope")
-        .expect("load admitted");
     rig.opens.drain();
     let mut request = rig.opens.next_due((), 1).expect("one load request");
     let DispatcherCommand::Load(load) = request.commands_mut().pop().expect("load command") else {
         panic!("expected Load command");
     };
-    let mut inbox = load.inbox;
+    let inbox = load.inbox;
     let info = AudioChunkInfo {
         spec: opened_spec,
         frames: 1_024,
@@ -1497,8 +1496,7 @@ fn accept_opened_rebuilds_when_live_pass_rate_differs_from_opened_pcm(
         metadata: Box::default(),
     };
     request.apply(Dispatched::Loaded(kithara_render::mock::loaded(
-        load_seq.expect("load sequence"),
-        opened,
+        load_seq, opened,
     )));
     let receipt = rig.dispatcher.receipts().next().expect("load receipt");
 
@@ -1515,12 +1513,80 @@ fn accept_opened_rebuilds_when_live_pass_rate_differs_from_opened_pcm(
         deck: &deck,
         planned_tempo: &mock::planned_tempo(),
     };
-    let deck_rig = &mut *rig;
-    let mut scope = deck_rig.ring.scope(deck_rig.scope).expect("deck scope");
-    let mut out = Outbox::new(&mut scope, &mut deck_rig.dispatcher).in_pass(pass);
+    let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+    let mut out = Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass);
     track.settle(TrackReceipt::Loaded(receipt), &mut out);
-    drop(out);
+    (inbox, origin)
+}
 
+#[kithara::test]
+fn a_rate_change_during_open_keeps_the_ramp_at_the_new_segment_origin() {
+    let mut rig = rig();
+    let mut track = track(A);
+    let seq = load(&mut track, &mut rig, Position::ZERO);
+    let curve = SpeedCurve::Ramp {
+        to: 1.5,
+        frames: std::num::NonZeroU64::new(128).expect("ramp length"),
+    };
+    let sent = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::SetSpeed {
+            speed: curve.clone(),
+            at: When::Next,
+        },
+    );
+    assert!(sent.is_none());
+    let (mut inbox, origin) = finish_open_at_rate(&mut rig, &mut track, seq, 44_100, 48_000);
+    let segment = SegmentId::FIRST.next();
+    assert_eq!(track.segment.id, segment);
+    assert_eq!(track.prepared_speed(), Some(&curve));
+    assert_eq!(track.snapshot().speed, 1.0);
+    inbox.drain();
+    let previous = LaneFrame {
+        segment: SegmentId::FIRST,
+        frame: 1_024,
+    };
+    let due = inbox.next_due(previous, 1).expect("rate rebuild");
+    let rebuild = due.seq();
+    assert!(matches!(due.commands(), [
+        LaneCommand::SetSpeed(SpeedCurve::Constant(1.0)),
+        LaneCommand::Segment { id, from, speed },
+        LaneCommand::SetHostRate { id: rate_id, rate },
+    ] if *id == segment && *from == origin && *speed == curve
+        && *rate_id == segment && rate.get() == 48_000));
+    due.apply(lane_applied(None, Some(segment)));
+    track.settle_lane();
+    assert!(matches!(
+        track.lane_receipt(),
+        Some(Settled::Applied { seq, at }) if seq == rebuild && at == previous
+    ));
+    assert!(track.segment.ready);
+    assert_eq!(track.prepared_speed(), Some(&curve));
+    assert_eq!(track.projected().speed(), 1.5);
+    let mut mark = playing_mark(segment, origin);
+    mark.lane.frame = 64;
+    track.mark = Some(mark);
+    assert_eq!(track.snapshot().speed, 1.25);
+}
+
+#[kithara::test]
+#[case::seated_mismatch(true, 44_100, 48_000)]
+#[case::unseated_mismatch(false, 44_100, 48_000)]
+#[case::seated_matching(true, 48_000, 48_000)]
+fn accept_opened_rebuilds_when_live_pass_rate_differs_from_opened_pcm(
+    #[case] seated_slot: bool,
+    #[case] opened_rate: u32,
+    #[case] host_rate: u32,
+) {
+    let mut rig = rig();
+    let mut track = track(A);
+    if !seated_slot {
+        track.seat = Seat::Unseated;
+    }
+    let seq = load(&mut track, &mut rig, Position::ZERO);
+    let (mut inbox, origin) =
+        finish_open_at_rate(&mut rig, &mut track, seq, opened_rate, host_rate);
     let commands = lane_commands(&mut inbox);
     let mismatch = opened_rate != host_rate;
     if mismatch {
