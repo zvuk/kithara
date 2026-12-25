@@ -195,11 +195,11 @@ impl DeckSnapshot {
     ) -> Self {
         let stream = StreamView::new(state, catalogue);
         let signal_path = project_deck_signal_path(&DeckSignalQuery {
+            catalogue,
             eq_bands: &eq_bands,
             output: &signal_output,
             settings,
             state,
-            stream: &stream,
             warp_controls_available,
         });
         Self {

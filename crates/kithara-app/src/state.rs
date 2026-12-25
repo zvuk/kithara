@@ -107,15 +107,6 @@ impl UiState {
         }
     }
 
-    pub(crate) fn sync_signal(&mut self) {
-        let cur = self
-            .current_track_index
-            .and_then(|idx| self.tracks.get(idx))
-            .map(|track| track.id);
-        self.signal.retain_tracks(&self.tracks);
-        self.signal.sync_crossfade(cur, self.position);
-    }
-
     fn prune_signal(&mut self) {
         self.signal.retain_tracks(&self.tracks);
     }
@@ -352,7 +343,7 @@ impl StateController {
         st.abr_variants = variants.iter().map(AbrVariant::from).collect();
         st.abr_mode = mode;
         st.active_variant = current_variant;
-        st.sync_signal();
+        st.prune_signal();
         let snapshot = st.clone();
         drop(st);
         self.publish_dj_events(&snapshot);

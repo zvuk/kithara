@@ -1,8 +1,8 @@
 use kithara::{
     play::{
-        AlterationReason, AppliedDither, ConversionPreservation, DeviceStage, OutputMode,
-        PcmRepresentation, ResamplerStage, SignalPathSnapshot, SignalPathStage, SignalPathVerdict,
-        StageEvidence, StretchBackendKind, TransportOrigin,
+        AlterationReason, AppliedDither, ConversionPreservation, OutputMode, PcmRepresentation,
+        ResamplerStage, SignalPathSnapshot, SignalPathStage, SignalPathVerdict, StageEvidence,
+        StretchBackendKind, TransportOrigin,
     },
     signal::SampleDomain,
     stream::{AudioCodec, ContainerFormat},
@@ -160,7 +160,7 @@ fn stage_row(stage: &SignalPathStage) -> SignalStageRow {
             let kind = backend.filter(|_| active).map(|b| match b {
                 StretchBackendKind::Signalsmith => "Signalsmith".into(),
                 StretchBackendKind::Bungee => "Bungee".into(),
-                _ => "Unknown".into(),
+                StretchBackendKind::Unknown => "Unknown".into(),
             });
             let detail = join_parts([
                 Some(format!("{speed:.2}x")),
@@ -299,7 +299,6 @@ fn format_label(fmt: PcmRepresentation) -> String {
         (SampleDomain::Float, bits) => format!("f{bits}"),
         (SampleDomain::SignedInt, bits) => format!("i{bits}"),
         (SampleDomain::UnsignedInt, bits) => format!("u{bits}"),
-        (_, bits) => format!("{bits}-bit"),
     }
 }
 

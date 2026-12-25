@@ -259,7 +259,6 @@ impl Engine {
 
     fn snapshot(&self) -> EngineSnapshot {
         let output_device = self.session.host().output_device();
-        let tempo = self.session.host().tempo();
         let mut signal_output = SignalOutputContext::new(
             &output_device,
             self.session.host().output_sample_rate(),
@@ -267,7 +266,6 @@ impl Engine {
             self.config.warp.backend(),
         );
         signal_output.eq_mode = self.eq_mode;
-        signal_output.tempo_bpm = f64::from(tempo);
         EngineSnapshot {
             output_device,
             output_devices: self.output_devices.clone(),
@@ -282,7 +280,7 @@ impl Engine {
             recording: self.recording.snapshot(),
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
-            tempo,
+            tempo: self.session.host().tempo(),
             offline: self
                 .offline
                 .list()

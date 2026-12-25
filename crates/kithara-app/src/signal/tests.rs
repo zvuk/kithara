@@ -9,19 +9,21 @@ use ::kithara::{
     effects::GainDb,
     events::TrackId,
     host::{DeckId, OutputDeviceSnapshot, SessionSampleRate},
+    net::Headers,
     platform::sync::Mutex,
     play::{
-        AlterationReason, AppliedDither, ConversionPreservation, CrossfadeSettings, DeviceStage,
-        OutputMode, PathEvidence, PathInputs, PcmRepresentation, Pitch, ResamplerStage,
-        RouteChangeReason, RouteDescription, SessionEvent, SignalPathSnapshot, SignalPathStage,
-        SignalPathVerdict, StageEvidence, StretchKind, TrackSettings, TransportOrigin,
-        WarpControls,
+        AlterationReason, AppliedDither, ConversionPreservation, DeviceStage, OutputMode,
+        PathEvidence, PathInputs, PcmRepresentation, Pitch, ResamplerStage, RouteChangeReason,
+        RouteDescription, SessionEvent, SignalPathSnapshot, SignalPathStage, SignalPathVerdict,
+        StageEvidence, StretchKind, TrackSettings, TransportOrigin, WarpControls,
     },
     queue::QueueEvent,
     signal::{AudioSpec, ChannelLayout, SampleDomain},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
+use kithara_app_library::{Playable, PlaybackChoice};
 use kithara_test_utils::kithara;
+use url::Url;
 
 use super::{SignalOutputContext, SignalPathView};
 use crate::{
@@ -49,11 +51,8 @@ pub(crate) mod consts {
     pub(super) const BLOCK_256: u32 = 256;
     pub(super) const BOOST_DB: f32 = 4.0;
     pub(super) const DYN_IDX: usize = 4;
-    pub(super) const FADE_END: f64 = 2.0;
     pub(super) const FLAC_BPS: u64 = 900_000;
     pub(super) const LOUD_IDX: usize = 1;
-    pub(super) const NEW_POS: f64 = 0.25;
-    pub(super) const OLD_POS: f64 = 180.0;
     pub(crate) const R44: u32 = 44_100;
     pub(crate) const R48: u32 = 48_000;
     pub(super) const RES_IDX: usize = 5;
@@ -72,26 +71,22 @@ pub(crate) const fn resamp_stage(src: u32, dst: u32, bypassed: bool) -> Option<R
 }
 
 pub(crate) fn base_inputs(exclusive: bool) -> PathInputs {
-    let g = StageEvidence {
-        graph: Some(consts::F32_PCM),
-        significant_bits: Some(consts::BIT_16),
-        conversion: Some(ConversionPreservation::Exact),
-        dither: Some(AppliedDither::None),
-        ..StageEvidence::default()
+    let e = if exclusive {
+        StageEvidence {
+            graph: Some(consts::F32_PCM),
+            significant_bits: Some(consts::BIT_16),
+            conversion: Some(ConversionPreservation::Exact),
+            dither: Some(AppliedDither::None),
+            ..StageEvidence::default()
+        }
+    } else {
+        StageEvidence::default()
     };
     let bypass = resamp_stage(consts::R48, consts::R48, true);
-    let (codec, container, mode) = if exclusive {
-        (
-            AudioCodec::Pcm,
-            ContainerFormat::Wav,
-            OutputMode::ExclusiveDirect,
-        )
+    let (codec, container) = if exclusive {
+        (AudioCodec::Pcm, ContainerFormat::Wav)
     } else {
-        (
-            AudioCodec::Flac,
-            ContainerFormat::Flac,
-            OutputMode::SharedMixer,
-        )
+        (AudioCodec::Flac, ContainerFormat::Flac)
     };
     let mut media = MediaInfo::from(codec);
     media.container = Some(container);
@@ -124,27 +119,27 @@ pub(crate) fn base_inputs(exclusive: bool) -> PathInputs {
             channels: Some(consts::STEREO),
             layout: Some(ChannelLayout::STEREO),
             sample_format: i16_opt,
-            mode,
+            mode: if exclusive {
+                OutputMode::ExclusiveDirect
+            } else {
+                OutputMode::SharedMixer
+            },
         },
-        evidence: if exclusive {
-            PathEvidence {
-                transport: g,
-                loudness: g,
-                stretch: g,
-                eq_fx: g,
-                dynamics: g,
-                resampling: g,
-                output: g,
-            }
-        } else {
-            PathEvidence::default()
+        evidence: PathEvidence {
+            transport: e,
+            loudness: e,
+            stretch: e,
+            eq_fx: e,
+            dynamics: e,
+            resampling: e,
+            output: e,
         },
     }
 }
 
 pub(crate) fn fixture_deck(letter: &'static str, idx: usize, loaded: bool) -> DeckSnapshot {
     let mut deck = build_snap(
-        &UiState::empty(),
+        (&UiState::empty(), None),
         &[],
         TrackSettings::default(),
         (OutputMode::SharedMixer, EqMode::ThreeBand),
@@ -160,7 +155,7 @@ pub(crate) fn fixture_deck(letter: &'static str, idx: usize, loaded: bool) -> De
 }
 
 fn build_snap(
-    state: &UiState,
+    (state, catalogue): (&UiState, Option<&Playable>),
     eq: &[GainDb],
     cfg: TrackSettings,
     (mode, eq_mode): (OutputMode, EqMode),
@@ -183,14 +178,15 @@ fn build_snap(
         .warp_controls_available(true)
         .signal_output(out)
         .state(state)
+        .maybe_catalogue(catalogue)
         .build()
 }
 
-fn feed_media(
+fn emit_decoder(
     ctx: (&AppQueueControl, &Mutex<UiState>),
     id: TrackId,
     media: (AudioCodec, ContainerFormat),
-    (input_rate, output_rate): (u32, u32),
+    input_rate: u32,
 ) {
     let (queue, state) = ctx;
     let variant = state
@@ -213,6 +209,16 @@ fn feed_media(
         gapless: None,
     };
     apply_event(&AnalysisEvent::Decoder(dec_ev), Some(id), queue, state);
+}
+
+fn feed_media(
+    ctx: (&AppQueueControl, &Mutex<UiState>),
+    id: TrackId,
+    media: (AudioCodec, ContainerFormat),
+    (input_rate, output_rate): (u32, u32),
+) {
+    emit_decoder(ctx, id, media, input_rate);
+    let (queue, state) = ctx;
     let active = input_rate != output_rate;
     let (backend, play) = if active {
         (ResamplerKind::Rubato, PlaybackResamplerKind::Rubato)
@@ -236,18 +242,32 @@ fn feed_media(
     apply_event(&AnalysisEvent::Audio(p_res), Some(id), queue, state);
 }
 
+fn mixed_catalogue(hls_url: &str, flac_url: &str) -> Playable {
+    let ch = |u, l: &str, adaptive| PlaybackChoice {
+        source: Url::parse(u).expect("url"),
+        headers: Headers::default(),
+        label: l.into(),
+        adaptive,
+    };
+    let mut playable = Playable::new(flac_url.into());
+    playable.choices = vec![ch(hls_url, "AUTO", true), ch(flac_url, "FLAC", false)];
+    playable
+}
+
 #[kithara::test(native, tokio)]
-async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_crossfade() {
+async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() {
     use EqMode as EM;
     use OutputMode as OM;
-    use consts::{
-        BOOST_DB, DYN_IDX, FADE_END, FLAC_BPS, LOUD_IDX, NEW_POS, OLD_POS, R44, R48, RES_IDX, T1,
-        T2,
-    };
+    use consts::{BOOST_DB, DYN_IDX, FLAC_BPS, LOUD_IDX, R44, R48, RES_IDX, T1, T2};
     assert_eq!(
         SignalPathView::from(None::<&SignalPathSnapshot>),
         SignalPathView::default()
     );
+    let mut cf = base_inputs(false);
+    cf.crossfade_active = true;
+    let cf_snap = SignalPathSnapshot::from(&cf);
+    let cf_view = SignalPathView::from(Some(&cf_snap));
+    assert!(cf_view.verdict == "ALTERED" && cf_view.stages[DYN_IDX].detail == "Crossfade active");
     let dev = OutputDeviceSnapshot::default();
     let ctx = SignalOutputContext::new(
         &dev,
@@ -260,13 +280,15 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_crossfade() 
     let state = Mutex::new(UiState::new(&queue));
     let on = |id, ev| apply_event(&ev, Some(id), &queue, &state);
     let q_ev = |id, ev| on(id, AnalysisEvent::Queue(ev));
+    let dec = |id, c, f, r| emit_decoder((&queue, &state), id, (c, f), r);
     let feed = |id, c, f, r| feed_media((&queue, &state), id, (c, f), r);
     let def = TrackSettings::default();
-    let snap = |eq: &[GainDb], cfg, m, em| build_snap(&state.lock(), eq, cfg, (m, em));
+    let snap = |eq: &[GainDb], cfg, m, em| build_snap((&state.lock(), None), eq, cfg, (m, em));
     let v_of = |eq: &[GainDb], cfg, m, em| snap(eq, cfg, m, em).signal_path_view.verdict;
     let sh = || snap(&[], def, OM::SharedMixer, EM::ThreeBand);
     assert!(sh().signal_path.is_none());
-    let (id, _) = track(&host, T1, "https://example.test/live.m3u8").await;
+    let hls_url = "https://example.test/live.m3u8";
+    let (id, _) = track(&host, T1, hls_url).await;
     q_ev(id, QueueEvent::TrackAdded { id, index: 0 });
     q_ev(id, QueueEvent::CurrentTrackChanged { id: Some(id) });
     let rung0 = AbrVariant {
@@ -311,6 +333,10 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_crossfade() 
         duration: VariantDuration::Unknown,
         variant_index: VariantIndex::new(1),
     });
+    dec(id, AudioCodec::Flac, ContainerFormat::Flac, R48);
+    let mid = sh();
+    assert_eq!(mid.signal_path_view.verdict, "SHARED");
+    assert_eq!(mid.signal_path_view.stages[RES_IDX].status, "UNVERIFIED");
     feed(id, AudioCodec::Flac, ContainerFormat::Flac, (R48, R48));
     let settled = sh();
     assert_eq!(settled.signal_path_view.verdict, "SHARED");
@@ -326,31 +352,36 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_crossfade() 
         .controls(WarpControls::builder().pitch(Pitch::HELD).build())
         .build();
     assert_eq!(v_of(&[], held, OM::SharedMixer, EM::ThreeBand), "ALTERED");
-    let (t2, _) = track(&host, T2, "file:///tmp/next.mp3").await;
+    let flac_url = "https://example.test/direct.flac";
+    let (t2, _) = track(&host, T2, flac_url).await;
     q_ev(t2, QueueEvent::TrackAdded { id: t2, index: 1 });
-    feed(t2, AudioCodec::Mp3, ContainerFormat::MpegAudio, (R44, R48));
+    feed(t2, AudioCodec::Flac, ContainerFormat::Flac, (R48, R48));
     assert_eq!(
         state.lock().signal.tracks[&id].media.codec,
         Some(AudioCodec::Flac)
     );
+    let cat = mixed_catalogue(hls_url, flac_url);
     q_ev(t2, QueueEvent::CurrentTrackChanged { id: Some(t2) });
-    state.lock().position = OLD_POS;
-    let xfade = CrossfadeSettings::default();
-    q_ev(id, QueueEvent::CrossfadeStarted { settings: xfade });
-    q_ev(id, QueueEvent::CurrentTrackChanged { id: Some(id) });
-    q_ev(id, QueueEvent::TrackProtocolChanged { id });
-    assert_eq!(sh().signal_path_view.stages[DYN_IDX].status, "ACTIVE");
-    state.lock().position = NEW_POS;
-    state.lock().sync_signal();
-    assert_eq!(sh().signal_path_view.stages[DYN_IDX].status, "ACTIVE");
-    state.lock().position = FADE_END + NEW_POS;
-    state.lock().sync_signal();
-    assert_eq!(sh().signal_path_view.stages[DYN_IDX].status, "BYPASSED");
+    let prog = build_snap(
+        (&state.lock(), Some(&cat)),
+        &[],
+        def,
+        (OM::SharedMixer, EM::ThreeBand),
+    );
+    assert!(matches!(
+        &prog.signal_path.as_ref().expect("path").stages[0],
+        SignalPathStage::TransportAndCodec {
+            origin: TransportOrigin::RemoteProgressive,
+            variant_index: None,
+            codec: Some(AudioCodec::Flac),
+            ..
+        }
+    ));
     let route = SessionEvent::RouteChanged {
         reason: RouteChangeReason::Unknown,
         previous_route: RouteDescription::default(),
     };
-    on(id, AnalysisEvent::Session(route));
+    on(t2, AnalysisEvent::Session(route));
     assert_eq!(sh().signal_path_view.stages[RES_IDX].status, "UNVERIFIED");
     let excl = snap(&[], def, OM::ExclusiveDirect, EM::ThreeBand);
     assert!(excl.signal_path_view.unverified && excl.signal_path_view.verdict == "UNVERIFIED");
