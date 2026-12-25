@@ -589,8 +589,3 @@ mod tests {
         assert!(cases[0].output.len() <= consts::MAX_CASE_OUTPUT_BYTES);
     }
 }
-
-pub mod xcresult;
-
-mod merge;
-pub use merge::merge;
