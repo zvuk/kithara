@@ -80,13 +80,13 @@ where
     cancel: CancelToken,
     config: Arc<AssetStoreConfig<S>>,
     events: EvictionEvents,
-    /// Shared LRU index - same instance held by`DiskAssetDeleter` so
+    /// Shared LRU index - same instance held by `DiskAssetDeleter` so
     /// LRU bookkeeping and disk-side deletion stay in sync.
     lru: LruIndex,
     /// Durable offline pins. Excluded from streaming pressure and rechecked
     /// at deletion so a pin published after the candidate snapshot survives.
     offline: OfflinePinIndex,
-    /// Shared pins index - same instance used by`LeaseAssets` for
+    /// Shared pins index - same instance used by `LeaseAssets` for
     /// pin/unpin lifecycle and by `DiskAssetDeleter` for full-asset
     /// removal cleanup.
     pins: PinsIndex,

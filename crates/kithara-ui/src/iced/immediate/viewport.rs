@@ -357,9 +357,9 @@ const fn starts_gesture(event: &Event) -> bool {
 }
 
 /// The pointer as the children of one box see it: itself while it is inside
-/// that box, and nothing at all while it is outside. A child laid out past the
-/// edge of a viewport is not under a pointer that never entered it, whatever
-/// the child's own layout still says its box is.
+/// that box, and nothing at all while it is outside. A child laid out past
+/// the edge of a viewport is not under a pointer that never entered it.
+/// That holds whatever the child's own layout still says its box is.
 pub(crate) fn clipped(cursor: mouse::Cursor, bounds: Rectangle) -> mouse::Cursor {
     match cursor.position() {
         Some(point) if bounds.contains(point) => cursor,

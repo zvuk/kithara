@@ -497,3 +497,88 @@ fn parse_volume_quota(text: &str, device: &str) -> Option<u64> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::consts;
+
+    #[test]
+    fn root_container_parser_accepts_current_diskutil_shape() {
+        let text = "   APFS Container:             disk3\n";
+        assert_eq!(parse_field(text, "APFS Container"), Some("disk3"));
+        assert!(is_disk_identifier("disk3"));
+        assert!(!is_disk_identifier("disk3s1"));
+    }
+
+    #[test]
+    fn quota_parser_reads_the_tree_shape_diskutil_emits() {
+        assert_eq!(
+            parse_volume_quota(consts::APFS_LIST, "disk3s7"),
+            Some(300_000_002_048)
+        );
+    }
+
+    #[test]
+    fn quota_parser_is_scoped_to_device() {
+        assert_eq!(parse_volume_quota(consts::APFS_LIST, "disk3s6"), None);
+        assert_eq!(parse_volume_quota(consts::APFS_LIST, "disk9s1"), None);
+    }
+
+    #[test]
+    fn the_ci_account_may_start_safaridriver_without_a_password() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = directory.path().to_path_buf();
+        let user = config.host.ci_user.clone();
+        let home = directory.path().join("home").join(&user);
+        let process = Process::recording(
+            directory.path(),
+            crate::ci::process::Recording::default()
+                .with_reply(
+                    &["/usr/bin/id", "-u", &user],
+                    &config.host.ci_uid.to_string(),
+                )
+                .with_reply(
+                    &["/usr/bin/dscl", ".", "-read", &format!("/Users/{user}")],
+                    &format!("NFSHomeDirectory: {}", home.display()),
+                ),
+        );
+
+        SystemSetup::new(&config, &process)
+            .ensure_ci_user()
+            .unwrap();
+
+        let recorded = process.recorded().unwrap();
+        assert!(recorded.steps().iter().any(|step| {
+            step.program == "/usr/sbin/dseditgroup"
+                && step.args
+                    == [
+                        "-o",
+                        "edit",
+                        "-a",
+                        user.as_str(),
+                        "-t",
+                        "user",
+                        "_webdeveloper",
+                    ]
+        }));
+    }
+
+    #[test]
+    fn layout_prepares_the_selected_checkout_root() {
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = PathBuf::from("/host-root");
+        config.host.build_root = Some(PathBuf::from("/build-root"));
+
+        assert_eq!(
+            checkout_directories(&config),
+            [
+                "/build-root",
+                "/build-root/workspaces",
+                "/build-root/workspaces/gitlab",
+            ]
+            .map(PathBuf::from)
+        );
+    }
+}

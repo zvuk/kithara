@@ -69,12 +69,9 @@ impl RunTarget {
     }
 }
 
-/// Runs a configured heavyweight analysis profile or prints its policy.
-///
+/// Run a Quality Lab profile or print its policy.
 /// # Errors
-///
-/// Returns an error when configuration is invalid, a required analyzer cannot
-/// run, a native report is malformed, or a gating profile finds a regression.
+/// Returns config, analyzer, report, or regression errors.
 pub fn run(command: &LabCommand, ctx: &Ctx) -> Result<()> {
     run_with_callback_tail(command, ctx, &unwired_callback_tail)
 }
@@ -100,12 +97,9 @@ pub(crate) fn unwired_callback_tail(
     ))
 }
 
-/// Runs a Quality Lab command using an injected `audio-callback-tails` runner.
-///
+/// Run Quality Lab with an injected tail runner.
 /// # Errors
-///
-/// Returns an error when configuration is invalid, collection is unavailable,
-/// or a gating profile reports findings.
+/// Returns config, collection, or regression errors.
 pub fn run_with_callback_tail(
     command: &LabCommand,
     ctx: &Ctx,

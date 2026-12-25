@@ -46,23 +46,16 @@ sealed interface AssetResource {
  * Maps asset sources and resources to paths inside Kithara's cache.
  *
  * Implementations must be pure, deterministic, fast, non-blocking,
- * non-throwing, and safe for concurrent calls from background threads. Paths
- * must not contain query text, credentials, or other secrets. [root] runs once
- * per new store scope, and [path] runs once per new resource key. Cache I/O
- * with that key does not call the layout again.
+ * non-throwing, and thread-safe. Paths cannot hold queries or secrets.
+ * [root] runs once per scope; [path] runs once per resource key.
+ * [AssetResource.Url] holds the full URL; use [AssetLayouts.queryIdentity]
+ * to keep required query identity without raw query text.
  *
- * An [AssetResource.Url] contains the full URL. Custom layouts must preserve
- * required query identity without writing raw query text. Use
- * [AssetLayouts.queryIdentity] to select application-defined query parameters
- * per domain.
- *
- * [root] must return exactly one non-empty component other than `_index`.
- * [path] must return a non-empty relative path separated by `/`. Components
- * must be ASCII, at most 96 bytes, and not `.` or `..`. They cannot use
- * Windows device names, contain control bytes or `< > : " / \ | ? *`, or end
- * in a dot, space, or `.tmp`. Reserved-name checks are
- * case-insensitive. Invalid output fails scope or key creation; it is not
- * rewritten and does not fall back to the default layout.
+ * [root] returns one non-empty part other than `_index`. [path] returns a
+ * non-empty relative `/`-separated path. Parts must be ASCII, at most 96
+ * bytes, and not `.`, `..`, Windows device names, or end in `.`, space, or
+ * `.tmp`. Forbid control bytes and `< > : " / \ | ? *`. Checks ignore case.
+ * Invalid output fails creation without rewrite or fallback.
  */
 interface AssetLayout {
     /** Returns the single cache-root component for [source]. */

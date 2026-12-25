@@ -24,10 +24,9 @@ use super::{
     view::{DetailLevel, Projector, ViewKind, ViewRequest},
 };
 
-/// Build architecture projections and Mermaid/JSON views according to `args`.
-///
+/// Build architecture views for `args`.
 /// # Errors
-/// Returns an error if metadata loading, tracing, projection, or writing output fails.
+/// Returns metadata, trace, projection, or write errors.
 pub fn run(args: &VizArgs, ctx: &Ctx) -> Result<()> {
     let excluded_outputs = source_identity::default_excluded_outputs(ctx);
     let capture_scope = Scope::default();

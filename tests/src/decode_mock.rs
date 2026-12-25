@@ -18,7 +18,6 @@ use unimock::{MockFn, Unimock, matching};
 
 use crate::bufpool_ext::pools;
 
-/// Minimal mutex wrapper with infallible `lock()` for tests.
 pub struct MockLog<T> {
     inner: StdMutex<T>,
 }
@@ -32,7 +31,6 @@ impl<T> MockLog<T> {
     }
 
     /// # Panics
-    ///
     /// Panics if the mutex is poisoned.
     pub fn lock(&self) -> MutexGuard<'_, T> {
         self.inner
@@ -41,7 +39,6 @@ impl<T> MockLog<T> {
     }
 }
 
-/// Shared logs for seek and byte-length updates.
 #[derive(Clone)]
 pub struct DecoderLogs {
     byte_len_log: Arc<MockLog<Vec<u64>>>,
@@ -60,25 +57,14 @@ impl DecoderLogs {
     }
 }
 
-/// Options for [`scripted_decoder`].
 #[derive(Clone, Default)]
 pub struct ScriptedOptions {
-    /// `DecoderTrackInfo` exposed by [`Decoder::track_info`]. Use a
-    /// non-default value when the test cares about gapless metadata.
     pub track_info: DecoderTrackInfo,
-    /// When `true`, `unimock` checks in `Drop` that every expected
-    /// call happened. Set `false` for data-plane tests that do not
-    /// exercise every mocked method.
+    /// If `true`, `unimock` asserts expected calls on `Drop`.
     pub verify_in_drop: bool,
 }
 
-/// Create a scripted decoder mock backed by `unimock`.
-///
-/// `next_chunk()` yields from `chunks` then returns EOF. `seek()` logs
-/// positions and consumes preconfigured results in order. When the
-/// queue is exhausted, seek returns [`DecoderSeekOutcome::Landed`] at
-/// the requested position by default.
-/// `raw_length` declares the physical PCM span before configured trimming.
+/// Yields `chunks` then EOF; exhausted seek queue returns `Landed`.
 #[must_use]
 pub fn scripted_decoder(
     spec: AudioSpec,
@@ -107,18 +93,12 @@ pub fn scripted_decoder(
     )
 }
 
-/// Create an infinite decoder mock backed by unimock.
-///
-/// Produces fixed-size chunks until `stop` becomes true.
 #[must_use]
 pub fn infinite_decoder(spec: AudioSpec, stop: Arc<AtomicBool>) -> (Box<dyn Decoder>, DecoderLogs) {
     build_infinite_decoder(spec, stop, true)
 }
 
-/// Create an infinite decoder mock with verification disabled in `Drop`.
-///
-/// Use this only for data-plane tests where not all mocked methods are expected
-/// to be called in every scenario.
+/// Infinite mock with `verify_in_drop = false`.
 #[must_use]
 pub fn infinite_decoder_loose(
     spec: AudioSpec,
@@ -132,13 +112,8 @@ fn build_infinite_decoder(
     stop: Arc<AtomicBool>,
     verify_in_drop: bool,
 ) -> (Box<dyn Decoder>, DecoderLogs) {
-    /// Default PCM sample value for mock audio.
     const SAMPLE_VALUE: f32 = 0.5;
-
-    /// Default chunk size for infinite mock decoder.
     const MOCK_CHUNK_SIZE: usize = 1024;
-
-    /// Default mock track duration in seconds.
     const MOCK_DURATION_SECS: u64 = 220;
 
     let pools = pools();

@@ -324,14 +324,153 @@ fn android_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
 
 #[cfg(test)]
 mod tests {
-    use super::floating_tag;
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::{
+        ci::{config::fixture, process::Recording},
+        testing::workspace::root as workspace_root,
+    };
+
+    fn declared_arguments(dockerfile: &str) -> BTreeSet<String> {
+        let text = fs::read_to_string(workspace_root().join(dockerfile)).unwrap();
+        text.lines()
+            .filter_map(|line| line.strip_prefix("ARG "))
+            .map(|argument| {
+                assert!(
+                    !argument.contains('='),
+                    "Docker build argument must not own a default: {argument}"
+                );
+                argument.to_owned()
+            })
+            .collect()
+    }
+
+    fn configured_arguments(arguments: Vec<(&'static str, String)>) -> BTreeSet<String> {
+        arguments
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
+            .collect()
+    }
+
+    /// Every pinned image resolves to one floating tag per repository. Rebuilds
+    /// replace the generation, so run tags must omit it.
+    #[test]
+    fn a_pin_floats_onto_its_repository_without_the_generation() {
+        let pins = &fixture().pins;
+        assert_eq!(
+            floating_tag(&pins.linux_image).unwrap(),
+            "kithara-ci:linux-latest"
+        );
+        assert_eq!(
+            floating_tag(&pins.linux_android_runner_image).unwrap(),
+            "kithara-ci-android-runner:linux-latest"
+        );
+        assert!(floating_tag("kithara-ci").is_err());
+    }
+
+    /// Skill validators are baked when the toolchain image builds, and the
+    /// runner and Android images layer on that same generation. One suffix
+    /// keeps a validator pin from leaving part of the fleet on the previous
+    /// image.
+    #[test]
+    fn linux_fleet_pins_share_one_generation() {
+        fn generation(tag: &str) -> &str {
+            tag.rsplit_once(':').unwrap().1
+        }
+        let pins = &fixture().pins;
+        let toolchain = generation(&pins.linux_image);
+        for tag in [
+            pins.linux_runner_image.as_str(),
+            pins.linux_android_image.as_str(),
+            pins.linux_android_runner_image.as_str(),
+        ] {
+            assert_eq!(generation(tag), toolchain, "{tag}");
+        }
+        assert!(toolchain.starts_with("linux-"), "{toolchain}");
+        assert!(!toolchain.ends_with("latest"), "{toolchain}");
+    }
 
     #[test]
-    fn floating_tags_keep_the_repository() {
-        assert_eq!(
-            floating_tag("registry/example:linux-123").unwrap(),
-            "registry/example:linux-latest"
-        );
-        assert!(floating_tag("untagged").is_err());
+    fn dockerfile_versions_are_owned_by_typed_config() {
+        let pins = &fixture().pins;
+        for image in [
+            ImageCommand::Toolchain,
+            ImageCommand::Runner,
+            ImageCommand::Android,
+            ImageCommand::AndroidRunner,
+        ] {
+            let dockerfile = image.dockerfile();
+            let configured = configured_arguments(image.build_args(pins).unwrap());
+            assert_eq!(declared_arguments(dockerfile), configured, "{dockerfile}");
+        }
+    }
+
+    // The Android lane boots the AVD its pin names on every host, so the Linux
+    // image has to create that AVD rather than the workspace's demo default.
+    #[test]
+    fn android_image_creates_the_avd_the_lane_boots() {
+        let pins = &fixture().pins;
+        let arguments = ImageCommand::Android.build_args(pins).unwrap();
+        let avd = arguments
+            .iter()
+            .find(|(name, _)| *name == "ANDROID_AVD")
+            .map(|(_, value)| value.as_str());
+        assert_eq!(avd, Some(pins.android_avd.as_str()));
+    }
+
+    #[test]
+    fn pinned_runner_builds_attach_the_project_ownership_label() {
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join("cache.env");
+        fs::write(
+            &env_file,
+            "SCCACHE_BUCKET=kithara-review\nSCCACHE_ENDPOINT=http://kithara-ci-cache:9000\n\
+             AWS_ACCESS_KEY_ID=key\nAWS_SECRET_ACCESS_KEY=secret\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let pins = &fixture().pins;
+        let process = Process::recording(&workspace_root(), Recording::default());
+        for command in [
+            ImageCommand::Toolchain,
+            ImageCommand::Runner,
+            ImageCommand::Android,
+            ImageCommand::AndroidRunner,
+        ] {
+            build_pinned(&process, command, pins, Some(&env_file)).unwrap();
+        }
+
+        let recorded = process.recorded().unwrap();
+        let steps = recorded.steps();
+        assert_eq!(steps.len(), 8);
+        for (index, command) in [
+            ImageCommand::Toolchain,
+            ImageCommand::Runner,
+            ImageCommand::Android,
+            ImageCommand::AndroidRunner,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let build = &steps[index * 2];
+            let tag = &steps[index * 2 + 1];
+            assert_eq!(build.program, "docker");
+            assert_eq!(build.args.first().map(String::as_str), Some("build"));
+            assert!(
+                build
+                    .args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--label" && pair[1] == consts::DOCKER_PROJECT_LABEL)
+            );
+            let pin = command.tag(pins);
+            assert_eq!(tag.program, "docker");
+            assert_eq!(tag.args, ["tag", pin, &floating_tag(pin).unwrap()]);
+        }
     }
 }

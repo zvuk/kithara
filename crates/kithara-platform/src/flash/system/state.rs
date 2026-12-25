@@ -25,7 +25,7 @@ pub(super) enum TaskState {
 
 /// Typed atomic over [`TaskState`]: the gate FSM cell. The orderings are fixed
 /// per operation (CAS `AcqRel`/`Acquire`, swap `AcqRel`, store `Release`, load
-/// `Acquire`) - exactly the orderings the untyped`AtomicU8` sites used.
+/// `Acquire`) - exactly the orderings the untyped `AtomicU8` sites used.
 pub(super) struct AtomicTaskState(AtomicU8);
 
 impl AtomicTaskState {

@@ -91,7 +91,7 @@ pub(crate) struct LanesArgs {
     #[arg(long)]
     pub(crate) base: Option<String>,
     /// Print one Ready clock-lane filter. Empty output keeps the full suite.
-    /// The value `skip-unaffected` excludes an independent lane.
+    /// GitLab jobs have no `jq`.
     #[arg(long)]
     pub(crate) print_narrow: Option<String>,
     #[arg(skip)]
@@ -119,9 +119,6 @@ pub(crate) struct Entry {
     /// Ready clock-lane nextest filter. Absent when the lane stays full.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) narrow: Option<String>,
-    /// Origin of [`Self::narrow`]. Ready bind writes automatic.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) narrow_origin: Option<super::NarrowOrigin>,
 }
 
 #[derive(Debug, Serialize)]
@@ -159,11 +156,6 @@ fn membership(lane: &CiLaneConfig, fleet: Fleet, profile: Profile) -> BTreeSet<&
         Fleet::Gitlab => Profile::GitlabOnly,
     };
     match profile {
-        Profile::GitlabOnly if fleet == Fleet::Gitlab => own
-            .iter()
-            .map(String::as_str)
-            .chain(lane.gitlab_only_kinds())
-            .collect(),
         Profile::Split => own.iter().map(String::as_str).collect(),
         profile if profile == alone => own.iter().chain(other).map(String::as_str).collect(),
         _ => BTreeSet::new(),
@@ -270,7 +262,6 @@ pub(crate) fn render(
                 runner: assigned_runner(lane, args, os),
                 os: os.to_owned(),
                 narrow: None,
-                narrow_origin: None,
             });
         }
     }
@@ -553,11 +544,7 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
             .collect();
     }
     let mut selection = render(&ext.ci.lanes, &args)?;
-    let skipped = bind_ready_narrow(&mut selection, ctx, &ext.ci, &args);
-    if skipped {
-        println!("skip-unaffected");
-        return Ok(());
-    }
+    bind_ready_narrow(&mut selection, ctx, &ext.ci, &args);
     if let Some(lane) = args.print_narrow.as_deref() {
         println!("{}", printed_narrow(&selection, lane).unwrap_or(""));
         return Ok(());
@@ -566,50 +553,32 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Return true if the requested lane has no changed inputs.
+/// Bind Ready clock-lane filters onto the rendered matrix.
+///
+/// Graph unreadability keeps the full suite. Binding needs `--base`.
 fn bind_ready_narrow(
     selection: &mut Selection,
     ctx: &Ctx,
     ci: &crate::config::CiProjectConfig,
     args: &LanesArgs,
-) -> bool {
-    if !args.only.is_empty() && args.print_narrow.is_none() {
-        return false;
+) {
+    if args.only.iter().any(|name| name == "all") {
+        return;
     }
     let Some(base) = args.base.as_deref() else {
-        return false;
+        return;
     };
-    let mut skipped = false;
-    selection.matrix.retain_mut(|entry| {
-        let Some(paths) = crate::affected::ready_paths(
-            &ctx.root,
-            ci,
-            &entry.lane,
-            args.kind,
-            base,
-            args.changed_paths.as_deref(),
-        ) else {
-            return true;
-        };
-        if paths.is_empty() {
-            skipped |= args.print_narrow.as_ref() == Some(&entry.lane);
-            return false;
-        }
+    for entry in &mut selection.matrix {
         entry.narrow = crate::affected::ready_clock_filter(
             &ctx.root,
             &ctx.config,
             ci,
             &entry.lane,
+            args.kind,
             base,
-            &paths,
+            args.changed_paths.as_deref(),
         );
-        entry.narrow_origin = entry
-            .narrow
-            .as_ref()
-            .map(|_| super::NarrowOrigin::Automatic);
-        true
-    });
-    skipped
+    }
 }
 
 fn printed_narrow<'a>(selection: &'a Selection, lane: &str) -> Option<&'a str> {
@@ -868,91 +837,6 @@ mod tests {
             ),
             ("deep-miri".to_owned(), lane("deep", &["weekly"], &[])),
         ])
-    }
-
-    fn ready_clock_ci() -> crate::config::CiProjectConfig {
-        let mut ci = crate::config::CiProjectConfig::default();
-        ci.tooling_config = vec![".config/lint.toml".to_owned()];
-        ci.lanes.insert(
-            "clock".to_owned(),
-            CiLaneConfig {
-                affected_tests: true,
-                steps: vec![crate::config::CiLaneStep {
-                    args: vec!["test".to_owned(), "run".to_owned()],
-                    ..crate::config::CiLaneStep::default()
-                }],
-                ..CiLaneConfig::default()
-            },
-        );
-        ci
-    }
-
-    fn clock_entry() -> Entry {
-        Entry {
-            lane: "clock".to_owned(),
-            timeout: 1,
-            history: false,
-            artifact: None,
-            queue: None,
-            runner: None,
-            os: "linux".to_owned(),
-            narrow: None,
-            narrow_origin: None,
-        }
-    }
-
-    fn clock_selection() -> Selection {
-        Selection {
-            matrix: vec![clock_entry()],
-            dependent: Vec::new(),
-            dependent_final: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn ready_bind_keeps_safe_requests_and_print_narrow_skips_an_independent_lane() {
-        let checkout = tempfile::tempdir().unwrap();
-        let ctx = Ctx::new(
-            checkout.path().to_path_buf(),
-            kithara_devtools::common::project::ProjectConfig::default(),
-        );
-        let ci = ready_clock_ci();
-        let lint = Some(vec![".config/lint.toml".to_owned()]);
-
-        let mut missing_base = clock_selection();
-        let mut asked = args("gate", PipelineKind::MergeRequest, &[]);
-        asked.changed_paths = lint.clone();
-        assert!(!bind_ready_narrow(&mut missing_base, &ctx, &ci, &asked));
-        assert_eq!(missing_base.matrix[0].lane, "clock");
-
-        let mut explicit = clock_selection();
-        asked.base = Some("base".to_owned());
-        asked.only = vec!["clock".to_owned()];
-        assert!(!bind_ready_narrow(&mut explicit, &ctx, &ci, &asked));
-        assert_eq!(explicit.matrix[0].lane, "clock");
-
-        let mut full = clock_selection();
-        asked.only.clear();
-        asked.kind = PipelineKind::Main;
-        assert!(!bind_ready_narrow(&mut full, &ctx, &ci, &asked));
-        assert_eq!(full.matrix[0].lane, "clock");
-
-        let mut empty = clock_selection();
-        asked.kind = PipelineKind::MergeRequest;
-        asked.changed_paths = None;
-        assert!(!bind_ready_narrow(&mut empty, &ctx, &ci, &asked));
-        assert_eq!(empty.matrix[0].lane, "clock");
-        asked.changed_paths = Some(Vec::new());
-        assert!(!bind_ready_narrow(&mut empty, &ctx, &ci, &asked));
-        assert_eq!(empty.matrix[0].lane, "clock");
-
-        let mut skipped = clock_selection();
-        asked.kind = PipelineKind::MergeRequest;
-        asked.print_narrow = Some("clock".to_owned());
-        asked.only = vec!["clock".to_owned()];
-        asked.changed_paths = lint;
-        assert!(bind_ready_narrow(&mut skipped, &ctx, &ci, &asked));
-        assert!(skipped.matrix.is_empty());
     }
 
     fn args(role: &str, kind: PipelineKind, only: &[&str]) -> LanesArgs {

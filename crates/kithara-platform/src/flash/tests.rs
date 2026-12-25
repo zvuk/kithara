@@ -203,6 +203,46 @@ fn dynamic_is_noop_without_ambient() {
     assert!(!flash_enabled(), "dynamic flash without ambient stays real");
 }
 
+/// A `flash(false)` test asks for a real clock, so its spawned threads must not
+/// claim quiescence credit. A dedicated thread parks on the engine, and an
+/// engine no ambient test drives never advances.
+#[kithara::test(native, flash(false))]
+fn a_non_ambient_spawn_claims_no_dedicated_slot() {
+    let _g = guard();
+    reset();
+    let _a = ambient_scope(false);
+    let _d = enter_dynamic(false);
+    let observed = super::thread::spawn_named("non-ambient-pacer", || {
+        (super::ctx::dedicated(), super::thread::yields_to_engine())
+    })
+    .join()
+    .expect("the spawned thread returns its observation");
+    assert_eq!(
+        observed,
+        (false, false),
+        "a non-ambient spawn claims no dedicated slot and never parks on the engine"
+    );
+}
+
+/// An ambient spawn keeps the dedicated slot that paces the virtual clock.
+#[kithara::test(native, flash(false))]
+fn an_ambient_spawn_keeps_its_dedicated_slot() {
+    let _g = guard();
+    reset();
+    let _a = ambient_scope(true);
+    let _d = enter_dynamic(true);
+    let observed = super::thread::spawn_named("ambient-pacer", || {
+        (super::ctx::dedicated(), super::thread::yields_to_engine())
+    })
+    .join()
+    .expect("the spawned thread returns its observation");
+    assert_eq!(
+        observed,
+        (true, true),
+        "an ambient spawn keeps its dedicated slot"
+    );
+}
+
 /// The `restore_mode` LIFO guard must catch non-LIFO mode-scope drops
 /// instead of resurrecting a stale mode. The interleave must be value-visible:
 /// a same-value interleave is invisible to the value-compare assert by
@@ -358,11 +398,14 @@ fn the_dump_header_names_every_way_an_advance_can_end() {
 /// names the platform shim, so every blocking job looks identical in dumps.
 /// The site is
 /// so taken on the PARENT at spawn and carried in the reservation.
+/// Only an ambient spawn holds credit, so the test spawns in an ambient scope.
 #[cfg(not(feature = "loom"))]
 #[kithara::test(native, flash(false))]
 fn a_spawned_holder_is_named_by_its_spawn_site_not_the_platform_shim() {
     let _g = guard();
     reset();
+    let _a = ambient_scope(true);
+    let _f = enter_dynamic(true);
 
     let (claimed_tx, claimed_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -1014,9 +1057,9 @@ fn stress_mixed_waits_no_underflow_no_lost_wakeup() {
         // Untimed waiters are released by the main thread after they register.
         // Collect their cvids to re-signal, and track how many have not yet woken
         // so the main thread keeps signalling until EVERY untimed worker has been
-        // released. Polling `indef_count() == 0` alone is racy: a slow untimed
-        // worker may not have called `register_condvar_untimed` when the loop
-        // first observes an empty map, so it would exit before that worker parks
+        // released. Polling `indef_count() == 0` alone is racy: the loop can
+        // first observe an empty map before a slow untimed worker calls
+        // `register_condvar_untimed`, so it would exit before that worker parks
         // and then the worker would wait forever. The counter closes that window -
         // it starts non-zero and only the worker itself decrements it post-wake.
         let mut untimed_cvids: Vec<super::ids::CvId> = Vec::new();
@@ -1160,7 +1203,7 @@ fn stress_mixed_waits_no_underflow_no_lost_wakeup() {
             })
             .collect();
 
-        // Drop the coordinator. Timed/thread waiters self-release via their
+        // Drop the coordinator. Timed/thread waiters self-release through their
         // deadlines once the engine reaches quiescence. Untimed waiters have NO
         // deadline, so keep re-signalling each registered cvid until every untimed
         // worker has woken (`untimed_left == 0`). Signalling an unregistered or
@@ -1777,7 +1820,7 @@ fn unpark_from_flash_callstack_reaches_real_parked_thread() {
     assert_fast(start);
 }
 
-/// PIN -`park_for` resumes through the bare TLS `mark_running`, NOT
+/// PIN - `park_for` resumes through the bare TLS `mark_running`, NOT
 /// `WaitGuard::resume`. The un-bracketed harness `park_for` site lacks a
 /// spawn bracket, so the non-dedicated `resume` arm would wrongly settle
 /// the firer's wake bump (`active -= 1` + advance). The bump

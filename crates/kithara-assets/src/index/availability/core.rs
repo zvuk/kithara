@@ -824,7 +824,7 @@ mod tests {
         // k1: written then committed - a committed range round-trips.
         idx1.record_write(&k1, 0..10);
         idx1.record_commit(&k1, 10);
-        // k2: committed via final length - round-trips.
+        // k2: committed through final length - round-trips.
         idx1.record_commit(&k2, 50);
         // k3: written but NEVER committed - the snapshot is a committed-only
         // crash-recovery contract, so an uncommitted partial write must NOT

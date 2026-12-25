@@ -23,7 +23,7 @@ pub(crate) const FILE_CAF_TYPE: u32 = AUDIO_FILE_CAF_TYPE;
 pub(crate) const FILE_FLAC_TYPE: u32 = AUDIO_FILE_FLAC_TYPE;
 /// `'m4af'` - M4A (ALAC / AAC) file-type hint.
 pub(crate) const FILE_M4A_TYPE: u32 = AUDIO_FILE_M4A_TYPE;
-/// `'WAVE'` - RIFF WAV file-type hint for`audio_file_open_with_callbacks`.
+/// `'WAVE'` - RIFF WAV file-type hint for `audio_file_open_with_callbacks`.
 pub(crate) const FILE_WAVE_TYPE: u32 = AUDIO_FILE_WAVE_TYPE;
 /// Audio Interchange File Format.
 pub(crate) const FILE_AIFF_TYPE: u32 = AUDIO_FILE_AIFF_TYPE;

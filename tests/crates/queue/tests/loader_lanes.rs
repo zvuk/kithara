@@ -184,7 +184,7 @@ async fn select_pending_track_parked_behind_hung_load_promotes(tone_mp3: &'stati
     queue.close().await;
 
     // Count requests before any response or body is delivered. A cancelled
-    // first attempt still counts; positive-offset ranges are continuations.
+    // first try still counts; positive-offset ranges are continuations.
     assert_eq!(
         fast.start_request_count(),
         1,
@@ -257,7 +257,7 @@ async fn superseded_hung_selection_frees_lane_for_next_select(tone_mp3: &'static
     .await
     .unwrap_or_else(|e| panic!("follow-up selection must play: {e}"));
 
-    // "select on a Loading track keeps its single attempt" is pinned
+    // "select on a Loading track keeps its single try" is pinned
     // deterministically by `Tracks` unit tests; a request count here
     // would flake on legitimate stall-resume refetches of the hung URL.
     assert!(

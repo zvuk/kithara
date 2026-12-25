@@ -355,7 +355,7 @@ pub struct Send<'a, T> {
 }
 
 /// The queued value is moved out through `take`, never structurally pinned, so this `Send` future is
-/// `Unpin` for any payload - letting`poll` use `get_mut`.
+/// `Unpin` for any payload - letting `poll` use `get_mut`.
 impl<T> Unpin for Send<'_, T> {}
 
 impl<T> Future for Send<'_, T> {

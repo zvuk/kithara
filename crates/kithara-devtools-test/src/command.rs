@@ -34,14 +34,14 @@ use super::{
 #[derive(Debug, Args)]
 #[command(trailing_var_arg = true)]
 pub struct TestArgs {
-    /// Arguments for the configured test command:
+    /// Arguments for the configured test command. Recipe-level flags work anywhere:
     ///
     /// - `--lane=<configured-name>`, `--flash=true|false|on|off`, `--no-flash`.
     /// - `--loom=true|false|on|off`, `--no-loom`, `--no-block=true|false|on|off`.
     /// - `--load=true|false|on|off`, `--net-backend=<configured-name>`, `--narrow=<filterset>`.
-    /// - `--execution-filter=<filterset>`, `--filter-origin=automatic|explicit`: keep Cargo targets.
     /// - `--platform=<configured-name>`: only tests declared for that platform.
-    /// - `--draft`: required packages and the PR block. Cargo keeps native selection.
+    /// - `--draft`: required packages and the PR's `KITHARA_PR_TESTS` block.
+    ///   Admitted Cargo suites keep native selection.
     /// - `--rest-of-draft`: the lane share left by a passed `--draft` run.
     /// - `--selection-output=<path>`: JSON lane names.
     /// - `--expected-tests=<path>`: UTF-8 TSV (binary ID, tab, test name per line).
@@ -50,11 +50,9 @@ pub struct TestArgs {
     pub(crate) args: Vec<String>,
 }
 
-/// Run workspace tests according to `args`.
-///
+/// Run workspace tests for `args`.
 /// # Errors
-///
-/// Returns an error when request parsing, configuration resolution, or test execution fails.
+/// Returns parse, config, or execution errors.
 pub fn run(args: &TestArgs, ctx: &Ctx, scan_platform: PlatformScan) -> Result<()> {
     let request = TestRequest::parse(&args.args)?;
     let root = &ctx.root;
@@ -141,13 +139,9 @@ pub(super) fn run_draft(
     execute(test, root, lane, &mut command)
 }
 
-/// Whether the test command given `args` runs any lane. A `--draft` run
-/// of a lane holding none of draft scope `pr_tests` runs nothing.
-///
+/// True if `args` selects any lane.
 /// # Errors
-///
-/// Fails when `args` are not a valid request, the test configuration is
-/// invalid, or the draft scope cannot be read.
+/// Returns parse, config, or draft-scope read errors.
 pub fn selects_any_lane(
     root: &Path,
     project: &ProjectConfig,
@@ -161,15 +155,10 @@ pub fn selects_any_lane(
     })
 }
 
-/// The lanes a request runs.
 enum Plan<'a> {
-    /// One lane, whole.
     Lane(&'a str),
-    /// One lane's share of the draft scope.
     Draft { lane: &'a str, scope: DraftScope },
-    /// What the lane's share of the draft scope left of it.
     Rest { lane: &'a str, scope: DraftScope },
-    /// A lane with nothing for this request to run.
     NotRequired(&'a str),
 }
 
@@ -254,11 +243,9 @@ fn plan<'a>(
     })
 }
 
-/// Returns the receipt path and configured test lane for a test invocation.
-///
+/// Return receipt path and lane name for an invocation.
 /// # Errors
-///
-/// Fails on invalid arguments or an unknown test lane.
+/// Returns errors on invalid args or unknown lane.
 pub fn selection_receipt<'a>(
     test: &'a TestCommandConfig,
     args: &[String],
@@ -271,8 +258,6 @@ pub fn selection_receipt<'a>(
         .transpose()
 }
 
-/// Reports build time before the verdict, not after it. A red lane needs
-/// build-time context, and an early return would skip printing it.
 pub(super) fn run_lane(
     test: &TestCommandConfig,
     root: &Path,
@@ -287,8 +272,7 @@ pub(super) fn run_lane(
     if matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
         return readme::run(test, root, &lane);
     }
-    let passthrough = request.execution_args();
-    let mut command = lane.command(NextestAction::Run, &passthrough)?;
+    let mut command = lane.command(NextestAction::Run, &request.passthrough)?;
     let _selenium_dist = if lane_name == "selenium-firefox" {
         prebuild_selenium_firefox(root, &mut command)?
     } else {
@@ -385,7 +369,7 @@ fn replay_lane(
     let mut command = lane.command_from_archive(
         NextestAction::Run,
         &archive,
-        &replay_runtime_args(&request.execution_args())?,
+        &replay_runtime_args(&request.passthrough)?,
     )?;
     execute(test, root, lane_name, &mut command)
 }
@@ -580,7 +564,6 @@ fn prebuild_selenium_firefox_with(
     Ok(Some(guard))
 }
 
-/// Runs a lane's command and judges it by its report and its status.
 pub(super) fn execute(
     test: &TestCommandConfig,
     root: &Path,
@@ -600,8 +583,6 @@ pub(super) fn execute(
     evidence.verdict(lane_name, &test.known_flakes, status.code())
 }
 
-/// The lane as `request` asks for it, narrowed to the request's filterset and
-/// to the workspace packages and test targets that can match that selection.
 pub(super) fn requested_lane_for_workspace(
     test: &TestCommandConfig,
     root: &Path,
@@ -613,7 +594,6 @@ pub(super) fn requested_lane_for_workspace(
     build_scope::narrow(lane, request, test, root, scan_platform)
 }
 
-/// The lane as `request` asks for it, narrowed to the request's filterset.
 pub(super) fn requested_lane(
     test: &TestCommandConfig,
     lane_name: &str,
@@ -629,7 +609,6 @@ pub(super) fn requested_lane(
     }
 }
 
-/// The filterset of a configured platform.
 fn platform_filter<'a>(test: &'a TestCommandConfig, platform: &str) -> Result<&'a str> {
     test.platforms
         .get(platform)
@@ -643,20 +622,21 @@ fn platform_filter<'a>(test: &'a TestCommandConfig, platform: &str) -> Result<&'
         })
 }
 
-/// An admitted Draft lane's command. Nextest narrows to the Draft scope;
-/// Cargo suites keep their native selection because they cannot use filtersets.
 fn draft_command(lane: ResolvedLane, scope: &DraftScope, request: &TestRequest) -> Result<Command> {
     if matches!(&lane.runner, TestRunner::Cargo(_)) {
         return lane.command(NextestAction::Run, &request.passthrough);
     }
+    let mut extra = request.passthrough.clone();
+    extra.push("--no-tests=pass".to_owned());
     lane.filtered(scope.filterset())?
-        .command(NextestAction::Run, &request.execution_args())
+        .command(NextestAction::Run, &extra)
 }
 
-/// A lane's command with the Draft scope removed and the caller's empty policy.
 fn rest_command(lane: ResolvedLane, scope: &DraftScope, request: &TestRequest) -> Result<Command> {
+    let mut extra = request.passthrough.clone();
+    extra.push("--no-tests=pass".to_owned());
     lane.filtered(format!("not ({})", scope.filterset()))?
-        .command(NextestAction::Run, &request.execution_args())
+        .command(NextestAction::Run, &extra)
 }
 
 fn draft_replay_command(
@@ -668,7 +648,8 @@ fn draft_replay_command(
     if matches!(&lane.runner, TestRunner::Cargo(_)) {
         bail!("test lane `{}` cannot run a nextest archive", lane.lane);
     }
-    let extra = replay_runtime_args(&request.execution_args())?;
+    let mut extra = replay_runtime_args(&request.passthrough)?;
+    extra.push("--no-tests=pass".to_owned());
     lane.filtered(scope.filterset())?
         .command_from_archive(NextestAction::Run, archive, &extra)
 }
@@ -679,7 +660,8 @@ fn rest_replay_command(
     request: &TestRequest,
     archive: &Path,
 ) -> Result<Command> {
-    let extra = replay_runtime_args(&request.execution_args())?;
+    let mut extra = replay_runtime_args(&request.passthrough)?;
+    extra.push("--no-tests=pass".to_owned());
     lane.filtered(format!("not ({})", scope.filterset()))?
         .command_from_archive(NextestAction::Run, archive, &extra)
 }
@@ -693,9 +675,9 @@ pub enum NextestAction {
     Archive,
 }
 
-/// Build the command for a configured test lane.
+/// Build the command for a configured lane.
 /// # Errors
-/// Returns an error when the lane or its backend configuration is invalid.
+/// Returns errors for invalid lane or backend config.
 pub fn nextest_command_for_lane(
     project: &ProjectConfig,
     lane_name: &str,
@@ -706,16 +688,9 @@ pub fn nextest_command_for_lane(
     resolve(test, &requested(test, lane_name, None)?)?.command(action, extra)
 }
 
-/// Resolve a test request (`--lane`, `--platform`, `--narrow`, toggles, and
-/// runner arguments) to matching workspace packages and test targets.
-/// Returns the narrowed lane and passthrough runner arguments. Documentation
-/// arguments are consumed into the resolved lane.
-///
+/// Resolve test request flags to workspace packages, targets, and passthrough args.
 /// # Errors
-///
-/// Returns an error when request parsing, lane/platform configuration,
-/// workspace metadata resolution, or target matching fails (including when no
-/// active test target matches the selection).
+/// Returns parse, config, metadata, or empty-match errors.
 pub fn resolve_lane_for_workspace(
     project: &ProjectConfig,
     root: &Path,
@@ -748,8 +723,6 @@ mod selection_tests {
         TestRequest::parse(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()).unwrap()
     }
 
-    /// A lane that builds the required `xtask`, and one that builds none of
-    /// the required packages.
     fn drafted() -> TestCommandConfig {
         let lane = |packages: &[&str]| TestLaneConfig {
             cargo: TestCargoOptions {
@@ -778,8 +751,6 @@ mod selection_tests {
         }
     }
 
-    /// A draft lane runs exactly what the default branch runs, with one
-    /// filterset for the draft scope added and an empty selection allowed.
     #[test]
     fn a_draft_lane_runs_its_own_command_with_one_filter_for_the_draft_scope() {
         let test = drafted();
@@ -811,60 +782,6 @@ mod selection_tests {
         rest.pop();
         rest.drain(filter..=filter + 1);
         assert_eq!(rest, main_args);
-    }
-
-    #[test]
-    fn shared_scope_commands_keep_runner_policy_before_binary_arguments() {
-        let test = drafted();
-        let scope = DraftScope::load(&test, &crate::testing::root(), None).unwrap();
-        for mode in ["--draft", "--rest-of-draft"] {
-            for (selection, policy) in [
-                (vec![], Some("--no-tests=pass")),
-                (
-                    vec![
-                        "--execution-filter=test(selected)",
-                        "--filter-origin=automatic",
-                    ],
-                    Some("--no-tests=pass"),
-                ),
-                (vec!["--execution-filter=test(selected)"], None),
-                (
-                    vec!["--execution-filter=test(selected)", "--no-tests=fail"],
-                    Some("--no-tests=fail"),
-                ),
-            ] {
-                let mut input = vec!["--lane=tooling", mode];
-                input.extend(selection);
-                input.extend(["--", "-E", "none()", "--no-tests=fail"]);
-                let request = request(&input);
-                let lane = requested_lane(&test, "tooling", &request).unwrap();
-                let archive = Path::new("suite.tar.zst");
-                let commands = if request.draft {
-                    [
-                        draft_command(lane.clone(), &scope, &request).unwrap(),
-                        draft_replay_command(lane, &scope, &request, archive).unwrap(),
-                    ]
-                } else {
-                    [
-                        rest_command(lane.clone(), &scope, &request).unwrap(),
-                        rest_replay_command(lane, &scope, &request, archive).unwrap(),
-                    ]
-                };
-                for command in commands {
-                    let args = args_of(&command);
-                    let (runner, binary) = crate::resolve::split_at_separator(&args);
-                    assert_eq!(binary, ["-E", "none()", "--no-tests=fail"]);
-                    let policies = runner
-                        .iter()
-                        .filter(|arg| arg.starts_with("--no-tests="))
-                        .map(String::as_str)
-                        .collect::<Vec<_>>();
-                    assert_eq!(policies, policy.into_iter().collect::<Vec<_>>());
-                    assert_eq!(runner.iter().filter(|arg| *arg == "-E").count(), 1);
-                    assert!(!runner.iter().any(|arg| arg.contains("none()")));
-                }
-            }
-        }
     }
 
     #[test]
@@ -969,9 +886,6 @@ mod selection_tests {
         }
     }
 
-    /// What a passed draft leaves of a lane: its command without the draft
-    /// scope. A held lane loses that share, an unheld lane runs whole, and a
-    /// held Cargo suite already ran whole.
     #[test]
     fn the_rest_of_a_draft_is_the_lane_without_the_draft_scope() {
         let mut test = drafted();
@@ -1021,8 +935,6 @@ mod selection_tests {
         assert!(TestRequest::parse(&["--draft".to_owned(), "--rest-of-draft".to_owned()]).is_err());
     }
 
-    /// A draft whose share of a lane held none of its required cases ran
-    /// nothing there, so the rest of it is the whole lane.
     #[test]
     fn the_rest_of_a_draft_that_ran_none_of_a_required_namespace_is_the_whole_lane() {
         let mut test = drafted();

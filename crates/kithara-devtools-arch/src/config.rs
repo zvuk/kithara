@@ -152,7 +152,6 @@ pub(crate) struct ThresholdsConfig {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MultiConstructorThreshold {
-    /// Names that are always considered the canonical constructor.
     #[serde(default = "default_canonical_ctor_names")]
     pub(crate) canonical_names: Vec<String>,
     #[serde(default)]
@@ -181,11 +180,8 @@ impl Default for MultiConstructorThreshold {
 pub(crate) struct FieldPassthroughThreshold {
     #[serde(default)]
     pub(crate) exempt_files: Vec<String>,
-    /// Types a field can be wrapped in without the wrapper counting as a level
-    /// of its own.
     #[serde(default = "default_transparent_wrappers")]
     pub(crate) transparent_wrappers: Vec<String>,
-    /// How far a passthrough chain is followed before the check gives up.
     #[serde(default = "default_field_passthrough_max_depth")]
     pub(crate) max_depth: usize,
 }
@@ -262,10 +258,10 @@ const fn default_field_always_min_call_sites() -> usize {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RedundantReexportThreshold {
-    /// Sub-checks to run: `explicit_duplicate` (R1) and `associated_type_leak` (R2).
+    /// Sub-checks: `explicit_duplicate` (R1) and `associated_type_leak` (R2).
     #[serde(default = "default_redundant_reexport_detect")]
     pub(crate) detect: Vec<String>,
-    /// Type names to exempt (canonical without crate prefix, for example `FileConfig`).
+    /// Exempt type names without crate prefix.
     #[serde(default)]
     pub(crate) exempt: Vec<String>,
 }
@@ -376,12 +372,10 @@ impl Default for WarnThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GodModuleThreshold {
-    /// Per-crate override map: crate-name -> custom warn threshold. Lets
-    /// app/test/macro crates relax the default without baselining each file.
+    /// Per-crate warn threshold overrides.
     #[serde(default)]
     pub(crate) overrides: BTreeMap<String, usize>,
-    /// Default warn threshold = number of `pub`/`pub(crate)` items in one
-    /// module file that triggers a violation.
+    /// Warn threshold for `pub`/`pub(crate)` items per module file.
     pub(crate) warn: usize,
 }
 
@@ -397,17 +391,10 @@ impl Default for GodModuleThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GodStructThreshold {
-    /// Trait names for standard conformance plumbing (`Drop`, `Default`,
-    /// `From`, arithmetic, ordering, IO adapters, and similar). Matched on the
-    /// trait's last path segment. Methods from these impls do not count toward
-    /// the total; domain-trait methods still do.
+    /// Standard trait names excluded from method counts.
     #[serde(default = "default_std_traits")]
     pub(crate) std_traits: Vec<String>,
-    /// Substantial methods per type, aggregated across every `impl` block of
-    /// the owning crate. Excludes thin forwarders and accessors,
-    /// `#[cfg(test)]` items, and `std_traits` methods. Field count is context
-    /// only and is owned by `pub_struct_open_fields`. This check measures
-    /// behavior concentration, not state size or API breadth.
+    /// Substantial methods per type across all impls (excludes thin forwarders, tests, `std_traits`).
     pub(crate) warn: usize,
 }
 
@@ -489,7 +476,6 @@ fn default_std_traits() -> Vec<String> {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GodTraitThreshold {
-    /// Number of method (`fn`) items in a single trait definition.
     pub(crate) warn: usize,
 }
 
@@ -502,9 +488,7 @@ impl Default for GodTraitThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FnArgCountThreshold {
-    /// Functions with this many arguments (excluding `self`) trigger a warn.
-    /// Tighter than clippy's `too_many_arguments` default (7) - used as a
-    /// map of the codebase, not an enforced gate.
+    /// Argument-count warn threshold excluding `self`.
     pub(crate) warn: usize,
 }
 
@@ -517,8 +501,6 @@ impl Default for FnArgCountThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FnCyclomaticThreshold {
-    /// Cyclomatic complexity a function can reach; each point above it is one
-    /// ratchet unit for that function.
     pub(crate) deny: usize,
 }
 
@@ -531,12 +513,9 @@ impl Default for FnCyclomaticThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ModuleFanOutThreshold {
-    /// Per-crate override map: crate-name -> custom warn threshold.
     #[serde(default)]
     pub(crate) overrides: BTreeMap<String, usize>,
-    /// Default warn threshold = number of distinct intra-crate sibling
-    /// modules a single file imports from before being flagged as an
-    /// orchestrator candidate.
+    /// Warn threshold for distinct sibling-module imports per file.
     pub(crate) warn: usize,
 }
 
@@ -552,9 +531,7 @@ impl Default for ModuleFanOutThreshold {
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct NoLibStaticsThreshold {
-    /// Crate names exempt from the rule. App / FFI / wasm / xtask / test
-    /// support crates legitimately own singletons; lib crates do not.
-    /// Project-specific - supplied through config.
+    /// Crate names exempt from the singleton rule.
     #[serde(default)]
     pub(crate) exempt_crates: Vec<String>,
 }
@@ -562,22 +539,17 @@ pub(crate) struct NoLibStaticsThreshold {
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DspKernelRoutesThreshold {
-    /// Directory containing Criterion benchmarks for routed DSP kernels.
     #[serde(default)]
     pub(crate) bench_dir: String,
-    /// Source root of the DSP crate under route control, workspace-relative.
     #[serde(default)]
     pub(crate) crate_src_dir: String,
-    /// Enables the consumer's explicitly configured DSP route policy.
+    /// Enables the configured DSP route policy.
     #[serde(default)]
     pub(crate) enabled: bool,
-    /// Directory owning the central route selection table and helpers.
     #[serde(default)]
     pub(crate) route_dir: String,
-    /// Path to the route table file declaring every routed kernel.
     #[serde(default)]
     pub(crate) route_table: String,
-    /// Patterns forbidden outside `route_dir` in production code.
     #[serde(default)]
     pub(crate) selection_patterns: Vec<String>,
 }
@@ -585,24 +557,18 @@ pub(crate) struct DspKernelRoutesThreshold {
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct PlatformLayerHygieneThreshold {
-    /// Enables the consumer's explicitly configured platform ownership policy.
+    /// Enables the configured platform ownership policy.
     #[serde(default)]
     pub(crate) enabled: bool,
-    /// Source root whose files this check governs, workspace-relative and
-    /// trailing-slashed.
+    /// Workspace-relative root with trailing slash.
     #[serde(default)]
     pub(crate) root: String,
-    /// Files sanctioned to name `std::sync::Arc` directly: the ownership
-    /// primitive itself and the wasm shim that has no platform Arc to reach
-    /// for.
+    /// Files allowed to name `std::sync::Arc` directly.
     #[serde(default)]
     pub(crate) arc_owner_files: Vec<String>,
-    /// Root sub-directories skipped by the check. Covers backends and
-    /// platform-specific trees that must name primitives forbidden elsewhere
-    /// in the crate.
+    /// Sub-directories skipped by the check.
     #[serde(default)]
     pub(crate) excluded_subtrees: Vec<String>,
-    /// Sub-paths that implement the abstraction rather than consume it.
     #[serde(default)]
     pub(crate) impl_subtrees: Vec<String>,
 }
@@ -615,8 +581,6 @@ pub(crate) struct ForbiddenSitesThreshold {
     pub(crate) patterns: Vec<String>,
 }
 
-/// Files allowed to name firewheel's DSP helpers directly, and the helper
-/// modules the facade owns.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FirewheelDspFacadeThreshold {
@@ -629,8 +593,7 @@ pub(crate) struct FirewheelDspFacadeThreshold {
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FacadePoolOwnerThreshold {
-    /// Crates whose dual pool ownership is never flagged: the facade owns the
-    /// pool crate it re-exports, so it names both by design.
+    /// Crates exempt from dual pool ownership checks.
     #[serde(default)]
     pub(crate) exempt_crates: Vec<String>,
 }
@@ -646,34 +609,20 @@ pub(crate) struct DepQuarantineThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DeadExportsThreshold {
-    /// Symbol names that are never flagged (for example FFI entry points the scanner
-    /// cannot see called from non-Rust callers).
     #[serde(default)]
     pub(crate) exempt: Vec<String>,
-    /// Attribute path segments that mark a definition as an external entry
-    /// point with no in-tree Rust caller (`no_mangle`, `wasm_bindgen`, ...).
-    /// Configured in `.config/arch/thresholds.toml` (`[dead_exports]`).
+    /// Attribute segments marking external entry points (`no_mangle`, `wasm_bindgen`).
     #[serde(default)]
     pub(crate) export_attrs: Vec<String>,
-    /// Workspace-relative path fragments `--fix` must never auto-delete.
-    /// Protects platform-gated directories (for example `android/`) whose
-    /// callers live in unseen build configs or non-Rust code. Reporting still
-    /// flags them; only autofix is held back.
+    /// Path fragments `--fix` must never auto-delete.
     #[serde(default)]
     pub(crate) fix_protect_paths: Vec<String>,
-    /// Crates skipped entirely (neither defs collected nor refs counted):
-    /// build tooling and workspace-hack shims. Configured in
-    /// `.config/arch/thresholds.toml` (`[dead_exports]`).
+    /// Crates skipped entirely.
     #[serde(default)]
     pub(crate) ignore_crates: Vec<String>,
-    /// Definition kinds to evaluate: `fn`, `method`, `const`, `static`,
-    /// `type`, `struct`, `enum`, `trait`.
     #[serde(default = "default_dead_exports_kinds")]
     pub(crate) kinds: Vec<String>,
-    /// Crates treated as test-only scaffolding (integration harness, test-util
-    /// and test-macro crates). Any reference originating in one of these counts
-    /// as a test reference. Configured in
-    /// `.config/arch/thresholds.toml` (`[dead_exports]`).
+    /// Test-only scaffolding crates.
     #[serde(default)]
     pub(crate) test_crates: Vec<String>,
 }
@@ -700,9 +649,7 @@ fn default_dead_exports_kinds() -> Vec<String> {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GenericParamCountThreshold {
-    /// Items with this many generic params (type+lifetime+const) trigger a warn.
     pub(crate) warn_params: usize,
-    /// Items with this many where-clause predicates trigger a warn.
     pub(crate) warn_where: usize,
 }
 
@@ -718,9 +665,7 @@ impl Default for GenericParamCountThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct TraitImplCountThreshold {
-    /// Number of `impl Trait for X` blocks targeting one local type
-    /// (per file, since the AST view is per-file). High count -> god-type
-    /// implementing too many roles.
+    /// Per-file `impl Trait for X` warn threshold.
     pub(crate) warn: usize,
 }
 
@@ -805,10 +750,7 @@ pub(crate) enum AccessorSeverity {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SingleImplSizeThreshold {
-    /// Hard threshold: deny at this many lines.
     pub(crate) deny_lines: usize,
-    /// Soft threshold: warn at this many lines spanned by a single `impl`
-    /// block (own or trait impl).
     pub(crate) warn_lines: usize,
 }
 
@@ -824,17 +766,13 @@ impl Default for SingleImplSizeThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SingleWordFilenamesThreshold {
-    /// `warn` (track through baseline) or `deny` (fail on new offenders) or `off`.
+    /// `warn`, `deny`, or `off`.
     pub(crate) severity: AccessorSeverity,
-    /// Filenames that always pass regardless of word count
-    /// (`mod.rs`, `lib.rs`, `main.rs`, `build.rs`).
+    /// Exempt filenames regardless of word count.
     pub(crate) exempt_filenames: Vec<String>,
-    /// Glob patterns of paths to skip entirely (for example `**/tests/**`).
     #[serde(default)]
     pub(crate) exempt_globs: Vec<String>,
-    /// Maximum number of `_`-separated tokens in the filename stem.
-    /// Default 1 = filenames must be a single word (`peer.rs`, `source.rs`).
-    /// `stream_type.rs` has 2 tokens; `a_b_c.rs` has 3.
+    /// Max `_`-separated tokens in a filename stem.
     pub(crate) max_words: usize,
 }
 
@@ -860,25 +798,16 @@ pub(crate) struct RedundantAccessorsThreshold {
     pub(crate) p2_severity: AccessorSeverity,
     pub(crate) p3_severity: AccessorSeverity,
     pub(crate) p4_severity: AccessorSeverity,
-    /// 0-arg methods that expose internal data (`as_ref`, `as_str`, `lock`,
-    /// `borrow`, `read`, ...). The receiver chain is treated as the data path.
-    /// `_mut` variants (`as_mut`, `borrow_mut`, `deref_mut`, `get_mut`,
-    /// `write`) are emitted with `RefMut` access kind.
+    /// Zero-arg methods that expose internal data.
     #[serde(default = "kithara_devtools_ratchet::parse::default_expose_methods")]
     pub(crate) expose_methods: Vec<String>,
-    /// Types whose presence in a return type signals interior mutability
-    /// (`AtomicU32`, `Mutex`, `RwLock`, ...). Detection recurses into generic
-    /// arguments, so `Arc<AtomicUsize>` / `Option<&Mutex<T>>` are caught.
+    /// Return types signaling interior mutability (checked recursively).
     #[serde(default = "default_mutable_handle_types")]
     pub(crate) mutable_handle_types: Vec<String>,
-    /// Single-arg constructor calls treated as transparent over their argument
-    /// (`Some(&self.x)`, `Box::new(...)`, `Cow::Borrowed(...)`, `Arc::new(...)`,
-    /// ...). Patterns are matched as plain (`Some`) or path suffix (`Box::new`).
+    /// Single-arg constructors treated as transparent.
     #[serde(default = "kithara_devtools_ratchet::parse::default_wrapper_ctors")]
     pub(crate) wrapper_ctors: Vec<String>,
-    /// Mutating method names applied to `self.<field>`, such as `store`, `set`,
-    /// `swap`, and `fetch_add`. Used by P3 to find a setter that targets the
-    /// same field as a `*_handle()` getter.
+    /// Mutating method names matched against `self.<field>`.
     #[serde(default = "default_writer_methods")]
     pub(crate) writer_methods: Vec<String>,
     pub(crate) detect_delegate_passthrough: bool,
@@ -970,16 +899,11 @@ fn default_writer_methods() -> Vec<String> {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MixedEntitiesThreshold {
-    /// Files with this many sizable types -> deny.
     pub(crate) deny: usize,
-    /// A type is "sizable" if its `impl` surface has at least this many `fn`s
-    /// across `impl X` and `impl Trait for X` blocks combined.
+    /// Minimum `fn` count across all impls for a sizable type.
     pub(crate) min_fns_per_type: usize,
-    /// A type also counts as "sizable" if it has at least this many `impl`
-    /// blocks (own + trait impls). Catches structural types whose surface is
-    /// spread across many trait implementations rather than methods.
+    /// Minimum `impl` block count for a sizable type.
     pub(crate) min_impl_blocks: usize,
-    /// Files with this many sizable types -> warn.
     pub(crate) warn: usize,
 }
 

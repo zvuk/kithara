@@ -67,7 +67,7 @@ pub(crate) fn annotate(json: &str) -> Result<String> {
     serde_json::to_string(&inventory).context("serialize clock inventory")
 }
 
-/// Read declarations from the verified inventory, never from test output.
+/// Read declarations from the checked inventory, never from test output.
 pub(crate) fn declared(json: &str) -> Result<BTreeMap<TestId, ClockDeclaration>> {
     let selected = parse_inventory(json)?;
     let inventory: Value = serde_json::from_str(json).context("parse clock inventory")?;

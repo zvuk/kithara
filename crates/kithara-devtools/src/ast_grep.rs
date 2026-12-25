@@ -28,10 +28,7 @@ pub struct AstGrepArgs {
     /// uncommitted user edits. Mirrors `cargo fmt`/`cargo fix` UX.
     #[arg(long = "allow-dirty")]
     pub allow_dirty: bool,
-    /// Apply rule fixes by passing `--update-all` to ast-grep. Only rules
-    /// with a `fix:` block in `.config/ast-grep/*.yml` rewrite code; rules
-    /// without one only report.
-    /// Refuses to run on a dirty working tree unless `--allow-dirty` is set.
+    /// Run `--update-all` for rules with `fix:`; requires clean tree or `--allow-dirty`.
     #[arg(long)]
     pub fix: bool,
     /// Print one diagnostic per line instead of grouping by rule.
@@ -90,12 +87,7 @@ pub(crate) fn run(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
     run_grouped(args, ctx)
 }
 
-/// Exclude test code from ast-grep at the source, like `arch`, `style`, and
-/// `idioms`. Each `[lint_exclude].paths` glob becomes a negated `--globs`
-/// so ast-grep skips those files for scans and `--fix`.
-/// `--globs` always overrides other ignore logic. Files from
-/// `#[cfg(test)] mod name;` are also excluded because ast-grep reads one file
-/// at a time without cfg checks. Inline test-only items are filtered below.
+/// Negates `[lint_exclude].paths` and `#[cfg(test)] mod` files with `--globs`.
 fn add_exclude_globs(cmd: &mut Command, ctx: &Ctx) {
     let project = &ctx.config;
     for pat in &project.lint_exclude.runtime_paths() {
@@ -154,7 +146,6 @@ fn run_native(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Group scoped native rules under their declared report category.
 fn parse_into(stdout: &str, by_rule: &mut BTreeMap<String, RuleGroup>) -> Result<()> {
     for line in stdout.lines() {
         let line = line.trim();
@@ -262,9 +253,7 @@ fn restrict_autofix_scope(
     Ok(())
 }
 
-/// Runs a second pass for hard-correctness rules that also inspect tests.
-/// The main scan excludes `[lint_exclude].paths`. Scan-all rules run together
-/// without exclude globs and replace their production-only findings.
+/// Second pass runs scan-all rules without exclude globs.
 fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
     let rules = Rules::load(ctx)?;
     let paths = filter_file_paths(ctx, &source_paths(ctx, &args.paths)?, true)?;
@@ -402,10 +391,6 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
-/// Print only failing rules to stderr with each `file:line:col` hit.
-/// That includes error severity always, and warning severity under `--strict`.
-/// This highlights actionable failures separately from the grouped dump above.
-/// Mirrors the arch ratchet's focused-failure block.
 fn print_failing_rules(groups: &BTreeMap<String, RuleGroup>, strict: bool) -> usize {
     let threshold = if strict { 1 } else { 0 };
     let mut failing: Vec<(&String, &RuleGroup)> = groups
@@ -1166,8 +1151,6 @@ mod tests {
         rule_hits("style.no-magic-numbers.yml", source)
     }
 
-    /// Copies the raw-test rules and their shared `block-on-*` utils into a
-    /// fixture so autofix runs resolve `matches:` references through `utilDirs`.
     fn install_raw_test_rules(root: &tempfile::TempDir) {
         let project = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for util in ["block-on-fn-ref.yml", "block-on-call.yml"] {
@@ -1227,9 +1210,6 @@ mod tests {
 
     #[test]
     fn raw_test_with_block_on_is_flagged_and_not_autofixed() {
-        // Every `block_on` invocation shape is diagnosed by the block-on rule
-        // and shielded from the native autofix - including macro-wrapped,
-        // turbofish, multiline, and attribute/comment-gapped forms.
         for source in [
             "#[test]\nfn t() { runtime.block_on(kithara_platform::time::sleep(1)); }\n",
             "#[test]\nfn t() { block_on(async {}); }\n",
@@ -1262,7 +1242,6 @@ mod tests {
             assert_rule_count("arch.no-raw-test.yml", source, 0);
         }
 
-        // Lookalikes are not `block_on` invocations and still autofix.
         for source in [
             "#[test]\nfn t() { runtime.block_on_underrun(false); }\n",
             "#[test]\nfn t() { fn block_on() {} }\n",
@@ -1277,7 +1256,6 @@ mod tests {
             assert_rule_count("arch.no-raw-test.yml", source, 1);
         }
 
-        // Applying both rules leaves the block_on test untouched.
         let source = "#[test]\nfn t() { runtime.block_on(kithara_platform::time::sleep(1)); }\n";
         assert_eq!(
             native_fix_with_raw_rules(source),
@@ -1298,8 +1276,7 @@ mod tests {
 
     #[test]
     fn raw_test_without_block_on_autofixes_next_to_a_block_on_function() {
-        // `fn b` drives `block_on`, but `#[test]` belongs to `fn a`, whose empty
-        // body must still autofix; the `precedes` search must not bleed past `fn a`.
+        // `precedes` must not bleed from `fn a` into `fn b`.
         let source = "#[test]\n#[ignore]\nfn a() {}\nfn b() { runtime.block_on(fut); }\n";
         assert_eq!(
             native_fix_with_raw_rules(source),
@@ -2609,11 +2586,7 @@ fn build(overall_budget: OverallBudget) {
 
     #[test]
     fn component_pool_rule_matches_the_callee_not_the_whole_call_text() {
-        // The derive crate emits `PoolRegion::__build` inside `quote!`, so the
-        // enclosing `Ok(quote! { ... })` call's text contains `::__build(`.
-        // Matching on the whole call text flags that template as construction;
-        // matching the callee alone does not, while a real `__build` call nested
-        // in another real call is still rejected exactly once.
+        // Match callee text only so `quote!` templates do not look like `__build` calls.
         let quoted = r#"
 fn expand() -> ::proc_macro2::TokenStream {
     ::core::result::Result::Ok(::quote::quote! {
@@ -2656,8 +2629,6 @@ fn component(overall_budget: OverallBudget) {
 
     #[test]
     fn primitive_pool_rule_allows_typed_non_primitive_collections() {
-        // A typed let over a non-primitive element (the derive's own style) is
-        // allowed; the primitive and inferred `Vec<_>` forms stay rejected.
         let source = r#"
 struct Ident;
 struct Type;

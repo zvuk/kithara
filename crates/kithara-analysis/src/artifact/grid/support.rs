@@ -4,6 +4,14 @@ use kithara_beat::GridBeat;
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCoverage};
 use num_traits::ToPrimitive;
 
+pub use super::support_lattice::GridSupportClass;
+use super::{
+    fit::{TempoLine, maximum_window_drift, window_drift_seconds},
+    support_lattice::{
+        classify, collect_window_periods, continues_measured_run, lattice_residual_seconds, median,
+        repeats_lattice_beat, selected_period_seconds, selected_phase_seconds,
+    },
+};
 use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, consts};
 
 /// Measurements derived from one immutable publication, never an admission policy.
@@ -44,6 +52,36 @@ pub struct GridSupport<'analysis> {
     drift_window_beats: usize,
     #[field(get, copy)]
     observed_beats: usize,
+    /// Period of the published lattice, taken from the existing fit.
+    #[field(get, copy)]
+    period_seconds: Option<f64>,
+    /// Media time of lattice ordinal `0` on the published fit.
+    #[field(get, copy)]
+    phase_seconds: Option<f64>,
+    /// Largest measured marker displacement from the selected lattice. Each
+    /// residual is rounded to nanoseconds, as published beat times are.
+    #[field(get, copy)]
+    max_residual_seconds: Option<f64>,
+    /// Root-mean-square measured marker displacement from the selected lattice.
+    #[field(get, copy)]
+    rms_residual_seconds: Option<f64>,
+    /// Half-open hull of measured inliers that support the selected lattice.
+    supported_bounds: Option<Range<u64>>,
+    /// Median measured disagreement of `32`-beat windows with the selected period.
+    /// Each drift is `32` times the window regression period error.
+    /// Snapped geometry does not replace this measured value.
+    #[field(get, copy)]
+    median_window_drift_seconds: Option<f64>,
+    /// Maximum accumulated drift, in seconds, across measured window periods and
+    /// the selected period.
+    #[field(get, copy)]
+    max_window_drift_seconds: Option<f64>,
+    /// Measured drift gate used for [`classification`](Self::classification).
+    #[field(get, copy)]
+    steady_drift_tolerance_seconds: f64,
+    /// `Steady`, `NonSteady`, or `Insufficient` class of the selected lattice.
+    #[field(get, copy)]
+    classification: GridSupportClass,
 }
 
 impl TrackAnalysis {
@@ -52,21 +90,7 @@ impl TrackAnalysis {
     /// A grid-only publication has no observed support, even when final.
     #[must_use]
     pub fn grid_support(&self) -> GridSupport<'_> {
-        let mut support = GridSupport {
-            fingerprint: self.fingerprint(),
-            token: self.token(),
-            source_sample_rate: self.source_sample_rate(),
-            coherence: None,
-            inlier_beats: None,
-            observed_bounds: None,
-            phase_drift_seconds: None,
-            clean_spans: Vec::new(),
-            inlier_tolerance_seconds: consts::STEADY_TOLERANCE_SECONDS,
-            revision: self.revision(),
-            drift_step_beats: consts::DRIFT_STEP_BEATS,
-            drift_window_beats: consts::DRIFT_WINDOW_BEATS,
-            observed_beats: 0,
-        };
+        let mut support = GridSupport::unmeasured(self);
         let Some(snapshot) = self.beat() else {
             return support;
         };
@@ -79,9 +103,20 @@ impl TrackAnalysis {
             .grid()
             .is_some_and(|grid| !grid.as_raw().beats.is_empty())
             && origin.is_some();
+        support.period_seconds = self
+            .grid()
+            .and_then(|grid| selected_period_seconds(grid.as_raw().bpm));
+        let rate = f64::from(sample_rate.get());
         let tolerance_nanos = seconds_to_nanos(support.inlier_tolerance_seconds)
             .and_then(|nanos| u128::try_from(nanos).ok());
         let mut run: Vec<(u64, GridBeat)> = Vec::new();
+        let mut measured_run: Vec<(u64, f64)> = Vec::new();
+        let mut last_measured_frame: Option<u64> = None;
+        let mut window_periods = Vec::new();
+        let mut measured_observations: Vec<(u64, f64, Option<i64>)> = Vec::new();
+        support.phase_seconds = support.period_seconds.and_then(|period| {
+            selected_anchor(self).and_then(|beat| selected_phase_seconds(beat, period))
+        });
         for (&frame, confidence) in snapshot
             .artifact()
             .beats()
@@ -93,6 +128,13 @@ impl TrackAnalysis {
             };
             if confidence.is_none() || !measured(self, &(frame..end)) {
                 finish_run(&mut support, &mut run);
+                finish_measured_run(
+                    &mut measured_run,
+                    &mut window_periods,
+                    support.drift_window_beats,
+                    support.drift_step_beats,
+                );
+                last_measured_frame = None;
                 continue;
             }
             support.observed_beats += 1;
@@ -105,6 +147,43 @@ impl TrackAnalysis {
                     bounds.end = bounds.end.max(end);
                 }
                 bounds @ None => *bounds = Some(frame..end),
+            }
+            let observed_at = origin
+                .and_then(|origin| frame.checked_sub(origin))
+                .and_then(|offset| offset.to_f64())
+                .map(|offset| offset / rate);
+            if let Some(observed_at) = observed_at {
+                let nearest_ordinal = nearest(self, observed_at).map(|beat| beat.ordinal);
+                let broken = last_measured_frame.is_some_and(|previous| {
+                    previous >= frame
+                        || !measured(self, &(previous..end))
+                        || measured_run.last().is_some_and(|(_, previous_at)| {
+                            !continues_measured_run(
+                                *previous_at,
+                                observed_at,
+                                support.period_seconds,
+                            )
+                        })
+                });
+                let repeated = last_measured_frame.is_some()
+                    && measured_observations
+                        .last()
+                        .is_some_and(|(_, _, previous)| {
+                            repeats_lattice_beat(*previous, nearest_ordinal)
+                        });
+                if broken {
+                    finish_measured_run(
+                        &mut measured_run,
+                        &mut window_periods,
+                        support.drift_window_beats,
+                        support.drift_step_beats,
+                    );
+                }
+                if broken || !repeated {
+                    measured_run.push((frame, observed_at));
+                }
+                last_measured_frame = Some(frame);
+                measured_observations.push((frame, observed_at, nearest_ordinal));
             }
             let placed = origin
                 .and_then(|origin| frame.checked_sub(origin))
@@ -119,17 +198,107 @@ impl TrackAnalysis {
             support.observe(self, &mut run, frame, beat);
         }
         finish_run(&mut support, &mut run);
+        finish_measured_run(
+            &mut measured_run,
+            &mut window_periods,
+            support.drift_window_beats,
+            support.drift_step_beats,
+        );
         support.coherence = support.inlier_beats.and_then(|inliers| {
             if support.observed_beats == 0 {
                 return None;
             }
             Some(inliers.to_f64()? / support.observed_beats.to_f64()?)
         });
+        support.measure_selected_lattice(self, &measured_observations, &window_periods);
         support
     }
 }
 
+impl<'analysis> GridSupport<'analysis> {
+    /// The support of a publication before one observation is measured.
+    fn unmeasured(analysis: &'analysis TrackAnalysis) -> Self {
+        Self {
+            fingerprint: analysis.fingerprint(),
+            token: analysis.token(),
+            source_sample_rate: analysis.source_sample_rate(),
+            coherence: None,
+            inlier_beats: None,
+            observed_bounds: None,
+            phase_drift_seconds: None,
+            clean_spans: Vec::new(),
+            inlier_tolerance_seconds: consts::STEADY_TOLERANCE_SECONDS,
+            revision: analysis.revision(),
+            drift_step_beats: consts::DRIFT_STEP_BEATS,
+            drift_window_beats: consts::DRIFT_WINDOW_BEATS,
+            observed_beats: 0,
+            period_seconds: None,
+            phase_seconds: None,
+            max_residual_seconds: None,
+            rms_residual_seconds: None,
+            supported_bounds: None,
+            median_window_drift_seconds: None,
+            max_window_drift_seconds: None,
+            steady_drift_tolerance_seconds: consts::STEADY_WINDOW_DRIFT_SECONDS,
+            classification: GridSupportClass::Insufficient,
+        }
+    }
+}
+
 impl GridSupport<'_> {
+    /// Measure residuals, window drift and the class of the selected lattice.
+    fn measure_selected_lattice(
+        &mut self,
+        analysis: &TrackAnalysis,
+        observations: &[(u64, f64, Option<i64>)],
+        window_periods: &[f64],
+    ) {
+        if let (Some(period), Some(phase)) = (self.period_seconds, self.phase_seconds) {
+            let mut max_residual: Option<f64> = None;
+            let mut sum_sq = 0.0;
+            let mut count = 0.0;
+            for &(frame, observed_at, ordinal) in observations {
+                let Some(ordinal) = ordinal else {
+                    continue;
+                };
+                let Some(residual) = rounded_residual(observed_at, ordinal, phase, period) else {
+                    continue;
+                };
+                if residual <= self.inlier_tolerance_seconds {
+                    match &mut self.supported_bounds {
+                        Some(bounds) => {
+                            bounds.start = bounds.start.min(frame);
+                            bounds.end = bounds.end.max(frame + 1);
+                        }
+                        bounds @ None => *bounds = Some(frame..frame + 1),
+                    }
+                }
+                max_residual =
+                    Some(max_residual.map_or(residual, |previous| previous.max(residual)));
+                sum_sq += residual * residual;
+                count += 1.0;
+            }
+            self.max_residual_seconds = max_residual;
+            self.rms_residual_seconds =
+                (count > 0.0 && sum_sq.is_finite()).then_some((sum_sq / count).sqrt());
+        }
+        if let Some(period) = self.period_seconds {
+            self.max_window_drift_seconds =
+                maximum_window_drift(window_periods.iter().copied(), period);
+            let mut drifts: Vec<_> = window_periods
+                .iter()
+                .filter_map(|window| window_drift_seconds(*window, period))
+                .collect();
+            self.median_window_drift_seconds = median(&mut drifts);
+        }
+        self.classification = classify(
+            self.period_seconds,
+            self.max_window_drift_seconds,
+            self.max_residual_seconds,
+            follows_selected_lattice(analysis, self.period_seconds, self.phase_seconds),
+        );
+    }
+
     fn observe(
         &mut self,
         analysis: &TrackAnalysis,
@@ -194,11 +363,7 @@ fn seconds_to_nanos(seconds: f64) -> Option<i128> {
 
 fn nearest(analysis: &TrackAnalysis, at: f64) -> Option<GridBeat> {
     let beats = &analysis.grid()?.as_raw().beats;
-    let evidence = analysis
-        .beat()
-        .and_then(crate::artifact::BeatSnapshot::evidence);
-    let is_measured =
-        |beat: &GridBeat| !evidence.is_some_and(|evidence| evidence.is_extrapolated(beat.ordinal));
+    let is_measured = |beat: &GridBeat| is_measured_grid_beat(analysis, beat);
     let index = beats.partition_point(|beat| beat.at < at);
     let left = beats[..index].iter().rev().find(|beat| is_measured(beat));
     let right = beats[index..].iter().find(|beat| is_measured(beat));
@@ -236,4 +401,71 @@ fn finish_run(support: &mut GridSupport<'_>, run: &mut Vec<(u64, GridBeat)>) {
         }
     }
     run.clear();
+}
+
+fn finish_measured_run(
+    run: &mut Vec<(u64, f64)>,
+    window_periods: &mut Vec<f64>,
+    window_beats: usize,
+    step_beats: usize,
+) {
+    collect_window_periods(run, window_beats, step_beats, window_periods);
+    run.clear();
+}
+
+fn is_measured_grid_beat(analysis: &TrackAnalysis, beat: &GridBeat) -> bool {
+    !analysis
+        .beat()
+        .and_then(crate::artifact::BeatSnapshot::evidence)
+        .is_some_and(|evidence| evidence.is_extrapolated(beat.ordinal))
+}
+
+/// Rounds one lattice residual to nanoseconds. A residual too large for that
+/// scale stays as measured, so rounding cannot publish an infinite value.
+fn rounded_residual(observed_at: f64, ordinal: i64, phase: f64, period: f64) -> Option<f64> {
+    let residual = lattice_residual_seconds(observed_at, ordinal, phase, period)?;
+    Some(if (residual * consts::NANOS_PER_SECOND).is_finite() {
+        TempoLine::round_nanos(residual)
+    } else {
+        residual
+    })
+}
+
+fn follows_selected_lattice(
+    analysis: &TrackAnalysis,
+    period: Option<f64>,
+    phase: Option<f64>,
+) -> bool {
+    let Some((grid, (period, phase))) = analysis.grid().zip(period.zip(phase)) else {
+        return false;
+    };
+    grid.as_raw()
+        .beats
+        .iter()
+        .filter(|beat| is_measured_grid_beat(analysis, beat))
+        .all(|beat| {
+            lattice_residual_seconds(beat.at, beat.ordinal, phase, period)
+                .is_some_and(|residual| residual <= 1e-9 + 8.0 * f64::EPSILON * beat.at.abs())
+        })
+}
+
+/// The published beat the selected lattice is read from: the anchored beat of
+/// the evidence, or else the first measured beat of the grid. A seam beat can
+/// lie on the lattice of the stretch before it. The published times alone
+/// cannot say which stretch states the grid tempo.
+fn selected_anchor(analysis: &TrackAnalysis) -> Option<GridBeat> {
+    let anchor = analysis
+        .beat()
+        .and_then(crate::artifact::BeatSnapshot::evidence)
+        .and_then(crate::artifact::BeatEvidence::anchor);
+    analysis
+        .grid()?
+        .as_raw()
+        .beats
+        .iter()
+        .find(|beat| {
+            is_measured_grid_beat(analysis, beat)
+                && anchor.is_none_or(|ordinal| beat.ordinal == ordinal)
+        })
+        .copied()
 }

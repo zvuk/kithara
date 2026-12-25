@@ -14,9 +14,17 @@
 
 # kithara-decode
 
-Audio decoding library with explicit, typed backend selection. `DecoderFactory` creates `Decoder` instances that convert compressed audio (MP3, AAC, FLAC, WAV, ALAC, ...) into pool-backed decoded-audio chunks. A native container parser owns one persistent off-core worker; prepared PCM consumption remains synchronous.
+Audio decoding library with explicit, typed backend selection. `DecoderFactory`
+creates `Decoder` instances that convert compressed audio (MP3, AAC, FLAC, WAV,
+ALAC, and other formats) into pool-backed decoded-audio chunks. A native
+container parser owns one persistent off-core worker; prepared PCM consumption
+stays synchronous.
 
-The public surface centres on one trait - `Decoder`. Concrete backends (Symphonia / Apple / Android) implement it directly. Internally, `Demuxer` owns container framing and `FrameCodec` owns codec decoding. `ComposedDecoder<D, C, S>` (internal) pairs them with the pool schema for mixing backends. The factory hides this detail - callers only ever see `Box<dyn Decoder>`.
+The public surface centres on one trait, `Decoder`. Concrete backends
+(Symphonia, Apple, Android) implement it directly. Internally, `Demuxer` owns
+container framing and `FrameCodec` owns codec decoding. Internal
+`ComposedDecoder<D, C, S>` pairs them with the pool schema for mixing backends.
+The factory hides this detail; callers only see `Box<dyn Decoder>`.
 
 ## Usage
 
@@ -59,79 +67,35 @@ loop {
 assert!(decoded_samples > 0);
 ```
 
-For HLS / cross-codec recreate paths, prefer `DecoderFactory::create_from_media_info(reader, &media_info, config)` - it skips probing and uses the carried `MediaInfo` to pick the backend.
+For HLS and cross-codec recreate paths, prefer
+`DecoderFactory::create_from_media_info(reader, &media_info, config)`. It skips
+probing and uses the carried `MediaInfo` to pick the backend.
 
 ## Features
 
-<table>
-
-<tr><th>Feature</th><th>Backend</th><th>Implementation</th><th>Platform</th></tr>
-
-<tr><td><code>symphonia</code></td><td>Symphonia</td><td>Software decoding; all formats</td><td>Cross-platform</td></tr>
-
-<tr><td><code>apple</code></td><td>Apple AudioToolbox</td><td>Hardware-accelerated; fMP4, MPEG-TS AAC, ADTS, MP3, FLAC, CAF</td><td>macOS / iOS</td></tr>
-
-<tr><td><code>android</code></td><td>Android MediaCodec</td><td>Hardware frame decoding with native container readers. PCM WAV uses the RIFF parser and PCM converter to preserve original precision; no runtime fallback.</td><td>Android</td></tr>
-
-</table>
+| Feature | Backend | Implementation | Platform |
+| --- | --- | --- | --- |
+| `symphonia` | Symphonia | Software decoding; all formats | Cross-platform |
+| `apple` | Apple AudioToolbox | Hardware-accelerated; fMP4, MPEG-TS AAC, ADTS, MP3, FLAC, CAF | macOS / iOS |
+| `android` | Android MediaCodec | Hardware frame decoding with native container readers. PCM WAV uses the RIFF parser and PCM converter to preserve original precision; no runtime fallback. | Android |
 
 ### Decoded channel layouts
 
-`AudioSpec::layout` describes PCM, independently of container counts. Symphonia uses
-WAVE order and normalizes custom labels during conversion. Discrete, ambisonic or
-unrepresentable roles retain native order as `ChannelLayout::unspecified(count)`.
-FDK reads actual decoded types/sub-indices and validates WAVE output order.
-
-Apple queries negotiated AudioConverter labels, expands tags/bitmaps and requests
-canonical order. Unavailable layouts stay unspecified; FormatList source tags
-establish no PCM roles. Android validates output mask/count on every format event:
-positional masks follow AudioFormat bit order. FLAC retains its defined mono/stereo
-assignments when the output mask is absent; other absent, index or unsupported
-roles stay unspecified. Malformed declarations are typed errors; native order
-requires device conformance. Host mapping tests do not qualify device support.
-
-WebCodecs AudioData has count/rate/format without roles, so writes unspecified
-layouts even for six/eight channels, without guessing from counts or containers.
-
-Same-count layout changes are format changes. Rate-only SRC retains layout and
-flushes prior-format PCM before the next format. PCM offers copy signal-owned metadata.
+`AudioSpec::layout` describes decoded PCM independently of container counts.
+Backend layout rules, unspecified roles, and format-change behavior live in
+[decoded channel layouts](../kithara-decode/docs/channel-layouts.md).
 
 ## Integration
 
 `kithara-play` owns the playback worker and effects. `kithara-audio` configures
 sample-rate conversion and `kithara-resampler` implements it. This crate stays a
 synchronous decoder over `R: Read + Seek + Send + Sync + 'static` inputs such as
-`Stream<File<S>>`, `Stream<Hls<S>>`, cursors, or files. Shared `AudioSpec`, `AudioChunkInfo`, `AudioChunk`, frame/sample units, and
-pure sample/time math are owned by `kithara-signal`; decoder-specific profiles and errors remain here.
+`Stream<File<S>>`, `Stream<Hls<S>>`, cursors, or files. Shared `AudioSpec`,
+`AudioChunkInfo`, `AudioChunk`, frame and sample units, and pure sample and time
+math belong to `kithara-signal`; decoder-specific profiles and errors remain
+here.
 
-Native parser input uses blocking `Read` semantics. Nonblocking custom inputs share a
-`ReaderControl` through decoder configuration and signal it after publishing availability.
-Kithara stream readers pass cancellation into their actual waits. An opaque user `Read`
-implementation must give its own way to unblock; standard `Read` cannot be interrupted externally.
-
-### Native Parser Preparation
-
-The Symphonia parser (`symphonia::packets::Packets`) amortizes cross-thread
-packet coordination with one bounded window. It allows up to `4` packet credits
-(active, ready backlog, and in-flight) plus a `64 KiB` read-ahead target
-separate from `kithara-bufpool` PCM budgets. Completed packets publish right
-away without filling the window. A single valid packet past the byte target
-stays admitted in order, halting read-ahead until capacity returns.
-
-All local-file and in-memory inputs share this owner path. There is no
-synchronous bypass, no public tuning knob, and no change to codec, timeline,
-gapless-trim, or preroll contracts.
-
-Input readiness and parser operation state remain separate contracts:
-
-- `Decoder::input_state()` (`Idle` / `Busy` / `Retiring` / `Retired`) and
-  `Decoder::release_input()` are the canonical operation-state seam. Stale replies arriving
-  during `Retiring` are discarded without restoring `Idle`, and worker teardown completes
-  separately on `Retired`.
-- `ReaderControl::notify()` publishes byte availability only. It does not
-  replace parser operation identity or trigger readiness progress.
-  `ReaderControl::notify_progress()` and `wait_for_progress()` fire on parser
-  completion or retirement, and coalesced `Poll` handoffs with backlog and
-  in-flight I/O.
+Native parser input, `ReaderControl`, packet credits, and `Decoder::input_state()`
+live in [native parser preparation](../kithara-decode/docs/native-parser.md).
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-decode) for detailed contracts, invariants, and internals.

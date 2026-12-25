@@ -9,11 +9,10 @@ public protocol KitharaPlayerItemProtocol: AnyObject, Identifiable, Sendable {
     /// Caller-facing content track id.
     var audioId: TrackId { get }
 
-    /// Unique queue-item handle. Distinct from ``audioId`` when the same
-    /// content track is inserted more than once.
+    /// Unique queue-item handle (distinct when the same track is inserted twice).
     var uuid: Int64 { get }
 
-    /// The source URL (`file://…` for local paths).
+    /// Source URL (`file://...` for local paths).
     var url: URL { get }
 
     /// Whether the source is an endless live stream.
@@ -22,12 +21,10 @@ public protocol KitharaPlayerItemProtocol: AnyObject, Identifiable, Sendable {
     /// Cached duration in seconds. `0` until duration metadata arrives.
     var durationSec: TimeInterval { get }
 
-    /// Preferred peak bitrate for HLS (0 = no limit). Frozen at item
-    /// construction.
+    /// Preferred peak bitrate for HLS (0 = no limit), frozen at creation.
     var preferredPeakBitrate: Double { get }
 
-    /// Preferred peak bitrate for expensive (cellular) networks.
-    /// Frozen at item construction.
+    /// Preferred peak bitrate for expensive networks, frozen at creation.
     var preferredPeakBitrateForExpensiveNetworks: Double { get }
 
     /// Buffered byte ranges. Each emission is the full set of buffered ranges.
@@ -36,7 +33,7 @@ public protocol KitharaPlayerItemProtocol: AnyObject, Identifiable, Sendable {
     /// Item duration publisher (seconds). Emits `nil` while unknown.
     var duration: AnyPublisher<Double?, Never> { get }
 
-    /// Error publisher. Combine equivalent of iOS `rxError`.
+    /// Error publisher.
     var error: AnyPublisher<Error, Never> { get }
 
     /// Current bitrate in bits/sec (latest applied variant).
@@ -54,16 +51,13 @@ public protocol KitharaPlayerItemProtocol: AnyObject, Identifiable, Sendable {
     /// Resolves once the item's metadata layer reports playable state.
     func load() async -> ItemLoadResult
 
-    /// Whether the item is playable at `progress` (seconds) given the
-    /// caller-supplied buffered `ranges`. Live streams are reported
-    /// playable unconditionally.
+    /// True if playable at `progress` for `ranges`; live streams are always playable.
     func isPlayable(progress: Double, ranges: [ItemLoadedRange]) -> Bool
 
     /// Whether the item is playable for structured queue progress.
     func isPlayable(progress: PlaybackProgress, ranges: [ItemLoadedRange]) -> Bool
 
-    /// Whether the item is playable for structured queue progress with an
-    /// explicit buffered-range start tolerance.
+    /// True if playable for `progress` with start tolerance.
     func isPlayable(
         progress: PlaybackProgress,
         ranges: [ItemLoadedRange],
@@ -99,61 +93,47 @@ public extension KitharaPlayerItemProtocol {
 
 /// Protocol matching Kithara's queue-based playback surface.
 public protocol KitharaPlayerProtocol: AnyObject, Sendable {
-    /// Concrete queue-item type the conforming player drives. The
-    /// stock implementation pins this to ``KitharaPlayerItem``.
+    /// Concrete item type driven by this player.
     associatedtype Item: KitharaPlayerItemProtocol
 
     /// Playback volume (0.0-1.0, clamped).
     var volume: Float { get set }
 
-    /// Target playback speed used by ``play()``. While playing,
-    /// ``rate`` equals this value; on pause `rate` drops to `0`.
-    /// Mirrors iOS `playingRate`.
+    /// Target playback speed; ``rate`` equals this while playing, `0` when paused.
     var playingRate: Float { get set }
 
     var playbackOrder: PlaybackOrder { get }
     var actionAtItemEnd: ActionAtItemEnd { get }
     var crossfadeSettings: CrossfadeSettings { get }
 
-    /// Synchronous current playback time in seconds. Drops to `0`
-    /// when the current item is removed. Mirrors iOS sync
-    /// `currentTime: Double`.
+    /// Current playback time in seconds (`0` when no item).
     var currentTime: TimeInterval { get }
 
-    /// Current queue item visible to iOS-style clients, or `nil` when
-    /// the queue is empty.
+    /// Current queue item, or `nil` when empty.
     var currentAudioItem: Item? { get }
 
-    /// Current item publisher. Emits the first queued item before
-    /// playback starts and re-emits when the visible current item
-    /// changes. Combine equivalent of iOS `rxCurrentAudioItem`.
+    /// Current item publisher.
     var currentItem: AnyPublisher<Item?, Never> { get }
 
-    /// Live playback rate publisher. Combine equivalent of iOS
-    /// `rxRate`.
+    /// Live playback rate publisher.
     var rate: AnyPublisher<Float, Never> { get }
 
-    /// Error publisher. Combine equivalent of iOS `rxError`.
+    /// Error publisher.
     var error: AnyPublisher<Error, Never> { get }
 
-    /// The current playback queue. iOS-style `func`, not a property.
+    /// Current playback queue.
     func items() -> [Item]
 
-    /// Resolve item metadata using the player's store, auth headers, and key
-    /// configuration before or after queue insertion.
+    /// Resolve item metadata using the player's store, headers, and key config.
     func load(_ item: Item) async -> ItemLoadResult
 
-    /// Insert an item into the queue. If `afterItem` is `nil`, the
-    /// item is placed at the head (iOS contract - *not* AVQueuePlayer
-    /// append). Use ``KitharaPlayer/insert(_:after:)``'s overload that
-    /// appends when you need AVQueuePlayer semantics.
+    /// Insert item; `afterItem == nil` inserts at head (not AVQueuePlayer append).
     func insert(_ item: Item, after afterItem: Item?) throws
 
     /// Remove an item from the queue.
     func remove(_ item: Item) throws
 
-    /// Skip to the next item in the queue. No-op if already on the
-    /// last item or the queue is empty.
+    /// Skip to next item; no-op at end or when empty.
     func next(transition: Transition) throws
     func previous() throws
 
@@ -179,11 +159,9 @@ public protocol KitharaPlayerProtocol: AnyObject, Sendable {
         completionHandler: @escaping SeekCompletionHandler
     )
 
-    /// Per-network bitrate ceilings (bits/sec). Pass `0` for either
-    /// argument to lift that limit.
+    /// Per-network bitrate ceilings (bits/sec); `0` removes the limit.
     func updatePeakBitrate(wifi: Double, cellular: Double)
 
-    /// Replace the auth token sent on every player HTTP request. The
-    /// initial value belongs in the player configuration.
+    /// Replace auth token for future player HTTP requests.
     func setupNetwork(authToken: String)
 }

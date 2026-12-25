@@ -1,5 +1,3 @@
-//! Reading a `JUnit` report for performance and stress evidence consumers.
-
 use anyhow::{Context, Result, bail};
 use roxmltree::Document;
 
@@ -14,21 +12,15 @@ pub struct CaseTiming {
     pub output: String,
     pub suite: String,
     pub failed: bool,
-    /// The case failed one try and passed a later one. It is not a failure
-    /// and it is not a clean pass: a report that counts only failures reads a
-    /// retried run as green.
+    /// Failed one try and passed a later one.
     pub flaky: bool,
-    /// The retained output hit the per-case budget and lost its tail. The case
-    /// itself stays valid evidence; reports must name the truncation.
+    /// Output hit the per-case budget and lost its tail.
     pub output_truncated: bool,
     pub secs: f64,
 }
 
 impl CaseTiming {
-    /// The case carries a failure payload in [`CaseTiming::output`]: it either
-    /// failed outright, or it failed a try the runner retried into a pass.
-    /// Both describe a reproduced defect. Passes checking symptoms, wait
-    /// graphs, or dump envelopes must inspect both.
+    /// True for outright failures and retried passes.
     #[must_use]
     pub fn failing(&self) -> bool {
         self.failed || self.flaky
@@ -44,22 +36,13 @@ pub struct JunitReport {
 }
 
 /// # Errors
-///
-/// Fails on non-`XML`, empty `testcase` identity, or unowned stress testcase.
-/// Also fails if a run case has an invalid or missing `time` attribute.
-/// A skipped stress testcase is also rejected because it is not per-iteration
-/// evidence. Ordinary skipped cases are omitted. The testcase limit rejects
-/// the artifact; oversized output truncates its case and sets
-/// [`CaseTiming::output_truncated`]. Retried passes set [`CaseTiming::flaky`].
+/// Fails on bad `XML`, missing identity, unowned stress cases, bad `time`, or skipped stress cases.
 pub fn parse_junit(xml: &str) -> Result<Vec<CaseTiming>> {
     parse_junit_report(xml).map(|report| report.cases)
 }
 
-/// Reads run-level identity and testcase evidence from nextest `JUnit`.
-///
 /// # Errors
-///
-/// Fails under the same conditions as [`parse_junit`].
+/// Same as [`parse_junit`].
 pub fn parse_junit_report(xml: &str) -> Result<JunitReport> {
     let doc = Document::parse(xml).context("parse junit xml")?;
     let root = doc
@@ -171,11 +154,7 @@ fn failure_output(node: roxmltree::Node<'_, '_>) -> (String, bool) {
     (output, truncated)
 }
 
-/// The failing try of a case the runner retried into a pass.
-///
-/// That try lives inside `flakyFailure` or `flakyError`, streams included.
-/// `testcase` keeps `system-out` and `system-err` from the passing try.
-/// Reading the case normally returns the green run and drops the red one.
+/// Extracts the failing try from `flakyFailure` or `flakyError`.
 fn retried_failure_output(node: roxmltree::Node<'_, '_>) -> (String, bool) {
     let mut output = String::new();
     let mut truncated = false;
@@ -203,9 +182,7 @@ fn append_streams(output: &mut String, node: roxmltree::Node<'_, '_>) -> bool {
     truncated
 }
 
-/// A Rust panic puts the same header in `message` and the body's first line.
-/// Keeping both wastes the retained signature instead of showing assertion
-/// values.
+/// Deduplicates the repeated Rust panic header in `message`.
 fn append_failure_description(output: &mut String, node: roxmltree::Node<'_, '_>) -> bool {
     let kind = node
         .attribute("type")
@@ -234,9 +211,7 @@ fn append_failure_description(output: &mut String, node: roxmltree::Node<'_, '_>
     truncated
 }
 
-/// Appends within the per-case budget and drops the tail beyond it, reporting
-/// whether anything was dropped. One runaway output must not invalidate the
-/// artifact. The head keeps the assertion text, and other cases remain intact.
+/// Appends within the per-case budget, returning whether output was truncated.
 fn append_output(output: &mut String, separator: &str, text: &str) -> bool {
     let separator = if output.is_empty() { "" } else { separator };
     let budget = consts::MAX_CASE_OUTPUT_BYTES.saturating_sub(output.len());
@@ -267,8 +242,6 @@ fn stress_suite(suite: &str) -> Option<(&str, usize)> {
 mod tests {
     use super::*;
 
-    /// The header is worth keeping once. Kept twice, it filled the retained
-    /// report output and cut off the assertion values that identify the defect.
     #[test]
     fn a_panic_header_lifted_into_the_message_is_not_kept_twice() {
         let cases = parse_junit(consts::PANIC).expect("parse junit");
@@ -279,8 +252,6 @@ mod tests {
         assert!(output.contains("right: 1"), "{output}");
     }
 
-    /// A message the body does NOT repeat still carries information, and
-    /// dropping it would lose the only description such a failure has.
     #[test]
     fn a_message_the_body_does_not_repeat_is_kept() {
         let cases = parse_junit(&consts::PANIC.replace(
@@ -296,7 +267,6 @@ mod tests {
         );
     }
 
-    /// Retries buy nothing if a passed-on-retry case still reads as failed.
     #[test]
     fn a_test_that_passed_on_a_retry_is_not_a_failure() {
         let cases = parse_junit(consts::RETRIED).expect("parse junit");
@@ -305,8 +275,6 @@ mod tests {
         assert!(!cases[0].failed);
     }
 
-    /// A retried pass is the one outcome a failure count cannot see, and it is
-    /// the outcome a stress run is looking for.
     #[test]
     fn a_test_that_passed_on_a_retry_is_recorded_as_flaky() {
         let cases = parse_junit(consts::RETRIED).expect("parse junit");
@@ -315,8 +283,6 @@ mod tests {
         assert!(cases[0].flaky);
     }
 
-    /// The retry is the only run a report can describe. Without its streams,
-    /// a flaky row cannot explain why the test broke.
     #[test]
     fn a_retried_pass_keeps_the_failing_attempts_streams() {
         let cases = parse_junit(consts::RETRIED).expect("parse junit");
@@ -334,8 +300,6 @@ mod tests {
         );
     }
 
-    /// The `testcase` streams belong to the passing try. Retaining them
-    /// as the case's output describes the green run under a red heading.
     #[test]
     fn a_retried_pass_drops_the_passing_attempts_streams() {
         let cases = parse_junit(consts::RETRIED).expect("parse junit");
@@ -585,8 +549,6 @@ mod tests {
         assert!(validate_case_count(consts::MAX_JUNIT_CASES + 1).is_err());
     }
 
-    /// One case's runaway output loses its tail, never the artifact: the head
-    /// keeps the assertion text and the case reports the truncation.
     #[test]
     fn oversized_retained_output_is_truncated_not_rejected() {
         let mut output = String::from("assert head");

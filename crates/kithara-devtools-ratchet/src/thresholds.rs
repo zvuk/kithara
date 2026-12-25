@@ -1,5 +1,3 @@
-//! Strict namespace configuration validated against the active registry.
-
 use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context as _, Result, ensure};
@@ -8,17 +6,14 @@ use toml::{Table, Value};
 
 use crate::{Check, CheckConfig, CheckContext, Namespace, ScanPolicy, violation::Violation};
 
-/// Raw per-check configuration, owned once by a namespace run.
 #[derive(Debug, Default)]
 pub struct Thresholds {
     table: Table,
 }
 
 impl Thresholds {
-    /// Deserialize only the built-in sections into their typed family config.
-    ///
     /// # Errors
-    /// Returns an error for invalid built-in fields.
+    /// Fails on invalid built-in fields.
     pub fn built_ins<C: DeserializeOwned>(&self, ids: &[&str]) -> Result<C> {
         let table = self
             .table
@@ -31,11 +26,8 @@ impl Thresholds {
             .context("parse built-in thresholds")
     }
 
-    /// Load and validate every top-level ID before any check runs.
-    ///
     /// # Errors
-    /// Returns an error for unreadable files, invalid TOML, unknown IDs or
-    /// duplicate registrations. A missing file is an empty configuration.
+    /// Fails on unreadable file, bad TOML, unknown ID, or duplicate registration.
     pub fn load<'a, I>(path: &Path, ids: I) -> Result<Self>
     where
         I: IntoIterator<Item = &'a str>,
@@ -67,11 +59,10 @@ impl Thresholds {
         Ok(Self { table })
     }
 
-    /// Parse one check's configuration. Check schemas must use
-    /// `#[serde(default, deny_unknown_fields)]`.
+    /// Schemas must use `#[serde(default, deny_unknown_fields)]`.
     ///
     /// # Errors
-    /// Returns a deserialization error, including unknown fields.
+    /// Fails on deserialization error.
     pub fn parse<C: DeserializeOwned>(&self, id: &str) -> Result<C> {
         self.table
             .get(id)
@@ -82,7 +73,6 @@ impl Thresholds {
     }
 }
 
-/// Project a plugin onto a family's typed configuration without type erasure.
 struct PluginCheck<'a> {
     check: &'a dyn Check,
     thresholds: &'a Thresholds,
@@ -108,10 +98,8 @@ impl<C: CheckConfig> Check<C> for PluginCheck<'_> {
     }
 }
 
-/// Add plugins to the same registry used for filtering, fixes and baselines.
-///
 /// # Errors
-/// Returns a plugin schema validation error before any check is run.
+/// Fails on plugin schema validation error.
 pub fn register_plugins<'a, C: CheckConfig + 'a>(
     registry: &mut Vec<Box<dyn Check<C> + 'a>>,
     thresholds: &'a Thresholds,

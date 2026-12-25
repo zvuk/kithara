@@ -2036,7 +2036,7 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
         // The lane answers a timed SetSpeed once its prepared frontier crosses
         // the speed's frame, and that frontier leads the host cursor by the
         // deck's ring depth, engine latency, and declick. A seek at
-        // `tempo - 1024` therefore finds the receipt already answered or still
+        // `tempo - 1024` then finds the receipt already answered or still
         // outstanding, and both outcomes keep the actions independent.
         let tempo = fixture.axes.tempo;
         let warm = fixture.axes.warm;

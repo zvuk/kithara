@@ -339,6 +339,11 @@ fn derived_data_layout(process: &Process) -> DerivedDataLayout {
     }
 }
 
+/// Canonical Xcode build root for this job, without creating or resetting it.
+pub(crate) fn derived_data_path(process: &Process) -> PathBuf {
+    derived_data_layout(process).path
+}
+
 fn inspect_if_present(path: &FsPath, label: &str) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
@@ -471,7 +476,7 @@ fn xcode_action(process: &Process) -> Result<&'static str> {
     }
 }
 
-fn xctestrun_present(root: &FsPath) -> Result<bool> {
+pub(crate) fn xctestrun_present(root: &FsPath) -> Result<bool> {
     fn walk(dir: &FsPath, depth: usize) -> Result<bool> {
         if depth > 8 || !dir.is_dir() {
             return Ok(false);
@@ -1277,7 +1282,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
 
     fn derived_data_arg(process: &Process) -> String {
         let tools = ToolsConfig::default();
-        let derived = derived_data_layout(process).path;
+        let derived = derived_data_path(process);
         xcodebuild(
             process,
             &tools,
@@ -1314,7 +1319,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
             BTreeMap::from([("CARGO_TARGET_DIR".into(), "target/lane-slot".into())]),
         );
         assert_eq!(
-            derived_data_layout(&relative).path,
+            derived_data_path(&relative),
             root.join("target/lane-slot/apple-derived-data")
         );
     }
@@ -1327,7 +1332,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
             BTreeMap::from([("CARGO_TARGET_DIR".into(), "".into())]),
         );
         assert_eq!(
-            derived_data_layout(&process).path,
+            derived_data_path(&process),
             root.join("apple/Examples/KitharaDemo/build/DerivedData")
         );
     }
@@ -1351,7 +1356,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
             BTreeMap::from([("CARGO_TARGET_DIR".into(), alias.clone().into_os_string())]),
         );
         let expected = target_root.join("apple-ios-test-0.apple-derived-data");
-        assert_eq!(derived_data_layout(&process).path, expected);
+        assert_eq!(derived_data_path(&process), expected);
         assert_eq!(
             derived_data_arg(&process),
             expected.to_string_lossy().into_owned()
@@ -1360,7 +1365,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
         assert!(!expected.starts_with(&checkout));
 
         fs::create_dir_all(&expected).unwrap();
-        assert_eq!(derived_data_layout(&process).path, expected);
+        assert_eq!(derived_data_path(&process), expected);
         assert_eq!(
             derived_data_arg(&process),
             expected.to_string_lossy().into_owned()
@@ -1455,7 +1460,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
             (&alias_process, &sibling_leaf, &sibling_keep, true),
             (&fallback_process, &fallback_leaf, &external_keep, false),
         ] {
-            assert_eq!(derived_data_layout(process).path, *expected_derived);
+            assert_eq!(derived_data_path(process), *expected_derived);
             let prepared = prepare_derived_data(process).unwrap();
             let prepared_path = prepared.path().to_path_buf();
             assert_eq!(prepared_path, *expected_derived);

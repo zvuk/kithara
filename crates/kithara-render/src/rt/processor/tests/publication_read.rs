@@ -75,9 +75,9 @@ fn reads(events: &[usdt::ProbeEvent], peer_buffers: &[u64]) -> Vec<Read> {
         .collect()
 }
 
-/// Renders the peer voice alone or beside a voice that adopts a new segment
-/// and retires its stale reader packets, and answers every read the feeder
-/// made after the adoption.
+/// Renders the peer voice alone or beside a voice that adopts a new
+/// segment and retires its stale reader packets.
+/// Answers every read the feeder made after the adoption.
 fn reads_beside(edit: bool) -> Vec<Read> {
     let config = DeckMixerConfig::builder()
         .recycle_per_block(NonZeroUsize::new(1).expect("one recycle per block"))
@@ -149,11 +149,12 @@ fn reads_beside(edit: bool) -> Vec<Read> {
     reads(&trace.events(), &peer_buffers)
 }
 
-/// The feeder copies each output frame of the unaffected voice exactly once,
-/// straight from the source range of its own pushed packet, and makes the
-/// same reads whether or not a peer voice adopts a new segment and retires
-/// its stale reader packets: no extra read, no staging, no reslice, and no
-/// stale packet of the peer reaches the read boundary.
+/// The feeder copies each output frame of the unaffected voice exactly once.
+/// It copies straight from the source range of its own pushed packet.
+/// It makes the same reads whether a peer voice adopts a new segment
+/// and retires its stale reader packets.
+/// There is no extra read, no staging, no reslice, and no stale packet
+/// of the peer reaches the read boundary.
 #[kithara::test]
 fn stale_reader_retirement_leaves_the_unaffected_reads_unchanged() {
     let control = reads_beside(false);

@@ -49,3 +49,41 @@ pub(crate) fn run(args: &HostArgs) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use crate::Cli;
+
+    #[test]
+    fn provisioning_uses_reviewed_checkout_pins() {
+        use clap::{Args as _, FromArgMatches as _};
+
+        use super::ProvisionArgs;
+
+        let matches = ProvisionArgs::augment_args(clap::Command::new("provision"))
+            .try_get_matches_from(["provision"])
+            .unwrap();
+        let args = ProvisionArgs::from_arg_matches(&matches).unwrap();
+        assert_eq!(args.pins, std::path::Path::new(crate::consts::PINS_PATH));
+    }
+
+    /// A machine provisions itself without a platform flag on the command line.
+    /// One pipeline job definition serves both hosts, avoiding a second place
+    /// to keep the platform name in sync.
+    #[test]
+    fn a_machine_provisions_itself_without_naming_its_platform() {
+        Cli::try_parse_from(["xtask", "ci", "host", "provision"])
+            .expect("provision takes no flags");
+        Cli::try_parse_from([
+            "xtask",
+            "ci",
+            "host",
+            "provision",
+            "--config",
+            "/etc/kithara-ci/linux-host.toml",
+        ])
+        .expect("a machine may name its profile");
+    }
+}

@@ -654,9 +654,8 @@ mod tests {
     fn assert_prepared_gitlab_lane_cache_paths(trust: &str) {
         let root = PathBuf::from(env::var_os(consts::CACHE_ROOT).unwrap());
         let project = PathBuf::from(env::var_os("CI_PROJECT_DIR").unwrap());
-        let alias = PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap())
-            .join(trust)
-            .join(consts::BUILD_ALIAS);
+        let alias =
+            PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap()).join(consts::BUILD_ALIAS);
         let ctx = Ctx::new(project.clone(), ProjectConfig::default());
         let mut config = super::super::config::fixture();
         // The gate reads the volume the test runs on; one byte of room is
@@ -943,12 +942,11 @@ mod tests {
         fs::create_dir_all(&checkout).unwrap();
         fs::write(checkout.join("Cargo.toml"), "[package]\n").unwrap();
         let build_root = checkout.with_file_name(".kithara.target");
-        let scoped = build_root.join(CacheTrust::Quarantine.as_str());
-        let unit = scoped.join(id).join("debug");
+        let unit = build_root.join(id).join("debug");
         fs::create_dir_all(&unit).unwrap();
         fs::write(unit.join("artifact"), vec![0_u8; 400_000]).unwrap();
-        std::os::unix::fs::symlink(id, scoped.join(consts::BUILD_ALIAS)).unwrap();
-        scoped.join(id)
+        std::os::unix::fs::symlink(id, build_root.join(consts::BUILD_ALIAS)).unwrap();
+        build_root.join(id)
     }
 
     /// A host under a build spends a whole cleanup pass's worth of space before

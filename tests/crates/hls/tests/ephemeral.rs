@@ -23,7 +23,7 @@ use kithara_test_utils::TestTempDir;
 use tracing::info;
 use url::Url;
 
-/// `ephemeral=true` ->`MemResource` (no path). `ephemeral=false` ->`MmapResource`
+/// `ephemeral=true` -> `MemResource` (no path). `ephemeral=false` -> `MmapResource`
 /// (has a file path). The disk case is native-only because wasm targets do
 /// not expose a real filesystem.
 #[kithara::test(native, timeout(Long), hang_timeout_secs(1))]

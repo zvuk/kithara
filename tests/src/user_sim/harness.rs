@@ -6,7 +6,8 @@ use std::{
 
 use ::kithara::{
     abr::{AbrHandle, AbrMode},
-    audio::{AudioEvent, SeekLifecycleStage},
+    assets::AssetEvent,
+    audio::{AudioEvent, DecoderEvent, SeekLifecycleStage},
     bufpool::HasPool,
     decode::DecoderBackend,
     download::DownloaderEvent,
@@ -495,7 +496,7 @@ impl SimHarness {
         };
         let _ = handle.set_mode(AbrMode::Auto(None));
         // One turn of work for the mode to apply, rather than a fixed sleep
-        // that may fire before the engine reacts.
+        // that can fire before the engine reacts.
         self.render_step().await;
     }
 
@@ -644,8 +645,8 @@ impl SimHarness {
 
         // Settle on the seek by driving the product renderer forward: each
         // turn renders a batch and ticks the queue, so the playhead the queue
-        // publishes is the audio the sink actually consumed. `ACTION_TURNS`
-        // bounds the work one settle may cost and still fails a real hang
+        // publishes is the audio the sink consumed. `ACTION_TURNS`
+        // bounds the work one settle can cost and still fails a real hang
         // loudly. Per turn we re-check the Failed + track-flip invariants so a
         // false-EOF auto-advance is surfaced as the SPURIOUS AUTO-ADVANCE
         // panic below rather than as a misleading settle timeout.
@@ -669,7 +670,7 @@ impl SimHarness {
                 // last track played to natural EOF), the seek is a
                 // Superpowered-style revive: the cursor flips None->the revived
                 // track by design. Keep waiting for the seek target instead, so
-                // the revive is validated by actually reaching it.
+                // the revive is validated by reaching it.
                 if pre_track.is_some() && harness.current_track_id() != pre_track {
                     return true;
                 }
@@ -700,7 +701,7 @@ impl SimHarness {
             // (b) anything else - false-EOF auto-advance (Bug #5).
             //
             // The legitimacy carve-out is only for `SeekNearEnd`; a
-            // regular `SeekRatio` should never legitimately land close
+            // regular `SeekRatio` must never legitimately land close
             // enough to natural EOF to auto-advance, because seek
             // tolerance is well below NATURAL_EOF_WINDOW. Folding both
             // into the same branch was a mistake - it masked the bug.
@@ -725,7 +726,7 @@ impl SimHarness {
         wait_for_loaded(&self.queue, id, Duration::from_secs(20))
             .await
             .unwrap_or_else(|e| panic!("[SelectAt({bounded})] load: {e}"));
-        // Drive turns until the player actually becomes this track - the
+        // Drive turns until the player becomes this track - the
         // engine handover happens after `Loaded` and reaches the queue cursor
         // on a later tick. Without this step `do_render_for` captures
         // `pre_pos` from the *previous* track, racing the handover. A handover
@@ -763,7 +764,7 @@ impl SimHarness {
         if let Err(e) = handle.set_mode(AbrMode::manual(bounded)) {
             // Out-of-bounds is acceptable - fixtures with fewer
             // variants reject the request; this is expected user
-            // input on a track that doesn't expose that quality.
+            // input on a track that does not expose that quality.
             tracing::debug!(?e, idx = bounded, "set_mode out of range (expected)");
             return;
         }
@@ -1077,7 +1078,7 @@ async fn await_progress<S>(
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    // The current cached position may already satisfy the predicate
+    // The current cached position can already satisfy the predicate
     // (the tick driver updated it before we subscribed) - check before
     // blocking so a no-op wait returns immediately.
     if let Some(p) = queue.position_seconds()
@@ -1206,18 +1207,30 @@ where
 }
 
 /// Whether attributed source work advances the awaited track's load.
+///
+/// Every variant counted here proves the awaited track's load moved. Fetch
+/// edges are the obvious ones, but a load spends most of its wall time after
+/// the last fetch edge: waiting for a downloader slot, transferring a body that
+/// reports no per-chunk event, committing assets, and opening the decoder. A
+/// predicate that counts only fetch edges reads those stretches as a stall.
+/// Variants that report a stall or a failure stay excluded.
 pub fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> bool {
     event.meta.track == Some(id)
         && matches!(
             &event.event,
             TestEvent::Hls(
                 HlsEvent::PlaylistsLoaded { .. }
+                    | HlsEvent::SegmentReadStart { .. }
                     | HlsEvent::SegmentReadComplete {
                         bytes_read: 1..,
                         ..
                     }
+                    | HlsEvent::ReadProgress { .. }
+                    | HlsEvent::ReaderSeek { .. }
+                    | HlsEvent::CacheComplete { .. }
             ) | TestEvent::Downloader(
-                DownloaderEvent::RequestStarted { .. }
+                DownloaderEvent::RequestEnqueued { .. }
+                    | DownloaderEvent::RequestStarted { .. }
                     | DownloaderEvent::FirstByte {
                         status: 200..=299,
                         ..
@@ -1227,7 +1240,16 @@ pub fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> boo
                         bytes_transferred: 1..,
                         ..
                     }
-            )
+            ) | TestEvent::Asset(AssetEvent::Committed { .. })
+                | TestEvent::Decoder(
+                    DecoderEvent::DecoderChanged { .. }
+                        | DecoderEvent::GaplessResolved { .. }
+                        | DecoderEvent::ResamplerConfigured { .. }
+                )
+                | TestEvent::Audio(
+                    AudioEvent::FormatDetected { .. }
+                        | AudioEvent::PlaybackResamplerConfigured { .. }
+                )
         )
 }
 
@@ -1327,6 +1349,53 @@ mod capture_tests {
         }
     }
 
+    /// A load spends most of its wall time after the last fetch edge: waiting
+    /// for a downloader slot, transferring a body that reports no per-chunk
+    /// event, committing assets, and opening the decoder. Those events prove
+    /// the awaited track's load moved and must reset the idle watchdog.
+    #[kithara::test(native)]
+    fn source_progress_accepts_post_fetch_load_work_for_awaited_track() {
+        let id = TrackId(7);
+        for (track, expected) in [(Some(id), true), (Some(TrackId(8)), false), (None, false)] {
+            let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
+                track,
+                ..ScopeLabel::default()
+            });
+            let mut receiver = bus.subscribe::<TestEvent>();
+            for event in [
+                HlsEvent::SegmentReadStart {
+                    variant: 0,
+                    segment_index: 0,
+                    byte_offset: 0,
+                },
+                HlsEvent::ReadProgress {
+                    position: 0,
+                    total: None,
+                },
+                HlsEvent::CacheComplete { total_bytes: None },
+            ] {
+                bus.publish(event);
+                let envelope = receiver.try_recv().expect("source envelope");
+                assert_eq!(
+                    is_track_source_progress(&envelope, id),
+                    expected,
+                    "track={track:?}"
+                );
+            }
+            bus.publish(AssetEvent::Committed {
+                asset_root: String::new(),
+                rel_path: String::new(),
+                final_len: None,
+            });
+            let envelope = receiver.try_recv().expect("source envelope");
+            assert_eq!(
+                is_track_source_progress(&envelope, id),
+                expected,
+                "track={track:?}"
+            );
+        }
+    }
+
     #[kithara::test(native)]
     fn source_progress_rejects_terminal_failures_and_retries() {
         let id = TrackId(7);
@@ -1359,6 +1428,10 @@ mod capture_tests {
                 ttfb: Duration::ZERO,
                 status: 503,
                 partial: false,
+            },
+            DownloaderEvent::LoadSlow {
+                request_id,
+                elapsed: Duration::ZERO,
             },
         ] {
             bus.publish(event);

@@ -149,13 +149,16 @@ fn transaction(host: &LinuxHost, existing: &BTreeMap<&str, String>) -> Result<St
 
 #[cfg(test)]
 mod tests {
-    use std::{ffi::OsString, fs};
-
     use super::*;
-    use crate::{ci::host::linux::profile::tests::gitlab_fixture, testing::install_double};
+    use crate::ci::{host::linux::profile::tests::gitlab_fixture, process::Recording};
 
+    #[cfg(unix)]
     #[test]
     fn missing_or_disabled_bridge_filtering_cannot_mutate_firewall() {
+        use std::ffi::OsString;
+
+        use crate::testing::install_double;
+
         for (failure, answer) in [("sysctl:*:*=1", ""), ("", "0\n")] {
             let directory = tempfile::tempdir().unwrap();
             let bin = directory.path().join("bin");
@@ -175,20 +178,18 @@ mod tests {
                     (OsString::from("KITHARA_TEST_STDOUT"), answer.into()),
                 ]),
             );
-            let probe = process.capture(
-                "sysctl",
-                &["-n", "net.bridge.bridge-nf-call-iptables"],
-                "verify bridge fixture",
-            );
+            let args = ["-n", "net.bridge.bridge-nf-call-iptables"];
+            let probe = process.capture("sysctl", &args, "verify bridge fixture");
             assert_eq!(probe.is_err(), !failure.is_empty());
             if failure.is_empty() {
                 assert_eq!(probe.unwrap(), "0");
             }
-            let read_only = fs::read_to_string(&trace).unwrap();
-            assert!(!read_only.is_empty());
             let result = apply(&process, &gitlab_fixture());
-            assert!(result.is_err(), "{result:?}");
-            assert_eq!(fs::read_to_string(trace).unwrap(), read_only.repeat(2));
+            let trace = std::fs::read_to_string(trace).unwrap();
+            assert!(
+                result.is_err() && trace.lines().all(|line| line == args.join(" ")),
+                "{result:?}, native_commands={trace:?}"
+            );
         }
     }
 
@@ -358,5 +359,37 @@ mod tests {
         )));
         assert!(!next.contains("-F INPUT\n") && !next.contains("-F DOCKER-USER\n"));
         assert!(next.ends_with("COMMIT\n"));
+        let process = Process::recording(
+            std::path::Path::new("."),
+            Recording::default()
+                .with_reply(&["sysctl", "-n", "net.bridge.bridge-nf-call-iptables"], "1"),
+        );
+        apply(&process, &host).unwrap();
+        let recorded = process.recorded().unwrap();
+        assert_eq!(
+            recorded
+                .steps()
+                .iter()
+                .filter(|step| step.program == "iptables-restore")
+                .count(),
+            2
+        );
+        assert!(recorded.steps().iter().all(|step| matches!(
+            step.program.as_str(),
+            "sysctl" | "iptables" | "iptables-restore"
+        )));
+        let restores: Vec<_> = recorded
+            .steps()
+            .iter()
+            .filter(|step| step.program == "iptables-restore")
+            .map(|step| step.args.clone())
+            .collect();
+        assert_eq!(
+            restores,
+            vec![
+                vec!["--test", "--noflush", "--wait", "5"],
+                vec!["--noflush", "--wait", "5"],
+            ]
+        );
     }
 }

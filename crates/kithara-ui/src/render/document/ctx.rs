@@ -17,9 +17,9 @@ use crate::{
 
 /// The host's reading of time for one frame.
 ///
-/// Held by the host rather than read from a wall clock wherever it is wanted, so
-/// a frame is reproduced by driving the clock instead of by waiting for real
-/// time to come round to the same value.
+/// Held by the host rather than read from a wall clock wherever it is
+/// wanted. A frame is then reproduced by driving the clock. The host does
+/// not wait for real time to come round to the same value.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]
 pub struct Clock {
@@ -52,15 +52,15 @@ impl Clock {
 }
 
 /// Everything that is the same for every node of one frame, carried as one
-/// structure so a new thing to hand down does not widen every signature on the
-/// way.
+/// structure. A new thing to hand down then does not widen every signature
+/// on the way.
 ///
 /// The application's values are reached only through this, which is what stops a
 /// widget being written that quietly misses the host's own endpoints.
 ///
-/// The document and the reader are held apart because they do not live the same
-/// length of time: a host compiles once and answers afresh every frame, so what
-/// it draws must not be tied to the reader that frame borrowed.
+/// The document and the reader are held apart because they do not live the
+/// same length of time. A host compiles once and answers afresh every
+/// frame. What it draws must not be tied to the reader that frame borrowed.
 #[derive(Clone, Copy, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
 pub struct Ctx<'a: 'r, 'r> {
@@ -105,7 +105,7 @@ impl<'a, 'r> Ctx<'a, 'r> {
         }
     }
 
-    /// Module instance currently highlighted by an active OS file drag, if any.
+    /// Module instance highlighted by an active OS file drag, if any.
     #[must_use]
     pub const fn os_drop_zone(self) -> Option<&'a str> {
         self.os_drop_zone
@@ -125,9 +125,9 @@ impl<'a, 'r> Ctx<'a, 'r> {
 
     /// The endpoint a binding reads from, or nothing when it only writes.
     ///
-    /// A name outlives the frame that found it, which a value does not, so this
-    /// is what a control keeps when it means to ask the same question again on
-    /// a later frame without holding on to this one.
+    /// A name outlives the frame that found it. A value does not. This is what
+    /// a control keeps when it means to ask the same question again on a later
+    /// frame without holding on to this one.
     #[must_use]
     pub fn endpoint(self, read: Option<&Binding>) -> Option<&'a str> {
         read.filter(|binding| {

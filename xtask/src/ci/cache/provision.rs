@@ -343,25 +343,78 @@ mod tests {
         );
     }
 
-    /// A stop signal ends setup before the administration command starts.
+    /// A stop signal during the setup ends it, so the store is asked to stop
+    /// while Docker still waits for it.
     #[cfg(unix)]
     #[test]
     fn the_setup_stops_at_a_stop_signal() {
         let _signals = crate::testing::signals();
         let cancel = Cancel::install().unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let program = directory.path().join("admin-step");
-        let ran = directory.path().join("ran");
-        crate::testing::install_script(
-            &program,
-            &format!("#!/bin/sh\nprintf ran > '{}'\n", ran.display()),
-        );
 
         signal_hook::low_level::raise(signal_hook::consts::signal::SIGTERM).unwrap();
-        let error = rc(&program, &["alias", "list"], &cancel).expect_err("the setup went on");
+        let error =
+            rc(Path::new("rc"), &["alias", "list"], &cancel).expect_err("the setup went on");
 
         assert!(format!("{error:#}").contains("cancelled"), "{error:#}");
-        assert!(!ran.exists(), "setup ran a command after the stop signal");
+    }
+
+    /// A quota serializes every bucket write on one lock. Writes waiting five
+    /// seconds fail, causing ten thousand daily refusals under load. The
+    /// evictor enforces the budget instead. Setup clears any old quota.
+    #[cfg(unix)]
+    #[test]
+    fn a_scope_bucket_carries_no_store_quota() {
+        let _signals = crate::testing::signals();
+        let cancel = Cancel::install().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("rc");
+        let log = directory.path().join("log");
+        crate::testing::install_script(
+            &program,
+            &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+        );
+
+        initialize_bucket(&program, "ci/kithara-review", &cancel).unwrap();
+
+        let calls = fs::read_to_string(log).unwrap();
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|call| call.contains("quota"))
+                .collect::<Vec<_>>(),
+            ["bucket quota clear ci/kithara-review"],
+            "{calls}"
+        );
+    }
+
+    /// The evictor deletes only under the compiler-cache prefix. A runner that
+    /// drops the prefix writes to bucket root, filling the disk uncollected.
+    #[test]
+    fn a_provisioned_environment_reaches_the_client_with_its_key_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        write_environment(directory.path(), "bucket", "http://cache", "key", "secret").unwrap();
+
+        let environment = super::super::client_environment(&directory.path().join("cache.env"))
+            .expect("the client reads what provisioning writes");
+
+        assert_eq!(
+            environment.get("SCCACHE_S3_KEY_PREFIX").map(String::as_str),
+            Some(consts::SCCACHE_PREFIX)
+        );
+    }
+
+    /// Scopes were sized apart on the live host. A shared quota would flatten
+    /// them on re-initialization. Each scope can set its own quota; others use
+    /// the shared value.
+    #[test]
+    fn a_scope_keeps_the_quota_it_names() {
+        // SAFETY: nextest runs each test in its own process.
+        unsafe {
+            env::set_var("CACHE_BUCKET_QUOTA_REVIEW", "800GiB");
+        }
+
+        assert_eq!(scope_quota("review", "50GiB").unwrap(), 800 << 30);
+        assert_eq!(scope_quota("trusted", "50GiB").unwrap(), 50 << 30);
     }
 
     /// `400GB` and `400G` differ across readers, so only binary units are

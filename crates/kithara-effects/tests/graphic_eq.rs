@@ -126,7 +126,7 @@ fn graphic_eq_shapes_tones_at_each_rate() {
 
 /// At 48 kHz one batch raises the preamp and every band by 12 dB on a steady
 /// signal, and the output rises without a step. At 384 kHz the 31 Hz shelf
-/// passes the signal unchanged at every gain: a batch that raises the preamp
+/// passes the signal unchanged at every gain. A batch that raises the preamp
 /// and that shelf lifts the signal by the preamp alone, also without a step.
 #[kithara::test]
 fn graphic_eq_moves_a_live_curve_without_a_step() {
@@ -245,7 +245,7 @@ fn graphic_eq_glides_alike_across_silence_in_any_block_size() {
     }
 }
 
-/// At 192 kHz the 31 Hz shelf cannot hold its design in `f32`: the sums of
+/// At 192 kHz the 31 Hz shelf cannot hold its design in `f32`. The sums of
 /// its coefficients cancel, so a raised band loses the gain it states. The
 /// band passes a 31 Hz tone and a steady level unchanged at every gain.
 #[kithara::test]
@@ -376,7 +376,7 @@ fn graphic_eq_passes_the_62_hz_band_unchanged_at_352800_hz() {
 }
 
 /// A band that was raised and then returns to its flat gain keeps the design
-/// of that gain, so its section never drops its history and no sample steps.
+/// of that gain. Its section never drops its history and no sample steps.
 /// The level is high so that a dropped history shows as a step.
 #[kithara::test]
 fn graphic_eq_returns_a_raised_band_to_flat_without_a_step() {

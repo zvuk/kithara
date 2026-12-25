@@ -737,6 +737,215 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stable_targets_cover_every_apple_slice_target() {
+        let provisioned = stable_targets();
+        for target in crate::consts::SLICE_TARGETS
+            .iter()
+            .flat_map(|(_, targets)| targets.iter())
+        {
+            assert!(
+                provisioned.contains(target),
+                "{target} is built for an Apple slice but the host never installs it"
+            );
+        }
+    }
+
+    #[test]
+    fn install_rust_toolchain_selects_pinned_default_components_and_targets() {
+        use crate::ci::process::Recording;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = directory.path().join("host");
+        config.host.brew_root = directory.path().join("brew");
+        let rustup_source = config.host.brew_root.join("opt/rustup/libexec/bin/rustup");
+        fs::create_dir_all(rustup_source.parent().unwrap()).unwrap();
+        fs::write(&rustup_source, b"#!/bin/sh\n").unwrap();
+
+        let process = Process::recording(directory.path(), Recording::default());
+        ToolchainInstaller::new(&config, &process)
+            .install_rust_toolchain()
+            .unwrap();
+
+        let recorded = process.recorded().unwrap();
+        let args_list: Vec<Vec<&str>> = recorded
+            .steps()
+            .iter()
+            .map(|step| step.args.iter().map(String::as_str).collect())
+            .collect();
+        let nightly = config.pins.nightly_toolchain.as_str();
+        assert!(args_list.contains(&vec![
+            "toolchain",
+            "install",
+            nightly,
+            "--component",
+            "rustfmt,rust-src",
+            "--target",
+            "wasm32-unknown-unknown"
+        ]));
+        let stable = config.pins.stable_toolchain.as_str();
+        assert!(
+            args_list.contains(&vec![
+                "toolchain",
+                "install",
+                stable,
+                "--component",
+                "rust-src"
+            ]),
+            "must install pinned stable toolchain {stable}: {args_list:?}"
+        );
+        assert!(
+            args_list.contains(&vec!["default", stable]),
+            "must set rustup default to {stable}: {args_list:?}"
+        );
+        assert!(
+            args_list.contains(&vec![
+                "component",
+                "add",
+                "clippy",
+                "llvm-tools-preview",
+                "rustfmt",
+                "rust-src",
+                "--toolchain",
+                stable,
+            ]),
+            "must install pinned components explicitly against {stable}: {args_list:?}"
+        );
+        for target in stable_targets() {
+            assert!(
+                args_list.contains(&vec!["target", "add", target, "--toolchain", stable]),
+                "must install target {target} on {stable}: {args_list:?}"
+            );
+        }
+        assert!(
+            recorded
+                .steps()
+                .iter()
+                .all(|step| !step.env.contains_key("RUSTUP_TOOLCHAIN")),
+            "rustup setup must clear RUSTUP_TOOLCHAIN so an inherited override cannot redirect it"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provision_repairs_a_missing_target_and_passes_the_preflight_check() {
+        use std::{collections::BTreeMap, ffi::OsString};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = directory.path().join("host");
+        config.host.brew_root = directory.path().join("brew");
+        let state_dir = directory.path().join("rustup-state");
+        fs::create_dir_all(&state_dir).unwrap();
+
+        let stable = config.pins.stable_toolchain.clone();
+        let nightly = config.pins.nightly_toolchain.clone();
+        fs::write(
+            state_dir.join("default"),
+            format!("{stable}-aarch64-apple-darwin\n"),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("toolchains"),
+            format!("{stable}-aarch64-apple-darwin\n{nightly}-aarch64-apple-darwin\n"),
+        )
+        .unwrap();
+        let initial_components = crate::consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .map(|(_, prefix)| {
+                if *prefix == "rust-src" {
+                    (*prefix).to_owned()
+                } else {
+                    format!("{prefix}-aarch64-apple-darwin")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            state_dir.join("components"),
+            format!("{initial_components}\n"),
+        )
+        .unwrap();
+        let missing_android_targets = stable_targets()
+            .into_iter()
+            .filter(|target| *target != "aarch64-linux-android")
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            state_dir.join("targets"),
+            format!("{missing_android_targets}\n"),
+        )
+        .unwrap();
+
+        let rustup_source = config.host.brew_root.join("opt/rustup/libexec/bin/rustup");
+        fs::create_dir_all(rustup_source.parent().unwrap()).unwrap();
+        let body = format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             STATE='{state}'\n\
+             case \"${{1:-}}:${{2:-}}\" in\n\
+               default:)\n\
+                 printf '%s (default)\\n' \"$(cat \"$STATE/default\")\"\n\
+                 ;;\n\
+               default:*)\n\
+                 printf '%s-aarch64-apple-darwin\\n' \"$2\" > \"$STATE/default\"\n\
+                 ;;\n\
+               toolchain:list)\n\
+                 cat \"$STATE/toolchains\"\n\
+                 ;;\n\
+               toolchain:install)\n\
+                 printf '%s-aarch64-apple-darwin\\n' \"$3\" >> \"$STATE/toolchains\"\n\
+                 ;;\n\
+               component:list)\n\
+                 cat \"$STATE/components\"\n\
+                 ;;\n\
+               component:add)\n\
+                 ;;\n\
+               target:list)\n\
+                 cat \"$STATE/targets\"\n\
+                 ;;\n\
+               target:add)\n\
+                 printf '%s\\n' \"$3\" >> \"$STATE/targets\"\n\
+                 ;;\n\
+               set:profile)\n\
+                 ;;\n\
+             esac\n",
+            state = state_dir.display()
+        );
+        crate::testing::install_script(&rustup_source, &body);
+
+        let ci_bin = config
+            .host
+            .host_root
+            .join("home")
+            .join(&config.host.ci_user)
+            .join(".cargo/bin");
+        let path = std::env::join_paths([
+            ci_bin.as_path(),
+            rustup_source.parent().unwrap(),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+        ])
+        .unwrap();
+        let mut vars = BTreeMap::new();
+        vars.insert(OsString::from("PATH"), path);
+        let process = Process::new(directory.path(), vars);
+        let installer = ToolchainInstaller::new(&config, &process);
+
+        let before = installer
+            .verify_rust(None)
+            .expect_err("a normal job on a host missing a target must fail preflight");
+        let message = format!("{before:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("aarch64-linux-android"), "{message}");
+
+        installer.install_rust_toolchain().unwrap();
+        installer
+            .verify_rust(None)
+            .expect("provisioning must repair the missing target and pass the preflight check");
+    }
+
+    #[test]
     fn sha256_verification_rejects_modified_content() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("archive");
@@ -748,5 +957,86 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn verify_rust_rejects_a_missing_nightly_pin() {
+        use crate::ci::process::Recording;
+
+        let directory = tempfile::tempdir().unwrap();
+        let config = crate::ci::config::fixture();
+        let stable = format!("{}-aarch64-apple-darwin", config.pins.stable_toolchain);
+        let nightly = format!("{}-aarch64-apple-darwin", config.pins.nightly_toolchain);
+        let components = crate::consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .map(|(_, prefix)| {
+                if *prefix == "rust-src" {
+                    (*prefix).to_owned()
+                } else {
+                    format!("{prefix}-aarch64-apple-darwin")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let targets = stable_targets().join("\n");
+
+        let recording = |toolchains: &str| {
+            Recording::default()
+                .with_reply(&["rustup", "default"], &format!("{stable} (default)\n"))
+                .with_reply(&["rustup", "toolchain", "list"], toolchains)
+                .with_reply(&["rustup", "component", "list"], &components)
+                .with_reply(&["rustup", "target", "list"], &targets)
+        };
+
+        let missing_nightly = Process::recording(
+            directory.path(),
+            recording(&format!("{stable} (default)\n")),
+        );
+        let error = ToolchainInstaller::new(&config, &missing_nightly)
+            .verify_rust(None)
+            .expect_err("verify_rust must reject a host missing nightly_toolchain");
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(
+            message.contains(&config.pins.nightly_toolchain),
+            "{message}"
+        );
+
+        for (kind, missing) in [
+            ("component", "rust-src"),
+            ("target", "wasm32-unknown-unknown"),
+        ] {
+            let partial = Process::recording(
+                directory.path(),
+                recording(&format!("{stable} (default)\n{nightly}\n")).with_reply(
+                    &[
+                        "rustup",
+                        kind,
+                        "list",
+                        "--installed",
+                        "--toolchain",
+                        &config.pins.nightly_toolchain,
+                    ],
+                    "",
+                ),
+            );
+            let error = ToolchainInstaller::new(&config, &partial)
+                .verify_rust(None)
+                .expect_err("stable installations cannot satisfy nightly requirements");
+            let message = error.to_string();
+            assert!(
+                message.contains(&config.pins.nightly_toolchain),
+                "{message}"
+            );
+            assert!(message.contains(missing), "{message}");
+        }
+
+        let present_nightly = Process::recording(
+            directory.path(),
+            recording(&format!("{stable} (default)\n{nightly}\n")),
+        );
+        ToolchainInstaller::new(&config, &present_nightly)
+            .verify_rust(None)
+            .expect("verify_rust must accept a host with both stable and nightly pins");
     }
 }

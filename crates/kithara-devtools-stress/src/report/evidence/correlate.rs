@@ -40,16 +40,11 @@ pub(super) struct AttemptDossier {
     pub(super) pressure: String,
     pub(super) symptom: String,
     pub(super) test: String,
-    /// Newest run-length groups of the try envelope's DEBUG-event tail,
-    /// oldest first - the state transitions immediately preceding the failure.
+    /// Newest run-length DEBUG event tail, oldest first.
     pub(super) event_tail: Vec<String>,
-    /// Newest run-length groups of the try envelope's probe tail, oldest
-    /// first. Ordered evidence, not a set: the last firing before the dump is
-    /// the verdict, and its `(xN)` count is the starvation streak.
+    /// Ordered probe tail, oldest first; last entry is the verdict.
     pub(super) flight_tail: Vec<String>,
-    /// One entry per thread name in the dump's OS reading, with scheduler
-    /// state counts. The engine names stall holders by unresolvable hashed
-    /// IDs. This column shows whether that name spins, parks, or exited.
+    /// OS scheduler state counts per thread name.
     pub(super) threads: Vec<String>,
 }
 
@@ -202,8 +197,6 @@ pub(in crate::report) fn append_correlated_evidence(
     complete
 }
 
-/// Index one failed try under its symptom, its backtrace overlay, and
-/// every wait-graph signature its output carries.
 fn add_case_signatures(
     case: &CaseTiming,
     run_id: Option<&str>,
@@ -350,16 +343,12 @@ fn attempt_id(case: &CaseTiming, run_id: Option<&str>) -> String {
     )
 }
 
-/// The panic header arrives twice: in nextest's `message` attribute and in
-/// the body. The first body line is a duplicate, so skip it to keep the
-/// assertion message and values.
+/// Skip duplicated panic header line from the body.
 fn failure_signature(
     case: &CaseTiming,
     evidence: &StressEvidenceConfig,
     budgets: &StressRenderBudgets,
 ) -> String {
-    /// Payload lines kept after a panic header: the assertion's message and, for
-    /// `assert_eq!`, its `left` and `right`.
     const PANIC_DETAIL_LINES: usize = 4;
 
     let lines = clean_lines(&case.output);
@@ -552,8 +541,7 @@ fn render_attempt_dossiers(
     }
 }
 
-/// Ordered evidence cell: the sequence is the meaning, so no sorting and no
-/// truncation beyond what the producer already bounded.
+/// Preserves event order without sorting or extra truncation.
 fn render_ordered(values: &[String], budgets: &StressRenderBudgets) -> String {
     values
         .iter()
@@ -598,37 +586,23 @@ pub(super) fn normalize_signature(text: &str, budgets: &StressRenderBudgets) -> 
         )
         .expect("volatile diagnostic regex")
     });
-    /// A Rust panic header names the thread and its id before the location.
-    /// The id changes on every try, splitting one cause into separate
-    /// clusters. The examples column already carries the thread name, so
-    /// keeping it pushes assertion values off the row.
+    /// Strips per-try thread id from panic headers.
     static PANIC_THREAD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"thread '[^']*' \(\d+\) panicked at").expect("panic thread identity regex")
     });
     static HEX: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+").expect("address regex"));
-    /// A fixture server mints one of these per try and puts it in every URL
-    /// it serves. Left standing, each playlist line becomes unique, so
-    /// divergence reports all of them. Eighteen such rows filled
-    /// `packaged_abr_switch_keeps_player_continuity` in run 33752112563 and
-    /// crowded out real separators.
+    /// Normalizes per-try fixture server UUIDs.
     static UUID: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
         )
         .expect("uuid regex")
     });
-    /// A content or asset-root digest, volatile for the same reason. Unanchored
-    /// because a cache path prefixes one with a namespace letter, hiding the
-    /// word boundary. Bare digits stay for number normalization, because a
-    /// decimal counter is not a digest.
+    /// Unanchored to match namespace-prefixed cache digests.
     static DIGEST: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[0-9a-f]{16,}").expect("digest regex"));
-    /// A cache key percent-escapes the colon in `host:port`. That glues the
-    /// port to a hex escape, so the number pass misses it. Leaving this
-    /// volatile port split nine divergence rows of
-    /// `packaged_abr_switch_keeps_player_continuity` into eighteen in run
-    /// 33752112563, one per try.
+    /// Matches percent-escaped `host~3aport` ports in cache keys.
     static ESCAPED_PORT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"~3[aA]\d+").expect("escaped port regex"));
     let text = strip_ansi(text).replace(['\r', '\n'], " ");
@@ -810,9 +784,6 @@ mod tests {
         );
     }
 
-    /// A poll count is per-try jitter: nine hangs sharing one pinning task
-    /// would cluster as nine separate causes if it survived into the signature.
-    /// The gate state beside it is the discriminator and must survive.
     #[test]
     fn a_pinning_tasks_poll_count_does_not_split_one_cause_into_many() {
         let normalized = normalize_signature(
@@ -825,9 +796,6 @@ mod tests {
         );
     }
 
-    /// The fixture server mints a fresh asset id per try, so a playlist line
-    /// appears only in one try. Divergence then flags every such line. That
-    /// produced eighteen useless rows in one run's ABR failure.
     #[test]
     fn a_per_attempt_asset_identity_does_not_separate_a_failure_from_a_pass() {
         let first = normalize_signature(
@@ -844,8 +812,6 @@ mod tests {
         assert!(first.contains("<digest>"), "{first}");
     }
 
-    /// The cache path writes the same digest behind a namespace letter, so no
-    /// word boundary falls before it.
     #[test]
     fn a_namespaced_cache_digest_is_normalized_too() {
         let first = normalize_signature(
@@ -861,10 +827,6 @@ mod tests {
         assert!(first.contains("<digest>"), "{first}");
     }
 
-    /// A decimal counter is not an identity, and the tables these signatures
-    /// feed are ordered by exactly such counters.
-    /// The cache key writes `127.0.0.1:34265` as `127.0.0.1~3a34265`, and the
-    /// number pass needs a word boundary the hex escape denies it.
     #[test]
     fn an_escaped_authority_port_does_not_separate_a_failure_from_a_pass() {
         let first = normalize_signature(
@@ -889,11 +851,6 @@ mod tests {
         assert_eq!(normalized, "committed=1207437641712345678 state=Runnable");
     }
 
-    /// One wedge appears under whichever stop fired first: the harness
-    /// timeout or the outer pre-kill. Prefixing the wait signature with the
-    /// dump label split one cluster per trigger. On 2026-09-26, `3` and `1`
-    /// hits looked unrelated. The symptom and try-envelope sections report
-    /// the trigger; the wait graph clusters on shape alone.
     #[test]
     fn one_pinned_shape_clusters_across_the_triggers_that_ended_it() {
         let mut evidence = evidence();
@@ -920,9 +877,6 @@ mod tests {
         assert_eq!(prekill, wall, "the trigger must not shape the cluster");
     }
 
-    /// The engine's counter line is not a primitive, holder, or waiter.
-    /// `direct_markers` is its only route into a section, and it is the
-    /// causal line of the dump.
     #[test]
     fn the_engine_counters_become_their_own_wait_signature() {
         let mut evidence = evidence();
@@ -943,9 +897,6 @@ mod tests {
         );
     }
 
-    /// `real_io` counts the real-I/O leases outstanding. Masked as jitter, the
-    /// signature could no longer tell a test that outran its own socket from
-    /// one whose work never started.
     #[test]
     fn a_pacing_signature_keeps_the_real_io_count() {
         let normalized = normalize_wait(consts::ENGINE_COUNTERS, &StressRenderBudgets::default());
@@ -953,8 +904,6 @@ mod tests {
         assert!(normalized.contains("real_io=0"), "{normalized}");
     }
 
-    /// Whether the clock anchors to real time completes the verdict.
-    /// `real_io>0` with no anchor means a clock ran past work in flight.
     #[test]
     fn a_pacing_signature_keeps_the_pace_anchor_state() {
         let normalized = normalize_wait(consts::ENGINE_COUNTERS, &StressRenderBudgets::default());
@@ -962,9 +911,6 @@ mod tests {
         assert!(normalized.contains("pace_anchor=none"), "{normalized}");
     }
 
-    /// The engine's try counters reach hundreds of thousands and change on
-    /// every try. Keeping them would give each hang its own cluster, which
-    /// breaks grouping. The dump itself keeps the raw counts.
     #[test]
     fn a_pacing_signature_drops_the_advance_counters() {
         let normalized = normalize_wait(consts::ENGINE_COUNTERS, &StressRenderBudgets::default());
@@ -976,8 +922,6 @@ mod tests {
         );
     }
 
-    /// The virtual clock reads differently on every try; kept, it would
-    /// give each hang a cluster of its own.
     #[test]
     fn a_pacing_signature_drops_the_virtual_clock() {
         let normalized = normalize_wait(consts::ENGINE_COUNTERS, &StressRenderBudgets::default());
@@ -988,8 +932,6 @@ mod tests {
         );
     }
 
-    /// Shaped like the retained output of a failed `assert_eq!`: the kind, the
-    /// panic header, then the assertion's message and its values.
     fn panic_output(thread_id: &str) -> String {
         format!(
             "test failure with exit code 101: thread 'demo::warms_pool' ({thread_id}) panicked at tests/demo.rs:166:5:\n\
@@ -1001,8 +943,6 @@ mod tests {
         )
     }
 
-    /// The values are the diagnosis: one miss in eight differs from eight in
-    /// eight. Stopping at "an assertion failed" hides which case happened.
     #[test]
     fn a_panic_signature_carries_the_assertion_that_failed() {
         let mut failed = case("warms_pool", 0, true, 1.0);
@@ -1018,9 +958,6 @@ mod tests {
         assert!(signature.contains("right: 1"), "{signature}");
     }
 
-    /// The thread's name is the test's own, and the examples column already
-    /// carries it. In a symptom cluster it is width spent on what the row
-    /// does not ask.
     #[test]
     fn a_panic_signature_drops_the_thread_the_examples_already_name() {
         let mut failed = case("warms_pool", 0, true, 1.0);
@@ -1032,9 +969,6 @@ mod tests {
         assert!(signature.contains("tests/demo.rs:166:5"), "{signature}");
     }
 
-    /// The point of a symptom cluster is that one cause is one row. Leaving
-    /// the per-try thread id turned thirteen failures of one assertion into
-    /// thirteen clusters. That broke grouping exactly where it mattered.
     #[test]
     fn two_attempts_of_one_assertion_share_a_signature() {
         let mut first = case("warms_pool", 0, true, 1.0);
@@ -1048,8 +982,6 @@ mod tests {
         );
     }
 
-    /// The header arrives twice; spending the signature's width on saying it
-    /// twice is what pushed the payload past the cell bound.
     #[test]
     fn a_panic_signature_does_not_repeat_its_own_header() {
         let mut failed = case("warms_pool", 0, true, 1.0);

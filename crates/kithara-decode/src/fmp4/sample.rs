@@ -22,8 +22,8 @@ pub(super) fn extract_aac_asc_raw(bytes: &[u8]) -> DecodeResult<Vec<u8>> {
     read_esds_decoder_specific_info(&mut cursor, esds.end)
 }
 
-/// Walk the descriptor chain `ES_Descriptor` ->`DecoderConfigDescriptor`
-/// ->`DecoderSpecificInfo` inside an `esds` payload and return the
+/// Walk the descriptor chain `ES_Descriptor` -> `DecoderConfigDescriptor`
+/// -> `DecoderSpecificInfo` inside an `esds` payload and return the
 /// DSI body bytes. Each descriptor uses ISO/IEC 14496-1 tag+length
 /// framing: a single-byte tag followed by an expandable-size big-endian
 /// 7-bit-per-byte length (up to 4 bytes).

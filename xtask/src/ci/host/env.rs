@@ -22,3 +22,14 @@ pub(crate) fn require_root_uid(process: &Process) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::require_platform;
+
+    #[test]
+    fn require_platform_keeps_the_caller_message() {
+        let error = require_platform("not-this-os", "custom host message").expect_err("wrong os");
+        assert_eq!(error.to_string(), "custom host message");
+    }
+}

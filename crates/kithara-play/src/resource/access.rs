@@ -10,6 +10,7 @@ use kithara_platform::CancelToken;
 
 use super::{
     ArtifactFetch, ArtifactRequest, BeatGridSource, ResourceConfig, ResourceSrc, SourceType,
+    source::decode_error,
 };
 
 impl<S, B: Default> ResourceConfig<S, B>
@@ -39,7 +40,10 @@ where
     /// # Errors
     /// Returns an error when source detection or layout validation fails.
     pub fn asset_key(&self, resource: &AssetResource) -> Result<ResourceKey, DecodeError> {
-        self.asset_key_for_source(resource, &SourceType::detect(&self.src)?)
+        self.asset_key_for_source(
+            resource,
+            &SourceType::detect(&self.src).map_err(decode_error)?,
+        )
     }
 
     /// Mint a key using a protocol already resolved by the active source owner.

@@ -374,7 +374,7 @@ pub(crate) fn wrap_with_timeout(
                     ::kithara_test_utils::kithara_platform::time::WallInstant::now();
                 let __body = async { #body };
                 // The scenario deadline runs on the test's own clock, virtual
-                // under `flash`. `__wall_dur` is the real time the test may
+                // under `flash`. `__wall_dur` is the real time the test can
                 // spend, and is checked once the body returns.
                 let __outcome =
                     ::kithara_test_utils::kithara_platform::time::timeout(__timeout_dur, __body)

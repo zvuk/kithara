@@ -3,25 +3,17 @@ package com.kithara.net
 import java.nio.ByteBuffer
 
 /**
- * The HTTP transport Kithara runs every request through on Android.
+ * HTTP transport that runs every Kithara request on Android.
  *
- * An implementation:
- * 1. Returns at once from every method Kithara calls.
- * 2. Calls [HttpCallback.onResponse] once per call, for any HTTP status and
- *    after following redirects, before the first read completes.
- * 3. Gets one [HttpCall.read] at a time and answers it with
- *    [HttpCallback.onRead] or [HttpCallback.onEnd], writing the buffer only
- *    until that answer.
- * 4. Ends each call with one [HttpCallback.onEnd] or
- *    [HttpCallback.onFailed], including cancelled calls, and touches no
- *    borrowed buffer afterwards.
- * 5. Reports a failure through [HttpCallback.onFailed], marking it
- *    permanent when asking again cannot succeed; Kithara retries only the
- *    others.
- * 6. Leaves trust, proxies, cookies, timeouts, pooling and content coding to
- *    the host's client.
+ * 1. Return immediately from every method.
+ * 2. Call [HttpCallback.onResponse] once after redirects, for any status.
+ * 3. Answer each [HttpCall.read] with [HttpCallback.onRead] or [HttpCallback.onEnd].
+ * 4. Write buffers only until that answer; never touch them after completion.
+ * 5. End every call, including cancelled ones, with `onEnd` or `onFailed`.
+ * 6. Mark permanent failures so Kithara skips retries.
+ * 7. Leave trust, proxies, cookies, timeouts, pooling, and coding to the client.
  *
- * Two callbacks of one call never overlap.
+ * Two callbacks for one call never overlap.
  */
 interface HttpTransport {
 

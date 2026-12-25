@@ -6,12 +6,10 @@
 # its compiler-cache server a socket no other checkout's job shares. The root
 # is hidden: the host serves production/main's pipelines too until this layout
 # merges, and main's room gate walks every builds directory that is not.
-# Bootstrap and xtask use the job trust before Rust starts.
 .builds-beside-checkout:
   variables:
     CARGO_TARGET_DIR: ${CI_PROJECT_DIR}/../.${CI_PROJECT_NAME}.target
-    KITHARA_XTASK_TARGET: ${CI_PROJECT_DIR}/../.${CI_PROJECT_NAME}.target/${KITHARA_CACHE_TRUST}/xtask
-    KITHARA_BOOTSTRAP_TARGET: ${CI_PROJECT_DIR}/../.${CI_PROJECT_NAME}.target/${KITHARA_CACHE_TRUST}/ci-bootstrap
+    KITHARA_XTASK_TARGET: ${CI_PROJECT_DIR}/../.${CI_PROJECT_NAME}.target/xtask
     SCCACHE_SERVER_UDS: /tmp/kithara-sccache-${CI_RUNNER_SHORT_TOKEN}-${CI_CONCURRENT_PROJECT_ID}.sock
 
 .macos-job:
@@ -70,16 +68,14 @@
     - if: $KITHARA_CI_PROFILE == "github-only" && ($KITHARA_ONLY == null || $KITHARA_ONLY == "") && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == "")
       when: never
 
-# A ready run that follows a passed draft of the same merge carries
-# `KITHARA_QUARANTINE_REUSED` and `KITHARA_QUARANTINE_DRAFT_JOBS`.
-# The job pattern names jobs that draft finished with success.
-# Skip a named job whose draft plan matches this ready plan.
-# That job has no suite the draft scope narrows and no kept consumer.
-# A named suite job runs less the draft scope.
-# Missing evidence creates the job.
+# A ready verification that follows its draft's passed run of the same merge
+# tree carries `KITHARA_QUARANTINE_REUSED`. A job whose draft run was this very
+# plan - both kinds, the same arguments, no suite the draft scope narrows, no
+# artifacts a kept job reads - already answered on that tree, so it is not
+# created again. A job with such a suite runs it less the draft's scope.
 .reused-from-draft:
   rules:
-    - if: $KITHARA_QUARANTINE_REUSED == "1" && $KITHARA_QUARANTINE_DRAFT_JOBS && $CI_JOB_NAME =~ $KITHARA_QUARANTINE_DRAFT_JOBS
+    - if: $KITHARA_QUARANTINE_REUSED == "1"
       when: never
 
 # A rejected verification the default branch moved under, reaching every job
@@ -222,6 +218,7 @@
 # their one-second watchdogs within 52 ms while `apple:ios-test` was the only
 # other job on the host. `apple:test`, `apple:test-flash-off`,
 # `apple:ios-test`, and `apple:safari` take this group.
-# `apple:net-units` does not.
+# `apple:test-build`, `apple:test-flash-off-build`, `apple:ios-test-build`,
+# `apple:safari-build`, and `apple:net-units` do not.
 .measured-on-mac:
   resource_group: kithara-mac-measured

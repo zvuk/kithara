@@ -259,7 +259,7 @@ mod tests {
         let mut request = MaybeUninit::<Request>::uninit();
         let request_ptr = request.as_mut_ptr();
         // SAFETY: this fixture intentionally mirrors Bungee's initial grains,
-        // where `position` is initialized while later fields may not be.
+        // where `position` is initialized while later fields can be uninitialized.
         unsafe { std::ptr::addr_of_mut!((*request_ptr).position).write(42.0) };
 
         let position = request_position(request_ptr).expect("initialized position is readable");

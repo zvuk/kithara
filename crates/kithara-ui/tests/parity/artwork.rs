@@ -124,7 +124,7 @@ fn compare(left: &[u8], right: &[u8]) {
             "host outlines differ by more than one pixel"
         );
     }
-    // The rasterisers may cover one outline pixel differently; interior paint is exact to RGBA8.
+    // The rasterisers can cover one outline pixel differently; interior paint is exact to RGBA8.
     for y in 1..63 {
         for x in 1..63 {
             let inside = coloured(left, x, y);

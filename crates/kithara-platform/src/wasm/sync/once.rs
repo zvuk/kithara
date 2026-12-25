@@ -111,5 +111,5 @@ impl<T: fmt::Debug> fmt::Debug for OnceLock<T> {
 unsafe impl<T: Send> Send for OnceLock<T> {}
 
 // SAFETY: Shared callers only access `value` after `initialized` is published with
-// `Ordering::Release` and serialized via `init: Mutex<()>`.
+// `Ordering::Release` and serialized with `init: Mutex<()>`.
 unsafe impl<T: Send + Sync> Sync for OnceLock<T> {}

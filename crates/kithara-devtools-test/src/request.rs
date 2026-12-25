@@ -2,13 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FilterOrigin {
-    Explicit,
-    Automatic,
-}
-
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct TestRequest {
     pub(super) flash: Option<bool>,
     pub(super) loom: Option<bool>,
@@ -22,10 +16,6 @@ pub(super) struct TestRequest {
     /// passed-through `-E` is a union member, so it could widen a selection;
     /// this one only takes tests away.
     pub(super) narrow: Option<String>,
-    /// Keep the original Cargo targets for an execution filter.
-    pub(super) execution_only: bool,
-    /// Origin of the requested filter.
-    filter_origin: Option<FilterOrigin>,
     /// A configured platform the run is restricted to: only the tests
     /// declared for it, intersected with every other selection.
     pub(super) platform: Option<String>,
@@ -59,15 +49,26 @@ impl TestRequest {
     }
 
     pub(super) fn parse(args: &[String]) -> Result<Self> {
-        let mut request = Self::default();
+        let mut request = Self {
+            lanes: Vec::new(),
+            net_backend: None,
+            no_block: None,
+            load: None,
+            loom: None,
+            narrow: None,
+            platform: None,
+            expected_tests: None,
+            selection_output: None,
+            archive_output: None,
+            replay_archive: None,
+            passthrough: Vec::new(),
+            flash: None,
+            draft: false,
+            rest_of_draft: false,
+        };
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
-                "--" => {
-                    request.passthrough.push(arg.clone());
-                    request.passthrough.extend(iter.cloned());
-                    break;
-                }
                 "--flash=off" | "--flash=false" | "--no-flash" => request.flash = Some(false),
                 "--flash=on" | "--flash=true" => request.flash = Some(true),
                 "--flash" => {
@@ -109,7 +110,7 @@ impl TestRequest {
                     request.lanes.push(value.clone());
                 }
                 "--narrow" => {
-                    request.set_filter(iter.next().map(String::as_str), false)?;
+                    request.narrow = Some(filterset(iter.next().map(String::as_str))?);
                 }
                 "--platform" => request.restrict_to(iter.next().map(String::as_str))?,
                 "--expected-tests" => {
@@ -151,16 +152,7 @@ impl TestRequest {
                     request.lanes.push(value.to_owned());
                 }
                 _ if arg.starts_with("--narrow=") => {
-                    request.set_filter(arg.strip_prefix("--narrow="), false)?;
-                }
-                _ if arg.starts_with("--execution-filter=") => {
-                    request.set_filter(arg.strip_prefix("--execution-filter="), true)?;
-                }
-                "--filter-origin" => {
-                    request.set_origin(iter.next().map(String::as_str))?;
-                }
-                _ if arg.starts_with("--filter-origin=") => {
-                    request.set_origin(arg.strip_prefix("--filter-origin="))?;
+                    request.narrow = Some(filterset(arg.strip_prefix("--narrow="))?);
                 }
                 _ if arg.starts_with("--platform=") => {
                     request.restrict_to(arg.strip_prefix("--platform="))?;
@@ -193,65 +185,7 @@ impl TestRequest {
         if request.expected_tests.is_some() {
             request.validate_expected_selection()?;
         }
-        if request.filter_origin.is_some() && request.narrow.is_none() {
-            bail!("--filter-origin needs --narrow or --execution-filter");
-        }
-        if request.filter_origin == Some(FilterOrigin::Automatic) && !request.execution_only {
-            bail!("--filter-origin=automatic requires --execution-filter");
-        }
         Ok(request)
-    }
-
-    pub(super) fn execution_args(&self) -> Vec<String> {
-        let mut args = self.passthrough.clone();
-        let boundary = args
-            .iter()
-            .position(|arg| arg == "--")
-            .unwrap_or(args.len());
-        let explicit = args[..boundary]
-            .iter()
-            .any(|arg| arg == "--no-tests" || arg.starts_with("--no-tests="));
-        let allow_empty = self.filter_origin == Some(FilterOrigin::Automatic)
-            || (self.narrow.is_none() && (self.draft || self.rest_of_draft));
-        if allow_empty && !explicit {
-            args.insert(boundary, "--no-tests=pass".to_owned());
-        }
-        args
-    }
-
-    fn set_origin(&mut self, value: Option<&str>) -> Result<()> {
-        if self.filter_origin.is_some() {
-            bail!("supply --filter-origin only once");
-        }
-        match value.filter(|value| !value.trim().is_empty()) {
-            Some("automatic") => {
-                self.filter_origin = Some(FilterOrigin::Automatic);
-                Ok(())
-            }
-            Some("explicit") => {
-                self.filter_origin = Some(FilterOrigin::Explicit);
-                Ok(())
-            }
-            Some(other) => bail!("unsupported filter origin: {other}"),
-            None => bail!("--filter-origin needs automatic or explicit"),
-        }
-    }
-
-    fn set_filter(&mut self, value: Option<&str>, execution_only: bool) -> Result<()> {
-        if self.narrow.is_some() {
-            bail!("supply only one test filter with --narrow or --execution-filter");
-        }
-        let Some(filter) = value.filter(|value| !value.trim().is_empty()) else {
-            let flag = if execution_only {
-                "--execution-filter"
-            } else {
-                "--narrow"
-            };
-            bail!("{flag} needs a filterset");
-        };
-        self.narrow = Some(filter.to_owned());
-        self.execution_only = execution_only;
-        Ok(())
     }
 
     fn restrict_to(&mut self, value: Option<&str>) -> Result<()> {
@@ -309,6 +243,13 @@ fn archive_path(flag: &str, value: Option<&str>) -> Result<PathBuf> {
         .filter(|path| !path.trim().is_empty() && !path.starts_with('-'))
         .with_context(|| format!("{flag} needs a path"))?;
     Ok(PathBuf::from(path))
+}
+
+fn filterset(value: Option<&str>) -> Result<String> {
+    match value {
+        Some(filterset) if !filterset.trim().is_empty() => Ok(filterset.to_owned()),
+        _ => bail!("--narrow needs a filterset"),
+    }
 }
 
 fn parse_toggle(name: &str, value: &str) -> Result<bool> {
@@ -511,65 +452,6 @@ mod tests {
                 Some(PathBuf::from("selection.json"))
             );
             assert_eq!(request.passthrough, ["--profile", "ci"]);
-        }
-    }
-
-    #[test]
-    fn automatic_filter_origin_requires_an_execution_filter() {
-        let automatic = TestRequest::parse(&[
-            "--execution-filter=binary_id(=subject::excluded)".to_owned(),
-            "--filter-origin=automatic".to_owned(),
-        ])
-        .unwrap();
-        assert!(automatic.execution_only);
-        assert_eq!(automatic.filter_origin, Some(FilterOrigin::Automatic));
-        let explicit = TestRequest::parse(&[
-            "--execution-filter=binary_id(=subject::excluded)".to_owned(),
-            "--filter-origin=explicit".to_owned(),
-        ])
-        .unwrap();
-        assert!(explicit.execution_only);
-        assert_eq!(explicit.filter_origin, Some(FilterOrigin::Explicit));
-        assert!(
-            TestRequest::parse(&[
-                "--narrow=binary_id(=subject::excluded)".to_owned(),
-                "--filter-origin=automatic".to_owned(),
-            ])
-            .is_err()
-        );
-        assert!(TestRequest::parse(&["--filter-origin=automatic".to_owned()]).is_err());
-    }
-
-    #[test]
-    fn automatic_empty_policy_stays_before_the_test_argument_separator() {
-        for (extra, expected) in [
-            (
-                vec!["--", "--nocapture"],
-                vec!["--no-tests=pass", "--", "--nocapture"],
-            ),
-            (
-                vec!["--", "--no-tests=fail"],
-                vec!["--no-tests=pass", "--", "--no-tests=fail"],
-            ),
-            (
-                vec!["--", "--filter-origin=explicit"],
-                vec!["--no-tests=pass", "--", "--filter-origin=explicit"],
-            ),
-            (
-                vec!["--no-tests=fail", "--", "--nocapture"],
-                vec!["--no-tests=fail", "--", "--nocapture"],
-            ),
-        ] {
-            let args = [
-                "--execution-filter=test(subject)",
-                "--filter-origin=automatic",
-            ]
-            .into_iter()
-            .chain(extra)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-            let request = TestRequest::parse(&args).unwrap();
-            assert_eq!(request.execution_args(), expected);
         }
     }
 

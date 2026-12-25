@@ -53,7 +53,7 @@ fn collected_into_response((headers, bytes, url): CollectedResponse) -> FetchRes
 /// interface without knowing domain specifics.
 ///
 /// All methods have defaults so that simple peers (File) only need
-/// to exist - the Downloader drives everything through`execute()`.
+/// to exist - the Downloader drives everything through `execute()`.
 /// Complex peers (HLS) override `poll_next` to let the Downloader
 /// drive media segment downloads through per-command `writer`/`on_complete`
 /// closures in [`FetchCmd`].
@@ -79,6 +79,20 @@ pub trait Peer: Abr {
         RequestPriority::Low
     }
 }
+
+/// A non-adaptive fetch peer tied to its owner's cancellation token.
+pub struct FetchPeer {
+    /// Cancellation token owned by the fetch scope.
+    pub cancel: CancelToken,
+}
+
+impl Abr for FetchPeer {
+    fn cancel(&self) -> CancelToken {
+        self.cancel.clone()
+    }
+}
+
+impl Peer for FetchPeer {}
 
 /// How the Downloader delivers the response for a command.
 pub(super) enum ResponseTarget {

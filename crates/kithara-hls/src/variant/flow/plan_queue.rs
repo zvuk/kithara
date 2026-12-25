@@ -117,7 +117,7 @@ impl PlanQueue {
     }
 
     /// Probe queued work and dispatch handoffs without the queue lock.
-    /// Callers check slot state after this acquire of membership.
+    /// Callers check slot state after this `Acquire` load of membership.
     pub(in crate::variant) fn planned(&self, planned: PlannedFetch) -> bool {
         match planned {
             PlannedFetch::Init => self.init_planned.load(Ordering::Acquire),

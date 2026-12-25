@@ -1,6 +1,7 @@
 mod bass;
 #[cfg(all(feature = "analysis-energy", feature = "analysis-loudness"))]
 mod bass_signal;
+mod central_bar_anchor;
 #[cfg(feature = "analysis-energy")]
 mod energy;
 pub(crate) mod fixtures;
@@ -20,6 +21,7 @@ mod percussion;
 #[cfg(all(feature = "beat-backend", feature = "analysis-waveform"))]
 mod probe;
 mod schedule;
+mod steady_lattice;
 #[cfg(any(
     all(feature = "analysis-beat", feature = "analysis-waveform"),
     feature = "beat-backend"

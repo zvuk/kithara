@@ -549,6 +549,8 @@ fn remove_leftover(aside: &Path) -> Result<()> {
     let lease_file = aside.join(lease::FILE);
     let file = match OpenOptions::new().read(true).write(true).open(&lease_file) {
         Ok(file) => file,
+        // The lease goes last, so what is left is the empty directory, which
+        // an eviction may be removing right now.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             still_there(fs::remove_dir_all(aside))
                 .with_context(|| format!("removing build cache {}", aside.display()))?;
@@ -645,6 +647,7 @@ fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<C
         else {
             continue;
         };
+        // The build alias is a link to an entry listed beside it.
         if !metadata.file_type().is_dir() {
             continue;
         }
@@ -655,18 +658,14 @@ fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<C
             continue;
         }
         if path_evicting(&path) {
+            // A leftover that cannot be removed is its own problem, as an
+            // entry that cannot be evicted is.
             if let Err(error) = remove_leftover(&path) {
                 warn!(path = %path.display(), "{error:#}; it waits for a later pass");
             }
             continue;
         }
         if is_hidden(&path) {
-            continue;
-        }
-        if is_trust_scope(&path) {
-            let nested = candidate_entries(&path, preserved_roots)?;
-            contents.entries.extend(nested.entries);
-            contents.held.extend(nested.held);
             continue;
         }
         let (entry, held) = inspect_entry(path)?;
@@ -789,6 +788,7 @@ mod allocated {
 /// detects them. Opening never creates the file, so scans do not claim
 /// directories.
 fn lock_is_held(path: &Path) -> bool {
+    // Held by a live job, or unreadable - either way, not ours to remove.
     !matches!(try_hold(path), Ok(Hold::Absent | Hold::Taken(_)))
 }
 
@@ -847,6 +847,20 @@ fn cargo_slot(entry: &Path) -> PathBuf {
         .and_then(|name| name.strip_suffix(&suffix))
         .filter(|name| !name.is_empty())
         .map_or_else(|| entry.to_path_buf(), |name| entry.with_file_name(name))
+}
+
+/// Retain a published iOS build across the producer-to-consumer queue gap.
+/// The caller holds the slot while publishing; the atomic marker survives
+/// that process and protects both Cargo outputs and their paired `DerivedData`.
+pub(crate) fn retain_ios_build(target: &Path) -> Result<()> {
+    let slot = fs::canonicalize(target)
+        .with_context(|| format!("resolve published iOS build {}", target.display()))?;
+    let marker = slot.join(consts::IOS_BUILD_RETENTION_MARKER);
+    tempfile::NamedTempFile::new_in(&slot)
+        .with_context(|| format!("stage iOS build retention in {}", slot.display()))?
+        .persist(&marker)
+        .with_context(|| format!("publish iOS build retention {}", marker.display()))?;
+    Ok(())
 }
 
 /// A consumer releases the marker after taking both leases, or on success.
@@ -1017,6 +1031,8 @@ pub(crate) fn build_roots(root: &Path) -> Result<Vec<PathBuf>> {
             if checkout && !is_leased_cargo_target(&path) {
                 continue;
             }
+            // A hidden directory is walked only as the root an executor
+            // names: anything else hidden there is not this walk's.
             if is_hidden(&path) && !holds_a_build(&path) {
                 continue;
             }
@@ -1078,24 +1094,11 @@ pub(crate) fn previous_build_roots(cache: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Whether `directory` is a build root: it holds the build alias or xtask's
-/// own build, or a resolved-trust child that holds one of those.
+/// own build.
 fn holds_a_build(directory: &Path) -> bool {
-    names_a_build(directory)
-        || CacheTrust::ALL
-            .iter()
-            .any(|trust| names_a_build(&directory.join(trust.as_str())))
-}
-
-fn names_a_build(directory: &Path) -> bool {
     [consts::BUILD_ALIAS, consts::XTASK_BUILD]
         .iter()
         .any(|name| fs::symlink_metadata(directory.join(name)).is_ok())
-}
-
-fn is_trust_scope(path: &Path) -> bool {
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| CacheTrust::ALL.iter().any(|trust| trust.as_str() == name))
 }
 
 #[cfg(test)]
@@ -1109,6 +1112,15 @@ mod tests {
 
     use super::*;
     use crate::ci::build_dir::fixture::git_checkout;
+
+    #[test]
+    fn disabled_reclamation_refusal_reports_facts_without_inferring_occupancy() {
+        let volume = Path::new("/ci/slots");
+        assert_eq!(
+            disabled_refusal(volume, 10, 20, &[volume]),
+            "the volume holding /ci/slots has 10 bytes free and a job needs 20 bytes (shortfall 10); direct-lane cache reclamation is disabled; no cache search or deletion was attempted; allowed roots: /ci/slots"
+        );
+    }
 
     #[test]
     fn lane_admission_retains_missing_configuration_errors() {
@@ -1139,6 +1151,58 @@ mod tests {
         assert!(message.contains(file.to_str().unwrap()));
         assert!(!message.contains("reclamation is disabled"));
         assert!(!message.contains("executor cleanup safety"));
+    }
+
+    #[test]
+    fn a_refusal_with_nothing_to_reclaim_does_not_claim_it_reclaimed() {
+        let message = refusal(
+            Path::new("/ci/builds/kithara.target/lint"),
+            10,
+            20,
+            &[Path::new("/ci/workspaces/gitlab")],
+            0,
+        );
+
+        assert!(
+            !message.contains("after reclaiming"),
+            "a reclaim that never had a candidate must not be reported as done: {message}"
+        );
+        assert!(
+            message.contains("no reclaimable build cache sits under /ci/workspaces/gitlab"),
+            "the refusal must name the root it found nothing under: {message}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_every_directory_it_searched() {
+        let message = refusal(
+            Path::new("/cache/builds/lint-0"),
+            10,
+            20,
+            &[Path::new("/cache/target"), Path::new("/cache/builds")],
+            0,
+        );
+
+        assert!(
+            message.contains("sits under /cache/target or /cache/builds"),
+            "the refusal must name each directory it found nothing under: {message}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_that_reclaimed_says_how_much_it_had_to_work_with() {
+        let message = refusal(
+            Path::new("/ci/builds/kithara.target/lint"),
+            10,
+            20,
+            &[Path::new("/ci/workspaces/gitlab")],
+            3,
+        );
+
+        assert!(
+            message.contains("after reclaiming from 3 build cache(s)"),
+            "the refusal must say how many caches it emptied: {message}"
+        );
     }
 
     fn entry(path: &str, size_bytes: u64, age: u64) -> CacheEntry {
@@ -1438,49 +1502,6 @@ mod tests {
         drop(lease);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn nested_trust_slots_stay_separate_reclaim_entries() {
-        let root = tempfile::tempdir().unwrap();
-        let quarantine = build_dir(
-            &root.path().join(CacheTrust::Quarantine.as_str()),
-            "lint-0",
-            128,
-        );
-        let trusted = build_dir(
-            &root.path().join(CacheTrust::Trusted.as_str()),
-            "lint-0",
-            128,
-        );
-        let old = build_dir(root.path(), "lint-0", 128);
-        std::os::unix::fs::symlink(
-            "lint-0",
-            root.path()
-                .join(CacheTrust::Quarantine.as_str())
-                .join(consts::BUILD_ALIAS),
-        )
-        .unwrap();
-        std::os::unix::fs::symlink(
-            "lint-0",
-            root.path()
-                .join(CacheTrust::Trusted.as_str())
-                .join(consts::BUILD_ALIAS),
-        )
-        .unwrap();
-
-        let contents = candidate_entries(root.path(), &[]).unwrap();
-        let mut paths: Vec<_> = contents
-            .entries
-            .iter()
-            .map(|entry| entry.path.clone())
-            .collect();
-        paths.sort();
-        let mut expected = vec![old, quarantine, trusted];
-        expected.sort();
-        assert_eq!(paths, expected);
-        assert!(contents.held.is_empty());
-    }
-
     /// Holds `path`'s lock the way the job that owns it does, creating it.
     fn locked(path: &Path) -> FileLock {
         let file = OpenOptions::new()
@@ -1651,7 +1672,7 @@ mod tests {
         fs::create_dir_all(&derived).unwrap();
         fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
         let producer = lease::hold(&slot).unwrap();
-        fs::write(slot.join(consts::IOS_BUILD_RETENTION_MARKER), b"").unwrap();
+        retain_ios_build(&slot).unwrap();
         drop(producer);
 
         // A peer preflight reclaims after the producer exits, before the
@@ -2371,19 +2392,40 @@ mod tests {
         assert_eq!(build_roots(root.path()).unwrap(), expected);
     }
 
+    /// The hidden build root beside a GitLab checkout. Until this layout
+    /// merges, `production/main` walks non-hidden build dirs and can fail on
+    /// vanished names mid-build. The budget still finds the hidden root.
     #[cfg(unix)]
     #[test]
-    fn a_trust_scoped_root_beside_a_checkout_is_a_build_root() {
-        let root = tempfile::tempdir().unwrap();
-        let checkout = root.path().join("runner-a/0/disrupt/kithara");
+    fn a_gitlab_jobs_build_root_is_hidden_beside_its_checkout_and_budgeted() {
+        let workspace = crate::testing::workspace::root();
+        let common: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            &fs::read_to_string(workspace.join(".gitlab/ci/common.yml")).unwrap(),
+        )
+        .unwrap();
+        let told = common[".builds-beside-checkout"]["variables"]["CARGO_TARGET_DIR"]
+            .as_str()
+            .expect("a GitLab job is told a build root");
+        let builds = tempfile::tempdir().unwrap();
+        let checkout = builds.path().join("runner/0/disrupt/kithara");
         fs::create_dir_all(&checkout).unwrap();
         fs::write(checkout.join("Cargo.toml"), b"").unwrap();
-        let build_root = checkout.with_file_name(".kithara.target");
-        let scoped = build_root.join(CacheTrust::Quarantine.as_str());
-        build_dir(&scoped, "lint-0", 1);
-        std::os::unix::fs::symlink("lint-0", scoped.join(consts::BUILD_ALIAS)).unwrap();
+        let root = PathBuf::from(
+            told.replace("${CI_PROJECT_DIR}", checkout.to_str().unwrap())
+                .replace("${CI_PROJECT_NAME}", "kithara"),
+        );
+        build_dir(&root, "lint", 1);
+        std::os::unix::fs::symlink("lint", root.join(consts::BUILD_ALIAS)).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
 
-        assert_eq!(build_roots(root.path()).unwrap(), [build_root]);
+        assert_eq!(root.parent(), fs::canonicalize(&checkout).unwrap().parent());
+        assert!(is_hidden(&root), "{} is not hidden", root.display());
+        let found: Vec<PathBuf> = build_roots(builds.path())
+            .unwrap()
+            .iter()
+            .map(|found| fs::canonicalize(found).unwrap())
+            .collect();
+        assert_eq!(found, [root]);
     }
 
     /// A build alias is a link `ci lane` points at the lane's own directory

@@ -23,7 +23,6 @@ pub enum QualityCommand {
     Assess(assessment::AssessArgs),
     /// Render a compact summary from an existing quality assessment.
     Summary(assessment::SummaryArgs),
-    /// Generate a quality report.
     Report {
         #[arg(long)]
         min_unimock_traits: Option<usize>,
@@ -36,13 +35,9 @@ pub enum QualityCommand {
         #[arg(long)]
         max_local_http_servers: Option<usize>,
     },
-    /// Audit rstest usage.
     RstestAudit,
-    /// Audit trait mocks.
     TraitMockAudit,
-    /// List trait-mock exceptions.
     TraitMockExceptions,
-    /// Check unimock usage.
     UnimockCheck,
     /// Run heavyweight external analyzers outside the fast lint loop.
     Lab {
@@ -56,7 +51,6 @@ fn workspace_root() -> Result<PathBuf> {
     Ok(metadata.workspace_root.into_std_path_buf())
 }
 
-/// Count lines matching `pattern` across the given files.
 fn count_pattern(files: &[PathBuf], pattern: &Regex) -> Result<usize> {
     let mut total = 0usize;
     for file in files {
@@ -70,7 +64,6 @@ fn count_pattern(files: &[PathBuf], pattern: &Regex) -> Result<usize> {
     Ok(total)
 }
 
-/// Collect `.rs` files from more than one directory (skipping missing ones).
 fn collect_rs_files(dirs: &[&Path]) -> Result<Vec<PathBuf>> {
     let mut all = Vec::new();
     for dir in dirs {
@@ -82,7 +75,6 @@ fn collect_rs_files(dirs: &[&Path]) -> Result<Vec<PathBuf>> {
     Ok(all)
 }
 
-/// Count `.rs` files under directories whose parent path includes a `benches` component.
 fn count_bench_rs_files(dirs: &[&Path]) -> Result<usize> {
     let mut count = 0usize;
     for dir in dirs {
@@ -101,7 +93,6 @@ fn count_bench_rs_files(dirs: &[&Path]) -> Result<usize> {
     Ok(count)
 }
 
-/// Count `.rs` files in a directory (recursively).
 fn count_rs_files_in(dir: &Path) -> Result<usize> {
     if !dir.exists() {
         return Ok(0);
@@ -110,20 +101,16 @@ fn count_rs_files_in(dir: &Path) -> Result<usize> {
     Ok(files.len())
 }
 
-/// Dispatch quality assessment, reporting, and lab subcommands.
-///
+/// Dispatch quality subcommands.
 /// # Errors
-///
-/// Returns an error if workspace inspection or the selected subcommand fails.
+/// Returns workspace or subcommand errors.
 pub fn run(cmd: &QualityCommand, ctx: &Ctx) -> Result<()> {
     run_with_callback_tail(cmd, ctx, &lab::unwired_callback_tail)
 }
 
-/// Dispatch quality subcommands with an injected `audio-callback-tails` runner.
-///
+/// Dispatch quality subcommands with an injected tail runner.
 /// # Errors
-///
-/// Returns an error if workspace inspection or the selected subcommand fails.
+/// Returns workspace or subcommand errors.
 pub fn run_with_callback_tail(
     cmd: &QualityCommand,
     ctx: &Ctx,
@@ -437,7 +424,6 @@ struct TraitFileInfo {
     unimock_count: usize,
 }
 
-/// Scan `.rs` files in `crates/` and collect trait file info.
 fn scan_trait_files(root: &Path) -> Result<Vec<TraitFileInfo>> {
     let crates_dir = root.join("crates");
     let files = walk_rs_files(&crates_dir)?;

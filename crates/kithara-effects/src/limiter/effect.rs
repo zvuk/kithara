@@ -930,8 +930,8 @@ mod tests {
         }
 
         // WHY: The last frame of a block judges the interval ahead of it against a held
-        // tail, and the samples that actually follow arrive only in the next block, by
-        // which time that frame has left. Without lookahead the seam therefore leaks, and
+        // tail, and the samples that follow arrive only in the next block, by
+        // which time that frame has left. Without lookahead, the seam leaks, and
         // the leak is bounded and named rather than hidden: it must stay inside the
         // headroom the ceiling itself reserves, so the seam never reaches full scale.
         const SEAM_LEAK_DB: f32 = 0.1;

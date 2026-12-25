@@ -1535,7 +1535,7 @@ async fn gapless_eof_flushes_once_and_drains_every_frame_across_repeated_ticks(
         fixture.source.finish_deferred();
     }
 
-    // Resolve the wedged transition: the next promote attempt retires the
+    // Resolve the wedged transition: the next try to promote retires the
     // incoming, releasing the held EOF so it can finalize and flush the
     // gapless boundary exactly once.
     fixture.control.set_promotion(VariantPromotion::Stale);

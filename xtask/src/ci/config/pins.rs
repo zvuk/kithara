@@ -394,9 +394,38 @@ pub(crate) fn required_pin<'a>(pins: &'a Value, key: &str) -> Result<&'a str> {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
-    use crate::testing::workspace::root as workspace_root;
+    use crate::{consts, testing::workspace::root as workspace_root};
+
+    #[test]
+    fn pinned_nightly_emits_the_apple_docgen_schema() {
+        let pins = CiPins::load(&workspace_root().join(consts::PINS_PATH)).unwrap();
+        assert!(pins.nightly_toolchain.starts_with("nightly-"));
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("probe.rs"), "pub fn probe() {}").unwrap();
+        let output = std::process::Command::new("rustup")
+            .current_dir(dir.path())
+            .args([
+                "run",
+                &pins.nightly_toolchain,
+                "rustdoc",
+                "-Zunstable-options",
+                "--output-format=json",
+                "-o",
+                ".",
+                "probe.rs",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json = fs::read(dir.path().join("probe.json")).unwrap();
+        let krate: rustdoc_types::Crate = serde_json::from_slice(&json).unwrap();
+        assert_eq!(krate.format_version, rustdoc_types::FORMAT_VERSION);
+    }
 
     #[test]
     fn digests_are_bounded() {

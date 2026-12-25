@@ -15,17 +15,13 @@ use super::{
     selection::{LaneToggles, lane_features, validate_config},
 };
 
-/// What a caller asks of one lane: the lane, its backend and its toggles.
 pub struct LaneChoice<'a> {
     pub backend: &'a str,
     pub lane: &'a str,
     pub toggles: LaneToggles,
 }
 
-/// One lane resolved to everything its command is rendered from.
-///
-/// A stress manifest records it, so a report compares the runner a campaign
-/// ran with against the one the configuration resolves to now.
+/// Resolved lane fields used to render commands and compare manifests.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedLane {
@@ -37,11 +33,10 @@ pub struct ResolvedLane {
     pub features: Vec<String>,
 }
 
-/// Resolves `choice` against the lane configuration.
+/// Resolves `choice` against `test`.
 ///
 /// # Errors
-///
-/// Returns an error if the configuration is invalid, or the lane or backend is undefined.
+/// Fails if config is invalid or lane/backend is undefined.
 pub fn resolve(test: &TestCommandConfig, choice: &LaneChoice<'_>) -> Result<ResolvedLane> {
     validate_config(test)?;
     let lane = test
@@ -72,11 +67,7 @@ pub fn resolve(test: &TestCommandConfig, choice: &LaneChoice<'_>) -> Result<Reso
 }
 
 impl ResolvedLane {
-    /// The cargo arguments the lane's typed options derive. `profile_flag` is
-    /// the one flag the runners spell differently: nextest takes the Cargo
-    /// profile as `--cargo-profile` and hands it to `cargo test` as
-    /// `--profile`. A caller that selects packages drops the workspace
-    /// selection.
+    /// Cargo args for the lane; `profile_flag` adapts nextest vs `cargo test`.
     pub(super) fn cargo_args(&self, profile_flag: &str, caller_selects: bool) -> Vec<String> {
         let mut args = Vec::new();
         if matches!(&self.runner, TestRunner::Cargo(cargo) if cargo.doc) {
@@ -109,27 +100,18 @@ impl ResolvedLane {
         args
     }
 
-    /// The lane's command for `action`, with the caller's arguments placed by
-    /// three rules. A `cargo test` lane that names its own Cargo profile keeps
-    /// it, because `cargo test` refuses a second `--profile`. A caller
-    /// filterset narrows the lane's filter instead of joining it, because
-    /// nextest unions repeated `-E`. A caller package selection replaces a
-    /// workspace selection, so `-p` narrows any workspace lane.
-    /// Archive creation carries the build options, not runtime test selection;
-    /// its caller supplies only archive-valid build and global arguments.
+    /// Builds the command for `action`, keeping lane profile and intersecting caller filters.
     ///
     /// # Errors
-    ///
-    /// Returns an error if resolving `cargo` or combining caller filters fails.
+    /// Fails if resolving `cargo` or combining filters fails.
     pub fn command(&self, action: NextestAction, caller: &[String]) -> Result<Command> {
         self.render(action, caller, true)
     }
 
-    /// List or run an existing archive without Cargo build options.
+    /// Lists or runs an archive without Cargo build options.
     ///
     /// # Errors
-    ///
-    /// Returns an error for Cargo suites, archive creation, or invalid filters.
+    /// Fails for Cargo suites, archive creation, or invalid filters.
     pub fn command_from_archive(
         &self,
         action: NextestAction,
@@ -142,12 +124,8 @@ impl ResolvedLane {
         if !matches!(self.runner, TestRunner::Nextest(_)) {
             bail!("test lane `{}` cannot consume a nextest archive", self.lane);
         }
-        let (runner, binary) = split_at_separator(caller);
-        let mut command = self.render(action, runner, false)?;
+        let mut command = self.render(action, caller, false)?;
         command.arg("--archive-file").arg(archive);
-        if runner.len() != caller.len() {
-            command.arg("--").args(binary);
-        }
         Ok(command)
     }
 
@@ -223,12 +201,10 @@ impl ResolvedLane {
         Ok(command)
     }
 
-    /// The lane with its own build, running only the tests it selects that
-    /// `filterset` selects too.
+    /// Narrows this lane by `filterset`.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the lane uses `cargo test`, which does not support filtersets.
+    /// Fails for `cargo test` lanes.
     pub fn filtered(mut self, filterset: String) -> Result<Self> {
         let TestRunner::Nextest(nextest) = &mut self.runner else {
             bail!(
@@ -243,11 +219,8 @@ impl ResolvedLane {
         Ok(self)
     }
 
-    /// A recorded runner has to be one a lane could resolve to.
-    ///
     /// # Errors
-    ///
-    /// Returns an error if resolved fields or features violate configuration invariants.
+    /// Fails if resolved fields violate config invariants.
     pub fn validate(&self) -> Result<()> {
         for (field, value) in [
             ("lane", self.lane.as_str()),
@@ -276,7 +249,6 @@ impl ResolvedLane {
     }
 }
 
-/// `args` without `--profile` and its value.
 fn without_profile(args: &[String]) -> Vec<String> {
     let mut kept = Vec::with_capacity(args.len());
     let mut iter = args.iter();
@@ -290,14 +262,12 @@ fn without_profile(args: &[String]) -> Vec<String> {
     kept
 }
 
-/// Whether the caller names packages, which replaces a workspace selection.
 pub(super) fn selects_packages(args: &[String]) -> bool {
     let (args, _) = split_at_separator(args);
     args.iter()
         .any(|arg| arg.starts_with("-p") || arg == "--package" || arg.starts_with("--package="))
 }
 
-/// Caller arguments not already consumed into the resolved lane.
 pub(super) fn runner_passthrough(lane: &ResolvedLane, caller: Vec<String>) -> Vec<String> {
     if matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
         Vec::new()
@@ -306,7 +276,6 @@ pub(super) fn runner_passthrough(lane: &ResolvedLane, caller: Vec<String>) -> Ve
     }
 }
 
-/// The caller's cargo arguments, and the ones after `--` for the test binary.
 pub(super) fn split_at_separator(args: &[String]) -> (&[String], &[String]) {
     args.iter()
         .position(|arg| arg == "--")
@@ -316,8 +285,7 @@ pub(super) fn split_at_separator(args: &[String]) -> (&[String], &[String]) {
         })
 }
 
-/// The caller's arguments without its filtersets, and those filtersets. A
-/// filterset flag with no value after it is refused rather than dropped.
+/// Splits caller args into non-filters and filtersets; rejects dangling flags.
 pub(super) fn split_filters(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
     const VALUED: [&str; 3] = ["-E", "--filterset", "--filter-expr"];
     const ATTACHED: [&str; 4] = ["--filterset=", "--filter-expr=", "-E=", "-E"];
@@ -325,11 +293,7 @@ pub(super) fn split_filters(args: &[String]) -> Result<(Vec<String>, Vec<String>
     let mut filters = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if arg == "--" {
-            rest.push(arg.clone());
-            rest.extend(iter.cloned());
-            break;
-        } else if VALUED.contains(&arg.as_str()) {
+        if VALUED.contains(&arg.as_str()) {
             let filter = iter
                 .next()
                 .with_context(|| format!("`{arg}` needs a filterset after it"))?;
@@ -343,7 +307,6 @@ pub(super) fn split_filters(args: &[String]) -> Result<(Vec<String>, Vec<String>
     Ok((rest, filters))
 }
 
-/// The lane's filter narrowed by the union of the caller's filtersets.
 pub(super) fn intersect(lane: &str, filters: &[String]) -> String {
     if filters.is_empty() {
         return lane.to_owned();

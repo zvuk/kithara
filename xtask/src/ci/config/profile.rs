@@ -80,6 +80,16 @@ mod tests {
     }
 
     #[test]
+    fn tracked_pins_are_valid_on_every_build_platform() {
+        CiPins::load(&workspace_root().join(".config/ci-pins.toml")).unwrap();
+    }
+
+    #[test]
+    fn fixture_profile_matches_the_host_contract() {
+        fixture().validate_macos_layout().unwrap();
+    }
+
+    #[test]
     fn installed_copies_round_trip_through_toml() {
         let config = fixture();
         let directory = tempfile::tempdir().unwrap();

@@ -363,10 +363,10 @@ pub(crate) async fn answer_subscribe(
 /// Answers every subscription for `expected` from one publication channel,
 /// the way the analysis service answers them from a track's entry.
 ///
-/// A deck keeps the channel it holds while its track and axis hold, but a
+/// A deck keeps the channel it holds while its track and axis hold. A
 /// different track or axis still releases that receiver and asks again. A
 /// fixture that answers once leaves the deck holding nothing from that ask
-/// onwards: it mirrors no further revision, and the pass that publishes sees
+/// onwards. It mirrors no further revision, and the pass that publishes sees
 /// no receiver left. Serving every ask keeps the deck subscribed for as long
 /// as the caller holds the sender.
 pub(crate) async fn serve_subscribe(
@@ -478,10 +478,10 @@ async fn serve_requests(
 /// Wait until the deck has taken a publication at or past `revision`.
 ///
 /// The poll sleeps rather than yielding. A bare yield leaves this task ready
-/// for ever, so the engine never sees every participant idle and never moves
-/// the virtual clock; a deck parked on a timer then waits on a clock this loop
-/// is holding still, and the budget expires on a publication that was only
-/// ever one clock step away.
+/// for ever. The engine then never sees every participant idle and never
+/// moves the virtual clock. A deck parked on a timer waits on a clock this
+/// loop is holding still. The budget expires on a publication that was only
+/// one clock step away.
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 pub(crate) async fn wait_for_revision(state: &Mutex<UiState>, revision: u64) {
     let _ = __hang_detector.remaining();

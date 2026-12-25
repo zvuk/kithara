@@ -133,9 +133,10 @@ fn watch(
 #[cfg(all(test, unix))]
 mod tests {
     use std::{
+        collections::BTreeMap,
+        ffi::OsStr,
         io::{BufRead, BufReader},
         process::Stdio,
-        sync::mpsc,
     };
 
     use anyhow::anyhow;
@@ -145,12 +146,66 @@ mod tests {
     use super::*;
     use crate::testing::signals;
 
+    #[test]
+    fn the_server_uses_its_service_directory_for_data_credentials_and_audit() {
+        let root = Path::new("/Volumes/KitharaCI/services/ci-cache");
+        let command = server(root);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [OsStr::new("server"), root.join("data").as_os_str()]
+        );
+        let environment = command.get_envs().collect::<BTreeMap<_, _>>();
+        for (name, relative) in [
+            ("RUSTFS_ACCESS_KEY_FILE", "config/admin-user"),
+            ("RUSTFS_SECRET_KEY_FILE", "config/admin-password"),
+            ("RUSTFS_AUDIT_WEBHOOK_QUEUE_DIR_RECENCY", "audit"),
+        ] {
+            assert_eq!(
+                environment[OsStr::new(name)],
+                Some(root.join(relative).as_os_str())
+            );
+        }
+    }
+
+    #[test]
+    fn the_store_sends_its_audit_log_to_the_evictor_beside_it() {
+        let command = server(Path::new("/"));
+        let environment = command.get_envs().collect::<BTreeMap<_, _>>();
+        let setting = |name: &str| environment[OsStr::new(name)].unwrap().to_str().unwrap();
+        let endpoint =
+            reqwest::Url::parse(setting("RUSTFS_AUDIT_WEBHOOK_ENDPOINT_RECENCY")).unwrap();
+        assert_eq!(setting("RUSTFS_AUDIT_ENABLE"), "true");
+        assert_eq!(setting("RUSTFS_AUDIT_WEBHOOK_ENABLE_RECENCY"), "on");
+        assert!(consts::EVICT_LISTEN.ip().is_loopback());
+        assert_eq!(
+            endpoint.host_str(),
+            Some(consts::EVICT_LISTEN.ip().to_string().as_str())
+        );
+        assert_eq!(endpoint.port(), Some(consts::EVICT_LISTEN.port()));
+        assert_eq!(
+            setting("RUSTFS_OUTBOUND_ALLOW_ORIGINS"),
+            endpoint.origin().ascii_serialization()
+        );
+        assert_eq!(setting("RUSTFS_AUDIT_WEBHOOK_QUEUE_LIMIT_RECENCY"), "20000");
+    }
+
+    /// Listing walks on a busy shared disk exceed the store default stall.
+    /// The high-latency profile keeps a progressing walk from losing quorum.
+    #[test]
+    fn the_store_uses_the_high_latency_drive_timeout_profile() {
+        let command = server(Path::new("/"));
+        let environment = command.get_envs().collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            environment[OsStr::new("RUSTFS_DRIVE_TIMEOUT_PROFILE")],
+            Some(OsStr::new("high_latency"))
+        );
+    }
+
     /// A store that says it is up, and stops cleanly when asked.
     fn store(then: &str) -> Child {
         let mut store = child::spawn(
             Command::new("sh")
                 .args(["-c", &format!("trap 'exit 0' TERM; echo up; {then}")])
-                .stdin(Stdio::piped())
                 .stdout(Stdio::piped()),
         )
         .expect("the stand-in store starts");
@@ -164,20 +219,15 @@ mod tests {
 
     /// A store that serves until it is asked to stop.
     fn serving() -> Child {
-        store("read _")
+        store("while :; do sleep 0.05; done")
     }
 
-    fn evicting() -> (mpsc::Sender<()>, JoinHandle<Result<Infallible>>) {
-        let (held, released) = mpsc::channel();
-        let task = thread::spawn(move || {
-            let _ = released.recv();
-            Err(anyhow!("test evictor released"))
-        });
-        (held, task)
-    }
-
-    fn ready_url(server: &Server) -> String {
-        format!("http://{}/health/ready", server.server_addr())
+    fn evicting() -> JoinHandle<Result<Infallible>> {
+        thread::spawn(|| {
+            loop {
+                thread::park();
+            }
+        })
     }
 
     #[test]
@@ -185,10 +235,9 @@ mod tests {
         let _signals = signals();
         let cancel = Cancel::install().unwrap();
         let mut store = serving();
-        let (_held, evictor) = evicting();
 
         low_level::raise(SIGTERM).unwrap();
-        watch(&mut store, evictor, &cancel).expect("a stop signal is a clean end");
+        watch(&mut store, evicting(), &cancel).expect("a stop signal is a clean end");
 
         let status = store
             .try_wait()
@@ -202,9 +251,8 @@ mod tests {
         let _signals = signals();
         let cancel = Cancel::install().unwrap();
         let mut store = store("exit 3");
-        let (_held, evictor) = evicting();
 
-        let error = watch(&mut store, evictor, &cancel).expect_err("the store is gone");
+        let error = watch(&mut store, evicting(), &cancel).expect_err("the store is gone");
 
         assert!(error.to_string().contains("store exited"), "{error:#}");
     }
@@ -229,38 +277,17 @@ mod tests {
         assert_eq!(status.code(), Some(0), "the store was killed: {status}");
     }
 
-    #[test]
-    fn the_store_stops_when_the_evictor_panics() {
-        let _signals = signals();
-        let cancel = Cancel::install().unwrap();
-        let mut store = serving();
-        let evictor = thread::spawn(|| panic!("the evictor panicked"));
-
-        let error = watch(&mut store, evictor, &cancel).expect_err("the evictor is gone");
-
-        assert!(
-            format!("{error:#}").contains("the evictor panicked"),
-            "{error:#}"
-        );
-        let status = store
-            .try_wait()
-            .unwrap()
-            .expect("the store outlived the stack");
-        assert_eq!(status.code(), Some(0), "the store was killed: {status}");
-    }
-
+    /// `RustFS` answers 503 while it starts, and the setup that follows talks
+    /// to it.
     #[test]
     fn the_store_is_ready_once_it_answers_ready() {
         let _signals = signals();
         let cancel = Cancel::install().unwrap();
         let server = Server::http("127.0.0.1:0").unwrap();
-        let url = ready_url(&server);
-        let replies = thread::spawn(move || {
-            for code in [503, 200] {
-                let request = server
-                    .recv_timeout(consts::GRACE)
-                    .unwrap()
-                    .expect("readiness must retry after a refused response");
+        let url = format!("http://{}/health/ready", server.server_addr());
+        thread::spawn(move || {
+            for (answered, request) in server.incoming_requests().enumerate() {
+                let code = if answered == 0 { 503 } else { 200 };
                 request.respond(Response::empty(code)).unwrap();
             }
         });
@@ -270,7 +297,6 @@ mod tests {
 
         child::terminate(&mut store, consts::GRACE).unwrap();
         outcome.expect("the store answered ready");
-        replies.join().unwrap();
     }
 
     #[test]
@@ -278,9 +304,13 @@ mod tests {
         let _signals = signals();
         let cancel = Cancel::install().unwrap();
         let server = Server::http("127.0.0.1:0").unwrap();
-        let url = ready_url(&server);
+        let url = format!("http://{}/health/ready", server.server_addr());
+        thread::spawn(move || {
+            for request in server.incoming_requests() {
+                request.respond(Response::empty(503)).unwrap();
+            }
+        });
         let mut store = store("exit 5");
-        store.wait().unwrap();
 
         let error = ready(&mut store, &url, &cancel).expect_err("the store is gone");
 
@@ -291,12 +321,10 @@ mod tests {
     fn the_wait_for_the_store_is_given_up_on_a_stop_signal() {
         let _signals = signals();
         let cancel = Cancel::install().unwrap();
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let url = ready_url(&server);
         let mut store = serving();
 
         low_level::raise(SIGTERM).unwrap();
-        let outcome = ready(&mut store, &url, &cancel);
+        let outcome = ready(&mut store, "http://127.0.0.1:9/", &cancel);
 
         child::terminate(&mut store, consts::GRACE).unwrap();
         assert!(outcome.is_err(), "the start went on past a stop signal");

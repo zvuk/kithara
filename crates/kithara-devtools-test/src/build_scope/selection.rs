@@ -164,7 +164,7 @@ pub(crate) fn narrow(
         }
         TestRunner::Cargo(_) => return Ok(lane),
     };
-    if request.execution_only || (request.narrow.is_none() && request.platform.is_none()) {
+    if request.narrow.is_none() && request.platform.is_none() {
         return Ok(lane);
     }
     let caller_packages = selects_packages(&request.passthrough);

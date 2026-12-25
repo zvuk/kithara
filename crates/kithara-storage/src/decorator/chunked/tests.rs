@@ -46,14 +46,15 @@ fn open_chunked(dir: &TempDir, name: &str) -> (AtomicChunked<MmapDriver>, PathBu
 
 /// Open the way the shipped path opens.
 ///
-/// The claim protocol asserted here reads the same under either barrier, but
-/// `open` puts a `sync_data` in front of every rename and this module is its
-/// only caller in the workspace: `kithara-assets` opens the disk backend
-/// deferred. So a test that commits twice buys two medium-speed durability
-/// waits that nothing here asserts, and on a contended disk that is what
-/// carries it past a budget its ten siblings share. The barrier keeps its
-/// coverage where it is actually reachable: the concurrent-claim sibling
-/// still opens through `open`, and never commits.
+/// The claim protocol asserted here reads the same under either barrier.
+/// `open` puts a `sync_data` in front of every rename, and this module is
+/// its only caller in the workspace.
+/// `kithara-assets` opens the disk backend deferred.
+/// Two commits add two medium-speed durability waits that nothing here asserts.
+/// On a contended disk that is what carries it past a budget its ten
+/// siblings share.
+/// The barrier keeps its coverage where it is reachable: the
+/// concurrent-claim sibling still opens through `open`, and never commits.
 fn open_chunked_result(dir: &TempDir, name: &str) -> StorageResult<AtomicChunked<MmapDriver>> {
     let canonical = dir.path().join(name);
     let cancel = CancelToken::never();
@@ -389,10 +390,11 @@ fn a_reclaimed_tmp_carries_no_byte_of_its_dead_owner() {
     );
 }
 
-/// Emptiness is the invariant the driver reads the tmp against:
-/// `MmapDriver::open` adopts a non-empty file whole — available `0..len`,
-/// committed, `final_len` set — so a dead owner's bytes come back as readable
-/// payload, not as residue nothing can reach.
+/// Emptiness is the invariant the driver reads the tmp against.
+/// `MmapDriver::open` adopts a non-empty file whole: available `0..len`,
+/// committed, and `final_len` set.
+/// A dead owner's bytes then come back as readable payload, not as
+/// residue nothing can reach.
 #[kithara::test(timeout(Long))]
 fn a_reclaimed_tmp_offers_none_of_its_dead_owner_as_payload() {
     let dir = TempDir::new().unwrap();

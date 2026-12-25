@@ -13,26 +13,16 @@ private extension XCUIElement {
     }
 }
 
-/// XCUITest reproducing the false-EOF auto-advance from `kithara/app.log`
-/// at 06:39:13. A prod DRM track is selected and scrubbed to ~45 % before
-/// warm-up. The decoder fails with `SeekOutOfRange` ->
-/// `isomp4: no atom pending read`, and the queue advances silently.
+/// XCUITest for the false-EOF auto-advance regression (06:39:13).
+/// Scrubbing a prod DRM track to ~45% before warm-up caused
+/// `SeekOutOfRange` and silent queue advance.
 ///
-/// This test is the **regression gate** driving the demo through the
-/// OS-level UIKit accessibility tree. Unlike pass-by-design unit tests, it
-/// exercises the real UI the user trusts.
+/// Drives the demo through the UIKit accessibility tree. After scrubbing
+/// past the buffered range, within 8 s either:
+///   * the current track did NOT change, or
+///   * the current track changed and `errorMessage` is visible.
 ///
-/// # Contract under test
-///
-/// After scrubbing past the buffered range, ONE of the following must be
-/// visible in the UI within 8 s:
-///   * the current track did NOT change, OR
-///   * the current track changed AND the `errorMessage` element
-///     is visible (graceful track-failed surface).
-///
-/// What MUST NOT happen is a silent auto-advance: the row label
-/// of the now-playing item changing without an error surface. That is
-/// the false-EOF cascade the user keeps reproducing.
+/// Silent auto-advance without an error surface is a failure.
 @MainActor
 final class FalseEofRegression: XCTestCase {
     override func setUp() {

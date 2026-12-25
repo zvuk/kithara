@@ -67,7 +67,24 @@ impl TestBudget {
                 Self::Network => budgets.network,
             }
         };
-        configured.unwrap_or_else(|| self.timeout(flash))
+        self.resolve_wall(flash, configured)
+    }
+
+    /// Apply an environment override to the tier's own allowance.
+    ///
+    /// Under instrumentation the allowance [`Self::timeout`] documents is a
+    /// floor: an override may raise it but never lower it below the headroom
+    /// that mode needs. Every other mode takes the override as given.
+    #[must_use]
+    fn resolve_wall(self, flash: bool, configured: Option<Duration>) -> Duration {
+        let allowance = self.timeout(flash);
+        match configured {
+            None => allowance,
+            Some(configured) if cfg!(any(coverage, rtsan, target_os = "android")) => {
+                configured.max(allowance)
+            }
+            Some(configured) => configured,
+        }
     }
 }
 
@@ -247,6 +264,62 @@ mod tests {
         for invalid in ["Short", "Medium", "Unknown", "quick"] {
             assert!(invalid.parse::<TestBudget>().is_err(), "{invalid}");
         }
+    }
+
+    /// An environment override may raise an instrumented budget but never lower
+    /// it below the headroom `timeout` documents for that mode. Every other
+    /// mode takes the override as given.
+    #[kithara::test]
+    fn an_override_never_lowers_an_instrumented_budget_below_its_allowance() {
+        let instrumented = cfg!(any(coverage, rtsan, target_os = "android"));
+        for budget in [
+            TestBudget::Quick,
+            TestBudget::Long,
+            TestBudget::Heavy,
+            TestBudget::Network,
+        ] {
+            let allowance = budget.timeout(false);
+            assert_eq!(
+                budget.resolve_wall(false, None),
+                allowance,
+                "an unset override keeps the tier allowance"
+            );
+            let lowered = budget.resolve_wall(false, Some(Duration::from_secs(3)));
+            let raised = budget.resolve_wall(false, Some(Duration::from_secs(900)));
+            assert_eq!(
+                lowered,
+                if instrumented {
+                    allowance
+                } else {
+                    Duration::from_secs(3)
+                },
+                "only an instrumented budget keeps its allowance against a lower override"
+            );
+            assert_eq!(
+                raised,
+                Duration::from_secs(900).max(allowance),
+                "an override above the allowance wins in every mode"
+            );
+        }
+    }
+
+    /// The headroom `timeout` documents for an instrumented `Quick` budget.
+    #[kithara::test]
+    fn an_instrumented_quick_budget_keeps_its_ten_second_floor() {
+        if !cfg!(any(coverage, rtsan, target_os = "android")) {
+            return;
+        }
+        assert_eq!(TestBudget::Quick.timeout(false), Duration::from_secs(10));
+        assert_eq!(
+            TestBudget::Quick.resolve_wall(false, Some(Duration::from_secs(3))),
+            Duration::from_secs(10),
+            "a global override cannot drop instrumented Quick below its floor"
+        );
+        assert_eq!(
+            TestBudget::Quick.resolve_wall(false, Some(Duration::from_secs(20))),
+            Duration::from_secs(20),
+            "an override above the floor still wins"
+        );
     }
 
     /// A tie is deterministic only on the virtual clock: on the real clock,

@@ -1535,7 +1535,7 @@ proptest! {
         // whose whole budget is four hours and which has four more crates to
         // interpret. That lane is here for the atomics' memory ordering, and a
         // handful of sequences reaches the same stores and loads; the full
-        // sweep still runs on every lane that executes rather than interprets.
+        // sweep still runs on every lane that runs rather than interprets.
         cases: if cfg!(miri) { 8 } else { 64 },
         ..ProptestConfig::default()
     })]

@@ -13,11 +13,12 @@ pub(crate) const REST_OF_DRAFT_FLAG: &str = "--rest-of-draft";
 /// Set on a ready verification that follows its draft's passed run of the
 /// same merge: it runs only what that draft left.
 pub(crate) const QUARANTINE_REUSED_ENV: &str = "KITHARA_QUARANTINE_REUSED";
-/// Set on a ready verification that follows its draft: a GitLab regular
-/// expression naming the jobs that draft ran with success.
-pub(crate) const QUARANTINE_DRAFT_JOBS_ENV: &str = "KITHARA_QUARANTINE_DRAFT_JOBS";
-/// Jobs that still require execution, encoded as a GitLab job-name expression.
+/// Set on a verification that repeats the jobs a rejected run of the same
+/// head failed: a GitLab regular expression naming them.
 pub(crate) const QUARANTINE_JOBS_ENV: &str = "KITHARA_QUARANTINE_JOBS";
+/// The GitLab job that judges the lanes reporting to it, which fail without
+/// gating on their own.
+pub(crate) const VERDICT_JOB: &str = "verdict";
 
 pub(crate) const WINDOWS_DIAGNOSTIC_REPORTS: usize = 64;
 pub(crate) const WINDOWS_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -274,6 +275,10 @@ pub(crate) const GRACE: Duration = Duration::from_secs(10);
 pub(crate) const STATUS_CONTEXT: &str = "kithara/gitlab-verification";
 pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 
+/// Clock lanes that a Ready pull request can narrow.
+pub(crate) const READY_CLOCK_LANES: &[&str] =
+    &["linux-test-real-clock", "linux-test-simulated-clock"];
+
 /// Shared type owners whose change reaches every product suite.
 pub(crate) const SHARED_OWNERS: &[&str] = &["kithara-stream", "kithara-signal"];
 
@@ -377,8 +382,8 @@ pub(crate) const PINS_PATH: &str = ".config/ci-pins.toml";
 pub(crate) const CACHE_COMPOSE_FILE: &str = "docker/ci-cache.compose.yml";
 
 /// Local image tag declared by [`CACHE_COMPOSE_FILE`] for the shared cache
-/// service. Pinned by test against that Compose file so cleanup and installed
-/// service policy protect the cache image even without a repository checkout.
+/// service. Cleanup and installed service policy protect the cache image even
+/// without a repository checkout.
 pub(crate) const CACHE_SERVICE_IMAGE: &str = "kithara-ci-cache:local";
 
 /// Where the cache stack's own processes reach the store: beside them, in
@@ -460,6 +465,13 @@ pub(crate) const PROJECT_IMAGE_REPOSITORIES: &[&str] = &[
     "kithara-ci-android",
     "kithara-ci-android-runner",
 ];
+
+#[cfg(test)]
+pub(crate) const LISTED: &str = "kithara-ci:linux-20260729\n\
+                      kithara-ci:linux-20260806d\n\
+                      kithara-ci-android:linux-20260806c\n\
+                      kithara-ci-android-runner:linux-20260806c\n\
+                      kithara-ci-runner:linux-20260806d\n";
 
 /// Where the generated project is written when no path is given.
 pub(crate) const FILE: &str = "/etc/kithara-ci/docker-compose.yml";
@@ -650,6 +662,36 @@ pub(crate) const FREE_NORMAL: u64 = 100;
 #[cfg(test)]
 pub(crate) const FREE_AGGRESSIVE: u64 = 20;
 
+/// Verbatim from the host while the macOS runner was crash-looping.
+#[cfg(test)]
+pub(crate) const CRASH_LOOP_LISTING: &str = "\
+82778\t0\tcom.zvuk.kithara-ci.gitlab-runner
+-\t0\tcom.zvuk.kithara-ci.health
+-\t1\tcom.zvuk.kithara-ci.macos-runner
+-\t0\tcom.zvuk.kithara-ci.cleanup
+54543\t0\tcom.zvuk.kithara-ci.colima
+";
+
+/// Shape produced by `diskutil apfs list` on the CI host: every field line
+/// carries the container's `|` tree guides.
+#[cfg(test)]
+pub(crate) const APFS_LIST: &str = "\
+|   +-> Volume disk3s6 4E1F0D1A-0000-0000-0000-000000000000\n\
+|   |   ---------------------------------------------------\n\
+|   |   APFS Volume Disk (Role):   disk3s6 (VM)\n\
+|   |   Name:                      VM (Case-insensitive)\n\
+|   |   Capacity Consumed:         2147504128 B (2.1 GB)\n\
+|   |\n\
+|   +-> Volume disk3s7 07077B7C-0000-0000-0000-000000000000\n\
+|       ---------------------------------------------------\n\
+|       APFS Volume Disk (Role):   disk3s7 (No specific role)\n\
+|       Name:                      KitharaCI (Case-sensitive)\n\
+|       Mount Point:               /Volumes/KitharaCI\n\
+|       Capacity Consumed:         28917514240 B (28.9 GB)\n\
+|       Capacity Reserve:          None\n\
+|       Capacity Quota:            300000002048 B (300.0 GB) (9.6% reached)\n\
+|       Sealed:                    No\n";
+
 /// Env var where `ci lane` tells later steps the timing-report path. Set only
 /// when the build wrote a report.
 pub(crate) const LANE_TIMINGS_ENV: &str = "KITHARA_LANE_TIMINGS";
@@ -822,14 +864,14 @@ pub(crate) const APPLE_DERIVED_DATA_ROOT_MARKER: &str = ".kithara-derived-data-r
 pub(crate) const APPLE_DERIVED_DATA_PREFIX: &str = "KitharaDemo-";
 pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
 pub(crate) const IOS_SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
+pub(crate) const IOS_NEXTEST_PROFILE: &str = "ios";
 pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
 pub(crate) const IOS_RUST_REPORT: &str = "apple-ios-test-rust";
 pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";
 
 /// The pipeline kinds a lane can name. Kept beside cache groups, which the
 /// catalog validates by name for the same reason. The executor enum lives in
-/// `ci::run`, and config load rejects unknown kinds early. `lane_config.rs`
-/// pins the two lists together.
+/// `ci::run`, and config load rejects unknown kinds early.
 pub(crate) const PIPELINE_KINDS: [&str; 9] = [
     "bench",
     "branch",
@@ -1175,3 +1217,12 @@ pub(crate) const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
 pub(crate) const ARTIFACT_DIR: &str = ".ci-artifacts/apple-safari";
 pub(crate) const MANIFEST_NAME: &str = "manifest.json";
 pub(crate) const MANIFEST_VERSION: u32 = 1;
+pub(crate) const APPLE_TEST: &str = "apple-test";
+pub(crate) const APPLE_TEST_FLASH_OFF: &str = "apple-test-flash-off";
+pub(crate) const NEXTEST: &str = "cargo-nextest";
+pub(crate) const DOC_LANE: &str = "apple-doc";
+pub(crate) const CLONE_ENV: &str = "clone.env";
+pub(crate) const RECEIPT: &str = "receipt.json";
+pub(crate) const XTASK: &str = "xtask";
+pub(crate) const SOURCE_VAR: &str = "KITHARA_PREBUILT_SOURCE";
+pub(crate) const ARTIFACTS: &str = ".ci-artifacts";

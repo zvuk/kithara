@@ -53,10 +53,9 @@ struct DependencyBlock<'a> {
     lines: Vec<&'a str>,
 }
 
-/// Run the requested manifest maintenance command.
-///
+/// Run manifest maintenance.
 /// # Errors
-/// Returns an error if workspace manifests fail verification or cannot be rewritten.
+/// Returns check or rewrite errors.
 pub fn run(args: &ManifestArgs, ctx: &Ctx) -> Result<()> {
     match &args.command {
         ManifestCommand::DependencyOrder(args) => dependency_order(args, ctx),
@@ -130,11 +129,9 @@ fn workspace_manifests(metadata: &Metadata) -> ManifestSet {
     }
 }
 
-/// List workspace directories containing handwritten (non-hakari) manifests.
-///
+/// List directories with handwritten workspace manifests.
 /// # Errors
-///
-/// Returns an error if reading Cargo metadata or a manifest file fails.
+/// Returns metadata or read errors.
 pub fn handwritten_workspace_manifest_dirs() -> Result<Vec<PathBuf>> {
     let metadata = MetadataCommand::new()
         .no_deps()
@@ -218,10 +215,9 @@ fn rewrite_manifest(source: &str, internal: &BTreeMap<String, BTreeSet<String>>)
     }
 }
 
-/// Insert `dependency = { workspace = true }` into a manifest if absent.
-///
+/// Insert `dependency = { workspace = true }` if absent.
 /// # Errors
-/// Returns an error if the manifest cannot be parsed or lacks `[dependencies]`.
+/// Returns parse errors or missing `[dependencies]`.
 pub fn add_workspace_dependency(
     source: &str,
     dependency: &str,

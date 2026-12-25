@@ -119,16 +119,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn malformed_budgets_are_refused() {
-        assert!(budgets("CACHE_SCOPES=sample\nCACHE_BUCKET_QUOTA=1GB").is_ok());
-        for settings in [
-            "CACHE_SCOPES=sample",
-            "CACHE_BUCKET_QUOTA=1GB",
-            "CACHE_SCOPES=sample\nCACHE_BUCKET_QUOTA=",
-            "CACHE_SCOPES=sample\nCACHE_BUCKET_QUOTA=1GB\nCACHE_BUCKET_QUOTA=2GB",
-            "CACHE_SCOPES=sample\nCACHE_BUCKET_QUOTA=\"1GB",
+    fn native_service_retains_scopes_budgets_and_private_identity() {
+        let config = crate::ci::config::fixture();
+        let definition = launchd(&config, Path::new("/ci/rustfs/1.0.1"),
+            "CACHE_SCOPES=\"trusted review quarantine\"\nCACHE_BUCKET_QUOTA=20GiB\nCACHE_BUCKET_QUOTA_REVIEW=40GiB\nCACHE_CLIENT_ENDPOINT=http://old:19000\n").unwrap();
+        let plist = plist::Value::from_reader_xml(definition.as_bytes()).unwrap();
+        let dictionary = plist.as_dictionary().unwrap();
+        let args = dictionary["ProgramArguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_string().unwrap())
+            .collect::<Vec<_>>();
+        for expected in [
+            "CACHE_SCOPES=trusted review quarantine",
+            "CACHE_BUCKET_QUOTA_REVIEW=40GiB",
+            "RUSTFS_ADDRESS=127.0.0.1:9000",
+            "RUSTFS_CONSOLE_ENABLE=false",
+            "CACHE_CLIENT_ENDPOINT=http://127.0.0.1:9000",
         ] {
-            assert!(budgets(settings).is_err(), "{settings:?}");
+            assert!(args.contains(&expected), "{args:?}");
+        }
+        assert!(args.iter().any(|arg| arg.ends_with("/ci-cache/admin-home")));
+        assert!(!definition.contains("old:19000"));
+        assert!(!definition.contains("docker"));
+        assert_eq!(dictionary["KeepAlive"].as_boolean(), Some(true));
+        assert_eq!(
+            dictionary["SoftResourceLimits"].as_dictionary().unwrap()["NumberOfFiles"]
+                .as_unsigned_integer(),
+            Some(65_536)
+        );
+        assert!(
+            dictionary["EnvironmentVariables"].as_dictionary().unwrap()["PATH"]
+                .as_string()
+                .unwrap()
+                .starts_with("/ci/rustfs/1.0.1:")
+        );
+    }
+
+    #[test]
+    fn missing_duplicate_or_unterminated_budgets_fail_installation() {
+        for settings in [
+            "",
+            "CACHE_SCOPES=review",
+            "CACHE_SCOPES=review\nCACHE_SCOPES=trusted\nCACHE_BUCKET_QUOTA=20GiB",
+            "CACHE_SCOPES=\"review\nCACHE_BUCKET_QUOTA=20GiB",
+        ] {
+            assert!(budgets(settings).is_err(), "{settings}");
         }
     }
 }

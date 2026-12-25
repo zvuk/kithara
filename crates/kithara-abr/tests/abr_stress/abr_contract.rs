@@ -55,7 +55,7 @@ async fn manual_set_mode_uses_same_commit_path() {
     state.set_mode(AbrMode::Manual(VariantIndex::new(2)));
     // Manual mode surfaces its target through the same pending-decision
     // channel Auto uses, so claim_pending_decision + commit_pending drive
-    // both with one path. The scheduler doesn't need to special-case
+    // both with one path. The scheduler does not need to special-case
     // manual switches.
     state.request_target(VariantIndex::new(2), AbrReason::AlreadyOptimal);
 

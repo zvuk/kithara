@@ -9,29 +9,21 @@ use syn::{
 
 use crate::exclude::{attrs_are_test_only, attrs_have_test_marker, item_is_test_only};
 
-/// Counts of items in a parsed `.rs` file, excluding anything predicated on
-/// `#[cfg(test)]`. Test code is not production surface, and the lint namespaces
-/// that consume these counts measure production debt only.
+/// File item counts excluding `#[cfg(test)]`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ItemStats {
     pub fns: usize,
     pub types: usize,
 }
 
-/// Per-type accounting: how much code targets each type defined in the file.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TypeWeight {
-    /// Number of distinct `impl` blocks targeting this type (own + trait impls).
     pub impl_blocks: usize,
-    /// Total `fn`s across all `impl X` and `impl Trait for X` blocks targeting `X`.
     pub impl_fns: usize,
 }
 
-/// Parse a Rust source file into a `syn` file.
-///
 /// # Errors
-///
-/// Returns an error if the file cannot be read or parsed as Rust source.
+/// Fails if reading or parsing fails.
 pub fn parse_file(path: &Path) -> Result<File> {
     let source = std::fs::read_to_string(path)?;
     let file = syn::parse_file(&source)?;
@@ -47,8 +39,7 @@ pub fn count_items(file: &File) -> ItemStats {
     s
 }
 
-/// Returns `local_type_name → TypeWeight` for types defined in this file.
-/// Impl blocks targeting external types are ignored.
+/// Maps `local_type_name -> TypeWeight` for types defined in this file.
 #[must_use]
 pub fn type_weights(file: &File) -> BTreeMap<String, TypeWeight> {
     let mut local_types: BTreeMap<String, TypeWeight> = BTreeMap::new();
@@ -125,10 +116,7 @@ pub fn qualified(scope: &[String], name: &str) -> String {
     }
 }
 
-/// Stable string for "subject" expressions (paths, field chains, zero-arg
-/// method calls, references). Returns `None` for literals/calls/closures -
-/// expressions that cannot be a sensible canonical key for grouping or
-/// equality (for example for matching same-source loops or accumulator targets).
+/// Canonical key for paths, field chains, zero-arg calls, or refs; `None` otherwise.
 #[must_use]
 pub fn canonical_subject(e: &Expr) -> Option<String> {
     match e {
@@ -160,7 +148,6 @@ pub fn canonical_subject(e: &Expr) -> Option<String> {
     }
 }
 
-/// Whether a method's signature is publicly visible (`pub` or restricted).
 #[must_use]
 pub const fn is_pub_visibility(vis: &syn::Visibility) -> bool {
     matches!(
@@ -169,7 +156,6 @@ pub const fn is_pub_visibility(vis: &syn::Visibility) -> bool {
     )
 }
 
-/// Strictly bare `pub` visibility.
 #[must_use]
 pub const fn is_strict_pub(vis: &syn::Visibility) -> bool {
     matches!(vis, syn::Visibility::Public(_))
@@ -191,11 +177,7 @@ pub enum AccessKind {
 
 #[derive(Debug, Clone)]
 pub struct PassthroughOpts {
-    /// `as_ref`, `as_mut`, `as_str`, `as_slice`, `borrow`, `lock`, `read`, ... -
-    /// 0-arg methods that expose internal data.
     pub expose_methods: Vec<String>,
-    /// `Some`, `Ok`, `Box::new`, `Cow::Borrowed`, ... - single-arg ctors that
-    /// wrap a passthrough value and preserve data identity.
     pub wrapper_ctors: Vec<String>,
 }
 
@@ -341,8 +323,6 @@ fn expr_to_passthrough(e: &Expr, opts: &PassthroughOpts) -> Option<AccessPath> {
     }
 }
 
-/// Render an `Expr::Path` callee as `"a::b::c"`. Returns `None` for non-path
-/// callees (for example closures, parenthesised expressions).
 fn path_string(e: &Expr) -> Option<String> {
     let Expr::Path(p) = e else { return None };
     let segs: Vec<String> = p
@@ -354,7 +334,6 @@ fn path_string(e: &Expr) -> Option<String> {
     Some(segs.join("::"))
 }
 
-/// Match a path's final identifier independently of generic arguments.
 #[must_use]
 pub fn ends_with_segment(path: &syn::Path, name: &str) -> bool {
     path.segments.last().is_some_and(|seg| seg.ident == name)
@@ -394,8 +373,7 @@ fn self_chain(e: &Expr) -> Option<Vec<String>> {
     }
 }
 
-/// First field of a `self.a.b.c…` chain (`a`). Returns `None` if expression
-/// does not start at `self`.
+/// First field of `self.a.b...`, or `None` if not rooted at `self`.
 #[must_use]
 pub fn first_self_field(e: &Expr) -> Option<String> {
     let mut path = self_chain(e)?;
@@ -405,12 +383,7 @@ pub fn first_self_field(e: &Expr) -> Option<String> {
     Some(path.remove(0))
 }
 
-/// Detect whether the return type **exposes** an interior-mutability handle.
-/// Matches `&T`, `&mut T`, `T`, `Option<T>`, `Arc<T>`, `Rc<T>`, and `Arc<&T>`.
-/// Any segment matching `mutable_types` by its last ident triggers a hit.
-///
-/// Used by P3 (mutation handle detection) to flag `pub(crate) fn x_handle(&self) ->
-/// Arc<AtomicUsize>` style methods, not just `&AtomicUsize` references.
+/// True if the return type exposes a mutable handle from `mutable_types`.
 #[must_use]
 pub fn returns_handle_type(sig: &Signature, mutable_types: &[String]) -> bool {
     let ReturnType::Type(_, ty) = &sig.output else {
@@ -443,11 +416,7 @@ fn type_exposes_handle(ty: &Type, mutable_types: &[String]) -> bool {
     }
 }
 
-/// Visit a method body and collect names of `self.X` fields that are written
-/// to. Recognized writes:
-///   - `self.X = ...` (direct assignment),
-///   - `self.X.<writer>(...)` for `<writer>` in the configurable list
-///     (`store`, `set`, `swap`, `replace`, `fetch_add`, ...).
+/// Collects `self.<field>` direct assignments and `writer_methods` calls.
 #[must_use]
 pub fn collect_self_field_writes(method: &ImplItemFn, writer_methods: &[String]) -> Vec<String> {
     struct WriteVisitor<'a> {
@@ -482,18 +451,14 @@ pub fn collect_self_field_writes(method: &ImplItemFn, writer_methods: &[String])
     v.out
 }
 
-/// One scope (file root or a nested `mod`) with the items declared **directly**
-/// in it. Used by checks that match impls against structs in the same module
-/// to avoid cross-module name aliasing.
+/// Module scope with items declared directly in it.
 #[derive(Debug)]
 pub struct Scope<'a> {
     pub impls: Vec<&'a ItemImpl>,
-    /// Module path components, for example `["foo", "bar"]`. Empty for file root.
     pub path: Vec<String>,
     pub structs: Vec<&'a syn::ItemStruct>,
 }
 
-/// Recursively collect one `Scope` per module level in the file.
 #[must_use]
 pub fn collect_scopes(file: &File) -> Vec<Scope<'_>> {
     let mut out = Vec::new();
@@ -529,7 +494,6 @@ fn collect_scope_inner<'a>(items: &'a [Item], path: &mut Vec<String>, out: &mut 
     }
 }
 
-/// Iterate `pub`/restricted methods of an impl block (skipping non-fn items).
 pub fn pub_methods(im: &ItemImpl) -> impl Iterator<Item = &ImplItemFn> {
     im.items.iter().filter_map(|it| match it {
         ImplItem::Fn(f) if is_pub_visibility(&f.vis) => Some(f),

@@ -80,17 +80,17 @@ impl<'ast> Visit<'ast> for MatchVisitor<'_> {
 
 #[derive(Debug, Clone, Copy)]
 enum Pattern {
-    /// `match x { Ok(v) => v, Err(e) => return Err(e) }` ->`x?`
+    /// `match x { Ok(v) => v, Err(e) => return Err(e) }` -> `x?`
     Bubble,
-    /// `match x { Ok(v) => v, Err(e) => return Err(e.into()) }` ->`x.map_err(Into::into)?`
+    /// `match x { Ok(v) => v, Err(e) => return Err(e.into()) }` -> `x.map_err(Into::into)?`
     BubbleInto,
-    /// `match x { Ok(v) => Ok(v), Err(e) => Err(e.into()) }` ->`x.map_err(Into::into)`
+    /// `match x { Ok(v) => Ok(v), Err(e) => Err(e.into()) }` -> `x.map_err(Into::into)`
     Wrap,
     /// `match x { Ok(v) => Ok(v), Err(e) => Err(e) }` - pure identity
     Identity,
-    /// `match opt { Some(v) => v, None => return None }` ->`opt?`
+    /// `match opt { Some(v) => v, None => return None }` -> `opt?`
     OptionBubble,
-    /// `match opt { Some(v) => Some(f(v)), None => None }` ->`opt.map(...)`
+    /// `match opt { Some(v) => Some(f(v)), None => None }` -> `opt.map(...)`
     OptionMap,
 }
 

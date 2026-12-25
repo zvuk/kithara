@@ -1188,7 +1188,7 @@ async fn stalled_boundary_escape_rescues_reader_blocked_on_slow_variant(
     let reader_segments = collector.reader_segments();
     info!(switches, net_v1, total, "stalled escape test result");
 
-    // The reader must finish the whole track via V1, not stall on V0's
+    // The reader must finish the whole track through V1, not stall on V0's
     // undeliverable tail. A full WAV track is `segment_count * segment_size`
     // PCM bytes; require the bulk of it (the rescue can drop at most the
     // boundary segment to a short read, never the tail).
@@ -1454,7 +1454,7 @@ async fn abr_switch_must_not_redownload_covered_segments(
     );
 
     // Both of these reject the same set, so both report it. Which segments
-    // each variant actually pulled is the whole of what the harness knows
+    // each variant pulled is the whole of what the harness knows
     // here, and a message that keeps only the shape it wanted leaves a
     // failure that can be read as a switch that never happened, one that
     // happened too late, or a tail served from the store.
@@ -1578,7 +1578,7 @@ async fn runtime_manual_switch_via_handle_changes_playing_variant(
             .expect("create audio");
 
     // Warm up a couple of segments so the reader is past the boundary
-    // commit gate, then trigger a Manual switch via the handle. The
+    // commit gate, then trigger a Manual switch through the handle. The
     // blocking `read` parks until the worker commits frames, so run it on
     // the blocking pool and wait on real decoded audio, not a wall clock.
     let (mut audio, total) =
@@ -2095,7 +2095,7 @@ async fn runtime_manual_switch_works_after_cache_and_seek(#[future(awt)] manual_
     let bus = EventBus::new(8192);
     let collector = EventCollector::new(&bus);
 
-    // Manual(0) initial so Auto-decision doesn't fire an UpSwitch/
+    // Manual(0) initial so Auto-decision does not fire an UpSwitch/
     // DownSwitch that races against the explicit Manual(1) below.
     let hls_config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())
@@ -2134,7 +2134,7 @@ async fn runtime_manual_switch_works_after_cache_and_seek(#[future(awt)] manual_
         .await
         .expect("create audio");
 
-    // Tiny warmup on the blocking pool so the peer is actually pumping while
+    // Tiny warmup on the blocking pool so the peer is pumping while
     // the current-thread runtime remains free to drive downloader tasks.
     let (mut audio, warmup_samples) =
         read_until_samples_blocking(audio, 8_192, "cache-and-seek manual warmup").await;
@@ -2420,7 +2420,7 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
         .expect("Manual(1) (AAC sibling) target valid");
 
     // Read for 15s. Without the fix, decoder hits false EOF inside this
-    // window ->`EndOfStream` -> kithara-queue may trigger an auto-seek ->
+    // window -> `EndOfStream` -> kithara-queue can trigger an auto-seek ->
     // `HangDetector audio_worker_loop no progress for 10s` panic.
     let post_total = spawn_blocking(move || read_to_eof(&mut audio))
         .await
@@ -2530,7 +2530,7 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
     let mut audio = with_blocking_reads(audio);
 
     // Reader cadence is driven by decoded sample targets, not wall-clock
-    // deadlines. Slower scheduling may add `Pending` and delay the outer test
+    // deadlines. Slower scheduling can add `Pending` and delay the outer test
     // timeout, but it must not change which state transition wins.
 
     // Phase 1 - play near end. Track ≈ 220 s; pump 180 s of decoded

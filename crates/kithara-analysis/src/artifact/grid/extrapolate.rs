@@ -4,7 +4,7 @@ use kithara_beat::GridBeat;
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 
-use super::fit::{PlacedStretch, Placement, TempoLine};
+use super::fit::{PlacedStretch, Placement};
 use crate::{artifact::meter::SpanBoundaries, consts};
 
 pub(super) struct ExtrapolateCtx<'a> {
@@ -74,7 +74,6 @@ fn build_intro(
         return None;
     }
 
-    let period = stretch.line.period();
     let mut intro: Vec<GridBeat> = Vec::with_capacity(usize::try_from(horizon).unwrap_or(0));
     let mut prev_frame = anchor_frame;
     let mut prev_at = anchor_beat.at;
@@ -83,10 +82,9 @@ fn build_intro(
         let Some(ordinal) = anchor_beat.ordinal.checked_sub(step) else {
             break;
         };
-        let Some(step_f64) = step.to_f64() else {
+        let Some(at) = stretch.line.at(ordinal) else {
             break;
         };
-        let at = TempoLine::round_nanos(anchor_beat.at - step_f64 * period);
         if !at.is_finite() || at < 0.0 || at >= prev_at || at >= duration {
             break;
         }
@@ -125,7 +123,6 @@ fn build_outro(
         return None;
     }
 
-    let period = stretch.line.period();
     let mut outro: Vec<GridBeat> = Vec::with_capacity(usize::try_from(horizon).unwrap_or(0));
     let mut prev_frame = anchor_frame;
     let mut prev_at = anchor_beat.at;
@@ -134,10 +131,9 @@ fn build_outro(
         let Some(ordinal) = anchor_beat.ordinal.checked_add(step) else {
             break;
         };
-        let Some(step_f64) = step.to_f64() else {
+        let Some(at) = stretch.line.at(ordinal) else {
             break;
         };
-        let at = TempoLine::round_nanos(anchor_beat.at + step_f64 * period);
         if !at.is_finite() || at <= prev_at || at >= duration {
             break;
         }

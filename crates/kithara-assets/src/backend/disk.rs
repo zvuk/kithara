@@ -75,6 +75,9 @@ pub struct DiskAssetStore {
     /// and commit trims excess back to `final_len`, costing only sparse extent.
     #[debug(skip)]
     policy: Arc<dyn DiskPolicy>,
+    /// Owns a builder-created throwaway root. Declared before `released` so
+    /// the last owner deletes it after the final checkpoint.
+    _throwaway_root: Option<Arc<tempfile::TempDir>>,
     /// Declared last so release waiters wake after checkpointing and field teardown.
     #[debug(skip)]
     released: watch::Sender<()>,
@@ -228,6 +231,7 @@ impl DiskAssetStore {
         deleter: Arc<dyn AssetDeleter>,
         policy: Arc<dyn DiskPolicy>,
         offline: OfflinePinIndex,
+        throwaway_root: Option<Arc<tempfile::TempDir>>,
     ) -> Self {
         Self {
             cancel,
@@ -236,6 +240,7 @@ impl DiskAssetStore {
             policy,
             offline,
             root_dir: root_dir.into(),
+            _throwaway_root: throwaway_root,
             released: watch::channel(()).0,
         }
     }
@@ -361,6 +366,7 @@ impl DiskAssetStore {
             deleter,
             Arc::new(segment_reservation),
             OfflinePinIndex::ephemeral(),
+            None,
         )
     }
 
@@ -371,11 +377,20 @@ impl DiskAssetStore {
         deleter: Arc<dyn AssetDeleter>,
         config: Arc<AssetStoreConfig<S>>,
         offline: OfflinePinIndex,
+        throwaway_root: Option<tempfile::TempDir>,
     ) -> Self
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
-        Self::from_policy(root_dir, cancel, availability, deleter, config, offline)
+        Self::from_policy(
+            root_dir,
+            cancel,
+            availability,
+            deleter,
+            config,
+            offline,
+            throwaway_root.map(Arc::new),
+        )
     }
 
     fn write_admission(&self, key: &ResourceKey) -> WriteAdmission {

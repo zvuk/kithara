@@ -353,8 +353,8 @@ impl HostedEngine {
     }
 
     /// The controls in target order. A control hears the point only where its
-    /// windows show it, except while a gesture holds it or its menu is open:
-    /// the menu stands in a layer of its own.
+    /// windows show it, except while a gesture holds it or its menu is open.
+    /// The menu stands in a layer of its own.
     fn targets<'a>(&'a self, engine: &Engine, point: Option<Pt>) -> Vec<Target<'a>> {
         let held = engine.captures_pointer();
         let mut targets = Vec::new();

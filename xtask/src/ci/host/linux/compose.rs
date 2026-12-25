@@ -146,3 +146,199 @@ fn project(host: &LinuxHost, pins: &CiPins, cores: usize) -> Result<String> {
     }
     Ok(yaml)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ci::{config::fixture, host::linux::profile::tests::host_fixture};
+
+    #[test]
+    fn broadened_affinity_has_a_quota_in_compose() {
+        let mut host = host_fixture();
+        host.runners[0].cpus = 4;
+        host.runners[0].cpu_affinity = (8..32).collect();
+        let yaml: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&project(&host, &fixture().pins, 32).unwrap()).unwrap();
+        let runner = &yaml["services"][&host.runners[0].name];
+        assert_eq!(runner["cpus"].as_u64(), Some(4));
+        assert_eq!(runner["cpuset"].as_str().unwrap().split(',').count(), 24);
+        assert!(
+            runner["environment"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.as_str() == Some("CARGO_BUILD_JOBS=4"))
+        );
+    }
+
+    #[test]
+    fn stress_cpus_are_disjoint_from_ordinary_runners() {
+        let mut host = host_fixture();
+        let mut stress = host.runners[0].clone();
+        stress.name = "kithara-ci-stress".to_owned();
+        stress.cpus = 8;
+        stress.labels = vec!["kithara-stress".to_owned()];
+        host.runners.insert(0, stress);
+        let source = project(&host, &fixture().pins, 32).expect("the project renders");
+        let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&source).expect("Compose YAML");
+        let cpus = |name: &str| {
+            yaml["services"][name]["cpuset"]
+                .as_str()
+                .expect("a CPU set")
+                .split(',')
+                .map(|cpu| cpu.parse::<usize>().expect("a CPU index"))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let reserved = cpus(&host.runners[0].name);
+        assert_eq!(reserved.len(), 8);
+        for runner in &host.runners[1..] {
+            let ordinary = cpus(&runner.name);
+            assert!(
+                reserved.is_disjoint(&ordinary),
+                "{} shares stress CPUs: {ordinary:?} intersects {reserved:?}",
+                runner.name
+            );
+        }
+    }
+
+    /// The fleet is generated, not hand-written. Every profile runner gets a
+    /// service, and none carries a restart policy that would reuse a spent
+    /// registration.
+    #[test]
+    fn every_runner_in_the_profile_becomes_a_service() {
+        let host = host_fixture();
+        let yaml = project(&host, &fixture().pins, 32).expect("the project must render");
+
+        for runner in &host.runners {
+            assert!(
+                yaml.contains(&format!("  {}:\n", runner.name)),
+                "runner {} has no service:\n{yaml}",
+                runner.name
+            );
+        }
+        assert_eq!(
+            yaml.matches("restart: \"no\"").count(),
+            host.runners.len(),
+            "every service must decline to restart:\n{yaml}"
+        );
+    }
+
+    /// The compiler cache was in the image and reaching nothing. Each runner
+    /// must be told to use it. Otherwise every job compiles from source, and
+    /// runners share only an unusable build directory.
+    #[test]
+    fn a_runner_is_told_to_use_the_compiler_cache() {
+        let host = host_fixture();
+        let yaml = project(&host, &fixture().pins, 32).expect("the project must render");
+        for runner in &host.runners {
+            for entry in Container::environment(&host, runner) {
+                assert!(
+                    yaml.contains(&format!("      - {entry}")),
+                    "{entry}:\n{yaml}"
+                );
+            }
+        }
+        assert!(
+            yaml.contains(&format!(
+                "/var/lib/kithara-ci/cargo/review:{}",
+                consts::CARGO_HOME_MOUNT
+            )),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains("/var/lib/kithara-ci/target/kithara-ci-octocat:/cache/target"),
+            "{yaml}"
+        );
+    }
+
+    /// A mount a job must not write is read-only in the project docker runs,
+    /// not only in the description the project was rendered from.
+    #[test]
+    fn a_project_mounts_seeded_action_archives_read_only() {
+        let host = host_fixture();
+        let yaml = project(&host, &fixture().pins, 32).expect("the project must render");
+
+        assert!(
+            yaml.contains(&format!(
+                "      - {}:{}:ro",
+                consts::ACTION_ARCHIVE_ROOT,
+                consts::ACTION_ARCHIVE_MOUNT
+            )),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains("/var/lib/kithara-ci/target/kithara-ci-octocat:/cache/target\n"),
+            "{yaml}"
+        );
+        assert_eq!(
+            yaml.matches(":ro\n").count(),
+            host.runners
+                .iter()
+                .filter(|runner| {
+                    Container::mounts(&host, runner)
+                        .iter()
+                        .any(|mount| mount.read_only)
+                })
+                .count(),
+            "only the seeded archives are read-only:\n{yaml}"
+        );
+    }
+
+    #[test]
+    fn every_service_reaps_orphaned_job_processes() {
+        let host = host_fixture();
+        let yaml = project(&host, &fixture().pins, 32).expect("the project must render");
+        assert_eq!(
+            yaml.matches("init: true\n").count(),
+            host.runners.len(),
+            "{yaml}"
+        );
+    }
+
+    /// The fleet's memory budget binds a Compose-started runner exactly as it
+    /// binds one systemd starts.
+    #[test]
+    fn every_service_draws_on_the_fleet_memory_budget() {
+        let host = host_fixture();
+        let yaml = project(&host, &fixture().pins, 32).expect("the project must render");
+        assert_eq!(
+            yaml.matches(&format!("cgroup_parent: {}\n", consts::SERVICE_SLICE))
+                .count(),
+            host.runners.len(),
+            "{yaml}"
+        );
+    }
+
+    /// A Compose-started job can raise its audio threads' priority exactly as
+    /// one systemd starts can.
+    #[test]
+    fn every_service_lets_its_jobs_raise_a_thread_priority() {
+        let host = host_fixture();
+        let yaml = project(&host, &fixture().pins, 32).expect("the project must render");
+        assert_eq!(
+            yaml.matches(&format!(
+                "ulimits:\n      nice: {}\n",
+                Container::NICE_LIMIT
+            ))
+            .count(),
+            host.runners.len(),
+            "{yaml}"
+        );
+    }
+
+    /// The Android runner reaches hardware a plain one must not, and Compose
+    /// has to carry that as faithfully as the unit does.
+    #[test]
+    fn a_runner_that_needs_a_device_is_given_it() {
+        let host = host_fixture();
+        let yaml = project(&host, &fixture().pins, 32).expect("the project must render");
+        assert!(
+            yaml.contains("      - /dev/kvm:/dev/kvm"),
+            "the emulator runner must reach /dev/kvm:\n{yaml}"
+        );
+        assert!(
+            yaml.contains("      - \"994\""),
+            "it must join the group that owns the device:\n{yaml}"
+        );
+    }
+}

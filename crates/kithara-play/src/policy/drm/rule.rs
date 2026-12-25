@@ -138,7 +138,7 @@ impl DomainKeyRuleBuilder {
         self
     }
 
-    /// Set the verified provider name copied onto prepared key requests.
+    /// Set the checked provider name copied onto prepared key requests.
     pub fn name<N: Into<String>>(mut self, name: N) -> Self {
         self.rule.name = Some(name.into());
         self

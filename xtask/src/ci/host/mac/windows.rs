@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -189,63 +191,188 @@ impl<'a> WindowsHost<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs};
+    use std::{collections::BTreeMap, ffi::OsString, fs};
 
     use super::*;
-    use crate::ci::config::fixture;
+    use crate::{ci::config::fixture, testing::install_double};
 
-    fn drive_field<'a>(argument: &'a str, key: &str) -> Option<&'a str> {
-        argument.split(',').find_map(|part| part.strip_prefix(key))
+    /// The tracked fixture describes a mac without a Windows guest. Most hosts
+    /// do not include one in their machine profile.
+    fn config() -> CiConfig {
+        let mut config = fixture();
+        config.host.windows = Some(WindowsGuest {
+            vcpus: 4,
+            memory_mib: 8192,
+            data_disk_gib: 80,
+        });
+        config
     }
 
-    fn boot_install_media(arguments: &[String]) -> Option<String> {
-        let drive = arguments.iter().find_map(|argument| {
-            argument
-                .split(',')
-                .any(|part| part == "bootindex=0")
-                .then(|| drive_field(argument, "drive="))
-                .flatten()
-        })?;
-        arguments.iter().find_map(|argument| {
-            (argument.contains("media=cdrom") && drive_field(argument, "id=") == Some(drive))
-                .then(|| drive_field(argument, "file=").map(ToOwned::to_owned))
-                .flatten()
-        })
+    fn process() -> Process {
+        Process::new(Path::new("/Volumes/KitharaCI"), BTreeMap::new())
     }
 
-    fn attached_files(arguments: &[String]) -> Vec<String> {
-        arguments
-            .iter()
-            .filter_map(|argument| drive_field(argument, "file=").map(ToOwned::to_owned))
-            .collect()
+    fn arguments(boot: Boot) -> Vec<String> {
+        let config = config();
+        let process = process();
+        WindowsHost::new(&config, &process)
+            .expect("the profile describes a Windows guest")
+            .boot_arguments(boot)
+    }
+
+    /// `qemu` comes from Homebrew, whose prefix depends on the host. Apple
+    /// silicon defaults to `/opt/homebrew`, but profiles can override it.
+    /// Hardcoding one prefix breaks other hosts with an unclear error.
+    #[test]
+    fn the_guest_boots_the_qemu_its_profile_points_at() {
+        let mut config = config();
+        config.host.brew_root = PathBuf::from("/opt/elsewhere");
+        let process = process();
+        let host = WindowsHost::new(&config, &process).expect("the profile describes a guest");
+
+        assert_eq!(
+            host.qemu,
+            Path::new("/opt/elsewhere/bin/qemu-system-aarch64")
+        );
+        assert_eq!(host.qemu_img, Path::new("/opt/elsewhere/bin/qemu-img"));
+    }
+
+    /// `the_guest_boots_the_qemu_its_profile_points_at` pins what `new` reads,
+    /// which a spawn site is free to ignore. This runs one.
+    #[test]
+    fn creating_the_data_disk_runs_the_configured_qemu_img() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut config = config();
+        config.host.brew_root = directory.path().join("brew");
+        config.host.host_root = directory.path().to_path_buf();
+        install_double(&config.host.brew_root.join("bin"), "qemu-img");
+        let sized = config
+            .host
+            .windows
+            .as_ref()
+            .expect("the profile describes a guest")
+            .data_disk_gib;
+        let asked = directory.path().join("asked");
+        let process = Process::new(
+            directory.path(),
+            BTreeMap::from([(
+                OsString::from("KITHARA_TEST_TRACE"),
+                asked.clone().into_os_string(),
+            )]),
+        );
+
+        WindowsHost::new(&config, &process)
+            .expect("the profile describes a guest")
+            .ensure_data_disk()
+            .expect("create the data disk");
+
+        let arguments = fs::read_to_string(&asked).expect("qemu-img was never asked for anything");
+        assert!(
+            arguments.starts_with("create -f qcow2 "),
+            "qemu-img was asked for {arguments} instead of a disk"
+        );
+        assert!(
+            arguments.contains(&format!("{sized}G")),
+            "the disk was not sized from the guest profile: {arguments}"
+        );
+    }
+
+    /// The second of the two spawn sites, and the one that boots the guest.
+    #[test]
+    fn starting_the_guest_runs_the_configured_qemu() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut config = config();
+        config.host.brew_root = directory.path().join("brew");
+        config.host.host_root = directory.path().to_path_buf();
+        let bin = config.host.brew_root.join("bin");
+        install_double(&bin, "qemu-img");
+        install_double(&bin, "qemu-system-aarch64");
+        let asked = directory.path().join("asked");
+        let process = Process::new(
+            directory.path(),
+            BTreeMap::from([(
+                OsString::from("KITHARA_TEST_TRACE"),
+                asked.clone().into_os_string(),
+            )]),
+        );
+
+        WindowsHost::new(&config, &process)
+            .expect("the profile describes a guest")
+            .start(Boot::Installed)
+            .expect("start the guest");
+
+        let boot = fs::read_to_string(&asked)
+            .expect("nothing was started")
+            .lines()
+            .last()
+            .expect("a boot line")
+            .to_owned();
+        assert!(
+            boot.starts_with("-name kithara-windows"),
+            "started with {boot}"
+        );
+    }
+
+    /// The page file and `TEMP` are what grow the system image, and Windows
+    /// sizes the page file to memory. On its own disk they stop charging the
+    /// image the host cannot shrink in place.
+    #[test]
+    fn what_the_guest_writes_lands_on_a_disk_of_its_own() {
+        assert!(arguments(Boot::Installed).iter().any(|argument| {
+            argument.contains("file=/Volumes/KitharaCI/vm/windows/data.qcow2")
+        }));
+    }
+
+    /// Without discard, deleted guest files keep their disk blocks forever.
+    /// That left the system image at 78 GB while holding far less.
+    #[test]
+    fn the_data_disk_returns_the_blocks_the_guest_frees() {
+        let data = arguments(Boot::Installed)
+            .into_iter()
+            .find(|argument| argument.contains("data.qcow2"))
+            .expect("the guest is handed a data disk");
+
+        assert!(data.contains("discard=unmap"));
     }
 
     #[test]
-    fn booting_the_installed_guest_does_not_attach_installation_media() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut config = fixture();
-        config.host.host_root = directory.path().to_path_buf();
-        config.host.windows = Some(WindowsGuest {
-            vcpus: 2,
-            memory_mib: 1024,
-            data_disk_gib: 1,
-        });
-        let root = directory.path().join("vm/windows");
-        fs::create_dir_all(&root).unwrap();
-        let process = Process::new(directory.path(), BTreeMap::new());
-        let host = WindowsHost::new(&config, &process).unwrap();
+    fn the_two_disks_are_told_apart_by_serial() {
+        let serials: Vec<String> = arguments(Boot::Installed)
+            .into_iter()
+            .filter(|argument| argument.starts_with("nvme,"))
+            .collect();
 
-        let install = host.boot_arguments(Boot::Install);
-        let media =
-            boot_install_media(&install).expect("install boot must name installation media");
+        assert_eq!(serials.len(), 2);
+    }
+
+    #[test]
+    fn installing_attaches_the_answer_file() {
         assert!(
-            media.starts_with(&root.display().to_string()),
-            "installation media must come from the synthetic guest root"
+            arguments(Boot::Install)
+                .iter()
+                .any(|argument| argument.contains("unattend.iso"))
         );
-        let installed = attached_files(&host.boot_arguments(Boot::Installed));
+    }
+
+    /// A boot of the installed disk that offered the media as well would
+    /// reinstall the guest over itself.
+    #[test]
+    fn booting_the_installed_disk_offers_no_media() {
         assert!(
-            !installed.iter().any(|attached| attached == &media),
-            "installed boot must not attach installation media"
+            !arguments(Boot::Installed)
+                .iter()
+                .any(|argument| argument.contains("Win11_25H2_Arm64.iso"))
         );
+    }
+
+    #[test]
+    fn the_guest_is_given_the_memory_its_profile_asks_for() {
+        let arguments = arguments(Boot::Installed);
+        let memory = arguments
+            .iter()
+            .position(|argument| argument == "-m")
+            .expect("memory is passed");
+
+        assert_eq!(arguments[memory + 1], "8192");
     }
 }

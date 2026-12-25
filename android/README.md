@@ -8,100 +8,76 @@
 
 # Kithara for Android
 
-Kotlin bindings for the Kithara audio engine: queue-based playback with seek,
-adaptive bitrate, Android OS audio-focus and route hygiene, and reactive state
-through `StateFlow`. It ships as `kithara.aar` (`arm64-v8a`, `x86_64`) and
-`kithara-okhttp.aar` for OkHttp transport. Optional `kithara-media3.aar` adds
-AndroidX Media3 session and foreground service support.
+Kotlin bindings: queue playback, seek, ABR, audio focus, route hygiene, and
+`StateFlow` state. Ships `kithara.aar` (`arm64-v8a`, `x86_64`),
+`kithara-okhttp.aar`, and optional `kithara-media3.aar` (Media3 session and
+service).
 
 ## Build
 
 ```bash
-just platform android                          # JNI libraries + Kotlin bindings, debug
-just platform android aar                      # release AARs
-just platform android run                      # install and launch the demo
-just platform android test                     # tests on an emulator
+just platform android       # JNI + Kotlin bindings, debug
+just platform android aar   # release AARs
+just platform android run   # launch demo
+just platform android test  # emulator tests
 ```
 
-Run the build once before the first IDE sync: the generated Kotlin bindings are
-a source directory of the `lib` module.
-
-The test command streams instrumentation case names, outcomes and durations
-alongside Gradle output. Each run keeps its Gradle log, device log and native
-test reports in the printed `target/android-test/run-*` evidence directory.
+Build once before IDE sync for generated bindings. `test` saves reports in
+`target/android-test/run-*`.
 
 ## Installation
 
-An AAR carries no dependency metadata, so the application declares them:
+AARs omit dependency metadata; declare them in the app:
 
 ```kotlin
 dependencies {
     implementation(files("libs/kithara.aar"))
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
-
     implementation(files("libs/kithara-okhttp.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-
     implementation(files("libs/kithara-media3.aar"))
     implementation("androidx.media3:media3-common:1.9.4")
     implementation("androidx.media3:media3-session:1.9.4")
 }
 ```
 
-`kithara-okhttp` is needed only with the OkHttp transport, and `kithara-media3`
-is needed only for lock-screen, Bluetooth AVRCP, notification, and foreground
-service integration. Core `kithara.aar` carries zero Media3 dependencies.
+Core `kithara.aar` carries zero Media3 deps.
 
 ## Quick Start
 
 ```kotlin
-// Application.onCreate
 Kithara.initialize(applicationContext, OkHttpTransport(okHttpClient))
-
 val player = KitharaPlayer()
-val item = KitharaPlayerItem("https://example.com/track.mp3")
-
 lifecycleScope.launch {
-    player.insert(item)
+    player.insert(KitharaPlayerItem("https://example.com/track.mp3"))
     player.play()
 }
 ```
 
-Every request runs through the application's HTTP client, which owns TLS,
-proxies, cookies, timeouts and pooling. An application on another client
-implements `com.kithara.net.HttpTransport`, whose documentation states the
-protocol. The process keeps the first transport: initializing again with
-another one throws.
+Requests use the app HTTP client (TLS, proxies, cookies, pooling). Other
+clients implement `com.kithara.net.HttpTransport`. A second different transport
+throws.
 
 ## Usage
 
 ```kotlin
-player.pause()
-player.playingRate = 1.5f
-player.seek(30.0)
-
+player.pause(); player.playingRate = 1.5f; player.seek(30.0)
 lifecycleScope.launch { player.state.collect { println("${it.status} ${it.currentTime}s") } }
-
 val hls = KitharaPlayerItem(
     url = "https://example.com/stream.m3u8",
     preferredPeakBitrate = 256_000.0,
     additionalHeaders = mapOf("Authorization" to "Bearer <token>"),
 )
-
 val store = AssetStore(root = application.filesDir.resolve("kithara-cache").absolutePath)
 val cached = KitharaPlayer(config = KitharaPlayer.Config(store = store))
 ```
 
 ## Demo App
 
-[`example`](example) is a minimal player; `just platform android run` launches
-it.
-
-See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-android) for
-the detailed contract.
+[`example`](example) runs with `just platform android run`. Contracts:
+[wiki](https://github.com/zvuk/kithara/wiki/kithara-android).
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](../LICENSE-APACHE) or
-[MIT license](../LICENSE-MIT) at your option.
+Licensed under [Apache-2.0](../LICENSE-APACHE) or [MIT](../LICENSE-MIT), at your option.

@@ -272,6 +272,27 @@ mod tests {
     }
 
     #[test]
+    fn daemon_transport_requests_counters_without_blob_inventory() {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(directory.path().join("daemon.sock")).unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(socket.try_clone().unwrap())
+                .read_line(&mut request)
+                .unwrap();
+            let request: Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(request["stats"]["include_entries"], false);
+            assert_eq!(request["stats"]["include_summaries"], false);
+            assert_eq!(request["stats"]["client_epoch"], 0);
+            writeln!(socket, "{}", response()).unwrap();
+        });
+        let stats = query(directory.path(), Instant::now() + consts::COMMAND_TIMEOUT).unwrap();
+        super::super::require_remote(&stats).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn buffered_reply_survives_the_daemon_closing_its_socket() {
         let (mut socket, mut daemon) = UnixStream::pair().unwrap();
         writeln!(daemon, "{}", response()).unwrap();

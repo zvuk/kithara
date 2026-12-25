@@ -299,27 +299,50 @@ pub(super) fn required(name: &str) -> Result<String> {
 mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    use super::*;
+    use clap::Parser;
 
-    /// Cache exec writes the resolved trust into the child environment.
-    /// An unset caller value becomes `quarantine`.
-    #[cfg(unix)]
+    use super::*;
+    use crate::testing::workspace::root as workspace_root;
+
     #[test]
     fn cache_exec_exports_resolved_trust_to_its_child() {
+        const ROOT: &str = "KITHARA_CACHE_EXEC_TRUST_ROOT";
+        if let Some(root) = env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            let child = crate::testing::install_scripted_double(
+                &root.join("bin"),
+                "record-trust",
+                "printf '%s' \"${KITHARA_CACHE_TRUST-<unset>}\" > \"$1\"\n",
+            );
+            run(&CacheArgs {
+                cache_env_file: None,
+                command: CacheCommand::Exec {
+                    phase: "trust-receipt".to_owned(),
+                    arguments: vec![
+                        child.into_os_string(),
+                        root.join("received-trust").into_os_string(),
+                    ],
+                },
+            })
+            .unwrap();
+            return;
+        }
+
         for trust in [None, Some("quarantine"), Some("review"), Some("trusted")] {
             let directory = tempfile::tempdir().unwrap();
             let mut command = Command::new(env::current_exe().unwrap());
             command
-                .args(kithara_devtools_context::common::child_test_args(
-                    module_path!(),
-                    "cache_exec_trust_child",
-                ))
+                .args([
+                    "--exact",
+                    "ci::cache::client::tests::cache_exec_exports_resolved_trust_to_its_child",
+                    "--nocapture",
+                ])
                 .current_dir(directory.path())
-                .env("KITHARA_CACHE_EXEC_TRUST_ROOT", directory.path())
-                .env("GITLAB_CI", "true")
-                .env("GITHUB_ACTIONS", "true")
+                .env(ROOT, directory.path())
                 .env_remove("CI")
+                .env_remove("GITHUB_ACTIONS")
                 .env_remove("GITHUB_RUN_ID")
+                .env_remove("GITLAB_CI")
                 .env_remove("CI_JOB_ID")
                 .env_remove("CARGO_TARGET_DIR");
             if let Some(trust) = trust {
@@ -339,31 +362,6 @@ mod tests {
                 trust.unwrap_or("quarantine")
             );
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[ignore = "run by cache_exec_exports_resolved_trust_to_its_child"]
-    fn cache_exec_trust_child() {
-        let root = PathBuf::from(
-            env::var_os("KITHARA_CACHE_EXEC_TRUST_ROOT").expect("cache exec trust root"),
-        );
-        let child = crate::testing::install_scripted_double(
-            &root.join("bin"),
-            "record-trust",
-            "printf '%s' \"${KITHARA_CACHE_TRUST-<unset>}\" > \"$1\"\n",
-        );
-        run(&CacheArgs {
-            cache_env_file: None,
-            command: CacheCommand::Exec {
-                phase: "trust-receipt".to_owned(),
-                arguments: vec![
-                    child.into_os_string(),
-                    root.join("received-trust").into_os_string(),
-                ],
-            },
-        })
-        .unwrap();
     }
 
     #[test]
@@ -411,12 +409,82 @@ mod tests {
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
+    #[test]
+    fn the_native_cache_service_accepts_its_host_directory() {
+        crate::Cli::try_parse_from([
+            "xtask",
+            "ci",
+            "cache",
+            "serve",
+            "--root",
+            "/Volumes/KitharaCI/services/ci-cache",
+        ])
+        .expect("the native service names its persistent root");
+    }
+
     fn host_file(contents: &str) -> (tempfile::TempDir, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cache.env");
         fs::write(&path, contents).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         (directory, path)
+    }
+
+    /// The Linux fleet's host files were written before the prefix existed.
+    /// Refusing them left the lane without its source layer, and sccache,
+    /// which is not asked, wrote to the bucket root.
+    #[test]
+    fn a_host_file_written_before_the_prefix_still_yields_it() {
+        let (_directory, path) = host_file(
+            "SCCACHE_BUCKET=kithara-review\nSCCACHE_ENDPOINT=http://kithara-ci-cache:9000\n\
+             SCCACHE_REGION=us-east-1\nSCCACHE_S3_USE_SSL=false\nAWS_ACCESS_KEY_ID=key\n\
+             AWS_SECRET_ACCESS_KEY=secret\nAWS_EC2_METADATA_DISABLED=true\n",
+        );
+
+        let environment = client_environment(&path).expect("an older host file is complete");
+
+        assert_eq!(
+            environment.get("SCCACHE_S3_KEY_PREFIX").map(String::as_str),
+            Some(consts::SCCACHE_PREFIX)
+        );
+    }
+
+    #[test]
+    fn a_host_names_only_its_store_and_the_credentials_for_it() {
+        let (_directory, path) = host_file(
+            "SCCACHE_BUCKET=kithara-trusted\nSCCACHE_ENDPOINT=https://cache\n\
+             AWS_ACCESS_KEY_ID=key\nAWS_SECRET_ACCESS_KEY=secret\n",
+        );
+
+        let environment = client_environment(&path).expect("the host said all it has to");
+
+        for (key, value) in [
+            ("SCCACHE_S3_KEY_PREFIX", consts::SCCACHE_PREFIX),
+            ("SCCACHE_REGION", consts::CACHE_REGION),
+            ("SCCACHE_S3_USE_SSL", "true"),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ] {
+            assert_eq!(
+                environment.get(key).map(String::as_str),
+                Some(value),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_host_states_is_kept() {
+        let (_directory, path) = host_file(
+            "SCCACHE_BUCKET=kithara-review\nSCCACHE_ENDPOINT=http://cache\n\
+             SCCACHE_REGION=eu-central-1\nAWS_ACCESS_KEY_ID=key\nAWS_SECRET_ACCESS_KEY=secret\n",
+        );
+
+        let environment = client_environment(&path).unwrap();
+
+        assert_eq!(
+            environment.get("SCCACHE_REGION").map(String::as_str),
+            Some("eu-central-1")
+        );
     }
 
     #[test]
@@ -430,6 +498,26 @@ mod tests {
         assert!(
             error.to_string().contains("AWS_SECRET_ACCESS_KEY"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn a_job_given_a_store_is_told_what_its_host_left_out() {
+        let environment = BTreeMap::from([
+            ("SCCACHE_BUCKET", "kithara-review"),
+            ("SCCACHE_ENDPOINT", "http://kithara-ci-cache:9000"),
+            ("SCCACHE_REGION", "us-east-1"),
+        ]);
+
+        let missing = missing_defaults(|key| environment.get(key).map(|value| (*value).to_owned()));
+
+        assert_eq!(
+            missing,
+            [
+                ("SCCACHE_S3_KEY_PREFIX", consts::SCCACHE_PREFIX),
+                ("SCCACHE_S3_USE_SSL", "false"),
+                ("AWS_EC2_METADATA_DISABLED", "true"),
+            ]
         );
     }
 
@@ -452,5 +540,50 @@ mod tests {
     #[test]
     fn a_job_without_a_store_is_told_nothing() {
         assert!(missing_defaults(|_| None).is_empty());
+    }
+
+    fn stack() -> serde_yaml_ng::Value {
+        serde_yaml_ng::from_str(
+            &fs::read_to_string(workspace_root().join(consts::CACHE_COMPOSE_FILE)).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The stack reads a quota under a name built from each scope the host
+    /// serves. Compose passes only listed variables, so per-scope quotas never
+    /// reached the container and flattened to the shared quota.
+    #[test]
+    fn the_stack_is_handed_the_environment_file_it_is_started_with() {
+        let host = Path::new("docker/ci-cache/linux.env");
+
+        let command = compose(host).unwrap();
+
+        let handed = command
+            .get_envs()
+            .find(|(key, _)| *key == "CACHE_ENV_FILE")
+            .and_then(|(_, value)| value)
+            .map(PathBuf::from);
+        assert_eq!(handed, Some(env::current_dir().unwrap().join(host)));
+        assert!(
+            stack()["services"]["cache"]["env_file"]
+                .as_str()
+                .is_some_and(|file| file.starts_with("${CACHE_ENV_FILE")),
+            "the stack must read the file CACHE_ENV_FILE names"
+        );
+    }
+
+    #[test]
+    fn provisioning_writes_what_a_client_reads() {
+        let written = provisioned_environment("kithara-review", "http://cache", "key", "secret")
+            .expect("provisioning names every host key");
+
+        assert_eq!(
+            written.len(),
+            consts::CACHE_HOST_KEYS.len() + defaults("").len()
+        );
+        assert_eq!(
+            written.get("SCCACHE_S3_KEY_PREFIX").map(String::as_str),
+            Some(consts::SCCACHE_PREFIX)
+        );
     }
 }

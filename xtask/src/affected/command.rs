@@ -102,7 +102,6 @@ pub(super) struct PlanContext<'a> {
     pub(super) base: &'a str,
     pub(super) requested: &'a str,
     pub(super) kind: PipelineKind,
-    pub(super) execution_only: bool,
     pub(super) base_renderer: Option<&'a Path>,
 }
 
@@ -235,7 +234,6 @@ pub(crate) fn run(args: &AffectedArgs, ctx: &Ctx) -> Result<()> {
                     base: &base,
                     requested: &requested,
                     kind,
-                    execution_only: false,
                     base_renderer: base_renderer.as_deref(),
                 },
                 &paths,
@@ -318,7 +316,6 @@ struct GraphBase<'a> {
 }
 
 struct EntryContext<'a> {
-    execution_only: bool,
     root: &'a Path,
     cargo: &'a Path,
     workspace: &'a Workspace,
@@ -429,7 +426,6 @@ pub(super) fn plan_changes(
     };
 
     let entry_context = EntryContext {
-        execution_only: context.execution_only,
         root: context.root,
         cargo: &cargo,
         workspace: &workspace,
@@ -523,7 +519,15 @@ fn plan_entry(
         });
     }
     let reason = reason.context("selected targets must have an input witness")?;
-    plan_selected(context, entry, &graph, &selected, reason)
+    plan_selected(
+        context.root,
+        context.workspace,
+        entry,
+        &graph,
+        context.cargo,
+        &selected,
+        reason,
+    )
 }
 
 fn full_plan(catalog: BTreeMap<String, Entry>, reason: &str) -> Vec<Planned> {
@@ -534,9 +538,11 @@ fn full_plan(catalog: BTreeMap<String, Entry>, reason: &str) -> Vec<Planned> {
 }
 
 fn plan_selected(
-    context: &EntryContext<'_>,
+    root: &Path,
+    workspace: &Workspace,
     entry: Entry,
     graph: &UnitGraph,
+    cargo: &Path,
     selected: &BTreeSet<GraphTarget>,
     reason: String,
 ) -> Result<Planned> {
@@ -552,26 +558,20 @@ fn plan_selected(
             format!("affected native build target: {reason}"),
         ));
     }
-    let workspace = context.workspace;
     let (flags, filter) = narrowing(workspace, selected)?;
-    let command = if context.execution_only {
-        None
-    } else {
-        let narrowed = query.graph(context.root, context.cargo, &flags)?;
-        workspace.validate_graph(&narrowed)?;
-        if narrowed.targets() != *selected
-            || !narrowed
-                .changed_targets(workspace.root(), graph, workspace.root())?
-                .is_empty()
-        {
-            return Ok(Planned::full(
-                entry,
-                format!("target flags would change the build: {reason}"),
-            ));
-        }
-        let command = query.command(Some((&flags, &filter)), context.root)?;
-        Some(Invocation::from_command(&command))
-    };
+    let narrowed = query.graph(root, cargo, &flags)?;
+    workspace.validate_graph(&narrowed)?;
+    if narrowed.targets() != *selected
+        || !narrowed
+            .changed_targets(workspace.root(), graph, workspace.root())?
+            .is_empty()
+    {
+        return Ok(Planned::full(
+            entry,
+            format!("target flags would change the build: {reason}"),
+        ));
+    }
+    let command = query.command(Some((&flags, &filter)), root)?;
     let targets = selected
         .iter()
         .map(|target| {
@@ -585,7 +585,7 @@ fn plan_selected(
         configuration: entry.name,
         decision: Decision::Selected,
         reason,
-        command,
+        command: Some(Invocation::from_command(&command)),
         targets,
         full_target_count: Some(graph.targets().len()),
         filter: Some(filter),

@@ -147,8 +147,8 @@ pub(super) const fn surface_recovery(error: &SurfaceError) -> SurfaceRecovery {
     }
 }
 
-/// Multi-click counting. Winit reports presses, not clicks, so the run of
-/// presses that count as one gesture is recognised here — once, for every
+/// Multi-click counting. Winit reports presses, not clicks. The run of
+/// presses that count as one gesture is recognised here, once, for every
 /// control, rather than in each of them.
 #[derive(Default)]
 pub(super) struct Clicks {
@@ -275,9 +275,9 @@ where
 
 /// Turns a physical window pointer into the logical point the UI speaks in.
 ///
-/// A pointer the window has not yet placed, or has left, is unknown, and so
-/// is any pointer under a non-positive or non-finite scale factor, or one
-/// whose logical position does not fit a finite `f32`.
+/// A pointer the window has not yet placed, or has left, is unknown. A
+/// pointer under a non-positive or non-finite scale factor is also unknown.
+/// A pointer whose logical position does not fit a finite `f32` is unknown.
 pub(super) fn scale_pointer(pointer: PhysicalPosition<f64>, scale: f64, known: bool) -> Option<Pt> {
     if !known || !scale.is_finite() || scale <= 0.0 {
         return None;
@@ -296,12 +296,12 @@ fn logical_point(pointer: PhysicalPosition<f64>, scale: f64) -> Pt {
 /// How the compositor is asked to take the frame's alpha, or `None` where it
 /// only ever composites an opaque surface.
 ///
-/// The window has no ground of its own, so what the document leaves clear has
-/// to reach the desktop behind it. The two names mean the same thing to two
-/// different graphics stacks: Vulkan calls premultiplied contents
-/// `PreMultiplied`, Metal offers only `PostMultiplied` and treats the layer as
-/// premultiplied anyway, so the premultiplied name is asked for first and the
-/// other is what Metal answers with.
+/// The window has no ground of its own, so what the document leaves clear
+/// has to reach the desktop behind it. The two names mean the same thing to
+/// two graphics stacks. Vulkan calls premultiplied contents `PreMultiplied`.
+/// Metal offers only `PostMultiplied` and treats the layer as premultiplied
+/// anyway. The host asks for the premultiplied name first. The other name
+/// is what Metal answers with.
 fn alpha_mode(context: &RenderContext, surface: &RenderSurface<'_>) -> Option<CompositeAlphaMode> {
     let modes = surface
         .surface

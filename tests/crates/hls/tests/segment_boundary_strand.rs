@@ -138,10 +138,10 @@ async fn wav_hls_read_ahead_strand_at_not_ready_boundary_keeps_saw_continuous(
 
     // The forward read-ahead crosses into the withheld segment, finds it not
     // ready, and the blocking `Stream::read` parks - dispatching the segment's
-    // GET, which lands on the gate. The parked GET (`requested() > 0`) is thus
-    // the observable proof that the read is *currently blocked waiting for this
+    // GET, which lands on the gate. So the parked GET (`requested() > 0`) is
+    // the observable proof that the read is *now blocked waiting for this
     // exact segment*; releasing then drives the wait-then-resume path. (The old
-    // contract additionally waited for a decoder `Pending`, but the blocking
+    // contract also waited for a decoder `Pending`, but the blocking
     // read no longer surfaces one at a slow boundary - it waits - so that would
     // deadlock; see the module doc.)
     let release_gate = gate.clone();

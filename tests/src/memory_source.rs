@@ -16,10 +16,7 @@ use kithara::{
     },
 };
 
-/// Constant-length byte-space probe for [`MemorySource`]: `Eof` at or past the
-/// known total, `Ready` otherwise - mirroring the source's own `phase_at`.
-/// `None` total never reaches `Eof`. `reported` mirrors the source's `len()`
-/// answer, which can hide the actual total (`MemorySource::without_len`).
+/// Mirrors `MemorySource` length reporting and `phase_at` EOF behavior.
 pub(crate) struct LenPhaseProbe {
     total: Option<u64>,
     reported: Option<u64>,
@@ -68,11 +65,7 @@ impl SourceProbe for LenPhaseProbe {
     }
 }
 
-/// In-memory source for testing Source-based readers.
-///
-/// When `report_len` is `true` (default), `len()` returns `Some(data.len())`.
-/// Set `report_len` to `false` to simulate sources without known length
-/// (for example for testing `SeekFrom::End` error paths).
+/// In-memory test source; `report_len = false` makes `len()` return `None`.
 pub struct MemorySource {
     activity: Activity,
     activity_writer: Option<ActivityWriter>,
@@ -96,7 +89,6 @@ impl MemorySource {
         }
     }
 
-    /// Create a source that reports unknown length (`len()` returns `None`).
     #[must_use]
     pub fn without_len(data: Vec<u8>) -> Self {
         Self {
@@ -190,7 +182,6 @@ impl Source for MemorySource {
     }
 }
 
-/// `StreamType` using `MemorySource` (known length).
 pub struct MemStream;
 
 impl StreamType for MemStream {
@@ -215,7 +206,6 @@ pub struct MemStreamConfig {
     pub event_bus: Option<EventBus>,
 }
 
-/// `StreamType` using `MemorySource` with unknown length.
 pub struct UnknownLenStream;
 
 impl StreamType for UnknownLenStream {
@@ -236,10 +226,7 @@ impl StreamType for UnknownLenStream {
 
 pub type UnknownLenStreamConfig = MemStreamConfig;
 
-/// Create a `Stream` from a `MemorySource`.
-///
 /// # Panics
-///
 /// Panics if the configured source cannot be created.
 #[must_use]
 pub fn memory_stream(source: MemorySource) -> Stream<MemStream> {
@@ -250,10 +237,7 @@ pub fn memory_stream(source: MemorySource) -> Stream<MemStream> {
     block_on(Stream::new(config)).expect("memory stream config always contains a source")
 }
 
-/// Create a `Stream` from a `MemorySource` with unknown length.
-///
 /// # Panics
-///
 /// Panics if the configured source cannot be created.
 #[must_use]
 pub fn unknown_len_stream(source: MemorySource) -> Stream<UnknownLenStream> {

@@ -1,0 +1,62 @@
+[package]
+name = "kithara-source"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Source protocol resolution and retained initial-response handoff."
+keywords = ["audio", "streaming", "source", "hls", "download"]
+categories = ["multimedia::audio", "network-programming"]
+
+[features]
+default = ["client-reqwest", "tls-rustls"]
+client-reqwest = [
+    "kithara-download/client-reqwest",
+    "kithara-file/client-reqwest",
+    "kithara-hls/client-reqwest",
+    "kithara-net/client-reqwest",
+]
+client-wreq = [
+    "kithara-download/client-wreq",
+    "kithara-file/client-wreq",
+    "kithara-hls/client-wreq",
+    "kithara-net/client-wreq",
+]
+tls-rustls = [
+    "kithara-download/tls-rustls",
+    "kithara-file/tls-rustls",
+    "kithara-hls/tls-rustls",
+    "kithara-net/tls-rustls",
+]
+tls-native = [
+    "kithara-download/tls-native",
+    "kithara-file/tls-native",
+    "kithara-hls/tls-native",
+    "kithara-net/tls-native",
+]
+
+[dependencies]
+kithara-bufpool = { workspace = true }
+kithara-download = { workspace = true, default-features = false }
+kithara-file = { workspace = true, default-features = false }
+kithara-hls = { workspace = true, default-features = false }
+kithara-net = { workspace = true, default-features = false }
+kithara-platform = { workspace = true }
+kithara-stream = { workspace = true, default-features = false }
+
+bytes = { workspace = true }
+derive_more = { workspace = true }
+futures = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
+kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
+
+[dev-dependencies]
+kithara-test-utils = { workspace = true, features = ["test"] }
+wasm-bindgen-test = { workspace = true }
+
+[lints]
+workspace = true

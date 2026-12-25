@@ -79,6 +79,20 @@ impl CallbackCtx {
             .ok_or_else(|| Error::other("AppleAudioFile read_callback: source position overflow"))
     }
 
+    fn clamp_to_extent<'a>(&self, position: SInt64, buffer: &'a mut [u8]) -> Option<&'a mut [u8]> {
+        match self.size.get() {
+            SizeMode::Snapshot(end) => {
+                let available = usize::try_from(end.saturating_sub(position).max(0))
+                    .map_or(buffer.len(), |available| available.min(buffer.len()));
+                if available == 0 {
+                    return None;
+                }
+                Some(&mut buffer[..available])
+            }
+            SizeMode::Unknown => Some(buffer),
+        }
+    }
+
     pub(super) fn finish_packet(&self) -> DecodeResult<()> {
         let position = self
             .packet_window
@@ -285,16 +299,8 @@ impl AudioFileCallbacks for CallbackCtx {
         if matches!(self.size.get(), SizeMode::Unknown) && position >= UNKNOWN_SIZE_TAIL_PROBE_MIN {
             return Ok(0);
         }
-        let buffer = match self.size.get() {
-            SizeMode::Snapshot(end) => {
-                let available = usize::try_from(end.saturating_sub(position).max(0))
-                    .map_or(buffer.len(), |available| available.min(buffer.len()));
-                if available == 0 {
-                    return Ok(0);
-                }
-                &mut buffer[..available]
-            }
-            SizeMode::Unknown => buffer,
+        let Some(buffer) = self.clamp_to_extent(position, buffer) else {
+            return Ok(0);
         };
         if let Some(window) = self.packet_window.get_mut()
             && let Some(read) = window.read_at(pos, buffer)
@@ -540,6 +546,48 @@ mod tests {
                 .active
                 .is_none()
         );
+    }
+
+    #[kithara::test(platform = apple)]
+    #[case::straddling_the_extent(16, 4, &[16, 17, 18, 19], 20)]
+    #[case::at_the_extent(20, 0, &[], 3)]
+    #[case::past_the_extent(24, 0, &[], 3)]
+    fn declared_extent_clamps_the_read(
+        #[case] position: i64,
+        #[case] served: u32,
+        #[case] expected: &[u8],
+        #[case] expected_position: u64,
+    ) {
+        let mut source = Cursor::new((0..40).collect::<Vec<u8>>());
+        source.set_position(3);
+        let mut ctx = CallbackCtx::new(Box::new(source), SizeMode::Snapshot(20));
+        let mut output = [0; 8];
+        assert_eq!(ctx.read_at(position, &mut output), Ok(served));
+        assert_eq!(&output[..expected.len()], expected);
+        assert_eq!(
+            ctx.source
+                .borrow_mut()
+                .stream_position()
+                .expect("source cursor"),
+            expected_position
+        );
+    }
+
+    #[kithara::test(platform = apple)]
+    #[case::straddling_the_extent(12, 4, &[12, 13, 14, 15])]
+    #[case::at_the_extent(16, 0, &[])]
+    fn declared_extent_clamps_the_staged_read(
+        #[case] position: i64,
+        #[case] served: u32,
+        #[case] expected: &[u8],
+    ) {
+        let source = Cursor::new((0..40).collect::<Vec<u8>>());
+        let mut ctx = context(Box::new(source), SizeMode::Snapshot(16));
+        ctx.stage_packet(8)
+            .expect("stage the packet that ends at the extent");
+        let mut output = [0; 8];
+        assert_eq!(ctx.read_at(position, &mut output), Ok(served));
+        assert_eq!(&output[..expected.len()], expected);
     }
 
     #[kithara::test(platform = apple)]

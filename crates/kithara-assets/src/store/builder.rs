@@ -90,7 +90,8 @@ where
     )]
     pub pools: PoolRegion<S>,
     /// Where resources live. Unset resolves to a disk root under a fresh
-    /// temp directory, which is a different place on every launch.
+    /// temp directory, which is a different place on every launch. The store
+    /// deletes that root when its last handle drops.
     #[config(skip = "transferred to the selected storage backend")]
     pub backend: Option<StorageBackend>,
     /// Resources the in-memory cache retains before it evicts the
@@ -287,7 +288,8 @@ mod platform {
     }
 
     /// The disk backend the configuration selects, or `None` for memory. An
-    /// unset selection resolves to a fresh temp disk root.
+    /// unset selection resolves to a fresh temp disk root. The disk backend
+    /// owns that root until its last owner drops.
     pub(super) fn selected_disk_backend<S>(
         config: &Arc<AssetStoreConfig<S>>,
         availability: &AvailabilityIndex,
@@ -295,17 +297,25 @@ mod platform {
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
-        let selected = config
-            .backend
-            .clone()
-            .unwrap_or_else(|| StorageBackend::Disk {
-                root: fresh_temp_root(),
-            });
+        let (selected, throwaway_root): (StorageBackend, Option<tempfile::TempDir>) =
+            config.backend.clone().map_or_else(
+                || {
+                    let root = fresh_temp_root();
+                    (
+                        StorageBackend::Disk {
+                            root: root.path().to_path_buf(),
+                        },
+                        Some(root),
+                    )
+                },
+                |selected| (selected, None),
+            );
         match selected {
             StorageBackend::Memory => None,
             StorageBackend::Disk { root } => Some(open_disk_backend(DiskStoreSetup {
                 config: Arc::clone(config),
                 root_dir: root,
+                throwaway_root,
                 cancel: config.cancel.clone(),
                 flush_hub: config.flush_hub.clone(),
                 pools: config.pools.clone(),

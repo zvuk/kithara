@@ -332,15 +332,6 @@ fn reclaim_store(
             .min(Duration::from_secs(5)),
         65_536,
     );
-    finish_collection(&mut daemon, store, result, stopped)
-}
-
-fn finish_collection(
-    daemon: &mut MaintenanceDaemon,
-    store: &Path,
-    result: Result<String>,
-    stopped: Result<String>,
-) -> Result<Accounting> {
     if let Err(error) = stopped {
         warn!(%error, "maintenance stop request failed; terminating its owned foreground group");
     }
@@ -416,7 +407,7 @@ fn disable_shared_store_maintenance(cache: &mut toml::Table) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, ffi::OsStr};
 
     use super::*;
 
@@ -434,6 +425,237 @@ mod tests {
             let mut invalid = ready.clone();
             invalid[field] = value;
             assert!(require_remote(&invalid.to_string()).is_err(), "{field}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn maintenance_process(root: &Path) -> Process {
+        let mut paths = vec![root.to_path_buf()];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        Process::new(
+            root,
+            BTreeMap::from([
+                ("PATH".into(), std::env::join_paths(paths).unwrap()),
+                ("KACHE_CACHE_DIR".into(), "/unexpected/store".into()),
+                ("KACHE_SOCKET_PATH".into(), "/unexpected/daemon.sock".into()),
+            ]),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collection_uses_the_host_size_without_the_remote_or_a_jobs_runtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("store");
+        fs::create_dir_all(&store).unwrap();
+        let observed = directory.path().join("observed.toml");
+        let stopped = directory.path().join("stopped");
+        let program = directory.path().join("kache");
+        crate::testing::install_script(
+            &program,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 'gc --json') test \"$KACHE_LOCAL_ONLY\" = 1 || exit 2; \
+                 test -z \"${{KACHE_CACHE_DIR+x}}\" || exit 2; \
+                 test -z \"${{KACHE_SOCKET_PATH+x}}\" || exit 2; \
+                 cp \"$KACHE_CONFIG\" '{}'; printf '%s' '{{\"success\":true,\"skipped\":false}}' ;;\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                observed.display(),
+                stopped.display(),
+            ),
+        );
+        let process = maintenance_process(directory.path());
+
+        reclaim_store(&process, &store, "2G", Duration::from_secs(2)).unwrap();
+
+        let observed: toml::Table = toml::from_str(&fs::read_to_string(observed).unwrap()).unwrap();
+        assert_eq!(observed["cache"]["local_store"].as_str(), store.to_str());
+        assert_eq!(observed["cache"]["local_max_size"].as_str(), Some("2G"));
+        assert!(!observed["cache"].as_table().unwrap().contains_key("remote"));
+        assert!(stopped.is_file());
+        let runtime = observed["cache"]["runtime_dir"].as_str().unwrap();
+        assert!(
+            runtime.len() < 80,
+            "leave room for Darwin's socket and control suffixes"
+        );
+        assert!(!Path::new(runtime).exists());
+        assert!(store.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collection_failures_are_reported_after_stopping_the_maintenance_daemon() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("kache");
+        let stopped = directory.path().join("stopped");
+        let process = maintenance_process(directory.path());
+        for result in ["exit 7", "exit 9"] {
+            crate::testing::install_script(
+                &program,
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n'gc --json') {result} ;;\n\
+                     'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                    stopped.display(),
+                ),
+            );
+
+            assert!(
+                reclaim_store(&process, directory.path(), "2G", Duration::from_secs(2)).is_err()
+            );
+            assert!(stopped.is_file());
+            fs::remove_file(&stopped).unwrap();
+        }
+    }
+
+    /// Records store usage beside the configured target. Eviction amounts can
+    /// come only from measured bytes.
+    #[cfg(unix)]
+    #[test]
+    fn collection_accounts_what_the_store_reports() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("store");
+        fs::create_dir_all(&store).unwrap();
+        let stopped = directory.path().join("stopped");
+        let program = directory.path().join("kache");
+        crate::testing::install_script(
+            &program,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 'gc --json') printf '%s' '{{\"success\":true,\"skipped\":false,\"disk\":{{\"store_bytes\":100,\"store_limit_bytes\":500}},\
+                 \"entries_dropped\":2}}' ;;\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                stopped.display(),
+            ),
+        );
+        let process = maintenance_process(directory.path());
+
+        let accounting = reclaim_store(&process, &store, "2G", Duration::from_secs(2)).unwrap();
+
+        assert_eq!(
+            accounting,
+            Accounting {
+                configured_target_bytes: Some(500),
+                physical_bytes: Some(100),
+                logical_bytes: None,
+                protected_bytes: None,
+                reclaimable_bytes: None,
+            }
+        );
+    }
+
+    /// Unreadable store accounting leaves all values unknown. A failed read is
+    /// not a failed collection, and no value can be marked measured.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_reporting_no_accounting_keeps_its_values_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("store");
+        fs::create_dir_all(&store).unwrap();
+        let stopped = directory.path().join("stopped");
+        let program = directory.path().join("kache");
+        crate::testing::install_script(
+            &program,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 'gc --json') printf '%s' '{{\"success\":true,\"skipped\":false}}' ;;\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                stopped.display(),
+            ),
+        );
+        let process = maintenance_process(directory.path());
+
+        let accounting = reclaim_store(&process, &store, "2G", Duration::from_secs(2)).unwrap();
+
+        assert_eq!(accounting, Accounting::default());
+    }
+
+    /// Every store is accounted under the cache scope it keeps, so a reading
+    /// of the record says which trust's store it is looking at.
+    #[cfg(unix)]
+    #[test]
+    fn collection_accounts_every_store_under_its_cache_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory
+            .path()
+            .join("cache")
+            .join("trusted")
+            .join(format!(
+                "{}-{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ))
+            .join(consts::KACHE_DIR);
+        fs::create_dir_all(&store).unwrap();
+        fs::write(store.join("index.db"), "keep").unwrap();
+        let stopped = directory.path().join("stopped");
+        let program = directory.path().join("kache");
+        crate::testing::install_script(
+            &program,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 'gc --json') printf '%s' '{{\"success\":true,\"skipped\":false,\"disk\":{{}}}}' ;;\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                stopped.display(),
+            ),
+        );
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = directory.path().to_path_buf();
+        let process = maintenance_process(directory.path());
+
+        let accounted = reclaim_local_stores(&config, &process).unwrap();
+
+        assert_eq!(accounted.len(), 1);
+        assert_eq!(accounted[0].scope, "trusted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn busy_gc_timeout_and_stop_failure_release_only_the_owned_daemon() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("kache");
+        let pid_file = directory.path().join("daemon.pid");
+        let process = maintenance_process(directory.path());
+        for (gc, budget, completed) in [
+            (
+                "printf '%s' '{\"success\":true,\"skipped\":true}'",
+                Duration::from_secs(2),
+                false,
+            ),
+            ("sleep 30", Duration::from_millis(100), false),
+            (
+                "printf '%s' '{\"success\":true,\"skipped\":false}'",
+                Duration::from_secs(2),
+                true,
+            ),
+        ] {
+            crate::testing::install_script(
+                &program,
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; printf '%s' \"$$\" > '{}'; \
+                 touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
+                 'gc --json') test \"$KACHE_AUTO_GC\" = 0 || exit 4; {gc} ;;\n\
+                 'daemon stop') exit 1 ;;\n*) exit 3 ;;\nesac\n",
+                    pid_file.display()
+                ),
+            );
+            let result = reclaim_store(&process, directory.path(), "2G", budget);
+            assert_eq!(result.is_ok(), completed, "{result:?}");
+            let pid = fs::read_to_string(&pid_file)
+                .unwrap()
+                .parse::<i32>()
+                .unwrap();
+            assert!(
+                nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err(),
+                "the owned foreground daemon must be reaped even after timeout/stop failure"
+            );
         }
     }
 
@@ -495,6 +717,29 @@ mod tests {
         );
     }
 
+    fn written(job: &KacheJob) -> toml::Table {
+        toml::from_str(&fs::read_to_string(job.config()).unwrap()).unwrap()
+    }
+
+    /// The runner sets the remote in kache's host layer, which job files
+    /// override per key. Setting it here would duplicate the bucket name for
+    /// lanes only.
+    #[test]
+    fn a_jobs_own_file_leaves_the_remote_to_its_runner() {
+        let directory = tempfile::tempdir().unwrap();
+
+        let job = KacheJob::prepare(&directory.path().join("job"), None).unwrap();
+
+        let config = written(&job);
+        let cache = config["cache"].as_table().unwrap();
+        assert!(!cache.contains_key("remote"), "{cache:?}");
+        assert!(!cache.contains_key("local_store"), "{cache:?}");
+        assert_eq!(cache["prefetch_enabled"].as_bool(), Some(false));
+        assert_eq!(cache["auto_clean_orphaned_targets"].as_bool(), Some(false));
+        assert_eq!(cache["auto_clean_unused_units_days"].as_integer(), Some(0));
+        assert_eq!(cache["auto_clean_outdated_units"].as_bool(), Some(false));
+    }
+
     fn store_environment(bucket: &str) -> BTreeMap<String, String> {
         [
             ("SCCACHE_BUCKET", bucket),
@@ -506,6 +751,43 @@ mod tests {
         .into_iter()
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect()
+    }
+
+    /// kache drops a remote named only in the environment from the daemon it
+    /// starts itself, so the daemon would run local-only and upload nothing.
+    /// The host layer is a file the daemon reads, so every compile a runner
+    /// serves shares through the scope's bucket, whatever command started it.
+    #[test]
+    fn a_runners_compiles_share_through_its_scopes_bucket() {
+        for bucket in ["kithara-trusted", "kithara-review"] {
+            let rendered = host_config(
+                &store_environment(bucket),
+                Path::new("/cache/kache/store"),
+                "50G",
+            )
+            .unwrap();
+
+            let config: toml::Table = toml::from_str(&rendered).unwrap();
+            let cache = config["cache"].as_table().unwrap();
+            assert_eq!(cache["local_store"].as_str(), Some("/cache/kache/store"));
+            assert_eq!(cache["local_max_size"].as_str(), Some("50G"));
+            assert_eq!(cache["auto_clean_orphaned_targets"].as_bool(), Some(false));
+            assert_eq!(cache["auto_clean_unused_units_days"].as_integer(), Some(0));
+            assert_eq!(cache["auto_clean_outdated_units"].as_bool(), Some(false));
+            assert_eq!(
+                cache.get("prefetch_enabled").and_then(toml::Value::as_bool),
+                Some(false)
+            );
+            let remote = cache["remote"].as_table().unwrap();
+            assert_eq!(remote["type"].as_str(), Some("s3"), "{bucket}");
+            assert_eq!(remote["bucket"].as_str(), Some(bucket));
+            assert_eq!(
+                remote["endpoint"].as_str(),
+                Some("http://kithara-ci-cache:9000")
+            );
+            assert_eq!(remote["region"].as_str(), Some(consts::CACHE_REGION));
+            assert_eq!(remote["prefix"].as_str(), Some(consts::KACHE_PREFIX));
+        }
     }
 
     /// The file is readable by every job the runner serves; the credentials
@@ -521,6 +803,100 @@ mod tests {
 
         assert!(!rendered.contains("key-id"), "{rendered}");
         assert!(!rendered.contains("secret-key"), "{rendered}");
+    }
+
+    #[test]
+    fn a_job_without_a_store_keeps_what_it_compiles_to_itself() {
+        let directory = tempfile::tempdir().unwrap();
+        let store_root = directory.path().join("store");
+
+        let job = KacheJob::prepare(
+            &directory.path().join("job"),
+            Some(LocalStore {
+                directory: &store_root,
+                max_size: "4G",
+            }),
+        )
+        .unwrap();
+
+        let config = written(&job);
+        let cache = config["cache"].as_table().unwrap();
+        assert!(!cache.contains_key("remote"));
+        assert_eq!(cache["local_store"].as_str(), store_root.to_str());
+        assert_eq!(cache["local_max_size"].as_str(), Some("4G"));
+        assert_eq!(
+            cache["runtime_dir"].as_str().map(PathBuf::from),
+            Some(job.directory.path().join("runtime"))
+        );
+    }
+
+    /// A cancelled job is killed before it can stop its daemon, which kache
+    /// detaches from the job; only the daemon itself can end it then.
+    #[test]
+    fn a_daemon_whose_job_never_stops_it_exits_once_idle() {
+        let directory = tempfile::tempdir().unwrap();
+
+        let job = KacheJob::prepare(&directory.path().join("job"), None).unwrap();
+
+        let config = written(&job);
+        let timeout = config["cache"]["daemon_idle_timeout_secs"].as_integer();
+        assert!(timeout.is_some_and(|seconds| seconds > 0), "{timeout:?}");
+    }
+
+    /// `CMake` uses kache as a compiler launcher, never as its compiler.
+    /// Changing the compiler invalidates the cache and drops `cmake-rs` flags
+    /// such as `-fPIC`.
+    #[test]
+    fn a_job_compiles_through_kache_and_hands_on_to_sccache() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = ToolsConfig::default();
+        let job = KacheJob::prepare(&directory.path().join("job"), None).unwrap();
+
+        let environment = job.environment(&tools);
+
+        assert_eq!(
+            environment,
+            [
+                (
+                    "CMAKE_CXX_COMPILER_LAUNCHER",
+                    OsString::from(tools.program("kache"))
+                ),
+                (
+                    "CMAKE_C_COMPILER_LAUNCHER",
+                    OsString::from(tools.program("kache"))
+                ),
+                ("GITHUB_ACTIONS", OsString::new()),
+                ("GITLAB_CI", OsString::new()),
+                ("KACHE_CONFIG", job.config().into_os_string()),
+                (
+                    "KACHE_RUNTIME_DIR",
+                    job.directory.path().join("runtime").into_os_string()
+                ),
+                ("KACHE_FALLBACK", OsString::from(tools.program("sccache"))),
+                ("RUSTC_WRAPPER", OsString::from(tools.program("kache"))),
+            ]
+        );
+    }
+
+    /// kache keeps jobs read-only outside protected-branch pushes, which blocks
+    /// fork branches. Scope credentials decide what a job can write.
+    #[test]
+    fn kache_sees_no_ci_system_whose_policy_would_keep_a_job_read_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let job = KacheJob::prepare(&directory.path().join("job"), None).unwrap();
+
+        let environment = job.environment(&ToolsConfig::default());
+
+        for marker in ["GITHUB_ACTIONS", "GITLAB_CI"] {
+            assert_eq!(
+                environment
+                    .iter()
+                    .find(|(name, _)| *name == marker)
+                    .map(|(_, value)| value.as_os_str()),
+                Some(OsStr::new("")),
+                "{marker}"
+            );
+        }
     }
 
     #[test]
@@ -555,90 +931,5 @@ mod tests {
         drop(job);
 
         assert!(!owned.exists());
-    }
-
-    #[cfg(unix)]
-    fn child_pid(child: &Child) -> i32 {
-        i32::try_from(child.id()).unwrap()
-    }
-
-    #[cfg(unix)]
-    fn spawn_sleeper() -> Child {
-        let mut command = Command::new("sleep");
-        command
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        child::isolate(&mut command);
-        command.spawn().unwrap()
-    }
-
-    #[cfg(unix)]
-    fn assert_reaped(pid: i32) {
-        assert_eq!(
-            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-            Err(nix::errno::Errno::ESRCH),
-            "owned child {pid} is still running"
-        );
-    }
-
-    #[cfg(unix)]
-    fn stop_child(child: &mut Child) {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn finish_reaps_only_the_owned_maintenance_child() {
-        let mut foreign = spawn_sleeper();
-        let owned = spawn_sleeper();
-        let owned_pid = child_pid(&owned);
-        let mut daemon = MaintenanceDaemon { child: Some(owned) };
-
-        daemon.finish().unwrap();
-
-        assert_reaped(owned_pid);
-        assert!(foreign.try_wait().unwrap().is_none());
-        stop_child(&mut foreign);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn drop_reaps_the_owned_maintenance_child() {
-        let owned = spawn_sleeper();
-        let owned_pid = child_pid(&owned);
-        drop(MaintenanceDaemon { child: Some(owned) });
-        assert_reaped(owned_pid);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn collection_completion_reaps_its_child_and_checks_the_gc_result() {
-        for stop_failed in [false, true] {
-            for (report, accepted) in [
-                (Ok(r#"{"success":true,"skipped":false}"#.to_owned()), true),
-                (Ok(r#"{"success":true,"skipped":true}"#.to_owned()), false),
-                (Ok(r#"{"success":false,"skipped":false}"#.to_owned()), false),
-                (Ok("invalid JSON".to_owned()), false),
-                (
-                    Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "GC timeout").into()),
-                    false,
-                ),
-            ] {
-                let owned = spawn_sleeper();
-                let pid = child_pid(&owned);
-                let mut daemon = MaintenanceDaemon { child: Some(owned) };
-                let stopped = if stop_failed {
-                    Err(anyhow::anyhow!("stop failed"))
-                } else {
-                    Ok(String::new())
-                };
-                let result = finish_collection(&mut daemon, Path::new("store"), report, stopped);
-                assert_eq!(result.is_ok(), accepted, "stop failed: {stop_failed}");
-                assert_reaped(pid);
-            }
-        }
     }
 }

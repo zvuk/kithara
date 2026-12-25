@@ -726,12 +726,42 @@ fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+    use std::{fs, path::Path};
 
     use super::*;
     use crate::ci::process::Recording;
+    #[cfg(unix)]
+    use crate::ci::process::Step;
+
+    #[test]
+    fn slot_volume_trial_keeps_old_roots_in_the_budget() {
+        let mut host = crate::ci::host::linux::profile::tests::host_fixture();
+        let cache = tempfile::tempdir().unwrap();
+        host.cache_root = cache.path().to_path_buf();
+        let before = target_dirs(&host).unwrap();
+        host.runners[3].build_slots_root = Some("/lane-slots".into());
+        let after = target_dirs(&host).unwrap();
+        assert!(before.iter().all(|root| after.contains(root)));
+        assert_eq!(after.len(), before.len() + 1);
+        assert!(after.contains(&Container::build_slots(&host, &host.runners[3])));
+        assert!(after.contains(&Container::default_build_slots(&host, &host.runners[3])));
+        assert!(after.contains(&Container::legacy_build_slots(&host, &host.runners[3])));
+        for runner in &host.runners {
+            let scope = Container::kache(&host, runner);
+            assert!(!after.contains(&scope));
+            assert!(!after.contains(&scope.join(consts::KACHE_STORE)));
+        }
+        host.validate().expect("separate slot volume");
+        host.compiler_cache_root = Some(host.cache_root.clone());
+        host.runners[3].build_slots_root = Some(host.cache_root.join("scope"));
+        "target".clone_into(&mut host.runners[3].cache_scope);
+        let exposed = target_dirs(&host).unwrap();
+        let store = Container::compiler_store(&host, &host.runners[3]);
+        assert!(exposed.iter().any(|root| store.starts_with(root)));
+        assert!(host.validate().is_err());
+    }
 
     fn keep(images: &[&str]) -> Vec<String> {
         images.iter().map(|image| (*image).to_owned()).collect()
@@ -751,6 +781,299 @@ mod tests {
             repo_tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
             labels,
         }
+    }
+
+    fn inventory_from_listed(listed: &str) -> ImageInventory {
+        let images = listed
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .enumerate()
+            .map(|(index, tag)| DockerImage {
+                id: format!("sha256:{index:04}"),
+                repo_tags: vec![tag.to_owned()],
+                labels: BTreeMap::new(),
+            })
+            .collect();
+        ImageInventory {
+            images,
+            containers: Vec::new(),
+        }
+    }
+
+    type ImageLabel<'a> = (&'a str, &'a str);
+    type ImageInspectFixture<'a> = (&'a str, &'a [&'a str], &'a [ImageLabel<'a>]);
+
+    fn image_inspect_json(images: &[ImageInspectFixture<'_>]) -> String {
+        let value = images
+            .iter()
+            .map(|(id, tags, labels)| {
+                serde_json::json!({
+                    "Id": id,
+                    "RepoTags": tags,
+                    "Config": {
+                        "Labels": labels.iter().copied().collect::<BTreeMap<_, _>>(),
+                    },
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string(&value).expect("image inspect fixture")
+    }
+
+    fn rmi_targets(recorded: &Recording) -> BTreeSet<String> {
+        recorded
+            .steps()
+            .iter()
+            .filter(|step| {
+                step.program == "docker" && step.args.first().is_some_and(|arg| arg == "rmi")
+            })
+            .map(|step| {
+                assert!(
+                    step.args.iter().all(|arg| arg != "-f" && arg != "--force"),
+                    "docker rmi must not be forced: {:?}",
+                    step.args
+                );
+                assert_eq!(
+                    step.args.len(),
+                    2,
+                    "docker rmi takes only its target: {:?}",
+                    step.args
+                );
+                step.args[1].clone()
+            })
+            .collect()
+    }
+
+    /// Cleanup collects each shared store once without the network. A container
+    /// that shares a store and runs kache defers that store. A client table
+    /// without a header or without a COMMAND column keeps the store.
+    #[cfg(unix)]
+    #[test]
+    fn compiler_collection_covers_shared_stores_once_without_the_network() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("cache");
+        host.compiler_cache_size = "3G".into();
+        let mut expected = BTreeSet::new();
+        for runner in &host.runners {
+            let store = Container::kache(&host, runner).join(consts::KACHE_STORE);
+            fs::create_dir_all(&store).unwrap();
+            fs::write(store.join("index.db"), []).unwrap();
+            expected.insert(store);
+        }
+        crate::testing::install_script(
+            &directory.path().join("docker"),
+            "#!/bin/sh\nif [ \"$1 $2\" = 'container ls' ]; then exit 0; fi\n\
+             printf '%s\\n' \"$*\" >> \"$KITHARA_TEST_TRACE\"\n\
+             printf '%s' '{\"success\":true}'\n",
+        );
+        let trace = directory.path().join("calls");
+        let paths = std::env::join_paths(std::iter::once(directory.path().to_path_buf()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .unwrap();
+        let process = Process::new(
+            directory.path(),
+            BTreeMap::from([
+                ("PATH".into(), paths),
+                ("KITHARA_TEST_TRACE".into(), trace.clone().into_os_string()),
+                ("KITHARA_TEST_STDOUT".into(), "{\"success\":true}".into()),
+            ]),
+        );
+        reclaim_compiler_stores(&process, &host, "installed:reviewed").unwrap();
+        let calls = fs::read_to_string(trace).unwrap();
+        assert_eq!(calls.lines().count(), expected.len());
+        for store in &expected {
+            assert!(calls.contains(&format!("{}:/store:rw", store.display())));
+        }
+        for call in calls.lines() {
+            assert!(call.contains("--network=none"));
+            assert!(call.contains("--pull=never"));
+            assert!(call.contains("--env=KACHE_MAX_SIZE=3G"));
+            assert!(call.contains("--env=KACHE_LOCAL_ONLY=1"));
+            assert!(call.contains("--user=1000:1000"));
+            assert!(call.contains("installed:reviewed"));
+            assert!(call.ends_with("kache gc"));
+            assert!(!call.contains("AWS_"));
+        }
+
+        let stores = expected
+            .iter()
+            .map(|store| store.canonicalize().unwrap())
+            .collect::<BTreeSet<_>>();
+        let live = stores.first().unwrap();
+        let mounts = format!(r#"[{{"Source":"{}"}}]"#, live.display());
+        let others = stores
+            .iter()
+            .filter(|store| *store != live)
+            .map(PathBuf::from)
+            .collect::<BTreeSet<PathBuf>>();
+        let collected = |steps: &[Step]| -> BTreeSet<PathBuf> {
+            steps
+                .iter()
+                .filter(|step| {
+                    step.program == "docker" && step.args.first().is_some_and(|arg| arg == "run")
+                })
+                .filter_map(|step| {
+                    step.args
+                        .iter()
+                        .find(|arg| arg.ends_with(":/store:rw"))
+                        .map(|arg| PathBuf::from(arg.trim_end_matches(":/store:rw")))
+                })
+                .collect()
+        };
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_reply(&["docker", "container", "ls"], "busy\nidle\n")
+                .with_reply(&["docker", "container", "inspect"], &mounts)
+                .with_reply(
+                    &["docker", "top", "busy"],
+                    "UID PID COMMAND\n0 4242 kache\n",
+                )
+                .with_reply(&["docker", "top", "idle"], "UID PID COMMAND\n0 4243 sh\n"),
+        );
+        reclaim_compiler_stores(&process, &host, "installed:reviewed").unwrap();
+        let recorded = process.recorded().unwrap();
+        let tops = recorded
+            .steps()
+            .iter()
+            .filter(|step| {
+                step.program == "docker" && step.args.first().is_some_and(|arg| arg == "top")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tops.len(), 1, "the first live client ends the search");
+        assert_eq!(
+            tops[0].args.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["top", "busy", "-eo", "uid,pid,comm"]
+        );
+        assert_eq!(
+            collected(recorded.steps()),
+            others,
+            "a live kache defers its store"
+        );
+
+        for (table, reason) in [
+            ("", "client table has no header"),
+            ("UID PID\n0 4242\n", "client table has no COMMAND column"),
+        ] {
+            let process = Process::recording(
+                directory.path(),
+                Recording::default()
+                    .with_reply(&["docker", "container", "ls"], "busy\n")
+                    .with_reply(&["docker", "container", "inspect"], &mounts)
+                    .with_reply(&["docker", "top", "busy"], table),
+            );
+            let error = reclaim_compiler_stores(&process, &host, "installed:reviewed")
+                .expect_err("an unreadable client table keeps the store");
+            let text = format!("{error:#}");
+            assert!(
+                text.contains(reason) && text.contains(&live.display().to_string()),
+                "{text}"
+            );
+            let recorded = process.recorded().unwrap();
+            assert_eq!(collected(recorded.steps()), others, "{text}");
+        }
+    }
+
+    /// Job room depends on the build-cache budget. A kache store that cannot be
+    /// collected must not leave builds unheld, and the tick still reports it.
+    /// A removed eviction leftover shows that the build-budget pass ran.
+    #[cfg(unix)]
+    #[test]
+    fn a_compiler_store_that_fails_to_collect_leaves_the_builds_held_to_their_budget() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("cache");
+        for runner in &host.runners {
+            fs::create_dir_all(Container::build_root(&host, runner)).unwrap();
+            fs::create_dir_all(Container::build_slots(&host, runner)).unwrap();
+            let store = Container::kache(&host, runner).join(consts::KACHE_STORE);
+            fs::create_dir_all(&store).unwrap();
+            fs::write(store.join("index.db"), []).unwrap();
+        }
+        fs::create_dir_all(host.cache_root.join(consts::PREVIOUS_LANES)).unwrap();
+        let leftover = Container::build_root(&host, &host.runners[0])
+            .join(format!("{}lane", consts::EVICTING_PREFIX));
+        fs::create_dir_all(&leftover).unwrap();
+        let bin = directory.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        crate::testing::install_script(
+            &bin.join("docker"),
+            "#!/bin/sh\nif [ \"$1\" = run ]; then exit 1; fi\n",
+        );
+        let paths = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+        let process = Process::new(directory.path(), BTreeMap::from([("PATH".into(), paths)]));
+
+        let error = run(&process, &host, &keep(&["installed:reviewed"]))
+            .expect_err("a store kache could not collect fails the tick");
+
+        assert!(
+            !leftover.exists(),
+            "the builds are held to their budget after the compiler collection failed"
+        );
+        assert!(
+            format!("{error:#}").contains("collect the local compiler stores"),
+            "the failure names the step that left work undone: {error:#}"
+        );
+    }
+
+    /// Each scope's store is its own: one kache cannot collect must not leave
+    /// the others uncollected.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_kache_cannot_collect_leaves_the_other_stores_collected() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("cache");
+        let stores: BTreeSet<PathBuf> = host
+            .runners
+            .iter()
+            .map(|runner| Container::kache(&host, runner).join(consts::KACHE_STORE))
+            .collect();
+        assert!(stores.len() > 1, "the fixture has more than one scope");
+        for store in &stores {
+            fs::create_dir_all(store).unwrap();
+            fs::write(store.join("index.db"), []).unwrap();
+        }
+        let mut stores = stores.into_iter();
+        let broken = stores.next().unwrap();
+        let bin = directory.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let trace = directory.path().join("collected");
+        crate::testing::install_script(
+            &bin.join("docker"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *'{}:'*) exit 1 ;; esac\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                broken.display(),
+                trace.display()
+            ),
+        );
+        let paths = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+        let process = Process::new(directory.path(), BTreeMap::from([("PATH".into(), paths)]));
+
+        let error = reclaim_compiler_stores(&process, &host, "installed:reviewed")
+            .expect_err("a store kache could not collect fails the step");
+
+        let collected = fs::read_to_string(&trace).unwrap_or_default();
+        for store in stores {
+            assert!(
+                collected.contains(&format!("{}:/store:rw", store.display())),
+                "{} is collected after {} failed",
+                store.display(),
+                broken.display()
+            );
+        }
+        assert!(
+            format!("{error:#}").contains(&broken.display().to_string()),
+            "the failure names the store left uncollected: {error:#}"
+        );
     }
 
     #[cfg(unix)]
@@ -899,6 +1222,332 @@ mod tests {
     }
 
     #[test]
+    fn collection_uses_the_declared_compiler_volume_without_a_build_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("build-cache");
+        host.compiler_cache_root = Some(directory.path().join("compiler-cache"));
+        let mut expected = BTreeSet::new();
+        for runner in &host.runners {
+            let store = Container::kache(&host, runner).join(consts::KACHE_STORE);
+            fs::create_dir_all(&store).unwrap();
+            fs::write(store.join("index.db"), []).unwrap();
+            expected.insert(store.canonicalize().unwrap());
+        }
+
+        assert_eq!(compiler_stores(&host).unwrap(), expected);
+        assert!(!host.cache_root.exists());
+    }
+
+    #[test]
+    fn an_idle_native_worker_keeps_declared_fixtures_and_reclaims_only_undeclared_orphans() {
+        use crate::ci::process::Recording;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::gitlab_fixture();
+        host.cache_root = directory.path().join("cache");
+        host.compiler_cache_root = Some(directory.path().join("compiler"));
+        assert!(host.runners.iter().all(|runner| matches!(
+            runner.target,
+            super::super::profile::RunnerTarget::Gitlab { .. }
+        )));
+        assert!(host.runners.iter().all(|runner| {
+            Container::mounts(&host, runner).iter().any(|mount| {
+                mount.source == "kithara-ci-fixtures" && mount.target == "/cache/fixtures"
+            })
+        }));
+        let process = Process::recording(
+            directory.path(),
+            Recording::default().with_reply(
+                &["docker", "volume", "ls"],
+                "kithara-ci-fixtures\nkithara-ci-target-obsolete\n",
+            ),
+        );
+        run(&process, &host, &keep(&["installed:reviewed"])).unwrap();
+        host.compiler_cache_root = Some(host.cache_root.clone());
+        host.runners[0].build_slots_root = Some(host.cache_root.join("scope"));
+        "target".clone_into(&mut host.runners[0].cache_scope);
+        let error = run(&process, &host, &keep(&["installed:reviewed"]))
+            .expect_err("cleanup refuses a compiler store under build eviction");
+        assert!(
+            format!("{error:#}").contains("overlaps build eviction root"),
+            "{error:#}"
+        );
+        let recorded = process.recorded().unwrap();
+        let removed = recorded
+            .steps()
+            .iter()
+            .filter(|step| {
+                step.program == "docker"
+                    && step.args.first().is_some_and(|arg| arg == "volume")
+                    && step.args.get(1).is_some_and(|arg| arg == "rm")
+            })
+            .map(|step| step.args[2].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(removed, ["kithara-ci-target-obsolete"]);
+    }
+
+    #[test]
+    fn an_undeclared_volume_no_container_holds_is_reclaimed() {
+        let dangling = "kithara-ci-target\n\nkithara-ci-target-gerasim13-99\n";
+        assert_eq!(
+            orphaned_volumes(dangling, &super::super::profile::tests::host_fixture()),
+            ["kithara-ci-target", "kithara-ci-target-gerasim13-99"],
+            "unattached undeclared project volumes are named for removal"
+        );
+    }
+
+    #[test]
+    fn nothing_is_removed_when_every_volume_is_attached() {
+        assert!(
+            orphaned_volumes("", &super::super::profile::tests::host_fixture()).is_empty(),
+            "an empty dangling list must not name a single volume"
+        );
+        assert!(
+            orphaned_volumes("   \n\n", &super::super::profile::tests::host_fixture()).is_empty(),
+            "whitespace is not a volume name"
+        );
+    }
+
+    /// The budget covers every build directory in either layout and nothing
+    /// else. It excludes Cargo and Gradle homes (downloads), checkouts, and
+    /// kache's directory (its own budget). It includes previous-layout xtask
+    /// bootstraps under the cache root.
+    #[test]
+    fn the_budget_covers_every_directory_a_job_builds_in() {
+        use std::collections::BTreeSet;
+
+        use super::super::container::tests::{mounted_at, told};
+        use crate::ci::previous_layout::previous_layout;
+
+        let mut host = crate::ci::host::linux::profile::tests::host_fixture();
+        let cache = tempfile::tempdir().expect("a cache root");
+        host.cache_root = cache.path().to_path_buf();
+        host.runners[3].build_slots_root = Some(cache.path().join("trial-slots"));
+        let layout = previous_layout().linux;
+        let mut expected = BTreeSet::new();
+        for runner in &host.runners {
+            let slots = told(&host, runner, consts::BUILD_SLOTS_ENV);
+            expected.insert(PathBuf::from(mounted_at(&host, runner, &slots)));
+            let mut defaults = runner.clone();
+            defaults.build_slots_root = None;
+            let old_default = told(&host, &defaults, consts::BUILD_SLOTS_ENV);
+            expected.insert(PathBuf::from(mounted_at(&host, &defaults, &old_default)));
+            expected.insert(
+                host.cache_root
+                    .join(consts::BUILD_SLOTS_DIR)
+                    .join(&runner.cache_scope),
+            );
+            let home = told(&host, runner, "CARGO_HOME");
+            let checkouts = told(&host, runner, "SCCACHE_BASEDIRS");
+            for mount in Container::mounts(&host, runner) {
+                if mount.read_only {
+                    continue;
+                }
+                let source = PathBuf::from(mount.source);
+                let at = Path::new(mount.target);
+                if source.is_absolute()
+                    && at != home
+                    && at != Path::new(consts::GRADLE_HOME_MOUNT)
+                    && at != Path::new(consts::KACHE_MOUNT)
+                    && !checkouts.starts_with(at)
+                {
+                    expected.insert(source.clone());
+                }
+                if let Ok(below) = layout.named.cache_root.strip_prefix(at) {
+                    for trust in ["review", "trusted"] {
+                        let bootstrap = source.join(below).join("bootstrap").join(trust);
+                        fs::create_dir_all(&bootstrap).expect("a bootstrap directory");
+                        expected.insert(bootstrap);
+                    }
+                }
+            }
+        }
+
+        let checkout = host.cache_root.join("workspaces/stress/subject");
+        let target = checkout.join("target-stress");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(checkout.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+        fs::write(target.join(kithara_devtools::lease::FILE), "").unwrap();
+        expected.insert(target);
+
+        let budgeted: BTreeSet<PathBuf> = target_dirs(&host)
+            .expect("the budget's directories are listed")
+            .into_iter()
+            .collect();
+        assert_eq!(budgeted, expected);
+    }
+
+    #[test]
+    fn a_generation_the_fleet_no_longer_runs_is_superseded() {
+        let kept = keep(&[
+            "kithara-ci:linux-20260806d",
+            "kithara-ci-runner:linux-20260806d",
+            "kithara-ci-android:linux-20260806c",
+            "kithara-ci-android-runner:linux-20260806c",
+        ]);
+        assert_eq!(
+            select_removals(&inventory_from_listed(consts::LISTED), &kept),
+            ["kithara-ci:linux-20260729"]
+        );
+    }
+
+    /// The emulator lane runs its own image generation. Keeping only one tag
+    /// would delete the image used by half the fleet.
+    #[test]
+    fn a_lane_on_an_older_tag_than_the_others_keeps_its_image() {
+        let kept = keep(&[
+            "kithara-ci:linux-20260806d",
+            "kithara-ci-runner:linux-20260806d",
+            "kithara-ci-android:linux-20260806c",
+            "kithara-ci-android-runner:linux-20260806c",
+        ]);
+        assert!(
+            !select_removals(&inventory_from_listed(consts::LISTED), &kept)
+                .iter()
+                .any(|image| image == "kithara-ci-android:linux-20260806c")
+        );
+    }
+
+    /// The pins move with the repository and the timer does not, so cleanup is
+    /// told what is installed. Were it told only what is pinned, the newer
+    /// tag would name the running fleet's image as superseded.
+    #[test]
+    fn an_image_the_fleet_runs_survives_a_pin_it_has_not_been_given() {
+        let bumped = keep(&[
+            "kithara-ci:linux-20260810a",
+            "kithara-ci-runner:linux-20260810a",
+        ]);
+        assert!(
+            select_removals(&inventory_from_listed(consts::LISTED), &bumped)
+                .iter()
+                .any(|image| image == "kithara-ci-runner:linux-20260806d")
+        );
+
+        let installed = keep(&["kithara-ci-runner:linux-20260806d"]);
+        assert!(
+            !select_removals(&inventory_from_listed(consts::LISTED), &installed)
+                .iter()
+                .any(|image| image == "kithara-ci-runner:linux-20260806d")
+        );
+    }
+
+    #[test]
+    fn post_provision_reclaim_removes_superseded_and_owned_untagged_images_without_prune() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("cache");
+        let images = [
+            (
+                "sha256:old",
+                &["kithara-ci:linux-old"][..],
+                &[("kithara.project", "kithara")][..],
+            ),
+            (
+                "sha256:new",
+                &["kithara-ci:linux-new"][..],
+                &[("kithara.project", "kithara")][..],
+            ),
+            (
+                "sha256:cache",
+                &[consts::CACHE_SERVICE_IMAGE][..],
+                &[("kithara.project", "kithara")][..],
+            ),
+            (
+                "sha256:foreign",
+                &["comfyui:0.46.0"][..],
+                &[("kithara.project", "other")][..],
+            ),
+            (
+                "sha256:owned-untagged",
+                &[][..],
+                &[("kithara.project", "kithara")][..],
+            ),
+            ("sha256:unknown-untagged", &["<none>:<none>"][..], &[][..]),
+        ];
+        let ids = images
+            .iter()
+            .map(|(id, _, _)| *id)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_reply(&["docker", "image", "ls"], &format!("{ids}\n"))
+                .with_reply(
+                    &["docker", "image", "inspect"],
+                    &image_inspect_json(&images),
+                )
+                .with_reply(&["docker", "container", "ls"], "")
+                .with_reply(&["docker", "container", "inspect"], "[]"),
+        );
+
+        reclaim_docker_after_provision(&process, &host, &keep(&["kithara-ci:linux-new"])).unwrap();
+
+        let recorded = process.recorded().unwrap();
+        let removed = rmi_targets(&recorded);
+        assert_eq!(
+            removed,
+            BTreeSet::from([
+                "kithara-ci:linux-old".to_owned(),
+                "sha256:owned-untagged".to_owned(),
+            ])
+        );
+        for kept in [
+            "kithara-ci:linux-new",
+            consts::CACHE_SERVICE_IMAGE,
+            "comfyui:0.46.0",
+            "sha256:unknown-untagged",
+        ] {
+            assert!(!removed.contains(kept), "{kept} was removed");
+        }
+        assert!(!recorded.steps().iter().any(|step| {
+            step.program == "docker"
+                && step.args.first().is_some_and(|arg| arg == "image")
+                && step.args.get(1).is_some_and(|arg| arg == "prune")
+        }));
+        assert!(recorded.steps().iter().any(|step| {
+            step.program == "docker"
+                && step.args.first().is_some_and(|arg| arg == "builder")
+                && step.args.get(1).is_some_and(|arg| arg == "prune")
+        }));
+    }
+
+    #[test]
+    fn idle_cache_service_image_is_retained_without_containers() {
+        let alias = "kithara-ci-cache:alias";
+        let superseded = "kithara-ci:linux-old";
+        let inventory = ImageInventory {
+            images: vec![
+                image(
+                    "sha256:cache",
+                    &[consts::CACHE_SERVICE_IMAGE, alias],
+                    project_labels(),
+                ),
+                image("sha256:old", &[superseded], project_labels()),
+            ],
+            containers: Vec::new(),
+        };
+        for kept in [keep(&[]), keep(&[consts::CACHE_SERVICE_IMAGE])] {
+            assert_eq!(select_removals(&inventory, &kept), [superseded]);
+        }
+    }
+
+    #[test]
+    fn unused_untagged_project_image_is_selected_for_reclamation() {
+        let inventory = ImageInventory {
+            images: vec![
+                image("sha256:owned-untagged", &[], project_labels()),
+                image("sha256:unknown-untagged", &[], BTreeMap::new()),
+                image("sha256:foreign-untagged", &[], foreign_labels()),
+            ],
+            containers: Vec::new(),
+        };
+        assert_eq!(select_removals(&inventory, &[]), ["sha256:owned-untagged"]);
+    }
+
+    #[test]
     fn foreign_used_ambiguous_and_retained_identical_images_are_preserved() {
         let inventory = ImageInventory {
             images: vec![
@@ -1010,22 +1659,14 @@ mod tests {
             ),
             (
                 Recording::default()
-                    .with_reply(&["docker", "image", "ls"], "sha256:unused\n")
-                    .with_reply(
-                        &["docker", "image", "inspect"],
-                        r#"[{"Id":"sha256:unused","RepoTags":["kithara-ci:stale"],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
-                    )
+                    .with_reply(&["docker", "image", "ls"], "")
                     .with_reply(&["docker", "container", "ls"], "cid\n")
                     .with_reply(&["docker", "container", "inspect"], "not-json"),
                 "malformed container inspect output",
             ),
             (
                 Recording::default()
-                    .with_reply(&["docker", "image", "ls"], "sha256:unused\n")
-                    .with_reply(
-                        &["docker", "image", "inspect"],
-                        r#"[{"Id":"sha256:unused","RepoTags":["kithara-ci:stale"],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
-                    )
+                    .with_reply(&["docker", "image", "ls"], "")
                     .with_reply(&["docker", "container", "ls"], "cid-missing\n")
                     .with_reply(
                         &["docker", "container", "inspect"],
@@ -1044,13 +1685,7 @@ mod tests {
             );
             assert!(message.contains(detail), "{message}");
             assert!(
-                process
-                    .recorded()
-                    .unwrap()
-                    .steps()
-                    .iter()
-                    .all(|step| step.program != "docker"
-                        || step.args.first().is_none_or(|arg| arg != "rmi")),
+                rmi_targets(&process.recorded().expect("recording")).is_empty(),
                 "{detail} issued removals"
             );
         }
@@ -1118,65 +1753,96 @@ mod tests {
         assert!(fresh_dir.exists());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn container_client_tables_require_a_command_column() {
-        let root = tempfile::tempdir().unwrap();
-        for (table, expected) in [
-            ("UID PID COMMAND\n0 42 kache\n", Some(true)),
-            ("COMMAND UID PID\nkache 0 42\n", Some(true)),
-            ("UID PID COMMAND\n0 42 sh\n", Some(false)),
-            ("", None),
-            ("UID PID\n0 42\n", None),
-            ("UID PID COMMAND\n0 42\n", None),
-        ] {
-            let process = Process::recording(
-                root.path(),
-                Recording::default().with_reply(&["docker", "top"], table),
-            );
-            let result = container_runs_kache(&process, "subject");
-            if let Some(expected) = expected {
-                assert_eq!(result.unwrap(), expected, "{table}");
-            } else {
-                assert!(result.is_err(), "{table}");
-            }
-        }
+    fn unforced_removal_lets_docker_veto_newly_used_image_and_failed_inventory_stops_cleanly() {
+        let directory = tempfile::tempdir().unwrap();
+        let bin = directory.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let paths = std::env::join_paths(std::iter::once(bin.clone()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .unwrap();
+
+        let failed = directory.path().join("failed-inventory");
+        crate::testing::install_script(
+            &bin.join("docker"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = container ] && [ \"$2\" = ls ]; then exit 1; fi\nexit 0\n",
+                failed.display()
+            ),
+        );
+        let process = Process::new(
+            directory.path(),
+            BTreeMap::from([("PATH".into(), paths.clone())]),
+        );
+        let error = reclaim_images(&process, &keep(&[])).expect_err("container listing failed");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("incomplete Docker image inventory"),
+            "{message}"
+        );
+        let traced = fs::read_to_string(&failed).unwrap_or_default();
+        assert!(
+            !traced
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("rmi")),
+            "failed inventory recorded removals: {traced}"
+        );
+
+        let veto = directory.path().join("veto");
+        let inspect = directory.path().join("inspect.json");
+        fs::write(
+            &inspect,
+            r#"[{"Id":"sha256:old","RepoTags":["kithara-ci:linux-old"],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+        )
+        .unwrap();
+        crate::testing::install_script(
+            &bin.join("docker"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1:$2\" in\n  image:ls)\n    printf '%s\\n' 'sha256:old'\n    ;;\n  image:inspect)\n    cat '{}'\n    ;;\n  rmi:*)\n    exit 1\n    ;;\nesac\nexit 0\n",
+                veto.display(),
+                inspect.display()
+            ),
+        );
+        let process = Process::new(directory.path(), BTreeMap::from([("PATH".into(), paths)]));
+        reclaim_images(&process, &keep(&[])).expect("docker may refuse rmi without forcing it");
+        let traced = fs::read_to_string(&veto).unwrap();
+        let rmi: Vec<_> = traced
+            .lines()
+            .filter(|line| line.split_whitespace().next() == Some("rmi"))
+            .collect();
+        assert_eq!(rmi, ["rmi kithara-ci:linux-old"]);
+        assert!(rmi.iter().all(|line| {
+            !line
+                .split_whitespace()
+                .any(|arg| arg == "-f" || arg == "--force")
+        }));
     }
 
     #[test]
-    fn image_removal_stays_unforced_so_docker_can_refuse_a_newly_used_image() {
+    fn explicit_null_repo_tags_reclaims_only_proven_owned_untagged_images() {
         let directory = tempfile::tempdir().unwrap();
         let process = Process::recording(
             directory.path(),
             Recording::default()
-                .with_reply(&["docker", "image", "ls"], "sha256:stale\n")
+                .with_reply(
+                    &["docker", "image", "ls"],
+                    "sha256:owned-null\nsha256:unknown-null\n",
+                )
                 .with_reply(
                     &["docker", "image", "inspect"],
-                    r#"[{"Id":"sha256:stale","RepoTags":["kithara-ci:stale"],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    r#"[{"Id":"sha256:owned-null","RepoTags":null,"Config":{"Labels":{"kithara.project":"kithara"}}},{"Id":"sha256:unknown-null","RepoTags":null,"Config":{"Labels":{}}}]"#,
                 )
                 .with_reply(&["docker", "container", "ls"], ""),
         );
 
-        reclaim_images(&process, &keep(&["kithara-ci:linux-latest"])).unwrap();
+        reclaim_images(&process, &keep(&[])).unwrap();
 
-        let removals: Vec<_> = process
-            .recorded()
-            .unwrap()
-            .steps()
-            .iter()
-            .filter(|step| {
-                step.program == "docker" && step.args.first().is_some_and(|arg| arg == "rmi")
-            })
-            .cloned()
-            .collect();
-        assert!(
-            !removals.is_empty(),
-            "a stale owned image must still be offered for removal"
+        let recorded = process.recorded().unwrap();
+        assert_eq!(
+            rmi_targets(&recorded),
+            BTreeSet::from(["sha256:owned-null".to_owned()])
         );
-        for step in &removals {
-            assert!(
-                step.args.iter().all(|arg| arg != "-f" && arg != "--force"),
-                "removal must stay unforced so Docker can veto a newly used image"
-            );
-        }
     }
 }

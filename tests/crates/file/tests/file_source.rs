@@ -173,7 +173,7 @@ async fn stream_file_seek_reads_expected_bytes(
 /// container hint from `Content-Type`, yielding `MediaInfo { codec:
 /// Some(_), container: None }`. With Apple-only desktop builds (no
 /// Symphonia fallback) `apple_standalone_supports(codec, None)` is
-/// false ->`DecoderFactory` returns `UnsupportedCodec` and the track
+/// false -> `DecoderFactory` returns `UnsupportedCodec` and the track
 /// fails to load. Production stream URL: `cdn-edge.zvq.me/track/streamhq?id=…`
 /// served as `audio/mpeg`.
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]

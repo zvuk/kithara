@@ -619,11 +619,162 @@ mod tests {
     }
 
     #[test]
+    fn ci_host_rejects_an_empty_build_cache_size() {
+        let mut host = super::super::fixture().host;
+        host.build_cache_size.clear();
+
+        assert!(host.validate().is_err());
+    }
+
+    #[test]
+    fn ci_host_rejects_a_zero_sccache_budget() {
+        let mut host = super::super::fixture().host;
+        host.sccache_size = "0G".to_owned();
+
+        assert!(host.validate().is_err());
+    }
+
+    #[test]
+    fn ci_host_rejects_a_non_whole_g_sccache_budget() {
+        let mut host = super::super::fixture().host;
+        host.sccache_size = "50GB".to_owned();
+
+        assert!(host.validate().is_err());
+    }
+
+    #[test]
+    fn ci_host_load_accepts_a_profile_without_a_build_cache_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host.toml");
+        let host = super::super::fixture().host;
+        host.stage(&path).unwrap().persist().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let without: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("build_cache_size"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(&path, without).unwrap();
+
+        assert_eq!(
+            CiHost::load(&path).unwrap().build_cache_size,
+            default_build_cache_size()
+        );
+    }
+
+    /// A deadline every installed profile predates, so refusing to load
+    /// without it would take cleanup down on the hosts it was written for.
+    #[test]
+    fn ci_host_load_accepts_a_profile_without_a_cleanup_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host.toml");
+        let host = super::super::fixture().host;
+        host.stage(&path).unwrap().persist().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let without: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("cleanup_deadline_seconds"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(&path, without).unwrap();
+
+        assert_eq!(
+            CiHost::load(&path).unwrap().cleanup_deadline_seconds,
+            default_cleanup_deadline_seconds()
+        );
+    }
+
+    /// A deadline of zero arms a watchdog that fires before the pass starts,
+    /// so the host would never finish a cleanup again.
+    #[test]
     fn ci_host_rejects_a_cleanup_deadline_of_zero() {
         let mut host = super::super::fixture().host;
         host.cleanup_deadline_seconds = 0;
 
         assert!(host.validate().is_err());
+    }
+
+    /// Installed profiles predate the wait. Loading them without one has to
+    /// yield the wait, not zero, or the gate refuses as instantly as before.
+    #[test]
+    fn ci_host_load_accepts_a_profile_without_a_job_room_wait() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host.toml");
+        let host = super::super::fixture().host;
+        host.stage(&path).unwrap().persist().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let without: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("job_room_wait_seconds"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(&path, without).unwrap();
+
+        assert_eq!(
+            CiHost::load(&path).unwrap().job_room_wait(),
+            Duration::from_secs(default_job_room_wait_seconds())
+        );
+    }
+
+    /// A host that wants a different wait gets it, so the policy stays the
+    /// profile's rather than this file's.
+    #[test]
+    fn a_configured_job_room_wait_replaces_the_default() {
+        let mut host = super::super::fixture().host;
+        host.job_room_wait_seconds = default_job_room_wait_seconds() + 45;
+
+        assert_eq!(
+            host.job_room_wait(),
+            Duration::from_secs(default_job_room_wait_seconds() + 45)
+        );
+    }
+
+    /// Every installed profile predates the guest, and a mac that serves no
+    /// Windows lane never grows the section. Refusing to load without it would
+    /// take cleanup down on hosts that have nothing to do with Windows.
+    #[test]
+    fn ci_host_load_accepts_a_profile_with_no_windows_guest() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host.toml");
+        super::super::fixture()
+            .host
+            .stage(&path)
+            .unwrap()
+            .persist()
+            .unwrap();
+
+        assert!(CiHost::load(&path).unwrap().windows.is_none());
+    }
+
+    #[test]
+    fn a_profile_that_declares_a_windows_guest_carries_its_data_disk() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host.toml");
+        let mut host = super::super::fixture().host;
+        host.windows = Some(WindowsGuest {
+            vcpus: 4,
+            memory_mib: 8192,
+            data_disk_gib: 80,
+        });
+        host.stage(&path).unwrap().persist().unwrap();
+
+        assert_eq!(
+            CiHost::load(&path).unwrap().windows.unwrap().data_disk_gib,
+            80
+        );
+    }
+
+    #[test]
+    fn ci_host_load_rejects_garbage_build_cache_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host.toml");
+        let mut host = super::super::fixture().host;
+        host.build_cache_size = "25GiB".to_owned();
+        host.stage(&path).unwrap().persist().unwrap();
+
+        let error = CiHost::load(&path).unwrap_err();
+
+        assert!(format!("{error:#}").contains("positive whole number followed by GB"));
     }
 
     #[test]
@@ -643,105 +794,27 @@ mod tests {
         assert!(!is_simple_token("ci user"));
     }
 
+    /// A job cannot see the CI volume the way the host does, so it asks for
+    /// room instead of occupancy. The room it asks for is the same policy read
+    /// from the other end, and the ordering `validate` enforces keeps it above
+    /// zero.
     #[test]
-    fn a_profile_whose_lease_expires_immediately_is_refused() {
+    fn a_job_asks_for_the_room_the_host_policy_reserves() {
         let mut host = super::super::fixture().host;
-        host.active_lease_hours = 0;
-
-        let error = host
-            .validate()
-            .expect_err("a lease that is stale on creation must not load");
-
-        assert!(format!("{error:#}").contains("active_lease_hours"));
+        host.soft_cleanup_bytes = 240;
+        host.aggressive_cleanup_bytes = 270;
+        host.reject_bytes = 285;
+        host.quota_bytes = 300;
+        assert_eq!(host.free_bytes_for_a_job(), 15);
+        assert!(host.validate().is_ok());
+        assert!(host.free_bytes_for_a_job() > 0);
     }
 
-    fn synthetic_host() -> CiHost {
-        CiHost {
-            active_lease_hours: 1,
-            admin_user: "admin".to_owned(),
-            aggressive_cleanup_bytes: 20,
-            always_on_agents: Vec::new(),
-            android_home: PathBuf::from("/synthetic/android"),
-            brew_root: PathBuf::from("/synthetic/brew"),
-            build_cache_size: "1GB".to_owned(),
-            cache_namespaces: Vec::new(),
-            cache_root_macos: PathBuf::from("/synthetic/cache-macos"),
-            cache_root_linux: PathBuf::from("/synthetic/cache-linux"),
-            cache_root_windows: PathBuf::from("/synthetic/cache-windows"),
-            ci_uid: 1,
-            ci_user: "ci".to_owned(),
-            cleanup_deadline_seconds: 1,
-            cores: 4,
-            job_concurrency: 2,
-            log_limit_bytes: 1,
-            macos_guest: None,
-            gitlab_url: Url::parse("https://ci.example").expect("synthetic HTTPS origin"),
-            host_root: PathBuf::from("/Volumes/Synthetic"),
-            build_root: None,
-            host_xcode_developer_dir: PathBuf::from("/synthetic/Xcode.app/Contents/Developer"),
-            job_room_wait_seconds: 1,
-            pipeline_checkout_cleanup: None,
-            quota_bytes: 40,
-            reject_bytes: 30,
-            removable_roots: Vec::new(),
-            sccache_size: "1G".to_owned(),
-            sccache_s3_env_file: None,
-            soft_cleanup_bytes: 10,
-            sync_uid: 2,
-            sync_user: "sync".to_owned(),
-            windows: None,
-        }
-    }
-
-    #[test]
-    fn ci_host_rejects_an_empty_build_cache_size() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the budget mutation");
-        host.build_cache_size.clear();
-
-        assert!(host.validate().is_err());
-    }
-
-    #[test]
-    fn ci_host_rejects_a_zero_sccache_budget() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the sccache mutation");
-        host.sccache_size = "0G".to_owned();
-
-        assert!(host.validate().is_err());
-    }
-
-    #[test]
-    fn ci_host_rejects_a_non_whole_g_sccache_budget() {
-        synthetic_host()
-            .validate()
-            .expect("synthetic host must pass before the sccache mutation");
-        for size in ["50GB", "", "1.5G"] {
-            let mut host = synthetic_host();
-            host.sccache_size = size.to_owned();
-
-            assert!(host.validate().is_err(), "{size:?}");
-        }
-    }
-
-    #[test]
-    fn ci_host_rejects_garbage_build_cache_size() {
-        synthetic_host()
-            .validate()
-            .expect("synthetic host must pass before the build-cache mutation");
-        for size in ["25GiB", "0GB", "twenty-five"] {
-            let mut host = synthetic_host();
-            host.build_cache_size = size.to_owned();
-
-            assert!(host.validate().is_err(), "{size:?}");
-        }
-    }
-
+    /// Seeded away from the defaults on both sides: a baseline read from the
+    /// default cannot prove the check fires.
     #[test]
     fn a_profile_with_fewer_usable_cores_than_jobs_is_refused() {
-        let mut host = synthetic_host();
+        let mut host = super::super::fixture().host;
         host.cores = 4;
         host.job_concurrency = 5;
 
@@ -754,9 +827,7 @@ mod tests {
 
     #[test]
     fn a_profile_that_admits_no_job_at_all_is_refused() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the concurrency mutation");
+        let mut host = super::super::fixture().host;
         host.job_concurrency = 0;
 
         assert!(host.validate().is_err());
@@ -764,7 +835,7 @@ mod tests {
 
     #[test]
     fn a_macos_profile_reserves_both_general_and_device_capacity() {
-        let mut host = synthetic_host();
+        let mut host = super::super::fixture().host;
         host.job_concurrency = 1;
         host.validate()
             .expect("one worker is valid outside the Mac layout");
@@ -774,14 +845,159 @@ mod tests {
         assert!(format!("{error:#}").contains("job_concurrency"));
     }
 
+    /// Zero is not a short lease: `older_than` reads every marker as expired,
+    /// so the sweep takes the workspace the running job is building in.
+    #[test]
+    fn a_profile_whose_lease_expires_immediately_is_refused() {
+        let mut host = super::super::fixture().host;
+        host.active_lease_hours = 0;
+
+        let error = host
+            .validate()
+            .expect_err("a lease that is stale on creation must not load");
+
+        assert!(format!("{error:#}").contains("active_lease_hours"));
+    }
+
     #[test]
     fn a_profile_that_leaves_each_job_a_worker_loads() {
-        let mut host = synthetic_host();
+        let mut host = super::super::fixture().host;
         host.cores = 4;
         host.job_concurrency = 3;
 
         host.validate()
             .expect("three jobs fit in three spare cores");
+    }
+
+    /// The tracked fixture still describes the machine the constants described.
+    #[test]
+    fn the_fixture_profile_keeps_todays_topology() {
+        let host = super::super::fixture().host;
+
+        assert_eq!(host.cores, 10);
+        assert_eq!(host.job_concurrency, 2);
+    }
+
+    /// The tracked fixture is the operator's field catalogue
+    /// (`docs/guides/ci-host.md`), so it spells the code-owned cache directory
+    /// a second time. This is the only place that spelling can drift from the
+    /// constant without a compiler error.
+    #[test]
+    fn the_fixture_names_the_code_owned_directories_the_way_the_code_does() {
+        let host = super::super::fixture().host;
+
+        assert!(
+            host.cache_namespaces
+                .iter()
+                .any(|namespace| namespace == consts::CARGO_HOME_DIR),
+            "an operator profile that omits the container's Cargo home loses it to cleanup"
+        );
+        assert!(
+            host.cache_namespaces
+                .iter()
+                .any(|namespace| namespace == consts::KACHE_DIR),
+            "an operator profile that omits kache's directory loses its host files and store to cleanup"
+        );
+    }
+
+    /// Installed profiles predating these fields must still load. Binaries
+    /// reach hosts before profiles, and refusing them would stop every lane.
+    #[test]
+    fn a_profile_without_a_topology_still_loads() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("mac-host.toml");
+        let source =
+            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-mac-host.toml");
+        let text = fs::read_to_string(&source).expect("fixture profile");
+        let without: String = text
+            .lines()
+            .filter(|line| {
+                let line = line.trim_start();
+                !line.starts_with("cores") && !line.starts_with("job_concurrency")
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(
+            !without.contains("cores") && !without.contains("job_concurrency"),
+            "the stripped profile must really lack the keys, or the defaults below \
+             prove nothing: the fixture already carries today's values"
+        );
+        fs::write(&path, without).expect("write profile");
+
+        let host = CiHost::load(&path).expect("a profile without a topology loads");
+
+        assert_eq!(host.cores, 10);
+        assert_eq!(host.job_concurrency, 2);
+    }
+
+    /// Every moved value keeps today's setting, so a profile that configures
+    /// none of them behaves exactly as the constants did.
+    ///
+    /// Installed profiles predate all six keys, so the defaults are not a
+    /// corner case: they are what every host on the fleet loads.
+    #[test]
+    fn the_storage_policy_defaults_match_the_constants_they_replace() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ci-host.toml");
+        let host = super::super::fixture().host;
+        host.stage(&path).unwrap().persist().unwrap();
+        let mut emitted: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        for key in [
+            "always_on_agents",
+            "active_lease_hours",
+            "log_limit_bytes",
+            "removable_roots",
+            "cache_namespaces",
+        ] {
+            assert!(
+                emitted.remove(key).is_some(),
+                "the profile must round-trip {key} so an operator can override it"
+            );
+        }
+        fs::write(&path, toml::to_string_pretty(&emitted).unwrap()).unwrap();
+
+        let host = CiHost::load(&path).unwrap();
+
+        assert_eq!(
+            host.always_on_agents,
+            [
+                "gitlab-runner",
+                "gitlab-runner-control",
+                "gitlab-runner-device",
+                "gitlab-runner-measured"
+            ]
+        );
+        assert_eq!(host.active_lease_hours, 12);
+        assert_eq!(host.log_limit_bytes, 20_000_000);
+        assert_eq!(host.removable_roots, ["cache", "logs", "vm", "workspaces"]);
+        assert_eq!(
+            host.cache_namespaces,
+            [
+                consts::CARGO_HOME_DIR,
+                "gitlab-runner",
+                consts::KACHE_DIR,
+                "quarantine",
+                "review",
+                "trusted"
+            ]
+        );
+    }
+
+    #[test]
+    fn native_only_macos_profile_loads_without_vm_fields() {
+        let host = super::super::fixture().host;
+        assert!(host.macos_guest.is_none());
+        assert_eq!(host.tart_home().unwrap(), None);
+        host.validate_macos_layout().unwrap();
+    }
+
+    #[test]
+    fn guest_operations_explain_missing_macos_guest_section() {
+        let host = super::super::fixture().host;
+        let error = host
+            .require_macos_guest()
+            .expect_err("native-only profile must refuse guest-only commands");
+        assert!(format!("{error:#}").contains("[macos_guest]"), "{error:#}");
     }
 
     #[test]

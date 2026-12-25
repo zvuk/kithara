@@ -146,3 +146,79 @@ fn parse_kv(text: &str, keys: &[&str]) -> Option<String> {
     }
     (!fields.is_empty()).then(|| fields.join(" "))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create fixture parent");
+        }
+        fs::write(path, content).expect("write fixture");
+    }
+
+    #[test]
+    fn collects_steal_psi_and_fleet_slice_counters() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let proc_root = temp.path().join("proc");
+        let slice_dir = temp.path().join("cgroup/kithara-ci-runners.slice");
+
+        write(&proc_root.join("stat"), "cpu  10 2 3 40 5 1 2 9\n");
+        write(
+            &proc_root.join("pressure/cpu"),
+            "some avg10=0.50 avg60=0.25 avg300=0.05 total=5000\n",
+        );
+        write(
+            &proc_root.join("pressure/memory"),
+            "some avg10=1.00 avg60=0.50 avg300=0.10 total=8000\nfull avg10=0.40 avg60=0.20 avg300=0.02 total=3000\n",
+        );
+        write(
+            &proc_root.join("pressure/io"),
+            "some avg10=0.10 avg60=0.05 avg300=0.01 total=100\n",
+        );
+        write(
+            &slice_dir.join("cpu.stat"),
+            "usage_usec 1000\nnr_periods 50\nnr_throttled 4\nthrottled_usec 250000\n",
+        );
+        write(&slice_dir.join("memory.current"), "60000000000\n");
+        write(&slice_dir.join("memory.high"), "80000000000\n");
+        write(&slice_dir.join("memory.max"), "90000000000\n");
+        write(&slice_dir.join("memory.swap.current"), "1048576\n");
+        write(
+            &slice_dir.join("memory.events"),
+            "low 0\nhigh 18\nmax 0\noom 0\noom_kill 0\n",
+        );
+
+        let pressure = collect(&proc_root, &slice_dir).expect("pressure snapshot");
+
+        assert_eq!(pressure.steal_ticks, Some(9));
+        assert_eq!(pressure.iowait_ticks, Some(5));
+        assert_eq!(pressure.total_ticks, Some(72));
+        assert_eq!(
+            pressure.psi_cpu.as_deref(),
+            Some("some avg10=0.50 avg60=0.25 avg300=0.05 total=5000")
+        );
+        assert_eq!(
+            pressure.slice_cpu_stat.as_deref(),
+            Some("usage_usec=1000 nr_periods=50 nr_throttled=4 throttled_usec=250000")
+        );
+        assert_eq!(
+            pressure.slice_memory.as_deref(),
+            Some("current=60000000000 high=80000000000 max=90000000000 swap_current=1048576")
+        );
+        assert_eq!(
+            pressure.slice_memory_events.as_deref(),
+            Some("low=0 high=18 max=0 oom=0 oom_kill=0")
+        );
+    }
+
+    #[test]
+    fn returns_none_when_sources_are_absent() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            collect(&temp.path().join("no-proc"), &temp.path().join("no-slice")),
+            None
+        );
+    }
+}

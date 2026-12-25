@@ -13,7 +13,7 @@ use crate::{
     consts,
 };
 
-/// Verified physical clock-period witness derived from sparse percussion events.
+/// Checked physical clock-period witness derived from sparse percussion events.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PeriodWitness {
     period_seconds: f64,

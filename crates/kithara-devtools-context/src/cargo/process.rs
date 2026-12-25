@@ -7,26 +7,18 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-/// Cargo's directory layout for a built executable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutableLayout<'a> {
-    /// Legacy flat layout (`<profile>/deps/<bin>`, `<profile>/examples/<bin>`,
-    /// or `<profile>/<bin>`).
-    Legacy {
-        /// Owning `<target>/<profile>` directory.
-        profile_dir: &'a Path,
-    },
-    /// Cargo 1.100+ unit-dir layout (`<profile>/build/<pkg>/<hash>/out/<bin>`).
+    /// Flat layout (`<profile>/deps/<bin>`, `<profile>/examples/<bin>`, `<profile>/<bin>`).
+    Legacy { profile_dir: &'a Path },
+    /// Cargo 1.100+ layout (`<profile>/build/<pkg>/<hash>/out/<bin>`).
     UnitDir {
-        /// Owning `<target>/<profile>` directory.
         profile_dir: &'a Path,
-        /// Unit directory `<profile>/build/<pkg>/<hash>` holding `fingerprint/` and `out/`.
         unit_dir: &'a Path,
     },
 }
 
 impl<'a> ExecutableLayout<'a> {
-    /// Returns the owning Cargo profile directory (`<target>/<profile>`).
     #[must_use]
     pub const fn profile_dir(self) -> &'a Path {
         match self {
@@ -35,15 +27,10 @@ impl<'a> ExecutableLayout<'a> {
     }
 }
 
-/// Inspect the Cargo layout owning `executable`.
-///
-/// Handles both legacy (`<profile>/deps/<bin>`, `<profile>/examples/<bin>`,
-/// `<profile>/<bin>`) and Cargo 1.100+ unit-dir
-/// (`<profile>/build/<pkg>/<hash>/out/<bin>`) layouts.
+/// Returns Cargo layout for `executable`.
 ///
 /// # Errors
-/// Returns an error when `executable` is relative or lacks a parent profile
-/// directory.
+/// Fails if relative or missing a profile directory.
 pub fn executable_layout(executable: &Path) -> Result<ExecutableLayout<'_>> {
     ensure!(
         executable.is_absolute(),
@@ -78,23 +65,16 @@ pub fn executable_layout(executable: &Path) -> Result<ExecutableLayout<'_>> {
     }
 }
 
-/// Resolve the Cargo profile directory (`<target>/<profile>`) owning `executable`.
-///
 /// # Errors
-/// Returns an error when `executable` is relative or lacks a parent profile
-/// directory.
+/// Fails if relative or missing a profile directory.
 pub fn profile_dir(executable: &Path) -> Result<&Path> {
     executable_layout(executable).map(ExecutableLayout::profile_dir)
 }
 
-/// Build the loader environment entry for a Cargo executable.
-///
-/// `target_libdir` is its compiler's `rustc --print target-libdir` result.
-/// Existing search paths are retained.
+/// Builds loader env entry for `executable`, keeping existing paths.
 ///
 /// # Errors
-/// Returns an error for relative artifact or sysroot paths, a missing profile
-/// directory, or paths that cannot be joined into an environment variable.
+/// Fails on relative paths, missing profile dir, or invalid env join.
 pub fn library_path(executable: &Path, target_libdir: &Path) -> Result<(&'static str, OsString)> {
     ensure!(
         target_libdir.is_absolute(),
@@ -124,10 +104,7 @@ pub fn library_path(executable: &Path, target_libdir: &Path) -> Result<(&'static
     Ok((variable, env::join_paths(paths)?))
 }
 
-/// Build a command for Cargo's selected Rust compiler.
-///
-/// `RUSTC` takes precedence over `CARGO_BUILD_RUSTC`, then `configured` supplies
-/// the compiler program when neither environment override is present.
+/// Prefers `RUSTC`, then `CARGO_BUILD_RUSTC`, then `configured`.
 #[must_use]
 pub fn rustc<P: AsRef<OsStr>>(configured: P) -> Command {
     let program = env::var_os("RUSTC")

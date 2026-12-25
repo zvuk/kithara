@@ -774,7 +774,6 @@ pub(crate) fn read_secret(path: &Path) -> Result<String> {
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
         bail!("secret path must be a regular file: {}", path.display());
     }
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -928,7 +927,282 @@ pub(super) fn require_macos() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        ffi::{OsStr, OsString},
+    };
+
     use super::*;
+    use crate::{ci::config::fixture, testing::install_double};
+
+    /// A token for every registration the host renders: one per macOS job it
+    /// admits, and one for each other platform.
+    fn tokens(config: &CiConfig) -> Tokens {
+        Tokens {
+            macos: (1..config.host.job_concurrency)
+                .map(|number| format!("glrt-macos-{number}"))
+                .collect(),
+            android: "glrt-android".into(),
+            release: "glrt-release".into(),
+            device: "glrt-device".into(),
+            measurement: "glrt-measurement".into(),
+        }
+    }
+
+    fn build_registrations(manager: &RunnerManager<'_>, tokens: &Tokens) -> Vec<toml::Value> {
+        [
+            manager.runner_config(tokens).unwrap(),
+            manager.device_config(&tokens.device).unwrap(),
+            manager.measurement_config(&tokens.measurement).unwrap(),
+        ]
+        .into_iter()
+        .flat_map(|text| {
+            let value: toml::Value = toml::from_str(&text).unwrap();
+            value["runners"].as_array().unwrap().clone()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn the_measurement_process_has_only_its_single_registration() {
+        let config = fixture();
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+        let measured: toml::Value =
+            toml::from_str(&manager.measurement_config(&tokens.measurement).unwrap()).unwrap();
+        assert_eq!(measured["concurrent"].as_integer(), Some(1));
+        let registrations = measured["runners"].as_array().unwrap();
+        assert_eq!(registrations.len(), 1);
+        assert_eq!(registrations[0]["limit"].as_integer(), Some(1));
+        assert_eq!(
+            registrations[0]["token"].as_str(),
+            Some(tokens.measurement.as_str())
+        );
+        for ordinary in [
+            manager.runner_config(&tokens).unwrap(),
+            manager.device_config(&tokens.device).unwrap(),
+        ] {
+            let ordinary: toml::Value = toml::from_str(&ordinary).unwrap();
+            assert!(
+                ordinary["runners"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|runner| runner["token"].as_str() != Some(tokens.measurement.as_str()))
+            );
+        }
+    }
+
+    #[test]
+    fn simulator_capable_registrations_accept_a_custom_build_dir() {
+        let mut config = fixture();
+        config.host.job_concurrency = 5;
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+
+        let general: toml::Value =
+            toml::from_str(&manager.runner_config(&tokens).unwrap()).unwrap();
+        assert_eq!(
+            general["concurrent"].as_integer(),
+            Some(config.host.job_concurrency as i64 - 1)
+        );
+        let mut macos = 0;
+        for runner in general["runners"].as_array().unwrap() {
+            let name = runner["name"].as_str().unwrap();
+            if tokens
+                .macos
+                .iter()
+                .any(|token| runner["token"].as_str() == Some(token))
+            {
+                macos += 1;
+                assert_eq!(runner["limit"].as_integer(), Some(1), "{name}");
+                assert_eq!(
+                    runner["custom_build_dir"]["enabled"].as_bool(),
+                    Some(true),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(runner["limit"].as_integer(), Some(0), "{name}");
+                assert!(runner.get("custom_build_dir").is_none(), "{name}");
+            }
+        }
+        assert_eq!(macos, 4);
+
+        let device: toml::Value =
+            toml::from_str(&manager.device_config(&tokens.device).unwrap()).unwrap();
+        assert_eq!(device["concurrent"].as_integer(), Some(1));
+        let dedicated = &device["runners"][0];
+        assert_eq!(dedicated["limit"].as_integer(), Some(1));
+        assert_eq!(
+            dedicated["custom_build_dir"]["enabled"].as_bool(),
+            Some(true)
+        );
+        for text in [
+            manager.measurement_config(&tokens.measurement).unwrap(),
+            manager.control_config("glrt-control"),
+        ] {
+            let rendered: toml::Value = toml::from_str(&text).unwrap();
+            for runner in rendered["runners"].as_array().unwrap() {
+                assert!(runner.get("custom_build_dir").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn the_device_process_preserves_the_total_host_capacity() {
+        let mut config = fixture();
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        for concurrency in [2, 3, 4, 5] {
+            config.host.job_concurrency = concurrency;
+            let manager = RunnerManager::new(&config, &process);
+            let tokens = tokens(&config);
+            let general: toml::Value =
+                toml::from_str(&manager.runner_config(&tokens).unwrap()).unwrap();
+            let device: toml::Value =
+                toml::from_str(&manager.device_config(&tokens.device).unwrap()).unwrap();
+            assert_eq!(
+                general["concurrent"].as_integer(),
+                Some(concurrency as i64 - 1)
+            );
+            assert_eq!(device["concurrent"].as_integer(), Some(1));
+            let dedicated = device["runners"].as_array().unwrap();
+            assert_eq!(dedicated.len(), 1);
+            assert_eq!(dedicated[0]["token"].as_str(), Some(tokens.device.as_str()));
+            assert_eq!(dedicated[0]["limit"].as_integer(), Some(1));
+            assert!(
+                general["runners"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|runner| runner["token"].as_str() != Some(tokens.device.as_str()))
+            );
+            for runner in build_registrations(&manager, &tokens) {
+                let expected = if runner["name"].as_str() == Some(consts::MAC_DEVICE_DESCRIPTION) {
+                    1
+                } else {
+                    manager.cargo_build_jobs()
+                };
+                let environment = runner["environment"].as_array().unwrap();
+                for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
+                    let value = format!("{name}={expected}");
+                    assert!(
+                        environment
+                            .iter()
+                            .any(|entry| entry.as_str() == Some(value.as_str()))
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_jobs_stop_before_sources_when_host_preflight_rejects() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("host root");
+        let bin = config.host.host_root.join("toolchains/shared-bin");
+        fs::create_dir_all(&bin).unwrap();
+        install_double(&bin, "kithara-ci");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        for runner in build_registrations(&manager, &tokens(&config)) {
+            if runner["executor"].as_str() != Some("shell") {
+                continue;
+            }
+            let hook = runner
+                .get("pre_get_sources_script")
+                .and_then(toml::Value::as_str)
+                .expect("native jobs must check host admission before fetching sources");
+            for code in [0, 73] {
+                let trace = directory.path().join("preflight-arguments");
+                let output = Command::new("bash")
+                    .args(["-e", "-c", &format!("{hook}\nprintf 'admitted\\n'")])
+                    .env("KITHARA_TEST_RULES", format!("kithara-ci:ci:*={code}"))
+                    .env("KITHARA_TEST_TRACE", &trace)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(code), "{output:?}");
+                assert_eq!(
+                    output.stdout,
+                    if code == 0 {
+                        b"admitted\n".as_slice()
+                    } else {
+                        b""
+                    },
+                    "a rejected host must not start the source step"
+                );
+                assert!(
+                    fs::read_to_string(&trace)
+                        .unwrap()
+                        .ends_with(" preflight\n")
+                );
+            }
+        }
+    }
+
+    /// General compilers leave a core for the device and a core for the host.
+    #[test]
+    fn four_general_jobs_on_ten_cores_build_with_two_workers() {
+        let root = crate::testing::workspace::root();
+        let mut config = fixture();
+        config.host.cores = 10;
+        config.host.job_concurrency = 5;
+        let process = Process::new(&root, BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let rendered: toml::Value =
+            toml::from_str(&manager.runner_config(&tokens(&config)).unwrap()).unwrap();
+        assert_eq!(rendered["concurrent"].as_integer(), Some(4));
+        assert_eq!(manager.cargo_build_jobs(), 2);
+        for runner in rendered["runners"].as_array().unwrap() {
+            assert!(
+                runner["environment"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry.as_str() == Some("CARGO_BUILD_JOBS=2"))
+            );
+        }
+    }
+
+    #[test]
+    fn the_cargo_budget_leaves_the_host_a_spare_core() {
+        let root = crate::testing::workspace::root();
+        let mut config = fixture();
+        let process = Process::new(&root, BTreeMap::new());
+        for (admitted, expected_workers) in [(2, 8), (3, 4), (4, 2), (5, 2)] {
+            config.host.cores = 10;
+            config.host.job_concurrency = admitted;
+            let manager = RunnerManager::new(&config, &process);
+            let workers = manager.cargo_build_jobs();
+            assert_eq!(workers, expected_workers);
+            assert!((admitted - 1) * workers <= config.host.cores - 2);
+        }
+    }
+
+    #[test]
+    fn the_general_runner_reserves_a_slot_for_the_device() {
+        let root = crate::testing::workspace::root();
+        let mut config = fixture();
+        let process = Process::new(&root, BTreeMap::new());
+        for concurrency in [2, 3, 4, 5] {
+            config.host.cores = 10;
+            config.host.job_concurrency = concurrency;
+            let manager = RunnerManager::new(&config, &process);
+            let rendered: toml::Value =
+                toml::from_str(&manager.runner_config(&tokens(&config)).unwrap()).unwrap();
+            assert_eq!(
+                rendered["concurrent"].as_integer(),
+                Some((concurrency - 1) as i64)
+            );
+            assert_eq!(
+                rendered["runners"].as_array().unwrap().len(),
+                concurrency + 1
+            );
+        }
+    }
 
     #[test]
     fn installing_an_executable_over_itself_keeps_it() {
@@ -959,6 +1233,343 @@ mod tests {
         assert_eq!(
             fs::read(&destination).expect("read the destination"),
             b"new"
+        );
+    }
+
+    #[test]
+    fn shell_jobs_inherit_interactive_process_priority() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("ci");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+
+        manager
+            .install_runner_agents(&manager.ci_home())
+            .expect("render runner agents");
+
+        let agents = manager.agent_root();
+        let runner = fs::read_to_string(agents.join("com.zvuk.kithara-ci.gitlab-runner.plist"))
+            .expect("read GitLab runner agent");
+        assert!(!agents.join("com.zvuk.kithara-ci.colima.plist").exists());
+        assert!(runner.contains("<key>ProcessType</key><string>Interactive</string>"));
+        assert!(!runner.contains("<key>ProcessType</key><string>Background</string>"));
+    }
+
+    #[test]
+    fn upgrade_boots_out_and_removes_the_legacy_macos_runner() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("ci");
+        let asked = directory.path().join("launchctl-arguments");
+        let mut vars = BTreeMap::new();
+        vars.insert(
+            OsString::from("KITHARA_TEST_TRACE"),
+            asked.clone().into_os_string(),
+        );
+        let process = Process::new(directory.path(), vars);
+        let manager = RunnerManager::new(&config, &process);
+        fs::create_dir_all(manager.agent_root()).expect("create launch agent directory");
+        let legacy = manager
+            .agent_root()
+            .join("com.zvuk.kithara-ci.macos-runner.plist");
+        fs::write(&legacy, "legacy").expect("seed legacy launch agent");
+        let launchctl = install_double(directory.path(), "launchctl");
+
+        manager
+            .retire_legacy_macos_runner("gui/501", &launchctl)
+            .expect("retire legacy runner");
+
+        assert!(!legacy.exists());
+        assert_eq!(
+            fs::read_to_string(asked).expect("read launchctl arguments"),
+            "bootout gui/501/com.zvuk.kithara-ci.macos-runner\n"
+        );
+    }
+
+    fn legacy_runner_fixture(
+        vars: BTreeMap<OsString, OsString>,
+    ) -> (tempfile::TempDir, CiConfig, Process, PathBuf, PathBuf) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("ci");
+        let process = Process::new(directory.path(), vars);
+        let manager = RunnerManager::new(&config, &process);
+        fs::create_dir_all(manager.agent_root()).expect("create launch agent directory");
+        let legacy = manager
+            .agent_root()
+            .join("com.zvuk.kithara-ci.macos-runner.plist");
+        fs::write(&legacy, "legacy").expect("seed legacy launch agent");
+        let launchctl = install_double(directory.path(), "launchctl");
+        (directory, config, process, legacy, launchctl)
+    }
+
+    #[test]
+    fn failed_legacy_bootout_preserves_a_loaded_service_plist() {
+        let (_directory, config, process, legacy, launchctl) =
+            legacy_runner_fixture(BTreeMap::from([(
+                OsString::from("KITHARA_TEST_RULES"),
+                OsString::from("launchctl:bootout:*=7"),
+            )]));
+        let manager = RunnerManager::new(&config, &process);
+
+        let error = manager
+            .retire_legacy_macos_runner("gui/501", &launchctl)
+            .expect_err("a loaded service must make the failed bootout fatal");
+
+        assert!(
+            error.to_string().contains("retiring legacy macOS runner"),
+            "unexpected retirement error: {error:#}"
+        );
+        assert!(legacy.is_file());
+    }
+
+    #[test]
+    fn failed_legacy_bootout_removes_a_confirmed_absent_service_plist() {
+        let (_directory, config, process, legacy, launchctl) =
+            legacy_runner_fixture(BTreeMap::from([
+                (
+                    OsString::from("KITHARA_TEST_RULES"),
+                    OsString::from("launchctl:bootout:*=7,launchctl:print:*=113"),
+                ),
+                (
+                    OsString::from("KITHARA_TEST_STDERR"),
+                    OsString::from(
+                        "Bad request.\n\
+                         Could not find service \"com.zvuk.kithara-ci.macos-runner\" \
+                         in domain for user gui: 501\n",
+                    ),
+                ),
+            ]));
+        let manager = RunnerManager::new(&config, &process);
+
+        manager
+            .retire_legacy_macos_runner("gui/501", &launchctl)
+            .expect("a confirmed absent service completes the migration");
+
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn legacy_runner_probe_failure_preserves_the_plist() {
+        let (_directory, config, process, legacy, launchctl) =
+            legacy_runner_fixture(BTreeMap::from([
+                (
+                    OsString::from("KITHARA_TEST_RULES"),
+                    OsString::from("launchctl:bootout:*=7,launchctl:print:*=42"),
+                ),
+                (
+                    OsString::from("KITHARA_TEST_STDERR"),
+                    OsString::from("launchctl probe failed\n"),
+                ),
+            ]));
+        let manager = RunnerManager::new(&config, &process);
+
+        manager
+            .retire_legacy_macos_runner("gui/501", &launchctl)
+            .expect_err("an unclassified probe failure must stop migration");
+
+        assert!(legacy.is_file());
+    }
+
+    #[test]
+    fn runner_process_works_from_the_selected_checkout_root() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("host");
+        config.host.build_root = Some(directory.path().join("builds"));
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+
+        manager
+            .install_runner_agents(&manager.ci_home())
+            .expect("render runner agents");
+
+        let runner = fs::read_to_string(
+            manager
+                .agent_root()
+                .join("com.zvuk.kithara-ci.gitlab-runner.plist"),
+        )
+        .expect("read GitLab runner agent");
+        let selected = config
+            .host
+            .build_root()
+            .join("workspaces/gitlab")
+            .display()
+            .to_string();
+        let stale = config
+            .host
+            .host_root
+            .join("workspaces/gitlab")
+            .display()
+            .to_string();
+        assert!(runner.contains(&selected));
+        assert!(!runner.contains(&stale));
+    }
+
+    /// Provisioning loads every agent it installs: a runner process whose agent
+    /// is written but never loaded serves nothing, and its jobs sit `pending`.
+    /// The control registration runs in its own process, so the build
+    /// registrations' `concurrent` never holds a control job.
+    #[test]
+    fn provisioning_loads_a_control_runner_of_its_own() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("ci");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+
+        manager
+            .install_runner_agents(&manager.ci_home())
+            .expect("render runner agents");
+
+        let installed: BTreeSet<String> = fs::read_dir(manager.agent_root())
+            .expect("read launch agents")
+            .map(|entry| {
+                let name = entry.expect("launch agent entry").file_name();
+                name.to_string_lossy()
+                    .trim_start_matches("com.zvuk.kithara-ci.")
+                    .trim_end_matches(".plist")
+                    .to_owned()
+            })
+            .collect();
+        for agent in &installed {
+            assert!(
+                RunnerManager::AGENTS.contains(&agent.as_str()),
+                "`{agent}` is installed but provisioning never loads it"
+            );
+        }
+        let runner_root = manager.ci_home().join(".gitlab-runner");
+        for (agent, config) in [
+            ("gitlab-runner", "config.toml"),
+            ("gitlab-runner-control", "control.toml"),
+            ("gitlab-runner-device", "device.toml"),
+            ("gitlab-runner-measured", "measured.toml"),
+        ] {
+            assert!(installed.contains(agent), "`{agent}` is not installed");
+            let plist = fs::read_to_string(
+                manager
+                    .agent_root()
+                    .join(format!("com.zvuk.kithara-ci.{agent}.plist")),
+            )
+            .expect("read runner agent");
+            assert!(
+                plist.contains(&runner_root.join(config).display().to_string()),
+                "`{agent}` does not run {config}"
+            );
+        }
+    }
+
+    /// A control job takes no build slot and builds nothing. It runs one job
+    /// at a time with its own limit, no compiler cache, no Cargo budget, no
+    /// preflight, and uses the installed CI executable.
+    #[test]
+    fn the_control_runner_takes_one_job_and_compiles_nothing() {
+        let root = crate::testing::workspace::root();
+        let config = fixture();
+        let process = Process::new(&root, BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+
+        let rendered: toml::Value =
+            toml::from_str(&manager.control_config("glrt-control")).expect("valid TOML");
+
+        assert_eq!(rendered["concurrent"].as_integer(), Some(1));
+        let runners = rendered["runners"].as_array().expect("runners");
+        assert_eq!(runners.len(), 1, "one control registration");
+        let runner = &runners[0];
+        assert_eq!(runner["token"].as_str(), Some("glrt-control"));
+        assert_eq!(runner["limit"].as_integer(), Some(1));
+        assert_eq!(runner["executor"].as_str(), Some("shell"));
+        assert!(runner.get("pre_get_sources_script").is_none());
+        let environment: Vec<&str> = runner["environment"]
+            .as_array()
+            .expect("environment")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        for compiler in ["SCCACHE_", "KACHE_", "CARGO_BUILD_JOBS="] {
+            assert!(
+                !environment.iter().any(|entry| entry.starts_with(compiler)),
+                "the control runner configures {compiler}: {environment:?}"
+            );
+        }
+        assert!(
+            environment
+                .iter()
+                .any(|entry| entry.starts_with("KITHARA_CI_HOST_BINARY=")),
+            "{environment:?}"
+        );
+    }
+
+    /// Every token gets a runner, and macOS runs on the host. A tag with no
+    /// runner behind it does not fail: its jobs sit `pending` until someone
+    /// notices, which is how an evening went.
+    #[test]
+    fn every_token_has_a_runner_and_macos_runs_on_the_host() {
+        let root = crate::testing::workspace::root();
+        let config = fixture();
+        let process = Process::new(&root, BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+
+        let runners = build_registrations(&manager, &tokens);
+        let runner = |token: &str| {
+            runners
+                .iter()
+                .find(|runner| runner["token"].as_str() == Some(token))
+                .unwrap_or_else(|| panic!("{token} has no runner, so its jobs will never be taken"))
+        };
+        for token in [&tokens.android, &tokens.release] {
+            assert_eq!(runner(token)["limit"].as_integer(), Some(0));
+        }
+        assert_eq!(runner(&tokens.device)["limit"].as_integer(), Some(1));
+        for token in &tokens.macos {
+            assert_eq!(runner(token)["executor"].as_str(), Some("shell"));
+        }
+    }
+
+    /// The host registers one macOS job slot per admitted job. Each slot checks
+    /// out at one stable path, keeping the lane build root beside it. Two jobs
+    /// in one registration would split paths across slots.
+    #[test]
+    fn the_macos_host_registers_one_single_job_runner_per_admitted_job() {
+        let config = fixture();
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+
+        let runners = build_registrations(&manager, &tokens);
+        let macos: Vec<&toml::Value> = runners
+            .iter()
+            .filter(|runner| {
+                tokens
+                    .macos
+                    .iter()
+                    .any(|token| runner["token"].as_str() == Some(token))
+                    || runner["token"].as_str() == Some(tokens.device.as_str())
+            })
+            .collect();
+        assert_eq!(
+            macos.len(),
+            config.host.job_concurrency,
+            "one macOS registration per admitted job"
+        );
+        for runner in &macos {
+            assert_eq!(
+                runner.get("limit").and_then(toml::Value::as_integer),
+                Some(1),
+                "{} takes more than one job at a time",
+                runner["name"]
+            );
+        }
+        let names: BTreeSet<&str> = macos
+            .iter()
+            .filter_map(|runner| runner["name"].as_str())
+            .collect();
+        assert_eq!(
+            names.len(),
+            macos.len(),
+            "two macOS registrations share a name"
         );
     }
 
@@ -997,6 +1608,353 @@ mod tests {
         assert_eq!(tokens.macos, ["glrt-macos-1", "glrt-macos-2"]);
     }
 
+    #[test]
+    fn rendered_runner_configs_are_valid_toml_and_yaml() {
+        let root = crate::testing::workspace::root();
+        let config = fixture();
+        let process = Process::new(&root, BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+
+        let rendered: toml::Value =
+            toml::from_str(&manager.runner_config(&tokens).unwrap()).unwrap();
+        assert_eq!(
+            rendered["concurrent"].as_integer(),
+            Some(config.host.job_concurrency as i64 - 1)
+        );
+        let runners = build_registrations(&manager, &tokens);
+        assert_eq!(
+            runners.len(),
+            3 + config.host.job_concurrency,
+            "one registration per runner token"
+        );
+        assert_eq!(
+            runners
+                .iter()
+                .filter(|runner| runner["executor"].as_str() == Some("docker"))
+                .count(),
+            0,
+            "Mac runners must not require a Linux guest"
+        );
+        assert_eq!(
+            runners
+                .iter()
+                .filter(|runner| runner["executor"].as_str() == Some("shell"))
+                .count(),
+            runners.len(),
+            "all build registrations use the native shell executor"
+        );
+        let shell_cache_roots: Vec<&str> = runners
+            .iter()
+            .filter(|runner| runner["executor"].as_str() == Some("shell"))
+            .flat_map(|runner| runner["environment"].as_array().into_iter().flatten())
+            .filter_map(toml::Value::as_str)
+            .filter(|entry| entry.starts_with("KITHARA_CI_CACHE_ROOT="))
+            .collect();
+        assert_eq!(shell_cache_roots.len(), runners.len());
+        assert!(
+            shell_cache_roots
+                .windows(2)
+                .all(|roots| roots[0] == roots[1]),
+            "all shell registrations must contend on one host-global slot root"
+        );
+        let deployed_inputs = [
+            (
+                "KITHARA_CI_PINS=",
+                config.host.host_root.join("services/pins.toml"),
+            ),
+            (
+                "KITHARA_CI_HOST_BINARY=",
+                config
+                    .host
+                    .host_root
+                    .join("toolchains/shared-bin/kithara-ci"),
+            ),
+        ];
+        for runner in &runners {
+            let environment = runner["environment"].as_array().unwrap();
+            for (prefix, path) in &deployed_inputs {
+                let values: Vec<&str> = environment
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .filter(|entry| entry.starts_with(prefix))
+                    .collect();
+                if runner["executor"].as_str() == Some("shell") {
+                    assert_eq!(
+                        values,
+                        [format!("{prefix}{}", path.display())],
+                        "{} must use deployed host inputs",
+                        runner["name"]
+                    );
+                } else {
+                    assert!(
+                        values.is_empty(),
+                        "the guest cannot read host service paths"
+                    );
+                }
+            }
+            let workers = if runner["name"].as_str() == Some(consts::MAC_DEVICE_DESCRIPTION) {
+                1
+            } else {
+                manager.cargo_build_jobs()
+            };
+            let cargo_budget = format!("CARGO_BUILD_JOBS={workers}");
+            assert!(
+                runner["environment"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value.as_str() == Some(cargo_budget.as_str())),
+                "{} has no per-job Cargo CPU budget",
+                runner["name"]
+            );
+            let test_budget = format!("NEXTEST_TEST_THREADS={workers}");
+            assert!(
+                environment
+                    .iter()
+                    .any(|value| value.as_str() == Some(test_budget.as_str())),
+                "{} has no per-job test CPU budget",
+                runner["name"]
+            );
+            let pinned_toolchain = format!("RUSTUP_TOOLCHAIN={}", config.pins.stable_toolchain);
+            assert!(
+                runner["environment"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value.as_str() == Some(pinned_toolchain.as_str())),
+                "{} must carry the pinned RUSTUP_TOOLCHAIN from --pins",
+                runner["name"]
+            );
+        }
+    }
+
+    fn scoped_config(directory: &Path) -> CiConfig {
+        use std::os::unix::fs::PermissionsExt;
+
+        let env_file = directory.join("cache.env");
+        fs::write(
+            &env_file,
+            "SCCACHE_BUCKET=cache\nSCCACHE_ENDPOINT=http://127.0.0.1:19000\nAWS_ACCESS_KEY_ID=key\nAWS_SECRET_ACCESS_KEY=secret\n",
+        )
+        .expect("write cache environment");
+        fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600))
+            .expect("restrict cache environment");
+        let mut config = fixture();
+        config.host.sccache_s3_env_file = Some(env_file);
+        config
+    }
+
+    #[test]
+    fn every_runner_names_a_kache_host_file_it_can_reach() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let config = scoped_config(directory.path());
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let files = manager.kache_host_files().expect("the host files render");
+
+        let shared = config.host.host_root.join("cache").join(consts::KACHE_DIR);
+        for runner in build_registrations(&manager, &tokens(&config)) {
+            let named = shared.join(consts::KACHE_HOST_FILE);
+            let store = config
+                .host
+                .host_root
+                .join("cache/bootstrap")
+                .join(format!("macos-{}", std::env::consts::ARCH))
+                .join(consts::KACHE_DIR);
+            let endpoint = "http://127.0.0.1:19000";
+            let entry = format!("KACHE_HOST_CONFIG={}", named.display());
+            assert!(
+                runner["environment"]
+                    .as_array()
+                    .expect("runner environment")
+                    .iter()
+                    .any(|value| value.as_str() == Some(entry.as_str())),
+                "{} does not name {entry}: {runner}",
+                runner["name"]
+            );
+            let written = shared.join(named.file_name().expect("a file name"));
+            let (_, contents) = files
+                .iter()
+                .find(|(path, _)| *path == written)
+                .unwrap_or_else(|| panic!("{} is not written", written.display()));
+            let file: toml::Table = toml::from_str(contents).expect("the host file is TOML");
+            assert_eq!(
+                file["cache"]["local_store"].as_str().map(PathBuf::from),
+                Some(store)
+            );
+            assert_eq!(
+                file["cache"]["local_max_size"].as_str(),
+                Some(config.host.sccache_size.as_str())
+            );
+            assert_eq!(file["cache"]["remote"]["endpoint"].as_str(), Some(endpoint));
+            assert_eq!(file["cache"]["remote"]["bucket"].as_str(), Some("cache"));
+        }
+    }
+
+    #[test]
+    fn bootstrap_compiler_stores_belong_to_their_execution_kernel() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let config = scoped_config(directory.path());
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        for (path, contents) in manager.kache_host_files().expect("host files") {
+            let config: toml::Value = toml::from_str(&contents).expect("host configuration");
+            let store = Path::new(
+                config["cache"]["local_store"]
+                    .as_str()
+                    .expect("local store"),
+            );
+            assert_eq!(path.file_name(), Some(OsStr::new(consts::KACHE_HOST_FILE)));
+            assert!(
+                store
+                    .components()
+                    .any(|part| part.as_os_str().to_string_lossy().starts_with("macos-"))
+            );
+        }
+    }
+
+    #[test]
+    fn every_runner_inherits_the_configured_s3_cache_environment() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let env_file = directory.path().join("cache.env");
+        fs::write(
+            &env_file,
+            "SCCACHE_BUCKET=cache\nSCCACHE_S3_KEY_PREFIX=sccache\nSCCACHE_ENDPOINT=http://127.0.0.1:19000\nSCCACHE_REGION=us-east-1\nSCCACHE_S3_USE_SSL=false\nAWS_ACCESS_KEY_ID=key\nAWS_SECRET_ACCESS_KEY=secret\nAWS_EC2_METADATA_DISABLED=true\n",
+        )
+        .expect("write cache environment");
+        fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600))
+            .expect("restrict cache environment");
+
+        let mut config = fixture();
+        config.host.sccache_s3_env_file = Some(env_file);
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+
+        for runner in build_registrations(&manager, &tokens) {
+            assert!(
+                runner["environment"]
+                    .as_array()
+                    .expect("runner environment")
+                    .iter()
+                    .any(|value| value.as_str() == Some("SCCACHE_BUCKET=cache")),
+                "{} does not inherit the S3 cache: {runner}",
+                runner["name"]
+            );
+            let endpoint = "SCCACHE_ENDPOINT=http://127.0.0.1:19000";
+            assert!(
+                runner["environment"]
+                    .as_array()
+                    .expect("runner environment")
+                    .iter()
+                    .any(|value| value.as_str() == Some(endpoint)),
+                "{} cannot reach the S3 endpoint: {runner}",
+                runner["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn every_runner_names_one_cargo_home_and_a_compiler_cache_socket_of_its_own() {
+        let config = fixture();
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+
+        let runners = build_registrations(&manager, &tokens);
+        let mut shell_homes = BTreeMap::new();
+        let mut shell_sockets = BTreeMap::new();
+        for runner in &runners {
+            let name = runner["name"].as_str().expect("a runner has a name");
+            let environment: Vec<&str> = runner["environment"]
+                .as_array()
+                .expect("runner environment")
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .collect();
+            let home = environment
+                .iter()
+                .find_map(|entry| entry.strip_prefix("CARGO_HOME="))
+                .unwrap_or_else(|| panic!("{name} names no Cargo home"));
+            assert!(runner.get("docker").is_none(), "Mac runners must be native");
+            shell_homes.insert(name, home);
+            let socket = environment
+                .iter()
+                .find_map(|entry| entry.strip_prefix("SCCACHE_SERVER_UDS="))
+                .unwrap_or_else(|| panic!("{name} names no compiler-cache socket"));
+            shell_sockets.insert(socket, name);
+        }
+        let homes: Vec<&&str> = shell_homes.values().collect();
+        assert_eq!(
+            homes.len(),
+            3 + config.host.job_concurrency,
+            "every host runner names its home"
+        );
+        assert_eq!(
+            shell_sockets.len(),
+            homes.len(),
+            "two host runners share a compiler-cache socket: {shell_sockets:?}"
+        );
+        assert!(
+            homes.windows(2).all(|pair| pair[0] == pair[1]),
+            "the host runners fetch into one home: {shell_homes:?}"
+        );
+        assert!(
+            Path::new(homes[0]).starts_with(config.host.build_root()),
+            "the host runners' home is not on the build volume: {shell_homes:?}"
+        );
+    }
+
+    #[test]
+    fn generated_configs_trust_the_platform_store_only() {
+        let root = crate::testing::workspace::root();
+        let config = fixture();
+        let process = Process::new(&root, BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+
+        let runner = manager.runner_config(&tokens).unwrap();
+        let device = manager.device_config(&tokens.device).unwrap();
+        for rendered in [&runner, &device] {
+            for forbidden in [
+                "tls-ca-file",
+                "tls_ca_file",
+                "ca.crt",
+                "kithara-certs",
+                "shared-certs",
+                "tls-skip-verify",
+                "insecure",
+            ] {
+                assert!(
+                    !rendered.contains(forbidden),
+                    "rendered CI configuration must not carry {forbidden}"
+                );
+            }
+        }
+        assert!(runner.contains(&config.host.gitlab_origin()));
+    }
+
+    /// Homebrew ships tools as mode `0555`, so a plain `fs::copy` onto a
+    /// previous provisioning pass fails with EACCES.
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_read_only_file_succeeds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        let destination = directory.path().join("destination");
+        fs::write(&source, "new").unwrap();
+        fs::write(&destination, "old").unwrap();
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o555)).unwrap();
+
+        replace_file(&source, &destination).unwrap();
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "new");
+    }
+
     #[cfg(unix)]
     #[test]
     fn secret_files_must_not_be_group_or_world_readable() {
@@ -1012,49 +1970,475 @@ mod tests {
     }
 
     #[test]
-    fn launchctl_reports_absent_only_for_the_named_gui_service() {
-        let service = "gui/501/example.agent";
-        let absent =
-            b"Bad request.\nCould not find service \"example.agent\" in domain for user gui: 501\n";
-        assert!(launchctl_reports_absent(service, Some(113), b"", absent));
+    fn verify_command_strips_gitlab_ci_selector_env_vars() {
+        let root = crate::testing::workspace::root();
+        let config = fixture();
+        let process = Process::new(
+            &root,
+            BTreeMap::from([
+                ("CI_SERVER_URL".into(), "https://gitlab.example".into()),
+                ("CI_SERVER_TOKEN".into(), "stale".into()),
+                ("CONFIG_FILE".into(), "/tmp/other.toml".into()),
+            ]),
+        );
+        let manager = RunnerManager::new(&config, &process);
+        let command = manager
+            .verify_command(Path::new("/Users/kithara-ci/.gitlab-runner/config.toml"))
+            .unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "verify",
+                "--config",
+                "/Users/kithara-ci/.gitlab-runner/config.toml"
+            ]
+        );
+        let envs: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(ToOwned::to_owned)))
+            .collect();
+        for name in RunnerManager::VERIFY_CLEARED_ENV {
+            assert_eq!(
+                envs.get(name),
+                Some(&None),
+                "`gitlab-runner verify` must clear `{name}` so CI job env does not activate selector filtering"
+            );
+        }
+    }
 
-        assert!(!launchctl_reports_absent(service, Some(42), b"", absent));
-        assert!(!launchctl_reports_absent(service, None, b"", absent));
+    #[cfg(unix)]
+    fn write_activate_launchctl(
+        dir: &Path,
+        log: &Path,
+        state: &Path,
+        fail_bootout: &Path,
+    ) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
 
-        let foreign_service =
-            b"Bad request.\nCould not find service \"other.agent\" in domain for user gui: 501\n";
-        assert!(!launchctl_reports_absent(
-            service,
-            Some(113),
-            b"",
-            foreign_service
-        ));
-        assert!(!launchctl_reports_absent(
-            "system/501/example.agent",
-            Some(113),
-            b"",
-            absent
-        ));
-        let foreign_domain =
-            b"Bad request.\nCould not find service \"example.agent\" in domain for user gui: 502\n";
-        assert!(!launchctl_reports_absent(
-            service,
-            Some(113),
-            b"",
-            foreign_domain
-        ));
+        let fake = dir.join("launchctl");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n\
+                 set -eu\n\
+                 printf '%s\\n' \"$*\" >> '{log}'\n\
+                 cmd=\"$1\"\n\
+                 target=\"$2\"\n\
+                 key=$(printf '%s' \"$target\" | tr '/' '_')\n\
+                 label=\"${{target##*/}}\"\n\
+                 case \"$cmd\" in\n\
+                   print)\n\
+                     if [ -f '{state}/'\"$key\" ]; then\n\
+                       exit 0\n\
+                     fi\n\
+                     printf 'Bad request.\\nCould not find service \"%s\" in domain for user gui: 501\\n' \"$label\" >&2\n\
+                     exit 113\n\
+                     ;;\n\
+                   bootout)\n\
+                     if [ -f '{fail_bootout}' ] && [ \"$target\" = \"$(cat '{fail_bootout}')\" ]; then\n\
+                       echo 'Boot-out failed: 1: Operation not permitted' >&2\n\
+                       exit 1\n\
+                     fi\n\
+                     if [ ! -f '{state}/'\"$key\" ]; then\n\
+                       echo 'Boot-out failed: 3: No such process' >&2\n\
+                       exit 3\n\
+                     fi\n\
+                     rm -f '{state}/'\"$key\"\n\
+                     ;;\n\
+                   bootstrap) : ;;\n\
+                   enable) : ;;\n\
+                   kickstart)\n\
+                     target=\"$3\"\n\
+                     key=$(printf '%s' \"$target\" | tr '/' '_')\n\
+                     touch '{state}/'\"$key\"\n\
+                     ;;\n\
+                 esac\n",
+                log = log.display(),
+                state = state.display(),
+                fail_bootout = fail_bootout.display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        fake
+    }
 
-        assert!(!launchctl_reports_absent(
-            service,
-            Some(113),
-            b"loaded\n",
-            absent
-        ));
-        assert!(!launchctl_reports_absent(
-            service,
-            Some(113),
-            b"",
-            b"launchctl probe failed\n"
-        ));
+    #[cfg(unix)]
+    fn seed_activate_agents(manager: &RunnerManager<'_>, state: &Path) {
+        let first = manager.install_runner_agents(&manager.ci_home()).unwrap();
+        assert_eq!(
+            first,
+            BTreeSet::from([
+                "gitlab-runner",
+                "gitlab-runner-control",
+                "gitlab-runner-device",
+                "gitlab-runner-measured"
+            ])
+        );
+        let second = manager.install_runner_agents(&manager.ci_home()).unwrap();
+        assert!(second.is_empty(), "identical plists must report no change");
+
+        for agent in ["cleanup", "health"] {
+            fs::write(
+                manager
+                    .agent_root()
+                    .join(format!("com.zvuk.kithara-ci.{agent}.plist")),
+                "<plist/>",
+            )
+            .unwrap();
+        }
+        for name in RunnerManager::AGENTS {
+            fs::write(
+                state.join(format!("gui_501_com.zvuk.kithara-ci.{name}")),
+                "",
+            )
+            .unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activate_defers_runner_reloads_via_detached_graceful_drain() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("ci");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+
+        let log = directory.path().join("launchctl.log");
+        let state = directory.path().join("loaded");
+        let fail_bootout = directory.path().join("fail_bootout");
+        fs::create_dir_all(&state).unwrap();
+        seed_activate_agents(&manager, &state);
+        let fake = write_activate_launchctl(directory.path(), &log, &state, &fail_bootout);
+
+        manager
+            .activate_with("gui/501", &fake, Some(&BTreeSet::new()))
+            .unwrap();
+        let unchanged_log = fs::read_to_string(&log).unwrap();
+        assert!(
+            unchanged_log.contains("bootout gui/501/com.zvuk.kithara-ci.cleanup"),
+            "{unchanged_log}"
+        );
+        assert!(
+            unchanged_log.contains("bootout gui/501/com.zvuk.kithara-ci.health"),
+            "{unchanged_log}"
+        );
+        for runner in RunnerManager::RUNNER_AGENTS {
+            assert!(
+                !unchanged_log.contains(&format!("bootout gui/501/com.zvuk.kithara-ci.{runner}\n")),
+                "unchanged runner {runner} must not be booted out: {unchanged_log}"
+            );
+            assert!(
+                !unchanged_log.contains(&format!("reload-{runner}")),
+                "unchanged runner {runner} needs no detached reload: {unchanged_log}"
+            );
+        }
+
+        fs::write(&log, "").unwrap();
+        manager.activate_with("gui/501", &fake, None).unwrap();
+        let reload_log = fs::read_to_string(&log).unwrap();
+        for runner in RunnerManager::RUNNER_AGENTS {
+            assert!(
+                !reload_log.contains(&format!("bootout gui/501/com.zvuk.kithara-ci.{runner}\n")),
+                "runner {runner} must never be synchronously booted out: {reload_log}"
+            );
+            assert!(
+                reload_log.contains(&format!(
+                    "kickstart -k gui/501/com.zvuk.kithara-ci.reload-{runner}"
+                )),
+                "runner {runner} must schedule a detached reload agent: {reload_log}"
+            );
+            let reload_plist = fs::read(
+                manager
+                    .agent_root()
+                    .join(format!("com.zvuk.kithara-ci.reload-{runner}.plist")),
+            )
+            .unwrap();
+            let parsed = plist::Value::from_reader_xml(reload_plist.as_slice()).unwrap();
+            let args = parsed
+                .as_dictionary()
+                .unwrap()
+                .get("ProgramArguments")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            let script = args[2].as_string().unwrap();
+            let disable_pos = script
+                .find(&format!("disable 'gui/501/com.zvuk.kithara-ci.{runner}'"))
+                .expect("disables runner before SIGQUIT");
+            let quit_pos = script.find("kill -QUIT").expect("sends SIGQUIT");
+            let wait_pos = script.find("kill -0").expect("waits for process exit");
+            let bootout_pos = script
+                .find(&format!("bootout 'gui/501/com.zvuk.kithara-ci.{runner}'"))
+                .expect("boots out runner after drain");
+            let bootstrap_pos = script
+                .find("bootstrap 'gui/501'")
+                .expect("bootstraps updated plist");
+            let enable_pos = script
+                .rfind(&format!("enable 'gui/501/com.zvuk.kithara-ci.{runner}'"))
+                .expect("enables runner after bootstrap");
+            assert!(
+                disable_pos < quit_pos
+                    && quit_pos < wait_pos
+                    && wait_pos < bootout_pos
+                    && bootout_pos < bootstrap_pos
+                    && bootstrap_pos < enable_pos,
+                "reload order must be disable -> SIGQUIT -> wait -> bootout -> bootstrap -> enable: {script}"
+            );
+            assert!(
+                script.contains(&RunnerManager::MAX_RUNNER_JOB_TIMEOUT_SECS.to_string()),
+                "drain wait must use the max runner job timeout: {script}"
+            );
+            let bootstrap_line = script
+                .lines()
+                .find(|line| line.contains("bootstrap 'gui/501'"))
+                .unwrap();
+            assert!(
+                !bootstrap_line.contains("|| true"),
+                "bootstrap failure must not be swallowed: {bootstrap_line}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activate_propagates_non_absent_reload_bootout_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("ci");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+
+        let log = directory.path().join("launchctl.log");
+        let state = directory.path().join("loaded");
+        let fail_bootout = directory.path().join("fail_bootout");
+        fs::create_dir_all(&state).unwrap();
+        seed_activate_agents(&manager, &state);
+        fs::write(
+            state.join("gui_501_com.zvuk.kithara-ci.reload-gitlab-runner"),
+            "",
+        )
+        .unwrap();
+        fs::write(
+            &fail_bootout,
+            "gui/501/com.zvuk.kithara-ci.reload-gitlab-runner",
+        )
+        .unwrap();
+        let fake = write_activate_launchctl(directory.path(), &log, &state, &fail_bootout);
+
+        let error = manager
+            .activate_with("gui/501", &fake, Some(&BTreeSet::from(["gitlab-runner"])))
+            .expect_err("bootout error on loaded reload agent must propagate");
+        assert!(
+            error
+                .to_string()
+                .contains("unload previous detached runner reload agent"),
+            "{error:#}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn write_reload_script_launchctl(
+        dir: &Path,
+        log: &Path,
+        loaded: &Path,
+        pid_file: &Path,
+    ) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fake = dir.join("launchctl");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n\
+                 set -eu\n\
+                 printf '%s\\n' \"$*\" >> '{log}'\n\
+                 cmd=\"$1\"\n\
+                 target=\"$2\"\n\
+                 case \"$cmd\" in\n\
+                   print)\n\
+                     [ -f '{loaded}' ] || exit 113\n\
+                     printf '\\tstate = running\\n\\tpid = %s\\n' \"$(cat '{pid_file}')\"\n\
+                     ;;\n\
+                   bootout)\n\
+                     if [ \"$target\" = 'gui/501/com.zvuk.kithara-ci.gitlab-runner' ]; then\n\
+                       rm -f '{loaded}'\n\
+                     fi\n\
+                     ;;\n\
+                   disable|bootstrap|enable|kickstart) : ;;\n\
+                 esac\n",
+                log = log.display(),
+                loaded = loaded.display(),
+                pid_file = pid_file.display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        fake
+    }
+
+    #[cfg(unix)]
+    fn wait_for_marker(path: &Path) {
+        for _ in 0..100 {
+            if path.is_file() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("child marker {} did not appear in time", path.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_reload_script_drains_runner_with_sigquit_before_bootstrap() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("launchctl.log");
+        let loaded = directory.path().join("loaded");
+        let pid_file = directory.path().join("runner.pid");
+        let quit_marker = directory.path().join("quit.marker");
+        let ready_marker = directory.path().join("ready.marker");
+        let reload_plist = directory.path().join("reload.plist");
+        let target_plist = directory.path().join("runner.plist");
+        fs::write(&loaded, "").unwrap();
+        fs::write(&reload_plist, "<plist/>").unwrap();
+        fs::write(&target_plist, "<plist/>").unwrap();
+        let fake = write_reload_script_launchctl(directory.path(), &log, &loaded, &pid_file);
+
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(
+                    "trap 'printf quit > \"{}\"; exit 0' QUIT; \
+                     printf ready > \"{}\"; \
+                     while :; do sleep 0.05; done",
+                    quit_marker.display(),
+                    ready_marker.display(),
+                ),
+            ])
+            .spawn()
+            .unwrap();
+        fs::write(&pid_file, child.id().to_string()).unwrap();
+        wait_for_marker(&ready_marker);
+        // Reap the child as launchd does in production so it does not linger as a zombie.
+        let reaper = thread::spawn(move || child.wait().unwrap());
+
+        let script = detached_reload_script(&DetachedReloadSpec {
+            launchctl: fake.to_str().unwrap(),
+            domain: "gui/501",
+            target_service: "gui/501/com.zvuk.kithara-ci.gitlab-runner",
+            target_plist: target_plist.to_str().unwrap(),
+            reload_service: "gui/501/com.zvuk.kithara-ci.reload-gitlab-runner",
+            reload_plist: reload_plist.to_str().unwrap(),
+            drain_timeout_secs: 10,
+        });
+        let output = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        let status = reaper.join().unwrap();
+        assert!(status.success(), "child should exit cleanly on SIGQUIT");
+        assert!(
+            output.status.success(),
+            "reload script failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read_to_string(&quit_marker).unwrap(), "quit");
+        assert!(
+            !reload_plist.exists(),
+            "reload script must clean up its own plist"
+        );
+        let calls = fs::read_to_string(&log).unwrap();
+        let disable = calls
+            .find("disable gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
+            .expect("disable before SIGQUIT");
+        let bootout = calls
+            .find("bootout gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
+            .expect("bootout after drain");
+        let bootstrap = calls
+            .find(&format!("bootstrap gui/501 {}", target_plist.display()))
+            .expect("bootstrap after unload");
+        let enable = calls
+            .find("enable gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
+            .expect("enable after bootstrap");
+        let kickstart = calls
+            .find("kickstart -k gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
+            .expect("kickstart after enable");
+        assert!(
+            disable < bootout && bootout < bootstrap && bootstrap < enable && enable < kickstart,
+            "unexpected launchctl sequence:\n{calls}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_reload_script_aborts_on_drain_timeout_without_bootout() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("launchctl.log");
+        let loaded = directory.path().join("loaded");
+        let pid_file = directory.path().join("runner.pid");
+        let stuck_ready = directory.path().join("stuck.ready");
+        let reload_plist = directory.path().join("reload.plist");
+        let target_plist = directory.path().join("runner.plist");
+        fs::write(&loaded, "").unwrap();
+        fs::write(&reload_plist, "<plist/>").unwrap();
+        fs::write(&target_plist, "<plist/>").unwrap();
+        let fake = write_reload_script_launchctl(directory.path(), &log, &loaded, &pid_file);
+
+        let mut stuck = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(
+                    "trap '' QUIT; printf ready > \"{}\"; exec sleep 30",
+                    stuck_ready.display()
+                ),
+            ])
+            .spawn()
+            .unwrap();
+        fs::write(&pid_file, stuck.id().to_string()).unwrap();
+        wait_for_marker(&stuck_ready);
+
+        let timeout_script = detached_reload_script(&DetachedReloadSpec {
+            launchctl: fake.to_str().unwrap(),
+            domain: "gui/501",
+            target_service: "gui/501/com.zvuk.kithara-ci.gitlab-runner",
+            target_plist: target_plist.to_str().unwrap(),
+            reload_service: "gui/501/com.zvuk.kithara-ci.reload-gitlab-runner",
+            reload_plist: reload_plist.to_str().unwrap(),
+            drain_timeout_secs: 1,
+        });
+        let timeout_output = Command::new("/bin/sh")
+            .args(["-c", &timeout_script])
+            .output()
+            .unwrap();
+        let _ = stuck.kill();
+        let _ = stuck.wait();
+        assert!(!timeout_output.status.success());
+        let stderr = String::from_utf8_lossy(&timeout_output.stderr);
+        assert!(
+            stderr.contains("timed out"),
+            "missing timeout log: {stderr}"
+        );
+        let timeout_calls = fs::read_to_string(&log).unwrap();
+        assert!(
+            timeout_calls.contains("disable gui/501/com.zvuk.kithara-ci.gitlab-runner\n"),
+            "drain must disable the runner before SIGQUIT: {timeout_calls}"
+        );
+        assert!(
+            timeout_calls.contains("enable gui/501/com.zvuk.kithara-ci.gitlab-runner\n"),
+            "timed-out drain must re-enable the runner before aborting: {timeout_calls}"
+        );
+        assert!(
+            !timeout_calls.contains("bootout gui/501/com.zvuk.kithara-ci.gitlab-runner\n"),
+            "timed-out drain must not force-bootout the runner: {timeout_calls}"
+        );
+        assert!(
+            !timeout_calls.contains("bootstrap gui/501"),
+            "timed-out drain must not bootstrap over the running runner: {timeout_calls}"
+        );
     }
 }

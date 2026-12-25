@@ -9,7 +9,7 @@ use num_traits::AsPrimitive;
 use super::padded;
 use crate::backend::route::{route, table};
 
-/// Replaces `NaN`, +/-infinity, subnormals and -0.0 with`+0.0` in place; every
+/// Replaces `NaN`, +/-infinity, subnormals and -0.0 with `+0.0` in place; every
 /// other value keeps its bits.
 pub fn sanitize(samples: &mut [f32]) {
     route!(table::sanitize => (samples));

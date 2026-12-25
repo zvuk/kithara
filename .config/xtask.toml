@@ -986,6 +986,7 @@ cargo.packages = [
   "kithara-resampler",
   "kithara-ring",
   "kithara-signal",
+  "kithara-source",
   "kithara-storage",
   "kithara-stream",
   "kithara-stream-tests",
@@ -1589,7 +1590,7 @@ flash = false
 backend = "apple"
 
 [ext.xtask.cache]
-extra_inputs = [".config/ci-pins.toml"]
+extra_inputs = [".config/ci-pins.toml", "docker/ci.Dockerfile"]
 keep_generations = 2
 generation_grace_secs = 3600
 
@@ -1607,16 +1608,6 @@ tool_kind = "file-edit"
 handler = "format-edited-paths"
 
 [ext.ci]
-tooling_config = [
-  ".config/arch/",
-  ".config/ast-grep/",
-  ".config/ast-grep-utils/",
-  ".config/idioms/",
-  ".config/style/",
-  ".config/similarity.toml",
-  ".config/tomlfmt.toml",
-  ".config/typos.toml",
-]
 pins = ".config/ci-pins.toml"
 pr_review_line_limit = 5000
 
@@ -5556,7 +5547,6 @@ timeout_minutes = 60
 # The two clock lanes run one recipe and differ in the clock they ask for and
 # the directory they build in.
 [ext.ci.lanes.linux-test-simulated-clock]
-affected_tests = true
 target_snapshot = "linux-test-simulated-clock"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -6015,7 +6005,6 @@ timeout_minutes = 60
 # The rebuild check then asks cargo what the next job of this commit would build.
 # Its recipe is the simulated-clock lane's; see the note there.
 [ext.ci.lanes.linux-test-real-clock]
-affected_tests = true
 target_snapshot = "linux-test-real-clock"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -6537,6 +6526,7 @@ path_globs = [
   "crates/kithara-resampler/**/*",
   "crates/kithara-ring/**/*",
   "crates/kithara-signal/**/*",
+  "crates/kithara-source/**/*",
   "crates/kithara-storage/**/*",
   "crates/kithara-stream/**/*",
   "crates/kithara-stretch/**/*",
@@ -6795,7 +6785,6 @@ timeout_minutes = 60
 # The off-flash suite owns a separate lane slot because its feature set differs
 # from the flash gate. Keep nextest reports at that slot's exposed target root.
 [ext.ci.lanes.apple-test-flash-off]
-target_snapshot = "apple-test-flash-off"
 gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
@@ -6921,7 +6910,6 @@ timeout_minutes = 60
 # other browsers do: the target rebuilds std for shared memory, and only the
 # pinned nightly honours that. It needs no Xcode of its own.
 [ext.ci.lanes.apple-safari]
-target_snapshot = "apple-safari"
 gitlab = { skip_draft = true, offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
@@ -7430,6 +7418,7 @@ scan_all_rules = [
 [ext.ci.planning]
 scheduled_devices = [
   ".gitlab/ci/apple.yml::apple:ios",
+  ".gitlab/ci/apple.yml::apple:ios-test-build",
   ".gitlab/ci/apple.yml::apple:ios-test",
 ]
 
@@ -7524,6 +7513,7 @@ path_globs = [
   "crates/kithara-resampler/**/*",
   "crates/kithara-ring/**/*",
   "crates/kithara-signal/**/*",
+  "crates/kithara-source/**/*",
   "crates/kithara-storage/**/*",
   "crates/kithara-stream/**/*",
   "crates/kithara-stretch/**/*",
@@ -7955,13 +7945,17 @@ semantics = { kind = "diagnostic", acceptance = "native-exit" }
 ".gitlab/ci/android.yml::android:test" = ["android-test"]
 ".gitlab/ci/apple.yml::apple:ios" = ["apple-ios"]
 ".gitlab/ci/apple.yml::apple:ios-test" = ["apple-ios-test"]
+".gitlab/ci/apple.yml::apple:ios-test-build" = ["apple-ios-test"]
 ".gitlab/ci/apple.yml::apple:lint" = ["apple-lint"]
 ".gitlab/ci/apple.yml::apple:msrv" = ["apple-msrv"]
 ".gitlab/ci/apple.yml::apple:net-units" = ["apple-net-units"]
 ".gitlab/ci/apple.yml::apple:safari" = ["apple-safari"]
+".gitlab/ci/apple.yml::apple:safari-build" = ["apple-safari"]
 ".gitlab/ci/apple.yml::apple:swift-test" = ["apple-swift-test"]
 ".gitlab/ci/apple.yml::apple:test" = ["apple-test"]
+".gitlab/ci/apple.yml::apple:test-build" = ["apple-test"]
 ".gitlab/ci/apple.yml::apple:test-flash-off" = ["apple-test-flash-off"]
+".gitlab/ci/apple.yml::apple:test-flash-off-build" = ["apple-test-flash-off"]
 ".gitlab/ci/apple.yml::apple:xcframework" = ["apple-xcframework"]
 ".gitlab/ci/deep.yml::deep:bench" = ["deep-bench"]
 ".gitlab/ci/deep.yml::deep:bench-macos" = ["deep-bench-macos"]

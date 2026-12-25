@@ -95,28 +95,6 @@ struct Runner {
     paused: bool,
 }
 
-impl Runner {
-    /// Accept only the tag of this registration, its project runner, and its pause policy.
-    fn require_properties(&self, registration: Registration, project_id: u64) -> Result<()> {
-        let label = registration.label();
-        ensure!(
-            self.tag_list == [registration.tag()] && !self.run_untagged,
-            "the {label} runner must accept only its {} tag and refuse untagged jobs",
-            registration.tag()
-        );
-        ensure!(
-            self.runner_type == "project_type"
-                && matches!(self.projects.as_slice(), [assigned] if assigned.id == project_id),
-            "the {label} runner must belong only to project {project_id}"
-        );
-        ensure!(
-            !registration.starts_paused() || self.paused,
-            "the measurement runner must be paused outside an admission window"
-        );
-        Ok(())
-    }
-}
-
 /// Leaves a token GitLab accepts in `root`, issuing a registration only when
 /// there is no token file.
 ///
@@ -174,7 +152,21 @@ pub(super) fn enrol(root: &Path, gitlab: &Gitlab<'_>, registration: Registration
             .context("reading runner properties")?,
         "reading runner properties",
     )?;
-    runner.require_properties(registration, project_id)
+    ensure!(
+        runner.tag_list == [registration.tag()] && !runner.run_untagged,
+        "the {label} runner must accept only its {} tag and refuse untagged jobs",
+        registration.tag()
+    );
+    ensure!(
+        runner.runner_type == "project_type"
+            && matches!(runner.projects.as_slice(), [assigned] if assigned.id == project_id),
+        "the {label} runner must belong only to project {project_id}"
+    );
+    ensure!(
+        !registration.starts_paused() || runner.paused,
+        "the measurement runner must be paused outside an admission window"
+    );
+    Ok(())
 }
 
 fn issue(client: &Client, gitlab: &Gitlab<'_>, registration: Registration) -> Result<Issued> {
@@ -239,91 +231,326 @@ fn json<T: DeserializeOwned>(response: Response, action: &str) -> Result<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        fs,
+        sync::{Arc, Mutex},
+        thread,
+    };
+
     use super::*;
 
-    fn qualified(registration: Registration, project_id: u64) -> Runner {
-        Runner {
-            tag_list: vec![registration.tag().to_owned()],
-            run_untagged: false,
-            runner_type: "project_type".to_owned(),
-            projects: vec![AssignedProject { id: project_id }],
-            paused: registration.starts_paused(),
+    /// One request the fake GitLab saw: method, path and form body.
+    type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+    /// A GitLab that answers each path from `routes` and records every request.
+    fn gitlab(routes: Vec<(&'static str, u16, String)>) -> (String, Seen) {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind the fake GitLab");
+        let api = format!("http://{}/api/v4", server.server_addr());
+        let seen = Seen::default();
+        let record = Arc::clone(&seen);
+        thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                request
+                    .as_reader()
+                    .read_to_string(&mut body)
+                    .expect("read the request body");
+                let path = request.url().trim_start_matches("/api/v4").to_owned();
+                let (status, answer) = routes
+                    .iter()
+                    .find(|(route, ..)| *route == path)
+                    .map_or((404, "{}"), |(_, status, answer)| {
+                        (*status, answer.as_str())
+                    });
+                record.lock().expect("record lock").push((
+                    request.method().to_string(),
+                    path,
+                    body,
+                ));
+                request
+                    .respond(tiny_http::Response::from_string(answer).with_status_code(status))
+                    .expect("answer the request");
+            }
+        });
+        (api, seen)
+    }
+
+    fn paths(seen: &Seen) -> Vec<String> {
+        seen.lock()
+            .expect("record lock")
+            .iter()
+            .map(|(method, path, _)| format!("{method} {path}"))
+            .collect()
+    }
+
+    fn token_file(root: &Path) -> std::path::PathBuf {
+        root.join(format!("runner-{}.token", consts::MAC_CONTROL_RUNNER))
+    }
+
+    fn properties(registration: Registration) -> serde_json::Value {
+        serde_json::json!({
+            "tag_list": [registration.tag()],
+            "run_untagged": false,
+            "runner_type": "project_type",
+            "projects": [{"id": 42}],
+            "paused": matches!(registration, Registration::Measurement)
+        })
+    }
+
+    #[test]
+    fn an_unpaused_measurement_registration_is_not_silently_reconfigured() {
+        for existing in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            if existing {
+                write_secure(
+                    &directory.path().join("runner-macos-measured.token"),
+                    "glrt-measure",
+                )
+                .unwrap();
+            }
+            let mut details = properties(Registration::Measurement);
+            details["paused"] = false.into();
+            let (api, seen) = gitlab(vec![
+                (
+                    "/personal_access_tokens/self",
+                    200,
+                    r#"{"scopes":["create_runner"]}"#.into(),
+                ),
+                (
+                    "/user/runners",
+                    201,
+                    r#"{"id":7,"token":"glrt-measure"}"#.into(),
+                ),
+                ("/runners/verify", 200, r#"{"id":7}"#.into()),
+                ("/runners/7", 200, details.to_string()),
+            ]);
+            let error = enrol(
+                directory.path(),
+                &Gitlab {
+                    api: &api,
+                    project: Some("42"),
+                    token: Some("glpat-fixture"),
+                },
+                Registration::Measurement,
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("must be paused outside an admission window"));
+            let expected = if existing {
+                vec!["POST /runners/verify", "GET /runners/7"]
+            } else {
+                vec![
+                    "GET /personal_access_tokens/self",
+                    "POST /user/runners",
+                    "GET /runners/7",
+                ]
+            };
+            assert_eq!(paths(&seen), expected);
+            assert_eq!(
+                read_token(directory.path(), "macos-measured").unwrap(),
+                "glrt-measure"
+            );
         }
     }
 
-    fn reject(runner: &Runner, registration: Registration, project_id: u64) {
-        let error = runner
-            .require_properties(registration, project_id)
-            .expect_err("unqualified registration");
+    #[test]
+    fn a_token_without_create_runner_issues_nothing() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let (api, seen) = gitlab(vec![(
+            "/personal_access_tokens/self",
+            200,
+            r#"{"scopes":["api","read_repository"]}"#.into(),
+        )]);
+
+        let error = enrol(
+            directory.path(),
+            &Gitlab {
+                api: &api,
+                project: Some("42"),
+                token: Some("glpat-fixture"),
+            },
+            Registration::Control,
+        )
+        .expect_err("a token that cannot create runners issues none");
+
         assert!(
-            format!("{error:#}").contains(registration.label()),
+            format!("{error:#}").contains(
+                "GITLAB_TOKEN lacks create_runner: grant it or issue the control runner token"
+            ),
             "{error:#}"
+        );
+        assert_eq!(paths(&seen), ["GET /personal_access_tokens/self"]);
+        assert!(!token_file(directory.path()).exists());
+    }
+
+    #[test]
+    fn a_rejected_token_stops_provisioning_instead_of_issuing_another() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        write_secure(&token_file(directory.path()), "glrt-removed").expect("write the token");
+        let (api, seen) = gitlab(vec![("/runners/verify", 403, "{}".into())]);
+
+        let error = enrol(
+            directory.path(),
+            &Gitlab {
+                api: &api,
+                project: Some("42"),
+                token: Some("glpat-fixture"),
+            },
+            Registration::Control,
+        )
+        .expect_err("a rejected token is an error");
+
+        assert!(
+            format!("{error:#}").contains("rejects the control runner token"),
+            "{error:#}"
+        );
+        assert_eq!(paths(&seen), ["POST /runners/verify"]);
+        assert_eq!(
+            fs::read_to_string(token_file(directory.path())).expect("read the token"),
+            "glrt-removed"
         );
     }
 
     #[test]
-    fn registration_rejects_extra_tags_and_untagged_jobs() {
-        let project_id = 42;
+    fn a_missing_token_is_issued_once_under_its_service_tag_alone() {
         for registration in [
             Registration::Control,
             Registration::Device,
             Registration::Measurement,
         ] {
-            qualified(registration, project_id)
-                .require_properties(registration, project_id)
-                .expect("a matching registration is accepted");
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let (api, seen) = gitlab(vec![
+                (
+                    "/personal_access_tokens/self",
+                    200,
+                    r#"{"scopes":["api","create_runner"]}"#.into(),
+                ),
+                (
+                    "/user/runners",
+                    201,
+                    r#"{"id":7,"token":"glrt-control"}"#.into(),
+                ),
+                ("/runners/verify", 200, r#"{"id":7}"#.into()),
+                ("/runners/7", 200, properties(registration).to_string()),
+            ]);
+            let gitlab = Gitlab {
+                api: &api,
+                project: Some("42"),
+                token: Some("glpat-fixture"),
+            };
 
-            let mut extra = qualified(registration, project_id);
-            extra.tag_list.push("other".to_owned());
-            reject(&extra, registration, project_id);
+            enrol(directory.path(), &gitlab, registration).expect("the registration is issued");
+            enrol(directory.path(), &gitlab, registration).expect("the issued token is accepted");
 
-            let mut wrong = qualified(registration, project_id);
-            wrong.tag_list = vec!["other".to_owned()];
-            reject(&wrong, registration, project_id);
-
-            let mut untagged = qualified(registration, project_id);
-            untagged.run_untagged = true;
-            reject(&untagged, registration, project_id);
+            assert_eq!(
+                read_token(directory.path(), registration.name()).expect("a 0600 glrt token file"),
+                "glrt-control"
+            );
+            assert_eq!(
+                paths(&seen),
+                [
+                    "GET /personal_access_tokens/self",
+                    "POST /user/runners",
+                    "GET /runners/7",
+                    "POST /runners/verify",
+                    "GET /runners/7",
+                ]
+            );
+            let form = seen.lock().expect("record lock")[1].2.clone();
+            let fields: Vec<(String, String)> = form
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            for expected in [
+                ("runner_type", "project_type"),
+                ("project_id", "42"),
+                ("tag_list", registration.tag()),
+                ("run_untagged", "false"),
+                (
+                    "paused",
+                    if matches!(registration, Registration::Measurement) {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                ),
+            ] {
+                assert!(
+                    fields
+                        .iter()
+                        .any(|(key, value)| (key.as_str(), value.as_str()) == expected),
+                    "{expected:?} missing from {form}"
+                );
+            }
         }
     }
 
     #[test]
-    fn registration_rejects_foreign_projects_and_instance_runners() {
-        let project_id = 42;
+    fn wrong_runner_properties_stop_provisioning_without_reissuing_or_retagging() {
         for registration in [
             Registration::Control,
             Registration::Device,
             Registration::Measurement,
         ] {
-            let mut foreign = qualified(registration, project_id);
-            foreign.projects = vec![AssignedProject { id: 77 }];
-            reject(&foreign, registration, project_id);
-
-            let mut multiple = qualified(registration, project_id);
-            multiple.projects.push(AssignedProject { id: 77 });
-            reject(&multiple, registration, project_id);
-
-            let mut instance = qualified(registration, project_id);
-            instance.runner_type = "instance_type".to_owned();
-            reject(&instance, registration, project_id);
+            for (field, value) in [
+                ("tag_list", serde_json::json!(["kithara-macos"])),
+                (
+                    "tag_list",
+                    serde_json::json!([registration.tag(), "kithara-macos"]),
+                ),
+                ("run_untagged", serde_json::json!(true)),
+                ("projects", serde_json::json!([{"id": 77}])),
+                ("projects", serde_json::json!([{"id": 42}, {"id": 77}])),
+                ("runner_type", serde_json::json!("instance_type")),
+            ] {
+                for existing in [false, true] {
+                    let directory = tempfile::tempdir().unwrap();
+                    let path = directory
+                        .path()
+                        .join(format!("runner-{}.token", registration.name()));
+                    if existing {
+                        write_secure(&path, "glrt-control").unwrap();
+                    }
+                    let mut details = properties(registration);
+                    details[field] = value.clone();
+                    let (api, seen) = gitlab(vec![
+                        (
+                            "/personal_access_tokens/self",
+                            200,
+                            r#"{"scopes":["create_runner"]}"#.into(),
+                        ),
+                        (
+                            "/user/runners",
+                            201,
+                            r#"{"id":7,"token":"glrt-control"}"#.into(),
+                        ),
+                        ("/runners/verify", 200, r#"{"id":7}"#.into()),
+                        ("/runners/7", 200, details.to_string()),
+                    ]);
+                    let gitlab = Gitlab {
+                        api: &api,
+                        project: Some("42"),
+                        token: Some("glpat-fixture"),
+                    };
+                    for _ in 0..2 {
+                        let error = enrol(directory.path(), &gitlab, registration)
+                            .expect_err("unqualified registration");
+                        assert!(
+                            format!("{error:#}").contains(registration.label()),
+                            "{error:#}"
+                        );
+                    }
+                    assert_eq!(fs::read_to_string(path).unwrap(), "glrt-control");
+                    assert_eq!(
+                        paths(&seen)
+                            .iter()
+                            .filter(|path| *path == "POST /user/runners")
+                            .count(),
+                        usize::from(!existing)
+                    );
+                    assert!(paths(&seen).iter().all(|path| !path.starts_with("PUT ")));
+                }
+            }
         }
-    }
-
-    #[test]
-    fn an_unpaused_measurement_registration_is_rejected() {
-        let project_id = 42;
-        let mut runner = qualified(Registration::Measurement, project_id);
-        runner.paused = false;
-        let error = runner
-            .require_properties(Registration::Measurement, project_id)
-            .expect_err("an unpaused measurement runner");
-        assert!(
-            format!("{error:#}").contains("must be paused outside an admission window"),
-            "{error:#}"
-        );
-
-        qualified(Registration::Control, project_id)
-            .require_properties(Registration::Control, project_id)
-            .expect("a control runner can stay unpaused");
     }
 }

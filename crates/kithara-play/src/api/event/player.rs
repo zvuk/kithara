@@ -27,7 +27,7 @@ impl Default for MediaTime {
 
 impl MediaTime {
     const DURATION_TIMESCALE: i32 = 600;
-    /// Anchor for "indefinite" media times: an `f64`->`i64` conversion
+    /// Anchor for "indefinite" media times: an `f64` -> `i64` conversion
     /// overflow or a `NaN` input is mapped to this value. Queried through
     /// [`MediaTime::is_indefinite`]; carried by [`MediaTime::POSITIVE_INFINITY`].
     pub const INDEFINITE_VALUE: i64 = i64::MAX;

@@ -39,8 +39,7 @@ pub enum Delivery {
     EarlyClose {
         after_bytes: usize,
     },
-    /// Send `200 OK` headers with full `Content-Length` and the first
-    /// `after_bytes`. Then stall forever, matching a silent throttling CDN.
+    /// Sends `200 OK` headers and `after_bytes`, then stalls indefinitely.
     StallAfter {
         after_bytes: usize,
     },
@@ -54,21 +53,16 @@ pub enum Delivery {
     },
 }
 
-/// How every data route answers while the server-wide outage switch is thrown.
-///
-/// Modes differ in client *error class*, which drives recovery contracts.
-/// `503` says "not now", while a dead transport says nothing. A fixture that
-/// can only produce the former cannot exercise the latter.
+/// How data routes respond during a server-wide outage.
+/// Distinct error classes drive different client recovery paths.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkMode {
     Online,
-    /// A reachable server refusing to serve: every data route answers `503`.
+    /// Reachable server returning `503` on every data route.
     Unavailable,
-    /// Unreachable network, like airplane mode. The body ends short of its
-    /// declared length, so clients see a transport error instead of HTTP.
-    /// The listener stays bound because middleware runs after `accept`. This
-    /// models the client error class, not kernel refusal.
+    /// Truncates responses short of `Content-Length` to trigger transport errors.
+    /// The listener stays bound; this models the error class, not kernel refusal.
     TransportFailure,
 }
 
@@ -148,16 +142,10 @@ impl Gate {
     }
 }
 
-/// A test-controlled withhold gate for one `(hls token, variant, segment)`.
-/// Two independent seams:
-/// - **Body** (`released`): parks segment GET until released. `requested`
-///   proves the GET reached the server. Models missing segment bytes.
-/// - **Size/HEAD** (`head_withheld`): returns `Content-Length: 0` so
-///   `loading::size_estimation` sees zero. Models seeking before size is
-///   known without blocking `PlayWorker::load` HEAD calls. `head_requested`
-///   tracks HEAD arrival.
+/// Withhold gate for one `(hls token, variant, segment)` in `TestServerState`.
 ///
-/// Lives in mutable `TestServerState`, not immutable `GeneratedHls`.
+/// - `released`: parks segment GETs until released.
+/// - `head_withheld`: makes `HEAD` report `Content-Length: 0`.
 #[derive(derive_more::Deref)]
 pub(crate) struct SegmentGate {
     #[deref]
@@ -175,29 +163,23 @@ impl SegmentGate {
         }
     }
 
-    /// Whether the HEAD (size) response is now withheld
-    /// (reports `Content-Length: 0`). Observed in-process by the route.
     pub(crate) fn head_is_withheld(&self) -> bool {
         self.head_withheld.load(Ordering::Relaxed)
     }
 
-    /// In-process count of HEAD (size) requests that reached this gate.
     pub(crate) fn head_requested(&self) -> u64 {
         self.head_requested.load(Ordering::Relaxed)
     }
 
-    /// Mark that a HEAD (size) request reached this gate.
     pub(crate) fn mark_head_requested(&self) {
         self.head_requested.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Reveal the true size on subsequent HEAD (size) requests.
     pub(crate) fn release_head(&self) {
         self.head_withheld.store(false, Ordering::Relaxed);
     }
 
-    /// Mark the segment's HEAD (size) response to report `Content-Length: 0`
-    /// until [`Self::release_head`]. Independent of the body GET withhold.
+    /// Reports `Content-Length: 0` on `HEAD` until [`Self::release_head`].
     pub(crate) fn withhold_head(&self) {
         self.head_withheld.store(true, Ordering::Relaxed);
     }
@@ -212,15 +194,7 @@ fn size_probe_key(hls_token: &str, variant: usize, segment: usize) -> String {
 }
 
 /// Withhold gate for one `(hls token, variant)` init (`EXT-X-MAP`) segment.
-/// Loaders wait on `Resource::new` until `PlayWorker::load` reads the init
-/// header. Withholding the init GET parks that read and keeps the track in
-/// `Loading`. Unlike media-segment delays, this gates construction without
-/// wall-clock timing. The read is budget-bounded, so tests drive supersede
-/// while held.
-///
-/// One seam: init GET parks on `released` until [`Self::release`].
-/// `requested` tracks GET arrival. Lives in mutable `TestServerState`, not
-/// immutable `GeneratedHls`.
+/// Parks the init GET on `released`, keeping the track loader in `Loading`.
 pub(crate) type InitGate = Gate;
 
 fn init_gate_key(hls_token: &str, variant: usize) -> String {
@@ -262,16 +236,9 @@ pub(crate) struct TestServerState {
     segment_gates: GateMap<SegmentGate>,
     init_gates: GateMap<InitGate>,
     media_playlist_gates: GateMap<Gate>,
-    /// Per-`(hls token, variant, segment)` count of size-probe requests the
-    /// server has served: every `HEAD` and every single-byte ranged
-    /// `GET` (`Range: bytes=0-0`). Always live with no pre-registration. Tests
-    /// compare up-front probing of every variant at `PlayWorker::load` with
-    /// lazy active-prefix probing.
+    /// Count of `HEAD` and `Range: bytes=0-0` probes per `(hls token, variant, segment)`.
     size_probes: RwLock<HashMap<String, AtomicU64>>,
-    /// Server-wide reachability switch. Anything other than
-    /// [`NetworkMode::Online`] models a total network outage rather than one
-    /// failed URL. Because it covers the whole server, only a server private to
-    /// one test can be taken offline - see `PrivateTestServer`.
+    /// Server-wide outage switch; only `PrivateTestServer` can leave `NetworkMode::Online`.
     network_mode: RwLock<NetworkMode>,
 }
 
@@ -387,8 +354,6 @@ impl TestServerState {
         load_hls(&self.hls_cache, spec)
     }
 
-    /// Record one size-probe (`HEAD` or single-byte ranged `GET`) served for
-    /// `(hls token, variant, segment)`. Always live - no gate registration.
     pub(crate) fn mark_size_probe(&self, hls_token: &str, variant: usize, segment: usize) {
         let key = size_probe_key(hls_token, variant, segment);
         {
@@ -428,10 +393,7 @@ impl TestServerState {
         key
     }
 
-    /// Register a withhold gate for one `(hls token, variant)` init
-    /// (`EXT-X-MAP`) segment and return its handle. The matching init GET
-    /// parks until [`InitGate::release`], holding the owning track's loader in
-    /// `Loading`.
+    /// Registers an init-segment gate; parks the init GET until [`InitGate::release`].
     pub(crate) fn register_init_gate(&self, hls_token: &str, variant: usize) -> Arc<InitGate> {
         register_gate(
             &self.init_gates,
@@ -452,8 +414,7 @@ impl TestServerState {
         )
     }
 
-    /// Register a withhold gate for one `(hls token, variant, segment)` and
-    /// return its handle. The matching segment GET parks until [`SegmentGate::release`].
+    /// Registers a segment gate; parks the segment GET until [`SegmentGate::release`].
     pub(crate) fn register_segment_gate(
         &self,
         hls_token: &str,
@@ -490,7 +451,6 @@ impl TestServerState {
         *self.network_mode.write().expect("network mode poisoned") = mode;
     }
 
-    /// Size-probes served for one `(hls token, variant, segment)`.
     pub(crate) fn size_probe_count(&self, hls_token: &str, variant: usize, segment: usize) -> u64 {
         let map = self.size_probes.read().expect("size probes poisoned");
         map.get(&size_probe_key(hls_token, variant, segment))

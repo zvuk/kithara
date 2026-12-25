@@ -159,7 +159,7 @@ pub struct Receiver<T> {
 }
 
 impl<T> Receiver<T> {
-    /// Attempt to receive a value without waiting.
+    /// Try to receive a value without waiting.
     ///
     /// # Errors
     /// Returns [`TryRecvError::Empty`] while the sender is still alive without

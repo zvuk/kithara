@@ -144,7 +144,7 @@ fn load(worker: &PlayWorker<TestPools>, dir: &TestTempDir, name: &str) -> Batch<
 /// The next receipt from the dispatcher's configured worker owner.
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn answered(sender: &mut Sender<Loads>) -> Receipt<Loads> {
-    // WHY: The dispatcher may be opening a fixture on an uncounted real thread.
+    // WHY: The dispatcher can be opening a fixture on an uncounted real thread.
     let _real_io = kithara::platform::flash::real_io();
     let budget = __hang_detector.remaining();
     let receipt = poll_fn(|cx| {

@@ -61,12 +61,42 @@ apple:xcframework:
       - apple/KitharaFFIInternal.xcframework
       - apple/Sources/KitharaFFI/KitharaFFI.swift
 
-# The simulator suite compiles and runs on the default Mac checkout.
-# It holds `kithara-mac-measured` for the whole job so Apple test suites
-# do not overlap on the Mac mini. It runs wherever a change is judged in
-# full, quarantine included. A branch pipeline and a draft pull request
-# do not run it. The simulator runs on one Mac mini, so no other lane
-# answers for the iOS surface.
+# Compiles the simulator suite on `.macos-job`, off `kithara-mac-measured`.
+# The consumer checks out this job's absolute path and only runs the built
+# tests on `.macos-job` while holding `kithara-mac-measured` so Apple test
+# suites do not overlap on the Mac mini.
+#
+# The consumer blocks rather than reports, and it runs wherever a change is
+# judged in full, quarantine included; a branch or a draft pull request is
+# not. The simulator runs on one Mac mini and nowhere else, so no other lane
+# and no other host can answer for the iOS surface.
+apple:ios-test-build:
+  rules:
+    - !reference [.catalog-native-apple:ios-test-build, rules]
+  extends:
+    - .macos-job
+    - .rules-verify
+  stage: device-tail
+  timeout: 60 minutes
+  variables:
+    KITHARA_CI_PHASE: produce
+    GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/$CI_JOB_ID
+  needs:
+    - job: apple:xcframework
+      artifacts: true
+  # Artifact producers stay available on repeats, as apple:xcframework does.
+  # The consumer cannot run without this checkout and its archive.
+  script:
+    - just ci run apple-ios-test
+  artifacts:
+    when: always
+    expire_in: 7 days
+    reports:
+      dotenv: .ci-artifacts/ios/clone.env
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/ios/clone.env
+
 apple:ios-test:
   rules:
     - !reference [.catalog-native-apple:ios-test, rules]
@@ -76,7 +106,12 @@ apple:ios-test:
     - .measured-on-mac
   stage: device-tail
   timeout: 60 minutes
+  variables:
+    KITHARA_CI_PHASE: consume
+    GIT_CLEAN_FLAGS: none
   needs:
+    - job: apple:ios-test-build
+      artifacts: true
     - job: apple:xcframework
       artifacts: true
   script:
@@ -107,8 +142,38 @@ apple:ios:
   script:
     - just ci run apple-ios
 
-# The Apple suite compiles and runs on the default Mac checkout.
-# It holds `kithara-mac-measured` for the whole job.
+# Compiles the Apple suite and runs doc tests on `.macos-job`, off
+# `kithara-mac-measured`. The consumer checks out this job's absolute path
+# and only runs nextest while holding the measured lock.
+apple:test-build:
+  rules:
+    - !reference [.catalog-apple-test-build, rules]
+  extends:
+    - .apple-job
+    - .judged
+    - .rules-verify
+  variables:
+    KITHARA_CI_PHASE: produce
+    GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-test/$CI_JOB_ID
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
+  # Artifact producers stay available on repeats, as apple:xcframework does.
+  # The consumer cannot run without this checkout and its receipt.
+  script:
+    - just ci run apple-test
+  artifacts:
+    when: always
+    expire_in: 30 days
+    reports:
+      dotenv: .ci-artifacts/apple-test/clone.env
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/apple-test/clone.env
+      - .ci-artifacts/apple-test/receipt.json
+      - .ci-artifacts/hang/
+
 apple:test:
   rules:
     - !reference [.catalog-apple-test, rules]
@@ -117,12 +182,19 @@ apple:test:
     - .judged
     - .rules-verify
     - .measured-on-mac
+  variables:
+    KITHARA_CI_PHASE: consume
+    GIT_CLEAN_FLAGS: none
   needs:
     - job: catalog:manual
       optional: true
       artifacts: false
+    - job: apple:test-build
+      artifacts: true
   script:
-    - just ci run apple-test
+    - 'test "${KITHARA_PREBUILT_SOURCE:?producer receipt missing}" = "$CI_COMMIT_SHA"'
+    - 'test "$(CDPATH= cd -P -- "${GIT_CLONE_PATH:?producer checkout missing}" && pwd -P)" = "$(CDPATH= cd -P -- "${CI_PROJECT_DIR:-$(pwd -P)}" && pwd -P)"'
+    - .ci-artifacts/apple-test/xtask ci run apple-test
   artifacts:
     when: always
     expire_in: 30 days
@@ -168,11 +240,44 @@ apple:msrv:
     - just ci run apple-msrv
 
 # The same suite with the clock left real. It owns a second target directory,
-# so it is another whole build of the workspace. What it guards is the
+# so it is another whole build of the workspace, and what it guards is the
 # flash accounting rather than the change under review. The default branch and
-# nightly carry it. A review is held to the flash-on gate.
-# The job compiles and runs on the default Mac checkout and holds
-# `kithara-mac-measured` for the whole job.
+# nightly carry it; a review is held to the flash-on gate.
+# The producer compiles that flash-off suite off `kithara-mac-measured`.
+# The consumer checks out this job's absolute path and only runs nextest
+# while holding the measured lock. Flash-on archives use a different feature
+# set, so this lane keeps its own producer.
+apple:test-flash-off-build:
+  rules:
+    - !reference [.catalog-apple-test-flash-off-build, rules]
+  extends:
+    - .macos-job
+    - .judged
+    - .rules-integration
+  stage: apple
+  timeout: 60 minutes
+  variables:
+    KITHARA_CI_PHASE: produce
+    GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-test-flash-off/$CI_JOB_ID
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
+  # Artifact producers stay available on repeats, as apple:xcframework does.
+  # The consumer cannot run without this checkout and its receipt.
+  script:
+    - just ci run apple-test-flash-off
+  artifacts:
+    when: always
+    expire_in: 30 days
+    reports:
+      dotenv: .ci-artifacts/apple-test-flash-off/clone.env
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/apple-test-flash-off/clone.env
+      - .ci-artifacts/apple-test-flash-off/receipt.json
+      - .ci-artifacts/hang/
+
 apple:test-flash-off:
   rules:
     - !reference [.catalog-apple-test-flash-off, rules]
@@ -183,12 +288,19 @@ apple:test-flash-off:
     - .measured-on-mac
   stage: apple
   timeout: 60 minutes
+  variables:
+    KITHARA_CI_PHASE: consume
+    GIT_CLEAN_FLAGS: none
   needs:
     - job: catalog:manual
       optional: true
       artifacts: false
+    - job: apple:test-flash-off-build
+      artifacts: true
   script:
-    - just ci run apple-test-flash-off
+    - 'test "${KITHARA_PREBUILT_SOURCE:?producer receipt missing}" = "$CI_COMMIT_SHA"'
+    - 'test "$(CDPATH= cd -P -- "${GIT_CLONE_PATH:?producer checkout missing}" && pwd -P)" = "$(CDPATH= cd -P -- "${CI_PROJECT_DIR:-$(pwd -P)}" && pwd -P)"'
+    - .ci-artifacts/apple-test-flash-off/xtask ci run apple-test-flash-off
   artifacts:
     when: always
     expire_in: 30 days
@@ -224,10 +336,42 @@ apple:swift-test:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/junit/
 
-# A review runs Safari only when the change reaches what drives the browser.
-# The paths are the lane's `path_globs`. The job builds the fixture server,
-# wasm libraries, and runner on the default Mac checkout, then runs Safari.
-# It holds `kithara-mac-measured` for the whole job.
+# A review runs Safari only when the change reaches what drives the browser;
+# the paths are the lane's `path_globs`. The producer builds the fixture
+# server, wasm libraries, and runner off `kithara-mac-measured`. The consumer
+# holds that lock for the browser session, which `.measured-on-mac`
+# serialises together with `apple:test-flash-off`.
+apple:safari-build:
+  rules:
+    - !reference [.catalog-apple-safari-build, rules]
+  extends:
+    - .macos-job
+  stage: apple
+  # This lane builds the fixture server and the wasm libraries before Safari
+  # starts. Cold builds exhausted one hour inside kithara-ffi on two nights.
+  timeout: 120 minutes
+  interruptible: true
+  variables:
+    KITHARA_CI_PHASE: produce
+    GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-safari/$CI_JOB_ID
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
+  # Artifact producers stay available on repeats, as apple:xcframework does.
+  # The consumer cannot run without this checkout and its receipt.
+  script:
+    - just ci run apple-safari
+  artifacts:
+    when: always
+    expire_in: 1 day
+    reports:
+      dotenv: .ci-artifacts/apple-safari/clone.env
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/apple-safari/clone.env
+      - .ci-artifacts/apple-safari/receipt.json
+
 apple:safari:
   rules:
     - !reference [.catalog-apple-safari, rules]
@@ -235,18 +379,18 @@ apple:safari:
     - .macos-job
     - .measured-on-mac
   stage: apple
-  # This lane builds the fixture server and the wasm libraries before Safari
-  # starts. Cold builds exhausted one hour inside kithara-ffi on two nights.
   timeout: 120 minutes
   interruptible: true
+  variables:
+    KITHARA_CI_PHASE: consume
+    GIT_CLEAN_FLAGS: none
   needs:
     - job: catalog:manual
       optional: true
       artifacts: false
+    - job: apple:safari-build
+      artifacts: true
   script:
-    - just ci run apple-safari
-  artifacts:
-    when: always
-    expire_in: 1 day
-    paths:
-      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+    - 'test "${KITHARA_PREBUILT_SOURCE:?producer receipt missing}" = "$CI_COMMIT_SHA"'
+    - 'test "$(CDPATH= cd -P -- "${GIT_CLONE_PATH:?producer checkout missing}" && pwd -P)" = "$(CDPATH= cd -P -- "${CI_PROJECT_DIR:-$(pwd -P)}" && pwd -P)"'
+    - .ci-artifacts/apple-safari/xtask ci run apple-safari

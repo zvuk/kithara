@@ -2,6 +2,7 @@ mod extrapolate;
 mod fit;
 mod projection;
 mod support;
+mod support_lattice;
 #[cfg(test)]
 mod tests;
 mod witness;
@@ -9,5 +10,5 @@ mod witness;
 pub(super) use fit::PlacedStretch;
 pub use projection::{BeatGridUnavailable, ORDINAL_TOLERANCE_BEATS};
 pub(crate) use projection::{project, project_bounded};
-pub use support::GridSupport;
+pub use support::{GridSupport, GridSupportClass};
 pub use witness::PeriodWitness;

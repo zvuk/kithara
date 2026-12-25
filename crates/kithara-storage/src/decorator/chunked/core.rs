@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Build the temp-file companion path for atomic chunked commits:
-/// `segments/0001.bin` ->`segments/0001.bin.tmp`. Sibling in the
+/// `segments/0001.bin` -> `segments/0001.bin.tmp`. Sibling in the
 /// same directory so `rename` is atomic on the same filesystem.
 pub(super) fn make_tmp_path(canonical: &Path) -> Option<PathBuf> {
     let parent = canonical.parent()?;

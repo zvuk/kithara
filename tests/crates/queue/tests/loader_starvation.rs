@@ -181,7 +181,7 @@ async fn hung_loads_must_not_starve_user_selected_track(
 
     let load_result = wait_for_loader_done(&queue, fast_id, consts::FAST_DEADLINE).await;
 
-    // Linchpin: hung tracks still hold permits, else it isn't starvation.
+    // Linchpin: hung tracks still hold permits, else it is not starvation.
     let hung_still_loading: Vec<TrackId> = hung_ids
         .iter()
         .copied()

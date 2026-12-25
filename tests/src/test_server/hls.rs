@@ -83,7 +83,6 @@ impl CreatedHls {
             .expect("join HLS segment URL")
     }
 
-    /// The spec this fixture was created from.
     #[must_use]
     pub fn spec(&self) -> &HlsSpec {
         &self.fixture.spec
@@ -125,10 +124,7 @@ impl HlsFixtureBuilder {
         self.spec.packaged_audio = None;
     }
 
-    /// Set the `CODECS` attribute for all Legacy variant streams. Used
-    /// by fixtures that ship synthetic payloads under generic URIs
-    /// (for example raw PCM under `.m4s`) to signal the real container to
-    /// the HLS parser.
+    /// Override `CODECS` on Legacy variants for synthetic payloads.
     #[must_use]
     pub fn codecs(mut self, codecs: String) -> Self {
         self.spec.codecs = Some(codecs);
@@ -157,15 +153,11 @@ impl HlsFixtureBuilder {
         self
     }
 
-    /// Default bit-rate hints recommended by the corresponding codec
-    /// builders for synthetic-test packaged audio.
     fn default_bit_rate(codec: AudioCodec) -> u64 {
         match codec {
             AudioCodec::AacLc => 128_000,
             AudioCodec::AacHe => 64_000,
-            // HE-AAC v2 is bandwidth-efficient; production zvuk DRM
-            // typically sits around 32 kbps for the stream-low
-            // variant.
+            // Matches ~32 kbps HE-AAC v2 stream-low variant.
             AudioCodec::AacHeV2 => 32_000,
             AudioCodec::Flac => 512_000,
             other => panic!(
@@ -207,11 +199,7 @@ impl HlsFixtureBuilder {
         self
     }
 
-    /// Toggle the optional `sidx` index in the init segment of packaged
-    /// fMP4 fixtures. Default is `false` - bit-stable with existing
-    /// fixtures. Set to `true` to mirror real-world packagers (DASH,
-    /// HLS-fMP4 from CDNs) where `sidx` lets the demuxer resolve
-    /// `seek_track_by_time` in O(1).
+    /// Toggle optional `sidx` index in packaged fMP4 init (default `false`).
     #[must_use]
     pub const fn include_sidx(self, _include: bool) -> Self {
         self
@@ -286,13 +274,7 @@ impl HlsFixtureBuilder {
         self
     }
 
-    /// Override the encoder for a specific variant on top of the
-    /// spec-level codec. Used to mirror production master playlists
-    /// carrying mixed codecs across variants (for example AAC LQ/MQ/HQ + FLAC
-    /// lossless on `assets/hls/master.m3u8`).
-    ///
-    /// Must be called AFTER one of the `packaged_audio_*` builders so
-    /// `packaged_audio` is populated.
+    /// Override one variant encoder; call after a `packaged_audio_*` builder.
     #[must_use]
     pub fn override_variant_codec(mut self, variant: usize, codec: AudioCodec) -> Self {
         let packaged =
@@ -338,12 +320,7 @@ impl HlsFixtureBuilder {
         self.packaged_audio_signal_aac_lc(sample_rate, channels, PackagedSignal::Sawtooth)
     }
 
-    /// Override the encoder bit-rate hint on the packaged-audio request set
-    /// by one of the `packaged_audio_*` builders. `None` keeps the codec's
-    /// default (set by `default_bit_rate`).
-    ///
-    /// Must be called AFTER a `packaged_audio_*` builder so `packaged_audio`
-    /// is populated.
+    /// Override encoder bit-rate hint; call after a `packaged_audio_*` builder.
     #[must_use]
     pub const fn packaged_audio_bit_rate(mut self, bit_rate: Option<u64>) -> Self {
         let packaged = self.spec.packaged_audio.as_mut().expect(
@@ -355,9 +332,6 @@ impl HlsFixtureBuilder {
         self
     }
 
-    /// Configure packaged audio with the given codec + payload source. The
-    /// public per-codec helpers are thin wrappers that forward to this fn
-    /// with the matching `codec` / `default_bit_rate(codec)` pair.
     fn packaged_audio_codec_source(
         mut self,
         codec: AudioCodec,
@@ -507,8 +481,6 @@ impl Default for HlsFixtureBuilder {
     }
 }
 
-/// Browser-only token registration: the wasm fixture server asks the native
-/// test server for the token its HLS routes hand out.
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use reqwest::Client;

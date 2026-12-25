@@ -29,8 +29,6 @@ pub fn print_autofix(command: Option<&str>) {
     }
 }
 
-/// Map a severity word (`error|deny|warning|warn|info|hint|...`) to a
-/// short emoji + colourised tag pair used in block headers.
 fn severity_glyphs(severity: &str) -> (&'static str, fn(&str) -> String) {
     match severity {
         "error" | "deny" => ("🛑", bold_red as fn(&str) -> String),
@@ -41,15 +39,7 @@ fn severity_glyphs(severity: &str) -> (&'static str, fn(&str) -> String) {
     }
 }
 
-/// Render a single check/rule block: header, optional rule description,
-/// list of locations. Used by both `xtask lint` and the ast-grep wrapper
-/// so they share one visual shape.
-///
-/// `description` - multi-line rationale; printed once, indented two
-/// spaces. `locations` yields `(location, fact)` pairs; `fact` is the
-/// per-instance message (numbers, threshold details), printed under the
-/// location at deeper indent. Pass `None` for `fact` when there is
-/// nothing instance-specific to add.
+/// Render one check block with header, optional description, and `(location, fact)` rows.
 pub fn print_check_block<I, L>(
     name: &str,
     severity: &str,
@@ -109,8 +99,7 @@ pub fn print_check_block<I, L>(
     }
 }
 
-/// Print findings and their summary, or the namespace's success message.
-/// An unnamed namespace reports zero checks instead of a no-check message.
+/// Print findings and summary.
 pub fn print_report(
     report: &Report,
     ran: &[&'static str],
@@ -143,8 +132,7 @@ pub fn print_report(
     );
 }
 
-/// Render a report grouped by `check`. Each block has a header, an optional
-/// rule description, and per-location lines with the instance fact.
+/// Render violations grouped by check.
 pub fn print_grouped(report: &Report, diff: &RatchetDiff<'_>) {
     if report.violations.is_empty() && diff.improvements.is_empty() {
         return;
@@ -222,11 +210,7 @@ pub fn print_grouped(report: &Report, diff: &RatchetDiff<'_>) {
     }
 }
 
-/// Print only violations that fail the ratchet to stderr. Includes new
-/// violations and regressions with location (`key`) and message.
-/// The grouped report above lists baselined items too; this block shows what
-/// needs action. It prints last on stderr so `--json` and `--report` stdout
-/// stay clean before bail.
+/// Print failing ratchet violations to stderr.
 pub fn print_ratchet_failures(diff: &RatchetDiff<'_>) {
     if !diff.has_failures() {
         return;
@@ -257,8 +241,6 @@ pub fn print_ratchet_failures(diff: &RatchetDiff<'_>) {
     }
 }
 
-/// One failing-violation line: severity tag + check + exact location, then the
-/// instance message indented beneath.
 fn eprint_failing(v: &Violation) {
     eprintln!(
         "  {arrow} [{sev}] {check}  {key}",
@@ -278,9 +260,6 @@ fn eprint_failing(v: &Violation) {
     }
 }
 
-/// Adjacent identical violations as one entry with how many there are.
-/// Weighted checks report once per unit so the ratchet counts units.
-/// Without grouping, the listing would repeat the line.
 fn repeated<'a>(vs: &'a [&'a Violation]) -> impl Iterator<Item = (&'a Violation, usize)> {
     vs.chunk_by(|a, b| a.severity == b.severity && a.key == b.key && a.message == b.message)
         .map(|run| (run[0], run.len()))
@@ -401,11 +380,7 @@ fn json_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Wall time per check, slowest first.
-///
-/// Ratchets dominate the lint lane's time. Without this breakdown, finding the
-/// slowest check requires guessing. Checks run in parallel, so the sum below
-/// exceeds the namespace's wall clock; it is a ranking of cost, not a stopwatch.
+/// Print per-check wall times, slowest first.
 pub fn print_timings(namespace: &str, rows: &[(&'static str, std::time::Duration)]) {
     let mut rows = rows.to_vec();
     rows.sort_by_key(|row| Reverse(row.1));

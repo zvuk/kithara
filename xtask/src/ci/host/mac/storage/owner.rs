@@ -1214,7 +1214,10 @@ impl<'a> HostStorage<'a> {
         if !tart.is_file() || !bundle.is_dir() {
             return;
         }
-        if !job_vm_clone_is_stale(&bundle, age) || self.job_vm_is_running(&tart) {
+        let Some(touched) = newest_part_mtime(&bundle) else {
+            return;
+        };
+        if !older_than_time(touched, age) || self.job_vm_is_running(&tart) {
             return;
         }
         info!(vm = consts::JOB_VM_NAME, bundle = %bundle.display(), "removing abandoned macOS job VM");
@@ -1241,7 +1244,15 @@ impl<'a> HostStorage<'a> {
         else {
             return true;
         };
-        job_vm_listing_reports_running(&output)
+        if !output.status.success() {
+            return true;
+        }
+        let Ok(listed) = serde_json::from_slice::<Vec<TartVm>>(&output.stdout) else {
+            return true;
+        };
+        listed
+            .iter()
+            .any(|vm| vm.name == consts::JOB_VM_NAME && vm.running)
     }
 
     #[cfg(unix)]
@@ -1655,40 +1666,31 @@ fn reports_open_files(output: &Output) -> bool {
     !output.stdout.is_empty()
 }
 
-/// Whether the job VM clone is old enough to treat as abandoned.
-///
-/// An empty bundle has no part time, so cleanup keeps it. A fresh clone also
-/// stays. The runner can leave that clone stopped while the guest boots.
-fn job_vm_clone_is_stale(bundle: &Path, age: Duration) -> bool {
-    newest_part_mtime(bundle).is_some_and(|touched| older_than_time(touched, age))
-}
-
-/// Read job VM liveness from `tart list` output.
-///
-/// A failed status or unreadable listing counts as running. Cleanup must not
-/// delete a guest that can still serve jobs.
-fn job_vm_listing_reports_running(output: &Output) -> bool {
-    if !output.status.success() {
-        return true;
-    }
-    let Ok(listed) = serde_json::from_slice::<Vec<TartVm>>(&output.stdout) else {
-        return true;
-    };
-    listed
-        .iter()
-        .any(|vm| vm.name == consts::JOB_VM_NAME && vm.running)
-}
-
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use std::os::unix::process::ExitStatusExt;
-    use std::{collections::BTreeMap, fs::FileTimes, time::SystemTime};
+    use std::{collections::BTreeMap, ffi::OsString, fs::FileTimes, time::SystemTime};
 
     use kithara_devtools::lock::FileLock;
 
     use super::*;
-    use crate::ci::config::fixture;
+    #[cfg(unix)]
+    use crate::testing::{install_script, install_scripted_double};
+    use crate::{
+        ci::{config::fixture, previous_layout::previous_layout},
+        testing::install_double,
+    };
+
+    /// Lane `lint`'s build, holding one artifact, in the root an executor
+    /// names beside a checkout under `build_root`.
+    #[cfg(unix)]
+    fn a_build_beside_a_checkout(build_root: &Path) -> PathBuf {
+        let root = build_root.join("workspaces/gitlab/runner/0/disrupt/kithara.target");
+        let build = root.join("lint");
+        fs::create_dir_all(build.join("debug")).unwrap();
+        fs::write(build.join("debug/artifact.bin"), vec![0_u8; 200]).unwrap();
+        std::os::unix::fs::symlink("lint", root.join(consts::BUILD_ALIAS)).unwrap();
+        build
+    }
 
     fn config(root: &Path) -> CiConfig {
         let mut config = fixture();
@@ -1701,6 +1703,186 @@ mod tests {
         config.host.aggressive_cleanup_bytes = 270;
         config.host.soft_cleanup_bytes = 240;
         config
+    }
+
+    #[test]
+    fn cleanup_collects_local_compiler_stores_before_budgeting_builds() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let stores = [
+            format!("cache/trusted/{platform}/kache"),
+            format!("cache/quarantine/{platform}/kache"),
+            "cache/kache/store".to_owned(),
+            "cache/trusted/another-platform/kache".to_owned(),
+        ];
+        for relative in &stores {
+            let store = directory.path().join(relative);
+            fs::create_dir_all(&store).unwrap();
+            fs::write(store.join("index.db"), "owned by kache").unwrap();
+        }
+        let process = Process::recording(
+            directory.path(),
+            Recording::default().with_reply(
+                &["kache", "gc", "--json"],
+                r#"{"success":true,"skipped":false,"disk":{"store_bytes":3600000000,"store_limit_bytes":4000000000}}"#,
+            ),
+        );
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([consts::FREE_NORMAL; 3]);
+
+        storage.cleanup().unwrap();
+
+        let recorded = process.recorded().unwrap();
+        let collections = recorded
+            .steps()
+            .iter()
+            .filter(|step| step.args == ["gc", "--json"])
+            .collect::<Vec<_>>();
+        assert_eq!(collections.len(), 2);
+        assert!(
+            collections
+                .iter()
+                .all(|step| { step.env.get("KACHE_LOCAL_ONLY").map(String::as_str) == Some("1") })
+        );
+        for relative in &stores {
+            assert_eq!(
+                fs::read_to_string(directory.path().join(relative).join("index.db")).unwrap(),
+                "owned by kache"
+            );
+        }
+    }
+
+    #[test]
+    fn service_footprint_is_reported_without_spending_service_objects() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        let service = directory.path().join("services/ci-cache");
+        fs::create_dir_all(service.join("data")).unwrap();
+        fs::write(service.join("data/object"), b"service owns eviction").unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_reply(&["du", "-sk"], &format!("32768\t{}\n", service.display())),
+        );
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([35, 35, 35, 35]);
+        fs::create_dir_all(&storage.simulator_runtime_root).unwrap();
+        let runtime = storage.simulator_runtime_root.join("runtime.dmg");
+        fs::write(&runtime, b"system runtime").unwrap();
+        let devices = storage
+            .developer_root
+            .as_ref()
+            .unwrap()
+            .join("CoreSimulator/Devices");
+        let device = devices.join("old-ci-device/data/container");
+        fs::create_dir_all(device.parent().unwrap()).unwrap();
+        fs::write(&device, b"simulator state").unwrap();
+        age_tree(&devices, SystemTime::now() - 2 * HostStorage::DAY);
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || storage.cleanup()).unwrap();
+
+        let output = fs::read_to_string(log.path()).unwrap();
+        assert!(output.contains("external storage accounted"));
+        assert!(output.contains("cache-service"));
+        assert!(output.contains("33554432"));
+        let footprints = storage.storage_footprints();
+        let reported = footprints.iter().find(|item| item.path == service).unwrap();
+        assert_eq!(reported.allocated_bytes, Some(32768 * 1024));
+        assert_eq!(reported.owner, "cache-service");
+        assert!(storage.remove_path(&service).is_err());
+        assert_eq!(
+            fs::read(service.join("data/object")).unwrap(),
+            b"service owns eviction"
+        );
+        assert!(storage.remove_path(&runtime).is_err());
+        assert_eq!(fs::read(&runtime).unwrap(), b"system runtime");
+        assert_eq!(fs::read(&device).unwrap(), b"simulator state");
+        let simulator = footprints.iter().find(|item| item.path == devices).unwrap();
+        assert_eq!(simulator.owner, "simulator-devices");
+        assert_eq!(simulator.allocated_bytes, Some(32768 * 1024));
+        assert!(
+            footprints
+                .iter()
+                .any(|item| item.owner == "system-runtimes")
+        );
+        assert_eq!(
+            storage.shortfall_to_the_floor(&Volume {
+                path: directory.path().to_path_buf(),
+                total: 300,
+                available: 35,
+            }),
+            25,
+            "report-only bytes must not be subtracted from shared free space"
+        );
+        assert!(
+            process
+                .recorded()
+                .unwrap()
+                .steps()
+                .iter()
+                .all(|step| { !step.args.iter().any(|arg| arg == "simctl") })
+        );
+    }
+
+    #[test]
+    fn unreadable_footprint_is_unknown_in_health() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        fs::create_dir_all(directory.path().join("services/ci-cache")).unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default().with_reply(&["du", "-sk"], "unreadable"),
+        );
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        let value = serde_json::to_value(storage.storage_footprints()).unwrap();
+
+        assert_eq!(value[0]["owner"], "cache-service");
+        assert!(value[0]["allocated_bytes"].is_null());
+    }
+
+    #[test]
+    fn cleanup_warns_about_disabled_pipeline_retirement_under_pressure() {
+        for (available, warns) in [(0, true), (30, true), (60, false), (61, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut cfg = config(directory.path());
+            cfg.host.build_root = Some(directory.path().join("builds"));
+            assert!(cfg.host.pipeline_checkout_cleanup.is_none());
+            let workspaces = cfg.host.build_root().join("workspaces/gitlab");
+            let workspace = workspaces.join("group/project/99/apple-ios-test/7");
+            fs::create_dir_all(&workspace).unwrap();
+            fs::write(workspace.join("source.rs"), b"producer checkout").unwrap();
+            let process = Process::recording(directory.path(), Recording::default());
+            let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+            storage.set_available_sequence([available, 61, 61]);
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish();
+
+            tracing::subscriber::with_default(subscriber, || storage.cleanup()).unwrap();
+
+            let output = fs::read_to_string(log.path()).unwrap();
+            assert_eq!(
+                output.contains("pipeline checkout cleanup is disabled"),
+                warns
+            );
+            if warns {
+                assert!(output.contains("configure pipeline_checkout_cleanup"));
+                assert!(output.contains("using age-based retirement"));
+                assert!(output.contains(&workspaces.display().to_string()));
+            }
+            assert!(workspace.join("source.rs").is_file());
+        }
     }
 
     #[cfg(unix)]
@@ -1848,6 +2030,529 @@ mod tests {
         }
     }
 
+    fn rustup_recording(cfg: &CiConfig) -> Recording {
+        let stable = format!("{}-aarch64-apple-darwin", cfg.pins.stable_toolchain);
+        let nightly = format!("{}-aarch64-apple-darwin", cfg.pins.nightly_toolchain);
+        let components = consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .map(|(_, prefix)| {
+                if *prefix == "rust-src" {
+                    (*prefix).to_owned()
+                } else {
+                    format!("{prefix}-aarch64-apple-darwin")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let targets = toolchain::stable_targets().join("\n");
+        Recording::default()
+            .with_env("RUSTUP_TOOLCHAIN", "")
+            .with_env("KITHARA_PIPELINE_KIND", "")
+            .with_reply(&["rustup", "default"], &format!("{stable} (default)\n"))
+            .with_reply(
+                &["rustup", "toolchain", "list"],
+                &format!("{stable} (default)\n{nightly}\n"),
+            )
+            .with_reply(&["rustup", "component", "list"], &components)
+            .with_reply(&["rustup", "target", "list"], &targets)
+    }
+
+    #[test]
+    fn admit_clone_path_rejects_a_checkout_that_is_not_the_ios_attempt() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_env("GIT_CLONE_PATH", "/tmp/ci/group/project/side")
+                .with_env("CI_BUILDS_DIR", "/tmp/ci")
+                .with_env("CI_PROJECT_PATH", "group/project")
+                .with_env("CI_PIPELINE_ID", "99")
+                .with_env("CI_JOB_ID", "7"),
+        );
+        let error = admit_clone_path(&process).unwrap_err();
+        assert!(error.to_string().contains("apple-ios-test"), "{error:#}");
+    }
+
+    #[test]
+    fn admit_clone_path_accepts_the_ios_attempt() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_env(
+                    "GIT_CLONE_PATH",
+                    "/tmp/ci/group/project/99/apple-ios-test/7",
+                )
+                .with_env("CI_BUILDS_DIR", "/tmp/ci")
+                .with_env("CI_PROJECT_PATH", "group/project")
+                .with_env("CI_PIPELINE_ID", "99")
+                .with_env("CI_JOB_ID", "7")
+                .with_env("KITHARA_CI_PHASE", "produce"),
+        );
+        admit_clone_path(&process).unwrap();
+    }
+
+    #[test]
+    fn admit_clone_path_accepts_native_and_safari_attempts() {
+        for suite in ["apple-test", "apple-test-flash-off", "apple-safari"] {
+            let directory = tempfile::tempdir().unwrap();
+            let process = Process::recording(
+                directory.path(),
+                Recording::default()
+                    .with_env(
+                        "GIT_CLONE_PATH",
+                        &format!("/tmp/ci/group/project/99/{suite}/7"),
+                    )
+                    .with_env("CI_BUILDS_DIR", "/tmp/ci")
+                    .with_env("CI_PROJECT_PATH", "group/project")
+                    .with_env("CI_PIPELINE_ID", "99")
+                    .with_env("CI_JOB_ID", "7")
+                    .with_env("KITHARA_CI_PHASE", "produce"),
+            );
+            admit_clone_path(&process).unwrap();
+        }
+    }
+
+    #[test]
+    fn admit_clone_path_keeps_the_producer_own_job_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_env("GIT_CLONE_PATH", "/tmp/ci/group/project/99/apple-test/7")
+                .with_env("CI_BUILDS_DIR", "/tmp/ci")
+                .with_env("CI_PROJECT_PATH", "group/project")
+                .with_env("CI_PIPELINE_ID", "99")
+                .with_env("CI_JOB_ID", "9")
+                .with_env("KITHARA_CI_PHASE", "produce"),
+        );
+        assert!(
+            admit_clone_path(&process)
+                .unwrap_err()
+                .to_string()
+                .contains("CI_JOB_ID")
+        );
+    }
+
+    #[test]
+    fn preflight_reclaims_before_its_final_capacity_check() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let stale = scratch_entry(directory.path(), "trusted", 4 * HostStorage::DAY);
+        let live = scratch_entry(directory.path(), "review", Duration::from_secs(60));
+        let cfg = config(directory.path());
+        let process = Process::recording(directory.path(), rustup_recording(&cfg));
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([0, 61, 61, 61]);
+
+        storage.preflight().unwrap();
+
+        assert!(!stale.exists(), "preflight must run the existing cleanup");
+        assert!(live.exists(), "the existing retention policy still applies");
+    }
+
+    #[test]
+    fn preflight_checks_the_ci_directories_after_a_cleanup_error() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let process = Process::recording(directory.path(), rustup_recording(&cfg));
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        // Cleanup cannot restore its soft floor.
+        storage.set_available_sequence([30, 30, 30, 30, 61]);
+        storage.preflight().unwrap();
+
+        fs::remove_dir(directory.path().join("toolchains")).unwrap();
+        storage.set_available_sequence([61; 4]);
+        let error = storage.preflight().unwrap_err();
+        assert!(
+            error.to_string().contains("missing CI directory"),
+            "{error:#}"
+        );
+    }
+
+    /// A job on a full volume waits in its room gate for a neighbour to free
+    /// space. Preflight refusing first bypassed that wait.
+    #[test]
+    fn preflight_leaves_a_full_volume_to_the_jobs_room_gate() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let process = Process::recording(directory.path(), rustup_recording(&cfg));
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([0; 6]);
+
+        storage.preflight().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preflight_leaves_peer_cleanup_owned_and_reclaims_after_its_release() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let stale = scratch_entry(directory.path(), "trusted", 4 * HostStorage::DAY);
+        let open = || fs::File::open(directory.path()).unwrap();
+        let peer = FileLock::try_exclusive(open()).unwrap();
+        let cfg = config(directory.path());
+        let process = Process::recording(directory.path(), rustup_recording(&cfg));
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        storage.preflight().unwrap();
+        assert!(stale.exists(), "a peer owns this cleanup pass");
+        assert!(matches!(
+            FileLock::try_exclusive(open()),
+            Err(fs4::TryLockError::WouldBlock)
+        ));
+
+        drop(peer);
+        storage.preflight().unwrap();
+        assert!(!stale.exists(), "a released lock must not suppress cleanup");
+    }
+
+    #[test]
+    fn preflight_rejects_a_host_missing_a_pinned_target() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let targets_without_android = toolchain::stable_targets()
+            .into_iter()
+            .filter(|target| *target != "aarch64-linux-android")
+            .collect::<Vec<_>>()
+            .join("\n");
+        let recording = rustup_recording(&cfg)
+            .with_reply(&["rustup", "target", "list"], &targets_without_android);
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        let error = storage
+            .preflight()
+            .expect_err("a host missing a pinned target must fail preflight before building");
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("aarch64-linux-android"), "{message}");
+    }
+
+    #[test]
+    fn preflight_rejects_a_host_missing_a_pinned_component() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let recording = rustup_recording(&cfg).with_reply(
+            &["rustup", "component", "list"],
+            "llvm-tools-aarch64-apple-darwin\nrustfmt-aarch64-apple-darwin\nrust-src\n",
+        );
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        let error = storage
+            .preflight()
+            .expect_err("a host missing clippy must fail preflight");
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("clippy"), "{message}");
+    }
+
+    #[test]
+    fn preflight_rejects_a_host_with_a_different_default_toolchain() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let recording = rustup_recording(&cfg).with_reply(
+            &["rustup", "default"],
+            "1.99.0-aarch64-apple-darwin (default)\n",
+        );
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        let error = storage
+            .preflight()
+            .expect_err("a drifted default toolchain must fail preflight");
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("1.99.0-aarch64-apple-darwin"), "{message}");
+    }
+
+    #[test]
+    fn preflight_rejects_an_uninstalled_rustup_toolchain_override() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let recording = rustup_recording(&cfg).with_env("RUSTUP_TOOLCHAIN", "1.101.0");
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        let error = storage.preflight().expect_err(
+            "an uninstalled RUSTUP_TOOLCHAIN override must fail before rustup auto-downloads",
+        );
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("1.101.0"), "{message}");
+    }
+
+    #[test]
+    fn preflight_allows_provision_runs_to_repair_a_drifted_host() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let recording = rustup_recording(&cfg)
+            .with_env("KITHARA_PIPELINE_KIND", "provision")
+            .with_reply(
+                &["rustup", "default"],
+                "1.99.0-aarch64-apple-darwin (default)\n",
+            );
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        storage
+            .preflight()
+            .expect("host:provision must be admitted so it can repair a drifted toolchain");
+    }
+
+    #[test]
+    fn reported_open_files_survive_lsof_search_errors() {
+        let directory = tempfile::tempdir().unwrap();
+        let lsof = install_double(directory.path(), "lsof");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        for (stdout, active) in [("86343\n", true), ("", false)] {
+            let output = process
+                .command(&lsof)
+                .env("KITHARA_TEST_RULES", "*:*:*=1")
+                .env("KITHARA_TEST_STDOUT", stdout)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(reports_open_files(&output), active);
+        }
+    }
+
+    #[test]
+    fn pressure_thresholds_are_exact() {
+        // 300 GB quota with 240/270/285 used-byte thresholds keeps 60/30/15
+        // free.
+        assert_eq!(pressure_for(61, 60, 30, 15), Pressure::Normal);
+        assert_eq!(pressure_for(60, 60, 30, 15), Pressure::Soft);
+        assert_eq!(pressure_for(30, 60, 30, 15), Pressure::Aggressive);
+        assert_eq!(pressure_for(15, 60, 30, 15), Pressure::Reject);
+    }
+
+    #[test]
+    fn shared_apfs_container_pressure_uses_real_free_space_below_quota() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.quota_bytes = 300_000_000_000;
+        cfg.host.soft_cleanup_bytes = 240_000_000_000;
+        cfg.host.aggressive_cleanup_bytes = 270_000_000_000;
+        cfg.host.reject_bytes = 285_000_000_000;
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let volume = least_free_volume(vec![
+            Volume {
+                path: directory.path().join("ci"),
+                total: 300_000_000_000,
+                available: 25 * 1024 * 1024 * 1024,
+            },
+            Volume {
+                path: directory.path().join("build"),
+                total: 1_000_000_000_000,
+                available: 19 * 1024 * 1024 * 1024,
+            },
+        ])
+        .unwrap();
+        assert_eq!(volume.path, directory.path().join("build"));
+        assert_eq!(storage.pressure_of(&volume), Pressure::Aggressive);
+        assert_eq!(
+            storage.shortfall_to_the_floor(&volume),
+            60_000_000_000 - volume.available
+        );
+    }
+
+    #[test]
+    fn incident_target_trims_crossed_from_aggressive_to_normal() {
+        const BEFORE: u64 = 24_852_602_880;
+        const FIRST_TARGET_TRIM: u64 = 21_944_082_432;
+        const SECOND_TARGET_TRIM: u64 = 17_979_826_176;
+        const AFTER_TARGETS: u64 = 64_776_511_488;
+        const SOFT_FREE: u64 = 60_000_000_000;
+        const AGGRESSIVE_FREE: u64 = 30_000_000_000;
+        const REJECT_FREE: u64 = 15_000_000_000;
+
+        assert_eq!(
+            BEFORE + FIRST_TARGET_TRIM + SECOND_TARGET_TRIM,
+            AFTER_TARGETS
+        );
+        assert_eq!(
+            pressure_for(BEFORE, SOFT_FREE, AGGRESSIVE_FREE, REJECT_FREE),
+            Pressure::Aggressive
+        );
+        assert_eq!(
+            pressure_for(AFTER_TARGETS, SOFT_FREE, AGGRESSIVE_FREE, REJECT_FREE),
+            Pressure::Normal
+        );
+    }
+
+    #[test]
+    fn a_volume_smaller_than_the_quota_still_reaches_reject() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        // The volume this replaces a proportional rule for: 279 GB total with
+        // 170 used never came within a hundred of a 285 reject threshold, so
+        // cleanup stayed `Normal`, while jobs were
+        // already being refused for free space. Judged by what is left, a
+        // volume half the quota's size reaches every step.
+        let half = |available| Volume {
+            available,
+            path: PathBuf::from("/elsewhere"),
+            total: 150,
+        };
+
+        assert_eq!(storage.pressure_of(&half(61)), Pressure::Normal);
+        assert_eq!(storage.pressure_of(&half(60)), Pressure::Soft);
+        assert_eq!(storage.pressure_of(&half(30)), Pressure::Aggressive);
+        assert_eq!(storage.pressure_of(&half(15)), Pressure::Reject);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reject_cleanup_preserves_shared_runtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.brew_root = directory.path().join("brew");
+        let bin = cfg.host.brew_root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let runtime = directory.path().join("shared-runtime");
+        fs::write(&runtime, b"cache service and CI images").unwrap();
+        for tool in ["colima", "limactl"] {
+            install_script(
+                &bin.join(tool),
+                "#!/bin/sh\ncase \" $* \" in *\" delete \"*) rm -- \"$RUNTIME_MARKER\";; esac\n",
+            );
+        }
+        let process = Process::new(
+            directory.path(),
+            BTreeMap::from([(
+                OsString::from("RUNTIME_MARKER"),
+                runtime.as_os_str().to_owned(),
+            )]),
+        );
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([0; 8]);
+
+        let result = storage.cleanup();
+
+        assert_eq!(
+            fs::read(&runtime).unwrap(),
+            b"cache service and CI images",
+            "disk pressure must not destroy the shared runtime"
+        );
+        assert!(result.is_err(), "unresolved disk pressure must be reported");
+    }
+
+    #[test]
+    fn mac_health_reports_host_pressure_as_unavailable_explicitly() {
+        let value = serde_json::to_value(Health {
+            free_bytes: 1,
+            pressure: Pressure::Normal,
+            volumes: Vec::new(),
+            footprints: Vec::new(),
+            agents: BTreeMap::new(),
+            host_pressure: "unavailable",
+            timestamp: 0,
+        })
+        .expect("serialize mac health");
+        assert_eq!(value["host_pressure"], "unavailable");
+    }
+
+    #[test]
+    fn legacy_macos_runner_is_not_health_owned() {
+        let host = fixture().host;
+
+        assert!(
+            !agent_states_from(consts::CRASH_LOOP_LISTING, &host.always_on_agents)
+                .contains_key("macos-runner")
+        );
+    }
+
+    #[test]
+    fn the_agents_still_holding_a_process_read_as_running() {
+        let host = fixture().host;
+
+        let states = agent_states_from(consts::CRASH_LOOP_LISTING, &host.always_on_agents);
+
+        assert_eq!(states.get("gitlab-runner"), Some(&"running"));
+        assert!(!states.contains_key("colima"));
+    }
+
+    /// An unloaded agent cannot take work, just like a crashing one. It reports
+    /// differently so operators know what to fix.
+    #[test]
+    fn an_agent_missing_from_the_listing_reads_as_not_loaded() {
+        let host = fixture().host;
+        let states = agent_states_from("", &host.always_on_agents);
+        assert_eq!(
+            states,
+            BTreeMap::from([
+                ("gitlab-runner", "not-loaded"),
+                ("gitlab-runner-control", "not-loaded"),
+                ("gitlab-runner-device", "not-loaded"),
+                ("gitlab-runner-measured", "not-loaded"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_full_volume_is_not_hidden_by_a_roomy_one() {
+        assert!(Pressure::Reject > Pressure::Normal);
+        assert!(Pressure::Aggressive > Pressure::Soft);
+    }
+
+    #[test]
+    fn a_distinct_checkout_volume_is_monitored() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root.clone());
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        let volumes = storage.volumes().unwrap();
+
+        assert!(volumes.iter().any(|volume| volume.path == host_root));
+        assert!(
+            volumes
+                .iter()
+                .any(|volume| volume.path == build_root.canonicalize().unwrap())
+        );
+    }
+
     #[test]
     fn a_namespace_nothing_writes_to_is_pruned_and_the_live_ones_are_not() {
         let directory = tempfile::tempdir().unwrap();
@@ -1872,6 +2577,28 @@ mod tests {
         }
         for name in ["reapi", "reapi-sccache"] {
             assert!(!cache.join(name).exists(), "{name} is retired");
+        }
+    }
+
+    /// A branch-deployed host serves `production/main` until merge. Main keeps
+    /// its builds and cache locks in separate namespaces; deleting them forces
+    /// cold builds.
+    #[test]
+    fn a_namespace_the_previous_layout_keeps_survives_whatever_the_profile_lists() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path().join("cache");
+        let namespaces = previous_layout().mac.cache_namespaces;
+        for name in &namespaces {
+            fs::create_dir_all(cache.join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage.prune_retired_caches(Duration::ZERO).unwrap();
+
+        for name in &namespaces {
+            assert!(cache.join(name).is_dir(), "main still writes to {name}");
         }
     }
 
@@ -2024,6 +2751,41 @@ mod tests {
     }
 
     #[test]
+    fn scratch_kache_prunes_only_stale_idle_job_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        let process = Process::recording(directory.path(), Recording::default());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let namespace = storage.scratch_root.join("kache");
+        let stale = namespace.join("stale");
+        let leased = namespace.join("leased");
+        let open = namespace.join("open");
+        let fresh = namespace.join("fresh");
+        let retained = namespace.join("retained");
+        for path in [&stale, &leased, &open, &fresh, &retained] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("config.toml"), b"job config").unwrap();
+        }
+        let _lease = kithara_devtools::lease::hold(&leased).unwrap();
+        for path in [&stale, &leased, &open, &retained] {
+            age_tree(path, SystemTime::now() - 2 * HostStorage::DAY);
+        }
+        fs::write(retained.join(consts::IOS_BUILD_RETENTION_MARKER), b"").unwrap();
+
+        storage
+            .prune_scratch_kache_with(HostStorage::DAY, &|path, _| {
+                path.file_name().is_none_or(|name| name != "open")
+            })
+            .unwrap();
+
+        assert!(!stale.exists());
+        for path in [&leased, &open, &fresh, &retained] {
+            assert!(path.is_dir(), "{} must be kept", path.display());
+        }
+        assert!(storage.remove_path(&namespace).is_err());
+    }
+
+    #[test]
     fn cleanup_leaves_gitlab_workspaces_to_the_runner() {
         let directory = tempfile::tempdir().unwrap();
         let host_root = directory.path().join("host");
@@ -2058,6 +2820,18 @@ mod tests {
 
         assert!(checkout.join("justfile").is_file());
         assert!(checkout.join("xtask/Cargo.toml").is_file());
+    }
+
+    #[cfg(unix)]
+    fn write_lsof_stub(directory: &Path, name: &str, exit_code: i32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = directory.join(name);
+        fs::write(&script, format!("#!/bin/sh\nexit {exit_code}\n")).unwrap();
+        let mut permissions = fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).unwrap();
+        script
     }
 
     #[cfg(unix)]
@@ -2106,16 +2880,48 @@ mod tests {
             .set_times(FileTimes::new().set_modified(two_days_ago))
             .unwrap();
 
+        let idle_lsof = write_lsof_stub(directory.path(), "lsof-idle", 1);
         let process = Process::new(directory.path(), BTreeMap::new());
         let storage = HostStorage::for_test(&cfg, &process).unwrap();
 
         storage
-            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|_, _| true)
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
+                checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+            })
             .unwrap();
 
         assert!(!stale_pipeline.exists());
         assert!(fresh_pipeline.exists());
         assert!(runner_slot.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_retains_pipeline_checkout_when_lsof_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root.clone());
+        cfg.host.pipeline_checkout_cleanup = None;
+
+        let stale_pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
+        fs::create_dir_all(stale_pipeline.join("apple-ios-test/1")).unwrap();
+        age_tree(&stale_pipeline, SystemTime::now() - 2 * HostStorage::DAY);
+
+        let failing_lsof = write_lsof_stub(directory.path(), "lsof-fail", 2);
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
+                checkouts::tree_is_idle_with(&process, &failing_lsof, path, deadline)
+            })
+            .unwrap();
+
+        assert!(stale_pipeline.exists());
     }
 
     #[cfg(unix)]
@@ -2143,11 +2949,14 @@ mod tests {
             .set_times(FileTimes::new().set_modified(one_hour_ago))
             .unwrap();
 
+        let idle_lsof = write_lsof_stub(directory.path(), "lsof-idle", 1);
         let process = Process::new(directory.path(), BTreeMap::new());
         let storage = HostStorage::for_test(&cfg, &process).unwrap();
 
         storage
-            .prune_stale_pipeline_checkouts_with(Duration::from_secs(30 * 60), &|_, _| true)
+            .prune_stale_pipeline_checkouts_with(Duration::from_secs(30 * 60), &|path, deadline| {
+                checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+            })
             .unwrap();
 
         assert!(pipeline.exists());
@@ -2214,11 +3023,14 @@ mod tests {
         cfg.host.build_root = Some(build_root);
         cfg.host.pipeline_checkout_cleanup = None;
 
+        let idle_lsof = write_lsof_stub(directory.path(), "lsof-idle", 1);
         let process = Process::new(directory.path(), BTreeMap::new());
         let storage = HostStorage::for_test(&cfg, &process).unwrap();
 
         let err = storage
-            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|_, _| true)
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
+                checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+            })
             .expect_err("symlinked workspaces ancestor must be rejected");
         assert!(err.to_string().contains("symlink"), "{err:#}");
         assert!(external_pipeline.exists());
@@ -2344,6 +3156,119 @@ mod tests {
         assert!(!stale.exists());
     }
 
+    #[test]
+    fn target_budget_relieving_pressure_preserves_the_review_compiler_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let review = directory.path().join("cache/review/macos-aarch64");
+        fs::create_dir_all(review.join("sccache")).unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.brew_root = directory.path().join("brew");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+        ]);
+
+        storage.cleanup().unwrap();
+
+        assert!(review.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rotation_error_preserves_log_history_and_still_reclaims_idle_builds() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.build_root = Some(directory.path().join("builds"));
+        cfg.host.log_limit_bytes = 0;
+        let build = a_build_beside_a_checkout(cfg.host.build_root());
+        let logs = directory.path().join("logs");
+        fs::create_dir_all(logs.join("bridge.log")).unwrap();
+        fs::write(logs.join("bridge.log/current"), b"current log").unwrap();
+        fs::write(logs.join("bridge.log.1"), b"previous log").unwrap();
+        let process = Process::recording(directory.path(), Recording::default());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_NORMAL,
+        ]);
+
+        let error = storage.cleanup().unwrap_err();
+
+        assert!(!build.join("debug").exists());
+        assert_eq!(
+            fs::read(logs.join("bridge.log.1")).unwrap(),
+            b"previous log"
+        );
+        assert!(error.to_string().contains("opening log for rotation"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rotation_error_on_one_log_still_rotates_other_logs() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.log_limit_bytes = 0;
+        let logs = directory.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let first_log = logs.join("a-first.log");
+        let broken_log = logs.join("b-broken.log");
+        let last_log = logs.join("c-last.log");
+        fs::write(&first_log, b"first ci log").unwrap();
+        fs::create_dir_all(&broken_log).unwrap();
+        fs::write(broken_log.join("current"), b"current log").unwrap();
+        fs::write(&last_log, b"last ci log").unwrap();
+        let process = Process::recording(directory.path(), Recording::default());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([consts::FREE_NORMAL, consts::FREE_NORMAL]);
+
+        let error = storage.cleanup().unwrap_err();
+
+        assert!(error.to_string().contains("opening log for rotation"));
+        for (path, expected) in [
+            (first_log, b"first ci log".as_slice()),
+            (last_log, b"last ci log".as_slice()),
+        ] {
+            assert_eq!(fs::read(&path).unwrap(), b"");
+            assert_eq!(fs::read(format!("{}.1", path.display())).unwrap(), expected);
+        }
+    }
+
+    /// Two checkouts at 88 GB and 95 GB stayed under a 100 GB ceiling. Hourly
+    /// passes freed nothing while the shared volume fell below its floor and
+    /// jobs failed.
+    ///
+    /// A ceiling checks one cache; the volume checks free room. Jobs wait only
+    /// on the second.
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_under_the_floor_reclaims_past_the_build_cache_ceiling() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.brew_root = directory.path().join("brew");
+        cfg.host.build_root = Some(directory.path().join("builds"));
+        let build = a_build_beside_a_checkout(cfg.host.build_root());
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_NORMAL,
+        ]);
+
+        storage.cleanup().unwrap();
+
+        assert!(
+            !build.join("debug").exists(),
+            "the pass stopped at the build cache ceiling the caches were already under"
+        );
+    }
+
     /// A host deployed from a branch serves `production/main` until the branch
     /// merges, and main builds in lane slots and xtask bootstraps under the
     /// cache root. Out of the budget's sight, they grow without bound. When
@@ -2394,83 +3319,6 @@ mod tests {
     }
 
     #[test]
-    fn admit_clone_path_accepts_native_and_safari_attempts() {
-        for suite in ["apple-test", "apple-test-flash-off", "apple-safari"] {
-            let directory = tempfile::tempdir().unwrap();
-            let process = Process::recording(
-                directory.path(),
-                Recording::default()
-                    .with_env(
-                        "GIT_CLONE_PATH",
-                        &format!("/tmp/ci/group/project/99/{suite}/7"),
-                    )
-                    .with_env("CI_BUILDS_DIR", "/tmp/ci")
-                    .with_env("CI_PROJECT_PATH", "group/project")
-                    .with_env("CI_PIPELINE_ID", "99")
-                    .with_env("CI_JOB_ID", "7")
-                    .with_env("KITHARA_CI_PHASE", "produce"),
-            );
-            admit_clone_path(&process).unwrap();
-        }
-    }
-
-    #[test]
-    fn admit_clone_path_keeps_the_producer_own_job_id() {
-        let directory = tempfile::tempdir().unwrap();
-        let process = Process::recording(
-            directory.path(),
-            Recording::default()
-                .with_env("GIT_CLONE_PATH", "/tmp/ci/group/project/99/apple-test/7")
-                .with_env("CI_BUILDS_DIR", "/tmp/ci")
-                .with_env("CI_PROJECT_PATH", "group/project")
-                .with_env("CI_PIPELINE_ID", "99")
-                .with_env("CI_JOB_ID", "9")
-                .with_env("KITHARA_CI_PHASE", "produce"),
-        );
-        assert!(
-            admit_clone_path(&process)
-                .unwrap_err()
-                .to_string()
-                .contains("CI_JOB_ID")
-        );
-    }
-
-    #[test]
-    fn scratch_kache_prunes_only_stale_idle_job_directories() {
-        let directory = tempfile::tempdir().unwrap();
-        let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), Recording::default());
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
-        let namespace = storage.scratch_root.join("kache");
-        let stale = namespace.join("stale");
-        let leased = namespace.join("leased");
-        let open = namespace.join("open");
-        let fresh = namespace.join("fresh");
-        let retained = namespace.join("retained");
-        for path in [&stale, &leased, &open, &fresh, &retained] {
-            fs::create_dir_all(path).unwrap();
-            fs::write(path.join("config.toml"), b"job config").unwrap();
-        }
-        let _lease = kithara_devtools::lease::hold(&leased).unwrap();
-        for path in [&stale, &leased, &open, &retained] {
-            age_tree(path, SystemTime::now() - 2 * HostStorage::DAY);
-        }
-        fs::write(retained.join(consts::IOS_BUILD_RETENTION_MARKER), b"").unwrap();
-
-        storage
-            .prune_scratch_kache_with(HostStorage::DAY, &|path, _| {
-                path.file_name().is_none_or(|name| name != "open")
-            })
-            .unwrap();
-
-        assert!(!stale.exists());
-        for path in [&leased, &open, &fresh, &retained] {
-            assert!(path.is_dir(), "{} must be kept", path.display());
-        }
-        assert!(storage.remove_path(&namespace).is_err());
-    }
-
-    #[test]
     fn soft_pressure_reclaims_idle_builds_but_keeps_live_and_retained_handoffs() {
         for (with_idle, remaining) in [(false, 35), (true, 35), (true, 61)] {
             let directory = tempfile::tempdir().unwrap();
@@ -2492,7 +3340,7 @@ mod tests {
                 fs::write(build.join("debug/artifact"), vec![0_u8; 8192]).unwrap();
             }
             let _active = kithara_devtools::lease::hold(&active).unwrap();
-            fs::write(retained.join(consts::IOS_BUILD_RETENTION_MARKER), b"").unwrap();
+            build_cache::retain_ios_build(&retained).unwrap();
             let derived = build_cache::apple_derived_data_beside(&retained).unwrap();
             fs::create_dir_all(&derived).unwrap();
             fs::write(derived.join("suite.xctestrun"), b"retained Swift tests").unwrap();
@@ -2515,137 +3363,20 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn command_output(code: i32, stdout: &[u8]) -> Output {
-        Output {
-            status: std::process::ExitStatus::from_raw(code << 8),
-            stdout: stdout.to_vec(),
-            stderr: Vec::new(),
-        }
-    }
-
+    /// Warm builds are the last rung: a pass whose cheaper steps lift the volume
+    /// out of `Aggressive` evicts none of them.
+    ///
+    /// Spent first, they disappeared on every `Aggressive` pass and forced cold
+    /// builds. Reclaiming stale trees, Docker cache, and guest blocks first
+    /// covers the shortfall alone.
     #[cfg(unix)]
     #[test]
-    fn competing_cleanup_owner_lock_prevents_stale_entry_deletion() {
-        let directory = tempfile::tempdir().unwrap();
-        let stale = scratch_entry(directory.path(), "trusted", 4 * HostStorage::DAY);
-        let open = || fs::File::open(directory.path()).unwrap();
-        let peer = FileLock::try_exclusive(open()).unwrap();
-        let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), Recording::default());
-        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
-        storage.set_available_sequence([consts::FREE_NORMAL; 6]);
-
-        storage.cleanup().unwrap();
-        assert!(
-            stale.exists(),
-            "a competing cleanup owner must keep stale entries"
-        );
-
-        drop(peer);
-        storage.cleanup().unwrap();
-        assert!(
-            !stale.exists(),
-            "releasing the cleanup lock must allow stale entry deletion"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn reports_open_files_preserves_pids_even_with_nonzero_lsof_status() {
-        assert!(reports_open_files(&command_output(1, b"86343\n")));
-        assert!(!reports_open_files(&command_output(1, b"")));
-    }
-
-    /// One job VM clone whose newest part carries `age`.
-    fn job_vm_clone(root: &Path, age: Duration) -> PathBuf {
-        let clone = root.join(consts::JOB_VM_NAME);
-        fs::create_dir_all(&clone).unwrap();
-        let part = clone.join("disk.img");
-        fs::write(&part, b"clone").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&part)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(SystemTime::now() - age))
-            .unwrap();
-        clone
-    }
-
-    #[test]
-    fn job_vm_age_protects_a_fresh_clone() {
-        let directory = tempfile::tempdir().unwrap();
-        let fresh = job_vm_clone(directory.path(), Duration::ZERO);
-        assert!(!job_vm_clone_is_stale(&fresh, HostStorage::DAY));
-
-        let stale_root = tempfile::tempdir().unwrap();
-        let stale = job_vm_clone(stale_root.path(), 10 * HostStorage::DAY);
-        assert!(job_vm_clone_is_stale(&stale, HostStorage::DAY));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn job_vm_listing_keeps_running_and_uncertain_inventory() {
-        let running = serde_json::to_vec(
-            &serde_json::json!([{ "Name": consts::JOB_VM_NAME, "Running": true }]),
-        )
-        .unwrap();
-        let stopped = serde_json::to_vec(
-            &serde_json::json!([{ "Name": consts::JOB_VM_NAME, "Running": false }]),
-        )
-        .unwrap();
-        assert!(job_vm_listing_reports_running(&command_output(0, &running)));
-        assert!(!job_vm_listing_reports_running(&command_output(
-            0, &stopped
-        )));
-        assert!(job_vm_listing_reports_running(&command_output(1, &stopped)));
-        assert!(job_vm_listing_reports_running(&command_output(
-            0,
-            b"not-json"
-        )));
-        assert!(job_vm_listing_reports_running(&command_output(1, b"")));
-    }
-
-    #[test]
-    fn previous_namespaces_survive_when_the_profile_omits_them() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = directory.path().join("cache");
-        for name in consts::PREVIOUS_CACHE_NAMESPACES {
-            fs::create_dir_all(cache.join(name)).unwrap();
-            fs::write(cache.join(name).join("kept"), b"owned").unwrap();
-        }
-        fs::create_dir_all(cache.join("retired-cache")).unwrap();
-        let mut cfg = config(directory.path());
-        cfg.host
-            .cache_namespaces
-            .retain(|name| !consts::PREVIOUS_CACHE_NAMESPACES.contains(&name.as_str()));
-        let process = Process::new(directory.path(), BTreeMap::new());
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
-
-        storage.prune_retired_caches(Duration::ZERO).unwrap();
-
-        for name in consts::PREVIOUS_CACHE_NAMESPACES {
-            assert!(
-                cache.join(name).join("kept").is_file(),
-                "{name} must stay when the profile omits it"
-            );
-        }
-        assert!(!cache.join("retired-cache").exists());
-    }
-
-    #[test]
-    fn cheaper_steps_that_relieve_aggressive_pressure_keep_warm_idle_builds() {
+    fn an_aggressive_pass_the_cheaper_steps_relieve_keeps_every_build() {
         let directory = tempfile::tempdir().unwrap();
         let mut cfg = config(directory.path());
         cfg.host.brew_root = directory.path().join("brew");
-        let build = directory
-            .path()
-            .join("cache")
-            .join(consts::PREVIOUS_TARGET_SLOTS)
-            .join("idle");
-        fs::create_dir_all(build.join("debug")).unwrap();
-        fs::write(build.join("debug/artifact"), vec![0_u8; 8192]).unwrap();
-        let process = Process::recording(directory.path(), Recording::default());
+        let build = a_build_beside_a_checkout(cfg.host.build_root());
+        let process = Process::new(directory.path(), BTreeMap::new());
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([
             consts::FREE_AGGRESSIVE,
@@ -2656,46 +3387,394 @@ mod tests {
         storage.cleanup().unwrap();
 
         assert!(
-            build.join("debug/artifact").is_file(),
-            "warm idle builds must stay when cheaper steps already relieve pressure"
+            build.join("debug/artifact.bin").is_file(),
+            "the pass evicted a warm build before the steps that relieved the volume"
+        );
+    }
+
+    /// The hourly pass this host ran: in at `Aggressive`, every step ran, out
+    /// at `Aggressive`, logged as completed. Reported as success, it hid a
+    /// machine that was already refusing jobs.
+    #[test]
+    fn a_pass_that_leaves_the_pressure_where_it_found_it_is_a_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.brew_root = directory.path().join("brew");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+        ]);
+
+        assert!(storage.cleanup().is_err());
+    }
+
+    /// A pass that cannot reach the threshold names the tree holding the space.
+    ///
+    /// Reporting only that owned steps reached their floor hid this bug. It
+    /// ruled out caches without naming unowned trees holding space.
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_that_cannot_reach_the_threshold_names_what_holds_the_space() {
+        let directory = tempfile::tempdir().unwrap();
+        let heavy = directory.path().join("vm/tart/vms");
+        fs::create_dir_all(&heavy).unwrap();
+        fs::write(heavy.join("disk.img"), vec![0_u8; 400_000]).unwrap();
+        let light = directory.path().join("logs/bridge");
+        fs::create_dir_all(&light).unwrap();
+        fs::write(light.join("bridge.log"), b"quiet").unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.brew_root = directory.path().join("brew");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+        ]);
+
+        let error = storage.cleanup().unwrap_err().to_string();
+
+        let heavy = error
+            .find("vm/tart=")
+            .unwrap_or_else(|| panic!("the failure must name the tree holding the space: {error}"));
+        assert!(
+            error.find("logs/bridge=").is_none_or(|light| heavy < light),
+            "the tree holding the space must come first: {error}"
+        );
+        assert!(
+            !error.contains("not build caches"),
+            "the old message ruled the caches out and named nothing: {error}"
+        );
+    }
+
+    /// The holders are one `du` over the CI roots, in the allocated bytes the
+    /// volume pays. A first-level tree stands for itself only with nothing
+    /// measured below it, and a walk that hit a vanished file still answers.
+    #[cfg(unix)]
+    #[test]
+    fn the_holders_come_from_one_du_over_the_ci_roots() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let bin = root.join("bin");
+        let asked = root.join("du-asked");
+        let listing = format!(
+            "1\t{r}/logs/bridge\n4\t{r}/logs\n500\t{r}/home/kithara-ci\n502\t{r}/home\n7\t{r}/vm\n\
+             513\t{r}\n",
+            r = root.display()
+        );
+        install_scripted_double(
+            &bin,
+            "du",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{asked}'\nprintf '%s' '{listing}'\n\
+                 echo 'du: gone: No such file or directory' >&2\nexit 1\n",
+                asked = asked.display()
+            ),
+        );
+        let mut cfg = config(root);
+        cfg.host.brew_root = root.join("brew");
+        let mut search = OsString::from(&bin);
+        search.push(":");
+        search.push(std::env::var_os("PATH").unwrap_or_default());
+        let process = Process::new(root, BTreeMap::from([(OsString::from("PATH"), search)]));
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([consts::FREE_AGGRESSIVE; 4]);
+
+        let error = storage.cleanup().unwrap_err().to_string();
+
+        let named = |tree: &str, kib: u64| format!("{}={}", root.join(tree).display(), kib * 1024);
+        let holders = [
+            named("home/kithara-ci", 500),
+            named("vm", 7),
+            named("logs/bridge", 1),
+        ];
+        let at: Vec<usize> = holders
+            .iter()
+            .map(|holder| {
+                error
+                    .find(holder.as_str())
+                    .unwrap_or_else(|| panic!("{holder} is missing from: {error}"))
+            })
+            .collect();
+        assert!(at.is_sorted(), "holders must come largest first: {error}");
+        for summed in [named("home", 502), named("logs", 4)] {
+            assert!(
+                !error.contains(&summed),
+                "{summed} sums trees already named: {error}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(&asked).unwrap(),
+            format!("-k\n-d\n2\n{}\n", root.display())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_blocked_holder_diagnostic_is_reaped_and_allows_the_next_cleanup() {
+        use nix::{
+            errno::Errno,
+            sys::wait::{WaitPidFlag, waitpid},
+            unistd::Pid,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let bin = root.join("bin");
+        let pid_file = root.join("du.pid");
+        install_scripted_double(
+            &bin,
+            "du",
+            &format!(
+                "if [ ! -f '{pid}' ]; then\n  echo $$ > '{pid}'\n  exec sleep 30\nfi\n\
+                 printf '1\\t{root}/logs/bridge\\n'\n",
+                pid = pid_file.display(),
+                root = root.display(),
+            ),
+        );
+        let mut cfg = config(root);
+        cfg.host.brew_root = root.join("brew");
+        let mut search = OsString::from(&bin);
+        search.push(":");
+        search.push(std::env::var_os("PATH").unwrap_or_default());
+        let process = Process::new(root, BTreeMap::from([(OsString::from("PATH"), search)]));
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([consts::FREE_AGGRESSIVE; 4]);
+
+        let started = Instant::now();
+        let error = storage.cleanup().unwrap_err().to_string();
+        assert!(started.elapsed() < consts::CONTROL_TIMEOUT + Duration::from_secs(5));
+        assert!(
+            error.contains("trees this pass could not measure"),
+            "{error}"
+        );
+        let pid = fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        assert_eq!(
+            waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)),
+            Err(Errno::ECHILD)
+        );
+
+        storage.set_available_sequence([consts::FREE_AGGRESSIVE; 4]);
+        let error = storage.cleanup().unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("{}=1024", root.join("logs/bridge").display())),
+            "{error}"
         );
     }
 
     #[test]
-    fn report_cleanup_refuses_unchanged_aggressive_pressure_and_final_reject() {
+    fn review_compiler_cache_is_pruned_when_pressure_stays_aggressive() {
         let directory = tempfile::tempdir().unwrap();
-        let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), Recording::default());
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
-        let volume = |available| Volume {
-            path: directory.path().to_path_buf(),
-            total: cfg.host.quota_bytes,
-            available,
-        };
+        let review = directory.path().join("cache/review/macos-aarch64");
+        fs::create_dir_all(review.join("sccache")).unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.brew_root = directory.path().join("brew");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_NORMAL,
+        ]);
 
-        storage
-            .report_cleanup(
-                Pressure::Aggressive,
-                &volume(consts::FREE_AGGRESSIVE),
-                Pressure::Aggressive,
-                &volume(consts::FREE_AGGRESSIVE),
-            )
-            .expect_err("unchanged aggressive pressure must fail the pass");
-        storage
-            .report_cleanup(
-                Pressure::Aggressive,
-                &volume(consts::FREE_AGGRESSIVE),
-                Pressure::Reject,
-                &volume(10),
-            )
-            .expect_err("a final reject must fail the pass");
-        storage
-            .report_cleanup(
-                Pressure::Aggressive,
-                &volume(consts::FREE_AGGRESSIVE),
-                Pressure::Normal,
-                &volume(consts::FREE_NORMAL),
-            )
+        storage.cleanup().unwrap();
+
+        assert!(!review.exists());
+    }
+
+    /// A `tart` that records what it was asked for.
+    fn fake_tart(cfg: &mut CiConfig, root: &Path) -> PathBuf {
+        cfg.host.brew_root = root.join("brew");
+        install_double(&cfg.host.brew_root.join("bin"), "tart");
+        root.join("asked")
+    }
+
+    /// The environment a `tart` double answers a listing from.
+    fn tart_vars(asked: &Path, running: bool) -> BTreeMap<OsString, OsString> {
+        BTreeMap::from([
+            (
+                OsString::from("KITHARA_TEST_TRACE"),
+                asked.to_path_buf().into_os_string(),
+            ),
+            (
+                OsString::from("KITHARA_TEST_STDOUT"),
+                OsString::from(format!(
+                    "[{{\"Name\":\"kithara-ci-job\",\"Running\":{running},\"State\":\"stopped\"}},\
+                     {{\"Name\":\"kithara-macos-base\",\"Running\":false,\"State\":\"stopped\"}}]"
+                )),
+            ),
+        ])
+    }
+
+    /// What `tart` was asked for other than the listing every run begins with.
+    ///
+    /// The listing is how the code under test decides, so its presence in the
+    /// trace carries no verdict; what follows it does.
+    fn asked_beyond_listing(asked: &Path) -> Vec<String> {
+        fs::read_to_string(asked)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.starts_with("list"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Lay out `<TART_HOME>/vms` with a base bundle and, optionally, a clone
+    /// whose parts were last written `since` ago.
+    fn tart_vms(cfg: &mut CiConfig, root: &Path, clone_age: Option<Duration>) {
+        let vms = root.join("vm/tart/vms");
+        let base_bundle = vms.join("kithara-macos-base");
+        cfg.host.macos_guest = Some(crate::ci::config::MacosGuest {
+            shared_root: PathBuf::from("/Volumes/My Shared Files"),
+            user: "admin".to_owned(),
+            vm_bundle: base_bundle.clone(),
+            xcode_developer_dir: PathBuf::from("/Volumes/kithara/Xcode.app/Contents/Developer"),
+        });
+        fs::create_dir_all(&base_bundle).unwrap();
+        fs::write(base_bundle.join("disk.img"), b"base").unwrap();
+        let Some(age) = clone_age else {
+            return;
+        };
+        let clone = vms.join("kithara-ci-job");
+        fs::create_dir_all(&clone).unwrap();
+        let part = clone.join("disk.img");
+        fs::write(&part, b"clone").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - age))
             .unwrap();
+    }
+
+    /// Reproduces the 2026-08-22 orphaned clone left under `Normal` pressure.
+    /// Deletion frees copy-on-write divergence, not apparent bundle size.
+    /// Driven through `cleanup` to confirm the step is wired up.
+    #[test]
+    fn an_abandoned_job_vm_is_deleted() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        let asked = fake_tart(&mut cfg, directory.path());
+        tart_vms(&mut cfg, directory.path(), Some(10 * HostStorage::DAY));
+        let process = Process::new(directory.path(), tart_vars(&asked, false));
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+        ]);
+
+        storage.cleanup().unwrap();
+
+        assert_eq!(
+            asked_beyond_listing(&asked),
+            ["delete kithara-ci-job"],
+            "an abandoned clone must be handed back to tart"
+        );
+    }
+
+    /// Rebuilding the base bundle needs a person and an IPSW. It is excluded by
+    /// name; without a clone present, cleanup calls `tart` for nothing.
+    #[test]
+    fn the_base_bundle_is_never_a_delete_candidate() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        let asked = fake_tart(&mut cfg, directory.path());
+        tart_vms(&mut cfg, directory.path(), None);
+        let process = Process::new(directory.path(), tart_vars(&asked, false));
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage.prune_abandoned_job_vms(HostStorage::DAY);
+
+        assert!(
+            !asked.exists(),
+            "the base bundle must never be offered for deletion"
+        );
+        assert!(
+            cfg.host
+                .macos_guest
+                .as_ref()
+                .expect("guest configured")
+                .vm_bundle
+                .is_dir()
+        );
+    }
+
+    /// A native-only profile carries no `[macos_guest]` section, so cleanup
+    /// must not run `tart` or delete unrelated VM bundles on disk.
+    #[test]
+    fn native_only_profile_leaves_foreign_vm_bundles_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.macos_guest = None;
+        let asked = fake_tart(&mut cfg, directory.path());
+        let foreign = directory.path().join("vm/tart/vms/kithara-ci-job");
+        fs::create_dir_all(&foreign).unwrap();
+        let part = foreign.join("disk.img");
+        fs::write(&part, b"foreign").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - 10 * HostStorage::DAY))
+            .unwrap();
+        let process = Process::new(directory.path(), tart_vars(&asked, false));
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage.prune_abandoned_job_vms(HostStorage::DAY);
+
+        assert!(
+            !asked.exists(),
+            "native-only cleanup must not invoke tart when [macos_guest] is absent"
+        );
+        assert!(foreign.is_dir(), "unrelated VM bundles must stay intact");
+    }
+
+    /// A waiting guest writes nothing to its bundle, so an idle runner looks as
+    /// stale as a dead one. Liveness separates them.
+    #[test]
+    fn a_job_vm_a_runner_serves_from_survives() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        let asked = fake_tart(&mut cfg, directory.path());
+        tart_vms(&mut cfg, directory.path(), Some(10 * HostStorage::DAY));
+        let process = Process::new(directory.path(), tart_vars(&asked, true));
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage.prune_abandoned_job_vms(HostStorage::DAY);
+
+        assert!(
+            asked_beyond_listing(&asked).is_empty(),
+            "a running guest must not be taken from the runner serving jobs on it"
+        );
+    }
+
+    /// The runner loop leaves the clone stopped for up to 200 s during boot.
+    /// That exceeds the five-minute cleanup interval; deleting it breaks boot
+    /// and stops the runner.
+    #[test]
+    fn a_freshly_cloned_job_vm_survives() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        let asked = fake_tart(&mut cfg, directory.path());
+        tart_vms(&mut cfg, directory.path(), Some(Duration::ZERO));
+        let process = Process::new(directory.path(), tart_vars(&asked, false));
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage.prune_abandoned_job_vms(HostStorage::DAY);
+
+        assert!(
+            !asked.exists(),
+            "a clone still booting must survive the interval it boots across"
+        );
     }
 }

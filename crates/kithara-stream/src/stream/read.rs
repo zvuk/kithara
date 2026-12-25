@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Per-probe wait policy threaded into [`Stream::try_read_with`]. Internal
-/// plumbing, NOT a public knob - it selects the`Source::wait_range` timeout
+/// plumbing, NOT a public knob - it selects the `Source::wait_range` timeout
 /// from the caller's statically-known context.
 #[derive(Clone, Copy)]
 pub(super) enum WaitMode {
@@ -74,7 +74,7 @@ impl<T: StreamType> Stream<T> {
     ///
     /// Returns [`StreamReadError::Source`] only when the underlying source
     /// reports a genuine I/O failure. Backpressure and a
-    /// variant fence are non-errors - they surface as`Ok(Pending(..))`.
+    /// variant fence are non-errors - they surface as `Ok(Pending(..))`.
     pub fn try_read(&mut self, buf: &mut [u8]) -> Result<StreamReadOutcome, StreamReadError> {
         self.try_read_with(buf, WaitMode::Probe, None)
     }

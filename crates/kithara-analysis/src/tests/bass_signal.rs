@@ -72,6 +72,7 @@ fn sine_pcm(trace: &Trace) -> Vec<f32> {
 /// A silent window has 3072 frames. A 60 `Hz` kick follows in stereo `f32` `PCM`.
 /// Peak is 0.5. Decay is 40 milliseconds.
 /// The kick has 3840 frames. The full signal has 24576 frames.
+///
 /// The right channel uses polarity `+1` or `-1`.
 /// The comparison bound is 0.1 `dB`.
 fn kick_pcm(polarity: f64) -> Vec<f32> {

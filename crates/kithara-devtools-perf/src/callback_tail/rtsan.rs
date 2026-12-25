@@ -20,22 +20,14 @@ use super::{
 };
 use crate::consts;
 
-/// Module path every admitted operation test lives under.
 const TEST_MODULE: &str = "session::native_engine::cpal::tests::";
-/// Package the `RTSan` lib-test binary and the nextest inventory come from.
 const HOST_PACKAGE: &str = "kithara-host";
-/// Cargo target name of the `RTSan` lib-test binary.
 const HOST_TARGET_NAME: &str = "kithara_host";
-/// Feature that puts the raw USDT wire into the binary under test.
 const HOST_USDT_FEATURE: &str = "kithara-host/usdt";
-/// Mach-O section that carries the provider's DOF.
 const DOF_SECTION: &str = "sectname __dof_kithara";
-/// Geometry every admitted case renders at.
 const ADMITTED_RATE: u64 = 48_000;
 const ADMITTED_CHANNELS: u64 = 2;
-/// `SampleFormatCode` of the F32 device path.
 const FORMAT_F32: u64 = 1;
-/// `SampleFormatCode` of the I16 converted device path.
 const FORMAT_I16: u64 = 3;
 
 const BUILD_TIMEOUT: Duration = Duration::from_secs(1_800);
@@ -44,11 +36,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(1_800);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// The enabled records one admitted run must publish, interval by interval.
-///
-/// `end_subchunks` counts chunks whose samples reached the device buffer.
-/// An end record emitted before trailing conversion finishes reports a smaller
-/// count and fails here.
+/// Expected enabled records; `end_subchunks` counts chunks written to the device.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct EnabledRecords {
     pub(super) format_code: u64,
@@ -62,15 +50,13 @@ impl EnabledRecords {
     }
 }
 
-/// One admitted operation test and the records its enabled run must publish.
 #[derive(Clone, Copy, Debug)]
 struct AdmittedCase {
     test: &'static str,
     records: EnabledRecords,
 }
 
-/// Positive cases: each runs under the `RTSan` guard and then again under
-/// `dtrace`, where its event log must hold exactly these enabled records.
+/// Positive cases run under `RTSan` and then `dtrace`.
 const POSITIVE_CASES: &[AdmittedCase] = &[
     AdmittedCase {
         test: "f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit",
@@ -106,8 +92,7 @@ const POSITIVE_CASES: &[AdmittedCase] = &[
     },
 ];
 
-/// The deliberately forbidden allocation: it must abort under the guard, both
-/// on its own and again with the emitter enabled.
+/// Forbidden allocation that must abort under the guard.
 const NEGATIVE_TEST: &str =
     "deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan";
 const NEGATIVE_RECORDS: EnabledRecords = EnabledRecords {
@@ -116,17 +101,13 @@ const NEGATIVE_RECORDS: EnabledRecords = EnabledRecords {
     end_subchunks: &[1],
 };
 
-/// A registered emitter that runs no invocation: zero records must be rejected.
 const SILENT_TEST: &str = "a_registered_emitter_publishes_no_record_without_an_invocation";
-/// An emitter that never registers: it cannot be enabled at all.
 const UNREGISTERED_TEST: &str = "an_unsupported_pause_disables_pausing_for_the_stream";
 
-/// Run the whole admission flow from `root`.
+/// Runs the admission flow from `root`.
 ///
 /// # Errors
-///
-/// Returns an error if the host is unsupported or a control does not run.
-/// Also fails if the guard does not abort or enabled records mismatch.
+/// Fails on unsupported host, failed controls, missed abort, or record mismatch.
 pub(super) fn run_admission(root: &Path) -> Result<()> {
     ensure!(
         env::consts::OS == "macos",
@@ -209,7 +190,6 @@ fn admit_case(
     Ok(())
 }
 
-/// Build the `RTSan` lib-test binary and return its executable path.
 fn build_test_binary(step: &Step<'_>, backend: &Backend, target: &str) -> Result<PathBuf> {
     let args = backend.cargo_args(&[
         "test",
@@ -347,8 +327,6 @@ fn run_negative(
     Ok(())
 }
 
-/// The forbidden allocation must still abort while the emitter is enabled, and
-/// the invocation that precedes it must still have published its records.
 fn run_enabled_negative(
     step: &Step<'_>,
     binary: &Path,
@@ -384,8 +362,6 @@ fn run_enabled_negative(
     Ok(())
 }
 
-/// A registered emitter that runs no invocation records nothing, and zero
-/// records must never be admitted as an enabled callback interval.
 fn reject_zero_records(
     step: &Step<'_>,
     binary: &Path,
@@ -421,10 +397,7 @@ fn reject_zero_records(
     Ok(())
 }
 
-/// An emitter that never registers cannot be enabled at all, so the same
-/// admission must not accept it either. Only a `dtrace` probe refusal counts
-/// as rejection. Timeouts, unreadable logs, or running traced commands are
-/// errors.
+/// Rejects unregistered emitters; only `dtrace` probe refusal counts as rejection.
 fn reject_unregistered(
     step: &Step<'_>,
     binary: &Path,
@@ -473,7 +446,6 @@ fn reject_unregistered(
     Ok(())
 }
 
-/// One `dtrace` run against the RTSan-built binary, before its status is read.
 struct DtraceRun {
     status: ExitStatus,
     events: String,
@@ -482,8 +454,7 @@ struct DtraceRun {
     records: Vec<RawProbeEvent>,
 }
 
-/// Escape one word of a `dtrace -c` command. `dtrace` splits that string
-/// itself and runs no shell, so quoting a word would reach `exec` literally.
+/// Escapes one `dtrace -c` word (`dtrace` splits without a shell).
 pub(super) fn dtrace_word(word: &str) -> String {
     let mut escaped = String::with_capacity(word.len());
     for ch in word.chars() {
@@ -495,7 +466,6 @@ pub(super) fn dtrace_word(word: &str) -> String {
     escaped
 }
 
-/// Build the `-c` command `dtrace` runs for one operation test.
 pub(super) fn dtrace_command(binary: &Path, test_args: &str) -> String {
     format!("{} {test_args}", dtrace_word(&binary.to_string_lossy()))
 }
@@ -519,9 +489,7 @@ fn attach(
     Ok(run)
 }
 
-/// Run one operation test under `dtrace`. Only a spawn failure, a timeout, an
-/// unreadable log or a malformed record fails here; a non-zero `dtrace` status
-/// is the caller's to interpret.
+/// Runs under `dtrace`; caller interprets non-zero exit status.
 fn run_dtrace(
     step: &Step<'_>,
     binary: &Path,
@@ -575,14 +543,10 @@ fn run_dtrace(
     })
 }
 
-/// Check the enabled `KTH_CB` records of one admitted run: interval count,
-/// per-interval geometry, and begin/end ordering.
+/// Checks `KTH_CB` interval count, geometry, and ordering.
 ///
 /// # Errors
-///
-/// Fails if interval count differs or geometry is undeclared. Also fails on
-/// interleaved, inverted, foreign-stream, out-of-order, or stream-error
-/// records.
+/// Fails on count, geometry, ordering, foreign-stream, or stream-error records.
 pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Result<()> {
     let rows = parse_rows(log)?;
     let begins = records_of(&rows, consts::OP_OUTPUT_CALLBACK_BEGIN);
@@ -673,13 +637,7 @@ fn check_interval(
     Ok(())
 }
 
-/// Read the executable of one Cargo lib-test artifact out of
-/// `--message-format=json` output.
-///
-/// # Errors
-///
-/// Returns an error when the stream does not parse, when no matching artifact
-/// exists, or when several do.
+/// Fails on bad JSON, zero matches, or more than one match.
 pub(super) fn parse_lib_test_executable(jsonl: &[u8], target_name: &str) -> Result<PathBuf> {
     let mut found: Option<PathBuf> = None;
     for message in Message::parse_stream(BufReader::new(jsonl)) {
@@ -705,11 +663,10 @@ pub(super) fn parse_lib_test_executable(jsonl: &[u8], target_name: &str) -> Resu
     found.with_context(|| format!("cargo did not report a `{target_name}` test executable"))
 }
 
-/// Staged `RTSan` runtime file name for one host triple.
+/// Staged `RTSan` runtime filename for `target`.
 ///
 /// # Errors
-///
-/// Returns an error for a triple no staged runtime is named for.
+/// Fails for unknown host triples.
 pub(super) fn staged_library_name(target: &str) -> Result<&'static str> {
     match target {
         "x86_64-unknown-linux-gnu" => Ok("libclang_rt.rtsan_linux_x86_64.a"),
@@ -719,11 +676,10 @@ pub(super) fn staged_library_name(target: &str) -> Result<&'static str> {
     }
 }
 
-/// Resolve the staged runtime path the standalone backend links against.
+/// Resolves the staged runtime path.
 ///
 /// # Errors
-///
-/// Returns an error when a staged directory names a runtime that is not there.
+/// Fails if the directory names a missing runtime.
 fn staged_lib_path(target: &str) -> Result<Option<String>> {
     if env::var_os("RTSAN_LIB_PATH").is_some() {
         return Ok(None);
@@ -781,13 +737,11 @@ mod platform {
     }
 }
 
-/// True when some line of `log` reports `test` as a passing case.
 pub(super) fn executed_pass(log: &str, test: &str) -> bool {
     log.lines()
         .any(|line| line.contains("PASS") && line.contains(test))
 }
 
-/// Which `RTSan` backend the run uses, and how it is built and run.
 pub(super) struct Backend {
     pub(super) toolchain: Option<String>,
     pub(super) flags: String,
@@ -798,9 +752,7 @@ pub(super) struct Backend {
 
 impl Backend {
     /// # Errors
-    ///
-    /// Returns an error for an unknown backend or a staged runtime that is not
-    /// where its directory says.
+    /// Fails on unknown backend or missing staged runtime.
     pub(super) fn select(target: &str) -> Result<Self> {
         let backend = env::var("KITHARA_RTSAN_BACKEND").unwrap_or_else(|_| "instrumented".into());
         let symbolizer = tool_path("llvm-symbolizer");
@@ -869,8 +821,7 @@ impl Backend {
         ])
     }
 
-    /// Environment a build or an inventory listing runs with. Both carry the
-    /// same standalone staging, so Cargo does not rebuild between them.
+    /// Shared env for build and inventory listing.
     pub(super) fn build_env(&self) -> Vec<(String, OsString)> {
         let mut env = vec![
             ("RUSTFLAGS".to_owned(), OsString::from(&self.flags)),
@@ -885,7 +836,6 @@ impl Backend {
         env
     }
 
-    /// Environment an `RTSan` test run or a traced run runs with.
     pub(super) fn run_env(&self, rtsan_options: &str) -> Vec<(String, OsString)> {
         let mut env = self.build_env();
         env.push(("RTSAN_OPTIONS".to_owned(), OsString::from(rtsan_options)));
@@ -894,7 +844,6 @@ impl Backend {
     }
 }
 
-/// One captured child process of the admission flow.
 struct Step<'a> {
     root: &'a Path,
     logs: &'a Path,

@@ -192,26 +192,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remote_reuse_requires_one_remote_or_prefetch_hit() {
-        let ready = json!({
-            "remote": "s3://scope/kache",
-            "daemon_connected": true,
-            "daemon_remote_readonly": false,
-            "local_hits": 0,
-            "misses": 0,
-            "remote_hits": 1,
-            "prefetch_hits": 0
-        });
-        for (remote_hits, prefetch_hits) in [(1, 0), (0, 1)] {
-            let mut accepted = ready.clone();
-            accepted["remote_hits"] = json!(remote_hits);
-            accepted["prefetch_hits"] = json!(prefetch_hits);
-            assert!(require_remote_hit(&accepted).is_ok());
-        }
+    fn a_local_hit_cannot_prove_remote_reuse() {
+        let remote = json!({"remote":"s3://scope/kache", "daemon_connected":true,
+            "daemon_remote_readonly":false,"local_hits":0,"misses":0,"remote_hits":1,"prefetch_hits":0});
+        assert!(require_remote_hit(&remote).is_ok());
         for (field, value) in [("local_hits", 1), ("misses", 1), ("remote_hits", 0)] {
-            let mut invalid = ready.clone();
+            let mut invalid = remote.clone();
             invalid[field] = json!(value);
-            assert!(require_remote_hit(&invalid).is_err(), "{field}");
+            assert!(require_remote_hit(&invalid).is_err());
         }
     }
 }

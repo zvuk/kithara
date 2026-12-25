@@ -7,7 +7,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use kithara_devtools::{common::tools::ToolsConfig, junit::parse_junit, verdict::ChildFailure};
+use kithara_devtools::{
+    common::{git::is_valid_git_sha, tools::ToolsConfig},
+    junit::parse_junit,
+    test::{NextestAction, ResolvedLane},
+    verdict::ChildFailure,
+};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
@@ -15,7 +20,7 @@ use super::{nextest, tools as job_tools};
 use crate::{
     apple::{ios_deployment_target, require_local_framework, set_simulator_bindgen_args},
     child,
-    ci::{config::CiConfig, process::Process, verdict, xcresult},
+    ci::{build_cache, config::CiConfig, process::Process, verdict, xcresult},
     consts,
     test_server::TestServer,
 };
@@ -107,6 +112,40 @@ pub(crate) fn ios_test(
     tools: &ToolsConfig,
     device_name: &str,
 ) -> Result<()> {
+    let phase = ios_phase(process)?;
+    // Producer checkouts include the job ID. Target snapshots key that path,
+    // so no later producer can restore one. Retained slots still serve retries.
+    match phase {
+        IosPhase::Whole => ios_simulator_tests(
+            process,
+            config,
+            tools,
+            SimulatorRun {
+                device_name,
+                from_archive: false,
+            },
+        ),
+        IosPhase::Produce => ios_produce(process, config, tools),
+        IosPhase::Consume => ios_consume(process, config, tools, device_name),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SimulatorRun<'a> {
+    device_name: &'a str,
+    from_archive: bool,
+}
+
+fn ios_simulator_tests(
+    process: &Process,
+    config: &CiConfig,
+    tools: &ToolsConfig,
+    run: SimulatorRun<'_>,
+) -> Result<()> {
+    let SimulatorRun {
+        device_name,
+        from_archive,
+    } = run;
     let artifacts = process.root().join(consts::IOS_ARTIFACTS_DIR);
     if !process.is_recording() {
         match fs::remove_dir_all(&artifacts) {
@@ -133,6 +172,7 @@ pub(crate) fn ios_test(
         &formatter,
         nextest_bin.as_deref(),
         &cancel,
+        from_archive,
     )
 }
 
@@ -143,11 +183,28 @@ fn run_on_simulator(
     formatter: &Path,
     nextest_bin: Option<&Path>,
     cancel: &child::Cancel,
+    from_archive: bool,
 ) -> Result<()> {
-    let outcome = simulator
-        .boot(cancel)
-        .and_then(|()| ios_swift_tests(&simulator, tools, server.url(), formatter, cancel))
-        .and_then(|()| ios_rust_tests(&simulator, tools, nextest_bin, server.url(), cancel));
+    let outcome = simulator.boot(cancel).and_then(|()| {
+        ios_swift_tests(
+            &simulator,
+            tools,
+            server.url(),
+            formatter,
+            cancel,
+            from_archive,
+        )
+        .and_then(|()| {
+            ios_rust_tests(
+                &simulator,
+                tools,
+                nextest_bin,
+                server.url(),
+                cancel,
+                from_archive,
+            )
+        })
+    });
     let stopped = server.stop();
     let deleted = simulator.delete();
     if stopped.is_ok() && deleted.is_ok() {
@@ -164,6 +221,7 @@ fn ios_swift_tests(
     server_url: &str,
     formatter: &Path,
     cancel: &child::Cancel,
+    from_archive: bool,
 ) -> Result<()> {
     let process = simulator.process;
     let mut command = process.command(tools.program("just"));
@@ -173,7 +231,11 @@ fn ios_swift_tests(
         .env("KITHARA_IOS_XCBEAUTIFY", formatter)
         .env("KITHARA_LOCAL_DEV", "1")
         .env("KITHARA_TEST_SERVER_URL", server_url)
+        // The framework comes from the producer; this job only runs its suite.
         .args(["platform", "apple", "test", "--skip-build"]);
+    if from_archive {
+        command.env("KITHARA_IOS_XCODE_ACTION", "test-without-building");
+    }
     let swift = run_owned(process, &mut command, "iOS Swift tests", cancel);
     let bundle = process
         .root()
@@ -207,7 +269,11 @@ fn ios_rust_tests(
     nextest_bin: Option<&Path>,
     server_url: &str,
     cancel: &child::Cancel,
+    from_archive: bool,
 ) -> Result<()> {
+    if from_archive {
+        return ios_rust_from_archive(simulator, tools, nextest_bin, server_url, cancel);
+    }
     let process = simulator.process;
     let mut command = process.command(tools.program("just"));
     command.args([
@@ -225,7 +291,131 @@ fn ios_rust_tests(
     if let Some(bin) = nextest_bin {
         nextest::prepend(&mut command, bin)?;
     }
-    run_ios_rust_command(simulator, &mut command, server_url, cancel)
+    run_ios_rust_command(simulator, &mut command, server_url, cancel, true)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum IosPhase {
+    Whole,
+    Produce,
+    Consume,
+}
+
+fn ios_phase(process: &Process) -> Result<IosPhase> {
+    match process
+        .environment_var("KITHARA_CI_PHASE")
+        .and_then(|value| value.into_string().ok())
+        .as_deref()
+    {
+        None => Ok(IosPhase::Whole),
+        Some("produce") => Ok(IosPhase::Produce),
+        Some("consume") => Ok(IosPhase::Consume),
+        Some(other) => bail!("KITHARA_CI_PHASE `{other}` is not produce or consume"),
+    }
+}
+
+fn ios_produce(process: &Process, config: &CiConfig, tools: &ToolsConfig) -> Result<()> {
+    preflight(process, tools)?;
+    let cancel = child::Cancel::install()?;
+    let formatter = prepare_formatter(process, config, &cancel)?;
+    let nextest_bin = nextest::prepare(process, &config.pins, tools.program("cargo"))?;
+    let mut swift = process.command(tools.program("just"));
+    swift
+        .env("KITHARA_IOS_XCODE_ACTION", "build-for-testing")
+        .env("KITHARA_IOS_DESTINATION", "generic/platform=iOS Simulator")
+        .env("KITHARA_IOS_XCBEAUTIFY", &formatter)
+        .env("KITHARA_LOCAL_DEV", "1")
+        .args(["platform", "apple", "test", "--skip-build"]);
+    run_owned(process, &mut swift, "iOS Swift build-for-testing", &cancel)?;
+    if process.is_recording() {
+        let mut rust = process.command(tools.program("just"));
+        rust.args(["test", "run", "--lane=apple", "--platform=ios", "--no-run"]);
+        return run_owned(process, &mut rust, "iOS Rust archive", &cancel);
+    }
+    let archive = ios_archive_path(process);
+    if let Some(parent) = archive.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    let sdk = process.capture(
+        tools.program("xcrun"),
+        &["--sdk", "iphonesimulator", "--show-sdk-path"],
+        "locate the iOS Simulator SDK",
+    )?;
+    let mut command = ios_archive_command(process, &archive)?;
+    command.env(
+        "IPHONEOS_DEPLOYMENT_TARGET",
+        ios_deployment_target(process.root())?,
+    );
+    set_simulator_bindgen_args(&mut command, Path::new(sdk.trim()))?;
+    if let Some(bin) = nextest_bin.as_deref() {
+        nextest::prepend(&mut command, bin)?;
+    }
+    run_owned(process, &mut command, "iOS Rust archive", &cancel)?;
+    require_xctestrun(process)?;
+    publish_ios_build(process, &archive)
+}
+
+fn ios_consume(
+    process: &Process,
+    config: &CiConfig,
+    tools: &ToolsConfig,
+    device_name: &str,
+) -> Result<()> {
+    if !process.is_recording() {
+        require_ios_build(process)?;
+    }
+    ios_simulator_tests(
+        process,
+        config,
+        tools,
+        SimulatorRun {
+            device_name,
+            from_archive: true,
+        },
+    )?;
+    if !process.is_recording() {
+        build_cache::release_ios_build(&ios_build_root(process))?;
+    }
+    Ok(())
+}
+
+fn ios_rust_from_archive(
+    simulator: &Simulator<'_>,
+    tools: &ToolsConfig,
+    nextest_bin: Option<&Path>,
+    server_url: &str,
+    cancel: &child::Cancel,
+) -> Result<()> {
+    let process = simulator.process;
+    let archive = ios_archive_path(process);
+    let mut command = if process.is_recording() {
+        let mut command = process.command(tools.program("just"));
+        command.args([
+            "test",
+            "run",
+            "--lane=apple",
+            "--platform=ios",
+            "--profile",
+            "ios",
+            "--no-tests=fail",
+            "--archive-file",
+        ]);
+        command.arg(archive);
+        command
+    } else {
+        let mut command = ios_replay_command(process, &archive)?;
+        if let Some(bin) = nextest_bin {
+            nextest::prepend(&mut command, bin)?;
+        }
+        command
+    };
+    run_ios_rust_command(
+        simulator,
+        &mut command,
+        server_url,
+        cancel,
+        !process.is_recording(),
+    )
 }
 
 fn ios_sim_runner(xcrun: &str, uuid: &str, core_simctl: &Path, is_recording: bool) -> String {
@@ -244,14 +434,17 @@ fn run_ios_rust_command(
     command: &mut Command,
     server_url: &str,
     cancel: &child::Cancel,
+    configure_sdk: bool,
 ) -> Result<()> {
     let process = simulator.process;
-    let sdk = process.capture(
-        simulator.xcrun,
-        &["--sdk", "iphonesimulator", "--show-sdk-path"],
-        "locate the iOS Simulator SDK",
-    )?;
-    set_simulator_bindgen_args(command, Path::new(sdk.trim()))?;
+    if configure_sdk {
+        let sdk = process.capture(
+            simulator.xcrun,
+            &["--sdk", "iphonesimulator", "--show-sdk-path"],
+            "locate the iOS Simulator SDK",
+        )?;
+        set_simulator_bindgen_args(command, Path::new(sdk.trim()))?;
+    }
     command
         .env(
             "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER",
@@ -292,6 +485,144 @@ fn run_ios_rust_command(
         }
         Ok(())
     })
+}
+
+fn ios_build_root(process: &Process) -> PathBuf {
+    process
+        .environment_path("CARGO_TARGET_DIR")
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| process.target_dir())
+}
+
+fn ios_archive_path(process: &Process) -> PathBuf {
+    ios_build_root(process).join("ios-measured/rust.tar.zst")
+}
+
+fn ios_lane_args() -> Vec<String> {
+    [
+        "--lane=apple",
+        "--platform=ios",
+        "--net-backend=apple",
+        "--target",
+        consts::IOS_SIMULATOR_TARGET,
+        "--profile",
+        consts::IOS_NEXTEST_PROFILE,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn ios_resolved_lane(process: &Process) -> Result<(ResolvedLane, Vec<String>)> {
+    let project = kithara_devtools::common::project::ProjectConfig::load(process.root())?;
+    kithara_devtools::test::resolve_lane_for_workspace(
+        &project,
+        process.root(),
+        &ios_lane_args(),
+        kithara_test_args::discovery::test_targets_for_platform,
+    )
+}
+
+fn ios_archive_command(process: &Process, archive: &Path) -> Result<Command> {
+    let (lane, build) = ios_resolved_lane(process)?;
+    let mut command = lane.command(NextestAction::Archive, &build)?;
+    command.arg("--archive-file").arg(archive);
+    Ok(process.configured_command(command))
+}
+
+fn ios_replay_command(process: &Process, archive: &Path) -> Result<Command> {
+    let (lane, _) = ios_resolved_lane(process)?;
+    let runtime = ["--profile", consts::IOS_NEXTEST_PROFILE, "--no-tests=fail"].map(str::to_owned);
+    let command = lane.command_from_archive(NextestAction::Run, archive, &runtime)?;
+    Ok(process.configured_command(command))
+}
+
+fn publish_ios_build(process: &Process, archive: &Path) -> Result<()> {
+    let source =
+        utf8_var(process, "CI_COMMIT_SHA").context("the iOS archive needs CI_COMMIT_SHA")?;
+    ensure!(
+        is_valid_git_sha(&source),
+        "CI_COMMIT_SHA `{source}` is not the commit that compiled the iOS suite"
+    );
+    let checkout = process
+        .root()
+        .canonicalize()
+        .with_context(|| format!("canonicalize {}", process.root().display()))?;
+    let checkout = checkout
+        .to_str()
+        .context("the iOS producer checkout is not utf-8")?;
+    let digest = ios_archive_sha256(archive)?;
+    let dotenv = process.root().join(".ci-artifacts/ios/clone.env");
+    if let Some(parent) = dotenv.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    build_cache::retain_ios_build(&ios_build_root(process))?;
+    fs::write(
+        &dotenv,
+        format!(
+            "GIT_CLONE_PATH={checkout}\nKITHARA_IOS_SOURCE={source}\nKITHARA_IOS_ARCHIVE_SHA256={digest}\n"
+        ),
+    )
+    .with_context(|| format!("write {}", dotenv.display()))
+}
+
+fn require_ios_build(process: &Process) -> Result<()> {
+    let exported = utf8_var(process, "GIT_CLONE_PATH").context(
+        "the iOS consumer needs GIT_CLONE_PATH from the producer dotenv; refusing another checkout",
+    )?;
+    let expected = Path::new(&exported)
+        .canonicalize()
+        .with_context(|| format!("canonicalize producer checkout {exported}"))?;
+    let here = process
+        .root()
+        .canonicalize()
+        .with_context(|| format!("canonicalize {}", process.root().display()))?;
+    if expected != here {
+        bail!(
+            "consumer checkout {} is not the producer checkout {}",
+            here.display(),
+            expected.display()
+        );
+    }
+    let source = utf8_var(process, "KITHARA_IOS_SOURCE")
+        .context("the iOS consumer needs KITHARA_IOS_SOURCE from the producer dotenv")?;
+    let sha = utf8_var(process, "CI_COMMIT_SHA").context("the iOS consumer needs CI_COMMIT_SHA")?;
+    if source != sha {
+        bail!("iOS archive was built from {source}, this job is {sha}");
+    }
+    let expected_digest = utf8_var(process, "KITHARA_IOS_ARCHIVE_SHA256")
+        .context("the iOS consumer needs KITHARA_IOS_ARCHIVE_SHA256")?;
+    let archive = ios_archive_path(process);
+    let actual = ios_archive_sha256(&archive)?;
+    if actual != expected_digest {
+        bail!("iOS Rust archive contents do not match the producer receipt");
+    }
+    require_xctestrun(process)
+}
+
+fn ios_archive_sha256(archive: &Path) -> Result<String> {
+    Ok(hex::encode(Sha256::digest(
+        fs::read(archive)
+            .with_context(|| format!("read iOS Rust archive {}", archive.display()))?,
+    )))
+}
+
+fn utf8_var(process: &Process, name: &str) -> Option<String> {
+    process
+        .environment_var(name)
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+}
+
+fn require_xctestrun(process: &Process) -> Result<()> {
+    let root = crate::apple::derived_data_path(process);
+    if crate::apple::xctestrun_present(&root)? {
+        return Ok(());
+    }
+    bail!(
+        "iOS build-for-testing left no xctestrun under {}",
+        root.display()
+    )
 }
 
 fn run_owned(
@@ -562,6 +893,50 @@ short-version = "1.0"
 deployment-target = "17.3"
 "#;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ios_produce_reaches_preflight_without_a_snapshot_client() {
+        let _signals = signals();
+        let directory = tempfile::tempdir().unwrap();
+        let bin = directory.path().join("bin");
+        for tool in [
+            "cargo",
+            "just",
+            "kache",
+            "sccache",
+            "swift",
+            "xcodebuild",
+            "xcodegen",
+            "xcrun",
+        ] {
+            crate::testing::install_double(&bin, tool);
+        }
+        let process = Process::new(
+            directory.path(),
+            BTreeMap::from([
+                ("PATH".into(), bin.into_os_string()),
+                ("KITHARA_CI_PHASE".into(), "produce".into()),
+                (
+                    "KITHARA_TEST_STDOUT".into(),
+                    "Xcode 99.1\nBuild version fixture".into(),
+                ),
+                (
+                    "KITHARA_TEST_RULES".into(),
+                    "xcodebuild:-checkFirstLaunchStatus:*=69".into(),
+                ),
+            ]),
+        );
+
+        let error = ios_test(&process, &fixture(), &ToolsConfig::default(), "unused").unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<kithara_devtools::verdict::ChildFailure>()
+                .unwrap()
+                .exit_code(),
+            69
+        );
+    }
+
     #[test]
     fn an_initialized_xcode_is_not_rejected_for_its_version() {
         let directory = tempfile::tempdir().unwrap();
@@ -623,84 +998,6 @@ deployment-target = "17.3"
         );
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn ios_report_reset_keeps_retained_target_outputs() {
-        let _signals = signals();
-        let directory = tempfile::tempdir().unwrap();
-        let checkout = directory.path().join("checkout");
-        fs::create_dir_all(&checkout).unwrap();
-        let target_root = directory.path().join(".kithara.target");
-        let slot = target_root.join("apple-ios-test-0");
-        let derived = target_root.join("apple-ios-test-0.apple-derived-data");
-        fs::create_dir_all(slot.join("aarch64-apple-ios-sim/debug")).unwrap();
-        fs::create_dir_all(derived.join("Build/Products")).unwrap();
-        fs::write(
-            slot.join("aarch64-apple-ios-sim/debug/libkithara.a"),
-            "rust simulator output",
-        )
-        .unwrap();
-        fs::write(
-            derived.join("Build/Products/suite.xctestrun"),
-            "swift xcodebuild output",
-        )
-        .unwrap();
-        std::os::unix::fs::symlink(&slot, target_root.join("build")).unwrap();
-        std::os::unix::fs::symlink(&slot, checkout.join("target")).unwrap();
-        let stale = checkout.join(crate::consts::IOS_ARTIFACTS_DIR);
-        fs::create_dir_all(&stale).unwrap();
-        fs::write(stale.join("stale-report"), "previous run").unwrap();
-
-        let bin = checkout.join("bin");
-        for tool in [
-            "cargo",
-            "just",
-            "kache",
-            "sccache",
-            "swift",
-            "xcodebuild",
-            "xcodegen",
-            "xcrun",
-        ] {
-            crate::testing::install_double(&bin, tool);
-        }
-        let process = Process::new(
-            &checkout,
-            BTreeMap::from([
-                ("PATH".into(), bin.into_os_string()),
-                (
-                    "CARGO_TARGET_DIR".into(),
-                    target_root.join("build").into_os_string(),
-                ),
-                (
-                    "KITHARA_TEST_STDOUT".into(),
-                    "Xcode 99.1\nBuild version 99A1".into(),
-                ),
-                (
-                    "KITHARA_TEST_RULES".into(),
-                    "xcodebuild:-checkFirstLaunchStatus:*=69".into(),
-                ),
-            ]),
-        );
-
-        let error = ios_test(&process, &fixture(), &ToolsConfig::default(), "unused").unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Xcode first launch readiness failed (exit code 69)"),
-            "{error:#}"
-        );
-        assert!(!stale.join("stale-report").exists());
-        assert_eq!(
-            fs::read_to_string(slot.join("aarch64-apple-ios-sim/debug/libkithara.a")).unwrap(),
-            "rust simulator output"
-        );
-        assert_eq!(
-            fs::read_to_string(derived.join("Build/Products/suite.xctestrun")).unwrap(),
-            "swift xcodebuild output"
-        );
-    }
-
     #[test]
     fn swift_tests_require_the_producer_framework_and_never_rebuild_it() {
         let directory = tempfile::tempdir().unwrap();
@@ -756,6 +1053,438 @@ deployment-target = "17.3"
     }
 
     #[test]
+    fn ios_produce_builds_without_booting_a_simulator() {
+        let _signals = signals();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
+        let config = fixture();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_env("KITHARA_CI_PHASE", "produce")
+                .with_reply(
+                    &["xcodebuild", "-version"],
+                    "Xcode 99.1\nBuild version 99A1",
+                ),
+        );
+
+        ios_test(&process, &config, &ToolsConfig::default(), "project-lane").unwrap();
+
+        let recording = process.recorded().unwrap();
+        let steps = recording.steps();
+        assert!(
+            steps
+                .iter()
+                .all(|step| step.args != ["simctl", "create", "project-lane", "type"]),
+            "the producer does not boot a simulator"
+        );
+        let suite = steps
+            .iter()
+            .find(|step| step.args == ["platform", "apple", "test", "--skip-build"])
+            .unwrap();
+        assert_eq!(suite.env["KITHARA_IOS_XCODE_ACTION"], "build-for-testing");
+        assert_eq!(
+            suite.env["KITHARA_IOS_DESTINATION"],
+            "generic/platform=iOS Simulator"
+        );
+        let rust = steps
+            .iter()
+            .find(|step| step.label == "iOS Rust archive")
+            .unwrap();
+        assert!(rust.args.iter().any(|arg| arg == "--no-run"));
+    }
+
+    #[test]
+    fn ios_consume_runs_the_archive_without_cargo_opts() {
+        let _signals = signals();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
+        let config = fixture();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_env("KITHARA_CI_PHASE", "consume")
+                .with_reply(
+                    &["xcodebuild", "-version"],
+                    "Xcode 99.1\nBuild version 99A1",
+                )
+                .with_reply(&["xcrun", "simctl", "create"], UUID),
+        );
+
+        ios_test(&process, &config, &ToolsConfig::default(), "project-lane").unwrap();
+
+        let recording = process.recorded().unwrap();
+        let steps = recording.steps();
+        let suite = steps
+            .iter()
+            .find(|step| step.args == ["platform", "apple", "test", "--skip-build"])
+            .unwrap();
+        assert_eq!(
+            suite.env["KITHARA_IOS_XCODE_ACTION"],
+            "test-without-building"
+        );
+        let rust = steps
+            .iter()
+            .find(|step| step.label == "iOS Rust tests")
+            .unwrap();
+        assert!(rust.args.iter().any(|arg| arg == "--archive-file"));
+        assert!(rust.args.iter().all(|arg| {
+            arg != "-p" && arg != "--package" && arg != "--target" && arg != "--features"
+        }));
+        assert_eq!(steps.last().unwrap().args, ["simctl", "delete", UUID]);
+    }
+
+    #[test]
+    fn ios_receipt_checks_the_canonical_xcode_slot_not_alias_decoys() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let checkout = directory.path().join("apple-ios-test/11509903");
+        let (target, xctestrun) = ios_attempt_layout(&checkout)?;
+        let producer = ios_receipt_process(&checkout, &target);
+        let archive = super::ios_archive_path(&producer);
+        fs::create_dir_all(archive.parent().context("archive parent")?)?;
+        fs::write(&archive, "compiled archive bytes")?;
+        let consumer = assert_ios_publication(&checkout, &target, &archive)?;
+        fs::remove_file(xctestrun)?;
+        for root in [
+            target.join(crate::consts::APPLE_DERIVED_DATA_DIR),
+            crate::ci::apple_derived_data_beside(&target).context("alias sibling")?,
+        ] {
+            fs::create_dir_all(&root)?;
+            fs::write(root.join("stale.xctestrun"), "not this producer's build")?;
+        }
+        assert!(super::require_ios_build(&consumer).is_err());
+        Ok(())
+    }
+
+    fn ios_attempt_layout(checkout: &Path) -> Result<(PathBuf, PathBuf)> {
+        fs::create_dir_all(checkout)?;
+        let cache = checkout
+            .parent()
+            .context("checkout parent")?
+            .join(".kithara.target");
+        let slot = cache.join("apple-ios-test-0");
+        fs::create_dir_all(&slot)?;
+        std::os::unix::fs::symlink(&slot, cache.join("build"))?;
+        std::os::unix::fs::symlink(&slot, checkout.join("target"))?;
+        let xctestrun =
+            cache.join("apple-ios-test-0.apple-derived-data/Build/Products/suite.xctestrun");
+        fs::create_dir_all(xctestrun.parent().context("xctestrun parent")?)?;
+        fs::write(&xctestrun, "Xcode build-for-testing output")?;
+        Ok((checkout.join("../.kithara.target/build"), xctestrun))
+    }
+
+    fn ios_receipt_process(checkout: &Path, target: &Path) -> Process {
+        Process::new(
+            checkout,
+            BTreeMap::from([
+                ("CARGO_TARGET_DIR".into(), target.as_os_str().to_os_string()),
+                (
+                    "CI_COMMIT_SHA".into(),
+                    "0123456789abcdef0123456789abcdef01234567".into(),
+                ),
+            ]),
+        )
+    }
+
+    fn assert_ios_publication(checkout: &Path, target: &Path, archive: &Path) -> Result<Process> {
+        let producer = ios_receipt_process(checkout, target);
+        super::require_xctestrun(&producer)?;
+        super::publish_ios_build(&producer, archive)?;
+        let slot = target.canonicalize()?;
+        let cache = slot.parent().context("published iOS build root")?;
+        super::build_cache::enforce_budget(&[cache.to_path_buf()], 0)?;
+        let dotenv = fs::read_to_string(checkout.join(".ci-artifacts/ios/clone.env"))?;
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(fs::read(archive)?));
+        assert_eq!(
+            dotenv,
+            format!(
+                "GIT_CLONE_PATH={}\nKITHARA_IOS_SOURCE=0123456789abcdef0123456789abcdef01234567\nKITHARA_IOS_ARCHIVE_SHA256={digest}\n",
+                checkout.canonicalize()?.display()
+            )
+        );
+        let mut vars = BTreeMap::from([
+            ("CARGO_TARGET_DIR".into(), target.as_os_str().to_os_string()),
+            (
+                "CI_COMMIT_SHA".into(),
+                "0123456789abcdef0123456789abcdef01234567".into(),
+            ),
+        ]);
+        for line in dotenv.lines() {
+            let (name, value) = line.split_once('=').context("dotenv binding")?;
+            vars.insert(name.into(), value.into());
+        }
+        let consumer = Process::new(checkout, vars);
+        super::require_ios_build(&consumer)?;
+        Ok(consumer)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ios_phase_commands_execute_the_pinned_nextest_contract() -> Result<()> {
+        use kithara_devtools::test::{NextestAction, inventory_args};
+
+        let project = crate::testing::workspace::root();
+        let pins = fixture().pins;
+        let version = std::process::Command::new("cargo-nextest")
+            .args(["nextest", "--version"])
+            .output()?;
+        assert!(version.status.success());
+        assert!(
+            String::from_utf8_lossy(&version.stdout).starts_with(&format!(
+                "cargo-nextest {} ",
+                pins.cargo_tool_version("cargo-nextest")?
+            ))
+        );
+        let planning = Process::new(&project, BTreeMap::new());
+        let (lane, _) = super::ios_resolved_lane(&planning)?;
+        let directory = nextest_phase_fixture(&project, &lane.features)?;
+        let checkout = directory.path().join("checkout");
+        let root = checkout.as_path();
+        let (target, _) = ios_attempt_layout(root)?;
+        let process = Process::new(
+            &project,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), target.clone().into_os_string())]),
+        )
+        .with_toolchain(&pins.stable_toolchain);
+        let archive = super::ios_archive_path(&ios_receipt_process(root, &target));
+        fs::create_dir_all(archive.parent().context("archive parent")?)?;
+        let mut invalid = super::ios_archive_command(&process, &archive)?;
+        invalid.current_dir(root).arg("--no-tests=fail");
+        let output = invalid.output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unexpected argument '--no-tests'")
+        );
+        assert!(!archive.exists());
+        let mut build = super::ios_archive_command(&process, &archive)?;
+        build.current_dir(root);
+        phase_cli(&mut build)?;
+        assert!(archive.is_file());
+        assert_ios_publication(root, &target, &archive)?;
+        let runtime = [
+            "--profile",
+            crate::consts::IOS_NEXTEST_PROFILE,
+            "--no-tests=fail",
+        ]
+        .map(str::to_owned);
+        let mut list =
+            lane.command_from_archive(NextestAction::List, &archive, &inventory_args(&runtime)?)?;
+        list.current_dir(root)
+            .env("CARGO", "/usr/bin/false")
+            .args(["--list-type", "binaries-only"]);
+        let output = phase_cli(&mut list)?;
+        assert!(!output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(crate::consts::IOS_SIMULATOR_TARGET)
+        );
+
+        assert_native_replay_contract(&process, &lane, root, &archive, &runtime)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_native_replay_contract(
+        process: &Process,
+        lane: &super::ResolvedLane,
+        root: &Path,
+        archive: &Path,
+        runtime: &[String],
+    ) -> Result<()> {
+        use kithara_devtools::test::NextestAction;
+        // Native fixture execution proves selection/JUnit without booting a simulator.
+        let host = std::process::Command::new("rustc").arg("-vV").output()?;
+        let host = String::from_utf8(host.stdout)?;
+        let host = host
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .context("rustc host")?;
+        let host_archive = root.join("host.tar.zst");
+        let build_args = [
+            "--target",
+            host,
+            "--profile",
+            crate::consts::IOS_NEXTEST_PROFILE,
+        ]
+        .map(str::to_owned);
+        let mut build = lane.command(NextestAction::Archive, &build_args)?;
+        build
+            .current_dir(root)
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .arg("--archive-file")
+            .arg(&host_archive);
+        phase_cli(&mut build)?;
+        let ios_replay = super::ios_replay_command(process, archive)?;
+        let mut run = super::ios_replay_command(process, &host_archive)?;
+        let ios_args = ios_replay.get_args().collect::<Vec<_>>();
+        let host_args = run.get_args().collect::<Vec<_>>();
+        assert_eq!(
+            &ios_args[..ios_args.len() - 1],
+            &host_args[..host_args.len() - 1]
+        );
+        run.current_dir(root).env("CARGO", "/usr/bin/false");
+        phase_cli(&mut run)?;
+        let xml = fs::read_to_string(root.join("target/nextest/ios/junit.xml"))?;
+        let cases = kithara_devtools::junit::parse_junit(&xml)?;
+        assert!(!cases.is_empty());
+        assert!(cases.iter().all(|case| !case.failing()
+            && (case.name.starts_with("platform_ios_") || case.name.starts_with("platform_all_"))));
+        eprintln!(
+            "Native fixture JUnit: {} executed passing cases; production iOS runtime is not qualified by this fixture",
+            cases.len()
+        );
+
+        assert_replay_selection(lane, root, &host_archive, runtime)?;
+        assert_replay_boundaries(process, lane, root, &host_archive, runtime)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_replay_selection(
+        lane: &super::ResolvedLane,
+        root: &Path,
+        host_archive: &Path,
+        runtime: &[String],
+    ) -> Result<()> {
+        use kithara_devtools::test::{NextestAction, inventory_args};
+        for filter in [
+            "test(=platform_ios_contract)",
+            "not test(=platform_ios_contract)",
+        ] {
+            let selected = lane.clone().filtered(filter.into())?;
+            let mut list = selected.command_from_archive(
+                NextestAction::List,
+                host_archive,
+                &inventory_args(runtime)?,
+            )?;
+            list.current_dir(root).env("CARGO", "/usr/bin/false");
+            let output = phase_cli(&mut list)?;
+            let inventory =
+                kithara_devtools::test::parse_inventory(&String::from_utf8(output.stdout)?)?;
+            assert!(!inventory.is_empty());
+            let mut run =
+                selected.command_from_archive(NextestAction::Run, host_archive, runtime)?;
+            run.current_dir(root).env("CARGO", "/usr/bin/false");
+            phase_cli(&mut run)?;
+            let xml = fs::read_to_string(root.join("target/nextest/ios/junit.xml"))?;
+            let cases = kithara_devtools::junit::parse_junit(&xml)?;
+            assert_eq!(cases.len(), inventory.len());
+            assert!(cases.iter().all(|case| !case.failing()));
+        }
+
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_replay_boundaries(
+        process: &Process,
+        lane: &super::ResolvedLane,
+        root: &Path,
+        host_archive: &Path,
+        runtime: &[String],
+    ) -> Result<()> {
+        use kithara_devtools::test::NextestAction;
+        let empty = lane.clone().filtered("test(=not_a_fixture_case)".into())?;
+        let mut run = empty.command_from_archive(NextestAction::Run, host_archive, runtime)?;
+        run.current_dir(root);
+        let output = run.output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(4),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let draft = [
+            "--profile",
+            crate::consts::IOS_NEXTEST_PROFILE,
+            "--no-tests=pass",
+        ]
+        .map(str::to_owned);
+        let mut run = empty.command_from_archive(NextestAction::Run, host_archive, &draft)?;
+        run.current_dir(root);
+        phase_cli(&mut run)?;
+
+        let mut missing = super::ios_replay_command(process, &root.join("missing.tar.zst"))?;
+        missing.current_dir(root).env("CARGO", "/usr/bin/false");
+        assert!(!missing.output()?.status.success());
+        let mut invalid = super::ios_replay_command(process, host_archive)?;
+        invalid
+            .current_dir(root)
+            .args(["--target", crate::consts::IOS_SIMULATOR_TARGET]);
+        assert_eq!(invalid.output()?.status.code(), Some(2));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn phase_cli(command: &mut std::process::Command) -> Result<std::process::Output> {
+        let output = command.output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{command:?}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        eprintln!(
+            "Pinned nextest phase passed: {:?}",
+            command.get_args().collect::<Vec<_>>()
+        );
+        Ok(output)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn nextest_phase_fixture(project: &Path, features: &[String]) -> Result<tempfile::TempDir> {
+        let directory = tempfile::tempdir()?;
+        let checkout = directory.path().join("checkout");
+        fs::create_dir(&checkout)?;
+        let root = checkout.as_path();
+        let metadata = cargo_metadata::MetadataCommand::new()
+            .current_dir(project)
+            .no_deps()
+            .exec()?;
+        let owners = features
+            .iter()
+            .filter_map(|feature| feature.split_once('/').map(|(owner, _)| owner))
+            .collect::<std::collections::BTreeSet<_>>();
+        let source = "#[test] fn platform_ios_contract() {}\n#[test] fn platform_all_contract() {}\n#[test] fn generic_must_not_run() { panic!(\"platform selection lost\"); }\n";
+        let mut members = Vec::new();
+        for package in metadata.workspace_packages() {
+            let name = package.name.to_string();
+            members.push(name.clone());
+            let package_root = root.join(&name);
+            fs::create_dir_all(package_root.join("src"))?;
+            fs::create_dir(package_root.join("tests"))?;
+            let features = package
+                .features
+                .keys()
+                .map(|name| (name.clone(), Vec::<String>::new()))
+                .collect::<BTreeMap<_, _>>();
+            let tests = package
+                .targets
+                .iter()
+                .filter(|target| target.kind.contains(&cargo_metadata::TargetKind::Test))
+                .map(|target| {
+                    let path = format!("tests/{}.rs", target.name);
+                    fs::write(package_root.join(&path), source)?;
+                    Ok(serde_json::json!({"name":target.name,"path":path}))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let dependencies = package.dependencies.iter().filter(|dependency| dependency.kind == cargo_metadata::DependencyKind::Normal && owners.contains(dependency.name.as_str()) && dependency.name != name)
+                .map(|dependency| (dependency.rename.as_ref().unwrap_or(&dependency.name).clone(),serde_json::json!({"package":dependency.name,"path":format!("../{}",dependency.name)})))
+                .collect::<BTreeMap<_,_>>();
+            let manifest = serde_json::json!({"package":{"name":name,"version":"0.0.0","edition":"2024"},"features":features,"test":tests,"dependencies":dependencies});
+            fs::write(package_root.join("Cargo.toml"), toml::to_string(&manifest)?)?;
+            fs::write(package_root.join("src/lib.rs"), source)?;
+        }
+        let original: toml::Value =
+            toml::from_str(&fs::read_to_string(project.join("Cargo.toml"))?)?;
+        let manifest = serde_json::json!({"workspace":{"members":members,"resolver":"2"},"profile":original["profile"]});
+        fs::write(root.join("Cargo.toml"), toml::to_string(&manifest)?)?;
+        fs::create_dir(root.join(".config"))?;
+        fs::copy(
+            project.join(".config/nextest.toml"),
+            root.join(".config/nextest.toml"),
+        )?;
+        Ok(directory)
+    }
+
+    #[test]
     fn ios_rust_runner_bypasses_only_the_default_xcrun_on_real_hosts() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let core = directory.path().join("simctl");
@@ -801,7 +1530,6 @@ deployment-target = "17.3"
         let process = Process::recording(
             directory.path(),
             Recording::default()
-                .with_env("CARGO_TARGET_DIR", "/cache/.kithara.target/build")
                 .with_reply(
                     &["xcodebuild", "-version"],
                     "Xcode 99.1\nBuild version 99A1",
@@ -826,14 +1554,6 @@ deployment-target = "17.3"
             .iter()
             .position(|step| step.label == "iOS Rust tests")
             .unwrap();
-        assert_eq!(
-            steps[suite].env["CARGO_TARGET_DIR"],
-            "/cache/.kithara.target/build"
-        );
-        assert_eq!(
-            steps[rust].env["CARGO_TARGET_DIR"],
-            "/cache/.kithara.target/build"
-        );
         assert!(
             steps[rust]
                 .args
@@ -872,7 +1592,7 @@ deployment-target = "17.3"
     }
 
     #[test]
-    fn ios_rust_tests_forward_timeout_env_vars_across_simctl() {
+    fn ios_rust_tests_forward_timeout_env_vars_across_simctl_on_both_paths() {
         let _signals = signals();
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
@@ -885,65 +1605,73 @@ deployment-target = "17.3"
             ("KITHARA_TEST_NETWORK_TIMEOUT_SECS", "120"),
         ];
 
-        let mut recording_with = Recording::default()
-            .with_reply(
-                &["xcodebuild", "-version"],
-                "Xcode 99.1\nBuild version 99A1",
+        for phase in [None, Some("consume")] {
+            let mut recording_with = Recording::default()
+                .with_reply(
+                    &["xcodebuild", "-version"],
+                    "Xcode 99.1\nBuild version 99A1",
+                )
+                .with_reply(&["xcrun", "simctl", "create"], UUID);
+            if let Some(phase) = phase {
+                recording_with = recording_with.with_env("KITHARA_CI_PHASE", phase);
+            }
+            for (name, value) in timeout_values {
+                recording_with = recording_with.with_env(name, value);
+            }
+            let process_with = Process::recording(directory.path(), recording_with);
+            ios_test(
+                &process_with,
+                &config,
+                &ToolsConfig::default(),
+                "project-lane",
             )
-            .with_reply(&["xcrun", "simctl", "create"], UUID);
-        for (name, value) in timeout_values {
-            recording_with = recording_with.with_env(name, value);
-        }
-        let process_with = Process::recording(directory.path(), recording_with);
-        ios_test(
-            &process_with,
-            &config,
-            &ToolsConfig::default(),
-            "project-lane",
-        )
-        .unwrap();
-        let recorded_with = process_with.recorded().unwrap();
-        let rust_with = recorded_with
-            .steps()
-            .iter()
-            .find(|step| step.label == "iOS Rust tests")
             .unwrap();
-        for (name, value) in timeout_values {
-            assert_eq!(
-                rust_with
-                    .env
-                    .get(&format!("SIMCTL_CHILD_{name}"))
-                    .map(String::as_str),
-                Some(value)
-            );
-        }
+            let recorded_with = process_with.recorded().unwrap();
+            let rust_with = recorded_with
+                .steps()
+                .iter()
+                .find(|step| step.label == "iOS Rust tests")
+                .unwrap();
+            for (name, value) in timeout_values {
+                assert_eq!(
+                    rust_with
+                        .env
+                        .get(&format!("SIMCTL_CHILD_{name}"))
+                        .map(String::as_str),
+                    Some(value)
+                );
+            }
 
-        let recording_without = Recording::default()
-            .with_reply(
-                &["xcodebuild", "-version"],
-                "Xcode 99.1\nBuild version 99A1",
+            let mut recording_without = Recording::default()
+                .with_reply(
+                    &["xcodebuild", "-version"],
+                    "Xcode 99.1\nBuild version 99A1",
+                )
+                .with_reply(&["xcrun", "simctl", "create"], UUID);
+            if let Some(phase) = phase {
+                recording_without = recording_without.with_env("KITHARA_CI_PHASE", phase);
+            }
+            let process_without = Process::recording(directory.path(), recording_without);
+            ios_test(
+                &process_without,
+                &config,
+                &ToolsConfig::default(),
+                "project-lane",
             )
-            .with_reply(&["xcrun", "simctl", "create"], UUID);
-        let process_without = Process::recording(directory.path(), recording_without);
-        ios_test(
-            &process_without,
-            &config,
-            &ToolsConfig::default(),
-            "project-lane",
-        )
-        .unwrap();
-        let recorded_without = process_without.recorded().unwrap();
-        let rust_without = recorded_without
-            .steps()
-            .iter()
-            .find(|step| step.label == "iOS Rust tests")
             .unwrap();
-        for (name, _) in timeout_values {
-            assert!(
-                !rust_without
-                    .env
-                    .contains_key(&format!("SIMCTL_CHILD_{name}"))
-            );
+            let recorded_without = process_without.recorded().unwrap();
+            let rust_without = recorded_without
+                .steps()
+                .iter()
+                .find(|step| step.label == "iOS Rust tests")
+                .unwrap();
+            for (name, _) in timeout_values {
+                assert!(
+                    !rust_without
+                        .env
+                        .contains_key(&format!("SIMCTL_CHILD_{name}"))
+                );
+            }
         }
     }
 
@@ -1207,6 +1935,7 @@ exit 1
             Path::new("formatter"),
             None,
             &cancel,
+            false,
         )
         .err()
         .context("failure fixture unexpectedly passed")?;

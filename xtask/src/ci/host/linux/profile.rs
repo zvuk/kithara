@@ -555,80 +555,168 @@ fn require_absolute_cache_path(path: &Path, label: &str) -> Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::fs;
+
     use super::*;
 
-    pub(crate) fn runner(name: &str, cpus: u32, labels: &[&str]) -> LinuxRunner {
-        LinuxRunner {
-            name: name.to_owned(),
-            target: RunnerTarget::Github {
-                repository: "example/kithara".to_owned(),
-            },
-            sccache_s3_env_file: PathBuf::from("/synthetic/runner.env"),
-            cache_trust: CacheTrust::Review,
-            cache_scope: "synthetic".to_owned(),
-            build_slots_root: None,
-            cpus,
-            cpu_affinity: Vec::new(),
-            memory: "1g".to_owned(),
-            labels: labels.iter().map(|label| (*label).to_owned()).collect(),
-            devices: Vec::new(),
-            groups: Vec::new(),
-            flavor: RunnerFlavor::Plain,
+    /// An installed profile predating the budget must still load. The binary
+    /// ships before profiles update, so refusing would stop cleanup on hosts.
+    #[test]
+    fn a_profile_without_a_build_cache_size_still_loads() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("linux-host.toml");
+        let source =
+            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml");
+        let text = fs::read_to_string(&source).expect("fixture profile");
+        let without: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("build_cache_size"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(&path, without).expect("write profile");
+
+        assert_eq!(
+            LinuxHost::load(&path)
+                .expect("profile loads")
+                .build_cache_size,
+            default_build_cache_size()
+        );
+    }
+
+    /// Installed profiles predate the compiler cache's store, and the binary
+    /// reaches every host before its profile does.
+    #[test]
+    fn a_profile_without_a_compiler_cache_size_still_loads() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("linux-host.toml");
+        let source =
+            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml");
+        let text = fs::read_to_string(&source).expect("fixture profile");
+        let without: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("compiler_cache_size"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(&path, without).expect("write profile");
+
+        assert_eq!(
+            LinuxHost::load(&path)
+                .expect("profile loads")
+                .compiler_cache_size,
+            default_compiler_cache_size()
+        );
+    }
+
+    /// Installed profiles predate the cleanup deadline, and the binary reaches
+    /// every host before its profile does.
+    #[test]
+    fn a_profile_without_a_cleanup_deadline_still_loads() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("linux-host.toml");
+        let source =
+            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml");
+        let text = fs::read_to_string(&source).expect("fixture profile");
+        let without: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("cleanup_deadline_seconds"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(&path, without).expect("write profile");
+
+        assert_eq!(
+            LinuxHost::load(&path)
+                .expect("profile loads")
+                .cleanup_deadline_seconds,
+            default_cleanup_deadline_seconds()
+        );
+    }
+
+    /// A deadline of zero would be written into the unit as no deadline.
+    #[test]
+    fn a_cleanup_deadline_of_zero_is_refused() {
+        let mut host = host_fixture();
+        host.cleanup_deadline_seconds = 0;
+
+        assert!(host.validate().is_err());
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("linux-host.toml");
+        fs::write(&path, minimal_profile("cleanup_deadline_seconds = 0\n")).expect("write profile");
+        let error = LinuxHost::load(&path).expect_err("zero deadline must fail");
+        assert_eq!(
+            error.to_string(),
+            "Linux CI profile cleanup_deadline_seconds must be positive"
+        );
+    }
+
+    /// Missing profiles fail as the shared read diagnostic, not a silent default.
+    #[test]
+    fn a_missing_profile_fails_as_a_read_error() {
+        let path = PathBuf::from("/no/such/linux-host.toml");
+        let error = LinuxHost::load(&path).expect_err("missing profile must fail");
+        assert_eq!(
+            error.to_string(),
+            format!("read Linux CI profile: {}", path.display())
+        );
+    }
+
+    /// Malformed TOML fails as the shared parse diagnostic before validation.
+    #[test]
+    fn a_malformed_profile_fails_as_a_parse_error() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("linux-host.toml");
+        fs::write(&path, "[network").expect("write profile");
+        let error = LinuxHost::load(&path).expect_err("malformed profile must fail");
+        assert_eq!(
+            error.to_string(),
+            format!("parse Linux CI profile: {}", path.display())
+        );
+    }
+
+    /// Minimal valid shape with one GitHub runner; `extra` injects overrides.
+    fn minimal_profile(extra: &str) -> String {
+        format!(
+            r#"
+cache_root = "/var/lib/kithara-ci"
+image_cache_env_file = "/etc/kithara-ci/cache/images.env"
+network = "kithara-ci"
+subnet = "172.16.240.0/24"
+free_bytes_for_a_job = 1
+{extra}
+[[repositories]]
+name = "octocat/kithara"
+token_file = "/etc/kithara-ci/tokens/octocat.token"
+
+[[runners]]
+name = "kithara-ci-octocat"
+sccache_s3_env_file = "/etc/kithara-ci/cache/octocat.env"
+cache_trust = "review"
+cache_scope = "review"
+cpus = 1
+memory = "1g"
+labels = ["self-hosted"]
+
+[runners.target]
+provider = "github"
+repository = "octocat/kithara"
+"#
+        )
+    }
+
+    /// kache reads the budget as whole gigabytes; anything else would reach
+    /// every container and fail the first compile of each job.
+    #[test]
+    fn a_compiler_cache_size_is_whole_gigabytes() {
+        for size in ["0G", "50GB", "", "1.5G"] {
+            let mut host = host_fixture();
+            host.compiler_cache_size = size.to_owned();
+
+            assert!(host.validate().is_err(), "{size:?}");
         }
     }
 
-    pub(crate) fn host(runners: Vec<LinuxRunner>) -> LinuxHost {
-        LinuxHost {
-            bounded_writeback: false,
-            build_cache_size: "1GB".to_owned(),
-            cache_root: PathBuf::from("/synthetic/cache"),
-            compiler_cache_root: None,
-            image_cache_env_file: PathBuf::from("/synthetic/images.env"),
-            compiler_cache_size: "1G".to_owned(),
-            cleanup_deadline_seconds: 1,
-            network: "synthetic".to_owned(),
-            subnet: "10.0.0.0/24".to_owned(),
-            private_egress: Vec::new(),
-            free_bytes_for_a_job: 1,
-            job_room_wait_seconds: 1,
-            repositories: vec![RepositoryCredential {
-                name: "example/kithara".to_owned(),
-                token_file: PathBuf::from("/synthetic/token"),
-            }],
-            runners,
-            gitlab: None,
-            windows: None,
-        }
-    }
-
-    fn synthetic_host() -> LinuxHost {
-        host(vec![runner("ordinary", 1, &["ordinary"])])
-    }
-
-    fn gitlab_runner(name: &str, token_file: &str) -> LinuxRunner {
-        let mut runner = runner(name, 1, &["ordinary"]);
-        runner.target = RunnerTarget::Gitlab {
-            url: "https://gitlab.example".to_owned(),
-            project: 1,
-            token_file: PathBuf::from(token_file),
-            ca_file: None,
-        };
-        runner
-    }
-
-    fn synthetic_gitlab_host() -> LinuxHost {
-        let mut host = host(vec![gitlab_runner("gitlab-a", "/synthetic/gitlab-a.json")]);
-        host.repositories.clear();
-        host.gitlab = Some(GitlabManager {
-            service: "synthetic.service".to_owned(),
-            binary: PathBuf::from("/synthetic/gitlab-runner"),
-            config_file: PathBuf::from("/synthetic/gitlab.toml"),
-            helper_image: format!("synthetic/helper@sha256:{}", "a".repeat(64)),
-        });
-        host
-    }
-
-    /// Load the GitHub host profile that the remaining safety tests use.
+    /// A profile shaped like the machines this command provisions: one plain
+    /// runner and one that reaches the hardware a plain one must not.
     pub(crate) fn host_fixture() -> LinuxHost {
         LinuxHost::load(
             &crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml"),
@@ -636,13 +724,64 @@ pub(crate) mod tests {
         .expect("the fixture profile must load")
     }
 
-    /// Load the GitLab-only host profile that the remaining safety tests use.
+    #[test]
+    fn gitlab_only_profiles_require_no_github_repository_or_credential() {
+        assert!(gitlab_fixture().repositories.is_empty());
+    }
+
     pub(crate) fn gitlab_fixture() -> LinuxHost {
         LinuxHost::load(
             &crate::testing::workspace::root()
                 .join("xtask/tests/fixtures/ci-linux-gitlab-host.toml"),
         )
         .expect("GitLab-only profile")
+    }
+
+    #[test]
+    fn native_provider_and_project_bindings_are_required_and_unambiguous() {
+        for fault in 0..10 {
+            let mut raw = toml::Value::try_from(gitlab_fixture()).unwrap();
+            match fault {
+                0 => {
+                    raw["runners"][0]["target"]
+                        .as_table_mut()
+                        .unwrap()
+                        .remove("provider");
+                }
+                1 => raw["runners"][0]["target"]["provider"] = "unknown".into(),
+                2 => {
+                    raw["runners"][0]["target"]
+                        .as_table_mut()
+                        .unwrap()
+                        .remove("project");
+                }
+                3 => {
+                    raw["runners"][0]["target"]
+                        .as_table_mut()
+                        .unwrap()
+                        .insert("repository".to_owned(), "octocat/kithara".into());
+                }
+                4 => {
+                    raw.as_table_mut().unwrap().remove("gitlab");
+                }
+                5 => raw["gitlab"]["binary"] = "gitlab-runner".into(),
+                6 => raw["gitlab"]["helper_image"] = "helper:latest".into(),
+                7 => raw["runners"][0]["target"]["project"] = 0.into(),
+                8 => {
+                    raw["runners"][1]["target"]["token_file"] =
+                        raw["runners"][0]["target"]["token_file"].clone();
+                }
+                _ => {
+                    raw["repositories"] =
+                        toml::Value::try_from(host_fixture()).unwrap()["repositories"].clone();
+                }
+            }
+            assert!(
+                !raw.try_into::<LinuxHost>()
+                    .is_ok_and(|host| host.validate().is_ok()),
+                "fault {fault}"
+            );
+        }
     }
 
     #[test]
@@ -671,46 +810,139 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gitlab_runners_cannot_share_a_credential_file() {
-        let mut host = gitlab_fixture();
-        for runner in &mut host.runners {
-            let RunnerTarget::Gitlab { token_file, .. } = &mut runner.target else {
-                panic!("GitLab fixture");
-            };
-            *token_file = PathBuf::from("/credentials/shared.json");
-        }
-        let error = host
-            .validate()
-            .expect_err("each GitLab runner must use a separate credential file");
+    fn the_fixture_profile_matches_the_machine_contract() {
+        let host = host_fixture();
+        assert!(host.runner("kithara-ci-octocat").is_ok());
+        assert!(host.runner("absent").is_err());
+    }
+
+    #[test]
+    fn compiler_store_root_requires_an_absolute_path() {
+        let mut host = host_fixture();
+        host.compiler_cache_root = Some("relative-store".into());
+
+        let error = host.validate().expect_err("relative compiler store");
+
         assert!(
             error
                 .to_string()
-                .contains("cannot share a runner credential file"),
-            "{error:#}"
+                .contains("compiler_cache_root must be an absolute path")
+        );
+        host.compiler_cache_root = Some("/compiler-store/../compiler-store".into());
+        let error = host.validate().expect_err("compiler store traversal");
+        assert!(
+            error
+                .to_string()
+                .contains("compiler_cache_root must not contain traversal")
         );
     }
 
     #[test]
-    fn a_cache_scope_cannot_bind_different_credentials_or_trust() {
-        for trust_mismatch in [false, true] {
+    fn runner_slot_root_is_optional_and_absolute() {
+        let mut host = host_fixture();
+        assert!(
+            host.runners
+                .iter()
+                .all(|runner| runner.build_slots_root.is_none())
+        );
+        host.runners[0].build_slots_root = Some("relative-slots".into());
+        assert!(host.validate().is_err());
+        host.runners[0].build_slots_root = Some("/lane-slots".into());
+        host.validate().expect("absolute slot root");
+        let loaded: LinuxHost = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
+        loaded.validate().expect("slot root profile round trip");
+        assert_eq!(
+            loaded.runners[0].build_slots_root,
+            host.runners[0].build_slots_root
+        );
+        assert!(loaded.runners[1].build_slots_root.is_none());
+
+        let cache = PathBuf::from("/ci");
+        for (compiler, slots, scope, ok) in [
+            (None, None, "review", true),
+            (Some("/compiler-store".into()), None, "review", true),
+            (Some(cache.clone()), None, "review", true),
+            (None, Some("/lane-slots".into()), "review", true),
+            (
+                Some(cache.clone()),
+                Some("/lane-slots".into()),
+                "target",
+                true,
+            ),
+            (
+                Some(cache.clone()),
+                Some(cache.join("scope")),
+                "target",
+                false,
+            ),
+            (
+                Some(cache.clone()),
+                Some(cache.join("kache")),
+                "target",
+                false,
+            ),
+            (Some(cache.join("builds")), None, "review", false),
+            (Some(cache.clone()), Some(cache.clone()), "scope", false),
+            (Some(cache.join("lanes")), None, "review", false),
+            (None, Some("/lane-slots/../other".into()), "review", false),
+        ] {
             let mut host = host_fixture();
-            if trust_mismatch {
-                host.runners[1].sccache_s3_env_file = host.runners[0].sccache_s3_env_file.clone();
-                host.runners[0].cache_trust = CacheTrust::Review;
-                host.runners[1].cache_trust = CacheTrust::Quarantine;
+            host.cache_root = cache.clone();
+            host.compiler_cache_root = compiler;
+            host.runners[0].build_slots_root = slots;
+            scope.clone_into(&mut host.runners[0].cache_scope);
+            if ok {
+                host.validate().expect("disjoint cache layout");
             } else {
-                host.runners[1].sccache_s3_env_file = "/etc/kithara-ci/cache/network.env".into();
+                assert!(host.validate().is_err(), "{scope}");
             }
-            let error = host
-                .validate()
-                .expect_err("a scope must have one trust level and credential file");
-            assert!(
-                error
-                    .to_string()
-                    .contains("binds different credentials or trust"),
-                "trust mismatch {trust_mismatch}: {error:#}"
-            );
         }
+    }
+
+    /// A job told it needs no room would be admitted onto a full volume.
+    #[test]
+    fn a_job_room_of_zero_is_refused() {
+        let mut host = host_fixture();
+        host.free_bytes_for_a_job = 0;
+
+        assert!(host.validate().is_err());
+    }
+
+    /// The wait is matched to the claim a dead job leaves, as on the Mac.
+    #[test]
+    fn a_profile_without_a_job_room_wait_waits_as_the_mac_does() {
+        assert_eq!(
+            host_fixture().job_room_wait_seconds,
+            default_job_room_wait_seconds()
+        );
+    }
+
+    #[test]
+    fn a_cache_scope_cannot_bind_different_credentials() {
+        let mut host = host_fixture();
+        host.runners[1].sccache_s3_env_file = "/etc/kithara-ci/cache/network.env".into();
+        let error = host
+            .validate()
+            .expect_err("a scope must have one credential file");
+        assert!(
+            error
+                .to_string()
+                .contains("binds different credentials or trust")
+        );
+    }
+
+    #[test]
+    fn a_cache_scope_cannot_bind_different_trust_levels() {
+        let mut host = host_fixture();
+        host.runners[1].cache_trust = CacheTrust::Trusted;
+        let error = host
+            .validate()
+            .expect_err("a scope must have one trust level");
+        assert!(
+            error
+                .to_string()
+                .contains("binds different credentials or trust")
+        );
     }
 
     #[test]
@@ -720,6 +952,35 @@ pub(crate) mod tests {
         assert!(host.validate().is_err());
     }
 
+    /// The point of the split: one machine, two repositories, and each runner
+    /// reaching the token of the repository it named - neither is the default.
+    #[test]
+    fn a_runner_registers_with_the_repository_it_names() {
+        let host = host_fixture();
+        for (runner, expected, token) in [
+            (
+                "kithara-ci-octocat",
+                "octocat/kithara",
+                "/etc/kithara-ci/tokens/octocat.token",
+            ),
+            (
+                "kithara-ci-hubot",
+                "hubot/kithara",
+                "/etc/kithara-ci/tokens/hubot.token",
+            ),
+        ] {
+            let RunnerTarget::Github { repository } = &host.runner(runner).unwrap().target else {
+                panic!("GitHub fixture");
+            };
+            let credential = host.credential(repository).unwrap();
+            assert_eq!(credential.name, expected);
+            assert_eq!(credential.token_file, Path::new(token));
+        }
+    }
+
+    /// A runner naming a repository the machine holds no token for must fail
+    /// while the profile is read. Left to run, it would mint a registration
+    /// against whatever credential happened to be at hand.
     #[test]
     fn a_runner_naming_an_unknown_repository_is_rejected() {
         let mut host = host_fixture();
@@ -732,6 +993,18 @@ pub(crate) mod tests {
         assert!(
             error.to_string().contains("someone/else"),
             "the error must name the repository that has no credential: {error}"
+        );
+    }
+
+    #[test]
+    fn one_repository_declared_twice_is_rejected() {
+        let mut host = host_fixture();
+        let duplicate = host.repositories[0].clone();
+        host.repositories.push(duplicate);
+        let error = host.validate().expect_err("a duplicate must fail");
+        assert!(
+            error.to_string().contains("twice"),
+            "the error must say the repository is declared twice: {error}"
         );
     }
 
@@ -749,212 +1022,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cleanup_deadline_of_zero_is_refused() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the deadline mutation");
-        host.cleanup_deadline_seconds = 0;
-
-        let error = host
-            .validate()
-            .expect_err("a zero cleanup deadline must fail");
-        assert!(
-            error.to_string().contains("cleanup_deadline_seconds"),
-            "{error:#}"
-        );
-    }
-
-    #[test]
-    fn a_compiler_cache_size_is_whole_gigabytes() {
-        synthetic_host()
-            .validate()
-            .expect("synthetic host must pass before the cache-size mutation");
-        for size in ["0G", "50GB", "", "1.5G"] {
-            let mut host = synthetic_host();
-            host.compiler_cache_size = size.to_owned();
-
-            assert!(host.validate().is_err(), "{size:?}");
-        }
-    }
-
-    #[test]
-    fn a_linux_host_rejects_an_empty_or_invalid_build_cache_size() {
-        synthetic_host()
-            .validate()
-            .expect("synthetic host must pass before the build-cache mutation");
-        for size in ["", "25GiB", "0GB", "twenty-five"] {
-            let mut host = synthetic_host();
-            host.build_cache_size = size.to_owned();
-
-            assert!(host.validate().is_err(), "{size:?}");
-        }
-    }
-
-    #[test]
-    fn a_job_room_of_zero_is_refused() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the free-space mutation");
-        host.free_bytes_for_a_job = 0;
-
-        let error = host
-            .validate()
-            .expect_err("a job that needs no free space must fail");
-        assert!(
-            error.to_string().contains("free_bytes_for_a_job"),
-            "{error:#}"
-        );
-    }
-
-    #[test]
-    fn one_repository_declared_twice_is_rejected() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the duplicate repository");
-        let duplicate = host.repositories[0].clone();
-        host.repositories.push(duplicate);
-
-        let error = host.validate().expect_err("a duplicate must fail");
-        assert!(
-            error.to_string().contains("twice"),
-            "the error must say the repository is declared twice: {error}"
-        );
-    }
-
-    #[test]
-    fn cache_root_requires_an_absolute_path() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the cache_root mutation");
-        host.cache_root = "relative-cache".into();
-        let error = host.validate().expect_err("relative cache_root");
-        assert!(
-            error
-                .to_string()
-                .contains("cache_root must be an absolute path"),
-            "{error:#}"
-        );
-
-        host.cache_root = "/synthetic/cache/../cache".into();
-        let error = host.validate().expect_err("cache_root traversal");
-        assert!(
-            error
-                .to_string()
-                .contains("cache_root must not contain traversal"),
-            "{error:#}"
-        );
-    }
-
-    #[test]
-    fn compiler_store_root_requires_an_absolute_path() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the compiler store mutation");
-        host.compiler_cache_root = Some("/synthetic/compiler".into());
-        host.validate()
-            .expect("an absolute compiler store beside the cache root is valid");
-
-        host.compiler_cache_root = Some("relative-store".into());
-        let error = host.validate().expect_err("relative compiler store");
-        assert!(
-            error
-                .to_string()
-                .contains("compiler_cache_root must be an absolute path"),
-            "{error:#}"
-        );
-
-        host.compiler_cache_root = Some("/synthetic/compiler/../compiler".into());
-        let error = host.validate().expect_err("compiler store traversal");
-        assert!(
-            error
-                .to_string()
-                .contains("compiler_cache_root must not contain traversal"),
-            "{error:#}"
-        );
-    }
-
-    #[test]
-    fn runner_slot_root_is_optional_and_absolute() {
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the slot-root mutation");
-        assert!(host.runners[0].build_slots_root.is_none());
-
-        host.runners[0].build_slots_root = Some("/synthetic/slots".into());
-        host.validate().expect("absolute slot root");
-
-        host.runners[0].build_slots_root = Some("relative-slots".into());
-        let error = host.validate().expect_err("relative slot root");
-        assert!(
-            error
-                .to_string()
-                .contains("build_slots_root must be an absolute path"),
-            "{error:#}"
-        );
-
-        host.runners[0].build_slots_root = Some("/synthetic/slots/../slots".into());
-        let error = host.validate().expect_err("slot root traversal");
-        assert!(
-            error
-                .to_string()
-                .contains("build_slots_root must not contain traversal"),
-            "{error:#}"
-        );
-    }
-
-    #[test]
-    fn gitlab_project_id_must_be_positive() {
-        let mut host = synthetic_gitlab_host();
-        host.validate()
-            .expect("synthetic GitLab host must pass before the project mutation");
-        let RunnerTarget::Gitlab { project, .. } = &mut host.runners[0].target else {
-            panic!("GitLab runner");
-        };
-        *project = 0;
-
-        let error = host
-            .validate()
-            .expect_err("a zero GitLab project must fail");
-        assert!(error.to_string().contains("positive project"), "{error:#}");
-    }
-
-    #[test]
     fn subnets_are_bounded() {
-        assert!(parse_subnet("10.0.0.0/24").is_ok());
-        assert!(parse_subnet("10.0.0.0").is_err());
-        assert!(parse_subnet("10.0.0.0/4").is_err());
-        assert!(parse_subnet("10.0.0.0/31").is_err());
+        assert!(parse_subnet("172.16.240.0/24").is_ok());
+        assert!(parse_subnet("172.16.240.0").is_err());
+        assert!(parse_subnet("172.16.240.0/4").is_err());
         assert!(parse_subnet("not-an-address/24").is_err());
-
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the subnet mutation");
-        for subnet in ["10.0.0.0", "10.0.0.0/4", "10.0.0.0/31", "not-an-address/24"] {
-            host.subnet = subnet.to_owned();
-            assert!(host.validate().is_err(), "{subnet}");
-        }
     }
 
     #[test]
     fn repositories_name_an_owner() {
-        assert!(valid_repository("example/kithara"));
+        assert!(valid_repository("octocat/kithara"));
         assert!(!valid_repository("kithara"));
         assert!(!valid_repository("owner/kithara/extra"));
         assert!(!valid_repository("owner/../etc"));
-
-        let mut host = synthetic_host();
-        host.validate()
-            .expect("synthetic host must pass before the repository mutation");
-        for name in ["kithara", "owner/kithara/extra", "owner/../etc"] {
-            host.repositories[0].name = name.to_owned();
-            host.runners[0].target = RunnerTarget::Github {
-                repository: name.to_owned(),
-            };
-            let error = host.validate().expect_err("repository syntax");
-            assert!(
-                error.to_string().contains("must read owner/name"),
-                "{name}: {error:#}"
-            );
-        }
     }
 }

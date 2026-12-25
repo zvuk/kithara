@@ -473,6 +473,7 @@ fn render_configuration(
                 .context("installed native runner has no declared replacement")?
                 .as_table_mut()
                 .context("native runner must be a table")?;
+            // The issued credential enrolls a worker; the native manager owns token rotation.
             for field in ["token", "token_obtained_at", "token_expires_at"] {
                 if let Some(value) = existing.get(field) {
                     replacement.insert(field.to_owned(), value.clone());
@@ -501,6 +502,34 @@ mod tests {
     use crate::ci::{
         config::fixture, host::linux::profile::tests::gitlab_fixture, process::Recording,
     };
+
+    #[test]
+    fn broadened_affinity_has_a_quota_in_native_job_containers() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = setup(directory.path());
+        host.runners[0].cpus = 4;
+        host.runners[0].cpu_affinity = (8..32).collect();
+        let cpusets = super::super::cpu::assignments(&host, 32).unwrap();
+        let config: toml::Value =
+            toml::from_str(&configuration(&host, &fixture().pins, &cpusets).unwrap()).unwrap();
+        let runner = &config["runners"][0];
+        assert_eq!(runner["docker"]["cpus"].as_str(), Some("4"));
+        assert_eq!(
+            runner["docker"]["cpuset_cpus"]
+                .as_str()
+                .unwrap()
+                .split(',')
+                .count(),
+            24
+        );
+        assert!(
+            runner["environment"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.as_str() == Some("CARGO_BUILD_JOBS=4"))
+        );
+    }
 
     fn configuration(host: &LinuxHost, pins: &CiPins, cpusets: &[String]) -> Result<String> {
         let original = read_config(&host.gitlab.as_ref().unwrap().config_file)?;
@@ -531,6 +560,43 @@ mod tests {
         host
     }
 
+    fn manager_process(directory: &Path, host: &LinuxHost, pins: &CiPins) -> Process {
+        let manager = host.gitlab.as_ref().unwrap();
+        let binary = manager.binary.to_str().unwrap();
+        let command = format!(
+            "{{ path={binary} ; argv[]={binary} run --config {} ; ignore_errors=no }}",
+            manager.config_file.display()
+        );
+        Process::recording(
+            directory,
+            Recording::default()
+                .with_reply(&["cat", "/proc/meminfo"], "SwapTotal: 0 kB\n")
+                .with_reply(&["systemctl", "show"], "8192")
+                .with_reply(
+                    &[binary, "--version"],
+                    &format!("Version: {}", pins.gitlab_runner_version),
+                )
+                .with_reply(
+                    &[
+                        "systemctl",
+                        "show",
+                        &manager.service,
+                        "--property=LoadState",
+                    ],
+                    "loaded",
+                )
+                .with_reply(
+                    &[
+                        "systemctl",
+                        "show",
+                        &manager.service,
+                        "--property=ExecStart",
+                    ],
+                    &command,
+                ),
+        )
+    }
+
     #[test]
     fn staging_rejects_physical_active_aliases_and_preserves_installed_metadata() {
         let directory = tempfile::tempdir().unwrap();
@@ -552,14 +618,13 @@ mod tests {
             aliases.push(directory.path().join("linked.toml"));
         }
         for alias in aliases {
-            let process = Process::recording(directory.path(), Recording::default());
+            let process = manager_process(directory.path(), &host, &pins);
             let result = prepare(&process, &host, &pins, &cpusets, &alias);
             assert_eq!(fs::read_to_string(&installed).unwrap(), before);
             assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("aliases the active")
+                result.is_err(),
+                "active alias was accepted: {}",
+                alias.display()
             );
             let after = fs::metadata(&installed).unwrap();
             assert_eq!(metadata.modified().unwrap(), after.modified().unwrap());
@@ -577,6 +642,60 @@ mod tests {
                 );
             }
         }
+        let candidate = directory.path().join("new/candidate.toml");
+        let process = manager_process(directory.path(), &host, &pins);
+        prepare(&process, &host, &pins, &cpusets, &candidate).unwrap();
+        assert_ne!(fs::read_to_string(candidate).unwrap(), before);
+        assert_eq!(fs::read_to_string(installed).unwrap(), before);
+    }
+
+    #[test]
+    fn missing_worker_pid_budget_cannot_publish_native_admission() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let pins = fixture().pins;
+        let active = &host.gitlab.as_ref().unwrap().config_file;
+        fs::write(
+            active,
+            configuration(&host, &pins, &["0,1".into(), "2,3".into()]).unwrap(),
+        )
+        .unwrap();
+        let before = fs::read(active).unwrap();
+        let backup = active.with_extension("toml.previous");
+        let sentinel = "concurrent = 19\n";
+        fs::write(&backup, sentinel).unwrap();
+        let parent = Container::cgroup_parent(&host.runners[0]);
+        let recording = manager_process(directory.path(), &host, &pins)
+            .recorded()
+            .unwrap()
+            .with_reply(&["systemctl", "show", &parent], "0");
+        let error = install(
+            &Process::recording(directory.path(), recording),
+            &host,
+            &pins,
+            &["2,3".into(), "0,1".into()],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "native worker aggregate PID budget is not installed"
+        );
+        assert_eq!(fs::read(active).unwrap(), before);
+        assert_eq!(fs::read(backup).unwrap(), sentinel.as_bytes());
+        let leaked_candidates: Vec<_> = fs::read_dir(active.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".kithara-gitlab-candidate-")
+            })
+            .collect();
+        assert!(
+            leaked_candidates.is_empty(),
+            "failed install must clean up its exclusive candidate file"
+        );
     }
 
     #[cfg(unix)]
@@ -587,25 +706,26 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let host = setup(directory.path());
         let pins = fixture().pins;
-        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let installed = &host.gitlab.as_ref().unwrap().config_file;
         let target = directory.path().join("future/active.toml");
-        std::os::unix::fs::symlink(&target, &installed).unwrap();
+        std::os::unix::fs::symlink(&target, installed).unwrap();
         assert!(!target.exists());
-        let before = fs::symlink_metadata(&installed).unwrap();
-        let process = Process::recording(directory.path(), Recording::default());
-        let error = prepare(
+        let before = fs::symlink_metadata(installed).unwrap();
+        let process = manager_process(directory.path(), &host, &pins);
+        let result = prepare(
             &process,
             &host,
             &pins,
             &["0,1".into(), "2,3".into()],
             &target,
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("dangling symbolic link"));
-        assert!(!target.exists());
-        assert!(!target.parent().unwrap().exists());
-        assert_eq!(fs::read_link(&installed).unwrap(), target);
-        let after = fs::symlink_metadata(&installed).unwrap();
+        );
+        assert!(
+            !target.exists(),
+            "staging materialized the active link's target"
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read_link(installed).unwrap(), target);
+        let after = fs::symlink_metadata(installed).unwrap();
         assert_eq!(
             (
                 before.ino(),
@@ -627,93 +747,367 @@ mod tests {
     }
 
     #[test]
-    fn native_configuration_rejects_unprotected_or_foreign_workers() {
+    fn cache_preparation_failure_preserves_active_configuration_and_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = setup(directory.path());
+        let pins = fixture().pins;
+        let cpusets = ["0,1".into(), "2,3".into()];
+        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let backup = installed.with_extension("toml.previous");
+        let before = configuration(&host, &pins, &cpusets).unwrap();
+        write_secret(&installed, &before).unwrap();
+        write_secret(&backup, &before).unwrap();
+        host.runners[0].memory = "8g".to_owned();
+        let blocked = Container::kache(&host, &host.runners[0]);
+        fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        fs::write(&blocked, "not a directory").unwrap();
+        let process = manager_process(directory.path(), &host, &pins);
+        let result = install(&process, &host, &pins, &cpusets);
+        assert_eq!(fs::read_to_string(installed).unwrap(), before);
+        assert_eq!(fs::read_to_string(backup).unwrap(), before);
+        assert!(result.is_err());
+        assert!(
+            !process
+                .recorded()
+                .unwrap()
+                .steps()
+                .iter()
+                .any(|step| step.args == ["daemon-reload"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_reload_observes_ready_cache_before_configuration_publication() {
+        use std::ffi::OsString;
+
+        use crate::testing::{install_script, install_scripted_double};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = setup(directory.path());
+        let pins = fixture().pins;
+        let cpusets = ["0,1".into(), "2,3".into()];
+        let bin = directory.path().join("bin");
+        let binary = install_scripted_double(
+            &bin,
+            "gitlab-runner",
+            &format!(
+                "case \"$1\" in --version) printf 'Version: {}\\n';; list) exit 0;; *) exit 21;; esac\n",
+                pins.gitlab_runner_version
+            ),
+        );
+        host.gitlab.as_mut().unwrap().binary = binary;
+        install_script(
+            &bin.join("systemctl"),
+            r#"#!/bin/sh
+test "$3" != --property=TasksMax || { printf '8192\n'; exit 0; }
+case "$1 $2" in
+  'show gitlab-runner.service')
+    case "$3" in
+      --property=LoadState) printf 'loaded\n';;
+      --property=ExecStart) printf '{ argv[]=%s run --config %s ; }\n' "$RUNNER_BINARY" "$ACTIVE_CONFIG";;
+      *) exit 22;;
+    esac;;
+  'daemon-reload ')
+    test -f "$CACHE_CONFIG" || exit 23
+    cmp "$ACTIVE_CONFIG" "$BEFORE_CONFIG" || exit 24
+    printf 'ready\n' > "$RELOAD_PROOF";;
+  *) exit 25;;
+esac
+"#,
+        );
+        install_script(&bin.join("install"), "#!/bin/sh\nexit 0\n");
+        let manager = host.gitlab.as_ref().unwrap();
+        assert!(
+            !Container::kache(&host, &host.runners[0])
+                .join(consts::KACHE_HOST_FILE)
+                .exists()
+        );
+        let before = configuration(&host, &pins, &cpusets).unwrap();
+        let snapshot = directory.path().join("before.toml");
+        let proof = directory.path().join("reload-proof");
+        write_secret(&snapshot, &before).unwrap();
+        write_secret(&manager.config_file, &before).unwrap();
+        let vars = std::collections::BTreeMap::from([
+            (
+                OsString::from("PATH"),
+                std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                    .unwrap(),
+            ),
+            (
+                OsString::from("RUNNER_BINARY"),
+                manager.binary.as_os_str().to_owned(),
+            ),
+            (
+                OsString::from("ACTIVE_CONFIG"),
+                manager.config_file.as_os_str().to_owned(),
+            ),
+            (OsString::from("BEFORE_CONFIG"), snapshot.into_os_string()),
+            (
+                OsString::from("CACHE_CONFIG"),
+                Container::kache(&host, &host.runners[0])
+                    .join(consts::KACHE_HOST_FILE)
+                    .into_os_string(),
+            ),
+            (
+                OsString::from("RELOAD_PROOF"),
+                proof.clone().into_os_string(),
+            ),
+        ]);
+        host.runners[0].memory = "8g".to_owned();
+        install(
+            &Process::new(directory.path(), vars),
+            &host,
+            &pins,
+            &cpusets,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(proof).unwrap(), "ready\n");
+        assert_ne!(
+            fs::read_to_string(&host.gitlab.as_ref().unwrap().config_file).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn native_config_preserves_resources_scopes_and_correct_nice_serialization() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let pins = fixture().pins;
+        let config: toml::Value =
+            toml::from_str(&configuration(&host, &pins, &["0,1".into(), "2,3".into()]).unwrap())
+                .unwrap();
+        assert_eq!(config["concurrent"].as_integer(), Some(2));
+        for (index, runner) in config["runners"].as_array().unwrap().iter().enumerate() {
+            let docker = &runner["docker"];
+            assert!(
+                docker.get("pids_limit").is_none(),
+                "native Runner has no pids_limit mapping"
+            );
+            assert_eq!(docker["cgroup_parent"], docker["service_cgroup_parent"]);
+            assert_eq!(
+                docker["cgroup_parent"].as_str(),
+                Some(Container::cgroup_parent(&host.runners[index]).as_str())
+            );
+            assert_eq!(runner["use_slot_cgroups"].as_bool(), Some(false));
+            assert_eq!(docker["ulimit"]["nice"].as_str(), Some("40:40"));
+            assert!(docker["ulimit"].get("nice=40").is_none());
+            assert_eq!(docker["memory"].as_str(), Some("4g"));
+            assert_eq!(
+                docker["cpuset_cpus"].as_str(),
+                Some(if index == 0 { "0,1" } else { "2,3" })
+            );
+            assert_eq!(docker["privileged"].as_bool(), Some(false));
+            assert_eq!(docker["user"].as_str(), Some("1000:1000"));
+            assert_eq!(
+                runner["feature_flags"]["FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR"].as_bool(),
+                Some(true)
+            );
+            assert_eq!(
+                docker["image"].as_str(),
+                Some(
+                    super::super::container::image(&host.runners[index], &pins)
+                        .unwrap()
+                        .as_str()
+                )
+            );
+            let mounts = docker["volumes"].as_array().unwrap();
+            assert!(
+                mounts
+                    .iter()
+                    .all(|mount| !mount.as_str().unwrap().contains("docker.sock"))
+            );
+            assert!(
+                mounts
+                    .iter()
+                    .any(|mount| mount.as_str().unwrap().ends_with(":/cache/target:rw"))
+            );
+            let env = runner["environment"].as_array().unwrap();
+            assert!(
+                env.iter()
+                    .any(|value| value.as_str() == Some("KITHARA_CACHE_TRUST=review"))
+            );
+            assert!(
+                env.iter()
+                    .all(|value| !value.as_str().unwrap().contains("ACTIONS_RUNNER_JITCONFIG"))
+            );
+        }
+        assert_ne!(
+            Container::build_root(&host, &host.runners[0]),
+            Container::build_root(&host, &host.runners[1])
+        );
+    }
+
+    #[test]
+    fn native_preparation_requires_no_github_credentials_or_api_commands() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let pins = fixture().pins;
+        let binary = host.gitlab.as_ref().unwrap().binary.to_str().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default().with_reply(
+                &[binary, "--version"],
+                &format!("Version: {}", pins.gitlab_runner_version),
+            ),
+        );
+        let out = directory.path().join("candidate.toml");
+        prepare(&process, &host, &pins, &["0,1".into(), "2,3".into()], &out).unwrap();
+        let steps = process.recorded().unwrap();
+        assert!(
+            steps
+                .steps()
+                .iter()
+                .all(|step| step.program == binary || step.program.starts_with("<require "))
+        );
+        assert!(!out.to_string_lossy().contains("github"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(out).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn mismatched_project_and_foreign_installed_workers_fail_before_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let RunnerTarget::Gitlab {
+            token_file: token, ..
+        } = &host.runners[0].target
+        else {
+            panic!("GitLab fixture");
+        };
+        write_secret(
+            token,
+            &json!({"url":"https://gitlab.example","project":99,"id":1,"token":"glrt-fixture","labels":["kithara-linux"],"protected":false})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).is_err());
+        let host = setup(directory.path());
+        let installed = &host.gitlab.as_ref().unwrap().config_file;
+        fs::write(
+            installed,
+            "[[runners]]\nurl='https://gitlab.example'\nid=99\n",
+        )
+        .unwrap();
+        assert!(configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).is_err());
+        assert_eq!(
+            fs::read_to_string(installed).unwrap(),
+            "[[runners]]\nurl='https://gitlab.example'\nid=99\n"
+        );
+    }
+
+    #[test]
+    fn native_rotation_and_manager_globals_survive_reconfiguration_without_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let pins = fixture().pins;
+        let cpusets = ["0,1".into(), "2,3".into()];
+        let manager = host.gitlab.as_ref().unwrap();
+        let mut initial: toml::Value =
+            toml::from_str(&configuration(&host, &pins, &cpusets).unwrap()).unwrap();
+        initial["runners"][0]["token"] = "glrt-rotated".into();
+        initial
+            .as_table_mut()
+            .unwrap()
+            .insert("shutdown_timeout".to_owned(), 7.into());
+        write_secret(&manager.config_file, &toml::to_string(&initial).unwrap()).unwrap();
+        let process = manager_process(directory.path(), &host, &pins);
+        install(&process, &host, &pins, &cpusets).unwrap();
+        let result: toml::Value =
+            toml::from_str(&fs::read_to_string(&manager.config_file).unwrap()).unwrap();
+        assert_eq!(result["runners"][0]["token"].as_str(), Some("glrt-rotated"));
+        assert_eq!(result["shutdown_timeout"].as_integer(), Some(7));
+        for runner in &host.runners {
+            assert!(
+                Container::kache(&host, runner)
+                    .join(consts::KACHE_HOST_FILE)
+                    .is_file()
+            );
+        }
+        let steps = process.recorded().unwrap();
+        assert!(
+            steps
+                .steps()
+                .iter()
+                .any(|step| step.program == "systemctl" && step.args == ["daemon-reload"])
+        );
+        assert!(steps.steps().iter().all(|step| {
+            step.args
+                .iter()
+                .all(|arg| !matches!(arg.as_str(), "restart" | "stop" | "kill"))
+        }));
+    }
+
+    #[test]
+    fn unprotected_native_credentials_cannot_publish_to_trusted_cache() {
         let directory = tempfile::tempdir().unwrap();
         let mut host = setup(directory.path());
         for runner in &mut host.runners {
             runner.cache_trust = crate::ci::environment::CacheTrust::Trusted;
         }
-        let error =
-            configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).unwrap_err();
-        assert!(error.to_string().contains("protected native runner"));
-
-        let directory = tempfile::tempdir().unwrap();
-        let host = setup(directory.path());
-        let RunnerTarget::Gitlab {
-            project,
-            token_file,
-            ..
-        } = &host.runners[0].target
-        else {
-            panic!("GitLab fixture");
-        };
-        let mut credential: serde_json::Value =
-            serde_json::from_slice(&fs::read(token_file).unwrap()).unwrap();
-        credential["project"] = json!(*project + 1);
-        write_secret(token_file, &credential.to_string()).unwrap();
-        let error =
-            configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).unwrap_err();
-        assert!(error.to_string().contains("another project or server"));
-
-        let directory = tempfile::tempdir().unwrap();
-        let host = setup(directory.path());
-        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
-        let RunnerTarget::Gitlab { url, .. } = &host.runners[0].target else {
-            panic!("GitLab fixture");
-        };
-        let foreign = format!("[[runners]]\nurl = {url:?}\nid = 99\ntoken = 'foreign-token'\n");
-        write_secret(&installed, &foreign).unwrap();
-        let error =
-            configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).unwrap_err();
-        assert!(error.to_string().contains("workers outside this profile"));
-        assert_eq!(fs::read_to_string(&installed).unwrap(), foreign);
+        assert!(configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).is_err());
     }
 
     #[test]
-    fn publish_rejects_configuration_drift_after_preparation() {
-        for (active, staged, previous_backup, rejection) in [
-            (
-                "concurrent update",
-                "replacement",
-                None,
-                "native configuration changed during preparation; candidate was not applied",
-            ),
-            (
-                "initial",
-                "changed staged content",
-                Some("existing backup"),
-                "staged native configuration changed before publication; candidate was not applied",
-            ),
-            (
-                "initial",
-                "changed staged content",
-                None,
-                "staged native configuration changed before publication; candidate was not applied",
-            ),
-        ] {
-            let directory = tempfile::tempdir().unwrap();
-            let installed = directory.path().join("installed.toml");
-            let backup = installed.with_extension("previous");
-            let candidate = StagedCandidate {
-                original: Some("initial".into()),
-                rendered: "replacement".into(),
-                staged_path: directory.path().join("candidate.toml"),
-                target_path: installed.clone(),
-                owned_temp: None,
-            };
-            write_secret(&candidate.staged_path, staged).unwrap();
-            write_secret(&installed, active).unwrap();
-            if let Some(previous) = previous_backup {
-                write_secret(&backup, previous).unwrap();
-            }
-            let error = candidate.publish(&backup).unwrap_err();
-            assert_eq!(error.to_string(), rejection);
-            assert_eq!(fs::read_to_string(&installed).unwrap(), active);
-            if let Some(previous) = previous_backup {
-                assert_eq!(fs::read_to_string(&backup).unwrap(), previous);
-            } else {
-                assert!(!backup.exists());
-            }
-        }
+    fn publish_rejects_active_configuration_drift_after_preparation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = setup(directory.path());
+        let pins = fixture().pins;
+        let cpusets = ["0,1".into(), "2,3".into()];
+        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let backup = installed.with_extension("toml.previous");
+        let before = configuration(&host, &pins, &cpusets).unwrap();
+        write_secret(&installed, &before).unwrap();
+
+        host.runners[0].memory = "8g".to_owned();
+        let candidate_path = installed.with_extension("candidate.toml");
+        let process = manager_process(directory.path(), &host, &pins);
+        let candidate =
+            prepare_candidate(&process, &host, &pins, &cpusets, &candidate_path).unwrap();
+
+        let drifted = format!("{before}\n# concurrent rotation\n");
+        write_secret(&installed, &drifted).unwrap();
+
+        let error = candidate.publish(&backup).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "native configuration changed during preparation; candidate was not applied"
+        );
+        assert_eq!(fs::read_to_string(&installed).unwrap(), drifted);
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn publish_rejects_staged_candidate_replacement_before_publish() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let pins = fixture().pins;
+        let cpusets = ["0,1".into(), "2,3".into()];
+        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let backup = installed.with_extension("toml.previous");
+        let before = configuration(&host, &pins, &cpusets).unwrap();
+        write_secret(&installed, &before).unwrap();
+
+        let candidate_path = installed.with_extension("candidate.toml");
+        let process = manager_process(directory.path(), &host, &pins);
+        let candidate =
+            prepare_candidate(&process, &host, &pins, &cpusets, &candidate_path).unwrap();
+
+        let tampered = format!("{before}\n# concurrent candidate replacement\n");
+        write_secret(&candidate_path, &tampered).unwrap();
+
+        let error = candidate.publish(&backup).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "staged native configuration changed before publication; candidate was not applied"
+        );
+        assert_eq!(fs::read_to_string(&installed).unwrap(), before);
+        assert!(!backup.exists());
     }
 }

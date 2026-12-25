@@ -71,7 +71,7 @@ pub enum RequestPriority {
 pub enum CancelReason {
     /// The protocol's per-request cancel token fired, retiring in-flight work.
     EpochCancel,
-    /// The peer's own cancel token fired - the last`PeerHandle` clone
+    /// The peer's own cancel token fired - the last `PeerHandle` clone
     /// was dropped, the protocol is shutting down its track.
     PeerCancel,
     /// Downloader-wide shutdown (the `Downloader` cancel token fired).

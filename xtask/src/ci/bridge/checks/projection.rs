@@ -10,7 +10,6 @@ use sha2::{Digest as _, Sha256};
 use super::{github, gitlab};
 use crate::ci::bridge::{
     api::{Github, Gitlab},
-    ledger::Repeat,
     model::{CheckStatus, PullRequest, Scope},
 };
 
@@ -55,7 +54,6 @@ pub(in crate::ci::bridge) fn report_pull(
     source: SourceCi,
     gitlab_target: GitlabTarget,
     scope: Scope,
-    repeat: Option<&Repeat>,
 ) -> Result<()> {
     let latest = match github.latest_statuses(&pull.head_sha) {
         Ok(latest) => latest,
@@ -83,7 +81,7 @@ pub(in crate::ci::bridge) fn report_pull(
         (
             "GitLab / ",
             "GitLab / pipeline",
-            gitlab::observe(gitlab, gitlab_target, scope, repeat),
+            gitlab::observe(gitlab, gitlab_target, scope),
         ),
     ];
     let mut statuses = Vec::new();
@@ -116,20 +114,6 @@ fn project_source(
         }
     };
     reset_missing(&mut snapshot, prefix, latest);
-    if prefix == "GitLab / "
-        && snapshot
-            .statuses
-            .iter()
-            .any(|status| status.state == "pending")
-        && let Some(status) = snapshot
-            .statuses
-            .iter_mut()
-            .find(|status| status.context == summary)
-        && status.state == "success"
-    {
-        status.state = "pending";
-        status.description = "Required GitLab execution evidence is incomplete".into();
-    }
     snapshot.statuses
 }
 
@@ -341,18 +325,7 @@ mod tests {
                 healthy_prefix,
                 healthy_summary,
                 Ok(Snapshot {
-                    statuses: vec![
-                        check(healthy_summary, "success", "passed", None),
-                        check(
-                            latest
-                                .keys()
-                                .find(|context| context.starts_with(healthy_prefix))
-                                .unwrap(),
-                            "success",
-                            "success",
-                            None,
-                        ),
-                    ],
+                    statuses: vec![check(healthy_summary, "success", "passed", None)],
                     complete: true,
                     target_url: None,
                 }),
@@ -385,92 +358,6 @@ mod tests {
         reset_missing(&mut snapshot, "GitHub / ", &latest);
         assert_eq!(snapshot.statuses[0].state, "success");
         assert!(snapshot.statuses[0].description.contains("Not scheduled"));
-        snapshot.statuses.clear();
-        snapshot.complete = false;
-        reset_missing(&mut snapshot, "GitLab / ", &latest);
-        assert_eq!(snapshot.statuses.len(), 1);
-        assert_eq!(snapshot.statuses[0].context, "GitLab / keep");
-        assert_eq!(snapshot.statuses[0].state, "pending");
-        snapshot.statuses.clear();
-        snapshot.complete = true;
-        reset_missing(&mut snapshot, "GitLab / ", &latest);
-        assert_eq!(snapshot.statuses[0].state, "success");
-        assert!(snapshot.statuses[0].description.contains("Not scheduled"));
-
-        let retired = check_context("GitLab", "unit:draft", b"unit:draft");
-        let current = check_context("GitLab", "unit:full", b"unit:full");
-        let latest = BTreeMap::from([
-            (retired.clone(), json!({"state": "failure"})),
-            ("GitLab / unit:keep".into(), json!({"state": "failure"})),
-        ]);
-        let current_run = |complete, pending_retry: bool| {
-            let mut statuses = vec![
-                check("GitLab / pipeline", "success", "passed", None),
-                check(current.clone(), "success", "success", None),
-            ];
-            if pending_retry {
-                statuses.push(check(
-                    "GitLab / unit:retry",
-                    "pending",
-                    "Required job has no successful execution evidence",
-                    None,
-                ));
-            }
-            Snapshot {
-                statuses,
-                complete,
-                target_url: None,
-            }
-        };
-        let statuses = project_source(
-            "GitLab / ",
-            "GitLab / pipeline",
-            Ok(current_run(true, false)),
-            &latest,
-        );
-        for context in [retired.as_str(), "GitLab / unit:keep"] {
-            assert!(statuses.iter().any(|status| {
-                status.context == context
-                    && status.state == "success"
-                    && status.description.contains("Not scheduled")
-            }));
-        }
-        assert!(
-            statuses
-                .iter()
-                .any(|status| status.context == "GitLab / pipeline" && status.state == "success")
-        );
-
-        let pending = project_source(
-            "GitLab / ",
-            "GitLab / pipeline",
-            Ok(current_run(false, true)),
-            &latest,
-        );
-        for context in [
-            retired.as_str(),
-            "GitLab / unit:keep",
-            "GitLab / unit:retry",
-            "GitLab / pipeline",
-        ] {
-            assert!(
-                pending
-                    .iter()
-                    .any(|status| status.context == context && status.state == "pending")
-            );
-        }
-
-        let unavailable_prior = project_source(
-            "GitLab / ",
-            "GitLab / pipeline",
-            Ok(current_run(false, false)),
-            &latest,
-        );
-        assert!(unavailable_prior.iter().any(|status| {
-            status.context == retired
-                && status.state == "pending"
-                && !status.description.contains("Not scheduled")
-        }));
     }
 
     #[test]

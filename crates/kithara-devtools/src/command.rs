@@ -76,16 +76,13 @@ pub enum CoreCommand {
 }
 
 /// Runs a core xtask command.
-///
 /// # Errors
-///
 /// Returns an error when the selected command fails.
 pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
     run_with_plugins(cmd, ctx, &crate::PluginRegistry::default())
 }
 
-/// Run a core command with explicitly registered project policy.
-///
+/// Run a core command with registered project policy.
 /// # Errors
 /// Returns the selected command's error.
 pub fn run_with_plugins(

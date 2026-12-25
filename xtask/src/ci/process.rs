@@ -186,6 +186,17 @@ impl Process {
         self.command_in(program, "")
     }
 
+    /// Keep a command owner's argv/environment while supplying this job's context.
+    pub(crate) fn configured_command(&self, mut command: Command) -> Command {
+        command.current_dir(&self.root);
+        for (name, value) in &self.vars {
+            if !command.get_envs().any(|(key, _)| key == name) {
+                command.env(name, value);
+            }
+        }
+        command
+    }
+
     /// Where the builds this process runs leave their output. A lane running a
     /// binary it built checks where Cargo wrote it. That is the executor's
     /// target directory, or the checkout's `target` if none was named.
@@ -727,6 +738,39 @@ mod tests {
             process.environment_path("PATH").as_deref(),
             env::var_os("PATH").as_deref().map(FsPath::new)
         );
+    }
+
+    #[test]
+    fn configured_commands_preserve_owner_arguments_and_environment() {
+        let process = Process::new(
+            FsPath::new("/checkout"),
+            BTreeMap::from([
+                ("CARGO_TARGET_DIR".into(), "job-target".into()),
+                ("NEXTEST_PROFILE".into(), "job-profile".into()),
+                ("SDKROOT".into(), "job-sdk".into()),
+            ]),
+        );
+        let mut command = Command::new("cargo-nextest");
+        command
+            .args(["nextest", "run"])
+            .env("NEXTEST_PROFILE", "owner-clock")
+            .env_remove("SDKROOT");
+        let command = process.configured_command(command);
+        assert_eq!(command.get_current_dir(), Some(FsPath::new("/checkout")));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [OsStr::new("nextest"), OsStr::new("run")]
+        );
+        let env: BTreeMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            env[OsStr::new("CARGO_TARGET_DIR")],
+            Some(OsStr::new("job-target"))
+        );
+        assert_eq!(
+            env[OsStr::new("NEXTEST_PROFILE")],
+            Some(OsStr::new("owner-clock"))
+        );
+        assert_eq!(env[OsStr::new("SDKROOT")], None);
     }
 
     #[test]

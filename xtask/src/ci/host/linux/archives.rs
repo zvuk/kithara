@@ -1,3 +1,10 @@
+//! What a machine must prove before its runners can read seeded action archives.
+//!
+//! Jobs run these archives, so access policy protects them. Root owns the tree,
+//! only root can write it, and no mutable job mount reaches it. Provisioning
+//! checks this before any side effect. A later `chown` cannot fix a writable
+//! seed or undo a directory handoff.
+
 #[cfg(unix)]
 pub(super) use unix::require_trusted_seed;
 
@@ -26,11 +33,12 @@ mod unix {
     };
     use crate::consts;
 
-    /// Check archive ownership, access, and mount separation before provisioning.
+    /// Refuse a machine whose seeded archives a job could change, or whose job
+    /// mounts reach into them.
     ///
-    /// Jobs run these archives. Only root can write the tree.
-    /// Call before directory creation, registration changes, service installation,
-    /// and Compose updates. A later ownership change cannot repair an unsafe handoff.
+    /// Call this before the first side effect of provisioning. That means
+    /// before bootstrap creates or hands over directories, before registration
+    /// changes, before service install, and before Compose writes or reloads.
     pub(in super::super) fn require_trusted_seed(host: &LinuxHost) -> Result<()> {
         if !reads_seeded_archives(host) {
             // A machine that runs no official runner reads no archive: asking
@@ -166,33 +174,7 @@ mod tests {
     use std::{fs, os::unix::fs::symlink, path::Path};
 
     use super::{super::container::Container, unix::*};
-
-    #[test]
-    fn github_runners_require_a_trusted_seed_and_other_runners_do_not() {
-        use super::super::profile::{
-            RunnerTarget,
-            tests::{host, runner},
-        };
-
-        let mut profile = host(Vec::new());
-        assert!(!reads_seeded_archives(&profile));
-        assert!(require_trusted_seed(&profile).is_ok());
-        let mut worker = runner("synthetic", 1, &[]);
-        worker.target = RunnerTarget::Gitlab {
-            url: "https://ci.example".to_owned(),
-            project: 1,
-            token_file: "/synthetic/token".into(),
-            ca_file: None,
-        };
-        profile.runners.push(worker);
-        assert!(!reads_seeded_archives(&profile));
-        assert!(require_trusted_seed(&profile).is_ok());
-        profile.runners.push(runner("github", 1, &[]));
-        assert!(reads_seeded_archives(&profile));
-
-        let directory = tempfile::tempdir().unwrap();
-        assert!(require_trusted_tree(&directory.path().join("absent")).is_err());
-    }
+    use crate::ci::host::linux::profile::tests::{gitlab_fixture, host_fixture};
 
     /// What a seeded tree must be, proven on values a lane can hold without
     /// owning a root-owned file.
@@ -230,6 +212,18 @@ mod tests {
         assert!(
             format!("{error:#}").contains("ordinary"),
             "{error:#} says nothing of what it is"
+        );
+    }
+
+    #[test]
+    fn a_seed_that_was_never_seeded_is_refused() {
+        let directory = tempfile::tempdir().expect("a temporary tree");
+        let missing = directory.path().join("action-archives");
+
+        let error = require_trusted_tree(&missing).expect_err("an absent seed is refused");
+        assert!(
+            format!("{error:#}").contains("seeded action archives"),
+            "{error:#} says nothing of what it wanted"
         );
     }
 
@@ -279,6 +273,31 @@ mod tests {
         assert!(
             Container::resolve_mutable(Path::new("/var/lib/kithara-ci/../kithara-ci")).is_err(),
             "a mount that walks above its own root is refused"
+        );
+    }
+
+    /// A machine that runs no official runner reads no archive, so it needs
+    /// none seeded: refusing it would fail every GitLab-only host.
+    #[test]
+    fn a_machine_without_a_github_runner_needs_no_seed() {
+        let gitlab = gitlab_fixture();
+        assert!(
+            !reads_seeded_archives(&gitlab),
+            "the fixture is GitLab-only"
+        );
+
+        assert!(
+            require_trusted_seed(&gitlab).is_ok(),
+            "a GitLab-only machine is not asked for a seed it never reads"
+        );
+    }
+
+    #[test]
+    fn a_machine_with_a_github_runner_is_asked_for_its_seed() {
+        let host = host_fixture();
+        assert!(
+            reads_seeded_archives(&host),
+            "the fixture runs the official runner"
         );
     }
 }

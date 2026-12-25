@@ -781,46 +781,120 @@ fn verify_media(path: &Path, expected: &str, source: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
-    use crate::ci::process::Recording;
+    use crate::ci::{config::fixture, process::Recording};
 
     #[test]
-    fn a_drive_is_known_by_its_whole_path() {
-        let listing = " Type   Device   Target   Source\n\
-                       ------------------------------------------------\n \
-                       file   disk     sda      /srv/kithara ci/kithara-ci-windows.qcow2\n";
+    fn the_guest_is_told_versions_rather_than_left_to_choose() {
+        let pins = &fixture().pins;
+        let json = serde_json::to_string(&guest_settings(pins).unwrap()).unwrap();
 
-        let sources: Vec<PathBuf> = drives(listing)
-            .into_iter()
-            .map(|drive| drive.source)
-            .collect();
+        for pinned in [
+            pins.stable_toolchain.as_str(),
+            pins.nightly_toolchain.as_str(),
+            pins.cargo_tool_version("cargo-nextest").unwrap(),
+            pins.ffmpeg_windows_sha256.as_str(),
+            pins.llvm_version.as_str(),
+        ] {
+            assert!(json.contains(pinned), "{pinned}: {json}");
+        }
+    }
 
+    #[test]
+    fn the_guest_installs_the_pinned_kache_archive() {
+        let pins = fixture().pins;
+        let settings = guest_settings(&pins).unwrap();
+        let version = pins.cargo_tool_version("kache").unwrap();
         assert_eq!(
-            sources,
-            [PathBuf::from("/srv/kithara ci/kithara-ci-windows.qcow2")]
+            settings.kache_url,
+            format!(
+                "https://github.com/kunobi-ninja/kache/releases/download/v{version}/kache-x86_64-pc-windows-msvc.zip"
+            )
+        );
+        assert_eq!(settings.kache_sha256, pins.kache_windows_amd64_sha256);
+    }
+
+    /// Firmware writes to the serial port before Windows boots. The console
+    /// mixes escape sequences and boot chatter with guest output, sometimes on
+    /// one line.
+    fn console(lines: &[&str]) -> String {
+        let mut text = String::from("\u{1b}[2J\u{1b}[01;01HBdsDxe: loading Boot0001\r\n");
+        for line in lines {
+            text.push_str("\u{1b}[0m");
+            text.push_str(&format!("{} {line}\r\n", consts::GUEST_CONSOLE_PREFIX));
+        }
+        text
+    }
+
+    #[test]
+    fn provisioning_ends_with_the_last_word_the_guest_wrote() {
+        assert_eq!(provisioning(""), Provisioning::Running);
+        assert_eq!(
+            provisioning(&console(&["step Installing CMake"])),
+            Provisioning::Running
+        );
+        assert_eq!(
+            provisioning(&console(&["step Installing CMake", "done"])),
+            Provisioning::Done
+        );
+        assert_eq!(
+            provisioning(&console(&[
+                "step Installing Monkey's Audio",
+                "failed: Monkey's Audio build failed",
+            ])),
+            Provisioning::Failed("Monkey's Audio build failed".to_owned())
         );
     }
 
+    /// The guest reports at every sign-in, and a later report replaces an
+    /// earlier one: a rearm moves the date forward.
     #[test]
-    fn renewal_refuses_a_busy_or_unknown_expiry_guest() {
-        let short = consts::GUEST_RENEWAL_DAYS - 1;
-        assert!(needs_renewal(Some(short), false));
-        assert!(!needs_renewal(Some(short), true));
-        assert!(!needs_renewal(None, false));
-        assert!(!needs_renewal(None, true));
+    fn the_licence_ends_when_the_guest_last_said_it_does() {
+        assert_eq!(licence_expiry(&console(&["done"])), None);
+        assert_eq!(
+            licence_expiry(&console(&[
+                "licence-expires 1800000000",
+                "licence-expires 1807776000",
+            ])),
+            Some(1_807_776_000)
+        );
+
+        let now = 1_800_000_000;
+        assert_eq!(days_left(now + 7 * 86_400, now), 7);
+        assert_eq!(days_left(now + 7 * 86_400 - 1, now), 6);
+        assert_eq!(days_left(now - 86_400, now), 0, "an expired licence");
     }
 
+    /// Rebuilding takes the guest offline for two hours, so it runs only when
+    /// the licence is expiring and idle. A guest without a reported expiry is
+    /// left alone because it is booting or broken.
     #[test]
-    fn rebuild_removes_owned_guest_state_and_keeps_install_media() {
+    fn a_guest_is_rebuilt_only_when_its_licence_runs_short_and_it_runs_no_job() {
+        let short = consts::GUEST_RENEWAL_DAYS - 1;
+        let enough = consts::GUEST_RENEWAL_DAYS;
+        assert!(needs_renewal(Some(short), false));
+        assert!(needs_renewal(Some(0), false));
+        assert!(!needs_renewal(Some(short), true));
+        assert!(!needs_renewal(Some(enough), false));
+        assert!(!needs_renewal(None, false));
+    }
+
+    /// Rebuilds reuse the guest and disk names, so old state is deleted first:
+    /// domain, firmware variables, TPM state, OS disk, and console log.
+    /// Host installation media stays to avoid another download.
+    #[test]
+    fn rebuilding_a_guest_takes_what_was_its_own_and_keeps_the_media() {
         let directory = tempfile::tempdir().unwrap();
         let mut host = super::super::profile::tests::host_fixture();
         host.cache_root = directory.path().to_path_buf();
         let guest = host.windows.clone().unwrap();
-        let disk = directory.path().join("guest-os.qcow2");
-        let media = directory.path().join("iso/install-media.iso");
+        let disk = directory.path().join("kithara-ci-windows.qcow2");
+        let media = directory.path().join("iso/windows-eval.iso");
         fs::create_dir_all(media.parent().unwrap()).unwrap();
         for file in [&disk, &media, &console_log(&host)] {
-            fs::write(file, b"fixture").unwrap();
+            fs::write(file, "").unwrap();
         }
         let listing = format!(
             " Type   Device   Target   Source\n\
@@ -840,11 +914,189 @@ mod tests {
 
         remove(&process, &host, &guest).unwrap();
 
-        assert!(!disk.exists(), "owned guest disk must be removed");
+        assert!(!disk.exists(), "the old system disk is left behind");
         assert!(
             !console_log(&host).exists(),
-            "owned console log must be removed"
+            "the old console is left behind"
         );
-        assert!(media.exists(), "install media must stay");
+        assert!(media.exists(), "the installation media is gone");
+        let steps = process.recorded().unwrap();
+        assert!(
+            steps.steps().iter().any(|step| {
+                step.program == "virsh"
+                    && ["undefine", &guest.name, "--nvram", "--tpm"]
+                        .iter()
+                        .all(|part| step.args.iter().any(|arg| arg == part))
+            }),
+            "{:?}",
+            steps.steps()
+        );
+    }
+
+    /// Enrolment replaces the guest answer disc. After the first enrolment,
+    /// that disc holds the previous enrolment, so re-registration must detect
+    /// it there too.
+    #[test]
+    fn an_enrolment_replaces_whichever_answer_disc_the_guest_holds() {
+        let host = super::super::profile::tests::host_fixture();
+        for held in ["windows-answers.iso", "windows-enrolment.iso"] {
+            let listing = format!(
+                " Type   Device   Target   Source\n\
+                 ------------------------------------------------\n \
+                 file   disk     sda      /var/lib/libvirt/images/kithara-ci-windows.qcow2\n \
+                 file   cdrom    sdb      {}\n \
+                 file   cdrom    sdc      {}\n",
+                host.cache_root.join("iso/windows-eval.iso").display(),
+                host.cache_root.join(held).display(),
+            );
+            assert_eq!(
+                answer_drive(&listing, &host).as_deref(),
+                Some("sdc"),
+                "{held}"
+            );
+        }
+    }
+
+    /// A drive's source is the last column, and a path can hold spaces.
+    /// Read only up to the first one, it names some other file, and that is
+    /// the file a rebuild would delete.
+    #[test]
+    fn a_drive_is_known_by_its_whole_path() {
+        let listing = " Type   Device   Target   Source\n\
+                       ------------------------------------------------\n \
+                       file   disk     sda      /srv/kithara ci/kithara-ci-windows.qcow2\n";
+
+        let sources: Vec<PathBuf> = drives(listing)
+            .into_iter()
+            .map(|drive| drive.source)
+            .collect();
+
+        assert_eq!(
+            sources,
+            [PathBuf::from("/srv/kithara ci/kithara-ci-windows.qcow2")]
+        );
+    }
+
+    #[test]
+    fn guest_creation_enables_hypervisor_autostart() {
+        let host = super::super::profile::tests::host_fixture();
+        let guest = host.windows.clone().unwrap();
+        let args = creation_args(
+            &host,
+            &guest,
+            Path::new("/iso/windows.iso"),
+            Path::new("/iso/answers.iso"),
+        )
+        .unwrap();
+
+        assert!(args.iter().any(|arg| arg == "--autostart"), "{args:?}");
+    }
+
+    /// The suite opens the machine's default audio output, and Windows has one
+    /// only for a sound card it can see. A guest created without one fails
+    /// every test that plays through it, and nothing before the suite says why.
+    #[test]
+    fn the_guest_is_created_with_a_sound_card() {
+        let host = super::super::profile::tests::host_fixture();
+        let guest = host.windows.clone().unwrap();
+
+        let args = creation_args(
+            &host,
+            &guest,
+            Path::new("/iso/windows.iso"),
+            Path::new("/iso/answers.iso"),
+        )
+        .unwrap();
+
+        let model = args
+            .iter()
+            .position(|arg| arg == "--sound")
+            .and_then(|at| args.get(at + 1));
+        assert!(
+            model.is_some_and(|model| model.starts_with("model=")),
+            "{args:?}"
+        );
+    }
+
+    /// Left to itself libvirt gives each processor a socket of its own, and a
+    /// Windows client edition schedules onto only a few sockets. An eight-way
+    /// guest built that way ran its whole suite on four processors while the
+    /// other four stayed idle.
+    #[test]
+    fn every_guest_processor_sits_in_one_socket() {
+        let host = super::super::profile::tests::host_fixture();
+        let guest = host.windows.clone().unwrap();
+
+        let args = creation_args(
+            &host,
+            &guest,
+            Path::new("/iso/windows.iso"),
+            Path::new("/iso/answers.iso"),
+        )
+        .unwrap();
+
+        let vcpus = args
+            .iter()
+            .position(|arg| arg == "--vcpus")
+            .and_then(|at| args.get(at + 1))
+            .expect("the guest is given processors");
+        let options: Vec<&str> = vcpus.split(',').collect();
+        assert!(options.contains(&"sockets=1"), "{vcpus}");
+        assert!(
+            options.contains(&format!("cores={}", guest.vcpus).as_str()),
+            "{vcpus}"
+        );
+    }
+
+    /// Whether the guest exists is libvirt's listing to answer. A state read
+    /// that fails says nothing about that: the daemon can be down, or the
+    /// caller not allowed to ask.
+    #[test]
+    fn health_reads_the_state_of_a_guest_libvirt_lists_and_of_no_other() {
+        let host = super::super::profile::tests::host_fixture();
+        let guest = host.windows.clone().unwrap();
+        for (listing, asked) in [("other\n".to_owned(), false), (guest.name.clone(), true)] {
+            let process = Process::recording(
+                Path::new("/"),
+                Recording::default().with_reply(&["virsh", "list"], &listing),
+            );
+
+            health(&process, &host).unwrap();
+
+            let steps = process.recorded().unwrap();
+            assert_eq!(
+                steps
+                    .steps()
+                    .iter()
+                    .any(|step| step.args.iter().any(|arg| arg == "domstate")),
+                asked,
+                "{listing:?}: {:?}",
+                steps.steps()
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_without_the_guest_has_nothing_to_remove() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().to_path_buf();
+        let guest = host.windows.clone().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default().with_reply(&["virsh", "list"], "other\n"),
+        );
+
+        remove(&process, &host, &guest).unwrap();
+
+        let steps = process.recorded().unwrap();
+        assert!(
+            steps
+                .steps()
+                .iter()
+                .all(|step| !step.args.iter().any(|arg| arg == "undefine")),
+            "{:?}",
+            steps.steps()
+        );
     }
 }

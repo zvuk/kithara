@@ -137,9 +137,7 @@ fn read_expected(path: &Path) -> Result<BTreeSet<TestId>> {
 }
 
 /// Filter caller arguments to those valid for `cargo nextest list`.
-///
 /// # Errors
-///
 /// Returns an error if caller arguments include unsupported flags or missing option values.
 pub fn inventory_args(caller: &[String]) -> Result<Vec<String>> {
     const FLAGS: &[&str] = &[
@@ -313,9 +311,7 @@ struct InventoryMatch {
 /// A target nextest did not list is inventoried with a skip status and no
 /// cases. This holds whether `default-filter` or the lane filter excluded it;
 /// the suite is dropped whole, not case by case.
-///
 /// # Errors
-///
 /// Returns an error if the JSON payload is invalid or names zero suites or runnable tests.
 pub fn parse_inventory(json: &str) -> Result<BTreeSet<TestId>> {
     let inventory = decode_inventory(json).context("parse stress inventory JSON")?;
@@ -397,9 +393,7 @@ fn selected_inventory(inventory: Inventory) -> Result<BTreeSet<TestId>> {
 }
 
 /// Enforce the inventory case ceiling.
-///
 /// # Errors
-///
 /// Returns an error if `count` exceeds `MAX_INVENTORY_CASES`.
 pub fn validate_inventory_case_count(count: usize) -> Result<()> {
     if count > MAX_INVENTORY_CASES {

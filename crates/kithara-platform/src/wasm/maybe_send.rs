@@ -8,8 +8,8 @@ impl<T> MaybeSync for T {}
 
 /// Trait alias for `Future + MaybeSend`.
 ///
-/// On native: `Future + Send` - allows`tokio::spawn`.
-/// On WASM: just `Future` - no`Send` requirement.
+/// On native: `Future + Send` - allows `tokio::spawn`.
+/// On WASM: just `Future` - no `Send` requirement.
 ///
 /// Use in return-position impl trait in trait methods:
 /// ```ignore

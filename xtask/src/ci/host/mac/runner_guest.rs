@@ -232,3 +232,22 @@ fn run_guest_command(command: &mut std::process::Command, label: &str) -> Result
     }
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_guest_command_reports_exit_code_on_failure() {
+        let error = run_guest_command(
+            std::process::Command::new("sh").args(["-c", "exit 9"]),
+            "fixture guest command",
+        )
+        .expect_err("non-zero exit");
+
+        assert_eq!(
+            error.to_string(),
+            "fixture guest command failed with exit code 9"
+        );
+    }
+}

@@ -13,7 +13,6 @@ const SECONDS_PER_MINUTE: f64 = 60.0;
 const TEMPO_TOLERANCE_BPM: f64 = 0.5;
 const WINDOW_MS: f64 = 5.0;
 
-/// Select a percentile from test-oracle samples after sorting them in place.
 #[must_use]
 pub fn percentile_f32(values: &mut [f32], numerator: usize, denominator: usize) -> f32 {
     assert!(!values.is_empty(), "percentile input must not be empty");
@@ -22,34 +21,22 @@ pub fn percentile_f32(values: &mut [f32], numerator: usize, denominator: usize) 
     values[index]
 }
 
-/// Cochlea measurements used by final-PCM acceptance tests and manifests.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct CochleaReport {
-    /// Integrated program loudness in LUFS, when defined.
     pub integrated_lufs: Option<f64>,
-    /// Maximum momentary loudness in LUFS, when defined.
     pub momentary_max_lufs: Option<f64>,
-    /// Sample peak in dBFS, when defined.
     pub sample_peak_dbfs: Option<f64>,
-    /// True peak in dBTP, when defined.
     pub true_peak_dbtp: Option<f64>,
-    /// Number of threshold-silent analysis windows.
     pub silent_segments: usize,
-    /// Detected onset timestamps in milliseconds.
     pub onset_times_ms: Vec<f64>,
-    /// Number of samples at or beyond full scale.
     pub clipped_samples: usize,
-    /// Whether the measured true peak exceeds 0 dBTP.
     pub true_peak_over_0dbtp: bool,
-    /// Leading threshold-silence duration in milliseconds.
     pub leading_silence_ms: f64,
-    /// Trailing threshold-silence duration in milliseconds.
     pub trailing_silence_ms: f64,
 }
 
 impl CochleaReport {
-    /// Measure final interleaved PCM with Cochlea.
     #[must_use]
     pub fn measure(samples: &[f32], channels: u16, sample_rate: u32) -> Self {
         let audio = Audio {
@@ -82,14 +69,12 @@ impl CochleaReport {
         }
     }
 
-    /// Return the number of detected onsets.
     #[must_use]
     pub fn onset_count(&self) -> usize {
         self.onset_times_ms.len()
     }
 }
 
-/// Compare candidate continuity against a time-aligned control report.
 #[must_use]
 pub fn continuity_failures(
     label: &str,
@@ -99,8 +84,7 @@ pub fn continuity_failures(
     cochlea_failures(label, candidate, control, true)
 }
 
-/// Compare invariant Cochlea fields during active stretching; granular onset
-/// changes are excluded and must be guarded by a separate frame-level oracle.
+/// Excludes onset shifts during active stretching.
 #[must_use]
 pub fn time_stretch_failures(
     label: &str,
@@ -110,12 +94,7 @@ pub fn time_stretch_failures(
     cochlea_failures(label, candidate, control, false)
 }
 
-/// Solve least-squares per-deck gains for `candidate` against linearly independent `stems`.
-///
-/// Builds the Gram system `G g = b` with f64 dot products in stem order, then Gaussian
-/// elimination with partial pivoting. A pivot is singular when its absolute value is at most
-/// `max(EPSILON, max_diagonal * relative_floor)`. Callers choose the floor: host matched-mix
-/// uses `0.0` (absolute `EPSILON` only); sync mix separation uses `1e-9`.
+/// Solves Gram system with pivot floor `max(EPSILON, max_diag * relative_floor)`.
 #[must_use]
 pub fn estimate_deck_gains<S: AsRef<[f32]>>(
     candidate: &[f32],
@@ -185,7 +164,6 @@ pub fn estimate_deck_gains<S: AsRef<[f32]>>(
     Some(system.into_iter().map(|row| row[count]).collect())
 }
 
-/// Require a mix to retain the loudness of its loudest contributing deck.
 #[must_use]
 pub fn mix_loudness_failures(
     label: &str,
@@ -221,7 +199,6 @@ pub fn mix_loudness_failures(
     failures
 }
 
-/// Validate tempo and exact beat phase across deterministic rhythmic stems.
 #[must_use]
 pub fn synchronization_failures(
     label: &str,
@@ -233,7 +210,6 @@ pub fn synchronization_failures(
     synchronization_failures_with(label, tracks, channels, sample_rate, target_bpm, true)
 }
 
-/// Validate deterministic score fixtures from their exact beat markers.
 #[must_use]
 pub fn marked_synchronization_failures(
     label: &str,
@@ -245,11 +221,7 @@ pub fn marked_synchronization_failures(
     synchronization_failures_with(label, tracks, channels, sample_rate, target_bpm, false)
 }
 
-/// Extract deterministic fixture beat and downbeat markers with the calibrated
-/// score-marker detector used by the synchronization oracle.
-///
-/// A first cluster near buffer start with no prior silent window began
-/// before capture. It has no position and is dropped, not read as a beat.
+/// Drops any leading cluster that lacks a preceding silent window.
 #[must_use]
 pub fn marked_rhythm_markers(
     samples: &[f32],
@@ -259,10 +231,7 @@ pub fn marked_rhythm_markers(
     rhythm_markers(samples, usize::from(channels), sample_rate)
 }
 
-/// Every exact fixture beat marker in `track` that starts off its nearest Host beat.
-///
-/// `host_beats` are authoritative Host grid frames in this capture. A deck
-/// in sync with peers but trailing the Host still fails.
+/// Checks markers against authoritative `host_beats`, not peer decks alone.
 #[must_use]
 pub fn host_beat_alignment_failures(
     label: &str,
@@ -681,10 +650,7 @@ fn localized_grid(grid: &[f64], envelope: &[f64], sample_rate: u32) -> Vec<usize
         .collect()
 }
 
-/// Whether any analysis window before `frame` sits at or below Cochlea's silence floor.
-///
-/// A window, not a sample. Decoded media crosses zero on normal waveforms.
-/// One zero frame does not prove a gap preceded an onset.
+/// Window-level silence avoids false hits from waveform zero crossings.
 fn lead_in_has_silence(samples: &[f32], channels: usize, sample_rate: u32, frame: usize) -> bool {
     let Ok(channel_count) = u16::try_from(channels) else {
         return false;
@@ -710,11 +676,7 @@ struct RhythmCluster {
     last: usize,
 }
 
-/// Cluster loud frames and locate each marker at its maximum amplitude.
-///
-/// Drops the leading cluster if no silent window precedes it. Near capture
-/// start, an onset resembles an event body from before capture. Reading it
-/// as a beat shifts one deck's phase while quieter decks keep real beats.
+/// Drops any leading cluster that lacks a preceding silent window.
 fn rhythm_markers(samples: &[f32], channels: usize, sample_rate: u32) -> (Vec<usize>, Vec<usize>) {
     const DOWNBEAT_MARKER_RATIO: f32 = 0.9;
     const MARKER_CLUSTER_MS: usize = 100;
@@ -867,9 +829,7 @@ fn cochlea_failures(
     failures
 }
 
-/// Prove that the shared comparator rejects an injected dropout and clipped frame.
-///
-/// Panics if the control is invalid or either mutation is not detected.
+/// Panics if the comparator misses an injected dropout or clip.
 pub fn assert_oracle_load_bearing(
     control: &[f32],
     channels: u16,
@@ -886,11 +846,9 @@ pub fn assert_oracle_load_bearing(
     );
 }
 
-/// Prove that the shared comparator rejects an injected dropout and clipped
-/// frame, reusing an already-measured [`CochleaReport`] for `control`.
+/// Same as [`assert_oracle_load_bearing`] with a pre-measured report.
 ///
 /// # Panics
-///
 /// Panics if the control is invalid or either mutation is not detected.
 pub fn assert_oracle_load_bearing_with_report(
     control: &[f32],
@@ -984,7 +942,7 @@ mod tests {
             .is_none()
         );
 
-        // Gram diagonals ~1 and ~1e-12; floor 0 accepts EPSILON, floor 1e-9 rejects.
+        // Floor 0 accepts EPSILON; floor 1e-9 rejects diagonal ~1e-12.
         let tiny = [0.0_f32, 1e-6, 0.0, 0.0];
         let near = [1.0_f32, 1e-6, 0.0, 0.0];
         let host = estimate_deck_gains(&near, &[unit.as_slice(), tiny.as_slice()], HOST_FLOOR)
@@ -996,7 +954,7 @@ mod tests {
             "sync floor 1e-9 rejects near-singular second stem"
         );
 
-        // NaN: neither floor invents a finite guard; gains stay nonfinite Some.
+        // NaN stays nonfinite `Some`.
         let nan_stem = [f32::NAN, 0.0, 0.0, 0.0];
         for floor in [HOST_FLOOR, SYNC_FLOOR] {
             let gains = estimate_deck_gains(&[1.0, 0.0, 0.0, 0.0], &[nan_stem.as_slice()], floor)
@@ -1006,8 +964,7 @@ mod tests {
                 "floor={floor} gains={gains:?}"
             );
         }
-        // Inf: host floor 0 gives NaN, then EPSILON, preserving Some(nonfinite).
-        // Sync floor 1e-9 gives an Inf floor, so Inf <= Inf rejects the pivot.
+        // Inf: floor 0 keeps nonfinite `Some`; floor 1e-9 rejects `Inf <= Inf`.
         let inf_stem = [f32::INFINITY, 0.0, 0.0, 0.0];
         let inf_host =
             estimate_deck_gains(&[1.0, 0.0, 0.0, 0.0], &[inf_stem.as_slice()], HOST_FLOOR)

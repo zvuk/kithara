@@ -83,7 +83,6 @@ pub(crate) struct KitharaExt {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiProjectConfig {
     pub(crate) pins: PathBuf,
-    pub(crate) tooling_config: Vec<String>,
     pub(crate) pr_review_line_limit: Option<NonZeroU64>,
     pub(crate) lanes: BTreeMap<String, CiLaneConfig>,
     pub(crate) planning: CiPlanningConfig,
@@ -97,7 +96,6 @@ impl Default for CiProjectConfig {
     fn default() -> Self {
         Self {
             pins: PathBuf::new(),
-            tooling_config: Vec::new(),
             pr_review_line_limit: None,
             lanes: BTreeMap::new(),
             planning: CiPlanningConfig::default(),
@@ -135,9 +133,6 @@ pub(crate) struct CiGitlabSelection {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiLaneConfig {
-    /// Select affected test binaries and keep all Cargo targets.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) affected_tests: bool,
     pub(crate) gitlab: CiGitlabSelection,
     pub(crate) semantics: Option<CiCheckSemantics>,
     /// The shared cache the lane leases, named the way the runner tags are.
@@ -244,40 +239,14 @@ pub(crate) enum AfterDraft {
 }
 
 impl CiLaneConfig {
-    /// Add GitHub jobs to GitLab. Use quarantine for imported pull requests.
-    pub(crate) fn gitlab_only_kinds(&self) -> BTreeSet<&str> {
-        let mut additional: BTreeSet<_> = self
-            .kinds_github
-            .iter()
-            .map(String::as_str)
-            .filter(|kind| !self.kinds_gitlab.iter().any(|own| own == kind))
-            .collect();
-        if self
-            .kinds_github
-            .iter()
-            .any(|kind| kind == PipelineKind::MergeRequest.name())
-            && !self
-                .kinds_gitlab
-                .iter()
-                .any(|kind| kind == PipelineKind::Quarantine.name())
-        {
-            additional.insert(PipelineKind::Quarantine.name());
-        }
-        additional
-    }
-
-    pub(crate) fn after_draft(&self, gitlab_only: bool) -> AfterDraft {
+    pub(crate) fn after_draft(&self) -> AfterDraft {
         let draft = PipelineKind::Branch.name();
         let ready = PipelineKind::Quarantine.name();
-        let eligible = self.kinds_gitlab.iter().any(|kind| kind == draft)
-            || (gitlab_only && self.kinds_github.iter().any(|kind| kind == draft));
-        if !eligible
-            || self.gitlab.skip_draft
-            || self.gitlab.manual_only
+        if !self.kinds_gitlab.iter().any(|kind| kind == draft)
             || self
                 .semantics
                 .as_ref()
-                .and_then(|s| s.automatic_kinds.as_ref())
+                .and_then(|semantics| semantics.automatic_kinds.as_ref())
                 .is_some_and(|kinds| !kinds.contains(draft))
             || self
                 .steps

@@ -3,99 +3,76 @@ import Foundation
 import Kithara
 import RxSwift
 
-/// RxSwift bridge over Kithara's Combine publishers. Mirrors the
-/// `rx*` accessor shape expected by consumers that prefer RxSwift.
+/// RxSwift bridge over Kithara's Combine publishers.
 public extension KitharaPlayer {
-    /// Current queue item as a hot `Observable`. Emits `nil` when the
-    /// queue is empty or the player is stopped. Rx mirror of
-    /// `KitharaPlayer.currentItem`.
+    /// Current queue item (`nil` when empty or stopped).
     var rxCurrentAudioItem: Observable<KitharaPlayerItem?> {
         currentItem.asObservable()
     }
 
     /// Playback rate (`0` paused, `1` normal, negative reverse).
-    /// Rx mirror of `KitharaPlayer.rate`.
     var rxRate: Observable<Float> {
         rate.asObservable()
     }
 
-    /// Live playback time in seconds. Drives sliders/progress bars
-    /// without polling. Rx mirror of `KitharaPlayer.currentTimePublisher`.
+    /// Live playback time in seconds.
     var rxCurrentTime: Observable<TimeInterval> {
         currentTimePublisher.asObservable()
     }
 
-    /// Player-wide errors as a hot `Observable` of `PlayerError`.
-    /// Rx mirror of `KitharaPlayer.error`.
+    /// Player-wide error stream.
     var rxError: Observable<Error> {
         error.asObservable()
     }
 }
 
 public extension KitharaPlayerItem {
-    /// Buffered byte ranges for the underlying resource. Updates as
-    /// the loader fetches new segments. Vended as the
-    /// ``ItemLoadedRangeSource`` protocol so consumers can map onto
-    /// their own range type without depending on the concrete
-    /// ``ItemLoadedRange``. Rx mirror of `KitharaPlayerItem.loadedRanges`.
+    /// Buffered byte ranges as ``ItemLoadedRangeSource``.
     var rxLoadedRanges: Observable<[any ItemLoadedRangeSource]> {
         loadedRanges.asObservable().map { $0 as [any ItemLoadedRangeSource] }
     }
 
-    /// Duration in seconds once the demuxer resolves it. Emits `nil`
-    /// until then. Rx mirror of `KitharaPlayerItem.duration`.
+    /// Duration in seconds (`nil` until resolved).
     var rxDuration: Observable<Double?> {
         duration.asObservable()
     }
 
-    /// Effective HLS variant bitrate in bits/sec for ABR-driven
-    /// items. Rx mirror of `KitharaPlayerItem.bitrate`.
+    /// Effective HLS variant bitrate in bits/sec.
     var rxBitrate: Observable<Int32> {
         bitrate.asObservable()
     }
 
-    /// Full HLS variant ladder discovered for this item, sorted by
-    /// bandwidth (ascending). Rx mirror of
-    /// `KitharaPlayerItem.variantsDiscovered`.
+    /// Discovered HLS variants sorted by ascending bandwidth.
     var rxVariantsDiscovered: Observable<[Variant]> {
         variantsDiscovered.asObservable()
     }
 
-    /// Variant the ABR controller selected (pre-apply). Rx mirror of
-    /// `KitharaPlayerItem.variantSelected`.
+    /// ABR-selected variant (pre-apply).
     var rxVariantSelected: Observable<Variant> {
         variantSelected.asObservable()
     }
 
-    /// Variant audible to the user (post-apply). Rx mirror
-    /// of `KitharaPlayerItem.variantApplied`.
+    /// Active audible variant (post-apply).
     var rxVariantApplied: Observable<Variant> {
         variantApplied.asObservable()
     }
 
-    /// Fires once when the item transitions to `readyToPlay`. Use
-    /// this to chain UI affordances like enabling the play button.
-    /// Rx mirror of `KitharaPlayerItem.readyToPlay`.
+    /// Fires once when item reaches `readyToPlay`.
     var rxReadyToPlay: Observable<Void> {
         readyToPlay.asObservable()
     }
 
-    /// Fires when the item finishes playing to the end of its
-    /// timeline. Engine does not auto-advance - subscribe to drive
-    /// queue progression. Rx mirror of `KitharaPlayerItem.didReachEnd`.
+    /// Fires at natural end (does not auto-advance).
     var rxDidReachEnd: Observable<Void> {
         didReachEnd.asObservable()
     }
 
-    /// Fires when playback stalls waiting on bytes. Used to surface
-    /// rebuffering UI. Rx mirror of `KitharaPlayerItem.didStall`.
+    /// Fires when playback stalls waiting on bytes.
     var rxDidStall: Observable<Void> {
         didStall.asObservable()
     }
 
-    /// Item-scoped error stream. Emits on transient demuxer/decoder
-    /// failures and the fatal `didFail`. Rx mirror of
-    /// `KitharaPlayerItem.error`.
+    /// Item-scoped error stream.
     var rxError: Observable<Error> {
         error.asObservable()
     }

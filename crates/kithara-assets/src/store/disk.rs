@@ -29,6 +29,8 @@ where
     pub(super) event_bus: Option<EventBus>,
     pub(super) flush_hub: Option<Arc<FlushHub>>,
     pub(super) root_dir: PathBuf,
+    /// Owns `root_dir` when the builder created it as a throwaway root.
+    pub(super) throwaway_root: Option<tempfile::TempDir>,
     pub(super) pools: PoolRegion<S>,
 }
 
@@ -49,6 +51,7 @@ where
         pools,
         event_bus,
         availability,
+        throwaway_root,
     } = setup;
     let cancel = CancelScope::new(cancel).token();
     let hub = flush_hub.unwrap_or_else(|| FlushHub::new(cancel.child(), FlushPolicy::default()));
@@ -87,6 +90,7 @@ where
         Arc::clone(&deleter),
         Arc::clone(&config),
         offline_index.clone(),
+        throwaway_root,
     ));
     let base = Arc::clone(&disk);
     let store = AssetStore::<S>::decorate_backend(
@@ -125,9 +129,8 @@ pub(super) struct OfflineRuntime {
     pub(super) pins: PinsIndex,
 }
 
-/// Unique throwaway disk root used when the builder gets no backend.
-pub(super) fn fresh_temp_root() -> PathBuf {
-    tempfile::tempdir()
-        .expect("BUG: failed to create AssetStore temp dir")
-        .keep()
+/// Unique throwaway disk root used when the builder gets no backend. The
+/// disk backend owns this root until its last owner drops.
+pub(super) fn fresh_temp_root() -> tempfile::TempDir {
+    tempfile::tempdir().expect("BUG: failed to create AssetStore temp dir")
 }

@@ -14,11 +14,9 @@
 
 # kithara-devtools-quality
 
-Quality assessment synthesis, Quality Lab analyzer integration, LCOM4 cohesion metrics, and CI quality report rendering.
+Quality assessment synthesis, Quality Lab analyzers, LCOM4 cohesion metrics, and CI report rendering for `kithara-devtools`.
 
 ## Usage
-
-Consumed by `kithara-devtools` (`just quality` and `just ci report`).
 
 ```sh
 just quality assess
@@ -27,13 +25,4 @@ just quality lab run audio-callback-tails
 just ci report --artifacts target/ci-artifacts
 ```
 
-Prints assessment scores, Quality Lab analyzers and budgets, or the CI Markdown
-report path. On macOS, it also runs the `audio-callback-tails` USDT/DTrace
-collector and fails non-zero on findings or missing collection.
-
-## Key Types
-
-- `QualityCommand`: Subcommands for quality assessment, summary, lab runs, and test audits.
-- `CiReportArgs`: CLI arguments for `ci report` artifact aggregation.
-- `assessment::AssessArgs`: Arguments controlling evidence collection depth and profile.
-- `lab::LabCommand`: Heavyweight external analyzer runner interface.
+On macOS, `audio-callback-tails` runs the USDT/DTrace collector and fails non-zero on findings or missing collection.

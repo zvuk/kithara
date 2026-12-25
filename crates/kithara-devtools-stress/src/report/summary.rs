@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use kithara_devtools_context::{
     common::project::{StressEvidenceConfig, StressRenderBudgets},
-    consts::{MAX_INVENTORY_BYTES, MAX_JUNIT_BYTES},
+    consts::{MAX_INVENTORY_BYTES, MAX_JUNIT_BYTES, MAX_STRESS_JUNIT_BYTES},
     io::read_bounded_utf8,
     junit::{CaseTiming, JunitReport, parse_junit_report},
     verdict::NotClean,
@@ -28,30 +28,27 @@ use crate::consts;
 #[derive(Debug, Args, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
 pub struct StressReportArgs {
-    /// Optional directory containing structured try envelopes.
+    /// Directory containing structured try envelopes.
     #[arg(long)]
     #[field(with = with_optional_envelopes, vis = "pub")]
     pub(super) envelope_dir: Option<PathBuf>,
-    /// Optional line evidence whose records carry nextest try identifiers.
+    /// Line evidence carrying nextest try identifiers.
     #[arg(long)]
     #[field(with = with_optional_lines, vis = "pub")]
     pub(super) line_log: Option<PathBuf>,
-    /// Optional one-second Linux host and cgroup pressure samples.
+    /// One-second Linux host and cgroup pressure samples.
     #[arg(long)]
     #[field(with = with_pressure, option_set_some, vis = "pub")]
     pub(super) pressure_log: Option<PathBuf>,
-    /// Optional log of the command that produced this lane, read only when its
-    /// evidence cannot be, to name what stopped it.
+    /// Command log read only when evidence fails.
     #[arg(long)]
     #[field(with = with_optional_command_log, vis = "pub")]
     pub(super) command_log: Option<PathBuf>,
-    /// Machine-readable output from `cargo nextest list` for the same selection.
+    /// Output from `cargo nextest list` for this selection.
     #[arg(long)]
     inventory: PathBuf,
-    /// `JUnit` emitted by the nextest stress profile.
     #[arg(long)]
     junit: PathBuf,
-    /// Markdown summary destination.
     #[arg(long)]
     output: PathBuf,
     #[arg(skip)]
@@ -60,11 +57,10 @@ pub struct StressReportArgs {
     #[arg(skip)]
     #[field(with, vis = "pub")]
     pub(super) render: StressRenderBudgets,
-    /// Explain an absent `JUnit` as fallout from the primary nextest step.
+    /// Explain absent `JUnit` as fallout from the primary step.
     #[arg(long)]
     #[field(with, vis = "pub")]
     allow_missing: bool,
-    /// Number of stress iterations requested from nextest.
     #[arg(long)]
     expected_count: usize,
 }
@@ -91,9 +87,7 @@ impl StressReportArgs {
 #[derive(Debug, Default)]
 struct TestStats {
     failed_iterations: BTreeSet<usize>,
-    /// Iterations that failed a try and passed a later one. Retried passes stay
-    /// separate from failures: folding them into either column lets a reproduced
-    /// defect report green.
+    /// Iterations that failed a try and passed a later one.
     flaky_iterations: BTreeSet<usize>,
     observed_iterations: BTreeSet<usize>,
     max_secs: f64,
@@ -101,13 +95,10 @@ struct TestStats {
 
 #[derive(Debug)]
 struct RenderedReport {
-    /// What each test did in this lane, kept so lanes can be put side by side.
     rates: BTreeMap<TestId, LaneRate>,
-    /// Repeats [`quarantine_poisoned_iterations`] threw out, kept so the
-    /// evidence census can be held to the same set as the rate tables.
+    /// Repeats dropped by [`quarantine_poisoned_iterations`].
     quarantined: BTreeSet<usize>,
-    /// What the evidence is missing, or `None` when it accounts for every
-    /// requested try of every selected test.
+    /// Missing-evidence description, or `None` when complete.
     incomplete: Option<String>,
     markdown: String,
 }
@@ -120,8 +111,7 @@ struct EvidenceProblems {
     total: usize,
 }
 
-/// Per-test rates of one lane across the modes that ran it, one column per
-/// mode. The lane is `None` when comparing command modes.
+/// Per-test mode rates for one lane (`None` for command modes).
 pub type Comparison = (Option<String>, Vec<(String, BTreeMap<TestId, LaneRate>)>);
 
 impl EvidenceProblems {
@@ -142,11 +132,6 @@ impl EvidenceProblems {
         }
     }
 
-    /// The shortfall in one sentence, or `None` when there is none.
-    ///
-    /// The run document names why a lane cannot stand beside the others, and
-    /// the lane already phrased each problem. Re-deriving a cause once wrongly
-    /// blamed "fewer iterations than requested" on a full lane.
     fn shortfall(&self) -> Option<String> {
         let first = self.rows.first()?;
         let rest = self.total.saturating_sub(1);
@@ -161,42 +146,27 @@ impl EvidenceProblems {
 ///
 /// # Errors
 ///
-/// Returns an error if evidence is absent, incomplete, invalid, or has a failed
-/// try. Also fails if the expected count is zero or output cannot be written.
+/// Fails if evidence is missing, invalid, has a failed try, `expected_count` is zero, or writing fails.
 pub fn run(args: &StressReportArgs) -> Result<()> {
     let lane = lane_report(args)?;
     write_report(&args.output, &lane.markdown)?;
     lane.verdict
 }
 
-/// One lane's evidence: what it reads out of the artifact, and the verdict that
-/// reading carries.
-///
-/// Rendering is separated from writing so one document can hold several lanes.
-/// Separate files would split flake attribution across documents and force
-/// readers to join them by hand.
+/// One lane's evidence and verdict.
 pub struct LaneReport {
     pub rates: BTreeMap<TestId, LaneRate>,
-    /// How many of this lane's tries the command rejected, for a lane whose
-    /// verdict is an exit code rather than a set of test results.
+    /// Rejected tries for exit-code-only command lanes.
     pub attempts: Option<LaneRate>,
-    /// What bars this lane from the comparison, or `None` when nothing does.
-    ///
-    /// A readable lane can still fall short: quarantined repeats, early stops,
-    /// or missing tests. Rates over survivors distort the answer. A partial
-    /// overlay is different: truncated census or missing envelopes cost
-    /// diagnosis, not `JUnit` counts.
+    /// Reason this lane cannot enter comparisons, or `None`.
     pub incomplete: Option<String>,
     pub verdict: Result<()>,
     pub markdown: String,
-    /// Whether the lane produced valid per-try evidence. Missing or invalid
-    /// artifacts cannot stand in a comparison without contradicting per-lane
-    /// verdicts.
+    /// True when the lane produced valid per-try evidence.
     pub readable: bool,
 }
 
-/// How often one test failed, and how often it only passed on a retry, in one
-/// lane.
+/// Failure and retried-pass counts for one test in one lane.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LaneRate {
     pub attempts: usize,
@@ -204,14 +174,11 @@ pub struct LaneRate {
     pub flaky: usize,
 }
 
-/// Reads one lane's `JUnit` artifact and states what it recorded.
-///
-/// A retried pass counts against the lane. It is what stress runs exist to
-/// find; reading only `failed` let a defect reproduced fifty times look clean.
+/// Reads one lane's `JUnit` artifact; retried passes count against it.
 ///
 /// # Errors
 ///
-/// Returns an error if `expected_count` is zero or evidence validation fails.
+/// Fails if `expected_count` is zero or validation fails.
 pub fn lane_report(args: &StressReportArgs) -> Result<LaneReport> {
     validate_expected_count(args.expected_count)?;
     let blocked = lane_blocker(args);
@@ -245,7 +212,7 @@ pub fn lane_report(args: &StressReportArgs) -> Result<LaneReport> {
             ));
         }
     };
-    let xml = match read_bounded_utf8(&args.junit, MAX_JUNIT_BYTES, "stress JUnit") {
+    let xml = match read_bounded_utf8(&args.junit, MAX_STRESS_JUNIT_BYTES, "stress JUnit") {
         Ok(xml) => xml,
         Err(error)
             if error
@@ -355,37 +322,63 @@ pub fn lane_report(args: &StressReportArgs) -> Result<LaneReport> {
     })
 }
 
-/// Check the inventory-by-iteration contract before recording the primary exit
-/// status. The full reporter writes detail later. This narrow check stops a
-/// missing or partial `JUnit` from looking green.
+/// Checks inventory-by-iteration completeness before recording exit status.
+///
+/// A stress lane stores the output of every repeat, so its `JUnit` uses a
+/// larger bound than the shared one.
 ///
 /// # Errors
 ///
-/// Returns a concise stress verdict when either artifact is unavailable or
-/// invalid, any selected try is absent, or any recorded try failed.
+/// Fails if artifacts are missing, invalid, incomplete, or contain failures.
 pub fn validate_primary_evidence(
     inventory_path: &Path,
     junit_path: &Path,
     expected_count: usize,
     budgets: &StressRenderBudgets,
 ) -> Result<()> {
-    read_primary_evidence(inventory_path, junit_path, expected_count, budgets).map(|_| ())
+    read_primary_evidence_within(
+        inventory_path,
+        junit_path,
+        expected_count,
+        budgets,
+        MAX_STRESS_JUNIT_BYTES,
+    )
+    .map(|_| ())
 }
 
-/// Reads complete, failure-free inventory-correlated repetition evidence.
+/// Reads complete, failure-free repetition evidence.
+///
+/// The `JUnit` is read with the shared reader bound.
 ///
 /// # Errors
 ///
-/// Returns an error if inputs cannot be read or fail repetition validation.
+/// Fails if inputs cannot be read or fail validation.
 pub fn read_primary_evidence(
     inventory_path: &Path,
     junit_path: &Path,
     expected_count: usize,
     budgets: &StressRenderBudgets,
 ) -> Result<(BTreeSet<TestId>, JunitReport)> {
+    read_primary_evidence_within(
+        inventory_path,
+        junit_path,
+        expected_count,
+        budgets,
+        MAX_JUNIT_BYTES,
+    )
+}
+
+/// Reads the evidence with `max_junit_bytes` as the bound of the `JUnit` file.
+fn read_primary_evidence_within(
+    inventory_path: &Path,
+    junit_path: &Path,
+    expected_count: usize,
+    budgets: &StressRenderBudgets,
+    max_junit_bytes: u64,
+) -> Result<(BTreeSet<TestId>, JunitReport)> {
     validate_expected_count(expected_count)?;
     let inventory = read_inventory(inventory_path).map_err(primary_evidence_finding)?;
-    let xml = read_bounded_utf8(junit_path, MAX_JUNIT_BYTES, "stress JUnit")
+    let xml = read_bounded_utf8(junit_path, max_junit_bytes, "stress JUnit")
         .map_err(primary_evidence_finding)?;
     let junit = parse_junit_report(&xml).map_err(primary_evidence_finding)?;
     validate_correlation_metadata(&junit).map_err(primary_evidence_finding)?;
@@ -410,11 +403,6 @@ pub fn read_primary_evidence(
     }
 }
 
-/// Names the finding a verdict would otherwise swallow.
-///
-/// `NotClean` stands for a check whose findings print above it. Converting a
-/// reader error without printing leaves nothing above the verdict and loses
-/// the unreadable path.
 fn primary_evidence_finding(error: impl Display) -> anyhow::Error {
     println!("stress run evidence: {error:#}");
     NotClean::reported("stress run evidence")
@@ -464,20 +452,12 @@ fn render_missing(
     )
 }
 
-/// Reads what stopped a lane whose evidence could not be read.
-///
-/// Only that lane. A readable lane's log adds nothing beyond its evidence, so
-/// scanning it wastes a bounded pass on healthy lanes.
 fn lane_blocker(args: &StressReportArgs) -> Option<Blocker> {
     let log = args.command_log.as_ref()?;
     let text = read_bounded_utf8(log, consts::MAX_LANE_LOG_BYTES, "stress lane log").ok()?;
     blocker(&text, &args.render)
 }
 
-/// States the cause beside the parser complaint that stands in for it.
-///
-/// The complaint stays because it records what failed. Dropping it leaves
-/// readers with nothing when no diagnostic appears in the log.
 fn append_blocker(markdown: &mut String, found: &Blocker, budgets: &StressRenderBudgets) {
     markdown.push_str("\nWhat stopped the lane, from its own log:\n\n");
     for line in &found.lines {
@@ -508,7 +488,7 @@ fn read_inventory(path: &Path) -> Result<BTreeSet<TestId>> {
 ///
 /// # Errors
 ///
-/// Returns an error when the inventory JSON cannot be parsed.
+/// Fails if the JSON cannot be parsed.
 pub fn validate_inventory(json: &str) -> Result<()> {
     parse_inventory(json).map(|_| ())
 }
@@ -520,13 +500,8 @@ fn validate_expected_count(expected_count: usize) -> Result<()> {
     Ok(())
 }
 
-/// Compares modes within each lane, ordered by disagreement: equal failure
-/// rates do not implicate the clocks, while differing rates must remain visible.
-/// A unit is one lane mode or command mode. Lanes have different tests and are
-/// never compared with one another. A missing test is absent, not a zero failure
-/// rate: feature toggles can exclude targets. Try-based modes are reported
-/// separately because their exit codes give no per-test rates. Every excluded
-/// unit is named with its reason so the report cannot imply unmeasured coverage.
+/// Compares modes within each lane, ordered by disagreement.
+/// Try-based modes are separate. Excluded units include their reason.
 #[must_use]
 pub fn render_run_comparison(
     measured: &[Comparison],
@@ -687,12 +662,6 @@ fn render_per_test_comparison(
     }
 }
 
-/// Which modes a test's redness survives in, as one phrase.
-///
-/// Rate columns carry this, but require holding three numbers and mode names in
-/// mind. In run 32075786002, `packaged_abr_switch` failed 2/50 on
-/// `reproduction-flash-on` and 0/50 elsewhere, implicating only the virtual
-/// clock.
 fn mode_span(modes: &[(String, BTreeMap<TestId, LaneRate>)], cells: &[Option<LaneRate>]) -> String {
     let selected = cells.iter().flatten().count();
     let red = cells
@@ -713,10 +682,6 @@ fn mode_span(modes: &[(String, BTreeMap<TestId, LaneRate>)], cells: &[Option<Lan
     }
 }
 
-/// How far apart the modes are on one test, as a fraction.
-///
-/// A test selected by only some modes is maximally interesting. Modes cannot be
-/// compared on it, so readers must see it first.
 fn disagreement(cells: &[Option<LaneRate>]) -> f64 {
     if cells.iter().any(Option::is_none) {
         return f64::INFINITY;
@@ -738,23 +703,13 @@ fn disagreement(cells: &[Option<LaneRate>]) -> f64 {
     high - low
 }
 
-/// What a command lane's own test runner recorded, gathered from the reports the
-/// lane kept.
-///
-/// Counted per execution, not per try. Fifty single-launch repeats record one
-/// execution per launch, while one launch with repeat fifty records fifty.
-/// Counting tries calls the second "one in one".
+/// Per-execution outcomes gathered from a command lane's reports.
 #[derive(Debug, Default)]
 pub struct AttemptRecords {
-    /// Failed and total executions of each test the reports name.
     pub rates: BTreeMap<TestId, LaneRate>,
-    /// Tries each failing test failed in.
     failed_in: BTreeMap<TestId, BTreeSet<usize>>,
-    /// Rejected tries that wrote no report at all.
     silent: BTreeSet<usize>,
-    /// Tries whose report could not be read.
     unreadable: BTreeSet<usize>,
-    /// How many tries the lane recorded.
     attempts: usize,
 }
 
@@ -764,10 +719,7 @@ impl AttemptRecords {
         self.rates.is_empty() && self.silent.is_empty() && self.unreadable.is_empty()
     }
 
-    /// The most executions any one test recorded.
-    ///
-    /// This holds an internally repeating lane accountable. Its report must show
-    /// the requested repeats, or the run stopped short of its claim.
+    /// Highest execution count recorded by any one test.
     #[must_use]
     pub fn repeats(&self) -> usize {
         self.rates
@@ -777,21 +729,14 @@ impl AttemptRecords {
             .unwrap_or(0)
     }
 
-    /// Executions the runner failed and then retried into a pass.
-    ///
-    /// Summed over every test rather than counted per test, because a lane is
-    /// judged by whether any execution needed a retry at all. The exit code
-    /// cannot say: the runner reports success once the retry passes.
+    /// Total retried passes across all tests.
     #[must_use]
     pub fn retried(&self) -> usize {
         self.rates.values().map(|rate| rate.flaky).sum()
     }
 }
 
-/// Reads every report a command lane kept and counts what its runner recorded.
-///
-/// Rejected tries without a report are recorded too and are more serious. The
-/// process died before writing anything, matching a crash outside any test.
+/// Reads command-lane reports and counts rejected reportless tries.
 #[must_use]
 pub fn attempt_records(directory: &Path, codes: &[i32]) -> AttemptRecords {
     let mut records = AttemptRecords {
@@ -829,16 +774,7 @@ pub fn attempt_records(directory: &Path, codes: &[i32]) -> AttemptRecords {
     records
 }
 
-/// Names what a command lane's own test runner recorded.
-///
-/// An exit code says a run failed, not which test. When the runner writes a
-/// report, this turns it into the test name and failure rate.
-///
-/// Retried passes are named separately. No exit code and no failure row carries
-/// them, so without that line the sentence over the table reads as a clean lane.
-///
-/// Print the try column only when more than one try exists. Single-launch
-/// lanes would otherwise repeat the same value on every row.
+/// Appends command-lane test outcomes; prints try column only when more than one try exists.
 pub fn append_attempt_reports(
     out: &mut String,
     records: &AttemptRecords,
@@ -918,11 +854,11 @@ fn join_attempts(attempts: &BTreeSet<usize>, budgets: &StressRenderBudgets) -> S
         .join(", ")
 }
 
-/// Writes the rendered stress Markdown report to `path`.
+/// Writes the Markdown report to `path`.
 ///
 /// # Errors
 ///
-/// Returns an error if creating parent directories or writing the file fails.
+/// Fails if directory creation or writing fails.
 pub fn write_report(path: &Path, markdown: &str) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -933,8 +869,6 @@ pub fn write_report(path: &Path, markdown: &str) -> Result<()> {
     fs::write(path, markdown).with_context(|| format!("write stress report {}", path.display()))
 }
 
-/// Validate each testcase against the selection and fold the survivors into
-/// per-test stats; every rejection becomes an evidence problem.
 fn collect_stats(
     cases: &[CaseTiming],
     inventory: &BTreeSet<TestId>,
@@ -1147,11 +1081,6 @@ fn render(
     }
 }
 
-/// Hold the evidence census to the repeats the rate tables kept.
-///
-/// Run 32068408884 lost repeats 23-49 of `flash-off` to a broken host. Rate
-/// tables quarantined them, but the census still read them: 98226 poisoned
-/// failures and 412 bogus "divergent" lines.
 fn retain_census_cases(cases: &mut Vec<CaseTiming>, quarantined: &BTreeSet<usize>) {
     if quarantined.is_empty() {
         return;
@@ -1162,27 +1091,15 @@ fn retain_census_cases(cases: &mut Vec<CaseTiming>, quarantined: &BTreeSet<usize
     });
 }
 
-/// Pull environment-poisoned repeats out of the aggregate before any rate is
-/// computed.
-///
-/// A flake fails in some repeats while the suite passes. A repeat failing a
-/// quarter or more of the suite reflects the environment. Run #5 lost repeats
-/// 44-50 to an evicted volume, causing ~1200 phantom rates when binaries
-/// vanished. Such repeats leave every rate; the report names them and their
-/// coverage gap instead.
+/// Removes repeats where a quarter or more of the suite failed (environment fault).
 fn quarantine_poisoned_iterations(
     tests: &mut BTreeMap<TestId, TestStats>,
     observed: &mut BTreeSet<usize>,
 ) -> BTreeMap<usize, (usize, usize)> {
-    /// A repeat qualifies for quarantine only after running at least this many
-    /// cases. Narrow filters (one test, fifty repeats) keep honest failures,
-    /// where mass failure equals the flake.
+    /// Minimum cases per repeat before quarantine applies.
     const QUARANTINE_MIN_CASES: usize = 20;
 
-    /// Quarantine a repeat when `failed * SHARE >= cases` - a quarter of the
-    /// suite failing in one repeat. Real flake clusters stay far below this
-    /// (run #5 lost under 1%). Environment events (evicted volume, vanished
-    /// binaries) fail the suite wholesale.
+    /// Quarantine when `failed * QUARANTINE_FAIL_SHARE >= cases`.
     const QUARANTINE_FAIL_SHARE: usize = 4;
 
     let mut per_iteration = BTreeMap::<usize, (usize, usize)>::new();
@@ -1376,11 +1293,7 @@ fn render_iterations(iterations: &BTreeSet<usize>, budgets: &StressRenderBudgets
     rendered
 }
 
-/// Sanitize text for one Markdown table cell, bounding it around the middle.
-///
-/// An over-long diagnostic keeps both head (level, target, message) and tail.
-/// Tracing lines put key fields last (run #5 lost `queued=`), and assertion
-/// messages put their values last.
+/// Sanitizes and middle-truncates one Markdown table cell.
 pub(super) fn markdown_cell(text: &str, budgets: &StressRenderBudgets) -> String {
     let sanitized = text
         .replace('|', "\\|")
@@ -1450,9 +1363,6 @@ mod tests {
         assert!(!markdown.contains("demo::tests other"), "{markdown}");
     }
 
-    /// A retried pass is neither a failure nor a clean pass. Counting only
-    /// failures let a lane that reproduced a defect and passed on the second
-    /// try report as green.
     #[test]
     fn a_run_whose_only_defect_is_a_retried_pass_is_not_passed() {
         let mut flaky = case("seek", 1, false, 0.25);
@@ -1478,7 +1388,6 @@ mod tests {
         assert!(markdown.contains("- Retried passes: `1`"), "{markdown}");
     }
 
-    /// A count says a retry happened; only a row says which test needed it.
     #[test]
     fn a_retried_pass_names_the_test_and_the_iteration() {
         let mut flaky = case("seek", 1, false, 0.25);
@@ -1512,8 +1421,6 @@ mod tests {
         assert!(cell.ends_with("queued=7"), "{cell}");
     }
 
-    /// The cell bound is config, not a constant: a project that narrows it
-    /// gets a narrower cell, still head-and-tail rather than head-only.
     #[test]
     fn a_narrowed_cell_budget_bounds_the_cell_at_the_configured_width() {
         let mut budgets = StressRenderBudgets::default();
@@ -1527,8 +1434,6 @@ mod tests {
         assert!(cell.ends_with(&"t".repeat(10)));
     }
 
-    /// Config bounds the failure table. Lowering the budget shows fewer rows
-    /// and an accurate count of hidden rows.
     #[test]
     fn a_lowered_failure_budget_shortens_the_failure_table() {
         let cases = vec![
@@ -1557,7 +1462,6 @@ mod tests {
         );
     }
 
-    /// 25 tests, 4 repeats; repeat 0 fails wholesale, the rest are clean.
     fn mass_failure_run() -> (Vec<CaseTiming>, BTreeSet<TestId>) {
         let names = (0..25).map(|i| format!("case_{i:02}")).collect::<Vec<_>>();
         let mut cases = Vec::new();
@@ -1619,8 +1523,6 @@ mod tests {
         );
     }
 
-    /// The census reads a repeat that never ran as a repeat that failed,
-    /// so every line a live repeat logged becomes "divergent" against it.
     #[test]
     fn a_quarantined_repeat_is_kept_out_of_the_census() {
         let (mut cases, selected) = mass_failure_run();
@@ -1642,8 +1544,6 @@ mod tests {
         );
     }
 
-    /// The census is what names a cause, so it must keep every repeat the rate
-    /// tables still count.
     #[test]
     fn a_kept_repeat_stays_in_the_census() {
         let (mut cases, selected) = mass_failure_run();
@@ -1873,9 +1773,6 @@ mod tests {
         assert!(!markdown.contains(too_wide.as_str()), "{markdown}");
     }
 
-    /// A retried pass stores its evidence outside the testcase body. Nextest
-    /// keeps the failing try in `flakyFailure` and puts passing streams on the
-    /// testcase. Ordinary reads describe only the green run.
     #[test]
     fn a_retried_pass_carries_its_failing_attempt_into_the_evidence() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -1929,9 +1826,6 @@ seek landed short of the requested frame
         );
     }
 
-    /// One case's runaway retained output names itself and marks the lane
-    /// incomplete. It must not invalidate other cases' evidence, which cost run
-    /// #8 its flash-off lane.
     #[test]
     fn an_oversized_case_is_named_without_invalidating_the_lane() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -2067,9 +1961,6 @@ seek landed short of the requested frame
         }
     }
 
-    /// A lane that never compiled writes an empty inventory. The report used to
-    /// print only the parser complaint, ignoring the build diagnostic sitting in
-    /// the log beside it.
     #[test]
     fn an_unreadable_lane_names_what_its_own_log_says_stopped_it() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -2167,10 +2058,6 @@ seek landed short of the requested frame
         assert!(markdown.contains("Failed attempts: `1`"), "{markdown}");
     }
 
-    /// A lane's counts come from its `JUnit` report; the evidence overlays only
-    /// explain them. Run 33752112563 grew a census log past the bound. Folding
-    /// that shortfall into completeness wrongly dropped five failing tests and
-    /// a complete lane.
     #[test]
     fn a_partial_evidence_overlay_leaves_a_complete_lane_complete() {
         const FAILED: &str = r#"<testsuites uuid="run" timestamp="2026-08-13T12:00:00Z">
@@ -2279,9 +2166,6 @@ seek landed short of the requested frame
         );
     }
 
-    /// A target the project's `default-filter` excludes is listed by nextest
-    /// with this status and no testcases. Reading it as a malformed inventory
-    /// stopped the run before it ran a single test.
     #[test]
     fn a_suite_skipped_by_the_default_filter_contributes_no_tests() {
         let json = r#"{
@@ -2309,9 +2193,6 @@ seek landed short of the requested frame
         );
     }
 
-    /// A lane whose filter never reaches a package's binaries gets them back from nextest under a
-    /// bare skip, listing nothing. Rejecting that dropped three 146-test units over four such
-    /// suites.
     #[test]
     fn a_suite_nextest_skipped_outright_contributes_no_tests() {
         let json = r#"{
@@ -2395,13 +2276,10 @@ seek landed short of the requested frame
         )
     }
 
-    /// The comparison of one lane, its modes as columns.
     fn one_lane(modes: Vec<(String, BTreeMap<TestId, LaneRate>)>) -> Vec<Comparison> {
         vec![(Some("workspace".to_owned()), modes)]
     }
 
-    /// Each lane is compared with itself across modes. A column per lane would
-    /// mix unrelated tests and hide which clock owns a flake.
     #[test]
     fn each_lane_is_compared_across_modes_on_its_own() {
         let table = render_run_comparison(
@@ -2480,8 +2358,6 @@ seek landed short of the requested frame
         assert!(table.contains("needs two verified modes"), "{table}");
     }
 
-    /// A test that only one lane can redden is a defect of that lane's
-    /// configuration, not of the code every lane shares.
     #[test]
     fn a_test_red_in_one_lane_names_that_lane() {
         let table = render_run_comparison(
@@ -2498,8 +2374,6 @@ seek landed short of the requested frame
         assert!(table.contains("only flash-on"), "{table}");
     }
 
-    /// Redness every lane reproduces cannot be blamed on any one lane's
-    /// configuration, and the table must say so rather than name a lane.
     #[test]
     fn a_test_red_in_every_lane_names_no_lane() {
         let table = render_run_comparison(
@@ -2527,9 +2401,6 @@ seek landed short of the requested frame
         )
     }
 
-    /// A lane whose verdict is one exit code per try has no per-test rate to
-    /// put in the table above. Dropping it from the run for that reason is
-    /// how a sanitizer lane runs and reports nothing.
     #[test]
     fn a_lane_measured_by_attempts_is_reported_beside_the_per_test_lanes() {
         let table = render_run_comparison(
@@ -2563,9 +2434,6 @@ seek landed short of the requested frame
         );
     }
 
-    /// On 2026-08-16, thirty-three of fifty repeats were quarantined as
-    /// environment poisoning. The lane printed `INCOMPLETE` yet stayed in the
-    /// six lanes with trustworthy evidence.
     #[test]
     fn an_excluded_lane_is_kept_out_of_the_trustworthy_count() {
         let table = render_run_comparison(
@@ -2638,8 +2506,6 @@ seek landed short of the requested frame
         out
     }
 
-    /// One report holding several repeats of one test, which is what a lane run
-    /// under `--stress-count` writes.
     fn repeated_case(name: &str, outcomes: &[bool]) -> String {
         let suites = outcomes
             .iter()
@@ -2709,9 +2575,6 @@ seek landed short of the requested frame
         assert!(out.contains("could not be read"), "{out}");
     }
 
-    /// A lane launched once with a repeat count runs every repeat inside one
-    /// report. Counting launches there would divide by one and call a violation
-    /// that fired once in three "every try".
     #[test]
     fn every_repeat_inside_one_report_is_counted() {
         let temp = kept_reports(&[(0, &repeated_case("mix_tap", &[false, true, false]))]);
@@ -2728,8 +2591,6 @@ seek landed short of the requested frame
         );
     }
 
-    /// Recorded repeats are checked against the requested count. A run that
-    /// stopped at two of fifty fails its claim, and only the report shows it.
     #[test]
     fn the_recorded_repeats_are_the_most_any_test_ran() {
         let temp = kept_reports(&[(0, &repeated_case("mix_tap", &[false, true, false]))]);
@@ -2739,8 +2600,6 @@ seek landed short of the requested frame
         assert_eq!(records.repeats(), 3);
     }
 
-    /// Repeats spread over separate launches add up the same way: the number
-    /// that matters is executions, whichever side ran the repetition.
     #[test]
     fn executions_from_separate_launches_are_added_together() {
         let temp = kept_reports(&[
@@ -2760,8 +2619,6 @@ seek landed short of the requested frame
         );
     }
 
-    /// A single-launch lane writes one try marker. A try column would print `0`
-    /// on every row, falsely implying failures were timed.
     #[test]
     fn a_single_launch_is_reported_without_an_attempt_column() {
         let temp = kept_reports(&[(0, &repeated_case("mix_tap", &[false, true, false]))]);

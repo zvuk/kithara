@@ -149,9 +149,6 @@ fn update_field(hasher: &mut Sha256, value: &[u8]) {
 }
 
 fn excluded(root: &Path, path: &Path, file_type: fs::FileType) -> bool {
-    if file_type.is_dir() && path.strip_prefix(root) == Ok(Path::new("tests/fixtures")) {
-        return true;
-    }
     if path.parent() != Some(root) {
         return false;
     }
@@ -299,24 +296,6 @@ mod tests {
             root.path().join("nested/.xtask-cache.temporary"),
             b"changed",
         )?;
-        assert_ne!(before, tree(root.path(), Path::new("fixture"))?);
-        Ok(())
-    }
-
-    #[test]
-    fn test_fixture_trees_stay_out_of_the_package_digest() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        fs::create_dir_all(root.path().join("src"))?;
-        fs::create_dir_all(root.path().join("tests/fixtures"))?;
-        fs::write(root.path().join("src/lib.rs"), b"source")?;
-        fs::write(root.path().join("tests/fixtures/sample.txt"), b"old")?;
-        fs::write(root.path().join("tests/case.rs"), b"old")?;
-        let before = tree(root.path(), Path::new("fixture"))?;
-
-        fs::write(root.path().join("tests/fixtures/sample.txt"), b"changed")?;
-        assert_eq!(before, tree(root.path(), Path::new("fixture"))?);
-
-        fs::write(root.path().join("tests/case.rs"), b"changed")?;
         assert_ne!(before, tree(root.path(), Path::new("fixture"))?);
         Ok(())
     }

@@ -8,8 +8,6 @@ use crate::consts;
 /// Every distinct finding, and the tries it appeared in.
 pub(crate) type Findings = BTreeMap<String, BTreeSet<usize>>;
 
-/// Groups a log's sanitizer findings by what they say, not by how often the
-/// process died.
 pub(crate) fn findings(
     log: &str,
     evidence: &StressEvidenceConfig,
@@ -59,11 +57,6 @@ impl Block {
         }
     }
 
-    /// Takes one line of the sanitizer's report; false once the report ends.
-    ///
-    /// The report runs from its `ERROR:` header to the first blank line after
-    /// it. Test-runner output resumes there, and reading on would attribute an
-    /// unrelated source location to the violation.
     fn push(&mut self, line: &str) -> bool {
         if line.trim().is_empty() {
             return false;
@@ -87,7 +80,7 @@ impl Block {
     }
 }
 
-/// A frame line of a sanitizer stack: `#<n> 0x<address> …`.
+/// Frame line: `#<n> 0x<address> ...`.
 fn is_frame(line: &str) -> bool {
     let Some(rest) = line.trim_start().strip_prefix('#') else {
         return false;
@@ -111,11 +104,6 @@ fn finish(
     }
 }
 
-/// The contract a sanitizer says was violated, from its report header.
-///
-/// The header names the sanitizer and then the violation. Both matter
-/// because a run can repeat more than one sanitizer, and a finding must
-/// name its source.
 fn error_kind(line: &str) -> Option<String> {
     let (_, tail) = line.split_once("ERROR: ")?;
     let (sanitizer, violation) = tail.split_once(": ")?;
@@ -161,9 +149,6 @@ mod tests {
         assert_eq!(attempts, &BTreeSet::from([0]));
     }
 
-    /// A violation that fires on some tries and not others is the whole
-    /// reason the lane is repeated. Reporting it without saying which tries
-    /// would leave a one-in-fifty violation looking the same as a certain one.
     #[test]
     fn the_same_violation_on_two_attempts_is_one_finding_with_both_attempts() {
         let log = format!(
@@ -194,8 +179,6 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
     }
 
-    /// The report ends at the blank line after it. Reading past that would
-    /// attribute the next test's source locations to this violation.
     #[test]
     fn output_after_the_report_does_not_join_the_finding() {
         let found = findings(
@@ -208,13 +191,8 @@ mod tests {
         assert!(!signature.contains("rt_metrics"), "{signature}");
     }
 
-    /// A finding whose stack is addresses names the contract and call, not a
-    /// source site. Rendering it normally implies "no project frames", which
-    /// falsely blames code instead of the run.
     #[test]
     fn a_stack_the_symbolizer_never_resolved_is_declared_unsymbolized() {
-        /// What the run of 2026-08-15 collected: a stack the
-        /// sanitizer printed without a symbolizer, so every frame is an address.
         const UNSYMBOLIZED: &str = "\
 ==2837838==ERROR: RealtimeSanitizer: unsafe-library-call
 Intercepted call to real-time unsafe function `sched_yield` in real-time context!
@@ -229,8 +207,6 @@ Intercepted call to real-time unsafe function `sched_yield` in real-time context
         assert!(signature.contains("stack not symbolized"), "{signature}");
     }
 
-    /// The header alone carries no stack at all, which is a different thing
-    /// from a stack that arrived unreadable and must not borrow its wording.
     #[test]
     fn a_report_without_any_stack_is_not_called_unsymbolized() {
         let log = "==1==ERROR: RealtimeSanitizer: unsafe-library-call\n\

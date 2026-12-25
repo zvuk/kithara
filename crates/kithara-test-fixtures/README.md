@@ -12,82 +12,64 @@
 
 # kithara-test-fixtures
 
-Audio test assets produced at build time and served from a persistent store
-on disk. A test asks for bytes and gets them; nothing is synthesized or
-encoded inside a test's wall-clock deadline.
+Audio fixtures are built in a persistent store before tests.
+Tests read bytes; synthesis and encoding stay outside test deadlines.
+Cold Zvuk catalogue track and HLS ladder builds need production credentials and CDN access. Builds unwrap FLAC, resample to 48 kHz, decrypt HLS, and
+generate tones. Warm caches need no credentials or network.
+Missing optional remote assets fail on byte requests.
 
-Real library tracks and HLS ladders are prepared from the Zvuk catalogue.
-FLAC container unwrapping, 48 kHz resampling, HLS decryption, and synthetic
-tones generation happen during the build. Cold remote preparation needs the
-declared production credentials and CDN access; a warm cache needs neither.
-An unavailable optional remote asset fails when a consumer requests its bytes.
+Independent FFprobe and FFmpeg build a `reference_<accessor>` record for each whole audio asset. `reference::audio(&asset)` reads its native
+rate, channels, full decoded PCM, and optional exact declared presentation extent.
+Reference reads launch no media tools; missing or invalid records fail.
+Tests must independently decode recorded product output bytes.
 
-Every whole audio asset also has a `reference_<accessor>` record produced by
-independent FFprobe and FFmpeg during the build. `reference::audio(&asset)` reads
-its native rate, channel count, full decoded PCM and optional exact declared
-presentation extent. Reading a reference never launches media tools; a missing
-or invalid record fails. Product output recorded during a test still requires
-independent decoding of those actual output bytes.
+Source, dependency, and commit changes keep cached assets valid.
+`kithara-fixture-media/cache-version` selects the shared cache revision.
+Change it only to replace the set; rename a case for one replacement.
+Rebuilds reuse entries; see `kithara-fixture-gen` for selective rebuilds.
 
-Source edits, dependency updates and commits do not invalidate prepared assets.
-The explicit `cache-version` file of `kithara-fixture-media` selects the shared
-cache revision. Change it
-only when intentionally replacing the cached fixture set; use a new case name
-for an individual replacement. Rebuilds reuse existing entries;
-`kithara-fixture-gen` describes how one build rebuilds a selection instead.
+For formats owned by another crate, declare `#[kithara::asset(format = sample_fn)]`.
+Sample digests join case ids; format edits rebuild re-addressed cases
+without format-version or `cache-version` changes.
+Each `.analysis` asset uses `analysis_format`, a sample from the current `kithara-analysis`.
 
-An asset stored in a format another crate owns names a sample of that format
-with `#[kithara::asset(format = sample_fn)]`. The sample's digest joins the case id, so a format edit re-addresses each case
-and rebuilds it next time. No format version bump or `cache-version` change is
-needed. Every `.analysis` asset is keyed this way by `analysis_format`, one
-analysis file written with the current `kithara-analysis`.
+With `rhythm`, whole audio tracks (`content_type = "audio/*"`) get build-time
+`analysis_{accessor}` records from the production beat pass.
+The `analysed_format` cache tag re-analyses tracks after detector or grid changes.
+Partial audio bytes (segments, init headers, malformed data) declare `fragment`
+and have no analysis. Tracks assembled from fragments declare their own analysis.
+Generated rhythm tracks retain generator-truth analyses for grid comparisons and analyser drift tests.
 
-With the `rhythm` family on, each whole audio track (`content_type = "audio/*"`)
-gets a build-time `analysis_{accessor}` from the production beat pass. Its key
-carries the cache tag (`analysed_format`), so a new detector or grid re-analyses
-each track. Partial audio bytes - segments, init headers, or malformed data -
-are declared `fragment` and carry no analysis. A track assembled from fragments
-declares its own analysis. Generated rhythm tracks also keep their
-generator-truth analyses, so a test can run on either grid and measure analyser
-drift.
+## Usage
 
-Set `KITHARA_FIXTURE_CACHE` to an absolute persistent directory before building.
-There is no temporary-directory default. For all local worktrees, configure it
-once in your user Cargo configuration (`~/.cargo/config.toml`):
+Before builds, set `KITHARA_FIXTURE_CACHE` to an absolute persistent directory.
+No temporary default exists. For local worktrees, use `~/.cargo/config.toml`:
 
 ```toml
 [env]
 KITHARA_FIXTURE_CACHE = "/absolute/persistent/path/kithara-fixtures"
 ```
 
-The environment can override this value. CI supplies a persistent directory
-shared across branches and platforms within each trust boundary. When changing
-the root, copy the existing version directory to preserve prepared assets.
+Environment values override it. CI shares a persistent directory across
+branches and platforms within each trust boundary.
+Copy the version directory when changing roots to keep prepared assets.
 
-Native test binaries also read `KITHARA_FIXTURE_CACHE` at first fixture access.
-This selects one local root for both `Asset::bytes()` and `Asset::path()`. With
-no runtime override, they use the root selected at build time. An explicit
-override must be absolute; missing entries fail without consulting the build
-store.
+At first access, native binaries read `KITHARA_FIXTURE_CACHE` to select one root
+for `Asset::bytes()` and `Asset::path()`. Without a runtime override, they use the build-time root.
+Overrides must be absolute; missing entries fail without reading the build store.
 
-When `KITHARA_FIXTURE_ORIGIN` is also set to `http://127.0.0.1:<port>`, that
-HTTP origin is the record source and `KITHARA_FIXTURE_CACHE` is only the local
-replica. The store selects the source once from this configuration; it does
-not try disk and then the network. ART points the origin at the host fixture
-server through `adb reverse`. It keeps the replica in the session directory so
-later processes can reuse fetches. Host and wasm lanes leave the origin unset.
+With `KITHARA_FIXTURE_ORIGIN=http://127.0.0.1:<port>`, HTTP is the record source
+and `KITHARA_FIXTURE_CACHE` is the local replica. Source selection is fixed;
+there is no disk-then-network retry. ART uses the host fixture server through
+`adb reverse` and keeps the replica in the session directory across processes.
+Host and wasm lanes leave the origin unset.
+Without an origin, stage the version directory under the runtime root on other hosts or devices.
+Native `embed` assets read this store.
 
-To run a binary on another machine or device without an origin, stage the
-version directory under the configured runtime root. Assets marked `embed`
-also use this store on native targets.
-
-`kithara-fixture-export --manifest output.json` records the selected root,
-revision, and every namespace file with its root-relative path, SHA-256 and
-byte length. It includes nested HLS resources, excludes producer locks and
-temporary writes, and rejects symlinks or paths that escape the store. The
-existing `kithara-fixture-export <accessor-name> <output-path>` exports one asset.
-
-## Usage
+`kithara-fixture-export --manifest output.json` records root, revision, and each
+namespace file's root-relative path, SHA-256, and byte length, including nested HLS resources.
+It skips producer locks and temporary writes and rejects symlinks or store escapes.
+Use `kithara-fixture-export <accessor-name> <output-path>` to export one asset.
 
 ```rust
 use std::io::Cursor;
@@ -101,52 +83,43 @@ use kithara_test_utils::{
 };
 
 #[kithara::test]
-fn prepared_mp3_opens_in_the_decoder(tone_mp3: &'static [u8]) {
+fn prepared_mp3_opens(tone_mp3: &'static [u8]) {
     let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
         .pools(pools())
         .build();
     let decoder = DecoderFactory::create_with_probe(Cursor::new(tone_mp3), Some("mp3"), config)
-        .expect("the prepared tone is a valid mp3");
+        .expect("valid mp3");
     assert!(decoder.duration().is_some());
 }
 ```
 
-Fixture providers read already-built assets. Signal generation, including tiny
-PCM inputs, belongs in `kithara-fixture-gen` and runs through the build script. Async providers
-can own local servers and return them with the prepared input; test parameters
-use `#[future(awt)]` to receive those resources after preparation.
+Providers read assets. Signal generation, even tiny PCM inputs,
+belongs in `kithara-fixture-gen` and runs through the build script.
+Async providers can own servers and return them with prepared input;
+`#[future(awt)]` test parameters receive these resources after preparation.
 
 ## Key Types
 
-- `store::STORE_ENV` - `KITHARA_FIXTURE_CACHE`, the required store root. CI
-  points it at a persisted directory so a fresh job starts warm.
-- `store::ORIGIN_ENV` - `KITHARA_FIXTURE_ORIGIN`, optional `http://127.0.0.1`
-  source. When set, records come from this URL and land in `STORE_ENV`.
-- `store::file` - local path of one store-relative record, fetched when an
-  origin is configured.
-- `signal::Wave` - the waveform vocabulary.
-- `signal::Pcm` - interleaved 16-bit PCM in memory.
-- `signal::wav` / `signal::header` - the RIFF writer.
-- `seeds::SEEDS` / `seeds::directory` - immutable encoded-media fuzz seeds with provenance, SHA-256, and decoder admission truth.
+- `store::STORE_ENV`: required `KITHARA_FIXTURE_CACHE` root; persisted for warm CI jobs.
+- `store::ORIGIN_ENV`: optional `KITHARA_FIXTURE_ORIGIN` HTTP source, replicated into `STORE_ENV`.
+- `store::file`: local store-relative record path; fetches from the configured origin.
+- `signal::Wave`: waveform vocabulary.
+- `signal::Pcm`: interleaved 16-bit PCM.
+- `signal::wav` / `signal::header`: RIFF writer.
+- `seeds::SEEDS` / `seeds::directory`: immutable encoded-media fuzz seeds with provenance, SHA-256, and decoder admission truth.
 
 ### Layout
 
-- `kithara-fixture-gen` - the asset definitions and the generator: resolves
-  every declared case against the store, produces what is missing, and writes
-  the accessor module. A build dependency only, never part of the library.
-- `kithara-fixture-media` - waveforms, PCM buffers, RIFF writer, fMP4 mux, and
-  store. Shared by the generator and library, and re-exported here as `signal`,
-  `fmp4`, and `store`.
-- `seeds/encoded-media/` - committed valid, truncated, and mutated seeds for
-  WAV, ADTS, MP3, FLAC, and MP4.
-- `build/main.rs` - prepares portable inputs and calls the native generator when `native-fixtures` is on.
-- `src/store/` - the optional HTTP origin that ART uses as the one record
-  source, over the shared store.
+- `kithara-fixture-gen`: build-only definitions and generator; resolves cases,
+  builds missing assets and writes accessors.
+- `kithara-fixture-media`: waveforms, PCM buffers, RIFF writer, fMP4 mux, and store;
+  shared by generator and library, re-exported as `signal`, `fmp4`, and `store`.
+- `seeds/encoded-media/`: committed valid, truncated, and mutated WAV, ADTS, MP3, FLAC, and MP4 seeds.
+- `build/main.rs`: prepares portable inputs and calls the native generator with `native-fixtures`.
+- `src/store/`: ART's optional HTTP source over the shared store.
 
-An asset declared `#[kithara::asset(..., embed)]` is baked into wasm binaries
-with `include_bytes!`, because wasm has no fixture filesystem. Native targets
-read the same asset from the store at run time. It is generated once, into the
-store, like every other asset.
+`#[kithara::asset(..., embed)]` assets use `include_bytes!` on wasm, which has no fixture filesystem.
+Native targets read that store entry at runtime.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-fixtures)
-for the store layout, invalidation, and build-time preparation contracts.
+for layout, invalidation, and preparation.

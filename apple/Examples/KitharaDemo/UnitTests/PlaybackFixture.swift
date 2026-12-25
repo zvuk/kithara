@@ -3,17 +3,13 @@ import Foundation
 import Kithara
 import Testing
 
-/// A fresh cache directory and the muted player backed by it, owned by one
-/// scenario's `withPlaybackFixture` run.
 struct PlaybackFixture {
     let cacheURL: URL
     let player: KitharaPlayer
 }
 
 extension IntegrationRegressionsIOS {
-    /// Runs `body` on a fresh cache-backed player and always tears down.
-    /// The player stops first, then `teardown` runs caller work. Owners release
-    /// before the store shuts down and its directory is removed.
+    /// Runs `body` on a fresh cache-backed player and tears down in order.
     func withPlaybackFixture<Prepared>(
         cacheName: String,
         prepare: (PlaybackFixture) async throws -> Prepared,
@@ -51,10 +47,7 @@ extension IntegrationRegressionsIOS {
         try outcome.get()
     }
 
-    /// Waits for `condition` on a 20 millisecond poll and throws `timeoutError`
-    /// once `timeout` passes first. The condition runs before the deadline, so
-    /// an already-satisfied wait keeps its success; cancellation during a poll
-    /// sleep escapes unchanged.
+    /// Polls `condition` every 20 ms until `timeout`; checks condition first.
     func waitForFact(
         _ description: String,
         timeout: Duration,
@@ -71,12 +64,7 @@ extension IntegrationRegressionsIOS {
         }
     }
 
-    /// Runs `body` over a muted cache-backed player while the playback session
-    /// is active and the test server restores connectivity on the way out.
-    ///
-    /// The body gets its paced URL and subscribes there. Its sink
-    /// cancellation is deferred, so teardown is: cancel sinks, stop the player,
-    /// remove the cache, deactivate the session, then restore connectivity.
+    /// Runs `body` with active session; tears down sinks, player, cache, session, server.
     func withOutagePlayback(
         cacheName: String,
         body: (PlaybackFixture) async throws -> Void
@@ -98,10 +86,7 @@ extension IntegrationRegressionsIOS {
         }
     }
 
-    /// Waits for an outage `condition` on a 20 millisecond poll. Cancellation is
-    /// checked before the condition, so a cancelled wait does not report
-    /// success. The default budget is 75 seconds; callers pass the shorter
-    /// recovery windows themselves.
+    /// Polls `condition` every 20 ms; checks cancellation first (default 75 s).
     func waitForOutageFact(
         description: String,
         timeout: Duration = .seconds(75),
@@ -123,12 +108,6 @@ extension IntegrationRegressionsIOS {
     }
 }
 
-/// The outage reached playback when the download layer spent a request's
-/// budget and gave up.
-///
-/// Not keyed on the track failing. That verdict is the defect under test,
-/// so the precondition would vanish after the fix. Each test creates a fresh
-/// instance.
 final class RetryExhaustionObservation: @unchecked Sendable {
     private let lock = NSLock()
     private var downloadGaveUp = false
@@ -157,7 +136,6 @@ struct OutageFactTimeout: Error, CustomStringConvertible {
     }
 }
 
-/// Keeps the player, store, and caller's prepared handles inside the playback scope.
 private func runPlaybackFixture<Prepared>(
     cacheURL: URL,
     store: AssetStore,

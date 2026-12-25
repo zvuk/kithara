@@ -170,8 +170,7 @@ pub(crate) enum PipelineKind {
 impl PipelineKind {
     /// The name a pipeline sets `KITHARA_PIPELINE_KIND` to, which is also the
     /// name a lane's `kinds` entry uses. Spelled here rather than derived from
-    /// clap so it borrows for the program's life; `lane_config.rs` pins it
-    /// against `PIPELINE_KINDS`.
+    /// clap so it borrows for the program's life.
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Bench => "bench",
@@ -503,12 +502,10 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     let mut process = Process::new(&ctx.root, environment.vars())
         .with_toolchain(&ci_config.pins.stable_toolchain);
     let snapshot_key = match &lane {
-        Lane::Declared { name, .. } => ext
-            .ci
-            .lanes
-            .get(name)
-            .and_then(|lane| super::lane::declared::target_snapshot_key(&process, lane)),
-        _ => None,
+        Lane::Declared { name, .. } => ext.ci.lanes.get(name).map_or(Ok(None), |lane| {
+            super::lane::declared::target_snapshot_key(name, &process, lane)
+        }),
+        _ => Ok(None),
     };
     // sccache is a daemon, and a running one keeps the cache directory it was
     // started with - a client inherits the server's configuration, not its
@@ -527,7 +524,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
         .transpose()?;
     let outcome = journalled(&mut process, &args.lane, |process| {
         let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
-            snapshot_key
+            snapshot_key?
                 .map(|key| {
                     super::lane::declared::restore_target_layer(process, &ctx.config.tools, key)
                 })
@@ -716,7 +713,7 @@ fn command_lane(
             let declared = lanes.get(name).with_context(|| {
                 format!("ext.ci.lanes.{name} is not declared in .config/xtask.toml")
             })?;
-            super::lane::declared::run(process, declared, &ci_config.pins, tools, kind, None)
+            super::lane::declared::run(name, process, declared, &ci_config.pins, tools, kind, None)
         }
     }
 }

@@ -110,12 +110,95 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sudoers_rule_grants_no_wildcard_access() {
-        let rule = sudoers_rule("runner", "/bin/tool", "mac", "/config", "/pins", "install");
-        assert!(!rule.contains(['*', '?', '[']));
-        let (_, command) = rule.split_once("NOPASSWD: ").unwrap();
-        assert!(command.starts_with("/bin/tool "));
-        assert!(command.ends_with(" install"));
-        assert!(!command.contains([',', '\n']));
+    fn sudoers_rule_names_exact_command_without_wildcards() {
+        let rule = sudoers_rule(
+            "kithara-ci",
+            "/Volumes/KitharaCI/toolchains/shared-bin/kithara-ci",
+            "mac",
+            "/etc/kithara-ci/mac-host.toml",
+            ".config/ci-pins.toml",
+            "install-services",
+        );
+        assert_eq!(
+            rule,
+            "kithara-ci ALL=(root) NOPASSWD: /Volumes/KitharaCI/toolchains/shared-bin/kithara-ci \
+             ci host mac --config /etc/kithara-ci/mac-host.toml --pins .config/ci-pins.toml \
+             install-services"
+        );
+        assert!(!rule.contains('*'));
+    }
+
+    /// Mac provisioning must run the stable `shared-bin/kithara-ci` binary with
+    /// fixed arguments. It never uses `current_exe`, whose generation path
+    /// changes every build.
+    #[cfg(unix)]
+    #[test]
+    fn mac_provision_sudo_invokes_stable_shared_binary_with_fixed_arguments() {
+        use std::{collections::BTreeMap, ffi::OsString, fs, os::unix::fs::PermissionsExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = temp.path().join("sudo.argv");
+
+        let id_script = bin.join("id");
+        fs::write(&id_script, "#!/bin/sh\necho 503\n").unwrap();
+        fs::set_permissions(&id_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let sudo_script = bin.join("sudo");
+        fs::write(
+            &sudo_script,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", log.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&sudo_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut env = BTreeMap::new();
+        env.insert(OsString::from("PATH"), bin.as_os_str().to_os_string());
+        let process = Process::new(temp.path(), env);
+        let provision = Provision {
+            process: &process,
+            config: Path::new("/etc/kithara-ci/mac-host.toml"),
+            pins: Path::new(".config/ci-pins.toml"),
+        };
+        let stable = Path::new("/Volumes/KitharaCI/toolchains/shared-bin/kithara-ci");
+
+        provision
+            .as_root_executable(stable, "mac", "install-services")
+            .unwrap();
+
+        let argv: Vec<String> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            argv,
+            [
+                "-n",
+                "/Volumes/KitharaCI/toolchains/shared-bin/kithara-ci",
+                "ci",
+                "host",
+                "mac",
+                "--config",
+                "/etc/kithara-ci/mac-host.toml",
+                "--pins",
+                ".config/ci-pins.toml",
+                "install-services",
+            ]
+        );
+        assert_eq!(
+            sudoers_rule(
+                "kithara-ci",
+                "/Volumes/KitharaCI/toolchains/shared-bin/kithara-ci",
+                "mac",
+                "/etc/kithara-ci/mac-host.toml",
+                ".config/ci-pins.toml",
+                "install-services",
+            ),
+            "kithara-ci ALL=(root) NOPASSWD: /Volumes/KitharaCI/toolchains/shared-bin/kithara-ci \
+             ci host mac --config /etc/kithara-ci/mac-host.toml --pins .config/ci-pins.toml \
+             install-services"
+        );
     }
 }

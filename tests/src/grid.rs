@@ -11,17 +11,12 @@ use kithara::{
 use kithara_test_fixtures::assets::by_name;
 use num_traits::cast::AsPrimitive;
 
-/// The fingerprint the fixture build writes every analysis file under.
 const ANALYSIS_FINGERPRINT: &str = "rhythm-fixture:v1";
 
-/// The beat grid the fixture build analysed for the audio fixture `track`,
-/// from its derived `analysis_<track>` asset. A test reads it instead of
-/// analysing the track again.
+/// Derived `analysis_<track>` beat grid written by the fixture build.
 ///
 /// # Panics
-///
-/// When `track` has no analysis, or its analysis is unreadable or states no
-/// grid.
+/// Panics if `track` has no analysis, or the file is unreadable or lacks a grid.
 #[must_use]
 pub fn analysed_grid(track: &str) -> BeatGridModel {
     let name = format!("analysis_{track}");
@@ -37,34 +32,21 @@ pub fn analysed_grid(track: &str) -> BeatGridModel {
         .unwrap_or_else(|error| panic!("`{name}` carries no usable beat grid: {error:?}"))
 }
 
-/// Where a test starts a track. A track with an analysed grid opens where the
-/// music does, on a beat the grid names; a track without one opens at a
-/// second.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Start {
-    /// Beat `beat` of bar `bar`, counted from the first downbeat. Beat 0 is
-    /// the downbeat; later beats enter on weak beats.
     Bar { bar: usize, beat: i64 },
-    /// Analysed beat `ordinal`, for a grid that states no bars.
     Beat(i64),
-    /// A second of a track that has no analysed grid.
     Seconds(f64),
 }
 
 impl Start {
-    /// The downbeat of bar `bar`.
     #[must_use]
     pub const fn bar(bar: usize) -> Self {
         Self::Bar { bar, beat: 0 }
     }
 
-    /// The second this start opens the track at; `grid` is the track's
-    /// analysed grid, if it has one.
-    ///
     /// # Panics
-    ///
-    /// When a start on the grid meets a track without one, or [`Self::beat`]
-    /// panics.
+    /// Panics if a grid start has no grid, or if [`Self::beat`] panics.
     #[must_use]
     pub fn seconds(self, grid: Option<&BeatGridModel>) -> f64 {
         match self {
@@ -76,12 +58,8 @@ impl Start {
         }
     }
 
-    /// The analysed beat this start names in `grid`.
-    ///
     /// # Panics
-    ///
-    /// When `grid` names no such beat: a bar past its downbeats, bars on a
-    /// grid that states none, or a start at a second.
+    /// Panics if `grid` has no matching beat, or for a [`Self::Seconds`] start.
     #[must_use]
     pub fn beat(self, grid: &BeatGridModel) -> GridBeat {
         let raw = grid.as_raw();
@@ -106,13 +84,10 @@ impl Start {
     }
 }
 
-/// Failure to express a [`BeatArtifact`] as a warp [`SegmentSet`].
 #[derive(Debug, thiserror::Error)]
 pub enum BeatGridError {
-    /// A grid needs at least one beat interval.
     #[error("beat artifact carries fewer than two beats")]
     TooFewBeats,
-    /// The dominant bar length exceeds the meter range.
     #[error("bar of {beats} beats exceeds the meter range")]
     BarTooLong { beats: usize },
     #[error(transparent)]
@@ -123,9 +98,7 @@ pub enum BeatGridError {
     Segment(#[from] SegmentError),
 }
 
-/// One observed segment per beat interval of `artifact` on `axis`. Meter
-/// comes from downbeats on beats. Most common neighbour gap sets bar length,
-/// and most common residue sets bar phase. Stray downbeats do not set it.
+/// Bar length and phase use modal downbeat gaps and residues, ignoring strays.
 pub fn segment_set(artifact: &BeatArtifact, axis: AssetAxis) -> Result<SegmentSet, BeatGridError> {
     if artifact.beats().len() < 2 {
         return Err(BeatGridError::TooFewBeats);
@@ -184,7 +157,7 @@ fn meter(artifact: &BeatArtifact) -> Result<Option<Meter>, BeatGridError> {
     ))
 }
 
-/// The value seen most often, the smallest one on a tie.
+/// Modal value, choosing the smallest on a tie.
 fn most_frequent(values: impl Iterator<Item = usize>) -> Option<usize> {
     let mut counts = BTreeMap::<usize, usize>::new();
     for value in values {

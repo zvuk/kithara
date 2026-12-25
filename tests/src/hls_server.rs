@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// HE-AAC v2, two AAC-LC qualities and FLAC at production bandwidths.
-/// The first two of eight segments are sufficient for cold Auto startup.
+/// Two of eight segments give enough data for cold Auto startup.
 #[must_use]
 pub fn startup_codec_ladder() -> HlsFixtureBuilder {
     HlsFixtureBuilder::new()
@@ -51,15 +51,12 @@ pub fn startup_codec_ladder() -> HlsFixtureBuilder {
         })
 }
 
-/// Three variants of three 200 kB test-pattern segments. Each segment starts
-/// with `V{variant}-SEG-{segment}:TEST_SEGMENT_DATA` and is padded with
-/// `0xFF`.
+/// Three 200 kB test-pattern variants padded with `0xFF`.
 #[must_use]
 pub fn test_pattern_ladder() -> HlsFixtureBuilder {
     HlsFixtureBuilder::new().variant_count(3)
 }
 
-/// [`test_pattern_ladder`] served on the shared test server.
 #[kithara::fixture]
 pub async fn test_pattern_hls() -> CreatedHls {
     TestServerHelper::new()
@@ -69,7 +66,6 @@ pub async fn test_pattern_hls() -> CreatedHls {
         .expect("create the test-pattern ladder")
 }
 
-/// The AES-128 key and IV every encrypted synthetic fixture uses.
 #[must_use]
 pub fn aes128_encryption() -> EncryptionRequest {
     EncryptionRequest {
@@ -78,8 +74,6 @@ pub fn aes128_encryption() -> EncryptionRequest {
     }
 }
 
-/// One variant holding a single AES-128 segment whose plaintext is
-/// [`aes128_plaintext_segment`].
 #[must_use]
 pub fn aes128_segment() -> HlsFixtureBuilder {
     let plaintext = aes128_plaintext_segment();
@@ -92,9 +86,7 @@ pub fn aes128_segment() -> HlsFixtureBuilder {
         .head_reported_segment_size(segment_size)
 }
 
-/// Three binary ABR variants at 256/512/1024 kbit/s whose variant 2 delays
-/// its first segment by `v2_segment0_delay`, optionally with
-/// `V{variant}-INIT:` init segments.
+/// Three binary ABR variants; variant 2 delays segment 0.
 #[must_use]
 pub fn abr_binary_ladder(init: bool, v2_segment0_delay: Duration) -> HlsFixtureBuilder {
     let init_mode = if init {
@@ -116,14 +108,7 @@ pub fn abr_binary_ladder(init: bool, v2_segment0_delay: Duration) -> HlsFixtureB
         }])
 }
 
-/// Ladder mirroring the production master playlist: three AAC-LC variants
-/// under one FLAC lossless, at the bandwidths the real master advertises,
-/// over 37 × 6 s.
-///
-/// Both halves are load-bearing and neither is optional for the tests that
-/// take this ladder. FLAC marks the codec boundary for ABR moves. Length
-/// lets tests seek deep into the track. [`packaged_ladder`] stays the cheaper choice for anything
-/// that needs neither.
+/// Four-variant AAC+FLAC ladder over 37 x 6 s matching production masters.
 #[must_use]
 pub fn mixed_codec_ladder() -> HlsFixtureBuilder {
     HlsFixtureBuilder::new()
@@ -135,19 +120,12 @@ pub fn mixed_codec_ladder() -> HlsFixtureBuilder {
         .override_variant_codec(3, AudioCodec::Flac)
 }
 
-/// [`mixed_codec_ladder`] with AES-128 segments. The production DRM master
-/// advertises the same four variants at the same bandwidths, so the two
-/// differ only by encryption.
+/// AES-128 variant of [`mixed_codec_ladder`].
 #[must_use]
 pub fn mixed_codec_ladder_encrypted() -> HlsFixtureBuilder {
     mixed_codec_ladder().encryption(aes128_encryption())
 }
 
-/// Serves [`mixed_codec_ladder`], plain or encrypted, and hands back its
-/// master URL.
-///
-/// The two replaced trees differed only by encryption. Suites that read both
-/// pass that axis as a flag instead of duplicating setup paths.
 pub async fn mixed_codec_ladder_url(server: &TestServerHelper, encrypted: bool) -> Url {
     let ladder = if encrypted {
         mixed_codec_ladder_encrypted()
@@ -161,8 +139,7 @@ pub async fn mixed_codec_ladder_url(server: &TestServerHelper, encrypted: bool) 
         .master_url()
 }
 
-/// Three AAC-LC fMP4 variants of three 4 s segments at 1.28/2.56/5.12 Mbit/s:
-/// the default synthetic packaged-audio ladder.
+/// Default three-variant AAC-LC fMP4 ladder (4 s segments).
 #[must_use]
 pub fn packaged_ladder() -> HlsFixtureBuilder {
     HlsFixtureBuilder::new()
@@ -173,7 +150,6 @@ pub fn packaged_ladder() -> HlsFixtureBuilder {
         .packaged_audio_aac_lc(44_100, 2)
 }
 
-/// One variant of [`packaged_ladder`] with AES-128 segments.
 #[must_use]
 pub fn packaged_ladder_encrypted() -> HlsFixtureBuilder {
     packaged_ladder()
@@ -182,7 +158,6 @@ pub fn packaged_ladder_encrypted() -> HlsFixtureBuilder {
         .encryption(aes128_encryption())
 }
 
-/// [`packaged_ladder`] served on the shared test server.
 #[kithara::fixture]
 pub async fn packaged_hls() -> CreatedHls {
     TestServerHelper::new()
@@ -203,22 +178,8 @@ mod tests {
     use super::packaged_ladder;
     use crate::{TestServerHelper, kithara};
 
-    /// The withhold gate parks a segment GET until the test releases it. The
-    /// in-process `requested()` counter lets the test observe arrival. Polling
-    /// that counter under a hard timeout is synchronization on an observable -
-    /// a real stall fails the budget rather than being masked.
-    //
-    // This drives raw `reqwest` through the platform spawn chokepoint against
-    // the shared test server (a real-time island, no flash ambient). The in-flight
-    // request and its response live on the REAL clock, invisible to the flash
-    // engine (no downloader `real_io` bracket wraps them). Hold a `RealIoScope`
-    // across every wait on that real transit - the gated GET reaching the server
-    // and the released GET completing - so the virtual clock is PACED to real
-    // time while held: each `time::timeout` budget then fires only after the
-    // equivalent REAL time, never spuriously ahead of bytes still on the wire.
-    // The budget is preserved as a real stall oracle (a genuinely stuck request
-    // still exhausts the paced 5s), not relaxed. Off the `flash` feature the
-    // scope is a ZST no-op and the clock is already real.
+    // Hold `RealIoScope` around raw `reqwest` waits so flash paces the clock
+    // to real socket time instead of expiring timeouts early.
     #[kithara::test(tokio)]
     async fn segment_gate_withholds_get_until_release() {
         let helper = TestServerHelper::new().await;
@@ -261,15 +222,8 @@ mod tests {
         assert_eq!(gate.requested(), 1, "exactly one GET parked on the gate");
     }
 
-    /// The size/HEAD gate reports `Content-Length: 0` while withheld and
-    /// counts the HEAD. After `release_head()`, it reports the true size. It
-    /// never parks HEAD, which would block stream construction. The body GET
-    /// stays unblocked throughout.
-    //
-    // Same raw-reqwest-over-real-socket shape as above: hold a `RealIoScope`
-    // across every real HEAD/GET so the virtual clock is paced to real time and
-    // no `time::timeout` budget collapses ahead of the in-flight response. The
-    // budget stays a real stall oracle, not relaxed (see the sibling test).
+    // Hold `RealIoScope` around raw `reqwest` waits so flash paces the clock
+    // to real socket time (same pattern as the sibling test).
     #[kithara::test(tokio)]
     async fn segment_size_gate_reports_zero_until_release_head() {
         let helper = TestServerHelper::new().await;
@@ -326,7 +280,6 @@ mod tests {
             "released size must report the true (non-zero) length, got {revealed_len}"
         );
 
-        // The body GET is independent of the size gate and stays unblocked.
         let body = time::timeout(Duration::from_secs(5), reqwest::get(hls.segment_url(0, 1)))
             .await
             .expect("body GET completes (never parked by the size gate)")

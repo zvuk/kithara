@@ -18,18 +18,17 @@ SIMD kernels over planar `f32` audio: interleave, deinterleave, downmix,
 filters, envelopes, interpolation, delay lines, real FFT, and short-time
 resynthesis. Apple builds use Accelerate; other targets use `fearless_simd`.
 
-No kernel panics. `Biquad::new` and the opaque FFT plans in `Fft::new` allocate.
-Delay lines, autocorrelation, minimum windows, all FFT work planes, and
-short-time buffers use `kithara-bufpool`. The `spectrum` feature gates the FFT
-and short-time resynthesis.
-
-`filter::Crossover` prepares LR4 split and allpass state off the audio thread.
+No kernel panics. `Biquad::new` and opaque `Fft::new` plans allocate. Delay
+lines, autocorrelation, minimum windows, all FFT work planes, and short-time
+buffers use `kithara-bufpool`. Feature `spectrum` gates FFT and short-time
+resynthesis. `filter::Crossover` prepares LR4 split and allpass state off the
+audio thread.
 
 Typed layout ops (`append_interleaved`, `deinterleave_channels_into_at`,
 `interleave_into`) consume checked `kithara-signal` views. Signal owns shape;
 DSP owns conversion and kernels. Layout uses scalar, SIMD, and Apple routes.
 Stereo uses pair kernels; wider SIMD uses 4x4 transposes. Feature `routes`
-exposes the measured forms.
+exposes measured forms.
 
 ## Usage
 
@@ -53,72 +52,40 @@ assert_eq!(samples, [0.0, 0.5]);
 
 ## Key Types
 
-<table>
-
-<tr><th>Item</th><th>Role</th></tr>
-
-<tr><td><code>deinterleave_variable</code></td><td>One interleaved slice into planar channels; <code>fast_interleave</code>'s signature for <code>f32</code></td></tr>
-
-<tr><td><code>interleave_into</code></td><td>A checked planar view into caller-owned interleaved storage, without a slice of plane references</td></tr>
-
-<tr><td><code>deinterleave_channel_major</code></td><td>One interleaved slice into every plane of one strided channel-major slice</td></tr>
-
-<tr><td><code>sanitize</code></td><td>Zeroes NaN, +/-infinity, subnormals, and -0.0 in place</td></tr>
-
-<tr><td><code>downmix</code></td><td>Averages interleaved frame channels to mono. Stereo uses a pair kernel; wider frames sum and scale by <code>1/N</code>.</td></tr>
-
-<tr><td><code>last_loud</code></td><td>Last sample index above a magnitude limit, using native SIMD</td></tr>
-
-<tr><td><code>sum_squares</code></td><td>Sum of slice squares; empty slice returns <code>+0.0</code></td></tr>
-
-<tr><td><code>sine_f64</code></td><td>Double-precision sine over [0, TAU) and arbitrary angles; uses vvsin on Apple and scalar f64::sin elsewhere</td></tr>
-
-<tr><td><code>filter::Biquad</code></td><td>Cascaded planar biquad sections. <code>new</code> allocates; <code>retune</code>, <code>process</code>, <code>settle</code>, and <code>copy_state</code> do not. Silence resets state.</td></tr>
-
-<tr><td><code>filter::SvfDesign</code></td><td>Checked LP/HP fixed-cutoff design; <code>StateVariableFilter::process_fixed</code> runs prepared gains</td></tr>
-
-<tr><td><code>filter::AllPassCascade</code></td><td>Normalized first-order all-pass stages with output feedback and per-frame cutoffs. Moving cutoffs never add energy. Residuals at or below -120 dBFS clear history without allocating.</td></tr>
-
-<tr><td><code>filter::decay_frames</code></td><td>Geometric decay count from unit amplitude at the largest SVF pole radius</td></tr>
-
-<tr><td><code>filter::Coefficients</code></td><td>Re-exported <code>biquad</code> RBJ cookbook designs (<code>Type</code>, <code>Hertz</code>, <code>Errors</code>)</td></tr>
-
-<tr><td><code>filter::Crossover</code></td><td>Planar LR4/allpass state; <code>split</code> writes ascending bands. Reset and rate changes clear history without allocating.</td></tr>
-
-<tr><td><code>interp::interpolate</code></td><td>Interpolates a window using <code>interp::Interpolation</code> (linear, quadratic, Hermite, Watte). Out-of-bounds positions return an error and keep output unchanged.</td></tr>
-
-<tr><td><code>interp::interpolate_frame</code></td><td>Interpolates the shared channel prefix of two frames with an f64 fraction; integer phase copies exact bits</td></tr>
-
-<tr><td><code>interp::weighted_frames</code></td><td>Accumulates checked frame offsets and f64 weights into caller scratch without allocating; invalid shapes keep output unchanged</td></tr>
-
-<tr><td><code>interp::RateRamp</code></td><td>Linear read-rate ramp; computes block positions in closed form and lands on target exactly</td></tr>
-
-<tr><td><code>spectrum::FftLen</code></td><td>FFT length <code>f * 2^n</code> with <code>f</code> in {1, 3, 5, 15} and <code>n &gt;= 4</code></td></tr>
-
-<tr><td><code>spectrum::Fft</code></td><td>Real FFT of a Hann-windowed frame into a <code>Spectrum</code> of <code>N/2 + 1</code> unscaled bins. Short frames zero-pad. <code>inverse</code> writes an unwindowed frame. <code>new</code> prepares opaque plans; <code>spectrum</code> takes the symmetric window and all work planes from the region; <code>forward</code> and <code>inverse</code> allocate nothing.</td></tr>
-
-<tr><td><code>spectrum::ShortTime</code></td><td>Mono spectral edits with periodic Hann windows and hop <code>N/4</code>. Latency is <code>N</code> frames. Stream buffers use pool memory; <code>process</code> and <code>reset</code> allocate nothing.</td></tr>
-
-<tr><td><code>spectrum::prediction_difference</code></td><td>Complex spectral difference from two previous spectra; no transcendentals or allocation</td></tr>
-
-<tr><td><code>spectrum::Autocorrelation</code></td><td>Unbiased frame autocorrelation over lags <code>0..N</code>; <code>new</code> uses pool padding, <code>process</code> allocates nothing</td></tr>
-
-<tr><td><code>delay::DelayLine</code></td><td>Planar frame history with one cursor, read before write at <code>Tap</code> <code>1..=capacity</code>. Integer or fractional spans stay within capacity. <code>read_modulated</code> reads per-frame delays. <code>new</code> uses pool memory; <code>read</code>, <code>write</code>, and <code>reset</code> never allocate.</td></tr>
-
-<tr><td><code>delay::DelayDiffuser</code></td><td>Freeverb diffusion on prepared delay storage; <code>retime</code> changes taps within capacity without allocating</td></tr>
-
-<tr><td><code>fade::FadeCurve</code></td><td>Re-exported firewheel fade curve</td></tr>
-
-<tr><td><code>param::*</code></td><td>Re-exported firewheel parameter smoother, smoothing filter, and A/B mix</td></tr>
-
-</table>
+| Item | Role |
+| --- | --- |
+| `deinterleave_variable` | Interleaved slice into planar channels; `fast_interleave` `f32` signature |
+| `interleave_into` | Checked planar view into caller storage, without plane references |
+| `deinterleave_channel_major` | Interleaved slice into every plane of one strided channel-major slice |
+| `sanitize` | Zeroes NaN, +/-infinity, subnormals, and -0.0 in place |
+| `downmix` | Averages interleaved frame channels to mono. Stereo uses a pair kernel; wider frames sum and scale by `1/N`. |
+| `last_loud` | Last sample index above a magnitude limit, using native SIMD |
+| `sum_squares` | Sum of slice squares; empty slice returns `+0.0` |
+| `sine_f64` | f64 sine over [0, TAU) and arbitrary angles; vvsin on Apple, `f64::sin` elsewhere |
+| `filter::Biquad` | Cascaded planar biquad sections. `new` allocates; `retune`, `process`, `settle`, and `copy_state` do not. Silence resets state. |
+| `filter::SvfDesign` | Checked LP/HP fixed-cutoff design; `StateVariableFilter::process_fixed` runs prepared gains |
+| `filter::AllPassCascade` | Normalized first-order all-pass stages with feedback and per-frame cutoffs. Moving cutoffs never add energy. Residuals at or below -120 dBFS clear history without allocating. |
+| `filter::decay_frames` | Geometric decay count from unit amplitude at the largest SVF pole radius |
+| `filter::Coefficients` | Re-exported `biquad` RBJ cookbook designs (`Type`, `Hertz`, `Errors`) |
+| `filter::Crossover` | Planar LR4/allpass state; `split` writes ascending bands. Reset and rate changes clear history without allocating. |
+| `interp::interpolate` | Window interpolation with `interp::Interpolation` (linear, quadratic, Hermite, Watte). Out-of-bounds positions return an error and keep output unchanged. |
+| `interp::interpolate_frame` | Shared channel prefix of two frames with an f64 fraction; integer phase copies exact bits |
+| `interp::weighted_frames` | Accumulates checked offsets and f64 weights into caller scratch; no allocation; invalid shapes keep output unchanged |
+| `interp::RateRamp` | Linear read-rate ramp; computes block positions in closed form and lands on target exactly |
+| `spectrum::FftLen` | FFT length `f * 2^n` with `f` in {1, 3, 5, 15} and `n >= 4` |
+| `spectrum::Fft` | Real FFT of a Hann-windowed frame into a `Spectrum` of `N/2 + 1` unscaled bins. Short frames zero-pad. `inverse` writes an unwindowed frame. `new` prepares opaque plans. `spectrum` takes the symmetric window and all work planes from the region. `forward` and `inverse` allocate nothing. |
+| `spectrum::ShortTime` | Mono spectral edits with periodic Hann windows and hop `N/4`. Latency is `N` frames. Stream buffers use pool memory; `process` and `reset` allocate nothing. |
+| `spectrum::prediction_difference` | Complex spectral difference from two previous spectra; no transcendentals or allocation |
+| `spectrum::Autocorrelation` | Unbiased frame autocorrelation over lags `0..N`; `new` uses pool padding, `process` allocates nothing |
+| `delay::DelayLine` | Planar frame history with one cursor, read before write at `Tap` `1..=capacity`. Integer or fractional spans stay within capacity. `read_modulated` reads per-frame delays. `new` uses pool memory; `read`, `write`, and `reset` never allocate. |
+| `delay::DelayDiffuser` | Freeverb diffusion on prepared delay storage; `retime` changes taps in capacity, no allocation |
+| `fade::FadeCurve` | Re-exported firewheel fade curve |
+| `param::*` | Re-exported firewheel parameter smoother, smoothing filter, and A/B mix |
 
 ## Integration
 
-The shared kernel layer built on `kithara-signal` and sitting under
-`kithara-resampler`, `kithara-decode`, `kithara-effects`, `kithara-warp`, and
-the analysis crates.
-The backend is chosen at compile time; on x86 the SIMD level is detected once
-per process.
+Layer on `kithara-signal`, under `kithara-resampler`, `kithara-decode`,
+`kithara-effects`, `kithara-warp`, and analysis crates. Compile time chooses
+the backend; x86 detects SIMD level once per process.
 
-See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-dsp) for detailed contracts, invariants, and internals.
+See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-dsp).

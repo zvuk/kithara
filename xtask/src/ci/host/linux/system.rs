@@ -243,3 +243,100 @@ fn give_to_the_job(process: &Process, volume: &str, image: &str) -> Result<()> {
         "give a cache volume to the job user",
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ci::{
+        config::fixture,
+        host::linux::{container, profile::tests::host_fixture},
+    };
+
+    #[test]
+    fn ordinary_gitlab_checks_need_no_virtual_machine_or_gpu_packages() {
+        let host = super::super::profile::tests::gitlab_fixture();
+        assert_eq!(required_packages(&host), vec!["iptables", "kmod", "procps"]);
+        let host = host_fixture();
+        assert!(required_packages(&host).contains(&"qemu-system-x86"));
+        assert!(!required_packages(&host).contains(&"nvidia-container-toolkit"));
+    }
+
+    #[test]
+    fn bootstrap_persists_bridge_filtering_before_loading_and_verifying_it() {
+        use crate::ci::process::Recording;
+
+        let process = Process::recording(
+            Path::new("."),
+            Recording::default()
+                .with_reply(&["sysctl", "-n", "net.bridge.bridge-nf-call-iptables"], "1"),
+        );
+        prepare_bridge_filtering(&process).unwrap();
+        let recorded = process.recorded().unwrap();
+        let steps: Vec<_> = recorded
+            .steps()
+            .iter()
+            .filter(|step| !step.program.starts_with('<'))
+            .collect();
+        for (step, destination) in steps.iter().zip([
+            "/etc/modules-load.d/kithara-ci.conf",
+            "/etc/sysctl.d/90-kithara-ci-bridge.conf",
+        ]) {
+            assert_eq!(step.program, "install");
+            assert_eq!(&step.args[..3], ["-D", "-m", "0644"]);
+            assert_eq!(step.args.last().unwrap(), destination);
+        }
+        assert_eq!(steps.len(), 5);
+        assert_eq!(steps[2].program, "modprobe");
+        assert_eq!(steps[2].args, ["br_netfilter"]);
+        assert_eq!(steps[3].program, "sysctl");
+        assert_eq!(
+            steps[3].args,
+            ["--load", "/etc/sysctl.d/90-kithara-ci-bridge.conf"]
+        );
+        assert_eq!(steps[4].program, "sysctl");
+        assert_eq!(steps[4].args, ["-n", "net.bridge.bridge-nf-call-iptables"]);
+    }
+
+    /// A machine holds the images its units start from, under the tag the
+    /// units name; a pin is what the next image build tags. Handing a mount
+    /// over through the pin fails on a machine that serves every job.
+    #[test]
+    fn every_cache_mount_is_handed_over_through_an_image_a_unit_starts_from() {
+        let host = host_fixture();
+        let pins = &fixture().pins;
+        let started: Vec<String> = host
+            .runners
+            .iter()
+            .map(|runner| container::image(runner, pins).expect("the pins carry tags"))
+            .collect();
+        let mounts = job_mounts(&host, pins).expect("the pins carry tags");
+        assert!(!mounts.is_empty(), "the runners mount caches");
+        for (volume, image) in &mounts {
+            assert!(
+                started.contains(image),
+                "{volume} goes through {image}, which no unit starts from: {started:?}"
+            );
+        }
+    }
+
+    /// The archives an operator seeds are not a job's to own: bootstrap must
+    /// neither create the directory nor hand it to the job user.
+    #[test]
+    fn bootstrap_hands_no_seeded_action_archives_to_the_job() {
+        let host = host_fixture();
+        let mounts = job_mounts(&host, &fixture().pins).expect("the pins carry tags");
+
+        assert!(
+            Container::mounts(&host, host.runner("kithara-ci-octocat").expect("runner"))
+                .iter()
+                .any(|mount| mount.source == consts::ACTION_ARCHIVE_ROOT),
+            "the runner mounts the archives"
+        );
+        assert!(
+            mounts
+                .iter()
+                .all(|(volume, _)| volume != consts::ACTION_ARCHIVE_ROOT),
+            "{mounts:?}"
+        );
+    }
+}

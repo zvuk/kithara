@@ -272,7 +272,7 @@ pub fn flash_real() -> FlashScope {
 
 /// RAII guard setting the per-test ambient gate (test macro + spawn
 /// propagation). Saves/restores the previous whole `Mode` on drop (LIFO
-/// premise - see`flash/ctx.rs`). `!Send`: it restores THIS thread's mode.
+/// premise - see `flash/ctx.rs`). `!Send`: it restores THIS thread's mode.
 /// Sanctioned exception to "never hold a scope across `.await`": the test
 /// macro's WASM body can hold one (single-threaded driver, sole ambient
 /// writer there). Async-native emissions hold NONE: a body-held scope inside

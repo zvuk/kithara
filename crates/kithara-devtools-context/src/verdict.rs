@@ -9,8 +9,6 @@ use anyhow::Error;
 #[error(ignore)]
 pub struct ChildFailure {
     exit_code: Option<i32>,
-    /// What the current process knows about the failure: the child's captured
-    /// stderr, or its own reading of what the child left behind.
     detail: Option<String>,
     label: String,
 }
@@ -70,13 +68,7 @@ impl ChildFailure {
     }
 }
 
-/// A check ran to completion and did not pass.
-///
-/// This is not an error: nothing went wrong with the tool, and there is no
-/// state to inspect. It uses `Result` to share the return channel with real
-/// failures. The top level prints failures with backtraces and verdicts as a
-/// sentence. A backtrace under style violations would wrongly say the program
-/// broke.
+/// Completed check failure returned in `Result` without tool backtrace.
 #[derive(Debug, derive_more::Error)]
 #[error(ignore)]
 pub struct NotClean {
@@ -130,10 +122,7 @@ impl NotClean {
         (format!("Error: {error:?}"), 1)
     }
 
-    /// Print `error` the way it deserves and give the exit code to leave with.
-    ///
-    /// Verdicts and reported child failures print their sentence. Anything
-    /// else is a genuine tool failure and keeps its chain and backtrace.
+    /// Print `error` (sentence for verdicts, chain for failures) and return exit code.
     #[must_use]
     pub fn report(error: &Error) -> i32 {
         let (message, code) = Self::render(error);
@@ -204,8 +193,6 @@ mod tests {
         assert_eq!(NotClean::render(&error), (text, 1));
     }
 
-    /// The distinction is the whole point: a verdict is recognised through the
-    /// same `anyhow::Error` a real failure travels in.
     #[test]
     fn a_real_failure_is_not_mistaken_for_a_verdict() {
         let verdict = NotClean::raised("ast-grep", 3);

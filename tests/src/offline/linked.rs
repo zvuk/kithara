@@ -91,22 +91,13 @@ pub struct LinkObservation {
     pub deck: Vec<(Seq, LinkVerdict)>,
     pub ready_cues: Vec<(TrackId, Seq)>,
     pub timeline: Vec<serde_json::Value>,
-    /// Keeps the next shared tempo vote out of the lane.
     pub hold_tempo_vote: bool,
-    /// Records the next shared tempo vote and still delivers it to the lane.
     pub watch_tempo_vote: bool,
-    /// The decision of a vote this harness watched or held.
     pub publication: Option<PublicationGuard>,
-    /// Participants kept out of the lane so their preparation cannot publish.
-    ///
-    /// Host shutdown aborts the decision while these votes are still alive.
+    /// Unapplied votes kept alive until shutdown aborts the decision.
     pub held_votes: Vec<Participant>,
-    /// Track and speed programme of a `ProposeSpeed` withheld from the lane.
-    /// The participant is in [`Self::held_votes`].
     pub held_vote: Option<(TrackId, kithara::sync::SpeedCurve, SessionFrame)>,
-    /// The withheld vote, applied on the next owner drain.
     pub release_vote: Option<(TrackId, TrackCommand)>,
-    /// The lane's refusal of a vote released after its frame was already rendered.
     pub vote_refusal: Option<PlayError>,
 }
 
@@ -220,14 +211,9 @@ pub struct LinkOwnerInput {
 pub enum LinkOwnerInputKind {
     Retime,
     Realign,
-    /// A sounding deck renewed its speed plan on its own pass.
     Renewal,
-    Sync {
-        on: bool,
-    },
-    Grid {
-        answer: Box<GridAnswer>,
-    },
+    Sync { on: bool },
+    Grid { answer: Box<GridAnswer> },
 }
 
 #[derive(Debug)]
@@ -256,8 +242,6 @@ impl ObservedFactory {
 pub struct ObservedTrack {
     inner: PlayerImpl,
     observation: Arc<Mutex<LinkObservation>>,
-    /// Owner inputs recorded at the last tick. The linked owner ticks first,
-    /// so a timed speed change before new input renews the plan.
     ticked: Option<usize>,
     receipts: VecDeque<Settled<LaneFrame>>,
 }
@@ -352,8 +336,7 @@ impl ObservedTrack {
         {
             observation.ready_cues.push((item, seq));
         }
-        // A lane numbers its own commands; a same-item source continuation
-        // moves the track to another slot whose lane restarts that numbering.
+        // Source continuation moves the track to a slot with reset numbering.
         let timed = observation.speeds.iter().find(|speed| {
             speed.item == item
                 && speed.seq == seq
@@ -517,10 +500,7 @@ fn held_vote_seq() -> Seq {
 }
 
 impl ObservedTrack {
-    /// Captures a shared tempo vote before the lane prepares it.
-    ///
-    /// A held vote keeps its real participant and is not applied.
-    /// A watched vote is recorded and then applied normally.
+    /// Holds or records a shared tempo vote before lane prepare.
     fn withhold_vote(&mut self, command: &mut TrackCommand) -> Option<Seq> {
         let (hold, watch) = {
             let observation = self.observation.lock();
@@ -1087,20 +1067,17 @@ where
         self.observation.lock().hold_tempo_vote = true;
     }
 
-    /// Records the next shared tempo vote's decision and still delivers the vote.
     pub fn watch_tempo_vote(&self) {
         let mut observation = self.observation.lock();
         observation.watch_tempo_vote = true;
         observation.publication = None;
     }
 
-    /// The publication decision captured while a vote is watched or held.
     #[must_use]
     pub fn publication_guard(&self) -> Option<PublicationGuard> {
         self.observation.lock().publication.clone()
     }
 
-    /// Drops the held vote. Dropping the participant aborts the unpublished decision.
     pub fn refuse_tempo_vote(&self) {
         let mut observation = self.observation.lock();
         observation.hold_tempo_vote = false;
@@ -1108,7 +1085,6 @@ where
         observation.held_votes.clear();
     }
 
-    /// Hands the held vote to the lane on the next owner drain.
     pub fn release_tempo_vote(&self) {
         let mut observation = self.observation.lock();
         observation.hold_tempo_vote = false;
@@ -1128,7 +1104,6 @@ where
         ));
     }
 
-    /// The lane refusal recorded when a released vote arrived after its frame.
     #[must_use]
     pub fn tempo_vote_refusal(&self) -> Option<PlayError> {
         self.observation.lock().vote_refusal.clone()
@@ -1145,7 +1120,6 @@ where
         }
     }
 
-    /// Queues a synchronized snapshot and outcome query for the next owner drain pass.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn queue_snapshot_with<R>(
         &self,
@@ -1169,7 +1143,6 @@ where
         self.read_snapshot_with(|_, snapshot| snapshot).await
     }
 
-    /// Read tracks and their recorded outcomes in the same owner pass.
     pub async fn read_snapshot_with<R>(
         &self,
         read: impl FnOnce(&LinkObservation, Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)>) -> R

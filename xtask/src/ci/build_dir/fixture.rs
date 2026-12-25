@@ -51,3 +51,23 @@ pub(crate) fn cargo_build(checkout: &Path, target: &Path) -> Output {
         .output()
         .unwrap()
 }
+
+#[test]
+fn a_cargo_build_runs_no_configured_compiler_wrapper() {
+    let checkout = git_checkout(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='wrapper-probe'\nversion='0.1.0'\nedition='2024'\n",
+        ),
+        ("src/lib.rs", ""),
+        (
+            ".cargo/config.toml",
+            "[build]\nrustc-wrapper = 'no-compiler-wrapper'\nrustc-workspace-wrapper = 'no-compiler-wrapper'\n",
+        ),
+    ]);
+    let target = tempfile::tempdir().unwrap();
+
+    let output = cargo_build(checkout.path(), target.path());
+
+    assert!(output.status.success(), "{output:?}");
+}

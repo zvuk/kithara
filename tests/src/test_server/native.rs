@@ -20,14 +20,14 @@ use crate::{
     },
 };
 
-/// Facade over the process-global shared test server.
+/// Handle to the shared test server.
 pub struct TestServerHelper {
     state: Arc<TestServerState>,
     base_url: Url,
 }
 
 impl TestServerHelper {
-    /// Borrow the process-global server's state and base URL.
+    /// Returns a handle to the shared test server.
     pub async fn new() -> Self {
         let shared = crate::test_server::shared();
         Self {
@@ -49,7 +49,7 @@ impl TestServerHelper {
         &self.base_url
     }
 
-    /// Register an HLS fixture from a builder, storing media blobs in the server.
+    /// Registers an HLS fixture and stores its media blobs.
     ///
     /// # Errors
     ///
@@ -96,8 +96,7 @@ impl TestServerHelper {
         )
     }
 
-    /// Register a fixture behavior and return a handle exposing its URL and
-    /// in-process request count.
+    /// Registers a fixture behavior and returns its handle.
     #[must_use]
     pub fn register_behavior(&self, behavior: FixtureBehavior) -> BehaviorHandle {
         let token = self.state.insert_behavior(behavior);
@@ -108,13 +107,10 @@ impl TestServerHelper {
         }
     }
 
-    /// Register a withhold gate for one variant's init (`EXT-X-MAP`) segment
-    /// behind `hls_token`. Returns a handle to release it and count parked
-    /// GETs. Responses wait until [`InitGateHandle::release`].
+    /// Registers a withhold gate for one variant init (`EXT-X-MAP`) segment.
     ///
-    /// `PlayWorker::load` inside `Resource::new` reads the init body. Holding
-    /// this gate keeps the track in `TrackStatus::Loading` without timers or
-    /// segment delays.
+    /// Responses wait until [`InitGateHandle::release`], keeping the track in
+    /// `TrackStatus::Loading` without timers.
     #[must_use]
     pub fn register_init_gate(&self, hls_token: &str, variant: usize) -> InitGateHandle {
         let gate = self.state.register_init_gate(hls_token, variant);
@@ -133,9 +129,8 @@ impl TestServerHelper {
         }
     }
 
-    /// Register a withhold gate for one media segment behind `hls_token`.
-    /// Returns a handle to release it and count parked GETs. Responses wait
-    /// until [`SegmentGateHandle::release`], with no timers.
+    /// Registers a withhold gate for one media segment behind `hls_token`.
+    /// Responses wait until [`SegmentGateHandle::release`].
     #[must_use]
     pub fn register_segment_gate(
         &self,
@@ -149,8 +144,7 @@ impl TestServerHelper {
         SegmentGateHandle { gate }
     }
 
-    /// Serve the process-global server's routes in memory through the normal
-    /// HTTP client policies, for callers that hold no helper.
+    /// Serves the shared server routes in memory with default HTTP policies.
     #[must_use]
     pub fn shared_client(options: NetOptions, cancel: CancelToken) -> HttpClient {
         let shared = crate::test_server::shared();
@@ -164,13 +158,10 @@ impl TestServerHelper {
         self.url(&asset.path())
     }
 
-    /// URL of one build-time generated signal body, served in `shape`.
+    /// Returns the URL of a build-time signal body served in `shape`.
     ///
-    /// The generator always writes a Xing/Info frame; real CBR content often
-    /// has none, which leaves its byte length as the only record of duration.
-    /// The stored body is the tagged shape, so any other shape is reshaped
-    /// here and served through a registered behavior over the same
-    /// range-capable route.
+    /// Stored bodies use `Mp3Shape::Tagged`. Other shapes are reshaped and
+    /// served through a registered range-capable behavior.
     #[must_use]
     pub fn signal_in(&self, asset: SignalAsset, shape: Mp3Shape) -> Url {
         if shape == Mp3Shape::Tagged {
@@ -187,19 +178,15 @@ impl TestServerHelper {
         handle.child_url(&format!("{}.{}", asset.name(), asset.ext()))
     }
 
-    /// Size-probes (`HEAD` + single-byte ranged `GET`) the server has served
-    /// for one `(hls token, variant, segment)`. Always live (no gate needed),
-    /// so a test can observe the up-front size-estimation storm at
-    /// `PlayWorker::load` versus the lazy per-segment resolve.
+    /// Returns `HEAD` and single-byte `GET` size probes served for one segment.
+    /// Always active with no gate required.
     #[must_use]
     pub fn size_probe_count(&self, hls_token: &str, variant: usize, segment: usize) -> u64 {
         self.state.size_probe_count(hls_token, variant, segment)
     }
 
-    /// Build a URL for one generated body exposed through a path with no file
-    /// extension - `/streamhq?name=...`. Mirrors the production
-    /// `cdn-edge.zvq.me/track/streamhq?id=*` shape so tests can pin that
-    /// the decoder does not rely on extension-based mime sniffing.
+    /// Returns an extensionless `/streamhq?name=...` URL for a signal body.
+    /// Mirrors production paths so tests do not depend on extension sniffing.
     #[must_use]
     pub fn streamhq(&self, asset: SignalAsset) -> Url {
         self.url(&format!("/streamhq?name={}.{}", asset.name(), asset.ext()))
@@ -228,16 +215,10 @@ impl TestServerHelper {
     }
 }
 
-/// A test server private to one test: its own port, its own [`TestServerState`].
+/// Isolated test server with its own port and [`TestServerState`].
 ///
-/// Reachability is server-wide under one flag. A test simulating outages
-/// must not share a server. Taking [`TestServerHelper::new`] offline returns
-/// `503` to parallel siblings, breaking unrelated preconditions.
-///
-/// Owning the switch here keeps [`TestServerHelper`] safe: it cannot go
-/// offline.
-///
-/// Dropping this shuts its server down.
+/// Use this for outage tests so `503` responses never affect parallel tests.
+/// Dropping this value stops the server.
 pub struct PrivateTestServer {
     state: Arc<TestServerState>,
     server: TestHttpServer,
@@ -250,9 +231,7 @@ impl PrivateTestServer {
         TestServerHelper::for_server(Arc::clone(&self.state), self.server.base_url().clone())
     }
 
-    /// Lower or raise this server's reachability switch.
-    ///
-    /// In-process counterpart of `POST /control/network`.
+    /// Sets the server reachability mode (in-process `POST /control/network`).
     pub fn set_network_mode(&self, mode: NetworkMode) {
         self.state.set_network_mode(mode);
     }
@@ -274,11 +253,9 @@ pub struct InitGateHandle {
 impl InitGateHandle {
     delegate::delegate! {
         to self.gate {
-            /// Release the withheld init segment so its parked GET (body) response
-            /// completes, letting `Hls::create` (and the owning track's loader) proceed.
+            /// Releases the withheld init segment so parked GETs complete.
             pub fn release(&self);
-            /// Number of init GET (body) requests this gate has parked, observed
-            /// in-process.
+            /// Returns the count of parked init GET requests.
             #[must_use]
             pub fn requested(&self) -> u64;
         }
@@ -319,14 +296,11 @@ impl SegmentGateHandle {
         to self.gate {
             /// Release the withheld segment so its parked GET (body) response completes.
             pub fn release(&self);
-            /// Number of segment GET (body) requests this gate has parked, observed
-            /// in-process.
+            /// Returns the count of parked segment GET requests.
             #[must_use]
             pub fn requested(&self) -> u64;
-            /// Withhold the segment's size: subsequent HEAD (size) requests report
-            /// `Content-Length: 0`, so the up-front size-estimation pass learns a zero
-            /// size for it. Models "seek before this segment's size is known".
-            /// Independent of the body [`Self::release`] withhold.
+            /// Makes subsequent `HEAD` requests return `Content-Length: 0`.
+            /// Independent of body withholding.
             pub fn withhold_head(&self);
             /// Reveal the true size on subsequent HEAD (size) requests.
             pub fn release_head(&self);
@@ -346,8 +320,7 @@ pub struct BehaviorHandle {
 }
 
 impl BehaviorHandle {
-    /// URL on the same fixture with an arbitrary trailing path (for example to give the
-    /// decoder a file-extension hint through the last path segment).
+    /// URL on this fixture with a trailing path, such as a file extension.
     #[must_use]
     pub fn child_url(&self, rest: &str) -> Url {
         self.base_url
@@ -365,8 +338,7 @@ impl BehaviorHandle {
         self.state.behavior_hits(&self.token).unwrap_or(0)
     }
 
-    /// Received requests with no byte range or a range that starts at zero.
-    /// Counted before the response is built.
+    /// Requests with no range or starting at byte zero, counted before response.
     #[must_use]
     pub fn start_request_count(&self) -> u64 {
         self.state.behavior_start_hits(&self.token).unwrap_or(0)
@@ -425,9 +397,8 @@ async fn health() -> &'static str {
     "ok"
 }
 
-/// First stdout line of the standalone server, followed by its bound URL.
-/// The spawning harness parses it, making the wording an `xtask` contract.
-/// With `TEST_SERVER_PORT=0`, this is the only place the port is printed.
+/// First stdout line of the standalone server; parsed by `xtask`.
+/// With `TEST_SERVER_PORT=0`, this is the only place the port prints.
 const STARTUP_RECORD: &str = "test server listening on";
 
 /// Start the server as a standalone process (used by the `test_server` binary).

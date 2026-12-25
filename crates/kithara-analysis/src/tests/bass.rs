@@ -2,6 +2,7 @@
 //! Each window has 25 frames. Level limits are `-72..0` `dB`.
 //! The caller sets the occupancy cut to -36 `dBFS`.
 //! Low-band sample `255` means 0 `dBFS`. Sample `0` means -72 `dBFS`.
+//!
 //! The token is `bass-v1`. Default snapshot and grid revisions are `9`.
 //! The default media origin is source frame `0`.
 //! Bars use `4/4` meter at 120 `BPM`. Media boundaries are 0, 2, and 4 seconds.
@@ -636,6 +637,7 @@ fn extrapolated_downbeats_leave_only_measured_bars_and_keep_windows() {
     );
     snapshot.set_evidence(Some(crate::artifact::BeatEvidence::new(
         vec![0..4, 9..13],
+        None,
         None,
     )));
     let measured_coverage = coverage(std::iter::once(0..700));

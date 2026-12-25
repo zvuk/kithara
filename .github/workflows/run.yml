@@ -253,7 +253,6 @@ jobs:
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
       narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
-      narrow-origin: ${{ inputs.plan-request == '' && inputs.narrow != '' && 'explicit' || matrix.narrow_origin || '' }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}
@@ -295,7 +294,6 @@ jobs:
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
       narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
-      narrow-origin: ${{ inputs.plan-request == '' && inputs.narrow != '' && 'explicit' || matrix.narrow_origin || '' }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}
@@ -334,7 +332,6 @@ jobs:
       os: ${{ matrix.os }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
       narrow: ${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}
-      narrow-origin: ${{ inputs.plan-request == '' && inputs.narrow != '' && 'explicit' || matrix.narrow_origin || '' }}
       bench_target: ${{ inputs.bench_target }}
       bench_filter: ${{ inputs.bench_filter }}
       bench_ref: ${{ inputs.bench_ref }}

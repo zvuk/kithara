@@ -220,3 +220,130 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+    use crate::Cli;
+
+    #[test]
+    fn an_image_build_uses_the_linux_host_profile() {
+        Cli::try_parse_from(["xtask", "ci", "host", "linux", "image", "toolchain"])
+            .expect("a host may build only its toolchain image");
+    }
+
+    #[test]
+    fn an_invalid_cpu_reservation_is_rejected_before_minting_registrations() {
+        let directory = tempfile::tempdir().expect("temporary host configuration");
+        let mut host = super::super::profile::tests::host_fixture();
+        host.runners.truncate(1);
+        host.runners[0].cpus = 1;
+        let mut stress = host.runners[0].clone();
+        stress.name = "stress".to_owned();
+        stress.labels = vec!["kithara-stress".to_owned()];
+        stress.cpus = u32::MAX;
+        host.runners.push(stress);
+        for repository in &mut host.repositories {
+            repository.token_file = directory.path().join("absent-token");
+        }
+        let config = directory.path().join("host.toml");
+        std::fs::write(&config, toml::to_string(&host).expect("serialized profile"))
+            .expect("write host profile");
+        let out = directory.path().join("compose.yml");
+        std::fs::write(&out, "previous project").expect("previous project");
+        let error = run(&LinuxArgs {
+            config,
+            pins: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.config/ci-pins.toml"),
+            command: LinuxCommand::Compose {
+                out: out.clone(),
+                mint: true,
+            },
+        })
+        .expect_err("stress reservation leaves no ordinary CPUs");
+        assert!(
+            error.to_string().contains("ordinary CPU requests"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "previous project");
+    }
+
+    fn parse(command: &[&str]) -> Result<Cli, clap::Error> {
+        let mut argv = vec![
+            "xtask",
+            "ci",
+            "host",
+            "linux",
+            "--config",
+            "/etc/kithara-ci/linux-host.toml",
+        ];
+        argv.extend_from_slice(command);
+        Cli::try_parse_from(argv)
+    }
+
+    /// The emulator image is layered on the plain toolchain, so a machine
+    /// serving the Android lane builds that first. Missing it is a machine
+    /// that builds the emulator against whatever toolchain it happens to
+    /// still hold.
+    #[test]
+    fn an_android_machine_builds_the_toolchain_its_emulator_stands_on() {
+        let host = super::super::profile::tests::host_fixture();
+        let builds = required_builds(&host);
+        assert!(
+            matches!(builds.first(), Some(ImageCommand::Toolchain)),
+            "{builds:?}"
+        );
+        assert!(
+            builds
+                .iter()
+                .any(|image| matches!(image, ImageCommand::AndroidRunner)),
+            "{builds:?}"
+        );
+    }
+
+    /// A runner on an unowned mount cannot write its cache because start creates
+    /// it as root. Provisioning prepares every runner mount before installing
+    /// services.
+    #[test]
+    fn provisioning_hands_every_cache_mount_over_before_runners_start() {
+        let steps = consts::LINUX_PROVISION_STEPS;
+        for step in steps {
+            assert!(parse(&[step]).is_ok(), "{step} must be a machine command");
+        }
+        let position = |step: &str| steps.iter().position(|named| *named == step);
+        assert!(
+            matches!(
+                (position("bootstrap"), position("install-services")),
+                (Some(prepare), Some(start)) if prepare < start
+            ),
+            "{steps:?}"
+        );
+    }
+
+    #[test]
+    fn machine_commands_are_typed() {
+        for command in [
+            ["install-tools"].as_slice(),
+            ["bootstrap"].as_slice(),
+            ["firewall"].as_slice(),
+            [
+                "configure",
+                "--runner",
+                "kithara-ci",
+                "--env-file",
+                "/run/kithara-ci/kithara-ci.env",
+            ]
+            .as_slice(),
+            ["install-services"].as_slice(),
+            ["install-windows"].as_slice(),
+            ["enrol-windows"].as_slice(),
+            ["renew-windows"].as_slice(),
+            ["health"].as_slice(),
+        ] {
+            assert!(parse(command).is_ok(), "{command:?} must parse");
+        }
+        assert!(parse(&["configure"]).is_err());
+        assert!(parse(&["rm"]).is_err());
+    }
+}

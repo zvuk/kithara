@@ -66,8 +66,8 @@ impl<S: HasPool<f32>> FxSlot<S> for ProductionDelaySlot {
 
 /// Builds the canonical 5-slot production FX rack
 /// (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`, `SpectralDelay`)
-/// tuned to `sample_rate`, with delay storage and spectral history sized for
-/// sample rates up to `max_sample_rate`.
+/// tuned to `sample_rate`. Delay storage and spectral history are sized
+/// for sample rates up to `max_sample_rate`.
 ///
 /// # Panics
 /// Panics only if an internal compile-time delay bound invariant is broken.

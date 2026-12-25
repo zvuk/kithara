@@ -48,7 +48,7 @@ struct MatrixCli {
     /// Enable the lane's blocking checks, as in the native CI gates.
     #[arg(long)]
     no_block: bool,
-    /// Additional Cargo features recorded in the measured runner.
+    /// Extra Cargo features recorded in the measured runner.
     #[arg(long, value_delimiter = ',')]
     features: Vec<String>,
     /// Identifier for this measurement run; default: run-<unix-secs>.
@@ -132,9 +132,7 @@ struct TraceCli {
 }
 
 /// Run a performance command.
-///
 /// # Errors
-///
 /// Returns an error if the selected subcommand fails.
 pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
     match &args.command {

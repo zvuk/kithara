@@ -4,6 +4,8 @@ mod profile;
 mod staged;
 mod token;
 
+#[cfg(test)]
+pub(crate) use host::MacosGuest;
 pub(crate) use host::{
     PipelineCheckoutCleanup, WindowsGuest, checkout_project_segments, default_build_cache_size,
     default_cleanup_deadline_seconds, default_job_room_wait_seconds, default_log_limit_bytes,

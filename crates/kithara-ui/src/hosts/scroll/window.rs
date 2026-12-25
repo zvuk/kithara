@@ -98,8 +98,8 @@ impl Window {
         self.grab = None;
     }
 
-    /// Takes the gesture of the window itself: a press on a rail holds it,
-    /// moving scrolls in proportion wherever the pointer is, and releasing lets
+    /// Takes the gesture of the window itself. A press on a rail holds it.
+    /// Moving scrolls in proportion wherever the pointer is, and releasing lets
     /// go. A press beside a plain thumb brings the thumb to the pointer. A host
     /// offers this before the children of the window.
     pub(crate) fn pointer(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
@@ -132,9 +132,9 @@ impl Window {
     }
 
     /// Takes the input that no child claimed. A plain window takes only a wheel
-    /// that moves it. A rack also keeps the vertical wheel at its limits, moves
-    /// on arrow, page and boundary keys, and pans with a finger that presses
-    /// free content.
+    /// that moves it. A rack also keeps the vertical wheel at its limits. It
+    /// moves on arrow, page, and boundary keys, and pans with a finger that
+    /// presses free content.
     pub(crate) fn unclaimed(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
         match input {
             Input::Wheel(scroll) => {
@@ -507,8 +507,8 @@ mod tests {
     }
 
     /// Both rails light the same rows, and only the third of the travel that
-    /// the window shows: at the top, on the way, where it ends inside a tick,
-    /// and at the end.
+    /// the window shows. The cases cover the top, mid-scroll, an end inside a tick,
+    /// and the final end.
     #[kithara::test]
     #[case::top(0, 0.0)]
     #[case::inside_a_tick(3, 40.0)]
@@ -537,9 +537,9 @@ mod tests {
         assert!(last <= bottom && last > bottom - step, "lit to {last}");
     }
 
-    /// A press on a rail beside its indicator takes the rail where it stands,
-    /// and the drag then moves the content by the share it covers. The cursor
-    /// tells of both.
+    /// A press on a rail beside its indicator takes the rail where it stands.
+    /// The drag then moves the content by the share it covers. The cursor tells
+    /// of both.
     #[kithara::test]
     fn a_rail_is_held_where_it_is_pressed() {
         let mut view = viewport(400.0, 100.0);

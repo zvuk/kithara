@@ -21,38 +21,20 @@ use tracing::warn;
 
 use crate::consts;
 
-/// What one nextest profile declares about hiding a failure.
 struct Declared {
-    /// Where the profile writes its report, relative to the profile's own
-    /// store directory.
     junit: Option<String>,
-    /// Tries the profile grants after the first.
     retries: u64,
 }
 
-/// What a lane leaves behind to be judged by.
-///
-/// nextest keeps a failing try, including its streams, panic, and dump.
-/// It exits zero when a retry passes, so exit code alone hides reproduced
-/// defects. The retry makes that try legible, not green. A red lane reads
-/// the same report so its error names the tests directly.
+/// Nextest report evidence used to catch defects masked by passing retries.
 #[derive(Debug)]
 pub(crate) enum Evidence {
-    /// The lane runs no nextest profile that keeps a report: its exit status
-    /// is the whole verdict.
     Status,
-    /// The report the lane's nextest profile writes to `path`, from a
-    /// profile that grants `retries` tries after the first.
     Report { path: PathBuf, retries: u64 },
 }
 
 impl Evidence {
-    /// Removes the report an earlier run left, so the report read after this
-    /// run is this run's own. A shared build directory keeps another job's.
-    ///
-    /// An unremovable report is logged, not returned. nextest overwrites it
-    /// once a test records, so only an earlier-stopped lane reads it and
-    /// stays red.
+    /// Remove stale report; logs instead of failing if unremovable.
     pub(crate) fn clear(&self) {
         let Self::Report { path, .. } = self else {
             return;
@@ -68,12 +50,7 @@ impl Evidence {
         }
     }
 
-    /// Reads what the lane's command will leave behind.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the nextest config cannot be read. Also errors
-    /// when the profile grants retries without a report to judge them.
+    /// Resolve report path; errors if unreadable or retries lack a report.
     pub(crate) fn of(root: &Path, config: &TestCommandConfig, command: &Command) -> Result<Self> {
         let Some(profile) = nextest_profile(command) else {
             return Ok(Self::Status);
@@ -92,14 +69,7 @@ impl Evidence {
         }
     }
 
-    /// Judges the lane that exited with `code`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ChildFailure`] with the lane's exit code if red or if a
-    /// retry passed without a `known` entry, naming the blamed tests. Errors
-    /// if a green lane's report is missing or unreadable. A red lane keeps
-    /// its exit code regardless of report contents.
+    /// Return [`ChildFailure`] if red, unapproved retry passed, or green report is missing.
     pub(crate) fn verdict(
         &self,
         lane_name: &str,
@@ -157,8 +127,6 @@ fn read_cases(report: &Path) -> Result<Vec<CaseTiming>> {
     parse_junit(&xml).with_context(|| format!("parse test lane JUnit at {}", report.display()))
 }
 
-/// What the report blames: the cases that failed every try, and the
-/// retried passes no registry entry owns. `None` when it blames nothing.
 fn named(cases: &[CaseTiming], known: &[KnownFlake], report: &Path) -> Option<String> {
     let failed = cases.iter().filter(|case| case.failed).collect::<Vec<_>>();
     let retried = unowned(cases, known);
@@ -193,9 +161,7 @@ fn named(cases: &[CaseTiming], known: &[KnownFlake], report: &Path) -> Option<St
     Some(parts.join("\n"))
 }
 
-/// nextest resolves `junit.path` against its own store directory, and that
-/// store stays under the workspace root even when the build is sent elsewhere
-/// through `CARGO_TARGET_DIR`.
+/// Anchored at workspace root (nextest ignores `CARGO_TARGET_DIR`).
 fn report_path(root: &Path, profile: &str, relative: &str) -> PathBuf {
     root.join("target")
         .join("nextest")
@@ -203,12 +169,7 @@ fn report_path(root: &Path, profile: &str, relative: &str) -> PathBuf {
         .join(relative)
 }
 
-/// Returns the nextest profile the lane's command runs under. Returns `None`
-/// if it skips nextest or uses `--no-run` and cannot retry tests.
-///
-/// `--profile` names the Cargo profile to `cargo test` and the runner profile
-/// to `cargo nextest`, so it is only read past the `nextest` subcommand. The
-/// last one wins over the command environment, as on nextest's command line.
+/// Parses `--profile` only after the `nextest` subcommand; `None` on `--no-run`.
 pub(super) fn nextest_profile(command: &Command) -> Option<String> {
     let args = command
         .get_args()
@@ -253,8 +214,6 @@ fn declared_profile(root: &Path, config: &TestCommandConfig, profile: &str) -> R
         .with_context(|| format!("read nextest profile `{profile}` from {}", path.display()))
 }
 
-/// Reads one profile the way nextest resolves it: a key the profile does not
-/// set is inherited from `default`.
 fn declaration(config: &str, profile: &str) -> Result<Declared> {
     let config: toml::Table = toml::from_str(config).context("parse nextest config")?;
     let profiles = config.get("profile");
@@ -281,8 +240,6 @@ fn declaration(config: &str, profile: &str) -> Result<Declared> {
     Ok(Declared { junit, retries })
 }
 
-/// nextest spells `retries` either as the count itself or as a table whose
-/// `count` is that number with a backoff around it.
 fn retry_count(value: &Value) -> Result<u64> {
     let count = match value {
         Value::Integer(count) => Some(*count),
@@ -293,7 +250,6 @@ fn retry_count(value: &Value) -> Result<u64> {
     u64::try_from(count).context("retries is negative")
 }
 
-/// The retried passes the registry does not own.
 fn unowned<'a>(cases: &'a [CaseTiming], known: &[KnownFlake]) -> Vec<&'a CaseTiming> {
     let owned = known
         .iter()
@@ -305,8 +261,6 @@ fn unowned<'a>(cases: &'a [CaseTiming], known: &[KnownFlake]) -> Vec<&'a CaseTim
         .collect()
 }
 
-/// `<suite>::<name>`: the identity the report gives a case, and the one a
-/// registry entry names it by.
 fn case_id(case: &CaseTiming) -> String {
     format!("{}::{}", case.suite, case.name)
 }
@@ -466,8 +420,6 @@ mod tests {
         assert!(error.contains("junit.xml"), "{error}");
     }
 
-    /// A rebuild check repeats a suite with `--no-run`: nextest builds, runs
-    /// no test, and writes no report, so the build's status is the verdict.
     #[test]
     fn a_build_that_runs_no_test_is_judged_by_its_status() {
         let temp = lane(consts::RETRYING_PROFILE, None);

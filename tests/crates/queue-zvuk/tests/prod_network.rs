@@ -144,8 +144,8 @@ async fn run_prod_drm_scenario(url: &str, actions: Vec<Action>) {
         .await
         .unwrap_or_else(|e| panic!("prod DRM play fail: {e}"));
 
-    // Apply actions directly via the queue - bypass SimHarness because
-    // it's wired around the offline-fixture builder. The assertions
+    // Apply actions directly through the queue - bypass SimHarness because
+    // it is wired around the offline-fixture builder. The assertions
     // mirror the ones in `harness.rs` but live inline here.
     for action in actions {
         apply_action_to_queue(&queue, &action).await;
@@ -360,7 +360,7 @@ async fn run_prod_drm_scenario_no_warmup(url: &str, ratio: f64) {
         .await
         .expect("select prod DRM");
 
-    // Wait until duration is *known* (post-mvhd) - that's the contract
+    // Wait until duration is *known* (post-mvhd) - that is the contract
     // moment after which a user-issued seek can reasonably target a
     // ratio of the track. Before mvhd parsing `duration_seconds()`
     // returns `None`, which is the deliberate "unknown" signal. Without
@@ -406,7 +406,7 @@ async fn run_prod_drm_scenario_no_warmup(url: &str, ratio: f64) {
         queue.position_seconds()
     );
 
-    // Brief play after to confirm we're not in a hung state.
+    // Brief play after to confirm we are not in a hung state.
     sleep(Duration::from_secs(2)).await;
     let post_seek_pos = queue.position_seconds().unwrap_or(0.0);
     assert!(

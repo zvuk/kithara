@@ -6,8 +6,9 @@ use crate::{
 };
 
 impl<D: DriverIo> ResourceCore<D> {
-    /// Takes a lock-free fast path once the resource is committed: a committed resource exposes an
-    /// immutable snapshot, so reads go straight to it with no state mutex.
+    /// Takes a lock-free fast path once the resource is committed.
+    /// A committed resource exposes an immutable snapshot, so reads go
+    /// straight to it with no state mutex.
     pub(super) fn read_at_inner(&self, offset: u64, buf: &mut [u8]) -> StorageResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -40,9 +41,9 @@ impl<D: DriverIo> ResourceCore<D> {
     /// A re-download keeps the prior generation's snapshot published for
     /// concurrent readers while it rewrites the working storage. The writer's
     /// own read-modify-write (decrypt on commit) must observe the *in-flight*
-    /// bytes it just wrote, not the stale snapshot — so it reads through here.
+    /// bytes it just wrote, not the stale snapshot, so it reads through here.
     /// `driver.read_at` is working-buffer-first, so this returns the in-flight
-    /// generation while it is being written and the committed bytes otherwise.
+    /// generation while the writer writes it and the committed bytes otherwise.
     pub(super) fn read_inflight_at(&self, offset: u64, buf: &mut [u8]) -> StorageResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -210,10 +211,10 @@ mod tests {
         fn on_write(&self, _range: Range<u64>) {}
     }
 
-    /// The commit record must land before the resource reports `Committed`:
-    /// a byte-capped cache that sees `Committed` may evict the resource and drop
-    /// its record, and a record landing after that revives the availability of a
-    /// resource nobody can open any more.
+    /// The commit record must land before the resource reports `Committed`.
+    /// A byte-capped cache that sees `Committed` can evict the resource and
+    /// drop its record. A record that lands after that revives the
+    /// availability of a resource nobody can open any more.
     #[kithara::test(timeout(Long))]
     fn a_commit_is_recorded_before_it_is_published() {
         let pools = pools();
@@ -246,8 +247,8 @@ mod tests {
 
     /// A committed resource's `read_at_inner` must complete WITHOUT taking the
     /// `inner.gate` state lock. The test holds that lock on this thread while a
-    /// worker thread reads; a lock-free fast path completes immediately, a slow
-    /// path blocks on the held guard and times out.
+    /// worker thread reads. A lock-free fast path completes immediately.
+    /// A slow path blocks on the held guard and times out.
     #[kithara::test(timeout(Long))]
     fn committed_read_does_not_take_state_mutex() {
         let pools = pools();
@@ -286,8 +287,8 @@ mod tests {
     /// A committed resource's `len_inner`/`contains_range_inner` must answer
     /// WITHOUT taking the `inner.gate` state lock. Mirrors the read fast-path test:
     /// that lock is held on this thread while a worker queries length and
-    /// coverage; a lock-free path completes immediately, a locking path blocks
-    /// on the held guard and times out.
+    /// coverage. A lock-free path completes immediately.
+    /// A locking path blocks on the held guard and times out.
     #[kithara::test(timeout(Long))]
     fn committed_len_and_contains_do_not_take_state_mutex() {
         let pools = pools();
@@ -372,10 +373,11 @@ mod tests {
         }
     }
 
-    /// A read never takes ownership of the snapshot, however long the write
-    /// side stays quiet: the produce path reads at audio-tick cadence (~94
-    /// ticks/s at 48 kHz with 512-frame blocks) while writes arrive at
-    /// download cadence. The resource stays active, so every read of the
+    /// A read never takes ownership of the snapshot, even if the write
+    /// side stays quiet for a long time.
+    /// The produce path reads at audio-tick cadence (~94 ticks/s at 48 kHz
+    /// with 512-frame blocks) while writes arrive at download cadence.
+    /// The resource stays active, so every read of the
     /// ten-second burst answers from the snapshot.
     #[kithara::test(timeout(Long))]
     fn a_read_burst_never_leaks_a_generation() {
@@ -403,9 +405,9 @@ mod tests {
         );
     }
 
-    /// A reader overlapping writes is never the last owner of a snapshot they
-    /// displaced: its guard drop leaves the snapshot to the writer, and the
-    /// first write after that drop frees it.
+    /// A reader overlapping writes is never the last owner of a snapshot
+    /// they displaced. Its guard drop leaves the snapshot to the writer,
+    /// and the first write after that drop frees it.
     #[kithara::test(timeout(Long))]
     fn displaced_snapshot_is_freed_by_the_writer() {
         let core = open_mem();
@@ -434,8 +436,8 @@ mod tests {
 
     /// A write frees what it retires only after releasing the gate, so a
     /// produce-core read that takes the gate never waits on those frees. The
-    /// test holds the retire list: the write publishes and then parks on it,
-    /// and a gated read of the still active resource must answer meanwhile.
+    /// test holds the retire list: the write publishes and then parks on it.
+    /// A gated read of the still active resource must answer meanwhile.
     #[kithara::test(timeout(Long))]
     fn a_gated_read_never_waits_on_retired_frees() {
         let core = open_mem();
@@ -466,7 +468,7 @@ mod tests {
             .expect("active write must succeed");
     }
 
-    /// Fill `[0, len)` with `value` in multiple `write_at_inner` calls so a
+    /// Fill `[0, len)` with `value` across more than one `write_at_inner` call so a
     /// reader interleaving between chunks can observe a half-rewritten buffer.
     fn write_generation<D: DriverIo>(core: &ResourceCore<D>, value: u8, len: usize, chunk: usize) {
         let mut off = 0usize;
@@ -479,19 +481,19 @@ mod tests {
         }
     }
 
-    /// Concurrency contract: while a writer cycles a resource through
-    /// `reactivate → multi-chunk rewrite → commit`, stamping a **distinct
-    /// byte value per generation**, a concurrent reader that gates on
-    /// `contains_range` (the real reader contract: confirm availability,
-    /// then read) must NEVER observe a *torn* read — a single read whose
-    /// bytes mix two generations.
+    /// Concurrency contract: a writer cycles a resource through
+    /// `reactivate -> multi-chunk rewrite -> commit`.
+    /// The writer stamps a distinct byte value per generation.
+    /// A concurrent reader gates on `contains_range`: confirm availability,
+    /// then read. That reader must never observe a torn read.
+    /// A torn read is a single read whose bytes mix two generations.
     ///
     /// A torn read means the read path admitted bytes past the confirmed,
-    /// fully-written prefix (e.g. the slow path bounds by `storage_len`
-    /// instead of the committed/available prefix, or `reactivate` left
-    /// `available` reporting a range that is mid-rewrite). This is the
-    /// pure storage-layer manifestation of the data race that surfaces, one
-    /// layer up, as a decoder "producer failed" on the ephemeral DRM path.
+    /// fully-written prefix. For example, the slow path can bound by
+    /// `storage_len` instead of the committed/available prefix. `reactivate` can
+    /// also leave `available` reporting a mid-rewrite range. This is the
+    /// pure storage-layer form of the race that surfaces one layer up as
+    /// a decoder "producer failed" on the ephemeral DRM path.
     /// Deterministic under stress: every generation opens a fresh tear
     /// window and the readers hammer it. Parameterized over both backends
     /// (`_mem` / `_mmap`) so the contract is proven for the in-memory
@@ -570,14 +572,14 @@ mod tests {
     }
 
     /// Same race, exercised through the real reader path the decode producer
-    /// uses (`wait_range` → `read_at`) and with a **varying length per
-    /// generation** — mirroring the DRM estimate→real (PKCS7 decrypt-shrink)
-    /// and variant-switch shape where a re-download commits a different length.
+    /// uses (`wait_range` -> `read_at`) and with a varying length per generation.
+    /// This mirrors the DRM estimate-to-real shape (PKCS7 decrypt-shrink) and
+    /// the variant-switch shape, where a re-download commits a different length.
     /// A `wait_range` that reports `Ready` must be followed by a `read_at` that
     /// returns bytes from a single generation (no torn read across the
-    /// reactivate→rewrite→commit boundary). If this tears, the residual flake is
-    /// still in storage; if it stays green, the storage layer is consistent and
-    /// the residual lives one layer up (decoder recreation).
+    /// `reactivate -> rewrite -> commit` boundary). If this tears, the residual
+    /// flake is still in storage. If it stays green, the storage layer is
+    /// consistent and the residual lives one layer up (decoder recreation).
     fn run_concurrent_varying_length_rewrite<D>(core: &ResourceCore<D>)
     where
         D: DriverIo + Send + Sync + 'static,

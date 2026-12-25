@@ -26,13 +26,6 @@ fn narrow_variable(name: &str) -> String {
     )
 }
 
-fn narrow_origin_variable(name: &str) -> String {
-    format!(
-        "KITHARA_NARROW_ORIGIN_{}",
-        name.replace('-', "_").to_ascii_uppercase()
-    )
-}
-
 pub(super) fn compact_projection(resolved: &Value) -> Result<Value> {
     let provider = resolved["provider"]
         .as_str()
@@ -44,23 +37,14 @@ pub(super) fn compact_projection(resolved: &Value) -> Result<Value> {
         .iter()
         .map(|entry| entry["check"].clone())
         .collect();
-    let checks = plan["checks"]
+    let narrow = plan["checks"]
         .as_object()
-        .context("projection missing checks")?;
-    let narrow = checks
+        .context("projection missing checks")?
         .iter()
         .filter_map(|(id, check)| {
             check["narrow"]
                 .as_str()
                 .map(|filter| (id.clone(), Value::String(filter.to_owned())))
-        })
-        .collect::<serde_json::Map<_, _>>();
-    let narrow_origin = checks
-        .iter()
-        .filter_map(|(id, check)| {
-            check["narrow_origin"]
-                .as_str()
-                .map(|origin| (id.clone(), Value::String(origin.to_owned())))
         })
         .collect::<serde_json::Map<_, _>>();
     Ok(json!({
@@ -78,7 +62,6 @@ pub(super) fn compact_projection(resolved: &Value) -> Result<Value> {
                 "github": github_checks,
             },
             "narrow": narrow,
-            "narrow_origin": narrow_origin,
         },
         "admission": resolved["admission"],
     }))
@@ -304,21 +287,12 @@ fn native_variables(
     if provider == Fleet::Gitlab {
         for check in plan.checks.values() {
             if !admitted.contains(check.id.as_str())
-                || !config
-                    .lanes
-                    .get(&check.definition)
-                    .is_some_and(|lane| lane.affected_tests)
+                || !consts::READY_CLOCK_LANES.contains(&check.definition.as_str())
             {
                 continue;
             }
             if let Some(filter) = &check.narrow {
                 variables.insert(narrow_variable(&check.definition), filter.clone());
-            }
-            if let Some(origin) = check.narrow_origin {
-                variables.insert(
-                    narrow_origin_variable(&check.definition),
-                    origin.as_str().to_owned(),
-                );
             }
         }
     }
@@ -423,7 +397,7 @@ fn github_waves(
             .map(|artifact| artifact.name.clone())
             .collect::<Vec<_>>();
         let runner = github_runner(lane, plan.request.kind, priority);
-        waves[level].push(json!({"lane":check.definition,"claim":id,"tree":check.expected_tree,"kind":plan.request.kind,"narrow":check.narrow,"narrow_origin":check.narrow_origin,"draft_tests":plan.request.draft_tests,"timeout":check.timeout_minutes,"history":lane.history,"artifact":lane.artifact,"runner":runner,"os":check.platform.os,"download":download,"needs":check.needs}));
+        waves[level].push(json!({"lane":check.definition,"claim":id,"tree":check.expected_tree,"kind":plan.request.kind,"narrow":check.narrow,"draft_tests":plan.request.draft_tests,"timeout":check.timeout_minutes,"history":lane.history,"artifact":lane.artifact,"runner":runner,"os":check.platform.os,"download":download,"needs":check.needs}));
     }
     Ok(waves)
 }

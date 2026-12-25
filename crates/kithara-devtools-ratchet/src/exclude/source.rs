@@ -66,7 +66,6 @@ pub fn attr_without_test(meta: &Meta) -> Option<bool> {
     }
 }
 
-/// Unknown feature and platform predicates stay potentially production.
 fn cfg_without_test(meta: &Meta) -> Option<bool> {
     match meta {
         Meta::Path(path) if path.is_ident("test") => Some(false),
@@ -132,12 +131,7 @@ pub fn apply_path_excludes(report: &mut Report, patterns: &[String]) {
         .retain(|v| !matches_any(&globs, Path::new(key_path(&v.key))));
 }
 
-/// Drop violations that land on a line inside a `#[cfg(test)]`-predicated item
-/// (`mod tests { ... }`, a test `fn`, a test `impl`, ...). Complements the
-/// path-glob pass: inline test modules in production `src/*.rs` files are test
-/// code but are not matched by path globs. Only `test`-keyed cfgs count -
-/// `#[cfg(feature = ...)]` and other cfgs are left untouched. Files that fail
-/// to parse are skipped (their violations are kept).
+/// Drop violations inside `#[cfg(test)]` items (skips unparseable files).
 pub fn apply_cfg_test_exclusion(report: &mut Report, scan: &Scan) {
     let ranges = ranges_by_file(report, scan, |items, out| {
         collect_cfg_test_ranges(items, out);
@@ -145,10 +139,7 @@ pub fn apply_cfg_test_exclusion(report: &mut Report, scan: &Scan) {
     retain_outside_ranges(report, &ranges);
 }
 
-/// Drop violations inside an inline `mod` whose leaf name or file-relative
-/// `::`-path matches a glob. Complements the path-glob and `#[cfg(test)]`
-/// passes with sub-file, module-scoped exclusion (for example scope out a whole
-/// `mod legacy {}` without listing files). A no-op when `patterns` is empty.
+/// Drop violations inside inline `mod` matching a glob.
 pub fn apply_module_excludes(report: &mut Report, patterns: &[String], scan: &Scan) {
     if patterns.is_empty() {
         return;
@@ -160,9 +151,6 @@ pub fn apply_module_excludes(report: &mut Report, patterns: &[String], scan: &Sc
     retain_outside_ranges(report, &ranges);
 }
 
-/// Parse every file referenced by a violation once and collect its excluded
-/// line ranges through `collect`. Files that fail to parse contribute no ranges
-/// (their violations are kept).
 struct FileExclusion {
     lines: BTreeSet<usize>,
     whole_file: bool,
@@ -191,8 +179,7 @@ fn ranges_by_file(
         .collect()
 }
 
-/// Keep a violation unless its line falls inside one of its file's ranges.
-/// Violations whose key carries no line (for example `file.rs::Name`) are kept.
+/// Violations without line numbers are kept.
 fn retain_outside_ranges(report: &mut Report, ranges: &BTreeMap<String, FileExclusion>) {
     report.violations.retain(|v| {
         let Some(excluded) = ranges.get(key_path(&v.key)) else {
@@ -202,17 +189,11 @@ fn retain_outside_ranges(report: &mut Report, ranges: &BTreeMap<String, FileExcl
     });
 }
 
-/// Extract the workspace-relative path portion from a violation key. Keys look
-/// like `crates/<crate>/src/.../file.rs:line:col` or `file.rs::Name`; the path
-/// always ends at the `.rs` extension, so we slice up to and including it.
+/// Slices through `.rs` extension.
 fn key_path(key: &str) -> &str {
     key.find(".rs").map_or(key, |i| &key[..i + 3])
 }
 
-/// Extract the 1-based source line a violation key points at. The line is the
-/// first `:`-separated field after the `.rs` path portion, for example `561` in
-/// `crates/x/src/foo.rs:561:for_body`. Returns `None` for keys that carry no
-/// line (for example `file.rs::Name`).
 fn key_line(key: &str) -> Option<usize> {
     let path = key_path(key);
     let rest = key.get(path.len()..)?.strip_prefix(':')?;
@@ -220,10 +201,7 @@ fn key_line(key: &str) -> Option<usize> {
     field.parse::<usize>().ok()
 }
 
-/// Count lines in `src` that do not fall inside a `#[cfg(test)]` item range.
-/// File-keyed checks (for example `file_size`) have no line key for
-/// [`apply_cfg_test_exclusion`]. They call this to measure only production
-/// lines. Returns the raw line count when `src` fails to parse.
+/// Count lines outside `#[cfg(test)]` items (raw count if unparseable).
 #[must_use]
 pub fn non_test_line_count(src: &str) -> usize {
     let total = src.lines().count();
@@ -374,9 +352,6 @@ impl<'ast> Visit<'ast> for TestRanges<'_> {
     }
 }
 
-/// Record the line range of every inline `mod` whose leaf name or `::`-path
-/// (joined from the file root) matches one of the compiled globs. Recurses so
-/// nested modules match at any depth.
 fn collect_module_ranges(
     items: &[Item],
     path: &mut Vec<String>,
@@ -603,7 +578,6 @@ mod tests {
                    mod tests {\n\
                        fn unit() {}\n\
                    }\n";
-        // The `#[cfg(test)] mod tests` spans its attribute line through close.
         assert_eq!(cfg_ranges(src), [(2, 5)]);
     }
 
@@ -1100,7 +1074,6 @@ mod tests {
                        fn t1() {}\n\
                        fn t2() {}\n\
                    }\n";
-        // 7 lines total, the `#[cfg(test)] mod` spans lines 3..=7 (5 lines).
         assert_eq!(non_test_line_count(src), 2);
     }
 
@@ -1111,7 +1084,6 @@ mod tests {
                    mod tests {\n\
                        fn t() {}\n\
                    }\n";
-        // `all(test, feature)` is a test cfg: lines 2..=5 drop, leaving 1.
         assert_eq!(non_test_line_count(src), 1);
     }
 
