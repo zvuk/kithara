@@ -61,3 +61,12 @@ pub(crate) const PAST_STREAM_CAP: usize = FAST_MAX_LEN + FAST_MAX_PAST;
 
 /// Largest binary shift that a typed PCM gain can request.
 pub(crate) const MAX_FRACTIONAL_BITS: u32 = 126;
+
+/// Fractional bits in an integer stateful coefficient.
+pub(crate) const COEFFICIENT_BITS: u32 = 56;
+
+/// Fractional guard bits in an integer stateful history.
+pub(crate) const GUARD_BITS: u32 = 16;
+
+/// Largest admitted integer stateful history magnitude.
+pub(crate) const STATE_LIMIT: i128 = 1_i128 << 88;

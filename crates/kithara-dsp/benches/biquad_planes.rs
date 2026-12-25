@@ -247,9 +247,91 @@ fn bench_windows(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_typed(c: &mut Criterion) {
+    use kithara_dsp::{filter::TypedFilter, pcm::Store};
+    use kithara_sample::Sample;
+
+    let mut group = c.benchmark_group("biquad_planes_typed");
+    for frames in [128, 512, 4096] {
+        let block = NonZeroUsize::new(frames).expect("nonzero block");
+        let coefficients = design(0);
+        let mut typed = TypedFilter::<f32>::new(PLANES, block, coefficients).unwrap();
+        let mut partitioned = TypedFilter::<f32>::new(PLANES, block, coefficients).unwrap();
+        let mut raw = Biquad::new(PLANES, NonZeroUsize::MIN).unwrap();
+        raw.retune(0, coefficients).unwrap();
+        let template: Vec<Vec<Sample<f32>>> = vec![
+            plane_tone(frames)
+                .into_iter()
+                .map(|x| Sample::new(x).unwrap())
+                .collect();
+            PLANES.get()
+        ];
+        let mut actual = template.clone();
+        let mut expected = template.clone();
+        typed
+            .process(&mut actual, 0..frames, Store::Checked)
+            .unwrap();
+        for start in (0..frames).step_by(31) {
+            partitioned
+                .process(
+                    &mut expected,
+                    start..(start + 31).min(frames),
+                    Store::Checked,
+                )
+                .unwrap();
+        }
+        assert_eq!(actual, expected);
+        let raw_template: Vec<Vec<f32>> = template
+            .iter()
+            .map(|p| p.iter().map(|s| s.get()).collect())
+            .collect();
+        let mut raw_output = raw_template.clone();
+        raw.process(&mut raw_output, 0..frames).unwrap();
+        assert!(
+            actual
+                .iter()
+                .flatten()
+                .zip(raw_output.iter().flatten())
+                .all(|(a, b)| (a.get() - b).abs() < 0.003)
+        );
+        let bytes = typed.storage_bytes();
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames * PLANES.get()).unwrap(),
+        ));
+        group.bench_function(
+            BenchmarkId::new(format!("checked_bytes_{bytes}"), frames),
+            |b| {
+                b.iter_batched_ref(
+                    || template.clone(),
+                    |planes| {
+                        typed.reset();
+                        typed
+                            .process(std::hint::black_box(planes), 0..frames, Store::Checked)
+                            .unwrap();
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+        group.bench_function(BenchmarkId::new("raw_float", frames), |b| {
+            b.iter_batched_ref(
+                || raw_template.clone(),
+                |planes| {
+                    raw.reset();
+                    raw.process(std::hint::black_box(planes), 0..frames)
+                        .unwrap();
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
 fn criterion_benchmarks(c: &mut Criterion) {
     bench_planes(c);
     bench_windows(c);
+    bench_typed(c);
 }
 
 metabench::main!(
