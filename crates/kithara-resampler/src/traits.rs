@@ -33,12 +33,12 @@ pub(crate) fn ceil_to_frames(scaled: f64) -> usize {
     frames.to_usize().unwrap_or(usize::MAX)
 }
 
-pub trait Resampler: Send + 'static {
+pub trait Resampler<T = f32>: Send + 'static {
     fn capabilities(&self) -> ResamplerCapabilities;
 
     fn channels(&self) -> NonZeroUsize;
 
-    fn control_mut(&mut self) -> Option<&mut dyn ResamplerControl> {
+    fn control_mut(&mut self) -> Option<&mut dyn ResamplerControl<T>> {
         None
     }
 
@@ -48,7 +48,7 @@ pub trait Resampler: Send + 'static {
     ///
     /// Returns [`ResamplerError`] if the backend cannot flush its tail into the
     /// given buffers.
-    fn drain_into_buffer(&mut self, output: &mut [&mut [f32]]) -> Result<usize, ResamplerError> {
+    fn drain_into_buffer(&mut self, output: &mut [&mut [T]]) -> Result<usize, ResamplerError> {
         let _ = output;
         Ok(0)
     }
@@ -61,8 +61,8 @@ pub trait Resampler: Send + 'static {
     /// [`Self::process_into_buffer`].
     fn flush_into_buffer(
         &mut self,
-        input: &[&[f32]],
-        output: &mut [&mut [f32]],
+        input: &[&[T]],
+        output: &mut [&mut [T]],
     ) -> Result<ResamplerProcess, ResamplerError> {
         self.process_into_buffer(input, output)
     }
@@ -92,14 +92,14 @@ pub trait Resampler: Send + 'static {
     /// contract or processing fails.
     fn process_into_buffer(
         &mut self,
-        input: &[&[f32]],
-        output: &mut [&mut [f32]],
+        input: &[&[T]],
+        output: &mut [&mut [T]],
     ) -> Result<ResamplerProcess, ResamplerError>;
 
     fn reset(&mut self);
 }
 
-pub trait ResamplerControl: Resampler {
+pub trait ResamplerControl<T = f32>: Resampler<T> {
     /// Glide from the current ratio to the target over a fixed output-frame
     /// duration.
     ///

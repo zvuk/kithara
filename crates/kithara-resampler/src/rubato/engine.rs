@@ -6,14 +6,14 @@ use rubato::{
     SincInterpolationType, WindowFunction, audioadapter_buffers::direct::SequentialSliceOfSlices,
 };
 
-use super::{RubatoAlgorithm, RubatoConfig};
+use super::{RubatoAlgorithm, RubatoConfig, RubatoSample};
 use crate::{ResamplerOptions, ResamplerProcess, ResamplerQuality};
 
-pub(super) struct RubatoEngine {
-    inner: Box<dyn RubatoResamplerTrait<f32>>,
+pub(super) struct RubatoEngine<T: RubatoSample = f32> {
+    inner: Box<dyn RubatoResamplerTrait<T>>,
 }
 
-impl RubatoEngine {
+impl<T: RubatoSample> RubatoEngine<T> {
     pub(super) fn new(
         config: RubatoConfig,
         quality: ResamplerQuality,
@@ -74,7 +74,7 @@ impl RubatoEngine {
         channels: NonZeroUsize,
         options: ResamplerOptions,
     ) -> Result<Self, ResamplerConstructionError> {
-        let fft = Fft::<f32>::new_custom(
+        let fft = Fft::<T>::new_custom(
             source_rate as usize,
             target_rate as usize,
             options.chunk_size,
@@ -90,10 +90,13 @@ impl RubatoEngine {
 
     pub(super) fn process_into_buffer(
         &mut self,
-        input: &[&[f32]],
-        output: &mut [&mut [f32]],
+        input: &[&[T]],
+        output: &mut [&mut [T]],
+        partial: bool,
     ) -> Result<ResamplerProcess, ResampleError> {
         let channels = input.len();
+        let indexing = partial
+            .then(|| rubato::Indexing::default().partial_len(input.first().map_or(0, |p| p.len())));
         let input_frames = input.first().map_or(0, |channel| channel.len());
         let input_adapter =
             SequentialSliceOfSlices::new(input, channels, input_frames).map_err(|_| {
@@ -105,7 +108,7 @@ impl RubatoEngine {
         let caller_output_frames =
             validate_caller_output(output, channels, self.output_frames_next())?;
         let process = if channels <= 8 {
-            let mut output_refs: [&mut [f32]; 8] = std::array::from_fn(|_| &mut [] as &mut [f32]);
+            let mut output_refs: [&mut [T]; 8] = std::array::from_fn(|_| &mut [] as &mut [T]);
             for (target, channel) in output_refs.iter_mut().zip(output.iter_mut()) {
                 *target = &mut **channel;
             }
@@ -119,13 +122,13 @@ impl RubatoEngine {
                 expected: self.output_frames_next(),
             })?;
             self.inner
-                .process_into_buffer(&input_adapter, &mut output_adapter, None)
+                .process_into_buffer(&input_adapter, &mut output_adapter, indexing.as_ref())
         } else {
             let mut output_refs = output
                 .iter_mut()
                 .take(channels)
                 .map(|channel| &mut **channel)
-                .collect::<Vec<&mut [f32]>>();
+                .collect::<Vec<&mut [T]>>();
             let mut output_adapter =
                 SequentialSliceOfSlices::new_mut(&mut output_refs, channels, caller_output_frames)
                     .map_err(|_| ResampleError::InsufficientOutputBufferSize {
@@ -133,11 +136,18 @@ impl RubatoEngine {
                         expected: self.output_frames_next(),
                     })?;
             self.inner
-                .process_into_buffer(&input_adapter, &mut output_adapter, None)
+                .process_into_buffer(&input_adapter, &mut output_adapter, indexing.as_ref())
         };
         let (input_frames, output_frames) = process?;
 
-        Ok(ResamplerProcess::new(input_frames, output_frames))
+        Ok(ResamplerProcess::new(
+            if partial {
+                input_frames.min(input.first().map_or(0, |p| p.len()))
+            } else {
+                input_frames
+            },
+            output_frames,
+        ))
     }
 
     delegate::delegate! {
@@ -188,8 +198,8 @@ impl From<ResamplerQuality> for SincInterpolationParameters {
     }
 }
 
-fn validate_caller_output(
-    output: &[&mut [f32]],
+fn validate_caller_output<T>(
+    output: &[&mut [T]],
     channels: usize,
     frames: usize,
 ) -> Result<usize, ResampleError> {

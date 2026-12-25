@@ -1,18 +1,22 @@
+use std::marker::PhantomData;
+
 use kithara_bufpool::HasPool;
 use kithara_dsp::interp::Interpolation;
 
-use super::{GlideConfig, resampler::GlideResampler};
+use super::{GlideConfig, resampler::GlideResampler, sample::GlideSample};
 use crate::{ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct GlideBackend {
+pub struct GlideBackend<T = f32> {
+    sample: PhantomData<T>,
     config: GlideConfig,
 }
 
-impl GlideBackend {
+impl GlideBackend<f32> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            sample: PhantomData,
             config: GlideConfig {
                 anti_alias: true,
                 interpolation: Interpolation::Quadratic,
@@ -22,22 +26,40 @@ impl GlideBackend {
 
     #[must_use]
     pub const fn with_config(config: GlideConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            sample: PhantomData,
+        }
     }
 }
 
-impl ResamplerBackend for GlideBackend {
-    type Resampler = GlideResampler;
+impl<T> GlideBackend<T> {
+    /// Bind native sample storage without a conversion adapter.
+    #[must_use]
+    pub const fn for_sample<U>(self) -> GlideBackend<U> {
+        GlideBackend {
+            config: self.config,
+            sample: PhantomData,
+        }
+    }
+}
+
+impl<T: GlideSample> ResamplerBackend<T, T::Pool> for GlideBackend<T> {
+    type Resampler = GlideResampler<T>;
 
     fn build<S>(
         &self,
         settings: &ResamplerSettings<S>,
     ) -> Result<Self::Resampler, ResamplerBuildError>
     where
-        S: HasPool<f32>,
+        S: HasPool<T::Pool>,
     {
         settings.validate(self)?;
         GlideResampler::new(self.name(), self.config, settings)
+    }
+
+    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
+        T::supports_format::<R>()
     }
 
     fn capabilities(&self) -> ResamplerCapabilities {

@@ -3,6 +3,13 @@ use thiserror::Error;
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum ResamplerBuildError {
+    #[error("resampler backend {backend} does not accept {domain:?} {bits}-bit PCM")]
+    UnsupportedFormat {
+        backend: &'static str,
+        domain: kithara_sample::SampleDomain,
+        bits: u16,
+    },
+
     #[error("invalid {resource} sample rate for resampler: {rate}")]
     InvalidSampleRate { resource: &'static str, rate: u32 },
 
