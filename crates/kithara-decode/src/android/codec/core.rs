@@ -376,8 +376,7 @@ impl AndroidCodec {
         loop {
             match self.codec.dequeue_output_buffer(timeout)? {
                 DequeueOutput::Output(buffer) => {
-                    let end_of_stream = buffer.end_of_stream;
-                    self.receive_output(&buffer, out)?;
+                    let end_of_stream = self.take_output_buffer(&buffer, out)?;
                     if end_of_stream {
                         break;
                     }
@@ -422,6 +421,16 @@ impl AndroidCodec {
         };
         self.codec.release_output_buffer(buffer.index)?;
         result
+    }
+
+    fn take_output_buffer(
+        &mut self,
+        buffer: &OutputBuffer,
+        out: &mut SampleBuffer,
+    ) -> DecodeResult<bool> {
+        let end_of_stream = buffer.end_of_stream;
+        self.receive_output(buffer, out)?;
+        Ok(end_of_stream)
     }
 }
 
