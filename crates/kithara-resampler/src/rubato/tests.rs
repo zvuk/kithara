@@ -229,13 +229,10 @@ fn native_double_partial_tail_drains_once_and_reset_matches_fresh() {
     let expected = live.output_frames_for_input(input.len()) + 2 * live.output_delay();
     let final_counts = live
         .flush_into_buffer(&[&input], &mut [&mut output])
-        .expect("partial final block");
+        .expect("final");
     assert_eq!(final_counts.first(), input.len());
     let mut total = final_counts.second();
-    let mut energy = output[..final_counts.second()]
-        .iter()
-        .map(|x| x * x)
-        .sum::<f64>();
+    let mut energy = output[..total].iter().map(|x| x * x).sum::<f64>();
     for _ in 0..64 {
         let produced = live.drain_into_buffer(&mut [&mut output]).expect("tail");
         total += produced;
@@ -276,17 +273,18 @@ where
     assert_eq!(resampler.output_frames_next(), 0);
     let counts = resampler
         .flush_into_buffer(&[&input], &mut [&mut output])
-        .expect("FFT final input");
-    assert_eq!(counts.first(), input.len());
-    assert_eq!(counts.second(), 0);
-    let mut total = counts.second();
-    let mut energy = 0.0;
+        .expect("FFT final");
+    assert_eq!((counts.first(), counts.second()), (input.len(), 0));
+    let (mut total, mut energy) = (0, 0.0);
     for _ in 0..64 {
         let next = resampler.output_frames_next();
         if total < expected {
             assert!(next > 0);
-            let short = &mut output[..next - 1];
-            assert!(resampler.drain_into_buffer(&mut [short]).is_err());
+            assert!(
+                resampler
+                    .drain_into_buffer(&mut [&mut output[..next - 1]])
+                    .is_err()
+            );
             assert_eq!(resampler.output_frames_next(), next);
         }
         let produced = resampler
@@ -310,10 +308,12 @@ where
         "the final impulse must survive the internal FFT quantum"
     );
     assert_eq!(resampler.output_frames_next(), 0);
-    let drained = resampler
-        .drain_into_buffer(&mut [&mut []])
-        .expect("drained");
-    assert_eq!(drained, 0);
+    assert_eq!(
+        resampler
+            .drain_into_buffer(&mut [&mut []])
+            .expect("drained"),
+        0
+    );
 }
 
 #[kithara::test(native)]

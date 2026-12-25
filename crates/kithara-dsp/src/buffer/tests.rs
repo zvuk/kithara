@@ -117,12 +117,15 @@ where
     let samples: Vec<_> = (0..FRAMES)
         .flat_map(|f| (0..WIDTH).map(move |c| sample(c, f)))
         .collect();
-    let src = Interleaved::<T>::new(
-        SampleSlice::try_from_samples(&samples).expect("s"),
-        spec(3),
-        FrameCount::new(FRAMES),
-    )
-    .expect("v");
+    let interleaved = |s: &[Sample<T>], ch| {
+        Interleaved::<T>::new(
+            SampleSlice::try_from_samples(s).expect("s"),
+            spec(ch),
+            FrameCount::new(FRAMES),
+        )
+        .expect("v")
+    };
+    let src = interleaved(&samples, 3);
     let mark = sample(2, 2);
     let mut planes = [[mark; END + 2]; WIDTH];
     let mut dest = planes.each_mut().map(<[_; END + 2]>::as_mut_slice);
@@ -151,13 +154,7 @@ where
         check_channel(dest.channel(channel).expect("ch"), channel, 1, FRAMES);
     }
     let stored = dest.as_samples().to_vec();
-    let foreign_s = samples.get(..FRAMES * 2).expect("stereo prefix");
-    let foreign = Interleaved::<T>::new(
-        SampleSlice::try_from_samples(foreign_s).expect("f"),
-        spec(2),
-        FrameCount::new(FRAMES),
-    )
-    .expect("fv");
+    let foreign = interleaved(samples.get(..FRAMES * 2).expect("stereo prefix"), 2);
     assert!(append_interleaved_typed(&mut dest, foreign).is_err());
     assert_eq!(dest.as_samples(), stored.as_slice());
 

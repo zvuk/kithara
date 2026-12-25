@@ -93,7 +93,6 @@ impl<T: GlideSample> GlideResampler<T> {
 
     fn can_passthrough(&self) -> bool {
         self.cursor.local() == 0.0
-            && self.engine.can_passthrough()
             && self
                 .ramp
                 .held()
@@ -171,27 +170,32 @@ impl<T: GlideSample> GlideResampler<T> {
         output_capacity: usize,
         final_input: bool,
     ) -> Result<(usize, usize), ResamplerError> {
-        let position_capacity = self.engine.position_capacity().min(output_capacity);
+        let ramp = self.ramp;
+        let mut position_capacity = self.engine.position_capacity().min(output_capacity);
+        if self.config.anti_alias && self.filter_ratio.max(1.0) > ramp.target().max(1.0) {
+            let remaining = usize::try_from(ramp.remaining()).unwrap_or(usize::MAX);
+            if remaining > 0 {
+                position_capacity = position_capacity.min(remaining);
+            }
+        }
         let positions = self.engine.positions_mut(position_capacity)?;
         let after = if final_input {
             0
         } else {
             usize::from(self.config.interpolation.padding().1)
         };
-        let end = input_frames
-            .saturating_add(1)
-            .saturating_sub(after)
-            .to_f64()
-            .unwrap_or(0.0);
-        let ramp = self.ramp;
-        let limit = self.cursor.consumed + end;
-        let mut produced = T::positions(ramp, self.cursor.local() + 1.0, end, positions);
-        // Rounding the window start and the offset separately can admit the endpoint.
-        while produced > 0 && self.cursor.advance(ramp, produced - 1).position + 1.0 >= limit {
+        let span = input_frames.saturating_sub(after).to_f64().unwrap_or(0.0);
+        let target = self.cursor.consumed + span;
+        let at_end = |cursor: Cursor| match ramp.held() {
+            Some(ratio) => cursor.position / ratio >= target / ratio,
+            None => cursor.position >= target,
+        };
+        let mut produced = T::positions(ramp, self.cursor.local() + 1.0, span + 1.0, positions);
+        while produced > 0 && at_end(self.cursor.advance(ramp, produced - 1)) {
             produced -= 1;
         }
         let mut cursor = self.cursor.advance(ramp, produced);
-        let complete = final_input && cursor.position + 1.0 >= limit;
+        let complete = final_input && at_end(cursor);
         let consumed = if complete {
             input_frames
         } else {
@@ -214,6 +218,9 @@ impl<T: GlideSample> GlideResampler<T> {
         cursor.consumed += consumed.to_f64().unwrap_or(0.0);
         self.cursor = if complete { Cursor::default() } else { cursor };
         self.ramp = ramp.after(produced);
+        if let Some(held) = self.ramp.held() {
+            self.filter_ratio = held;
+        }
         Ok((consumed, produced))
     }
 

@@ -100,9 +100,6 @@ impl<T: GlideSample> GlideEngine<T> {
         })
     }
 
-    pub(in crate::glide) const fn can_passthrough(&self) -> bool {
-        self.tuned.is_none()
-    }
     fn filter_window(
         &mut self,
         ratio: f64,

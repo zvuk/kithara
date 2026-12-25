@@ -49,6 +49,12 @@ impl RateRamp {
         self.from
     }
 
+    /// Remaining ramp frames before the rate is held.
+    #[must_use]
+    pub const fn remaining(self) -> u32 {
+        self.frames
+    }
+
     /// The constant rate once the ramp has finished.
     #[must_use]
     pub fn held(self) -> Option<f64> {

@@ -120,19 +120,24 @@ fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_layout::<f32, _>(c, "typed_layout_f32", POISON32, dyadic_f32, false);
     bench_layout::<i16, _>(c, "typed_layout_i16", POISON16, even_i16, false);
     bench_layout::<f64, _>(c, "typed_layout_f64", 7.0, dyadic_f64, true);
+    let half = BinaryGain::try_new(1, 1).expect("half");
     for size in TYPED_SIZES {
-        let integer = typed_codes::<i16>(&even_i16(size));
-        let half = BinaryGain::try_new(1, 1).expect("half");
-        gain_pair(c, "i16", integer, half, |x| {
+        gain_pair(c, "i16", typed_codes::<i16>(&even_i16(size)), half, |x| {
             Sample::new(x.get() / 2).expect("even half")
         });
-        let single = typed_codes::<f32>(&dyadic_f32(size));
-        gain_pair(c, "f32", single, GAIN32, |x| {
-            x.checked_scale(GAIN32).expect("finite gain")
-        });
-        let double = typed_codes::<f64>(&dyadic_f64(size));
-        gain_pair(c, "f64", double, GAIN64, |x| {
-            x.checked_scale(GAIN64).expect("finite gain")
-        });
+        gain_pair(
+            c,
+            "f32",
+            typed_codes::<f32>(&dyadic_f32(size)),
+            GAIN32,
+            |x| x.checked_scale(GAIN32).expect("finite gain"),
+        );
+        gain_pair(
+            c,
+            "f64",
+            typed_codes::<f64>(&dyadic_f64(size)),
+            GAIN64,
+            |x| x.checked_scale(GAIN64).expect("finite gain"),
+        );
     }
 }

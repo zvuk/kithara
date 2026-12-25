@@ -22,20 +22,20 @@ fn raws<T: SampleRepr, P: SamplePolicy<T>>(samples: &[Sample<T, P>]) -> Vec<T::R
     samples.iter().map(|s| s.get()).collect()
 }
 fn raw<T: IntSample>(centered: i128) -> T::Raw {
-    let code = centered
-        .checked_add(T::EQUILIBRIUM_I128)
-        .expect("fixture offset");
-    T::to_raw(T::from_i128_checked(code).expect("fixture code"))
+    let code = centered.checked_add(T::EQUILIBRIUM_I128).expect("offset");
+    T::to_raw(T::from_i128_checked(code).expect("code"))
 }
 fn integer_routes<T: IntSample + Kernel<Gain = BinaryGain>>(lanes: usize, available: bool)
 where
     T::Raw: PartialEq,
 {
-    let center = |v: i128| v.checked_sub(T::EQUILIBRIUM_I128).expect("fixture bound");
+    let center = |v: i128| v.checked_sub(T::EQUILIBRIUM_I128).expect("bound");
     let (lo, hi) = (center(T::MIN_I128), center(T::MAX_I128));
-    let below = lanes.checked_sub(1).expect("nonzero SIMD width");
-    let above = lanes.checked_add(1).expect("one vector and tail");
-    let tail = lanes.checked_add(above).expect("two vectors and tail");
+    let (below, above) = (
+        lanes.checked_sub(1).expect("w"),
+        lanes.checked_add(1).expect("w"),
+    );
+    let tail = lanes.checked_add(above).expect("tail");
     for len in [0, 1, below, lanes, above, tail] {
         let codes: Vec<_> = [lo, hi, -1, 0, 1].into_iter().cycle().take(len).collect();
         for g in [
@@ -45,20 +45,19 @@ where
             gain(2_147_483_649, 1),
         ] {
             let unsigned = T::DOMAIN == kithara_sample::SampleDomain::UnsignedInt;
-            let limit = if T::BIT_DEPTH == 16 {
-                i64::from(i16::MAX)
+            let limit = i64::from(if T::BIT_DEPTH == 16 {
+                i32::from(i16::MAX)
             } else {
-                i64::from(i32::MAX)
-            };
+                i32::MAX
+            });
             let ready = available && (unsigned || g.mantissa() <= limit);
             let expected: Vec<_> = codes
                 .iter()
                 .map(|c| {
-                    let p = c
-                        .checked_mul(i128::from(g.mantissa()))
-                        .expect("fixture product");
-                    let tie = if p % 2 == 0 { 0 } else { p.signum() };
-                    let q = (p / 2).checked_add(tie).expect("rounded product");
+                    let p = c.checked_mul(i128::from(g.mantissa())).expect("product");
+                    let q = (p / 2)
+                        .checked_add(if p % 2 == 0 { 0 } else { p.signum() })
+                        .expect("q");
                     raw::<T>(q.clamp(lo, hi))
                 })
                 .collect();
@@ -83,22 +82,19 @@ where
 #[kithara::test]
 fn integer_gain_routes_match_independent_codes_in_bodies_and_tails() {
     macro_rules! check {
-        ($ty:ty, $vec:ident, $ready:expr) => {{
+        ($($ty:ty => $vec:ident: $ready:expr),+ $(,)?) => {$({
             fn width<S: Simd>(_: S) -> usize { S::$vec::LEN }
-            let lanes = dispatch!(Level::new(), simd => width(simd));
-            integer_routes::<$ty>(lanes, $ready);
-        }};
+            integer_routes::<$ty>(dispatch!(Level::new(), simd => width(simd)), $ready);
+        })+};
     }
-    check!(i8, i8s, false);
-    check!(u8, u8s, false);
-    check!(i16, i16s, crate::backend::route::simd_target() != "sse2");
-    check!(u16, u16s, true);
-    check!(I24, i32s, !cfg!(target_arch = "aarch64"));
-    check!(U24, u32s, true);
-    check!(i32, i32s, !cfg!(target_arch = "aarch64"));
-    check!(u32, u32s, true);
-    check!(i64, i64s, false);
-    check!(u64, u64s, false);
+    let aarch64 = cfg!(target_arch = "aarch64");
+    check!(
+        i8 => i8s: false, u8 => u8s: false,
+        i16 => i16s: crate::backend::route::simd_target() != "sse2", u16 => u16s: true,
+        I24 => i32s: !aarch64, U24 => u32s: true,
+        i32 => i32s: !aarch64, u32 => u32s: true,
+        i64 => i64s: false, u64 => u64s: false,
+    );
 }
 
 #[kithara::test]
@@ -143,10 +139,11 @@ fn wide_codes_keep_low_bits_cancellation_and_one_final_round() {
 #[kithara::test]
 fn checked_failures_preserve_body_tail_and_poisoned_suffix() {
     type P = Bounded<IntOffset<100>>;
+    let s = |v| Sample::<i16, P>::new(v).unwrap();
     for route in [Route::Scalar, Route::Simd] {
         for failure in [7, 32] {
-            let mut samples = [Sample::<i16, P>::new(10).unwrap(); 34];
-            *samples.get_mut(failure).unwrap() = Sample::new(80).unwrap();
+            let mut samples = [s(10); 34];
+            *samples.get_mut(failure).unwrap() = s(80);
             let before = samples;
             let result = routes::scale_in_place(
                 samples.get_mut(..33).unwrap(),
@@ -159,15 +156,16 @@ fn checked_failures_preserve_body_tail_and_poisoned_suffix() {
             {
                 assert_eq!(result, Err(PcmError::SimdUnavailable));
             } else {
-                assert!(
-                    matches!(result, Err(PcmError::Sample { index, source: SampleError::OutOfRange }) if index == failure)
-                );
+                assert!(matches!(
+                    result,
+                    Err(PcmError::Sample { index, source: SampleError::OutOfRange }) if index == failure
+                ));
             }
             assert_eq!(samples, before);
         }
     }
-    let mut acc = [Sample::<i16, P>::new(10).unwrap(); 3];
-    let input = [10, 10, 95].map(|v| Sample::<i16, P>::new(v).unwrap());
+    let mut acc = [s(10); 3];
+    let input = [10, 10, 95].map(s);
     let before = acc;
     assert!(add(&input, &mut acc, Store::Checked).is_err());
     assert_eq!(acc, before);

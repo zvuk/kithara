@@ -12,8 +12,8 @@ use kithara_test_utils::kithara;
 
 use super::{GlideBackend, GlideConfig, GlideResampler, GlideSample};
 use crate::{
-    RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError, ResamplerError, ResamplerMode,
-    ResamplerOptions, ResamplerSettings, create_resampler,
+    RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError, ResamplerConfig, ResamplerError,
+    ResamplerMode, ResamplerOptions, ResamplerSettings, create_resampler,
 };
 
 macro_rules! typed_pools {
@@ -61,11 +61,16 @@ where
     .for_sample::<T>();
     let config = ResamplerConfig::builder()
         .backend(backend)
-        .settings(settings(ratio, channels, 4 * 1024 * 1024))
+        .settings(settings(ratio, channels, 32, 4 * 1024 * 1024))
         .build();
     create_resampler(&config).expect("typed Glide preparation")
 }
-fn settings(ratio: f64, channels: usize, bytes: usize) -> ResamplerSettings<TypedPools> {
+fn settings(
+    ratio: f64,
+    channels: usize,
+    chunk: usize,
+    bytes: usize,
+) -> ResamplerSettings<TypedPools> {
     ResamplerSettings::builder()
         .channels(NonZeroUsize::new(channels).expect("channels"))
         .mode(ResamplerMode::VariableRatio {
@@ -73,9 +78,29 @@ fn settings(ratio: f64, channels: usize, bytes: usize) -> ResamplerSettings<Type
             initial_ratio: ratio,
             glide: None,
         })
-        .options(ResamplerOptions::builder().chunk_size(32).build())
+        .options(ResamplerOptions::builder().chunk_size(chunk).build())
         .pools(pools(bytes))
         .build()
+}
+
+fn drain_partitions<T: GlideSample>(
+    resampler: &mut GlideResampler<T>,
+    input: &[T],
+    capacity: usize,
+) -> (usize, Vec<T>) {
+    let (mut result, mut consumed) = (Vec::new(), 0);
+    for _ in 0..64 {
+        let mut output = vec![input[0]; capacity];
+        let c = resampler
+            .process_into_buffer(&[&input[consumed..]], &mut [&mut output])
+            .expect("partition");
+        consumed += c.first();
+        result.extend_from_slice(&output[..c.second()]);
+        if c.first() == 0 && c.second() == 0 {
+            break;
+        }
+    }
+    (consumed, result)
 }
 
 #[kithara::test(native)]
@@ -83,8 +108,8 @@ fn position_and_output_planes_share_the_region_budget() {
     let backend = GlideBackend::new();
     let typed = backend.for_sample::<Sample<i64>>();
     for error in [
-        backend.build(&settings(1.0, 2, 2_700)).err(),
-        typed.build(&settings(1.0, 2, 6_000)).err(),
+        backend.build(&settings(1.0, 2, 32, 2_700)).err(),
+        typed.build(&settings(1.0, 2, 32, 6_000)).err(),
     ] {
         assert!(matches!(
             error,
@@ -107,10 +132,10 @@ where
     let input = raw.map(|raw| Sample::<T>::new(raw).expect("native fixture"));
     let mut resampler = processor::<Sample<T>>(1.0, false);
     let mut output = [input[0]; 10];
-    let counts = resampler
+    let c = resampler
         .process_into_buffer(&[&input], &mut [&mut output[..3]])
-        .expect("identity");
-    assert_eq!((counts.first(), counts.second()), (3, 3));
+        .expect("id");
+    assert_eq!((c.first(), c.second()), (3, 3));
     assert_eq!(
         output[..3].iter().map(|s| s.get()).collect::<Vec<_>>(),
         raw[..3]
@@ -118,35 +143,37 @@ where
     resampler.reset();
     resampler
         .process_exact_span(&[&input[..]], &mut [&mut output[..]])
-        .expect("rational span");
-    assert_eq!(output[0].get(), raw[0]);
-    assert_eq!(output[1].get(), midpoint);
-    assert_eq!(output[2].get(), raw[1]);
-    assert_eq!(output[9].get(), raw[4]);
+        .expect("span");
+    assert_eq!(
+        (
+            output[0].get(),
+            output[1].get(),
+            output[2].get(),
+            output[9].get()
+        ),
+        (raw[0], midpoint, raw[1], raw[4])
+    );
     let backend = GlideBackend::new().for_sample::<Sample<T>>();
     backend.validate_format::<T>().expect("native capability");
     assert!(!backend.supports_format::<u8>() || T::BIT_DEPTH == 8);
 }
 
 macro_rules! native {
-    ($name:ident, $ty:ty, $base:expr) => {
+    ($($name:ident: $ty:ty = $base:expr),+ $(,)?) => {$(
         #[kithara::test(native)]
         fn $name() {
-            let base = $base;
-            native_control::<$ty>([base, base + 2, base + 4, base + 6, base + 8], base + 1);
+            let b = $base;
+            native_control::<$ty>([b, b + 2, b + 4, b + 6, b + 8], b + 1);
         }
-    };
+    )+};
 }
-native!(signed_8, i8, 100_i8);
-native!(unsigned_8, u8, 200_u8);
-native!(signed_16, i16, 30_000_i16);
-native!(unsigned_16, u16, 60_000_u16);
-native!(signed_24, I24, 8_000_000_i32);
-native!(unsigned_24, U24, 16_000_000_u32);
-native!(signed_32, i32, i32::MAX - 16);
-native!(unsigned_32, u32, u32::MAX - 16);
-native!(signed_64, i64, i64::MAX - 16);
-native!(unsigned_64, u64, u64::MAX - 16);
+native!(
+    signed_8: i8 = 100_i8, unsigned_8: u8 = 200_u8,
+    signed_16: i16 = 30_000_i16, unsigned_16: u16 = 60_000_u16,
+    signed_24: I24 = 8_000_000_i32, unsigned_24: U24 = 16_000_000_u32,
+    signed_32: i32 = i32::MAX - 16, unsigned_32: u32 = u32::MAX - 16,
+    signed_64: i64 = i64::MAX - 16, unsigned_64: u64 = u64::MAX - 16,
+);
 #[kithara::test(native)]
 fn float_native_controls() {
     native_control::<f32>([-0.0, 0.5, 1.0, 1.5, 2.0], 0.25);
@@ -184,20 +211,11 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
             .expect("control")
             .glide_ratio(RatioGlide::new(NonZeroU32::new(9).expect("ramp"), 1.25))
             .expect("glide");
-        let mut result = Vec::new();
-        let mut consumed = 0;
-        for _ in 0..64 {
-            let mut output = vec![input[0]; capacity];
-            let counts = resampler
-                .process_into_buffer(&[&input[consumed..]], &mut [&mut output])
-                .expect("partial");
-            consumed += counts.first();
-            result.extend(output[..counts.second()].iter().map(|s| s.get()));
-            if counts.first() == 0 && counts.second() == 0 {
-                break;
-            }
-        }
-        (consumed, result)
+        let (consumed, result) = drain_partitions(&mut resampler, &input, capacity);
+        (
+            consumed,
+            result.into_iter().map(Sample::get).collect::<Vec<_>>(),
+        )
     };
     assert_eq!(render(1), render(32));
     let (_, actual) = render(32);
@@ -207,11 +225,8 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
         if position >= 30.0 {
             break;
         }
-        reference.push(
-            (1_i64 << 60)
-                + num_traits::ToPrimitive::to_i64(&(position * 16.0).round())
-                    .expect("bounded reference"),
-        );
+        let delta = num_traits::ToPrimitive::to_i64(&(position * 16.0).round()).expect("ref");
+        reference.push((1_i64 << 60) + delta);
         position += if frame < 9 {
             0.75 + f64::from(frame) * (0.5 / 9.0)
         } else {
@@ -228,10 +243,10 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
     let mut expected = scratch.clone();
     let a = live
         .flush_into_buffer(&[&input[..13]], &mut [&mut scratch])
-        .expect("reset flush");
+        .expect("reset");
     let b = fresh
         .flush_into_buffer(&[&input[..13]], &mut [&mut expected])
-        .expect("fresh flush");
+        .expect("fresh");
     assert_eq!(a, b);
     assert_eq!(scratch[..a.second()], expected[..b.second()]);
     for _ in 0..3 {
@@ -282,26 +297,36 @@ fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
 #[kithara::test(native)]
 fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
     let sample = Sample::<i64>::new(123).expect("sample");
-    for (frames, total) in [(1_u16, 6_u16), (1, 7), (3, 21), (3, 7)] {
+    let check = |frames: u16, total: u16, capacities: &[usize]| {
         let ratio = f64::from(frames) / f64::from(total);
         let (frames, total) = (usize::from(frames), usize::from(total));
-        let input = [sample; 3];
-        for capacity in 1..=total + 1 {
-            let mut resampler = processor::<Sample<i64>>(ratio, false);
+        let input = vec![sample; frames];
+        let s = settings(ratio, 1, frames.max(32), 4 * 1024 * 1024);
+        let backend = GlideBackend::with_config(GlideConfig {
+            anti_alias: false,
+            interpolation: Interpolation::Linear,
+        })
+        .for_sample::<Sample<i64>>();
+        for &capacity in capacities {
+            let mut resampler = backend.build(&s).expect("flush resampler");
             let mut consumed = 0;
             for start in (0..total).step_by(capacity) {
-                let mut output = [Sample::<i64>::new(0).expect("sentinel"); 22];
-                let counts = resampler
-                    .flush_into_buffer(&[&input[consumed..frames]], &mut [&mut output[..capacity]])
+                let mut output = vec![Sample::<i64>::new(0).expect("sentinel"); capacity];
+                let c = resampler
+                    .flush_into_buffer(&[&input[consumed..]], &mut [&mut output])
                     .expect("partial flush");
                 let end = (start + capacity).min(total);
-                consumed += counts.first();
-                assert_eq!(consumed, end * frames / total);
-                assert_eq!(counts.second(), end - start);
-                assert_eq!(output[..end - start], [sample; 22][..end - start]);
+                consumed += c.first();
+                assert_eq!((consumed, c.second()), (end * frames / total, end - start));
+                assert!(output[..end - start].iter().all(|&v| v == sample));
             }
         }
+    };
+    for (frames, total) in [(1, 6), (1, 7), (3, 21), (3, 7)] {
+        let capacities: Vec<_> = (1..=usize::from(total) + 1).collect();
+        check(frames, total, &capacities);
     }
+    check(63, 90, &[1, 30, 90, 91]);
 }
 
 #[kithara::test(native)]
@@ -396,42 +421,46 @@ async fn typed_rejection_preserves_all_planes_and_stream_state() {
 #[kithara::test(native)]
 fn anti_alias_glide_partitions_match_independent_recurrence() {
     let input: Vec<_> = (0..31)
-        .map(|frame| Sample::<f64>::new(if frame % 3 == 0 { 0.75 } else { -0.5 }).expect("sample"))
+        .map(|i| Sample::<f64>::new(if i % 3 == 0 { 0.75 } else { -0.5 }).expect("sample"))
         .collect();
-    for (from, to) in [(0.75_f64, 1.5_f64), (1.5, 0.75)] {
-        let c = Coefficients::from_params(
-            Type::LowPass,
-            Hertz::from_hz(48_000.0).expect("rate"),
-            Hertz::from_hz(0.9 * 48_000.0 / (2.0 * from.max(to))).expect("cutoff"),
-            std::f64::consts::FRAC_1_SQRT_2,
-        )
-        .expect("design");
-        let mut history = [input[0].get(); 4];
-        let filtered: Vec<_> = input
+    let design = |ratio: f64| {
+        let rate = Hertz::from_hz(48_000.0).expect("rate");
+        let cutoff = Hertz::from_hz(0.9 * 48_000.0 / (2.0 * ratio.max(1.0))).expect("cutoff");
+        Coefficients::from_params(Type::LowPass, rate, cutoff, std::f64::consts::FRAC_1_SQRT_2)
+            .expect("design")
+    };
+    let run = |mut h: [f64; 4], c: Coefficients<f64>, slice: &[Sample<f64>]| {
+        let out: Vec<_> = slice
             .iter()
             .map(|s| {
-                let x = s.get();
-                let [x1, x2, y1, y2] = history;
+                let [x, x1, x2, y1, y2] = [s.get(), h[0], h[1], h[2], h[3]];
                 let y = [x, x1, x2, y1, y2]
                     .iter()
                     .zip([c.b0, c.b1, c.b2, -c.a1, -c.a2])
-                    .fold(0.0_f64, |sum, (x, g)| x.mul_add(g, sum));
-                history = [x, x1, y, y1];
+                    .fold(0.0_f64, |sum, (v, g)| v.mul_add(g, sum));
+                h = [x, x1, y, y1];
                 y
             })
             .collect();
-        let mut reference = Vec::new();
-        let mut position = 0.0_f64;
+        (h, out)
+    };
+    for (from, to) in [(0.75_f64, 1.5_f64), (1.5, 0.75)] {
+        let split = if from > to { 10 } else { input.len() };
+        let (h, mut ramp_f) = run([input[0].get(); 4], design(from.max(to)), &input[..split]);
+        let mut post_f = ramp_f.clone();
+        ramp_f.extend(run(h, design(from.max(to)), &input[split..]).1);
+        post_f.extend(run(h, design(to), &input[split..]).1);
+        let step = (to - from) / 9.0;
+        let (mut reference, mut pos) = (Vec::new(), 0.0_f64);
         for frame in 0..64_u32 {
-            if position >= 30.0 {
+            if pos >= 30.0 {
                 break;
             }
-            let base = num_traits::ToPrimitive::to_usize(&position.floor()).expect("coordinate");
-            reference.push(
-                (filtered[base + 1] - filtered[base]).mul_add(position.fract(), filtered[base]),
-            );
-            position += if frame < 9 {
-                from + f64::from(frame) * (to - from) / 9.0
+            let plane = if frame < 9 { &ramp_f } else { &post_f };
+            let b = num_traits::ToPrimitive::to_usize(&pos.floor()).expect("coordinate");
+            reference.push((plane[b + 1] - plane[b]).mul_add(pos.fract(), plane[b]));
+            pos += if frame < 9 {
+                from + f64::from(frame) * step
             } else {
                 to
             };
@@ -443,23 +472,30 @@ fn anti_alias_glide_partitions_match_independent_recurrence() {
                 .expect("control")
                 .glide_ratio(RatioGlide::new(NonZeroU32::new(9).expect("ramp"), to))
                 .expect("glide");
-            let mut actual = Vec::new();
-            let mut consumed = 0;
-            for _ in 0..64 {
-                let mut output = vec![input[0]; capacity];
-                let counts = resampler
-                    .process_into_buffer(&[&input[consumed..]], &mut [&mut output])
-                    .expect("partition");
-                consumed += counts.first();
-                actual.extend(output[..counts.second()].iter().map(|s| s.get()));
-                if counts.first() == 0 && counts.second() == 0 {
-                    break;
-                }
-            }
+            let (_, actual) = drain_partitions(&mut resampler, &input, capacity);
             assert_eq!(actual.len(), reference.len());
             for (a, b) in actual.iter().zip(&reference) {
-                assert!((a - b).abs() < 1e-12, "capacity {capacity}: {a} versus {b}");
+                assert!(
+                    (a.get() - b).abs() < 1e-12,
+                    "cap {capacity}: {} vs {b}",
+                    a.get()
+                );
             }
         }
     }
+    let mut unity = processor::<Sample<f64>>(2.0, true);
+    let mut out = [Sample::<f64>::new(0.0).expect("zero"); 8];
+    unity
+        .process_into_buffer(&[&input[..8]], &mut [&mut out[..3]])
+        .expect("filtered");
+    unity
+        .control_mut()
+        .expect("control")
+        .set_ratio(1.0)
+        .expect("unity");
+    let c = unity
+        .process_into_buffer(&[&input[..8]], &mut [&mut out])
+        .expect("passthrough");
+    assert_eq!((c.first(), c.second()), (8, 8));
+    assert_eq!(out, input[..8]);
 }

@@ -31,14 +31,17 @@ fn codes<T: IntSample>(values: &[i128]) -> Vec<Sample<T>> {
         })
         .collect()
 }
-fn identity(gain: f64) -> Coefficients<f64> {
+fn coeff(b0: f64, a1: f64, a2: f64) -> Coefficients<f64> {
     Coefficients {
-        b0: gain,
+        b0,
         b1: 0.0,
         b2: 0.0,
-        a1: 0.0,
-        a2: 0.0,
+        a1,
+        a2,
     }
+}
+fn identity(gain: f64) -> Coefficients<f64> {
+    coeff(gain, 0.0, 0.0)
 }
 fn integers<T: IntSample + StatefulSample>() -> Result<(), StatefulError>
 where
@@ -78,37 +81,22 @@ where
 
 #[kithara::test]
 fn every_integer_keeps_fractional_history_and_wraps() {
-    integers::<i8>().unwrap();
-    integers::<u8>().unwrap();
-    integers::<i16>().unwrap();
-    integers::<u16>().unwrap();
-    integers::<I24>().unwrap();
-    integers::<U24>().unwrap();
-    integers::<i32>().unwrap();
-    integers::<u32>().unwrap();
-    integers::<i64>().unwrap();
-    integers::<u64>().unwrap();
+    macro_rules! run {
+        ($($ty:ty),+) => { $(integers::<$ty>().unwrap();)+ };
+    }
+    run!(i8, u8, i16, u16, I24, U24, i32, u32, i64, u64);
 }
 
 #[kithara::test]
 fn final_plane_failure_preserves_filter_output_history_and_controls() {
-    let c = Coefficients {
-        a1: -0.5,
-        ..identity(2.0)
-    };
+    let c = coeff(2.0, -0.5, 0.0);
     let mut a = TypedFilter::<i8>::new(n(2), n(4), c).unwrap();
     let mut b = TypedFilter::<i8>::new(n(2), n(4), c).unwrap();
     let mut bad = [codes::<i8>(&[1, 2, 3, 4]), codes::<i8>(&[1, 2, 3, 127])];
     let saved = bad.clone();
     assert!(a.process(&mut bad, 0..4, Store::Checked).is_err());
     assert_eq!(bad, saved);
-    assert!(
-        a.retune(Coefficients {
-            a2: 1.0,
-            ..identity(1.0)
-        })
-        .is_err()
-    );
+    assert!(a.retune(coeff(1.0, 0.0, 1.0)).is_err());
     for _ in 0..2 {
         let mut left: [_; 2] = std::array::from_fn(|_| codes::<i8>(&[1, 2, 3, 4]));
         let mut right = left.clone();
@@ -211,12 +199,7 @@ fn fractional_delay_matches_independent_unbounded_history() {
 
 #[kithara::test]
 fn quantized_poles_and_bad_shapes_are_rejected_without_state_changes() {
-    let unstable = Coefficients {
-        a1: 1.0,
-        a2: 2.0_f64.powi(-58),
-        ..identity(1.0)
-    };
-    assert!(TypedFilter::<i64>::new(n(1), n(8), unstable).is_err());
+    assert!(TypedFilter::<i64>::new(n(1), n(8), coeff(1.0, 1.0, 2.0_f64.powi(-58))).is_err());
     assert!(TypedFilter::<i16>::new(n(1), n(8), identity(8.01)).is_err());
     let mut filter = TypedFilter::<f64>::one_pole(n(1), n(8), 0.75).unwrap();
     let mut control = TypedFilter::<f64>::one_pole(n(1), n(8), 0.75).unwrap();
@@ -235,11 +218,7 @@ fn quantized_poles_and_bad_shapes_are_rejected_without_state_changes() {
 
 #[kithara::test]
 fn clipped_outputs_do_not_clip_recursive_history() {
-    let c = Coefficients {
-        a1: -0.5,
-        ..identity(2.0)
-    };
-    let mut filter = TypedFilter::<i8>::new(n(1), n(4), c).unwrap();
+    let mut filter = TypedFilter::<i8>::new(n(1), n(4), coeff(2.0, -0.5, 0.0)).unwrap();
     let mut plane = [codes::<i8>(&[127, 0, 0, 0])];
     filter.process(&mut plane, 0..4, Store::Saturating).unwrap();
     assert_eq!(plane[0], codes::<i8>(&[127, 127, 64, 32]));
@@ -289,37 +268,33 @@ fn floating_overflow_and_policy_failure_preserve_next_block() {
 
 #[kithara::test]
 fn biquad_retune_impulse_dc_and_nyquist_match_scalar_and_raw_float() {
+    let rate = Hertz::from_hz(48_000.0).unwrap();
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let input: Vec<f64> = (0..4096)
+        .map(|i| match i {
+            0 => 0.5,
+            1..1024 => 0.0,
+            1024..2048 => 0.25,
+            _ if i % 2 == 0 => 0.125,
+            _ => -0.125,
+        })
+        .collect();
+    let floats: Vec<_> = input.iter().map(|x| x.to_f32().unwrap()).collect();
     for cutoff in [20.0, 1000.0, 23_900.0] {
-        let coefficients = Coefficients::from_params(
-            Type::LowPass,
-            Hertz::from_hz(48_000.0).unwrap(),
-            Hertz::from_hz(cutoff).unwrap(),
-            std::f64::consts::FRAC_1_SQRT_2,
-        )
-        .unwrap();
-        let mut typed = TypedFilter::<f64>::new(n(1), n(4096), coefficients).unwrap();
-        let mut integer = TypedFilter::<i32>::new(n(1), n(4096), coefficients).unwrap();
-        let mut single = TypedFilter::<f32>::new(n(1), n(4096), coefficients).unwrap();
+        let c = Coefficients::from_params(Type::LowPass, rate, Hertz::from_hz(cutoff).unwrap(), q)
+            .unwrap();
+        let mut typed = TypedFilter::<f64>::new(n(1), n(4096), c).unwrap();
+        let mut integer = TypedFilter::<i32>::new(n(1), n(4096), c).unwrap();
+        let mut single = TypedFilter::<f32>::new(n(1), n(4096), c).unwrap();
         let mut raw = Biquad::new(n(1), n(1)).unwrap();
-        raw.retune(0, coefficients).unwrap();
-        let input: Vec<f64> = (0..4096)
-            .map(|i| match i {
-                0 => 0.5,
-                1..1024 => 0.0,
-                1024..2048 => 0.25,
-                _ if i % 2 == 0 => 0.125,
-                _ => -0.125,
-            })
-            .collect();
+        raw.retune(0, c).unwrap();
         let mut actual = [input.iter().copied().map(s::<f64>).collect::<Vec<_>>()];
-        let floats: Vec<_> = input.iter().map(|x| x.to_f32().unwrap()).collect();
         let mut narrow = [floats.iter().copied().map(s::<f32>).collect::<Vec<_>>()];
         let mut packed = [input
             .iter()
-            .map(|x| (x * 1_000_000.0).to_i32().unwrap())
-            .map(s::<i32>)
+            .map(|x| s::<i32>((x * 1_000_000.0).to_i32().unwrap()))
             .collect::<Vec<_>>()];
-        let mut raw_plane = [floats];
+        let mut raw_plane = [floats.clone()];
         let mut history = [0.0; 4];
         for range in [0..31, 31..1024, 1024..4096] {
             typed
@@ -333,7 +308,6 @@ fn biquad_retune_impulse_dc_and_nyquist_match_scalar_and_raw_float() {
                 .unwrap();
             raw.process(&mut raw_plane, range.clone()).unwrap();
             for i in range {
-                let c = coefficients;
                 let [x1, x2, y1, y2] = history;
                 let x = at(&input, i);
                 let y = c.b0 * x + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
@@ -347,11 +321,7 @@ fn biquad_retune_impulse_dc_and_nyquist_match_scalar_and_raw_float() {
                 assert!((f64::from(at(&raw_plane[0], i)) - y).abs() < 0.003);
             }
         }
-        let retuned = Coefficients {
-            a1: -0.25,
-            ..identity(0.5)
-        };
-        typed.retune(retuned).unwrap();
+        typed.retune(coeff(0.5, -0.25, 0.0)).unwrap();
         let mut tail = [vec![s::<f64>(0.25); 32]];
         typed.process(&mut tail, 0..32, Store::Checked).unwrap();
         let mut previous = history[2];
@@ -370,8 +340,10 @@ fn denormal_tails_flush_and_f64_low_bits_survive() {
         s::<f64>(f64::MIN_POSITIVE / 2.0),
     ]];
     filter.process(&mut plane, 0..2, Store::Checked).unwrap();
-    assert_eq!(at(&plane[0], 0).get(), 1.0 + f64::EPSILON);
-    assert_eq!(at(&plane[0], 1).get(), 0.0);
+    assert_eq!(
+        (at(&plane[0], 0).get(), at(&plane[0], 1).get()),
+        (1.0 + f64::EPSILON, 0.0)
+    );
 }
 
 #[kithara::test]
@@ -382,8 +354,10 @@ fn split_products_keep_wide_fractional_cancellation_and_signed_ties() {
     }
     let weights = [UNITY, UNITY, UNITY / 2];
     for tie in [1, -1] {
-        let terms = [STATE_LIMIT, -STATE_LIMIT, tie];
-        assert_eq!(i64::dot(&terms, &weights), Ok(tie));
+        assert_eq!(
+            i64::dot(&[STATE_LIMIT, -STATE_LIMIT, tie], &weights),
+            Ok(tie)
+        );
     }
     assert!(i64::dot(&[STATE_LIMIT], &[UNITY + 1]).is_err());
     let a = 1.0 - f64::EPSILON;
@@ -392,14 +366,13 @@ fn split_products_keep_wide_fractional_cancellation_and_signed_ties() {
 
 #[kithara::test]
 fn interpolation_bounds_include_the_anchor() {
-    let interpolate = interpolate_working::<i64>;
     for (a, b) in [(-STATE_LIMIT, STATE_LIMIT), (STATE_LIMIT, -STATE_LIMIT)] {
         assert_eq!(
-            interpolate(Interpolation::Hermite, [a, b, b, a], 0.5),
+            interpolate_working::<i64>(Interpolation::Hermite, [a, b, b, a], 0.5),
             Err(StatefulError::Sample(SampleError::ArithmeticOverflow))
         );
         assert_eq!(
-            interpolate(Interpolation::Linear, [a, a, b, b], 0.75),
+            interpolate_working::<i64>(Interpolation::Linear, [a, a, b, b], 0.75),
             Ok(b / 2)
         );
     }
@@ -407,11 +380,7 @@ fn interpolation_bounds_include_the_anchor() {
 
 #[kithara::test]
 fn state_range_failure_is_atomic_even_with_saturating_output() {
-    let c = Coefficients {
-        a1: -0.999,
-        ..identity(8.0)
-    };
-    let mut filter = TypedFilter::<i64>::new(n(1), n(1024), c).unwrap();
+    let mut filter = TypedFilter::<i64>::new(n(1), n(1024), coeff(8.0, -0.999, 0.0)).unwrap();
     let mut plane = [vec![s::<i64>(i64::MAX); 1024]];
     let saved = plane.clone();
     assert!(
@@ -438,27 +407,19 @@ fn one_pole_quantized_complement_preserves_full_scale_dc() {
 
 #[kithara::test]
 fn pole_stability_uses_exact_quantized_coefficients() {
-    let stable = Coefficients {
-        a1: 1.0,
-        a2: 2.0_f64.powi(-56),
-        ..identity(1.0)
-    };
+    let stable = coeff(1.0, 1.0, 2.0_f64.powi(-56));
     let mut filter = TypedFilter::<i64>::new(n(1), n(4), stable).unwrap();
     let mut impulse = [codes::<i64>(&[1, 0, 0, 0])];
     filter.process(&mut impulse, 0..4, Store::Checked).unwrap();
     assert_eq!(impulse[0], codes::<i64>(&[1, -1, 1, -1]));
-    let unstable = Coefficients {
-        a2: 2.0_f64.powi(-58),
-        ..stable
-    };
-    assert!(filter.retune(unstable).is_err());
+    assert!(filter.retune(coeff(1.0, 1.0, 2.0_f64.powi(-58))).is_err());
 }
 
 #[kithara::test]
 fn filter_preparation_rejects_allocation_layout_overflow() {
-    for (channels, block) in [(1, usize::MAX), (usize::MAX, 1)] {
+    for (c, b) in [(1, usize::MAX), (usize::MAX, 1)] {
         assert!(matches!(
-            TypedFilter::<i64>::new(n(channels), n(block), identity(1.0)),
+            TypedFilter::<i64>::new(n(c), n(b), identity(1.0)),
             Err(StatefulError::Shape)
         ));
     }
@@ -466,10 +427,9 @@ fn filter_preparation_rejects_allocation_layout_overflow() {
 
 #[kithara::test]
 fn delay_preparation_rejects_allocation_layout_overflow() {
-    for (channels, capacity, block) in [(1, 1, usize::MAX), (1, usize::MAX, 1), (usize::MAX, 1, 1)]
-    {
+    for (c, cap, b) in [(1, 1, usize::MAX), (1, usize::MAX, 1), (usize::MAX, 1, 1)] {
         assert!(matches!(
-            TypedDelay::<i64>::new(n(channels), n(capacity), n(block)),
+            TypedDelay::<i64>::new(n(c), n(cap), n(b)),
             Err(StatefulError::Shape)
         ));
     }
@@ -478,11 +438,6 @@ fn delay_preparation_rejects_allocation_layout_overflow() {
 #[kithara::test]
 fn stateful_quadratic_ignores_zero_weight_extreme_tap() {
     let taps = [f64::MAX, f64::MAX, f64::MAX, -f64::MAX];
-    let value = crate::interp::interpolate_working::<f64>(
-        crate::interp::Interpolation::Quadratic,
-        taps,
-        0.5,
-    )
-    .expect("finite quadratic with an unused opposite extreme");
-    assert_eq!(value, f64::MAX);
+    let v = interpolate_working::<f64>(Interpolation::Quadratic, taps, 0.5).expect("finite");
+    assert_eq!(v, f64::MAX);
 }
