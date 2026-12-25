@@ -1,13 +1,16 @@
 use std::f32::consts::TAU;
 
+use kithara_test_fixtures::{
+    portable::sine_440,
+    signal::{peak, rms},
+};
 use kithara_test_utils::{
     bufpool::{pools, pools_with_budget},
     kithara,
 };
 use num_traits::ToPrimitive;
 
-use super::{HopFraction, SpectralSustain};
-use crate::spectrum::{Fft, FftLen, SpectrumError, oracle};
+use super::{Fft, FftLen, HopFraction, SpectralSustain, SpectrumError, oracle};
 
 const BIAS: f32 = 0.4;
 const DC_LIMIT: f32 = 1.0e-6;
@@ -20,6 +23,7 @@ const MEAN_LIMIT: f64 = 0.02;
 const N_2048: usize = 2048;
 const N_4096: usize = 4096;
 const N_8192: usize = 8192;
+const NYQUIST_BIN: usize = 1024;
 const OTHER_SEED: u64 = 2;
 const PEAK_LIMIT: f32 = 8.0;
 const SEED: u64 = 1;
@@ -49,15 +53,6 @@ fn mean(samples: &[f32]) -> f64 {
     samples.iter().map(|sample| f64::from(*sample)).sum::<f64>() / count
 }
 
-fn rms(samples: &[f32]) -> f64 {
-    let count = samples.len().to_f64().unwrap_or(f64::NAN);
-    let energy = samples.iter().fold(0.0, |sum, sample| {
-        let value = f64::from(*sample);
-        value.mul_add(value, sum)
-    });
-    (energy / count).sqrt()
-}
-
 fn ac_rms(samples: &[f32]) -> f64 {
     let centre = mean(samples);
     let count = samples.len().to_f64().unwrap_or(f64::NAN);
@@ -66,13 +61,6 @@ fn ac_rms(samples: &[f32]) -> f64 {
         delta.mul_add(delta, sum)
     });
     (energy / count).sqrt()
-}
-
-fn peak(samples: &[f32]) -> f32 {
-    samples
-        .iter()
-        .map(|sample| sample.abs())
-        .fold(0.0, f32::max)
 }
 
 fn rms_delta_db(got: f64, want: f64) -> f64 {
@@ -188,8 +176,7 @@ fn render_scrub(
 
 fn bin_energy(bins: &[(f64, f64)], bin: usize) -> f64 {
     bins.get(bin)
-        .map(|(re, im)| re.mul_add(*re, im * im))
-        .unwrap_or(0.0)
+        .map_or(0.0, |(re, im)| re.mul_add(*re, im * im))
 }
 
 fn zero_crossing_rate(samples: &[f32]) -> f64 {
@@ -224,8 +211,14 @@ fn hop_fractions_and_thread_safety_hold() {
         let quarter = kernel(len, HopFraction::Quarter, SEED);
         assert_eq!(half.size().get(), len);
         assert_eq!(quarter.size().get(), len);
-        assert_eq!(half.hop(), len / 2);
-        assert_eq!(quarter.hop(), len / 4);
+        assert_eq!(
+            half.hop(),
+            len.checked_div(2).expect("half of an FFT length")
+        );
+        assert_eq!(
+            quarter.hop(),
+            len.checked_div(4).expect("quarter of an FFT length")
+        );
         assert_eq!(half.hop(), HopFraction::Half.frames(half.size()));
         assert_eq!(quarter.hop(), HopFraction::Quarter.frames(quarter.size()));
     }
@@ -243,22 +236,42 @@ fn pool_region_accounts_for_buffers_and_refuses_tight_budget() {
         held >= before.saturating_add(min_bytes),
         "the region accounts for the kernel buffers"
     );
+    let first_pool = region.pool_stats::<f32>();
     drop(taken);
-    let idle = region.stats().allocated_bytes;
-    assert!(idle <= held, "drop returns the kernel buffers");
     let reused = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
         .expect("returned buffers fit the same region");
+    let second_pool = region.pool_stats::<f32>();
     assert!(
-        region.stats().allocated_bytes <= held,
-        "reuse stays within the live kernel charge"
+        second_pool.home_hits > first_pool.home_hits,
+        "reuse hits the home shard"
+    );
+    assert_eq!(
+        second_pool.alloc_misses, first_pool.alloc_misses,
+        "reuse allocates no fresh Vec"
+    );
+    assert_eq!(
+        second_pool.put_drops, first_pool.put_drops,
+        "returned buffers stay in the shard"
     );
     drop(reused);
+    let third = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
+        .expect("returned buffers fit the same region");
+    drop(third);
+    let third_bytes = region.stats().allocated_bytes;
+    let fourth = SpectralSustain::new(fft(N_2048), HopFraction::Half, SEED, &region)
+        .expect("returned buffers fit the same region");
+    drop(fourth);
+    let fourth_bytes = region.stats().allocated_bytes;
+    assert_eq!(
+        fourth_bytes, third_bytes,
+        "settled cycles add zero allocated bytes"
+    );
     assert!(
         SpectralSustain::new(
             fft(N_2048),
             HopFraction::Half,
             SEED,
-            &pools_with_budget(min_bytes / 2),
+            &pools_with_budget(min_bytes.checked_div(2).expect("half budget")),
         )
         .is_err(),
         "a region without room for the kernel buffers refuses the kernel"
@@ -336,7 +349,7 @@ fn constant_and_biased_inputs_never_freeze_at_dc() {
             "{hop_fraction:?}: biased mean {}",
             mean(&ac_out)
         );
-        let delta = rms_delta_db(rms(&ac_out), want_rms).abs();
+        let delta = rms_delta_db(f64::from(rms(&ac_out)), want_rms).abs();
         assert!(
             delta <= LOUDNESS_DB,
             "{hop_fraction:?}: biased RMS {delta} dB"
@@ -350,9 +363,10 @@ fn loudness_and_envelope_flatness_hold_from_frame_zero() {
         let window = if len <= N_4096 {
             oracle::mix(len)
         } else {
-            let mut doubled = oracle::mix(N_4096);
-            doubled.extend(oracle::mix(N_4096));
-            doubled
+            sine_440()
+                .get(..len)
+                .expect("prepared harmonic extent")
+                .to_vec()
         };
         let want = ac_rms(&window);
         for hop_fraction in [HopFraction::Half, HopFraction::Quarter] {
@@ -360,15 +374,15 @@ fn loudness_and_envelope_flatness_hold_from_frame_zero() {
             let hop = sustain.hop();
             let frames = hop.saturating_mul(HOP_SPAN);
             let output = render(&mut sustain, &window, frames);
-            let overall = rms(&output);
+            let overall = f64::from(rms(&output));
             let overall_delta = rms_delta_db(overall, want).abs();
             assert!(
                 overall_delta <= LOUDNESS_DB,
                 "{len} {hop_fraction:?}: overall RMS {overall_delta} dB"
             );
-            let quarter = hop / 4;
+            let quarter = hop.checked_div(4).expect("quarter hop");
             let first = output.get(..quarter).expect("first quarter hop");
-            let first_delta = rms_delta_db(rms(first), want).abs();
+            let first_delta = rms_delta_db(f64::from(rms(first)), want).abs();
             assert!(
                 first_delta <= FIRST_HOP_DB,
                 "{len} {hop_fraction:?}: first quarter-hop RMS {first_delta} dB"
@@ -377,7 +391,7 @@ fn loudness_and_envelope_flatness_hold_from_frame_zero() {
             while start < frames {
                 let end = start.saturating_add(quarter).min(frames);
                 let segment = output.get(start..end).expect("quarter-hop segment");
-                let delta = rms_delta_db(rms(segment), overall).abs();
+                let delta = rms_delta_db(f64::from(rms(segment)), overall).abs();
                 assert!(
                     delta <= FIRST_HOP_DB,
                     "{len} {hop_fraction:?}: segment {start} RMS {delta} dB"
@@ -473,5 +487,31 @@ fn uneven_blocks_are_bit_identical_for_stationary_and_scrubbed_windows() {
             zero_crossing_rate(early) < zero_crossing_rate(late),
             "{hop_fraction:?}: late zero-crossing rate rises"
         );
+    }
+}
+
+#[kithara::test]
+fn nyquist_preserves_magnitude_and_loudness() {
+    let window = oracle::nyquist(N_2048);
+    let want = ac_rms(&window);
+    for hop_fraction in [HopFraction::Half, HopFraction::Quarter] {
+        let hop = hop_fraction.frames(FftLen::new(N_2048).expect("2048 is an FFT length"));
+        let frames = hop.saturating_mul(4);
+        let output = render(&mut kernel(N_2048, hop_fraction, SEED), &window, frames);
+        let delta = rms_delta_db(f64::from(rms(&output)), want).abs();
+        assert!(
+            delta <= LOUDNESS_DB,
+            "{hop_fraction:?}: nyquist RMS {delta} dB"
+        );
+        let bins = oracle::dft(output.get(..N_2048).expect("first frame"));
+        let nyquist_energy = bin_energy(&bins, NYQUIST_BIN);
+        for (bin, _) in bins.iter().enumerate() {
+            if bin != NYQUIST_BIN {
+                assert!(
+                    nyquist_energy > bin_energy(&bins, bin),
+                    "{hop_fraction:?}: nyquist bin dominates bin {bin}"
+                );
+            }
+        }
     }
 }

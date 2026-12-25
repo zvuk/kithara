@@ -73,6 +73,19 @@ fn prepare_block(index: usize) -> Prepared {
     }
 }
 
+fn run_hop_blocks(prepared: &mut Prepared) {
+    let blocks = prepared.kernel.hop() / consts::BLOCK;
+    for _ in 0..blocks {
+        prepared
+            .kernel
+            .process(
+                std::hint::black_box(&prepared.window),
+                std::hint::black_box(&mut prepared.block),
+            )
+            .expect("block");
+    }
+}
+
 fn criterion_benchmarks(c: &mut Criterion) {
     let mut group = c.benchmark_group("spectral_sustain");
     for (index, &(id, _, _)) in consts::CASES.iter().enumerate() {
@@ -92,17 +105,11 @@ fn criterion_benchmarks(c: &mut Criterion) {
     for (index, &(id, _, _)) in consts::CASES.iter().enumerate() {
         let mut prepared = prepare_block(index);
         group.throughput(Throughput::Elements(
-            u64::try_from(consts::BLOCK).expect("block fits u64"),
+            u64::try_from(prepared.kernel.hop()).expect("hop fits u64"),
         ));
         group.bench_with_input(BenchmarkId::new("process_block", id), &index, |b, _| {
             b.iter(|| {
-                prepared
-                    .kernel
-                    .process(
-                        std::hint::black_box(&prepared.window),
-                        std::hint::black_box(&mut prepared.block),
-                    )
-                    .expect("block");
+                run_hop_blocks(&mut prepared);
             });
         });
     }
@@ -142,13 +149,7 @@ fn single_hop_case(mut prepared: Prepared) -> Prepared {
 #[bench::n_8192_half(4_usize)]
 #[bench::n_8192_quarter(5_usize)]
 fn process_block_case(mut prepared: Prepared) -> Prepared {
-    prepared
-        .kernel
-        .process(
-            std::hint::black_box(&prepared.window),
-            std::hint::black_box(&mut prepared.block),
-        )
-        .expect("block");
+    run_hop_blocks(&mut prepared);
     prepared
 }
 
