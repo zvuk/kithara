@@ -1149,8 +1149,8 @@ mod tests {
         let is = |s: &EngineSnapshot, k: &str, exp: ReadValue<'static>| {
             let (t, id) = k.split_once(':').unwrap_or(("", k));
             let sep = ["", ",stage="][usize::from(!t.is_empty())];
-            Walk::new(&fx.root(s)).get(&format!("deck.signal_path.{id}@deck=a{sep}{t}"))
-                == Some(exp)
+            let r = fx.root(s);
+            Walk::new(&r).get(&format!("deck.signal_path.{id}@deck=a{sep}{t}")) == Some(exp)
         };
         assert!(is(&s, "hidden", Bool(true)) && is(&s, "0:stage_hidden", Bool(true)));
         assert!(is(&s, "stage_count", Scalar(0.0)) && is(&s, "verdict", Text("")));

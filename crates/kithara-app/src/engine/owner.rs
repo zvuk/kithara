@@ -800,8 +800,10 @@ mod tests {
             sel(rig, id2, Transition::Crossfade);
             let st = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.stages[DYN].status;
             rig.until("xfade_on", Rig::DEADLINE, step, |r| st(r) == "ACTIVE");
-            let det = &rig.snapshots.load().decks[0].signal_path_view.stages[DYN].detail;
-            assert_eq!(det, "Crossfade active");
+            assert_eq!(
+                rig.snapshots.load().decks[0].signal_path_view.stages[DYN].detail,
+                "Crossfade active"
+            );
             rig.until("xfade_off", Rig::DEADLINE, step, |r| st(r) == "UNVERIFIED");
             sel(rig, id1, Transition::Crossfade);
             rig.until("xf2_on", Rig::DEADLINE, step, |r| st(r) == "ACTIVE");

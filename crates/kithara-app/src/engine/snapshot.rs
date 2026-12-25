@@ -189,14 +189,13 @@ impl DeckSnapshot {
         synced: bool,
         settings: TrackSettings,
         #[builder(default)] warp_controls_available: bool,
-        #[builder(default)] signal_output: SignalOutputContext,
+        signal_output: Option<&SignalOutputContext>,
         state: &UiState,
         catalogue: Option<&kithara_app_library::Playable>,
     ) -> Self {
-        let signal_path = project_deck_signal_path(
-            (state, catalogue, &signal_output),
-            (settings, warp_controls_available),
-        );
+        let signal_path = signal_output.and_then(|out| {
+            project_deck_signal_path((state, catalogue, out), (settings, warp_controls_available))
+        });
         Self {
             id,
             letter,

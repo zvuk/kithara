@@ -108,7 +108,7 @@ fn build_snap(ctx: SnapCtx<'_>, eq: &[GainDb], cfg: TrackSettings, m: (OM, bool)
     let b = b.letter("a").strip(MixStrip::new(0, 1));
     let b = b.eq_bands(eq.to_vec()).tempo(TempoPercent::DEFAULT);
     let b = b.synced(false).settings(cfg);
-    let b = b.warp_controls_available(true).signal_output(out);
+    let b = b.warp_controls_available(true).signal_output(&out);
     b.state(ctx.0).maybe_catalogue(ctx.1).build()
 }
 
@@ -153,12 +153,12 @@ fn emit(st: &Mutex<UiState>, ((sc, cur), d, (r0, r1), (f0, f1)): EmitIn) {
     }
 }
 
-fn check_t0(d: &DeckSnapshot, (o, v, c, hz): (TO, Option<u32>, AC, u32)) -> bool {
+fn check_t0(d: &DeckSnapshot, (o, v, c, hz): &(TO, Option<u32>, AC, u32)) -> bool {
     let s0 = &d.signal_path.as_ref().expect("path").stages[0];
     matches!(
         s0,
         SignalPathStage::TransportAndCodec { origin, variant_index, codec, sample_rate_hz, .. }
-        if *origin == o && *variant_index == v && *codec == Some(c) && *sample_rate_hz == Some(hz)
+        if origin == o && variant_index == v && *codec == Some(*c) && *sample_rate_hz == Some(*hz)
     )
 }
 
@@ -167,9 +167,8 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
     use ::kithara::{abr::*, audio::AudioEvent, host::*, play::*, signal::*};
     assert_eq!(SignalPathView::from(None), SignalPathView::default());
     assert!(fixture_deck("b", 1, true).signal_path.is_some());
-    let od = OutputDeviceSnapshot::default();
     let sr = SessionSampleRate::new(None, R48);
-    let s0 = SignalOutputContext::new(&od, sr, StretchKind::default());
+    let s0 = SignalOutputContext::new(&OutputDeviceSnapshot::default(), sr, StretchKind::default());
     let d0 = s0.device.expect("device");
     assert!(d0.sample_rate_hz.is_none() && d0.block_frames.is_none());
     let (host, q) = queue_off().await;
@@ -205,18 +204,17 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
     };
     set_abr(AbrMode::Auto(None), 0, None, "mp4a.40.2", "audio/mp4");
     let (cur, c2, sc1) = (Some(id), Some(t2), (Some(id), 10, false));
-    let aac = Some((AC::AacLc, CF::Fmp4, R48));
     let flac48 = Some((AC::Flac, CF::Flac, R48));
     let media = |sc, c, d, r, f| emit(&state, ((sc, c), d, r, f));
-    media(sc1, cur, aac, (R44, R48), both);
+    media(sc1, cur, Some((AC::AacLc, CF::Fmp4, R48)), (R44, R48), both);
     let active = sh(cur);
     let hls_a = (TO::Hls { adaptive: true }, Some(0), AC::AacLc, R44);
     assert!(status(cur, 1) == "UNVERIFIED" && status(cur, 5) == "ACTIVE");
     let det = &active.signal_path_view.stages[5].detail;
-    assert!(det.contains("44.1 kHz -> 48.0 kHz") && check_t0(&active, hls_a));
+    assert!(det.contains("44.1 kHz -> 48.0 kHz") && check_t0(&active, &hls_a));
     set_abr(AbrMode::manual(1), 1, Some(900_000), "flac", "audio/flac");
     let hls_m = (TO::Hls { adaptive: false }, Some(0), AC::AacLc, R44);
-    assert!(check_t0(&sh(cur), hls_m) && status(cur, 5) == "ACTIVE");
+    assert!(check_t0(&sh(cur), &hls_m) && status(cur, 5) == "ACTIVE");
     for flags in [(false, false), (true, false), (false, true)] {
         media(sc1, cur, flac48, (R48, R48), flags);
         assert_eq!(status(cur, 5), "UNVERIFIED");
@@ -257,19 +255,19 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
         assert!(verdict(c2, &[], sh_flat) == "SHARED" && status(c2, 4) == "UNVERIFIED");
     }
     let prog_t0 = (TO::RemoteProgressive, None, AC::Flac, R48);
-    assert!(check_t0(&snap(c2, Some(&cat), &[], sh_flat), prog_t0));
+    assert!(check_t0(&snap(c2, Some(&cat), &[], sh_flat), &prog_t0));
     state.lock().tracks[1].protocol = Some(SourceProtocol::Hls);
     let mp3_44 = Some((AC::Mp3, CF::MpegAudio, R48));
     let sig = |e| SignalObservation::observe_in(&state, &AE::Signal(e), (c2, 0, false), c2);
     media((c2, 21, true), c2, mp3_44, (R44, R48), (true, false));
-    assert!(check_t0(&sh(c2), prog_t0) && verdict(c2, &[], sh_flat) == "SHARED");
+    assert!(check_t0(&sh(c2), &prog_t0) && verdict(c2, &[], sh_flat) == "SHARED");
     sig(DSE::SourceRestored(t2));
     media((c2, 21, false), c2, None, (R44, R48), (false, true));
-    assert!(check_t0(&sh(c2), prog_t0) && status(c2, 5) == "BYPASSED");
+    assert!(check_t0(&sh(c2), &prog_t0) && status(c2, 5) == "BYPASSED");
     media((c2, 22, true), c2, mp3_44, (R44, R48), both);
     sig(DSE::SourceCommitted(t2));
     let mp3_t0 = (TO::RemoteProgressive, None, AC::Mp3, R44);
-    assert!(check_t0(&sh(c2), mp3_t0) && verdict(c2, &[], sh_flat) == "ALTERED");
+    assert!(check_t0(&sh(c2), &mp3_t0) && verdict(c2, &[], sh_flat) == "ALTERED");
     let rc = SessionEvent::RouteChanged {
         reason: RouteChangeReason::Unknown,
         previous_route: RouteDescription::default(),

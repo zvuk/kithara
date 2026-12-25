@@ -121,7 +121,9 @@ impl SignalObservation {
         match ev {
             AuE::FormatDetected { spec } | AuE::FormatChanged { new: spec, .. } => {
                 (e.has_generation, e.source_layout) = (true, Some(spec.layout));
-                e.media.sample_rate.get_or_insert(spec.sample_rate.get());
+                e.media
+                    .sample_rate
+                    .get_or_insert_with(|| spec.sample_rate.get());
                 let ch = (spec.channels() > 0).then_some(spec.channels());
                 e.media.channels = e.media.channels.or(ch);
             }

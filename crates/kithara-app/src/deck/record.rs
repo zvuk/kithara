@@ -264,8 +264,8 @@ impl DeckRecord {
     pub(crate) fn snapshot(&self, mut signal_output: SignalOutputContext) -> DeckSnapshot {
         let synced = self.shows_sync();
         let queue = self.queue();
-        signal_output.active_track = loaded_track_id(&queue);
-        signal_output.eq_active = applied_eq_active(&queue);
+        signal_output.active_track = loaded_track_id(queue);
+        signal_output.eq_active = applied_eq_active(queue);
         let base = queue.track_settings();
         let settings = queue.applied_controls().map_or(base, |c| {
             TrackSettings::builder()
@@ -288,7 +288,7 @@ impl DeckRecord {
                 .synced(synced)
                 .settings(settings)
                 .warp_controls_available(queue.warp_controls().is_some())
-                .signal_output(signal_output.clone())
+                .signal_output(&signal_output)
                 .state(state)
                 .maybe_catalogue(
                     state
