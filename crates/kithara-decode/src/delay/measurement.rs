@@ -28,27 +28,7 @@ pub(super) fn measure(
     let bound = bound
         .checked_sub(playing.rebase_frames)
         .ok_or(DelayReason::OutsideBound)?;
-    let onset = |samples: &[f32]| samples.iter().position(|sample| sample.abs() > 0.001);
-    let playing_onset = onset(&playing.samples).ok_or(DelayReason::SilentHead)?;
-    let anchor_start = usize::try_from(anchor_delay).map_err(|_| DelayReason::ShortHead)?;
-    let anchor_tail = anchor
-        .samples
-        .get(anchor_start..)
-        .ok_or(DelayReason::ShortHead)?;
-    let anchor_onset = anchor_start
-        .checked_add(onset(anchor_tail).ok_or(DelayReason::SilentHead)?)
-        .ok_or(DelayReason::ShortHead)?;
-    let playing_at = i64::try_from(playing_onset).map_err(|_| DelayReason::ShortHead)?;
-    let anchor_at = i64::try_from(anchor_onset).map_err(|_| DelayReason::ShortHead)?;
-    let coarse = playing_at - anchor_at;
-    let reference = anchor
-        .samples
-        .get(anchor_onset..anchor_onset + 4_096)
-        .ok_or(DelayReason::ShortHead)?;
-    let anchor_delay_i64 = i64::try_from(anchor_delay).map_err(|_| DelayReason::OutsideBound)?;
-    let bound_i64 = i64::try_from(bound).map_err(|_| DelayReason::OutsideBound)?;
-    let ranges = search_ranges(anchor_delay_i64, bound_i64, coarse);
-    let lag = refine(&playing.samples, reference, anchor_at, ranges)?;
+    let lag = relative_lag(&playing.samples, &anchor.samples, anchor_delay, bound)?;
     let delay = i128::from(anchor_delay) + i128::from(lag);
     let delay = u64::try_from(delay).map_err(|_| DelayReason::OutsideBound)?;
     tracing::debug!(
@@ -65,6 +45,31 @@ pub(super) fn measure(
     delay
         .checked_add(playing.rebase_frames)
         .ok_or(DelayReason::OutsideBound)
+}
+
+fn relative_lag(
+    playing: &[f32],
+    anchor: &[f32],
+    anchor_delay: u64,
+    bound: u64,
+) -> Result<i64, DelayReason> {
+    let onset = |samples: &[f32]| samples.iter().position(|sample| sample.abs() > 0.001);
+    let playing_onset = onset(playing).ok_or(DelayReason::SilentHead)?;
+    let anchor_start = usize::try_from(anchor_delay).map_err(|_| DelayReason::ShortHead)?;
+    let anchor_tail = anchor.get(anchor_start..).ok_or(DelayReason::ShortHead)?;
+    let anchor_onset = anchor_start
+        .checked_add(onset(anchor_tail).ok_or(DelayReason::SilentHead)?)
+        .ok_or(DelayReason::ShortHead)?;
+    let playing_at = i64::try_from(playing_onset).map_err(|_| DelayReason::ShortHead)?;
+    let anchor_at = i64::try_from(anchor_onset).map_err(|_| DelayReason::ShortHead)?;
+    let coarse = playing_at - anchor_at;
+    let reference = anchor
+        .get(anchor_onset..anchor_onset + 4_096)
+        .ok_or(DelayReason::ShortHead)?;
+    let anchor_delay_i64 = i64::try_from(anchor_delay).map_err(|_| DelayReason::OutsideBound)?;
+    let bound_i64 = i64::try_from(bound).map_err(|_| DelayReason::OutsideBound)?;
+    let ranges = search_ranges(anchor_delay_i64, bound_i64, coarse);
+    refine(playing, reference, anchor_at, ranges)
 }
 
 fn search_ranges(anchor_delay: i64, bound: i64, coarse: i64) -> [Option<RangeInclusive<i64>>; 2] {
