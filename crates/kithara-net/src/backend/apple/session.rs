@@ -2,7 +2,7 @@ use std::future::Future;
 
 use kithara_apple::foundation::{
     ns::{
-        NSOperationQueue, NSUInteger, NSURLSession, NSURLSessionConfiguration,
+        NSMutableURLRequest, NSOperationQueue, NSUInteger, NSURLSession, NSURLSessionConfiguration,
         NSURLSessionDataTask, NSURLSessionTask,
     },
     objc::rc::{Retained, autoreleasepool},
@@ -24,7 +24,7 @@ use crate::{
     backend::pooled::ByteBuffers,
     error::{NetError, NetResult},
     metrics::ConnectionMetrics,
-    types::{NetOptions, accept_encoding_value},
+    types::{AcceptEncodingPolicy, NetOptions, accept_encoding_value},
 };
 
 pub(super) type TaskId = NSUInteger;
@@ -98,47 +98,13 @@ impl AppleSession {
         request: AppleRequest,
         fresh_session: bool,
     ) -> NetResult<StartedOnSession> {
-        let (head_sender, head_receiver) = oneshot::channel();
         let accept_encoding = request.accept_encoding();
         let request = request.into_ns_request(&self.accept_encoding)?;
         let started = autoreleasepool(move |_| {
-            let (started, old) = {
-                let mut sessions = registry.lock();
-                let (shared, old) = sessions.acquire(&self.key, fresh_session);
-                let data_task = shared.session.dataTaskWithRequest(&request);
-                let task: AppleTask = data_task.into();
-                let body_queue = Arc::new(AppleBodyQueue::new(
-                    task.clone(),
-                    self.body_queue_capacity,
-                    self.body_queue_resume_at,
-                    self.buffers.clone(),
-                ));
-                let task_id = task.id();
-                shared
-                    .events
-                    .register_metrics(task_id, self.connection_metrics.clone());
-                shared.events.register_stream(
-                    task_id,
-                    StreamState {
-                        accept_encoding,
-                        body_queue: Some(Arc::clone(&body_queue)),
-                        head_sender: Some(head_sender),
-                    },
-                );
-                task.resume();
-
-                let started = StartedOnSession {
-                    events: Arc::clone(&shared.events),
-                    generation: shared.generation,
-                    started: StartedStream {
-                        task,
-                        body_queue,
-                        head_receiver,
-                        task_id,
-                    },
-                };
-                (started, old)
-            };
+            let (started, old) =
+                registry
+                    .lock()
+                    .start_stream_locked(self, &request, accept_encoding, fresh_session);
             if let Some(old) = old {
                 old.session.finishTasksAndInvalidate();
             }
@@ -192,6 +158,50 @@ impl SharedSession {
 }
 
 impl SessionRegistry {
+    fn start_stream_locked(
+        &mut self,
+        apple: &AppleSession,
+        request: &NSMutableURLRequest,
+        accept_encoding: AcceptEncodingPolicy,
+        fresh_session: bool,
+    ) -> (StartedOnSession, Option<SharedSession>) {
+        let (head_sender, head_receiver) = oneshot::channel();
+        let (shared, old) = self.acquire(&apple.key, fresh_session);
+        let data_task = shared.session.dataTaskWithRequest(request);
+        let task: AppleTask = data_task.into();
+        let body_queue = Arc::new(AppleBodyQueue::new(
+            task.clone(),
+            apple.body_queue_capacity,
+            apple.body_queue_resume_at,
+            apple.buffers.clone(),
+        ));
+        let task_id = task.id();
+        shared
+            .events
+            .register_metrics(task_id, apple.connection_metrics.clone());
+        shared.events.register_stream(
+            task_id,
+            StreamState {
+                accept_encoding,
+                body_queue: Some(Arc::clone(&body_queue)),
+                head_sender: Some(head_sender),
+            },
+        );
+        task.resume();
+
+        let started = StartedOnSession {
+            events: Arc::clone(&shared.events),
+            generation: shared.generation,
+            started: StartedStream {
+                task,
+                body_queue,
+                head_receiver,
+                task_id,
+            },
+        };
+        (started, old)
+    }
+
     fn acquire(
         &mut self,
         key: &SharedSessionKey,
@@ -251,10 +261,9 @@ fn invalidate_generation_in(
     key: &SharedSessionKey,
     failed_generation: u64,
 ) {
-    let old = {
-        let mut sessions = registry.lock();
-        sessions.invalidate_generation(key, failed_generation)
-    };
+    let old = registry
+        .lock()
+        .invalidate_generation(key, failed_generation);
     if let Some(old) = old {
         autoreleasepool(|_| {
             old.session.finishTasksAndInvalidate();
@@ -263,14 +272,20 @@ fn invalidate_generation_in(
 }
 
 #[cfg(test)]
+impl SessionRegistry {
+    fn current_session_ptr(&mut self, key: &SharedSessionKey) -> usize {
+        if let Some(slot) = self.slots.iter().find(|slot| slot.shared.key == *key) {
+            return Retained::as_ptr(&slot.shared.session) as usize;
+        }
+        let (shared, _) = self.acquire(key, false);
+        Retained::as_ptr(&shared.session) as usize
+    }
+}
+
+#[cfg(test)]
 pub(super) fn current_session_ptr(options: &NetOptions) -> usize {
     let key = SharedSessionKey::from(options);
-    let mut sessions = registry().lock();
-    if let Some(slot) = sessions.slots.iter().find(|slot| slot.shared.key == key) {
-        return Retained::as_ptr(&slot.shared.session) as usize;
-    }
-    let (shared, _) = sessions.acquire(&key, false);
-    Retained::as_ptr(&shared.session) as usize
+    registry().lock().current_session_ptr(&key)
 }
 
 /// SAFETY: `AppleTask` wraps an `NSURLSessionDataTask` through its
@@ -316,7 +331,7 @@ mod tests {
         super::{request::Method, response::copy_data},
         *,
     };
-    use crate::{ByteStream, NetError, types::AcceptEncodingPolicy};
+    use crate::{ByteStream, NetError};
 
     fn finish_registry(registry: SessionRegistry) {
         for slot in registry.slots {
