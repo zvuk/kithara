@@ -353,17 +353,20 @@ impl Gitlab {
         )
     }
 
-    /// Whether stored controls prove that this pipeline runs its whole scope.
-    pub(in crate::ci::bridge) fn has_full_scope(&self, pipeline_id: u64) -> Result<bool> {
-        full_scope_variables(&self.pipeline_variables(pipeline_id)?)
-    }
-
-    /// Draft test scope bound to `pipeline_id`, including a proven empty block.
-    pub(in crate::ci::bridge) fn bound_draft_tests(
-        &self,
-        pipeline_id: u64,
-    ) -> Result<BoundDraftTests> {
-        draft_tests_from_variables(&self.pipeline_variables(pipeline_id)?)
+    delegate::delegate! {
+        to self {
+            /// Whether stored controls prove that this pipeline runs its whole scope.
+            #[expr(full_scope_variables(&$?))]
+            #[call(pipeline_variables)]
+            pub(in crate::ci::bridge) fn has_full_scope(&self, pipeline_id: u64) -> Result<bool>;
+            /// Draft test scope bound to `pipeline_id`, including a proven empty block.
+            #[expr(draft_tests_from_variables(&$?))]
+            #[call(pipeline_variables)]
+            pub(in crate::ci::bridge) fn bound_draft_tests(
+                &self,
+                pipeline_id: u64,
+            ) -> Result<BoundDraftTests>;
+        }
     }
 
     /// Whether Ready can reuse `pipeline_id` for the recorded Draft tests.
