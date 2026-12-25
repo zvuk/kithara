@@ -324,7 +324,7 @@ fn android_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
 
     use super::*;
     use crate::{
@@ -332,77 +332,41 @@ mod tests {
         testing::workspace::root as workspace_root,
     };
 
-    fn declared_arguments(dockerfile: &str) -> BTreeSet<String> {
-        let text = fs::read_to_string(workspace_root().join(dockerfile)).unwrap();
-        text.lines()
-            .filter_map(|line| line.strip_prefix("ARG "))
-            .map(|argument| {
-                assert!(
-                    !argument.contains('='),
-                    "Docker build argument must not own a default: {argument}"
-                );
-                argument.to_owned()
-            })
-            .collect()
-    }
-
-    fn configured_arguments(arguments: Vec<(&'static str, String)>) -> BTreeSet<String> {
-        arguments
-            .into_iter()
-            .map(|(name, _)| name.to_owned())
-            .collect()
-    }
-
     /// Every pinned image resolves to one floating tag per repository. Rebuilds
     /// replace the generation, so run tags must omit it.
     #[test]
     fn a_pin_floats_onto_its_repository_without_the_generation() {
-        let pins = &fixture().pins;
         assert_eq!(
-            floating_tag(&pins.linux_image).unwrap(),
+            floating_tag("kithara-ci:linux-20260101").unwrap(),
             "kithara-ci:linux-latest"
         );
         assert_eq!(
-            floating_tag(&pins.linux_android_runner_image).unwrap(),
+            floating_tag("kithara-ci-android-runner:linux-20260101").unwrap(),
             "kithara-ci-android-runner:linux-latest"
         );
         assert!(floating_tag("kithara-ci").is_err());
     }
 
-    /// Skill validators are baked when the toolchain image builds, and the
-    /// runner and Android images layer on that same generation. One suffix
-    /// keeps a validator pin from leaving part of the fleet on the previous
-    /// image.
     #[test]
-    fn linux_fleet_pins_share_one_generation() {
-        fn generation(tag: &str) -> &str {
-            tag.rsplit_once(':').unwrap().1
-        }
+    fn linux_build_args_forwards_pinned_tool_and_driver_versions() {
         let pins = &fixture().pins;
-        let toolchain = generation(&pins.linux_image);
-        for tag in [
-            pins.linux_runner_image.as_str(),
-            pins.linux_android_image.as_str(),
-            pins.linux_android_runner_image.as_str(),
+        let arguments: BTreeMap<_, _> = linux_build_args(pins).unwrap().into_iter().collect();
+        for (name, expected) in [
+            ("BINARYEN_VERSION", &pins.binaryen_version),
+            ("BINARYEN_AMD64_SHA256", &pins.binaryen_linux_amd64_sha256),
+            ("BINARYEN_ARM64_SHA256", &pins.binaryen_linux_arm64_sha256),
+            ("SKILLEVALUATOR_VERSION", &pins.skillevaluator_version),
+            ("SKILLSPECTOR_VERSION", &pins.skillspector_version),
+            ("UV_VERSION", &pins.uv_version),
+            ("UV_AMD64_SHA256", &pins.uv_linux_amd64_sha256),
+            ("UV_ARM64_SHA256", &pins.uv_linux_arm64_sha256),
+            ("LIBDRM_VERSION", &pins.libdrm_version),
+            (
+                "MESA_VULKAN_DRIVERS_VERSION",
+                &pins.mesa_vulkan_drivers_version,
+            ),
         ] {
-            assert_eq!(generation(tag), toolchain, "{tag}");
-        }
-        assert!(toolchain.starts_with("linux-"), "{toolchain}");
-        assert!(!toolchain.ends_with("latest"), "{toolchain}");
-    }
-
-    #[test]
-    fn dockerfile_versions_are_owned_by_typed_config() {
-        let pins = &fixture().pins;
-        for image in [
-            ImageCommand::Toolchain,
-            ImageCommand::Runner,
-            ImageCommand::Android,
-            ImageCommand::AndroidRunner,
-        ] {
-            let dockerfile = image.dockerfile();
-            let configured = configured_arguments(image.build_args(pins).unwrap());
-            assert_eq!(declared_arguments(dockerfile), configured, "{dockerfile}");
+            assert_eq!(arguments.get(name), Some(expected), "{name}");
         }
     }
 

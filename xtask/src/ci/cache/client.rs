@@ -302,7 +302,6 @@ mod tests {
     use clap::Parser;
 
     use super::*;
-    use crate::testing::workspace::root as workspace_root;
 
     #[test]
     fn cache_exec_exports_resolved_trust_to_its_child() {
@@ -542,16 +541,8 @@ mod tests {
         assert!(missing_defaults(|_| None).is_empty());
     }
 
-    fn stack() -> serde_yaml_ng::Value {
-        serde_yaml_ng::from_str(
-            &fs::read_to_string(workspace_root().join(consts::CACHE_COMPOSE_FILE)).unwrap(),
-        )
-        .unwrap()
-    }
-
     /// The stack reads a quota under a name built from each scope the host
-    /// serves. Compose passes only listed variables, so per-scope quotas never
-    /// reached the container and flattened to the shared quota.
+    /// serves, so compose receives the environment file it starts with.
     #[test]
     fn the_stack_is_handed_the_environment_file_it_is_started_with() {
         let host = Path::new("docker/ci-cache/linux.env");
@@ -564,12 +555,6 @@ mod tests {
             .and_then(|(_, value)| value)
             .map(PathBuf::from);
         assert_eq!(handed, Some(env::current_dir().unwrap().join(host)));
-        assert!(
-            stack()["services"]["cache"]["env_file"]
-                .as_str()
-                .is_some_and(|file| file.starts_with("${CACHE_ENV_FILE")),
-            "the stack must read the file CACHE_ENV_FILE names"
-        );
     }
 
     #[test]

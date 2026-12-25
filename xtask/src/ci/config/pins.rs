@@ -394,6 +394,8 @@ pub(crate) fn required_pin<'a>(pins: &'a Value, key: &str) -> Result<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::{consts, testing::workspace::root as workspace_root};
 
@@ -451,6 +453,144 @@ mod tests {
             .expect_err("a pin that does not exist must fail at load");
 
         assert!(format!("{error:#}").contains("ast-grepp"));
+    }
+
+    /// A package manager's prefix is machine state: Homebrew answers
+    /// `/opt/homebrew` on Apple silicon, `/usr/local` on Intel and
+    /// `/home/linuxbrew/.linuxbrew` on Linux, and an install built by hand
+    /// answers none of them. Whoever needs an installed tool therefore asks
+    /// where it lives and never writes the answer down, because a written one
+    /// only holds on the machine it was copied from. The build configuration
+    /// asks the package manager; the executor asks `CiHost::brew_root`, the
+    /// field the machine's own profile fills in.
+    #[test]
+    fn nothing_writes_down_a_package_managers_prefix() {
+        const DECLARED: [&str; 5] = [
+            "/opt/homebrew",
+            "/usr/local/opt",
+            "/usr/local/Cellar",
+            "linuxbrew",
+            "/opt/local/bin",
+        ];
+
+        let root = workspace_root();
+        let mut sources = vec![root.join(".cargo/config.toml"), root.join("justfile")];
+        for entry in fs::read_dir(root.join(".config/just")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|kind| kind == "just") {
+                sources.push(path);
+            }
+        }
+        sources.extend(executor_sources(&root.join("xtask/src")));
+
+        for source in sources {
+            let text = fs::read_to_string(&source).unwrap();
+            for prefix in DECLARED {
+                assert!(
+                    !production_text(&source, &text).contains(prefix),
+                    "{} writes down {prefix}, which is only one machine's answer",
+                    source.display()
+                );
+            }
+        }
+    }
+
+    /// `just` evaluates every assignment before it knows which recipe was
+    /// asked for, so a backtick assignment is on the clock of every
+    /// invocation, the nested ones a test drives included. It may therefore
+    /// read what is already on the machine, but never spawn a program that
+    /// machine might answer slowly or not have at all: `brew --prefix` cost
+    /// the public-runner test its whole timeout budget.
+    #[test]
+    fn no_assignment_in_the_command_surface_spawns_a_program() {
+        const READS_THE_MACHINE: [&str; 7] =
+            ["[", "command", "grep", "printf", "sed", "test", "true"];
+
+        let justfile = fs::read_to_string(workspace_root().join("justfile")).unwrap();
+        for command in assigned_commands(&justfile) {
+            assert!(
+                READS_THE_MACHINE.contains(&command.as_str()),
+                "an assignment spawns `{command}`, which every invocation then waits for"
+            );
+        }
+    }
+
+    /// The leading word of every command a backtick assignment runs. Words
+    /// carrying an `=` are the assignment's own locals, not programs.
+    fn assigned_commands(justfile: &str) -> Vec<String> {
+        let mut scripts = Vec::new();
+        let mut lines = justfile.lines();
+        while let Some(line) = lines.next() {
+            let Some((_, value)) = line.split_once(":=") else {
+                continue;
+            };
+            if let Some(opened) = value.trim().strip_prefix("```") {
+                scripts.push(opened.to_owned());
+                scripts.extend(
+                    lines
+                        .by_ref()
+                        .take_while(|line| !line.contains("```"))
+                        .map(str::to_owned),
+                );
+            } else if let Some(opened) = value.trim().strip_prefix('`') {
+                scripts.push(opened.trim_end_matches('`').to_owned());
+            }
+        }
+
+        scripts
+            .iter()
+            .map(|script| {
+                script
+                    .replace("&&", "\n")
+                    .replace("||", "\n")
+                    .replace("$(", "\n")
+                    .replace(['|', '(', ')'], "\n")
+            })
+            .flat_map(|script| {
+                script
+                    .lines()
+                    .filter_map(|command| command.split_whitespace().next())
+                    .filter(|word| !word.contains('='))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Every `.rs` under the executor.
+    fn executor_sources(directory: &Path) -> Vec<PathBuf> {
+        let mut sources = Vec::new();
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources.extend(executor_sources(&path));
+            } else if path.extension().is_some_and(|kind| kind == "rs") {
+                sources.push(path);
+            }
+        }
+        sources
+    }
+
+    /// A test states the answer one machine gave, which is its job: the mac
+    /// fixture says `/opt/homebrew` and the launch agents built from it are
+    /// asserted against that. So the claim is about production text, and a
+    /// module's tests are its tail, from `#[cfg(test)] mod tests` to the end
+    /// of the file. A test module living in a file of its own is `tests.rs`.
+    fn production_text(source: &Path, text: &str) -> String {
+        if source.file_stem().is_some_and(|stem| stem == "tests") {
+            return String::new();
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        let tail = lines.iter().enumerate().find_map(|(index, line)| {
+            let opens_tests = lines
+                .get(index + 1..)
+                .unwrap_or_default()
+                .iter()
+                .find(|next| !next.starts_with("#["))
+                .is_some_and(|next| next.starts_with("mod tests"));
+            (*line == "#[cfg(test)]" && opens_tests).then_some(index)
+        });
+        lines[..tail.unwrap_or(lines.len())].join("\n")
     }
 
     #[cfg(unix)]

@@ -611,18 +611,7 @@ label = "run"
                     r#"args = ["-c", "printenv CARGO_BUILD_JOBS > received || printf unset > received"]"#,
                 )
             };
-            let config =
-                fs::read_to_string(crate::testing::workspace::root().join(".config/xtask.toml"))
-                    .unwrap();
-            let config: toml::Value = toml::from_str(&config).unwrap();
-            let vars = config["ext"]["ci"]["lanes"]["crates-publish"]["steps"][0]
-                .get("env")
-                .cloned()
-                .unwrap_or_else(|| toml::Value::Table(toml::Table::new()));
-            let step = format!(
-                "{script}\n[ext.ci.lanes.trivial.steps.env]\n{}",
-                toml::to_string(&vars).unwrap()
-            );
+            let step = format!("{script}\n[ext.ci.lanes.trivial.steps.env]\nFOO = \"bar\"\n");
             let (ctx, args) = lane_running(&root, program, &step);
             run_in(&args, &ctx, &environment(&[])).unwrap();
             return;

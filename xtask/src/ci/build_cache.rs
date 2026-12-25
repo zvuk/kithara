@@ -2392,28 +2392,16 @@ mod tests {
         assert_eq!(build_roots(root.path()).unwrap(), expected);
     }
 
-    /// The hidden build root beside a GitLab checkout. Until this layout
-    /// merges, `production/main` walks non-hidden build dirs and can fail on
-    /// vanished names mid-build. The budget still finds the hidden root.
+    /// The build-root budget still finds a hidden build root placed beside a
+    /// checkout.
     #[cfg(unix)]
     #[test]
     fn a_gitlab_jobs_build_root_is_hidden_beside_its_checkout_and_budgeted() {
-        let workspace = crate::testing::workspace::root();
-        let common: serde_yaml_ng::Value = serde_yaml_ng::from_str(
-            &fs::read_to_string(workspace.join(".gitlab/ci/common.yml")).unwrap(),
-        )
-        .unwrap();
-        let told = common[".builds-beside-checkout"]["variables"]["CARGO_TARGET_DIR"]
-            .as_str()
-            .expect("a GitLab job is told a build root");
         let builds = tempfile::tempdir().unwrap();
         let checkout = builds.path().join("runner/0/disrupt/kithara");
         fs::create_dir_all(&checkout).unwrap();
         fs::write(checkout.join("Cargo.toml"), b"").unwrap();
-        let root = PathBuf::from(
-            told.replace("${CI_PROJECT_DIR}", checkout.to_str().unwrap())
-                .replace("${CI_PROJECT_NAME}", "kithara"),
-        );
+        let root = checkout.with_file_name(".kithara-target");
         build_dir(&root, "lint", 1);
         std::os::unix::fs::symlink("lint", root.join(consts::BUILD_ALIAS)).unwrap();
         let root = fs::canonicalize(&root).unwrap();

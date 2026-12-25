@@ -1538,6 +1538,15 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_kind_variants_match_declared_names() {
+        let variants: Vec<&str> = PipelineKind::value_variants()
+            .iter()
+            .map(|kind| kind.name())
+            .collect();
+        assert_eq!(variants, consts::PIPELINE_KINDS);
+    }
+
+    #[test]
     fn verdict_uses_the_linux_cache_group() {
         assert_eq!(Lane::Verdict.cache_group(), CacheGroup::Linux);
     }
