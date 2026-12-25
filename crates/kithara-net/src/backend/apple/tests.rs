@@ -29,7 +29,7 @@ use crate::{
     HttpClient,
     error::NetError,
     test_pools::pools,
-    types::{Compression, NetOptions, RetryPolicy},
+    types::{Compression, NetOptions, RangeSpec, RetryPolicy},
 };
 
 const PROBE: &str = "/probe";
@@ -273,4 +273,86 @@ async fn apple_stream_observes_cancellation() {
         Err(error) => assert!(matches!(error, NetError::Cancelled)),
         Ok(_) => panic!("head wait must observe cancellation"),
     }
+}
+
+#[kithara::test(platform = apple, tokio, timeout(Long))]
+async fn apple_timeout_retry_rotates_shared_session() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let server = serve(move || {
+        let call = seen.fetch_add(1, Ordering::SeqCst);
+        async move {
+            if call == 0 {
+                return stalled_head().await;
+            }
+            respond(
+                StatusCode::PARTIAL_CONTENT,
+                &[("Content-Range", "bytes 0-3/8"), ("Content-Length", "4")],
+                Bytes::from_static(b"abcd"),
+            )
+        }
+    })
+    .await;
+    let options = NetOptions::builder()
+        .inactivity_timeout(Duration::from_millis(150))
+        .retry_policy(RetryPolicy {
+            max_retries: 1,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(10),
+        })
+        .build();
+    let before = super::session::current_session_ptr(&options);
+    let client = HttpClient::new(options.clone(), pools(), CancelToken::never());
+    let stream = client
+        .get_range(server.url(PROBE), RangeSpec::new(0, Some(3)), None)
+        .await
+        .expect("range request recovers on fresh session");
+    assert_eq!(&collect(stream).await.expect("body")[..], b"abcd");
+
+    let after_retry = super::session::current_session_ptr(&options);
+    assert_ne!(after_retry, before, "stalled session must be replaced");
+
+    let next = client
+        .with_retry_policy(RetryPolicy::builder().max_retries(0).build())
+        .get_range(server.url(PROBE), RangeSpec::new(0, Some(3)), None)
+        .await
+        .expect("subsequent request uses rotated session");
+    assert_eq!(&collect(next).await.expect("next body")[..], b"abcd");
+    assert_eq!(super::session::current_session_ptr(&options), after_retry);
+}
+
+#[kithara::test(platform = apple, tokio, timeout(Long))]
+async fn apple_stream_retry_rotates_shared_session() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let server = serve(move || {
+        let call = seen.fetch_add(1, Ordering::SeqCst);
+        async move {
+            if call == 0 {
+                return stalled_head().await;
+            }
+            respond(StatusCode::OK, &[], Bytes::from_static(b"ok"))
+        }
+    })
+    .await;
+    let options = NetOptions::builder()
+        .inactivity_timeout(Duration::from_millis(150))
+        .retry_policy(RetryPolicy {
+            max_retries: 1,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(10),
+        })
+        .build();
+    let before = super::session::current_session_ptr(&options);
+    let client = HttpClient::new(options.clone(), pools(), CancelToken::never());
+    let stream = client
+        .stream(server.url(PROBE), None)
+        .await
+        .expect("stream request recovers on fresh session");
+    assert_eq!(&collect(stream).await.expect("body")[..], b"ok");
+    assert_ne!(
+        super::session::current_session_ptr(&options),
+        before,
+        "stalled stream session must be replaced"
+    );
 }

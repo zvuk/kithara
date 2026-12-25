@@ -33,7 +33,7 @@ impl<N> RetryNet<N> {
         mut op: F,
     ) -> Result<T, NetError>
     where
-        F: FnMut() -> Fut,
+        F: FnMut(u32) -> Fut,
         Fut: Future<Output = Result<T, NetError>>,
     {
         let max = self.retry_policy.max_retries;
@@ -42,7 +42,7 @@ impl<N> RetryNet<N> {
             let result = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Err(NetError::Cancelled),
-                result = op() => result,
+                result = op(attempt) => result,
             };
             let error = match result {
                 Ok(value) => return Ok(value),

@@ -293,10 +293,10 @@ pub struct NetOptions {
     /// Defaults to all four; byte-addressed requests always use `identity`.
     #[config(builder(default = Compression::all()), patch(attribute(serde(default))))]
     pub(crate) compression: Compression,
-    /// Maximum wait for response headers or inactivity between body chunks.
-    /// Progress resets the runtime streaming layer's timer; it never caps a live transfer's total duration.
-    /// Defaults to 30 seconds to tolerate mobile-network stalls.
-    #[config(builder(default = Duration::from_secs(30)), patch(humantime))]
+    /// Maximum wait for response headers or silence between body chunks.
+    /// Progress resets the streaming timer; it never caps live transfer time.
+    /// Defaults to 10 seconds so dead sockets recover quickly across retries.
+    #[config(builder(default = Duration::from_secs(10)), patch(humantime))]
     pub(crate) inactivity_timeout: Duration,
     /// How long a pooled connection can sit idle before it is dropped.
     /// Governs the same pool as [`Self::pool_max_idle_per_host`]: the count
@@ -756,6 +756,14 @@ mod tests {
             options.apply(settings);
 
             assert_eq!(options.compression, Compression::empty());
+        }
+
+        #[kithara::test(native)]
+        fn default_inactivity_timeout_is_ten_seconds() {
+            assert_eq!(
+                NetOptions::default().inactivity_timeout,
+                Duration::from_secs(10)
+            );
         }
     }
 }
