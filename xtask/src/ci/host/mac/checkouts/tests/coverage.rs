@@ -1575,16 +1575,19 @@ mod api {
             .join(suite)
             .join(path_job);
         let builds = build.join("workspaces/gitlab");
-        Process::recording(
-            root,
-            Recording::default()
-                .with_env("GIT_CLONE_PATH", path.to_str().expect("utf8"))
-                .with_env("CI_BUILDS_DIR", builds.to_str().expect("utf8"))
-                .with_env("CI_PROJECT_PATH", "group/project")
-                .with_env("CI_PIPELINE_ID", pipeline)
-                .with_env("CI_JOB_ID", own_job)
-                .with_env("KITHARA_CI_PHASE", phase),
-        )
+        let mut process = Process::recording(root, Recording::default());
+        process.envs([
+            ("GIT_CLONE_PATH".into(), path.to_str().expect("utf8").into()),
+            (
+                "CI_BUILDS_DIR".into(),
+                builds.to_str().expect("utf8").into(),
+            ),
+            ("CI_PROJECT_PATH".into(), "group/project".into()),
+            ("CI_PIPELINE_ID".into(), pipeline.into()),
+            ("CI_JOB_ID".into(), own_job.into()),
+            ("KITHARA_CI_PHASE".into(), phase.into()),
+        ]);
+        process
     }
 
     fn hold_config(root: &Path) -> crate::ci::config::CiConfig {
@@ -1661,25 +1664,11 @@ mod api {
     fn hold_rejects_an_unexpected_or_symlinked_checkout() {
         let root = tempfile::tempdir().expect("temp");
         let config = hold_config(root.path());
-        let wrong = Process::recording(
-            root.path(),
-            Recording::default()
-                .with_env(
-                    "GIT_CLONE_PATH",
-                    root.path().join("side/7").to_str().expect("utf8"),
-                )
-                .with_env(
-                    "CI_BUILDS_DIR",
-                    root.path()
-                        .join("workspaces/gitlab")
-                        .to_str()
-                        .expect("utf8"),
-                )
-                .with_env("CI_PROJECT_PATH", "group/project")
-                .with_env("CI_PIPELINE_ID", "41")
-                .with_env("CI_JOB_ID", "7")
-                .with_env("KITHARA_CI_PHASE", "produce"),
-        );
+        let mut wrong = checkout_job(root.path(), root.path(), "produce", "41", "7", "7");
+        wrong.envs([(
+            "GIT_CLONE_PATH".into(),
+            root.path().join("side/7").to_str().expect("utf8").into(),
+        )]);
         assert!(hold_for_job(&config, &wrong).is_err());
 
         let mismatched = checkout_job(root.path(), root.path(), "produce", "41", "7", "9");

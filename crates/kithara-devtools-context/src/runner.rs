@@ -33,9 +33,6 @@ pub struct Recording {
     /// a tool version against a pin needs a reply. One tool asked two
     /// questions needs two replies.
     replies: Vec<(Vec<String>, String)>,
-    /// Environment variables exposed through [`Process::environment_var`] for
-    /// this recording, overriding any ambient values from the test process.
-    env: BTreeMap<OsString, OsString>,
 }
 
 impl Recording {
@@ -53,12 +50,6 @@ impl Recording {
         ));
         self
     }
-
-    #[must_use]
-    pub fn with_env(mut self, name: &str, value: &str) -> Self {
-        self.env.insert(OsString::from(name), OsString::from(value));
-        self
-    }
 }
 
 enum Mode {
@@ -68,10 +59,10 @@ enum Mode {
 
 /// How long one step of a lane took, and whether it got there.
 #[derive(Debug)]
-pub struct Timing {
-    pub elapsed: Duration,
-    pub label: String,
-    pub ok: bool,
+struct Timing {
+    elapsed: Duration,
+    label: String,
+    ok: bool,
 }
 
 /// Something a cache layer did during this job.
@@ -81,15 +72,15 @@ pub struct Timing {
 /// acted, what it did, and on what. A pipeline run then gives its own evidence
 /// instead of a local test.
 #[derive(Debug)]
-pub struct CacheNote {
-    pub detail: String,
-    pub event: &'static str,
-    pub layer: &'static str,
+struct CacheNote {
+    detail: String,
+    event: &'static str,
+    layer: &'static str,
 }
 
 /// What the job did, in the order it did it.
 #[derive(Debug, Default)]
-pub struct Journal {
+struct Journal {
     caches: Vec<CacheNote>,
     steps: Vec<Timing>,
 }
@@ -122,11 +113,10 @@ impl Process {
     /// Requirement checks answer yes: the point is the shape of the work, and a
     /// machine that lacks the executor's toolchain still has to record it.
     #[must_use]
-    pub fn recording(root: &FsPath, mut recording: Recording) -> Self {
-        let vars = std::mem::take(&mut recording.env);
+    pub fn recording(root: &FsPath, recording: Recording) -> Self {
         Self {
             root: root.to_path_buf(),
-            vars,
+            vars: BTreeMap::new(),
             mode: Mode::Record(Mutex::new(recording)),
             journal: Mutex::new(Journal::default()),
         }
@@ -914,10 +904,8 @@ mod tests {
         if env::var_os(CHILD).is_some() {
             let recording = Process::recording(FsPath::new("."), Recording::default());
             assert_eq!(recording.job_var("GIT_CLONE_PATH"), None);
-            let explicit = Process::recording(
-                FsPath::new("."),
-                Recording::default().with_env("GIT_CLONE_PATH", "owned"),
-            );
+            let mut explicit = Process::recording(FsPath::new("."), Recording::default());
+            explicit.envs([("GIT_CLONE_PATH".into(), "owned".into())]);
             assert_eq!(explicit.job_var("GIT_CLONE_PATH"), Some("owned".into()));
             let live = Process::new(FsPath::new("."), BTreeMap::new());
             assert_eq!(

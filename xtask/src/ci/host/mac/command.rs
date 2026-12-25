@@ -378,8 +378,6 @@ mod tests {
             .join("\n");
         let targets = super::super::toolchain::stable_targets().join("\n");
         let recording = Recording::default()
-            .with_env("CI_PROJECT_ID", "42")
-            .with_env("GITLAB_TOKEN", "glpat-fixture")
             .with_reply(&["/usr/bin/id", "-un"], &config.host.ci_user)
             .with_reply(&["/usr/bin/id", "-u"], &config.host.ci_uid.to_string())
             .with_reply(&["id", "-u"], &config.host.ci_uid.to_string())
@@ -394,7 +392,11 @@ mod tests {
             )
             .with_reply(&["rustup", "component", "list"], &components)
             .with_reply(&["rustup", "target", "list"], &targets);
-        let process = Process::recording(directory.path(), recording);
+        let mut process = Process::recording(directory.path(), recording);
+        process.envs([
+            ("CI_PROJECT_ID".into(), "42".into()),
+            ("GITLAB_TOKEN".into(), "glpat-fixture".into()),
+        ]);
         let config_path = directory.path().join("mac-host.toml");
         let pins_path = directory.path().join("pins.toml");
         let provision = Provision {
@@ -521,12 +523,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let drifted_recording = || {
-            Recording::default()
-                .with_env("CI_PROJECT_ID", "42")
-                .with_env("GITLAB_TOKEN", "glpat-fixture")
-                .with_env("RUSTUP_TOOLCHAIN", "")
-                .with_env("KITHARA_PIPELINE_KIND", "provision")
+        let drifted_process = || {
+            let recording = Recording::default()
                 .with_reply(&["/usr/bin/id", "-un"], &config.host.ci_user)
                 .with_reply(&["/usr/bin/id", "-u"], &config.host.ci_uid.to_string())
                 .with_reply(&["id", "-u"], &config.host.ci_uid.to_string())
@@ -539,11 +537,19 @@ mod tests {
                     &format!("{stable_triple} (default)\n{nightly_triple}\n"),
                 )
                 .with_reply(&["rustup", "component", "list"], &components)
-                .with_reply(&["rustup", "target", "list"], &targets_missing_android)
+                .with_reply(&["rustup", "target", "list"], &targets_missing_android);
+            let mut process = Process::recording(directory.path(), recording);
+            process.envs([
+                ("CI_PROJECT_ID".into(), "42".into()),
+                ("GITLAB_TOKEN".into(), "glpat-fixture".into()),
+                ("RUSTUP_TOOLCHAIN".into(), "".into()),
+                ("KITHARA_PIPELINE_KIND".into(), "provision".into()),
+            ]);
+            process
         };
 
         // 1. Preflight admits the drifted host when KITHARA_PIPELINE_KIND=provision.
-        let preflight_process = Process::recording(directory.path(), drifted_recording());
+        let preflight_process = drifted_process();
         let storage = HostStorage::new(&config, &preflight_process).unwrap();
         storage
             .preflight()
@@ -551,7 +557,7 @@ mod tests {
 
         // 2. Provision installs the toolchain, then verify_rust fails the run
         // before install-services when the missing target is still not installed.
-        let provision_process = Process::recording(directory.path(), drifted_recording());
+        let provision_process = drifted_process();
         let config_path = directory.path().join("mac-host.toml");
         let pins_path = directory.path().join("pins.toml");
         let provision = Provision {
@@ -625,7 +631,6 @@ mod tests {
             .join("\n");
         let targets = super::super::toolchain::stable_targets().join("\n");
         crate::ci::process::Recording::default()
-            .with_env("RUSTUP_TOOLCHAIN", "")
             .with_reply(&["id", "-u"], &config.host.ci_uid.to_string())
             .with_reply(
                 &["rustup", "default"],
@@ -666,7 +671,8 @@ mod tests {
         config.host.host_root = directory.path().join("host");
         config.host.build_root = Some(directory.path().join("build"));
 
-        let process = Process::recording(directory.path(), matching_rustup_recording(&config));
+        let mut process = Process::recording(directory.path(), matching_rustup_recording(&config));
+        process.envs([("RUSTUP_TOOLCHAIN".into(), "".into())]);
         let args = MacArgs {
             config: PathBuf::from(consts::MAC_CONFIG_PATH),
             pins: PathBuf::from(consts::PINS_PATH),
@@ -733,10 +739,9 @@ mod tests {
         fs::create_dir_all(shared_binary.parent().unwrap()).unwrap();
         fs::write(&shared_binary, b"previous-binary").unwrap();
 
-        let process = Process::recording(
+        let mut process = Process::recording(
             directory.path(),
             Recording::default()
-                .with_env("RUSTUP_TOOLCHAIN", "")
                 .with_reply(&["id", "-u"], &config.host.ci_uid.to_string())
                 .with_reply(
                     &["rustup", "default"],
@@ -747,6 +752,7 @@ mod tests {
                     "1.0.0-aarch64-apple-darwin (default)\n",
                 ),
         );
+        process.envs([("RUSTUP_TOOLCHAIN".into(), "".into())]);
         let args = MacArgs {
             config: PathBuf::from(consts::MAC_CONFIG_PATH),
             pins: PathBuf::from(consts::PINS_PATH),

@@ -2046,8 +2046,6 @@ mod tests {
             .join("\n");
         let targets = toolchain::stable_targets().join("\n");
         Recording::default()
-            .with_env("RUSTUP_TOOLCHAIN", "")
-            .with_env("KITHARA_PIPELINE_KIND", "")
             .with_reply(&["rustup", "default"], &format!("{stable} (default)\n"))
             .with_reply(
                 &["rustup", "toolchain", "list"],
@@ -2057,18 +2055,31 @@ mod tests {
             .with_reply(&["rustup", "target", "list"], &targets)
     }
 
+    fn rustup_process(root: &Path, recording: Recording) -> Process {
+        let mut process = Process::recording(root, recording);
+        process.envs([
+            ("RUSTUP_TOOLCHAIN".into(), "".into()),
+            ("KITHARA_PIPELINE_KIND".into(), "".into()),
+        ]);
+        process
+    }
+
+    fn checkout_process(root: &Path, path: &str, job: &str) -> Process {
+        let mut process = Process::recording(root, Recording::default());
+        process.envs([
+            ("GIT_CLONE_PATH".into(), path.into()),
+            ("CI_BUILDS_DIR".into(), "/tmp/ci".into()),
+            ("CI_PROJECT_PATH".into(), "group/project".into()),
+            ("CI_PIPELINE_ID".into(), "99".into()),
+            ("CI_JOB_ID".into(), job.into()),
+        ]);
+        process
+    }
+
     #[test]
     fn admit_clone_path_rejects_a_checkout_that_is_not_the_ios_attempt() {
         let directory = tempfile::tempdir().unwrap();
-        let process = Process::recording(
-            directory.path(),
-            Recording::default()
-                .with_env("GIT_CLONE_PATH", "/tmp/ci/group/project/side")
-                .with_env("CI_BUILDS_DIR", "/tmp/ci")
-                .with_env("CI_PROJECT_PATH", "group/project")
-                .with_env("CI_PIPELINE_ID", "99")
-                .with_env("CI_JOB_ID", "7"),
-        );
+        let process = checkout_process(directory.path(), "/tmp/ci/group/project/side", "7");
         let error = admit_clone_path(&process).unwrap_err();
         assert!(error.to_string().contains("apple-ios-test"), "{error:#}");
     }
@@ -2076,19 +2087,12 @@ mod tests {
     #[test]
     fn admit_clone_path_accepts_the_ios_attempt() {
         let directory = tempfile::tempdir().unwrap();
-        let process = Process::recording(
+        let mut process = checkout_process(
             directory.path(),
-            Recording::default()
-                .with_env(
-                    "GIT_CLONE_PATH",
-                    "/tmp/ci/group/project/99/apple-ios-test/7",
-                )
-                .with_env("CI_BUILDS_DIR", "/tmp/ci")
-                .with_env("CI_PROJECT_PATH", "group/project")
-                .with_env("CI_PIPELINE_ID", "99")
-                .with_env("CI_JOB_ID", "7")
-                .with_env("KITHARA_CI_PHASE", "produce"),
+            "/tmp/ci/group/project/99/apple-ios-test/7",
+            "7",
         );
+        process.envs([("KITHARA_CI_PHASE".into(), "produce".into())]);
         admit_clone_path(&process).unwrap();
     }
 
@@ -2096,19 +2100,12 @@ mod tests {
     fn admit_clone_path_accepts_native_and_safari_attempts() {
         for suite in ["apple-test", "apple-test-flash-off", "apple-safari"] {
             let directory = tempfile::tempdir().unwrap();
-            let process = Process::recording(
+            let mut process = checkout_process(
                 directory.path(),
-                Recording::default()
-                    .with_env(
-                        "GIT_CLONE_PATH",
-                        &format!("/tmp/ci/group/project/99/{suite}/7"),
-                    )
-                    .with_env("CI_BUILDS_DIR", "/tmp/ci")
-                    .with_env("CI_PROJECT_PATH", "group/project")
-                    .with_env("CI_PIPELINE_ID", "99")
-                    .with_env("CI_JOB_ID", "7")
-                    .with_env("KITHARA_CI_PHASE", "produce"),
+                &format!("/tmp/ci/group/project/99/{suite}/7"),
+                "7",
             );
+            process.envs([("KITHARA_CI_PHASE".into(), "produce".into())]);
             admit_clone_path(&process).unwrap();
         }
     }
@@ -2116,16 +2113,12 @@ mod tests {
     #[test]
     fn admit_clone_path_keeps_the_producer_own_job_id() {
         let directory = tempfile::tempdir().unwrap();
-        let process = Process::recording(
+        let mut process = checkout_process(
             directory.path(),
-            Recording::default()
-                .with_env("GIT_CLONE_PATH", "/tmp/ci/group/project/99/apple-test/7")
-                .with_env("CI_BUILDS_DIR", "/tmp/ci")
-                .with_env("CI_PROJECT_PATH", "group/project")
-                .with_env("CI_PIPELINE_ID", "99")
-                .with_env("CI_JOB_ID", "9")
-                .with_env("KITHARA_CI_PHASE", "produce"),
+            "/tmp/ci/group/project/99/apple-test/7",
+            "9",
         );
+        process.envs([("KITHARA_CI_PHASE".into(), "produce".into())]);
         assert!(
             admit_clone_path(&process)
                 .unwrap_err()
@@ -2143,7 +2136,7 @@ mod tests {
         let stale = scratch_entry(directory.path(), "trusted", 4 * HostStorage::DAY);
         let live = scratch_entry(directory.path(), "review", Duration::from_secs(60));
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), rustup_recording(&cfg));
+        let process = rustup_process(directory.path(), rustup_recording(&cfg));
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([0, 61, 61, 61]);
 
@@ -2160,7 +2153,7 @@ mod tests {
             fs::create_dir_all(directory.path().join(name)).unwrap();
         }
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), rustup_recording(&cfg));
+        let process = rustup_process(directory.path(), rustup_recording(&cfg));
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         // Cleanup cannot restore its soft floor.
         storage.set_available_sequence([30, 30, 30, 30, 61]);
@@ -2184,7 +2177,7 @@ mod tests {
             fs::create_dir_all(directory.path().join(name)).unwrap();
         }
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), rustup_recording(&cfg));
+        let process = rustup_process(directory.path(), rustup_recording(&cfg));
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([0; 6]);
 
@@ -2202,7 +2195,7 @@ mod tests {
         let open = || fs::File::open(directory.path()).unwrap();
         let peer = FileLock::try_exclusive(open()).unwrap();
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), rustup_recording(&cfg));
+        let process = rustup_process(directory.path(), rustup_recording(&cfg));
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([61; 5]);
 
@@ -2232,7 +2225,7 @@ mod tests {
             .join("\n");
         let recording = rustup_recording(&cfg)
             .with_reply(&["rustup", "target", "list"], &targets_without_android);
-        let process = Process::recording(directory.path(), recording);
+        let process = rustup_process(directory.path(), recording);
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([61; 5]);
 
@@ -2255,7 +2248,7 @@ mod tests {
             &["rustup", "component", "list"],
             "llvm-tools-aarch64-apple-darwin\nrustfmt-aarch64-apple-darwin\nrust-src\n",
         );
-        let process = Process::recording(directory.path(), recording);
+        let process = rustup_process(directory.path(), recording);
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([61; 5]);
 
@@ -2278,7 +2271,7 @@ mod tests {
             &["rustup", "default"],
             "1.99.0-aarch64-apple-darwin (default)\n",
         );
-        let process = Process::recording(directory.path(), recording);
+        let process = rustup_process(directory.path(), recording);
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([61; 5]);
 
@@ -2297,8 +2290,8 @@ mod tests {
             fs::create_dir_all(directory.path().join(name)).unwrap();
         }
         let cfg = config(directory.path());
-        let recording = rustup_recording(&cfg).with_env("RUSTUP_TOOLCHAIN", "1.101.0");
-        let process = Process::recording(directory.path(), recording);
+        let mut process = rustup_process(directory.path(), rustup_recording(&cfg));
+        process.envs([("RUSTUP_TOOLCHAIN".into(), "1.101.0".into())]);
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([61; 5]);
 
@@ -2317,13 +2310,12 @@ mod tests {
             fs::create_dir_all(directory.path().join(name)).unwrap();
         }
         let cfg = config(directory.path());
-        let recording = rustup_recording(&cfg)
-            .with_env("KITHARA_PIPELINE_KIND", "provision")
-            .with_reply(
-                &["rustup", "default"],
-                "1.99.0-aarch64-apple-darwin (default)\n",
-            );
-        let process = Process::recording(directory.path(), recording);
+        let recording = rustup_recording(&cfg).with_reply(
+            &["rustup", "default"],
+            "1.99.0-aarch64-apple-darwin (default)\n",
+        );
+        let mut process = rustup_process(directory.path(), recording);
+        process.envs([("KITHARA_PIPELINE_KIND".into(), "provision".into())]);
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([61; 5]);
 
