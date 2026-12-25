@@ -390,15 +390,19 @@ where
         } else {
             None
         };
-        let starts_at_media_zero = self.coverage.is_empty()
-            && !range.is_empty()
-            && self.fingerprint.weighted_loudness().is_none()
-            && local_origin == Some(range.start);
-        if self.ordered_next().is_some_and(|next| range.start > next)
-            && !self.coverage.covers(range)
-            && !starts_at_media_zero
-        {
-            return Err(Ingest::Deferred);
+        let starts_at_media_zero =
+            self.coverage.is_empty() && !range.is_empty() && local_origin == Some(range.start);
+        if let Some(next) = self.ordered_next() {
+            if range.start > next && !self.coverage.covers(range) && !starts_at_media_zero {
+                return Err(Ingest::Deferred);
+            }
+            // Only a full raw prefix can replace a trimmed start.
+            if let Some(first) = self.coverage.iter().next()
+                && range.start < first.start
+                && (range.start != 0 || range.end < next)
+            {
+                return Err(Ingest::Deferred);
+            }
         }
         let visible_origin = self.visible_origin.or(visible_origin);
         #[cfg(feature = "analysis-beat")]

@@ -100,10 +100,10 @@ impl LoudnessAnalyzer {
     /// Next raw source frame for an ordered K or local pass.
     #[must_use]
     pub(crate) fn ordered_next(&self) -> Option<u64> {
-        self.weighted
+        self.local
             .as_ref()
-            .map(WeightedStream::cursor)
-            .or_else(|| self.local.as_ref().map(LocalStream::cursor))
+            .map(LocalStream::cursor)
+            .or_else(|| self.weighted.as_ref().map(WeightedStream::cursor))
     }
 
     /// Un-gated powers for the ordered prefix, once its native layout is known.
@@ -323,8 +323,13 @@ impl LoudnessAnalyzer {
         if !self.summary {
             return Ok(());
         }
-        if self.weighted.is_some() {
-            return self.push_prepared(pools, pcm, at);
+        if let Some(stream) = &self.weighted {
+            let cursor = stream.cursor();
+            // The local stream can start after priming. The K filter needs raw frame zero.
+            if self.local.is_some() && cursor == 0 && at != 0 {
+                return Ok(());
+            }
+            return self.push_prepared(pools, pcm, at, cursor);
         }
         self.push_local(pools, pcm, at, coverage, layout)
     }
@@ -397,6 +402,7 @@ impl LoudnessAnalyzer {
         pools: &PoolRegion<S>,
         pcm: &[f32],
         at: u64,
+        cursor: u64,
     ) -> Result<(), PassError>
     where
         S: HasPool<f32>,
@@ -413,7 +419,6 @@ impl LoudnessAnalyzer {
             return Err(FilterError::Parameters.into());
         }
         let end = at + frame_count(frames)?;
-        let cursor = self.ordered_next().ok_or(FilterError::Parameters)?;
         if at > cursor {
             return Err(FilterError::Parameters.into());
         }

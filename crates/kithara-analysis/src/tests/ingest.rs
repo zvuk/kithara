@@ -324,10 +324,14 @@ pub(crate) mod local_peak_rms {
             audio.meta.visible_origin = Some(origin);
             audio
         };
-        let built = builder(&pools);
+        let bars = std::iter::once(1_024..1_152).collect();
+        let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
+        let built = builder(&pools).with_weighted_loudness(preparation);
         let expected = measure(&pcm);
         for via_ring in [false, true] {
-            let mut pass = open(&pools);
+            let mut pass = built
+                .build(rate(), "trimmed".into(), 0, AnalysisDemand::ALL)
+                .expect("combined pass");
             let last = at(&pcm[128..], 1_088);
             assert_eq!(offer(&mut pass, &pools, &last, via_ring), Ingest::Deferred);
             assert_eq!(pass.ordered_next(), Some(0));
@@ -350,6 +354,10 @@ pub(crate) mod local_peak_rms {
             assert_eq!(analysis.missing(), vec![0..1_024]);
             assert_eq!(series(&analysis).mapping_offset(), 1_024);
             assert_same_blocks(series(&analysis), series(&expected));
+            let weighted = analysis.weighted_loudness().expect("prepared powers");
+            assert_eq!(weighted.covered_frames(), 0);
+            assert_eq!(weighted.bars()[0].power(), None);
+            assert!(analysis.loudness().is_none());
         }
     }
 

@@ -161,7 +161,12 @@ impl LoudnessResume {
                 return Err(BlobError::Corrupt);
             }
             let start = coverage.iter().next().map_or(0, |run| run.start);
+            let raw_prefix = if start == 0 { local.next } else { 0 };
             if local.next != coverage.frontier()
+                || self
+                    .continuous
+                    .as_ref()
+                    .is_some_and(|state| state.cursor != raw_prefix)
                 || (start != 0 && Some(start) != origin)
                 || !coverage.covers(&(start..local.next))
             {
