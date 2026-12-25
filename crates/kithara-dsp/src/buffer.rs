@@ -50,7 +50,6 @@ pub fn deinterleave_channels_into_at(
     deinterleave_variable(source.samples(), channel_count, output, offset..required);
     Ok(())
 }
-
 /// Interleave the logical channels of a checked planar view into caller storage.
 ///
 /// # Errors
@@ -72,7 +71,6 @@ pub fn interleave_into<'out>(
     }
     InterleavedView::new(output, spec, frames)
 }
-
 /// Append admitted interleaved PCM. Copies stored codes without conversion or rescans.
 /// # Errors
 /// Channel mismatch, size overflow, or pool exhaustion.
@@ -88,29 +86,17 @@ pub fn append_interleaved_typed<T: SampleRepr, P: SamplePolicy<T>, const N: usiz
         });
     }
     let range = destination.extend_frames(source.frames())?;
-    let (frames, width) = (source.frames().get(), channels.get());
-    let samples = source.samples();
-    for channel in 0..width {
+    for channel in 0..channels.get() {
         let plane = destination.channel_mut(channel)?;
-        for frame in 0..frames {
-            if let (Some(sample), Some(slot)) = (
-                frame
-                    .checked_mul(width)
-                    .and_then(|b| b.checked_add(channel))
-                    .and_then(|i| samples.get(i))
-                    .copied(),
-                range
-                    .start
-                    .checked_add(frame)
-                    .and_then(|i| plane.get_mut(i)),
-            ) {
-                *slot = sample;
-            }
-        }
+        layout::unpack(
+            &source.samples(),
+            channels,
+            channel,
+            &mut plane[range.clone()],
+        );
     }
     Ok(())
 }
-
 /// Deinterleave admitted PCM into a caller offset. Failures leave channels unchanged.
 /// # Errors
 /// Channel mismatch, unequal lengths, overflow, or short capacity.
@@ -121,16 +107,11 @@ pub fn deinterleave_typed_into_at<T: SampleRepr, P: SamplePolicy<T>>(
 ) -> Result<(), SignalError> {
     let channels = source.spec().channel_count()?;
     check_dest(output, channels.get(), source.frames().get(), offset)?;
-    layout::deinterleave_at(
-        &*source.samples(),
-        channels,
-        output,
-        offset,
-        source.frames().get(),
-    );
+    for (channel, plane) in output.iter_mut().enumerate() {
+        layout::unpack(&source.samples(), channels, channel, &mut plane[offset..]);
+    }
     Ok(())
 }
-
 /// Interleave typed planar channels into caller storage. Short output stays unchanged.
 /// # Errors
 /// Insufficient capacity.
@@ -145,16 +126,13 @@ pub fn interleave_typed_into<'out, T: SampleRepr, P: SamplePolicy<T>>(
         required_samples: required,
         available_samples: available,
     })?;
-    if !output.is_empty() {
-        layout::interleave_typed(source, output);
-    }
+    layout::interleave_typed(source, output);
     Interleaved::new(
         SampleSlice::try_from_samples(output).map_err(SignalError::Samples)?,
         spec,
         frames,
     )
 }
-
 /// Permute logical channels. `order[dst]` is the source index. Padding stays put.
 /// # Errors
 /// Bad length, missing channel, or repeated channel. Failure writes nothing.
@@ -188,7 +166,6 @@ pub fn permute_typed_channels<T: SampleRepr, P: SamplePolicy<T>, const N: usize>
     }
     Ok(())
 }
-
 fn check_dest<E>(
     output: &[&mut [E]],
     channels: usize,
@@ -235,7 +212,6 @@ fn cycle_min(order: &[usize], start: usize) -> bool {
         }
     }
 }
-
 fn swap_logical<T: SampleRepr, P: SamplePolicy<T>, const N: usize>(
     buffer: &mut Planar<T, P, N>,
     left: usize,
@@ -243,20 +219,12 @@ fn swap_logical<T: SampleRepr, P: SamplePolicy<T>, const N: usize>(
     frames: usize,
 ) -> Result<(), SignalError> {
     for frame in 0..frames {
-        if let (Some(a), Some(b)) = (
-            buffer.channel(left)?.get(frame).copied(),
-            buffer.channel(right)?.get(frame).copied(),
-        ) {
-            if let Some(slot) = buffer.channel_mut(left)?.get_mut(frame) {
-                *slot = b;
-            }
-            if let Some(slot) = buffer.channel_mut(right)?.get_mut(frame) {
-                *slot = a;
-            }
-        }
+        let a = buffer.channel(left)?[frame];
+        let b = buffer.channel(right)?[frame];
+        buffer.channel_mut(left)?[frame] = b;
+        buffer.channel_mut(right)?[frame] = a;
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests;

@@ -15,19 +15,15 @@ use super::{
 fn sample<T: SampleRepr>(raw: T::Raw) -> Sample<T> {
     Sample::new(raw).expect("valid fixture")
 }
-
 fn gain(mantissa: i64, bits: u32) -> BinaryGain {
     BinaryGain::try_new(mantissa, bits).expect("admitted gain")
 }
-
 fn raws<T: SampleRepr, P: SamplePolicy<T>>(samples: &[Sample<T, P>]) -> Vec<T::Raw> {
     samples.iter().map(|s| s.get()).collect()
 }
-
 fn raw<T: IntSample>(centered: i128) -> T::Raw {
     T::to_raw(T::from_i128_checked(centered + T::EQUILIBRIUM_I128).expect("fixture code"))
 }
-
 fn integer_routes<T: IntSample + Kernel<Gain = BinaryGain>>(lanes: usize, available: bool)
 where
     T::Raw: PartialEq,
@@ -55,7 +51,6 @@ where
                 .iter()
                 .map(|c| {
                     let p = c * i128::from(g.mantissa());
-                    // Independent half-away law, followed by the explicit saturating store.
                     let q = p / 2 + if p % 2 == 0 { 0 } else { p.signum() };
                     raw::<T>(q.clamp(lo, hi))
                 })
@@ -167,7 +162,9 @@ fn checked_failures_preserve_body_tail_and_poisoned_suffix() {
                 Store::Checked,
                 route,
             );
-            if route == Route::Simd && Level::new().is_fallback() {
+            if route == Route::Simd
+                && (Level::new().is_fallback() || crate::backend::route::simd_target() == "sse2")
+            {
                 assert_eq!(result, Err(PcmError::SimdUnavailable));
             } else {
                 assert!(

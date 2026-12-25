@@ -12,12 +12,8 @@ use crate::{
     stateful::{StatefulError, StatefulSample, shape},
 };
 
-/// Prepared fractional feedback delay with typed ports and unpacked history.
-///
-/// Output is the delayed signal. The ring stores `input + feedback * output`
-/// in working precision. Delay and feedback are numeric controls. A block-sized
-/// journal supplies tentative reads across wraps, even for blocks longer than
-/// the ring. Refusal leaves the ring, cursor, controls and all planes unchanged.
+/// Fractional delay. The ring stores unpacked input plus feedback times output.
+/// A block journal preserves tentative writes across wraps until all planes pass.
 pub struct TypedDelay<T: StatefulSample, P: SamplePolicy<T> = <T as SampleRepr>::DefaultPolicy> {
     ring: Box<[T::History]>,
     journal: Box<[T::History]>,
@@ -59,13 +55,11 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
             cursor: 0,
         })
     }
-
     /// Clear the ring and cursor without allocating.
     pub fn reset(&mut self) {
         self.ring.fill(T::ZERO);
         self.cursor = 0;
     }
-
     /// Process a block with linear interpolation and `|feedback| < 1`.
     /// # Errors
     /// Rejects invalid shape, delay outside `1..=capacity`, invalid feedback,
@@ -142,14 +136,12 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
         }
         Ok(())
     }
-
     /// Heap bytes prepared for the ring, tentative writes and output.
     #[must_use]
     pub fn storage_bytes(&self) -> usize {
         size_of_val(&*self.ring) + size_of_val(&*self.journal) + size_of_val(&*self.output)
     }
 }
-
 fn advance(cursor: usize, capacity: usize) -> usize {
     if cursor == capacity - 1 {
         0
@@ -157,7 +149,6 @@ fn advance(cursor: usize, capacity: usize) -> usize {
         cursor + 1
     }
 }
-
 fn read<H: Copy>(ring: &[H], journal: &[H], cursor: usize, frame: usize, delay: usize) -> H {
     if let Some(index) = frame.checked_sub(delay) {
         *journal.get(index).expect("earlier tentative write")

@@ -12,12 +12,8 @@ use crate::{
     stateful::{StatefulError, StatefulSample, shape},
 };
 
-/// Prepared direct form I filter with typed planes and unpacked history.
-///
-/// Each plane has `[x1, x2, y1, y2]` history. Output packing does not enter the
-/// recurrence. Construction allocates candidate history and output for the
-/// maximum block. Processing commits them only after all planes pass.
-/// Raw float filter APIs retain their existing accelerated routes.
+/// Direct form I filter. The recurrence keeps unpacked input and output history.
+/// All planes commit together after validation.
 pub struct TypedFilter<T: StatefulSample, P: SamplePolicy<T> = <T as SampleRepr>::DefaultPolicy> {
     coefficients: [T::History; 5],
     history: Box<[[T::History; 4]]>,
@@ -52,7 +48,6 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
             block,
         })
     }
-
     /// Prepare `y = (1 - a) * x + a * previous`, for `0 <= a < 1`.
     /// # Errors
     /// Rejects an invalid coefficient, policy or prepared size.
@@ -78,7 +73,6 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         filter.coefficients[0] = T::complement(filter.coefficients[3]);
         Ok(filter)
     }
-
     /// Prepare the first-order all-pass `y = -a*x + x1 + a*y1`.
     /// # Errors
     /// Rejects `|a| >= 1`, nonfinite coefficients, invalid policy or size.
@@ -102,7 +96,6 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
             },
         )
     }
-
     /// Replace coefficients without changing history. Refusal changes nothing.
     /// # Errors
     /// Rejects nonfinite, out-of-range or quantized unstable coefficients.
@@ -110,12 +103,10 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         self.coefficients = prepare::<T>(coefficients)?;
         Ok(())
     }
-
     /// Clear history without changing coefficients or allocating.
     pub fn reset(&mut self) {
         self.history.fill([T::ZERO; 4]);
     }
-
     /// Process all planes atomically with bounded prepared storage.
     /// # Errors
     /// Rejects invalid shape, a block larger than prepared, arithmetic failure
@@ -133,12 +124,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
             .zip(&mut self.candidate)
             .zip(self.output.chunks_exact_mut(self.block.get()))
         {
-            for (sample, slot) in plane
-                .get(range.clone())
-                .expect("validated range")
-                .iter()
-                .zip(output)
-            {
+            for (sample, slot) in plane[range.clone()].iter().zip(output) {
                 let x = T::input(*sample)?;
                 let [x1, x2, y1, y2] = *history;
                 let y = T::dot(&[x, x1, x2, y1, y2], &self.coefficients)?;
@@ -150,15 +136,11 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
             .iter_mut()
             .zip(self.output.chunks_exact(self.block.get()))
         {
-            plane
-                .get_mut(range.clone())
-                .expect("validated range")
-                .copy_from_slice(output.get(..range.len()).expect("prepared output"));
+            plane[range.clone()].copy_from_slice(&output[..range.len()]);
         }
         self.history.copy_from_slice(&self.candidate);
         Ok(())
     }
-
     /// Copy unpacked history between equally shaped prepared filters.
     /// # Errors
     /// Rejects different channel counts before mutation.
@@ -169,7 +151,6 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         self.history.copy_from_slice(&source.history);
         Ok(())
     }
-
     /// Set unity-DC section history to constant unpacked input levels.
     /// # Errors
     /// Rejects different channel counts before mutation.
@@ -182,7 +163,6 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         }
         Ok(())
     }
-
     /// Filter unpacked planes without a PCM store between compatible stages.
     /// # Errors
     /// Rejects invalid shapes or working arithmetic overflow.
@@ -191,13 +171,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         planes: &mut [B],
         range: Range<usize>,
     ) -> Result<(), StatefulError> {
-        if planes.len() != self.history.len()
-            || range.start > range.end
-            || range.len() > self.block.get()
-            || planes.iter().any(|p| p.get(range.clone()).is_none())
-        {
-            return Err(StatefulError::Shape);
-        }
+        shape(planes, &range, self.history.len(), self.block.get())?;
         self.candidate.copy_from_slice(&self.history);
         for (plane, history) in planes.iter().zip(&mut self.candidate) {
             for &x in &plane[range.clone()] {
@@ -216,14 +190,12 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         }
         Ok(())
     }
-
     /// Heap bytes prepared for history, candidate history and output.
     #[must_use]
     pub fn storage_bytes(&self) -> usize {
         size_of_val(&*self.history) + size_of_val(&*self.candidate) + size_of_val(&*self.output)
     }
 }
-
 fn prepare<T: StatefulSample>(c: Coefficients<f64>) -> Result<[T::History; 5], StatefulError> {
     let values = [c.b0, c.b1, c.b2, -c.a1, -c.a2];
     let mut prepared = [T::ZERO; 5];

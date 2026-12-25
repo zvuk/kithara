@@ -1,19 +1,15 @@
 use std::ops::{Deref, Range};
 
-use kithara_sample::{Sample, SamplePolicy};
+use super::StatefulError;
 
-use super::{StatefulError, StatefulSample};
-
-pub(crate) fn shape<T, P, B>(
+pub(crate) fn shape<E, B>(
     planes: &[B],
     range: &Range<usize>,
     channels: usize,
     block: usize,
 ) -> Result<(), StatefulError>
 where
-    T: StatefulSample,
-    P: SamplePolicy<T>,
-    B: Deref<Target = [Sample<T, P>]>,
+    B: Deref<Target = [E]>,
 {
     if planes.len() != channels
         || range.start > range.end

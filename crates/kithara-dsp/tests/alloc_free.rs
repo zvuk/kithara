@@ -706,12 +706,10 @@ mod pcm16_routes {
         assert_eq!(&encoded[65..], &[123; 2]);
     }
 }
-
 #[kithara::test(native)]
 fn typed_filter_and_delay_commit_retry_and_reset_never_allocate() {
     use kithara_dsp::{delay::TypedDelay, filter::TypedFilter, pcm::Store};
     use kithara_sample::Sample;
-
     let channels = NonZeroUsize::new(2).unwrap();
     let block = NonZeroUsize::new(17).unwrap();
     let c = Coefficients {

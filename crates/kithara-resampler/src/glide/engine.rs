@@ -30,7 +30,6 @@ mod consts {
 }
 
 /// Each scratch window is `[history | input | tail]`.
-/// The separate history buffer commits only after every channel succeeds.
 /// `tail` repeats the last input `after + 1` times.
 /// This lets an exact span read its final positions inside the window.
 /// The persistent filter advances only over consumed frames.
@@ -68,7 +67,7 @@ impl<T: GlideSample> GlideEngine<T> {
         let channels = settings.channels;
         let max_output_frames =
             max_output_frames(max_input_frames, settings.options.max_ratio_adjustment);
-        let mut positions = Vec::new();
+        let mut positions = Vec::<T::Position>::new();
         positions
             .try_reserve_exact(max_output_frames)
             .map_err(|error| ResamplerBuildError::BackendBuild {
@@ -125,7 +124,6 @@ impl<T: GlideSample> GlideEngine<T> {
     pub(in crate::glide) const fn can_passthrough(&self) -> bool {
         self.tuned.is_none()
     }
-
     fn filter_window(
         &mut self,
         ratio: f64,

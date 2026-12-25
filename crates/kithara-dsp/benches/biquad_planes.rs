@@ -4,13 +4,20 @@ use std::num::NonZeroUsize;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
-    filter::{Biquad, Coefficients, Hertz, Type},
+    filter::{Biquad, Coefficients, Hertz, Type, TypedFilter},
+    pcm::Store,
     routes::biquad_window,
 };
+use kithara_sample::Sample;
 use num_traits::ToPrimitive;
 
-const PLANES: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
-const SECTIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
+use self::consts::{PLANES, SECTIONS};
+
+mod consts {
+    use std::num::NonZeroUsize;
+    pub(super) const PLANES: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
+    pub(super) const SECTIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
+}
 
 fn design(plane: usize) -> Coefficients<f64> {
     let (kind, cutoff) = [
@@ -248,9 +255,6 @@ fn bench_windows(c: &mut Criterion) {
 }
 
 fn bench_typed(c: &mut Criterion) {
-    use kithara_dsp::{filter::TypedFilter, pcm::Store};
-    use kithara_sample::Sample;
-
     let mut group = c.benchmark_group("biquad_planes_typed");
     for frames in [128, 512, 4096] {
         let block = NonZeroUsize::new(frames).expect("nonzero block");
@@ -327,7 +331,6 @@ fn bench_typed(c: &mut Criterion) {
     }
     group.finish();
 }
-
 fn criterion_benchmarks(c: &mut Criterion) {
     bench_planes(c);
     bench_windows(c);

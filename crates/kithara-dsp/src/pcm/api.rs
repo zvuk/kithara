@@ -17,7 +17,6 @@ pub fn scale_in_place<T: Kernel, P: SamplePolicy<T>>(
 ) -> Result<usize, PcmError> {
     run::scale_kernel(samples, gain, store, Route::Default).map(|(count, _)| count)
 }
-
 /// Add `input` into `acc` through `store`.
 /// # Errors
 /// Rejects unequal lengths, accumulator bounds or output policy without writes.
@@ -28,7 +27,6 @@ pub fn add<T: Kernel, P: SamplePolicy<T>>(
 ) -> Result<usize, PcmError> {
     run::add_kernel(input, acc, store, Route::Default).map(|(count, _)| count)
 }
-
 /// Add `input * gain` into `acc` through `store`.
 /// # Errors
 /// Rejects unequal lengths, invalid gains, accumulator bounds or output policy without writes.
@@ -40,7 +38,6 @@ pub fn scale_add<T: Kernel, P: SamplePolicy<T>>(
 ) -> Result<usize, PcmError> {
     run::scale_add_kernel(input, gain, acc, store, Route::Default).map(|(count, _)| count)
 }
-
 /// Average complete interleaved frames into `output` through `store`.
 /// Integer ties round away from zero. Floats sum in channel order, then multiply by `1 / channels`.
 /// # Errors

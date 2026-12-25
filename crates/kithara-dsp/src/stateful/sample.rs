@@ -3,14 +3,9 @@ use kithara_sample::{Sample, SampleError, SamplePolicy};
 use super::StatefulError;
 use crate::pcm::{Store, TypedPcm};
 
-/// Built-in PCM with unpacked recursive history.
-///
-/// Floats use `f64` history and coefficients, with subnormal results flushed to
-/// zero. Integers use centered `i128` history with 16 fractional guard bits and
-/// coefficients with 56 fractional bits. Each dot product rounds once, ties
-/// away from zero. Coefficient magnitude is at most 8 and history magnitude is
-/// at most `2^88`. Checked arithmetic rejects any larger intermediate.
-/// Output clipping never changes the history.
+/// Floats use f64 and flush subnormals. Integers use i128 with 16 guard bits
+/// and 56 fractional coefficient bits. Dot products round ties away from zero.
+/// Coefficient and history magnitudes cannot exceed 8 and 2^88 for integers.
 pub trait StatefulSample: TypedPcm {
     /// Unpacked working history, independent of the output policy.
     type History: Copy;

@@ -12,4 +12,4 @@ pub(crate) mod typed;
 
 pub(crate) use api::{downmix, interleave, major, split};
 use job::Split;
-pub(crate) use typed::{deinterleave_at, interleave as interleave_typed};
+pub(crate) use typed::{interleave as interleave_typed, unpack};

@@ -60,7 +60,6 @@ codes! {
     I24 => |channel, frame| I24::MIN.wrapping_add(i32::try_from(channel.wrapping_add(frame)).unwrap_or(0)),
     U24 => |channel, frame| (1u32 << 23).wrapping_add(u32::try_from(channel.wrapping_add(frame)).unwrap_or(0)),
 }
-
 fn fill<T: Codes, P: SamplePolicy<T>>(planar: &mut Planar<T, P>, frames: usize) {
     for channel in 0..usize::from(planar.spec().channels()) {
         for frame in 0..frames {
@@ -70,7 +69,6 @@ fn fill<T: Codes, P: SamplePolicy<T>>(planar: &mut Planar<T, P>, frames: usize) 
         }
     }
 }
-
 fn check<T: Codes>()
 where
     T::Raw: PartialEq,
@@ -106,7 +104,6 @@ where
     let before = short.clone();
     assert!(interleave_typed_into(view, &mut short).is_err());
     assert_eq!(short, before);
-
     let raw: Vec<_> = (0..frames)
         .flat_map(|f| (0..width).map(move |c| T::code(c, f)))
         .collect();
@@ -144,7 +141,6 @@ where
         assert!(deinterleave_typed_into_at(src, &mut dest, offset).is_err());
     }
     assert_eq!(planes, kept);
-
     let mut short = vec![vec![mark; offset + frames - 1]; width];
     let before = short.clone();
     let mut slices: Vec<_> = short.iter_mut().map(Vec::as_mut_slice).collect();
@@ -153,7 +149,6 @@ where
     let mut slices: Vec<_> = planes.iter_mut().map(Vec::as_mut_slice).collect();
     assert!(deinterleave_typed_into_at(src, &mut slices, usize::MAX).is_err());
     assert_eq!(planes, kept);
-
     let mut dest = Planar::<T>::new(&pools, spec(3), FrameCount::new(1)).expect("a");
     fill::<T, T::DefaultPolicy>(&mut dest, 1);
     append_interleaved_typed(&mut dest, src).expect("ap");

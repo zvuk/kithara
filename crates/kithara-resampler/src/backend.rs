@@ -17,7 +17,6 @@ pub trait ResamplerBackend<T = f32, K: kithara_bufpool::PoolKey = f32>:
     ) -> Result<Self::Resampler, ResamplerBuildError>
     where
         S: HasPool<K>;
-
     /// Reject a format mismatch before any stream state exists.
     /// No conversion adapter or alternate backend is selected.
     /// # Errors
@@ -32,7 +31,6 @@ pub trait ResamplerBackend<T = f32, K: kithara_bufpool::PoolKey = f32>:
             bits: R::BIT_DEPTH,
         })
     }
-
     /// Whether this binding accepts the representation without conversion.
     fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
         std::any::TypeId::of::<R>() == std::any::TypeId::of::<f32>()

@@ -266,7 +266,6 @@ impl<T: GlideSample> Resampler<T> for GlideResampler<T> {
     ) -> Result<ResamplerProcess, ResamplerError> {
         self.process_block(input, output, false)
     }
-
     fn flush_into_buffer(
         &mut self,
         input: &[&[T]],

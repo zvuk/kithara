@@ -30,7 +30,6 @@ impl RubatoBackend<f32> {
         }
     }
 }
-
 /// Native Rubato formats. No integer adapter or dither route is implicit.
 pub trait RubatoSample: rubato::Sample + Send + Sync + 'static {
     type Pool: kithara_bufpool::PoolKey;
@@ -70,7 +69,6 @@ impl<T: RubatoSample> ResamplerBackend<T, T::Pool> for RubatoBackend<T> {
     fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
         std::any::TypeId::of::<R>() == std::any::TypeId::of::<T>()
     }
-
     fn capabilities(&self) -> ResamplerCapabilities {
         ResamplerCapabilities::FIXED_RATIO
             | ResamplerCapabilities::REPORTS_LATENCY

@@ -135,7 +135,6 @@ fn weighted_run_sums<const CHANNELS: usize>(frames: &[f32], weights: &[f64], out
     }
     output.copy_from_slice(&sums);
 }
-
 /// Interpolate unpacked typed taps without an intermediate PCM store.
 /// Integer coefficients use 56 fractional bits and retain 16 sample guard bits.
 /// Exact coordinates return the current tap without arithmetic.
@@ -180,7 +179,6 @@ pub fn interpolate_working<T: crate::stateful::StatefulSample>(
     let gains = [gains[0]?, gains[1]?, gains[2]?, gains[3]?];
     T::weighted_from(taps[1], &taps, &gains).map_err(StatefulError::from)
 }
-
 /// Interpolate typed frame prefixes. A zero fraction copies sample bits.
 /// # Errors
 /// Rejects invalid fractions, policy limits or working arithmetic overflow.
@@ -209,7 +207,6 @@ where
     }
     Ok(channels)
 }
-
 /// Accumulate resolved typed frames in tap order without packing the result.
 /// # Errors
 /// Rejects invalid shapes before output changes, or working arithmetic overflow.

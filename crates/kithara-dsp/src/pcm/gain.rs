@@ -28,7 +28,6 @@ pub enum PcmError {
     #[error("requested SIMD PCM route is unavailable")]
     SimdUnavailable,
 }
-
 /// Destination write policy after working-precision accumulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Store {
@@ -37,7 +36,6 @@ pub enum Store {
     /// Round, then clip to the representation and policy.
     Saturating,
 }
-
 /// Requested execution form for a typed PCM kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -48,7 +46,6 @@ pub enum Route {
     /// Require an available hardware SIMD candidate.
     Simd,
 }
-
 /// Working arithmetic selected for a typed PCM kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Working {
@@ -59,7 +56,6 @@ pub enum Working {
     /// Exact integer arithmetic bounded by `i128`.
     I128,
 }
-
 /// Route metadata recorded for one typed PCM call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouteMeta {
@@ -70,7 +66,6 @@ pub struct RouteMeta {
     /// Actual SIMD target, or `none` for scalar.
     pub target: &'static str,
 }
-
 /// Signed mantissa and binary shift. Gain equals `mantissa / 2^fractional_bits`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BinaryGain {
@@ -97,7 +92,6 @@ impl BinaryGain {
             fractional_bits,
         })
     }
-
     /// Exact unity gain.
     #[must_use]
     pub const fn unity() -> Self {
@@ -106,30 +100,24 @@ impl BinaryGain {
             fractional_bits: 0,
         }
     }
-
     /// Signed mantissa.
     #[must_use]
     pub const fn mantissa(self) -> i64 {
         self.mantissa
     }
-
     /// Binary shift applied after the product.
     #[must_use]
     pub const fn fractional_bits(self) -> u32 {
         self.fractional_bits
     }
-
-    /// Whether a widened `i16`/`i32` SIMD multiply can hold this mantissa.
     #[must_use]
     pub(crate) fn simd_mantissa(self) -> bool {
         i32::try_from(self.mantissa).is_ok()
     }
 }
-
 pub(crate) mod sealed {
     pub trait Sealed {}
 }
-
 /// Built-in PCM representation with an operation gain type.
 pub trait TypedPcm: sealed::Sealed + SampleRepr {
     /// Native float gain or integer [`BinaryGain`].

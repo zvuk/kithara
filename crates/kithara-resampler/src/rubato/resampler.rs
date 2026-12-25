@@ -108,7 +108,6 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
         self.total_out = self.total_out.saturating_add(process.second());
         Ok(process)
     }
-
     fn flush_into_buffer(
         &mut self,
         input: &[&[T]],
@@ -142,7 +141,6 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
         self.tail = Some(expected.saturating_sub(self.total_out));
         Ok(ResamplerProcess::new(process.first(), produced))
     }
-
     fn drain_into_buffer(&mut self, output: &mut [&mut [T]]) -> Result<usize, ResamplerError> {
         let Some(remaining) = self.tail else {
             return Ok(0);
@@ -165,7 +163,6 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
         self.total_out = self.total_out.saturating_add(produced);
         Ok(produced)
     }
-
     fn reset(&mut self) {
         self.inner.reset();
         self.total_in = 0;
@@ -193,7 +190,6 @@ fn non_zero_rate(
         rate: sample_rate,
     })
 }
-
 fn process_error(err: rubato::ResampleError) -> ResamplerError {
     ResamplerError::Backend {
         detail: err.to_string(),

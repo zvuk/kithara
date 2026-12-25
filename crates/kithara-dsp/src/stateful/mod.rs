@@ -5,7 +5,6 @@ mod float;
 mod integer;
 mod sample;
 mod shape;
-
 #[cfg(test)]
 mod tests;
 

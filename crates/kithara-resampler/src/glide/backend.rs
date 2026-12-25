@@ -61,7 +61,6 @@ impl<T: GlideSample> ResamplerBackend<T, T::Pool> for GlideBackend<T> {
     fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
         T::supports_format::<R>()
     }
-
     fn capabilities(&self) -> ResamplerCapabilities {
         ResamplerCapabilities::FIXED_RATIO
             | ResamplerCapabilities::VARIABLE_RATIO

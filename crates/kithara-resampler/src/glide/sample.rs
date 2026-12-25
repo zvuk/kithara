@@ -20,7 +20,6 @@ fn build_error(error: impl std::fmt::Display) -> ResamplerBuildError {
         detail: error.to_string(),
     }
 }
-
 fn process_error(error: impl std::fmt::Display) -> ResamplerError {
     ResamplerError::Backend {
         op: "glide arithmetic",
@@ -28,7 +27,6 @@ fn process_error(error: impl std::fmt::Display) -> ResamplerError {
     }
 }
 
-/// Prepared filter over the resampler's unpacked source window.
 #[doc(hidden)]
 pub trait WindowFilter<W>: Send + 'static {
     fn new(channels: NonZeroUsize, frames: NonZeroUsize) -> Result<Self, ResamplerBuildError>
@@ -93,9 +91,7 @@ where
         self.settle_working(levels).map_err(process_error)
     }
 }
-
 /// Storage and arithmetic binding for native Glide processing.
-/// Raw `f32` keeps its existing route. Typed samples use unpacked history.
 #[doc(hidden)]
 pub trait GlideSample: Copy + Send + Sync + 'static {
     type Working: Copy + Send + 'static;

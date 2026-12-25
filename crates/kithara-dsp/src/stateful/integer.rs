@@ -16,7 +16,6 @@ fn integer_coefficient(value: f64) -> Result<i128, StatefulError> {
         .to_i128()
         .ok_or(StatefulError::Parameters)
 }
-
 pub(super) fn integer_dot(values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
     let scale = 1_i128 << COEFFICIENT_BITS;
     let (whole, fraction) =

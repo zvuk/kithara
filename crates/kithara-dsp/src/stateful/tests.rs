@@ -13,11 +13,9 @@ use crate::{
 fn n(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).expect("nonzero fixture")
 }
-
 fn s<T: SampleRepr>(raw: T::Raw) -> Sample<T> {
     Sample::new(raw).expect("valid fixture")
 }
-
 fn codes<T: IntSample>(values: &[i128]) -> Vec<Sample<T>> {
     values
         .iter()
@@ -28,7 +26,6 @@ fn codes<T: IntSample>(values: &[i128]) -> Vec<Sample<T>> {
         })
         .collect()
 }
-
 fn identity(gain: f64) -> Coefficients<f64> {
     Coefficients {
         b0: gain,
@@ -38,7 +35,6 @@ fn identity(gain: f64) -> Coefficients<f64> {
         a2: 0.0,
     }
 }
-
 fn integers<T: IntSample + StatefulSample>()
 where
     T::Raw: PartialEq,

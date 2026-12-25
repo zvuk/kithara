@@ -2,12 +2,20 @@
 
 use std::num::NonZeroUsize;
 
-use criterion::{BenchmarkId, Criterion, Throughput};
-use kithara_dsp::delay::{DelayLine, Tap};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
+use kithara_dsp::{
+    delay::{DelayLine, Tap, TypedDelay},
+    pcm::Store,
+};
+use kithara_sample::Sample;
 use kithara_test_utils::bufpool::pools;
 
-const CAPACITY: usize = 192_000;
-const BLOCK: usize = 256;
+use self::consts::{BLOCK, CAPACITY};
+
+mod consts {
+    pub(super) const CAPACITY: usize = 192_000;
+    pub(super) const BLOCK: usize = 256;
+}
 
 struct Prepared {
     line: DelayLine,
@@ -61,10 +69,6 @@ fn feedback_case(mut prepared: Prepared) -> Prepared {
 }
 
 fn bench_typed(c: &mut Criterion) {
-    use criterion::BatchSize;
-    use kithara_dsp::{delay::TypedDelay, pcm::Store};
-    use kithara_sample::Sample;
-
     let mut group = c.benchmark_group("delay_typed");
     for delay in [480.0, 96_000.0, 96_000.5] {
         let channels = NonZeroUsize::MIN.saturating_add(1);
@@ -130,7 +134,6 @@ fn bench_typed(c: &mut Criterion) {
     }
     group.finish();
 }
-
 fn criterion_benchmarks(c: &mut Criterion) {
     bench_typed(c);
     const DELAYS: [(&str, f64); 3] = [

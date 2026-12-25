@@ -272,7 +272,6 @@ fn typed_interpolation_keeps_wide_low_bits_and_zero_coordinates() {
         Interpolation, interpolate_typed_frame, interpolate_working, weighted_typed_frames,
     };
     use crate::{pcm::Store, stateful::StatefulSample};
-
     let a = Sample::<i64>::new(i64::MAX - 2).expect("fixture");
     let b = Sample::<i64>::new(i64::MAX).expect("fixture");
     let mut output = [a];

@@ -486,7 +486,6 @@ fn typed_vector_gain(c: &mut Criterion) {
     }
     group.finish();
 }
-
 fn criterion_benchmarks(c: &mut Criterion) {
     vector(c);
     fade_gains(c);

@@ -1,5 +1,6 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
+use kithara_bufpool::PoolConfig;
 use kithara_test_fixtures::unit_fixtures::{rubato_nine, rubato_stereo};
 use kithara_test_utils::kithara;
 use rubato::SincInterpolationParameters;
@@ -166,22 +167,13 @@ struct NativePools {
     raw: kithara_bufpool::PoolSlot<f32>,
     samples: kithara_bufpool::PoolSlot<kithara_bufpool::VecKey<f64, 8>>,
 }
-
 fn native_resampler<T: super::RubatoSample>(algorithm: RubatoAlgorithm) -> super::RubatoResampler<T>
 where
     NativePools: kithara_bufpool::HasPool<T::Pool>,
 {
     let pools = NativePools::builder(kithara_bufpool::OverallBudget(4 * 1024 * 1024))
-        .raw(
-            kithara_bufpool::PoolConfig::builder()
-                .max_buffers(64)
-                .build(),
-        )
-        .samples(
-            kithara_bufpool::PoolConfig::builder()
-                .max_buffers(64)
-                .build(),
-        )
+        .raw(PoolConfig::builder().max_buffers(64).build())
+        .samples(PoolConfig::builder().max_buffers(64).build())
         .build()
         .expect("double pool");
     let settings = ResamplerSettings::builder()
@@ -271,7 +263,6 @@ fn native_double_partial_tail_drains_once_and_reset_matches_fresh() {
     assert_eq!(a, b);
     assert_eq!(output[..a.second()], reference[..b.second()]);
 }
-
 fn fft_partial_tail<T: super::RubatoSample + num_traits::ToPrimitive>()
 where
     NativePools: kithara_bufpool::HasPool<T::Pool>,

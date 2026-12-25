@@ -15,6 +15,7 @@ use kithara_resampler::{
     Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode, ResamplerOptions,
     ResamplerSettings, create_resampler,
 };
+use kithara_sample::Sample;
 use num_traits::cast::ToPrimitive;
 
 #[derive(Pool)]
@@ -607,7 +608,6 @@ struct TypedBenchPools {
     integer: PoolSlot<kithara_bufpool::VecKey<i128, 8>>,
     double: PoolSlot<kithara_bufpool::VecKey<f64, 8>>,
 }
-
 fn typed_pools() -> PoolRegion<TypedBenchPools> {
     TypedBenchPools::builder(OverallBudget(16 * 1024 * 1024))
         .integer(PoolConfig::builder().max_buffers(64).build())
@@ -615,7 +615,6 @@ fn typed_pools() -> PoolRegion<TypedBenchPools> {
         .build()
         .expect("typed bench pools")
 }
-
 fn typed_glide<T: kithara_resampler::glide::GlideSample>() -> GlideResampler<T>
 where
     TypedBenchPools: kithara_bufpool::HasPool<T::Pool>,
@@ -639,7 +638,6 @@ where
     )
     .expect("typed Glide")
 }
-
 fn bench_typed_glide<T>(c: &mut Criterion, name: &str, sample: T)
 where
     T: kithara_resampler::glide::GlideSample,
@@ -688,9 +686,7 @@ where
     });
     group.finish();
 }
-
 fn native_precision_controls(c: &mut Criterion) {
-    use kithara_sample::Sample;
     bench_typed_glide(
         c,
         "i64",
@@ -751,7 +747,6 @@ fn native_precision_controls(c: &mut Criterion) {
         )
     });
     group.finish();
-    // This separate control reports the explicit narrowing cost, not equal precision.
     let mut adapted = vec![0.0_f32; input.len()];
     c.bench_function("resampler_adaptation/f64_to_f32", |b| {
         b.iter(|| {
