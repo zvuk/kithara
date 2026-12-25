@@ -1,8 +1,6 @@
 use std::{fs, path::PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-#[cfg(test)]
-use cargo_metadata::MetadataCommand;
 use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
@@ -246,6 +244,8 @@ fn validate(args: &StyleArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use cargo_metadata::MetadataCommand;
+
     use super::*;
 
     fn fixed_lib(source: &str, checks: [&str; 2]) -> String {
