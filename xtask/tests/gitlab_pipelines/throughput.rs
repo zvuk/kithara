@@ -243,15 +243,37 @@ fn jobs_carrying_reuse(config: &GitlabConfig) -> BTreeSet<String> {
 /// Jobs a draft already answered. They are automatic in `branch` and
 /// `quarantine`, use the same args, skip draft narrowing, and expose no
 /// downstream artifacts.
-fn jobs_the_draft_answered(config: &GitlabConfig, catalog: &toml::Table) -> BTreeSet<String> {
+fn jobs_the_draft_answered(
+    config: &GitlabConfig,
+    catalog: &toml::Table,
+    gitlab_only: bool,
+) -> BTreeSet<String> {
     let producers = artifact_producers(config, "quarantine");
     let mut answered = BTreeSet::new();
     for (job, lane) in config.lane_jobs() {
         let Some(entry) = catalog.get(lane.as_str()) else {
             continue;
         };
-        let admitted = config.admitted_kinds(&job);
-        let placed = declared_kinds(entry);
+        let admitted = if gitlab_only {
+            config.admitted_kinds_alone(&job)
+        } else {
+            config.admitted_kinds(&job)
+        };
+        let mut placed = declared_kinds(entry);
+        if gitlab_only {
+            placed.extend(
+                entry
+                    .get("kinds_github")
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_owned),
+            );
+            if placed.contains("merge-request") {
+                placed.insert("quarantine".to_owned());
+            }
+        }
         let in_both = ["branch", "quarantine"]
             .iter()
             .all(|kind| admitted.contains(*kind) && placed.contains(*kind));
@@ -328,20 +350,19 @@ fn a_ready_run_skips_exactly_the_jobs_its_draft_answered_for() {
     let config = GitlabConfig::load(&root);
     let catalog = lane_catalog(&root);
     let reused = jobs_carrying_reuse(&config);
-    let answered = jobs_the_draft_answered(&config, &catalog);
+    let split = jobs_the_draft_answered(&config, &catalog, false);
+    let gitlab_only = jobs_the_draft_answered(&config, &catalog, true);
 
-    assert!(!answered.is_empty(), "no job is answered for by its draft");
+    assert!(!split.is_empty(), "the split profile has no reusable jobs");
     assert!(
-        answered.is_subset(&reused),
-        "native draft-answered jobs must carry reuse rules"
+        !gitlab_only.is_empty(),
+        "the GitLab-only profile has no reusable jobs"
     );
-    for job in reused.difference(&answered) {
-        let admitted = config.admitted_kinds(job);
-        assert!(
-            !admitted.contains("branch") || !admitted.contains("quarantine"),
-            "`{job}` carries reuse without a native draft-and-ready plan"
-        );
-    }
+    let eligible = split.union(&gitlab_only).cloned().collect::<BTreeSet<_>>();
+    assert_eq!(
+        reused, eligible,
+        "reuse rules must match exact eligibility across both profiles"
+    );
 }
 
 /// A same-head green draft becoming ready sets `KITHARA_QUARANTINE_REUSED`.
@@ -353,7 +374,7 @@ fn a_same_head_ready_run_reuses_draft_answered_jobs_and_still_runs_ios() {
     let config = GitlabConfig::load(&root);
     let catalog = lane_catalog(&root);
     let fresh = quarantine_env(false);
-    let answered = jobs_the_draft_answered(&config, &catalog);
+    let answered = jobs_the_draft_answered(&config, &catalog, false);
     let draft_jobs = draft_jobs_pattern(&answered);
     let mut reused = quarantine_env(true);
     reused.insert("KITHARA_QUARANTINE_DRAFT_JOBS", draft_jobs.as_str());

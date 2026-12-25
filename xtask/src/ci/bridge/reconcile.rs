@@ -154,9 +154,7 @@ trait PullBridge {
 
     fn bound_draft_tests(&self, pipeline_id: u64) -> Result<BoundDraftTests>;
 
-    fn has_full_scope(&self, pipeline_id: u64) -> Result<bool>;
-
-    fn recovered_scope(&self, pipeline_id: u64, run: Run<'_>) -> Result<RecoveredScope>;
+    fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope>;
 
     fn proven_draft_jobs(&self, run: Run<'_>) -> Vec<String>;
 
@@ -201,7 +199,8 @@ impl PullBridge for Bridge {
                 base_sha: &str,
             ) -> Result<Vec<u64>>;
             fn bound_draft_tests(&self, pipeline_id: u64) -> Result<BoundDraftTests>;
-            fn has_full_scope(&self, pipeline_id: u64) -> Result<bool>;
+            fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope>;
+            fn proven_draft_jobs(&self, run: Run<'_>) -> Vec<String>;
             fn cancel_pipelines(&self, reference: &str) -> Result<()>;
         }
     }
@@ -215,14 +214,6 @@ impl PullBridge for Bridge {
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source) {
         let source = checks::SourceCi::observe(&self.github, pull);
         (source.failed(), source)
-    }
-
-    fn recovered_scope(&self, pipeline_id: u64, run: Run<'_>) -> Result<RecoveredScope> {
-        self.gitlab.recovered_scope(pipeline_id, run)
-    }
-
-    fn proven_draft_jobs(&self, run: Run<'_>) -> Vec<String> {
-        self.gitlab.proven_draft_jobs(run)
     }
 
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()> {
@@ -938,29 +929,30 @@ fn restart_partial<B: PullBridge>(
     base_sha: &str,
     entry: &LedgerEntry,
 ) -> Result<bool> {
-    if entry
+    if !entry
         .repeats
         .as_ref()
         .is_some_and(Repeat::needs_full_restart)
     {
-        let whole = match entry.pipeline_id {
-            Some(pipeline_id) => bridge.has_full_scope(pipeline_id)?,
-            None => false,
-        };
-        if let (true, Some(pipeline_id)) = (whole, entry.pipeline_id) {
-            ledger.clear_repeats(head_sha, base_sha, entry.attempt, pipeline_id)?;
-        } else {
-            publish_partial_pending(bridge, head_sha)?;
-            if entry.state == VerificationState::Verified {
-                ledger.retry(head_sha, base_sha)?;
-            } else {
-                ledger.restart_unproven(head_sha, base_sha, entry.attempt)?;
-            }
-            return Ok(true);
-        }
+        return Ok(false);
     }
-
-    Ok(false)
+    if let Some(pipeline_id) = entry.pipeline_id {
+        return bind_actual_scope(
+            bridge,
+            ledger,
+            head_sha,
+            base_sha,
+            entry.attempt,
+            pipeline_id,
+        );
+    }
+    publish_partial_pending(bridge, head_sha)?;
+    if entry.state == VerificationState::Verified {
+        ledger.retry(head_sha, base_sha)?;
+    } else {
+        ledger.restart_unproven(head_sha, base_sha, entry.attempt)?;
+    }
+    Ok(true)
 }
 
 fn verify_pull<B: PullBridge>(
@@ -1246,14 +1238,18 @@ fn bind_actual_scope<B: PullBridge>(
         pr_tests: entry.tests.as_deref(),
         repeat: entry.repeats.as_ref(),
     };
-    let actual = match bridge.recovered_scope(pipeline_id, run) {
+    let actual = match bridge.recovered_scope(pipeline_id) {
         Ok(actual) => actual,
         Err(error) => {
             publish_partial_pending(bridge, head_sha)?;
             return Err(error);
         }
     };
-    let proven = bridge.proven_draft_jobs(run);
+    let proven = if matches!(actual, RecoveredScope::Rest { .. }) {
+        bridge.proven_draft_jobs(run)
+    } else {
+        Vec::new()
+    };
     if recovered_scope_matches(entry.scope, entry.repeats.as_ref(), &actual, &proven) {
         if matches!(actual, RecoveredScope::Whole { .. }) {
             ledger.clear_repeats(head_sha, base_sha, attempt, pipeline_id)?;
@@ -4154,7 +4150,6 @@ mod tests {
         created_runs: RefCell<Vec<Option<Repeat>>>,
         discovered_pipelines: RefCell<Vec<(String, u64)>>,
         pipeline_draft_tests: RefCell<BTreeMap<u64, BoundDraftTests>>,
-        pipeline_full_scope: RefCell<BTreeMap<u64, bool>>,
         pipeline_recovered_scope: RefCell<BTreeMap<u64, RecoveredScope>>,
         full_scope_error: Cell<bool>,
         lose_create_response: Cell<bool>,
@@ -4196,7 +4191,6 @@ mod tests {
                 created_runs: RefCell::new(Vec::new()),
                 discovered_pipelines: RefCell::new(Vec::new()),
                 pipeline_draft_tests: RefCell::new(BTreeMap::new()),
-                pipeline_full_scope: RefCell::new(BTreeMap::new()),
                 pipeline_recovered_scope: RefCell::new(BTreeMap::new()),
                 full_scope_error: Cell::new(false),
                 lose_create_response: Cell::new(false),
@@ -4401,19 +4395,7 @@ mod tests {
                 .unwrap_or(BoundDraftTests::Unknown))
         }
 
-        fn has_full_scope(&self, pipeline_id: u64) -> Result<bool> {
-            if self.full_scope_error.get() {
-                bail!("pipeline scope evidence is unavailable");
-            }
-            Ok(self
-                .pipeline_full_scope
-                .borrow()
-                .get(&pipeline_id)
-                .copied()
-                .unwrap_or(false))
-        }
-
-        fn recovered_scope(&self, pipeline_id: u64, _run: Run<'_>) -> Result<RecoveredScope> {
+        fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope> {
             if self.full_scope_error.get() {
                 bail!("pipeline scope evidence is unavailable");
             }
@@ -4469,9 +4451,6 @@ mod tests {
                     draft: scope == Scope::Draft,
                 },
             };
-            self.pipeline_full_scope
-                .borrow_mut()
-                .insert(id, matches!(recovered, RecoveredScope::Whole { .. }));
             self.pipeline_recovered_scope
                 .borrow_mut()
                 .insert(id, recovered);
@@ -5394,6 +5373,13 @@ mod tests {
                 serde_json::json!({"rest_of_draft": {"tests": null}}),
             );
         });
+        bridge.pipeline_recovered_scope.borrow_mut().insert(
+            42,
+            RecoveredScope::Rest {
+                tests: BoundDraftTests::Absent,
+                draft_jobs: "/^(linux:lint)$/".into(),
+            },
+        );
         bridge
             .tree_per_head
             .borrow_mut()
@@ -5444,6 +5430,10 @@ mod tests {
             );
         });
         bridge
+            .pipeline_recovered_scope
+            .borrow_mut()
+            .insert(42, RecoveredScope::Jobs);
+        bridge
             .tree_per_head
             .borrow_mut()
             .insert(head.to_owned(), "ready-tree".to_owned());
@@ -5490,7 +5480,10 @@ mod tests {
                 serde_json::json!({"failed": {"from": format!("{head}:{}", consts::CURRENT_BASE), "jobs": ["linux:lint"], "pipeline": 42}}),
             );
         });
-        bridge.pipeline_full_scope.borrow_mut().insert(42, false);
+        bridge
+            .pipeline_recovered_scope
+            .borrow_mut()
+            .insert(42, RecoveredScope::Jobs);
         bridge
             .tree_per_head
             .borrow_mut()
@@ -5535,7 +5528,6 @@ mod tests {
                 serde_json::json!({"rest_of_draft": {"tests": null, "pipeline": 41}}),
             );
         });
-        bridge.pipeline_full_scope.borrow_mut().insert(42, true);
         bridge
             .pipeline_recovered_scope
             .borrow_mut()

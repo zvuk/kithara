@@ -341,6 +341,11 @@ impl Gitlab {
 
     delegate::delegate! {
         to self {
+            /// Classify the controls GitLab stored for this pipeline.
+            #[expr(recovered_scope_from_variables(&$?))]
+            #[call(pipeline_variables)]
+            pub(in crate::ci::bridge) fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope>;
+
             /// Whether stored controls prove that this pipeline runs its whole scope.
             #[expr(full_scope_variables(&$?))]
             #[call(pipeline_variables)]
@@ -373,15 +378,6 @@ impl Gitlab {
                 }
             }
         })
-    }
-
-    /// Classify stored controls for the expected run.
-    pub(in crate::ci::bridge) fn recovered_scope(
-        &self,
-        pipeline_id: u64,
-        _run: Run<'_>,
-    ) -> Result<RecoveredScope> {
-        recovered_scope_from_variables(&self.pipeline_variables(pipeline_id)?)
     }
 
     /// Whether Ready can reuse `pipeline_id` for the recorded Draft tests.
