@@ -545,6 +545,7 @@ trait MmapPlatformOps {
     fn flush_active(state: &MmapState) -> StorageResult<()>;
     fn unmap_for_replace(driver: &MmapDriver, state: &mut MmapState) -> StorageResult<()>;
     fn schedule_release_flush(state: &MmapState, final_len: Option<u64>) -> StorageResult<()>;
+
     fn publish_staged(
         staged: tempfile::TempPath,
         dest: &Path,
