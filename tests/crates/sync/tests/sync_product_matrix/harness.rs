@@ -1622,7 +1622,7 @@ impl ProductHarness {
                     if ordinal + 1 == placements.len() {
                         let status = observation.tracks.iter().find(|track| track.track.item == item)
                             .ok_or_else(|| "selected relocation has no published Linked snapshot".to_owned())?.sync;
-                        let errors = if matches!(status, kithara::link::SyncStatus::Correcting { .. }) {
+                        let errors = if matches!(status, SyncStatus::Correcting { .. }) {
                             anchor.corrected_consumption_failures(&model, &host_grid, consumed, segment, observation, item)?
                         } else {
                             anchor.consumption_failures(&model, evaluation_rate, &host_grid, consumed, segment)?
@@ -1783,7 +1783,7 @@ impl ProductHarness {
                     continue;
                 }
             };
-            if matches!(snapshot.sync, kithara::link::SyncStatus::Correcting { .. }) {
+            if matches!(snapshot.sync, SyncStatus::Correcting { .. }) {
                 continue;
             }
             let binding = super::binding::check(

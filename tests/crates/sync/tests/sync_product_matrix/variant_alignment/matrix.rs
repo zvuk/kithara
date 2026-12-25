@@ -773,20 +773,24 @@ async fn run_row(
     let sources = ladder::sources(ladder_kind, matches!(scenario, Scenario::Auto)).await;
     let (sender, receiver) = mpsc::channel();
     let fx = vec![capture_slot(RATE * 4, sender)];
-    let mut rig = ProductHarness::new_with_variant_capture(CASE, &sources, backend, pair, fx).await;
-    let mut probes: Vec<DeckProbe> = receiver.try_iter().collect();
-    let result = AssertUnwindSafe(execute_row(
-        &mut rig,
-        backend,
-        &mut probes,
-        ladder_kind,
-        pair,
-        scenario,
-    ))
-    .catch_unwind()
-    .await;
-    drop(probes);
-    ProductHarness::close(rig).await;
+    let (result, closing) = {
+        let mut rig =
+            ProductHarness::new_with_variant_capture(CASE, &sources, backend, pair, fx).await;
+        let mut probes: Vec<DeckProbe> = receiver.try_iter().collect();
+        let result = AssertUnwindSafe(execute_row(
+            &mut rig,
+            backend,
+            &mut probes,
+            ladder_kind,
+            pair,
+            scenario,
+        ))
+        .catch_unwind()
+        .await;
+        drop(probes);
+        (result, ProductHarness::close(rig))
+    };
+    closing.await;
     match result {
         Ok(failures) => failures,
         Err(panic) => std::panic::resume_unwind(panic),
