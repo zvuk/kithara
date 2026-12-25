@@ -1363,17 +1363,64 @@ impl DecodedCapture {
         Ok(chunk)
     }
 
-    /// Decoded variant index covering `frame` of the identified source.
-    pub(in super::super) fn variant_at(
+    pub(in super::super) fn consumed_variants(
         &self,
-        info: consumed::SourceIdentity,
-        frame: u64,
-    ) -> Result<Option<usize>, String> {
+        geometry: &std::collections::BTreeMap<i64, consumed::Interval>,
+        capture_origin: i64,
+    ) -> Result<Vec<(usize, usize)>, String> {
         if self.rejected {
             return Err("decoder observer rejected or conflicted while capturing PCM".to_owned());
         }
-        let (chunk, _) = self.chunk(info, frame)?;
-        Ok(chunk.variant_index)
+        if geometry.is_empty() {
+            return Err("no consumed source intervals".to_owned());
+        }
+        let mut variants = Vec::new();
+        let mut frame = 0_u64;
+        for (&start, interval) in geometry {
+            let start = start
+                .checked_sub(capture_origin)
+                .and_then(|offset| u64::try_from(offset).ok())
+                .ok_or("invalid capture-relative frame")?;
+            if start != frame {
+                return Err(format!("expected consumed frame {frame}, got {start}"));
+            }
+            let end = start
+                .checked_add(interval.source.output_frames())
+                .ok_or("consumed output endpoint overflows")?;
+            let source_floor = |output: u64| {
+                let (numerator, denominator) = interval
+                    .source
+                    .source_ratio_at(output - start)
+                    .ok_or("missing consumed source coordinate")?;
+                u64::try_from(numerator / denominator).map_err(|error| error.to_string())
+            };
+            while frame < end {
+                let source = source_floor(frame)?;
+                let ((chunk, _), range) = self.chunk_covering(interval.identity, source)?;
+                let variant = chunk
+                    .variant_index
+                    .ok_or_else(|| format!("no decoded variant at source frame {source}"))?;
+                if variants.last().is_none_or(|(_, last)| *last != variant) {
+                    let output = usize::try_from(frame).map_err(|error| error.to_string())?;
+                    variants.push((output, variant));
+                }
+                if source_floor(end - 1)? < range.end {
+                    frame = end;
+                    break;
+                }
+                frame += 1;
+                let mut high = end;
+                while frame < high {
+                    let mid = frame.midpoint(high);
+                    if source_floor(mid)? < range.end {
+                        frame = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+            }
+        }
+        Ok(variants)
     }
 
     fn chunk_covering(
@@ -3197,6 +3244,37 @@ fn decoded_test_chunk(frame_offset: u64, samples: &[f32]) -> AudioChunk {
         },
         sample_buffer(&pools(), samples),
     )
+}
+
+#[kithara::test(native)]
+fn consumed_variants_follow_chunk_changes_inside_one_source_span() {
+    let (recording, mut observer) = DecodedRecorder::open();
+    for (start, variant) in [(10, 2), (12, 0), (14, 0), (16, 2)] {
+        let mut chunk = decoded_test_chunk(start, &[0.25; 4]);
+        chunk.meta.variant_index = Some(variant);
+        observer.try_observe(&chunk).expect("decoded chunk");
+    }
+    let mut capture = recording.lock().view().clone();
+    let info = capture.chunks[&(7, 10)].0;
+    let interval = consumed::Interval {
+        identity: info.into(),
+        segment: 1,
+        transport_revision: None,
+        source: SourceSpan::new(10, 18, info.spec.sample_rate, 11).expect("continuous clock"),
+    };
+    let geometry = std::collections::BTreeMap::from([(128, interval)]);
+    assert_eq!(
+        capture.consumed_variants(&geometry, 128),
+        Ok(vec![(0, 2), (3, 0), (9, 2)])
+    );
+    capture.rejected = true;
+    assert!(capture.consumed_variants(&geometry, 128).is_err());
+    capture.rejected = false;
+    let (middle, _) = capture.chunks.get_mut(&(7, 14)).expect("repeated variant");
+    middle.variant_index = None;
+    assert!(capture.consumed_variants(&geometry, 128).is_err());
+    capture.chunks.remove(&(7, 14));
+    assert!(capture.consumed_variants(&geometry, 128).is_err());
 }
 
 #[kithara::test(native)]

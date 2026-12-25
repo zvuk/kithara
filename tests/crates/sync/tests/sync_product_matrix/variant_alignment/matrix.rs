@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, num::NonZeroU32, panic::AssertUnwindSafe};
+use std::{num::NonZeroU32, ops::Range, panic::AssertUnwindSafe};
 
 use futures::FutureExt;
 use kithara::{
@@ -14,7 +14,7 @@ use kithara::{
     signal::{AudioSpec, ChannelLayout},
 };
 use kithara_integration_tests::{
-    auto, event::TestEvent, kithara, source_geometry::Interval, usdt_trace,
+    auto, event::TestEvent, kithara, source_geometry::Capture, usdt_trace,
 };
 use kithara_test_fixtures::{
     hls_fixtures::load_variant,
@@ -222,34 +222,6 @@ impl Take {
             }
             left -= count;
         }
-    }
-
-    fn consumed_variants(
-        rig: &ProductHarness,
-        geometry: &BTreeMap<i64, Interval>,
-    ) -> Vec<(usize, usize)> {
-        let mut variants = Vec::new();
-        {
-            let mut recorder = rig.decoded[1].lock();
-            let decoded = recorder.view();
-            for (frame, interval) in geometry {
-                let variant = decoded
-                    .variant_at(interval.identity, interval.source.start())
-                    .expect("consumed source identity resolves to decoded PCM")
-                    .expect("decoded HLS variant");
-                if variants
-                    .last()
-                    .is_none_or(|(_, previous)| *previous != variant)
-                {
-                    variants.push((
-                        usize::try_from(*frame).expect("capture-relative frame is nonnegative"),
-                        variant,
-                    ));
-                }
-            }
-            drop(recorder);
-        }
-        variants
     }
 
     async fn window(
@@ -524,13 +496,23 @@ fn is_manual_applied(event: &AbrEvent, next: usize) -> bool {
     )
 }
 
+fn manual_switches_match(requested: &[(Range<usize>, usize)], consumed: &[(usize, usize)]) -> bool {
+    requested.len() > 1
+        && requested.len() == consumed.len()
+        && requested
+            .iter()
+            .zip(consumed)
+            .all(|((window, target), (at, variant))| window.contains(at) && target == variant)
+}
+
 async fn run_switch_scenario(
     rig: &mut ProductHarness,
     probes: &mut [DeckProbe],
     take: &mut Take,
     ladder_kind: AlignmentLadder,
     pair: [usize; 2],
-) {
+) -> Vec<(Range<usize>, usize)> {
+    let mut requested = vec![(0..1, pair[1])];
     let handle = rig.decks[1]
         .current_abr_handle()
         .expect("deck B HLS quality handle");
@@ -566,6 +548,7 @@ async fn run_switch_scenario(
                     break;
                 }
             }
+            requested.push((start..take.pcm[0].len() / 2, next));
             if !switched {
                 take.failures.push(format!(
                     "{label}: sounding PCM did not switch within {SWITCH_BUDGET_BLOCKS} blocks; suspected owner=kithara-decode"
@@ -598,6 +581,7 @@ async fn run_switch_scenario(
             );
         }
     }
+    requested
 }
 
 async fn run_auto_scenario(
@@ -638,7 +622,7 @@ async fn run_auto_scenario(
             }
             continue;
         };
-        let consumed = consumed_variants(rig, capture_origin);
+        let consumed = consumed_variants(rig, capture_origin, pair[0]);
         if consumed.windows(3).any(|edges| {
             edges[0].1 == pair[1] && edges[1].0 >= start && edges[1].1 == 0 && edges[2].1 == target
         }) {
@@ -695,14 +679,30 @@ async fn run_tempo_scenario(
     }
 }
 
-fn consumed_variants(rig: &ProductHarness, capture_origin: i64) -> Vec<(usize, usize)> {
+fn consumed_variants(
+    rig: &ProductHarness,
+    capture_origin: i64,
+    pinned: usize,
+) -> Vec<(usize, usize)> {
     let (events, overflowed) = usdt_trace::recorded();
     assert!(!overflowed, "capture requires complete native observations");
     let end = i64::try_from(rig.output_frames).expect("observed session frame fits i64");
-    let geometry = rig
-        .source_geometry_from_range(CASE, capture_origin, end, &events)
-        .expect("complete native consumption coordinates for the take");
-    Take::consumed_variants(rig, &geometry[1])
+    let variants = |index: usize| {
+        let item = rig.decks[index]
+            .current()
+            .expect("loaded alignment item")
+            .id;
+        let intervals = Capture::from_events(u64::from(item), CASE.sample_rate, &events)
+            .and_then(|capture| capture.covered(capture_origin..end))
+            .expect("complete native consumption coordinates for the take");
+        rig.decoded[index]
+            .lock()
+            .view()
+            .consumed_variants(&intervals, capture_origin)
+            .expect("consumed source resolves to decoded HLS variants")
+    };
+    assert_eq!(variants(0), [(0, pinned)], "deck A must stay pinned");
+    variants(1)
 }
 
 async fn execute_row(
@@ -734,13 +734,14 @@ async fn execute_row(
             &truth,
         );
     }
+    let mut requested = Vec::new();
     match scenario {
         Scenario::Start => {}
         Scenario::Seek => {
             run_seek_scenario(rig, probes, &mut take, onset.session_frame).await;
         }
         Scenario::Switch => {
-            run_switch_scenario(rig, probes, &mut take, ladder_kind, pair).await;
+            requested = run_switch_scenario(rig, probes, &mut take, ladder_kind, pair).await;
         }
         Scenario::Auto => {
             run_auto_scenario(rig, probes, &mut take, pair, onset.session_frame).await;
@@ -749,7 +750,12 @@ async fn execute_row(
             run_tempo_scenario(rig, probes, &mut take, onset.session_frame).await;
         }
     }
-    let variants = consumed_variants(rig, onset.session_frame);
+    let variants = consumed_variants(rig, onset.session_frame, pair[0]);
+    if matches!(scenario, Scenario::Switch) && !manual_switches_match(&requested, &variants) {
+        take.failures.push(format!(
+            "deck B: requested {requested:?}, consumed {variants:?}; suspected owner=kithara-decode"
+        ));
+    }
     for (index, (at, variant)) in variants.into_iter().enumerate().skip(1) {
         take.measure_event(&format!("consumed change #{index} to {variant}"), Ok(at));
     }
@@ -880,6 +886,17 @@ async fn two_decks_hold_one_content_timeline(
         "two-deck alignment rows failed:\n{}",
         failures.join("\n")
     );
+}
+
+#[kithara::test(native)]
+fn manual_switches_require_each_consumed_boundary_in_order() {
+    let requested = [(0..1, 1), (100..200, 2), (300..400, 1)];
+    let matches = |consumed: &[(usize, usize)]| manual_switches_match(&requested, consumed);
+    assert!(matches(&[(0, 1), (100, 2), (399, 1)]));
+    assert!(!matches(&[(0, 1)]));
+    assert!(!matches(&[(0, 1), (99, 2), (300, 1)]));
+    assert!(!matches(&[(0, 1), (100, 3), (300, 1)]));
+    assert!(!matches(&[(0, 1), (100, 2), (400, 1)]));
 }
 
 #[kithara::test(native)]
