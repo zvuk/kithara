@@ -217,29 +217,12 @@ where
             return false;
         };
         if matches!(error, NetError::Cancelled) {
-            if self.source.cancel.is_cancelled() {
-                let offset = self
-                    .asset
-                    .reader
-                    .next_gap(0, u64::MAX)
-                    .map_or(0, |gap| gap.start);
-                let _ = epoch.leave(offset);
-            } else {
-                let _ = epoch.relinquish();
-            }
+            self.settle_cancelled_fetch(epoch);
             return true;
         }
         let total = self.declared_total_bytes();
         let timeout = matches!(error.cause(), NetError::Timeout);
-        if timeout
-            && total.is_some()
-            && self.accepts_ranges()
-            && (completion.bytes_written > 0
-                || (completion.resume_from > 0
-                    && !self.source.coord.playhead_read().position().is_zero()
-                    && epoch.is_current()
-                    && self.take_playback_stall_retry()))
-        {
+        if timeout && total.is_some() && self.can_continue_range_timeout(epoch, completion) {
             return false;
         }
         let unknown_exhausted = total.is_none() && completion.end_exclusive.is_none();
@@ -249,6 +232,32 @@ where
             return true;
         }
         false
+    }
+
+    fn settle_cancelled_fetch(&self, epoch: &WriterEpoch<S>) {
+        if self.source.cancel.is_cancelled() {
+            let offset = self
+                .asset
+                .reader
+                .next_gap(0, u64::MAX)
+                .map_or(0, |gap| gap.start);
+            let _ = epoch.leave(offset);
+        } else {
+            let _ = epoch.relinquish();
+        }
+    }
+
+    fn can_continue_range_timeout(
+        &self,
+        epoch: &WriterEpoch<S>,
+        completion: FetchCompletion<'_>,
+    ) -> bool {
+        self.accepts_ranges()
+            && (completion.bytes_written > 0
+                || (completion.resume_from > 0
+                    && !self.source.coord.playhead_read().position().is_zero()
+                    && epoch.is_current()
+                    && self.take_playback_stall_retry()))
     }
 }
 

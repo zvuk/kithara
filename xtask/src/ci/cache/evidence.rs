@@ -89,7 +89,11 @@ pub(in crate::ci) fn retain(
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        let bounded = &markdown[..markdown.floor_char_boundary(SUMMARY_MARKDOWN_LIMIT)];
+        let mut end = markdown.len().min(SUMMARY_MARKDOWN_LIMIT);
+        while !markdown.is_char_boundary(end) {
+            end -= 1;
+        }
+        let bounded = markdown.get(..end).unwrap_or_default();
         report["summary_markdown"] = json!(bounded);
         if serde_json::to_vec(&report).is_ok_and(|bytes| bytes.len() > REPORT_BUDGET_WITH_SUMMARY) {
             report["summary_markdown"] = Value::Null;

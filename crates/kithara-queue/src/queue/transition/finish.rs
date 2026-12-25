@@ -262,7 +262,9 @@ where
                         .apply(TrackCommand::Pause { at: When::Next }, out)
                     {
                         Ok(_) => {}
-                        Err(PlayError::Lane(_)) => self.release_track(index, out)?,
+                        Err(PlayError::Lane(_)) => {
+                            self.release_track(index, out)?;
+                        }
                         Err(error) => return Err(error),
                     }
                 }

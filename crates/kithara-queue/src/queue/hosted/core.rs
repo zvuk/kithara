@@ -33,18 +33,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(super) fn apply_with_output(
-        &mut self,
-        command: QueueCommand<S>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let result = self.apply_command(command, output, out).map_err(play_error);
-        self.pump_loads(output, out);
-        self.publish();
-        result
-    }
-
     fn reject_removal(
         &mut self,
         seq: Seq,
@@ -168,7 +156,13 @@ where
             removal_result,
         }
     }
+}
 
+impl<S, F> Queue<S, F>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    F: TrackFactory,
+{
     fn settle_parked(
         &mut self,
         index: usize,
@@ -328,6 +322,24 @@ where
                 Settled::Pending => {}
             }
         }
+        result
+    }
+}
+
+impl<S, F> Queue<S, F>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    F: TrackFactory,
+{
+    pub(super) fn apply_with_output(
+        &mut self,
+        command: QueueCommand<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let result = self.apply_command(command, output, out).map_err(play_error);
+        self.pump_loads(output, out);
+        self.publish();
         result
     }
 
@@ -858,20 +870,11 @@ where
         if out.deck_available() < attached {
             return Err(PlayError::Full("deck"));
         }
-        for active in self.active.iter_mut() {
-            if !receives_rate(active.track.snapshot().as_ref().status) {
+        for track in self.active.tracks_mut() {
+            if !receives_rate(track.snapshot().as_ref().status) {
                 continue;
             }
-            match active.track.apply(TrackCommand::SetHostRate { rate }, out) {
-                Ok(_) | Err(PlayError::Lane(_)) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        for parked in self.active.parked_iter_mut() {
-            if !receives_rate(parked.track.snapshot().as_ref().status) {
-                continue;
-            }
-            match parked.track.apply(TrackCommand::SetHostRate { rate }, out) {
+            match track.apply(TrackCommand::SetHostRate { rate }, out) {
                 Ok(_) | Err(PlayError::Lane(_)) => {}
                 Err(error) => return Err(error),
             }
