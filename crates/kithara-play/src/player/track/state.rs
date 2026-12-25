@@ -316,6 +316,7 @@ pub(super) struct Loading {
     /// The opened source's consumer, until a deck batch takes it.
     pub(super) opened: Option<Box<PcmReceiver>>,
     pub(super) speed: Option<(SpeedCurve, f32)>,
+    pub(super) host_rate: Option<NonZeroU32>,
 }
 
 pub(super) struct LaneOperation {

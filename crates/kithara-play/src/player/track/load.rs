@@ -1,16 +1,23 @@
+use std::num::NonZeroU32;
+
 use kithara_command::{Outcome, Receipt, Rejection, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_render::{
-    Dispatched, DispatcherProtocol, LoadRequest, Loaded, ServiceClass,
+    Dispatched, DispatcherProtocol, LaneCommand, LoadRequest, Loaded, ServiceClass,
     bridge::{DeckPart, Fade},
 };
 use kithara_signal::SegmentId;
+use kithara_sync::SpeedCurve;
 use tracing::warn;
 
 use super::{
-    super::outbox::{Outbox, Settled, rejection},
+    super::{
+        outbox::{Outbox, Settled, rejection},
+        settings::TrackSettingsChange,
+    },
     core::PlayerImpl,
     seat::{Attaching, Seat},
+    segment::Segment,
     state::{Extent, Lane, Loading, Position, TrackStatus},
 };
 use crate::{OpenedTrack, PlayError, ResourceLoad, SourceFailure};
@@ -38,6 +45,7 @@ impl PlayerImpl {
             self.segment.ready = true;
         }
         let pcm = loaded.opened.pcm;
+        let opened_rate = pcm.spec().sample_rate;
         let prepared = pcm.next_chunk_info();
         if let Some(meta) = prepared.filter(|meta| meta.segment == self.segment.id) {
             self.segment.origin = Some(meta.timestamp);
@@ -57,14 +65,16 @@ impl PlayerImpl {
             return Settled::Pending;
         }
         self.reserved_ready();
-        let speed = self
-            .loading
-            .as_mut()
-            .and_then(|loading| loading.speed.take());
-        let entry = match speed {
-            Some((speed, target)) => self.execute_speed(speed, target, When::Next, out).map(drop),
-            None => Ok(()),
-        };
+        let (speed, pending_rate) = self.loading.as_mut().map_or((None, None), |loading| {
+            (loading.speed.take(), loading.host_rate.take())
+        });
+        let host_rate = out
+            .pass()
+            .and_then(|pass| pass.output.sample_rate.measured)
+            .and_then(NonZeroU32::new)
+            .or(pending_rate)
+            .filter(|&rate| rate != opened_rate);
+        let entry = self.apply_opened_overrides(speed, host_rate, out);
         if let Err(error) = entry.and_then(|()| self.attach(out)) {
             self.loading = None;
             self.status = TrackStatus::Idle;
@@ -78,6 +88,86 @@ impl PlayerImpl {
         }
         self.promote(out);
         Settled::Pending
+    }
+
+    pub(super) fn apply_opened_overrides(
+        &mut self,
+        speed: Option<(SpeedCurve, f32)>,
+        host_rate: Option<NonZeroU32>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        let Some(rate) = host_rate else {
+            return match speed {
+                Some((speed, target)) => {
+                    self.execute_speed(speed, target, When::Next, out).map(drop)
+                }
+                None => Ok(()),
+            };
+        };
+        let Some(origin) = self.segment.origin else {
+            if let Some((speed, target)) = speed {
+                self.execute_speed(speed, target, When::Next, out)?;
+            }
+            self.segment(self.position, Some(rate), out)?;
+            return Ok(());
+        };
+        let (final_speed, commands, track_speed) =
+            self.opened_rate_plan(speed, origin, rate, out)?;
+        let load_entry = self.segment.load_entry;
+        let segment = self.issued_segment.next();
+        let entry_speed = entry_speed_for(&commands, final_speed);
+        let seq = self.send_lane_batch(commands, When::Next)?;
+        self.issued_segment = segment;
+        if track_speed {
+            self.settings
+                .track(seq, When::Next, TrackSettingsChange::Speed(final_speed));
+        }
+        self.select_segment(Segment::issued(segment, Some(origin), entry_speed).with_request(seq));
+        self.segment.load_entry = load_entry;
+        self.observed_source = None;
+        self.mark = None;
+        self.resume = None;
+        if self.seat.slot().is_none() && self.loading.is_some() {
+            self.status = TrackStatus::Loading;
+        }
+        Ok(())
+    }
+
+    fn opened_rate_plan(
+        &self,
+        speed: Option<(SpeedCurve, f32)>,
+        origin: Position,
+        rate: NonZeroU32,
+        out: &Outbox<'_>,
+    ) -> Result<(f32, Vec<LaneCommand>, bool), PlayError> {
+        let (speed_curve, final_speed, starting_speed, track_speed) = match speed {
+            Some((mut curve, _)) => {
+                let final_speed = super::geometry::check_curve(&mut curve)?;
+                let starting_speed = self.segment_start_speed(&curve)?;
+                (Some(curve), final_speed, starting_speed, true)
+            }
+            None => (None, self.projected_settings().speed(), None, false),
+        };
+        self.check_segment(out)?;
+        let segment = self.issued_segment.next();
+        let entry_speed = starting_speed.unwrap_or(final_speed);
+        let mut commands = vec![
+            LaneCommand::Segment {
+                id: segment,
+                from: origin,
+                speed: SpeedCurve::Constant(entry_speed),
+            },
+            LaneCommand::SetHostRate { id: segment, rate },
+        ];
+        if track_speed {
+            if let Some(start) = starting_speed {
+                commands.push(LaneCommand::SetSpeed(SpeedCurve::Constant(start)));
+            }
+            if let Some(curve) = speed_curve {
+                commands.push(LaneCommand::SetSpeed(curve));
+            }
+        }
+        Ok((final_speed, commands, track_speed))
     }
 
     pub(super) fn attach(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
@@ -178,6 +268,7 @@ impl PlayerImpl {
             seq,
             opened: None,
             speed: None,
+            host_rate: None,
         });
         self.status = TrackStatus::Loading;
         Ok(Some(seq))
@@ -281,6 +372,23 @@ impl PlayerImpl {
         true
     }
 
+    pub(super) fn set_host_rate(
+        &mut self,
+        rate: NonZeroU32,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let unopened = !self.attached();
+        if let Some(loading) = self
+            .loading
+            .as_mut()
+            .filter(|loading| unopened && loading.opened.is_none())
+        {
+            loading.host_rate = Some(rate);
+            return Ok(None);
+        }
+        self.segment(self.position, Some(rate), out)
+    }
+
     pub(super) fn settle_release(&mut self, receipt: &Receipt<DispatcherProtocol<ResourceLoad>>) {
         match receipt.outcome() {
             Outcome::Applied {
@@ -300,5 +408,15 @@ impl PlayerImpl {
                 warn!(?seq, "lane release received a non-release answer");
             }
         }
+    }
+}
+
+fn entry_speed_for(commands: &[LaneCommand], fallback: f32) -> f32 {
+    match commands.first() {
+        Some(LaneCommand::Segment {
+            speed: SpeedCurve::Constant(speed),
+            ..
+        }) => *speed,
+        _ => fallback,
     }
 }

@@ -1437,3 +1437,139 @@ async fn cancelled_parked_repeat_restores_the_raw_coordinate_without_reapplying_
     assert_eq!(track.snapshot().position, Duration::from_millis(media_ms));
     assert_eq!(rig.mixer.held(A), Some(track.item));
 }
+
+#[kithara::test]
+#[case::seated_mismatch(true, 44_100, 48_000)]
+#[case::unseated_mismatch(false, 44_100, 48_000)]
+#[case::seated_matching(true, 48_000, 48_000)]
+fn accept_opened_rebuilds_when_live_pass_rate_differs_from_opened_pcm(
+    #[case] seated_slot: bool,
+    #[case] opened_rate: u32,
+    #[case] host_rate: u32,
+) {
+    let mut rig = rig();
+    let mut track = track(A);
+    if !seated_slot {
+        track.seat = Seat::Unseated;
+    }
+    let origin = Duration::from_millis(13);
+    let opened_spec = AudioSpec::stereo(NonZeroU32::new(opened_rate).expect("opened rate"));
+    let load_seq = rig
+        .with_outbox(|out| {
+            track.apply(
+                TrackCommand::Load {
+                    item: item(),
+                    position: Position::ZERO,
+                },
+                out,
+            )
+        })
+        .expect("live deck scope")
+        .expect("load admitted");
+    rig.opens.drain();
+    let mut request = rig.opens.next_due((), 1).expect("one load request");
+    let DispatcherCommand::Load(load) = request.commands_mut().pop().expect("load command") else {
+        panic!("expected Load command");
+    };
+    let mut inbox = load.inbox;
+    let info = AudioChunkInfo {
+        spec: opened_spec,
+        frames: 1_024,
+        timestamp: origin,
+        end_timestamp: origin + opened_spec.duration_for(1_024).expect("chunk duration"),
+        media_origin: Some(origin),
+        segment: SegmentId::FIRST,
+        lane_frame: 0,
+        ..AudioChunkInfo::default()
+    };
+    let mut ring = kithara_render::mock::PacketRing::with_duration(opened_spec, None, 2);
+    ring.push(kithara_render::PcmPacket::Chunk(Box::new(
+        kithara_signal::AudioChunk::new(
+            info,
+            kithara_test_utils::bufpool::sample_buffer(&pools(), &[0.25; 2_048]),
+        ),
+    )));
+    let opened = OpenedTrack {
+        pcm: Box::new(ring.receiver.take().expect("fixture receiver")),
+        src: "https://example.com/song.mp3".into(),
+        playhead: ring.playhead(),
+        abr: None,
+        metadata: Box::default(),
+    };
+    request.apply(Dispatched::Loaded(kithara_render::mock::loaded(
+        load_seq.expect("load sequence"),
+        opened,
+    )));
+    let receipt = rig.dispatcher.receipts().next().expect("load receipt");
+
+    let mut output = mock::output(None).get();
+    output.sample_rate = crate::SessionSampleRate::new(Some(host_rate), 44_100);
+    let deck = crate::DeckSnapshot::default();
+    let pass = crate::DeckPass {
+        mix: DeckMixSettings::default(),
+        suspended: false,
+        now: frame(0),
+        delivery: FrameCount::new(128),
+        deck_delivery: FrameCount::new(128),
+        output: &output,
+        deck: &deck,
+        planned_tempo: &mock::planned_tempo(),
+    };
+    let deck_rig = &mut *rig;
+    let mut scope = deck_rig.ring.scope(deck_rig.scope).expect("deck scope");
+    let mut out = Outbox::new(&mut scope, &mut deck_rig.dispatcher).in_pass(pass);
+    track.settle(TrackReceipt::Loaded(receipt), &mut out);
+    drop(out);
+
+    let commands = lane_commands(&mut inbox);
+    let mismatch = opened_rate != host_rate;
+    if mismatch {
+        assert_eq!(track.segment.id, SegmentId::FIRST.next());
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [
+                    LaneCommand::Segment { id: seg_id, from, .. },
+                    LaneCommand::SetHostRate { id: rate_id, rate },
+                ] if *seg_id == SegmentId::FIRST.next()
+                    && *rate_id == SegmentId::FIRST.next()
+                    && *from == origin
+                    && rate.get() == host_rate
+            ),
+            "expected Segment+SetHostRate batch at origin, got {commands:?}"
+        );
+    } else {
+        assert_eq!(track.segment.id, SegmentId::FIRST);
+        assert!(
+            commands.is_empty(),
+            "matching rate must not emit rebuild commands: {commands:?}"
+        );
+    }
+
+    if seated_slot {
+        rig.ring.publish().expect("publish deck batch");
+        rig.inbox.drain();
+        let deck_rig = &mut *rig;
+        let mut scope = deck_rig.inbox.scope(deck_rig.scope).expect("deck scope");
+        let due = scope.next_due(frame(0), 1).expect("Attach batch");
+        let expected_segment = if mismatch {
+            SegmentId::FIRST.next()
+        } else {
+            SegmentId::FIRST
+        };
+        assert!(
+            due.commands().iter().any(
+                |part| matches!(part, DeckPart::Attach { segment, .. } if *segment == expected_segment)
+            ),
+            "Attach must bind segment {expected_segment:?}: {:?}",
+            due.commands()
+        );
+        assert!(
+            !due.commands()
+                .iter()
+                .any(|part| matches!(part, DeckPart::Start { .. })),
+            "Attach must not Start before rebuilt segment is ready: {:?}",
+            due.commands()
+        );
+    }
+}

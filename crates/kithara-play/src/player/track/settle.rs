@@ -137,7 +137,7 @@ impl PlayerImpl {
         Ok(Some(seq))
     }
 
-    fn segment_start_speed(&self, speed: &SpeedCurve) -> Result<Option<f32>, PlayError> {
+    pub(super) fn segment_start_speed(&self, speed: &SpeedCurve) -> Result<Option<f32>, PlayError> {
         Ok(match speed {
             SpeedCurve::Ramp { .. } => Some(self.consumed_speed()?),
             SpeedCurve::Steps(steps) if steps.first().is_some_and(|(at, _)| *at > 0) => {
