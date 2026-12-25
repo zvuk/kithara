@@ -3,10 +3,10 @@ use std::{
     env,
     ffi::OsString,
     fs::OpenOptions,
-    io::Write as _,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::Output,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
@@ -417,12 +417,12 @@ fn publish_compiler_cache_summary(
     match crate::ci::kache::last_build_summary(process, tools, None) {
         Ok(text) => {
             let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                let timestamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, Duration::as_secs);
-                println!(
-                    "\x1b[0Ksection_start:{timestamp}:kache_summary[collapsed=false]\r\x1b[0KCompiler cache summary ({lane})\n{trimmed}\n\x1b[0Ksection_end:{timestamp}:kache_summary\r\x1b[0K"
+            if !trimmed.is_empty()
+                && let Err(error) = write_gitlab_cache_section(lane, trimmed)
+            {
+                warn!(
+                    %error,
+                    "cannot write compiler cache summary to GitLab job log"
                 );
             }
         }
@@ -446,6 +446,17 @@ fn append_step_summary(path: &Path, lane: &str, markdown: &str) -> Result<()> {
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(file, "\n## Compiler cache (`{lane}`)\n\n{markdown}")?;
     Ok(())
+}
+
+fn write_gitlab_cache_section(lane: &str, text: &str) -> io::Result<()> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let mut stdout = io::stdout().lock();
+    writeln!(
+        stdout,
+        "\x1b[0Ksection_start:{timestamp}:kache_summary[collapsed=false]\r\x1b[0KCompiler cache summary ({lane})\n{text}\n\x1b[0Ksection_end:{timestamp}:kache_summary\r\x1b[0K"
+    )
 }
 
 /// What the compiler cache did for a lane, as its counts tell it.
