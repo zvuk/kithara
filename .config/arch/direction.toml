@@ -68,7 +68,7 @@ crates = ["kithara-render"]
 [[layer]]
 index = 8
 name = "playback"
-crates = ["kithara-analysis", "kithara-play"]
+crates = ["kithara-analysis", "kithara-play", "kithara-sampler"]
 
 [[layer]]
 index = 9
