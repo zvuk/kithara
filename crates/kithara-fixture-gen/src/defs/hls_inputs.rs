@@ -63,7 +63,7 @@ fn hls_raw_wav(frames: usize) -> Vec<u8> {
 }
 
 #[kithara::asset(ext = "pcm", content_type = "application/octet-stream")]
-#[case::click_track()]
+#[case::indexed_click_track()]
 fn hls_alignment_truth() -> Vec<u8> {
     Vec::from(Pcm::new(
         TWO_DECK_ALIGNMENT_SAMPLE_RATE,

@@ -11,7 +11,7 @@ use kithara::{
 };
 use kithara_integration_tests::{Content, Delivery, FixtureBehavior, TestServerHelper};
 use kithara_test_fixtures::{
-    assets::hls_alignment_truth_click_track,
+    assets::hls_alignment_truth_indexed_click_track,
     hls_fixtures::load_variant,
     variant_input::{
         AlignmentLadder, TWO_DECK_ALIGNMENT_CHANNELS, TWO_DECK_ALIGNMENT_FRAMES,
@@ -26,13 +26,13 @@ const PLAYLIST_VERSION: u8 = 7;
 const BEAT_PERIOD_SECS: f64 = 0.5;
 const ALIGNMENT_BPM: f64 = 120.0;
 const GRID_REVISION: u64 = 1;
-const THROTTLE_BIT_RATE: u64 = 64_000;
+pub(super) const THROTTLED_MEDIA: &str = "throttled.m4s";
+pub(super) const SAMPLE_BYTES: usize = 16_384;
+pub(super) const SAFETY_FACTOR: u32 = 8;
 const THROTTLE_FROM_SEGMENT: usize = 2;
-const THROTTLE_CHUNK: usize = 4_096;
-const THROTTLE_DELAY_MS: u64 = 60;
+pub(super) const THROTTLE_MS: u64 = 300;
 const MIN_SWITCH_MS: u64 = 250;
 const URGENT_BUFFER_SECS: u64 = 5;
-const INITIAL_THROUGHPUT_BPS: u64 = 2_000_000;
 const SOFT_TIMEOUT_MS: u64 = 500;
 const PCM_SCALE: f32 = 32_768.0;
 
@@ -87,15 +87,28 @@ fn click_track_grid() -> Arc<BeatGridModel> {
     Arc::new(BeatGridModel::try_from(raw).expect("click-track beat grid"))
 }
 
+/// A free box keeps short media bodies above the network estimator's sample floor.
+fn pad_media(bytes: &mut Vec<u8>) {
+    if bytes.len() < SAMPLE_BYTES {
+        let size = (SAMPLE_BYTES - bytes.len()).max(8);
+        let end = bytes.len() + size;
+        bytes.extend(u32::try_from(size).expect("bounded box size").to_be_bytes());
+        bytes.extend_from_slice(b"free");
+        bytes.resize(end, 0);
+    }
+}
+
 fn throttled_downloader(sources: &PreparedSources) -> Downloader {
     let abr_settings = AbrSettings::builder()
         .min_switch_interval(Duration::from_millis(MIN_SWITCH_MS))
         .min_buffer_for_up_switch(Duration::ZERO)
         .urgent_downswitch_buffer(Duration::from_secs(URGENT_BUFFER_SECS))
-        .throughput_safety_factor(1.0)
+        .throughput_safety_factor(f64::from(SAFETY_FACTOR))
+        .throughput_sample_min_interval(Duration::ZERO)
+        .bandwidth_emit_min_interval(Duration::ZERO)
         .up_hysteresis_ratio(1.0)
         .down_hysteresis_ratio(1.0)
-        .initial_throughput_bps(Some(INITIAL_THROUGHPUT_BPS))
+        .initial_throughput_bps(None)
         .build();
     Downloader::new(
         DownloaderConfig::for_client(
@@ -104,6 +117,7 @@ fn throttled_downloader(sources: &PreparedSources) -> Downloader {
                 .modeled_client(NetOptions::default(), CancelToken::never()),
         )
         .abr_settings(abr_settings)
+        .max_concurrent(1)
         .soft_timeout(Duration::from_millis(SOFT_TIMEOUT_MS))
         .runtime(Handle::current())
         .build(),
@@ -134,19 +148,23 @@ pub(super) async fn sources(ladder_kind: AlignmentLadder, throttled: bool) -> Pr
             .media_segments
             .into_iter()
             .zip(package.segment_durations_secs);
-        for (index, (bytes, duration)) in segments.enumerate() {
-            let delivery = if throttled
-                && input.bit_rate > THROTTLE_BIT_RATE
-                && index >= THROTTLE_FROM_SEGMENT
-            {
-                Delivery::Throttle {
-                    chunk: THROTTLE_CHUNK,
-                    delay_ms: THROTTLE_DELAY_MS,
-                }
-            } else {
-                Delivery::Normal
-            };
-            let url = serve(&sources.server, bytes, "segment.m4s", delivery);
+        for (index, (mut bytes, duration)) in segments.enumerate() {
+            if throttled {
+                pad_media(&mut bytes);
+            }
+            let (name, delivery) =
+                if throttled && input.codec == AudioCodec::Flac && index >= THROTTLE_FROM_SEGMENT {
+                    (
+                        THROTTLED_MEDIA,
+                        Delivery::Throttle {
+                            chunk: bytes.len(),
+                            delay_ms: THROTTLE_MS,
+                        },
+                    )
+                } else {
+                    ("segment.m4s", Delivery::Normal)
+                };
+            let url = serve(&sources.server, bytes, name, delivery);
             media.push_str(&format!("#EXTINF:{duration:.9},\n{url}\n"));
         }
         media.push_str("#EXT-X-ENDLIST\n");
@@ -171,8 +189,7 @@ pub(super) async fn sources(ladder_kind: AlignmentLadder, throttled: bool) -> Pr
     sources.paths = vec![url.clone(), url];
     sources = sources.with_grid(click_track_grid());
     if throttled {
-        let downloader = throttled_downloader(&sources);
-        sources.downloader = Some(downloader);
+        sources.deck_b_downloader = Some(throttled_downloader(&sources));
     }
     sources
 }
@@ -183,7 +200,7 @@ pub(super) async fn sources(ladder_kind: AlignmentLadder, throttled: bool) -> Pr
 ///
 /// Panics when the stored truth body is not the authored click-track length.
 pub(super) fn truth_pcm() -> Vec<f32> {
-    let bytes = hls_alignment_truth_click_track().bytes();
+    let bytes = hls_alignment_truth_indexed_click_track().bytes();
     let expected =
         TWO_DECK_ALIGNMENT_FRAMES * usize::from(TWO_DECK_ALIGNMENT_CHANNELS) * size_of::<i16>();
     assert_eq!(bytes.len(), expected, "stored truth PCM length");

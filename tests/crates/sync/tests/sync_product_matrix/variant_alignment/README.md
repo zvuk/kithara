@@ -2,9 +2,8 @@
 
 The `kithara-sync-tests` crate runs two decks of one track in `tests/crates/sync`.
 This matrix checks that decoded PCM from HLS variants keeps one content clock.
-The audit below reflects `origin/main` commit `02fa9d22`.
 
-## Codec profile audit (Task 1.1)
+## Codec profile audit
 
 `DelayProfile::table_frames` sets the encoder bound in decoded frames.
 The bound adds the backend decoder delay from `DelayProfile`.
@@ -48,15 +47,17 @@ If the table returns no bound, the decoder has no estimate.
 Vorbis and ADPCM do not appear in the Zvuk tests or these fixture ladders.
 `VariantInput` keys accept only AAC-LC, HE-AAC, HE-AAC v2, and FLAC.
 
-## Ladders and truth PCM (Task 2.1)
+## Ladders and truth PCM
 
 The packaged control ladder has three variants.
 Those variants are FLAC, AAC-LC with declared delay, and AAC-LC with undeclared delay.
 The real-encoder ladder has four variants.
 Those variants are FLAC, AAC-LC 64k, AAC-LC 256k, and HE-AAC 64k.
-`hls_alignment_truth_click_track` holds the source PCM truth for both ladders.
+`hls_alignment_truth_indexed_click_track` holds the source PCM for both ladders.
+Each beat has a distinct pitch. The declared AAC-LC delay is 2112 frames.
+The undeclared delay is 1536 frames. Profile fallback shifts it by 576 frames.
 
-## Measurement and rows (Tasks 3.1 and 3.2)
+## Measurement and rows
 
 Each row runs linear FFT stereo cross-correlation on the whole capture.
 The same measure runs on windows before, across, and after each event.
@@ -67,11 +68,11 @@ Each pair runs on Symphonia, Apple, and Android decoders.
 
 Scenarios are Start, Seek, Switch, Auto on a throttled network, and +8% Tempo.
 
-## Acceptance (Task 3.3)
+## Acceptance
 
-This staging worktree holds local builds and matrix runs.
-CI must generate the fixture catalog.
-CI must run `kithara-sync-tests` on Linux, Apple, and Android targets.
-Static checks do not prove frame alignment.
-Do not mark Task 3.3 complete until CI produces the matrix report.
-Production fixes belong in a separate change owned by the failing crate.
+CI must generate the fixture catalog and run all nine pairs for each backend.
+Android runs these cases on the real clock in the Flash build.
+Each deck must stay synchronized. Seek and tempo windows use the consumed command frame.
+In Auto, deck B must switch to FLAC and then to a lower rate.
+The test requires a throttled media transfer, its throughput sample, a lower bandwidth
+estimate, and both transitions in the consumed PCM.

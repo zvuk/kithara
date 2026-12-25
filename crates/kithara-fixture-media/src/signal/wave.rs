@@ -27,6 +27,8 @@ pub enum Wave {
         period_frames: usize,
         burst_frames: usize,
     },
+    /// One distinct pitch per beat for 127 beats at 120 BPM and 48 kHz.
+    IndexedClicks,
     Sawtooth,
     SawtoothDescending,
     SawtoothShifted,
@@ -78,15 +80,8 @@ impl Wave {
                 hz,
                 period_frames,
                 burst_frames,
-            } => {
-                let into = frame % period_frames;
-                if into >= burst_frames {
-                    return 0;
-                }
-                let at = seconds(into, sample_rate);
-                let fade = 1.0 - at / seconds(burst_frames, sample_rate);
-                quantize(fade * f64::sin(TAU * hz * at), i16::MAX)
-            }
+            } => click(frame % period_frames, sample_rate, hz, burst_frames),
+            Self::IndexedClicks => indexed_click(frame, sample_rate),
             Self::Sawtooth => saw(frame),
             Self::SawtoothDescending => saw(SAW_PERIOD - 1 - frame % SAW_PERIOD),
             Self::SawtoothShifted => saw(frame + SAW_PERIOD / 2),
@@ -157,6 +152,22 @@ impl Wave {
             mode,
         }
     }
+}
+
+fn click(into: usize, sample_rate: u32, hz: f64, burst_frames: usize) -> i16 {
+    if into >= burst_frames {
+        return 0;
+    }
+    let at = seconds(into, sample_rate);
+    let fade = 1.0 - at / seconds(burst_frames, sample_rate);
+    quantize(fade * f64::sin(TAU * hz * at), i16::MAX)
+}
+
+fn indexed_click(frame: usize, sample_rate: u32) -> i16 {
+    let beat = (frame / 24_000) % 127;
+    let step = u8::try_from(beat * 53 % 127).expect("pitch index is below 127");
+    let hz = 1_000.0 + 32.0 * f64::from(step);
+    click(frame % 24_000, sample_rate, hz, 240)
 }
 
 fn seconds(frame: usize, sample_rate: u32) -> f64 {

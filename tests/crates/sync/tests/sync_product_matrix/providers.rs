@@ -127,7 +127,7 @@ impl Provider {
 pub(crate) struct PreparedSources {
     pub(crate) server: TestServerHelper,
     pub(crate) paths: Vec<String>,
-    pub(super) downloader: Option<Downloader>,
+    pub(super) deck_b_downloader: Option<Downloader>,
     grids: OnceLock<Vec<Arc<BeatGridModel>>>,
     provider: Provider,
 }
@@ -181,7 +181,7 @@ pub(crate) async fn prepared_sources(provider: Provider) -> PreparedSources {
     PreparedSources {
         server,
         paths,
-        downloader: None,
+        deck_b_downloader: None,
         grids: OnceLock::new(),
         provider,
     }

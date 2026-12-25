@@ -1,12 +1,14 @@
 #[cfg(not(target_os = "android"))]
 use kithara::warp::WarpControls;
 use kithara::{
+    assets::{AssetStore, StorageBackend},
     audio::{
         AudioDecoderConfig, DecoderBackend as EventDecoderBackend, DecoderChangeCause, DecoderEvent,
     },
     command::{Seq, When},
     decode::DecoderBackend,
     events::TrackId,
+    link::SyncStatus,
     play::{DeckMixSettingsChange, Settled, TrackSettings, TrackSnapshot},
     render::bridge::{Slot, SlotSnapshot},
     signal::SegmentId,
@@ -532,6 +534,13 @@ struct DeckSetup {
     initial_variants: Vec<usize>,
 }
 
+pub(super) fn assert_sync_binding(status: SyncStatus) {
+    assert!(
+        matches!(status, SyncStatus::On | SyncStatus::Correcting { .. }),
+        "a playing synchronized track must expose its steady binding or finite correction: {status:?}"
+    );
+}
+
 fn linked_mixer() -> kithara::play::DeckMixerConfig {
     kithara::play::DeckMixerConfig::builder()
         .eq_bands(0)
@@ -807,17 +816,27 @@ impl ProductHarness {
                 .insert_linked(queue, observation)
                 .await
                 .unwrap_or_else(|error| panic!("{}: insert deck {index}: {error}", case.id));
+            let store = if initial_variants.is_empty() {
+                memory_asset_store()
+            } else {
+                AssetStore::builder(kithara_integration_tests::bufpool_ext::pools())
+                    .backend(StorageBackend::Memory)
+                    .cache_capacity(NonZeroUsize::new(128).expect("alignment cache is nonzero"))
+                    .build()
+            };
             let config = ResourceConfig::for_src(
                 ResourceSrc::parse(&source)
                     .unwrap_or_else(|error| panic!("{}: parse source {source}: {error}", case.id)),
             )
             .downloader(
                 prepared
-                    .downloader
-                    .clone()
+                    .deck_b_downloader
+                    .as_ref()
+                    .filter(|_| index == 1)
+                    .cloned()
                     .unwrap_or_else(|| prepared.server.modeled_downloader()),
             )
-            .store(memory_asset_store())
+            .store(store)
             .initial_abr_mode(AbrMode::manual(
                 initial_variants.get(index).copied().unwrap_or(0),
             ))
@@ -1692,13 +1711,7 @@ impl ProductHarness {
                 snapshot.track.status,
                 OwnerTrackStatus::Playing { .. }
             ));
-            assert!(
-                matches!(
-                    snapshot.sync,
-                    kithara::link::SyncStatus::On | kithara::link::SyncStatus::Correcting { .. }
-                ),
-                "a playing synchronized track must expose its steady binding or finite correction"
-            );
+            assert_sync_binding(snapshot.sync);
             let evaluation_rate = deck
                 .observe(|observation| observation.consumed_rate)
                 .expect("real DeckPass grid evaluation axis");

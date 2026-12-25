@@ -20,16 +20,14 @@ pub const TWO_DECK_ALIGNMENT_CHANNELS: u16 = 2;
 pub const TWO_DECK_ALIGNMENT_FRAMES: usize = 18_432 * 160;
 
 mod consts {
-    /// Prepended pad so total AAC-LC delay equals 2112 samples.
-    pub(super) const AAC_CHOSEN_PADDING: u32 = 1_088;
+    /// The encoder adds 1024 frames. Only the declared delay matches the 2112-frame profile.
+    pub(super) const AAC_DECLARED_PADDING: u32 = 1_088;
     pub(super) const AAC_HE_BIT_RATE: u64 = 64_000;
     pub(super) const AAC_HE_FRAME_SAMPLES: usize = 2_048;
     pub(super) const AAC_LC_FRAME_SAMPLES: usize = 1_024;
     pub(super) const AAC_LC_HIGH_BIT_RATE: u64 = 256_000;
     pub(super) const AAC_LC_LOW_BIT_RATE: u64 = 64_000;
-    pub(super) const CLICK_BURST_FRAMES: usize = 240;
-    pub(super) const CLICK_HZ: f64 = 1_000.0;
-    pub(super) const CLICK_PERIOD_FRAMES: usize = 24_000;
+    pub(super) const AAC_UNDECLARED_PADDING: u32 = 512;
     pub(super) const FLAC_BIT_RATE: u64 = 768_000;
     pub(super) const FLAC_FRAME_SAMPLES: usize = 4_608;
     pub(super) const SEGMENT_FRAMES: usize = 18_432;
@@ -46,17 +44,9 @@ pub enum AlignmentLadder {
 }
 
 /// Click-track waveform that both alignment ladders encode.
-///
-/// # Panics
-///
-/// Panics when the click-track parameters are invalid.
 #[must_use]
-pub fn two_deck_alignment_signal() -> Wave {
-    Wave::clicks(
-        consts::CLICK_HZ,
-        consts::CLICK_PERIOD_FRAMES,
-        consts::CLICK_BURST_FRAMES,
-    )
+pub const fn two_deck_alignment_signal() -> Wave {
+    Wave::IndexedClicks
 }
 
 /// Variant inputs for one two-deck alignment HLS ladder.
@@ -104,13 +94,13 @@ pub fn two_deck_alignment_inputs(ladder: AlignmentLadder) -> Vec<VariantInput> {
             (
                 AudioCodec::AacLc,
                 consts::AAC_LC_LOW_BIT_RATE,
-                consts::AAC_CHOSEN_PADDING,
+                consts::AAC_DECLARED_PADDING,
                 GaplessEncoding::Edts,
             ),
             (
                 AudioCodec::AacLc,
                 consts::AAC_LC_HIGH_BIT_RATE,
-                consts::AAC_CHOSEN_PADDING,
+                consts::AAC_UNDECLARED_PADDING,
                 GaplessEncoding::None,
             ),
         ],
@@ -224,6 +214,7 @@ impl VariantInput {
                 period_frames,
                 burst_frames,
             } => format!("clicks/{}/{period_frames}/{burst_frames}", hz.to_bits()),
+            Wave::IndexedClicks => "indexed-clicks-v1".to_owned(),
         };
         let gapless = match self.gapless_encoding {
             GaplessEncoding::None => "none",
@@ -327,18 +318,32 @@ mod tests {
 
     #[kithara::test]
     fn two_deck_alignment_signal_is_the_shared_click_track() {
-        match two_deck_alignment_signal() {
-            Wave::Clicks {
-                hz,
-                period_frames,
-                burst_frames,
-            } => {
-                assert_eq!(hz.to_bits(), 1_000.0f64.to_bits());
-                assert_eq!(period_frames, 24_000);
-                assert_eq!(burst_frames, 240);
-            }
-            other => panic!("alignment signal must be the click track, got {other:?}"),
+        let wave = two_deck_alignment_signal();
+        let sample = |frame| wave.sample(frame, TWO_DECK_ALIGNMENT_SAMPLE_RATE);
+        let first = Wave::clicks(1_000.0, 24_000, 240);
+        for frame in 0..24_000 {
+            assert_eq!(
+                sample(frame),
+                first.sample(frame, TWO_DECK_ALIGNMENT_SAMPLE_RATE)
+            );
         }
+        let mut bursts = BTreeSet::new();
+        for beat in (0..TWO_DECK_ALIGNMENT_FRAMES).step_by(24_000) {
+            assert_eq!(sample(beat), 0);
+            assert_ne!(sample(beat + 12), 0);
+            assert_eq!(sample(beat + 240), 0);
+            assert!(bursts.insert((beat..beat + 240).map(sample).collect::<Vec<_>>()));
+        }
+    }
+
+    #[kithara::test]
+    fn packaged_aac_comparison_differs_from_the_declared_control() {
+        let inputs = two_deck_alignment_inputs(AlignmentLadder::Packaged);
+        assert_eq!(inputs[1].encoder_delay + 1_024, 2_112);
+        assert_eq!(inputs[2].encoder_delay + 1_024, 1_536);
+        let mut periodic = inputs[2].clone();
+        periodic.signal = Wave::clicks(1_000.0, 24_000, 240);
+        assert_ne!(periodic.key(), inputs[2].key());
     }
 
     #[kithara::test]
@@ -401,8 +406,8 @@ mod tests {
                 (
                     AudioCodec::AacLc,
                     256_000,
-                    1_088,
-                    960,
+                    512,
+                    512,
                     GaplessEncoding::None,
                     1_024,
                 ),
@@ -434,18 +439,7 @@ mod tests {
                     usize::try_from(input.trailing_delay).expect("fixed padding fits usize"),
                 );
             assert_eq!(total % frame_samples, 0);
-            match input.signal {
-                Wave::Clicks {
-                    hz,
-                    period_frames,
-                    burst_frames,
-                } => {
-                    assert_eq!(hz.to_bits(), 1_000.0f64.to_bits());
-                    assert_eq!(period_frames, 24_000);
-                    assert_eq!(burst_frames, 240);
-                }
-                other => panic!("alignment input must carry the click-track source, got {other:?}"),
-            }
+            assert!(matches!(input.signal, Wave::IndexedClicks));
             assert!(
                 keys.insert(input.key()),
                 "duplicate alignment key {}",

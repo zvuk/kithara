@@ -11,7 +11,7 @@ use kithara_platform::{
 };
 
 use super::throttle::EventThrottleCache;
-use crate::{AbrReason, abr::Abr, state::AbrState};
+use crate::{abr::Abr, state::AbrState};
 
 /// Per-peer bookkeeping shared by tick orchestration and throttling.
 #[derive(fieldwork::Fieldwork)]
@@ -56,23 +56,12 @@ impl PeerEntry {
         self.bus.read().clone()
     }
 
-    pub(super) fn clear_skipped_reason(&self) {
-        self.throttle.lock().last_skipped_reason = None;
-    }
-
     pub(super) fn clear_tick_deadline(&self) {
         *self.tick_deadline.lock() = None;
     }
 
     pub(super) fn mark_tick_requested(&self) -> bool {
         !self.tick_requested.swap(true, Ordering::AcqRel)
-    }
-
-    pub(super) fn note_skipped_reason(&self, reason: AbrReason) -> bool {
-        let mut throttle = self.throttle.lock();
-        let changed = throttle.last_skipped_reason != Some(reason);
-        throttle.last_skipped_reason = Some(reason);
-        changed
     }
 
     pub(super) fn set_tick_deadline(&self, deadline: Instant) {

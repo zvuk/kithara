@@ -2,28 +2,32 @@ use std::{collections::BTreeMap, num::NonZeroU32, panic::AssertUnwindSafe};
 
 use futures::FutureExt;
 use kithara::{
-    abr::{AbrEvent, AbrHandle, AbrReason},
+    abr::{AbrEvent, AbrReason},
     audio::DecoderBackend as EventDecoderBackend,
     command::When,
     decode::DecoderBackend,
     events::{EventReceiver, TryRecvError},
     hls::AbrMode,
-    platform::{
-        sync::mpsc,
-        time::{Duration, Instant, sleep},
-    },
+    platform::{sync::mpsc, time::Instant},
     play::{DeckFxChange, RouteKnob, TrackStatus},
     render::bridge::SlotState,
     signal::{AudioSpec, ChannelLayout},
 };
-use kithara_integration_tests::{auto, kithara, source_geometry::Interval, usdt_trace};
+use kithara_integration_tests::{
+    auto, event::TestEvent, kithara, source_geometry::Interval, usdt_trace,
+};
 use kithara_test_fixtures::{
     hls_fixtures::load_variant,
     variant_input::{AlignmentLadder, TWO_DECK_ALIGNMENT_FRAMES, two_deck_alignment_inputs},
 };
 
 use super::{
-    super::{LOAD_TIMEOUT, ProductHarness, SEQUENTIAL_SYNC, SyncCase, native_start_at},
+    super::{
+        LOAD_TIMEOUT, ProductHarness, SEQUENTIAL_SYNC, SyncCase, assert_sync_binding,
+        native_start_at,
+    },
+    adaptation::Trace,
+    boundary::Issued,
     capture::{DeckProbe, capture_slot},
     ladder,
     measurement::{ALIGNMENT_FRAMES, Offset, offset},
@@ -46,9 +50,6 @@ const SWITCH_BUDGET_BLOCKS: usize = 8 * RATE / BLOCK;
 const AUTO_WINDOWS: usize = 16;
 const AUTO_EXTRA_WINDOWS: usize = 4;
 const AUTO_FINAL_WINDOW_MULTIPLIER: usize = 2;
-const MIN_SWITCH_INTERVAL: Duration = Duration::from_millis(250);
-const AUTO_POLL: Duration = Duration::from_millis(60);
-const AUTO_DOWN_CAP_BPS: u64 = 64_000;
 const CLICK_PERIOD_FRAMES: usize = 24_000;
 const CLICK_BURST_FRAMES: usize = 240;
 const CLICK_PEAK_FRAME: usize = 12;
@@ -60,13 +61,6 @@ enum Scenario {
     Switch,
     Auto,
     Tempo,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AutoConsumption {
-    Proven,
-    Pending,
-    Failed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +99,26 @@ impl Take {
                 &self.pcm[1][start * 2..end * 2],
             ),
         );
+    }
+
+    fn measure_event(&mut self, label: &str, at: Result<usize, String>) {
+        let at = match at {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.failures.push(format!(
+                    "{label}: {error}; suspected owner=kithara-link/kithara-play"
+                ));
+                return;
+            }
+        };
+        if at < RATE || at + RATE > self.pcm[0].len() / 2 {
+            self.failures
+                .push(format!("{label} at {at}: incomplete event window"));
+            return;
+        }
+        self.measure(&format!("before {label}"), at - RATE, at);
+        self.measure(&format!("across {label}"), at - RATE, at + RATE);
+        self.measure(&format!("after {label}"), at, at + RATE);
     }
 
     fn measure_against_truth(
@@ -194,6 +208,7 @@ impl Take {
                 let snapshot = deck.read_snapshot().await;
                 assert_eq!(snapshot.len(), 1, "one selected track per deck");
                 let (track, _) = &snapshot[0];
+                assert_sync_binding(track.sync);
                 positions.push(
                     spec.frame_at(track.track.position)
                         .expect("reported content position maps to a frame"),
@@ -323,6 +338,9 @@ async fn sample_deck_onset(
             .mark
             .zip(slot.source)
             .is_some_and(|(mark, info)| mark.lane.segment == info.segment);
+    if ready {
+        assert_sync_binding(track.sync);
+    }
     DeckOnsetSnapshot {
         applied_start,
         playing_since,
@@ -436,35 +454,6 @@ async fn assert_consumed(rig: &ProductHarness, a: usize, b: usize) {
     }
 }
 
-async fn wait_switch_interval(last_eval: Instant) {
-    let elapsed = Instant::now().saturating_duration_since(last_eval);
-    if elapsed < MIN_SWITCH_INTERVAL {
-        sleep(AUTO_POLL).await;
-        let remaining =
-            MIN_SWITCH_INTERVAL.saturating_sub(Instant::now().saturating_duration_since(last_eval));
-        if !remaining.is_zero() {
-            sleep(remaining).await;
-        }
-    }
-}
-
-fn is_highest_variant(handle: &AbrHandle) -> bool {
-    let Some(current) = handle.current_variant_index() else {
-        return false;
-    };
-    let variants = handle.variants();
-    let current_bw = variants
-        .iter()
-        .find(|variant| variant.variant_index.get() == current)
-        .and_then(|variant| variant.bandwidth_bps);
-    let Some(current_bw) = current_bw else {
-        return false;
-    };
-    variants
-        .iter()
-        .all(|variant| variant.bandwidth_bps.unwrap_or(0) <= current_bw)
-}
-
 fn expected_backend(backend: DecoderBackend) -> EventDecoderBackend {
     match backend {
         #[cfg(not(target_os = "android"))]
@@ -477,7 +466,13 @@ fn expected_backend(backend: DecoderBackend) -> EventDecoderBackend {
     }
 }
 
-async fn run_seek_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], take: &mut Take) {
+async fn run_seek_scenario(
+    rig: &mut ProductHarness,
+    probes: &mut [DeckProbe],
+    take: &mut Take,
+    capture_origin: i64,
+) {
+    let issued = Issued::now(rig);
     seek_together(rig).await;
     take.window(rig, probes, "across seek", RATE).await;
     for (deck, handle) in rig.decks.iter().enumerate() {
@@ -490,6 +485,7 @@ async fn run_seek_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], t
         }
     }
     take.window(rig, probes, "after seek", RATE * 2).await;
+    take.measure_event("seek", issued.seek(rig, capture_origin, SEEK_SECS).await);
 }
 
 fn drain_abr_events(
@@ -604,112 +600,6 @@ async fn run_switch_scenario(
     }
 }
 
-fn steer_auto_cap(
-    handle: &AbrHandle,
-    changes: usize,
-    cap_is_low: &mut bool,
-    last_eval: &mut Instant,
-) {
-    if changes == 0 {
-        let initial_low = is_highest_variant(handle);
-        *cap_is_low = initial_low;
-        handle.set_max_bandwidth_bps(initial_low.then_some(AUTO_DOWN_CAP_BPS));
-        handle.reevaluate();
-        *last_eval = Instant::now();
-        return;
-    }
-    if changes >= 2 {
-        return;
-    }
-    *cap_is_low = !*cap_is_low;
-    handle.set_max_bandwidth_bps((*cap_is_low).then_some(AUTO_DOWN_CAP_BPS));
-    handle.reevaluate();
-    *last_eval = Instant::now();
-}
-
-fn verify_auto_consumed(
-    rig: &ProductHarness,
-    take: &mut Take,
-    capture_origin: i64,
-    auto_start: usize,
-    extra: &mut usize,
-) -> AutoConsumption {
-    let (recorded, overflowed) = usdt_trace::recorded();
-    if overflowed {
-        take.failures.push(
-            "Auto requires complete native observations; suspected owner=kithara-decode".to_owned(),
-        );
-        return AutoConsumption::Failed;
-    }
-    let Ok(end) = i64::try_from(rig.output_frames) else {
-        take.failures.push(
-            "Auto output frame overflows session axis; suspected owner=kithara-decode".to_owned(),
-        );
-        return AutoConsumption::Failed;
-    };
-    match rig.source_geometry_from_range(CASE, capture_origin, end, &recorded) {
-        Err(error) => {
-            take.failures.push(format!(
-                "Auto consumption coordinates: {error}; suspected owner=kithara-decode"
-            ));
-            AutoConsumption::Failed
-        }
-        Ok(geometry) => {
-            let automatic_variants = Take::consumed_variants(rig, &geometry[1]);
-            let consumed_changes = automatic_variants
-                .iter()
-                .skip(1)
-                .filter(|(at, _)| *at >= auto_start)
-                .count();
-            if consumed_changes >= 2 {
-                return AutoConsumption::Proven;
-            }
-            *extra += 1;
-            if *extra > AUTO_EXTRA_WINDOWS {
-                take.failures.push(format!(
-                    "at least two transitions must reach sounding PCM inside Auto from frame {auto_start}: {automatic_variants:?}; suspected owner=kithara-decode"
-                ));
-                return AutoConsumption::Failed;
-            }
-            AutoConsumption::Pending
-        }
-    }
-}
-
-fn note_auto_variant(take: &mut Take, event: &AbrEvent, start: usize, changes: &mut usize) {
-    if let AbrEvent::VariantApplied { from, to, reason } = *event
-        && from != to
-        && reason != AbrReason::ManualOverride
-    {
-        *changes += 1;
-        take.measure(
-            &format!("auto {from:?}->{to:?} #{}", *changes),
-            start.saturating_sub(RATE),
-            take.pcm[0].len() / 2,
-        );
-    }
-}
-
-async fn settle_auto_consumed(
-    rig: &mut ProductHarness,
-    probes: &mut [DeckProbe],
-    take: &mut Take,
-    capture_origin: i64,
-    auto_start: usize,
-    extra: &mut usize,
-) -> AutoConsumption {
-    for _ in 0..AUTO_EXTRA_WINDOWS {
-        take.window(rig, probes, "automatic quality settle", RATE)
-            .await;
-        match verify_auto_consumed(rig, take, capture_origin, auto_start, extra) {
-            AutoConsumption::Proven => return AutoConsumption::Proven,
-            AutoConsumption::Failed => return AutoConsumption::Failed,
-            AutoConsumption::Pending => {}
-        }
-    }
-    AutoConsumption::Pending
-}
-
 async fn run_auto_scenario(
     rig: &mut ProductHarness,
     probes: &mut [DeckProbe],
@@ -720,59 +610,51 @@ async fn run_auto_scenario(
     let handle = rig.decks[1]
         .current_abr_handle()
         .expect("deck B HLS quality handle");
-    let mut events = rig.decks[1].subscribe::<AbrEvent>();
-    let auto_start = take.pcm[0].len() / 2;
+    let threshold = handle
+        .variants()
+        .iter()
+        .find(|variant| variant.variant_index.get() == 0)
+        .and_then(|variant| variant.bandwidth_bps)
+        .expect("FLAC bandwidth")
+        * u64::from(ladder::SAFETY_FACTOR);
+    let mut events = rig.decks[1].subscribe::<TestEvent>();
+    let mut trace = Trace::default();
+    let start = take.pcm[0].len() / 2;
     handle
         .set_mode(auto(pair[1]))
         .expect("automatic quality on B");
-    let mut changes = 0usize;
-    let mut cap_is_low = false;
-    let mut last_eval = Instant::now();
-    let mut extra = 0usize;
-    let mut auto_proven = false;
-    let mut auto_failed = false;
-    for _ in 0..AUTO_WINDOWS {
-        if changes > 0 && changes < 2 {
-            wait_switch_interval(last_eval).await;
+    let mut extra = 0;
+    let mut proven = false;
+    for window in 0..AUTO_WINDOWS + AUTO_EXTRA_WINDOWS {
+        let before = take.pcm[0].len() / 2;
+        for _ in 0..RATE / BLOCK {
+            take.capture(rig, probes, BLOCK).await;
+            trace.drain(&mut events);
         }
-        steer_auto_cap(&handle, changes, &mut cap_is_low, &mut last_eval);
-        let start = take.pcm[0].len() / 2;
-        take.window(rig, probes, "automatic quality window", RATE)
-            .await;
-        let lagged = drain_abr_events(&mut events, |event| {
-            note_auto_variant(take, &event, start, &mut changes);
-        });
-        record_abr_lag(take, "automatic quality window", lagged);
-        if changes >= 2 && !auto_proven && !auto_failed {
-            match verify_auto_consumed(rig, take, capture_origin, auto_start, &mut extra) {
-                AutoConsumption::Proven => {
-                    auto_proven = true;
-                    break;
-                }
-                AutoConsumption::Failed => {
-                    auto_failed = true;
-                    break;
-                }
-                AutoConsumption::Pending => {}
+        take.measure("automatic quality window", before, before + RATE);
+        let Some(target) = trace.downshift(pair[1], threshold) else {
+            if window + 1 == AUTO_WINDOWS {
+                break;
             }
+            continue;
+        };
+        let consumed = consumed_variants(rig, capture_origin);
+        if consumed.windows(3).any(|edges| {
+            edges[0].1 == pair[1] && edges[1].0 >= start && edges[1].1 == 0 && edges[2].1 == target
+        }) {
+            proven = true;
+            break;
+        }
+        extra += 1;
+        if extra > AUTO_EXTRA_WINDOWS {
+            break;
         }
     }
-    if changes < 2 {
+    if !proven {
         take.failures.push(format!(
-            "throttled Auto applied {changes} transitions; expected >= 2"
+            "Auto at {start}: no network-driven and consumed {pair:?} deck B promotion to FLAC and demotion; suspected owner=kithara-abr/kithara-hls"
         ));
-    } else if !auto_proven && !auto_failed {
-        match settle_auto_consumed(rig, probes, take, capture_origin, auto_start, &mut extra).await
-        {
-            AutoConsumption::Proven | AutoConsumption::Failed => {}
-            AutoConsumption::Pending => {
-                take.failures.push(format!(
-                    "throttled Auto did not prove two consumed transitions inside Auto from frame {auto_start} before leaving Auto"
-                ));
-            }
-        }
     }
-    handle.set_max_bandwidth_bps(None);
     let selected = handle
         .current_variant_index()
         .expect("automatic selected variant");
@@ -789,12 +671,19 @@ async fn run_auto_scenario(
     assert_consumed(rig, pair[0], selected).await;
 }
 
-async fn run_tempo_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], take: &mut Take) {
+async fn run_tempo_scenario(
+    rig: &mut ProductHarness,
+    probes: &mut [DeckProbe],
+    take: &mut Take,
+    capture_origin: i64,
+) {
+    let issued = Issued::now(rig);
     rig.set_tempo(CASE, 120.0 * TEMPO_RATIO, true).await;
     take.window(rig, probes, "across +8 percent tempo", RATE)
         .await;
     take.window(rig, probes, "at +8 percent tempo", RATE * 3)
         .await;
+    take.measure_event("tempo", issued.tempo(rig, capture_origin, TEMPO_RATIO));
     for (deck, handle) in rig.decks.iter().enumerate() {
         let snapshot = handle.read_snapshot().await;
         let speed = f64::from(snapshot[0].0.track.speed);
@@ -806,61 +695,36 @@ async fn run_tempo_scenario(rig: &mut ProductHarness, probes: &mut [DeckProbe], 
     }
 }
 
-fn measure_consumed_transitions(rig: &mut ProductHarness, take: &mut Take, capture_origin: i64) {
+fn consumed_variants(rig: &ProductHarness, capture_origin: i64) -> Vec<(usize, usize)> {
     let (events, overflowed) = usdt_trace::recorded();
     assert!(!overflowed, "capture requires complete native observations");
     let end = i64::try_from(rig.output_frames).expect("observed session frame fits i64");
     let geometry = rig
         .source_geometry_from_range(CASE, capture_origin, end, &events)
         .expect("complete native consumption coordinates for the take");
-    let consumed = Take::consumed_variants(rig, &geometry[1]);
-    for (index, (at, variant)) in consumed.into_iter().enumerate().skip(1) {
-        let end = take.pcm[0].len() / 2;
-        if at < RATE || at + RATE > end {
-            take.failures.push(format!(
-                "consumed change #{index} to {variant} at {at}: incomplete event window"
-            ));
-            continue;
-        }
-        take.measure(
-            &format!("before consumed change #{index} to {variant}"),
-            at - RATE,
-            at,
-        );
-        take.measure(
-            &format!("across consumed change #{index} to {variant}"),
-            at - RATE,
-            at + RATE,
-        );
-        take.measure(
-            &format!("after consumed change #{index} to {variant}"),
-            at,
-            at + RATE,
-        );
-    }
+    Take::consumed_variants(rig, &geometry[1])
 }
 
 async fn execute_row(
-    mut rig: ProductHarness,
+    rig: &mut ProductHarness,
     backend: DecoderBackend,
-    mut probes: Vec<DeckProbe>,
+    probes: &mut [DeckProbe],
     ladder_kind: AlignmentLadder,
     pair: [usize; 2],
     scenario: Scenario,
 ) -> Vec<String> {
     rig.assert_decoder_backend(expected_backend(backend));
-    open_capture(&rig).await;
+    open_capture(rig).await;
     rig.request_sync(CASE).await;
     rig.settle(CASE, 2).await;
-    for probe in &mut probes {
+    for probe in &mut *probes {
         let _ = probe.drain();
     }
-    let onset = await_common_onset(&mut rig, &mut probes).await;
+    let onset = await_common_onset(rig, probes).await;
     let mut take = Take::default();
-    take.window(&mut rig, &mut probes, "start together", RATE * 2)
-        .await;
-    assert_consumed(&rig, pair[0], pair[1]).await;
-    if matches!(ladder_kind, AlignmentLadder::RealEncoder) && matches!(scenario, Scenario::Start) {
+    take.window(rig, probes, "start together", RATE * 2).await;
+    assert_consumed(rig, pair[0], pair[1]).await;
+    if matches!(scenario, Scenario::Start) {
         let truth = ladder::truth_pcm();
         take.measure_against_truth(
             "start together vs truth PCM",
@@ -872,22 +736,26 @@ async fn execute_row(
     }
     match scenario {
         Scenario::Start => {}
-        Scenario::Seek => run_seek_scenario(&mut rig, &mut probes, &mut take).await,
+        Scenario::Seek => {
+            run_seek_scenario(rig, probes, &mut take, onset.session_frame).await;
+        }
         Scenario::Switch => {
-            run_switch_scenario(&mut rig, &mut probes, &mut take, ladder_kind, pair).await;
+            run_switch_scenario(rig, probes, &mut take, ladder_kind, pair).await;
         }
         Scenario::Auto => {
-            run_auto_scenario(&mut rig, &mut probes, &mut take, pair, onset.session_frame).await;
+            run_auto_scenario(rig, probes, &mut take, pair, onset.session_frame).await;
         }
-        Scenario::Tempo => run_tempo_scenario(&mut rig, &mut probes, &mut take).await,
+        Scenario::Tempo => {
+            run_tempo_scenario(rig, probes, &mut take, onset.session_frame).await;
+        }
     }
-    measure_consumed_transitions(&mut rig, &mut take, onset.session_frame);
+    let variants = consumed_variants(rig, onset.session_frame);
+    for (index, (at, variant)) in variants.into_iter().enumerate().skip(1) {
+        take.measure_event(&format!("consumed change #{index} to {variant}"), Ok(at));
+    }
     take.measure("whole capture", 0, take.pcm[0].len() / 2);
     take.failures.append(&mut rig.failures);
-    let failures = take.failures;
-    drop(probes);
-    ProductHarness::close(rig).await;
-    failures
+    take.failures
 }
 
 async fn run_row(
@@ -899,9 +767,24 @@ async fn run_row(
     let sources = ladder::sources(ladder_kind, matches!(scenario, Scenario::Auto)).await;
     let (sender, receiver) = mpsc::channel();
     let fx = vec![capture_slot(RATE * 4, sender)];
-    let rig = ProductHarness::new_with_variant_capture(CASE, &sources, backend, pair, fx).await;
-    let probes: Vec<DeckProbe> = receiver.try_iter().collect();
-    execute_row(rig, backend, probes, ladder_kind, pair, scenario).await
+    let mut rig = ProductHarness::new_with_variant_capture(CASE, &sources, backend, pair, fx).await;
+    let mut probes: Vec<DeckProbe> = receiver.try_iter().collect();
+    let result = AssertUnwindSafe(execute_row(
+        &mut rig,
+        backend,
+        &mut probes,
+        ladder_kind,
+        pair,
+        scenario,
+    ))
+    .catch_unwind()
+    .await;
+    drop(probes);
+    ProductHarness::close(rig).await;
+    match result {
+        Ok(failures) => failures,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
 
 fn unordered_pairs(count: usize) -> Vec<[usize; 2]> {
@@ -921,7 +804,10 @@ fn unordered_pairs(count: usize) -> Vec<[usize; 2]> {
     serial,
     timeout(Heavy),
     flash(false),
-    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+    ignore(
+        all(flash, not(android)),
+        "real-clock CPU work; runs in real-clock lane"
+    )
 )]
 #[case::packaged_0_1_symphonia(platform = not(android), AlignmentLadder::Packaged, [0, 1], DecoderBackend::Symphonia)]
 #[case::packaged_0_1_apple(platform = apple, AlignmentLadder::Packaged, [0, 1], DecoderBackend::Apple)]
