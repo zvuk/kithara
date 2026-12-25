@@ -88,12 +88,7 @@ pub fn append_interleaved_typed<T: SampleRepr, P: SamplePolicy<T>, const N: usiz
     let range = destination.extend_frames(source.frames())?;
     for channel in 0..channels.get() {
         let plane = destination.channel_mut(channel)?;
-        layout::unpack(
-            &source.samples(),
-            channels,
-            channel,
-            &mut plane[range.clone()],
-        );
+        layout::unpack(&source.samples(), channels, channel, plane, range.start);
     }
     Ok(())
 }
@@ -108,7 +103,7 @@ pub fn deinterleave_typed_into_at<T: SampleRepr, P: SamplePolicy<T>>(
     let channels = source.spec().channel_count()?;
     check_dest(output, channels.get(), source.frames().get(), offset)?;
     for (channel, plane) in output.iter_mut().enumerate() {
-        layout::unpack(&source.samples(), channels, channel, &mut plane[offset..]);
+        layout::unpack(&source.samples(), channels, channel, plane, offset);
     }
     Ok(())
 }
@@ -152,16 +147,35 @@ pub fn permute_typed_channels<T: SampleRepr, P: SamplePolicy<T>, const N: usize>
             return Err(SignalError::ChannelRange { channel, channels });
         }
     }
-    let frames = buffer.frames().get();
     for start in 0..channels {
-        if !cycle_min(order, start) {
+        let mut node = start;
+        while let Some(&next) = order.get(node).filter(|&&next| next > start) {
+            node = next;
+        }
+        if node == start || order.get(node) != Some(&start) {
             continue;
         }
-        let mut node = start;
-        while *order.get(node).unwrap_or(&start) != start {
-            let next = *order.get(node).unwrap_or(&node);
-            swap_logical(buffer, node, next, frames)?;
-            node = next;
+        let frames = buffer.frames().get();
+        for frame in 0..frames {
+            let error = SignalError::FrameRange {
+                start: frame,
+                end: frame.saturating_add(1),
+                frames,
+            };
+            let first = *buffer.channel(start)?.get(frame).ok_or(error)?;
+            let mut dst = start;
+            while let Some(&src) = order.get(dst) {
+                let value = if src == start {
+                    first
+                } else {
+                    *buffer.channel(src)?.get(frame).ok_or(error)?
+                };
+                *buffer.channel_mut(dst)?.get_mut(frame).ok_or(error)? = value;
+                if src == start {
+                    break;
+                }
+                dst = src;
+            }
         }
     }
     Ok(())
@@ -200,31 +214,5 @@ fn check_dest<E>(
     Ok(())
 }
 
-fn cycle_min(order: &[usize], start: usize) -> bool {
-    let mut node = start;
-    loop {
-        node = *order.get(node).unwrap_or(&node);
-        if node == start {
-            return true;
-        }
-        if node < start {
-            return false;
-        }
-    }
-}
-fn swap_logical<T: SampleRepr, P: SamplePolicy<T>, const N: usize>(
-    buffer: &mut Planar<T, P, N>,
-    left: usize,
-    right: usize,
-    frames: usize,
-) -> Result<(), SignalError> {
-    for frame in 0..frames {
-        let a = buffer.channel(left)?[frame];
-        let b = buffer.channel(right)?[frame];
-        buffer.channel_mut(left)?[frame] = b;
-        buffer.channel_mut(right)?[frame] = a;
-    }
-    Ok(())
-}
 #[cfg(test)]
 mod tests;

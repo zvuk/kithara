@@ -128,19 +128,18 @@ pub(crate) fn float_channel_scale<T: FloatSample + num_traits::NumCast>(
         .raw_div(denom)
         .map_err(|source| PcmError::Sample { index: 0, source })
 }
-fn apply<E: Copy, I>(
-    output: &mut [E],
-    input: impl Iterator<Item = I>,
-    write: bool,
-    f: impl Fn(I, E) -> Result<E, SampleError>,
-) -> Result<usize, PcmError> {
+fn apply<E: Copy, I, F>(output: &mut [E], input: I, write: bool, f: F) -> Result<usize, PcmError>
+where
+    I: Iterator,
+    F: Fn(I::Item, E) -> Result<E, SampleError>,
+{
     let mut count = 0;
     for (index, (slot, item)) in output.iter_mut().zip(input).enumerate() {
         let next = f(item, *slot).map_err(|e| at(index, e))?;
         if write {
             *slot = next;
         }
-        count = index + 1;
+        count = index.saturating_add(1);
     }
     Ok(count)
 }
@@ -202,7 +201,7 @@ pub(crate) fn float_accumulate<T: FloatSample + Add<Output = T>, P: SamplePolicy
     apply(acc, input.iter().copied(), write, |x, a| {
         let value = match gain {
             Some(g) => x.get().mul_add_raw(g, a.get()),
-            None => a.get() + x.get(),
+            None => a.get().add(x.get()),
         };
         finish_float(value, store)
     })
@@ -246,7 +245,7 @@ pub(crate) fn float_downmix_pass<
         write,
         |frame, _| {
             let first = frame.first().map_or(T::from_ratio(0, 1), |s| s.get());
-            let sum = frame.iter().skip(1).fold(first, |s, v| s + v.get());
+            let sum = frame.iter().skip(1).fold(first, |s, v| s.add(v.get()));
             finish_float(sum.mul_raw(scale), store)
         },
     )

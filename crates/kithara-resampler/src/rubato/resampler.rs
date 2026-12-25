@@ -142,13 +142,12 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
         Ok(ResamplerProcess::new(process.first(), produced))
     }
     fn drain_into_buffer(&mut self, output: &mut [&mut [T]]) -> Result<usize, ResamplerError> {
-        let Some(remaining) = self.tail else {
+        let Some(remaining @ 1..) = self.tail else {
             return Ok(0);
         };
-        if remaining == 0 {
-            return Ok(0);
-        }
         let channels = self.channels.get();
+        super::engine::validate_caller_output(output, channels, self.output_frames_next())
+            .map_err(process_error)?;
         let input: smallvec::SmallVec<[&[T]; 8]> = std::iter::repeat_n(&[][..], channels).collect();
         let produced = loop {
             let process = self
@@ -163,6 +162,13 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
         self.total_out = self.total_out.saturating_add(produced);
         Ok(produced)
     }
+    fn output_frames_next(&self) -> usize {
+        match (self.tail, self.inner.output_frames_next()) {
+            (Some(0), _) => 0,
+            (Some(_), 0) => self.output_frames_max(),
+            (_, next) => next,
+        }
+    }
     fn reset(&mut self) {
         self.inner.reset();
         self.total_in = 0;
@@ -176,7 +182,6 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
             fn input_frames_next(&self) -> usize;
             fn output_delay(&self) -> usize;
             fn output_frames_max(&self) -> usize;
-            fn output_frames_next(&self) -> usize;
         }
     }
 }

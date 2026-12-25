@@ -17,23 +17,23 @@ fn integer_coefficient(value: f64) -> Result<i128, StatefulError> {
         .ok_or(StatefulError::Parameters)
 }
 pub(super) fn integer_dot(values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
-    let scale = 1_i128 << COEFFICIENT_BITS;
+    const SCALE: i128 = 1_i128 << COEFFICIENT_BITS;
     let (whole, fraction) =
         values
             .iter()
             .zip(gains)
             .try_fold((0_i128, 0_i128), |(whole, fraction), (x, g)| {
-                let high = (x / scale).checked_mul(*g);
-                let low = (x % scale).checked_mul(*g);
+                let high = (x / SCALE).checked_mul(*g);
+                let low = (x % SCALE).checked_mul(*g);
                 high.and_then(|v| whole.checked_add(v))
                     .zip(low.and_then(|v| fraction.checked_add(v)))
                     .ok_or(SampleError::ArithmeticOverflow)
             })?;
     let floor = whole
-        .checked_add(fraction.div_euclid(scale))
+        .checked_add(fraction.div_euclid(SCALE))
         .ok_or(SampleError::ArithmeticOverflow)?;
-    let remainder = fraction.rem_euclid(scale);
-    let increment = remainder > scale / 2 || (remainder == scale / 2 && floor >= 0);
+    let remainder = fraction.rem_euclid(SCALE);
+    let increment = remainder > SCALE / 2 || (remainder == SCALE / 2 && floor >= 0);
     let result = floor
         .checked_add(i128::from(increment))
         .ok_or(SampleError::ArithmeticOverflow)?;
@@ -55,11 +55,12 @@ macro_rules! integer {
                 value.to_f64().expect("bounded coefficient") / 72_057_594_037_927_936.0
             }
             fn complement(value: i128) -> i128 {
-                (1_i128 << COEFFICIENT_BITS) - value
+                (1_i128 << COEFFICIENT_BITS).wrapping_sub(value)
             }
             fn stable_poles(negative_a1: i128, negative_a2: i128) -> bool {
                 let unity = 1_i128 << COEFFICIENT_BITS;
-                negative_a2.abs() < unity && negative_a1.abs() < unity - negative_a2
+                negative_a2.unsigned_abs() < unity.unsigned_abs()
+                    && negative_a1.unsigned_abs() < unity.wrapping_sub(negative_a2).unsigned_abs()
             }
             fn input<P: SamplePolicy<Self>>(sample: Sample<Self, P>) -> Result<i128, SampleError> {
                 math::centered(sample)?.checked_mul(1_i128 << GUARD_BITS)
@@ -76,11 +77,11 @@ macro_rules! integer {
             }
             fn weighted_from(base: i128, values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
                 let mut differences = [0_i128; 4];
-                if values.len() > differences.len() { return Err(SampleError::ArithmeticOverflow); }
-                for (slot, &value) in differences.iter_mut().zip(values) {
+                let deltas = differences.get_mut(..values.len()).ok_or(SampleError::ArithmeticOverflow)?;
+                for (slot, &value) in deltas.iter_mut().zip(values) {
                     *slot = value.checked_sub(base).ok_or(SampleError::ArithmeticOverflow)?;
                 }
-                base.checked_add(integer_dot(&differences[..values.len()], gains)?)
+                base.checked_add(integer_dot(deltas, gains)?)
                     .ok_or(SampleError::ArithmeticOverflow)
             }
             fn weighted(values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {

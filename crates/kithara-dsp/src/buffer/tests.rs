@@ -69,129 +69,99 @@ fn fill<T: Codes, P: SamplePolicy<T>>(planar: &mut Planar<T, P>, frames: usize) 
         }
     }
 }
+fn check_channel<T: Codes>(plane: &[Sample<T>], channel: usize, offset: usize, frames: usize)
+where
+    T::Raw: PartialEq,
+{
+    for frame in 0..frames {
+        let index = offset.checked_add(frame).expect("fixture index");
+        let actual = plane.get(index).map(|s| s.get());
+        assert_eq!(actual, Some(T::code(channel, frame)));
+    }
+}
 fn check<T: Codes>()
 where
     T::Raw: PartialEq,
     Sample<T>: Send + PartialEq,
 {
-    let (frames, offset, width) = (5usize, 1usize, 3usize);
+    const FRAMES: usize = 5;
+    const OFFSET: usize = 1;
+    const END: usize = OFFSET + FRAMES;
+    const WIDTH: usize = 3;
+    const SAMPLES: usize = WIDTH * FRAMES;
     let pools = pools::<T, T::DefaultPolicy>();
     let mut planar = Planar::<T>::new(&pools, spec(3), FrameCount::new(7)).expect("p");
-    fill::<T, T::DefaultPolicy>(&mut planar, 7);
-    let view = planar.view().range(offset..offset + frames).expect("r");
-    let mut out = vec![
-        admit::<T, T::DefaultPolicy>(T::code(0, 0));
-        frames.wrapping_mul(width).wrapping_add(1)
-    ];
+    fill(&mut planar, 7);
+    let view = planar.view().range(OFFSET..END).expect("range");
+    let sample = |c, f| admit::<T, T::DefaultPolicy>(T::code(c, f));
+    let mut out = vec![sample(0, 0); SAMPLES + 1];
     let tail = out.last().copied();
     let written = interleave_typed_into(view, &mut out).expect("il");
-    let want: Vec<_> = (offset..offset + frames)
-        .flat_map(|f| (0..width).map(move |c| T::code(c, f)))
+    let want: Vec<_> = (OFFSET..END)
+        .flat_map(|f| (0..WIDTH).map(move |c| T::code(c, f)))
         .collect();
-    assert_eq!(
-        written
-            .samples()
-            .iter()
-            .map(|s| s.get())
-            .collect::<Vec<_>>(),
-        want
-    );
+    let actual: Vec<_> = written.samples().iter().map(|s| s.get()).collect();
+    assert_eq!(actual, want);
     assert_eq!(out.last().copied(), tail);
-    let mut short = vec![
-        admit::<T, T::DefaultPolicy>(T::code(1, 1));
-        frames.wrapping_mul(width).wrapping_sub(1)
-    ];
+    let mut short = vec![sample(1, 1); SAMPLES - 1];
     let before = short.clone();
     assert!(interleave_typed_into(view, &mut short).is_err());
     assert_eq!(short, before);
-    let raw: Vec<_> = (0..frames)
-        .flat_map(|f| (0..width).map(move |c| T::code(c, f)))
-        .collect();
-    let samples: Vec<_> = raw
-        .iter()
-        .copied()
-        .map(admit::<T, T::DefaultPolicy>)
+    let samples: Vec<_> = (0..FRAMES)
+        .flat_map(|f| (0..WIDTH).map(move |c| sample(c, f)))
         .collect();
     let src = Interleaved::<T>::new(
         SampleSlice::try_from_samples(&samples).expect("s"),
         spec(3),
-        FrameCount::new(frames),
+        FrameCount::new(FRAMES),
     )
     .expect("v");
-    let mark = admit::<T, T::DefaultPolicy>(T::code(2, 2));
-    let mut planes = vec![vec![mark; offset.wrapping_add(frames).wrapping_add(2)]; width];
+    let mark = sample(2, 2);
+    let mut planes = vec![vec![mark; END + 2]; WIDTH];
     {
         let mut dest: Vec<_> = planes.iter_mut().map(Vec::as_mut_slice).collect();
-        deinterleave_typed_into_at(src, &mut dest, offset).expect("d");
+        deinterleave_typed_into_at(src, &mut dest, OFFSET).expect("d");
     }
     for (channel, plane) in planes.iter().enumerate() {
         assert_eq!(plane.first().copied(), Some(mark));
-        for frame in 0..frames {
-            assert_eq!(
-                plane.get(offset.wrapping_add(frame)).map(|s| s.get()),
-                Some(T::code(channel, frame))
-            );
-        }
+        check_channel(plane, channel, OFFSET, FRAMES);
         assert_eq!(plane.last().copied(), Some(mark));
     }
     let kept = planes.clone();
     {
         let mut dest: Vec<_> = planes.iter_mut().map(Vec::as_mut_slice).collect();
         dest.pop();
-        assert!(deinterleave_typed_into_at(src, &mut dest, offset).is_err());
+        assert!(deinterleave_typed_into_at(src, &mut dest, OFFSET).is_err());
     }
     assert_eq!(planes, kept);
-    let mut short = vec![vec![mark; offset + frames - 1]; width];
+    let mut short = vec![vec![mark; END - 1]; WIDTH];
     let before = short.clone();
     let mut slices: Vec<_> = short.iter_mut().map(Vec::as_mut_slice).collect();
-    assert!(deinterleave_typed_into_at(src, &mut slices, offset).is_err());
+    assert!(deinterleave_typed_into_at(src, &mut slices, OFFSET).is_err());
     assert_eq!(short, before);
     let mut slices: Vec<_> = planes.iter_mut().map(Vec::as_mut_slice).collect();
     assert!(deinterleave_typed_into_at(src, &mut slices, usize::MAX).is_err());
     assert_eq!(planes, kept);
     let mut dest = Planar::<T>::new(&pools, spec(3), FrameCount::new(1)).expect("a");
-    fill::<T, T::DefaultPolicy>(&mut dest, 1);
+    fill(&mut dest, 1);
     append_interleaved_typed(&mut dest, src).expect("ap");
-    for channel in 0..width {
-        for frame in 0..frames {
-            assert_eq!(
-                dest.channel(channel)
-                    .expect("ch")
-                    .get(1usize.wrapping_add(frame))
-                    .map(|s| s.get()),
-                Some(T::code(channel, frame))
-            );
-        }
+    for channel in 0..WIDTH {
+        check_channel(dest.channel(channel).expect("ch"), channel, 1, FRAMES);
     }
     let stored = dest.as_samples().to_vec();
-    let foreign_s: Vec<_> = raw
-        .iter()
-        .copied()
-        .take(frames.wrapping_mul(2))
-        .map(admit::<T, T::DefaultPolicy>)
-        .collect();
+    let foreign_s = samples.get(..FRAMES * 2).expect("stereo prefix");
     let foreign = Interleaved::<T>::new(
-        SampleSlice::try_from_samples(&foreign_s).expect("f"),
+        SampleSlice::try_from_samples(foreign_s).expect("f"),
         spec(2),
-        FrameCount::new(frames),
+        FrameCount::new(FRAMES),
     )
     .expect("fv");
     assert!(append_interleaved_typed(&mut dest, foreign).is_err());
     assert_eq!(dest.as_samples(), stored.as_slice());
 
     permute_typed_channels(&mut planar, &[2, 0, 1]).expect("pm");
-    for channel in 0..width {
-        let src_ch = [2usize, 0, 1].get(channel).copied().expect("o");
-        for frame in 0..7 {
-            assert_eq!(
-                planar
-                    .channel(channel)
-                    .expect("ch")
-                    .get(frame)
-                    .map(|s| s.get()),
-                Some(T::code(src_ch, frame))
-            );
-        }
+    for (channel, source) in [2, 0, 1].into_iter().enumerate() {
+        check_channel(planar.channel(channel).expect("ch"), source, 0, 7);
     }
     let snap = planar.as_samples().to_vec();
     assert!(permute_typed_channels(&mut planar, &[0, 0, 1]).is_err());
@@ -234,13 +204,7 @@ fn bounded_i16_layout_keeps_policy_and_stride_padding() {
     let stored = planar.as_samples().to_vec();
     let mut output = vec![admit::<i16, P>(0); 6];
     let written = interleave_typed_into(planar.view(), &mut output).expect("il");
-    assert_eq!(
-        written
-            .samples()
-            .iter()
-            .map(|s| s.get())
-            .collect::<Vec<_>>(),
-        [-4, 4, -3, 5, -2, 6]
-    );
+    let actual: Vec<_> = written.samples().iter().map(|s| s.get()).collect();
+    assert_eq!(actual, [-4, 4, -3, 5, -2, 6]);
     assert_eq!(planar.as_samples(), stored.as_slice());
 }

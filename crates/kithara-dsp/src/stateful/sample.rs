@@ -27,18 +27,24 @@ pub trait StatefulSample: TypedPcm {
         store: Store,
     ) -> Result<Sample<Self, P>, SampleError>;
     /// Linear interpolation in the unpacked sample domain.
+    /// # Errors
+    /// Rejects arithmetic outside the working range.
     fn lerp(
         a: Self::History,
         b: Self::History,
         fraction: f64,
     ) -> Result<Self::History, SampleError>;
     /// Add weighted differences to an exact sample anchor.
+    /// # Errors
+    /// Rejects arithmetic outside the working range.
     fn weighted_from(
         base: Self::History,
         values: &[Self::History],
         gains: &[Self::History],
     ) -> Result<Self::History, SampleError>;
     /// Ordered products without fused float accumulation.
+    /// # Errors
+    /// Rejects arithmetic outside the working range.
     fn weighted(
         values: &[Self::History],
         gains: &[Self::History],

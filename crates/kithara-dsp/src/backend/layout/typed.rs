@@ -11,9 +11,15 @@ pub(crate) fn interleave<E: Copy>(source: PlanarView<'_, E>, output: &mut [E]) {
         }
     }
 }
-pub(crate) fn unpack<E: Copy>(input: &[E], width: NonZeroUsize, channel: usize, plane: &mut [E]) {
+pub(crate) fn unpack<E: Copy>(
+    input: &[E],
+    width: NonZeroUsize,
+    channel: usize,
+    plane: &mut [E],
+    offset: usize,
+) {
     let samples = input.iter().skip(channel).step_by(width.get());
-    for (slot, &sample) in plane.iter_mut().zip(samples) {
+    for (slot, &sample) in plane.iter_mut().skip(offset).zip(samples) {
         *slot = sample;
     }
 }

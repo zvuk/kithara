@@ -85,7 +85,10 @@ impl BinaryGain {
         let (mantissa, fractional_bits) = if mantissa == 0 {
             (0, 0)
         } else {
-            (mantissa >> shift, fractional_bits - shift)
+            (
+                mantissa.wrapping_shr(shift),
+                fractional_bits.wrapping_sub(shift),
+            )
         };
         Ok(Self {
             mantissa,

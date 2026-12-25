@@ -648,17 +648,13 @@ where
     let mut output = vec![sample; resampler.output_frames_max()];
     let mut group = c.benchmark_group(format!("resampler_native/glide_quadratic_rbj/{name}"));
     group.throughput(Throughput::Elements(1_024));
-    group.bench_function("startup", |b| {
-        b.iter(|| std::hint::black_box(typed_glide::<T>()))
-    });
+    group.bench_function("startup", |b| b.iter(typed_glide::<T>));
     group.bench_function("steady", |b| {
         b.iter(|| {
-            std::hint::black_box(
-                resampler
-                    .process_into_buffer(&[&input], &mut [&mut output])
-                    .expect("steady"),
-            );
-        })
+            resampler
+                .process_into_buffer(&[&input], &mut [&mut output])
+                .expect("steady")
+        });
     });
     group.bench_function("glide", |b| {
         b.iter(|| {
@@ -673,30 +669,22 @@ where
                     .expect("ramp"),
             );
             resampler.reset();
-        })
+        });
     });
     group.bench_function("drain_no_tail", |b| {
         b.iter(|| {
-            std::hint::black_box(
-                resampler
-                    .drain_into_buffer(&mut [&mut output])
-                    .expect("drain"),
-            );
-        })
+            resampler
+                .drain_into_buffer(&mut [&mut output])
+                .expect("drain")
+        });
     });
     group.finish();
 }
 fn native_precision_controls(c: &mut Criterion) {
-    bench_typed_glide(
-        c,
-        "i64",
-        Sample::<i64>::new((1_i64 << 60) + 1).expect("integer"),
-    );
-    bench_typed_glide(
-        c,
-        "f64",
-        Sample::<f64>::new(0.25 + 2.0_f64.powi(-40)).expect("double"),
-    );
+    let integer = Sample::<i64>::new((1_i64 << 60) + 1).expect("integer");
+    let double = Sample::<f64>::new(0.25 + 2.0_f64.powi(-40)).expect("double");
+    bench_typed_glide(c, "i64", integer);
+    bench_typed_glide(c, "f64", double);
     let settings = ResamplerSettings::builder()
         .channels(NonZeroUsize::MIN)
         .mode(ResamplerMode::FixedRatio {
@@ -715,16 +703,14 @@ fn native_precision_controls(c: &mut Criterion) {
     let mut output = vec![0.0; resampler.output_frames_max()];
     let mut group = c.benchmark_group("resampler_native/rubato_high_blackman_harris2/f64");
     group.bench_function("startup", |b| {
-        b.iter(|| std::hint::black_box(create_resampler(&config).expect("startup")))
+        b.iter(|| create_resampler(&config).expect("startup"));
     });
     group.bench_function("steady", |b| {
         b.iter(|| {
-            std::hint::black_box(
-                resampler
-                    .process_into_buffer(&[&input], &mut [&mut output])
-                    .expect("steady"),
-            );
-        })
+            resampler
+                .process_into_buffer(&[&input], &mut [&mut output])
+                .expect("steady")
+        });
     });
     group.bench_function("drain", |b| {
         b.iter_batched(
@@ -737,14 +723,12 @@ fn native_precision_controls(c: &mut Criterion) {
                 (resampler, scratch)
             },
             |(mut resampler, mut scratch)| {
-                std::hint::black_box(
-                    resampler
-                        .drain_into_buffer(&mut [&mut scratch])
-                        .expect("tail"),
-                );
+                resampler
+                    .drain_into_buffer(&mut [&mut scratch])
+                    .expect("tail")
             },
             criterion::BatchSize::SmallInput,
-        )
+        );
     });
     group.finish();
     let mut adapted = vec![0.0_f32; input.len()];
@@ -754,6 +738,6 @@ fn native_precision_controls(c: &mut Criterion) {
                 *slot = sample.to_f32().expect("finite fixture");
             }
             std::hint::black_box(&adapted);
-        })
+        });
     });
 }

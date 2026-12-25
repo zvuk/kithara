@@ -272,15 +272,24 @@ where
     input[12] = T::coerce_from(1.0);
     let mut output = vec![T::coerce_from(0.0); resampler.output_frames_max()];
     let expected = resampler.output_frames_for_input(input.len()) + 2 * resampler.output_delay();
+    assert_eq!(resampler.output_frames_next(), 0);
     let counts = resampler
         .flush_into_buffer(&[&input], &mut [&mut output])
         .expect("FFT final input");
     assert_eq!(counts.first(), input.len());
+    assert_eq!(counts.second(), 0);
     let mut total = counts.second();
     let mut energy = 0.0;
     for _ in 0..64 {
+        let next = resampler.output_frames_next();
+        if total < expected {
+            assert!(next > 0);
+            let short = &mut output[..next - 1];
+            assert!(resampler.drain_into_buffer(&mut [short]).is_err());
+            assert_eq!(resampler.output_frames_next(), next);
+        }
         let produced = resampler
-            .drain_into_buffer(&mut [&mut output])
+            .drain_into_buffer(&mut [&mut output[..next]])
             .expect("FFT tail");
         total += produced;
         for sample in &output[..produced] {
@@ -299,12 +308,11 @@ where
         energy > 0.1,
         "the final impulse must survive the internal FFT quantum"
     );
-    assert_eq!(
-        resampler
-            .drain_into_buffer(&mut [&mut output])
-            .expect("drained"),
-        0
-    );
+    assert_eq!(resampler.output_frames_next(), 0);
+    let drained = resampler
+        .drain_into_buffer(&mut [&mut []])
+        .expect("drained");
+    assert_eq!(drained, 0);
 }
 
 #[kithara::test(native)]

@@ -96,23 +96,18 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
             .zip(self.journal.chunks_exact_mut(self.block.get()))
             .zip(self.output.chunks_exact_mut(self.block.get()))
         {
-            for (frame, (sample, slot)) in plane
-                .get(range.clone())
-                .expect("validated range")
-                .iter()
-                .zip(output)
-                .enumerate()
-            {
-                let newer = read(ring, journal, self.cursor, frame, whole);
+            let input = plane.get(range.clone()).ok_or(StatefulError::Shape)?;
+            for (frame, (sample, slot)) in input.iter().zip(output).enumerate() {
+                let newer = read(ring, journal, self.cursor, frame, whole)?;
                 let older = if fraction == 0.0 {
                     newer
                 } else {
-                    read(ring, journal, self.cursor, frame, whole + 1)
+                    read(ring, journal, self.cursor, frame, whole.saturating_add(1))?
                 };
                 let y = T::dot(&[newer, older], &[newer_gain, older_gain])?;
                 let next = T::dot(&[T::input(*sample)?, y], &[unity, feedback])?;
                 *slot = T::output(y, store)?;
-                *journal.get_mut(frame).expect("prepared journal") = next;
+                *journal.get_mut(frame).ok_or(StatefulError::Shape)? = next;
             }
         }
         for (((plane, ring), journal), output) in planes
@@ -123,42 +118,48 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
         {
             let mut cursor = self.cursor;
             for &value in journal.iter().take(range.len()) {
-                *ring.get_mut(cursor).expect("bounded cursor") = value;
+                *ring.get_mut(cursor).ok_or(StatefulError::Shape)? = value;
                 cursor = advance(cursor, capacity);
             }
-            plane
-                .get_mut(range.clone())
-                .expect("validated range")
-                .copy_from_slice(output.get(..range.len()).expect("prepared output"));
+            let dest = plane.get_mut(range.clone()).ok_or(StatefulError::Shape)?;
+            dest.copy_from_slice(output.get(..range.len()).ok_or(StatefulError::Shape)?);
         }
-        for _ in 0..range.len() {
-            self.cursor = advance(self.cursor, capacity);
-        }
+        self.cursor = self.cursor.wrapping_add(range.len()).wrapping_rem(capacity);
         Ok(())
     }
     /// Heap bytes prepared for the ring, tentative writes and output.
     #[must_use]
     pub fn storage_bytes(&self) -> usize {
-        size_of_val(&*self.ring) + size_of_val(&*self.journal) + size_of_val(&*self.output)
+        size_of_val(&*self.ring)
+            .saturating_add(size_of_val(&*self.journal))
+            .saturating_add(size_of_val(&*self.output))
     }
 }
 fn advance(cursor: usize, capacity: usize) -> usize {
-    if cursor == capacity - 1 {
+    if cursor.saturating_add(1) == capacity {
         0
     } else {
-        cursor + 1
+        cursor.saturating_add(1)
     }
 }
-fn read<H: Copy>(ring: &[H], journal: &[H], cursor: usize, frame: usize, delay: usize) -> H {
+fn read<H: Copy>(
+    ring: &[H],
+    journal: &[H],
+    cursor: usize,
+    frame: usize,
+    delay: usize,
+) -> Result<H, StatefulError> {
     if let Some(index) = frame.checked_sub(delay) {
-        *journal.get(index).expect("earlier tentative write")
+        journal.get(index)
     } else {
-        let behind = delay - frame;
+        let behind = delay.wrapping_sub(frame);
         let index = if cursor >= behind {
-            cursor - behind
+            cursor.wrapping_sub(behind)
         } else {
-            ring.len() - (behind - cursor)
+            ring.len().wrapping_sub(behind.wrapping_sub(cursor))
         };
-        *ring.get(index).expect("validated delay")
+        ring.get(index)
     }
+    .copied()
+    .ok_or(StatefulError::Shape)
 }

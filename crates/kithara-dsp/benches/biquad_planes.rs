@@ -259,38 +259,35 @@ fn bench_typed(c: &mut Criterion) {
     for frames in [128, 512, 4096] {
         let block = NonZeroUsize::new(frames).expect("nonzero block");
         let coefficients = design(0);
-        let mut typed = TypedFilter::<f32>::new(PLANES, block, coefficients).unwrap();
-        let mut partitioned = TypedFilter::<f32>::new(PLANES, block, coefficients).unwrap();
-        let mut raw = Biquad::new(PLANES, NonZeroUsize::MIN).unwrap();
-        raw.retune(0, coefficients).unwrap();
-        let template: Vec<Vec<Sample<f32>>> = vec![
-            plane_tone(frames)
-                .into_iter()
-                .map(|x| Sample::new(x).unwrap())
-                .collect();
-            PLANES.get()
-        ];
-        let mut actual = template.clone();
-        let mut expected = template.clone();
-        typed
-            .process(&mut actual, 0..frames, Store::Checked)
-            .unwrap();
+        let build = || TypedFilter::<f32>::new(PLANES, block, coefficients).expect("stable filter");
+        let (mut typed, mut partitioned) = (build(), build());
+        let mut raw = Biquad::new(PLANES, NonZeroUsize::MIN).expect("single section");
+        raw.retune(0, coefficients).expect("valid design");
+        let tone = plane_tone(frames);
+        let samples: Vec<_> = tone
+            .iter()
+            .map(|&x| Sample::<f32>::new(x).expect("finite tone"))
+            .collect();
+        let template = vec![samples; PLANES.get()];
+        let raw_template = vec![tone; PLANES.get()];
+        let (mut actual, mut expected) = (template.clone(), template.clone());
+        let run = |filter: &mut TypedFilter<f32>, planes: &mut [Vec<Sample<f32>>], range| {
+            filter
+                .process(planes, range, Store::Checked)
+                .expect("prepared planes");
+        };
+        run(&mut typed, &mut actual, 0..frames);
         for start in (0..frames).step_by(31) {
-            partitioned
-                .process(
-                    &mut expected,
-                    start..(start + 31).min(frames),
-                    Store::Checked,
-                )
-                .unwrap();
+            run(
+                &mut partitioned,
+                &mut expected,
+                start..(start + 31).min(frames),
+            );
         }
         assert_eq!(actual, expected);
-        let raw_template: Vec<Vec<f32>> = template
-            .iter()
-            .map(|p| p.iter().map(|s| s.get()).collect())
-            .collect();
         let mut raw_output = raw_template.clone();
-        raw.process(&mut raw_output, 0..frames).unwrap();
+        raw.process(&mut raw_output, 0..frames)
+            .expect("prepared planes");
         assert!(
             actual
                 .iter()
@@ -300,30 +297,26 @@ fn bench_typed(c: &mut Criterion) {
         );
         let bytes = typed.storage_bytes();
         group.throughput(Throughput::Elements(
-            u64::try_from(frames * PLANES.get()).unwrap(),
+            u64::try_from(frames * PLANES.get()).expect("bounded block"),
         ));
-        group.bench_function(
-            BenchmarkId::new(format!("checked_bytes_{bytes}"), frames),
-            |b| {
-                b.iter_batched_ref(
-                    || template.clone(),
-                    |planes| {
-                        typed.reset();
-                        typed
-                            .process(std::hint::black_box(planes), 0..frames, Store::Checked)
-                            .unwrap();
-                    },
-                    BatchSize::SmallInput,
-                );
-            },
-        );
+        let id = BenchmarkId::new(format!("checked_bytes_{bytes}"), frames);
+        group.bench_function(id, |b| {
+            b.iter_batched_ref(
+                || template.clone(),
+                |planes| {
+                    typed.reset();
+                    run(&mut typed, std::hint::black_box(planes), 0..frames);
+                },
+                BatchSize::SmallInput,
+            );
+        });
         group.bench_function(BenchmarkId::new("raw_float", frames), |b| {
             b.iter_batched_ref(
                 || raw_template.clone(),
                 |planes| {
                     raw.reset();
                     raw.process(std::hint::black_box(planes), 0..frames)
-                        .unwrap();
+                        .expect("prepared planes");
                 },
                 BatchSize::SmallInput,
             );

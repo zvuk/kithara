@@ -198,7 +198,7 @@ impl From<ResamplerQuality> for SincInterpolationParameters {
     }
 }
 
-fn validate_caller_output<T>(
+pub(super) fn validate_caller_output<T>(
     output: &[&mut [T]],
     channels: usize,
     frames: usize,

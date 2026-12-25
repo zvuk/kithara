@@ -22,17 +22,21 @@ fn raws<T: SampleRepr, P: SamplePolicy<T>>(samples: &[Sample<T, P>]) -> Vec<T::R
     samples.iter().map(|s| s.get()).collect()
 }
 fn raw<T: IntSample>(centered: i128) -> T::Raw {
-    T::to_raw(T::from_i128_checked(centered + T::EQUILIBRIUM_I128).expect("fixture code"))
+    let code = centered
+        .checked_add(T::EQUILIBRIUM_I128)
+        .expect("fixture offset");
+    T::to_raw(T::from_i128_checked(code).expect("fixture code"))
 }
 fn integer_routes<T: IntSample + Kernel<Gain = BinaryGain>>(lanes: usize, available: bool)
 where
     T::Raw: PartialEq,
 {
-    let (lo, hi) = (
-        T::MIN_I128 - T::EQUILIBRIUM_I128,
-        T::MAX_I128 - T::EQUILIBRIUM_I128,
-    );
-    for len in [0, 1, lanes - 1, lanes, lanes + 1, 2 * lanes + 1] {
+    let center = |v: i128| v.checked_sub(T::EQUILIBRIUM_I128).expect("fixture bound");
+    let (lo, hi) = (center(T::MIN_I128), center(T::MAX_I128));
+    let below = lanes.checked_sub(1).expect("nonzero SIMD width");
+    let above = lanes.checked_add(1).expect("one vector and tail");
+    let tail = lanes.checked_add(above).expect("two vectors and tail");
+    for len in [0, 1, below, lanes, above, tail] {
         let codes: Vec<_> = [lo, hi, -1, 0, 1].into_iter().cycle().take(len).collect();
         for g in [
             gain(3, 1),
@@ -50,8 +54,11 @@ where
             let expected: Vec<_> = codes
                 .iter()
                 .map(|c| {
-                    let p = c * i128::from(g.mantissa());
-                    let q = p / 2 + if p % 2 == 0 { 0 } else { p.signum() };
+                    let p = c
+                        .checked_mul(i128::from(g.mantissa()))
+                        .expect("fixture product");
+                    let tie = if p % 2 == 0 { 0 } else { p.signum() };
+                    let q = (p / 2).checked_add(tie).expect("rounded product");
                     raw::<T>(q.clamp(lo, hi))
                 })
                 .collect();
@@ -105,25 +112,15 @@ fn wide_codes_keep_low_bits_cancellation_and_one_final_round() {
     let mut unsigned = [sample::<u64>((1 << 63) + 3)];
     scale_in_place(&mut unsigned, gain(3, 1), Store::Checked).unwrap();
     assert_eq!(raws(&unsigned), [(1 << 63) + 5]);
-    scale_add(
-        &[sample::<u64>((1 << 63) - 5)],
-        BinaryGain::unity(),
-        &mut unsigned,
-        Store::Checked,
-    )
-    .unwrap();
+    let delta = [sample::<u64>((1 << 63) - 5)];
+    scale_add(&delta, BinaryGain::unity(), &mut unsigned, Store::Checked).unwrap();
     assert_eq!(raws(&unsigned), [1 << 63]);
     let mut pair = [sample::<i64>(i64::MIN)];
     add(&[sample::<i64>(i64::MAX)], &mut pair, Store::Checked).unwrap();
     assert_eq!(raws(&pair), [-1]);
     let three = NonZeroUsize::new(3).unwrap();
-    downmix(
-        &[i64::MAX, i64::MAX, i64::MIN].map(sample::<i64>),
-        three,
-        &mut pair,
-        Store::Checked,
-    )
-    .unwrap();
+    let input = [i64::MAX, i64::MAX, i64::MIN].map(sample::<i64>);
+    downmix(&input, three, &mut pair, Store::Checked).unwrap();
     assert_eq!(raws(&pair), [3_074_457_345_618_258_602]);
     let before = pair;
     assert_eq!(
@@ -133,13 +130,8 @@ fn wide_codes_keep_low_bits_cancellation_and_one_final_round() {
     assert_eq!(pair, before);
     let mut endpoints = [i64::MIN, 1, i64::MAX].map(sample::<i64>);
     let before = endpoints;
-    scale_add(
-        &[sample::<i64>(0); 3],
-        gain(0, 64),
-        &mut endpoints,
-        Store::Checked,
-    )
-    .unwrap();
+    let zeros = [sample::<i64>(0); 3];
+    scale_add(&zeros, gain(0, 64), &mut endpoints, Store::Checked).unwrap();
     assert_eq!(endpoints, before);
     assert_eq!(gain(2, 1), BinaryGain::unity());
     assert_eq!(BinaryGain::try_new(1, 127), Err(PcmError::InvalidGain));
@@ -213,27 +205,14 @@ fn saturating_policy_rejection_is_atomic_for_every_expression() {
     let before = raws(&acc);
     assert!(scale_in_place(&mut acc, gain(2, 0), Store::Saturating).is_err());
     assert_eq!(raws(&acc), before);
-    assert!(add(&[s(1), s(1), s(20)], &mut acc, Store::Saturating).is_err());
+    let input = [s(1), s(1), s(20)];
+    assert!(add(&input, &mut acc, Store::Saturating).is_err());
     assert_eq!(raws(&acc), before);
-    assert!(
-        scale_add(
-            &[s(1), s(1), s(20)],
-            gain(1, 0),
-            &mut acc,
-            Store::Saturating
-        )
-        .is_err()
-    );
+    assert!(scale_add(&input, gain(1, 0), &mut acc, Store::Saturating).is_err());
     assert_eq!(raws(&acc), before);
-    assert!(
-        downmix(
-            &[s(10), s(10), s(10), s(10), s(20), s(40)],
-            NonZeroUsize::new(2).unwrap(),
-            &mut acc,
-            Store::Saturating
-        )
-        .is_err()
-    );
+    let stereo = [s(10), s(10), s(10), s(10), s(20), s(40)];
+    let channels = NonZeroUsize::new(2).unwrap();
+    assert!(downmix(&stereo, channels, &mut acc, Store::Saturating).is_err());
     assert_eq!(raws(&acc), before);
 }
 
@@ -258,19 +237,13 @@ fn native_float_routes_keep_precision_fusion_and_signed_zero() {
                 }
                 let (_, meta) = result.unwrap();
                 assert_eq!(meta.working, $working);
-                assert!(
-                    output
-                        .iter()
-                        .zip(&input)
-                        .all(|(a, b)| a.get().to_bits() == (b.get() * g).to_bits())
-                );
+                for (a, b) in output.iter().zip(&input) {
+                    assert_eq!(a.get().to_bits(), (b.get() * g).to_bits());
+                }
                 routes::add(&input, &mut output, Store::Checked, route).unwrap();
-                assert!(
-                    output
-                        .iter()
-                        .zip(&input)
-                        .all(|(a, b)| a.get().to_bits() == ((b.get() * g) + b.get()).to_bits())
-                );
+                for (a, b) in output.iter().zip(&input) {
+                    assert_eq!(a.get().to_bits(), ((b.get() * g) + b.get()).to_bits());
+                }
                 output.fill(sample::<$ty>(-1.0));
                 let result = routes::scale_add(&input, g, &mut output, Store::Checked, route);
                 if matches!(result, Err(PcmError::SimdUnavailable)) {
@@ -278,26 +251,16 @@ fn native_float_routes_keep_precision_fusion_and_signed_zero() {
                     continue;
                 }
                 result.unwrap();
-                assert!(
-                    output
-                        .iter()
-                        .zip(&input)
-                        .all(|(a, b)| a.get().to_bits() == b.get().mul_add(g, -1.0).to_bits())
-                );
+                for (a, b) in output.iter().zip(&input) {
+                    assert_eq!(a.get().to_bits(), b.get().mul_add(g, -1.0).to_bits());
+                }
                 assert_ne!(x.mul_add(g, -1.0).to_bits(), (x * g - 1.0).to_bits());
             }
             let mut mono = [sample::<$ty>(0.0)];
-            downmix(
-                &[sample::<$ty>(-0.0)],
-                NonZeroUsize::MIN,
-                &mut mono,
-                Store::Checked,
-            )
-            .unwrap();
-            assert_eq!(
-                mono.first().unwrap().get().to_bits(),
-                (-0.0 as $ty).to_bits()
-            );
+            let zero: $ty = -0.0;
+            let input = [sample::<$ty>(zero)];
+            downmix(&input, NonZeroUsize::MIN, &mut mono, Store::Checked).unwrap();
+            assert_eq!(mono[0].get().to_bits(), zero.to_bits());
         }};
     }
     check!(f32, Working::F32);

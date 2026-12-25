@@ -124,19 +124,18 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
             .zip(&mut self.candidate)
             .zip(self.output.chunks_exact_mut(self.block.get()))
         {
-            for (sample, slot) in plane[range.clone()].iter().zip(output) {
-                let x = T::input(*sample)?;
-                let [x1, x2, y1, y2] = *history;
-                let y = T::dot(&[x, x1, x2, y1, y2], &self.coefficients)?;
+            let input = plane.get(range.clone()).ok_or(StatefulError::Shape)?;
+            for (sample, slot) in input.iter().zip(output) {
+                let y = step::<T>(history, &self.coefficients, T::input(*sample)?)?;
                 *slot = T::output(y, store)?;
-                *history = [x, x1, y, y1];
             }
         }
         for (plane, output) in planes
             .iter_mut()
             .zip(self.output.chunks_exact(self.block.get()))
         {
-            plane[range.clone()].copy_from_slice(&output[..range.len()]);
+            let dest = plane.get_mut(range.clone()).ok_or(StatefulError::Shape)?;
+            dest.copy_from_slice(output.get(..range.len()).ok_or(StatefulError::Shape)?);
         }
         self.history.copy_from_slice(&self.candidate);
         Ok(())
@@ -174,18 +173,13 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         shape(planes, &range, self.history.len(), self.block.get())?;
         self.candidate.copy_from_slice(&self.history);
         for (plane, history) in planes.iter().zip(&mut self.candidate) {
-            for &x in &plane[range.clone()] {
-                let [x1, x2, y1, y2] = *history;
-                let y = T::dot(&[x, x1, x2, y1, y2], &self.coefficients)?;
-                *history = [x, x1, y, y1];
+            for &x in plane.get(range.clone()).ok_or(StatefulError::Shape)? {
+                step::<T>(history, &self.coefficients, x)?;
             }
         }
         for (plane, history) in planes.iter_mut().zip(&mut self.history) {
-            for x in &mut plane[range.clone()] {
-                let [x1, x2, y1, y2] = *history;
-                let y = T::dot(&[*x, x1, x2, y1, y2], &self.coefficients)?;
-                *history = [*x, x1, y, y1];
-                *x = y;
+            for x in plane.get_mut(range.clone()).ok_or(StatefulError::Shape)? {
+                *x = step::<T>(history, &self.coefficients, *x)?;
             }
         }
         Ok(())
@@ -193,8 +187,20 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
     /// Heap bytes prepared for history, candidate history and output.
     #[must_use]
     pub fn storage_bytes(&self) -> usize {
-        size_of_val(&*self.history) + size_of_val(&*self.candidate) + size_of_val(&*self.output)
+        size_of_val(&*self.history)
+            .saturating_add(size_of_val(&*self.candidate))
+            .saturating_add(size_of_val(&*self.output))
     }
+}
+fn step<T: StatefulSample>(
+    history: &mut [T::History; 4],
+    coefficients: &[T::History; 5],
+    x: T::History,
+) -> Result<T::History, StatefulError> {
+    let [x1, x2, y1, y2] = *history;
+    let y = T::dot(&[x, x1, x2, y1, y2], coefficients)?;
+    *history = [x, x1, y, y1];
+    Ok(y)
 }
 fn prepare<T: StatefulSample>(c: Coefficients<f64>) -> Result<[T::History; 5], StatefulError> {
     let values = [c.b0, c.b1, c.b2, -c.a1, -c.a2];
