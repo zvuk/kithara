@@ -14,6 +14,8 @@ Use this guide before you finalize a PR, handoff, or non-trivial change.
 - Reject platform `#[cfg(...)]` gates scattered per import, constant, function,
   or test. Reject stacked `#[cfg(test)]` and platform `#[cfg(...)]` attributes.
   Reject per-target files made for one or two small helpers.
+- Reject redundant prose, test comments, non-ASD-STE100 text, vague
+  non-IEEE-830 contract wording, and skipped `just lint fix <paths>`.
 
 ## Tests
 

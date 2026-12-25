@@ -44,8 +44,8 @@ files or edit lint baselines.
   hashes, and "for now" notes.
 1. **Doc comments**: keep 1-3 line contracts on `pub` items; drop docs on
   `#[test]` and trivial private helpers.
-1. **ASD-STE100**: follow `docs/guides/writing-style.md` for changed docs and
-  doc comments (short, active, no contractions or filler).
+1. **Writing style**: apply `docs/guides/writing-style.md` across changed text
+  and comments (ASD-STE100, IEEE 830 contracts, concise text).
 1. **ASCII English**: replace non-ASCII arrows, dashes, quotes, box-art, and
   non-English text with plain ASCII English.
 1. **Visibility**: use `pub(crate)` unless exported or required by traits or
@@ -58,13 +58,16 @@ files or edit lint baselines.
 ### 3. Run scoped checks and sort fixes
 
 ```bash
-just lint style --check comment_hygiene --path <path>
+just lint fix <path>
+just lint style --path <path>
 just lint typos <path>
 just lint ast-grep <path>
 ```
 
-- Sort findings into **Mechanical** (run `--fix` on clean tree or ask) and
-  **Judgment** (report without silent edits).
+- Run `just lint fix <path>` first to strip excess prose comments and apply
+  mechanical fixes, then review `git diff`.
+- Sort remaining findings into **Mechanical** and **Judgment** (report without
+  silent edits).
 - Never silence findings with `#[allow(...)]` or `baseline.toml`.
 
 ### 4. Check after approved edits

@@ -14,6 +14,8 @@ Include:
 - `Risks / follow-ups`: deferred work, uncertainty, or extra review focus.
 
 State every impact field explicitly. Write `none` when there is no impact.
+Follow `docs/guides/writing-style.md`: use compact ASD-STE100, IEEE 830
+contract precision, and zero filler.
 
 Use this template:
 

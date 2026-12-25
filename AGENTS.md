@@ -30,8 +30,15 @@ One owner per fact. Link to it; do not restate it.
 - Minimal magic: predictable, testable, loosely coupled components.
 - Code and checks define behavior; wiki holds cross-file contracts/rationale.
 - Keep source and doc comments self-contained (no wiki or repo-doc links).
-- Use compact ASD-STE100 (`docs/guides/writing-style.md`); `doc_ste` and
-  `doc_size` enforce it.
+- Use compact ASD-STE100 (`docs/guides/writing-style.md`) across all repo text
+  and comments (docs, specs, PR text, skills, `///`, `//!`, and `//`).
+- Write contracts and requirements to IEEE 830: unambiguous, testable,
+  complete, consistent, necessary, and non-redundant.
+- Use the RFC 2119 and RFC 8174 binary subset: `MUST / MUST NOT`, `can`, and
+  `cannot` (or lowercase `must` and `must not`). Never write `should`, `may`,
+  or `might`; state exact exception conditions with `must`.
+- Cut redundant prose and test comments; `doc_ste`, `doc_size`, and
+  `comment_hygiene` enforce this.
 
 ## Non-Negotiables
 
@@ -75,6 +82,8 @@ Use `just` recipes, not raw Cargo or formatters.
 - Lint: `just lint fast` (fmt, clippy, ast-grep, typos, arch, style, fast
   idioms); `just lint gate` (+ `xtask` tests); `just lint static` (CI scans);
   `just lint full` (static + `xtask` tests). Fixers: `docs/guides/tooling.md`.
+- Autofix: `just lint fix <path>` (removes excess comments; runs style,
+  idioms, ast-grep, typos, and format).
 - Tests: `just test`, `just test run <args>`, `just test all` (+ doc-tests),
   `just test ui` / `ui-window`. Raw `cargo test` / `nextest` are probes only.
 - Other (`ci`, `arch`, `quality`, `platform`, `perf`, `deps`, `tooling`): see
@@ -83,6 +92,8 @@ Use `just` recipes, not raw Cargo or formatters.
 ## Definition Of Done
 
 - Behavior changes have a contract test failing before fix, passing after.
+- Run `just lint fix <paths>` on edited files before `just lint fast`, commit,
+  or push.
 - `just lint fast` passes (zero suppressions, no baseline growth). Run
   `just lint gate` before handoff or merge.
 - Acceptance target (`just test` or scoped suite) passes with harness output.
