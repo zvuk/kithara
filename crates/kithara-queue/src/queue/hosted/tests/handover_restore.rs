@@ -34,10 +34,10 @@ async fn a_source_change_follows_its_native_receipt_after_selection_changes(
     let before = rig.queue.control().current().unwrap().url;
     let control = rig.queue.control();
     let original = control.current_signal_origin().expect("playing source");
-    let mut events = control.subscribe::<DecoderEvent>();
+    let mut decoder_events = control.subscribe::<DecoderEvent>();
     let alternate = rig.replace_with_alternate(id);
     rig.load(0, 64.295).await;
-    let opened = events.try_recv().expect("alternate decoder").meta;
+    let opened = decoder_events.try_recv().expect("alternate decoder").meta;
     assert_eq!(opened.track, Some(id));
     let replacement = (id, opened.origin);
     assert_ne!(replacement, original);
@@ -1994,13 +1994,13 @@ async fn returning_to_an_outgoing_item_replaces_its_old_owner_in_the_same_slot(
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
     let second = control.current_signal_origin().expect("current B");
     assert_eq!(second.0, rig.ids[1]);
-    let mut events = control.subscribe::<DecoderEvent>();
+    let mut decoder_events = control.subscribe::<DecoderEvent>();
     assert_eq!(rig.deck.mixer.held(old_slot), Some(source));
     rig.queue.deck.mixer.slots[usize::from(old_slot.get())].state = SlotState::Playing;
     rig.select(0, Transition::Crossfade)
         .expect("return to A on a full deck");
     rig.load(0, 64.295).await;
-    let opened = events.try_recv().expect("reopened A decoder").meta;
+    let opened = decoder_events.try_recv().expect("reopened A decoder").meta;
     assert_eq!(opened.track, Some(rig.ids[0]));
     assert_ne!(original.1, opened.origin);
     assert_eq!(control.current_signal_origin(), Some(second));

@@ -128,7 +128,7 @@ impl TrackSignalFacts {
                 self.playback_resampler
                     .and_then(|(_, stage)| stage.input_rate_hz)
             })
-            .or((sample_rate > 0).then_some(sample_rate));
+            .or_else(|| (sample_rate > 0).then_some(sample_rate));
         self.media = media;
         let kbps = |r| if r >= FLOOR { r / SCALE } else { r };
         self.source_bitrate_kbps = bitrate.filter(|&x| x > 0).map(kbps);
@@ -168,7 +168,7 @@ impl TrackSignalFacts {
             .sample_rate
             .get_or_insert_with(|| spec.sample_rate.get());
         if spec.channels() > 0 {
-            self.media.channels.get_or_insert(spec.channels());
+            self.media.channels.get_or_insert_with(|| spec.channels());
         }
     }
 
