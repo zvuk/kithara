@@ -189,7 +189,7 @@ fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) 
             source_bit_depth,
             ..
         } => {
-            let s = transport_origin_label(*origin);
+            let s = transport_origin_label(origin);
             let (p0, p1) = (Some(s.into()), variant_index.map(|i| format!("v{i}")));
             let (p2, p3) = (container.map(cf_str), codec.map(ac_str));
             let p4 = bitrate_kbps.map(|k| format!("{k} kbps"));
@@ -242,7 +242,7 @@ fn stage_row(stage: &Stage, source_rate: Option<u32>, device_rate: Option<u32>) 
     }
 }
 
-const fn transport_origin_label(origin: TO) -> &'static str {
+const fn transport_origin_label(origin: &TO) -> &'static str {
     match origin {
         TO::Local => "Local",
         TO::RemoteProgressive => "Remote",
