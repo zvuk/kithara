@@ -69,6 +69,7 @@ impl Default for Protocol<'_> {
 
 impl<'a> Protocol<'a> {
     /// Append `-lease` and `-heartbeat` to `prefix`.
+    #[must_use]
     pub const fn new(prefix: &'a str) -> Self {
         Self { prefix }
     }
@@ -121,7 +122,6 @@ impl<'a> Protocol<'a> {
         }
     }
 }
-
 
 fn take_named(
     file: File,
@@ -231,12 +231,15 @@ impl Heartbeat {
 impl Lease {
     fn wait(&self, child: &mut Child) -> io::Result<ExitStatus> {
         loop {
-            let state = self
-                .heartbeat
-                .as_ref()
-                .ok_or_else(|| Error::other("lease heartbeat is absent"))
-                .and_then(Heartbeat::check)
-                .and_then(|()| child.try_wait());
+            let state = child.try_wait().and_then(|status| {
+                if status.is_none() {
+                    self.heartbeat
+                        .as_ref()
+                        .ok_or_else(|| Error::other("lease heartbeat is absent"))?
+                        .check()?;
+                }
+                Ok(status)
+            });
             match state {
                 Ok(Some(status)) => return Ok(status),
                 Ok(None) => std::thread::sleep(consts::CHILD_POLL),
@@ -292,7 +295,7 @@ mod tests {
     }
 
     fn take(
-        file: std::fs::File,
+        file: fs::File,
         path: &std::path::Path,
         deadline: Instant,
     ) -> io::Result<Option<super::Lease>> {
@@ -335,12 +338,49 @@ mod tests {
     }
 
     #[test]
+    fn wait_keeps_an_exited_child_status_when_the_heartbeat_fails() {
+        use std::{process::Command, sync::mpsc};
+
+        let temp = TempDir::new().unwrap();
+        let mut lease = hold(temp.path()).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::lease_child_exits",
+                "--ignored",
+                "--nocapture",
+            ])
+            .spawn()
+            .unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+
+        let path = temp.path().join(HEARTBEAT);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let (failed, failures) = mpsc::sync_channel(1);
+        lease.heartbeat.as_mut().unwrap().failures = failures;
+        super::Heartbeat::refresh(&path, &failed);
+
+        let status = lease
+            .wait(&mut child)
+            .expect("an exited child keeps its status after a heartbeat failure");
+        assert_eq!(status.code(), Some(7));
+        drop(lease);
+    }
+
+    #[test]
     #[ignore = "subprocess entrypoint"]
     fn lease_child() {
         use std::io::Write as _;
         println!("lease child ready");
         io::stdout().flush().unwrap();
         thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    #[ignore = "subprocess entrypoint"]
+    fn lease_child_exits() {
+        std::process::exit(7);
     }
 
     #[test]

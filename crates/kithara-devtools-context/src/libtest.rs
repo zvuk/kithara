@@ -112,11 +112,11 @@ mod tests {
     use super::*;
 
     mod consts {
-        pub const BATCH: &str = include_str!("../tests/fixtures/libtest-batch.txt");
-        pub const ANDROID: &str = include_str!("../tests/fixtures/libtest-android-batch.txt");
-        pub const INTERRUPTED: &str = include_str!("../tests/fixtures/libtest-interrupted.txt");
-        pub const SHOULD_PANIC: &str = include_str!("../tests/fixtures/libtest-should-panic.txt");
-        pub const NATIVE_NOISE: &str = include_str!("../tests/fixtures/libtest-native-noise.txt");
+        pub(super) const BATCH: &str = include_str!("../tests/fixtures/libtest-batch.txt");
+        pub(super) const ANDROID: &str = include_str!("../tests/fixtures/libtest-android-batch.txt");
+        pub(super) const INTERRUPTED: &str = include_str!("../tests/fixtures/libtest-interrupted.txt");
+        pub(super) const SHOULD_PANIC: &str = include_str!("../tests/fixtures/libtest-should-panic.txt");
+        pub(super) const NATIVE_NOISE: &str = include_str!("../tests/fixtures/libtest-native-noise.txt");
     }
 
     #[test]

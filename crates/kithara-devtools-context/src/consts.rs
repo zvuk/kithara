@@ -47,6 +47,9 @@ pub(crate) const INCREMENTAL: &str = "CARGO_INCREMENTAL";
 pub(crate) const TRANSCRIPT_TAIL_LINES: usize = 40;
 
 #[cfg(test)]
+pub(crate) use fixtures::*;
+
+#[cfg(test)]
 mod fixtures {
     use std::time::Duration;
 
@@ -105,5 +108,3 @@ stack backtrace:
     pub(crate) const FIXTURE_FAILURE_EXIT_CODE: i32 = 7;
 }
 
-#[cfg(test)]
-pub(crate) use fixtures::*;
