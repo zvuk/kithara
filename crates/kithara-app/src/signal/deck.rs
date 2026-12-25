@@ -109,6 +109,7 @@ fn receipt_change(r: &TR<'_>, cur: Option<ActiveFade>) -> FadeStep {
 
 impl DeckControl for ObservedDeck {
     type Control = AppQueueControl;
+
     fn control(&self) -> Self::Control {
         self.inner.control()
     }
@@ -117,12 +118,15 @@ impl DeckControl for ObservedDeck {
 impl Player for ObservedDeck {
     type Command = <AppQueue as Player>::Command;
     type Snapshot = <AppQueue as Player>::Snapshot;
+
     fn settle(&mut self, r: TR<'_>, out: &mut Outbox<'_>) -> Settled {
         Player::settle(&mut self.inner, r, out)
     }
+
     fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
         Player::tick(&mut self.inner, now, out);
     }
+
     delegate::delegate! {
         to self.inner {
             fn apply(&mut self, cmd: Self::Command, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
@@ -158,10 +162,12 @@ impl HostedDeck<AppPools> for ObservedDeck {
         }
         res
     }
+
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::drain(&mut self.inner, pass, out);
         self.after(pass, false);
     }
+
     fn settle(&mut self, receipt: TR<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         let (change, applied) = receipt_change(&receipt, self.fading);
         HostedDeck::settle(&mut self.inner, receipt, pass, out);
@@ -172,10 +178,12 @@ impl HostedDeck<AppPools> for ObservedDeck {
         }
         self.after(pass, applied);
     }
+
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::tick(&mut self.inner, pass, out);
         self.after(pass, false);
     }
+
     delegate::delegate! {
         to self.inner {
             fn accept_tempo(&mut self, trajectory: &TempoTrajectory);
