@@ -339,12 +339,8 @@ fn merged_media(
     let mut media = facts.media.clone();
     let (idx, v_codec, v_cont) =
         matching_abr_variant(state, facts, hls).map_or((None, None, None), parse_variant);
-    let cur = (!facts.has_generation)
-        .then_some(state.current_variant)
-        .flatten()
-        .and_then(|i| u32::try_from(i).ok());
     media.variant_index = if hls {
-        media.variant_index.or(idx).or(cur)
+        media.variant_index.or(idx)
     } else {
         None
     };
