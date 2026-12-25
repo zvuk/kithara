@@ -627,7 +627,7 @@ impl Ledger {
         })
     }
 
-    /// Clear repeat intent when the attached pipeline actually ran whole.
+    /// Clear repeat intent when the attached pipeline ran in full.
     pub(super) fn clear_repeats(
         &self,
         head_sha: &str,

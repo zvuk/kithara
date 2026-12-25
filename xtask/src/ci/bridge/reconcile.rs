@@ -1305,7 +1305,7 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
     Ok(())
 }
 
-/// Normalize ledger repeats to the pipeline GitLab actually ran.
+/// Normalize ledger repeats to the pipeline GitLab ran.
 ///
 /// A recovered partial cannot inherit whole intent. Known Rest stays valid
 /// when stored reuse controls match. A whole fallback clears Rest intent.
@@ -1590,7 +1590,7 @@ enum MoveReach {
 /// them.
 ///
 /// Disjoint rejections stay waiting for the author. A full rejection that
-/// the move reaches re-verifies the whole current plan. Draft rejections
+/// the move reaches triggers a new check of the full plan. Draft rejections
 /// never ran the full set, so they rerun whole. Undecidable rejections
 /// re-check on the new base.
 fn moved_base(

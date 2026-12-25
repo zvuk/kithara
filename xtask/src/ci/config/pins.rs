@@ -429,14 +429,8 @@ mod tests {
         assert!(format!("{error:#}").contains("ast-grepp"));
     }
 
-    /// A package manager's prefix is machine state: Homebrew answers
-    /// `/opt/homebrew` on Apple silicon, `/usr/local` on Intel and
-    /// `/home/linuxbrew/.linuxbrew` on Linux, and an install built by hand
-    /// answers none of them. Whoever needs an installed tool therefore asks
-    /// where it lives and never writes the answer down, because a written one
-    /// only holds on the machine it was copied from. The build configuration
-    /// asks the package manager; the executor asks `CiHost::brew_root`, the
-    /// field the machine's own profile fills in.
+    /// Package-manager prefixes vary by host, so callers query the package
+    /// manager or `CiHost::brew_root` instead of hardcoding paths.
     #[test]
     fn nothing_writes_down_a_package_managers_prefix() {
         const DECLARED: [&str; 5] = [
