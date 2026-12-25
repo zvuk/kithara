@@ -3,6 +3,7 @@ use std::{num::NonZeroU32, ops::Range};
 use kithara::{
     abr::{AbrHandle, AbrMode, VariantInfo},
     analysis::{BeatGridModel, BeatSnapshot, RawBeatGrid, TrackAnalysis},
+    audio::{AudioEvent, DecoderEvent},
     events::{Envelope, EventReceiver, SlotId, TrackId},
     host::{DeckId, HostPoster},
     link::{GridAnswer, LinkedHostCommand},
@@ -22,13 +23,14 @@ use kithara::{
     queue::{QueueEvent, TrackEntry, TrackStatus},
     stream::AudioCodec,
 };
+use kithara_events::EventMeta;
 use num_traits::{ToPrimitive, cast::AsPrimitive};
 use tracing::{error, warn};
 
 use crate::{
     analysis::{AnalysisEvent, AnalysisHandle, GridState, TrackArtifacts},
     pools::{AppPools, AppQueueControl},
-    signal::{SignalObservation, project::EventScope},
+    signal::SignalObservation,
 };
 
 /// Snapshot of player state shared between the queue, the listener task,
@@ -158,10 +160,6 @@ impl UiState {
             beats: frames_to_fractions(grid.artifact().beats(), frames),
             downbeats: frames_to_fractions(grid.artifact().downbeats(), frames),
         })
-    }
-
-    fn prune_signal(&mut self) {
-        self.signal.retain_tracks(&self.tracks);
     }
 
     pub(crate) fn set_analysis(&mut self, analysis: Option<TrackArtifacts>) {
@@ -343,9 +341,8 @@ impl StateController {
         st.abr_variants = variants.iter().map(AbrVariant::from).collect();
         st.abr_mode = mode;
         st.active_variant = current_variant;
-        let snapshot = st.clone();
         drop(st);
-        self.publish_dj_events(&snapshot);
+        self.publish_dj_events();
     }
 }
 
@@ -377,12 +374,14 @@ impl StateController {
     /// The grid numbers each beat by its ordinal. A marker the pass could
     /// not place leaves a gap in the numbering rather than renumbering its
     /// neighbours.
-    fn publish_dj_events(&self, state: &UiState) {
-        let Some(current_index) = state.current_track_index else {
+    fn publish_dj_events(&self) {
+        let (index, position, analysis) =
+            self.read(|st| (st.current_track_index, st.position, st.analysis.clone()));
+        let Some(current_index) = index else {
             self.beat_clock.lock().last_beat_number = None;
             return;
         };
-        let Some(analysis) = state.analysis.as_ref() else {
+        let Some(analysis) = analysis else {
             return;
         };
         let Some(grid) = analysis.grid().map(BeatGridModel::as_raw) else {
@@ -410,7 +409,7 @@ impl StateController {
             return;
         }
 
-        let crossed = grid.beats.partition_point(|beat| beat.at <= state.position);
+        let crossed = grid.beats.partition_point(|beat| beat.at <= position);
         let last = beat_clock.last_beat_number;
         for beat in grid.beats[..crossed]
             .iter()
@@ -472,7 +471,7 @@ pub(crate) async fn listen(
             closed = held.changed() => held.mirror(&state, closed),
             event = rx.recv() => match event {
                 Ok(Envelope { event, meta, .. }) => {
-                    apply_event(&event, EventScope::from(&meta), &queue, &state);
+                    apply_event(&event, &meta, &queue, &state);
                     match event {
                         AnalysisEvent::Queue(
                             QueueEvent::NextTrackReady { .. }
@@ -679,22 +678,29 @@ fn same_revision(shown: Option<&TrackArtifacts>, next: Option<&TrackArtifacts>) 
 
 pub(crate) fn apply_event(
     event: &AnalysisEvent,
-    mut scope: EventScope,
+    meta: &EventMeta,
     q: &AppQueueControl,
     state: &Mutex<UiState>,
 ) {
-    let mut current = None;
-    if SignalObservation::wants_scope(event) {
-        let tid = match event {
-            AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => *id,
-            _ => scope.track,
-        };
-        let entry = tid.and_then(|id| q.track(id));
-        scope.changing = entry.is_some_and(|t| t.source_changing);
-        current = q.current().map(|t| t.id);
-    }
-    SignalObservation::observe_in(state, event, scope, current);
     match *event {
+        AnalysisEvent::Decoder(
+            DecoderEvent::DecoderChanged { .. } | DecoderEvent::ResamplerConfigured { .. },
+        )
+        | AnalysisEvent::Audio(
+            AudioEvent::FormatDetected { .. }
+            | AudioEvent::FormatChanged { .. }
+            | AudioEvent::PlaybackResamplerConfigured { .. },
+        ) => {
+            let current = q.current_signal_origin();
+            state.lock().signal.observe_media(event, meta, current);
+        }
+        AnalysisEvent::Session(SessionEvent::RouteChanged { .. }) => {
+            state.lock().signal.clear_route_facts(meta.seq);
+        }
+        AnalysisEvent::Queue(QueueEvent::TrackRemoved { id }) => {
+            state.lock().signal.remove(id);
+            apply_list(q, state);
+        }
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
             let mut st = state.lock();
             let current_index = id.and_then(|id| st.tracks.iter().position(|track| track.id == id));
@@ -712,7 +718,6 @@ pub(crate) fn apply_event(
         }
         AnalysisEvent::Queue(
             QueueEvent::TrackAdded { .. }
-            | QueueEvent::TrackRemoved { .. }
             | QueueEvent::TrackMetadataChanged { .. }
             | QueueEvent::TrackProtocolChanged { .. }
             | QueueEvent::TrackStatusChanged { .. },
@@ -736,7 +741,6 @@ fn apply_list(queue: &AppQueueControl, state: &Mutex<UiState>) {
         .current_track_index
         .and_then(|idx| st.tracks.get(idx).map(caption))
         .unwrap_or_default();
-    st.prune_signal();
 }
 
 fn caption(track: &TrackEntry) -> String {
@@ -1224,7 +1228,7 @@ mod tests {
             .expect("the pass publishes");
         wait_for_revision(&state, 1).await;
         controller.mutate(|st| st.position = 1.0);
-        controller.publish_dj_events(&controller.read(UiState::clone));
+        controller.publish_dj_events();
 
         let announced = match events.try_recv().expect("the deck announces a tempo").event {
             DjEvent::BpmDetected { info, .. } => info,
@@ -1253,7 +1257,7 @@ mod tests {
             .expect("the pass publishes again");
         wait_for_revision(&state, 2).await;
         controller.mutate(|st| st.position = 2.0);
-        controller.publish_dj_events(&controller.read(UiState::clone));
+        controller.publish_dj_events();
 
         assert_eq!(
             ticks(&mut events),

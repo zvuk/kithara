@@ -1,4 +1,4 @@
-use std::{cell::Cell, num::NonZeroU32};
+use std::num::NonZeroU32;
 
 use ::kithara::{
     abr::{AbrMode, VariantDuration, VariantIndex, VariantInfo},
@@ -9,30 +9,29 @@ use ::kithara::{
     effects::GainDb,
     events::TrackId,
     host::OutputDeviceSnapshot,
-    platform::sync::{Arc, Mutex},
+    platform::sync::Mutex,
     play::{
-        AlterationReason, AppliedDither, ConversionPreservation, CrossfadeSettings, EngineEvent,
-        ItemRole, OutputMode as OM, PathEvidence, PathInputs, PcmRepresentation, Pitch,
-        PlayerEvent, ResamplerStage, RouteChangeReason, RouteDescription, SessionEvent,
-        SessionSampleRate, SignalPathStage, SignalPathVerdict, SlotId, SourceProtocol,
-        StageEvidence, StretchKind, TrackRef, TrackSettings, TransportOrigin as TO, WarpControls,
+        AlterationReason, AppliedDither, ConversionPreservation, OutputMode as OM, PathEvidence,
+        PathInputs, PcmRepresentation, Pitch, ResamplerStage, RouteChangeReason, RouteDescription,
+        SessionEvent, SessionSampleRate, SignalPathStage, SignalPathVerdict, SourceProtocol,
+        StageEvidence, StretchKind, TrackSettings, TransportOrigin as TO, WarpControls,
     },
     queue::QueueEvent,
     signal::{AudioSpec, ChannelLayout, SampleDomain},
     stream::{AudioCodec as AC, ContainerFormat as CF, MediaInfo},
 };
 use kithara_app_library::{Playable, PlaybackChoice};
-use kithara_events::{EventBus, EventReceiver, ScopeLabel};
+use kithara_events::{Envelope, EventBus, EventReceiver, ScopeLabel};
 use kithara_test_utils::kithara;
 
 use super::{
-    SignalObservation, SignalOutputContext, SignalPathView, StageStatus, VerdictKind,
-    applied_eq_active, loaded_track_id,
-    project::{EventScope, resampler, shared_device},
+    SignalOutputContext, SignalPathView, StageStatus, VerdictKind, applied_eq_active,
+    loaded_signal_origin,
+    project::{resampler, shared_device},
 };
 use crate::{
     analysis::{
-        AnalysisEvent as AE, DeckSignalEvent as DSE,
+        AnalysisEvent as AE,
         fixtures::{queue_off, short_wav, track},
     },
     deck::TempoPercent,
@@ -44,9 +43,10 @@ use crate::{
 pub(crate) const R44: u32 = 44_100;
 pub(crate) const R48: u32 = 48_000;
 
-type SnapCtx<'state> = (&'state UiState, Option<&'state Playable>, Option<TrackId>);
+type Source = (TrackId, u64);
+type SnapCtx<'state> = (&'state UiState, Option<&'state Playable>, Option<Source>);
 type Dec = Option<(AC, CF, u32)>;
-type EmitIn = ((EventScope, Option<TrackId>), Dec, (u32, u32), (bool, bool));
+type EmitIn = (Dec, (u32, u32), (bool, bool));
 
 pub(crate) fn base_inputs(exclusive: bool) -> PathInputs {
     let pcm = |domain, bit_depth| PcmRepresentation { domain, bit_depth };
@@ -120,7 +120,7 @@ pub(crate) fn fixture_deck(letter: &'static str, idx: usize, loaded: bool) -> De
 fn build_snap(ctx: SnapCtx<'_>, eq: &[GainDb], cfg: TrackSettings, m: (OM, bool)) -> DeckSnapshot {
     let (mut dev, mut out) = (shared_device(), SignalOutputContext::default());
     (dev.mode, dev.channels, dev.sample_rate_hz) = (m.0, Some(2), Some(R48));
-    (out.active_track, out.device, out.eq_active) = (ctx.2, Some(dev), m.1);
+    (out.active_source, out.device, out.eq_active) = (ctx.2, Some(dev), m.1);
     let b = DeckSnapshot::builder().id(::kithara::host::DeckId::allocate().expect("id"));
     let b = b.letter("a").strip(MixStrip::new(0, 1));
     let b = b.eq_bands(eq.to_vec()).tempo(TempoPercent::DEFAULT);
@@ -161,26 +161,30 @@ fn set_abr(
     });
 }
 
-fn next_seq(seq: &Cell<u64>) -> u64 {
-    let n = seq.get() + 1;
-    seq.set(n);
-    n
+fn scope(bus: &EventBus, id: TrackId) -> EventBus {
+    bus.scoped_labeled(ScopeLabel {
+        deck: None,
+        track: Some(id),
+    })
 }
 
-fn scope(track: Option<TrackId>, origin: u64, changing: bool, seq: u64) -> EventScope {
-    EventScope {
-        track,
-        changing,
-        origin,
-        seq,
-    }
+fn publish(bus: &EventBus, event: AE) -> Envelope<AE> {
+    let mut rx = bus.subscribe::<AE>();
+    bus.publish(event);
+    rx.try_recv().expect("the subscriber receives the event")
 }
 
-fn emit(st: &Mutex<UiState>, seq: &Cell<u64>, ((sc, cur), d, (r0, r1), (f0, f1)): EmitIn) {
-    let post = |e| {
-        let mut scoped = sc;
-        scoped.seq = next_seq(seq);
-        SignalObservation::observe_in(st, &e, scoped, cur);
+fn emit(
+    st: &Mutex<UiState>,
+    bus: &EventBus,
+    current: Option<Source>,
+    (d, (r0, r1), (f0, f1)): EmitIn,
+) {
+    let post = |event| {
+        let env = publish(bus, event);
+        st.lock()
+            .signal
+            .observe_media(&env.event, &env.meta, current);
     };
     if let Some((codec, container, sample_rate)) = d {
         let a = st.lock().active_variant.clone();
@@ -253,9 +257,9 @@ fn check_t0(d: &DeckSnapshot, (o, v, c, hz): &(TO, Option<u32>, AC, u32)) -> boo
     )
 }
 
-fn shared_snapshot(state: &Mutex<UiState>, id: TrackId) -> DeckSnapshot {
+fn shared_snapshot(state: &Mutex<UiState>, source: Source) -> DeckSnapshot {
     build_snap(
-        (&state.lock(), None, Some(id)),
+        (&state.lock(), None, Some(source)),
         &[],
         TrackSettings::default(),
         (OM::SharedMixer, false),
@@ -306,27 +310,32 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue(sh
     let sh = |id| snap(id, None, &[], sh_flat);
     let status = |id, idx: usize| sh(id).signal_path_view.stages[idx].status;
     let verdict = |id, eq: &[GainDb], m| snap(id, None, eq, m).signal_path_view.verdict;
-    assert!(!applied_eq_active(&q) && sh(loaded_track_id(&q)).signal_path.is_none());
+    assert!(!applied_eq_active(&q) && sh(loaded_signal_origin(&q)).signal_path.is_none());
     let hls_url = "https://example.test/live.m3u8";
     let flac_url = "https://example.test/direct.flac";
     let (id, _) = track(&host, 1, &short_wav).await;
     let (t2, _) = track(&host, 2, &short_wav).await;
-    let seq = Cell::new(0);
-    let next = || next_seq(&seq);
-    let on = |id, o, ev| apply_event(&ev, scope(Some(id), o, false, next()), &q, &state);
-    let q_ev = |id, ev| on(id, 0, AE::Queue(ev));
+    let bus = EventBus::default();
+    let (a, b) = (scope(&bus, id), scope(&bus, t2));
+    let on = |event| {
+        let env = publish(&bus, event);
+        apply_event(&env.event, &env.meta, &q, &state);
+    };
+    let q_ev = |ev| on(AE::Queue(ev));
     let sync_urls = || {
         let mut st = state.lock();
         st.tracks[0].url = Some(hls_url.into());
+        st.tracks[0].protocol = Some(SourceProtocol::Hls);
         if let Some(t) = st.tracks.get_mut(1) {
             t.url = Some(flac_url.into());
+            t.protocol = None;
         }
     };
-    q_ev(id, QueueEvent::TrackAdded { id, index: 0 });
+    q_ev(QueueEvent::TrackAdded { id, index: 0 });
     sync_urls();
     let previewed = state.lock().current_track_index == Some(0);
-    q_ev(id, QueueEvent::CurrentTrackChanged { id: Some(id) });
-    assert!(previewed && sh(loaded_track_id(&q)).signal_path.is_none());
+    q_ev(QueueEvent::CurrentTrackChanged { id: Some(id) });
+    assert!(previewed && sh(loaded_signal_origin(&q)).signal_path.is_none());
     set_abr(
         &state,
         AbrMode::Auto(None),
@@ -335,10 +344,10 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue(sh
         "mp4a.40.2",
         "audio/mp4",
     );
-    let (cur, c2, sc1) = (Some(id), Some(t2), scope(Some(id), 10, false, 0));
+    let (cur, c2) = (Some((id, a.id())), Some((t2, b.id())));
     let flac48 = Some((AC::Flac, CF::Flac, R48));
-    let media = |sc, c, d, r, f| emit(&state, &seq, ((sc, c), d, r, f));
-    media(sc1, cur, Some((AC::AacLc, CF::Fmp4, R48)), (R44, R48), both);
+    let media = |bus, c, d, r, f| emit(&state, bus, c, (d, r, f));
+    media(&a, cur, Some((AC::AacLc, CF::Fmp4, R48)), (R44, R48), both);
     let active = sh(cur);
     let hls_a = (TO::Hls { adaptive: true }, Some(0), AC::AacLc, R44);
     assert!(status(cur, 1) == StageStatus::Unverified && status(cur, 5) == StageStatus::Active);
@@ -355,12 +364,13 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue(sh
     let hls_m = (TO::Hls { adaptive: false }, Some(0), AC::AacLc, R44);
     assert!(check_t0(&sh(cur), &hls_m) && status(cur, 5) == StageStatus::Active);
     for flags in [(false, false), (true, false), (false, true)] {
-        media(sc1, cur, flac48, (R48, R48), flags);
+        media(&a, cur, flac48, (R48, R48), flags);
         assert_eq!(status(cur, 5), StageStatus::Unverified);
     }
     let sp = AudioSpec::new(ChannelLayout::STEREO, NonZeroU32::new(R48).expect("rate"));
-    on(id, 10, AE::Audio(AudioEvent::FormatDetected { spec: sp }));
-    media(sc1, cur, None, (R48, R48), (true, false));
+    let format = publish(&a, AE::Audio(AudioEvent::FormatDetected { spec: sp }));
+    apply_event(&format.event, &format.meta, &q, &state);
+    media(&a, cur, None, (R48, R48), (true, false));
     assert_eq!(verdict(cur, &[], sh_flat), VerdictKind::Shared);
     assert_eq!(status(cur, 5), StageStatus::Unverified);
     assert_eq!(
@@ -378,63 +388,50 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue(sh
     let held = TrackSettings::builder().controls(pitch).build();
     let hv = build_snap((&state.lock(), None, cur), &[], held, sh_flat);
     assert_eq!(hv.signal_path_view.verdict, VerdictKind::Altered);
-    q_ev(t2, QueueEvent::TrackAdded { id: t2, index: 1 });
+    q_ev(QueueEvent::TrackAdded { id: t2, index: 1 });
     sync_urls();
-    media(scope(c2, 20, false, 0), cur, flac48, (R48, R48), both);
-    assert_eq!(state.lock().signal.tracks[&id].media.codec, Some(AC::Flac));
+    media(&b, cur, flac48, (R48, R48), both);
+    let hls_flac = (TO::Hls { adaptive: false }, Some(1), AC::Flac, R48);
+    assert!(check_t0(&sh(cur), &hls_flac));
     let cat = catalogue(hls_url, flac_url);
-    let (xfade, from, to) = (CrossfadeSettings::default(), SlotId::new(0), SlotId::new(1));
-    let out_item = ItemRole::Outgoing(TrackRef::new(id, from, Arc::from(hls_url)));
-    let e1 = AE::Engine(EngineEvent::CrossfadeCompleted { from, to });
-    let e2 = AE::Player(PlayerEvent::ItemDidPlayToEnd { item: out_item });
-    for done in [e1, e2] {
-        q_ev(t2, QueueEvent::CrossfadeStarted { settings: xfade });
-        q_ev(t2, QueueEvent::CurrentTrackChanged { id: c2 });
-        let xv = sh(c2).signal_path_view;
-        assert!(xv.verdict == VerdictKind::Altered && xv.stages[4].detail == "Crossfade active");
-        on(id, 0, done);
-        assert_eq!(verdict(c2, &[], sh_flat), VerdictKind::Shared);
-        assert_eq!(status(c2, 4), StageStatus::Unverified);
-    }
+    q_ev(QueueEvent::CurrentTrackChanged { id: Some(t2) });
     let prog_t0 = (TO::RemoteProgressive, None, AC::Flac, R48);
     assert!(check_t0(&snap(c2, Some(&cat), &[], sh_flat), &prog_t0));
     state.lock().tracks[1].protocol = Some(SourceProtocol::Hls);
-    let mp3_44 = Some((AC::Mp3, CF::MpegAudio, R48));
-    let sig = |e| on(t2, 0, AE::Signal(e));
-    let stage_mp3 = |origin| {
-        let staged = scope(c2, origin, true, 0);
-        media(staged, c2, mp3_44, (R44, R48), (true, false));
-    };
-    stage_mp3(21);
+    assert!(check_t0(&snap(c2, Some(&cat), &[], sh_flat), &hls_flac));
+    state.lock().tracks[1].protocol = Some(SourceProtocol::File);
+    let mp3 = Some((AC::Mp3, CF::MpegAudio, R44));
+    let rejected = scope(&bus, t2);
+    media(&rejected, c2, mp3, (R44, R48), (true, false));
     assert!(check_t0(&sh(c2), &prog_t0) && verdict(c2, &[], sh_flat) == VerdictKind::Shared);
-    sig(DSE::SourceRestored(t2));
-    media(scope(c2, 21, false, 0), c2, None, (R44, R48), (false, true));
+    media(&rejected, c2, None, (R44, R48), (false, true));
     assert!(check_t0(&sh(c2), &prog_t0));
     assert_eq!(status(c2, 5), StageStatus::Unverified);
     assert_eq!(
         sh(c2).signal_path_view.stages[5].detail,
         "48.0 kHz / OS unverified"
     );
-    media(scope(c2, 22, true, 0), c2, mp3_44, (R44, R48), both);
-    sig(DSE::SourceCommitted(t2));
+    let replacement = scope(&bus, t2);
+    media(&replacement, c2, mp3, (R44, R48), both);
+    let c2 = Some((t2, replacement.id()));
     let mp3_t0 = (TO::RemoteProgressive, None, AC::Mp3, R44);
     assert!(check_t0(&sh(c2), &mp3_t0) && verdict(c2, &[], sh_flat) == VerdictKind::Altered);
     let rc = SessionEvent::RouteChanged {
         reason: RouteChangeReason::Unknown,
         previous_route: RouteDescription::default(),
     };
-    on(t2, 0, AE::Session(rc));
+    on(AE::Session(rc));
     let ex = (OM::ExclusiveDirect, false);
     assert_eq!(status(cur, 5), StageStatus::Unverified);
     assert_eq!(verdict(cur, &[], ex), VerdictKind::Unverified);
     assert_eq!(sh(c2).signal_path_view.stages[5].detail, "Active");
     resync_after_lag(&q, &state);
     sync_urls();
-    stage_mp3(23);
-    assert!(state.lock().signal.tracks.is_empty());
+    let pending = scope(&bus, t2);
+    media(&pending, c2, mp3, (R44, R48), (true, false));
+    check_resamplers(&sh(c2), None, None);
     assert_eq!(verdict(c2, &[], sh_flat), VerdictKind::Shared);
-    sig(DSE::SourceRestored(t2));
-    media(scope(c2, 23, false, 0), c2, None, (R44, R48), (false, true));
+    media(&pending, c2, None, (R44, R48), (false, true));
     assert_eq!(verdict(c2, &[], sh_flat), VerdictKind::Shared);
     assert_eq!(status(c2, 5), StageStatus::Unverified);
     host.close().await;
@@ -446,10 +443,8 @@ async fn real_event_receiver_preserves_resampler_evidence_across_channels(short_
     let (id, _) = track(&host, 1, &short_wav).await;
     let state = Mutex::new(UiState::new(&q));
     let bus = EventBus::default();
-    let scoped = bus.scoped_labeled(ScopeLabel {
-        deck: None,
-        track: Some(id),
-    });
+    let scoped = scope(&bus, id);
+    let source = (id, scoped.id());
     let mut rx: EventReceiver<AE> = bus.subscribe();
     scoped.publish(decoder_changed(AC::AacLc, CF::Fmp4, R48, None));
     scoped.publish(decoder_resampler(R44, R48));
@@ -458,23 +453,21 @@ async fn real_event_receiver_preserves_resampler_evidence_across_channels(short_
         let env = rx
             .try_recv()
             .expect("three events were published before the drain");
-        apply_event(&env.event, EventScope::from(&env.meta), &q, &state);
+        apply_event(&env.event, &env.meta, &q, &state);
     }
     let decoder = Some(resampler((R44, R48), false));
     let playback = Some(resampler((R48, R48), true));
-    let snap = shared_snapshot(&state, id);
+    let snap = shared_snapshot(&state, source);
     check_resamplers(&snap, decoder, playback);
     let stage = &snap.signal_path_view.stages[5];
     assert_eq!(stage.status, StageStatus::Active);
     assert!(stage.detail.contains("44.1 kHz -> 48.0 kHz"));
-    {
-        let st = state.lock();
-        assert_eq!(st.signal.tracks[&id].media.codec, Some(AC::AacLc));
-        assert_eq!(st.signal.tracks[&id].media.sample_rate, Some(R44));
-    }
-    let origin = scoped.id();
+    let expected = (TO::Local, None, AC::AacLc, R44);
+    assert!(check_t0(&snap, &expected));
     let observe = |ev, seq| {
-        SignalObservation::observe_in(&state, &ev, scope(Some(id), origin, false, seq), Some(id));
+        let mut env = publish(&scoped, ev);
+        env.meta.seq = seq;
+        apply_event(&env.event, &env.meta, &q, &state);
     };
     observe(AE::Audio(playback_resampler(R48, R48)), 102);
     observe(AE::Decoder(decoder_resampler(R44, R48)), 101);
@@ -482,8 +475,8 @@ async fn real_event_receiver_preserves_resampler_evidence_across_channels(short_
         AE::Decoder(decoder_changed(AC::AacLc, CF::Fmp4, R48, None)),
         100,
     );
-    assert_eq!(state.lock().signal.tracks[&id].media.sample_rate, Some(R44));
-    let reordered = shared_snapshot(&state, id);
+    let reordered = shared_snapshot(&state, source);
+    assert!(check_t0(&reordered, &expected));
     check_resamplers(&reordered, decoder, playback);
     assert_eq!(
         reordered.signal_path_view.stages[5].status,
@@ -495,7 +488,7 @@ async fn real_event_receiver_preserves_resampler_evidence_across_channels(short_
     );
     observe(AE::Decoder(decoder_resampler(R44, R48)), 99);
     observe(AE::Audio(playback_resampler(R44, R48)), 102);
-    let fresh = shared_snapshot(&state, id);
+    let fresh = shared_snapshot(&state, source);
     check_resamplers(&fresh, None, None);
     assert_eq!(
         fresh.signal_path_view.stages[5].status,
@@ -509,140 +502,111 @@ async fn real_event_receiver_preserves_resampler_evidence_across_channels(short_
         120,
     );
     observe(AE::Audio(playback_resampler(R44, R48)), 119);
-    check_resamplers(&shared_snapshot(&state, id), None, None);
+    check_resamplers(&shared_snapshot(&state, source), None, None);
     observe(AE::Audio(playback_resampler(R48, R48)), 121);
-    check_resamplers(&shared_snapshot(&state, id), None, playback);
+    check_resamplers(&shared_snapshot(&state, source), None, playback);
     host.close().await;
 }
 
 #[kithara::test(native, tokio)]
-async fn interleaved_outgoing_events_preserve_staged_replacement_across_commit_and_rollback(
-    short_wav: String,
-) {
+async fn replacement_outcomes_select_only_the_accepted_receiver(short_wav: String) {
     let (host, q) = queue_off().await;
     let (id, _) = track(&host, 1, &short_wav).await;
-    let state = Mutex::new(UiState::new(&q));
-    let seq = Cell::new(0);
-    let media = |origin, changing, d, r, f| {
-        emit(
-            &state,
-            &seq,
-            ((scope(Some(id), origin, changing, 0), Some(id)), d, r, f),
-        );
-    };
-    let observe = |origin, changing, ev| {
-        SignalObservation::observe_in(
-            &state,
-            &ev,
-            scope(Some(id), origin, changing, next_seq(&seq)),
-            Some(id),
-        );
-    };
-    let flac48 = Some((AC::Flac, CF::Flac, R48));
-    let mp3_48 = Some((AC::Mp3, CF::MpegAudio, R48));
-    media(10, false, flac48, (R48, R48), (true, true));
-    media(11, true, mp3_48, (R44, R48), (true, false));
-    let sp = AudioSpec::stereo(NonZeroU32::new(R48).expect("rate"));
-    observe(10, true, AE::Audio(AudioEvent::FormatDetected { spec: sp }));
-    observe(
-        10,
-        true,
-        AE::Decoder(DecoderEvent::TransitionHold {
-            source_exhausted: false,
-        }),
-    );
-    observe(
-        0,
-        true,
-        AE::Decoder(decoder_changed(AC::AacLc, CF::Fmp4, R48, None)),
-    );
-    observe(
-        9,
-        true,
-        AE::Decoder(decoder_changed(AC::AacLc, CF::Fmp4, R48, None)),
-    );
-    {
-        let st = state.lock();
-        assert_eq!(st.signal.tracks[&id].media.codec, Some(AC::Flac));
-        assert_eq!(st.signal.tracks[&id].media.sample_rate, Some(R48));
-    }
-    observe(0, false, AE::Signal(DSE::SourceRestored(id)));
-    observe(11, true, AE::Audio(playback_resampler(R44, R48)));
-    {
-        let st = state.lock();
-        assert_eq!(st.signal.tracks[&id].media.codec, Some(AC::Flac));
-        assert_eq!(st.signal.tracks[&id].media.sample_rate, Some(R48));
-    }
+    let bus = EventBus::default();
+    let original = scope(&bus, id);
+    let first = scope(&bus, id);
+    let second = scope(&bus, id);
     let bypass = Some(resampler((R48, R48), true));
-    check_resamplers(&shared_snapshot(&state, id), bypass, bypass);
-    media(12, true, mp3_48, (R44, R48), (true, false));
-    observe(
-        10,
-        true,
-        AE::Audio(AudioEvent::FormatChanged { old: sp, new: sp }),
-    );
-    observe(
-        10,
-        true,
-        AE::Decoder(DecoderEvent::TransitionHold {
-            source_exhausted: false,
-        }),
-    );
-    observe(12, true, AE::Audio(playback_resampler(R48, R48)));
-    observe(10, true, AE::Decoder(decoder_resampler(R48, R48)));
-    observe(0, false, AE::Signal(DSE::SourceCommitted(id)));
-    let snap = shared_snapshot(&state, id);
-    check_resamplers(&snap, Some(resampler((R44, R48), false)), bypass);
-    {
-        let st = state.lock();
-        assert_eq!(st.signal.tracks[&id].media.codec, Some(AC::Mp3));
-        assert_eq!(st.signal.tracks[&id].media.sample_rate, Some(R44));
-    }
-    assert_eq!(snap.signal_path_view.stages[5].status, StageStatus::Active);
-    observe(
-        10,
-        false,
-        AE::Decoder(decoder_changed(AC::Flac, CF::Flac, R48, None)),
-    );
-    {
-        let st = state.lock();
-        assert_eq!(st.signal.tracks[&id].media.codec, Some(AC::Mp3));
-        assert_eq!(st.signal.tracks[&id].media.sample_rate, Some(R44));
+    let converted = Some(resampler((R44, R48), false));
+    let flac = (TO::Local, None, AC::Flac, R48);
+    let mp3 = (TO::Local, None, AC::Mp3, R44);
+    let aac = (TO::Local, None, AC::AacLc, R48);
+    for accepted in [&original, &first, &second] {
+        let state = Mutex::new(UiState::new(&q));
+        let current = (id, accepted.id());
+        let snapshot = || shared_snapshot(&state, current);
+        let mut rx = bus.subscribe::<AE>();
+        original.publish(decoder_changed(AC::Flac, CF::Flac, R48, None));
+        original.publish(decoder_resampler(R48, R48));
+        first.publish(decoder_changed(AC::Mp3, CF::MpegAudio, R44, None));
+        original.publish(playback_resampler(R48, R48));
+        first.publish(decoder_resampler(R44, R48));
+        second.publish(decoder_changed(AC::AacLc, CF::Fmp4, R48, None));
+        second.publish(decoder_resampler(R48, R48));
+        first.publish(playback_resampler(R48, R48));
+        second.publish(playback_resampler(R48, R48));
+        for _ in 0..9 {
+            let env = rx.try_recv().expect("queued media");
+            state
+                .lock()
+                .signal
+                .observe_media(&env.event, &env.meta, Some(current));
+        }
+        let expected = if accepted.id() == original.id() {
+            &flac
+        } else if accepted.id() == first.id() {
+            &mp3
+        } else {
+            &aac
+        };
+        let decoder = if accepted.id() == first.id() {
+            converted
+        } else {
+            bypass
+        };
+        assert!(check_t0(&snapshot(), expected));
+        check_resamplers(&snapshot(), decoder, bypass);
+        let late = publish(&original, AE::Audio(playback_resampler(R48, R48)));
+        state
+            .lock()
+            .signal
+            .observe_media(&late.event, &late.meta, Some(current));
+        assert!(check_t0(&snapshot(), expected));
+        check_resamplers(&snapshot(), decoder, bypass);
     }
     host.close().await;
 }
 
-#[kithara::test]
-fn crossfade_completion_ignores_stale_outgoing_track() {
-    let state = Mutex::new(UiState::empty());
-    let (from, to) = (TrackId::from(1), TrackId::from(2));
-    let post = |event, seq| {
-        SignalObservation::observe_in(&state, &event, scope(None, 0, false, seq), Some(from));
+#[kithara::test(native, tokio)]
+async fn reopened_track_uses_new_facts_after_queue_events_drain_first(short_wav: String) {
+    let (host, q) = queue_off().await;
+    let (id, _) = track(&host, 1, &short_wav).await;
+    let (other, _) = track(&host, 2, &short_wav).await;
+    let state = Mutex::new(UiState::new(&q));
+    let bus = EventBus::default();
+    let a = scope(&bus, id);
+    let reopened = scope(&bus, id);
+    let mut rx = bus.subscribe::<AE>();
+    a.publish(decoder_changed(AC::Flac, CF::Flac, R48, None));
+    a.publish(decoder_resampler(R48, R48));
+    let drain = |rx: &mut EventReceiver<AE>| {
+        let env = rx.try_recv().expect("queued event");
+        apply_event(&env.event, &env.meta, &q, &state);
     };
-    let end = |id| {
-        let track = TrackRef::new(id, SlotId::new(0), Arc::from("a.flac"));
-        AE::Player(PlayerEvent::ItemDidPlayToEnd {
-            item: ItemRole::Outgoing(track),
-        })
-    };
-    let settings = CrossfadeSettings::default();
-    post(AE::Queue(QueueEvent::CrossfadeStarted { settings }), 10);
-    post(
-        AE::Queue(QueueEvent::CurrentTrackChanged { id: Some(to) }),
-        11,
+    drain(&mut rx);
+    drain(&mut rx);
+    assert!(check_t0(
+        &shared_snapshot(&state, (id, a.id())),
+        &(TO::Local, None, AC::Flac, R48)
+    ));
+    bus.publish(QueueEvent::CurrentTrackChanged { id: Some(other) });
+    reopened.publish(decoder_changed(AC::Mp3, CF::MpegAudio, R44, None));
+    reopened.publish(decoder_resampler(R44, R48));
+    reopened.publish(playback_resampler(R48, R48));
+    bus.publish(QueueEvent::CurrentTrackChanged { id: Some(id) });
+    drain(&mut rx);
+    drain(&mut rx);
+    assert_eq!(state.lock().current_track_index, Some(0));
+    let snapshot = || shared_snapshot(&state, (id, reopened.id()));
+    check_resamplers(&snapshot(), None, None);
+    for _ in 0..3 {
+        drain(&mut rx);
+    }
+    assert!(check_t0(&snapshot(), &(TO::Local, None, AC::Mp3, R44)));
+    check_resamplers(
+        &snapshot(),
+        Some(resampler((R44, R48), false)),
+        Some(resampler((R48, R48), true)),
     );
-    assert!(state.lock().signal.crossfade_active(to));
-    assert!(!state.lock().signal.crossfade_active(from));
-    post(
-        AE::Engine(EngineEvent::CrossfadeCompleted {
-            from: SlotId::new(0),
-            to: SlotId::new(1),
-        }),
-        9,
-    );
-    assert!(state.lock().signal.crossfade_active(to));
-    post(end(TrackId::from(99)), 12);
-    assert!(state.lock().signal.crossfade_active(to));
-    post(end(from), 13);
-    assert!(!state.lock().signal.crossfade_active(to));
+    host.close().await;
 }

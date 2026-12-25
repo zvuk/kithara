@@ -14,8 +14,7 @@ use crate::{
     config::AppConfig,
     engine::DeckCmd,
     mix::{MixState, MixStrip},
-    pools::AppHost,
-    signal::ObservedDeck,
+    pools::{AppHost, AppQueue},
     state::{GridPost, StateController},
 };
 
@@ -41,7 +40,7 @@ impl DeckSet {
     pub(crate) fn new(
         config: &AppConfig,
         mut host: AppHost,
-        mut controller: impl FnMut(&HostOwned<ObservedDeck>, &CancelToken, GridPost) -> StateController,
+        mut controller: impl FnMut(&HostOwned<AppQueue>, &CancelToken, GridPost) -> StateController,
     ) -> Result<Self, PlayError> {
         let count = Self::LETTERS.len();
 

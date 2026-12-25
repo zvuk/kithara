@@ -1,8 +1,7 @@
-use kithara_decode::{
-    DecodeError, DecoderBackend as DecodeBackend, DecoderResamplerConfig, ErrorClass,
-};
+use std::num::NonZeroU32;
+
+use kithara_decode::{DecodeError, DecoderBackend as DecodeBackend, ErrorClass};
 use kithara_platform::time::Duration;
-use kithara_resampler::ResamplerBackend;
 use kithara_signal::AudioSpec;
 use kithara_stream::MediaInfo;
 
@@ -24,7 +23,7 @@ pub(crate) const fn map_decoder_backend(backend: DecodeBackend) -> EventDecoderB
     }
 }
 
-pub(crate) fn map_resampler_kind(name: &'static str) -> ResamplerKind {
+fn map_resampler_kind(name: &'static str) -> ResamplerKind {
     match name {
         "rubato" => ResamplerKind::Rubato,
         "apple" => ResamplerKind::Apple,
@@ -33,7 +32,7 @@ pub(crate) fn map_resampler_kind(name: &'static str) -> ResamplerKind {
     }
 }
 
-pub(crate) fn map_playback_resampler_kind(name: &'static str) -> PlaybackResamplerKind {
+fn map_playback_resampler_kind(name: &'static str) -> PlaybackResamplerKind {
     match name {
         "rubato" => PlaybackResamplerKind::Rubato,
         "glide" => PlaybackResamplerKind::Glide,
@@ -168,38 +167,24 @@ pub(crate) fn decoder_gapless_event(
     })
 }
 
-pub(crate) fn decoder_resampler_event<B>(
-    resampler: Option<&DecoderResamplerConfig<B>>,
+pub(crate) fn resampler_events(
+    native_rate: NonZeroU32,
     spec: AudioSpec,
-    input_rate: Option<u32>,
-) -> Option<DecoderEvent>
-where
-    B: ResamplerBackend,
-{
-    let resampler = resampler?;
-    let input_rate = input_rate.unwrap_or_else(|| spec.sample_rate.get());
-    Some(DecoderEvent::ResamplerConfigured {
-        backend: map_resampler_kind(resampler.backend.name()),
-        input_rate,
-        output_rate: resampler.target_sample_rate.get(),
+    host_rate: NonZeroU32,
+    backend: &'static str,
+) -> (DecoderEvent, AudioEvent) {
+    let decoder = DecoderEvent::ResamplerConfigured {
+        backend: map_resampler_kind(backend),
+        input_rate: native_rate.get(),
+        output_rate: spec.sample_rate.get(),
         channels: spec.channels(),
-        bypassed: input_rate == resampler.target_sample_rate.get(),
-    })
-}
-
-pub(crate) fn playback_resampler_event<B>(
-    backend: &B,
-    host_sample_rate: u32,
-    source_sample_rate: Option<u32>,
-) -> Option<AudioEvent>
-where
-    B: ResamplerBackend,
-{
-    let source_sample_rate = source_sample_rate?;
-    Some(AudioEvent::PlaybackResamplerConfigured {
-        backend: map_playback_resampler_kind(backend.name()),
-        host_sample_rate,
-        source_sample_rate,
-        active: host_sample_rate != source_sample_rate && backend.name() != "none",
-    })
+        bypassed: native_rate == spec.sample_rate,
+    };
+    let playback = AudioEvent::PlaybackResamplerConfigured {
+        backend: map_playback_resampler_kind(backend),
+        host_sample_rate: host_rate.get(),
+        source_sample_rate: spec.sample_rate.get(),
+        active: host_rate != spec.sample_rate && backend != "none",
+    };
+    (decoder, playback)
 }

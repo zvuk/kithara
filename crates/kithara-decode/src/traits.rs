@@ -1,6 +1,6 @@
 use std::{
     io::{ErrorKind, Read, Seek},
-    num::NonZeroUsize,
+    num::{NonZeroU32, NonZeroUsize},
 };
 
 use kithara_platform::time::Duration;
@@ -269,6 +269,11 @@ pub trait Decoder: Send + 'static {
     /// Raw PCM coordinate of track-media zero, independent of gapless policy and seeks.
     fn media_origin(&self) -> Option<Duration> {
         None
+    }
+
+    /// PCM rate before decoder-side sample rate conversion.
+    fn native_sample_rate(&self) -> NonZeroU32 {
+        self.spec().sample_rate
     }
 
     /// Decode the next chunk of PCM data.

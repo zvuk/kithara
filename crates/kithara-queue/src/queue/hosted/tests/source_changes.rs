@@ -47,6 +47,10 @@ async fn a_failed_replacement_load_preserves_the_playing_source(
     let (mut queue, first, _, mut rig, dir) =
         selected(&worker_owner.0, FixtureSource::Synthetic).await;
     let before = queue.control().current().unwrap();
+    let original = queue
+        .control()
+        .current_signal_origin()
+        .expect("playing source");
     let mut events = queue.control().subscribe::<QueueEvent>();
     apply(
         &mut queue,
@@ -58,6 +62,7 @@ async fn a_failed_replacement_load_preserves_the_playing_source(
     )
     .unwrap();
     let seq = selected_load_seq(&queue);
+    assert_eq!(queue.control().current_signal_origin(), Some(original));
     let _request = requested_load(&mut rig, seq);
     rig.opens
         .resume(seq, (), ())
@@ -74,6 +79,7 @@ async fn a_failed_replacement_load_preserves_the_playing_source(
     );
     assert!(!after.source_changing);
     assert!(after.source_failed);
+    assert_eq!(queue.control().current_signal_origin(), Some(original));
     assert!(queue.control().is_playing());
     assert!(queue.target.is_none());
     assert!(

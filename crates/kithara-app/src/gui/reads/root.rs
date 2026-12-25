@@ -1171,11 +1171,7 @@ mod tests {
         unknown.evidence.resampling.dither = Some(AppliedDither::None);
         set_path(&mut s.decks[0], &unknown);
         assert!(is(&s, "5:stage_status", Text("UNVERIFIED")));
-        assert!(is(
-            &s,
-            "5:stage_detail",
-            Text("Software bypass at 48.0 kHz")
-        ));
+        assert!(is(&s, "5:stage_detail", Text("Unverified")));
         p.decoder_resampler = Some(resampler((R44, R48), false));
         set_path(&mut s.decks[0], &p);
         assert!(is(&s, "verdict", Text("ALTERED")) && is(&s, "5:stage_active", Bool(true)));

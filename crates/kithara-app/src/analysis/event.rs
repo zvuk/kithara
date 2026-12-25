@@ -1,16 +1,9 @@
 use kithara::{
     audio::{AudioEvent, DecoderEvent},
-    events::TrackId,
     play::{EngineEvent, PlayerEvent, SessionEvent},
     queue::QueueEvent,
 };
-use kithara_events::{Event, EventSet};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Event)]
-pub(crate) enum DeckSignalEvent {
-    SourceCommitted(TrackId),
-    SourceRestored(TrackId),
-}
+use kithara_events::EventSet;
 
 #[derive(Clone, Debug, EventSet)]
 #[non_exhaustive]
@@ -21,5 +14,4 @@ pub(crate) enum AnalysisEvent {
     Session(SessionEvent),
     Decoder(DecoderEvent),
     Audio(AudioEvent),
-    Signal(DeckSignalEvent),
 }

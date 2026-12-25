@@ -33,8 +33,7 @@ use crate::{
     config::{AppBroadcastConfig, AppConfig},
     deck::{DeckSet, EqMode, mock},
     engine::{Engine, EngineSnapshot, Envelope},
-    pools::{AppHost, AppQueueControl},
-    signal::ObservedDeck,
+    pools::{AppHost, AppQueue, AppQueueControl},
     state::{GridPost, StateController},
 };
 
@@ -113,7 +112,7 @@ impl Rig {
         broadcast: Broadcaster,
         analysis: AnalysisHandle,
         plugins: Vec<Registration>,
-        mut model: impl FnMut(&HostOwned<ObservedDeck>, &CancelToken, GridPost) -> StateController,
+        mut model: impl FnMut(&HostOwned<AppQueue>, &CancelToken, GridPost) -> StateController,
     ) -> Self {
         let mut deck_tokens = Vec::new();
         let mut session = DeckSet::new(config, host, |queue, cancel, grids| {

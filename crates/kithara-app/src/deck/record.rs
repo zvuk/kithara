@@ -21,7 +21,7 @@ use crate::{
     engine::DeckSnapshot,
     mix::MixStrip,
     pools::{self, AppHost, AppQueue, AppQueueControl},
-    signal::{ObservedDeck, SignalOutputContext, applied_eq_active, loaded_track_id},
+    signal::{SignalOutputContext, applied_eq_active, loaded_signal_origin},
     state::{GridPost, StateController},
 };
 
@@ -29,7 +29,7 @@ use crate::{
 pub struct DeckRecord {
     pub(super) letter: &'static str,
     pub(super) catalogue: Catalog,
-    pub(super) queue: HostOwned<ObservedDeck>,
+    pub(super) queue: HostOwned<AppQueue>,
     pub(super) strip: MixStrip,
     pub(super) eq_bands: Vec<GainDb>,
     cancel: CancelToken,
@@ -81,7 +81,7 @@ impl DeckRecord {
         strip: MixStrip,
         config: &AppConfig,
         host: &mut AppHost,
-        controller: impl FnOnce(&HostOwned<ObservedDeck>, &CancelToken, GridPost) -> StateController,
+        controller: impl FnOnce(&HostOwned<AppQueue>, &CancelToken, GridPost) -> StateController,
     ) -> Result<Self, PlayError> {
         let cancel = config.shutdown.child();
 
@@ -122,7 +122,7 @@ impl DeckRecord {
                 })?;
         }
 
-        let queue = host.insert(ObservedDeck::new(AppQueue::new(queue_config)))?;
+        let queue = host.insert(AppQueue::new(queue_config))?;
         let grids = GridPost::new(queue.id(), host.poster());
         let controller = controller(&queue, &cancel, grids);
         let eq_bands = vec![GainDb::default(); config.eq_bands];
@@ -264,7 +264,8 @@ impl DeckRecord {
     pub(crate) fn snapshot(&self, mut signal_output: SignalOutputContext) -> DeckSnapshot {
         let synced = self.shows_sync();
         let queue = self.queue();
-        signal_output.active_track = loaded_track_id(queue);
+        signal_output.active_source = loaded_signal_origin(queue);
+        signal_output.crossfade_active = queue.is_crossfading();
         signal_output.eq_active = applied_eq_active(queue);
         signal_output.pitch = queue.applied_controls().as_ref().map(WarpControls::pitch);
         self.controller.read(|state| {

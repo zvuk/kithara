@@ -189,13 +189,19 @@ mod tests {
 
 #[cfg(test)]
 mod library {
-    use ::kithara::ui::app::Ui;
+    use ::kithara::ui::{
+        app::{App as _, Ui},
+        render::ReadValue::Text,
+    };
     use kithara_test_utils::kithara;
 
     use super::{Studio, window_size};
-    use crate::gui::test_fixture::{
-        self,
-        retained::{click, laid, press, studio, studio_with_snapshot, tree_row},
+    use crate::{
+        gui::test_fixture::{
+            self,
+            retained::{click, laid, press, studio, studio_with_snapshot, tree_row},
+        },
+        signal::tests::fixture_deck,
     };
 
     fn mounted(check: impl FnOnce(&mut Ui<'_, Studio>)) {
@@ -271,9 +277,6 @@ mod library {
 
     #[kithara::test(native)]
     fn signal_path_popover_toggles_per_deck_in_retained_studio() {
-        use ::kithara::ui::{app::App as _, render::ReadValue::Text};
-
-        use crate::signal::tests::fixture_deck;
         const WIDE_STUDIO: (u32, u32) = (1800, 900);
         let mut engine = crate::engine::EngineSnapshot::unpublished();
         engine.decks = vec![fixture_deck("a", 0, true), fixture_deck("b", 1, false)];

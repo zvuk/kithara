@@ -310,7 +310,6 @@ fn resampling_row(dec: RS, play: RS, os: Option<bool>, bypassed: Option<bool>) -
             (Some(d), Some(p)) if d == p && os.is_none() => {
                 format!("{} / OS unverified", khz(p))
             }
-            (Some(d), Some(p)) if d == p => format!("Software bypass at {}", khz(p)),
             _ => "Unverified".into(),
         },
     };

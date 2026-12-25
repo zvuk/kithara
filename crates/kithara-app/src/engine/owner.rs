@@ -260,7 +260,8 @@ impl Engine {
     fn snapshot(&self) -> EngineSnapshot {
         let (h, wb) = (self.session.host(), self.config.warp.backend());
         let output_device = h.output_device();
-        let sig_out = SignalOutputContext::new(&output_device, h.output_sample_rate(), wb);
+        let mut sig_out = SignalOutputContext::new(&output_device, h.output_sample_rate(), wb);
+        sig_out.limiter_active = h.take_limiter_reduction() > 0.0;
         EngineSnapshot {
             output_device,
             output_devices: self.output_devices.clone(),
@@ -434,8 +435,13 @@ mod tests {
 
     use ::kithara::{
         assets::StorageBackend,
+        effects::Ceiling,
+        host::HostSettingsControl,
         platform::{CancelToken, time::Instant},
-        play::{CrossfadeLength::Seconds, CrossfadeSettings, OfflineDownloadStatus},
+        play::{
+            CrossfadeLength::Seconds, CrossfadeSettings, OfflineDownloadStatus,
+            SignalPathStage::DynamicsAndMix,
+        },
         queue::{QueueControl, Transition},
     };
     use kithara_config::ConfigOwner;
@@ -443,7 +449,7 @@ mod tests {
     use url::Url;
 
     use crate::{
-        analysis::fixtures::{long_wav, tone_mp3},
+        analysis::fixtures::{constant_fifth_wav, long_wav, tone_mp3},
         broadcast::BroadcastBindMode,
         engine::{AppCmd, BroadcastPhase, Command, DeckCmd, EngineSnapshot, Envelope},
         gui::rig::Rig,
@@ -755,6 +761,50 @@ mod tests {
         assert!(snapshot.broadcast.qr_ascii.is_empty());
         assert!((snapshot.recording.pre_gain - 0.5).abs() < f32::EPSILON);
         assert!(!snapshot.recording.clipped && !snapshot.recording.is_recording);
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn both_decks_report_the_same_limiter_interval(constant_fifth_wav: String) {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::playback()))
+            .await
+            .expect("rig fixture is infallible");
+        rig.call(move |rig| {
+            rig.engine
+                .session
+                .host()
+                .set_limiter_ceiling(Ceiling::MIN)
+                .expect("ceiling");
+            for queue in &rig.queues {
+                let id = queue.append(constant_fifth_wav.as_str()).expect("append");
+                queue.select(id, Transition::None).expect("select");
+                queue.play();
+            }
+            let flags = |r: &Rig| {
+                let snapshot = r.snapshots.load();
+                [0, 1].map(|i| {
+                    let path = snapshot.decks[i].signal_path.as_ref()?;
+                    path.stages.iter().find_map(|stage| match stage {
+                        DynamicsAndMix { limiter_active, .. } => Some(*limiter_active),
+                        _ => None,
+                    })
+                })
+            };
+            rig.until(
+                "both decks report reduction",
+                Rig::DEADLINE,
+                |_| {},
+                |r| flags(r) == [Some(true), Some(true)],
+            );
+            rig.engine.publish();
+            assert_eq!(
+                flags(rig),
+                [Some(false), Some(false)],
+                "no new audio rendered"
+            );
+            close(rig);
+        })
+        .await;
+        rig.close().await;
     }
 
     #[kithara::test(native, tokio)]

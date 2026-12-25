@@ -10,7 +10,7 @@ use tracing::warn;
 
 use super::{
     Queue, Transition,
-    slots::{Active, LoadState, Parked, Role},
+    slots::{LoadState, Parked, Role},
     transition::TransitionRequest,
     types::{Continuation, PendingHandover, Placement, SeekPosition, extract_track_name},
 };
@@ -283,14 +283,14 @@ where
         request: AcquireRequest<F::Track>,
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
-    ) -> Result<(F::Track, Option<LoadState>), QueueError> {
+    ) -> Result<Parked<F::Track>, QueueError> {
         let AcquireRequest {
             seat_slot,
             taken,
             id,
         } = request;
         let Some(mut parked) = taken else {
-            let (track, seq) = self.open_track(
+            let opened = self.open_track(
                 id,
                 seat_slot,
                 self.held_position.and_then(SeekPosition::held),
@@ -300,7 +300,7 @@ where
             if matches!(self.held_position, Some(SeekPosition::Held(_))) {
                 self.held_position = None;
             }
-            return Ok((track, seq.map(LoadState::Opening)));
+            return Ok(opened);
         };
         let result: Result<(), PlayError> = (|| {
             if let Some(to) = self.held_position.and_then(SeekPosition::held) {
@@ -331,7 +331,7 @@ where
             self.active.park(parked);
             return Err(error.into());
         }
-        Ok((parked.track, parked.load))
+        Ok(parked)
     }
 
     fn evict_for(
@@ -371,7 +371,7 @@ where
                 return Err(error);
             }
         };
-        let (track, load) = self.acquire_track(
+        let opened = self.acquire_track(
             AcquireRequest {
                 seat_slot: None,
                 taken,
@@ -380,14 +380,8 @@ where
             output,
             out,
         )?;
-        let seq = load.map(LoadState::seq);
-        self.active.stage(Active {
-            item: id,
-            slot,
-            track,
-            role,
-            load,
-        });
+        let seq = opened.load.map(LoadState::seq);
+        self.active.stage(opened.into_active(slot, role));
         Ok(seq)
     }
 
@@ -443,7 +437,7 @@ where
         let Some(slot) = self.active.free_slot() else {
             return self.evict_for(id, role, taken, output, out);
         };
-        let (track, load) = self.acquire_track(
+        let opened = self.acquire_track(
             AcquireRequest {
                 seat_slot: Some(slot),
                 taken,
@@ -452,14 +446,8 @@ where
             output,
             out,
         )?;
-        let seq = load.map(LoadState::seq);
-        self.active.push(Active {
-            item: id,
-            slot,
-            track,
-            role,
-            load,
-        });
+        let seq = opened.load.map(LoadState::seq);
+        self.active.push(opened.into_active(slot, role));
         Ok(seq)
     }
 
@@ -470,7 +458,7 @@ where
         held_position: Option<Position>,
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
-    ) -> Result<(F::Track, Option<Seq>), QueueError> {
+    ) -> Result<Parked<F::Track>, QueueError> {
         if out.dispatcher_available() == 0 {
             return Err(PlayError::Full("dispatcher").into());
         }
@@ -501,10 +489,15 @@ where
         if let Some(target) = loader.prefetch_target(id, source.clone()) {
             loader.prefetch.take_over(&target.key);
         }
-        let (item, load) = loader.start(id, source, observer, output)?;
+        let (item, load, signal_origin) = loader.start(id, source, observer, output)?;
         let seq = track.apply(TrackCommand::Load { item, position }, out)?;
         self.tracks.begin_load(id, load);
-        Ok((track, seq))
+        Ok(Parked {
+            item: id,
+            signal_origin,
+            track,
+            load: seq.map(LoadState::Opening),
+        })
     }
 }
 
@@ -656,6 +649,7 @@ where
             if !active.track.source_closed() {
                 self.active.park(Parked {
                     item: active.item,
+                    signal_origin: active.signal_origin,
                     track: active.track,
                     load: active.load,
                 });
@@ -731,11 +725,7 @@ where
                 break;
             };
             match self.open_track(id, None, None, output, out) {
-                Ok((track, load)) => self.active.park(Parked {
-                    item: id,
-                    track,
-                    load: load.map(LoadState::Opening),
-                }),
+                Ok(opened) => self.active.park(opened),
                 Err(QueueError::Play(PlayError::Full(_) | PlayError::Closed)) => break,
                 Err(error) => {
                     let failure = self.tracks.fail(id, &error);
@@ -772,17 +762,13 @@ where
         if let Some(target) = loader.prefetch_target(id, source.clone()) {
             loader.prefetch.take_over(&target.key);
         }
-        let (item, load) = loader.start(id, source, observer, output)?;
-        let seq = self
-            .active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
+        let (item, load, signal_origin) = loader.start(id, source, observer, output)?;
+        let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+        let seq = active
             .track
             .apply(TrackCommand::Load { item, position }, out)?;
-        self.active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
-            .load = seq.map(LoadState::Opening);
+        active.signal_origin = signal_origin;
+        active.load = seq.map(LoadState::Opening);
         self.tracks.begin_load(id, load);
         Ok(())
     }
