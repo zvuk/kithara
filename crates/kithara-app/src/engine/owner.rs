@@ -769,16 +769,17 @@ mod tests {
             let idx0 = |r: &mut Rig| r.snapshots.load().decks[0].current_track_index == Some(0);
             rig.until("preview", Rig::DEADLINE, step, idx0);
             assert!(rig.snapshots.load().decks[0].signal_path.is_none());
-            let mut xf = CrossfadeSettings::default();
-            xf.duration = Seconds(SECS);
+            let xf = CrossfadeSettings {
+                duration: Seconds(SECS),
+                ..CrossfadeSettings::default()
+            };
             rig.queues[0].set_crossfade_settings(xf).expect("cfg");
             let sel = |r: &Rig, id, t| r.queues[0].select(id, t).expect("sel");
             sel(rig, id1, Transition::None);
             rig.queues[0].play();
             let live = |r: &mut Rig| r.snapshots.load().decks[0].signal_path.is_some();
             rig.until("play", Rig::DEADLINE, step, live);
-            let deck = rig.deck("a");
-            let mut seq = 0;
+            let (deck, mut seq) = (rig.deck("a"), 0);
             let mut set_eq = |r: &mut Rig, db| {
                 seq += 1;
                 let cmd = DeckCmd::SetEqGain {
@@ -798,17 +799,20 @@ mod tests {
             rig.until("eq_off", Rig::DEADLINE, step, |r| verd(r) == "SHARED");
             let id2 = rig.queues[0].append(tone_mp3.as_str()).expect("append2");
             sel(rig, id2, Transition::Crossfade);
-            let st = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.stages[DYN].status;
-            rig.until("xfade_on", Rig::DEADLINE, step, |r| st(r) == "ACTIVE");
-            assert_eq!(
-                rig.snapshots.load().decks[0].signal_path_view.stages[DYN].detail,
-                "Crossfade active"
-            );
-            rig.until("xfade_off", Rig::DEADLINE, step, |r| st(r) == "UNVERIFIED");
+            let ds = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.stages[DYN].clone();
+            rig.until("xfade_on", Rig::DEADLINE, step, |r| {
+                ds(r).status == "ACTIVE"
+            });
+            assert_eq!(ds(rig).detail, "Crossfade active");
+            rig.until("xfade_off", Rig::DEADLINE, step, |r| {
+                ds(r).status == "UNVERIFIED"
+            });
             sel(rig, id1, Transition::Crossfade);
-            rig.until("xf2_on", Rig::DEADLINE, step, |r| st(r) == "ACTIVE");
+            rig.until("xf2_on", Rig::DEADLINE, step, |r| ds(r).status == "ACTIVE");
             sel(rig, id2, Transition::None);
-            rig.until("xf2_cut", Rig::DEADLINE, step, |r| st(r) == "UNVERIFIED");
+            rig.until("xf2_cut", Rig::DEADLINE, step, |r| {
+                ds(r).status == "UNVERIFIED"
+            });
             close(rig);
         })
         .await;
