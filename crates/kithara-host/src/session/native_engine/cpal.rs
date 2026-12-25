@@ -700,15 +700,15 @@ mod tests {
             Ok(())
         })
         .expect("f32 start");
+        let recorded = trace.events();
+        drop(trace);
         assert_eq!(output.borrow().scope.invocation_seq, 1);
         assert_eq!(graph.heartbeat(), 256);
         assert!(
-            trace
-                .events()
+            recorded
                 .iter()
                 .all(|event| event.target != "kithara_host_probe")
         );
-        drop(trace);
 
         let (graph, processor) = open_processor(48_000, 128);
         let (install, incoming) = HeapRb::new(1).split();
@@ -726,16 +726,16 @@ mod tests {
             Ok(())
         })
         .expect("converted start");
+        let recorded = trace.events();
+        drop(trace);
         assert!(buffer.iter().all(|&sample| sample == 0));
         assert_eq!(output.borrow().scope.invocation_seq, 1);
         assert_eq!(graph.heartbeat(), 500);
         assert!(
-            trace
-                .events()
+            recorded
                 .iter()
                 .all(|event| event.target != "kithara_host_probe")
         );
-        drop(trace);
 
         let (_graph, held) = open_processor(48_000, 128);
         let (mut install, _incoming) = HeapRb::new(1).split();
@@ -767,18 +767,18 @@ mod tests {
         output.process(&mut first, &test_callback_info(0));
         let mut second = [i16::MAX; 512 * 2];
         output.process(&mut second, &test_callback_info(10));
+        let recorded = trace.events();
+        drop(trace);
         assert!(first.iter().all(|&sample| sample == 0));
         assert!(second.iter().all(|&sample| sample == 0));
         assert_eq!(output.scope.invocation_seq, 2);
         assert_eq!(graph.heartbeat(), 1_012);
         assert!(graph.audio_clock_instant().is_some());
         assert!(
-            trace
-                .events()
+            recorded
                 .iter()
                 .all(|event| event.target != "kithara_host_probe")
         );
-        drop(trace);
 
         let first_id = next_stream_id();
         let second_id = next_stream_id();
@@ -840,9 +840,10 @@ mod tests {
         report_error(1, &cpal::Error::new(ErrorKind::Xrun), &mut failed);
         report_error(1, &cpal::Error::new(ErrorKind::BackendError), &mut failed);
         report_error(1, &cpal::Error::new(ErrorKind::Other), &mut failed);
+        let recorded = trace.events();
+        drop(trace);
         assert!(
-            trace
-                .events()
+            recorded
                 .iter()
                 .all(|event| event.target != "kithara_host_probe")
         );
@@ -951,9 +952,10 @@ mod tests {
             committed.revision()
         );
         assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+        let recorded = trace.events();
+        drop(trace);
         assert!(
-            trace
-                .events()
+            recorded
                 .iter()
                 .all(|event| event.target != "kithara_host_probe")
         );

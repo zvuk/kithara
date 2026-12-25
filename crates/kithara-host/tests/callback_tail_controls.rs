@@ -49,9 +49,10 @@ fn offline_host_with_registered_probes_retains_settings_without_callback_tracing
         .expect("host registers the session event bus");
     assert!(!host.is_empty());
     host.remove(&owned).expect("remove player");
+    let recorded = trace.events();
+    drop(trace);
     assert!(
-        trace
-            .events()
+        recorded
             .iter()
             .all(|event| event.target != "kithara_host_probe")
     );
@@ -88,9 +89,10 @@ async fn null_realtime_host_with_registered_probes_keeps_active_device_empty_wit
         assert_eq!(host.output_sample_rate().output(), 48_000);
         assert!(!host.is_empty());
         host.remove(&owned)?;
+        let recorded = trace.events();
+        drop(trace);
         assert!(
-            trace
-                .events()
+            recorded
                 .iter()
                 .all(|event| event.target != "kithara_host_probe")
         );
