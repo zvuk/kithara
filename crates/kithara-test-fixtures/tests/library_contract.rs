@@ -24,16 +24,27 @@ mod consts {
     pub(super) const LINE_TOLERANCE_SECONDS: f64 = 0.005;
 }
 
-fn analysis_of(track: &str) -> AnalysisFile {
+fn analysis_of(track: &str) -> Option<AnalysisFile> {
+    let track_asset = by_name(track).unwrap_or_else(|| panic!("`{track}` is not registered"));
+    if let Some(reason) = track_asset.entry().unavailable {
+        assert!(!reason.is_empty(), "`{track}` has an empty failure");
+        return None;
+    }
     let name = format!("analysis_{track}");
     let asset = by_name(&name).unwrap_or_else(|| panic!("`{name}` is not registered"));
-    AnalysisFile::parse(
-        asset.bytes(),
-        &AnalysisFingerprint::builder()
-            .beat(consts::ANALYSIS_FINGERPRINT)
-            .build(),
+    if let Some(reason) = asset.entry().unavailable {
+        assert!(!reason.is_empty(), "`{name}` has an empty failure");
+        return None;
+    }
+    Some(
+        AnalysisFile::parse(
+            asset.bytes(),
+            &AnalysisFingerprint::builder()
+                .beat(consts::ANALYSIS_FINGERPRINT)
+                .build(),
+        )
+        .unwrap_or_else(|error| panic!("decode `{name}`: {error}")),
     )
-    .unwrap_or_else(|error| panic!("decode `{name}`: {error}"))
 }
 
 /// A grid read against another rate than the track's puts every beat at the
@@ -44,6 +55,16 @@ fn every_library_track_is_analysed_at_the_rate_it_decodes_at() {
         entry.name.starts_with("library_") && entry.content_type.starts_with("audio/")
     });
     for entry in tracks {
+        if let Some(reason) = entry.unavailable {
+            assert!(!reason.is_empty(), "`{}` has an empty failure", entry.name);
+            continue;
+        }
+        let analysis = analysis_of(entry.name).unwrap_or_else(|| {
+            panic!(
+                "`analysis_{}` is unavailable while `{}` is hydrated",
+                entry.name, entry.name
+            )
+        });
         let track = by_name(entry.name).unwrap_or_else(|| panic!("`{}` is registered", entry.name));
         let hint = entry.path.rsplit('.').next();
         let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
@@ -54,10 +75,7 @@ fn every_library_track_is_analysed_at_the_rate_it_decodes_at() {
                 .unwrap_or_else(|error| panic!("open `{}`: {error}", entry.name));
 
         assert_eq!(
-            analysis_of(entry.name)
-                .latest()
-                .analysis()
-                .source_sample_rate(),
+            analysis.latest().analysis().source_sample_rate(),
             decoder.spec().sample_rate,
             "`{}`",
             entry.name
@@ -67,7 +85,9 @@ fn every_library_track_is_analysed_at_the_rate_it_decodes_at() {
 
 #[kithara::test(native)]
 fn a_steady_four_four_track_states_every_beat_and_its_bars() {
-    let file = analysis_of(consts::TUNNEL);
+    let Some(file) = analysis_of(consts::TUNNEL) else {
+        return;
+    };
     let analysis = file.latest().analysis();
     let artifact = analysis
         .beat()
@@ -147,7 +167,9 @@ fn a_one_tempo_track_holds_its_tempo_on_every_beat(
     #[case] track: &str,
     #[case] expected_bpm: Option<f64>,
 ) {
-    let analysis = analysis_of(track);
+    let Some(analysis) = analysis_of(track) else {
+        return;
+    };
     let grid = BeatGridModel::try_from(analysis.latest().analysis())
         .unwrap_or_else(|error| panic!("`{track}` states no grid: {error:?}"));
     if let Some(expected) = expected_bpm {

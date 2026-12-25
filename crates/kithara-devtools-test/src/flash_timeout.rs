@@ -82,6 +82,25 @@ fn configure(
     } else {
         *period = toml::Value::String(format!("{secs}s"));
     }
+    if let Some(overrides) = flash
+        .get_mut("overrides")
+        .and_then(toml::Value::as_array_mut)
+    {
+        for timeout in overrides
+            .iter_mut()
+            .filter(|rule| {
+                rule.get("platform").and_then(toml::Value::as_str) == Some("cfg(windows)")
+                    && rule.get("filter").and_then(toml::Value::as_str) == Some("all()")
+            })
+            .filter_map(|rule| rule.get_mut("slow-timeout"))
+        {
+            if let Some(table) = timeout.as_table_mut() {
+                table.insert("period".to_owned(), toml::Value::String(format!("{secs}s")));
+            } else {
+                *timeout = toml::Value::String(format!("{secs}s"));
+            }
+        }
+    }
     let mut generated = NamedTempFile::new()?;
     generated.write_all(toml::to_string(&doc)?.as_bytes())?;
     let at = args
@@ -142,6 +161,23 @@ mod tests {
                 );
                 actual["profile"]["flash"]["slow-timeout"]["period"] =
                     original["profile"]["flash"]["slow-timeout"]["period"].clone();
+                let orig_overrides = original["profile"]["flash"]["overrides"]
+                    .as_array()
+                    .unwrap();
+                let act_overrides = actual["profile"]["flash"]["overrides"]
+                    .as_array_mut()
+                    .unwrap();
+                for (act_rule, orig_rule) in act_overrides.iter_mut().zip(orig_overrides).filter(
+                    |(act_rule, _)| {
+                        act_rule.get("platform").and_then(toml::Value::as_str)
+                            == Some("cfg(windows)")
+                            && act_rule.get("filter").and_then(toml::Value::as_str) == Some("all()")
+                    },
+                ) {
+                    assert_eq!(act_rule["slow-timeout"]["period"].as_str(), Some(expected));
+                    act_rule["slow-timeout"]["period"] =
+                        orig_rule["slow-timeout"]["period"].clone();
+                }
                 assert_eq!(actual, original);
                 drop(config);
                 assert!(!path.exists());

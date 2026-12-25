@@ -22,12 +22,13 @@ use kithara_integration_tests::{
 use num_traits::{AsPrimitive, ToPrimitive};
 
 use super::{
+    providers::{Provider, TUNNEL, ZVUK_176114086},
     sync_listening::render_frames,
     sync_product_matrix::{
         Audible, BLOCK_FRAMES, CHANNELS, PreparedSources, ProductHarness, STAGED_BESIDE_PLAYBACK,
         STAGED_BESIDE_PLAYBACK_CONTROL, STAGED_CUE, STAGED_CUE_BESIDE_A_DECK,
         STAGED_UNDER_LOOSE_DEADLINE, STAGED_WITHOUT_CAPACITY, SyncCase, SyncRequest, TUNNEL_CUE,
-        ZVUK_176114086_PHRASE, tunnel_sources, zvuk_176114086_sources,
+        ZVUK_176114086_PHRASE, try_prepared_sources,
     },
 };
 
@@ -337,33 +338,46 @@ async fn schedule_start(harness: &mut ProductHarness, case: SyncCase) -> Operati
 }
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
-#[case::tunnel_unbounded_deadline(tunnel_sources().await, TUNNEL_RATE, TUNNEL_CUE, STAGED_CUE)]
+#[case::tunnel_unbounded_deadline(
+    try_prepared_sources(Provider::Library(TUNNEL)).await,
+    TUNNEL_RATE,
+    TUNNEL_CUE,
+    STAGED_CUE
+)]
 #[case::tunnel_deadline_looser_than_the_ring(
-    tunnel_sources().await,
+    try_prepared_sources(Provider::Library(TUNNEL)).await,
     TUNNEL_RATE,
     TUNNEL_CUE,
     STAGED_UNDER_LOOSE_DEADLINE
 )]
-#[case::tunnel_weak_beat(tunnel_sources().await, TUNNEL_RATE, TUNNEL_WEAK_CUE, STAGED_CUE)]
+#[case::tunnel_weak_beat(
+    try_prepared_sources(Provider::Library(TUNNEL)).await,
+    TUNNEL_RATE,
+    TUNNEL_WEAK_CUE,
+    STAGED_CUE
+)]
 #[case::zvuk_176114086_unbounded_deadline(
-    zvuk_176114086_sources().await,
+    try_prepared_sources(Provider::Library(ZVUK_176114086)).await,
     ZVUK_176114086_RATE,
     ZVUK_176114086_PHRASE,
     STAGED_CUE
 )]
 #[case::zvuk_176114086_deadline_looser_than_the_ring(
-    zvuk_176114086_sources().await,
+    try_prepared_sources(Provider::Library(ZVUK_176114086)).await,
     ZVUK_176114086_RATE,
     ZVUK_176114086_PHRASE,
     STAGED_UNDER_LOOSE_DEADLINE
 )]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn a_cued_sync_installs_mapped_pcm_before_anything_sounds(
-    #[case] sources: PreparedSources,
+    #[case] sources: Option<PreparedSources>,
     #[case] rate: f64,
     #[case] cue: Start,
     #[case] case: SyncCase,
 ) {
+    let Some(sources) = sources else {
+        return;
+    };
     let mut harness = ProductHarness::new(case, &sources, cue, Audible::Deck(0)).await;
     let operation = prepare_cue(&mut harness, case, rate, cue).await;
 
@@ -469,18 +483,25 @@ async fn a_cued_sync_installs_mapped_pcm_before_anything_sounds(
 }
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
-#[case::tunnel(tunnel_sources().await, TUNNEL_RATE, TUNNEL_CUE)]
-#[case::tunnel_weak_beat(tunnel_sources().await, TUNNEL_RATE, TUNNEL_WEAK_CUE)]
+#[case::tunnel(try_prepared_sources(Provider::Library(TUNNEL)).await, TUNNEL_RATE, TUNNEL_CUE)]
+#[case::tunnel_weak_beat(
+    try_prepared_sources(Provider::Library(TUNNEL)).await,
+    TUNNEL_RATE,
+    TUNNEL_WEAK_CUE
+)]
 #[case::zvuk_176114086(
-    zvuk_176114086_sources().await,
+    try_prepared_sources(Provider::Library(ZVUK_176114086)).await,
     ZVUK_176114086_RATE,
     ZVUK_176114086_PHRASE
 )]
 async fn unloading_the_track_reports_its_installed_lane_cancelled(
-    #[case] sources: PreparedSources,
+    #[case] sources: Option<PreparedSources>,
     #[case] rate: f64,
     #[case] cue: Start,
 ) {
+    let Some(sources) = sources else {
+        return;
+    };
     let case = STAGED_CUE_BESIDE_A_DECK;
     let mut harness = ProductHarness::new(case, &sources, cue, Audible::Deck(0)).await;
     let operation = prepare_cue(&mut harness, case, rate, cue).await;
@@ -515,18 +536,25 @@ async fn unloading_the_track_reports_its_installed_lane_cancelled(
 }
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
-#[case::tunnel(tunnel_sources().await, TUNNEL_RATE, TUNNEL_CUE)]
-#[case::tunnel_weak_beat(tunnel_sources().await, TUNNEL_RATE, TUNNEL_WEAK_CUE)]
+#[case::tunnel(try_prepared_sources(Provider::Library(TUNNEL)).await, TUNNEL_RATE, TUNNEL_CUE)]
+#[case::tunnel_weak_beat(
+    try_prepared_sources(Provider::Library(TUNNEL)).await,
+    TUNNEL_RATE,
+    TUNNEL_WEAK_CUE
+)]
 #[case::zvuk_176114086(
-    zvuk_176114086_sources().await,
+    try_prepared_sources(Provider::Library(ZVUK_176114086)).await,
     ZVUK_176114086_RATE,
     ZVUK_176114086_PHRASE
 )]
 async fn a_lane_the_worker_cannot_hold_is_refused_for_capacity(
-    #[case] sources: PreparedSources,
+    #[case] sources: Option<PreparedSources>,
     #[case] rate: f64,
     #[case] cue: Start,
 ) {
+    let Some(sources) = sources else {
+        return;
+    };
     let case = STAGED_WITHOUT_CAPACITY;
     let mut harness = ProductHarness::new(case, &sources, cue, Audible::Deck(0)).await;
     let contender = harness.add_seated_deck(case).await;
@@ -560,26 +588,34 @@ async fn a_lane_the_worker_cannot_hold_is_refused_for_capacity(
     flash(false),
     ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
-#[case::tunnel(tunnel_sources().await, TUNNEL_RATE, TUNNEL_CUE, TUNNEL_SUPERSEDING_CUE)]
+#[case::tunnel(
+    try_prepared_sources(Provider::Library(TUNNEL)).await,
+    TUNNEL_RATE,
+    TUNNEL_CUE,
+    TUNNEL_SUPERSEDING_CUE
+)]
 #[case::tunnel_weak_beat(
-    tunnel_sources().await,
+    try_prepared_sources(Provider::Library(TUNNEL)).await,
     TUNNEL_RATE,
     TUNNEL_WEAK_CUE,
     TUNNEL_SUPERSEDING_CUE
 )]
 #[case::zvuk_176114086(
-    zvuk_176114086_sources().await,
+    try_prepared_sources(Provider::Library(ZVUK_176114086)).await,
     ZVUK_176114086_RATE,
     ZVUK_176114086_PHRASE,
     ZVUK_176114086_SUPERSEDING_CUE
 )]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn the_sounding_lane_plays_on_while_its_staged_lane_is_superseded(
-    #[case] sources: PreparedSources,
+    #[case] sources: Option<PreparedSources>,
     #[case] rate: f64,
     #[case] cue: Start,
     #[case] superseding: Start,
 ) {
+    let Some(sources) = sources else {
+        return;
+    };
     let case = STAGED_BESIDE_PLAYBACK;
     let (control_built, control_opened, control, control_trace, control_closed) = {
         let control = STAGED_BESIDE_PLAYBACK_CONTROL;

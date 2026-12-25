@@ -5,7 +5,7 @@ use kithara_integration_tests::{
 use kithara_test_fixtures::{
     asset::Asset,
     assets::{
-        by_name, rhythm_fmp4_init_deck_a_120bpm_48k, rhythm_fmp4_media_deck_a_120bpm_48k,
+        MANIFEST, by_name, rhythm_fmp4_init_deck_a_120bpm_48k, rhythm_fmp4_media_deck_a_120bpm_48k,
         rhythm_mp3_deck_a_120bpm_48k, rhythm_mp3_deck_b_120bpm_48k, rhythm_wav_deck_a_120bpm_48k,
         rhythm_wav_deck_b_120bpm_48k, rhythm_wav_deck_c_120bpm_48k, rhythm_wav_deck_d_120bpm_48k,
         signal_mp3_sweep_up_60s,
@@ -54,6 +54,23 @@ impl Provider {
         Self::HlsMp3(HlsProtection::Drm),
         Self::Sweep,
     ];
+
+    pub(super) fn build_reported_absent(self) -> bool {
+        let Self::Library(names) = self else {
+            return false;
+        };
+        names.iter().any(|name| {
+            MANIFEST
+                .iter()
+                .find(|entry| entry.name == *name)
+                .is_some_and(|entry| {
+                    entry.unavailable.is_some_and(|reason| {
+                        assert!(!reason.is_empty(), "asset `{name}` has an empty failure");
+                        true
+                    })
+                })
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

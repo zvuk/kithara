@@ -4,7 +4,6 @@ use std::{panic::AssertUnwindSafe, path::Path};
 
 use futures::FutureExt;
 use kithara_integration_tests::{TestServerHelper, kithara};
-use kithara_test_fixtures::assets::MANIFEST;
 use kithara_test_utils::kithara_platform::time::Duration;
 
 use super::providers::{Provider, sources};
@@ -49,22 +48,6 @@ async fn provider_sources() -> Census {
     (server, entries)
 }
 
-/// Whether the build itself reported one of this provider's fixtures as absent.
-///
-/// A provider can only fail to produce sources for this reason. Every other
-/// blockage is a defect the census has to report.
-fn build_reported_absent(provider: &Provider) -> bool {
-    let Provider::Library(names) = provider else {
-        return false;
-    };
-    names.iter().any(|name| {
-        MANIFEST
-            .iter()
-            .find(|entry| entry.name == *name)
-            .is_some_and(|entry| entry.unavailable.is_some())
-    })
-}
-
 #[kithara::test(tokio, timeout(Heavy))]
 async fn every_provider_materialises_two_sources(#[future(awt)] provider_sources: Census) {
     let (_server, entries) = provider_sources;
@@ -77,7 +60,7 @@ async fn every_provider_materialises_two_sources(#[future(awt)] provider_sources
                     "{provider:?}: {message}"
                 );
                 assert!(
-                    build_reported_absent(&provider),
+                    provider.build_reported_absent(),
                     "{provider:?} is blocked while its fixtures are present: {message}"
                 );
                 continue;
