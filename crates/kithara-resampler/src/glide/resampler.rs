@@ -49,9 +49,26 @@ impl Cursor {
 
     fn reached(self, ramp: RateRamp, span: f64, target: f64) -> bool {
         self.local() + 1.0 >= span + 1.0
-            || ramp.held().map_or(self.position >= target, |ratio| {
-                self.position / ratio >= target / ratio
-            })
+            || ramp
+                .held()
+                .is_some_and(|ratio| self.position / ratio >= target / ratio)
+    }
+
+    fn consumed(
+        self,
+        span_frames: usize,
+        input_frames: usize,
+        final_input: bool,
+        reached: bool,
+    ) -> usize {
+        if final_input && reached {
+            return input_frames;
+        }
+        let stepped = ((self.local() + 1.0).floor() - 1.0)
+            .to_usize()
+            .unwrap_or(usize::MAX);
+        let floor = if reached { span_frames } else { 0 };
+        stepped.max(floor).min(input_frames.saturating_sub(1))
     }
 }
 
@@ -191,7 +208,8 @@ impl<T: GlideSample> GlideResampler<T> {
         } else {
             usize::from(self.config.interpolation.padding().1)
         };
-        let span = input_frames.saturating_sub(after).to_f64().unwrap_or(0.0);
+        let span_frames = input_frames.saturating_sub(after);
+        let span = span_frames.to_f64().unwrap_or(0.0);
         let target = self.cursor.consumed + span;
         let mut produced = T::positions(ramp, self.cursor.local() + 1.0, span + 1.0, positions);
         while produced > 0
@@ -203,15 +221,9 @@ impl<T: GlideSample> GlideResampler<T> {
             produced -= 1;
         }
         let mut cursor = self.cursor.advance(ramp, produced);
-        let complete = final_input && cursor.reached(ramp, span, target);
-        let consumed = if complete {
-            input_frames
-        } else {
-            ((cursor.local() + 1.0).floor() - 1.0)
-                .to_usize()
-                .unwrap_or(usize::MAX)
-                .min(input_frames.saturating_sub(1))
-        };
+        let reached = cursor.reached(ramp, span, target);
+        let complete = final_input && reached;
+        let consumed = cursor.consumed(span_frames, input_frames, final_input, reached);
         if produced == 0 && consumed == 0 {
             return Ok((0, 0));
         }

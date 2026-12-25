@@ -157,7 +157,6 @@ where
     let foreign = interleaved(samples.get(..FRAMES * 2).expect("stereo prefix"), 2);
     assert!(append_interleaved_typed(&mut dest, foreign).is_err());
     assert_eq!(dest.as_samples(), stored.as_slice());
-
     permute_typed_channels(&mut planar, &[2, 0, 1]).expect("pm");
     for (channel, source) in [2, 0, 1].into_iter().enumerate() {
         check_channel(planar.channel(channel).expect("ch"), source, 0, 7);
@@ -166,7 +165,6 @@ where
     assert!(permute_typed_channels(&mut planar, &[0, 0, 1]).is_err());
     assert_eq!(planar.as_samples(), snap.as_slice());
 }
-
 #[kithara::test]
 fn bounded_i16_layout_keeps_policy_and_stride_padding() {
     type P = Bounded<IntOffset<64>>;

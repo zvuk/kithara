@@ -21,7 +21,6 @@ fn store_float<T: FloatSample, P: SamplePolicy<T>>(
     }
     Ok(())
 }
-
 macro_rules! float_lanes {
     ($scale:ident, $zip:ident, $ty:ty, $vec:ident) => {
         pub(crate) fn $scale<S: Simd, P: SamplePolicy<$ty>>(
@@ -97,7 +96,6 @@ fn store_int<T: IntSample, P: SamplePolicy<T>>(
     }
     Ok(())
 }
-
 macro_rules! signed_scale {
     ($name:ident, $ty:ty, $vec:ident, $multiply:ident) => {
         pub(crate) fn $name<S: Simd, P: SamplePolicy<$ty>>(
@@ -162,7 +160,6 @@ fn centered_u32<S: Simd>(simd: S, values: S::u32s) -> [S::i64s; 2] {
 fn centered_u24<S: Simd>(simd: S, values: S::u32s) -> [S::i64s; 2] {
     rebias_u32::<S>(simd, values, 8_388_608)
 }
-
 macro_rules! unsigned_scale {
     ($name:ident, $ty:ty, $vec:ident, $center:ident) => {
         pub(crate) fn $name<S: Simd, P: SamplePolicy<$ty>>(

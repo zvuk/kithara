@@ -324,18 +324,34 @@ fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
         .flush_into_buffer(&[&[sample]], &mut [&mut out])
         .expect("sub");
     assert_eq!((c.first(), c.second()), (1, 4));
-    let mut stream = backend
-        .build(&settings(1.0_f64.next_down(), 1, 1, 4 * 1024 * 1024))
-        .expect("stream");
-    let mut consumed = 0;
-    for _ in 0..3 {
-        let c = stream
-            .process_into_buffer(&[&[sample; 2]], &mut [&mut out[..2]])
-            .expect("step");
-        assert!(c.first() > 0 || c.second() > 0);
-        consumed += c.first();
+    let mut ramp_sub = processor::<Sample<i64>>(1.0_f64.next_down(), false);
+    ramp_sub
+        .control_mut()
+        .expect("control")
+        .glide_ratio(RatioGlide::new(NonZeroU32::new(2).expect("ramp"), 1.0))
+        .expect("glide");
+    let c = ramp_sub
+        .flush_into_buffer(&[&[sample]], &mut [&mut out[..2]])
+        .expect("ramp sub");
+    assert_eq!((c.first(), c.second()), (1, 1));
+    for (ratio, steps, min_consumed) in [
+        (1.0_f64.next_down(), 3, 2),
+        (44_100.0 / 48_000.0, 180, 180),
+        (54_400.0 / 48_000.0, 40, 40),
+    ] {
+        let mut stream = backend
+            .build(&settings(ratio, 1, 1, 4 * 1024 * 1024))
+            .expect("stream");
+        let mut consumed = 0;
+        for _ in 0..steps {
+            let c = stream
+                .process_into_buffer(&[&[sample; 2]], &mut [&mut out[..2]])
+                .expect("step");
+            assert!(c.first() > 0 || c.second() > 0);
+            consumed += c.first();
+        }
+        assert!(consumed >= min_consumed);
     }
-    assert!(consumed >= 2);
 }
 #[kithara::test(native)]
 async fn typed_filter_retuning_uses_only_prepared_storage() {

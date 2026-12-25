@@ -140,7 +140,6 @@ pub fn downmix_kernel<T: Kernel, P: SamplePolicy<T>>(
     let count = two_pass(|write| T::downmix_scalar(input, channels, output, store, write))?;
     Ok((count, meta(Route::Scalar, T::WORKING)))
 }
-
 macro_rules! kernel {
     ($ty:ty, $gain:ty, $working:ident, $prepare:ident, $scale:ident, $add:ident, $mix:ident
         $(, $ready:expr, $vector:path $(, $zip:path, $fused:ident)?)?) => {
@@ -187,7 +186,6 @@ macro_rules! kernel {
         }
     };
 }
-
 macro_rules! integer {
     ($ty:ty $(, $ready:expr, $vector:path)?) => {
         kernel!($ty, BinaryGain, I128, prepare_int, int_scale_pass, int_accumulate,
@@ -203,7 +201,6 @@ fn i16_simd(gain: BinaryGain) -> bool {
 fn i32_simd(gain: BinaryGain) -> bool {
     gain.simd_mantissa() && simd_target() != "neon"
 }
-
 macro_rules! float {
     ($ty:ty, $working:ident, $scale:path, $zip:path) => {
         kernel!(

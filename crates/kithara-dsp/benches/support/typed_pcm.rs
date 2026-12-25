@@ -6,7 +6,6 @@ use kithara_sample::{Sample, SampleRepr, SampleSlice};
 use kithara_signal::Interleaved;
 
 const TYPED_SIZES: [usize; 3] = [128, 512, 513];
-
 fn typed_codes<T: SampleRepr>(codes: &[T::Raw]) -> Vec<Sample<T>> {
     codes
         .iter()
@@ -21,7 +20,6 @@ fn even_i16(len: usize) -> Vec<i16> {
 fn dyadic_f64(len: usize) -> Vec<f64> {
     dyadic_f32(len).into_iter().map(f64::from).collect()
 }
-
 fn bench_layout<T, F>(c: &mut Criterion, name: &str, poison: T::Raw, fill: F, wide: bool)
 where
     T: SampleRepr,
@@ -69,7 +67,6 @@ where
     }
     group.finish();
 }
-
 fn gain_pair<T: pcm::Kernel>(
     c: &mut Criterion,
     name: &str,
@@ -113,7 +110,6 @@ fn gain_pair<T: pcm::Kernel>(
     }
     group.finish();
 }
-
 fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_layout::<f32, _>(c, "typed_layout_f32", POISON32, dyadic_f32, false);
     bench_layout::<i16, _>(c, "typed_layout_i16", POISON16, even_i16, false);

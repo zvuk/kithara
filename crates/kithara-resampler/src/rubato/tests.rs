@@ -195,7 +195,6 @@ where
     )
     .expect("native f64 Rubato")
 }
-
 #[kithara::test(native)]
 fn native_double_rejects_mismatches_and_keeps_low_bits() {
     let backend = RubatoBackend::new().for_sample::<f64>();
@@ -219,7 +218,6 @@ fn native_double_rejects_mismatches_and_keeps_low_bits() {
     }
     assert!(distinct, "native output must retain precision beyond f32");
 }
-
 #[kithara::test(native)]
 fn native_double_partial_tail_drains_once_and_reset_matches_fresh() {
     let mut live = native_resampler::<f64>(RubatoAlgorithm::Async);
@@ -315,12 +313,10 @@ where
         0
     );
 }
-
 #[kithara::test(native)]
 fn fft_partial_tail_f32_survives_zero_output_quanta() {
     fft_partial_tail::<f32>();
 }
-
 #[kithara::test(native)]
 fn fft_partial_tail_f64_survives_zero_output_quanta() {
     fft_partial_tail::<f64>();
