@@ -702,7 +702,7 @@ mod tests {
         .expect("f32 start");
         let recorded = trace.events();
         drop(trace);
-        assert_eq!(output.borrow().scope.invocation_seq, 1);
+        assert_eq!(output.into_inner().scope.invocation_seq, 1);
         assert_eq!(graph.heartbeat(), 256);
         assert!(
             recorded
@@ -729,7 +729,7 @@ mod tests {
         let recorded = trace.events();
         drop(trace);
         assert!(buffer.iter().all(|&sample| sample == 0));
-        assert_eq!(output.borrow().scope.invocation_seq, 1);
+        assert_eq!(output.into_inner().scope.invocation_seq, 1);
         assert_eq!(graph.heartbeat(), 500);
         assert!(
             recorded
@@ -741,7 +741,9 @@ mod tests {
         let (mut install, _incoming) = HeapRb::new(1).split();
         assert!(install.try_push(held).is_ok());
         let (_graph, extra) = open_processor(48_000, 128);
-        let error = start_with_play(install, (), extra, |_| Ok(())).expect_err("full install");
+        let error = start_with_play(install, (), extra, |_| Ok(()))
+            .err()
+            .expect("full install");
         assert_eq!(error.kind(), ErrorKind::BackendError);
 
         let (_graph, processor) = open_processor(48_000, 128);
@@ -749,7 +751,8 @@ mod tests {
         let error = start_with_play(install, (), processor, |_| {
             Err(cpal::Error::new(ErrorKind::DeviceNotAvailable))
         })
-        .expect_err("play");
+        .err()
+        .expect("play");
         assert_eq!(error.kind(), ErrorKind::DeviceNotAvailable);
     }
 
