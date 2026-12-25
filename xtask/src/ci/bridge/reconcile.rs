@@ -710,6 +710,15 @@ fn moved_base_for<B: PullBridge>(
         publish_partial_pending(bridge, &pull.head_sha)?;
         return Ok(current.to_owned());
     }
+    if latest.state == VerificationState::Verified && latest.scope == Scope::Full {
+        match actual_answering_proof(bridge, ledger, &pull.head_sha, &from) {
+            Ok(true) => {}
+            Ok(false) | Err(_) => {
+                publish_partial_pending(bridge, &pull.head_sha)?;
+                return Ok(current.to_owned());
+            }
+        }
+    }
     if entry
         .repeats
         .as_ref()
@@ -862,6 +871,38 @@ fn publish_partial_pending<B: PullBridge>(bridge: &B, head_sha: &str) -> Result<
     )
 }
 
+/// Read-only check that the answering pipeline still proves the ledger intent.
+fn actual_answering_proof<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    head_sha: &str,
+    base_sha: &str,
+) -> Result<bool> {
+    let Some(source) = ledger.answering_verification(head_sha, base_sha)? else {
+        return Ok(false);
+    };
+    let Some(pipeline_id) = source.pipeline_id else {
+        return Ok(false);
+    };
+    let actual = bridge.recovered_scope(pipeline_id)?;
+    let run = Run {
+        scope: source.scope,
+        pr_tests: source.tests.as_deref(),
+        repeat: source.repeats.as_ref(),
+    };
+    let proven = if matches!(actual, RecoveredScope::Rest { .. }) {
+        bridge.proven_draft_jobs(run)
+    } else {
+        Vec::new()
+    };
+    Ok(recovered_scope_matches(
+        source.scope,
+        source.repeats.as_ref(),
+        &actual,
+        &proven,
+    ))
+}
+
 /// Failed-only rows, source-less Rest rows, and carried rows without whole proof.
 fn invalid_legacy_proof(
     ledger: &Ledger,
@@ -914,9 +955,7 @@ fn preserved_disjoint_valid<B: PullBridge>(
     Ok(
         base_advance.disjoint_check.classification() == "LOW_RISK_DISJOINT"
             && ledger.whole_proof(&pull.head_sha, base_sha)?
-            && ledger
-                .answering_pipeline(&pull.head_sha, base_sha)?
-                .is_some()
+            && actual_answering_proof(bridge, ledger, &pull.head_sha, base_sha).unwrap_or(false)
             && bridge.merge_tree(base_sha, &pull.head_sha)?.is_some(),
     )
 }
@@ -985,6 +1024,26 @@ fn verify_pull<B: PullBridge>(
         {
             publish_partial_pending(bridge, &pull.head_sha)?;
             ledger.retry(&pull.head_sha, base_sha)?;
+        } else if entry.scope == Scope::Full && entry.state == VerificationState::Verified {
+            match actual_answering_proof(bridge, ledger, &pull.head_sha, base_sha) {
+                Ok(true) => {
+                    if let Some((state, detail)) = settled_status(&entry) {
+                        let url = entry
+                            .pipeline_id
+                            .map(|id| bridge.config().gitlab_pipeline_url(id));
+                        bridge.report_status(&pull.head_sha, state, detail, url.as_deref())?;
+                    }
+                    return size;
+                }
+                Ok(false) => {
+                    publish_partial_pending(bridge, &pull.head_sha)?;
+                    ledger.retry(&pull.head_sha, base_sha)?;
+                }
+                Err(error) => {
+                    publish_partial_pending(bridge, &pull.head_sha)?;
+                    return Err(error);
+                }
+            }
         } else {
             if let Some((state, detail)) = settled_status(&entry) {
                 let url = entry
@@ -1150,7 +1209,21 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
     ledger.record_tree(&pull.head_sha, base_sha, entry.attempt, &tree)?;
     let last_pass = ledger.last_pass(&pull.head_sha, base_sha)?;
     let verified_from = if last_pass.is_none() {
-        ledger.verified_tree(&tree)?
+        match ledger.verified_tree(&tree)? {
+            Some(from) => {
+                let Some((source_head, source_base)) = from.split_once(':') else {
+                    bail!("verified tree key {from} is malformed");
+                };
+                match actual_answering_proof(bridge, ledger, source_head, source_base) {
+                    Ok(true) => Some(from),
+                    Ok(false) | Err(_) => {
+                        publish_partial_pending(bridge, &pull.head_sha)?;
+                        None
+                    }
+                }
+            }
+            None => None,
+        }
     } else {
         None
     };
@@ -5096,6 +5169,67 @@ mod tests {
             bridge.pull_checks.borrow().last().unwrap().1,
             GitlabTarget::Pipeline(42)
         );
+
+        for unavailable in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+            let head = consts::PULL_HEAD;
+            bridge.pulls.borrow_mut().push(pull_with(
+                1,
+                head,
+                1001,
+                "owner",
+                Some("owner/repo"),
+                Some(1001),
+                true,
+            ));
+            ledger
+                .reserve(head, consts::OLDER_BASE, Scope::Full)
+                .unwrap();
+            ledger
+                .record_tree(head, consts::OLDER_BASE, 1, "prior-tree")
+                .unwrap();
+            ledger.attach(head, consts::OLDER_BASE, 1, 42).unwrap();
+            ledger
+                .finish(
+                    head,
+                    consts::OLDER_BASE,
+                    1,
+                    42,
+                    VerificationState::Verified,
+                    None,
+                )
+                .unwrap();
+            if unavailable {
+                bridge.full_scope_error.set(true);
+            } else {
+                bridge
+                    .pipeline_recovered_scope
+                    .borrow_mut()
+                    .insert(42, RecoveredScope::Jobs);
+            }
+            bridge.moved.borrow_mut().push("CHANGELOG.md".into());
+            bridge
+                .pull_changed
+                .borrow_mut()
+                .push("crates/consumer/src/lib.rs".into());
+            bridge
+                .tree_per_head
+                .borrow_mut()
+                .insert(head.to_owned(), "prior-tree".to_owned());
+            bridge
+                .report_status(head, "success", "old green", None)
+                .unwrap();
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+            assert!(
+                ledger
+                    .get(head, consts::CURRENT_BASE)
+                    .unwrap()
+                    .is_none_or(|entry| entry.carried_from.is_none())
+            );
+        }
     }
 
     fn draft_pull(tests: Option<&str>) -> PullRequest {
@@ -5678,6 +5812,47 @@ mod tests {
                 None,
             )
             .unwrap();
+        bridge
+            .pipeline_recovered_scope
+            .borrow_mut()
+            .insert(42, RecoveredScope::Jobs);
+        bridge
+            .report_status(head, "success", "old green", None)
+            .unwrap();
+        bridge
+            .review_size_error
+            .set(Some("review-size read failed"));
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+        assert_ne!(bridge.statuses.borrow()[head].0, "success");
+
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        bridge.pulls.borrow_mut().push(pull_with(
+            1,
+            head,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        ));
+        ledger
+            .reserve(head, consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach(head, consts::CURRENT_BASE, 1, 42).unwrap();
+        ledger
+            .finish(
+                head,
+                consts::CURRENT_BASE,
+                1,
+                42,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
         mutate_ledger_entry(directory.path(), head, consts::CURRENT_BASE, |entry| {
             entry.insert(
                 "repeats".to_owned(),
@@ -5779,6 +5954,60 @@ mod tests {
             GitlabTarget::Pipeline(42)
         );
         assert!(bridge.created_pipelines.borrow().is_empty());
+
+        for unavailable in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+            let source = consts::PULL_HEAD;
+            let carried = consts::RETIRED_HEAD;
+            *bridge.pulls.borrow_mut() = vec![pull_with(
+                2,
+                carried,
+                1001,
+                "owner",
+                Some("owner/repo"),
+                Some(1001),
+                true,
+            )];
+            ledger
+                .reserve(source, consts::CURRENT_BASE, Scope::Full)
+                .unwrap();
+            ledger
+                .record_tree(source, consts::CURRENT_BASE, 1, "shared-tree")
+                .unwrap();
+            ledger.attach(source, consts::CURRENT_BASE, 1, 42).unwrap();
+            ledger
+                .finish(
+                    source,
+                    consts::CURRENT_BASE,
+                    1,
+                    42,
+                    VerificationState::Verified,
+                    None,
+                )
+                .unwrap();
+            if unavailable {
+                bridge.full_scope_error.set(true);
+            } else {
+                bridge
+                    .pipeline_recovered_scope
+                    .borrow_mut()
+                    .insert(42, RecoveredScope::Jobs);
+            }
+            bridge
+                .tree_per_head
+                .borrow_mut()
+                .insert(carried.to_owned(), "shared-tree".to_owned());
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[carried].0, "pending");
+            assert!(
+                ledger
+                    .get(carried, consts::CURRENT_BASE)
+                    .unwrap()
+                    .is_none_or(|entry| entry.carried_from.is_none())
+            );
+        }
     }
 
     #[test]
