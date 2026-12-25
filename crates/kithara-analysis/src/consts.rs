@@ -46,9 +46,19 @@ pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
 pub(crate) const NANOS_PER_SECOND: f64 = 1e9;
 pub(crate) const NANOS_PER_SECOND_U128: u128 = 1_000_000_000;
 
+/// One frame of the 50 fps beat detector.
+pub(crate) const DETECTOR_FRAME_SECONDS: f64 = 0.02;
+
+/// How far a marker can sit from the detector-frame phase of its run and
+/// still count as on the grid.
+pub(crate) const DETECTOR_FRAME_TOLERANCE_SECONDS: f64 = 0.0002;
+
 /// How far a beat may sit from a steady tempo and still be read as that tempo:
 /// two frames of the 50 fps detector.
 pub(crate) const STEADY_TOLERANCE_SECONDS: f64 = 0.04;
+
+/// Maximum accumulated drift over a measured 32-beat window, in seconds.
+pub(crate) const STEADY_WINDOW_DRIFT_SECONDS: f64 = 0.010;
 
 /// Spacing between measured phase-drift windows in beat intervals.
 pub(crate) const DRIFT_STEP_BEATS: usize = 16;
@@ -79,18 +89,22 @@ pub(crate) const EXTRAPOLATION_MAX_EDGE_DRIFT_BEATS: i64 = 4;
 
 /// Section TLV identifier for serialized beat extrapolation evidence.
 pub(crate) const BEAT_EVIDENCE_TLV: u8 = 9;
-/// Version byte for the v2 TLV 0x09 payload carrying flags for optional sections.
-pub(crate) const BEAT_EVIDENCE_VERSION_V2: u8 = 0xe2;
+/// Version byte for the v3 TLV 0x09 payload carrying flags for optional sections.
+pub(crate) const BEAT_EVIDENCE_VERSION_V3: u8 = 0xe3;
 /// TLV 0x09 flag bit for extrapolated ordinal ranges.
 pub(crate) const BEAT_EVIDENCE_FLAG_EXTRAPOLATED: u8 = 1 << 0;
 /// TLV 0x09 flag bit for immutable percussion observations.
 pub(crate) const BEAT_EVIDENCE_FLAG_OBSERVATIONS: u8 = 1 << 1;
 /// TLV 0x09 flag bit for derived period witness summary.
 pub(crate) const BEAT_EVIDENCE_FLAG_PERIOD_WITNESS: u8 = 1 << 2;
+/// TLV 0x09 flag bit for the ordinal of the first beat of the stretch that
+/// states the grid tempo.
+pub(crate) const BEAT_EVIDENCE_FLAG_ANCHOR: u8 = 1 << 3;
 /// Allowed TLV 0x09 flag mask.
 pub(crate) const BEAT_EVIDENCE_ALLOWED_FLAGS: u8 = BEAT_EVIDENCE_FLAG_EXTRAPOLATED
     | BEAT_EVIDENCE_FLAG_OBSERVATIONS
-    | BEAT_EVIDENCE_FLAG_PERIOD_WITNESS;
+    | BEAT_EVIDENCE_FLAG_PERIOD_WITNESS
+    | BEAT_EVIDENCE_FLAG_ANCHOR;
 /// Bitmask of beat-related TLV sections sharing the beat fingerprint tag.
 pub(crate) const BEAT_TAG_MASK: u16 = (1 << 1) | (1 << 7) | (1 << BEAT_EVIDENCE_TLV);
 
@@ -183,7 +197,7 @@ pub(crate) const FOUR_BEAT_BAR: usize = 4;
 /// Minimum 16-beat measured window length used by central bar anchor selection.
 pub(crate) const CENTRAL_WINDOW_BEATS: usize = 16;
 /// Minimum agreeing bar starts required inside the central window.
-pub(crate) const MIN_BARS_IN_CENTRAL_WINDOW: usize = 3;
+pub(crate) const MIN_BARS_IN_CENTRAL_WINDOW: usize = 4;
 
 #[cfg(test)]
 pub(crate) const BPM: f64 = 120.0;

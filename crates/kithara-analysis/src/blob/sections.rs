@@ -245,6 +245,7 @@ fn attach_beat_evidence(
             return Err(BlobError::Corrupt);
         };
         validate_extrapolated_edges(&grid.as_raw().beats, evidence.extrapolated())?;
+        validate_anchor(&grid.as_raw().beats, &evidence)?;
         if evidence.period_witness().is_some()
             && !observations
                 .as_ref()
@@ -303,11 +304,27 @@ impl TrackAnalysis {
             return Err(BlobError::Corrupt);
         }
         let projected = crate::artifact::project_bounded(self).ok_or(BlobError::Corrupt)?;
-        if projected.evidence.as_ref() != Some(evidence) || projected.grid != *grid {
+        if &projected.evidence != evidence || projected.grid != *grid {
             return Err(BlobError::Corrupt);
         }
         Ok(())
     }
+}
+
+/// The anchor names a published beat the pass measured. The support lattice
+/// is read from that beat, so an anchor that names no measured beat is corrupt.
+fn validate_anchor(
+    beats: &[kithara_beat::GridBeat],
+    evidence: &BeatEvidence,
+) -> Result<(), BlobError> {
+    let Some(anchor) = evidence.anchor() else {
+        return Ok(());
+    };
+    beats
+        .iter()
+        .any(|beat| beat.ordinal == anchor && !evidence.is_extrapolated(anchor))
+        .then_some(())
+        .ok_or(BlobError::Corrupt)
 }
 
 fn validate_extrapolated_edges(
@@ -390,10 +407,12 @@ pub(super) fn write_beat_evidence(
     let mut writer = Writer::new(out);
     let extrapolated = evidence.map_or(&[][..], BeatEvidence::extrapolated);
     let witness = evidence.and_then(BeatEvidence::period_witness);
+    let anchor = evidence.and_then(BeatEvidence::anchor);
     let flags = (u8::from(!extrapolated.is_empty()) * consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED)
         | (u8::from(observations.is_some()) * consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS)
-        | (u8::from(witness.is_some()) * consts::BEAT_EVIDENCE_FLAG_PERIOD_WITNESS);
-    writer.write_u8(consts::BEAT_EVIDENCE_VERSION_V2);
+        | (u8::from(witness.is_some()) * consts::BEAT_EVIDENCE_FLAG_PERIOD_WITNESS)
+        | (u8::from(anchor.is_some()) * consts::BEAT_EVIDENCE_FLAG_ANCHOR);
+    writer.write_u8(consts::BEAT_EVIDENCE_VERSION_V3);
     writer.write_u8(flags);
     if !extrapolated.is_empty() {
         writer.write_varint(extrapolated.len() as u64);
@@ -410,6 +429,9 @@ pub(super) fn write_beat_evidence(
         writer.write_f32(w.coherence());
         writer.write_f32(w.spread_seconds());
         writer.write_u8(w.harmonic());
+    }
+    if let Some(anchor) = anchor {
+        writer.write_varint(encode_zigzag_i64(anchor));
     }
 }
 
@@ -444,7 +466,7 @@ fn read_beat_evidence(
     bytes: &[u8],
 ) -> Result<(BeatEvidence, Option<PercussionObservations>), BlobError> {
     let mut reader = Reader::new(bytes);
-    if reader.read_u8()? != consts::BEAT_EVIDENCE_VERSION_V2 {
+    if reader.read_u8()? != consts::BEAT_EVIDENCE_VERSION_V3 {
         return Err(BlobError::Corrupt);
     }
     let flags = reader.read_u8()?;
@@ -462,8 +484,15 @@ fn read_beat_evidence(
     let witness = (flags & consts::BEAT_EVIDENCE_FLAG_PERIOD_WITNESS != 0)
         .then(|| read_period_witness(&mut reader))
         .transpose()?;
+    let anchor = (flags & consts::BEAT_EVIDENCE_FLAG_ANCHOR != 0)
+        .then(|| reader.read_varint())
+        .transpose()?
+        .map(decode_zigzag_i64);
     reader.finish()?;
-    Ok((BeatEvidence::new(extrapolated, witness), observations))
+    Ok((
+        BeatEvidence::new(extrapolated, witness, anchor),
+        observations,
+    ))
 }
 
 fn read_period_witness(reader: &mut Reader<'_>) -> Result<PeriodWitness, BlobError> {

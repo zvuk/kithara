@@ -206,7 +206,7 @@ impl<State: track_analysis_builder::IsComplete> TrackAnalysisBuilder<State> {
                 Ok(projected) => {
                     snapshot.grid = Some(projected.grid);
                     if let Some(beat) = &mut snapshot.beat {
-                        beat.set_evidence(projected.evidence);
+                        beat.set_evidence(Some(projected.evidence));
                     }
                     if snapshot.grid_confidence.is_none() {
                         snapshot.grid_confidence =

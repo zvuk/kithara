@@ -12,7 +12,7 @@ use kithara_test_utils::kithara;
 
 use crate::{
     AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatGridState, BeatSnapshot, BeatState,
-    GRID_SCHEMA_VERSION, GridBeat, RawBeatGrid, TrackAnalysis,
+    GRID_SCHEMA_VERSION, GridBeat, GridSupportClass, RawBeatGrid, TrackAnalysis,
 };
 
 const ORIGIN: u64 = 48_000;
@@ -369,11 +369,14 @@ fn exact_40ms_boundary_is_admitted_and_plus_one_frame_is_rejected() {
             .0
             .checked_add_signed(signed_offset)
             .expect("valid shifted frame");
+        let shifted = observations[2].0;
         let analysis = publication(observations, full_coverage(), Vec::new(), geometry(3));
         let support = analysis.grid_support();
         assert_eq!(support.observed_beats(), 3);
         assert_eq!(support.inlier_beats(), Some(3));
         assert_eq!(support.coherence(), Some(1.0));
+        assert_eq!(support.max_residual_seconds(), Some(0.04));
+        assert_eq!(support.supported_bounds(), Some(&(ORIGIN..shifted + 1)));
         round_trip(&analysis);
     }
 
@@ -391,6 +394,10 @@ fn exact_40ms_boundary_is_admitted_and_plus_one_frame_is_rejected() {
         assert_eq!(
             support.clean_spans(),
             std::slice::from_ref(&(ORIGIN..ORIGIN + PERIOD + 1))
+        );
+        assert_eq!(
+            support.supported_bounds(),
+            Some(&(ORIGIN..ORIGIN + PERIOD + 1))
         );
         round_trip(&analysis);
     }
@@ -482,6 +489,7 @@ fn generated_extrapolation_keeps_support_measured_only_and_excludes_synthetic_or
         Some(crate::artifact::BeatEvidence::new(
             std::iter::once(0..1).collect(),
             None,
+            None,
         )),
     );
     let excluded_support = synthetic_only.grid_support();
@@ -489,4 +497,280 @@ fn generated_extrapolation_keeps_support_measured_only_and_excludes_synthetic_or
     assert_eq!(excluded_support.inlier_beats(), Some(0));
     assert_eq!(excluded_support.coherence(), Some(0.0));
     assert!(excluded_support.clean_spans().is_empty());
+    assert_eq!(
+        excluded_support.classification(),
+        GridSupportClass::Insufficient
+    );
+}
+
+fn projected(bpm: f64, marks: Vec<(u64, Option<f32>)>) -> TrackAnalysis {
+    TrackAnalysis::builder()
+        .token("projected-support".into())
+        .revision(9)
+        .source_sample_rate(NonZeroU32::new(48_000).expect("nonzero fixture rate"))
+        .media_origin(Duration::new(1, 0))
+        .extent(ORIGIN + 80 * PERIOD)
+        .coverage(full_coverage().into_iter().collect())
+        .settled(true)
+        .fingerprint(
+            AnalysisFingerprint::builder()
+                .beat("support-fixture:v1")
+                .build(),
+        )
+        .beat(BeatSnapshot::new(
+            BeatArtifact::new(bpm, marks, Vec::new()),
+            BeatState::Final,
+            Vec::new(),
+        ))
+        .build()
+}
+
+#[kithara::test]
+fn selected_lattice_publishes_period_phase_residuals_and_supported_bounds() {
+    let analysis = publication(marks(65), full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert_eq!(support.period_seconds(), Some(0.5));
+    assert_eq!(support.phase_seconds(), Some(0.0));
+    assert_eq!(support.max_residual_seconds(), Some(0.0));
+    assert_eq!(support.rms_residual_seconds(), Some(0.0));
+    assert_eq!(
+        support.supported_bounds(),
+        Some(&(ORIGIN..ORIGIN + 64 * PERIOD + 1))
+    );
+    assert_eq!(support.median_window_drift_seconds(), Some(0.0));
+    assert_eq!(support.steady_drift_tolerance_seconds(), 0.010);
+    assert_eq!(support.classification(), GridSupportClass::Steady);
+    assert_eq!(support.phase_drift_seconds(), Some(0.0));
+    round_trip(&analysis);
+}
+
+/// A second observation of one beat adds no window evidence. The lattice stays
+/// steady with the repeated observation after beat 0 or after beat 16.
+#[kithara::test]
+fn a_near_duplicate_observation_keeps_a_steady_lattice_steady() {
+    for after in [0_usize, 16] {
+        let mut observations = marks(33);
+        let frame = observations[after].0 + 1;
+        observations.insert(after + 1, (frame, Some(1.0)));
+        let analysis = publication(observations, full_coverage(), Vec::new(), geometry(33));
+        let support = analysis.grid_support();
+        assert_eq!(support.observed_beats(), 34, "repeated after beat {after}");
+        assert_eq!(
+            support.classification(),
+            GridSupportClass::Steady,
+            "repeated after beat {after}"
+        );
+        round_trip(&analysis);
+    }
+}
+
+/// 65 markers sit 24,015 frames apart, or one frame more. Against the 120 BPM
+/// lattice the drift over 32 beats is exactly 10 ms, or one frame beyond it.
+#[kithara::test]
+fn window_drift_at_exactly_ten_milliseconds_stays_steady() {
+    let mut drifts = Vec::new();
+    for (interval, class) in [
+        (24_015, GridSupportClass::Steady),
+        (24_016, GridSupportClass::NonSteady),
+    ] {
+        let observations: Vec<(u64, Option<f32>)> = (0..65_u32)
+            .map(|i| (ORIGIN + u64::from(i) * interval, Some(1.0)))
+            .collect();
+        let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+        let support = analysis.grid_support();
+        assert_eq!(
+            support.classification(),
+            class,
+            "{interval}-frame intervals"
+        );
+        drifts.push(support.max_window_drift_seconds());
+        round_trip(&analysis);
+    }
+    assert_eq!(drifts, [Some(0.010), Some(0.010_666_667)]);
+}
+
+/// One listed beat sits at the largest finite media time, with one observation
+/// at media zero.
+#[kithara::test]
+fn a_residual_too_large_for_nanoseconds_stays_finite() {
+    let geometry = vec![GridBeat {
+        at: f64::MAX,
+        ordinal: 0,
+    }];
+    let analysis = publication(marks(1), full_coverage(), Vec::new(), geometry);
+    let support = analysis.grid_support();
+    assert_eq!(support.max_residual_seconds(), Some(f64::MAX));
+    assert_eq!(support.rms_residual_seconds(), None);
+}
+
+#[kithara::test]
+fn short_measured_runs_stay_insufficient_without_a_steady_claim() {
+    let analysis = publication(marks(32), full_coverage(), Vec::new(), geometry(32));
+    let support = analysis.grid_support();
+    assert_eq!(support.phase_drift_seconds(), None);
+    assert_eq!(support.median_window_drift_seconds(), None);
+    assert_eq!(support.classification(), GridSupportClass::Insufficient);
+    assert_eq!(support.period_seconds(), Some(0.5));
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn measured_window_drift_keeps_a_tempo_change_nonsteady() {
+    let grid: Vec<_> = (0_i32..=64)
+        .map(|i| GridBeat {
+            at: f64::from(i.min(32)) * 0.5 + f64::from((i - 32).max(0)) * 0.51,
+            ordinal: i64::from(i),
+        })
+        .collect();
+    let observations = (0_u32..=64)
+        .map(|i| {
+            let frame =
+                ORIGIN + u64::from(i.min(32)) * PERIOD + u64::from(i.saturating_sub(32)) * 24_480;
+            (frame, Some(1.0))
+        })
+        .collect();
+    let analysis = publication(observations, full_coverage(), Vec::new(), grid);
+    let support = analysis.grid_support();
+    assert!((support.phase_drift_seconds().unwrap() - 0.16).abs() < 1e-9);
+    assert!(support.median_window_drift_seconds().unwrap() > 0.010);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn snapped_flat_geometry_cannot_erase_measured_tempo_drift() {
+    let observations = (0_u32..=64)
+        .map(|i| {
+            let frame =
+                ORIGIN + u64::from(i.min(32)) * PERIOD + u64::from(i.saturating_sub(32)) * 24_480;
+            (frame, Some(1.0))
+        })
+        .collect();
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert_eq!(support.period_seconds(), Some(0.5));
+    assert!(
+        support
+            .phase_drift_seconds()
+            .is_none_or(|drift| drift < 1e-9),
+        "snapped geometry reports no fitted tempo departure"
+    );
+    assert!(
+        support.median_window_drift_seconds().unwrap() > 0.010,
+        "measured windows keep the tempo change"
+    );
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn quantized_constant_tempo_stays_steady_with_bounded_residuals() {
+    const PERIOD_127_14: u64 = 22_652;
+    const DETECTOR_FRAME: u64 = 960;
+    let observations: Vec<(u64, Option<f32>)> = (0..65_u32)
+        .map(|i| {
+            let raw = ORIGIN + u64::from(i) * PERIOD_127_14;
+            let quantized = ((raw + DETECTOR_FRAME / 2) / DETECTOR_FRAME) * DETECTOR_FRAME;
+            (quantized, Some(1.0))
+        })
+        .collect();
+    let analysis = projected(127.14, observations);
+    let support = analysis.grid_support();
+    assert_eq!(support.observed_beats(), 65);
+    assert!(support.max_residual_seconds().unwrap() <= 0.015);
+    assert!(support.median_window_drift_seconds().unwrap() <= 0.010);
+    assert_eq!(support.classification(), GridSupportClass::Steady);
+    assert!(support.supported_bounds().is_some());
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn synthetic_markers_without_confidence_cannot_confirm_a_steady_fit() {
+    let observations = (0..65_u32)
+        .map(|i| (ORIGIN + u64::from(i) * PERIOD, None))
+        .collect();
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert_eq!(support.observed_beats(), 0);
+    assert_eq!(support.inlier_beats(), None);
+    assert_eq!(support.supported_bounds(), None);
+    assert_eq!(support.max_residual_seconds(), None);
+    assert_eq!(support.median_window_drift_seconds(), None);
+    assert_eq!(support.classification(), GridSupportClass::Insufficient);
+    round_trip(&analysis);
+}
+
+/// 65 markers sit on the 120 BPM lattice. A later 16-beat stretch has a 1 ms
+/// longer period, and the earlier windows stay flat.
+#[kithara::test]
+fn a_minority_changed_window_cannot_hide_behind_zero_median_drift() {
+    let mut observations = marks(65);
+    for (index, (frame, _)) in observations.iter_mut().enumerate() {
+        if index >= 48 {
+            *frame += u64::try_from(index - 48).expect("fixture ordinal") * 48;
+        }
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert!(support.max_window_drift_seconds().unwrap() > 0.010);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+/// A phase-shifted island keeps most interval periods but does not support the
+/// declared global phase. Confidence cannot admit this island.
+#[kithara::test]
+fn constant_window_period_does_not_hide_global_phase_outliers() {
+    let mut observations = marks(65);
+    for (frame, _) in &mut observations[16..48] {
+        *frame += 4_800;
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert!(support.max_residual_seconds().unwrap() > 0.04);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn a_changed_tail_is_measured_when_it_ends_between_window_steps() {
+    let mut observations = marks(80);
+    for (index, (frame, _)) in observations.iter_mut().enumerate().skip(65) {
+        *frame += u64::try_from(index - 64).expect("fixture ordinal") * 48;
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(80));
+    let support = analysis.grid_support();
+    assert!(support.max_window_drift_seconds().unwrap() > 0.010);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn a_fully_rejected_lattice_keeps_its_phase_and_measured_residual() {
+    let mut observations = marks(65);
+    for (frame, _) in &mut observations {
+        *frame += 4_800;
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert_eq!(support.coherence(), Some(0.0));
+    assert_eq!(support.phase_seconds(), Some(0.0));
+    assert!((support.max_residual_seconds().unwrap() - 0.1).abs() < 1e-9);
+    assert_eq!(support.supported_bounds(), None);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn supplied_grid_jitter_cannot_claim_one_steady_lattice() {
+    let mut grid = geometry(65);
+    for beat in grid.iter_mut().skip(1).step_by(2) {
+        beat.at += 0.005;
+    }
+    let analysis = publication(marks(65), full_coverage(), Vec::new(), grid);
+    let support = analysis.grid_support();
+    assert_eq!(support.max_window_drift_seconds(), Some(0.0));
+    assert_eq!(support.max_residual_seconds(), Some(0.0));
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
 }

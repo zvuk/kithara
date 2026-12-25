@@ -98,16 +98,20 @@ fn bar_spacing(ordinals: impl Iterator<Item = i64> + Clone) -> Option<i64> {
 }
 
 /// The bar a run of heard bar lines agrees on, as beats per bar and the phase
-/// the bar lines take within it, given the beat ordinal each one fell on.
+/// the bar lines take within it, given the distinct beat ordinals they fell on.
 ///
 /// The bar is the one spacing heard more often than any other, and the phase
 /// is the remainder more than half the bar lines share. A detector puts the odd
 /// bar line on the wrong beat and skips others; the rest outvote it. A tie on
 /// either count proves nothing, so the run states no bar.
-pub(crate) fn voted_bar(ordinals: impl Iterator<Item = i64> + Clone) -> Option<(i64, i64)> {
-    let bar = bar_spacing(ordinals.clone())?;
-    let phase = sole_mode(ordinals.clone().map(|ordinal| ordinal.rem_euclid(bar)))?;
-    let (agreeing, votes) = ordinals.fold((0_usize, 0_usize), |(agreeing, votes), ordinal| {
+pub(crate) fn voted_bar(ordinals: impl Iterator<Item = i64>) -> Option<(i64, i64)> {
+    let mut ordinals: Vec<_> = ordinals.collect();
+    ordinals.sort_unstable();
+    ordinals.dedup();
+    let distinct = ordinals.iter().copied();
+    let bar = bar_spacing(distinct.clone())?;
+    let phase = sole_mode(distinct.clone().map(|ordinal| ordinal.rem_euclid(bar)))?;
+    let (agreeing, votes) = distinct.fold((0_usize, 0_usize), |(agreeing, votes), ordinal| {
         (
             agreeing + usize::from(ordinal.rem_euclid(bar) == phase),
             votes + 1,
@@ -190,18 +194,20 @@ fn window_downbeat_phase(window: &[(u64, GridBeat)], downbeats: &[(i64, f32)]) -
     let end_ord = window[consts::CENTRAL_WINDOW_BEATS - 1].1.ordinal;
     let candidate = usize::try_from(start_ord.rem_euclid(4)).ok()?;
     let first_idx = downbeats.partition_point(|&(ord, _)| ord < start_ord);
+    let end_idx = downbeats.partition_point(|&(ord, _)| ord <= end_ord);
 
     let mut counts = [0_usize; consts::FOUR_BEAT_BAR];
     let mut conf_sum = [0.0_f64; consts::FOUR_BEAT_BAR];
-    for &(ord, conf) in downbeats.get(first_idx..).unwrap_or_default() {
-        if ord > end_ord {
-            break;
-        }
+    for observations in downbeats[first_idx..end_idx].chunk_by(|a, b| a.0 == b.0) {
+        let ord = observations[0].0;
         let Ok(phase) = usize::try_from(ord.rem_euclid(4)) else {
             continue;
         };
         counts[phase] += 1;
-        conf_sum[phase] += f64::from(conf);
+        conf_sum[phase] += observations
+            .iter()
+            .map(|&(_, conf)| f64::from(conf))
+            .fold(0.0, f64::max);
     }
 
     let total: usize = counts.iter().sum();
@@ -288,6 +294,14 @@ mod tests {
     #[kithara::test]
     fn a_skipped_bar_does_not_move_the_bar() {
         assert_eq!(voted_bar([1, 5, 13, 17].into_iter()), Some((4, 1)));
+    }
+
+    #[kithara::test]
+    fn duplicate_bar_lines_do_not_change_spacing() {
+        assert_eq!(
+            voted_bar([0, 0, 4, 4, 8, 8, 12, 12].into_iter()),
+            Some((4, 0))
+        );
     }
 
     #[kithara::test]

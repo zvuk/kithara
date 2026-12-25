@@ -193,10 +193,12 @@ fn an_uncovered_gap_ends_the_connected_source_law() {
             Interval {
                 frames: 0.0..=1.0,
                 beats: 0.0..=1.0,
+                lattice: None,
             },
             Interval {
                 frames: 2.0..=3.0,
                 beats: 2.0..=3.0,
+                lattice: None,
             },
         ],
         rate: NonZeroU32::MIN,
@@ -458,5 +460,275 @@ fn a_renewal_from_the_planned_position_continues_the_unbounded_plan() {
             (renewed - whole).abs() < 1e-3,
             "media frames {offset} past the seam: {renewed} vs {whole}"
         );
+    }
+}
+
+/// Analytical source clock: 48 kHz, media origin zero, 256 beats. Only the
+/// published nanosecond rounding can depart from 127.14 BPM.
+#[kithara::test]
+fn steady_lattice_clock_rounding_has_one_source_interval() {
+    let period = 60.0 / 127.14;
+    let make = |changed: bool| {
+        let beats = (0..256_i32)
+            .map(|ordinal| {
+                let at = f64::from(ordinal) * period
+                    + if changed && ordinal > 128 {
+                        f64::from(ordinal - 128) * 0.001
+                    } else {
+                        0.0
+                    };
+                TrackBeat {
+                    at: (at * 1e9).round() / 1e9,
+                    ordinal: i64::from(ordinal),
+                }
+            })
+            .collect();
+        let grid =
+            TrackGrid::new(beats, Vec::new(), None, 127.14, None).expect("analytical source grid");
+        SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+            .expect("source lattice")
+    };
+    let source = make(false);
+    assert_eq!(source.intervals.len(), 1);
+    let (slope, end) = source.interval_at(0.0).expect("one affine source law");
+    assert!(end.is_none());
+    assert!((slope - period).abs() < 1e-11);
+    for ordinal in 0..256_i32 {
+        let frame = source
+            .frame_at_beat(f64::from(ordinal))
+            .expect("supported beat");
+        assert!((frame / f64::from(RATE) - f64::from(ordinal) * period).abs() < 1e-9);
+    }
+    let changed = make(true);
+    assert!(changed.intervals.len() > 1, "real drift keeps its geometry");
+    assert!(changed.interval_at(0.0).expect("piecewise law").1.is_some());
+}
+
+/// Fixture: rate 48 kHz, stated BPM 1e-300, three markers. Later lattice frames
+/// overflow, so the source keeps both measured slopes.
+#[kithara::test]
+fn overflowed_stated_lattice_keeps_piecewise_source_geometry() {
+    let beats = vec![
+        TrackBeat {
+            at: 0.0,
+            ordinal: 0,
+        },
+        TrackBeat {
+            at: 1e-280,
+            ordinal: 1_000_000_000,
+        },
+        TrackBeat {
+            at: 2e-280,
+            ordinal: 1 << 62,
+        },
+    ];
+    let grid =
+        TrackGrid::new(beats, Vec::new(), None, 1e-300, None).expect("overflow lattice grid");
+    let source = SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+        .expect("piecewise source geometry");
+    assert!(
+        source.intervals.len() > 1,
+        "overflowed lattice frames keep distinct measured tempos"
+    );
+}
+
+/// A stated-tempo tail stays its own source interval. Two decoded extents of
+/// the same listed beats then map every listed beat to the same frame.
+#[kithara::test]
+fn a_stated_tempo_tail_stays_a_separate_source_interval() {
+    let beats: Vec<_> = (0..24)
+        .map(|ordinal| TrackBeat {
+            at: f64::from(ordinal) * 0.5,
+            ordinal: i64::from(ordinal),
+        })
+        .collect();
+    let grid =
+        TrackGrid::new(beats, Vec::new(), None, 120.0, Some(12.0)).expect("synthetic lattice grid");
+    let rate = NonZeroU32::new(RATE).expect("rate");
+    let full = SourceGrid::new(&grid, rate, Some(12 * 48_000), false).expect("full axis source");
+    let trimmed =
+        SourceGrid::new(&grid, rate, Some(23 * 24_000), false).expect("trimmed axis source");
+    assert_eq!(full.intervals.len(), 2);
+    assert_eq!(trimmed.intervals.len(), 1);
+    for beat in [0.0, 6.5, 13.25, 23.0] {
+        assert_eq!(
+            full.frame_at_beat(beat),
+            trimmed.frame_at_beat(beat),
+            "beat {beat} must map to one frame on both axes"
+        );
+    }
+}
+
+/// A coalesced lattice maps each whole listed beat back from its own frame.
+/// A chord through both ends of 23 beats maps the frame of beat 13 one unit
+/// below 13.
+#[kithara::test]
+fn a_coalesced_lattice_returns_each_whole_beat_from_its_frame() {
+    let beats: Vec<_> = (0..24)
+        .map(|ordinal| TrackBeat {
+            at: f64::from(ordinal) * 0.5,
+            ordinal: i64::from(ordinal),
+        })
+        .collect();
+    let grid =
+        TrackGrid::new(beats, Vec::new(), None, 120.0, Some(12.0)).expect("synthetic lattice grid");
+    let source = SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+        .expect("source lattice");
+    for ordinal in 0..24_i32 {
+        let beat = f64::from(ordinal);
+        let frame = beat * 24_000.0;
+        assert_eq!(source.frame_at_beat(beat), Some(frame), "beat {beat}");
+        assert_eq!(
+            source.beat_at_frame(frame),
+            Some(beat),
+            "frame {frame} of beat {beat}"
+        );
+    }
+}
+
+/// A coalesced lattice maps by the stated tempo and saturates at its stored
+/// end. The stored end rounds early or late from the lattice. Frames and
+/// beats just inside an end stay at or before that end.
+#[kithara::test]
+fn a_coalesced_lattice_stays_monotone_at_its_stored_end() {
+    for period in [24_001_u32, 24_002] {
+        let beats: Vec<_> = (0..35_u32)
+            .map(|ordinal| {
+                let seconds = f64::from(ordinal) * f64::from(period) / f64::from(RATE);
+                TrackBeat {
+                    at: (seconds * 1e9).round() / 1e9,
+                    ordinal: i64::from(ordinal),
+                }
+            })
+            .collect();
+        let start = beats.first().expect("first beat").at * f64::from(RATE);
+        let end = beats.last().expect("last beat").at * f64::from(RATE);
+        let before_end = f64::next_down(end);
+        let bpm = f64::from(RATE) * 60.0 / f64::from(period);
+        let grid =
+            TrackGrid::new(beats, Vec::new(), None, bpm, None).expect("rounded lattice grid");
+        let source = SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+            .expect("source lattice");
+        assert_eq!(
+            source.intervals.len(),
+            1,
+            "period {period} coalesces into one interval"
+        );
+        assert_eq!(
+            source.frame_at_beat(0.0),
+            Some(start),
+            "period {period} maps beat 0 to the first frame"
+        );
+        assert_eq!(
+            source.beat_at_frame(start),
+            Some(0.0),
+            "period {period} maps the first frame to beat 0"
+        );
+        assert_eq!(
+            source.frame_at_beat(34.0),
+            Some(end),
+            "period {period} maps beat 34 to the stored end"
+        );
+        assert_eq!(
+            source.beat_at_frame(end),
+            Some(34.0),
+            "period {period} maps the stored end to beat 34"
+        );
+        assert!(
+            source
+                .frame_at_beat(f64::next_down(34.0))
+                .is_some_and(|frame| frame <= end),
+            "period {period} keeps a beat just below 34 at or before the stored end"
+        );
+        assert!(
+            source
+                .beat_at_frame(before_end)
+                .is_some_and(|beat| beat <= 34.0 && beat > 33.0),
+            "period {period} keeps a frame just below the stored end inside the last beat"
+        );
+        assert!(
+            source
+                .frame_at_beat(f64::next_up(0.0))
+                .is_some_and(|frame| frame >= start),
+            "period {period} keeps a beat just above 0 at or after the first frame"
+        );
+        assert!(
+            source
+                .beat_at_frame(f64::next_up(start))
+                .is_some_and(|beat| beat >= 0.0),
+            "period {period} keeps a frame just above the start at or after beat 0"
+        );
+        assert!(
+            source
+                .frame_at_beat(17.0)
+                .zip(source.beat_at_frame(source.frame_at_beat(17.0).expect("frame of beat 17")))
+                .is_some_and(|(frame, beat)| {
+                    frame > start && frame < end && (beat - 17.0).abs() <= 1e-9
+                }),
+            "period {period} maps interior beat 17 inside the lattice and back"
+        );
+    }
+}
+
+/// The stated-tempo tail continues from the stored end of the lattice and
+/// states the same period. The whole axis keeps one law, whichever way the
+/// stored end rounded.
+#[kithara::test]
+fn a_tail_continues_from_the_stored_end_of_a_coalesced_lattice() {
+    for period in [24_001_u32, 24_002] {
+        let beats: Vec<_> = (0..35_u32)
+            .map(|ordinal| {
+                let seconds = f64::from(ordinal) * f64::from(period) / f64::from(RATE);
+                TrackBeat {
+                    at: (seconds * 1e9).round() / 1e9,
+                    ordinal: i64::from(ordinal),
+                }
+            })
+            .collect();
+        let end = beats.last().expect("last beat").at * f64::from(RATE);
+        let bpm = f64::from(RATE) * 60.0 / f64::from(period);
+        let grid =
+            TrackGrid::new(beats, Vec::new(), None, bpm, Some(18.0)).expect("rounded lattice grid");
+        let source = SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+            .expect("source lattice");
+        assert_eq!(
+            source.intervals.len(),
+            2,
+            "period {period} keeps the tail as a second interval"
+        );
+        assert_eq!(
+            source.intervals[0].frames.end(),
+            source.intervals[1].frames.start(),
+            "period {period} continues the tail from the stored lattice end"
+        );
+        assert_eq!(
+            *source.intervals[0].frames.end(),
+            end,
+            "period {period} stores the last published beat as the lattice end"
+        );
+        let (curve, _, _) = curve(
+            &steady_host(),
+            &source,
+            0.0,
+            Span {
+                start: SessionFrame::new(0),
+                landing: None,
+                horizon: 830_000,
+            },
+            &[(0, 0.0)],
+            None,
+        )
+        .expect("planned source curve");
+        match &curve {
+            SpeedCurve::Constant(_) => {}
+            SpeedCurve::Approach(law) => {
+                assert_eq!(
+                    law.time_constant(),
+                    0.0,
+                    "period {period} keeps one law across the tail"
+                );
+            }
+            other => panic!("period {period} must keep one law across the tail, got {other:?}"),
+        }
     }
 }

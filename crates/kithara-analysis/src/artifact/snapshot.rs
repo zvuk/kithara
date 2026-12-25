@@ -22,11 +22,16 @@ pub(crate) struct BeatEvidence {
     #[field(get, deref = "[Range<i64>]", vis = "pub(crate)")]
     extrapolated: Vec<Range<i64>>,
     period_witness: Option<PeriodWitness>,
+    /// Ordinal of the first published beat of the stretch that states the grid
+    /// tempo. The support lattice is read from that beat, because a published
+    /// time alone cannot say which stretch placed it.
+    #[field(get, copy, vis = "pub(crate)")]
+    anchor: Option<i64>,
 }
 
 impl BeatEvidence {
     pub(crate) fn is_empty(&self) -> bool {
-        self.extrapolated.is_empty() && self.period_witness.is_none()
+        self.extrapolated.is_empty() && self.period_witness.is_none() && self.anchor.is_none()
     }
 
     pub(crate) fn is_extrapolated(&self, ordinal: i64) -> bool {
@@ -38,10 +43,12 @@ impl BeatEvidence {
     pub(crate) const fn new(
         extrapolated: Vec<Range<i64>>,
         period_witness: Option<PeriodWitness>,
+        anchor: Option<i64>,
     ) -> Self {
         Self {
             extrapolated,
             period_witness,
+            anchor,
         }
     }
 

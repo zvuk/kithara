@@ -700,9 +700,15 @@ mod tests {
             .map(crate::artifact::BeatEvidence::extrapolated)
     }
 
+    fn evidence_anchor(doc: &TrackAnalysis) -> Option<i64> {
+        doc.beat()
+            .and_then(BeatSnapshot::evidence)
+            .and_then(crate::artifact::BeatEvidence::anchor)
+    }
+
     fn encode_evidence(ranges: &[Range<i64>]) -> Vec<u8> {
         let mut payload = vec![
-            consts::BEAT_EVIDENCE_VERSION_V2,
+            consts::BEAT_EVIDENCE_VERSION_V3,
             consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED,
         ];
         let mut w = Writer::new(&mut payload);
@@ -736,8 +742,20 @@ mod tests {
     }
 
     fn assert_corrupt_with_tlv(base: &[u8], id: u8, tag: &str, payload: &[u8]) {
+        assert!(matches!(
+            decode_with_tlv(base, id, tag, payload),
+            Err(BlobError::Corrupt)
+        ));
+    }
+
+    fn decode_with_tlv(
+        base: &[u8],
+        id: u8,
+        tag: &str,
+        payload: &[u8],
+    ) -> Result<TrackAnalysis, BlobError> {
         let body = rebuild_tlvs(base, [(id, tag, payload)]);
-        assert!(matches!(decode(&wrap_kad(&body)), Err(BlobError::Corrupt)));
+        decode(&wrap_kad(&body))
     }
 
     fn assert_ok_evidence(base: &[u8], range: Range<i64>) {
@@ -829,11 +847,8 @@ mod tests {
         // Section order independence: 0x09 before 0x07 decodes identically,
         // tag mismatch across reordered 0x09 -> 0x07 fails, and out-of-range
         // ordinals relative to grid 0x01 are rejected.
-        let beat_only_body = kad_body(&analysis(
-            Some(steady_grid()),
-            None,
-            32 * consts::PERIOD_44_1,
-        ));
+        let beat_only = analysis(Some(steady_grid()), None, 32 * consts::PERIOD_44_1);
+        let beat_only_body = strip_tlv_9(&kad_body(&beat_only));
         assert_corrupt_with_tlv(&beat_only_body, 9, consts::BEAT_TAG, &valid_payload);
 
         let encoded_body = read_frame(&encoded_with_evidence, *b"KAD\0").unwrap();
@@ -862,23 +877,29 @@ mod tests {
             Err(BlobError::Corrupt)
         ));
 
-        let base_body = kad_body(&analysis(Some(steady_grid()), None, 0));
+        let base_doc = analysis(Some(steady_grid()), None, 0);
+        let base_body = strip_tlv_9(&kad_body(&base_doc));
         assert_corrupt_with_tlv(&base_body, 9, "other-beat-tag", &valid_payload);
 
         // Malformed payloads: legacy unversioned, zero/reserved flags, len=0, unsorted/overlapping, trailing byte, truncated varint.
-        let (v2, f_ext) = (
-            consts::BEAT_EVIDENCE_VERSION_V2,
+        let (v3, f_ext, f_anchor) = (
+            consts::BEAT_EVIDENCE_VERSION_V3,
             consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED,
+            consts::BEAT_EVIDENCE_FLAG_ANCHOR,
         );
         for bad_payload in [
             vec![1, 0, 2],
-            vec![v2, 0],
-            vec![v2, 0x80],
-            vec![v2, f_ext, 1, 0, 0],
-            vec![v2, f_ext, 2, 0, 4, 4, 2],
-            vec![v2, f_ext, 2, 0, 4, 8, 2],
-            vec![v2, f_ext, 1, 0, 2, 0x99],
-            vec![v2, f_ext, 1, 7, u8::MAX],
+            vec![0xe2, f_ext, 1, 0, 2],
+            vec![v3, 0],
+            vec![v3, 0x10],
+            vec![v3, 0x80],
+            vec![v3, f_ext, 1, 0, 0],
+            vec![v3, f_ext, 2, 0, 4, 4, 2],
+            vec![v3, f_ext, 2, 0, 4, 8, 2],
+            vec![v3, f_ext, 1, 0, 2, 0x99],
+            vec![v3, f_ext, 1, 7, u8::MAX],
+            vec![v3, f_anchor],
+            vec![v3, f_anchor, u8::MAX],
         ] {
             assert_corrupt_with_tlv(&base_body, 9, consts::BEAT_TAG, &bad_payload);
         }
@@ -890,7 +911,8 @@ mod tests {
     #[kithara::test]
     fn evidence_tlv_rejects_interior_sparse_full_and_gridless_ranges() {
         let p = consts::PERIOD_44_1;
-        let base_body = kad_body(&analysis(Some(steady_grid()), None, 8 * p));
+        let base_doc = analysis(Some(steady_grid()), None, 8 * p);
+        let base_body = strip_tlv_9(&kad_body(&base_doc));
         for bad in [
             std::slice::from_ref(&(2..5)),
             std::slice::from_ref(&(0..8)),
@@ -905,8 +927,12 @@ mod tests {
             None,
             62 * p,
         );
-        assert!(sparse_doc.beat().unwrap().evidence().is_none());
-        let sparse_body = kad_body(&sparse_doc);
+        let sparse_evidence = sparse_doc.beat().unwrap().evidence().unwrap();
+        assert_eq!(evidence_anchor(&sparse_doc), Some(0));
+        assert!(
+            sparse_evidence.extrapolated().is_empty() && sparse_evidence.period_witness().is_none()
+        );
+        let sparse_body = strip_tlv_9(&kad_body(&sparse_doc));
         for bad in [std::slice::from_ref(&(0..4)), &[0..2, 60..62]] {
             assert_bad_evidence(&sparse_body, bad);
         }
@@ -936,23 +962,41 @@ mod tests {
             64 * p,
         );
         assert_eq!(doc.grid().unwrap().as_raw().beats.len(), 64);
-        assert!(doc.beat().unwrap().evidence().is_none());
-        let body = kad_body(&doc);
+        let doc_evidence = doc.beat().unwrap().evidence().unwrap();
+        assert_eq!(evidence_anchor(&doc), Some(0));
+        assert!(doc_evidence.extrapolated().is_empty() && doc_evidence.period_witness().is_none());
+        let body = strip_tlv_9(&kad_body(&doc));
         for ok in [0..32, 32..64] {
             assert_ok_evidence(&body, ok);
         }
         for bad in [0..33, 31..64] {
             assert_bad_evidence(&body, std::slice::from_ref(&bad));
         }
+
+        let horizon = consts::EXTRAPOLATION_MAX_HORIZON_BEATS;
+        let prefix_range = 0..horizon;
+        let prefix = std::slice::from_ref(&prefix_range);
+        let anchored = |anchor| encode_witness_tlv(prefix, anchor, None, None);
+        let tlv = consts::BEAT_EVIDENCE_TLV;
+        for unmeasured in [Some(0), Some(horizon + horizon)] {
+            assert!(matches!(
+                decode_with_tlv(&body, tlv, consts::BEAT_TAG, &anchored(unmeasured)),
+                Err(BlobError::Corrupt)
+            ));
+        }
+        let read = decode_with_tlv(&body, tlv, consts::BEAT_TAG, &anchored(Some(horizon))).unwrap();
+        assert_eq!(evidence_ranges(&read), Some(prefix));
+        assert_eq!(evidence_anchor(&read), Some(horizon));
     }
 
     fn encode_witness_tlv(
         ranges: &[Range<i64>],
+        anchor: Option<i64>,
         obs: Option<&PercussionObservations>,
         witness: Option<&PeriodWitness>,
     ) -> Vec<u8> {
-        let ev = (!ranges.is_empty() || witness.is_some())
-            .then(|| crate::artifact::BeatEvidence::new(ranges.to_vec(), witness.copied()));
+        let ev = (!ranges.is_empty() || anchor.is_some() || witness.is_some())
+            .then(|| crate::artifact::BeatEvidence::new(ranges.to_vec(), witness.copied(), anchor));
         let mut out = Vec::new();
         super::super::sections::write_beat_evidence(ev.as_ref(), obs, &mut out);
         out
@@ -1052,6 +1096,7 @@ mod tests {
     fn assert_bad_ev(
         body: &[u8],
         ranges: &[Range<i64>],
+        anchor: Option<i64>,
         obs: Option<&PercussionObservations>,
         w: Option<&PeriodWitness>,
     ) {
@@ -1059,7 +1104,7 @@ mod tests {
             body,
             9,
             consts::BEAT_TAG,
-            &encode_witness_tlv(ranges, obs, w),
+            &encode_witness_tlv(ranges, anchor, obs, w),
         );
     }
 
@@ -1067,11 +1112,12 @@ mod tests {
         body: &[u8],
         raw: kithara_beat::RawBeatGrid,
         ranges: &[Range<i64>],
+        anchor: Option<i64>,
         obs: &PercussionObservations,
         w: &PeriodWitness,
     ) {
         let g = BeatGridModel::try_from(raw).expect("valid grid");
-        let ev = encode_witness_tlv(ranges, Some(obs), Some(w));
+        let ev = encode_witness_tlv(ranges, anchor, Some(obs), Some(w));
         assert!(matches!(
             decode(&wrap_kad(&replace_grid_and_evidence(
                 body,
@@ -1100,8 +1146,8 @@ mod tests {
 
     #[kithara::test]
     fn evidence_tlv_round_trips_observations_without_grid_and_validates_witness() {
-        let (v2, f_obs) = (
-            consts::BEAT_EVIDENCE_VERSION_V2,
+        let (v3, f_obs) = (
+            consts::BEAT_EVIDENCE_VERSION_V3,
             consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS,
         );
         let obs_only_doc = |obs: &PercussionObservations| {
@@ -1144,30 +1190,29 @@ mod tests {
                 Some(&cand)
             );
         }
-        let base = kad_body(&analysis(
-            Some(steady_grid()),
-            None,
-            8 * consts::PERIOD_44_1,
-        ));
+        let base_doc = analysis(Some(steady_grid()), None, 8 * consts::PERIOD_44_1);
+        let base = strip_tlv_9(&kad_body(&base_doc));
         for bad in [
-            vec![v2, f_obs, 1, 10, 1, 5, 0],
-            vec![v2, f_obs, 1, 10, 1, 5, 1, 0, 0],
-            vec![v2, f_obs, 0, 10, 1, 5, 1, 1, 0],
-            vec![v2, f_obs, 1, 10, 2, 5, 1, 1, 0, 0, 1, 1, 0],
-            vec![v2, f_obs, 1, 0, 1, 0, 1, 1, 0],
-            vec![v2, f_obs, 1, 10, 1, 10, 1, 1, 0],
-            vec![v2, f_obs, 1, 10, 1, 100, 1, 1, 0],
+            vec![v3, f_obs, 1, 10, 1, 5, 0],
+            vec![v3, f_obs, 1, 10, 1, 5, 1, 0, 0],
+            vec![v3, f_obs, 0, 10, 1, 5, 1, 1, 0],
+            vec![v3, f_obs, 1, 10, 2, 5, 1, 1, 0, 0, 1, 1, 0],
+            vec![v3, f_obs, 1, 0, 1, 0, 1, 1, 0],
+            vec![v3, f_obs, 1, 10, 1, 10, 1, 1, 0],
+            vec![v3, f_obs, 1, 10, 1, 100, 1, 1, 0],
         ] {
             assert_corrupt_with_tlv(&base, 9, consts::BEAT_TAG, &bad);
         }
 
         let confirmed = confirmed_extrapolated_doc_with_jitter(0.0);
-        let (c_w, c_obs, c_ranges) = (
+        let (c_w, c_obs, c_ranges, c_anchor) = (
             *witness_of(&confirmed),
             obs_of(&confirmed),
             evidence_ranges(&confirmed).expect("ranges"),
+            evidence_anchor(&confirmed),
         );
         assert!(!c_ranges.is_empty());
+        assert_eq!(c_anchor, Some(0));
         let decoded = decode(&encode(&confirmed)).expect("confirmed snapshot decodes");
         let confirmed_body = kad_body(&confirmed);
         let (hdr_len, tlvs) = split_kad_tlvs(&confirmed_body);
@@ -1181,6 +1226,7 @@ mod tests {
         for rt in [decoded, rev_doc] {
             assert_eq!(rt.grid(), confirmed.grid());
             assert_eq!(evidence_ranges(&rt), Some(c_ranges));
+            assert_eq!(evidence_anchor(&rt), c_anchor);
             assert_eq!(obs_of(&rt), c_obs);
             assert_eq!(witness_of(&rt), &c_w);
             assert_eq!(
@@ -1226,27 +1272,31 @@ mod tests {
             Some(&kicks_11),
             Some(&accents_12),
         ] {
-            assert_bad_ev(&no_9, &[], o, Some(&c_w));
+            assert_bad_ev(&no_9, &[], c_anchor, o, Some(&c_w));
         }
         for o in [Some(&kicks_16), Some(&central_only), Some(&conflicting)] {
-            assert_bad_ev(&no_9, c_ranges, o, Some(&c_w));
+            assert_bad_ev(&no_9, c_ranges, c_anchor, o, Some(&c_w));
         }
+        let base_anchor = evidence_anchor(&base_doc);
         for o in [None, Some(&kicks_16)] {
-            assert_bad_ev(&base, &[], o, Some(&w120));
+            assert_bad_ev(&base, &[], base_anchor, o, Some(&w120));
         }
         let ext_doc = extrapolated_beat_doc();
         assert_bad_ev(
             &strip_tlv_9(&kad_body(&ext_doc)),
             evidence_ranges(&ext_doc).expect("ext ranges"),
+            evidence_anchor(&ext_doc),
             Some(&kicks_16),
             Some(&w120),
         );
-        let mut bad_h = encode_witness_tlv(c_ranges, Some(c_obs), Some(&c_w));
-        *bad_h.last_mut().expect("harmonic byte") = 5;
+        let mut bad_h = encode_witness_tlv(c_ranges, c_anchor, Some(c_obs), Some(&c_w));
+        let unanchored = encode_witness_tlv(c_ranges, None, Some(c_obs), Some(&c_w));
+        *bad_h.get_mut(unanchored.len() - 1).expect("harmonic byte") = 5;
         assert_corrupt_with_tlv(&no_9, 9, consts::BEAT_TAG, &bad_h);
         assert_bad_ev(
             &strip_tlv_9(&kad_body(&doc)),
             &[],
+            evidence_anchor(&doc),
             Some(&kicks_16),
             Some(&w120),
         );
@@ -1254,6 +1304,7 @@ mod tests {
             assert_bad_ev(
                 &no_9,
                 c_ranges,
+                c_anchor,
                 Some(c_obs),
                 Some(&PeriodWitness::try_new(bad_period, 0.95, 0.002, 1).expect("witness")),
             );
@@ -1273,6 +1324,7 @@ mod tests {
             &confirmed_body,
             half_raw,
             c_ranges,
+            c_anchor,
             &exact_120,
             &PeriodWitness::try_new(1.0, 0.95, 0.002, 2).expect("half"),
         );
@@ -1282,6 +1334,7 @@ mod tests {
             &confirmed_body,
             double_raw,
             &[],
+            c_anchor,
             &exact_120,
             &PeriodWitness::try_new(0.25, 0.95, 0.002, 1).expect("double"),
         );
@@ -1297,7 +1350,8 @@ mod tests {
                 b
             })
             .collect();
-        assert_corrupt_grid_ev(&confirmed_body, max_raw, &[], c_obs, &c_w);
+        let max_anchor = max_raw.beats.first().map(|beat| beat.ordinal);
+        assert_corrupt_grid_ev(&confirmed_body, max_raw, &[], max_anchor, c_obs, &c_w);
     }
 
     #[kithara::test]
@@ -1319,6 +1373,7 @@ mod tests {
             &kad_body(&confirmed),
             raw,
             &[],
+            evidence_anchor(&confirmed),
             &obs,
             &PeriodWitness::try_new(FORGED_PERIOD, 0.95, 0.002, 1).expect("2% witness"),
         );
@@ -1327,10 +1382,11 @@ mod tests {
     #[kithara::test]
     fn evidence_tlv_rejects_forged_witness_quality_metrics() {
         let noisy_doc = confirmed_extrapolated_doc_with_jitter(0.004);
-        let (live_w, live_obs, live_ranges) = (
+        let (live_w, live_obs, live_ranges, live_anchor) = (
             *witness_of(&noisy_doc),
             obs_of(&noisy_doc),
             evidence_ranges(&noisy_doc).expect("ranges"),
+            evidence_anchor(&noisy_doc),
         );
         assert!(
             live_w.coherence() < 0.9995,
@@ -1348,6 +1404,7 @@ mod tests {
         assert_bad_ev(
             &strip_tlv_9(&kad_body(&noisy_doc)),
             live_ranges,
+            live_anchor,
             Some(live_obs),
             Some(&forged_w),
         );
@@ -1386,6 +1443,7 @@ mod tests {
         assert_bad_ev(
             &strip_tlv_9(&kad_body(&sparse_doc)),
             &[],
+            evidence_anchor(&sparse_doc),
             Some(&obs),
             Some(&w),
         );
@@ -1413,7 +1471,13 @@ mod tests {
             .grid(BeatGridModel::try_from(ext_raw).expect("valid extreme grid"))
             .beat(ext_snap)
             .build();
-        assert_bad_ev(&kad_body(&ext_doc), &[], Some(&obs), Some(&w));
+        assert_bad_ev(
+            &kad_body(&ext_doc),
+            &[],
+            evidence_anchor(&ext_doc),
+            Some(&obs),
+            Some(&w),
+        );
     }
 
     #[kithara::test]
@@ -1439,7 +1503,11 @@ mod tests {
             std::iter::once(400_000..extent).collect(),
             snap,
         );
-        let (live_w, ranges) = (*witness_of(&doc), evidence_ranges(&doc).unwrap_or(&[]));
+        let (live_w, ranges, anchor) = (
+            *witness_of(&doc),
+            evidence_ranges(&doc).unwrap_or(&[]),
+            evidence_anchor(&doc),
+        );
         let encoded = encode(&doc);
         let decoded = decode(&encoded).expect("valid doc with many gaps decodes");
         assert_eq!(decoded.grid(), doc.grid());
@@ -1452,6 +1520,7 @@ mod tests {
         assert_bad_ev(
             &strip_tlv_9(&read_frame(&encoded, *b"KAD\0").expect("valid archive frame")),
             ranges,
+            anchor,
             Some(&PercussionObservations::new(dense_events, extent, true)),
             Some(&live_w),
         );
@@ -1487,7 +1556,13 @@ mod tests {
             extent + 1,
             true,
         );
-        assert_bad_ev(&strip_tlv_9(&kad_body(&doc)), &[], Some(&past), None);
+        assert_bad_ev(
+            &strip_tlv_9(&kad_body(&doc)),
+            &[],
+            evidence_anchor(&doc),
+            Some(&past),
+            None,
+        );
     }
 
     #[kithara::test]

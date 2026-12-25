@@ -30,7 +30,7 @@ pub const ORDINAL_TOLERANCE_BEATS: f64 = 0.25;
 
 pub(crate) struct ProjectedBeat {
     pub(crate) grid: BeatGridModel,
-    pub(crate) evidence: Option<BeatEvidence>,
+    pub(crate) evidence: BeatEvidence,
 }
 
 /// Why a pass states no grid a player could follow.
@@ -128,8 +128,7 @@ fn project_inner(
         rate,
     };
     let (beats, extrapolated) = extrapolate_edges(&extrapolate_ctx);
-    let evidence = (!extrapolated.is_empty() || period_witness.is_some())
-        .then(|| BeatEvidence::new(extrapolated, period_witness));
+    let evidence = BeatEvidence::new(extrapolated, period_witness, placement.anchor);
 
     let grid = BeatGridModel::try_from(RawBeatGrid {
         duration,
@@ -193,6 +192,8 @@ fn measured_markers(
 }
 
 /// Resolves track meter from measured downbeats mapped onto measured placed beats.
+/// The artifact keeps the caller's downbeat order, so both selectors read the
+/// downbeats by ordinal.
 fn bars(
     analysis: &TrackAnalysis,
     snapshot: &BeatSnapshot,
@@ -201,7 +202,7 @@ fn bars(
     (origin, rate): (u64, f64),
 ) -> (Option<Meter>, Option<i64>) {
     let artifact = snapshot.artifact();
-    let placed_downbeats: Vec<(i64, f32)> = artifact
+    let mut placed_downbeats: Vec<(i64, f32)> = artifact
         .downbeats()
         .iter()
         .zip(artifact.downbeat_confidence().iter())
@@ -214,6 +215,7 @@ fn bars(
             Some((placement.measured[idx].1.ordinal, conf))
         })
         .collect();
+    placed_downbeats.sort_by_key(|&(ordinal, _)| ordinal);
 
     let ordinals = placed_downbeats.iter().map(|&(ord, _)| ord);
     let Some((bar, phase)) = voted_bar(ordinals) else {
@@ -236,12 +238,13 @@ fn bars(
     } else {
         None
     };
-
-    let Some(first) = placement
-        .measured
-        .iter()
-        .find(|(_, beat)| beat.ordinal.rem_euclid(bar) == phase)
-    else {
+    let Some(origin_beat_ordinal) = central_anchor.or_else(|| {
+        placement
+            .measured
+            .iter()
+            .find(|(_, beat)| beat.ordinal.rem_euclid(bar) == phase)
+            .map(|(_, beat)| beat.ordinal)
+    }) else {
         return (None, None);
     };
     let meter = bar
@@ -249,7 +252,7 @@ fn bars(
         .and_then(NonZeroU16::new)
         .map(|beats_per_bar| Meter {
             beats_per_bar,
-            origin_beat_ordinal: first.1.ordinal,
+            origin_beat_ordinal,
         });
     (meter, central_anchor)
 }
@@ -342,13 +345,15 @@ fn apply_period_witness(
     ) {
         return None;
     }
+    let stretch = placement.stretches.first_mut()?;
+    let mut line = stretch.line;
+    line.set_period(new_period);
+    stretch.line = line.through(pin_ord, pin_at)?;
+    let line = stretch.line;
     for (_, beat) in &mut placement.measured[range] {
-        if let Some(new_at) = retimed_at(beat.ordinal, pin_ord, pin_at, new_period) {
+        if let Some(new_at) = line.at(beat.ordinal) {
             beat.at = new_at;
         }
-    }
-    if let Some(stretch) = placement.stretches.first_mut() {
-        stretch.line.set_period(new_period);
     }
     placement.bpm = consts::SECONDS_PER_MINUTE / new_period;
     Some(witness)
