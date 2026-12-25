@@ -20,7 +20,7 @@ pub const TWO_DECK_ALIGNMENT_CHANNELS: u16 = 2;
 pub const TWO_DECK_ALIGNMENT_FRAMES: usize = 18_432 * 160;
 
 mod consts {
-    pub(super) const AAC_CHOSEN_PADDING: u32 = 2_112;
+    pub(super) const AAC_CHOSEN_PADDING: u32 = 1_088;
     pub(super) const AAC_HE_BIT_RATE: u64 = 64_000;
     pub(super) const AAC_HE_FRAME_SAMPLES: usize = 2_048;
     pub(super) const AAC_LC_FRAME_SAMPLES: usize = 1_024;
@@ -94,6 +94,7 @@ pub fn two_deck_alignment_inputs(ladder: AlignmentLadder) -> Vec<VariantInput> {
             ),
         ],
         AlignmentLadder::Packaged => &[
+            // `AAC_CHOSEN_PADDING` plus FFmpeg's 1_024-sample AAC-LC codec delay equals 2_112.
             (
                 AudioCodec::Flac,
                 consts::FLAC_BIT_RATE,
@@ -392,7 +393,7 @@ mod tests {
                 (
                     AudioCodec::AacLc,
                     64_000,
-                    2_112,
+                    1_088,
                     960,
                     GaplessEncoding::Edts,
                     1_024,
@@ -400,7 +401,7 @@ mod tests {
                 (
                     AudioCodec::AacLc,
                     256_000,
-                    2_112,
+                    1_088,
                     960,
                     GaplessEncoding::None,
                     1_024,
