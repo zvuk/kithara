@@ -95,6 +95,7 @@ async fn run_seek_scenario(
         .backend(StorageBackend::Disk {
             root: temp.path().to_path_buf(),
         })
+        .segment_reservation(0)
         .flush_hub(flush_hub)
         .build();
     let worker = PlayWorker::new(

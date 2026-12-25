@@ -269,10 +269,13 @@ fn a_startup_list_without_tracks_reports_empty() {
     assert_eq!(source.status(), PageStatus::Empty);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod startup {
     use std::convert::Infallible;
 
     use ::kithara::ui::render::{ReadValue, Reads, TableCell, TableRow, TableValue, Walk};
+    use axum::Router;
+    use kithara_integration_tests::ModeledServer;
     use kithara_test_utils::{kithara, off_thread::OffThread};
 
     use crate::{
@@ -371,9 +374,13 @@ mod startup {
     }
 
     pub(super) async fn with_rig(check: impl FnOnce(&mut Rig) + Send + 'static) {
-        let rig = OffThread::spawn("app-host", || Ok::<_, Infallible>(Rig::offline()))
-            .await
-            .expect("rig fixture is infallible");
+        let rig = OffThread::spawn("app-host", || {
+            Ok::<_, Infallible>(Rig::offline_with(|config| {
+                config.downloader = ModeledServer::new(Router::new()).downloader();
+            }))
+        })
+        .await
+        .expect("rig fixture is infallible");
         rig.call(check).await;
         rig.close().await;
     }

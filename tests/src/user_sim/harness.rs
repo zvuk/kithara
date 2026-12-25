@@ -320,6 +320,7 @@ impl SimHarness {
         let rig = DiskQueue::builder(cache_path)
             .pacing(RenderPacing::Unpaced)
             .block_on_underrun(true)
+            .segment_reservation(0)
             .open()
             .await;
         let queue = rig.queue.control();
