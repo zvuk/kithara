@@ -327,11 +327,11 @@ mod tests {
     use kithara_platform::tokio::task::spawn_sync;
     use kithara_test_utils::{TestHttpServer, kithara};
 
-    use super::{
-        super::{request::Method, response::copy_data},
-        *,
+    use super::*;
+    use crate::{
+        ByteStream, NetError,
+        backend::apple::{request::Method, response::copy_data},
     };
-    use crate::{ByteStream, NetError};
 
     fn finish_registry(registry: SessionRegistry) {
         for slot in registry.slots {
