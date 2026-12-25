@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use super::{
     extrapolate::{ExtrapolateCtx, extrapolate_edges},
-    fit::{self, Placement},
+    fit::{self, Placement, TempoLine},
     witness::{PeriodWitnessInput, confirm_period},
 };
 use crate::{
@@ -127,8 +127,13 @@ fn project_inner(
         duration,
         rate,
     };
-    let (beats, extrapolated) = extrapolate_edges(&extrapolate_ctx);
-    let evidence = BeatEvidence::new(extrapolated, period_witness, placement.anchor);
+    let extrapolated_grid = extrapolate_edges(&extrapolate_ctx);
+    let evidence = BeatEvidence::new(
+        extrapolated_grid.extrapolated,
+        period_witness,
+        placement.anchor,
+    )
+    .with_inferred_seams(extrapolated_grid.inferred_seams);
 
     let grid = BeatGridModel::try_from(RawBeatGrid {
         duration,
@@ -141,7 +146,7 @@ fn project_inner(
             BeatState::Final => BeatGridState::Final,
             BeatState::Provisional => BeatGridState::Provisional,
         },
-        beats,
+        beats: extrapolated_grid.beats,
     })?;
 
     Ok(Some(ProjectedBeat { grid, evidence }))
@@ -259,7 +264,7 @@ fn bars(
 
 fn retimed_at(ordinal: i64, pin_ord: i64, pin_at: f64, period: f64) -> Option<f64> {
     let delta = ordinal.checked_sub(pin_ord)?.to_f64()?;
-    Some(fit::TempoLine::round_nanos(pin_at + delta * period))
+    Some(TempoLine::round_nanos(pin_at + delta * period))
 }
 
 fn in_retime_bounds(

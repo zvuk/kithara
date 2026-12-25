@@ -7,7 +7,7 @@ use crate::{
     ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
     EnergyMap, LoudnessSummary, PercussionEvent, PercussionObservations, PeriodWitness,
     TrackAnalysis, Waveform, WeightedLoudness,
-    artifact::BeatEvidence,
+    artifact::{BeatEvidence, InferredSeam},
     blob::{BlobError, Reader, Writer},
     consts,
 };
@@ -244,19 +244,27 @@ fn attach_beat_evidence(
         let Some(grid) = sections.grid.as_ref() else {
             return Err(BlobError::Corrupt);
         };
-        validate_extrapolated_edges(&grid.as_raw().beats, evidence.extrapolated())?;
-        validate_anchor(&grid.as_raw().beats, &evidence)?;
-        if evidence.period_witness().is_some()
-            && !observations
-                .as_ref()
-                .is_some_and(PercussionObservations::is_available)
-        {
-            return Err(BlobError::Corrupt);
-        }
+        validate_grid_evidence(&grid.as_raw().beats, &evidence, observations.as_ref())?;
         beat.set_evidence(Some(evidence));
     }
     if observations.is_some() {
         beat.set_observations(observations);
+    }
+    Ok(())
+}
+
+fn validate_grid_evidence(
+    beats: &[kithara_beat::GridBeat],
+    evidence: &BeatEvidence,
+    observations: Option<&PercussionObservations>,
+) -> Result<(), BlobError> {
+    validate_extrapolated_edges(beats, evidence.extrapolated())?;
+    validate_inferred_seams(beats, evidence.extrapolated(), evidence.inferred_seams())?;
+    validate_anchor(beats, evidence)?;
+    if evidence.period_witness().is_some()
+        && !observations.is_some_and(PercussionObservations::is_available)
+    {
+        return Err(BlobError::Corrupt);
     }
     Ok(())
 }
@@ -266,7 +274,21 @@ impl TrackAnalysis {
         self.validate_metrics()?;
         self.validate_weighted()?;
         self.validate_observed_extent()?;
+        self.validate_beat_evidence()?;
         self.validate_period_witness()
+    }
+
+    fn validate_beat_evidence(&self) -> Result<(), BlobError> {
+        let Some(beat) = self.beat() else {
+            return Ok(());
+        };
+        let Some(evidence) = beat.evidence().filter(|ev| !ev.is_empty()) else {
+            return Ok(());
+        };
+        let Some(grid) = self.grid() else {
+            return Err(BlobError::Corrupt);
+        };
+        validate_grid_evidence(&grid.as_raw().beats, evidence, beat.observations())
     }
 
     fn validate_observed_extent(&self) -> Result<(), BlobError> {
@@ -325,6 +347,48 @@ fn validate_anchor(
         .any(|beat| beat.ordinal == anchor && !evidence.is_extrapolated(anchor))
         .then_some(())
         .ok_or(BlobError::Corrupt)
+}
+
+fn validate_inferred_seams(
+    beats: &[kithara_beat::GridBeat],
+    extrapolated: &[Range<i64>],
+    seams: &[InferredSeam],
+) -> Result<(), BlobError> {
+    if seams.len() > consts::EXTRAPOLATION_MAX_INFERRED_SEAMS {
+        return Err(BlobError::Corrupt);
+    }
+    let mut prev_seam: Option<i64> = None;
+    for &seam in seams {
+        let ordinal = seam.ordinal();
+        if prev_seam.is_some_and(|prev| prev.checked_add(1).is_none_or(|next| next >= ordinal))
+            || !valid_inferred_seam(beats, extrapolated, ordinal)
+        {
+            return Err(BlobError::Corrupt);
+        }
+        prev_seam = Some(ordinal);
+    }
+    Ok(())
+}
+
+fn valid_inferred_seam(
+    beats: &[kithara_beat::GridBeat],
+    extrapolated: &[Range<i64>],
+    seam: i64,
+) -> bool {
+    let Ok(idx) = beats.binary_search_by_key(&seam, |beat| beat.ordinal) else {
+        return false;
+    };
+    let (Some(prev), Some(next)) = (
+        idx.checked_sub(1).and_then(|left| beats.get(left)),
+        beats.get(idx + 1),
+    ) else {
+        return false;
+    };
+    prev.ordinal.checked_add(1) == Some(seam)
+        && seam.checked_add(1) == Some(next.ordinal)
+        && [prev.ordinal, seam, next.ordinal]
+            .into_iter()
+            .all(|ord| !extrapolated.iter().any(|range| range.contains(&ord)))
 }
 
 fn validate_extrapolated_edges(
@@ -406,12 +470,14 @@ pub(super) fn write_beat_evidence(
 ) {
     let mut writer = Writer::new(out);
     let extrapolated = evidence.map_or(&[][..], BeatEvidence::extrapolated);
+    let inferred_seams = evidence.map_or(&[][..], BeatEvidence::inferred_seams);
     let witness = evidence.and_then(BeatEvidence::period_witness);
     let anchor = evidence.and_then(BeatEvidence::anchor);
     let flags = (u8::from(!extrapolated.is_empty()) * consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED)
         | (u8::from(observations.is_some()) * consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS)
         | (u8::from(witness.is_some()) * consts::BEAT_EVIDENCE_FLAG_PERIOD_WITNESS)
-        | (u8::from(anchor.is_some()) * consts::BEAT_EVIDENCE_FLAG_ANCHOR);
+        | (u8::from(anchor.is_some()) * consts::BEAT_EVIDENCE_FLAG_ANCHOR)
+        | (u8::from(!inferred_seams.is_empty()) * consts::BEAT_EVIDENCE_FLAG_INFERRED_SEAMS);
     writer.write_u8(consts::BEAT_EVIDENCE_VERSION_V3);
     writer.write_u8(flags);
     if !extrapolated.is_empty() {
@@ -432,6 +498,19 @@ pub(super) fn write_beat_evidence(
     }
     if let Some(anchor) = anchor {
         writer.write_varint(encode_zigzag_i64(anchor));
+    }
+    if !inferred_seams.is_empty() {
+        write_inferred_seams(&mut writer, inferred_seams);
+    }
+}
+
+fn write_inferred_seams(writer: &mut Writer<'_>, seams: &[InferredSeam]) {
+    let Ok(count) = u64::try_from(seams.len()) else {
+        return;
+    };
+    writer.write_varint(count);
+    for &seam in seams {
+        writer.write_varint(encode_zigzag_i64(seam.ordinal()));
     }
 }
 
@@ -473,11 +552,10 @@ fn read_beat_evidence(
     if flags == 0 || (flags & !consts::BEAT_EVIDENCE_ALLOWED_FLAGS) != 0 {
         return Err(BlobError::Corrupt);
     }
-    let extrapolated = if flags & consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED != 0 {
-        read_extrapolated_ranges(&mut reader)?
-    } else {
-        Vec::new()
-    };
+    let extrapolated = (flags & consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED != 0)
+        .then(|| read_extrapolated_ranges(&mut reader))
+        .transpose()?
+        .unwrap_or_default();
     let observations = (flags & consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS != 0)
         .then(|| read_observations(&mut reader))
         .transpose()?;
@@ -488,11 +566,36 @@ fn read_beat_evidence(
         .then(|| reader.read_varint())
         .transpose()?
         .map(decode_zigzag_i64);
+    let inferred_seams = (flags & consts::BEAT_EVIDENCE_FLAG_INFERRED_SEAMS != 0)
+        .then(|| read_inferred_seams(&mut reader))
+        .transpose()?
+        .unwrap_or_default();
     reader.finish()?;
     Ok((
-        BeatEvidence::new(extrapolated, witness, anchor),
+        BeatEvidence::new(extrapolated, witness, anchor).with_inferred_seams(inferred_seams),
         observations,
     ))
+}
+
+fn read_inferred_seams(reader: &mut Reader<'_>) -> Result<Vec<InferredSeam>, BlobError> {
+    let count = usize::try_from(reader.read_varint()?).map_err(|_| BlobError::Corrupt)?;
+    if count == 0 || count > consts::EXTRAPOLATION_MAX_INFERRED_SEAMS || count > reader.remaining()
+    {
+        return Err(BlobError::Corrupt);
+    }
+    let mut seams: Vec<InferredSeam> = Vec::with_capacity(Reader::capacity_for(count));
+    for _ in 0..count {
+        let ordinal = decode_zigzag_i64(reader.read_varint()?);
+        if seams.last().is_some_and(|prev| {
+            prev.ordinal()
+                .checked_add(1)
+                .is_none_or(|next| next >= ordinal)
+        }) {
+            return Err(BlobError::Corrupt);
+        }
+        seams.push(InferredSeam::new(ordinal));
+    }
+    Ok(seams)
 }
 
 fn read_period_witness(reader: &mut Reader<'_>) -> Result<PeriodWitness, BlobError> {

@@ -26,7 +26,7 @@ pub use grid::{
 pub(crate) use grid::{project, project_bounded};
 pub use metrics::{ActiveBounds, LoudnessSummary};
 pub use percussion::{PercussionEvent, PercussionObservations};
-pub(crate) use snapshot::BeatEvidence;
+pub(crate) use snapshot::{BeatEvidence, InferredSeam};
 pub use snapshot::{BeatSnapshot, BeatState};
 pub use track::{AnalysisToken, TrackAnalysis};
 pub use weighted::{WeightedLoudness, WeightedPower, WeightedPreparation};

@@ -5,7 +5,10 @@ use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 
 use super::fit::{PlacedStretch, Placement};
-use crate::{artifact::meter::SpanBoundaries, consts};
+use crate::{
+    artifact::{InferredSeam, meter::SpanBoundaries},
+    consts,
+};
 
 pub(super) struct ExtrapolateCtx<'a> {
     pub(super) measured_markers: &'a [(u64, GridBeat)],
@@ -24,20 +27,32 @@ enum EdgeDirection {
     Outro,
 }
 
-pub(super) fn extrapolate_edges(ctx: &ExtrapolateCtx<'_>) -> (Vec<GridBeat>, Vec<Range<i64>>) {
+pub(super) struct ExtrapolatedGrid {
+    pub(super) beats: Vec<GridBeat>,
+    pub(super) extrapolated: Vec<Range<i64>>,
+    pub(super) inferred_seams: Vec<InferredSeam>,
+}
+
+pub(super) fn extrapolate_edges(ctx: &ExtrapolateCtx<'_>) -> ExtrapolatedGrid {
     let measured = &ctx.placement.measured;
     let mut beats: Vec<GridBeat> = measured.iter().map(|(_, beat)| *beat).collect();
-    let Some(extent) = ctx.extent else {
-        return (beats, Vec::new());
+    let Some((extent, duration)) = ctx.extent.zip(ctx.duration) else {
+        return ExtrapolatedGrid {
+            beats,
+            extrapolated: Vec::new(),
+            inferred_seams: Vec::new(),
+        };
     };
-    let Some(duration) = ctx.duration else {
-        return (beats, Vec::new());
-    };
+    let inferred_seams = insert_inferred_seams(ctx, &mut beats, extent, duration);
     let (Some(first_stretch), Some(last_stretch)) = (
         ctx.placement.stretches.first(),
         ctx.placement.stretches.last(),
     ) else {
-        return (beats, Vec::new());
+        return ExtrapolatedGrid {
+            beats,
+            inferred_seams,
+            extrapolated: Vec::new(),
+        };
     };
 
     let mut extrapolated: Vec<Range<i64>> = Vec::new();
@@ -53,7 +68,80 @@ pub(super) fn extrapolate_edges(ctx: &ExtrapolateCtx<'_>) -> (Vec<GridBeat>, Vec
         out.extend(outro);
     }
 
-    (out, extrapolated)
+    ExtrapolatedGrid {
+        beats: out,
+        extrapolated,
+        inferred_seams,
+    }
+}
+
+fn in_seam_order(seam: GridBeat, prev: GridBeat, next: GridBeat, duration: f64) -> bool {
+    prev.ordinal.checked_add(1) == Some(seam.ordinal)
+        && seam.ordinal.checked_add(1) == Some(next.ordinal)
+        && seam.at > prev.at
+        && seam.at < next.at
+        && seam.at < duration
+}
+
+fn admits_inferred_seam(
+    ctx: &ExtrapolateCtx<'_>,
+    seam: GridBeat,
+    (prev_frame, prev_beat): (u64, GridBeat),
+    (next_frame, next_beat): (u64, GridBeat),
+    (extent, duration): (u64, f64),
+) -> bool {
+    if !in_seam_order(seam, prev_beat, next_beat, duration) {
+        return false;
+    }
+    let Some(seam_frame) = frame_from_media(seam.at, ctx.origin, ctx.rate) else {
+        return false;
+    };
+    seam_frame > prev_frame
+        && seam_frame < next_frame
+        && seam_frame < extent
+        && !span_crosses_boundary(ctx, prev_frame, next_frame)
+}
+
+fn can_insert_beat(beats: &[GridBeat], idx: usize, seam: GridBeat) -> bool {
+    let after_prev = idx == 0 || beats[idx - 1].at < seam.at;
+    let before_next = idx == beats.len() || seam.at < beats[idx].at;
+    let distinct_ordinal = beats
+        .get(idx)
+        .is_none_or(|beat| beat.ordinal != seam.ordinal);
+    after_prev && before_next && distinct_ordinal
+}
+
+fn insert_inferred_seams(
+    ctx: &ExtrapolateCtx<'_>,
+    beats: &mut Vec<GridBeat>,
+    extent: u64,
+    duration: f64,
+) -> Vec<InferredSeam> {
+    let measured = &ctx.placement.measured;
+    let mut inferred: Vec<InferredSeam> = Vec::new();
+    for &seam in &ctx.placement.seams {
+        if inferred.len() >= consts::EXTRAPOLATION_MAX_INFERRED_SEAMS {
+            break;
+        }
+        let measured_idx = measured.partition_point(|(_, beat)| beat.ordinal < seam.ordinal);
+        let Some((&prev, &next)) = measured_idx
+            .checked_sub(1)
+            .and_then(|left| measured.get(left).zip(measured.get(measured_idx)))
+        else {
+            continue;
+        };
+        if !admits_inferred_seam(ctx, seam, prev, next, (extent, duration)) {
+            continue;
+        }
+        let idx = beats.partition_point(|beat| beat.ordinal < seam.ordinal);
+        if can_insert_beat(beats, idx, seam) {
+            beats.insert(idx, seam);
+            let seam_ord = InferredSeam::new(seam.ordinal);
+            let pos = inferred.partition_point(|&ord| ord < seam_ord);
+            inferred.insert(pos, seam_ord);
+        }
+    }
+    inferred
 }
 
 fn build_intro(
