@@ -523,20 +523,26 @@ fn constant_and_biased_inputs_never_freeze_at_dc() {
 #[kithara::test]
 fn loudness_and_envelope_flatness_hold_from_frame_zero() {
     const LONG_HOPS: usize = 128;
-    const SHIFTED_SEED: u64 = 3;
 
     for len in [N_2048, N_4096, N_8192] {
         let mix = mix_stimulus(len);
         let sine = sine_stimulus(len);
-        for (label, window) in [("mix", mix.as_slice()), ("sine", sine.as_slice())] {
+        let windows = [("mix", mix.as_slice()), ("sine", sine.as_slice())];
+        for (label, window) in windows {
             for fraction in [HopFraction::Half, HopFraction::Quarter] {
                 assert_loudness_and_flatness(label, window, fraction, SEED, HOP_SPAN);
             }
-            if len == N_2048 {
-                let quarter = HopFraction::Quarter;
-                assert_loudness_and_flatness(label, window, quarter, SHIFTED_SEED, HOP_SPAN);
+        }
+        if len == N_2048 {
+            let quarter = HopFraction::Quarter;
+            for (label, window) in windows {
+                assert_loudness_and_flatness(label, window, quarter, 3, HOP_SPAN);
                 assert_loudness_and_flatness(label, window, quarter, SEED, LONG_HOPS);
             }
+            assert_loudness_and_flatness("mix", &mix, quarter, 144, HOP_SPAN);
+            assert_loudness_and_flatness("mix", &mix, quarter, 15, LONG_HOPS);
+            assert_loudness_and_flatness("sine", &sine, quarter, 267, HOP_SPAN);
+            assert_loudness_and_flatness("sine", &sine, quarter, 19, LONG_HOPS);
         }
     }
 }
@@ -562,22 +568,25 @@ fn transient_loudness_holds_at_both_edges_and_the_center() {
 }
 
 #[kithara::test]
-fn edge_transient_gain_does_not_amplify_the_next_tone() {
+fn first_tone_hop_after_an_edge_transient_preserves_level() {
     let pair = transient(N_2048, 0);
     let sine = sine_stimulus(N_2048);
+    let want = ac_rms(&sine);
     for fraction in [HopFraction::Half, HopFraction::Quarter] {
-        let mut sustain = kernel(N_2048, fraction, SEED);
-        let hop = sustain.hop();
-        let prior = render(&mut sustain, &pair, hop.saturating_mul(2));
-        assert!(rms(&prior) > 0.0);
-        let first = render(&mut sustain, &sine, hop);
-        let level = peak(&first);
-        let delta = rms_delta_db(f64::from(rms(&first)), ac_rms(&sine)).abs();
-        assert!(level < PEAK_LIMIT, "{fraction:?}: peak {level}");
-        assert!(
-            delta <= FIRST_HOP_DB,
-            "{fraction:?}: first tone hop {delta} dB"
-        );
+        for seed in [SEED, 88] {
+            let mut sustain = kernel(N_2048, fraction, seed);
+            let hop = sustain.hop();
+            let prior = render(&mut sustain, &pair, hop.saturating_mul(2));
+            assert!(rms(&prior) > 0.0, "{fraction:?} seed {seed}: silent pair");
+            let first = render(&mut sustain, &sine, hop);
+            let level = peak(&first);
+            let delta = rms_delta_db(f64::from(rms(&first)), want).abs();
+            assert!(level < PEAK_LIMIT, "{fraction:?} seed {seed}: peak {level}");
+            assert!(
+                delta <= FIRST_HOP_DB,
+                "{fraction:?} seed {seed}: RMS {delta} dB"
+            );
+        }
     }
 }
 
