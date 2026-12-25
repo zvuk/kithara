@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 //! A server sends a prefix and stalls. Resume from the gap if it recovers.
-//! A download without playback must stop after it spends its retry budget.
+//! A permanent stall must stop after it spends its retry budget.
 use std::{
     io,
     sync::{
@@ -106,20 +106,36 @@ async fn serve_head_then_stall(State(state): State<StallState>, headers: HeaderM
 
 #[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn zero_progress_resume_loop_fails_terminally() {
-    check_resume(None, consts::INACTIVITY, Duration::ZERO).await;
+    check_resume(None, consts::INACTIVITY, Duration::ZERO, 4).await;
 }
 
 #[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn partial_download_resumes_after_transport_timeout() {
-    check_resume(Some(2), Duration::from_millis(75), Duration::ZERO).await;
+    check_resume(Some(2), Duration::from_millis(75), Duration::ZERO, 3).await;
 }
 
 #[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn playback_resumes_after_a_range_exhausts_its_timeout_budget() {
-    check_resume(Some(4), Duration::from_millis(50), Duration::from_secs(1)).await;
+    check_resume(
+        Some(4),
+        Duration::from_millis(50),
+        Duration::from_secs(1),
+        5,
+    )
+    .await;
 }
 
-async fn check_resume(recover_at: Option<usize>, inactivity: Duration, played: Duration) {
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
+async fn permanent_stall_during_playback_fails_terminally() {
+    check_resume(None, Duration::from_millis(50), Duration::from_secs(1), 6).await;
+}
+
+async fn check_resume(
+    recover_at: Option<usize>,
+    inactivity: Duration,
+    played: Duration,
+    expected_gets: usize,
+) {
     let data: Vec<u8> = (0..consts::TOTAL)
         .map(|i| u8::try_from(i % 256).unwrap_or(0))
         .collect();
@@ -201,8 +217,5 @@ async fn check_resume(recover_at: Option<usize>, inactivity: Duration, played: D
         consts::ERROR_DEADLINE,
         gets.load(Ordering::SeqCst),
     );
-    assert_eq!(
-        gets.load(Ordering::SeqCst),
-        recover_at.map_or(4, |at| at + 1)
-    );
+    assert_eq!(gets.load(Ordering::SeqCst), expected_gets);
 }

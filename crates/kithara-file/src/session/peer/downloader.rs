@@ -553,7 +553,7 @@ mod tests {
         use kithara_stream::{PlayheadState, WorkerWake};
         use url::Url;
 
-        use super::super::*;
+        use super::*;
         use crate::{
             File, FileConfig, FileSrc,
             coord::FileCoord,
@@ -1459,6 +1459,61 @@ mod tests {
             assert!(inner.observe_committed());
 
             assert_eq!(wake.count(), first_count);
+        }
+
+        #[kithara::test]
+        #[case::retry_exhausted(NetError::RetryExhausted {
+            max_retries: 1,
+            source: Box::new(NetError::Timeout),
+        })]
+        #[case::raw_timeout(NetError::Timeout)]
+        fn playback_range_stall_budget_resets_on_progress_and_fails_when_spent(
+            #[case] timeout: NetError,
+        ) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            let mut events = inner.source.bus.subscribe::<FileEvent>();
+            inner.source.coord.set_total_bytes(Some(1024));
+            inner.source.coord.note_accepts_ranges();
+            inner
+                .source
+                .coord
+                .playhead_write()
+                .advance_partial(Duration::from_secs(1), None);
+            assert!(matches!(
+                epoch.write_at(0, &[0; 64], Some(1024)),
+                WriterOutcome::Current(Ok(()))
+            ));
+
+            inner.finalize_fetch(&epoch, completion(64, 0, Some(1024), Some(&timeout)));
+            assert!(epoch.is_current());
+            assert!(events.try_recv().is_err());
+
+            assert!(matches!(
+                epoch.write_at(64, &[0; 32], Some(1024)),
+                WriterOutcome::Current(Ok(()))
+            ));
+            inner.finalize_fetch(&epoch, completion(64, 32, Some(1024), Some(&timeout)));
+            assert!(epoch.is_current());
+            assert!(events.try_recv().is_err());
+
+            inner.finalize_fetch(&epoch, completion(96, 0, Some(1024), Some(&timeout)));
+            assert!(epoch.is_current());
+            assert!(events.try_recv().is_err());
+
+            inner.finalize_fetch(&epoch, completion(96, 0, Some(1024), Some(&timeout)));
+            assert!(!epoch.is_current());
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Failed(_)
+            ));
+            assert!(matches!(
+                events.try_recv(),
+                Ok(Envelope {
+                    event: FileEvent::Error { .. },
+                    ..
+                })
+            ));
         }
     }
 

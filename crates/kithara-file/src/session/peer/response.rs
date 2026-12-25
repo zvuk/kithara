@@ -186,6 +186,9 @@ where
         {
             return;
         }
+        if completion.bytes_written > 0 && epoch.is_current() {
+            self.reset_playback_stall_retry();
+        }
         if self.settle_fetch_error(epoch, completion) {
             return;
         }
@@ -208,8 +211,7 @@ where
         let _ = self.commit_fetch_if_complete(epoch);
     }
 
-    /// Keep a timed-out range open if it added bytes or playback already
-    /// advanced. The player can pause while it waits for the next range.
+    /// After playback starts, retry a stalled range once between writes.
     fn settle_fetch_error(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) -> bool {
         let Some(error) = completion.error else {
             return false;
@@ -228,20 +230,21 @@ where
             return true;
         }
         let total = self.declared_total_bytes();
-        if total.is_some()
+        let timeout = matches!(error.cause(), NetError::Timeout);
+        if timeout
+            && total.is_some()
             && self.accepts_ranges()
-            && matches!(error.cause(), NetError::Timeout)
             && (completion.bytes_written > 0
                 || (completion.resume_from > 0
-                    && !self.source.coord.playhead_read().position().is_zero()))
+                    && !self.source.coord.playhead_read().position().is_zero()
+                    && epoch.is_current()
+                    && self.take_playback_stall_retry()))
         {
             return false;
         }
         let unknown_exhausted = total.is_none() && completion.end_exclusive.is_none();
-        if unknown_exhausted
-            || error.retryability() == Retryability::Fatal
-            || (completion.resume_from == 0 && completion.bytes_written == 0)
-        {
+        let stalled = completion.bytes_written == 0 && (completion.resume_from == 0 || timeout);
+        if unknown_exhausted || stalled || error.retryability() == Retryability::Fatal {
             self.fail_current_epoch(epoch, FileIoError::net(error.to_string(), error.clone()));
             return true;
         }
