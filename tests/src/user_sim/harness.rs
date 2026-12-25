@@ -986,9 +986,7 @@ impl SimHarness {
                                         hang_reset!();
                                     }
                                 }
-                                Err(TryRecvError::Lagged(_)) => {
-                                    hang_reset!();
-                                }
+                                Err(TryRecvError::Lagged(_)) => {}
                                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                             }
                         }

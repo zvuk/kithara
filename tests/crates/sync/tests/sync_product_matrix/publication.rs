@@ -12,7 +12,7 @@ use kithara::{
     events::TrackId,
     host::{HostCommand, HostSettingsChange, HostSettled},
     link::SyncStatus,
-    platform::{time::sleep, tokio::task::spawn_blocking},
+    platform::tokio::task::spawn_blocking,
     play::{
         CrossfadeCurve, CrossfadeLength, CrossfadeSettings, DeckFxChange, DeckMixerConfig,
         PlayError, RouteKnob, Settled, TrackSettings, TrackSettingsChange, TrackStatus,
@@ -31,7 +31,7 @@ use kithara_integration_tests::{
     waits::wait_for_loader_done,
 };
 use kithara_test_fixtures::assets;
-use kithara_test_utils::TestTempDir;
+use kithara_test_utils::{TestTempDir, wait_until};
 use num_traits::ToPrimitive;
 
 use super::{
@@ -645,31 +645,26 @@ impl Fixture {
         panic!("tempo vote did not reach {state:?}: {seen:?}");
     }
 
-    #[kithara::flash(io)]
-    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn render_until_vote_before(
         &self,
         guard: &PublicationGuard,
         before: usize,
     ) -> PublicationState {
         const STEP: usize = 128;
-        for _ in 0..64 {
+        while self.cursor() + 1 < before {
             let state = guard.state();
             if state != PublicationState::Preparing {
                 return state;
             }
-            let cursor = self.cursor();
-            let remaining = before.saturating_sub(1).saturating_sub(cursor);
-            if remaining > 0 {
-                hang_tick!(format!("advance cursor {cursor} before {before}"));
-                self.host.render(STEP.min(self.block).min(remaining)).await;
-            } else {
-                hang_tick!(format!(
-                    "await producer frontier past {before} at cursor {cursor}"
-                ));
-                sleep(Duration::from_millis(2)).await;
-            }
+            let remaining = (before - 1) - self.cursor();
+            self.render_blocks(1, STEP.min(remaining)).await;
         }
+        let _ = wait_until(
+            Duration::from_secs(5),
+            "producer frontier past pending aborts tempo vote",
+            || guard.state() != PublicationState::Preparing,
+        )
+        .await;
         guard.state()
     }
 

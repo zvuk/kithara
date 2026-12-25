@@ -123,15 +123,16 @@ mod platform {
         pub(super) fn spawn(self, mut pending: PendingDrain) {
             let Self(runtime) = self;
             blocking::set_max_blocking_threads(NonZeroUsize::MIN);
+            let context = runtime.clone();
             drop(spawn_on(&runtime, async move {
                 let mut submitted = false;
                 loop {
                     let Some(queue) = pending.0.clone() else {
                         break;
                     };
-                    let context = runtime.clone();
+                    let entered = context.clone();
                     let work = crate::thread::wrap_pool_task(move || {
-                        let _entered = context.enter();
+                        let _entered = entered.enter();
                         serve_one(&queue)
                     });
                     let work = blocking::unblock(work);
