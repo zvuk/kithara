@@ -398,11 +398,14 @@ fn the_dump_header_names_every_way_an_advance_can_end() {
 /// names the platform shim, so every blocking job looks identical in dumps.
 /// The site is
 /// so taken on the PARENT at spawn and carried in the reservation.
+/// Only an ambient spawn holds credit, so the test spawns in an ambient scope.
 #[cfg(not(feature = "loom"))]
 #[kithara::test(native, flash(false))]
 fn a_spawned_holder_is_named_by_its_spawn_site_not_the_platform_shim() {
     let _g = guard();
     reset();
+    let _a = ambient_scope(true);
+    let _f = enter_dynamic(true);
 
     let (claimed_tx, claimed_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
