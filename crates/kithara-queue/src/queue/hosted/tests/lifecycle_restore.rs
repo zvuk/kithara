@@ -7,7 +7,7 @@ use kithara_play::{
     DeckMixSettingsChange, OutputSnapshot, PitchStep, Track, TrackCommand, TrackSettingsChange,
     WarpControlsChange,
 };
-use kithara_render::{Dispatched, DispatcherCommand, LaneApplied, LaneCommand};
+use kithara_render::{Dispatched, DispatcherCommand, LaneApplied, LaneCommand, bridge::SlotMark};
 use kithara_signal::SegmentId;
 use kithara_test_utils::cancel_token;
 
@@ -1776,6 +1776,88 @@ async fn an_incoming_rate_rebuild_refused_by_the_lane_does_not_block_current_con
         QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.5), When::Next),
     )
     .expect("configure current track after tick");
+    assert_eq!(queue.config.track.speed(), 1.5);
+    drop((queue, rig, lane));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_armed_automatic_handover_refused_by_the_lane_withdraws_on_speed_change(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, first, second, mut rig, dir) =
+        crate::mock::selected(&worker_owner.0, FixtureSource::Synthetic).await;
+    let seq = crate::mock::load_seq(&queue, second);
+    let mut lane = crate::mock::requested_load(&mut rig, seq).inbox;
+    let (loaded, _packets) = crate::mock::synthetic_loaded(
+        seq,
+        &fixture_uri(dir.path(), "entry.wav"),
+        crate::mock::fixture_chunk(),
+    );
+    crate::mock::answer_open(&mut queue, &mut rig, seq, loaded);
+    apply(&mut queue, &mut rig, QueueCommand::Play { at: When::Next }).expect("play first");
+    crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(0));
+    let current = queue.active_current_index().expect("current slot");
+    let slot = queue.active.get(current).expect("current slot").slot;
+    queue.deck.mixer.slots[usize::from(slot.get())].mark = Some(SlotMark {
+        session: SessionFrame::new(0),
+        lane: LaneFrame::default(),
+        position: Duration::ZERO,
+    });
+    let output_44 = mock::output(None).get();
+    tick_live_output(&mut queue, &mut rig, &output_44);
+    crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(128));
+    tick_live_output(&mut queue, &mut rig, &output_44);
+    assert_eq!(queue.current, Some(first));
+    assert!(
+        queue
+            .target
+            .is_some_and(|target| target.auto && target.to == second)
+    );
+    assert!(
+        queue
+            .pending_handover
+            .is_some_and(|pending| pending.item == second)
+    );
+    assert!(
+        queue
+            .active
+            .iter()
+            .any(|active| active.item == second && active.role == Role::Incoming)
+    );
+    let mut output_48 = output_44;
+    output_48.sample_rate = kithara_play::SessionSampleRate::new(Some(48_000), 44_100);
+    drain_live_output(&mut queue, &mut rig, &output_48);
+    lane.drain();
+    let due = lane
+        .next_due(LaneFrame::default(), 1)
+        .expect("armed incoming host-rate change");
+    assert!(matches!(due.commands(), [LaneCommand::SetHostRate { .. }]));
+    due.refuse(TrackFailureKind::Render);
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.25), When::Next),
+    )
+    .expect("configure current track withdraws refused automatic handover");
+    assert_eq!(queue.config.track.speed(), 1.25);
+    assert!(queue.target.is_none());
+    assert!(
+        queue
+            .active
+            .iter()
+            .all(|active| active.item != second || active.role == Role::Leaving)
+    );
+    assert_eq!(
+        queue.track(second).expect("auto record").status,
+        TrackStatus::Consumed
+    );
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.5), When::Next),
+    )
+    .expect("configure current track after withdrawal");
     assert_eq!(queue.config.track.speed(), 1.5);
     drop((queue, rig, lane));
     dir.finish().await;

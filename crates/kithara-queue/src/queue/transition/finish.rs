@@ -243,11 +243,29 @@ where
         let incoming = self.incoming_index(target.to);
         if let Some(index) = incoming {
             if target.chained {
-                self.active
-                    .get_mut(index)
+                let status = self
+                    .active
+                    .get(index)
                     .ok_or(PlayError::NoActiveSlot)?
                     .track
-                    .apply(TrackCommand::Pause { at: When::Next }, out)?;
+                    .snapshot()
+                    .as_ref()
+                    .status;
+                if matches!(status, PlayingStatus::Failed { .. }) {
+                    self.release_track(index, out)?;
+                } else {
+                    match self
+                        .active
+                        .get_mut(index)
+                        .ok_or(PlayError::NoActiveSlot)?
+                        .track
+                        .apply(TrackCommand::Pause { at: When::Next }, out)
+                    {
+                        Ok(_) => {}
+                        Err(PlayError::Lane(_)) => self.release_track(index, out)?,
+                        Err(error) => return Err(error),
+                    }
+                }
             } else {
                 self.release_track(index, out)?;
             }
@@ -303,12 +321,44 @@ where
             .pending_handover
             .filter(|pending| pending.item == target.to)
         {
-            let pause_seq = self
+            let status = self
+                .active
+                .get(index)
+                .ok_or(PlayError::NoActiveSlot)?
+                .track
+                .snapshot()
+                .as_ref()
+                .status;
+            if let PlayingStatus::Failed { fault, .. } = status {
+                self.reject_load_reason(
+                    index,
+                    Some(&Rejection::Refused(PlayError::ItemFailed(
+                        SourceFailure::from(fault),
+                    ))),
+                    true,
+                    out,
+                )?;
+                return Ok(());
+            }
+            let pause_seq = match self
                 .active
                 .get_mut(index)
                 .ok_or(PlayError::NoActiveSlot)?
                 .track
-                .apply(TrackCommand::Pause { at: When::Next }, out)?;
+                .apply(TrackCommand::Pause { at: When::Next }, out)
+            {
+                Ok(pause_seq) => pause_seq,
+                Err(PlayError::Lane(failure)) => {
+                    self.reject_load_reason(
+                        index,
+                        Some(&Rejection::Refused(PlayError::Lane(failure))),
+                        true,
+                        out,
+                    )?;
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            };
             kithara::probe_event!(
                 handover_withdrawal_submitted,
                 pending_seq = pending.seq.get(),
