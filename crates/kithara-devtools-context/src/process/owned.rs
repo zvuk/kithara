@@ -143,7 +143,69 @@ mod exit_probe {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "uclibc")),
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "haiku",
+))]
+mod exit_probe {
+    use std::process::Child;
+
+    use anyhow::{Context, Result};
+    use nix::{
+        errno::Errno,
+        sys::wait::{Id, WaitPidFlag, WaitStatus, waitid},
+        unistd::Pid,
+    };
+
+    /// Keep the leader PID reserved until the group receives its final signal.
+    pub(super) fn has_exited(child: &mut Child) -> Result<bool> {
+        let pid = Pid::from_raw(i32::try_from(child.id()).context("owned process id")?);
+        let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+        loop {
+            match waitid(Id::Pid(pid), flags) {
+                Err(Errno::EINTR) => {}
+                result => {
+                    return Ok(matches!(
+                        result?,
+                        WaitStatus::Exited(..) | WaitStatus::Signaled(..)
+                    ));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::process::Command;
+
+        use super::*;
+        use crate::process::spawn;
+
+        #[test]
+        fn exit_probe_keeps_the_leader_waitable_until_group_cleanup() {
+            let mut child = spawn(Command::new("sh").args(["-c", "exit 7"])).unwrap();
+            let pid = Pid::from_raw(i32::try_from(child.id()).unwrap());
+            let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT;
+            let exited = WaitStatus::Exited(pid, 7);
+            assert_eq!(waitid(Id::Pid(pid), flags).unwrap(), exited);
+
+            assert!(has_exited(&mut child).unwrap());
+            let pending = waitid(Id::Pid(pid), flags | WaitPidFlag::WNOHANG);
+            assert_eq!(child.wait().unwrap().code(), Some(7));
+            assert_eq!(pending.unwrap(), exited);
+        }
+    }
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "uclibc")),
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "haiku",
+)))]
 mod exit_probe {
     use std::process::Child;
 
@@ -265,9 +327,11 @@ pub(super) fn supervise_controlled(
         }
         match exit_probe::has_exited(child).context("waiting on owned command") {
             Ok(true) => {
-                platform::kill_owned(child)?;
+                let cleanup = platform::kill_owned(child);
+                let status = child.wait().context("reaping owned command")?;
+                cleanup?;
                 return Ok(ProcessOutcome {
-                    status: child.wait().context("reaping owned command")?,
+                    status,
                     duration: started.elapsed(),
                     timed_out: false,
                 });

@@ -47,17 +47,13 @@ pub(super) fn terminate(child: &mut Child, signal: Signal, grace: Duration) -> R
     let process = child.id();
     signal_group(process, signal)?;
     let deadline = Instant::now() + grace;
-    let mut status = None;
     loop {
-        if status.is_none() {
-            status = child.try_wait().context("reap cancelled command")?;
-        }
         if !process_group_exists(process)? {
-            return status.map_or_else(|| child.wait().context("reap cancelled command"), Ok);
+            return child.wait().context("reap cancelled command");
         }
         if Instant::now() >= deadline {
             signal_group(process, Signal::SIGKILL)?;
-            let status = status.map_or_else(|| child.wait().context("reap killed command"), Ok)?;
+            let status = child.wait().context("reap killed command")?;
             wait_for_group_exit(process, grace)?;
             return Ok(status);
         }
