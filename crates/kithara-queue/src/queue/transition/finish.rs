@@ -1,8 +1,9 @@
 use kithara_bufpool::HasPool;
-use kithara_command::{Seq, When};
+use kithara_command::{Rejection, Seq, When};
 use kithara_events::TrackId;
 use kithara_play::{
-    Bound, Outbox, PlayError, Player, TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
+    Bound, Outbox, PlayError, Player, SourceFailure, TrackCommand, TrackFactory,
+    TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use kithara_test_utils::kithara;
@@ -96,6 +97,58 @@ where
         &mut self,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
+        let failed = self.active.indices(|active| {
+            active.role != Role::Leaving
+                && matches!(
+                    active.track.snapshot().as_ref().status,
+                    PlayingStatus::Failed { .. }
+                )
+                && (matches!(active.load, Some(LoadState::Attaching(_)))
+                    || matches!(
+                        self.tracks.status(active.item),
+                        Some(TrackStatus::Loading | TrackStatus::Slow)
+                    ))
+        });
+        for index in failed {
+            let fault = {
+                let Some(active) = self.active.get(index) else {
+                    continue;
+                };
+                let PlayingStatus::Failed { fault, .. } = active.track.snapshot().as_ref().status
+                else {
+                    continue;
+                };
+                fault
+            };
+            let wanted = self
+                .target
+                .is_some_and(|target| self.incoming_index(target.to) == Some(index));
+            self.reject_load_reason(
+                index,
+                Some(&Rejection::Refused(PlayError::ItemFailed(
+                    SourceFailure::from(fault),
+                ))),
+                wanted,
+                out,
+            )?;
+        }
+        let announced = self.active.indices(|active| {
+            active.role != Role::Leaving && !matches!(active.load, Some(LoadState::Opening(_)))
+        });
+        for index in announced {
+            let Some(active) = self.active.get(index) else {
+                continue;
+            };
+            let snapshot = active.track.snapshot();
+            if !snapshot.as_ref().pending_lane
+                && !matches!(
+                    snapshot.as_ref().status,
+                    PlayingStatus::Idle | PlayingStatus::Failed { .. } | PlayingStatus::Released
+                )
+            {
+                self.announce_loaded(snapshot.as_ref());
+            }
+        }
         let ready = self.active.indices(|active| {
             matches!(active.load, Some(LoadState::Attaching(_)))
                 && matches!(

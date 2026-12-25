@@ -378,12 +378,15 @@ where
 }
 
 /// A parked receiver admits or applies a settings change only while its track
-/// is not released, re-reading the live status on every call.
+/// is neither failed nor released, re-reading the live status on every call.
 fn parked_settings_eligible<T>(parked: &Parked<T>) -> bool
 where
     T: Track,
 {
-    parked.track.snapshot().as_ref().status != PlayingStatus::Released
+    !matches!(
+        parked.track.snapshot().as_ref().status,
+        PlayingStatus::Failed { .. } | PlayingStatus::Released
+    )
 }
 
 impl<S, F> Queue<S, F>

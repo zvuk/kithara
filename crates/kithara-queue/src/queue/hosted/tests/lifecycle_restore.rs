@@ -1,3 +1,4 @@
+use kithara_audio::TrackFailureKind;
 use kithara_command::{Port, When};
 use kithara_config::ConfigOwner;
 use kithara_events::EventReceiver;
@@ -6,7 +7,7 @@ use kithara_play::{
     DeckMixSettingsChange, OutputSnapshot, PitchStep, Track, TrackCommand, TrackSettingsChange,
     WarpControlsChange,
 };
-use kithara_render::{LaneApplied, LaneCommand};
+use kithara_render::{Dispatched, DispatcherCommand, LaneApplied, LaneCommand};
 use kithara_signal::SegmentId;
 use kithara_test_utils::cancel_token;
 
@@ -903,8 +904,6 @@ async fn remove_all_items_releases_output_state_and_allows_fresh_playback(
 
 #[kithara::test(tokio, timeout(Long))]
 async fn an_inserted_resource_adopts_the_session_wake_mode(#[by_ref] worker_owner: &WorkerOwner) {
-    use kithara_render::DispatcherCommand;
-
     let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
     let source = fixture_uri(dir.path(), "inserted.wav");
     crate::mock::seed_fixture(
@@ -1345,6 +1344,27 @@ fn drain_live_output(
     HostedDeck::drain(queue, pass, &mut out);
 }
 
+fn tick_live_output(
+    queue: &mut Queue<TestPools>,
+    rig: &mut mock::DeckRig<TestPools>,
+    output: &OutputSnapshot,
+) {
+    let deck = queue.deck.mixer.clone();
+    let pass = DeckPass {
+        mix: queue.deck.mix,
+        suspended: false,
+        now: SessionFrame::new(0),
+        delivery: FrameCount::new(128),
+        deck_delivery: FrameCount::new(128),
+        output,
+        deck: &deck,
+        planned_tempo: &mock::planned_tempo(),
+    };
+    let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+    let mut out = Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass);
+    HostedDeck::tick(queue, pass, &mut out);
+}
+
 #[kithara::test(tokio)]
 #[case::pending_open(false, false)]
 #[case::attaching(true, true)]
@@ -1426,6 +1446,7 @@ async fn a_full_loading_lane_blocks_the_host_rate_only_after_open(
     } else {
         assert_eq!(after.lane_room, before.lane_room - 1);
         assert_eq!(queue.deck.mixer.sample_rate, 48_000);
+        let mut events = queue.subscribe::<QueueEvent>();
         let mut lane = crate::mock::requested_load(&mut rig, seq).inbox;
         let (loaded, _packets) = crate::mock::synthetic_loaded(
             seq,
@@ -1438,6 +1459,22 @@ async fn a_full_loading_lane_blocks_the_host_rate_only_after_open(
         assert_eq!(pending.item, second);
         assert_eq!(pending.status, PlayingStatus::Loading);
         assert_eq!(pending.lane_room, 0);
+        assert_eq!(
+            queue.track(second).expect("pending record").status,
+            TrackStatus::Loading
+        );
+        let opened_events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|envelope| envelope.event)
+            .collect();
+        assert_eq!(
+            opened_events
+                .iter()
+                .filter(
+                    |event| matches!(event, QueueEvent::NextTrackReady { id, .. } if *id == second)
+                )
+                .count(),
+            0
+        );
 
         lane.drain();
         for _ in 0..filled {
@@ -1466,17 +1503,42 @@ async fn a_full_loading_lane_blocks_the_host_rate_only_after_open(
             engine_latency: FrameCount::new(0),
             ready: Some(segment),
         });
-        with_outbox(&mut queue, &mut rig, |queue, out| {
-            let track = queue.tracks_mut().nth(1).expect("prepared track");
-            assert_eq!(track.snapshot().lane_room, 0);
-            track.tick(SessionFrame::new(0), out);
-            let ready = track.snapshot();
-            assert_eq!(ready.item, second);
-            assert_eq!(ready.status, PlayingStatus::Loaded);
-            assert_eq!(ready.speed, 1.25);
-            assert!(!ready.pending_lane);
-            assert_eq!(ready.lane_room, filled + 1);
-        });
+        assert_eq!(
+            queue
+                .tracks_active()
+                .nth(1)
+                .expect("prepared track")
+                .snapshot()
+                .lane_room,
+            0
+        );
+        tick_live_output(&mut queue, &mut rig, &output);
+        let ready = queue
+            .tracks_active()
+            .nth(1)
+            .expect("prepared track")
+            .snapshot();
+        assert_eq!(ready.item, second);
+        assert_eq!(ready.status, PlayingStatus::Loaded);
+        assert_eq!(ready.speed, 1.25);
+        assert!(!ready.pending_lane);
+        assert_eq!(ready.lane_room, filled + 1);
+        assert_eq!(
+            queue.track(second).expect("ready record").status,
+            TrackStatus::Loaded
+        );
+        let ready_events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|envelope| envelope.event)
+            .collect();
+        assert_eq!(
+            ready_events
+                .iter()
+                .filter(
+                    |event| matches!(event, QueueEvent::NextTrackReady { id, .. } if *id == second)
+                )
+                .count(),
+            1
+        );
     }
     drop((queue, rig));
     dir.finish().await;
@@ -1514,6 +1576,104 @@ async fn a_refused_background_rate_rebuild_never_announces_readiness(
         event, QueueEvent::NextTrackReady { id, .. } if *id == second
     )));
     drop((queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[kithara::hang_watchdog]
+async fn a_background_rate_rebuild_refused_by_the_lane_fails_and_retires(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, _, second, mut rig, dir) =
+        crate::mock::selected(&worker_owner.0, FixtureSource::Synthetic).await;
+    let seq = crate::mock::load_seq(&queue, second);
+    let mut events = queue.subscribe::<QueueEvent>();
+    let mut output = mock::output(None).get();
+    output.sample_rate = kithara_play::SessionSampleRate::new(Some(48_000), 44_100);
+    drain_live_output(&mut queue, &mut rig, &output);
+    let mut lane = crate::mock::requested_load(&mut rig, seq).inbox;
+    let (loaded, _packets) = crate::mock::synthetic_loaded(
+        seq,
+        &fixture_uri(dir.path(), "entry.wav"),
+        crate::mock::fixture_chunk(),
+    );
+    crate::mock::answer_open(&mut queue, &mut rig, seq, loaded);
+    assert_eq!(
+        queue.track(second).expect("pending record").status,
+        TrackStatus::Loading
+    );
+    let pending_events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .map(|envelope| envelope.event)
+        .collect();
+    assert!(!pending_events.iter().any(|event| matches!(
+        event,
+        QueueEvent::NextTrackReady { id, .. } | QueueEvent::TrackLoadFailed { id, .. }
+            if *id == second
+    )));
+    lane.drain();
+    let due = lane
+        .next_due(LaneFrame::default(), 1)
+        .expect("deferred rate rebuild");
+    assert!(matches!(
+        due.commands(),
+        [LaneCommand::Segment { .. }, LaneCommand::SetHostRate { .. },]
+    ));
+    due.refuse(TrackFailureKind::Render);
+    tick_live_output(&mut queue, &mut rig, &output);
+    rig.opens.drain();
+    while let Some(due) = rig.opens.next_due((), 1) {
+        hang_tick!();
+        match due.commands() {
+            [DispatcherCommand::Release(_)] => due.apply(Dispatched::Released),
+            [DispatcherCommand::SetPriority(_, _)] => due.apply(Dispatched::Prioritized),
+            _ => panic!("retirement or priority"),
+        }
+        hang_reset!();
+    }
+    let receipts: Vec<_> = rig.dispatcher.receipts().collect();
+    for receipt in receipts {
+        with_outbox(&mut queue, &mut rig, |queue, out| {
+            Player::settle(queue, TrackReceipt::Loaded(receipt), out)
+        });
+    }
+    tick_live_output(&mut queue, &mut rig, &output);
+    assert!(
+        queue
+            .active
+            .parked_iter()
+            .all(|parked| parked.item != second)
+    );
+    assert!(matches!(
+        queue.track(second).expect("failed record").status,
+        TrackStatus::Failed(_)
+    ));
+    let announced: Vec<_> = pending_events
+        .into_iter()
+        .chain(std::iter::from_fn(|| events.try_recv().ok()).map(|envelope| envelope.event))
+        .collect();
+    assert_eq!(
+        announced
+            .iter()
+            .filter(
+                |event| matches!(event, QueueEvent::TrackLoadFailed { id, .. } if *id == second)
+            )
+            .count(),
+        1
+    );
+    assert_eq!(
+        announced
+            .iter()
+            .filter(|event| matches!(event, QueueEvent::NextTrackReady { id, .. } if *id == second))
+            .count(),
+        0
+    );
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.25), When::Next),
+    )
+    .expect("configure current track");
+    drop((queue, rig, lane));
     dir.finish().await;
 }
 

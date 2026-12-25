@@ -201,7 +201,7 @@ where
             }
             parked.load = Some(LoadState::Attaching(seq));
             let snapshot = parked.track.snapshot();
-            if !leaving {
+            if !leaving && snapshot.as_ref().status == PlayingStatus::Loaded {
                 self.announce_loaded(snapshot.as_ref());
             }
         } else {
@@ -418,6 +418,7 @@ where
         for parked in self.active.parked_iter_mut() {
             parked.track.tick(now, out);
         }
+        self.reconcile_parked(out);
         if let Err(error) = self.tick_deadlines(now, output, out) {
             warn!(%error, "queue deadline could not advance");
         }
@@ -430,6 +431,48 @@ where
         }
         self.reconcile_output_meter(out);
         self.publish();
+    }
+
+    fn reconcile_parked(&mut self, out: &mut Outbox<'_>) {
+        for index in 0..self.active.parked_len() {
+            let Some(parked) = self.active.parked_get_mut(index) else {
+                continue;
+            };
+            let id = parked.item;
+            let loading = matches!(parked.load, Some(LoadState::Attaching(_)));
+            let snapshot = parked.track.snapshot();
+            match snapshot.as_ref().status {
+                PlayingStatus::Loaded if loading => {
+                    self.announce_loaded(snapshot.as_ref());
+                }
+                PlayingStatus::Failed { fault, .. } => {
+                    if let Some(parked) = self.active.parked_get_mut(index) {
+                        parked.load = None;
+                        if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
+                            warn!(%error, "failed background track waits for release");
+                        }
+                    }
+                    if !self.tracks.is_changing_source(id)
+                        && self.tracks.records().iter().any(|record| {
+                            record.id == id
+                                && matches!(
+                                    record.status,
+                                    TrackStatus::Loading | TrackStatus::Slow | TrackStatus::Loaded
+                                )
+                        })
+                    {
+                        let failure = SourceFailure::from(fault);
+                        self.tracks.fail_with(id, failure.clone());
+                        self.announce(QueueEvent::TrackLoadFailed {
+                            id,
+                            failure,
+                            auto_skipped: false,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
