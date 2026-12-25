@@ -711,12 +711,14 @@ fn moved_base_for<B: PullBridge>(
         return Ok(current.to_owned());
     }
     if latest.state == VerificationState::Verified && latest.scope == Scope::Full {
-        match actual_answering_proof(bridge, ledger, &pull.head_sha, &from) {
-            Ok(true) => {}
-            Ok(false) | Err(_) => {
-                publish_partial_pending(bridge, &pull.head_sha)?;
-                return Ok(current.to_owned());
-            }
+        let reusable = actual_answering_proof(bridge, ledger, &pull.head_sha, &from)
+            .unwrap_or_else(|error| {
+                warn!(head_sha = %pull.head_sha, source_base = %from, error = %format_args!("{error:#}"), "cached scope proof is unavailable; verifying the current base");
+                false
+            });
+        if !reusable {
+            publish_partial_pending(bridge, &pull.head_sha)?;
+            return Ok(current.to_owned());
         }
     }
     if entry
@@ -871,7 +873,32 @@ fn publish_partial_pending<B: PullBridge>(bridge: &B, head_sha: &str) -> Result<
     )
 }
 
-/// Read-only check that the answering pipeline still proves the ledger intent.
+/// Check the actual controls against one ledger entry.
+fn actual_scope_proof<B: PullBridge>(
+    bridge: &B,
+    entry: &LedgerEntry,
+) -> Result<Option<RecoveredScope>> {
+    let Some(pipeline_id) = entry.pipeline_id else {
+        return Ok(None);
+    };
+    let actual = bridge.recovered_scope(pipeline_id)?;
+    let run = Run {
+        scope: entry.scope,
+        pr_tests: entry.tests.as_deref(),
+        repeat: entry.repeats.as_ref(),
+    };
+    let proven = if matches!(actual, RecoveredScope::Rest { .. }) {
+        bridge.proven_draft_jobs(run)
+    } else {
+        Vec::new()
+    };
+    Ok(
+        recovered_scope_matches(entry.scope, entry.repeats.as_ref(), &actual, &proven)
+            .then_some(actual),
+    )
+}
+
+/// Check the actual scope of the pipeline that answers this key.
 fn actual_answering_proof<B: PullBridge>(
     bridge: &B,
     ledger: &Ledger,
@@ -881,26 +908,7 @@ fn actual_answering_proof<B: PullBridge>(
     let Some(source) = ledger.answering_verification(head_sha, base_sha)? else {
         return Ok(false);
     };
-    let Some(pipeline_id) = source.pipeline_id else {
-        return Ok(false);
-    };
-    let actual = bridge.recovered_scope(pipeline_id)?;
-    let run = Run {
-        scope: source.scope,
-        pr_tests: source.tests.as_deref(),
-        repeat: source.repeats.as_ref(),
-    };
-    let proven = if matches!(actual, RecoveredScope::Rest { .. }) {
-        bridge.proven_draft_jobs(run)
-    } else {
-        Vec::new()
-    };
-    Ok(recovered_scope_matches(
-        source.scope,
-        source.repeats.as_ref(),
-        &actual,
-        &proven,
-    ))
+    Ok(actual_scope_proof(bridge, &source)?.is_some())
 }
 
 /// Failed-only rows, source-less Rest rows, and carried rows without whole proof.
@@ -960,6 +968,29 @@ fn preserved_disjoint_valid<B: PullBridge>(
     )
 }
 
+/// Check cached scope before a settled result is published.
+fn settled_reusable<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    pull: &PullRequest,
+    base_sha: &str,
+    entry: &LedgerEntry,
+) -> Result<bool> {
+    if entry.base_advance.is_some() {
+        return preserved_disjoint_valid(bridge, ledger, pull, base_sha, entry);
+    }
+    if entry.state == VerificationState::Verified
+        && entry.pipeline_id.is_none()
+        && !ledger.whole_proof(&pull.head_sha, base_sha)?
+    {
+        return Ok(false);
+    }
+    if entry.scope == Scope::Full && entry.state == VerificationState::Verified {
+        return actual_answering_proof(bridge, ledger, &pull.head_sha, base_sha);
+    }
+    Ok(true)
+}
+
 /// Reopen a partial legacy row unless its pipeline proves the whole plan.
 fn restart_partial<B: PullBridge>(
     bridge: &B,
@@ -1017,33 +1048,16 @@ fn verify_pull<B: PullBridge>(
         && !(entry.scope == Scope::Draft && pull.scope == Scope::Full)
         && (entry.pipeline_id.is_none() || size.is_err())
     {
-        if !preserved_disjoint_valid(bridge, ledger, pull, base_sha, &entry)?
-            || (entry.pipeline_id.is_none()
-                && entry.state == VerificationState::Verified
-                && !ledger.whole_proof(&pull.head_sha, base_sha)?)
-        {
+        let reusable = match settled_reusable(bridge, ledger, pull, base_sha, &entry) {
+            Ok(reusable) => reusable,
+            Err(error) => {
+                publish_partial_pending(bridge, &pull.head_sha)?;
+                return Err(error);
+            }
+        };
+        if !reusable {
             publish_partial_pending(bridge, &pull.head_sha)?;
             ledger.retry(&pull.head_sha, base_sha)?;
-        } else if entry.scope == Scope::Full && entry.state == VerificationState::Verified {
-            match actual_answering_proof(bridge, ledger, &pull.head_sha, base_sha) {
-                Ok(true) => {
-                    if let Some((state, detail)) = settled_status(&entry) {
-                        let url = entry
-                            .pipeline_id
-                            .map(|id| bridge.config().gitlab_pipeline_url(id));
-                        bridge.report_status(&pull.head_sha, state, detail, url.as_deref())?;
-                    }
-                    return size;
-                }
-                Ok(false) => {
-                    publish_partial_pending(bridge, &pull.head_sha)?;
-                    ledger.retry(&pull.head_sha, base_sha)?;
-                }
-                Err(error) => {
-                    publish_partial_pending(bridge, &pull.head_sha)?;
-                    return Err(error);
-                }
-            }
         } else {
             if let Some((state, detail)) = settled_status(&entry) {
                 let url = entry
@@ -1214,12 +1228,16 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
                 let Some((source_head, source_base)) = from.split_once(':') else {
                     bail!("verified tree key {from} is malformed");
                 };
-                match actual_answering_proof(bridge, ledger, source_head, source_base) {
-                    Ok(true) => Some(from),
-                    Ok(false) | Err(_) => {
-                        publish_partial_pending(bridge, &pull.head_sha)?;
-                        None
-                    }
+                let reusable = actual_answering_proof(bridge, ledger, source_head, source_base)
+                    .unwrap_or_else(|error| {
+                        warn!(source_head, source_base, error = %format_args!("{error:#}"), "cached scope proof is unavailable; starting a fresh verification");
+                        false
+                    });
+                if reusable {
+                    Some(from)
+                } else {
+                    publish_partial_pending(bridge, &pull.head_sha)?;
+                    None
                 }
             }
             None => None,
@@ -1306,24 +1324,14 @@ fn bind_actual_scope<B: PullBridge>(
     if entry.attempt != attempt || entry.pipeline_id != Some(pipeline_id) {
         bail!("cannot bind scope from a pipeline this attempt does not own");
     }
-    let run = Run {
-        scope: entry.scope,
-        pr_tests: entry.tests.as_deref(),
-        repeat: entry.repeats.as_ref(),
-    };
-    let actual = match bridge.recovered_scope(pipeline_id) {
+    let actual = match actual_scope_proof(bridge, &entry) {
         Ok(actual) => actual,
         Err(error) => {
             publish_partial_pending(bridge, head_sha)?;
             return Err(error);
         }
     };
-    let proven = if matches!(actual, RecoveredScope::Rest { .. }) {
-        bridge.proven_draft_jobs(run)
-    } else {
-        Vec::new()
-    };
-    if recovered_scope_matches(entry.scope, entry.repeats.as_ref(), &actual, &proven) {
+    if let Some(actual) = actual {
         if matches!(actual, RecoveredScope::Whole { .. }) {
             ledger.clear_repeats(head_sha, base_sha, attempt, pipeline_id)?;
         }
