@@ -33,6 +33,7 @@ pub(crate) type SignalSnapIn<'ui> = (&'ui UiState, Option<&'ui Cat>, &'ui Signal
 pub(crate) struct SignalOutputContext {
     pub(crate) active_track: Option<TrackId>,
     pub(crate) device: Option<DeviceStage>,
+    pub(crate) pitch: Option<Pitch>,
     pub(crate) stretch_backend: Option<SBK>,
     pub(crate) eq_active: bool,
 }
@@ -290,7 +291,8 @@ pub(crate) fn project_deck_signal_path(
     let bad = |t: &&TrackEntry| matches!(t.status, TrackStatus::Failed(_) | TrackStatus::Cancelled);
     let track = st.tracks.iter().find(|t| t.id == id && !bad(t))?;
     let facts = st.signal.tracks.get(&track.id).cloned().unwrap_or_default();
-    let (hls, pitch) = (is_hls(st, cat, track), cfg.controls().pitch());
+    let pitch = out.pitch.unwrap_or_else(|| cfg.controls().pitch());
+    let hls = is_hls(st, cat, track);
     let (Pitch::Vinyl { shift } | Pitch::Held { shift }) = pitch;
     let (keylock, shifted) = (warp && pitch.keylock(), warp && i8::from(shift) != 0);
     let bitrate = facts.source_bitrate_kbps.or_else(|| {

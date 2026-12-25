@@ -774,11 +774,14 @@ mod tests {
                 ..CrossfadeSettings::default()
             };
             rig.queues[0].set_crossfade_settings(xf).expect("cfg");
+            rig.queues[0]
+                .step_pitch(::kithara::play::PitchStep::ToggleKeylock)
+                .expect("unlock");
             let sel = |r: &Rig, id, t| r.queues[0].select(id, t).expect("sel");
             sel(rig, id1, Transition::None);
             rig.queues[0].play();
-            let live = |r: &mut Rig| r.snapshots.load().decks[0].signal_path.is_some();
-            rig.until("play", Rig::DEADLINE, step, live);
+            let verd = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.verdict;
+            rig.until("play", Rig::DEADLINE, step, |r| verd(r) == "SHARED");
             let (deck, mut seq) = (rig.deck("a"), 0);
             let mut set_eq = |r: &mut Rig, db| {
                 seq += 1;
@@ -792,7 +795,6 @@ mod tests {
             };
             set_eq(rig, EQ_DB);
             rig.engine.publish();
-            let verd = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.verdict;
             assert_eq!(verd(rig), "SHARED");
             rig.until("eq_on", Rig::DEADLINE, step, |r| verd(r) == "ALTERED");
             set_eq(rig, 0.0);

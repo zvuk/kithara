@@ -274,7 +274,8 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() 
     };
     on(t2, 0, AE::Session(rc));
     let ex = (OM::ExclusiveDirect, false);
-    assert!(status(c2, 5) == "UNVERIFIED" && verdict(c2, &[], ex) == "UNVERIFIED");
+    assert!(status(c2, 5) == "UNVERIFIED" && status(cur, 5) == "UNVERIFIED");
+    assert_eq!(verdict(cur, &[], ex), "UNVERIFIED");
     resync_after_lag(&q, &state);
     media((c2, 23, true), c2, mp3_44, (R44, R48), (true, false));
     assert!(state.lock().signal.tracks.is_empty() && verdict(c2, &[], sh_flat) == "SHARED");

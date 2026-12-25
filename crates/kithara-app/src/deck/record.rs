@@ -266,13 +266,7 @@ impl DeckRecord {
         let queue = self.queue();
         signal_output.active_track = loaded_track_id(queue);
         signal_output.eq_active = applied_eq_active(queue);
-        let base = queue.track_settings();
-        let settings = queue.applied_controls().map_or(base, |c| {
-            TrackSettings::builder()
-                .speed(base.speed())
-                .controls(c)
-                .build()
-        });
+        signal_output.pitch = queue.applied_controls().as_ref().map(WarpControls::pitch);
         self.controller.read(|state| {
             let tempo = if self.synced && !synced {
                 TempoPercent::at_speed(state.speed)
@@ -286,7 +280,7 @@ impl DeckRecord {
                 .eq_bands(self.eq_bands.clone())
                 .tempo(tempo)
                 .synced(synced)
-                .settings(settings)
+                .settings(queue.track_settings())
                 .warp_controls_available(queue.warp_controls().is_some())
                 .signal_output(&signal_output)
                 .state(state)

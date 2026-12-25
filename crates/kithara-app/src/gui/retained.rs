@@ -278,7 +278,7 @@ mod library {
         let mut engine = crate::engine::EngineSnapshot::unpublished();
         engine.decks = vec![fixture_deck("a", 0, true), fixture_deck("b", 1, false)];
         studio_with_snapshot(Vec::new(), WIDE_STUDIO, engine, |ui| {
-            let (cell_a, cell_b) = ("deck-a/signal-path/cell", "deck-b/signal-path/cell");
+            let (cell_a, cell_b) = ("deck-a/signal-path/value", "deck-b/signal-path/value");
             assert!(laid(ui, cell_a).is_some() && laid(ui, cell_b).is_none());
             ui.app().reads(|r| {
                 let v = r.get("deck.signal_path.verdict@deck=a");
