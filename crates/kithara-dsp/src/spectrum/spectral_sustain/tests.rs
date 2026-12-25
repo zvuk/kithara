@@ -329,7 +329,7 @@ fn assert_loudness_and_flatness(
         "{label} {len} {hop_fraction:?} seed {seed}: first quarter-hop RMS {first_delta} dB"
     );
     let count = quarter.to_f64().expect("quarter hop fits f64");
-    let mut energy = first.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+    let mut energy: f64 = first.iter().map(|&x| f64::from(x).powi(2)).sum();
     let reference = overall.powi(2) * count;
     let ratio = 10.0_f64.powf(FIRST_HOP_DB / 10.0);
     let range = (reference / ratio)..=(reference * ratio);

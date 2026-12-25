@@ -47,13 +47,28 @@ struct LevelStage {
 
 struct PowerSpan<'hop> {
     samples: &'hop mut [f32],
+    boost_limit: f64,
     error: f64,
     weighted_power: f64,
-    boost_limit: f64,
 }
 
 impl<'hop> PowerSpan<'hop> {
     const LENGTH: usize = 32;
+
+    fn correct(self, neighbors: f64) {
+        const NEIGHBOR_WEIGHT: f64 = 0.125;
+
+        if self.weighted_power == 0.0 {
+            return;
+        }
+        let error = self.error + NEIGHBOR_WEIGHT * (neighbors - 2.0 * self.error);
+        let k = (error / self.weighted_power).clamp(-1.0, self.boost_limit);
+        let weights = power_weights(self.samples.len());
+        for (sample, weight) in self.samples.iter_mut().zip(weights) {
+            let gain = (1.0 + k * weight).sqrt();
+            *sample = (f64::from(*sample) * gain).to_f32().unwrap_or(0.0);
+        }
+    }
 
     fn measure(samples: &'hop mut [f32], target: f64) -> Self {
         const MAX_CREST: f64 = 6.0;
@@ -73,25 +88,9 @@ impl<'hop> PowerSpan<'hop> {
         let max_power_gain = (ceiling / peak.max(target)).min(MAX_GAIN * MAX_GAIN);
         Self {
             samples,
+            boost_limit: max_power_gain - 1.0,
             error: target - energy * scale,
             weighted_power: weighted * scale,
-            boost_limit: max_power_gain - 1.0,
-        }
-    }
-
-    fn correct(self, neighbors: f64) {
-        const NEIGHBOR_WEIGHT: f64 = 0.125;
-
-        if self.weighted_power == 0.0 {
-            return;
-        }
-        let error = self.error + NEIGHBOR_WEIGHT * (neighbors - 2.0 * self.error);
-        // Scaling power by 1 + k*w changes its mean by k times the weighted power.
-        let k = (error / self.weighted_power).clamp(-1.0, self.boost_limit);
-        let weights = power_weights(self.samples.len());
-        for (sample, weight) in self.samples.iter_mut().zip(weights) {
-            let gain = (1.0 + k * weight).sqrt();
-            *sample = (f64::from(*sample) * gain).to_f32().unwrap_or(0.0);
         }
     }
 }
@@ -394,14 +393,12 @@ fn fill_windows(analysis: &mut [f32], synthesis: &mut [f32], hop_fraction: HopFr
     let len_f64 = analysis.len().to_f64().unwrap_or(0.0);
     let dft_scale = f64::from(Dft::WINDOW_SCALE);
     let overlap = hop_fraction.overlap().to_f64().unwrap_or(1.0);
-    // Two one-hop sine fades contribute one unit of power. Other overlaps are flat.
     let sum_syn2 = overlap - 1.0;
     let fade_step = FRAC_PI_2 * overlap / len_f64;
     let base_gain = 1.0 / (HAMMING_MEAN_SQ * sum_syn2).sqrt();
     for (n, (a_slot, s_slot)) in analysis.iter_mut().zip(synthesis.iter_mut()).enumerate() {
         let n_f64 = n.to_f64().unwrap_or(0.0);
         let cosine = (TAU * n_f64 / len_f64).cos();
-        // The Hamming floor retains edge transients under bounded gain.
         let hamming = HAMMING_A0 - HAMMING_A1 * cosine;
         *a_slot = (hamming * dft_scale).to_f32().unwrap_or(0.0);
         let edge = n_f64.min(len_f64 - n_f64);
@@ -411,7 +408,6 @@ fn fill_windows(analysis: &mut [f32], synthesis: &mut [f32], hop_fraction: HopFr
 }
 
 fn invert_frame(pending: &[f32], frame: &[f32], window: &[f32], target_rms: f64) -> bool {
-    // Keep the drawn polarity unless a span falls below the first stage's gain range.
     let mut normal = (target_rms / SpectralSustain::LEVEL_GAIN_LIMIT).powi(2);
     let mut inverted = normal;
     for ((prior, samples), gains) in pending
@@ -440,7 +436,6 @@ fn overlap_add(sustain: &mut SpectralSustain, target_rms: f64) -> Result<(), Spe
         .output
         .split_at_mut_checked(split)
         .ok_or(SpectrumError::Shape)?;
-    // Both hop lengths divide the ring. Synthesis starts at a hop boundary.
     let pending = tail.get(..hop).ok_or(SpectrumError::Shape)?;
     if invert_frame(pending, &sustain.frame, &sustain.synthesis, target_rms) {
         let _ = crate::scale_in_place(&mut sustain.frame, -1.0);
@@ -611,7 +606,6 @@ fn smooth_level_pass(
         let raw_g = (target_p / (HALF_WEIGHT * (p_f + f64::from(*b_val)) + reg_p))
             .sqrt()
             .min(SpectralSustain::LEVEL_GAIN_LIMIT);
-        // Reduce gain immediately when source energy rises. Smooth only the release.
         g = (g + g_alpha * (raw_g - g)).min(raw_g);
         *sample = (s * g).to_f32().unwrap_or(0.0);
     }
