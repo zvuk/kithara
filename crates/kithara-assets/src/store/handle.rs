@@ -595,4 +595,72 @@ mod tests {
         std::fs::remove_dir_all(dir.path()).expect("closed cache is removable");
         assert!(!dir.path().exists());
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(native, flash(false))]
+    fn close_with_an_unset_backend_keeps_the_root_until_the_writer_finishes() {
+        use crate::{AcquisitionResult, ResourceKey, WriteSide};
+
+        let store = AssetStore::builder(crate::test_pools::pools()).build();
+        let root = store.root_dir().to_path_buf();
+        let other = store.clone();
+        let key = ResourceKey::relative("close-test", "segment.bin");
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&key, None).expect("writer")
+        else {
+            panic!("a new resource has a writer");
+        };
+        let finished = store.close();
+        assert!(
+            finished.has_changed().is_ok(),
+            "close returns with another owner live"
+        );
+        drop(other);
+        assert!(
+            finished.has_changed().is_ok(),
+            "the writer still owns the backend"
+        );
+        assert!(root.is_dir(), "a surviving writer keeps the throwaway root");
+        writer.write_at(0, b"persisted").expect("write");
+        drop(writer.commit(Some(9)).expect("commit"));
+        assert!(
+            finished.has_changed().is_err(),
+            "last release finishes the checkpoint"
+        );
+        assert!(
+            !root.exists(),
+            "a throwaway root outlived its last backend owner: {}",
+            root.display()
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(native, flash(false))]
+    fn an_unset_backend_root_dies_with_its_last_owner() {
+        use crate::{AcquisitionResult, ResourceKey};
+
+        let store = AssetStore::builder(crate::test_pools::pools()).build();
+        let root = store.root_dir().to_path_buf();
+        assert!(root.is_dir(), "the unset backend resolves to a disk root");
+        let clone = store.clone();
+        drop(store);
+        assert!(root.is_dir(), "a live clone keeps the throwaway root");
+        let key = ResourceKey::relative("unset-root", "segment.bin");
+        let AcquisitionResult::Pending(writer) =
+            clone.acquire_resource(&key, None).expect("writer")
+        else {
+            panic!("a new resource has a writer");
+        };
+        drop(clone);
+        assert!(
+            root.is_dir(),
+            "a surviving resource writer keeps the throwaway root"
+        );
+        drop(writer);
+        assert!(
+            !root.exists(),
+            "a throwaway root outlived its last owner: {}",
+            root.display()
+        );
+    }
 }

@@ -764,33 +764,58 @@ fn saturator_matches_loudness_again_soon_after_a_loud_passage_ends() {
 }
 
 #[kithara::test]
-#[case(44_100, 0)]
-#[case(44_100, 1)]
-#[case(44_100, 2)]
-#[case(44_100, 3)]
-#[case(44_100, 4)]
-#[case(44_100, 5)]
-#[case(44_100, 6)]
-#[case(44_100, 7)]
-#[case(44_100, 8)]
-#[case(44_100, 9)]
-#[case(48_000, 0)]
-#[case(48_000, 1)]
-#[case(48_000, 2)]
-#[case(48_000, 3)]
-#[case(48_000, 4)]
-#[case(48_000, 5)]
-#[case(48_000, 6)]
-#[case(48_000, 7)]
-#[case(48_000, 8)]
-#[case(48_000, 9)]
+#[case(44_100, 0, 0)]
+#[case(44_100, 0, 1)]
+#[case(44_100, 1, 0)]
+#[case(44_100, 1, 1)]
+#[case(44_100, 2, 0)]
+#[case(44_100, 2, 1)]
+#[case(44_100, 3, 0)]
+#[case(44_100, 3, 1)]
+#[case(44_100, 4, 0)]
+#[case(44_100, 4, 1)]
+#[case(44_100, 5, 0)]
+#[case(44_100, 5, 1)]
+#[case(44_100, 6, 0)]
+#[case(44_100, 6, 1)]
+#[case(44_100, 7, 0)]
+#[case(44_100, 7, 1)]
+#[case(44_100, 8, 0)]
+#[case(44_100, 8, 1)]
+#[case(44_100, 9, 0)]
+#[case(44_100, 9, 1)]
+#[case(48_000, 0, 0)]
+#[case(48_000, 0, 1)]
+#[case(48_000, 1, 0)]
+#[case(48_000, 1, 1)]
+#[case(48_000, 2, 0)]
+#[case(48_000, 2, 1)]
+#[case(48_000, 3, 0)]
+#[case(48_000, 3, 1)]
+#[case(48_000, 4, 0)]
+#[case(48_000, 4, 1)]
+#[case(48_000, 5, 0)]
+#[case(48_000, 5, 1)]
+#[case(48_000, 6, 0)]
+#[case(48_000, 6, 1)]
+#[case(48_000, 7, 0)]
+#[case(48_000, 7, 1)]
+#[case(48_000, 8, 0)]
+#[case(48_000, 8, 1)]
+#[case(48_000, 9, 0)]
+#[case(48_000, 9, 1)]
 fn saturator_full_drive_folds_back_at_least_80_db_under_sines_up_to_10_khz(
     #[case] fs: u32,
     #[case] band: u32,
+    #[case] half: u32,
 ) {
     let first = band * ALIAS_BAND_HZ + GRID_HZ;
     let last = ((band + 1) * ALIAS_BAND_HZ).min(TOP_TONE_HZ);
-    for tone in (first..=last).step_by(100) {
+    let tones = (last - first) / GRID_HZ + 1;
+    let mid = tones / 2;
+    let (from, to) = if half == 0 { (0, mid) } else { (mid, tones) };
+    for index in from..to {
+        let tone = first + index * GRID_HZ;
         let measured = fold_back(fs, tone);
         assert!(
             measured.fundamental.is_finite() && measured.fundamental >= MIN_FUNDAMENTAL,

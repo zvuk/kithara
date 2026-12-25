@@ -282,11 +282,11 @@ impl MmapDriver {
             }
         };
         let arc = Arc::new(map);
-        if let Some(path) = temp.take() {
-            path.persist(&self.config.path).map_err(|error| {
-                *temp = Some(error.path);
-                StorageError::from(error.error)
-            })?;
+        if let Some(path) = temp.take()
+            && let Err((path, error)) = platform::Platform::publish_staged(path, &self.config.path)
+        {
+            *temp = Some(path);
+            return Err(error);
         }
         *state = MmapState::Committed(Arc::clone(&arc));
         Ok(self.committed.swap(Some(arc)))
@@ -545,6 +545,11 @@ trait MmapPlatformOps {
     fn flush_active(state: &MmapState) -> StorageResult<()>;
     fn unmap_for_replace(driver: &MmapDriver, state: &mut MmapState) -> StorageResult<()>;
     fn schedule_release_flush(state: &MmapState, final_len: Option<u64>) -> StorageResult<()>;
+
+    fn publish_staged(
+        staged: tempfile::TempPath,
+        dest: &Path,
+    ) -> Result<(), (tempfile::TempPath, StorageError)>;
 }
 
 /// A rename leaves a live mapping on the old file, and the page cache carries
@@ -555,7 +560,7 @@ mod platform {
 
     use mmap_io::{MemoryMappedFile, MmapMode::ReadOnly};
 
-    use super::{MmapDriver, MmapPlatformOps, MmapState, StorageResult};
+    use super::{MmapDriver, MmapPlatformOps, MmapState, StorageError, StorageResult};
 
     pub(super) struct Platform;
 
@@ -578,6 +583,17 @@ mod platform {
         fn schedule_release_flush(_: &MmapState, _: Option<u64>) -> StorageResult<()> {
             Ok(())
         }
+
+        /// Replaces `dest` with the staged generation. A rename keeps an open
+        /// handle on the previous file.
+        fn publish_staged(
+            staged: tempfile::TempPath,
+            dest: &Path,
+        ) -> Result<(), (tempfile::TempPath, StorageError)> {
+            staged
+                .persist(dest)
+                .map_err(|error| (error.path, error.error.into()))
+        }
     }
 }
 
@@ -586,11 +602,15 @@ mod platform {
 /// driver flushes the active view and prepares the snapshot before replacement.
 #[cfg(windows)]
 mod platform {
-    use std::{fs::File, io, path::Path};
+    use std::{
+        fs::{self, File},
+        io,
+        path::Path,
+    };
 
     use mmap_io::{MemoryMappedFile, MmapMode::ReadOnly};
 
-    use super::{MmapDriver, MmapPlatformOps, MmapState, StorageResult};
+    use super::{MmapDriver, MmapPlatformOps, MmapState, StorageError, StorageResult};
 
     pub(super) struct Platform;
 
@@ -625,6 +645,32 @@ mod platform {
                     Some(len) => map.schedule_flush_range(0, len)?,
                     None => map.schedule_flush()?,
                 }
+            }
+            Ok(())
+        }
+
+        /// Publishes the staged generation with `rename`. Tempfile `persist`
+        /// uses `MoveFileEx` replace, which returns access denied while another
+        /// handle still holds `dest`. `rename` retries with POSIX replace, so
+        /// that handle keeps the previous file. The driver clears the temporary
+        /// attribute on the staged file before the rename. If that clear fails,
+        /// publication fails and the caller keeps the staged file for retry.
+        fn publish_staged(
+            mut staged: tempfile::TempPath,
+            dest: &Path,
+        ) -> Result<(), (tempfile::TempPath, StorageError)> {
+            let published = match tempfile::TempPath::try_from_path(staged.to_path_buf()) {
+                Ok(published) => published,
+                Err(error) => return Err((staged, error.into())),
+            };
+            if let Err(mut error) = published.keep() {
+                error.path.disable_cleanup(true);
+                return Err((staged, error.error.into()));
+            }
+            staged.disable_cleanup(true);
+            if let Err(error) = fs::rename(&staged, dest) {
+                staged.disable_cleanup(false);
+                return Err((staged, error.into()));
             }
             Ok(())
         }

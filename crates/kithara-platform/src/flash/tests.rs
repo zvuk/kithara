@@ -203,6 +203,46 @@ fn dynamic_is_noop_without_ambient() {
     assert!(!flash_enabled(), "dynamic flash without ambient stays real");
 }
 
+/// A `flash(false)` test asks for a real clock, so its spawned threads must not
+/// claim quiescence credit. A dedicated thread parks on the engine, and an
+/// engine no ambient test drives never advances.
+#[kithara::test(native, flash(false))]
+fn a_non_ambient_spawn_claims_no_dedicated_slot() {
+    let _g = guard();
+    reset();
+    let _a = ambient_scope(false);
+    let _d = enter_dynamic(false);
+    let observed = super::thread::spawn_named("non-ambient-pacer", || {
+        (super::ctx::dedicated(), super::thread::yields_to_engine())
+    })
+    .join()
+    .expect("the spawned thread returns its observation");
+    assert_eq!(
+        observed,
+        (false, false),
+        "a non-ambient spawn claims no dedicated slot and never parks on the engine"
+    );
+}
+
+/// An ambient spawn keeps the dedicated slot that paces the virtual clock.
+#[kithara::test(native, flash(false))]
+fn an_ambient_spawn_keeps_its_dedicated_slot() {
+    let _g = guard();
+    reset();
+    let _a = ambient_scope(true);
+    let _d = enter_dynamic(true);
+    let observed = super::thread::spawn_named("ambient-pacer", || {
+        (super::ctx::dedicated(), super::thread::yields_to_engine())
+    })
+    .join()
+    .expect("the spawned thread returns its observation");
+    assert_eq!(
+        observed,
+        (true, true),
+        "an ambient spawn keeps its dedicated slot"
+    );
+}
+
 /// The `restore_mode` LIFO guard must catch non-LIFO mode-scope drops
 /// instead of resurrecting a stale mode. The interleave must be value-visible:
 /// a same-value interleave is invisible to the value-compare assert by
@@ -358,11 +398,14 @@ fn the_dump_header_names_every_way_an_advance_can_end() {
 /// names the platform shim, so every blocking job looks identical in dumps.
 /// The site is
 /// so taken on the PARENT at spawn and carried in the reservation.
+/// Only an ambient spawn holds credit, so the test spawns in an ambient scope.
 #[cfg(not(feature = "loom"))]
 #[kithara::test(native, flash(false))]
 fn a_spawned_holder_is_named_by_its_spawn_site_not_the_platform_shim() {
     let _g = guard();
     reset();
+    let _a = ambient_scope(true);
+    let _f = enter_dynamic(true);
 
     let (claimed_tx, claimed_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
