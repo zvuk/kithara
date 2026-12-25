@@ -10,14 +10,82 @@ use kithara::{
 
 type RS = Option<ResamplerStage>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StageStatus {
+    Active,
+    Bypassed,
+    #[default]
+    Unverified,
+}
+
+impl StageStatus {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Bypassed => "BYPASSED",
+            Self::Unverified => "UNVERIFIED",
+        }
+    }
+
+    pub(crate) const fn text_key(self) -> &'static str {
+        match self {
+            Self::Active => "deck.signal_path.status.active",
+            Self::Bypassed => "deck.signal_path.status.bypassed",
+            Self::Unverified => "deck.signal_path.status.unverified",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VerdictKind {
+    #[default]
+    None,
+    BitPerfect,
+    Shared,
+    Altered,
+    Unverified,
+}
+
+impl VerdictKind {
+    pub(crate) const fn is_clean(self) -> bool {
+        matches!(self, Self::BitPerfect | Self::Shared)
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::BitPerfect => "BIT-PERFECT",
+            Self::Shared => "SHARED",
+            Self::Altered => "ALTERED",
+            Self::Unverified => "UNVERIFIED",
+        }
+    }
+
+    pub(crate) const fn text_key(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::BitPerfect => "deck.signal_path.verdict.bit_perfect",
+            Self::Shared => "deck.signal_path.verdict.shared",
+            Self::Altered => "deck.signal_path.verdict.altered",
+            Self::Unverified => "deck.signal_path.verdict.unverified",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SignalStageRow {
-    pub(crate) status: &'static str,
+    pub(crate) status: StageStatus,
     pub(crate) detail: String,
 }
 
 fn row(detail: impl Into<String>, on: bool, off: bool) -> SignalStageRow {
-    let status = ["UNVERIFIED", "BYPASSED", "ACTIVE"][usize::from(on) + usize::from(on || off)];
+    let status = if on {
+        StageStatus::Active
+    } else if off {
+        StageStatus::Bypassed
+    } else {
+        StageStatus::Unverified
+    };
     SignalStageRow {
         status,
         detail: detail.into(),
@@ -26,9 +94,9 @@ fn row(detail: impl Into<String>, on: bool, off: bool) -> SignalStageRow {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SignalPathView {
-    pub(crate) verdict: &'static str,
     pub(crate) summary: String,
     pub(crate) stages: Vec<SignalStageRow>,
+    pub(crate) verdict: VerdictKind,
 }
 
 impl From<Option<&SignalPathSnapshot>> for SignalPathView {
@@ -36,20 +104,30 @@ impl From<Option<&SignalPathSnapshot>> for SignalPathView {
         let Some(snap) = snapshot else {
             return Self::default();
         };
-        let mut out = Self::default();
-        let bp = ("BIT-PERFECT", "Exclusive lossless bit-perfect path".into());
-        (out.verdict, out.summary) = match snap.verdict.as_ref() {
-            Some(Verdict::BitPerfect) => bp,
-            Some(Verdict::Shared) => ("SHARED", "Transparent path via shared OS mixer".into()),
+        let (verdict, summary) = match snap.verdict.as_ref() {
+            Some(Verdict::BitPerfect) => (
+                VerdictKind::BitPerfect,
+                "Exclusive lossless bit-perfect path".into(),
+            ),
+            Some(Verdict::Shared) => (
+                VerdictKind::Shared,
+                "Transparent path via shared OS mixer".into(),
+            ),
             Some(Verdict::Altered(r)) => {
                 let list: Vec<&str> = r.iter().copied().map(reason_label).collect();
-                ("ALTERED", list.join(", "))
+                (VerdictKind::Altered, list.join(", "))
             }
-            None => ("UNVERIFIED", "Unverified exclusive signal path".into()),
-            Some(_) => ("UNVERIFIED", "Unverified signal path".into()),
+            None => (
+                VerdictKind::Unverified,
+                "Unverified exclusive signal path".into(),
+            ),
+            Some(_) => (VerdictKind::Unverified, "Unverified signal path".into()),
         };
-        out.stages = snap.stages.iter().map(stage_row).collect();
-        out
+        Self {
+            summary,
+            stages: snap.stages.iter().map(stage_row).collect(),
+            verdict,
+        }
     }
 }
 
@@ -84,7 +162,13 @@ fn join<const N: usize>(parts: [Option<String>; N]) -> String {
 
 fn stage_row(stage: &Stage) -> SignalStageRow {
     const EQ_TXT: [&str; 4] = ["Flat", "FX active", "EQ active", "EQ + FX"];
-    const DYN_TXT: &str = "Active|Crossfade active|Limiter active|Limiter + Crossfade";
+
+    const DYN_TXT: [&str; 4] = [
+        "Active",
+        "Crossfade active",
+        "Limiter active",
+        "Limiter + Crossfade",
+    ];
     match stage {
         Stage::TransportAndCodec {
             origin,
@@ -119,9 +203,9 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
         } => {
             let alt = altered(ev);
             let (on, off) = (*b == Some(false) || alt, *b == Some(true) && !alt);
-            let fb = ["Unverified", "0.0 dB"][usize::from(off)];
+            let default_txt = if off { "0.0 dB" } else { "Unverified" };
             let txt = on.then(|| g.map_or_else(|| "Active".into(), |db| format!("{db:+.1} dB")));
-            row(txt.unwrap_or_else(|| fb.into()), on, off)
+            row(txt.unwrap_or_else(|| default_txt.into()), on, off)
         }
         Stage::TimeStretch {
             speed,
@@ -155,8 +239,14 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
             let ver = ev.conversion.is_some() || ev.graph.is_some() || ev.dither.is_some();
             let off = !on && *b && ver;
             let idx = (usize::from(*lim) << 1) | usize::from(*xf);
-            let act = DYN_TXT.split('|').nth(idx).unwrap_or("Active");
-            let txt = [["Unverified", "Bypassed"][usize::from(off)], act][usize::from(on)];
+            let act = DYN_TXT[idx];
+            let txt = if on {
+                act
+            } else if off {
+                "Bypassed"
+            } else {
+                "Unverified"
+            };
             row(txt, on, off)
         }
         Stage::Resampling {
@@ -164,10 +254,14 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
             playback_resampler: p,
             os_resampler_active: os,
             bypassed: b,
-            evidence: ev,
-        } => resampling_row(*d, *p, *os == Some(true), *b, altered(ev)),
+            ..
+        } => resampling_row(*d, *p, *os, *b),
         Stage::OutputDevice(dev, ev) => {
-            let mode = ["Shared mixer", "Exclusive"][usize::from(dev.mode == OM::ExclusiveDirect)];
+            let mode = if dev.mode == OM::ExclusiveDirect {
+                "Exclusive"
+            } else {
+                "Shared mixer"
+            };
             let p = dev.sample_format.map(|f| {
                 let ch = match f.domain {
                     SD::Float => 'f',
@@ -184,7 +278,7 @@ fn stage_row(stage: &Stage) -> SignalStageRow {
     }
 }
 
-fn resampling_row(dec: RS, play: RS, os_on: bool, b: Option<bool>, alt: bool) -> SignalStageRow {
+fn resampling_row(dec: RS, play: RS, os: Option<bool>, bypassed: Option<bool>) -> SignalStageRow {
     let span = |s: ResamplerStage| {
         let (x, y) = (s.input_rate_hz, s.output_rate_hz);
         (s.bypassed == Some(false) || x.zip(y).is_some_and(|(i, o)| i != o)).then(|| match (x, y) {
@@ -193,26 +287,34 @@ fn resampling_row(dec: RS, play: RS, os_on: bool, b: Option<bool>, alt: bool) ->
             _ => "Active".into(),
         })
     };
-    let ok = |s: ResamplerStage| {
-        (s.bypassed, s.input_rate_hz) == (Some(true), s.output_rate_hz)
-            && s.output_rate_hz > Some(0)
+    let bypass_rate = |s: ResamplerStage| {
+        s.output_rate_hz
+            .filter(|&hz| hz > 0 && s.bypassed == Some(true) && s.input_rate_hz == Some(hz))
     };
-    let a = dec.and_then(span);
-    let p_span = play.and_then(span).filter(|p| a.as_ref() != Some(p));
-    let on = b == Some(false) || alt || os_on || a.is_some() || p_span.is_some();
-    let sw_off = dec
-        .zip(play)
-        .is_some_and(|(d, p)| ok(d) && ok(p) && d.output_rate_hz == p.output_rate_hz);
-    let off = !on && (b == Some(true) || sw_off);
-    let s = join([a, p_span, os_on.then(|| "OS resampler".into())]);
-    let act = if s.is_empty() { "Active".into() } else { s };
-    let p1 = play.or(dec);
-    let hz = p1.and_then(|x| x.output_rate_hz.or(x.input_rate_hz));
-    let r = hz.map_or_else(|| "Bypassed".into(), khz);
-    let suf = [" / OS unverified", ""][usize::from(b == Some(true))];
-    let fb = ["Unverified".into(), format!("{r}{suf}")];
-    let txt = [fb[usize::from(off)].as_str(), &act][usize::from(on)];
-    row(txt, on, off)
+    let detail = match bypassed {
+        Some(false) => {
+            let decoder = dec.and_then(span);
+            let playback = play.and_then(span).filter(|p| decoder.as_ref() != Some(p));
+            let system = (os == Some(true)).then(|| "OS resampler".into());
+            let rates = join([decoder, playback, system]);
+            if rates.is_empty() {
+                "Active".into()
+            } else {
+                rates
+            }
+        }
+        Some(true) => play
+            .and_then(|s| s.output_rate_hz)
+            .map_or_else(|| "Bypassed".into(), khz),
+        None => match (dec.and_then(bypass_rate), play.and_then(bypass_rate)) {
+            (Some(d), Some(p)) if d == p && os.is_none() => {
+                format!("{} / OS unverified", khz(p))
+            }
+            (Some(d), Some(p)) if d == p => format!("Software bypass at {}", khz(p)),
+            _ => "Unverified".into(),
+        },
+    };
+    row(detail, bypassed == Some(false), bypassed == Some(true))
 }
 
 fn cf_str(c: CF) -> String {

@@ -19,7 +19,7 @@ pub(crate) enum AnalysisEvent {
     Player(PlayerEvent),
     Engine(EngineEvent),
     Session(SessionEvent),
-    Audio(AudioEvent),
     Decoder(DecoderEvent),
+    Audio(AudioEvent),
     Signal(DeckSignalEvent),
 }

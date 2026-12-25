@@ -28,7 +28,7 @@ use tracing::{error, warn};
 use crate::{
     analysis::{AnalysisEvent, AnalysisHandle, GridState, TrackArtifacts},
     pools::{AppPools, AppQueueControl},
-    signal::SignalObservation,
+    signal::{SignalObservation, project::EventScope},
 };
 
 /// Snapshot of player state shared between the queue, the listener task,
@@ -343,7 +343,6 @@ impl StateController {
         st.abr_variants = variants.iter().map(AbrVariant::from).collect();
         st.abr_mode = mode;
         st.active_variant = current_variant;
-        st.prune_signal();
         let snapshot = st.clone();
         drop(st);
         self.publish_dj_events(&snapshot);
@@ -473,7 +472,7 @@ pub(crate) async fn listen(
             closed = held.changed() => held.mirror(&state, closed),
             event = rx.recv() => match event {
                 Ok(Envelope { event, meta, .. }) => {
-                    apply_event(&event, (meta.track, meta.origin), &queue, &state);
+                    apply_event(&event, EventScope::from(&meta), &queue, &state);
                     match event {
                         AnalysisEvent::Queue(
                             QueueEvent::NextTrackReady { .. }
@@ -680,21 +679,21 @@ fn same_revision(shown: Option<&TrackArtifacts>, next: Option<&TrackArtifacts>) 
 
 pub(crate) fn apply_event(
     event: &AnalysisEvent,
-    (tr, orig): (Option<TrackId>, u64),
+    mut scope: EventScope,
     q: &AppQueueControl,
     state: &Mutex<UiState>,
 ) {
-    let (mut chg, mut cur) = (false, None);
+    let mut current = None;
     if SignalObservation::wants_scope(event) {
         let tid = match event {
             AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => *id,
-            _ => tr,
+            _ => scope.track,
         };
         let entry = tid.and_then(|id| q.track(id));
-        chg = entry.is_some_and(|t| t.source_changing);
-        cur = q.current().map(|t| t.id);
+        scope.changing = entry.is_some_and(|t| t.source_changing);
+        current = q.current().map(|t| t.id);
     }
-    SignalObservation::observe_in(state, event, (tr, orig, chg), cur);
+    SignalObservation::observe_in(state, event, scope, current);
     match *event {
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {
             let mut st = state.lock();

@@ -449,6 +449,7 @@ mod tests {
         gui::rig::Rig,
         pools::AppStore,
         recording::RecordingPhase,
+        signal::{StageStatus, VerdictKind},
     };
 
     fn projects_owner(rig: &Rig) -> bool {
@@ -781,7 +782,9 @@ mod tests {
             sel(rig, id1, Transition::None);
             rig.queues[0].play();
             let verd = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.verdict;
-            rig.until("play", Rig::DEADLINE, step, |r| verd(r) == "SHARED");
+            rig.until("play", Rig::DEADLINE, step, |r| {
+                verd(r) == VerdictKind::Shared
+            });
             let (deck, mut seq) = (rig.deck("a"), 0);
             let mut set_eq = |r: &mut Rig, db| {
                 seq += 1;
@@ -795,25 +798,31 @@ mod tests {
             };
             set_eq(rig, EQ_DB);
             rig.engine.publish();
-            assert_eq!(verd(rig), "SHARED");
-            rig.until("eq_on", Rig::DEADLINE, step, |r| verd(r) == "ALTERED");
+            assert_eq!(verd(rig), VerdictKind::Shared);
+            rig.until("eq_on", Rig::DEADLINE, step, |r| {
+                verd(r) == VerdictKind::Altered
+            });
             set_eq(rig, 0.0);
-            rig.until("eq_off", Rig::DEADLINE, step, |r| verd(r) == "SHARED");
+            rig.until("eq_off", Rig::DEADLINE, step, |r| {
+                verd(r) == VerdictKind::Shared
+            });
             let id2 = rig.queues[0].append(tone_mp3.as_str()).expect("append2");
             sel(rig, id2, Transition::Crossfade);
             let ds = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.stages[DYN].clone();
             rig.until("xfade_on", Rig::DEADLINE, step, |r| {
-                ds(r).status == "ACTIVE"
+                ds(r).status == StageStatus::Active
             });
             assert_eq!(ds(rig).detail, "Crossfade active");
             rig.until("xfade_off", Rig::DEADLINE, step, |r| {
-                ds(r).status == "UNVERIFIED"
+                ds(r).status == StageStatus::Unverified
             });
             sel(rig, id1, Transition::Crossfade);
-            rig.until("xf2_on", Rig::DEADLINE, step, |r| ds(r).status == "ACTIVE");
+            rig.until("xf2_on", Rig::DEADLINE, step, |r| {
+                ds(r).status == StageStatus::Active
+            });
             sel(rig, id2, Transition::None);
             rig.until("xf2_cut", Rig::DEADLINE, step, |r| {
-                ds(r).status == "UNVERIFIED"
+                ds(r).status == StageStatus::Unverified
             });
             close(rig);
         })

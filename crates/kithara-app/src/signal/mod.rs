@@ -9,4 +9,4 @@ pub(crate) use project::{
     SignalObservation, SignalOutputContext, applied_eq_active, loaded_track_id,
     project_deck_signal_path,
 };
-pub(crate) use view::SignalPathView;
+pub(crate) use view::{SignalPathView, StageStatus, VerdictKind};

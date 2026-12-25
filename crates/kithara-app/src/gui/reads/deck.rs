@@ -15,6 +15,7 @@ use crate::{
     deck::{EqMode, TempoPercent},
     engine::DeckSnapshot,
     gui::{deck::consts::TEMPO_RANGE, ui::cache::DeckCache},
+    signal::{StageStatus, VerdictKind},
     state::AbrVariant,
 };
 
@@ -297,37 +298,45 @@ struct SignalPathNode<'deck> {
 }
 
 impl_child_node!(SignalPathNode<'a>, |this, segment, scope| {
-    const SLUGS: &str = "transport,loudness,stretch,eq_fx,dynamics,resampling,output";
-    const NAMES: &str = "Transport & Codec|Loudness Trim|Time-Stretch|EQ & FX|Limiter & Crossfade|Resampling|Output Device";
+    const STAGES: [(&str, &str); 7] = [
+        ("deck.signal_path.stage.transport", "Transport & Codec"),
+        ("deck.signal_path.stage.loudness", "Loudness Trim"),
+        ("deck.signal_path.stage.stretch", "Time-Stretch"),
+        ("deck.signal_path.stage.eq_fx", "EQ & FX"),
+        ("deck.signal_path.stage.dynamics", "Limiter & Crossfade"),
+        ("deck.signal_path.stage.resampling", "Resampling"),
+        ("deck.signal_path.stage.output", "Output Device"),
+    ];
     let view = &this.shown.signal_path_view;
     let idx = || scope.get("stage")?.parse::<usize>().ok();
     let row = || view.stages.get(idx()?);
-    let tr = |k: &str, fb: &'a str| {
+    let tr = |k: &str, default_text: &'a str| {
         this.text
-            .and_then(|t| (!fb.is_empty()).then(|| t.get(k))?)
-            .unwrap_or(fb)
-    };
-    let word = |g, t: &'a str| {
-        let s = t.to_ascii_lowercase().replace('-', "_");
-        tr(&format!("deck.signal_path.{g}.{s}"), t)
+            .and_then(|t| (!k.is_empty()).then(|| t.get(k))?)
+            .unwrap_or(default_text)
     };
     let value = match segment {
         "hidden" => ReadValue::Bool(this.shown.signal_path.is_none()),
-        "clean" => ReadValue::Bool(matches!(view.verdict, "BIT-PERFECT" | "SHARED")),
-        "unverified" => ReadValue::Bool(view.verdict == "UNVERIFIED"),
-        "verdict" => ReadValue::Text(word("verdict", view.verdict)),
+        "clean" => ReadValue::Bool(view.verdict.is_clean()),
+        "unverified" => ReadValue::Bool(view.verdict == VerdictKind::Unverified),
+        "verdict" => ReadValue::Text(tr(view.verdict.text_key(), view.verdict.label())),
         "summary" => ReadValue::Text(&view.summary),
         "stage_count" => ReadValue::Scalar(view.stages.len().as_()),
         "stage_hidden" => ReadValue::Bool(row().is_none()),
-        "stage_active" => ReadValue::Bool(row().is_some_and(|r| r.status == "ACTIVE")),
-        "stage_bypassed" => ReadValue::Bool(row().is_some_and(|r| r.status == "BYPASSED")),
+        "stage_active" => ReadValue::Bool(row().is_some_and(|r| r.status == StageStatus::Active)),
+        "stage_bypassed" => {
+            ReadValue::Bool(row().is_some_and(|r| r.status == StageStatus::Bypassed))
+        }
         "stage_label" => {
             let (_r, i) = (row()?, idx()?);
-            let (slug, fb) = (SLUGS.split(',').nth(i)?, NAMES.split('|').nth(i)?);
-            ReadValue::Text(tr(&format!("deck.signal_path.stage.{slug}"), fb))
+            let (key, default_text) = STAGES.get(i)?;
+            ReadValue::Text(tr(key, default_text))
         }
         "stage_detail" => ReadValue::Text(&row()?.detail),
-        "stage_status" => ReadValue::Text(word("status", row()?.status)),
+        "stage_status" => {
+            let s = row()?.status;
+            ReadValue::Text(tr(s.text_key(), s.label()))
+        }
         _ => return None,
     };
     Some(Box::new(Value(value)))

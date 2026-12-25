@@ -127,7 +127,10 @@ mod tests {
         platform::{time::Duration, tokio::runtime::Handle},
         play::{AppliedDither, ConversionPreservation, Pitch, TrackSettings},
         ui::{
-            render::{ReadValue, Reads, TableCell, Walk, WaveBands, WaveBucket},
+            render::{
+                ReadValue::{self, Bool, Scalar, Text},
+                Reads, TableCell, Walk, WaveBands, WaveBucket,
+            },
             skin::ColorRole,
         },
         warp::{Semitones, WarpControls},
@@ -157,6 +160,10 @@ mod tests {
         },
         mix::{MixState, MixStrip},
         pools::AppTrackSource,
+        signal::{
+            project::resampler,
+            tests::{R44, R48, base_inputs, set_path, stamp_shared},
+        },
         sources::build_resource_config,
         state::{AbrVariant, UiState, covered},
     };
@@ -592,10 +599,7 @@ mod tests {
 
         let mut snapshot = EngineSnapshot::unpublished();
         snapshot.decks = covered.shown().decks;
-        snapshot
-            .decks
-            .iter_mut()
-            .for_each(crate::signal::tests::stamp_shared);
+        snapshot.decks.iter_mut().for_each(stamp_shared);
 
         let mut cache = ViewCache::default();
         let runtime = Handle::current();
@@ -637,10 +641,7 @@ mod tests {
                 mode: Mode::Minor,
                 tonic: PitchClass::A,
             });
-            shown
-                .decks
-                .iter_mut()
-                .for_each(crate::signal::tests::stamp_shared);
+            shown.decks.iter_mut().for_each(stamp_shared);
             let root = fixture.root(&shown);
             let walk = Walk::new(&root);
             unowned.retain(|key| walk.get(key).is_none());
@@ -1140,9 +1141,6 @@ mod tests {
 
     #[kithara::test]
     fn signal_path_reads_cover_idle_resampling_abr_dsp_and_exclusive_verdicts() {
-        use ReadValue::{Bool, Scalar, Text};
-
-        use crate::signal::{project::resampler, tests::*};
         const STAGES: f64 = 7.0;
         let fx = Fixture::new(["+0.0%", "+0.0%"]);
         let mut s = fx.shown();
@@ -1157,8 +1155,27 @@ mod tests {
         let mut p = base_inputs(false);
         set_path(&mut s.decks[0], &p);
         assert!(is(&s, "stage_count", Scalar(STAGES)) && is(&s, "verdict", Text("SHARED")));
-        assert!(is(&s, "5:stage_bypassed", Bool(true)));
+        assert!(is(&s, "5:stage_bypassed", Bool(false)));
+        assert!(is(&s, "5:stage_status", Text("UNVERIFIED")));
+        assert!(is(&s, "5:stage_detail", Text("48.0 kHz / OS unverified")));
         assert!(is(&s, "4:stage_status", Text("UNVERIFIED")));
+        let mut unknown = base_inputs(true);
+        unknown.device.sample_rate_hz = None;
+        unknown.evidence.resampling.dither = Some(AppliedDither::Tpdf);
+        set_path(&mut s.decks[0], &unknown);
+        assert!(is(&s, "5:stage_status", Text("UNVERIFIED")));
+        assert!(is(&s, "5:stage_active", Bool(false)));
+        assert!(is(&s, "5:stage_bypassed", Bool(false)));
+        unknown.device.sample_rate_hz = Some(R44);
+        unknown.media.sample_rate = Some(R44);
+        unknown.evidence.resampling.dither = Some(AppliedDither::None);
+        set_path(&mut s.decks[0], &unknown);
+        assert!(is(&s, "5:stage_status", Text("UNVERIFIED")));
+        assert!(is(
+            &s,
+            "5:stage_detail",
+            Text("Software bypass at 48.0 kHz")
+        ));
         p.decoder_resampler = Some(resampler((R44, R48), false));
         set_path(&mut s.decks[0], &p);
         assert!(is(&s, "verdict", Text("ALTERED")) && is(&s, "5:stage_active", Bool(true)));
@@ -1166,6 +1183,9 @@ mod tests {
         let mut ex = base_inputs(true);
         set_path(&mut s.decks[0], &ex);
         assert!(is(&s, "verdict", Text("BIT-PERFECT")) && is(&s, "clean", Bool(true)));
+        assert!(is(&s, "5:stage_bypassed", Bool(true)));
+        assert!(is(&s, "5:stage_status", Text("BYPASSED")));
+        assert!(is(&s, "5:stage_detail", Text("48.0 kHz")));
         assert!(is(&s, "4:stage_status", Text("BYPASSED")));
         ex.evidence.eq_fx.conversion = None;
         set_path(&mut s.decks[0], &ex);
