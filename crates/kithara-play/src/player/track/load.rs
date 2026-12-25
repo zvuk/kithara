@@ -120,17 +120,20 @@ impl PlayerImpl {
         self.check_segment(out)?;
         let segment = self.issued_segment.next();
         let entry_speed = starting_speed.unwrap_or(target);
-        let mut commands =
-            Vec::<LaneCommand>::with_capacity(2 + usize::from(starting_speed.is_some()));
-        if let Some(start) = starting_speed {
-            commands.push(LaneCommand::SetSpeed(SpeedCurve::Constant(start)));
-        }
-        commands.push(LaneCommand::Segment {
+        let enter = LaneCommand::Segment {
             id: segment,
             from: origin,
             speed: curve,
-        });
-        commands.push(LaneCommand::SetHostRate { id: segment, rate });
+        };
+        let set_rate = LaneCommand::SetHostRate { id: segment, rate };
+        let commands = match starting_speed {
+            Some(start) => vec![
+                LaneCommand::SetSpeed(SpeedCurve::Constant(start)),
+                enter,
+                set_rate,
+            ],
+            None => vec![enter, set_rate],
+        };
         let seq = self.send_lane_batch(commands, When::Next)?;
         self.issued_segment = segment;
         if track_speed {

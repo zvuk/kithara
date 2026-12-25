@@ -770,9 +770,9 @@ where
     }
 
     fn set_host_rate(&mut self, rate: NonZeroU32, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        let loaded = self.active.tracks().filter(|track| {
+        let receives_rate = |status| {
             matches!(
-                track.snapshot().as_ref().status,
+                status,
                 PlayingStatus::Loading
                     | PlayingStatus::Loaded
                     | PlayingStatus::Playing { .. }
@@ -780,32 +780,31 @@ where
                     | PlayingStatus::Faded { .. }
                     | PlayingStatus::Ended { .. }
             )
-        });
+        };
         let mut attached = 0;
-        for track in loaded {
+        for track in self.active.tracks() {
             let snapshot = track.snapshot();
-            attached += usize::from(snapshot.as_ref().attached);
-            if snapshot.as_ref().status != PlayingStatus::Loading
-                && snapshot.as_ref().lane_room == 0
-            {
+            let snapshot = snapshot.as_ref();
+            if !receives_rate(snapshot.status) {
+                continue;
+            }
+            let pending_open = snapshot.status == PlayingStatus::Loading
+                && !snapshot.attached
+                && track.source_request().is_some();
+            if !pending_open && snapshot.lane_room == 0 {
                 return Err(PlayError::Full("lane"));
             }
+            attached += usize::from(snapshot.attached);
         }
         if out.deck_available() < attached {
             return Err(PlayError::Full("deck"));
         }
-        for track in self.active.tracks_mut() {
-            if matches!(
-                track.snapshot().as_ref().status,
-                PlayingStatus::Loading
-                    | PlayingStatus::Loaded
-                    | PlayingStatus::Playing { .. }
-                    | PlayingStatus::Paused { .. }
-                    | PlayingStatus::Faded { .. }
-                    | PlayingStatus::Ended { .. }
-            ) {
-                track.apply(TrackCommand::SetHostRate { rate }, out)?;
-            }
+        let recipients = self
+            .active
+            .tracks_mut()
+            .filter(|track| receives_rate(track.snapshot().as_ref().status));
+        for track in recipients {
+            track.apply(TrackCommand::SetHostRate { rate }, out)?;
         }
         Ok(())
     }
