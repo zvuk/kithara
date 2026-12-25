@@ -1,13 +1,13 @@
 use std::ops::Range;
 
 use kithara_test_args::TestArgs;
-use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::quote;
 use syn::Meta;
 
 pub(super) struct Finding {
     pub(super) line: usize,
-    gates: Vec<Group>,
+    gates: Vec<(Span, Group)>,
     harness: Group,
 }
 
@@ -21,6 +21,7 @@ pub(super) fn inspect(source: &str) -> Vec<Finding> {
     findings
 }
 
+/// Macro arguments are opaque. Only inspect the bodies of macro rules.
 fn inspect_tokens(tokens: TokenStream, findings: &mut Vec<Finding>) {
     let tokens: Vec<_> = tokens.into_iter().collect();
     let mut index = 0;
@@ -32,7 +33,7 @@ fn inspect_tokens(tokens: TokenStream, findings: &mut Vec<Finding>) {
             if hash.as_char() != '#' || group.delimiter() != Delimiter::Bracket {
                 break;
             }
-            attributes.push(group.clone());
+            attributes.push((hash.span(), group.clone()));
             index += 2;
         }
         if !attributes.is_empty() {
@@ -50,6 +51,12 @@ fn inspect_tokens(tokens: TokenStream, findings: &mut Vec<Finding>) {
         {
             inspect_macro_rules(body.stream(), findings);
             index += 4;
+            continue;
+        }
+        if let [TokenTree::Punct(bang), TokenTree::Group(_), ..] = &tokens[index..]
+            && bang.as_char() == '!'
+        {
+            index += 2;
             continue;
         }
         if let Some(TokenTree::Group(group)) = tokens.get(index) {
@@ -77,10 +84,10 @@ fn inspect_macro_rules(tokens: TokenStream, findings: &mut Vec<Finding>) {
     }
 }
 
-fn inspect_attributes(attributes: &[Group], findings: &mut Vec<Finding>) {
+fn inspect_attributes(attributes: &[(Span, Group)], findings: &mut Vec<Finding>) {
     let mut gates = Vec::new();
     let mut harness = None;
-    for group in attributes {
+    for (hash, group) in attributes {
         let Ok(meta) = syn::parse2::<Meta>(group.stream()) else {
             continue;
         };
@@ -91,7 +98,7 @@ fn inspect_attributes(attributes: &[Group], findings: &mut Vec<Finding>) {
             .map(|s| s.ident.to_string())
             .collect();
         if names == ["cfg"] && expressible_gate(&meta) {
-            gates.push(group.clone());
+            gates.push((*hash, group.clone()));
         } else if names == ["kithara", "test"] {
             harness = Some(group.clone());
         }
@@ -100,7 +107,7 @@ fn inspect_attributes(attributes: &[Group], findings: &mut Vec<Finding>) {
         && let Some(harness) = harness
     {
         findings.push(Finding {
-            line: gates[0].span().start().line,
+            line: gates[0].0.start().line,
             gates,
             harness,
         });
@@ -144,7 +151,7 @@ fn arguments(attribute: &Group) -> Option<Group> {
         .stream()
         .into_iter()
         .find_map(|token| match token {
-            TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => Some(group),
+            TokenTree::Group(group) => Some(group),
             _ => None,
         })
 }
@@ -166,14 +173,14 @@ fn append(group: &Group, option: &str) -> (Range<usize>, String) {
     (end..end, format!("{separator}{option}"))
 }
 
+/// Move gates to the entire test. A macro repetition can emit no options,
+/// so only edit arguments that parse before expansion.
 fn edits(source: &str, finding: &Finding) -> Vec<(Range<usize>, String)> {
-    // A gate on a parameterized function applies to every case. Never move it
-    // to the next case alone.
     let harness = &finding.harness;
     let predicates: Vec<_> = finding
         .gates
         .iter()
-        .filter_map(arguments)
+        .filter_map(|(_, group)| arguments(group))
         .map(|g| inner(source, &g))
         .collect();
     let predicate = if predicates.len() == 1 {
@@ -183,6 +190,9 @@ fn edits(source: &str, finding: &Finding) -> Vec<(Range<usize>, String)> {
     };
     let mut edits = Vec::new();
     if let Some(args) = arguments(harness) {
+        if syn::parse2::<TestArgs>(args.stream()).is_err() {
+            return edits;
+        }
         let tokens: Vec<_> = args.stream().into_iter().collect();
         let existing = tokens.windows(2).find_map(|pair| match pair {
             [TokenTree::Ident(name), TokenTree::Group(group)] if name == "cfg" => Some(group),
@@ -202,13 +212,12 @@ fn edits(source: &str, finding: &Finding) -> Vec<(Range<usize>, String)> {
         let end = harness.span_close().byte_range().start;
         edits.push((end..end, format!("(cfg({predicate}))")));
     }
-    for gate in &finding.gates {
+    for (hash, gate) in &finding.gates {
         let range = gate.span().byte_range();
-        let hash = source[..range.start].rfind('#').unwrap_or(range.start);
         let end = source[range.end..]
             .find(|c: char| !c.is_whitespace())
             .map_or(range.end, |n| range.end + n);
-        edits.push((hash..end, String::new()));
+        edits.push((hash.byte_range().start..end, String::new()));
     }
     edits
 }

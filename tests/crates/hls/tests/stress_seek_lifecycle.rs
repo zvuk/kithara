@@ -435,7 +435,8 @@ async fn audio_server(
     platform = all,
     flash(false),
     ignore(flash, "real-clock CPU work; runs in real-clock lane"),
-cfg(not(target_arch = "wasm32")))]
+    cfg(not(target_arch = "wasm32"))
+)]
 #[case::ephemeral(true)]
 #[case::mmap(false)]
 async fn stress_seek_lifecycle_with_zero_reset(

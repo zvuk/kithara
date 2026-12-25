@@ -167,7 +167,8 @@ async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
         "kithara_render_probe=trace,kithara_decode_probe=trace,kithara_audio_probe=trace,kithara_worker_probe=trace,kithara_test::host_rate_telemetry=info,host_rate_feed_intervals=info,warp_target_cost=debug"
     ),
     platform = all,
-cfg(not(rtsan)))]
+    cfg(not(rtsan))
+)]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     #[cfg(not(any(feature = "flash", feature = "no-block")))]
     let sampling = kithara::platform::tokio::task::spawn(trace_native_feeds());

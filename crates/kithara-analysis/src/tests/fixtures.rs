@@ -13,9 +13,10 @@ use kithara_platform::sync::Arc;
 use kithara_platform::thread;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
-use kithara_test_utils::bufpool::{Pools, sample_buffer};
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-use kithara_test_utils::kithara;
+use kithara_test_utils::{
+    bufpool::{Pools, sample_buffer},
+    kithara,
+};
 #[cfg(feature = "analysis-beat")]
 use unimock::Unimock;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]

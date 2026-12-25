@@ -50,6 +50,10 @@ fn fixes_without_changing_case_scope_or_existing_options() {
             "#[kithara::test(cfg(unix))]\nfn check() {}",
         ),
         (
+            "# /* issue #42 */ [cfg(unix)] #[kithara::test] fn check() {}",
+            "#[kithara::test(cfg(unix))] fn check() {}",
+        ),
+        (
             "#[kithara::test(native)] #[cfg(windows)] fn check() {}",
             "#[kithara::test(native, cfg(windows))] fn check() {}",
         ),
@@ -102,6 +106,64 @@ fn skips_macro_matchers_and_fixes_only_expansion_bodies() {
         );
         assert!(inspect(&fixed).is_empty());
     }
+}
+
+#[test]
+fn leaves_macro_inputs_opaque_and_fixes_adjacent_tests() {
+    let input = "#[cfg(unix)] #[kithara::test] fn check() {}";
+    for invocation in [
+        format!("m!({input});"),
+        format!("const TEXT: &str = stringify!({input});"),
+        format!("crate::nested::m! {{ {input} }}"),
+        format!("::other::m![{{ ({input}) }}];"),
+        format!("outer!(stringify!({input}));"),
+        format!("macro_rules! wrap {{ () => {{ $crate::m!({input}); }} }}"),
+        format!("macro_rules! wrap {{ ($($p:ident)::+) => {{ $($p)::+!({input}); }} }}"),
+    ] {
+        let source = format!("{invocation}\n{input}");
+        let findings = inspect(&source);
+        assert_eq!(findings.len(), 1, "{source}");
+        assert_eq!(
+            rewrite(&source, &findings),
+            format!("{invocation}\n#[kithara::test(cfg(unix))] fn check() {{}}")
+        );
+    }
+}
+
+#[test]
+fn leaves_repeated_test_options_unchanged() {
+    for options in ["$($f),*", "$($f,)*", "cfg(all($($f),*))"] {
+        let source = format!(
+            "macro_rules! checks {{
+                ($name:ident $(, $f:ident)*) => {{
+                    #[cfg(unix)] #[kithara::test({options})] fn $name() {{}}
+                }};
+            }}
+            checks!(empty);
+            checks!(flags, native, serial);"
+        );
+        let findings = inspect(&source);
+        assert_eq!(findings.len(), 1, "{source}");
+        assert_eq!(rewrite(&source, &findings), source);
+    }
+}
+
+#[test]
+fn fixes_static_options_inside_repeated_test_items() {
+    let source = "macro_rules! checks {
+        ($($name:ident),*) => {
+            $(#[cfg(unix)] #[kithara::test(native)] fn $name() {})*
+        };
+    }";
+    let fixed = rewrite(source, &inspect(source));
+    assert_eq!(
+        fixed,
+        source.replace(
+            "#[cfg(unix)] #[kithara::test(native)]",
+            "#[kithara::test(native, cfg(unix))]"
+        )
+    );
+    assert!(inspect(&fixed).is_empty());
 }
 
 #[test]
