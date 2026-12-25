@@ -1619,6 +1619,12 @@ async fn a_background_rate_rebuild_refused_by_the_lane_fails_and_retires(
         [LaneCommand::Segment { .. }, LaneCommand::SetHostRate { .. },]
     ));
     due.refuse(TrackFailureKind::Render);
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.1), When::Next),
+    )
+    .expect("configure current track before tick");
     tick_live_output(&mut queue, &mut rig, &output);
     rig.opens.drain();
     while let Some(due) = rig.opens.next_due((), 1) {

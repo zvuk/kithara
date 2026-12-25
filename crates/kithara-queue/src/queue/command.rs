@@ -404,21 +404,25 @@ where
         let mut deck_cost = 0;
         let mut moves_current = false;
         for &(index, when) in receivers {
-            let cost = self
-                .active
-                .get_mut(index)
-                .ok_or(PlayError::NoActiveSlot)?
-                .track
-                .admit(change, when, out)?;
+            let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+            let background = matches!(active.role, Role::Preloaded);
+            let cost = match active.track.admit(change, when, out) {
+                Ok(cost) => cost,
+                Err(PlayError::Lane(_)) if background => continue,
+                Err(error) => return Err(error),
+            };
             deck_cost += cost.unwrap_or(0);
             moves_current |= Some(index) == current && cost.is_some();
         }
-        for parked in self
-            .active
-            .parked_iter_mut()
-            .filter(|parked| parked_settings_eligible(parked))
-        {
-            deck_cost += parked.track.admit(change, When::Next, out)?.unwrap_or(0);
+        for parked in self.active.parked_iter_mut() {
+            if !parked_settings_eligible(parked) {
+                continue;
+            }
+            match parked.track.admit(change, When::Next, out) {
+                Ok(cost) => deck_cost += cost.unwrap_or(0),
+                Err(PlayError::Lane(_)) => continue,
+                Err(error) => return Err(error),
+            }
         }
         Ok((deck_cost, moves_current))
     }
@@ -432,22 +436,29 @@ where
     ) -> Result<bool, PlayError> {
         let mut moved = false;
         for (index, when) in receivers {
-            let sent = self
-                .active
-                .get_mut(index)
-                .ok_or(PlayError::NoActiveSlot)?
+            let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+            let background = matches!(active.role, Role::Preloaded);
+            let sent = match active
                 .track
-                .apply(TrackCommand::Configure(change, when), out)?;
+                .apply(TrackCommand::Configure(change, when), out)
+            {
+                Ok(sent) => sent,
+                Err(PlayError::Lane(_)) if background => continue,
+                Err(error) => return Err(error),
+            };
             moved |= Some(index) == current && sent.is_some();
         }
-        for parked in self
-            .active
-            .parked_iter_mut()
-            .filter(|parked| parked_settings_eligible(parked))
-        {
-            parked
+        for parked in self.active.parked_iter_mut() {
+            if !parked_settings_eligible(parked) {
+                continue;
+            }
+            match parked
                 .track
-                .apply(TrackCommand::Configure(change, When::Next), out)?;
+                .apply(TrackCommand::Configure(change, When::Next), out)
+            {
+                Ok(_) | Err(PlayError::Lane(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(moved)
     }

@@ -858,12 +858,24 @@ where
         if out.deck_available() < attached {
             return Err(PlayError::Full("deck"));
         }
-        let recipients = self
-            .active
-            .tracks_mut()
-            .filter(|track| receives_rate(track.snapshot().as_ref().status));
-        for track in recipients {
-            track.apply(TrackCommand::SetHostRate { rate }, out)?;
+        for active in self.active.iter_mut() {
+            if !receives_rate(active.track.snapshot().as_ref().status) {
+                continue;
+            }
+            match active.track.apply(TrackCommand::SetHostRate { rate }, out) {
+                Ok(_) => {}
+                Err(PlayError::Lane(_)) if active.role != Role::Current => {}
+                Err(error) => return Err(error),
+            }
+        }
+        for parked in self.active.parked_iter_mut() {
+            if !receives_rate(parked.track.snapshot().as_ref().status) {
+                continue;
+            }
+            match parked.track.apply(TrackCommand::SetHostRate { rate }, out) {
+                Ok(_) | Err(PlayError::Lane(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }

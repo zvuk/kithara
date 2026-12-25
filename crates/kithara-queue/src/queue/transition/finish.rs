@@ -98,18 +98,13 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
         let failed = self.active.indices(|active| {
-            active.role != Role::Leaving
+            matches!(active.role, Role::Incoming | Role::Preloaded)
                 && matches!(
                     active.track.snapshot().as_ref().status,
                     PlayingStatus::Failed { .. }
                 )
-                && (matches!(active.load, Some(LoadState::Attaching(_)))
-                    || matches!(
-                        self.tracks.status(active.item),
-                        Some(TrackStatus::Loading | TrackStatus::Slow)
-                    ))
         });
-        for index in failed {
+        for index in failed.into_iter().rev() {
             let fault = {
                 let Some(active) = self.active.get(index) else {
                     continue;
@@ -133,7 +128,8 @@ where
             )?;
         }
         let announced = self.active.indices(|active| {
-            active.role != Role::Leaving && !matches!(active.load, Some(LoadState::Opening(_)))
+            matches!(active.role, Role::Incoming | Role::Preloaded)
+                && !matches!(active.load, Some(LoadState::Opening(_)))
         });
         for index in announced {
             let Some(active) = self.active.get(index) else {

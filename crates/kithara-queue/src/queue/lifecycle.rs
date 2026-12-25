@@ -439,7 +439,10 @@ where
             .active
             .parked_position(|parked| {
                 parked.item == id
-                    && parked.track.snapshot().as_ref().status != PlayingStatus::Released
+                    && !matches!(
+                        parked.track.snapshot().as_ref().status,
+                        PlayingStatus::Failed { .. } | PlayingStatus::Released
+                    )
             })
             .map(|index| self.active.take_parked(index));
         let Some(slot) = self.active.free_slot() else {
