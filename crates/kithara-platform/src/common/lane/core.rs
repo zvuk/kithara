@@ -66,6 +66,16 @@ impl SerialLane {
 /// Resets an unstarted or unwinding drain until the queue becomes idle.
 struct PendingDrain(Option<Arc<Mutex<Queue>>>);
 
+impl PendingDrain {
+    fn disarm(&mut self) {
+        drop(self.0.take());
+    }
+
+    fn step(&self) -> bool {
+        self.0.as_deref().is_some_and(serve_one)
+    }
+}
+
 impl Drop for PendingDrain {
     fn drop(&mut self) {
         if let Some(queue) = self.0.take() {
@@ -83,7 +93,7 @@ impl Drop for PendingDrain {
 mod platform {
     use std::num::NonZeroUsize;
 
-    use super::{PendingDrain, Queue, SerialLane, serve_one};
+    use super::{PendingDrain, Queue, SerialLane};
     use crate::{
         sync::{Arc, Mutex},
         tokio::{runtime::Handle, task::spawn_on},
@@ -139,11 +149,10 @@ mod platform {
         let next_context = context.clone();
         let work = crate::thread::wrap_pool_task(move || {
             let _entered = context.enter();
-            let more = pending.0.as_deref().is_some_and(serve_one);
-            if more {
+            if pending.step() {
                 submit_turn(next_context, pending).detach();
             } else {
-                pending.0 = None;
+                pending.disarm();
             }
         });
         blocking::unblock(work)
@@ -152,7 +161,7 @@ mod platform {
 
 #[cfg(target_arch = "wasm32")]
 mod platform {
-    use super::{PendingDrain, serve_one};
+    use super::PendingDrain;
     use crate::tokio::task::spawn_sync;
 
     /// A wasm lane binds no runtime: every drain runs as a blocking pool task.
@@ -170,10 +179,8 @@ mod platform {
     impl Spawner {
         pub(super) fn spawn(self, mut pending: PendingDrain) {
             drop(spawn_sync(move || {
-                if let Some(queue) = &pending.0 {
-                    while serve_one(queue) {}
-                }
-                pending.0 = None;
+                while pending.step() {}
+                pending.disarm();
             }));
         }
     }
