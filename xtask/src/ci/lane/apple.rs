@@ -849,7 +849,7 @@ mod tests {
     use kithara_devtools::common::tools::ToolsConfig;
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
-    use self::consts::{SERVER_READY_TIMEOUT, UUID};
+    use self::consts::{SERVER_READY_TIMEOUT, SWIFT_FAIL, UUID};
     use super::{Simulator, ios_sim_runner, ios_test, run_on_simulator};
     use crate::{
         child::Cancel,
@@ -866,6 +866,9 @@ mod tests {
         use std::time::Duration;
 
         pub(super) const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(10);
+        pub(super) const SWIFT_FAIL: &str = include_str!(
+            "../../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"
+        );
         pub(super) const UUID: &str = "5F1C0B6E-0000-4000-8000-000000000001";
     }
 
@@ -1661,9 +1664,6 @@ deployment-target = "17.3"
 
     const SWIFT_PASS: &str =
         r#"{"testNodes":[{"nodeType":"Test Case","name":"swiftPass()","result":"Passed"}]}"#;
-    const SWIFT_FAIL: &str = include_str!(
-        "../../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"
-    );
     const RUST_FAIL: &str = r#"
 <testsuites>
   <testsuite name="kithara-ffi" tests="1" failures="1">

@@ -13,7 +13,7 @@ use signal_hook::{
     low_level,
 };
 
-use super::{consts, *};
+use super::{Cancel, bounded_output, check, consts, output, spawn, stop, supervise, terminate};
 
 pub(super) fn signals() -> std::sync::MutexGuard<'static, ()> {
     static SIGNALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -33,7 +33,6 @@ fn shell(script: &str) -> Child {
     .expect("sh spawns")
 }
 
-/// A store asked to stop finishes its writes; one killed loses them.
 #[test]
 fn terminate_lets_the_command_stop_on_its_own() {
     let mut child = spawn(
@@ -55,8 +54,6 @@ fn terminate_lets_the_command_stop_on_its_own() {
     assert_eq!(status.code(), Some(0), "{status}");
 }
 
-/// A command that does not stop when asked is killed once its grace is
-/// up, so whoever asked is never held by it.
 #[test]
 fn terminate_kills_a_command_that_outlives_its_grace() {
     let mut child = spawn(
@@ -189,11 +186,16 @@ fn cancellation_stops_the_child_group_and_preserves_an_unrelated_child() {
 
 #[cfg(target_os = "macos")]
 mod native {
-    use std::{io::Write as _, os::unix::process::CommandExt as _};
+    use std::{
+        io::Write as _,
+        os::unix::process::CommandExt as _,
+        process::{Command, Stdio},
+        time::Duration,
+    };
 
     use nix::libc;
 
-    use super::{super::macos, *};
+    use super::super::{macos, spawn, supervise};
 
     #[test]
     fn a_zombie_group_member_does_not_replace_the_leaders_exit_status() {

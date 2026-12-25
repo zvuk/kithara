@@ -113,10 +113,14 @@ mod tests {
 
     mod consts {
         pub(super) const BATCH: &str = include_str!("../tests/fixtures/libtest-batch.txt");
-        pub(super) const ANDROID: &str = include_str!("../tests/fixtures/libtest-android-batch.txt");
-        pub(super) const INTERRUPTED: &str = include_str!("../tests/fixtures/libtest-interrupted.txt");
-        pub(super) const SHOULD_PANIC: &str = include_str!("../tests/fixtures/libtest-should-panic.txt");
-        pub(super) const NATIVE_NOISE: &str = include_str!("../tests/fixtures/libtest-native-noise.txt");
+        pub(super) const ANDROID: &str =
+            include_str!("../tests/fixtures/libtest-android-batch.txt");
+        pub(super) const INTERRUPTED: &str =
+            include_str!("../tests/fixtures/libtest-interrupted.txt");
+        pub(super) const SHOULD_PANIC: &str =
+            include_str!("../tests/fixtures/libtest-should-panic.txt");
+        pub(super) const NATIVE_NOISE: &str =
+            include_str!("../tests/fixtures/libtest-native-noise.txt");
     }
 
     #[test]

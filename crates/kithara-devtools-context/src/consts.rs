@@ -107,4 +107,3 @@ stack backtrace:
 
     pub(crate) const FIXTURE_FAILURE_EXIT_CODE: i32 = 7;
 }
-

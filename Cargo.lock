@@ -5495,7 +5495,7 @@ dependencies = [
  "fs4",
  "glob",
  "kithara-devtools-lease",
- "nix 0.31.3",
+ "nix 0.32.0",
  "regex",
  "roxmltree 0.21.3",
  "rustc-stable-hash",
