@@ -773,7 +773,7 @@ fn require_present<'a>(variables: &'a [Value], key: &str) -> Result<&'a str> {
 
 /// Parse a stored Draft job selector with the existing job-list owner.
 fn rest_selector_jobs(selector: &str) -> Result<std::collections::BTreeSet<String>> {
-    crate::ci::partial::draft_jobs_in(&|key| {
+    partial::draft_jobs_in(&|key| {
         (key == consts::QUARANTINE_DRAFT_JOBS_ENV).then(|| std::ffi::OsString::from(selector))
     })?
     .context("GitLab pipeline Rest selector names no job list")

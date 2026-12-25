@@ -1277,17 +1277,16 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
     if let Some(pipeline_id) = ledger
         .get(&pull.head_sha, base_sha)?
         .and_then(|bound| bound.pipeline_id)
-    {
-        if bind_actual_scope(
+        && bind_actual_scope(
             bridge,
             ledger,
             &pull.head_sha,
             base_sha,
             entry.attempt,
             pipeline_id,
-        )? {
-            return Ok(());
-        }
+        )?
+    {
+        return Ok(());
     }
     if entry.scope == Scope::Draft
         && let Some(pipeline_id) = ledger
