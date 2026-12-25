@@ -93,10 +93,7 @@
         "open_url.cancel": "CANCEL",
         "open_url.open": "OPEN",
         "notice.dismiss": "DISMISS",
-        "deck.signal_path.title": "SIGNAL PATH",
-        "deck.signal_path.verdict.bit_perfect": "BIT-PERFECT", "deck.signal_path.verdict.shared": "SHARED", "deck.signal_path.verdict.altered": "ALTERED", "deck.signal_path.verdict.unverified": "UNVERIFIED",
-        "deck.signal_path.stage.transport": "Transport & Codec", "deck.signal_path.stage.loudness": "Loudness Trim", "deck.signal_path.stage.stretch": "Time-Stretch", "deck.signal_path.stage.eq_fx": "EQ & FX",
-        "deck.signal_path.stage.dynamics": "Limiter & Crossfade", "deck.signal_path.stage.resampling": "Resampling", "deck.signal_path.stage.output": "Output Device",
-        "deck.signal_path.status.active": "ACTIVE", "deck.signal_path.status.bypassed": "BYPASSED", "deck.signal_path.status.unverified": "UNVERIFIED",
+        "deck.signal_path.title": "SIGNAL PATH", "deck.signal_path.verdict.bit_perfect": "BIT-PERFECT", "deck.signal_path.verdict.shared": "SHARED", "deck.signal_path.verdict.altered": "ALTERED", "deck.signal_path.verdict.unverified": "UNVERIFIED",
+        "deck.signal_path.stage.transport": "Transport & Codec", "deck.signal_path.stage.loudness": "Loudness Trim", "deck.signal_path.stage.stretch": "Time-Stretch", "deck.signal_path.stage.eq_fx": "EQ & FX", "deck.signal_path.stage.dynamics": "Limiter & Crossfade", "deck.signal_path.stage.resampling": "Resampling", "deck.signal_path.stage.output": "Output Device", "deck.signal_path.status.active": "ACTIVE", "deck.signal_path.status.bypassed": "BYPASSED", "deck.signal_path.status.unverified": "UNVERIFIED",
     },
 )

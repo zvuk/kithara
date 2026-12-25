@@ -203,8 +203,8 @@ impl SignalObservation {
                 if !changing && self.staged.contains_key(id) {
                     self.commit_staged(*id);
                 }
-                self.crossfade
-                    .and_then(|x| x.or(Some(*id)).filter(|c| c == id))
+                let xf = self.crossfade.and_then(|x| x.or(Some(*id)));
+                xf.filter(|c| c == id).map(Some)
             }
             AE::Queue(QE::TrackRemoved { id }) if self.crossfade == Some(Some(*id)) => None,
             AE::Player(
@@ -298,8 +298,11 @@ pub(crate) fn project_deck_signal_path(
     let url = track.url.as_deref().unwrap_or("");
     let http = url.starts_with("http://") || url.starts_with("https://");
     let adaptive = !matches!(st.abr_mode, Some(AbrMode::Manual(_)));
-    let fb = [TO::Local, TO::RemoteProgressive][usize::from(http)];
-    let transport = [fb, TO::Hls { adaptive }][usize::from(hls)];
+    let transport = match (hls, http) {
+        (true, _) => TO::Hls { adaptive },
+        (false, true) => TO::RemoteProgressive,
+        (false, false) => TO::Local,
+    };
     Some(SignalPathSnapshot::from(&PathInputs {
         transport,
         keylock,

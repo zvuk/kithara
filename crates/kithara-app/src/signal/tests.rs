@@ -101,9 +101,8 @@ pub(crate) fn fixture_deck(letter: &'static str, idx: usize, loaded: bool) -> De
 }
 
 fn build_snap(ctx: SnapCtx<'_>, eq: &[GainDb], cfg: TrackSettings, m: (OM, bool)) -> DeckSnapshot {
-    let mut dev = shared_device();
+    let (mut dev, mut out) = (shared_device(), SignalOutputContext::default());
     (dev.mode, dev.channels, dev.sample_rate_hz) = (m.0, Some(2), Some(R48));
-    let mut out = SignalOutputContext::default();
     (out.active_track, out.device, out.eq_active) = (ctx.2, Some(dev), m.1);
     let b = DeckSnapshot::builder().id(::kithara::host::DeckId::allocate().expect("id"));
     let b = b.letter("a").strip(MixStrip::new(0, 1));
@@ -120,15 +119,15 @@ fn emit(st: &Mutex<UiState>, ((sc, cur), d, (r0, r1), (f0, f1)): EmitIn) {
         let a = st.lock().active_variant.clone();
         let variant = a.and_then(|x| u32::try_from(x.variant_index.get()).ok());
         post(AE::Decoder(DecoderEvent::DecoderChanged {
+            sample_rate,
+            variant,
             backend: DecoderBackend::Symphonia,
             codec: Some(codec),
             container: Some(container),
-            sample_rate,
             channels: 2,
             bit_depth: Some(16),
             bitrate: None,
             cause: DecoderChangeCause::Initial,
-            variant,
             base_offset: 0,
             duration: None,
             gapless: None,
@@ -167,6 +166,7 @@ fn check_t0(d: &DeckSnapshot, (o, v, c, hz): (TO, Option<u32>, AC, u32)) -> bool
 async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue() {
     use ::kithara::{abr::*, audio::AudioEvent, host::*, play::*, signal::*};
     assert_eq!(SignalPathView::from(None), SignalPathView::default());
+    assert!(fixture_deck("b", 1, true).signal_path.is_some());
     let od = OutputDeviceSnapshot::default();
     let sr = SessionSampleRate::new(None, R48);
     let s0 = SignalOutputContext::new(&od, sr, StretchKind::default());
