@@ -127,7 +127,7 @@ fn bench_sampler_voices(c: &mut Criterion) {
                             assert_eq!(report.tail_failures(), 0);
                         }
                         elapsed
-                    })
+                    });
                 });
             }
         }
