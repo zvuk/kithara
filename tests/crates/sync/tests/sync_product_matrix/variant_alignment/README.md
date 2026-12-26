@@ -53,6 +53,7 @@ The packaged control ladder has three variants.
 Those variants are FLAC, AAC-LC with declared delay, and AAC-LC with undeclared delay.
 The real-encoder ladder has four variants.
 Those variants are FLAC, AAC-LC 64k, AAC-LC 256k, and HE-AAC 64k.
+
 `hls_alignment_truth_indexed_click_track` holds the source PCM for both ladders.
 Each beat has a distinct pitch. The declared AAC-LC delay is 2112 frames.
 The undeclared delay is 1536 frames. Profile fallback shifts it by 576 frames.
