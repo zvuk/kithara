@@ -67,7 +67,10 @@ const STAGNATION_TURNS: u32 = 16;
 /// `SimHarness` is the integration-test entry point for the user
 /// simulation scenarios. It owns a `Queue + Player + Downloader` triple and
 /// a tokio tick task. Callers pass `Action`s to assert plan invariants.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub struct SimHarness {
+    #[field(get(const_fn))]
     queue: QueueControl<TestPools>,
     rig: DiskQueue,
     track_ids: Vec<TrackId>,
@@ -655,7 +658,7 @@ impl SimHarness {
         // `last_old_pos` is the highest position observed while still on the
         // pre-seek track. On a flip this is the seek's landing point on the
         // *old* track - for a legitimate near-end EOF that is ≈`duration`, so
-        // the carve-out below classifies it correctly instead of mis-reading
+        // the carve-out below classifies it correctly instead of misreading
         // the new track's reset-to-0 position.
         let mut last_old_pos = pre_pos;
         let settled = self
@@ -912,10 +915,6 @@ impl SimHarness {
                 "position_seconds": self.queue.position_seconds(),
             }));
         }
-    }
-
-    pub const fn queue(&self) -> &QueueControl<TestPools> {
-        &self.queue
     }
 
     /// One app update turn: render a batch offline, then tick the queue to
