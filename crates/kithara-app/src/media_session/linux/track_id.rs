@@ -5,7 +5,6 @@ mod consts {
 #[must_use]
 pub(crate) fn format_track_id(deck_tag: u64, queue_rev: u64, idx: usize) -> String {
     let prefix = consts::TRACK_ID_PREFIX;
-    // Queue revisions are local to a deck. Keep both values in one path segment.
     let revision = (u128::from(deck_tag) << u64::BITS) | u128::from(queue_rev);
     format!("{prefix}{revision}/{idx}")
 }
