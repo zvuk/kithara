@@ -2658,6 +2658,27 @@ mod tests {
     }
 
     #[test]
+    fn must_use_mutable_getter_survives_unit_setter_conversion() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    #[inline]\n    #[must_use]\n    pub fn value_mut(&mut self) -> &mut u8 { &mut self.value }\n    pub fn set_value(&mut self, value: u8) { self.value = value; }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert_eq!(outcome.changes, ["set_value"]);
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the `must_use` method attribute"]
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.kind == AccessorKind::GetMut && !finding.lint)
+        );
+        assert!(fixed.contains("#[inline]\n    #[must_use]\n    pub fn value_mut"));
+        assert!(fixed.contains("#[field(set(chain = false))]"));
+        assert!(!fixed.contains("fn set_value"));
+        Ok(())
+    }
+
+    #[test]
     fn must_use_reason_is_not_dropped_from_owned_setter() -> Result<()> {
         let source = "struct User { name: String } impl User { #[must_use = \"use the updated user\"] pub fn with_name(mut self, name: String) -> Self { self.name = name; self } }";
         let (fixed, outcome, findings) = fix(source)?;
