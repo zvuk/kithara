@@ -142,21 +142,36 @@ fn nested_leaf_consumes_the_press(#[case] module: &str) {
 }
 
 #[kithara::test]
-#[case("page", None)]
-#[case("app-bar", None)]
-#[case("page", Some("fixture.front0"))]
-#[case("app-bar", Some("fixture.front0"))]
-#[case("app-bar", Some("fixture.front1"))]
-fn nested_step_surface_consumes_the_drag(#[case] module: &str, #[case] disabled: Option<&str>) {
-    let surface = r#"Row(id: "tempo", size: (w: Fixed(60.0), h: Fixed(42.0)), gap: 0.0, pad: 0.0,
-        write: Parameter(id: "fixture.dial"), children: [
-            Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fixed(42.0)))),
-        ])"#;
-    let child = disabled.map_or_else(|| surface.to_owned(), |flag| {
-        format!(r#"Row(gap: 0.0, pad: 0.0, children: [{surface},
+#[case("page", None, false)]
+#[case("app-bar", None, false)]
+#[case("page", Some("fixture.front0"), false)]
+#[case("app-bar", Some("fixture.front0"), false)]
+#[case("app-bar", Some("fixture.front1"), false)]
+#[case("page", None, true)]
+#[case("app-bar", None, true)]
+fn nested_step_surface_consumes_the_drag(
+    #[case] module: &str,
+    #[case] disabled: Option<&str>,
+    #[case] knob: bool,
+) {
+    let face = if knob {
+        r#"Knob(id: "face", style: Small, disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"))"#
+    } else {
+        r#"Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fixed(42.0))))"#
+    };
+    let surface = format!(
+        r#"Row(id: "tempo", size: (w: Fixed(60.0), h: Fixed(42.0)), gap: 0.0, pad: 0.0,
+        write: Parameter(id: "fixture.dial"), children: [{face}])"#
+    );
+    let child = if let Some(flag) = disabled {
+        format!(
+            r#"Row(gap: 0.0, pad: 0.0, children: [{surface},
             Knob(id: "dial", style: Small, disabled: Model(id: "{flag}"), read: Model(id: "fixture.dial")),
-        ])"#)
-    });
+        ])"#
+        )
+    } else {
+        surface
+    };
     let resolver = documents(
         module,
         &format!(

@@ -447,8 +447,8 @@ impl HostedLayout {
         }
     }
 
-    pub(super) fn hits_pressable_surface(&self, targets: &[Target<'_>]) -> bool {
-        let Some(hit) = targets.iter().rev().find(|target| target.hit.over()) else {
+    pub(super) fn hits_pressable_surface(&self, engine: &Engine, targets: &[Target<'_>]) -> bool {
+        let Some(path) = engine.active_hit(targets) else {
             return false;
         };
         let mut found = false;
@@ -458,7 +458,7 @@ impl HostedLayout {
                 child: Some(child),
                 ..
             } = node
-                && plan.path() == hit.path
+                && plan.path() == path
             {
                 child.for_each_layout(&mut |descendant| {
                     found |= matches!(descendant, Self::Group { surfaced: true, .. });

@@ -54,6 +54,15 @@ impl EngineTarget {
     ) -> Self {
         Self { plan, stood }
     }
+
+    fn open_snapshot(&self, engine: &Engine) -> Option<PickerSnapshot> {
+        let HostedControlPlan::Picker { path, .. } = &self.plan else {
+            return None;
+        };
+        engine
+            .picker_snapshot(path)
+            .filter(|snapshot| snapshot.open)
+    }
 }
 
 pub(crate) struct OpenPicker {
@@ -218,17 +227,7 @@ impl HostedEngine {
             return false;
         }
         let engine = self.engine.borrow();
-        self.targets(&engine, point)
-            .iter()
-            .rev()
-            .find(|target| {
-                target.hit.over()
-                    && engine
-                        .components
-                        .iter()
-                        .any(|component| component.path() == target.path)
-            })
-            .is_some_and(|target| target.path == owner)
+        engine.active_hit(&self.targets(&engine, point)) == Some(owner)
     }
 
     fn faces(&self, engine: &Engine, point: Option<Pt>) -> Vec<Face> {
@@ -269,7 +268,9 @@ impl HostedEngine {
     }
 
     pub(crate) fn has_open_picker(&self) -> bool {
-        self.open_picker().is_some()
+        let engine = self.engine.borrow();
+        self.standing()
+            .any(|target| target.open_snapshot(&engine).is_some())
     }
 
     pub(crate) fn input_method_area(&self) -> Option<Rect> {
@@ -286,14 +287,11 @@ impl HostedEngine {
     pub(crate) fn open_picker(&self) -> Option<OpenPicker> {
         let engine = self.engine.borrow();
         self.standing().find_map(|target| {
-            let HostedControlPlan::Picker {
-                path, items, face, ..
-            } = &target.plan
-            else {
+            let HostedControlPlan::Picker { items, face, .. } = &target.plan else {
                 return None;
             };
-            let snapshot = engine.picker_snapshot(path)?;
-            snapshot.open.then(|| OpenPicker {
+            let snapshot = target.open_snapshot(&engine)?;
+            Some(OpenPicker {
                 anchor: Context::placed(*face, target_bounds(target)),
                 highlighted: snapshot.highlighted,
                 items: items.clone(),
@@ -434,15 +432,23 @@ impl HostedEngine {
     fn targets<'a>(&'a self, engine: &Engine, point: Option<Pt>) -> Vec<Target<'a>> {
         let held = engine.captures_pointer();
         let mut targets = Vec::new();
+        let mut menu = None;
         for target in self.standing() {
-            let open = matches!(&target.plan, HostedControlPlan::Picker { path, .. }
-                if engine.picker_snapshot(path).is_some_and(|picker| picker.open));
+            if target.open_snapshot(engine).is_some() {
+                menu = Some(target);
+                continue;
+            }
             target.plan.append_targets(
                 target_bounds(target),
-                point.filter(|at| held || open || target.stood.shows(*at)),
+                point.filter(|at| held || target.stood.shows(*at)),
                 Some(engine),
                 &mut targets,
             );
+        }
+        if let Some(target) = menu {
+            target
+                .plan
+                .append_targets(target_bounds(target), point, Some(engine), &mut targets);
         }
         targets
     }

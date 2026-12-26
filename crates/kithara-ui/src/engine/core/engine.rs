@@ -19,6 +19,20 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
+    pub(crate) fn active_hit<'a>(&self, targets: &[Target<'a>]) -> Option<&'a str> {
+        targets
+            .iter()
+            .rev()
+            .find(|target| {
+                target.hit.over()
+                    && self
+                        .components
+                        .iter()
+                        .any(|component| component.path() == target.path)
+            })
+            .map(|target| target.path)
+    }
+
     pub(crate) fn captures(&self, path: &str) -> bool {
         self.components
             .iter()

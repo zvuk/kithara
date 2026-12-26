@@ -260,9 +260,7 @@ impl Census {
         site: ControlSite<'_>,
         origin: &SourceUri,
     ) -> Result<(), UiDocError> {
-        if site.write.is_none()
-            && let Some((gesture, _)) = primary(site.control)
-        {
+        if let Some(gesture) = unbound_gesture(site) {
             self.unbound
                 .insert((site.path.to_owned(), gesture), origin.clone());
         }
@@ -414,5 +412,14 @@ fn endpoint_key(binding: &BindingRef) -> Option<String> {
         | BindingRef::Parameter { id, with }
         | BindingRef::Telemetry { id, with } => Some(scoped_key(&id.0, with)),
         BindingRef::View { .. } | BindingRef::Page { .. } => None,
+    }
+}
+
+fn unbound_gesture(site: ControlSite<'_>) -> Option<Gesture> {
+    let (gesture, _) = primary(site.control)?;
+    match gesture {
+        _ if site.write.is_none() => Some(gesture),
+        Gesture::Step if site.read.is_none() && site.writes.reset.is_none() => Some(Gesture::Press),
+        _ => None,
     }
 }

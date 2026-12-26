@@ -979,6 +979,20 @@ fn conflicting_tab_and_reset_fail_compilation(#[case] module: &str) {
     assert_conflicting_write(&resolver);
 }
 
+#[kithara::test]
+#[case("page")]
+#[case("app-bar")]
+fn conflicting_row_and_reset_fail_compilation(#[case] module: &str) {
+    let resolver = documents(
+        module,
+        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
+        base: Row(id: "dial", write: Parameter(id: "fixture.dial"), children: []),
+        steps: [(from: 180.0, node: Knob(id: "dial", read: Model(id: "fixture.dial"),
+            write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")))])"#,
+    );
+    assert_conflicting_write(&resolver);
+}
+
 fn assert_conflicting_write(resolver: &MemResolver) {
     let endpoints = endpoints();
     let config = Config::builder()

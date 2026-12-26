@@ -200,7 +200,7 @@ impl Host<'_> {
             || (matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
                 && !engine.captures_pointer()
                 && !menu_open
-                && self.layout.hits_pressable_surface(targets))
+                && self.layout.hits_pressable_surface(engine, targets))
     }
 
     /// The box of the control that the keyboard drives, unless a window around

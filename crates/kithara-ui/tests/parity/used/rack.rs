@@ -439,8 +439,43 @@ fn an_open_menu_is_drawn_where_its_rack_moved_it() {
     assert_eq!(moved, opened);
 }
 
-/// A modal whose window holds an engine-driven button `{inside}` down.
-const BURIED: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
+#[kithara::test]
+fn a_menu_item_drag_over_a_knob_writes_only_the_scope() {
+    const OVERLAID: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+    ContextBar(id: "bar", read: Model(id: "fixture.query"), scope_items: ["ALL", "MINE"],
+        scope: Model(id: "fixture.dial"), write: Command(id: "fixture.scope")),
+    Knob(id: "dial", size: (w: Fill, h: Fixed(49.0)),
+        read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
+])"#;
+
+    let picked = UiEvent::Write {
+        key: "fixture.scope".to_owned(),
+        value: WriteValue::Index(1),
+    };
+    for module in ["page", "app-bar"] {
+        let resolver = page(module, OVERLAID, false);
+        let (bar, face) = picker(&resolver);
+        let item = pt(face.x, bar.y + bar.h + 27.0);
+        let moved = pt(item.x, item.y + 3.0);
+        let dial = with_retained(&resolver, Page::default(), |ui| laid(ui, "demo/dial"));
+        assert!(dial.contains(item) && dial.contains(moved));
+        assert_both(
+            &resolver,
+            &[Step::Click(face), Step::Drag(item, moved)],
+            std::slice::from_ref(&picked),
+            module,
+        );
+    }
+}
+
+/// A button takes a press where its window shows it, and not where the window
+/// hides it.
+#[kithara::test]
+#[case::shown("4.0", "fixture.save")]
+#[case::hidden("40.0", "fixture.pick")]
+fn a_button_that_its_window_hides_takes_no_press(#[case] inside: &str, #[case] expected: &str) {
+    /// A modal whose window holds an engine-driven button `{inside}` down.
+    const BURIED: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
     close: Command(id: "fixture.close"),
     content: Column(id: "surface", size: (w: Fixed(200.0), h: Fixed(100.0)), gap: 0.0, pad: 0.0,
         children: [
@@ -455,12 +490,6 @@ const BURIED: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
                 child: Spacer(id: "pick-face", size: Some((w: Fill, h: Fixed(60.0))))),
         ])),"#;
 
-/// A button takes a press where its window shows it, and not where the window
-/// hides it.
-#[kithara::test]
-#[case::shown("4.0", "fixture.save")]
-#[case::hidden("40.0", "fixture.pick")]
-fn a_button_that_its_window_hides_takes_no_press(#[case] inside: &str, #[case] expected: &str) {
     let modal = BURIED.replace("{inside}", inside);
     let resolver = page("app-bar", &RACK.replace("{modal}", &modal), false);
     let save = with_retained(&resolver, opened(), |ui| centre(laid(ui, "demo/save")));
@@ -543,8 +572,12 @@ fn a_menu_follows_its_anchor_through_the_rack() {
     });
 }
 
-/// A window over a text field, between a knob and a page that stay fixed.
-const FIELDED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+/// A press outside a window takes the keys from a field inside it, also when
+/// a control before the window took that press.
+#[kithara::test]
+fn a_press_outside_a_window_blurs_the_field_inside_it() {
+    /// A window over a text field, between a knob and a page that stay fixed.
+    const FIELDED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
     Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(49.0)),
         read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
     Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
@@ -557,10 +590,6 @@ const FIELDED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, ch
         child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
 ])"#;
 
-/// A press outside a window takes the keys from a field inside it, also when
-/// a control before the window took that press.
-#[kithara::test]
-fn a_press_outside_a_window_blurs_the_field_inside_it() {
     let resolver = page("page", FIELDED, false);
     let [field, dial, below] = with_retained(&resolver, Page::default(), |ui| {
         ["demo/query", "demo/dial", "demo/page-face"].map(|path| centre(laid(ui, path)))

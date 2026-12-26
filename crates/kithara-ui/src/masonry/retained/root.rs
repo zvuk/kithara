@@ -720,12 +720,21 @@ where
     }
 
     fn routers(&self) -> Vec<Rc<HostedEngine>> {
-        self.engines
+        let mut routers: Vec<_> = self
+            .engines
             .iter()
             .rev()
             .filter(|engine| engine.within.shown())
             .map(|engine| Rc::clone(&engine.item))
-            .collect()
+            .collect();
+        if let Some(index) = routers
+            .iter()
+            .position(|engine| engine.captures_pointer())
+            .or_else(|| routers.iter().position(|engine| engine.has_open_picker()))
+        {
+            routers[..=index].rotate_right(1);
+        }
+        routers
     }
 
     fn show_carried(&mut self, label: Option<&str>) {
