@@ -175,7 +175,8 @@ pub(super) fn build(
         },
     )
     .with_context(|| format!("lock {subject}"))?;
-    let lease = kithara_devtools::lease::hold(target)
+    let lease = xtask::lease::PROTOCOL
+        .hold(target)
         .with_context(|| format!("lease xtask build directory {}", target.display()))?;
     if crate::ci::ci_in(var)
         && let Err(error) = crate::ci::collect_garbage(target, consts::GARBAGE_WINDOW)
@@ -641,7 +642,7 @@ mod tests {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(target.join(kithara_devtools::lease::FILE))?;
+            .open(target.join(xtask::lease::FILE))?;
         assert!(matches!(
             FileLock::try_exclusive(lease),
             Err(TryLockError::WouldBlock)

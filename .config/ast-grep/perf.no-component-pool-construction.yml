@@ -24,6 +24,7 @@ ignores:
   - crates/kithara-devtools/**
   - crates/kithara-devtools-arch/**
   - crates/kithara-devtools-context/**
+  - crates/kithara-devtools-lease/**
   - crates/kithara-devtools-idioms/**
   - crates/kithara-devtools-perf/**
   - crates/kithara-devtools-quality/**

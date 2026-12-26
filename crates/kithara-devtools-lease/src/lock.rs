@@ -6,7 +6,7 @@ use std::{
 };
 
 use fs4::{FileExt, TryLockError};
-use tracing::{info, warn};
+use tracing_minimal::{info, warn};
 
 use crate::consts;
 
@@ -65,11 +65,7 @@ impl FileLock {
         let mut file = &self.file;
         file.set_len(0)?;
         file.seek(SeekFrom::Start(0))?;
-        write!(
-            file,
-            "holder={holder}\nsince={}\n",
-            crate::common::timestamp::unix_now_secs()
-        )
+        write!(file, "holder={holder}\nsince={}\n", unix_now_secs())
     }
 
     /// Get shared lock and clear any stale dead-holder record.
@@ -105,6 +101,22 @@ impl FileLock {
     where
         F: FnMut() -> io::Result<()>,
     {
+        let lock = Self::shared_without_record(file, subject, deadline, check)?;
+        if let Err(error) = clear_record(&lock.file) {
+            warn!("took {subject}, but a dead holder's record stays in its lock file: {error}");
+        }
+        Ok(lock)
+    }
+
+    pub(crate) fn shared_without_record<F>(
+        file: File,
+        subject: &str,
+        deadline: Option<Instant>,
+        check: F,
+    ) -> io::Result<Self>
+    where
+        F: FnMut() -> io::Result<()>,
+    {
         acquire(
             &file,
             subject,
@@ -112,9 +124,6 @@ impl FileLock {
             deadline,
             check,
         )?;
-        if let Err(error) = clear_record(&file) {
-            warn!("took {subject}, but a dead holder's record stays in its lock file: {error}");
-        }
         Ok(Self {
             file,
             recorded: false,
@@ -223,10 +232,7 @@ fn holder_of(file: &File) -> String {
                         .to_owned()
                 },
                 |(holder, since)| {
-                    format!(
-                        "{holder} for {} s",
-                        crate::common::timestamp::unix_now_secs().saturating_sub(since)
-                    )
+                    format!("{holder} for {} s", unix_now_secs().saturating_sub(since))
                 },
             )
         },
@@ -238,6 +244,13 @@ fn read_record(mut file: &File) -> io::Result<String> {
     file.seek(SeekFrom::Start(0))?;
     file.read_to_string(&mut text)?;
     Ok(text)
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[cfg(test)]
@@ -289,7 +302,7 @@ mod tests {
     struct Sink(Arc<(Mutex<Vec<u8>>, Condvar)>);
 
     impl Sink {
-        fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+        fn subscriber(&self) -> impl tracing_minimal::Subscriber + Send + Sync + 'static {
             tracing_subscriber::fmt()
                 .with_ansi(false)
                 .without_time()
@@ -347,7 +360,7 @@ mod tests {
     ) -> thread::JoinHandle<io::Result<()>> {
         let sink = sink.clone();
         thread::spawn(move || {
-            tracing::subscriber::with_default(sink.subscriber(), || {
+            tracing_minimal::subscriber::with_default(sink.subscriber(), || {
                 FileLock::exclusive(
                     file,
                     &Wait {
@@ -377,7 +390,7 @@ mod tests {
         let directory = TempDir::new().expect("temporary directory");
         let sink = Sink::default();
 
-        let held = tracing::subscriber::with_default(sink.subscriber(), || {
+        let held = tracing_minimal::subscriber::with_default(sink.subscriber(), || {
             FileLock::exclusive(
                 open(&directory),
                 &Wait {

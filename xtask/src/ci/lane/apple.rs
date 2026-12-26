@@ -849,7 +849,7 @@ mod tests {
     use kithara_devtools::common::tools::ToolsConfig;
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
-    use self::consts::{SERVER_READY_TIMEOUT, UUID};
+    use self::consts::{SERVER_READY_TIMEOUT, SWIFT_FAIL, UUID};
     use super::{Simulator, ios_sim_runner, ios_test, run_on_simulator};
     use crate::{
         child::Cancel,
@@ -866,6 +866,9 @@ mod tests {
         use std::time::Duration;
 
         pub(super) const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(10);
+        pub(super) const SWIFT_FAIL: &str = include_str!(
+            "../../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"
+        );
         pub(super) const UUID: &str = "5F1C0B6E-0000-4000-8000-000000000001";
     }
 
@@ -1042,15 +1045,14 @@ deployment-target = "17.3"
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
         let config = fixture();
-        let process = Process::recording(
+        let mut process = Process::recording(
             directory.path(),
-            Recording::default()
-                .with_env("KITHARA_CI_PHASE", "produce")
-                .with_reply(
-                    &["xcodebuild", "-version"],
-                    "Xcode 99.1\nBuild version 99A1",
-                ),
+            Recording::default().with_reply(
+                &["xcodebuild", "-version"],
+                "Xcode 99.1\nBuild version 99A1",
+            ),
         );
+        process.envs([("KITHARA_CI_PHASE".into(), "produce".into())]);
 
         ios_test(&process, &config, &ToolsConfig::default(), "project-lane").unwrap();
 
@@ -1084,16 +1086,16 @@ deployment-target = "17.3"
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
         let config = fixture();
-        let process = Process::recording(
+        let mut process = Process::recording(
             directory.path(),
             Recording::default()
-                .with_env("KITHARA_CI_PHASE", "consume")
                 .with_reply(
                     &["xcodebuild", "-version"],
                     "Xcode 99.1\nBuild version 99A1",
                 )
                 .with_reply(&["xcrun", "simctl", "create"], UUID),
         );
+        process.envs([("KITHARA_CI_PHASE".into(), "consume".into())]);
 
         ios_test(&process, &config, &ToolsConfig::default(), "project-lane").unwrap();
 
@@ -1590,19 +1592,21 @@ deployment-target = "17.3"
         ];
 
         for phase in [None, Some("consume")] {
-            let mut recording_with = Recording::default()
-                .with_reply(
-                    &["xcodebuild", "-version"],
-                    "Xcode 99.1\nBuild version 99A1",
-                )
-                .with_reply(&["xcrun", "simctl", "create"], UUID);
-            if let Some(phase) = phase {
-                recording_with = recording_with.with_env("KITHARA_CI_PHASE", phase);
-            }
-            for (name, value) in timeout_values {
-                recording_with = recording_with.with_env(name, value);
-            }
-            let process_with = Process::recording(directory.path(), recording_with);
+            let recording = || {
+                let replies = Recording::default()
+                    .with_reply(
+                        &["xcodebuild", "-version"],
+                        "Xcode 99.1\nBuild version 99A1",
+                    )
+                    .with_reply(&["xcrun", "simctl", "create"], UUID);
+                let mut process = Process::recording(directory.path(), replies);
+                if let Some(phase) = phase {
+                    process.envs([("KITHARA_CI_PHASE".into(), phase.into())]);
+                }
+                process
+            };
+            let mut process_with = recording();
+            process_with.envs(timeout_values.map(|(name, value)| (name.into(), value.into())));
             ios_test(
                 &process_with,
                 &config,
@@ -1626,16 +1630,7 @@ deployment-target = "17.3"
                 );
             }
 
-            let mut recording_without = Recording::default()
-                .with_reply(
-                    &["xcodebuild", "-version"],
-                    "Xcode 99.1\nBuild version 99A1",
-                )
-                .with_reply(&["xcrun", "simctl", "create"], UUID);
-            if let Some(phase) = phase {
-                recording_without = recording_without.with_env("KITHARA_CI_PHASE", phase);
-            }
-            let process_without = Process::recording(directory.path(), recording_without);
+            let process_without = recording();
             ios_test(
                 &process_without,
                 &config,
@@ -1661,7 +1656,6 @@ deployment-target = "17.3"
 
     const SWIFT_PASS: &str =
         r#"{"testNodes":[{"nodeType":"Test Case","name":"swiftPass()","result":"Passed"}]}"#;
-    const SWIFT_FAIL: &str = include_str!("../../../tests/fixtures/xcresult-tests.json");
     const RUST_FAIL: &str = r#"
 <testsuites>
   <testsuite name="kithara-ffi" tests="1" failures="1">
@@ -1970,13 +1964,14 @@ exit 1
                 let expected = format!("project-lane-{runner}-{slot}");
                 assert!(names.insert(expected.clone()));
                 for _ in 0..2 {
-                    let process = Process::recording(
+                    let mut process = Process::recording(
                         directory.path(),
-                        Recording::default()
-                            .with_env("CI_RUNNER_ID", runner)
-                            .with_env("CI_CONCURRENT_ID", slot)
-                            .with_reply(&["xcrun", "simctl", "create"], UUID),
+                        Recording::default().with_reply(&["xcrun", "simctl", "create"], UUID),
                     );
+                    process.envs([
+                        ("CI_RUNNER_ID".into(), runner.into()),
+                        ("CI_CONCURRENT_ID".into(), slot.into()),
+                    ]);
                     let simulator =
                         Simulator::create(&process, "xcrun", "project-lane", "type").unwrap();
                     simulator.delete().unwrap();
@@ -2002,14 +1997,14 @@ exit 1
             (Some(""), Some("0")),
             (Some("1"), Some("bad")),
         ] {
-            let mut recording = Recording::default().with_env("GITLAB_CI", "true");
+            let mut process = Process::recording(directory.path(), Recording::default());
+            process.envs([("GITLAB_CI".into(), "true".into())]);
             if let Some(runner) = runner {
-                recording = recording.with_env("CI_RUNNER_ID", runner);
+                process.envs([("CI_RUNNER_ID".into(), runner.into())]);
             }
             if let Some(slot) = slot {
-                recording = recording.with_env("CI_CONCURRENT_ID", slot);
+                process.envs([("CI_CONCURRENT_ID".into(), slot.into())]);
             }
-            let process = Process::recording(directory.path(), recording);
             assert!(Simulator::create(&process, "xcrun", "project-lane", "type").is_err());
             assert!(process.recorded().unwrap().steps().is_empty());
         }

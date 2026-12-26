@@ -84,6 +84,7 @@ packages = ["kithara-devtools", "xtask"]
 packages = [
   "kithara-devtools",
   "kithara-devtools-context",
+  "kithara-devtools-lease",
   "kithara-devtools-test",
   "xtask",
 ]

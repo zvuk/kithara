@@ -10,41 +10,38 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_devtools::verdict::ChildFailure;
 use tracing::{debug, info, warn};
 
-use crate::consts;
+use crate::{consts, verdict::ChildFailure};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Step {
-    pub(crate) label: String,
-    pub(crate) program: String,
-    pub(crate) args: Vec<String>,
-    pub(crate) env: BTreeMap<String, String>,
-    pub(crate) relative_dir: String,
+pub struct Step {
+    pub label: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub relative_dir: String,
 }
 
-#[derive(Debug, Default, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
-pub(crate) struct Recording {
-    #[field(get, vis = "pub(crate)")]
+#[derive(Debug, Default)]
+pub struct Recording {
     steps: Vec<Step>,
     replies: Vec<(Vec<String>, String)>,
-    env: BTreeMap<OsString, OsString>,
 }
 
 impl Recording {
-    pub(crate) fn with_reply(mut self, prefix: &[&str], reply: &str) -> Self {
+    /// Captured lane steps, in request order.
+    #[must_use]
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    #[must_use]
+    pub fn with_reply(mut self, prefix: &[&str], reply: &str) -> Self {
         self.replies.push((
             prefix.iter().map(|part| (*part).to_owned()).collect(),
             reply.to_owned(),
         ));
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_env(mut self, name: &str, value: &str) -> Self {
-        self.env.insert(OsString::from(name), OsString::from(value));
         self
     }
 }
@@ -55,30 +52,30 @@ enum Mode {
 }
 
 #[derive(Debug)]
-pub(crate) struct Timing {
-    pub(crate) elapsed: Duration,
-    pub(crate) label: String,
-    pub(crate) ok: bool,
+struct Timing {
+    elapsed: Duration,
+    label: String,
+    ok: bool,
 }
 
 #[derive(Debug)]
-pub(crate) struct CacheNote {
-    pub(crate) detail: String,
-    pub(crate) event: &'static str,
-    pub(crate) layer: &'static str,
+struct CacheNote {
+    detail: String,
+    event: &'static str,
+    layer: &'static str,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Journal {
+struct Journal {
     caches: Vec<CacheNote>,
     steps: Vec<Timing>,
 }
 
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
-pub(crate) struct Process {
+pub struct Process {
     #[field(get(
-        vis = "pub(crate)",
+        vis = "pub",
         doc = "The checkout every command of this process runs against."
     ))]
     root: PathBuf,
@@ -88,7 +85,8 @@ pub(crate) struct Process {
 }
 
 impl Process {
-    pub(crate) fn new(root: &FsPath, vars: BTreeMap<OsString, OsString>) -> Self {
+    #[must_use]
+    pub fn new(root: &FsPath, vars: BTreeMap<OsString, OsString>) -> Self {
         Self {
             root: root.to_path_buf(),
             vars,
@@ -97,18 +95,18 @@ impl Process {
         }
     }
 
-    /// Records commands without running them; requirement checks return true.
-    pub(crate) fn recording(root: &FsPath, mut recording: Recording) -> Self {
-        let vars = std::mem::take(&mut recording.env);
+    /// Record commands without execution. Requirement checks return true.
+    #[must_use]
+    pub fn recording(root: &FsPath, recording: Recording) -> Self {
         Self {
             root: root.to_path_buf(),
-            vars,
+            vars: BTreeMap::new(),
             mode: Mode::Record(Mutex::new(recording)),
             journal: Mutex::new(Journal::default()),
         }
     }
 
-    pub(crate) fn with_toolchain(mut self, toolchain: &str) -> Self {
+    pub fn with_toolchain(mut self, toolchain: &str) -> Self {
         self.vars.insert(
             OsString::from("RUSTUP_TOOLCHAIN"),
             OsString::from(toolchain),
@@ -116,19 +114,22 @@ impl Process {
         self
     }
 
-    /// Add command variables after preparation while retaining this journal.
-    pub(crate) fn envs(&mut self, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+    /// Add command variables without replacing the journal.
+    pub fn envs<I>(&mut self, vars: I)
+    where
+        I: IntoIterator<Item = (OsString, OsString)>,
+    {
         self.vars.extend(vars);
     }
 
-    pub(crate) fn recorded(self) -> Option<Recording> {
+    pub fn recorded(self) -> Option<Recording> {
         match self.mode {
             Mode::Run => None,
             Mode::Record(recording) => recording.into_inner().ok(),
         }
     }
 
-    pub(crate) const fn is_recording(&self) -> bool {
+    pub const fn is_recording(&self) -> bool {
         matches!(&self.mode, Mode::Record(_))
     }
 
@@ -164,11 +165,11 @@ impl Process {
         )
     }
 
-    pub(crate) fn command(&self, program: impl AsRef<OsStr>) -> Command {
+    pub fn command<P: AsRef<OsStr>>(&self, program: P) -> Command {
         self.command_in(program, "")
     }
 
-    pub(crate) fn configured_command(&self, mut command: Command) -> Command {
+    pub fn configured_command(&self, mut command: Command) -> Command {
         command.current_dir(&self.root);
         for (name, value) in &self.vars {
             if !command.get_envs().any(|(key, _)| key == name) {
@@ -178,30 +179,30 @@ impl Process {
         command
     }
 
-    pub(crate) fn target_dir(&self) -> PathBuf {
+    pub fn target_dir(&self) -> PathBuf {
         self.vars
             .get(OsStr::new("CARGO_TARGET_DIR"))
             .map_or_else(|| self.root.join("target"), PathBuf::from)
     }
 
-    pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
+    pub fn environment_path(&self, name: &str) -> Option<PathBuf> {
         self.environment_var(name).map(PathBuf::from)
     }
 
-    pub(crate) fn environment_var(&self, name: &str) -> Option<OsString> {
+    pub fn environment_var(&self, name: &str) -> Option<OsString> {
         self.vars
             .get(OsStr::new(name))
             .cloned()
             .or_else(|| env::var_os(name))
     }
 
-    pub(crate) fn job_text(&self, name: &str) -> Option<String> {
+    pub fn job_text(&self, name: &str) -> Option<String> {
         self.job_var(name)
             .and_then(|value| value.into_string().ok())
             .filter(|value| !value.is_empty())
     }
 
-    pub(crate) fn job_var(&self, name: &str) -> Option<OsString> {
+    pub fn job_var(&self, name: &str) -> Option<OsString> {
         if self.is_recording() {
             self.vars.get(OsStr::new(name)).cloned()
         } else {
@@ -209,11 +210,11 @@ impl Process {
         }
     }
 
-    pub(crate) fn cargo_home(&self) -> Option<PathBuf> {
+    pub fn cargo_home(&self) -> Option<PathBuf> {
         cargo_home(|name| self.environment_path(name))
     }
 
-    pub(crate) fn command_in(&self, program: impl AsRef<OsStr>, relative: &str) -> Command {
+    pub fn command_in<P: AsRef<OsStr>>(&self, program: P, relative: &str) -> Command {
         let mut command = Command::new(program);
         command
             .current_dir(self.root.join(relative))
@@ -221,13 +222,21 @@ impl Process {
         command
     }
 
-    pub(crate) fn run(&self, program: &str, args: &[&str], label: &str) -> Result<()> {
+    /// Runs `program` with `args` in this process checkout.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start or exits with a failure.
+    pub fn run(&self, program: &str, args: &[&str], label: &str) -> Result<()> {
         let mut command = self.command(program);
         command.args(args);
         self.run_command(&mut command, label)
     }
 
-    pub(crate) fn run_command(&self, command: &mut Command, label: &str) -> Result<()> {
+    /// Runs `command` and treats a non-zero status as a failure.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start or exits with a failure.
+    pub fn run_command(&self, command: &mut Command, label: &str) -> Result<()> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(());
         }
@@ -245,8 +254,12 @@ impl Process {
         Ok(())
     }
 
-    /// Uses a temp file instead of pipes so leaked daemons cannot hang EOF.
-    pub(crate) fn transcript(&self, command: &mut Command, label: &str) -> Result<String> {
+    /// Capture both streams in a file so background processes cannot delay EOF.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript file cannot be created or read.
+    /// Returns an error if the command cannot start or exits with a failure.
+    pub fn transcript(&self, command: &mut Command, label: &str) -> Result<String> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(String::new());
         }
@@ -282,7 +295,7 @@ impl Process {
         Ok(text)
     }
 
-    pub(super) fn time(&self, label: &str, elapsed: Duration, ok: bool) {
+    pub fn time(&self, label: &str, elapsed: Duration, ok: bool) {
         if let Ok(mut journal) = self.journal.lock() {
             journal.steps.push(Timing {
                 elapsed,
@@ -292,7 +305,7 @@ impl Process {
         }
     }
 
-    pub(crate) fn note_cache(&self, layer: &'static str, event: &'static str, detail: String) {
+    pub fn note_cache(&self, layer: &'static str, event: &'static str, detail: String) {
         info!(cache = layer, event, detail = %detail, "cache");
         if let Ok(mut journal) = self.journal.lock() {
             journal.caches.push(CacheNote {
@@ -303,7 +316,7 @@ impl Process {
         }
     }
 
-    pub(crate) fn timing_evidence(&self) -> Option<serde_json::Value> {
+    pub fn timing_evidence(&self) -> Option<serde_json::Value> {
         let (step_count, steps) = {
             let journal = self.journal.lock().ok()?;
             let steps: Vec<_> = journal.steps.iter().take(128).map(|step| {
@@ -314,8 +327,8 @@ impl Process {
         Some(serde_json::json!({"step_count": step_count, "steps": steps}))
     }
 
-    /// Logs steps slowest-first and cache notes in execution order.
-    pub(crate) fn report_journal(&self, lane: &str) {
+    /// Log slowest steps first and cache notes in execution order.
+    pub fn report_journal(&self, lane: &str) {
         let Ok(journal) = self.journal.lock() else {
             return;
         };
@@ -351,13 +364,23 @@ impl Process {
         }
     }
 
-    pub(crate) fn capture(&self, program: &str, args: &[&str], label: &str) -> Result<String> {
+    /// Runs `program` with `args` and returns its trimmed standard output.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start, exits with a failure, or
+    /// writes non-`UTF-8` standard output.
+    pub fn capture(&self, program: &str, args: &[&str], label: &str) -> Result<String> {
         let mut command = self.command(program);
         command.args(args);
         self.capture_command(&mut command, label)
     }
 
-    pub(crate) fn capture_command(&self, command: &mut Command, label: &str) -> Result<String> {
+    /// Runs `command` and returns its trimmed standard output.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start, exits with a failure, or
+    /// writes non-`UTF-8` standard output.
+    pub fn capture_command(&self, command: &mut Command, label: &str) -> Result<String> {
         if self.is_recording() {
             let program = command.get_program().to_string_lossy();
             let arguments: Vec<_> = command
@@ -374,7 +397,14 @@ impl Process {
         output_text(output, label)
     }
 
-    pub(super) fn capture_bounded(
+    /// Capture a bounded report and discard stderr.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start, exceeds its deadline, or
+    /// writes more than `limit` bytes.
+    /// Returns an error if the command exits with a failure or writes non-`UTF-8`
+    /// standard output.
+    pub fn capture_bounded(
         &self,
         program: &str,
         args: &[&str],
@@ -389,7 +419,14 @@ impl Process {
         )
     }
 
-    pub(super) fn capture_bounded_command(
+    /// Runs `command` with a deadline and output bound, then returns stdout.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start, exceeds `deadline`, or
+    /// writes more than `limit` bytes.
+    /// Returns an error if the command exits with a failure or writes non-`UTF-8`
+    /// standard output.
+    pub fn capture_bounded_command(
         &self,
         command: &mut Command,
         label: &str,
@@ -400,7 +437,7 @@ impl Process {
             return self.capture_command(command, label);
         }
         let started = Instant::now();
-        let output = crate::child::bounded_output(command, deadline, limit);
+        let output = crate::process::bounded_output(command, deadline, limit);
         self.time(
             label,
             started.elapsed(),
@@ -416,7 +453,11 @@ impl Process {
         String::from_utf8(output.stdout).with_context(|| format!("{label} was not UTF-8"))
     }
 
-    pub(crate) fn require_os<S: AsRef<str>>(&self, expected: &[S], label: &str) -> Result<()> {
+    /// Check the host platform.
+    ///
+    /// # Errors
+    /// Returns an error if the current platform is not in `expected`.
+    pub fn require_os<S: AsRef<str>>(&self, expected: &[S], label: &str) -> Result<()> {
         let expected: Vec<String> = expected.iter().map(|os| os.as_ref().to_owned()).collect();
         if self.record(Step::requirement(label, "os", &expected)) {
             return Ok(());
@@ -424,7 +465,11 @@ impl Process {
         require_os(&expected, label)
     }
 
-    pub(crate) fn require_left_behind(&self, paths: &[String], by: &str) -> Result<()> {
+    /// Check the required artifacts.
+    ///
+    /// # Errors
+    /// Returns an error if a required path is missing from the checkout.
+    pub fn require_left_behind(&self, paths: &[String], by: &str) -> Result<()> {
         if self.record(Step::requirement(by, "left behind", paths)) {
             return Ok(());
         }
@@ -437,7 +482,11 @@ impl Process {
         Ok(())
     }
 
-    pub(crate) fn spawn(&self, command: &mut Command, label: &str) -> Result<Option<Child>> {
+    /// Start a command for the lane.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start.
+    pub fn spawn(&self, command: &mut Command, label: &str) -> Result<Option<Child>> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(None);
         }
@@ -447,19 +496,28 @@ impl Process {
         Ok(Some(child))
     }
 
-    pub(crate) fn best_effort(&self, program: &str, args: &[&str], label: &str) {
+    pub fn best_effort(&self, program: &str, args: &[&str], label: &str) {
         if let Err(error) = self.run(program, args, label) {
             warn!(step = label, %error, "best-effort step failed");
         }
     }
 
-    pub(crate) fn ensure(
+    /// Accept a refusal only if it confirms the requested state.
+    ///
+    /// # Errors
+    /// Returns an error if the command cannot start.
+    /// Returns an error if the command fails and `already_satisfied` rejects
+    /// that output.
+    pub fn ensure<F>(
         &self,
         program: &str,
         args: &[&str],
         label: &str,
-        already_satisfied: impl FnOnce(&Output) -> bool,
-    ) -> Result<()> {
+        already_satisfied: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(&Output) -> bool,
+    {
         let mut command = self.command(program);
         command.args(args);
         if self.record(Step::of(&command, label, &self.root)) {
@@ -479,7 +537,11 @@ impl Process {
         output_text(output, label).map(drop)
     }
 
-    pub(crate) fn require_tools(&self, tools: &[&str]) -> Result<()> {
+    /// Checks that every name in `tools` is on this process search path.
+    ///
+    /// # Errors
+    /// Returns an error if a required command is missing.
+    pub fn require_tools(&self, tools: &[&str]) -> Result<()> {
         let owned: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
         if self.record(Step::requirement("required tools", "tools", &owned)) {
             return Ok(());
@@ -492,7 +554,11 @@ impl Process {
         Ok(())
     }
 
-    pub(crate) fn resolve_program(&self, program: &str) -> Result<PathBuf> {
+    /// Resolves `program` to an executable path on this process search path.
+    ///
+    /// # Errors
+    /// Returns an error if `program` is missing.
+    pub fn resolve_program(&self, program: &str) -> Result<PathBuf> {
         self.find_executable(program)
             .with_context(|| format!("required CI command is missing: {program}"))
     }
@@ -557,7 +623,11 @@ impl Step {
     }
 }
 
-pub(crate) fn require_os(expected: &[String], label: &str) -> Result<()> {
+/// Checks that the current platform is in `expected`.
+///
+/// # Errors
+/// Returns an error if the current platform is not in `expected`.
+pub fn require_os(expected: &[String], label: &str) -> Result<()> {
     if !expected.iter().any(|os| os == env::consts::OS) {
         bail!(
             "{label} lane requires {}, current platform is {}",
@@ -609,7 +679,11 @@ fn output_text(output: Output, label: &str) -> Result<String> {
         .map(|text| text.trim().to_string())
 }
 
-pub(crate) fn path_text(path: &FsPath) -> Result<&str> {
+/// Return the path as text.
+///
+/// # Errors
+/// Returns an error if `path` is not `UTF-8`.
+pub fn path_text(path: &FsPath) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("path is not UTF-8: {}", path.display()))
 }
@@ -772,14 +846,12 @@ mod tests {
 
     #[test]
     fn recordings_isolate_job_context_from_executor() {
-        const CHILD: &str = "KITHARA_RECORDING_ENV_CHILD";
+        const CHILD: &str = "DEVTOOLS_RECORDING_ENV_CHILD";
         if env::var_os(CHILD).is_some() {
             let recording = Process::recording(FsPath::new("."), Recording::default());
             assert_eq!(recording.job_var("GIT_CLONE_PATH"), None);
-            let explicit = Process::recording(
-                FsPath::new("."),
-                Recording::default().with_env("GIT_CLONE_PATH", "owned"),
-            );
+            let mut explicit = Process::recording(FsPath::new("."), Recording::default());
+            explicit.envs([("GIT_CLONE_PATH".into(), "owned".into())]);
             assert_eq!(explicit.job_var("GIT_CLONE_PATH"), Some("owned".into()));
             let live = Process::new(FsPath::new("."), BTreeMap::new());
             assert_eq!(
@@ -788,17 +860,19 @@ mod tests {
             );
             return;
         }
-        let status = Command::new(env::current_exe().unwrap())
+        let output = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",
-                "ci::process::tests::recordings_isolate_job_context_from_executor",
+                "runner::tests::recordings_isolate_job_context_from_executor",
                 "--nocapture",
             ])
             .env(CHILD, "1")
             .env("GIT_CLONE_PATH", "executor-checkout")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("1 passed"), "{stdout}");
     }
 
     #[test]
@@ -863,35 +937,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_transcript_holds_both_streams_and_a_failure_keeps_its_tail() {
-        let process = Process::new(FsPath::new("/"), BTreeMap::new());
-
-        let text = process
-            .transcript(
-                Command::new("sh").args(["-c", "echo out; echo err >&2"]),
-                "both",
-            )
-            .unwrap();
-        let error = process
-            .transcript(
-                Command::new("sh").args([
-                    "-c",
-                    "echo first; for _ in $(seq 40); do echo -; done; echo last >&2; exit 3",
-                ]),
-                "failing",
-            )
-            .unwrap_err();
-
-        assert_eq!(text, "out\nerr\n");
-        let failure = error
-            .downcast_ref::<ChildFailure>()
-            .expect("a child failure");
-        assert!(failure.to_string().contains("last"), "{failure}");
-        assert!(!failure.to_string().contains("first"), "{failure}");
-    }
-
     #[test]
     fn path_text_keeps_spaces_in_one_argument() {
         let path = FsPath::new("/Users/ci/Library/Application Support/bridge state");
@@ -908,16 +953,50 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn path_text_names_an_invalid_path() {
-        use std::os::unix::ffi::OsStrExt as _;
-        let path = FsPath::new(OsStr::from_bytes(b"/tmp/bridge state/\xff"));
+    mod native {
+        use super::*;
 
-        let error = path_text(path).unwrap_err();
+        /// A step read from its output returns both streams in write order. A
+        /// failure keeps the tail explaining why, not the head.
+        #[test]
+        fn a_transcript_holds_both_streams_and_a_failure_keeps_its_tail() {
+            let process = Process::new(FsPath::new("/"), BTreeMap::new());
 
-        assert_eq!(
-            error.to_string(),
-            format!("path is not UTF-8: {}", path.display())
-        );
+            let text = process
+                .transcript(
+                    Command::new("sh").args(["-c", "echo out; echo err >&2"]),
+                    "both",
+                )
+                .unwrap();
+            let error = process
+                .transcript(
+                    Command::new("sh").args([
+                        "-c",
+                        "echo first; for _ in $(seq 40); do echo -; done; echo last >&2; exit 3",
+                    ]),
+                    "failing",
+                )
+                .unwrap_err();
+
+            assert_eq!(text, "out\nerr\n");
+            let failure = error
+                .downcast_ref::<ChildFailure>()
+                .expect("a child failure");
+            assert!(failure.to_string().contains("last"), "{failure}");
+            assert!(!failure.to_string().contains("first"), "{failure}");
+        }
+
+        #[test]
+        fn path_text_names_an_invalid_path() {
+            use std::os::unix::ffi::OsStrExt as _;
+            let path = FsPath::new(OsStr::from_bytes(b"/tmp/bridge state/\xff"));
+
+            let error = path_text(path).unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                format!("path is not UTF-8: {}", path.display())
+            );
+        }
     }
 }

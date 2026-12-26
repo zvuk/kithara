@@ -5491,13 +5491,18 @@ dependencies = [
  "clap",
  "derive-where",
  "derive_more",
+ "fieldwork",
  "fs4",
  "glob",
+ "kithara-devtools-lease",
+ "nix 0.32.0",
  "regex",
  "roxmltree 0.21.3",
  "rustc-stable-hash",
  "same-file",
  "serde",
+ "serde_json",
+ "signal-hook",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
@@ -5525,6 +5530,19 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "kithara-devtools-lease"
+version = "0.0.1-alpha5"
+dependencies = [
+ "fs4",
+ "libc",
+ "same-file",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -14630,6 +14648,7 @@ dependencies = [
  "guppy",
  "hex",
  "kithara-devtools",
+ "kithara-devtools-lease",
  "kithara-test-args",
  "kithara-test-utils",
  "nix 0.32.0",

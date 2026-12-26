@@ -101,12 +101,14 @@ pub(in crate::ci) fn hold_for_job(config: &CiConfig, process: &Process) -> Resul
     if target.phase == Phase::Consume {
         require_producer_checkout(config.host.build_root(), &target)?;
     }
-    let lease = lease::hold(&target.pipeline_root).with_context(|| {
-        format!(
-            "leasing pipeline checkout {}",
-            target.pipeline_root.display()
-        )
-    })?;
+    let lease = xtask::lease::PROTOCOL
+        .hold(&target.pipeline_root)
+        .with_context(|| {
+            format!(
+                "leasing pipeline checkout {}",
+                target.pipeline_root.display()
+            )
+        })?;
     let after = canonical_under(config.host.build_root(), &target.pipeline_root)?;
     if before.is_some_and(|before| before != after) {
         bail!("pipeline checkout changed while its lease was taken");
@@ -177,7 +179,7 @@ fn retire(
 ) -> Result<(), Control> {
     let eviction = fence_checkout(inspected.path, qualified.pipeline_id)?;
     let live = project_root.join(qualified.pipeline_id.to_string());
-    let retry = if inspected.recovering {
+    let live_eviction = if inspected.recovering {
         match node(&live).map_err(|_| Control::Keep)? {
             None => None,
             Some(Node::Dir) => Some(fence_checkout(&live, qualified.pipeline_id)?),
@@ -204,7 +206,7 @@ fn retire(
         _ => return Err(Control::Keep),
     }
     if !tree_is_idle(process, inspected.path, api.deadline)
-        || retry.is_some() && !tree_is_idle(process, &live, api.deadline)
+        || live_eviction.is_some() && !tree_is_idle(process, &live, api.deadline)
     {
         return Err(Control::Keep);
     }
@@ -290,7 +292,7 @@ fn consumer_finished(status: &str) -> bool {
 }
 
 fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Control> {
-    Ok(match lease::evict(path) {
+    Ok(match xtask::lease::PROTOCOL.evict(path) {
         Ok(Some(eviction)) => eviction,
         Ok(None) => {
             info!(

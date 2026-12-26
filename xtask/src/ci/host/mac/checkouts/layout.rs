@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_devtools::lease;
 use tracing::{info, warn};
 
 use super::state::Attempt;
@@ -282,7 +281,9 @@ pub(super) fn inspect(path: &Path, recovering: bool) -> Result<SuiteProducers> {
         if let Some(suite) = name.to_str().and_then(PipelineSuite::from_dir) {
             record_suite(&mut producers, &mut seen, suite, &entry.path())?;
             saw_suite = true;
-        } else if name != OsStr::new(lease::FILE) && name != OsStr::new(lease::HEARTBEAT) {
+        } else if name != OsStr::new(xtask::lease::FILE)
+            && name != OsStr::new(xtask::lease::HEARTBEAT)
+        {
             bail!(
                 "unexpected pipeline checkout entry {}",
                 entry.path().display()

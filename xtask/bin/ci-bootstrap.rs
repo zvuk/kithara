@@ -1,8 +1,14 @@
-use std::{collections::BTreeMap, env, process};
+use std::{collections::BTreeMap, env, io, process};
 
 use xtask::ci::{bootstrap, github};
 
 fn main() {
+    tracing_subscriber::fmt()
+        .without_time()
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(io::stderr)
+        .init();
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|mode| mode == "ci") {
         args.next();
