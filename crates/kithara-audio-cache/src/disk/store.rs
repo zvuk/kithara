@@ -147,7 +147,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         if !dp(self.store.make_room(&res, additional))? {
             return Err(CacheError::DiskPage);
         }
-        self.committed(&res, 0)?;
+        self.committed(&res, 0, &[])?;
         let reader = match dp(self.store.acquire_resource(&res, None))? {
             AcquisitionResult::Pending(w) => {
                 let committed = dp(w.commit(Some(0)))?;
@@ -203,15 +203,17 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         Ok(bytes.saturating_sub(current.unwrap_or(0)))
     }
 
-    fn committed(&self, res: &ResourceKey, expected: u64) -> Result<bool, CacheError> {
+    fn committed(
+        &self,
+        res: &ResourceKey,
+        expected: u64,
+        header: &[u8],
+    ) -> Result<bool, CacheError> {
         if dp(self.store.invalidate_unopenable(res))? {
             return Ok(false);
         }
         if let Some(idx_len) = self.store.final_len(res) {
-            let opened = self.store.open_resource(res, None).ok();
-            let open_len = opened.and_then(|r| r.len());
-            let disk_ok = self.on_disk_len(res) == Some(idx_len);
-            if expected == idx_len && disk_ok && open_len == Some(idx_len) {
+            if expected == idx_len && self.matches_page(res, expected, header)? {
                 return Ok(true);
             }
             if expected > idx_len && !dp(self.store.make_room(res, expected - idx_len))? {
@@ -309,6 +311,27 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
     fn invalidate(&self, k: &MaterializationKey, idx: usize) -> Result<(), CacheError> {
         let res = dp(self.scope(k)?.key(&Self::resource(idx)))?;
         dp(self.store.remove_resource(&res))
+    }
+
+    fn matches_page(
+        &self,
+        res: &ResourceKey,
+        expected: u64,
+        header: &[u8],
+    ) -> Result<bool, CacheError> {
+        if self.on_disk_len(res) != Some(expected) {
+            return Ok(false);
+        }
+        let reader = dp(self.store.open_resource(res, None))?;
+        if reader.len() != Some(expected) {
+            return Ok(false);
+        }
+        if header.is_empty() {
+            return Ok(true);
+        }
+        let mut bytes = [0; consts::MAX_HEADER];
+        let got = &mut bytes[..header.len()];
+        Ok(dp(reader.read_at(0, got))? == header.len() && got == header)
     }
 
     fn on_disk_len(&self, res: &ResourceKey) -> Option<u64> {
@@ -530,13 +553,13 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
             };
             let res = dp(active.scope.key(&Self::resource(coord.0)))?;
             if scan.is_some() && self.store.final_len(&res).is_some() {
-                return if self.on_disk_len(&res) == Some(page_bytes) {
+                return if self.matches_page(&res, page_bytes, &hdr[..hlen])? {
                     Ok(())
                 } else {
                     Err(CacheError::DiskPage)
                 };
             }
-            if self.committed(&res, page_bytes)? {
+            if self.committed(&res, page_bytes, &hdr[..hlen])? {
                 return Ok(());
             }
             if !dp(self.store.make_room(&res, page_bytes))? {

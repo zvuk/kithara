@@ -21,7 +21,7 @@ use crate::{
         schema::{AssetAvailabilityFile, AvailabilityFile, ResourceAvailabilityFile},
         write_record,
     },
-    layout::ResourceKey,
+    layout::{ResourceKey, validate_path, validate_root},
 };
 
 impl AvailabilityIndex {
@@ -122,8 +122,12 @@ impl AvailabilityIndex {
     }
 
     /// Only matching files are readable. Keep damaged files charged until removal or replacement.
-    pub(crate) fn reconcile_files(&self, root_dir: &Path) -> bool {
-        match self.recover_tree(root_dir) {
+    pub(crate) fn reconcile_files(
+        &self,
+        root_dir: &Path,
+        quota_roots: Option<Vec<String>>,
+    ) -> bool {
+        match self.recover_tree(root_dir, quota_roots) {
             Ok(Some(recovered)) => {
                 self.edit_tree(|tree| tree.clone_from(&recovered));
                 self.inner.mark_dirty();
@@ -138,7 +142,11 @@ impl AvailabilityIndex {
         true
     }
 
-    fn recover_tree(&self, root_dir: &Path) -> AssetsResult<Option<AssetTree>> {
+    fn recover_tree(
+        &self,
+        root_dir: &Path,
+        quota_roots: Option<Vec<String>>,
+    ) -> AssetsResult<Option<AssetTree>> {
         let mut recovered = AssetTree::new();
         let mut changed = false;
         for (root, entries) in self.inner.state.assets.load().iter() {
@@ -161,6 +169,16 @@ impl AvailabilityIndex {
             }
             if !kept.is_empty() {
                 recovered.insert(root.clone(), Arc::new(kept));
+            }
+        }
+        if let Some(mut roots) = quota_roots {
+            roots.extend(self.roots());
+            roots.sort_unstable();
+            roots.dedup();
+            for root in roots {
+                if root != crate::consts::ABSOLUTE_ROOT {
+                    changed |= charge_unlisted(root_dir, &root, &mut recovered)?;
+                }
             }
         }
         Ok(changed.then_some(recovered))
@@ -236,6 +254,59 @@ fn sync_selected_file(
         )));
     }
     Ok(())
+}
+
+/// A manifest and the LRU can reach disk in either order. Unlisted files have no read permission.
+fn charge_unlisted(directory: &Path, root: &str, tree: &mut AssetTree) -> AssetsResult<bool> {
+    validate_root(root)?;
+    let base = directory.join(root);
+    match fs::symlink_metadata(&base) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        _ => return Err(AssetsError::InvalidKey),
+    }
+    let mut pending = vec![base.clone()];
+    let mut changed = false;
+    while let Some(dir) = pending.pop() {
+        for item in fs::read_dir(dir)? {
+            let item = item?;
+            let kind = item.file_type()?;
+            if kind.is_dir() {
+                pending.push(item.path());
+            } else if kind.is_file() {
+                changed |= charge_file(tree, root, &base, &item)?;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn charge_file(
+    tree: &mut AssetTree,
+    root: &str,
+    base: &Path,
+    item: &fs::DirEntry,
+) -> AssetsResult<bool> {
+    let path = item.path();
+    let relative = path
+        .strip_prefix(base)
+        .map_err(|_| AssetsError::InvalidKey)?;
+    let name = relative
+        .to_str()
+        .ok_or(AssetsError::InvalidKey)?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    if name.ends_with(".tmp")
+        || tree
+            .get(root)
+            .is_some_and(|entries| entries.contains_key(&name))
+    {
+        return Ok(false);
+    }
+    validate_path(&name)?;
+    let entries = Arc::make_mut(tree.entry(root.to_owned()).or_default());
+    let value = Availability::unverified(item.metadata()?.len());
+    entries.insert(name, Entry::new(ArcSwap::from_pointee(value)));
+    Ok(true)
 }
 
 fn payload_len(path: &Path) -> AssetsResult<Option<u64>> {

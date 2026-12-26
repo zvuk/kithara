@@ -70,7 +70,7 @@ where
     if pins.is_persisted()
         && lru.is_persisted()
         && availability.enable_persistence(manifest, pools.get::<u8>(), require_snapshot)
-        && availability.reconcile_files(&root_dir)
+        && availability.reconcile_files(&root_dir, config.max_bytes.map(|_| lru.roots()))
     {
         lru.reconcile(&availability);
         availability.attach_to(&hub);

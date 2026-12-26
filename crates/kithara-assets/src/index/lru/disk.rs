@@ -42,6 +42,10 @@ impl LruIndex {
         }
     }
 
+    pub(crate) fn roots(&self) -> Vec<String> {
+        self.inner.state.lock().roots()
+    }
+
     /// Construct a disk-backed index rooted at `path`.
     ///
     /// An existing file is read and hydrated synchronously. Otherwise the

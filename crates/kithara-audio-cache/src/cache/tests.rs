@@ -713,6 +713,58 @@ mod native {
     }
 
     #[kithara::test]
+    fn playback_replaces_equal_size_scan_geometry() {
+        let (root, mut cache, k) = bootk(300, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(
+            scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp),
+            Ok(STORED)
+        );
+        let path = page_file(root.path(), &k, "v1-000000.raw");
+        assert_eq!(path.metadata().expect("scan").len(), 300);
+        let playback = cache.writer(&k, Playback).expect("playback");
+        let span = geometry(8);
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(span), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Stored);
+        assert_eq!(path.metadata().expect("playback").len(), 300);
+        drop((playback, scan, cache));
+        let mut reopened = open_disk(root.path(), 300, QuotaLru);
+        assert_eq!(reopened.prefetch(&k, [0]), Ok(1));
+        let audio = reopened.pin(&k, 0..1).expect("pin");
+        let page = audio.view(0).expect("page");
+        assert_eq!(page.valid_frames(), 8);
+        assert_eq!(page.source_span(), Some(span));
+        assert_eq!(ch0(&audio, 0), &[0., 1., 2., 3., 4., 5., 6., 7.]);
+    }
+
+    #[kithara::test]
+    fn lease_only_snapshot_keeps_unlisted_page_charged() {
+        let (root, mut cache, k) = bootk(108, QuotaLru);
+        drop(cache.writer(&k, Playback).expect("lease"));
+        drop(cache);
+        let manifest = root.path().join("audio-pages-v2/_index/availability.bin");
+        let lease = std::fs::read(&manifest).expect("lease snapshot");
+        let mut cache = open_disk(root.path(), 108, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &scan, 0), STORED);
+        drop((scan, cache));
+        std::fs::write(manifest, lease).expect("restore lease snapshot");
+        let first = page_file(root.path(), &k, "v1-000000.raw");
+        for _ in 0..2 {
+            let mut reopened = open_disk(root.path(), 108, QuotaLru);
+            let writer = scan_writer(&mut reopened, &k);
+            assert_eq!(write_ramp(&mut reopened, &writer, 1), UNAVAILABLE);
+            assert_eq!(first.metadata().expect("original page").len(), 108);
+            assert!(!page_file(root.path(), &k, "v1-000001.raw").exists());
+            assert_eq!(reopened.prefetch(&k, [0]), Ok(0));
+        }
+    }
+
+    #[kithara::test]
     fn unmapped_scan_cannot_replace_live_playback_geometry() {
         let (root, mut cache, k) = bootk(300, QuotaLru);
         let playback = cache.writer(&k, Playback).expect("playback");
