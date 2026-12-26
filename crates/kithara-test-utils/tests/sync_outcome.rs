@@ -57,6 +57,12 @@ fn dual_serial_soft_fail() {}
 #[kithara::test(soft_fail("expected"), timeout(Quick))]
 fn sync_soft_fail() {}
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test(native, browser, serial, soft_fail("expected"), timeout(Quick))]
+#[kithara::test(
+    native,
+    browser,
+    serial,
+    soft_fail("expected"),
+    timeout(Quick),
+    cfg(not(target_arch = "wasm32"))
+)]
 fn browser_native_serial_soft_fail() {}

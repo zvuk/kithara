@@ -100,8 +100,7 @@ fn assert_identity_quantum(
     );
 }
 
-#[kithara::test]
-#[cfg(feature = "stretch-signalsmith")]
+#[kithara::test(cfg(feature = "stretch-signalsmith"))]
 fn manual_ramp_to_the_rate_limit_keeps_quantized_requests_bounded() {
     let config = WarpConfig::builder()
         .speed(2.0)
@@ -165,8 +164,7 @@ fn manual_ramp_to_the_rate_limit_keeps_quantized_requests_bounded() {
     assert_eq!(fx.trajectory.speed().expect("settled speed"), 4.0);
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn live_unity_transition_drains_active_backend_tail(
@@ -296,8 +294,7 @@ fn live_unity_transition_drains_active_backend_tail(
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn a_fractional_identity_phase_snaps_to_its_nearest_frame_without_starving(
@@ -347,8 +344,7 @@ fn a_fractional_identity_phase_snaps_to_its_nearest_frame_without_starving(
     panic!("the complete unity transition must converge");
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_unity_reenters_the_engine_without_a_source_jump_or_starvation(
@@ -422,12 +418,11 @@ fn keylocked_unity_reenters_the_engine_without_a_source_jump_or_starvation(
     }
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
@@ -470,8 +465,7 @@ fn reset_discards_pending_span_before_new_timeline(
     assert_eq!(&output.samples[..], &expected);
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn a_deferred_reset_renders_like_a_fresh_renderer(
@@ -564,12 +558,14 @@ fn moving_target_advance(blocks: usize, frames: usize) -> f64 {
     total
 }
 
-#[cfg(any(
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee",
-    feature = "stretch-glide"
-))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(any(
+        feature = "stretch-signalsmith",
+        feature = "stretch-bungee",
+        feature = "stretch-glide"
+    ))
+)]
 fn a_moving_target_advances_the_same_whatever_the_partitioning() {
     let one_block = moving_target_advance(1, 2_048);
     let many_blocks = moving_target_advance(16, 128);
@@ -581,12 +577,14 @@ fn a_moving_target_advances_the_same_whatever_the_partitioning() {
     );
 }
 
-#[cfg(any(
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee",
-    feature = "stretch-glide"
-))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(any(
+        feature = "stretch-signalsmith",
+        feature = "stretch-bungee",
+        feature = "stretch-glide"
+    ))
+)]
 fn a_settled_target_keeps_its_exact_multiplier() {
     let fx = moving_target_renderer();
 
@@ -597,12 +595,11 @@ fn a_settled_target_keeps_its_exact_multiplier() {
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn a_prepared_smoothed_quantum_keeps_the_identity_of_its_request() {
     let mut fx = renderer(&WarpConfig::builder().speed(1.0).build());
     fx.set_speed(
@@ -704,8 +701,7 @@ fn hand_over_to_unity(
     panic!("an active varispeed run must hand over to unity");
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn an_active_varispeed_run_hands_its_queued_unity_quantum_over_without_a_copy(
@@ -741,8 +737,7 @@ fn an_active_varispeed_run_hands_its_queued_unity_quantum_over_without_a_copy(
     assert!(flush_serviced(&mut fx).is_none());
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rendered_source_is_committed_before_live_unity_passthrough(

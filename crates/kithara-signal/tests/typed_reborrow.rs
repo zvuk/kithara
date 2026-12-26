@@ -51,8 +51,13 @@ fn typed_reborrows_and_range_splits_neither_scan_nor_allocate() {
     let admitted = Interleaved::<i64, Counted>::try_from_raw(&raw, spec, FrameCount::new(4))
         .expect("first admission");
     assert_eq!(CHECKS.with(Cell::get), raw.len());
+    CHECKS.with(|checks| checks.set(0));
     let mut planar =
         Planar::<i64, Counted>::new(&pools, spec, FrameCount::new(4)).expect("planar capacity");
+    assert_eq!(CHECKS.with(Cell::get), 1);
+    planar.clear();
+    planar.extend_frames(FrameCount::new(4)).expect("reuse");
+    assert_eq!(CHECKS.with(Cell::get), 2);
     planar
         .channel_mut(0)
         .expect("left")

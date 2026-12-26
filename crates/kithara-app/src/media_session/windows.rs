@@ -101,8 +101,6 @@ pub(crate) fn publish_smtc_session<B: SmtcBackend>(
 
 #[cfg(target_os = "windows")]
 mod smtc {
-    use std::fmt::Display;
-
     use kithara::platform::{
         sync::{Arc, Mutex},
         tokio::{sync::mpsc::UnboundedSender, task::JoinHandle},
@@ -118,7 +116,7 @@ mod smtc {
             SystemMediaTransportControlsTimelineProperties,
         },
         Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference},
-        core::{HSTRING, Ref},
+        core::{Error, HSTRING, Ref},
     };
 
     use super::{
@@ -134,7 +132,7 @@ mod smtc {
         pub(super) const TICKS_PER_SEC: f64 = 10_000_000.0;
     }
 
-    fn win_err(error: impl Display) -> MediaAdapterError {
+    fn win_err(error: Error) -> MediaAdapterError {
         error.to_string()
     }
 
@@ -279,7 +277,7 @@ mod smtc {
                 .FlushAsync()
                 .and_then(|op| op.get())
                 .map_err(win_err)?;
-            let _ = writer.DetachStream();
+            writer.DetachStream().map_err(win_err)?;
             stream.Seek(0).map_err(win_err)?;
             let thumb = RandomAccessStreamReference::CreateFromStream(&stream).map_err(win_err)?;
             self.controls
@@ -320,14 +318,12 @@ mod smtc {
             *self.published_track_key.lock() = None;
             self.last_artwork_digest = None;
             self.warned_artwork_digest = None;
-            let _ = self
-                .button_token
-                .take()
-                .map(|t| self.controls.RemoveButtonPressed(t));
-            let _ = self
-                .seek_token
-                .take()
-                .map(|t| self.controls.RemovePlaybackPositionChangeRequested(t));
+            if let Some(token) = self.button_token.take() {
+                let _ = self.controls.RemoveButtonPressed(token);
+            }
+            if let Some(token) = self.seek_token.take() {
+                let _ = self.controls.RemovePlaybackPositionChangeRequested(token);
+            }
             if let Ok(u) = self.controls.DisplayUpdater() {
                 let _ = (u.ClearAll(), u.Update());
             }

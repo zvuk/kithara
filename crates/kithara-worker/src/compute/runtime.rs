@@ -19,16 +19,20 @@ pub(crate) struct ComputeRuntime {
 }
 
 impl ComputeRuntime {
-    pub(crate) fn new(config: WorkerConfig, threads: Arc<Threads>) -> Self {
+    pub(crate) fn new(config: WorkerConfig) -> Self {
         Self {
             config,
             budget: Arc::new(Budget::default()),
-            pool: ComputePool::new(threads),
+            pool: ComputePool::new(Arc::default()),
         }
     }
 
-    pub(crate) fn stop(&self) {
-        self.pool.stop();
+    delegate::delegate! {
+        to self.pool {
+            #[field(&threads)]
+            pub(crate) fn threads(&self) -> &Arc<Threads>;
+            pub(crate) fn stop(&self);
+        }
     }
 
     pub(crate) fn submit<T, F>(
@@ -86,6 +90,38 @@ impl ComputeRuntime {
             job(context, payload);
         });
         Ok(())
+    }
+}
+
+/// All clones of a task share one admission budget.
+#[derive(Clone)]
+pub(crate) struct TaskCompute {
+    runtime: Arc<ComputeRuntime>,
+    budget: Arc<Budget>,
+}
+
+impl TaskCompute {
+    pub(crate) fn new(runtime: Arc<ComputeRuntime>) -> Self {
+        Self {
+            runtime,
+            budget: Arc::default(),
+        }
+    }
+
+    pub(crate) fn submit<T, F>(
+        &self,
+        limit: NonZeroUsize,
+        token: &CancelToken,
+        wake: Wake,
+        payload: T,
+        job: F,
+    ) -> Result<(), ComputeRejected<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce(ComputeContext, T) + Send + 'static,
+    {
+        self.runtime
+            .submit(&self.budget, limit, token, wake, payload, job)
     }
 }
 

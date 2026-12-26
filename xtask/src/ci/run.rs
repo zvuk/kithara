@@ -332,13 +332,13 @@ pub(crate) fn note_compiler_cache(
     );
     process.note_cache("compiler cache", event.name(), detail);
     let sccache = tools.program("sccache");
-    let fallback = process.capture_bounded(
+    let sccache_stats = process.capture_bounded(
         sccache,
         &["--show-stats"],
         "sccache statistics",
         consts::CACHE_EVIDENCE_INPUT_LIMIT,
     );
-    let (event, detail) = fallback.as_ref().map_or_else(
+    let (event, detail) = sccache_stats.as_ref().map_or_else(
         |error| {
             warn!("sccache statistics unavailable: {error:#}");
             (
@@ -363,7 +363,7 @@ pub(crate) fn note_compiler_cache(
         process,
         tools,
         &primary,
-        &fallback,
+        &sccache_stats,
         summary_markdown.as_deref(),
         lane,
     )
@@ -1252,7 +1252,9 @@ mod tests {
         .expect("the project config loads");
         let recording = executor_replies(&project.tools).with_reply(
             &[project.tools.program("xcrun"), "xcresulttool"],
-            include_str!("../../tests/fixtures/xcresult-tests.json"),
+            include_str!(
+                "../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"
+            ),
         );
         let process =
             Process::recording(root, recording).with_toolchain(&ci_config.pins.stable_toolchain);
@@ -1399,7 +1401,7 @@ mod tests {
                     .to_owned();
                 let recording = executor_replies(&project.tools).with_reply(
                     &[project.tools.program("xcrun"), "xcresulttool"],
-                    include_str!("../../tests/fixtures/xcresult-tests.json"),
+                    include_str!("../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"),
                 );
                 let process = Process::recording(root, recording)
                     .with_toolchain(&ci_config.pins.stable_toolchain);

@@ -83,7 +83,7 @@ impl std::fmt::Debug for PinsIndex {
         let mut dbg = f.debug_struct("PinsIndex");
         dbg.field("len", &Some(self.inner.state.len()));
         dbg.field("persist", &self.inner.is_persisted());
-        dbg.finish()
+        dbg.finish_non_exhaustive()
     }
 }
 

@@ -5,6 +5,18 @@ import Testing
 
 extension IntegrationRegressionsIOS {
     @MainActor
+    @Test("Startup publishes all bundled catalogs and selects the first", arguments: DemoBinding.allCases)
+    func bundledCatalogSelection(binding: DemoBinding) throws {
+        let catalogs = try DemoPlaylistCollection.load().playlists
+        let first = try #require(catalogs.first)
+        let model = makeSelectionModel(binding: binding, loadPlaylist: true)
+        defer { model.stop() }
+        #expect(model.availablePlaylists == catalogs)
+        #expect(model.selectedPlaylistId == first.id)
+        #expect(model.playlist.map(\.name) == first.tracks.map(\.title))
+    }
+
+    @MainActor
     @Test("Selecting a valid catalog replaces the queue with fresh paused occurrence ids", arguments: DemoBinding.allCases)
     func selectingValidCatalogReplacesQueuePaused(binding: DemoBinding) async throws {
         let model = makeSelectionModel(binding: binding)
@@ -240,18 +252,22 @@ func assertQueuedCatalog(_ model: PlayerViewModelBase, catalog: DemoPlaylist, pr
 
 @MainActor
 private func assertFailedSelectionPreservesQueue(_ model: PlayerViewModelBase, id: String) throws {
-    let ids = model.playlist.map(\.id)
+    let queue = model.playlist
     let itemIds = model.player.items().map(\.uuid)
     let current = model.currentTrackId
     let selected = model.selectedPlaylistId
+    let catalogs = model.availablePlaylists
     let generation = model.generation
     let playing = model.isPlaying
     model.errorMessage = nil
     model.selectPlaylist(id)
-    #expect(model.playlist.map(\.id) == ids)
+    #expect(model.playlist.map(\.id) == queue.map(\.id))
+    #expect(model.playlist.map(\.audioId) == queue.map(\.audioId))
+    #expect(model.playlist.map(\.url) == queue.map(\.url))
     #expect(model.player.items().map(\.uuid) == itemIds)
     #expect(model.currentTrackId == current)
     #expect(model.selectedPlaylistId == selected)
+    #expect(model.availablePlaylists == catalogs)
     #expect(model.generation == generation)
     #expect(model.isPlaying == playing)
     #expect(model.errorMessage != nil)

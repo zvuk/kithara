@@ -36,6 +36,7 @@ use crate::{
     signal::SizeSignal,
 };
 
+#[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
 pub(crate) struct PlanCtx<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,

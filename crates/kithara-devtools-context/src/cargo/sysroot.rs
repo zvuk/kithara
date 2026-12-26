@@ -2,7 +2,8 @@ use std::{fs, path::PathBuf, process::Command};
 
 /// The tool `name` a component installed into the active Rust sysroot, such
 /// as `llvm-nm` from `llvm-tools`.
-pub(crate) fn tool(name: &str) -> Option<PathBuf> {
+#[must_use]
+pub fn tool(name: &str) -> Option<PathBuf> {
     let output = Command::new("rustc")
         .args(["--print", "sysroot"])
         .output()

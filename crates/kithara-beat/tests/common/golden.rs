@@ -136,8 +136,7 @@ mod tests {
 
     use super::*;
 
-    #[cfg(not(target_os = "android"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_os = "android")))]
     fn fixture_paths_follow_the_running_package() {
         let package =
             PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"));

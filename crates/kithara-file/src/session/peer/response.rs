@@ -21,8 +21,8 @@ pub(super) struct FetchWriter<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(super) invalid_response: Arc<AtomicBool>,
-    pub(super) offset: Arc<AtomicU64>,
+    pub(super) invalid_response: AtomicBool,
+    pub(super) offset: AtomicU64,
     pub(super) cancel: CancelToken,
     pub(super) inner: Weak<FileInner<S>>,
     pub(super) epoch: WriterEpoch<S>,

@@ -15,7 +15,7 @@ pub use bank::{DfdLoad, Load, LoadError, Loader, Progress};
 pub use control::{
     Command, Control, Direction, Refusal, SlotId, Start, SubmitError, VoiceId, Voices, ZeroRateMode,
 };
-pub use engine::{RenderError, RenderReport, Sampler, SamplerConfig, sampler};
+pub use engine::{RenderError, RenderReport, Sampler, SamplerConfig, SamplerError, sampler};
 pub use voice::{Adsr, FilterKind, Lfo, LfoWave, ModRoute, ModSource, ModTarget, VoiceFilter};
 
 #[cfg(doctest)]

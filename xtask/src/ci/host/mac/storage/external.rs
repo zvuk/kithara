@@ -225,7 +225,7 @@ mod tests {
         let busy = developer.join("Xcode/DerivedData/KitharaDemo-busy");
         write_tree(&leased);
         write_tree(&busy);
-        let _lease = kithara_devtools::lease::hold(&leased).unwrap();
+        let _lease = xtask::lease::PROTOCOL.hold(&leased).unwrap();
         age_tree(&leased, SystemTime::now() - 2 * HostStorage::DAY);
         age_tree(&busy, SystemTime::now() - 2 * HostStorage::DAY);
 
@@ -283,7 +283,7 @@ mod tests {
         for path in [&stale, &slot, &booted, &foreign, &leased] {
             age_tree(path, SystemTime::now() - 2 * HostStorage::DAY);
         }
-        let _lease = kithara_devtools::lease::hold(&leased).unwrap();
+        let _lease = xtask::lease::PROTOCOL.hold(&leased).unwrap();
         let process = Process::recording(
             directory.path(),
             Recording::default()

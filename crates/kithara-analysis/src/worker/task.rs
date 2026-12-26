@@ -117,7 +117,11 @@ where
         let published_at = analyzers.as_ref().map_or(0, TrackAnalyzers::covered_frames);
         let extent = match &job.resume {
             Some(progress) => {
-                Extent::restore(progress.analysis().extent().ok_or(BlobError::Corrupt)?)
+                let analysis = progress.analysis();
+                Extent::restore(
+                    analysis.extent().ok_or(BlobError::Corrupt)?,
+                    analysis.coverage().frontier(),
+                )
             }
             None => Extent::default(),
         };
@@ -157,12 +161,16 @@ where
         let empty = RangeSet::new();
         let coverage = self.target().unwrap_or(&empty);
         let extent = self.extent.frames();
-        if let Some(next) = self
-            .analyzers
-            .as_ref()
-            .and_then(TrackAnalyzers::ordered_next)
+        if let Some(pass) = &self.analyzers
+            && let Some(next) = pass.ordered_next()
         {
-            if let Some(gap) = self.schedule.extend(coverage, Some(next)) {
+            if let Some(weighted_next) = pass.weighted_next()
+                && weighted_next < next
+                && let Some(at) = self.schedule.ordered(weighted_next, extent)
+            {
+                return Some(at);
+            }
+            if let Some(gap) = self.schedule.extend_from(coverage, 0..next) {
                 return Some(gap);
             }
             return self.schedule.ordered(next, extent);
@@ -322,9 +330,12 @@ where
         let Some(extent) = self.extent.frames() else {
             return false;
         };
-        self.analyzers
-            .as_ref()
-            .is_some_and(|analyzers| analyzers.analysed().covers(&(0..extent)))
+        self.analyzers.as_ref().is_some_and(|analyzers| {
+            analyzers.analysed().covers(&(0..extent))
+                && analyzers
+                    .weighted_next()
+                    .is_none_or(|cursor| cursor >= extent)
+        })
     }
 
     fn is_covered(&self, range: Range<u64>) -> bool {
@@ -438,6 +449,7 @@ where
             Ok(SeekOutcome::PastEof { duration, .. }) => {
                 debug!(at, ?duration, "analysis: scheduled position past the end");
                 self.extent.prove_end(at);
+                self.schedule.barren(at);
             }
             Err(error) => {
                 warn!(?error, at, "analysis: seek failed; position retired");
@@ -458,7 +470,8 @@ where
             .as_ref()
             .and_then(TrackAnalyzers::ordered_next)
             .is_some();
-        if !run.grew && (!run.deferred || ordered) {
+        let missed = ordered && run.started && run.at > run.chosen;
+        if missed || (!run.grew && (!run.deferred || ordered)) {
             debug!(at = run.chosen, "analysis: position added nothing; retired");
             self.schedule.barren(run.chosen);
         }

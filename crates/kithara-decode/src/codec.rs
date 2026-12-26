@@ -151,6 +151,12 @@ pub(crate) trait FrameCodec: Send + 'static {
     /// reset.
     fn flush(&mut self) -> DecodeResult<()>;
 
+    /// The decoded packet identity after a successful flush.
+    /// `Kept` requires stable PCM and packet geometry across the reset.
+    fn landing_clock(&self) -> crate::LandingClock {
+        crate::LandingClock::Kept
+    }
+
     fn has_output(&self) -> bool {
         false
     }

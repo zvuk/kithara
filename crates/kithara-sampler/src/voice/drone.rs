@@ -1,65 +1,56 @@
-use std::f64::consts::TAU;
+use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_dsp::spectrum::{Fft, FftLen, HopFraction, SpectralSustain};
 
-use num_traits::AsPrimitive;
+use crate::{SamplerError, consts};
 
-use crate::{SampleBacking, consts};
-
-/// Two overlapping Hann-windowed grains read the resident sample around the cursor.
-pub(crate) struct DroneWindow {
-    window: [f32; consts::DRONE_WINDOW_FRAMES],
+pub(crate) struct DronePool {
+    slots: Vec<Vec<SpectralSustain>>,
 }
 
-impl Default for DroneWindow {
-    fn default() -> Self {
-        let mut window = [0.0_f32; consts::DRONE_WINDOW_FRAMES];
-        let denom: f64 = consts::DRONE_WINDOW_FRAMES.as_();
-        for (idx, tap) in window.iter_mut().enumerate() {
-            let phase: f64 = idx.as_();
-            *tap = (0.5 * (1.0 - (TAU * phase / denom).cos())).as_();
+impl DronePool {
+    pub(crate) fn try_new<S: HasPool<f32>>(
+        capacity: usize,
+        pools: &PoolRegion<S>,
+    ) -> Result<Self, SamplerError> {
+        let mut slots: Vec<Vec<SpectralSustain>> = Vec::new();
+        for _ in 0..capacity {
+            let mut channels: Vec<SpectralSustain> = Vec::new();
+            for _ in 0..consts::MAX_CHANNELS {
+                let fft = Fft::new(FftLen::new(consts::DRONE_WINDOW_FRAMES)?)?;
+                channels.push(SpectralSustain::new(fft, HopFraction::Half, 1, pools)?);
+            }
+            slots.push(channels);
         }
-        Self { window }
+        Ok(Self { slots })
     }
-}
 
-impl DroneWindow {
-    pub(crate) fn sample_frame(
-        &self,
-        tick: u64,
-        backing: &SampleBacking,
-        center: f64,
-        channels: usize,
-    ) -> [f32; consts::MAX_CHANNELS] {
-        let mut out = [0.0_f32; consts::MAX_CHANNELS];
-        let (win, half) = (consts::DRONE_WINDOW_FRAMES, consts::DRONE_WINDOW_FRAMES / 2);
-        let win_u64: u64 = win.as_();
-        let step = usize::try_from(tick % win_u64).unwrap_or(0);
-        let step_b = (step + half) % win;
-        let last: i64 = backing.frames().saturating_sub(1).as_();
-        let (base, hi): (i64, i64) = (center.floor().as_(), half.as_());
-        let h_a = tick / win_u64;
-        let h_b = (tick.saturating_add(half.as_()) / win_u64).wrapping_add(consts::GRAIN_SALT);
-        let at = |seed, offset: i64| -> usize {
-            (base + grain_offset(seed, win) + offset - hi)
-                .clamp(0, last)
-                .as_()
-        };
-        let (idx_a, idx_b) = (at(h_a, step.as_()), at(h_b, step_b.as_()));
-        let src_ch = usize::from(backing.spec().channels());
-        for (ch, dst) in out.iter_mut().enumerate().take(channels) {
-            let a = backing.resident_sample(ch % src_ch, idx_a).unwrap_or(0.0);
-            let b = backing.resident_sample(ch % src_ch, idx_b).unwrap_or(0.0);
-            *dst = a.mul_add(self.window[step], b * self.window[step_b]);
+    pub(crate) fn reset(&mut self, slot: usize) {
+        for kernel in &mut self.slots[slot] {
+            kernel.reset();
         }
-        out
     }
-}
 
-fn grain_offset(seed: u64, win: usize) -> i64 {
-    let mixed = seed
-        .wrapping_mul(consts::GRAIN_MUL)
-        .wrapping_add(consts::GRAIN_ADD);
-    let span: u64 = (win / consts::GRAIN_DIV).max(1).as_();
-    let rem: i64 = (mixed % (span.saturating_mul(consts::GRAIN_SIDES) + 1)).as_();
-    let center: i64 = span.as_();
-    rem - center
+    pub(crate) fn sample_frame<F>(
+        &mut self,
+        slot: usize,
+        source_channels: usize,
+        mut read: F,
+    ) -> [f32; consts::MAX_CHANNELS]
+    where
+        F: FnMut(usize, &mut [f32]),
+    {
+        let mut frame = [0.0; consts::MAX_CHANNELS];
+        for (channel, kernel) in self.slots[slot]
+            .iter_mut()
+            .enumerate()
+            .take(source_channels)
+        {
+            kernel
+                .process_with(std::slice::from_mut(&mut frame[channel]), |_, window| {
+                    read(channel, window);
+                })
+                .expect("invariant: spectral buffers keep their construction shape");
+        }
+        std::array::from_fn(|channel| frame[channel % source_channels])
+    }
 }

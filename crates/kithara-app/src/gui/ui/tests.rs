@@ -2772,8 +2772,7 @@ fn a_source_page_gesture_reaches_its_source_through_the_app_dispatch() {
     );
 }
 
-#[cfg(feature = "zvuk")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "zvuk"))]
 fn zvuk_documents_bind_search_and_streaming_to_their_source() {
     let runtime = test_fixture::runtime();
     let config = test_fixture::config(runtime.handle());

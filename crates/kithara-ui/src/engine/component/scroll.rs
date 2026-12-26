@@ -456,8 +456,7 @@ mod tests {
         assert!(then <= moved);
     }
 
-    #[cfg(feature = "iced")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "iced"))]
     fn a_real_iced_press_on_the_lane_holds_the_thumb() {
         use iced::{
             Event, Point,

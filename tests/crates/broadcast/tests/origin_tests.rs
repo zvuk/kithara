@@ -213,8 +213,7 @@ async fn cancelling_the_parent_stops_the_origin_and_the_worker(origin_tone: Vec<
     drop(origin);
 }
 
-#[cfg(feature = "no-block")]
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio, flash(false), cfg(feature = "no-block"))]
 #[should_panic(expected = "no_block")]
 async fn synchronous_stop_does_not_hide_runtime_blocking(origin_tone: Vec<f32>) {
     let _mode = kithara::platform::no_block::force_panic_mode();

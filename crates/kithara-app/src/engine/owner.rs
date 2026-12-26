@@ -505,8 +505,7 @@ mod tests {
         rig.close().await;
     }
 
-    #[cfg(feature = "broadcast")]
-    #[kithara::test(native, tokio)]
+    #[kithara::test(native, tokio, cfg(feature = "broadcast"))]
     async fn closing_the_window_on_air_drains_the_broadcast_and_takes_the_decks_off(
         tone_mp3: String,
     ) {

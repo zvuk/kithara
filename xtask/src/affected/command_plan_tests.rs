@@ -285,6 +285,48 @@ fn a_lane_configuration_change_makes_only_its_rendered_entry_full() -> Result<()
 }
 
 #[test]
+fn a_fragment_change_reaches_named_readers_and_changed_commands() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let path = ".config/xtask/lanes.toml";
+    fs::create_dir(fixture.root.join(".config/xtask"))?;
+    fs::write(
+        fixture.root.join(".config/xtask.toml"),
+        "include = ['xtask/lanes.toml']\n[affected.'.config/xtask.toml']\npackages = ['independent']",
+    )?;
+    let fragment = fixture.root.join(path);
+    fs::write(&fragment, CONFIG)?;
+    fixture.base = commit_fixture(&fixture.root)?;
+    fs::write(
+        fragment,
+        CONFIG.replace(
+            "[test.lanes.top]",
+            "[test.lanes.top]\ncargo.profile = 'dev'",
+        ),
+    )?;
+    let project = ProjectConfig::load(&fixture.root)?;
+    let ext = KitharaExt::from_project_config(&project)?;
+    fixture.catalog = configurations(
+        &fixture.root,
+        &project,
+        &ext.ci,
+        &fixture.pins,
+        Some(PipelineKind::Main),
+        true,
+    )?;
+    let named = toml::Value::Table(project.affected).try_into()?;
+    let entries = fixture.plan(path, &named)?;
+    let [independent, tooling, top] = entries.as_slice() else {
+        panic!("expected three configurations")
+    };
+    assert!(matches!(independent.decision, Decision::Selected));
+    assert_eq!(independent.reason, path);
+    assert!(matches!(tooling.decision, Decision::Skip));
+    assert!(matches!(top.decision, Decision::Full));
+    assert_eq!(top.reason, format!("rendered command changed: {path}"));
+    Ok(())
+}
+
+#[test]
 fn a_lockfile_edit_without_a_graph_change_still_runs_declared_readers() -> Result<()> {
     let fixture = Fixture::new()?;
     let mut lock = fs::OpenOptions::new()

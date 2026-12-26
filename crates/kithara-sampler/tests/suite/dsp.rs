@@ -213,6 +213,67 @@ fn filter_retune_slot_reuse_and_modulation() {
 }
 
 #[kithara::test]
+fn envelope_routes_match_pitch_cutoff_and_resonance_oracles() {
+    let adsr = Adsr::builder().sustain(0.5).build();
+    let pitched = r16(mono_clip(&RAMP, hz(RATE)), |s| {
+        s.with_adsr(adsr)
+            .with_routes(route(ModSource::Envelope, ModTarget::PitchOctaves, 2.0))
+    });
+    assert_eq!(&pitched[..4], &[0.5, 1.5, 2.5, 3.5]);
+    let clip = mono_clip(&[1.0, -1.0, 0.5, -0.5, 0.2, -0.2, 0.1, -0.1], hz(RATE));
+    for (target, amount, hz, q) in [
+        (ModTarget::FilterCutoffOctaves, 2.0, 1600.0, 0.707),
+        (ModTarget::FilterResonance, 1.0, 800.0, 0.707 + 0.5),
+    ] {
+        let expected = r16(clip.clone(), |s| {
+            s.with_adsr(adsr)
+                .with_filter(VoiceFilter::svf(Response::LowPass, hz, q))
+        });
+        let actual = r16(clip.clone(), |s| {
+            s.with_adsr(adsr).with_filter(SVF).with_routes(route(
+                ModSource::Envelope,
+                target,
+                amount,
+            ))
+        });
+        assert_eq!(bits(&actual), bits(&expected));
+    }
+}
+
+#[kithara::test]
+fn exact_modulation_capacity_replacement_and_lfo_retarget_keep_phase() {
+    let mut rig = Rig::with_clip(config(1, 16, 64), mono_clip(&[1.0; 32], hz(RATE)));
+    let routes = vec![ModRoute::new(ModSource::Lfo, ModTarget::Gain, 0.25); 4];
+    let lfo = Lfo::new(LfoWave::Square, 0.0).with_phase(0.25);
+    let (voice, _) = play(&mut rig, 0, 0, |s| s.with_lfo(lfo).with_routes(routes));
+    rig.at(
+        2,
+        vec![Command::Lfo {
+            voice,
+            lfo: Lfo::new(LfoWave::Square, 0.0).with_phase(0.75),
+        }],
+    );
+    let replacement = route(ModSource::Envelope, ModTarget::Gain, 0.5);
+    rig.at(
+        4,
+        vec![Command::Modulate {
+            voice,
+            routes: replacement.clone(),
+        }],
+    );
+    let excessive = vec![replacement[0]; 5];
+    rig.at(
+        6,
+        vec![Command::Modulate {
+            voice,
+            routes: excessive,
+        }],
+    );
+    assert_eq!(rig.render(8), [2.0, 2.0, 2.0, 2.0, 1.5, 1.5, 1.5, 1.5]);
+    assert_eq!(rig.outcomes()[3].1, refused(Refusal::ModCapacity(voice)));
+}
+
+#[kithara::test]
 fn drone_scrub_crossfade_capacity_and_partition() {
     let pad = |s: Start| s.with_rate(0.0).with_zero_rate(ZeroRateMode::DronePad);
     let ak = Adsr::builder().attack(STAGE).build();

@@ -343,17 +343,10 @@ mod platform {
     use std::{
         os::unix::{fs::PermissionsExt, process::CommandExt},
         path::Path,
-        process::{Child, ExitStatus},
-        thread,
-        time::Instant,
     };
 
-    use anyhow::{Context, Result, bail, ensure};
-    use nix::{
-        errno::Errno,
-        sys::signal::{Signal, kill, killpg},
-        unistd::{Pid, getppid},
-    };
+    use anyhow::{Context, Result, ensure};
+    use nix::unistd::getppid;
     use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
     use crate::{child::Cancel, consts};
@@ -368,7 +361,7 @@ mod platform {
         let mut command = super::cargo_build_command(root, release);
         command.process_group(0);
         super::run_cargo_build(root, &mut command, |child| {
-            supervise(child, parent, &signals)
+            crate::child::supervise_parent(child, parent, &signals, consts::CHILD_TERMINATION_GRACE)
         })
     }
 
@@ -378,95 +371,6 @@ mod platform {
             "built xtask artifact is not executable"
         );
         Ok(())
-    }
-
-    fn supervise(child: &mut Child, parent: u32, signals: &Cancel) -> Result<ExitStatus> {
-        loop {
-            if let Some(signal) = signals.signal() {
-                let signal = Signal::try_from(i32::try_from(signal)?)
-                    .context("decode xtask self-cache cancellation signal")?;
-                terminate(child, signal)?;
-                bail!("xtask self-cache build cancelled by {signal:?}");
-            }
-            if parent_id()? != parent {
-                terminate(child, Signal::SIGTERM)?;
-                bail!("xtask self-cache build parent exited");
-            }
-            if let Some(status) = child
-                .try_wait()
-                .context("wait for xtask self-cache Cargo process")?
-            {
-                return Ok(status);
-            }
-            thread::sleep(consts::CHILD_POLL_INTERVAL);
-        }
-    }
-
-    fn terminate(child: &mut Child, signal: Signal) -> Result<()> {
-        let process = child.id();
-        signal_group(process, signal)?;
-        let deadline = Instant::now() + consts::CHILD_TERMINATION_GRACE;
-        let mut leader_reaped = false;
-        loop {
-            if !leader_reaped
-                && child
-                    .try_wait()
-                    .context("reap cancelled xtask self-cache Cargo process")?
-                    .is_some()
-            {
-                leader_reaped = true;
-            }
-            if !process_group_exists(process)? {
-                if !leader_reaped {
-                    child
-                        .wait()
-                        .context("reap cancelled xtask self-cache Cargo process")?;
-                }
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                signal_group(process, Signal::SIGKILL)?;
-                if !leader_reaped {
-                    child
-                        .wait()
-                        .context("reap killed xtask self-cache Cargo process")?;
-                }
-                wait_for_group_exit(process)?;
-                return Ok(());
-            }
-            thread::sleep(consts::CHILD_POLL_INTERVAL);
-        }
-    }
-
-    fn wait_for_group_exit(process: u32) -> Result<()> {
-        let deadline = Instant::now() + consts::CHILD_TERMINATION_GRACE;
-        while process_group_exists(process)? {
-            if Instant::now() >= deadline {
-                bail!("killed xtask self-cache Cargo process group did not exit");
-            }
-            thread::sleep(consts::CHILD_POLL_INTERVAL);
-        }
-        Ok(())
-    }
-
-    fn process_group_exists(process: u32) -> Result<bool> {
-        let process = i32::try_from(process).context("convert Cargo process group id")?;
-        let group = process
-            .checked_neg()
-            .context("negate Cargo process group id")?;
-        match kill(Pid::from_raw(group), None) {
-            Ok(()) | Err(Errno::EPERM) => Ok(true),
-            Err(Errno::ESRCH) => Ok(false),
-            Err(error) => Err(error).context("probe xtask self-cache Cargo process group"),
-        }
-    }
-
-    fn signal_group(process: u32, signal: Signal) -> Result<()> {
-        let process = i32::try_from(process).context("convert Cargo process id")?;
-        match killpg(Pid::from_raw(process), signal) {
-            Ok(()) | Err(Errno::ESRCH) => Ok(()),
-            Err(error) => Err(error).context("signal xtask self-cache Cargo process group"),
-        }
     }
 
     fn parent_id() -> Result<u32> {

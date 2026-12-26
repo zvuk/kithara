@@ -11,7 +11,7 @@ use crate::{OwnedPoolConfig, config::PoolConfig, threads::Threads};
 
 pub(crate) struct ComputePool {
     owned: Mutex<PoolState>,
-    threads: Arc<Threads>,
+    pub(super) threads: Arc<Threads>,
 }
 
 enum PoolState {
@@ -97,7 +97,7 @@ mod tests {
     use super::PoolState;
     use crate::{
         OwnedPoolConfig, Wake, WorkerConfig,
-        compute::{Budget, ComputeRuntime, ComputeSubmitError},
+        compute::{ComputeRuntime, ComputeSubmitError, runtime::Budget},
     };
 
     impl ComputeRuntime {
@@ -124,7 +124,6 @@ mod tests {
         let runtime = ComputeRuntime::new(
             WorkerConfig::new()
                 .with_owned_pool(OwnedPoolConfig::new(NonZeroUsize::MIN, "failed-pool-test")),
-            Arc::default(),
         );
         *runtime.pool.owned.lock() = PoolState::Failed;
         let task_budget = Arc::new(Budget::default());
@@ -155,7 +154,7 @@ mod tests {
                 .build()
                 .expect("test pool"),
         );
-        let mut runtime = ComputeRuntime::new(WorkerConfig::new().with_pool(pool), Arc::default());
+        let mut runtime = ComputeRuntime::new(WorkerConfig::new().with_pool(pool));
         let budget = Arc::new(Budget::default());
         let scope = CancelScope::new(None);
         let token = scope.token().child();

@@ -47,7 +47,7 @@ impl State {
         Self {
             voices: vec![None; cfg.voices.get()],
             dfd_busy: vec![None; cfg.dfd_streams],
-            max_drones: cfg.max_drone_voices,
+            max_drones: cfg.max_drone_voices.min(cfg.voices.get()),
             max_mod_routes: cfg.mod_routes,
         }
     }
@@ -184,9 +184,12 @@ impl State {
         let streamed = matches!(item, SampleBacking::Dfd(d) if !d.is_fully_resident());
         let rev_dfd = streamed && start.direction() == Direction::Reverse;
         require(!rev_dfd, Refusal::ReverseDfd(id))?;
-        self.validate_rate(id, start.rate(), start.zero_rate(), streamed)?;
+        Self::validate_rate(id, start.rate(), start.zero_rate(), streamed)?;
         validate_start_params(start, self.max_mod_routes, rate)?;
         let span = checked_span(item, id, start.span())?;
+        let drone = (start.rate() == 0.0)
+            .then(|| self.drone_slot())
+            .transpose()?;
         let dfd = streamed
             .then(|| reserve_aux(&mut self.dfd_busy, id).ok_or(Refusal::DfdStreams))
             .transpose()?;
@@ -195,7 +198,7 @@ impl State {
             .iter_mut()
             .find(|e| e.is_none())
             .ok_or(Refusal::Voices)?;
-        *free = Some(Voice::start(start, item.frames(), span, rate, dfd));
+        *free = Some(Voice::start(start, item.frames(), span, rate, dfd, drone));
         Ok(())
     }
 
@@ -210,16 +213,23 @@ impl State {
 
     fn set_rate(&mut self, id: VoiceId, next: f64) -> Result<(), Refusal> {
         let v = self.live_mut(id)?;
-        if next != 0.0 || !v.uses_drone() {
-            let (mode, streamed) = (v.zero_rate, v.dfd.is_some());
-            self.validate_rate(id, next, mode, streamed)?;
+        let (mode, streamed, current) = (v.zero_rate, v.dfd.is_some(), v.drone);
+        Self::validate_rate(id, next, mode, streamed)?;
+        if next == 0.0 && current.is_none() {
+            let slot = self.drone_slot()?;
+            self.live_mut(id)?.drone = Some(slot);
         }
-        self.live_mut(id)?.rate = next;
+        self.live_mut(id)?.set_rate(next);
         Ok(())
     }
 
+    fn drone_slot(&self) -> Result<usize, Refusal> {
+        (0..self.max_drones)
+            .find(|&slot| !self.voices.iter().flatten().any(|v| v.drone == Some(slot)))
+            .ok_or(Refusal::DroneVoices)
+    }
+
     fn validate_rate(
-        &self,
         id: VoiceId,
         rate: f64,
         mode: ZeroRateMode,
@@ -229,14 +239,7 @@ impl State {
             return require(rate > 0.0 && rate <= consts::MAX_RATE, Refusal::Rate(id));
         }
         require(!streamed, Refusal::Unbuffered(id))?;
-        require(mode == ZeroRateMode::DronePad, Refusal::Rate(id))?;
-        let used = self
-            .voices
-            .iter()
-            .flatten()
-            .filter(|v| v.uses_drone())
-            .count();
-        require(used < self.max_drones, Refusal::DroneVoices)
+        require(mode == ZeroRateMode::DronePad, Refusal::Rate(id))
     }
 }
 

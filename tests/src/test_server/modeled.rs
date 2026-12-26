@@ -481,8 +481,12 @@ mod tests {
         assert!(wall.elapsed() < Duration::from_secs(1));
     }
 
-    #[cfg(all(feature = "all", feature = "flash"))]
-    #[kithara::test(tokio, timeout(Long), flash(true))]
+    #[kithara::test(
+        tokio,
+        timeout(Long),
+        flash(true),
+        cfg(all(feature = "all", feature = "flash"))
+    )]
     #[case::real_first_complete(true, false)]
     #[case::modeled_first_complete(false, false)]
     #[case::real_first_cancel(true, true)]

@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File},
     io::{self, Read, Seek},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use fs4::FileExt;
@@ -28,33 +28,18 @@ impl DriverIo for MmapDriver {
     fn commit(&self, final_len: Option<u64>) -> StorageResult<()> {
         self.retired.lock().collect();
         let mut mmap_guard = self.mmap.lock();
-        let mut displaced = None;
-
-        let rewrite_temp: Option<PathBuf> = match &*mmap_guard {
-            MmapState::Active(_, Some(p), _) | MmapState::Pending { temp: Some(p), .. } => {
-                Some(p.to_path_buf())
-            }
-            _ => None,
+        let displaced = match final_len {
+            Some(0) => self.commit_empty(&mut mmap_guard)?,
+            Some(len) => self.finish_rewrite(&mut mmap_guard, Some(len))?,
+            None => match &*mmap_guard {
+                MmapState::Active(..) | MmapState::Pending { len: 1.., .. } => {
+                    self.finish_rewrite(&mut mmap_guard, None)?
+                }
+                MmapState::Pending { len: 0, .. } | MmapState::Committed(_) | MmapState::Empty => {
+                    None
+                }
+            },
         };
-
-        if let Some(len) = final_len {
-            if len > 0 {
-                self.prepare(&mut mmap_guard, Some(len))?;
-                displaced = self.publish(&mut mmap_guard)?;
-            } else {
-                displaced = self.commit_empty(&mut mmap_guard, rewrite_temp.as_deref())?;
-            }
-        } else {
-            let active = match &*mmap_guard {
-                MmapState::Active(..) => true,
-                MmapState::Pending { len, .. } => *len > 0,
-                MmapState::Committed(_) | MmapState::Empty => false,
-            };
-            if active {
-                self.prepare(&mut mmap_guard, None)?;
-                displaced = self.publish(&mut mmap_guard)?;
-            }
-        }
 
         drop(mmap_guard);
         if let Some(displaced) = displaced {
@@ -246,11 +231,14 @@ impl DriverIo for MmapDriver {
 }
 
 impl MmapDriver {
-    fn commit_empty(
-        &self,
-        mmap: &mut MmapState,
-        rewrite_temp: Option<&Path>,
-    ) -> StorageResult<Option<Arc<MemoryMappedFile>>> {
+    fn commit_empty(&self, mmap: &mut MmapState) -> StorageResult<Option<Arc<MemoryMappedFile>>> {
+        let rewrite_temp = match &*mmap {
+            MmapState::Active(_, Some(path), _)
+            | MmapState::Pending {
+                temp: Some(path), ..
+            } => Some(path.to_path_buf()),
+            _ => None,
+        };
         let parent =
             self.config.path.parent().ok_or_else(|| {
                 StorageError::Failed("empty commit path has no parent".to_owned())
@@ -269,7 +257,12 @@ impl MmapDriver {
         Ok(displaced)
     }
 
-    fn publish(&self, state: &mut MmapState) -> StorageResult<Option<Arc<MemoryMappedFile>>> {
+    fn finish_rewrite(
+        &self,
+        state: &mut MmapState,
+        len: Option<u64>,
+    ) -> StorageResult<Option<Arc<MemoryMappedFile>>> {
+        self.prepare(state, len)?;
         let MmapState::Pending {
             file, temp, claim, ..
         } = state

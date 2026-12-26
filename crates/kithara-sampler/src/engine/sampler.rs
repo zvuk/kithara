@@ -4,8 +4,10 @@ use std::{
     ops::Range,
 };
 
+use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_command::{ChannelConfig, Due, Inbox, Step, channel};
 use kithara_config::Config;
+use kithara_dsp::spectrum::SpectrumError;
 use kithara_signal::{FrameCount, OutputContext};
 
 use super::{
@@ -14,7 +16,7 @@ use super::{
 };
 use crate::{
     Command, Control, ModRoute, Refusal, SampleBacking, VoiceId, Voices, consts,
-    voice::{DroneWindow, FilterSlot, VoiceRender},
+    voice::{DronePool, FilterSlot, VoiceRender},
 };
 
 /// Finite preallocated capacities of one sampler instance.
@@ -56,8 +58,13 @@ pub struct RenderReport {
 }
 
 /// Builds the [`Control`] and [`Sampler`] halves for `config`.
-#[must_use]
-pub fn sampler(config: SamplerConfig) -> (Control, Sampler) {
+/// # Errors
+/// Returns [`SamplerError`] when spectral setup or pooled buffer allocation fails.
+pub fn sampler<S: HasPool<f32>>(
+    config: SamplerConfig,
+    pools: &PoolRegion<S>,
+) -> Result<(Control, Sampler), SamplerError> {
+    let drones = DronePool::try_new(config.max_drone_voices.min(config.voices.get()), pools)?;
     let (sender, inbox) =
         channel::<Voices>(ChannelConfig::builder().capacity(config.commands).build());
     let (dfd_pool, retired) = dfd_channel(config.dfd_streams, config.commands.get());
@@ -72,14 +79,14 @@ pub fn sampler(config: SamplerConfig) -> (Control, Sampler) {
     );
     let engine = Engine {
         dfd_pool,
-        window: DroneWindow::default(),
+        drones,
         scratch: State::new(&config),
         state: State::new(&config),
         filters: (0..voices).map(|_| FilterSlot::default()).collect(),
         routes: (0..voices).map(|_| Vec::with_capacity(mod_cap)).collect(),
         table: vec![None; slots],
     };
-    (control, Sampler { engine, inbox })
+    Ok((control, Sampler { engine, inbox }))
 }
 
 /// Real-time render half owning active voices, DSP state, and bound slots.
@@ -123,7 +130,7 @@ impl Sampler {
 
 struct Engine {
     dfd_pool: DfdPool,
-    window: DroneWindow,
+    drones: DronePool,
     scratch: State,
     state: State,
     filters: Vec<FilterSlot>,
@@ -153,6 +160,19 @@ impl Engine {
             .filter(|(_, (old, new))| old.is_some() && old != new);
         for (index, _) in retired {
             self.dfd_pool.retire_slot(index);
+        }
+        let acquired = self.scratch.voices.iter().flatten().filter_map(|voice| {
+            let slot = voice.drone?;
+            (!self
+                .state
+                .voices
+                .iter()
+                .flatten()
+                .any(|old| old.id == voice.id && old.drone == Some(slot)))
+            .then_some(slot)
+        });
+        for slot in acquired {
+            self.drones.reset(slot);
         }
         mem::swap(&mut self.state, &mut self.scratch);
         self.apply_side_effects(commands);
@@ -211,7 +231,7 @@ impl Engine {
                 backing,
                 routes: &self.routes[idx],
                 filter: &mut self.filters[idx],
-                window: &self.window,
+                drones: &mut self.drones,
                 dfd: &mut self.dfd_pool,
                 rate,
             };
@@ -225,6 +245,16 @@ impl Engine {
             }
         }
     }
+}
+
+/// Why off-RT sampler construction failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SamplerError {
+    #[error(transparent)]
+    Pool(#[from] PoolError),
+    #[error(transparent)]
+    Spectrum(#[from] SpectrumError),
 }
 
 /// Why a [`Sampler::render`] call wrote no audio.

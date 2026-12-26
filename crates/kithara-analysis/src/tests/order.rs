@@ -98,3 +98,74 @@ fn arrival_order_does_not_change_the_artifacts(analysis_pcm: &'static [f32]) {
         .collect();
     assert_agrees(&want, &analyse(samples, &overlapped), "overlapping");
 }
+
+#[cfg(feature = "analysis-loudness")]
+mod local_peak_rms {
+    use std::ops::Range;
+
+    use kithara_test_fixtures::analysis_fixtures::LocalPcm;
+    use kithara_test_utils::{bufpool::pools, kithara};
+    use num_traits::ToPrimitive;
+
+    use super::super::ingest::local_peak_rms::{CHANNELS, RATE, chunk, open, series};
+    use crate::{TrackAnalysis, analyzer::Extent};
+
+    fn measure(pcm: &[f32], spans: &[Range<u64>]) -> TrackAnalysis {
+        let pools = pools();
+        let frames = (pcm.len() / CHANNELS).to_u64().expect("frames");
+        let mut pass = open(&pools);
+        for span in spans {
+            let start = span.start.to_usize().expect("start") * CHANNELS;
+            let end = span.end.to_usize().expect("end") * CHANNELS;
+            pass.push(
+                &chunk(&pools, &pcm[start..end], span.start),
+                &mut Extent::default(),
+                None,
+            )
+            .expect("PCM");
+        }
+        pass.settle();
+        pass.snapshot(None, true, Some(frames)).expect("snapshot")
+    }
+
+    fn uneven(frames: u64) -> Vec<Range<u64>> {
+        let mut spans = Vec::new();
+        let mut start = 0;
+        for step in [64_u64, 1_024, 7, 4_096].into_iter().cycle() {
+            if start >= frames {
+                break;
+            }
+            let end = (start + step).min(frames);
+            spans.push(start..end);
+            start = end;
+        }
+        spans
+    }
+
+    #[kithara::test]
+    fn contiguous_chunks_match_one_chunk_bit_exact() {
+        let frames = u64::from(RATE) + 11_025;
+        let pcm = LocalPcm::Half.frames(frames);
+        let whole = measure(&pcm, std::slice::from_ref(&(0..frames)));
+        let chunked = measure(&pcm, &uneven(frames));
+        assert_eq!(series(&chunked), series(&whole));
+        assert_eq!(series(&whole).blocks()[0].range(), 0..88_200);
+        assert_eq!(
+            series(&whole).processed_frames(),
+            frames.checked_mul(4).expect("processed")
+        );
+        let tail = series(&whole).blocks().last().expect("tail");
+        assert_eq!(tail.range().end, series(&whole).processed_frames());
+        assert!(tail.range().end - tail.range().start < 88_200);
+    }
+
+    #[kithara::test]
+    fn duplicated_contiguous_chunks_stay_bit_exact() {
+        let frames = u64::from(RATE) + 11_025;
+        let pcm = LocalPcm::Half.frames(frames);
+        let whole = measure(&pcm, std::slice::from_ref(&(0..frames)));
+        let mut spans = uneven(frames);
+        spans.extend(uneven(frames).into_iter().take(3));
+        assert_eq!(series(&measure(&pcm, &spans)), series(&whole));
+    }
+}

@@ -5,3 +5,5 @@ mod process;
 
 pub use git::{GitHome, isolated_git_home};
 pub use process::{ExecutableLayout, executable_layout, library_path, profile_dir, rustc};
+
+pub mod sysroot;

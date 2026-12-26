@@ -3,6 +3,8 @@ mod loudness;
 pub(crate) use energy::EnergyResume;
 #[cfg(feature = "analysis-loudness")]
 pub(crate) use loudness::ContinuousResume;
+#[cfg(feature = "analysis-loudness")]
+pub(crate) use loudness::LocalResume;
 pub(crate) use loudness::LoudnessResume;
 mod core;
 mod resume;

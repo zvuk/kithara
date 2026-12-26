@@ -22,7 +22,7 @@ kithara-bufpool = { workspace = true }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
 kithara-derive = { workspace = true, features = ["built-default"] }
-kithara-dsp = { workspace = true }
+kithara-dsp = { workspace = true, features = ["spectrum"] }
 kithara-events = { workspace = true, optional = true }
 kithara-platform = { workspace = true }
 kithara-render = { workspace = true, default-features = false, optional = true }
@@ -43,7 +43,7 @@ kithara-assets = { workspace = true }
 kithara-audio = { workspace = true, default-features = false, features = ["mock", "symphonia"] }
 kithara-file = { workspace = true, default-features = false, features = ["client-reqwest", "tls-rustls"] }
 kithara-render = { workspace = true, features = ["mock", "stretch-identity"] }
-kithara-test-utils = { workspace = true, features = ["test", "temp-dir"] }
+kithara-test-utils = { workspace = true, features = ["test", "temp-dir", "mock"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = { workspace = true }

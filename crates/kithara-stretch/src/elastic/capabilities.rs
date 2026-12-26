@@ -237,12 +237,11 @@ mod tests {
         );
     }
 
-    #[cfg(any(
+    #[kithara::test(cfg(any(
         feature = "stretch-signalsmith",
         feature = "stretch-bungee",
         feature = "stretch-glide"
-    ))]
-    #[kithara::test]
+    )))]
     fn audible_span_validation_does_not_change_admitted_storage() {
         let config = ElasticConfig::builder()
             .pools(pools())
@@ -305,8 +304,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-    #[kithara::test]
+    #[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
     fn priming_rejects_an_ignored_audible_span() {
         let config = ElasticConfig::builder()
             .pools(pools())

@@ -17,7 +17,7 @@ dfd = ["stream", "kithara-sampler/dfd", "dep:kithara-render"]
 
 [dependencies]
 kithara-sampler = { path = "..", default-features = false }
-kithara-dsp = { path = "../../kithara-dsp" }
+kithara-dsp = { path = "../../kithara-dsp", features = ["spectrum"] }
 kithara-command = { path = "../../kithara-command" }
 kithara-signal = { path = "../../kithara-signal" }
 kithara-platform = { path = "../../kithara-platform" }

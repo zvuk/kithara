@@ -1,8 +1,6 @@
 use kithara_platform::{CancelScope, sync::Arc, tokio::runtime::Handle};
 
-use crate::{
-    Dispatcher, DispatcherConfig, WorkerConfig, compute::ComputeRuntime, threads::Threads,
-};
+use crate::{Dispatcher, DispatcherConfig, WorkerConfig, compute::ComputeRuntime};
 
 /// Cloneable owner of shared worker runtime resources.
 ///
@@ -21,13 +19,11 @@ impl Worker {
     /// Create a worker from one complete configuration.
     #[must_use]
     pub fn new(config: WorkerConfig) -> Self {
-        let threads = Arc::new(Threads::default());
         Self {
             inner: Arc::new(WorkerInner {
                 runtime: config.runtime.clone(),
                 scope: CancelScope::new(config.cancel.clone()),
-                compute: Arc::new(ComputeRuntime::new(config, Arc::clone(&threads))),
-                threads,
+                compute: Arc::new(ComputeRuntime::new(config)),
             }),
         }
     }
@@ -40,7 +36,7 @@ impl Worker {
             self.inner.scope.token().child(),
             Arc::clone(&self.inner.compute),
             self.inner.runtime.clone(),
-            &self.inner.threads,
+            self.inner.compute.threads(),
         )
     }
 
@@ -69,17 +65,16 @@ struct WorkerInner {
     compute: Arc<ComputeRuntime>,
     scope: CancelScope,
     runtime: Option<Handle>,
-    threads: Arc<Threads>,
 }
 
 impl WorkerInner {
     fn shutdown(&self) {
         self.stop();
-        self.threads.join();
+        self.compute.threads().join();
     }
 
     fn stop(&self) {
-        self.threads.close();
+        self.compute.threads().close();
         self.compute.stop();
         self.scope.cancel();
     }
@@ -88,7 +83,9 @@ impl WorkerInner {
 impl Drop for WorkerInner {
     fn drop(&mut self) {
         self.stop();
-        self.threads.join_or_hand_off(self.runtime.as_ref());
+        self.compute
+            .threads()
+            .join_or_hand_off(self.runtime.as_ref());
     }
 }
 

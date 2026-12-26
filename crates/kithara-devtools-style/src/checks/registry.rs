@@ -4,7 +4,7 @@ use super::{
     super::config::StyleConfig, comment_hygiene, const_locality, dead_doc_refs,
     declaration_spacing, doc_examples, doc_size, doc_staleness, doc_ste, non_english_text,
     platform_cfg, qualified_path_depth, readme_shape, split_module, struct_field_order,
-    struct_init_order, thin_module_dir, trait_item_order,
+    struct_init_order, test_cfg, thin_module_dir, trait_item_order,
 };
 
 pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, StyleConfig>;
@@ -28,6 +28,7 @@ pub(crate) fn registry<'a>() -> Vec<Box<dyn Check<StyleConfig> + 'a>> {
         Box::new(struct_field_order::StructFieldOrder),
         Box::new(trait_item_order::TraitItemOrder),
         Box::new(struct_init_order::StructInitOrder),
+        Box::new(test_cfg::TestCfg),
         Box::new(thin_module_dir::ThinModuleDir),
     ]
 }

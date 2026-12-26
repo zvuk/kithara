@@ -282,8 +282,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(not(target_arch = "wasm32")))]
     fn a_patch_writes_only_the_keys_it_names() {
         let mut tempo = Tempo::builder()
             .band(60.0..=180.0)
@@ -304,8 +303,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(not(target_arch = "wasm32")))]
     fn a_band_the_comb_never_scores_is_refused_by_the_merge() {
         let mut tempo = Tempo::default();
         let patch: TempoPatch =
@@ -321,8 +319,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(not(target_arch = "wasm32")))]
     fn a_refused_merge_leaves_the_policy_it_was_applied_to_untouched() {
         let seeded = Tempo::builder()
             .band(60.0..=180.0)
@@ -344,8 +341,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(not(target_arch = "wasm32")))]
     fn an_unknown_tempo_key_is_refused_and_named() {
         let error = serde_yaml_ng::from_str::<TempoPatch>("swing: 0.5\n")
             .expect_err("a key the policy does not carry must not pass silently");

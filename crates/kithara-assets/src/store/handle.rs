@@ -7,7 +7,7 @@ use std::{
 use kithara_bufpool::HasPool;
 use kithara_platform::{
     sync::Arc,
-    tokio::sync::{mpsc, watch},
+    tokio::{sync, sync::mpsc::UnboundedSender},
 };
 use kithara_storage::StorageError;
 use rangemap::RangeSet;
@@ -107,7 +107,7 @@ where
         key: &ResourceKey,
         identity: Option<&RequestIdentity>,
     ) -> AssetsResult<ResourceAcquisition<S>> {
-        delegate_to_store!(self, acquire_resource, key, identity)
+        self.acquire_resource_with_ctx(key, identity, None)
     }
 
     /// Open a resource with processing context for an explicit write path.
@@ -120,6 +120,12 @@ where
         identity: Option<&RequestIdentity>,
         ctx: Option<ProcessCtx>,
     ) -> AssetsResult<ResourceAcquisition<S>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let StoreBackendInner::Disk { offline, .. } = &self.inner.backend
+            && !offline.pins.is_persisted()
+        {
+            return Err(std::io::Error::other("disk pin index unavailable").into());
+        }
         delegate_to_store!(self, acquire_resource_with_ctx, key, identity, ctx)
     }
 
@@ -196,23 +202,6 @@ where
             }
             StoreBackendInner::Memory { .. } => Ok(()),
         }
-    }
-
-    /// Releases this handle without waiting for other store or resource owners.
-    ///
-    /// The returned watch disconnects after the final disk backend owner has
-    /// checkpointed and released its fields. Await `changed()` only after the
-    /// caller has released any other handles it owns. Memory stores disconnect
-    /// immediately. No value is sent through this completion watch.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[must_use]
-    pub fn close(self) -> watch::Receiver<()> {
-        let finished = match &self.inner.backend {
-            StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
-            StoreBackendInner::Memory { .. } => None,
-        };
-        drop(self);
-        finished.unwrap_or_else(|| watch::channel(()).1)
     }
 
     pub(crate) fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
@@ -349,7 +338,7 @@ where
     pub fn subscribe_eviction(
         &self,
         asset_root: Arc<str>,
-        tx: mpsc::UnboundedSender<ResourceKey>,
+        tx: UnboundedSender<ResourceKey>,
     ) -> EvictionSubscription {
         self.inner.eviction.subscribe(asset_root, tx)
     }
@@ -387,6 +376,22 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Releases this handle without waiting for other store or resource owners.
+    ///
+    /// The returned watch disconnects after the final disk backend owner has
+    /// checkpointed and released its fields. Await `changed()` only after the
+    /// caller has released any other handles it owns. Memory stores disconnect
+    /// immediately. No value is sent through this completion watch.
+    #[must_use]
+    pub fn close(self) -> sync::watch::Receiver<()> {
+        let finished = match &self.inner.backend {
+            StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
+            StoreBackendInner::Memory { .. } => None,
+        };
+        drop(self);
+        finished.unwrap_or_else(|| sync::watch::channel(()).1)
+    }
+
     /// Why the offline manifest was left untouched, when open could not read it.
     ///
     /// Open itself stays infallible. Mutations fail with `CorruptOfflineManifest`
@@ -585,7 +590,7 @@ mod tests {
 
     use crate::{AssetStore, StorageBackend};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn mismatched_voucher_charges_the_file_across_reopens() {
         use std::fs;
 
@@ -652,7 +657,7 @@ mod tests {
         assert!(!dir.path().join("first/page").exists());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn failed_recovery_cannot_advertise_offline_playback() {
         use std::fs;
 
@@ -707,7 +712,7 @@ mod tests {
         assert!(store.open_resource(&resource, None).is_ok());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn stale_eviction_candidate_cannot_unlink_a_pending_writer() {
         use crate::{AcquisitionResult, ReadSide, ResourceKey, WriteSide, index::EvictConfig};
 
@@ -752,7 +757,7 @@ mod tests {
         assert_eq!(store.final_len(&key), None);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn automatic_eviction_forgets_every_cached_reader_of_the_root() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
 
@@ -783,7 +788,7 @@ mod tests {
         commit(&cold, b"new");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn admission_excludes_offline_bytes_and_clears_evicted_readers() {
         use crate::{
             AcquisitionResult, OfflinePinKey, OfflinePinRecord, OfflinePinState, ResourceKey,
@@ -840,7 +845,7 @@ mod tests {
         assert!(!store.is_same(&other));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn close_notifies_after_store_and_resource_owners_release() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
 
@@ -881,7 +886,7 @@ mod tests {
         assert!(!dir.path().exists());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn close_with_an_unset_backend_keeps_the_root_until_the_writer_finishes() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
 
@@ -918,7 +923,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn an_unset_backend_root_dies_with_its_last_owner() {
         use crate::{AcquisitionResult, ResourceKey};
 

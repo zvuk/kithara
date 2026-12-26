@@ -512,7 +512,9 @@ where
             cache.pop(&key);
             self.pinned.remove(&key.key);
         }
-        self.inner.delete_asset(asset_root)
+        let result = self.inner.delete_asset(asset_root);
+        drop(cache);
+        result
     }
 
     fn open_resource_with_ctx(

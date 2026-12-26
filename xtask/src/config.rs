@@ -1230,7 +1230,7 @@ mod tests {
     use kithara_devtools::Ctx;
     use tempfile::TempDir;
 
-    use super::{AssetKey, KitharaExt, PublishStep, XtaskCacheConfig};
+    use super::{AssetKey, KitharaExt, ProjectConfig, PublishStep, XtaskCacheConfig};
     use crate::consts;
 
     fn config_root(body: &str) -> (TempDir, PathBuf) {
@@ -1879,6 +1879,25 @@ always = ["kithara/resample-glide"]
     }
 
     #[test]
+    fn self_cache_reads_inline_settings_without_opening_unavailable_fragments() {
+        let cache = r#"
+extra_inputs = ["justfile", "xtask"]
+keep_generations = 3
+generation_grace_secs = 900
+"#;
+        let (_temp, root) = config_root(&format!(
+            "include = ['xtask/missing.toml']\n[ext.xtask.cache]\n{cache}"
+        ));
+
+        assert!(ProjectConfig::load_document(&root).is_err());
+        let actual = XtaskCacheConfig::load(&root).expect("inline cache settings");
+        let expected: XtaskCacheConfig = toml::from_str(cache).expect("cache settings");
+        assert_eq!(actual.extra_inputs, expected.extra_inputs);
+        assert_eq!(actual.keep_generations, expected.keep_generations);
+        assert_eq!(actual.generation_grace_secs, expected.generation_grace_secs);
+    }
+
+    #[test]
     fn unparsable_project_config_is_a_parse_error() {
         let (_temp, root) = config_root("this is not valid TOML\n");
 
@@ -1888,10 +1907,16 @@ always = ["kithara/resample-glide"]
     }
 
     #[test]
-    fn missing_self_cache_section_fails_resolution() {
-        let (_temp, root) = config_root("[project]\nname = \"fixture\"\n");
+    fn self_cache_requires_the_section_in_the_root_document() {
+        let (_temp, root) = config_root("include = ['cache.toml']\n");
+        std::fs::write(
+            root.join(".config/cache.toml"),
+            "[ext.xtask.cache]\nextra_inputs = []\nkeep_generations = 2\ngeneration_grace_secs = 900\n",
+        )
+        .expect("cache fragment");
 
-        assert!(XtaskCacheConfig::load(&root).is_err());
+        let error = XtaskCacheConfig::load(&root).expect_err("missing inline cache settings");
+        assert!(error.to_string().contains("ext.xtask.cache is not set"));
     }
 
     #[test]

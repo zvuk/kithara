@@ -80,6 +80,7 @@ async fn produce(input: PathBuf, cancel: CancelToken) -> Result<TrackAnalysis> {
         .build()?;
     let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
         .with_energy()
+        .with_local_peak_rms()
         .with_weighted_loudness(WeightedPreparation::new(0, Vec::new())?);
     let worker = AnalysisWorker::new(
         AnalysisWorkerConfig::for_builder(builder)
@@ -103,7 +104,9 @@ async fn produce(input: PathBuf, cancel: CancelToken) -> Result<TrackAnalysis> {
         input.to_string_lossy().into_owned().into(),
         rate,
         0,
-        AnalysisDemand::ENERGY.union(AnalysisDemand::LOUDNESS),
+        AnalysisDemand::ENERGY
+            .union(AnalysisDemand::LOUDNESS)
+            .union(AnalysisDemand::LOCAL_PEAK_RMS),
     )?;
     drop(updates);
     drop(ingress);

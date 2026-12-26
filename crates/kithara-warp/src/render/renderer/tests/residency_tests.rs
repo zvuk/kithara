@@ -124,8 +124,7 @@ fn retiring_keylock_admits_both_engines_source_packets(
     }
 }
 
-#[kithara::test]
-#[cfg(feature = "stretch-glide")]
+#[kithara::test(cfg(feature = "stretch-glide"))]
 fn complete_unity_chunks_advance_the_next_prepared_mapping() {
     let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
@@ -166,9 +165,8 @@ fn complete_unity_chunks_advance_the_next_prepared_mapping() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(cfg(feature = "stretch-signalsmith"))]
 #[kithara::hang_watchdog]
-#[cfg(feature = "stretch-signalsmith")]
 fn a_new_source_origin_rebases_the_prepared_unity_mapping() {
     let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
@@ -205,9 +203,8 @@ fn a_new_source_origin_rebases_the_prepared_unity_mapping() {
     );
 }
 
-#[kithara::test]
+#[kithara::test(cfg(feature = "stretch-glide"))]
 #[kithara::hang_watchdog]
-#[cfg(feature = "stretch-glide")]
 #[case::evicted_history(0)]
 #[case::unresident_future(1_000_000)]
 fn lost_source_history_terminates_until_an_explicit_reset(#[case] start: u64) {
@@ -316,8 +313,7 @@ fn remember_mapping_trims_oldest_frames_preserving_history_window() {
     }
 }
 
-#[kithara::test]
-#[cfg(feature = "stretch-glide")]
+#[kithara::test(cfg(feature = "stretch-glide"))]
 fn glide_residency_does_not_measure_unrelated_keylock_backends() {
     let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()

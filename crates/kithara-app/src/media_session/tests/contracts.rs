@@ -75,39 +75,37 @@ enum SmtcFail {
 }
 
 struct MockSmtcBackend {
-    set_thumbnail: usize,
-    clear_thumbnail: usize,
-    update: usize,
     fail: SmtcFail,
+    calls: Vec<&'static str>,
 }
 
 impl MockSmtcBackend {
     fn counts(&self) -> (usize, usize, usize) {
-        (self.set_thumbnail, self.clear_thumbnail, self.update)
+        let count = |name| self.calls.iter().filter(|&&call| call == name).count();
+        (count("thumbnail"), count("clear"), count("update"))
     }
 
     fn with_fail(fail: SmtcFail) -> Self {
         Self {
             fail,
-            set_thumbnail: 0,
-            clear_thumbnail: 0,
-            update: 0,
+            calls: Vec::new(),
         }
     }
 }
 
 impl SmtcBackend for MockSmtcBackend {
     fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError> {
-        self.clear_thumbnail += 1;
+        self.calls.push("clear");
         Ok(())
     }
 
     fn set_metadata(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+        self.calls.push("metadata");
         Ok(())
     }
 
     fn set_thumbnail_png(&mut self, png: &[u8]) -> Result<(), MediaAdapterError> {
-        self.set_thumbnail += 1;
+        self.calls.push("thumbnail");
         assert!(png.starts_with(PNG_MAGIC));
         if self.fail == SmtcFail::Thumbnail {
             Err("synthetic WinRT error".to_owned())
@@ -117,8 +115,8 @@ impl SmtcBackend for MockSmtcBackend {
     }
 
     fn update(&mut self) -> Result<(), MediaAdapterError> {
-        self.update += 1;
-        if self.fail == SmtcFail::Update && self.update == 1 {
+        self.calls.push("update");
+        if self.fail == SmtcFail::Update && self.counts().2 == 1 {
             Err("synthetic WinRT error".to_owned())
         } else {
             Ok(())
@@ -361,7 +359,7 @@ async fn bridge_forwards_idempotent_play_pause_and_seek_without_polling() {
     assert!(matches!(
         env.command,
         Command::Deck {
-            cmd: DeckCmd::SeekPosition {
+            cmd: DeckCmd::SeekSeconds {
                 queue_rev: 1,
                 track_index: 0,
                 seconds,
@@ -449,7 +447,7 @@ async fn bridge_refreshes_observed_position_while_smooth_playback_suppresses_pub
 }
 
 #[kithara::test]
-fn project_state_and_linux_track_id_contracts() {
+fn project_state_reports_waiting_and_stopped() {
     let mut snap = EngineSnapshot::unpublished();
     let mut deck = bare_deck("a");
     (deck.playing, deck.speed, deck.position, deck.stream.busy) = (true, 1.25, 42.5, true);
@@ -463,12 +461,15 @@ fn project_state_and_linux_track_id_contracts() {
     (snap.decks[0].playing, snap.decks[0].stream.busy) = (false, false);
     let s = project_state(&snap, None, None).expect("deck");
     assert!(s.status == PlaybackStatus::Stopped && s.rate == 1.25);
+}
 
+#[kithara::test]
+fn linux_track_ids_distinguish_reorders_and_decks_at_the_same_index() {
     let same_rev_idx = format_track_id(0x11, 1, 0);
     let other_deck = format_track_id(0x22, 1, 0);
     let higher_rev = format_track_id(0x11, 2, 0);
     let other_idx = format_track_id(0x11, 1, 1);
-    assert_eq!(same_rev_idx, "/io/kithara/track/0000000000000011/1/0");
+    assert_eq!(same_rev_idx, "/io/kithara/track/313594649253062377473/0");
     assert_ne!(same_rev_idx, other_deck);
     assert_ne!(same_rev_idx, higher_rev);
     assert_ne!(same_rev_idx, other_idx);
@@ -476,27 +477,19 @@ fn project_state_and_linux_track_id_contracts() {
     assert_eq!(parse_track_id(&other_deck), Some((0x22, 1, 0)));
     assert_eq!(parse_track_id(&higher_rev), Some((0x11, 2, 0)));
     assert_eq!(parse_track_id(&other_idx), Some((0x11, 1, 1)));
-    assert_eq!(
-        parse_track_id("/org/mpris/MediaPlayer2/TrackList/NoTrack"),
-        None
-    );
-    assert_eq!(
-        parse_track_id("/org/kithara/track/0000000000000011/1/0"),
-        None
-    );
-    assert_eq!(parse_track_id("/io/kithara/track/x/1/0"), None);
-    assert_eq!(
-        parse_track_id("/io/kithara/track/0000000000000011/x/0"),
-        None
-    );
-    assert_eq!(
-        parse_track_id("/io/kithara/track/0000000000000011/1/x"),
-        None
-    );
-    assert_eq!(
-        parse_track_id("/io/kithara/track/0000000000000011/1/0/2"),
-        None
-    );
+    let max = format_track_id(u64::MAX, u64::MAX, usize::MAX);
+    assert_eq!(parse_track_id(&max), Some((u64::MAX, u64::MAX, usize::MAX)));
+    for invalid in [
+        "/org/mpris/MediaPlayer2/TrackList/NoTrack",
+        "/org/kithara/track/1/0",
+        "/io/kithara/track/x/0",
+        "/io/kithara/track/1/x",
+        "/io/kithara/track/1/0/2",
+        "/io/kithara/track/01/0",
+        "/io/kithara/track/1/00",
+    ] {
+        assert_eq!(parse_track_id(invalid), None);
+    }
 }
 
 #[kithara::test]
@@ -505,11 +498,10 @@ fn windows_webp_transcodes_to_png_and_retries_without_cover_on_failure() {
     let mut webp = Vec::new();
     img.write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
         .expect("webp");
-    assert!(
-        transcode_webp_to_png(&webp)
-            .expect("png")
-            .starts_with(PNG_MAGIC)
-    );
+    let png = transcode_webp_to_png(&webp).expect("png");
+    let decoded = image::load_from_memory_with_format(&png, ImageFormat::Png).expect("decode PNG");
+    assert_eq!(decoded.to_rgba8(), img.to_rgba8());
+    assert!(transcode_webp_to_png(b"invalid image").is_err());
     let deck_id = DeckId::allocate().expect("deck id");
     let mut with_art = state_at(deck_id, PlaybackStatus::Playing, 1.0, 0);
     with_art.metadata.artwork = Some(Arc::new(webp));
@@ -521,7 +513,10 @@ fn windows_webp_transcodes_to_png_and_retries_without_cover_on_failure() {
 
     let mut thumbnail = MockSmtcBackend::with_fail(SmtcFail::Thumbnail);
     assert_eq!(publish_smtc(&mut thumbnail, &with_art, false), Ok(false));
-    assert_eq!(thumbnail.counts(), (1, 1, 1));
+    assert_eq!(
+        thumbnail.calls,
+        ["metadata", "thumbnail", "clear", "update"]
+    );
 
     let mut update = MockSmtcBackend::with_fail(SmtcFail::Update);
     assert_eq!(publish_smtc(&mut update, &with_art, false), Ok(false));
@@ -629,22 +624,27 @@ fn seek_with_stale_anchor_is_rejected_when_a_track_is_active() {
 }
 
 #[kithara::test]
-fn stale_cross_deck_seek_is_rejected() {
+fn linux_stale_paths_cannot_seek_after_reorder_or_deck_switch() {
     let mut snap = EngineSnapshot::unpublished();
     let mut deck = bare_deck("a");
     deck.current_track_index = Some(0);
     deck.media.queue_rev = 1;
     snap.decks.push(deck);
     let projected = project_state(&snap, None, None).expect("state");
-    let (deck_tag, queue_rev, idx) = projected.track_key.expect("track");
-    let other_tag = deck_tag.wrapping_add(1);
-    assert_ne!(other_tag, deck_tag);
-    let cmd = deck_cmd(
-        &snap.decks[0],
-        &MediaRemoteEvent::Seek {
-            anchor: Some((other_tag, queue_rev, idx)),
-            seconds: 12.0,
-        },
-    );
-    assert_eq!(cmd, None);
+    let (tag, rev, idx) = projected.track_key.expect("track");
+    let path = format_track_id(tag, rev, idx);
+    let event = MediaRemoteEvent::Seek {
+        anchor: parse_track_id(&path),
+        seconds: 12.0,
+    };
+    assert!(matches!(
+        deck_cmd(&snap.decks[0], &event),
+        Some(DeckCmd::SeekSeconds { .. })
+    ));
+    snap.decks[0].media.queue_rev += 1;
+    assert_eq!(deck_cmd(&snap.decks[0], &event), None);
+    let mut other = bare_deck("b");
+    other.current_track_index = Some(idx);
+    other.media.queue_rev = rev;
+    assert_eq!(deck_cmd(&other, &event), None);
 }

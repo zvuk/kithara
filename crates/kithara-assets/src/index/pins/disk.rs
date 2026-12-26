@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use dashmap::DashMap;
 use kithara_bufpool::ByteBuffer;
+use kithara_platform::sync::Arc;
 
 use super::core::{PinCounts, PinsIndex};
 use crate::{
@@ -29,7 +30,7 @@ impl PinsIndex {
     #[must_use]
     pub fn with_persist_at(path: PathBuf, mut buffer: ByteBuffer) -> Self {
         Self {
-            eviction: Default::default(),
+            eviction: Arc::default(),
             inner: hydrate_index_cell(path, |file| read_pins(file, &mut buffer), write_pins),
         }
     }

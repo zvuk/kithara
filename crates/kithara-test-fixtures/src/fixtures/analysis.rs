@@ -128,3 +128,88 @@ pub fn waveform_peak_tones() -> [Vec<f32>; 5] {
 pub fn waveform_peak_clicks() -> Vec<f32> {
     samples(&assets::analysis_values_peak_clicks())
 }
+
+/// Stereo PCM and three pairs of peak and mean square from `FFmpeg`.
+pub type LocalPeakCase = (Vec<f32>, [(f64, f64); 3]);
+
+/// Antiphase level change, impulse and near-Nyquist tone, in reference order.
+///
+/// # Panics
+/// Panics if the fixture store lacks a record or the reference size differs.
+#[kithara::fixture]
+#[must_use]
+pub fn local_peak_cases() -> [LocalPeakCase; 3] {
+    let bytes = assets::local_peak_reference_default().bytes();
+    let (values, rest) = bytes.as_chunks::<{ size_of::<f64>() }>();
+    assert!(rest.is_empty());
+    assert_eq!(values.len(), 18);
+    let inputs = [
+        assets::local_peak_pcm_antiphase(),
+        assets::local_peak_pcm_impulse(),
+        assets::local_peak_pcm_treble(),
+    ];
+    std::array::from_fn(|case| {
+        let blocks = std::array::from_fn(|block| {
+            let at = (case * 3 + block) * 2;
+            (
+                f64::from_le_bytes(values[at]),
+                f64::from_le_bytes(values[at + 1]),
+            )
+        });
+        (samples(&inputs[case]), blocks)
+    })
+}
+
+/// Prepared stereo inputs for the local loudness pass.
+#[derive(Clone, Copy, Debug)]
+pub enum LocalPcm {
+    Half,
+    Inverted,
+    AboveUnity,
+    Checkpoint,
+    Loud,
+    Quiet,
+    Faint,
+    Priming,
+    Silence,
+}
+
+impl LocalPcm {
+    /// Read a prefix in stereo frames.
+    ///
+    /// # Panics
+    /// Panics if the prepared record is missing or shorter than the request.
+    #[must_use]
+    pub fn frames(self, frames: u64) -> Vec<f32> {
+        let asset = match self {
+            Self::Half => assets::local_tone_half(),
+            Self::Inverted => assets::local_tone_inverted(),
+            Self::AboveUnity => assets::local_tone_above_unity(),
+            Self::Checkpoint => assets::local_tone_checkpoint(),
+            Self::Loud => assets::local_tone_loud(),
+            Self::Quiet => assets::local_tone_quiet(),
+            Self::Faint => assets::local_tone_faint(),
+            Self::Priming => assets::local_priming_stereo(),
+            Self::Silence => assets::analysis_values_silence(),
+        };
+        let mut pcm = samples(&asset);
+        let count = usize::try_from(frames).expect("frame count fits usize");
+        assert!(count <= pcm.len() / 2);
+        pcm.truncate(count * 2);
+        pcm
+    }
+}
+
+/// Four reference samples from the `FFmpeg` impulse response.
+///
+/// # Panics
+/// Panics if the prepared record is missing or has the wrong size.
+#[kithara::fixture]
+#[must_use]
+pub fn local_impulse_reference() -> [f64; 4] {
+    let bytes = assets::local_impulse_reference_default().bytes();
+    let (values, rest) = bytes.as_chunks::<{ size_of::<f64>() }>();
+    assert!(rest.is_empty());
+    assert_eq!(values.len(), 4);
+    std::array::from_fn(|index| f64::from_le_bytes(values[index]))
+}

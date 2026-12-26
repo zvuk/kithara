@@ -631,8 +631,7 @@ mod tests {
         assert!(!adapter.is_seekable());
     }
 
-    #[cfg(feature = "symphonia")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "symphonia"))]
     fn seek_enabled_handle_turns_seeking_on() {
         let adapter =
             ReadSeekAdapter::new(Cursor::new(vec![0u8; 5000]), None, false).expect("source length");
@@ -758,8 +757,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "symphonia")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "symphonia"))]
     fn a_late_length_probe_puts_a_moved_cursor_back_or_fails() {
         let length = || Arc::new(AtomicU64::new(0));
         let mut adapter =

@@ -20,16 +20,14 @@ use crate::{
 /// resource if dropped without committing.
 pub struct LeaseWriter<W, L> {
     inner: W,
-    cleanup: WriterCleanup,
-    _lease: L,
+    cleanup: WriterCleanup<L>,
 }
 
 impl<W: WriteSide, L> LeaseWriter<W, L> {
     pub(super) fn new(inner: W, lease: L, binding: LeaseBinding) -> Self {
         Self {
             inner,
-            _lease: lease,
-            cleanup: WriterCleanup::new(binding),
+            cleanup: WriterCleanup::new(lease, binding),
         }
     }
 
@@ -145,7 +143,7 @@ where
         self.cleanup.disarm();
         Ok(LeaseReader::new(
             reader_inner,
-            self._lease.clone(),
+            self.cleanup.lease.clone(),
             self.cleanup.binding.clone(),
         ))
     }
@@ -177,7 +175,7 @@ where
     fn reader(&self) -> LeaseReader<W::Reader, L> {
         LeaseReader::new(
             self.inner.reader(),
-            self._lease.clone(),
+            self.cleanup.lease.clone(),
             self.cleanup.binding.clone(),
         )
     }

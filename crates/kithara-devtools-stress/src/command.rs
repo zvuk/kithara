@@ -1299,6 +1299,7 @@ fn keep_attempt_report(report: &Path, directory: &Path, attempt: usize) -> Resul
 }
 
 struct RunInputs {
+    lease_prefix: String,
     build: PathBuf,
     config_file: PathBuf,
     controller_root: PathBuf,
@@ -1351,6 +1352,11 @@ impl RunInputs {
         );
         ensure_raw_outside_subject_evidence(raw, &subject_junit)?;
         let inputs = Self {
+            lease_prefix: if ctx.config.project.name.is_empty() {
+                ".devtools-job".to_owned()
+            } else {
+                format!(".{}-job", ctx.config.project.name)
+            },
             build: build_root(&subject_root, config),
             config_file: absolute_existing_file(
                 &ctx.root,
@@ -1407,7 +1413,8 @@ fn run_lane(
     let build = &inputs.build;
     let subject_root = &inputs.subject_root;
     let subject_junit = &inputs.subject_junit;
-    let _build_lease = lease::hold(build)
+    let _build_lease = lease::Protocol::new(&inputs.lease_prefix)
+        .hold(build)
         .with_context(|| format!("lease the stress build {}", build.display()))?;
     admit(build)?;
     let spec = inputs.spec(unit, &paths, config);
@@ -2514,6 +2521,7 @@ mod tests {
             "distinct CPU budgets are distinct evidence"
         );
         let inputs = RunInputs {
+            lease_prefix: ".devtools-job".to_owned(),
             build: PathBuf::from("build"),
             config_file: PathBuf::from("nextest.toml"),
             controller_root: PathBuf::from("controller"),

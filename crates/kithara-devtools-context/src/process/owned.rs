@@ -18,7 +18,7 @@ use signal_hook::{
     flag, low_level,
 };
 
-use crate::consts;
+use super::consts;
 
 #[cfg(unix)]
 mod platform {
@@ -36,7 +36,7 @@ mod platform {
     };
 
     /// Children of a run get their own process group, including commands they spawn.
-    pub(crate) fn isolate(command: &mut Command) {
+    pub fn isolate(command: &mut Command) {
         command.process_group(0);
     }
 
@@ -44,15 +44,41 @@ mod platform {
         let pid = i32::try_from(child.id()).context("child process group id")?;
         match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
-            #[cfg(target_os = "macos")]
-            Err(Errno::EPERM) if super::super::macos::group_has_exited(pid)? => Ok(()),
-            Err(error) => Err(error).context("stopping owned process group"),
+            Err(error) => kill_error(error, pid),
         }
     }
 
+    #[cfg(target_os = "macos")]
+    mod kill_result {
+        use anyhow::{Context, Result};
+        use nix::errno::Errno;
+
+        pub(super) fn kill_error(error: Errno, pid: i32) -> Result<()> {
+            if error == Errno::EPERM && super::super::super::macos::group_has_exited(pid)? {
+                return Ok(());
+            }
+            Err(error).context("stopping owned process group")
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    mod kill_result {
+        use anyhow::{Context, Result};
+        use nix::errno::Errno;
+
+        pub(super) fn kill_error(error: Errno, _pid: i32) -> Result<()> {
+            Err(error).context("stopping owned process group")
+        }
+    }
+
+    use kill_result::kill_error;
+
     /// Asks the owned group to stop, and kills it if its leader is still running
     /// once `grace` is up.
-    pub(crate) fn terminate(child: &mut Child, grace: Duration) -> Result<ExitStatus> {
+    ///
+    /// # Errors
+    /// Returns an error if the group cannot be signaled, waited on, or reaped.
+    pub fn terminate(child: &mut Child, grace: Duration) -> Result<ExitStatus> {
         let pid = i32::try_from(child.id()).context("child process group id")?;
         match killpg(Pid::from_raw(pid), Signal::SIGTERM) {
             Ok(()) | Err(Errno::ESRCH) => {}
@@ -72,9 +98,9 @@ mod platform {
 
     use anyhow::{Context, Result, bail};
 
-    use crate::consts;
+    use super::super::consts;
 
-    pub(crate) fn isolate(_command: &mut Command) {}
+    pub fn isolate(_command: &mut Command) {}
 
     pub(super) fn kill_owned(child: &mut Child) -> Result<()> {
         let mut taskkill = Command::new("taskkill")
@@ -96,12 +122,15 @@ mod platform {
     }
 
     /// Windows has no request to stop a process tree, only the kill.
-    pub(crate) fn terminate(child: &mut Child, _grace: Duration) -> Result<ExitStatus> {
+    ///
+    /// # Errors
+    /// Returns an error if the owned tree cannot be stopped or reaped.
+    pub fn terminate(child: &mut Child, _grace: Duration) -> Result<ExitStatus> {
         super::stop(child, "terminated command")
     }
 }
 
-pub(crate) use platform::{isolate, terminate};
+pub use platform::{isolate, terminate};
 
 #[cfg(target_os = "macos")]
 mod exit_probe {
@@ -114,7 +143,69 @@ mod exit_probe {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "uclibc")),
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "haiku",
+))]
+mod exit_probe {
+    use std::process::Child;
+
+    use anyhow::{Context, Result};
+    use nix::{
+        errno::Errno,
+        sys::wait::{Id, WaitPidFlag, WaitStatus, waitid},
+        unistd::Pid,
+    };
+
+    /// Keep the leader PID reserved until the group receives its final signal.
+    pub(super) fn has_exited(child: &mut Child) -> Result<bool> {
+        let pid = Pid::from_raw(i32::try_from(child.id()).context("owned process id")?);
+        let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+        loop {
+            match waitid(Id::Pid(pid), flags) {
+                Err(Errno::EINTR) => {}
+                result => {
+                    return Ok(matches!(
+                        result?,
+                        WaitStatus::Exited(..) | WaitStatus::Signaled(..)
+                    ));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::process::Command;
+
+        use super::*;
+        use crate::process::spawn;
+
+        #[test]
+        fn exit_probe_keeps_the_leader_waitable_until_group_cleanup() {
+            let mut child = spawn(Command::new("sh").args(["-c", "exit 7"])).unwrap();
+            let pid = Pid::from_raw(i32::try_from(child.id()).unwrap());
+            let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT;
+            let exited = WaitStatus::Exited(pid, 7);
+            assert_eq!(waitid(Id::Pid(pid), flags).unwrap(), exited);
+
+            assert!(has_exited(&mut child).unwrap());
+            let pending = waitid(Id::Pid(pid), flags | WaitPidFlag::WNOHANG);
+            assert_eq!(child.wait().unwrap().code(), Some(7));
+            assert_eq!(pending.unwrap(), exited);
+        }
+    }
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "uclibc")),
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "haiku",
+)))]
 mod exit_probe {
     use std::process::Child;
 
@@ -125,12 +216,21 @@ mod exit_probe {
     }
 }
 
-pub(crate) fn spawn(command: &mut Command) -> Result<Child> {
+/// Starts `command` in its own process group.
+///
+/// # Errors
+/// Returns an error if the command cannot start.
+pub fn spawn(command: &mut Command) -> Result<Child> {
     isolate(command);
     command.spawn().context("spawning owned command")
 }
 
-pub(crate) fn stop(child: &mut Child, what: &str) -> Result<ExitStatus> {
+/// Kills the owned group of `child` and reaps it.
+///
+/// # Errors
+/// Returns an error if the group cannot be killed.
+/// Returns an error if `child` outlives the stop grace.
+pub fn stop(child: &mut Child, what: &str) -> Result<ExitStatus> {
     platform::kill_owned(child).with_context(|| format!("stopping {what}"))?;
     reap(child, consts::GRACE, what)?.with_context(|| {
         format!(
@@ -140,7 +240,11 @@ pub(crate) fn stop(child: &mut Child, what: &str) -> Result<ExitStatus> {
     })
 }
 
-pub(crate) fn check(cancel: Option<&Cancel>) -> Result<()> {
+/// Checks whether `cancel` has a pending signal.
+///
+/// # Errors
+/// Returns an error if `cancel` recorded a signal.
+pub fn check(cancel: Option<&Cancel>) -> Result<()> {
     if let Some(signal) = cancel.and_then(Cancel::signal) {
         bail!("run cancelled by signal {signal}");
     }
@@ -148,7 +252,11 @@ pub(crate) fn check(cancel: Option<&Cancel>) -> Result<()> {
 }
 
 /// A deadline is required for control commands, while builds end on cancellation.
-pub(crate) fn supervise(
+///
+/// # Errors
+/// Returns an error if the command is cancelled or exceeds `timeout`.
+/// Returns an error if the command cannot be waited on or stopped.
+pub fn supervise(
     child: &mut Child,
     cancel: Option<&Cancel>,
     timeout: Option<Duration>,
@@ -156,24 +264,65 @@ pub(crate) fn supervise(
     supervise_observed(child, cancel, timeout, || Ok(()))
 }
 
-pub(crate) fn supervise_observed(
+/// Supervises `child` and runs `observe` while it lives.
+///
+/// # Errors
+/// Returns an error if `observe` fails, the command is cancelled, or it exceeds
+/// `timeout`.
+/// Returns an error if the command cannot be waited on or stopped.
+pub fn supervise_observed<O>(
+    child: &mut Child,
+    cancel: Option<&Cancel>,
+    timeout: Option<Duration>,
+    observe: O,
+) -> Result<ExitStatus>
+where
+    O: FnMut() -> Result<()>,
+{
+    let outcome = supervise_controlled(child, cancel, timeout, observe, |child| {
+        stop(child, "cancelled or timed-out command")
+    })?;
+    ensure!(!outcome.timed_out, "owned command exceeded its deadline");
+    Ok(outcome.status)
+}
+
+/// The exit status and elapsed time of a supervised command.
+#[derive(Debug)]
+pub struct ProcessOutcome {
+    pub duration: Duration,
+    pub status: ExitStatus,
+    pub timed_out: bool,
+}
+
+pub(crate) fn wait_foreground(child: &mut Child, timeout: Duration) -> Result<ProcessOutcome> {
+    let started = Instant::now();
+    let status = reap(child, timeout, "foreground command")?;
+    let timed_out = status.is_none();
+    let status = if let Some(status) = status {
+        status
+    } else {
+        child.kill().context("stop timed-out foreground command")?;
+        child.wait().context("reap timed-out foreground command")?
+    };
+    Ok(ProcessOutcome {
+        status,
+        timed_out,
+        duration: started.elapsed(),
+    })
+}
+
+pub(super) fn supervise_controlled(
     child: &mut Child,
     cancel: Option<&Cancel>,
     timeout: Option<Duration>,
     mut observe: impl FnMut() -> Result<()>,
-) -> Result<ExitStatus> {
+    mut cleanup: impl FnMut(&mut Child) -> Result<ExitStatus>,
+) -> Result<ProcessOutcome> {
     let started = Instant::now();
     loop {
-        let proceeding = check(cancel)
-            .and_then(|()| {
-                if timeout.is_some_and(|limit| started.elapsed() >= limit) {
-                    bail!("owned command exceeded its deadline");
-                }
-                Ok(())
-            })
-            .and_then(|()| observe());
+        let proceeding = check(cancel).and_then(|()| observe());
         if let Err(error) = proceeding {
-            let stopped = stop(child, "cancelled or timed-out command");
+            let stopped = cleanup(child);
             return Err(match stopped {
                 Ok(_) => error,
                 Err(stop_error) => error.context(stop_error),
@@ -181,26 +330,41 @@ pub(crate) fn supervise_observed(
         }
         match exit_probe::has_exited(child).context("waiting on owned command") {
             Ok(true) => {
-                platform::kill_owned(child)?;
-                return child.wait().context("reaping owned command");
+                let cleanup = platform::kill_owned(child);
+                let status = child.wait().context("reaping owned command")?;
+                cleanup?;
+                return Ok(ProcessOutcome {
+                    status,
+                    duration: started.elapsed(),
+                    timed_out: false,
+                });
             }
-            Ok(false) => thread::sleep(consts::CHILD_POLL),
+            Ok(false) => {}
             Err(error) => {
-                return Err(match stop(child, "failed command wait") {
+                return Err(match cleanup(child) {
                     Ok(_) => error,
                     Err(cleanup) => error.context(cleanup),
                 });
             }
         }
+        if timeout.is_some_and(|limit| started.elapsed() >= limit) {
+            return Ok(ProcessOutcome {
+                status: cleanup(child)?,
+                duration: started.elapsed(),
+                timed_out: true,
+            });
+        }
+        thread::sleep(consts::CHILD_POLL);
     }
 }
 
 /// Limit stdout while the owned command runs; diagnostic stderr is discarded.
-pub(crate) fn bounded_output(
-    command: &mut Command,
-    timeout: Duration,
-    limit: usize,
-) -> Result<Output> {
+///
+/// # Errors
+/// Returns an error if the command cannot start, exceeds `timeout`, or writes
+/// more than `limit` bytes.
+/// Returns an error if stdout cannot be read.
+pub fn bounded_output(command: &mut Command, timeout: Duration, limit: usize) -> Result<Output> {
     let bound = u64::try_from(limit)?
         .checked_add(1)
         .context("output bound overflows")?;
@@ -244,17 +408,26 @@ pub(crate) fn bounded_output(
     })
 }
 
-pub(crate) fn run(command: &mut Command, cancel: Option<&Cancel>) -> Result<ExitStatus> {
+/// Starts `command` and waits until it exits or `cancel` fires.
+///
+/// # Errors
+/// Returns an error if the command cannot start or is cancelled.
+/// Returns an error if the command cannot be waited on or stopped.
+pub fn run(command: &mut Command, cancel: Option<&Cancel>) -> Result<ExitStatus> {
     check(cancel)?;
     supervise(&mut spawn(command)?, cancel, None)
 }
 
 /// Drain both pipes while the command runs, so a full pipe cannot prevent exit.
-pub(crate) fn output(
-    command: &mut Command,
-    cancel: Option<&Cancel>,
-    timeout: impl Into<Option<Duration>>,
-) -> Result<Output> {
+///
+/// # Errors
+/// Returns an error if the command cannot start, is cancelled, or exceeds
+/// `timeout`.
+/// Returns an error if stdout or stderr cannot be drained.
+pub fn output<T>(command: &mut Command, cancel: Option<&Cancel>, timeout: T) -> Result<Output>
+where
+    T: Into<Option<Duration>>,
+{
     check(cancel)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(command)?;
@@ -286,7 +459,7 @@ pub(crate) fn output(
 }
 
 fn reap(child: &mut Child, grace: Duration, what: &str) -> Result<Option<ExitStatus>> {
-    let deadline = Instant::now() + grace;
+    let started = Instant::now();
     loop {
         if let Some(status) = child
             .try_wait()
@@ -294,7 +467,7 @@ fn reap(child: &mut Child, grace: Duration, what: &str) -> Result<Option<ExitSta
         {
             return Ok(Some(status));
         }
-        if Instant::now() >= deadline {
+        if started.elapsed() >= grace {
             return Ok(None);
         }
         thread::sleep(consts::CHILD_POLL);
@@ -303,17 +476,26 @@ fn reap(child: &mut Child, grace: Duration, what: &str) -> Result<Option<ExitSta
 
 /// Record registered termination signals until the run has released its resources.
 /// Dropping registrations does not restore default signal dispositions.
-pub(crate) struct Cancel {
+pub struct Cancel {
     pending: Arc<AtomicUsize>,
     registrations: Vec<SigId>,
 }
 
 impl Cancel {
-    pub(crate) fn install() -> Result<Self> {
+    /// Installs handlers for `SIGINT` and `SIGTERM`.
+    ///
+    /// # Errors
+    /// Returns an error if a signal handler cannot be installed.
+    pub fn install() -> Result<Self> {
         Self::install_signals(&[SIGINT, SIGTERM])
     }
 
-    pub(crate) fn install_signals(signals: &[c_int]) -> Result<Self> {
+    /// Installs handlers for `signals`.
+    ///
+    /// # Errors
+    /// Returns an error if a signal number is out of range.
+    /// Returns an error if a handler cannot be installed.
+    pub fn install_signals(signals: &[c_int]) -> Result<Self> {
         let mut cancel = Self {
             pending: Arc::new(AtomicUsize::new(0)),
             registrations: Vec::with_capacity(signals.len()),
@@ -324,7 +506,8 @@ impl Cancel {
         Ok(cancel)
     }
 
-    pub(crate) fn signal(&self) -> Option<usize> {
+    #[must_use]
+    pub fn signal(&self) -> Option<usize> {
         let signal = self.pending.load(Ordering::SeqCst);
         (signal != 0).then_some(signal)
     }
@@ -349,7 +532,25 @@ impl Drop for Cancel {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::testing::signals;
+    use crate::process::tests::signals;
+
+    #[test]
+    fn wait_preserves_a_clean_exit_after_the_deadline() {
+        let mut child = spawn(Command::new("sh").args(["-c", "exit 0"])).unwrap();
+        let started = Instant::now();
+        while !exit_probe::has_exited(&mut child).unwrap() {
+            if started.elapsed() >= Duration::from_secs(5) {
+                stop(&mut child, "exit regression test").unwrap();
+                panic!("command did not exit");
+            }
+            thread::sleep(consts::CHILD_POLL);
+        }
+
+        let outcome = wait_foreground(&mut child, Duration::ZERO).unwrap();
+
+        assert!(outcome.status.success());
+        assert!(!outcome.timed_out);
+    }
 
     #[test]
     fn partial_registration_failure_rolls_back_and_drop_unregisters_signals() {

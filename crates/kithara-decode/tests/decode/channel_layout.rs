@@ -10,8 +10,7 @@ use kithara_test_utils::{
     kithara,
 };
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 #[case::mono(include_bytes!("fixtures/layout-1.wav").as_slice(), Speakers::FRONT_CENTER)]
 #[case::stereo(include_bytes!("fixtures/layout-2.wav").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT)]
 #[case::surround_5_1(include_bytes!("fixtures/layout-6.wav").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER | Speakers::LFE | Speakers::BACK_LEFT | Speakers::BACK_RIGHT)]
@@ -119,8 +118,7 @@ fn channel_layout_native_flac(#[case] bytes: &[u8], #[case] roles: Speakers) {
     }
 }
 
-#[cfg(feature = "fdk-aac")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "fdk-aac"))]
 #[case::fdk_5_1(DecoderBackend::Symphonia, include_bytes!("fixtures/layout-6.aac").as_slice(), 6)]
 #[case::fdk_7_1_wide(DecoderBackend::Symphonia, include_bytes!("../../../kithara-fdk/tests/fixtures/layout-8-wide.aac").as_slice(), 8)]
 #[case::apple_5_1(platform = apple, DecoderBackend::Apple, include_bytes!("fixtures/layout-6.aac").as_slice(), 6)]

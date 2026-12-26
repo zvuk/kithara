@@ -337,8 +337,7 @@ fn native_speed_step_taken_a_latency_ahead_keeps_the_engine(#[case] backend: Str
 /// A Bungee packet can cross a step of its law, and its source mapping then
 /// covers the frames from that step on only. While output before the step is
 /// still queued, a law that differs there cannot be shown to match it.
-#[cfg(feature = "stretch-bungee")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "stretch-bungee"))]
 #[case::bungee(StretchKind::Bungee)]
 fn queued_output_before_a_packet_step_rejects_another_law(#[case] backend: StretchKind) {
     let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));

@@ -15,12 +15,11 @@ use num_traits::ToPrimitive;
 use super::*;
 use crate::{Pitch, Warp, WarpControls, WarpControlsChange, consts, test_pools::pools};
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn a_projected_quantum_uses_the_map_instead_of_manual_speed() {
     let config = WarpConfig::builder()
         .speed(2.0)
@@ -46,12 +45,11 @@ fn a_projected_quantum_uses_the_map_instead_of_manual_speed() {
     }
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn projected_pcm_keeps_its_producer_revision_with_a_stale_callback() {
     use crate::WarpMapRevision;
 
@@ -81,12 +79,11 @@ fn projected_pcm_keeps_its_producer_revision_with_a_stale_callback() {
     }
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn projected_source_endpoints_do_not_drift_across_sample_rate_partitions() {
     let mut frontiers = Vec::new();
     for quantum in [64, 128, 256] {
@@ -137,12 +134,11 @@ fn projected_source_endpoints_do_not_drift_across_sample_rate_partitions() {
     assert_eq!(frontiers[1], frontiers[2]);
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn a_future_projection_retains_the_active_producer_until_activation() {
     let config = WarpConfig::builder()
         .render_quantum_frames(NonZero::new(128).expect("quantum"))
@@ -197,12 +193,11 @@ fn the_source_frontier_follows_only_rendered_pcm() {
     assert_eq!(renderer.rendered_source_end(), None);
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::short(17)]
 #[case::one_worker_quantum(120)]
 #[case::multiple_worker_quanta(384)]
@@ -259,12 +254,11 @@ fn an_unapplied_activation_splits_every_crossing_source_quantum(#[case] input_fr
     assert_eq!(span.end(), 28);
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn servicing_a_new_plan_preserves_an_already_prepared_quantum() {
     let mut renderer = planned_renderer(&WarpConfig::builder().build());
     renderer.prepare(spec());
@@ -292,12 +286,11 @@ fn servicing_a_new_plan_preserves_an_already_prepared_quantum() {
     assert_eq!(&*output.samples, samples);
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn a_split_quantum_revisits_the_exact_activation_without_resetting_source() {
     let config = WarpConfig::builder().speed(1.0).build();
     let mut renderer = Warp::new((), &config).renderer(spec(), pools());
@@ -413,12 +406,11 @@ fn a_split_quantum_revisits_the_exact_activation_without_resetting_source() {
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn prepared_projection_refuses_another_source_origin_without_consuming_pcm() {
     let mut renderer = planned_renderer(
         &WarpConfig::builder()
@@ -460,12 +452,11 @@ fn prepared_projection_refuses_another_source_origin_without_consuming_pcm() {
     assert_eq!(output.frames(), 128);
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn an_unprojected_renderer_starts_at_the_manual_target() {
     let target = 2.0;
     let renderer = renderer(&WarpConfig::builder().speed(target).build());
@@ -476,8 +467,7 @@ fn an_unprojected_renderer_starts_at_the_manual_target() {
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide")))]
 #[case::signalsmith(kithara_stretch::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::glide(kithara_stretch::StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn entering_a_unity_grid_preserves_the_next_source_samples(
@@ -527,8 +517,7 @@ fn entering_a_unity_grid_preserves_the_next_source_samples(
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide")))]
 #[case::signalsmith(kithara_stretch::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::glide(kithara_stretch::StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn distant_reanchor_keeps_each_source_quantum_bounded(
@@ -583,8 +572,7 @@ fn distant_reanchor_keeps_each_source_quantum_bounded(
     assert_eq!(&output.samples[..], expected);
 }
 
-#[kithara::test]
-#[cfg(feature = "stretch-signalsmith")]
+#[kithara::test(cfg(feature = "stretch-signalsmith"))]
 fn projected_keylock_switch_resumes_at_the_same_source_frontier() {
     let mut renderer = planned_renderer(
         &WarpConfig::builder()
@@ -661,12 +649,11 @@ fn projected_keylock_switch_resumes_at_the_same_source_frontier() {
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn projected_activation_refuses_uncommitted_manual_source_before_consumption() {
     let mut renderer = planned_renderer(&WarpConfig::builder().speed(4.0).build());
     let input = chunk(&renderer.pools, &[0.25, 0.25]);
@@ -700,8 +687,7 @@ fn projected_activation_refuses_uncommitted_manual_source_before_consumption() {
     assert_eq!(renderer.rate.revision(), 0);
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(kithara_stretch::StretchKind::Signalsmith, false; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(kithara_stretch::StretchKind::Bungee, false; cfg(feature = "stretch-bungee"))]
 #[case::signalsmith_ramp(kithara_stretch::StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
@@ -829,12 +815,11 @@ fn a_finite_projected_recording_shorter_than_backend_latency_renders_its_covered
     }
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn repeated_terminal_padding_keeps_the_decoded_eof_and_resident_extent() {
     let mut renderer = renderer(&WarpConfig::builder().speed(1.0).build());
     let resident = renderer.residency.as_mut().expect("resident source window");
@@ -876,8 +861,7 @@ fn repeated_terminal_padding_keeps_the_decoded_eof_and_resident_extent() {
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(kithara_stretch::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(kithara_stretch::StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
@@ -968,8 +952,7 @@ fn removing_a_projection_drains_only_its_admitted_interval_before_manual_pcm(
     assert_eq!(output.meta.frame_offset, admitted);
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(crate::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(crate::StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn partial_manual_history_after_seek_keeps_the_reset_prime_contract(
@@ -1055,8 +1038,7 @@ fn partial_manual_history_after_seek_keeps_the_reset_prime_contract(
     );
 }
 
-#[kithara::test]
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(kithara_stretch::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(kithara_stretch::StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]

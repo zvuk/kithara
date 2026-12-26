@@ -108,7 +108,7 @@ fn kache_hash(path: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consts::ENTRY_HASH;
+    use crate::testing::ENTRY_HASH;
 
     #[test]
     fn an_entry_is_named_by_the_hash_sccache_stored_it_under() {

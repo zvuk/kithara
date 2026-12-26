@@ -18,8 +18,7 @@ mod tests {
         assert_eq!(baked_env("KITHARA_NOT_REFERENCED_BY_APP_YAML"), None);
     }
 
-    #[kithara::test(native)]
-    #[cfg(not(feature = "zvuk"))]
+    #[kithara::test(native, cfg(not(feature = "zvuk")))]
     fn the_document_text_survives_the_build_verbatim() {
         assert_eq!(
             super::BAKED_DOCUMENT,
@@ -28,8 +27,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native)]
-    #[cfg(feature = "zvuk")]
+    #[kithara::test(native, cfg(feature = "zvuk"))]
     fn the_zvuk_build_layers_the_zvuk_overlay_over_the_base_document() {
         let baked = kithara_app_document::bake(
             std::env::consts::ARCH,

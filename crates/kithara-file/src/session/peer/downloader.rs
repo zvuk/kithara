@@ -126,34 +126,31 @@ where
         let cancel_from_source = fetch_cancel.clone();
         let source_cancel_guard = source_cancel.on_cancel(move || cancel_from_source.cancel());
 
-        let invalid_response = Arc::new(AtomicBool::new(false));
-        let offset = Arc::new(AtomicU64::new(start));
-        let writer_state = FetchWriter {
+        let fetch = Arc::new(FetchWriter {
             cancel: fetch_cancel.clone(),
-            epoch: epoch.clone(),
+            epoch,
             inner: Arc::downgrade(inner),
-            invalid_response: Arc::clone(&invalid_response),
-            offset: Arc::clone(&offset),
-        };
+            invalid_response: AtomicBool::new(false),
+            offset: AtomicU64::new(start),
+        });
+        let writer_state = Arc::clone(&fetch);
         let writer = Box::new(move |chunk: &[u8]| -> io::Result<()> { writer_state.write(chunk) });
 
-        let weak_for_response = Arc::downgrade(inner);
-        let response_epoch = epoch.clone();
-        let invalid_for_response = Arc::clone(&invalid_response);
+        let response = Arc::clone(&fetch);
         let on_response = Box::new(move |headers: &Headers| {
-            if response_epoch.is_current() {
-                let invalid = weak_for_response.upgrade().map_or_else(
+            if response.epoch.is_current() {
+                let invalid = response.inner.upgrade().map_or_else(
                     || response_contract(headers, start, end_exclusive).invalid,
                     |inner| {
                         !inner.capture_content_metadata(
                             headers,
                             start,
                             end_exclusive,
-                            &response_epoch,
+                            &response.epoch,
                         )
                     },
                 );
-                invalid_for_response.store(invalid, Ordering::Release);
+                response.invalid_response.store(invalid, Ordering::Release);
             }
         });
 
@@ -163,24 +160,21 @@ where
             cancel: fetch_cancel.clone(),
         });
 
-        let weak_for_complete = Arc::downgrade(inner);
-        let invalid_for_complete = Arc::clone(&invalid_response);
         let transfer = Arc::clone(&self.transfer);
-        let cb_offset = Arc::clone(&offset);
         let on_complete = Box::new(
             move |_reported_total: u64, headers: Option<&Headers>, err: Option<&NetError>| {
                 drop(source_cancel_guard);
-                let written = cb_offset.load(Ordering::Acquire).saturating_sub(start);
-                let inner = weak_for_complete.upgrade();
+                let written = fetch.offset.load(Ordering::Acquire).saturating_sub(start);
+                let inner = fetch.inner.upgrade();
                 if let Some(inner) = inner.as_ref() {
                     inner.complete_fetch(
-                        &epoch,
+                        &fetch.epoch,
                         FetchCompletion {
                             end_exclusive,
                             bytes_written: written,
                             error: err,
                             headers,
-                            invalid_response: invalid_for_complete.load(Ordering::Acquire),
+                            invalid_response: fetch.invalid_response.load(Ordering::Acquire),
                             resume_from: start,
                         },
                     );
@@ -592,8 +586,8 @@ mod tests {
             coord: &Arc<FileCoord>,
             look_ahead: Option<u64>,
         ) -> (TestReader, TestLease, Option<TestWriterHandle>) {
-            let AcquisitionResult::Pending(attachment) = store
-                .attach_pending_resource(key, coord.read_pos_handle(), look_ahead)
+            let AcquisitionResult::Pending(attachment) = coord
+                .attach(store, key, look_ahead, None)
                 .expect("attach pending resource")
             else {
                 panic!("fresh session must be pending");
@@ -789,8 +783,8 @@ mod tests {
                 cancel: fetch_cancel.clone(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: Arc::new(AtomicBool::new(false)),
-                offset: Arc::new(AtomicU64::new(0)),
+                invalid_response: AtomicBool::new(false),
+                offset: AtomicU64::new(0),
             };
             fetch.write(b"done").expect("complete body");
             assert!(!wake.active.load(Ordering::Acquire));
@@ -841,8 +835,8 @@ mod tests {
                 cancel: fetch_cancel.clone(),
                 epoch: epoch.clone(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: Arc::new(AtomicBool::new(false)),
-                offset: Arc::new(AtomicU64::new(0)),
+                invalid_response: AtomicBool::new(false),
+                offset: AtomicU64::new(0),
             };
 
             let result = writer.write(b"stale");
@@ -1670,8 +1664,8 @@ mod tests {
                 cancel: fetch_cancel,
                 epoch: epoch.clone(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: Arc::new(AtomicBool::new(contract.invalid)),
-                offset: Arc::new(AtomicU64::new(3)),
+                invalid_response: AtomicBool::new(contract.invalid),
+                offset: AtomicU64::new(3),
             };
 
             let result = writer.write(b"all!!!");
@@ -2122,7 +2116,7 @@ mod tests {
             assert!(peer.inner.upgrade().is_none());
             let successor_coord = make_coord();
             assert!(matches!(
-                store.attach_pending_resource(&key, successor_coord.read_pos_handle(), None),
+                successor_coord.attach(&store, &key, None, None),
                 Ok(AcquisitionResult::Pending(_))
             ));
         }
@@ -2155,8 +2149,8 @@ mod tests {
                 cancel: inner.source.cancel.child(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: Arc::new(AtomicBool::new(false)),
-                offset: Arc::new(AtomicU64::new(3072)),
+                invalid_response: AtomicBool::new(false),
+                offset: AtomicU64::new(3072),
             };
             fetch.write(&[0; 1024]).expect("tail lands");
             assert_eq!(source.playhead_read().cached(), Duration::from_secs(4096));
@@ -2182,8 +2176,8 @@ mod tests {
                 cancel: inner.source.cancel.child(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: Arc::new(AtomicBool::new(false)),
-                offset: Arc::new(AtomicU64::new(0)),
+                invalid_response: AtomicBool::new(false),
+                offset: AtomicU64::new(0),
             };
             fetch.write(&[0; 1024]).expect("prefix lands");
             fetch.offset.store(3072, Ordering::Release);
@@ -2247,8 +2241,8 @@ mod tests {
                 cancel: inner.source.cancel.child(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: Arc::new(AtomicBool::new(false)),
-                offset: Arc::new(AtomicU64::new(0)),
+                invalid_response: AtomicBool::new(false),
+                offset: AtomicU64::new(0),
             };
             fetch.write(&[0; 1024]).expect("prefix lands");
             fetch.offset.store(3072, Ordering::Release);

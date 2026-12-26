@@ -97,7 +97,7 @@ where
                 Arc::clone(&session),
                 session.new_reader_control(),
                 Some(ConstructionGate::default()),
-                Arc::clone(&self.emit),
+                self.emit.clone(),
             );
             let reader = OpenedVariantReader::new(plan, reader);
             self.sessions.publish_exact_two(

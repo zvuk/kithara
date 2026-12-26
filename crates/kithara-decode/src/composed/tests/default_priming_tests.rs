@@ -194,8 +194,7 @@ fn successful_seek_discards_a_deferred_output_error(tone_mp3: &'static [u8]) {
     assert_eq!(actual, expected);
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn encoder_delay_includes_backend_mp3_delay(tone_mp3: &'static [u8]) {
     let decoder = build_mp3_decoder(tone_mp3);
     assert_eq!(

@@ -139,8 +139,7 @@ fn prepared_readiness_source_preserves_negative_zero() {
     );
 }
 
-#[cfg(feature = "encoded")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "encoded"))]
 fn prepared_opus_packet_and_pcm_preserve_every_host_file_byte() {
     let pcm = assets::decoder_opus_pcm_default();
     assert_eq!(pcm.bytes().len(), 960 * 2 * size_of::<f32>());

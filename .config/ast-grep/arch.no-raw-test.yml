@@ -26,6 +26,7 @@ ignores:
   - "**/kithara-devtools/**"
   - "**/kithara-devtools-arch/**"
   - "**/kithara-devtools-context/**"
+  - "**/kithara-devtools-lease/**"
   - "**/kithara-devtools-idioms/**"
   - "**/kithara-devtools-perf/**"
   - "**/kithara-devtools-quality/**"

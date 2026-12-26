@@ -193,6 +193,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             }
             roots = self.roots.wait(roots);
         }
+        drop(roots);
         Ok(None)
     }
 

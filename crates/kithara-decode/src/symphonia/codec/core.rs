@@ -638,8 +638,7 @@ mod tests {
 
     /// An HE-AAC track with a 24 kHz core declares trim in core frames.
     /// The codec decodes SBR to 48 kHz and trims output frames.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "fdk-aac"))]
-    #[kithara::test]
+    #[kithara::test(cfg(all(not(target_arch = "wasm32"), feature = "fdk-aac")))]
     fn declared_trim_is_scaled_from_the_media_rate_to_the_output_rate() {
         let track = TrackInfo {
             packet_tick: Duration::ZERO,
@@ -663,8 +662,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "fdk-aac"))]
-    #[kithara::test]
+    #[kithara::test(cfg(all(not(target_arch = "wasm32"), feature = "fdk-aac")))]
     fn declared_trim_follows_implicit_sbr_pcm_geometry_across_reset() {
         use kithara_test_fixtures::assets::he_aac_v1;
 

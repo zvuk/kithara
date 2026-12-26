@@ -468,8 +468,7 @@ mod tests {
         assert_eq!(&bytes[44..48], &0.25_f32.to_le_bytes());
     }
 
-    #[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(all(feature = "gui", not(target_arch = "wasm32"))))]
     fn file_part_sink_factory_commits_collision_safe_sequential_wavs() {
         use std::{fs, sync::mpsc};
 

@@ -154,20 +154,7 @@ impl Catalog {
             );
         }
         validate_bindings(root, config, &checks)?;
-        let project_text = fs::read_to_string(root.join(".config/xtask.toml"))?;
-        let project_config: ProjectConfig = toml::from_str(&project_text)?;
-        let mut project: Value = toml::from_str(&project_text)?;
-        if let Some(ext) = project.get_mut("ext").and_then(Value::as_object_mut)
-            && let Some(mut ci) = ext.remove("ci")
-        {
-            if let Some(fields) = ci.as_object_mut() {
-                fields.remove("lanes");
-                fields.remove("planning");
-            }
-            ext.insert("ci_acceptance".to_owned(), ci);
-        }
-        project["nextest_contract"] =
-            toml::from_str(&fs::read_to_string(root.join(".config/nextest.toml"))?)?;
+        let (project_config, project) = project_contract(root)?;
         let pins = toml::from_str(&fs::read_to_string(root.join(&config.pins))?)?;
         Ok(Self {
             root: root.to_owned(),
@@ -182,6 +169,28 @@ impl Catalog {
     pub(super) fn fingerprint(&self) -> Result<String> {
         canonical_digest(self)
     }
+}
+
+fn project_contract(root: &Path) -> Result<(ProjectConfig, Value)> {
+    fs::metadata(root.join(".config/xtask.toml"))?;
+    let document = ProjectConfig::load_document(root)?;
+    let mut project = serde_json::to_value(&document)?;
+    let project_config: ProjectConfig = document.try_into()?;
+    if let Some(ext) = project.get_mut("ext").and_then(Value::as_object_mut)
+        && let Some(mut ci) = ext.remove("ci")
+    {
+        if let Some(fields) = ci.as_object_mut() {
+            fields.remove("lanes");
+            fields.remove("planning");
+        }
+        ext.insert("ci_acceptance".to_owned(), ci);
+    }
+    let nextest = toml::from_str(&fs::read_to_string(root.join(".config/nextest.toml"))?)?;
+    project
+        .as_object_mut()
+        .context("project document must be an object")?
+        .insert("nextest_contract".to_owned(), nextest);
+    Ok((project_config, project))
 }
 
 /// Digests a value's JSON with every object's keys sorted. The result

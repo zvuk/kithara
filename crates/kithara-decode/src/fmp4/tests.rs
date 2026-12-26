@@ -611,8 +611,7 @@ fn wrap_with_mismatched_resampler(
     decoder
 }
 
-#[cfg(feature = "resample-rubato")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "resample-rubato"))]
 #[case::unconsumed(false)]
 #[case::consumed(true)]
 fn resampled_pending_preparation_refreshes_after_live_segment_shrink(
@@ -761,8 +760,7 @@ fn composed_preparation_of_undescribed_segment_is_bounded(aac_three: (Vec<u8>, F
     assert_undescribed_segment_preparation_is_bounded(aac_three, |decoder, _| decoder);
 }
 
-#[cfg(feature = "resample-rubato")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "resample-rubato"))]
 fn resampled_preparation_of_undescribed_segment_is_bounded(aac_three: (Vec<u8>, FakeSegmented)) {
     assert_undescribed_segment_preparation_is_bounded(aac_three, wrap_with_mismatched_resampler);
 }
@@ -854,8 +852,7 @@ fn seek_backs_up_one_segment_for_aac_preroll(aac_five: (Vec<u8>, FakeSegmented))
     }
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn seek_emits_notneeded_for_symphonia_aac_segment_boundary(aac_five: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_five;
     let (mut decoder, _reads, _record) = make_decoder(blob, segmented);
@@ -873,8 +870,7 @@ fn seek_emits_notneeded_for_symphonia_aac_segment_boundary(aac_five: (Vec<u8>, F
     );
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn seek_emits_notneeded_for_symphonia_aac_first_segment(aac_five: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_five;
     let (mut decoder, _reads, _record) = make_decoder(blob, segmented);
@@ -1093,8 +1089,7 @@ fn decode_all_aac(
     out_pcm
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn symphonia_aac_decode_is_bit_identical_across_passes(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
     let pools = pools();
     let (mut codec_a, seg, ranges) = aac_codec_and_frames(&aac_init, &aac_segment);
@@ -1171,8 +1166,7 @@ fn symphonia_aac_decode_is_bit_identical_across_passes(aac_init: Vec<u8>, aac_se
     );
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test(timeout(Long))]
+#[kithara::test(timeout(Long), cfg(feature = "symphonia"))]
 fn symphonia_aac_warm_decode_keeps_pool_bytes_stable(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
     let pools = pools();
     let (mut codec, seg, ranges) = aac_codec_and_frames(&aac_init, &aac_segment);
@@ -1241,8 +1235,7 @@ fn symphonia_aac_warm_decode_keeps_pool_bytes_stable(aac_init: Vec<u8>, aac_segm
     assert_eq!(pools.stats().allocated_bytes, warm_bytes);
 }
 
-#[cfg(feature = "fdk-aac")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "fdk-aac"))]
 fn aac_head_strip_exceeds_the_bias_the_timeline_models(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
     let pools = pools();
     let (mut codec, seg, ranges) = aac_codec_and_frames(&aac_init, &aac_segment);

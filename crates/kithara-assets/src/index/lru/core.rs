@@ -63,6 +63,7 @@ impl LruIndex {
         st.eviction_candidates(cfg, pinned, offline_excluded)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub(crate) fn fits(&self, config: &EvictConfig, excluded: &HashSet<String>) -> bool {
         let (assets, bytes) = self.inner.state.lock().streaming_usage(excluded);

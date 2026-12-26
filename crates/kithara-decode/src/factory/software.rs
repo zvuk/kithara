@@ -288,8 +288,7 @@ mod tests {
         assert_eq!(decoder.native_sample_rate().get(), NATIVE_RATE);
     }
 
-    #[cfg(feature = "resample-rubato")]
-    #[kithara::test]
+    #[kithara::test(feature = "resample-rubato")]
     #[case::mp4_aac(assets::signal_profile_m4a_aac_44100_2ch().bytes(), ContainerFormat::Mp4, AudioCodec::AacLc)]
     #[case::mp4_alac(assets::signal_profile_m4a_alac_44100_2ch_16bit().bytes(), ContainerFormat::Mp4, AudioCodec::Alac)]
     #[case::ogg_vorbis(assets::signal_profile_ogg_vorbis_44100_2ch().bytes(), ContainerFormat::Ogg, AudioCodec::Vorbis)]

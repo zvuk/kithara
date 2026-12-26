@@ -9,8 +9,7 @@ use super::{
 use crate::WarpCapabilities;
 use crate::{Pitch, WarpConfig, WarpControls, consts};
 
-#[cfg(feature = "stretch-glide")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "stretch-glide"))]
 fn glide_masks_unsupported_keylock_from_its_prepared_engine() {
     let renderer = renderer(
         &WarpConfig::builder()
@@ -34,8 +33,7 @@ fn glide_masks_unsupported_keylock_from_its_prepared_engine() {
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn vinyl_varispeed_preserves_periodic_attack_positions(#[case] backend: StretchKind) {
@@ -75,8 +73,7 @@ fn vinyl_varispeed_preserves_periodic_attack_positions(#[case] backend: StretchK
     }
 }
 
-#[kithara::test]
-#[cfg(feature = "stretch-signalsmith")]
+#[kithara::test(cfg(feature = "stretch-signalsmith"))]
 fn vinyl_accepts_rates_below_one_quarter_when_the_engine_declares_them() {
     const SPEED: f32 = 0.125;
     const FRAMES: usize = 1_024;

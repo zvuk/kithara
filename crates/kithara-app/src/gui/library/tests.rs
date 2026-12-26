@@ -784,8 +784,7 @@ fn library_followup_source_roots_start_expanded() {
     assert_eq!(selected(&library.tree()), ["Startup"]);
 }
 
-#[cfg(unix)]
-#[kithara::test]
+#[kithara::test(cfg(unix))]
 fn folder_listing_skips_broken_media_links_and_follows_directory_links() {
     let dir = kithara_test_utils::temp_dir();
     let target = dir.path().join("target");

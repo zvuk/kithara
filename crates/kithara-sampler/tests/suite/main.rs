@@ -4,6 +4,7 @@
 mod bank;
 mod contract;
 mod dfd;
+mod drone;
 mod dsp;
 mod support;
 mod voices;

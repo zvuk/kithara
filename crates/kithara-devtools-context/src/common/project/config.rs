@@ -8,8 +8,11 @@ use glob::Pattern;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use toml::Table;
 
-use super::toggle::{ToggleConfig, ToggleSchema};
-use crate::consts;
+use super::document;
+use crate::{
+    common::toggle::{ToggleConfig, ToggleSchema},
+    consts,
+};
 
 /// Read, deserialize, and validate a TOML config file.
 /// # Errors
@@ -1124,7 +1127,7 @@ fn ensure_positive(name: &str, value: usize) -> Result<()> {
     Ok(())
 }
 
-fn validate_relative_path(name: &str, value: &str) -> Result<()> {
+pub(super) fn validate_relative_path(name: &str, value: &str) -> Result<()> {
     require_value(name, value)?;
     let path = Path::new(value);
     if path.is_absolute()
@@ -1138,15 +1141,48 @@ fn validate_relative_path(name: &str, value: &str) -> Result<()> {
 }
 
 impl ProjectConfig {
-    /// Load project settings from `.config/xtask.toml`.
+    /// Load project settings from the root document and its fragments.
     /// # Errors
     /// Returns read, parse, or validation errors.
     pub fn load(workspace_root: &Path) -> Result<Self> {
         let path = workspace_root.join(consts::PROJECT_CONFIG_REL);
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        load_config(&path, "project config", Self::validate)
+        Self::decode(Self::load_document(workspace_root)?, &path)
+    }
+
+    /// Compose the project document for readers that own only part of the schema.
+    /// # Errors
+    /// Returns read, syntax, include, or duplicate key errors.
+    pub fn load_document(workspace_root: &Path) -> Result<Table> {
+        document::load(workspace_root)
+    }
+
+    /// Load a snapshot. The reader receives paths relative to the root document.
+    /// # Errors
+    /// Returns read, composition, or project validation errors.
+    pub fn load_snapshot<F>(text: &str, read: F) -> Result<Self>
+    where
+        F: FnMut(&str) -> Result<String>,
+    {
+        let root = toml::from_str(text).context("parse project config")?;
+        Self::decode(
+            document::compose(root, read)?,
+            Path::new(consts::PROJECT_CONFIG_REL),
+        )
+    }
+
+    /// Workspace-relative paths of the root document and its declared fragments.
+    /// # Errors
+    /// Returns errors for an unreadable root or invalid include list.
+    pub fn input_paths(workspace_root: &Path) -> Result<BTreeSet<String>> {
+        document::input_paths(workspace_root)
+    }
+
+    fn decode(document: Table, path: &Path) -> Result<Self> {
+        let config: Self = document
+            .try_into()
+            .with_context(|| format!("parse project config: {}", path.display()))?;
+        config.validate()?;
+        Ok(config)
     }
 
     fn validate(&self) -> Result<()> {

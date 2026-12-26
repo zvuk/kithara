@@ -390,8 +390,7 @@ mod tests {
         AudioEvent, AudioSource, DecoderEvent, ResamplerKind, RubatoBackend, mock::produced_audio,
     };
 
-    #[cfg(feature = "symphonia")]
-    #[kithara::test(native, tokio, timeout(Long))]
+    #[kithara::test(native, tokio, timeout(Long), cfg(feature = "symphonia"))]
     async fn initial_decoder_preserves_a_resident_wavs_pcm() {
         use std::io::Cursor;
 
@@ -446,8 +445,12 @@ mod tests {
         .expect("resident decoder owning thread");
     }
 
-    #[cfg(all(feature = "symphonia", feature = "resample-rubato"))]
-    #[kithara::test(native, tokio, timeout(Long))]
+    #[kithara::test(
+        native,
+        tokio,
+        timeout(Long),
+        cfg(all(feature = "symphonia", feature = "resample-rubato"))
+    )]
     async fn local_wav_reports_codec_and_one_conversion_on_open_and_route_change() {
         const FIRST_RATE: u32 = 48_000;
         const NEXT_RATE: u32 = 32_000;

@@ -173,8 +173,7 @@ mod tests {
         ));
     }
 
-    #[cfg(panic = "unwind")]
-    #[kithara::test(hang_timeout_secs(1), timeout(Long))]
+    #[kithara::test(hang_timeout_secs(1), timeout(Long), cfg(panic = "unwind"))]
     fn an_unanswered_ask_fails_with_its_post_within_the_watchdog_budget() {
         struct StalledSession {
             postbox: HostPostbox<BaseCommand>,

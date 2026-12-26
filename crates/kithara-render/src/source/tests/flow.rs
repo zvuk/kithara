@@ -47,13 +47,15 @@ fn malformed_pcm_is_a_terminal_render_failure_before_it_enters_the_deck(
     ));
 }
 
-#[cfg(any(
-    feature = "stretch-identity",
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee",
-    feature = "stretch-glide"
-))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(any(
+        feature = "stretch-identity",
+        feature = "stretch-signalsmith",
+        feature = "stretch-bungee",
+        feature = "stretch-glide"
+    ))
+)]
 #[case::identity(StretchKind::Identity, false; cfg(feature = "stretch-identity"))]
 #[case::signalsmith(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee, true; cfg(feature = "stretch-bungee"))]
@@ -93,13 +95,15 @@ fn upstream_terminal_failure_keeps_its_classification(
     assert!(!source.quantum_failed);
 }
 
-#[cfg(any(
-    feature = "stretch-identity",
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee",
-    feature = "stretch-glide"
-))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(any(
+        feature = "stretch-identity",
+        feature = "stretch-signalsmith",
+        feature = "stretch-bungee",
+        feature = "stretch-glide"
+    ))
+)]
 #[case::identity(StretchKind::Identity, false; cfg(feature = "stretch-identity"))]
 #[case::signalsmith(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee, true; cfg(feature = "stretch-bungee"))]
@@ -192,12 +196,14 @@ fn upstream_terminal_failure_keeps_its_classification_after_buffered_pcm(
     }
 }
 
-#[cfg(any(
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee",
-    feature = "stretch-glide"
-))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(any(
+        feature = "stretch-signalsmith",
+        feature = "stretch-bungee",
+        feature = "stretch-glide"
+    ))
+)]
 #[case::q16(16)]
 #[case::q32(32)]
 fn unity_source_chunks_bypass_staging_without_losing_terminal_input(
@@ -318,8 +324,7 @@ fn unity_warp_preserves_samples_and_meta_across_discontinuity(
     assert_eq!(&data.samples[..], &second_samples);
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 fn live_unity_hands_over_within_its_quantum_and_a_seek_discards_the_held_source(
     half: Vec<f32>,
     quarter: Vec<f32>,
@@ -462,12 +467,14 @@ fn live_unity_hands_over_within_its_quantum_and_a_seek_discards_the_held_source(
     }
 }
 
-#[cfg(any(
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee",
-    feature = "stretch-glide"
-))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(any(
+        feature = "stretch-signalsmith",
+        feature = "stretch-bungee",
+        feature = "stretch-glide"
+    ))
+)]
 async fn rejected_staged_quantum_retains_both_owning_buffers(quarter: Vec<f32>) {
     const FRAMES: usize = 64;
 
@@ -524,8 +531,7 @@ async fn rejected_staged_quantum_retains_both_owning_buffers(quarter: Vec<f32>) 
     release(source);
 }
 
-#[kithara::test(native)]
-#[cfg(feature = "stretch-signalsmith")]
+#[kithara::test(native, cfg(feature = "stretch-signalsmith"))]
 fn projected_keylock_switch_keeps_pending_input_during_resident_output(quarter: Vec<f32>) {
     let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
     let pools = pools();
@@ -733,12 +739,11 @@ fn a_keylock_release_over_a_partly_staged_window_keeps_the_source_playing(quarte
     }
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn unavailable_warp_target_fails_before_pulling_source(quarter: Vec<f32>) {
     for backend in StretchKind::all()
         .iter()

@@ -1813,6 +1813,35 @@ impl DecodedCapture {
         }
     }
 
+    /// Read finite native PCM for `range` of `info` across contiguous chunks.
+    ///
+    /// Returns an error when the capture is rejected, `range` is empty, or the
+    /// raw sampler cannot cover a frame.
+    pub(in super::super) fn native_window(
+        &self,
+        info: AudioChunkInfo,
+        range: std::ops::Range<u64>,
+    ) -> Result<Vec<f32>, String> {
+        if self.rejected {
+            return Err("decoder observer rejected or conflicted while capturing PCM".to_owned());
+        }
+        if range.is_empty() {
+            return Err("native window has no accepted source domain".to_owned());
+        }
+        let identity = consumed::SourceIdentity::from(info);
+        let channels = usize::from(info.spec.channels());
+        let mut read = self.sampler(identity);
+        range
+            .flat_map(|frame| (0..channels).map(move |channel| (frame, channel)))
+            .map(|(frame, channel)| {
+                read(
+                    i64::try_from(frame).map_err(|error| error.to_string())?,
+                    channel,
+                )
+            })
+            .collect()
+    }
+
     pub(in super::super) fn sampler_at_domain<const N: usize>(
         &self,
         info: consumed::SourceIdentity,
@@ -3520,6 +3549,84 @@ fn decoded_capture_reader_drop_closes_observer() {
     let chunk = decoded_test_chunk(0, &[0.125, -0.25, 0.5, -0.75]);
     drop(recording);
     assert_eq!(observer.try_observe(&chunk), Err(AudioObserveError::Closed));
+}
+
+#[kithara::test(native)]
+fn native_window_joins_contiguous_chunks_and_rejects_coverage_holes() {
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
+    let fact = |frame_offset, frames, source_revision| AudioChunkInfo {
+        spec,
+        frame_offset,
+        frames,
+        source_revision,
+        media_origin: Some(Duration::ZERO),
+        ..AudioChunkInfo::default()
+    };
+    let stereo = |start: u64, frames: u64| {
+        (start..start + frames)
+            .flat_map(|frame| {
+                let sample = f32::from(u16::try_from(frame).expect("fixture frame")) * 0.125;
+                [sample, -sample]
+            })
+            .collect::<Vec<_>>()
+    };
+    let raw = stereo(0, 128);
+    let head = stereo(0, 27);
+    let rest = stereo(27, 101);
+    let mut whole = DecodedCapture {
+        samples: raw.len(),
+        ..Default::default()
+    };
+    let whole_info = fact(0, 128, 7);
+    whole.chunks.insert(
+        (7, 0),
+        (whole_info, Arc::new(sample_buffer(&pools(), &raw))),
+    );
+    assert_eq!(
+        whole
+            .native_window(whole_info, 0..128)
+            .expect("one 128-frame chunk"),
+        raw
+    );
+    let mut split = DecodedCapture {
+        samples: raw.len(),
+        ..Default::default()
+    };
+    let split_info = fact(0, 27, 7);
+    split.chunks.insert(
+        (7, 0),
+        (split_info, Arc::new(sample_buffer(&pools(), &head))),
+    );
+    split.chunks.insert(
+        (7, 27),
+        (fact(27, 101, 7), Arc::new(sample_buffer(&pools(), &rest))),
+    );
+    assert_eq!(
+        split
+            .native_window(split_info, 0..128)
+            .expect("27+101 frame partition"),
+        raw
+    );
+    assert!(split.native_window(split_info, 0..0).is_err());
+    let mut rejected = split.clone();
+    rejected.rejected = true;
+    assert!(rejected.native_window(split_info, 0..128).is_err());
+    let mut missing = split.clone();
+    missing.chunks.remove(&(7, 27));
+    assert!(missing.native_window(split_info, 0..128).is_err());
+    let mut foreign = DecodedCapture {
+        samples: raw.len(),
+        ..Default::default()
+    };
+    foreign.chunks.insert(
+        (7, 0),
+        (split_info, Arc::new(sample_buffer(&pools(), &head))),
+    );
+    foreign.chunks.insert(
+        (8, 27),
+        (fact(27, 101, 8), Arc::new(sample_buffer(&pools(), &rest))),
+    );
+    assert!(foreign.native_window(split_info, 0..128).is_err());
 }
 
 #[kithara::test]

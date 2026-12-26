@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::junit::parse_junit;
@@ -25,28 +21,7 @@ pub(super) fn collect(results: &Path, report: &Path) -> Result<Vec<String>> {
     validate(&fs::read_to_string(report)?)
 }
 
-/// Preserve each runner's suites in one CI report.
-pub(super) fn merge(files: &[PathBuf], report: &Path) -> Result<()> {
-    let mut combined = String::from("<testsuites>\n");
-    for file in files {
-        let xml =
-            fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
-        let doc = Document::parse(&xml).with_context(|| format!("parsing {}", file.display()))?;
-        for suite in doc.descendants().filter(|node| {
-            node.has_tag_name("testsuite")
-                && !node
-                    .ancestors()
-                    .skip(1)
-                    .any(|parent| parent.has_tag_name("testsuite"))
-        }) {
-            combined.push_str(&xml[suite.range()]);
-            combined.push('\n');
-        }
-    }
-    combined.push_str("</testsuites>\n");
-    fs::write(report, &combined).with_context(|| format!("writing {}", report.display()))?;
-    Ok(())
-}
+pub(super) use kithara_devtools::junit::merge;
 
 fn validate(xml: &str) -> Result<Vec<String>> {
     let doc = Document::parse(xml).context("parsing Android JUnit")?;
@@ -73,7 +48,6 @@ fn validate(xml: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consts;
 
     fn report(body: &str) -> String {
         format!("<testsuite>{body}</testsuite>")
@@ -87,7 +61,8 @@ mod tests {
 
     #[test]
     fn instrumentation_requires_reported_cases_to_pass() {
-        assert_eq!(validate(&report(&render(""))).unwrap(), [consts::RENDER]);
+        const RENDER: &str = "com.kithara.OfflineCaptureTest#rendersCleanWav";
+        assert_eq!(validate(&report(&render(""))).unwrap(), [RENDER]);
         for outcome in [
             "<skipped/>",
             "<failure/>",

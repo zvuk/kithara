@@ -800,8 +800,7 @@ mod tests {
         module::{TableColumn, TableColumnStyle, TableFrame},
     };
 
-    #[cfg(feature = "iced")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "iced"))]
     fn finite_scale_rejects_non_positive_and_non_finite_values() {
         assert_eq!(finite_scale(2.0), Some(2.0));
         assert_eq!(finite_scale(0.0), None);

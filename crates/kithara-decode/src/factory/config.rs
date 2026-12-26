@@ -100,8 +100,7 @@ mod tests {
         assert!(config.construction_gate.is_none());
     }
 
-    #[cfg(apple_backend)]
-    #[kithara::test(platform = apple)]
+    #[kithara::test(platform = apple, cfg(apple_backend))]
     fn decoder_config_custom_apple_backend_preserves_fields() {
         let handle = Arc::new(AtomicU64::new(1000));
         let builder = TestDecoderConfig::builder()

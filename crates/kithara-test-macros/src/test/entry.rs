@@ -67,6 +67,9 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
     if let Some(feature) = args.feature() {
         attributes.push(parse_quote!(#[cfg(feature = #feature)]));
     }
+    if let Some(condition) = args.cfg() {
+        attributes.push(parse_quote!(#[cfg(#condition)]));
+    }
     let params = extract_params(&func)?;
 
     // The emit paths enter dynamic flash after installing ambient. Ordinary
@@ -1305,6 +1308,75 @@ mod tests {
             .attrs
             .iter()
             .any(|attr| quote::quote!(#attr).to_string().contains("target_os"))
+    }
+
+    #[test]
+    fn test_cfg_gates_every_emitted_case() -> syn::Result<()> {
+        for mode in [
+            "",
+            "native",
+            "tokio",
+            "wasm",
+            "browser",
+            "native, browser",
+            "platform = [apple, windows]",
+        ] {
+            for predicate in ["unix", "windows", "all(not(miri), feature = \"x\")"] {
+                let args = if mode.is_empty() {
+                    format!("cfg({predicate})")
+                } else {
+                    format!("{mode}, cfg({predicate})")
+                };
+                let tests = emitted_test_sources(
+                    &args,
+                    "#[case::one(1)] #[case::two(2; cfg(not(miri)))] fn contract(#[case] value: u8) {}",
+                )?;
+                assert!(tests.len() >= 2, "{args}");
+                let expected: Meta = syn::parse_str(predicate)?;
+                let expected = quote::quote!(#expected).to_string();
+                for (_, source) in tests {
+                    assert!(
+                        source.contains(&format!("# [cfg ({expected})]")),
+                        "{args}: {source}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_cfg_options_preserve_bare_gate_expansion() -> syn::Result<()> {
+        for mode in ["native", "tokio", "wasm", "browser", "native, browser"] {
+            for source in [
+                "fn contract() {}",
+                "#[case::one(1)] #[case::two(2)] fn contract(#[case] value: u8) {}",
+            ] {
+                let bare = generate(
+                    syn::parse_str(mode)?,
+                    syn::parse_str(&format!("#[cfg(all(unix, feature = \"x\"))] {source}"))?,
+                )?;
+                let native = generate(
+                    syn::parse_str(&format!("{mode}, cfg(all(unix, feature = \"x\"))"))?,
+                    syn::parse_str(source)?,
+                )?;
+                assert_eq!(bare.to_string(), native.to_string(), "{mode}: {source}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_cfg_rejects_invalid_and_repeated_predicates() {
+        for args in [
+            "cfg(not())",
+            "cfg(not(unix, windows))",
+            "cfg(unix), cfg(windows)",
+            "cfg(unix, windows)",
+            "cfg(maybe(unix))",
+        ] {
+            assert!(syn::parse_str::<TestArgs>(args).is_err(), "{args}");
+        }
     }
 
     #[test]

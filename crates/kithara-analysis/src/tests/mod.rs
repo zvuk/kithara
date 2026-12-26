@@ -35,3 +35,6 @@ mod weighted;
 
 #[cfg(feature = "analysis-loudness")]
 mod weighted_reference;
+
+#[cfg(feature = "analysis-loudness")]
+mod local_reference;

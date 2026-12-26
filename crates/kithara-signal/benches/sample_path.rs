@@ -172,20 +172,28 @@ fn storage_path<T: kithara_sample::RawLayoutRepr>(
                 BatchSize::PerIteration,
             );
         });
+        let equilibrium = T::to_raw(T::EQUILIBRIUM);
+        let mut recycled = raw.clone();
+        let capacity = recycled.capacity();
+        group.bench_function(BenchmarkId::new("raw_recycled_capacity", frames), |b| {
+            b.iter(|| {
+                recycled.clear();
+                recycled.resize(raw.len(), equilibrium);
+                black_box(recycled.as_slice());
+            });
+        });
+        assert_eq!(recycled.capacity(), capacity);
         let mut planar = Planar::<T>::new(&pools, spec, count).expect("planes");
         let charged = pools.stats().allocated_bytes;
         group.bench_function(BenchmarkId::new("recycled_capacity", frames), |b| {
             b.iter(|| {
                 planar.clear();
                 planar.extend_frames(count).expect("recycled frames");
-                black_box(planar.channel(1).expect("right channel"));
+                black_box(planar.as_samples());
             });
         });
         assert_eq!(pools.stats().allocated_bytes, charged);
-        assert_eq!(
-            planar.channel(0).expect("silence")[0].get(),
-            T::to_raw(T::EQUILIBRIUM)
-        );
+        assert_eq!(planar.channel(0).expect("silence")[0].get(), equilibrium);
     }
     group.finish();
 }
