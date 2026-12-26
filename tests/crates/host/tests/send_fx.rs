@@ -448,6 +448,24 @@ struct Mastered {
     fx: FxRackSnapshot,
 }
 
+pub(super) async fn master_mix(
+    master: Vec<FxSlot>,
+    ducking: SessionDuckingMode,
+) -> (OfflinePlayer, kithara::host::HostOwned<Queue<TestPools>>) {
+    let harness = load_source(
+        session(vec![Late::slot(64)], master, ducking).await,
+        asset_source(&assets::metronome_sine_wav_full()).into(),
+    )
+    .await;
+    let (owned, other) = second_deck(&harness).await;
+    let half = route_to(0, RouteKnob::checked(-0.5).expect("a send"));
+    let sent = harness
+        .run(&other, |queue| queue.fx(When::Next, half))
+        .await;
+    sent.expect("the constant deck sends");
+    (harness, owned)
+}
+
 /// Both taps of a sine deck and a constant deck that sends half to [`Late`],
 /// under the metronome, and the confirmed FX values. Each batch of `edits`
 /// lands before the take, and `live` at its frame [`LIVE`].
@@ -460,17 +478,7 @@ async fn mastered_take(
     /// Blocks of a master chain take: longer than one beat, so a click sounds.
     const MASTERED_BLOCKS: usize = 48;
 
-    let harness = load_source(
-        session(vec![Late::slot(64)], master, ducking).await,
-        asset_source(&assets::metronome_sine_wav_full()).into(),
-    )
-    .await;
-    let (owned, other) = second_deck(&harness).await;
-    let half = route_to(0, RouteKnob::checked(-0.5).expect("a send"));
-    let sent = harness
-        .run(&other, |queue| queue.fx(When::Next, half))
-        .await;
-    sent.expect("the constant deck sends");
+    let (harness, owned) = master_mix(master, ducking).await;
     let host = harness.host();
     let clicking = host.with(|host| host.metronome().set_enabled(true)).await;
     clicking.expect("the metronome turns on");
