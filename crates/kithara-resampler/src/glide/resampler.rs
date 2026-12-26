@@ -191,7 +191,8 @@ impl<T: GlideSample> GlideResampler<T> {
     ) -> Result<(usize, usize), ResamplerError> {
         let ramp = self.ramp;
         let mut position_capacity = self.engine.position_capacity().min(output_capacity);
-        if self.config.anti_alias && self.filter_ratio.max(1.0) > ramp.target().max(1.0) {
+        let retune = self.config.anti_alias && self.filter_ratio.max(1.0) > ramp.target().max(1.0);
+        if retune || T::passthrough(ramp.target(), self.options.passthrough_tolerance) {
             let remaining = usize::try_from(ramp.remaining()).unwrap_or(usize::MAX);
             if remaining > 0 {
                 position_capacity = position_capacity.min(remaining);
@@ -203,8 +204,7 @@ impl<T: GlideSample> GlideResampler<T> {
         } else {
             usize::from(self.config.interpolation.padding().1)
         };
-        let span_frames = input_frames.saturating_sub(after);
-        let span = span_frames.to_f64().unwrap_or(0.0);
+        let span = input_frames.saturating_sub(after).to_f64().unwrap_or(0.0);
         let mut produced = T::positions(ramp, self.cursor.local() + 1.0, span + 1.0, positions);
         while produced > 0 && self.cursor.advance(ramp, produced - 1).reached(ramp, span) {
             produced -= 1;
