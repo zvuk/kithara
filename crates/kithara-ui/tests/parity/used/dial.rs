@@ -1,4 +1,4 @@
-use std::{cell::Cell, collections::BTreeMap};
+use std::cell::Cell;
 
 use iced::keyboard::{
     Modifiers as IcedModifiers,
@@ -12,9 +12,8 @@ use kithara_ui::{
     builtin,
     compile::compile,
     draw::{Pt, Rect},
-    ids::EndpointId,
     interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase},
-    registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
+    registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{ReadValue, Reads, Skin, UiEvent, WriteValue},
     skin::ColorRole,
     source::{MemResolver, UiConfig},
@@ -128,61 +127,45 @@ impl App for Desk {
     }
 }
 
-struct Endpoints(BTreeMap<(EndpointCategory, EndpointId), EndpointDesc>);
-
-impl Default for Endpoints {
-    fn default() -> Self {
-        Self(
-            [
-                (EndpointCategory::Model, "fixture.dial", ValueKind::Scalar),
-                (
-                    EndpointCategory::Parameter,
-                    "fixture.dial",
-                    ValueKind::Scalar,
-                ),
-                (
-                    EndpointCategory::Command,
-                    "fixture.reset",
-                    ValueKind::Trigger,
-                ),
-                (EndpointCategory::Model, "fixture.disabled", ValueKind::Bool),
-                (EndpointCategory::Model, "fixture.locked", ValueKind::Bool),
-                (EndpointCategory::Model, "fixture.title", ValueKind::Text),
-                (EndpointCategory::Model, "fixture.front0", ValueKind::Bool),
-                (EndpointCategory::Model, "fixture.front1", ValueKind::Bool),
-                (EndpointCategory::Model, "fixture.front2", ValueKind::Bool),
-                (
-                    EndpointCategory::Command,
-                    "fixture.show0",
-                    ValueKind::Trigger,
-                ),
-                (
-                    EndpointCategory::Command,
-                    "fixture.show1",
-                    ValueKind::Trigger,
-                ),
-                (
-                    EndpointCategory::Command,
-                    "fixture.show2",
-                    ValueKind::Trigger,
-                ),
-            ]
-            .into_iter()
-            .map(|(category, id, kind)| {
-                (
-                    (category, EndpointId(id.to_owned())),
-                    EndpointDesc::new(kind),
-                )
-            })
-            .collect(),
-        )
+fn endpoints() -> MapEndpoints {
+    let mut endpoints = MapEndpoints::default();
+    for (category, id, kind) in [
+        (EndpointCategory::Model, "fixture.dial", ValueKind::Scalar),
+        (
+            EndpointCategory::Parameter,
+            "fixture.dial",
+            ValueKind::Scalar,
+        ),
+        (
+            EndpointCategory::Command,
+            "fixture.reset",
+            ValueKind::Trigger,
+        ),
+        (EndpointCategory::Model, "fixture.disabled", ValueKind::Bool),
+        (EndpointCategory::Model, "fixture.locked", ValueKind::Bool),
+        (EndpointCategory::Model, "fixture.title", ValueKind::Text),
+        (EndpointCategory::Model, "fixture.front0", ValueKind::Bool),
+        (EndpointCategory::Model, "fixture.front1", ValueKind::Bool),
+        (EndpointCategory::Model, "fixture.front2", ValueKind::Bool),
+        (
+            EndpointCategory::Command,
+            "fixture.show0",
+            ValueKind::Trigger,
+        ),
+        (
+            EndpointCategory::Command,
+            "fixture.show1",
+            ValueKind::Trigger,
+        ),
+        (
+            EndpointCategory::Command,
+            "fixture.show2",
+            ValueKind::Trigger,
+        ),
+    ] {
+        endpoints.insert(category, id, EndpointDesc::new(kind));
     }
-}
-
-impl EndpointRegistry for Endpoints {
-    fn endpoint(&self, category: EndpointCategory, id: &EndpointId) -> Option<&EndpointDesc> {
-        self.0.get(&(category, id.clone()))
-    }
+    endpoints
 }
 
 fn dial(module: &str, fields: &str) -> MemResolver {
@@ -250,7 +233,7 @@ pub(super) fn retained<R>(
     acts: &[Act],
     check: impl FnOnce(&mut Ui<'_, Desk>, Pt) -> R,
 ) -> R {
-    let endpoints = Endpoints::default();
+    let endpoints = endpoints();
     let config = Config::builder()
         .endpoints(&endpoints)
         .resolver(resolver)
@@ -310,7 +293,7 @@ pub(super) fn immediate<R>(
     let ui = compile(
         "desk.klayout.ron",
         resolver,
-        &Endpoints::default(),
+        &endpoints(),
         builtin::skin_doc(),
         builtin::text_doc(),
         &UiConfig::default(),
