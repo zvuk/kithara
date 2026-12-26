@@ -9,18 +9,18 @@ pub(super) fn refused(reason: Refusal) -> Outcome<Voices> {
     Outcome::Rejected(Rejection::Refused(reason))
 }
 
-pub(super) fn play(
+pub(super) fn play<F: FnOnce(Start) -> Start>(
     rig: &mut Rig,
     at: i64,
     slot: usize,
-    f: impl FnOnce(Start) -> Start,
+    f: F,
 ) -> (VoiceId, Seq) {
     let voice = rig.control.voice().expect("voice capacity");
     let start = f(Start::new(voice, SlotId(slot)));
     (voice, rig.at(at, vec![Command::Start(start)]))
 }
 
-fn once(slot: usize, f: impl FnOnce(Start) -> Start, pcm: &[f32]) {
+fn once<F: FnOnce(Start) -> Start>(slot: usize, f: F, pcm: &[f32]) {
     let mut rig = Rig::new(config(4, 16, 64));
     let (_, s) = play(&mut rig, 0, slot, f);
     assert_eq!(rig.render(pcm.len()), pcm);

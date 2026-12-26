@@ -37,9 +37,9 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
     let mut wav = Vec::with_capacity(44 + FRAMES * 4);
     wav.extend_from_slice(b"RIFF$\x04\x00\x00WAVEfmt \x10\x00\x00\x00\x03\x00\x01\x00");
     wav.extend_from_slice(b"\x80\xbb\x00\x00\x00\xee\x02\x00\x04\x00\x20\x00data\x00\x04\x00\x00");
-    wav.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
+    wav.extend(pcm.iter().copied().flat_map(f32::to_le_bytes));
     let load = DfdLoad::new(count(HEAD)).with_loop_span(96..160);
-    let slice = load.materialize(&mut reader(), &pools(), cancel_token.clone());
+    let slice = load.materialize(&mut reader(), &pools(), &cancel_token);
     let slice = slice.expect("invariant: head");
     assert_eq!(slice.attack_head().pcm().frames().get(), HEAD);
     assert_eq!(slice.total_frames(), FRAMES);
@@ -54,14 +54,14 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         .with_frames(count(32))
         .with_start(t80);
     let mut load_slice = |req: DfdLoad| {
-        req.materialize(&mut source, &pools(), cancel_token.clone())
+        req.materialize(&mut source, &pools(), &cancel_token)
             .expect("slice")
     };
     let (first, second) = (load_slice(a), load_slice(b));
     assert_eq!((first.source_start(), first.total_frames()), (0, 40));
     assert_eq!((second.source_start(), second.total_frames()), (80, 32));
     let cancelled = DfdLoad::new(count(8));
-    let cancelled = cancelled.materialize(&mut reader(), &pools(), cancel_token_cancelled);
+    let cancelled = cancelled.materialize(&mut reader(), &pools(), &cancel_token_cancelled);
     assert!(matches!(cancelled, Err(LoadError::Cancelled)));
     let bind = |slot, backing| Command::Bind {
         slot: SlotId(slot),
@@ -119,7 +119,7 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         tails.extend(disp.poll().map(|item| item.expect("invariant: tail")));
         kithara_platform::time::sleep(Duration::from_millis(5)).await;
     }
-    let dfd = DfdLoad::new(count(HEAD)).materialize(&mut reader(), &pools(), cancel_token);
+    let dfd = DfdLoad::new(count(HEAD)).materialize(&mut reader(), &pools(), &cancel_token);
     let dfd = dfd.expect("invariant: dfd");
     let clip = mono_clip(&pcm, hz(RATE));
     let resident = clip.slice(0..FRAMES).expect("invariant: whole");

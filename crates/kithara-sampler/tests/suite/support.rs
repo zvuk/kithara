@@ -61,28 +61,6 @@ impl Rig {
         Self::with_clip(config, mono_clip(&RAMP, hz(RATE)))
     }
 
-    pub(crate) fn with_clip(config: SamplerConfig, clip: Clip) -> Self {
-        let (mut control, sampler) = sampler(config);
-        let (applied, frames) = (output(0, 0, 0), clip.pcm().frames().get());
-        let bind = |slot, range| Command::Bind {
-            slot: SlotId(slot),
-            backing: Some(clip.slice(range).expect("fixture slice").into()),
-        };
-        let mid = 2.min(frames - 1)..6.min(frames);
-        let bindings = vec![bind(0, 0..frames), bind(1, mid)];
-        control
-            .submit(&applied, When::Next, bindings)
-            .expect("bind");
-        Self {
-            clip,
-            control,
-            applied,
-            last_report: RenderReport::default(),
-            epoch: 0,
-            sampler,
-        }
-    }
-
     pub(crate) fn at(&mut self, frame: i64, commands: Vec<Command>) -> Seq {
         self.control
             .submit(&self.applied, When::At(SessionFrame::new(frame)), commands)
@@ -93,6 +71,18 @@ impl Rig {
         self.control
             .submit(&self.applied, When::Next, commands)
             .expect("invariant: next")
+    }
+
+    pub(crate) fn outcomes(&mut self) -> Vec<(Seq, Outcome<Voices>)> {
+        self.control
+            .receipts()
+            .filter(|r| r.seq().get() > 1)
+            .map(|r| {
+                let seq = r.seq();
+                let (outcome, _): (Outcome<Voices>, kithara_command::Batch<Voices>) = r.into();
+                (seq, outcome)
+            })
+            .collect()
     }
 
     pub(crate) fn render(&mut self, frames: usize) -> Vec<f32> {
@@ -110,16 +100,26 @@ impl Rig {
         sizes.iter().flat_map(|&n| self.render(n)).collect()
     }
 
-    pub(crate) fn outcomes(&mut self) -> Vec<(Seq, Outcome<Voices>)> {
-        self.control
-            .receipts()
-            .filter(|r| r.seq().get() > 1)
-            .map(|r| {
-                let seq = r.seq();
-                let (outcome, _): (Outcome<Voices>, kithara_command::Batch<Voices>) = r.into();
-                (seq, outcome)
-            })
-            .collect()
+    pub(crate) fn with_clip(config: SamplerConfig, clip: Clip) -> Self {
+        let (mut control, sampler) = sampler(config);
+        let (applied, frames) = (output(0, 0, 0), clip.pcm().frames().get());
+        let bind = |slot, range| Command::Bind {
+            slot: SlotId(slot),
+            backing: Some(clip.slice(range).expect("fixture slice").into()),
+        };
+        let mid = 2.min(frames - 1)..6.min(frames);
+        let bindings = vec![bind(0, 0..frames), bind(1, mid)];
+        control
+            .submit(&applied, When::Next, bindings)
+            .expect("bind");
+        Self {
+            clip,
+            control,
+            applied,
+            sampler,
+            last_report: RenderReport::default(),
+            epoch: 0,
+        }
     }
 }
 
@@ -131,5 +131,5 @@ pub(crate) fn applied_at(frame: i64) -> Outcome<Voices> {
 }
 
 pub(crate) fn bits(pcm: &[f32]) -> Vec<u32> {
-    pcm.iter().map(|sample| sample.to_bits()).collect()
+    pcm.iter().copied().map(f32::to_bits).collect()
 }

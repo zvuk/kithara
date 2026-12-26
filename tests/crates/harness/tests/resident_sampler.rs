@@ -41,7 +41,7 @@ fn clip(frames: usize) -> Clip {
 }
 
 #[kithara::rtsan_forbid_blocking]
-fn realtime<T>(f: impl FnOnce() -> T) -> T {
+fn realtime<T, F: FnOnce() -> T>(f: F) -> T {
     f()
 }
 

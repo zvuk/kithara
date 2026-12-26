@@ -3,6 +3,8 @@ use kithara_signal::{FrameCount, OutputContext, SessionFrame};
 
 use crate::{Command, VoiceId, Voices, engine::RetirementRx};
 
+type SubmitFailure = fn(Vec<Command>) -> SubmitError;
+
 /// Control half: mints [`VoiceId`] handles, enforces the bounded horizon, and reclaims off-RT.
 #[non_exhaustive]
 pub struct Control {
@@ -37,12 +39,6 @@ impl Control {
         self.sender.available()
     }
 
-    /// Reclaims retired DFD receivers off-RT and returns retired worker lanes.
-    #[cfg(feature = "dfd")]
-    pub fn reclaim_dfd(&mut self) -> Vec<kithara_render::LaneId> {
-        self.retired.take_lanes()
-    }
-
     /// Drains receipts since the last check and reclaims retired DFD tails off-RT.
     pub fn receipts(&mut self) -> impl Iterator<Item = Receipt<Voices>> + '_ {
         self.retired.drain();
@@ -50,6 +46,12 @@ impl Control {
         self.sender.receipts().inspect(move |receipt| {
             retired.collect(&receipt.batch().commands);
         })
+    }
+
+    /// Reclaims retired DFD receivers off-RT and returns retired worker lanes.
+    #[cfg(feature = "dfd")]
+    pub fn reclaim_dfd(&mut self) -> Vec<kithara_render::LaneId> {
+        self.retired.take_lanes()
     }
 
     /// Submits `commands` as one atomic batch within the bounded forward horizon of `applied`.
@@ -107,7 +109,7 @@ impl Control {
             basis: Vec::new(),
         };
         let seq = self.sender.send(when, batch).map_err(|error| {
-            let (kind, mut batch): (fn(Vec<Command>) -> SubmitError, _) = match error {
+            let (kind, mut batch): (SubmitFailure, _) = match error {
                 SendError::Full(b) => (SubmitError::Full, b),
                 SendError::Target(b) | SendError::Closed(b) => (SubmitError::Closed, b),
             };

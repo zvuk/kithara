@@ -17,6 +17,10 @@ use kithara_worker::TaskHandle;
 
 use crate::{DfdSlice, consts};
 
+type DfdProtocol<S, T> = DispatcherProtocol<DfdOpen<S, T>>;
+type DfdReceipt<S, T> = (Outcome<DfdProtocol<S, T>>, Batch<DfdProtocol<S, T>>);
+type DfdResult = Result<(Seq, Loaded<DfdTail>), (Seq, Rejection<LoadRefusal>)>;
+
 /// Prepared off-RT streaming tail backed by [`PcmReceiver`] for one DFD voice.
 #[derive(Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -100,7 +104,7 @@ where
     DfdOpen<S, T>: Open,
 {
     worker: PlayWorker<S>,
-    sender: Sender<DispatcherProtocol<DfdOpen<S, T>>>,
+    sender: Sender<DfdProtocol<S, T>>,
     _task: TaskHandle,
 }
 
@@ -110,65 +114,11 @@ where
     T: StreamType<Events = EventBus> + Send + 'static,
     T::Config: Send,
 {
-    /// Registers a DFD tail dispatcher on `worker`.
-    ///
-    /// # Errors
-    /// Returns [`LoadRefusal`] if `worker` already runs a dispatcher or stopped.
-    pub fn try_new(worker: PlayWorker<S>) -> Result<Self, LoadRefusal> {
-        let (sender, inbox) = channel(ChannelConfig::builder().capacity(consts::COMMANDS).build());
-        let task = worker.start_dispatcher(inbox)?;
-        Ok(Self {
-            worker,
-            sender,
-            _task: task,
-        })
-    }
-
-    /// Requests a streaming tail starting at `position` (`start_frame` in slice coordinates).
-    ///
-    /// # Errors
-    /// Returns [`SendError`] if the dispatcher command ring is full or closed.
-    pub fn request(
-        &mut self,
-        audio: AudioConfig<T, NoResamplerBackend>,
-        track: TrackConfig,
-        position: Duration,
-        start_frame: usize,
-    ) -> Result<Seq, SendError<DispatcherProtocol<DfdOpen<S, T>>>> {
-        let cmd = DispatcherCommand::Load(Box::new(LoadRequest {
-            position,
-            item: DfdOpen {
-                audio,
-                track,
-                start_frame,
-                worker: self.worker.clone(),
-            },
-            class: ServiceClass::Warm,
-            start: LaneStart::default(),
-            inbox: self.worker.lane_channel().1,
-        }));
-        let seq = self.sender.send(
-            When::Next,
-            Batch {
-                basis: Vec::new(),
-                commands: vec![cmd],
-            },
-        )?;
-        self.worker.wake();
-        Ok(seq)
-    }
-
     /// Drains ready tail opens or load refusals from [`PlayWorker`].
-    pub fn poll(
-        &mut self,
-    ) -> impl Iterator<Item = Result<(Seq, Loaded<DfdTail>), (Seq, Rejection<LoadRefusal>)>> + '_
-    {
+    pub fn poll(&mut self) -> impl Iterator<Item = DfdResult> + '_ {
         self.sender.receipts().filter_map(move |receipt| {
             let seq = receipt.seq();
-            let (outcome, _): (
-                Outcome<DispatcherProtocol<DfdOpen<S, T>>>,
-                Batch<DispatcherProtocol<DfdOpen<S, T>>>,
-            ) = receipt.into();
+            let (outcome, _): DfdReceipt<S, T> = receipt.into();
             match outcome {
                 Outcome::Applied {
                     data: Dispatched::Loaded(mut loaded),
@@ -195,5 +145,53 @@ where
         self.sender.send(When::Next, batch).map_err(|_| lane)?;
         self.worker.wake();
         Ok(())
+    }
+
+    /// Requests a streaming tail starting at `position` (`start_frame` in slice coordinates).
+    ///
+    /// # Errors
+    /// Returns [`SendError`] if the dispatcher command ring is full or closed.
+    pub fn request(
+        &mut self,
+        audio: AudioConfig<T, NoResamplerBackend>,
+        track: TrackConfig,
+        position: Duration,
+        start_frame: usize,
+    ) -> Result<Seq, SendError<DfdProtocol<S, T>>> {
+        let cmd = DispatcherCommand::Load(Box::new(LoadRequest {
+            position,
+            item: DfdOpen {
+                audio,
+                track,
+                start_frame,
+                worker: self.worker.clone(),
+            },
+            class: ServiceClass::Warm,
+            start: LaneStart::default(),
+            inbox: self.worker.lane_channel().1,
+        }));
+        let seq = self.sender.send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![cmd],
+            },
+        )?;
+        self.worker.wake();
+        Ok(seq)
+    }
+
+    /// Registers a DFD tail dispatcher on `worker`.
+    ///
+    /// # Errors
+    /// Returns [`LoadRefusal`] if `worker` already runs a dispatcher or stopped.
+    pub fn try_new(worker: PlayWorker<S>) -> Result<Self, LoadRefusal> {
+        let (sender, inbox) = channel(ChannelConfig::builder().capacity(consts::COMMANDS).build());
+        let task = worker.start_dispatcher(inbox)?;
+        Ok(Self {
+            worker,
+            sender,
+            _task: task,
+        })
     }
 }

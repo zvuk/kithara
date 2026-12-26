@@ -225,7 +225,7 @@ fn drone_scrub_crossfade_capacity_and_partition() {
         s.with_lfo(sn).with_routes(gm)
     });
     let hl = d.render(16);
-    assert!(hl.iter().all(|s| s.is_finite()) && hl.iter().any(|s| *s != 0.0));
+    assert!(hl.iter().copied().all(f32::is_finite) && hl.iter().any(|s| *s != 0.0));
     assert!(hl.windows(2).any(|p| p[0] != p[1]));
     let position = 1.0;
     d.at(16, vec![Command::Scrub { voice, position }]);

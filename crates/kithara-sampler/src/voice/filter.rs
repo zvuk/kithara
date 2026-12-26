@@ -35,26 +35,6 @@ impl Default for VoiceFilter {
 }
 
 impl VoiceFilter {
-    /// Disabled filter.
-    #[must_use]
-    pub const fn bypass() -> Self {
-        Self {
-            kind: FilterKind::Bypass,
-            cutoff_hz: consts::DEFAULT_CUTOFF_HZ,
-            q: std::f64::consts::FRAC_1_SQRT_2,
-        }
-    }
-
-    /// State-variable filter with `response`, `cutoff_hz`, and resonance `q`.
-    #[must_use]
-    pub const fn svf(response: Response, cutoff_hz: f64, q: f64) -> Self {
-        Self {
-            kind: FilterKind::Svf(response),
-            cutoff_hz,
-            q,
-        }
-    }
-
     /// Single-section biquad filter with `kind`, `cutoff_hz`, and resonance `q`.
     #[must_use]
     pub const fn biquad(kind: Type<f64>, cutoff_hz: f64, q: f64) -> Self {
@@ -62,6 +42,16 @@ impl VoiceFilter {
             kind: FilterKind::Biquad(kind),
             cutoff_hz,
             q,
+        }
+    }
+
+    /// Disabled filter.
+    #[must_use]
+    pub const fn bypass() -> Self {
+        Self {
+            kind: FilterKind::Bypass,
+            cutoff_hz: consts::DEFAULT_CUTOFF_HZ,
+            q: std::f64::consts::FRAC_1_SQRT_2,
         }
     }
 
@@ -80,8 +70,18 @@ impl VoiceFilter {
         let Some(c) = design(kind, rate, self.cutoff_hz, self.q) else {
             return false;
         };
-        let [a1, a2, b0, b1, b2]: [f32; 5] = [c.a1, c.a2, c.b0, c.b1, c.b2].map(|v| v.as_());
+        let [a1, a2, b0, b1, b2]: [f32; 5] = [c.a1, c.a2, c.b0, c.b1, c.b2].map(AsPrimitive::as_);
         a2.abs() < 1.0 && a1.abs() < 1.0 + a2 && [b0, b1, b2].into_iter().all(f32::is_finite)
+    }
+
+    /// State-variable filter with `response`, `cutoff_hz`, and resonance `q`.
+    #[must_use]
+    pub const fn svf(response: Response, cutoff_hz: f64, q: f64) -> Self {
+        Self {
+            kind: FilterKind::Svf(response),
+            cutoff_hz,
+            q,
+        }
     }
 }
 

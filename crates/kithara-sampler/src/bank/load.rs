@@ -106,9 +106,9 @@ impl DfdLoad {
         &self,
         reader: &mut R,
         pools: &PoolRegion<S>,
-        cancel: CancelToken,
+        cancel: &CancelToken,
     ) -> Result<DfdSlice, LoadError> {
-        check_cancel(&cancel)?;
+        check_cancel(cancel)?;
         let spec = reader.spec();
         let source_start = frame_index(spec, self.start)?;
         let total = if let Some(frames) = self.frames {
@@ -138,7 +138,7 @@ impl DfdLoad {
         let loop_head = if let Some(span) = &self.loop_span {
             let len = NonZeroUsize::new(span.len())
                 .filter(|_| span.end <= total.get())
-                .ok_or(DfdError::LoopBounds {
+                .ok_or_else(|| DfdError::LoopBounds {
                     loop_start: span.start,
                     total_frames: total.get(),
                 })?;
@@ -177,6 +177,62 @@ pub struct Loader {
 }
 
 impl Loader {
+    fn admit_frames(
+        &self,
+        spec: AudioSpec,
+        count: usize,
+        capacity: usize,
+        remaining: usize,
+    ) -> Result<usize, LoadError> {
+        let frames = spec.frame_count(SampleCount::new(count))?.get();
+        if count > capacity {
+            return Err(SignalError::Capacity {
+                required_samples: count,
+                available_samples: capacity,
+            }
+            .into());
+        }
+        if remaining == 0 {
+            return Err(LoadError::Budget { budget: self.limit });
+        }
+        Ok(frames)
+    }
+
+    fn append(&mut self, skip: usize, frames: usize, channels: usize) -> Result<(), SignalError> {
+        let range = self.buffer.extend_frames(FrameCount::new(frames - skip))?;
+        let src = &self.scratch[skip * channels..frames * channels];
+        for ch in 0..channels {
+            let dst = &mut self.buffer.channel_mut(ch)?[range.clone()];
+            for (sample, frame) in dst.iter_mut().zip(src.chunks_exact(channels)) {
+                *sample = frame[ch];
+            }
+        }
+        Ok(())
+    }
+
+    fn landing_skip(
+        &self,
+        spec: AudioSpec,
+        end: Duration,
+        span: Option<SourceSpan>,
+        frames: usize,
+    ) -> Result<usize, LoadError> {
+        match self.landing {
+            Landing::Skip(skip) => Ok(skip),
+            Landing::Pending(target) => {
+                let start = match span {
+                    Some(span) => {
+                        frame_index(spec, span.position_at(0).ok_or(LoadError::Landing)?)?
+                    }
+                    None => frame_index(spec, end)?
+                        .checked_sub(frames)
+                        .ok_or(LoadError::Landing)?,
+                };
+                preroll(target, start)
+            }
+        }
+    }
+
     /// Reads until the clip completes or the reader needs more input.
     /// # Errors
     /// Returns [`LoadError`] for cancellation, invalid PCM, reader failure, or budget exhaustion.
@@ -216,62 +272,6 @@ impl Loader {
         let clip = Clip::try_new(Arc::new(self.buffer))?;
         check_cancel(&self.cancel)?;
         Ok(Progress::Ready(clip))
-    }
-
-    fn landing_skip(
-        &self,
-        spec: AudioSpec,
-        end: Duration,
-        span: Option<SourceSpan>,
-        frames: usize,
-    ) -> Result<usize, LoadError> {
-        match self.landing {
-            Landing::Skip(skip) => Ok(skip),
-            Landing::Pending(target) => {
-                let start = match span {
-                    Some(span) => {
-                        frame_index(spec, span.position_at(0).ok_or(LoadError::Landing)?)?
-                    }
-                    None => frame_index(spec, end)?
-                        .checked_sub(frames)
-                        .ok_or(LoadError::Landing)?,
-                };
-                preroll(target, start)
-            }
-        }
-    }
-
-    fn admit_frames(
-        &self,
-        spec: AudioSpec,
-        count: usize,
-        capacity: usize,
-        remaining: usize,
-    ) -> Result<usize, LoadError> {
-        let frames = spec.frame_count(SampleCount::new(count))?.get();
-        if count > capacity {
-            return Err(SignalError::Capacity {
-                required_samples: count,
-                available_samples: capacity,
-            }
-            .into());
-        }
-        if remaining == 0 {
-            return Err(LoadError::Budget { budget: self.limit });
-        }
-        Ok(frames)
-    }
-
-    fn append(&mut self, skip: usize, frames: usize, channels: usize) -> Result<(), SignalError> {
-        let range = self.buffer.extend_frames(FrameCount::new(frames - skip))?;
-        let src = &self.scratch[skip * channels..frames * channels];
-        for ch in 0..channels {
-            let dst = &mut self.buffer.channel_mut(ch)?[range.clone()];
-            for (sample, frame) in dst.iter_mut().zip(src.chunks_exact(channels)) {
-                *sample = frame[ch];
-            }
-        }
-        Ok(())
     }
 }
 

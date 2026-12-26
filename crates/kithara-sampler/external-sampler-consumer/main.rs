@@ -70,7 +70,7 @@ fn refused(reason: Refusal) -> Outcome<Voices> {
     Outcome::Rejected(Rejection::Refused(reason))
 }
 
-fn scenario(clip: Clip, dfd: DfdSlice) -> Result<()> {
+fn scenario(clip: &Clip, dfd: DfdSlice) -> Result<()> {
     let nz = |v| NonZeroUsize::new(v).expect("invariant: nz");
     let bind = |slot, backing| Command::Bind { slot, backing };
     let at = |f| When::At(SessionFrame::new(f));
@@ -135,7 +135,7 @@ fn exercise(c: &mut Control, s: &mut Sampler, (one, two): (VoiceId, VoiceId)) ->
     let applied = ctx(4, 8);
     let report = s.render(&applied, &mut [out.as_mut_slice()])?;
     assert_eq!(report.active_voices(), 2);
-    assert!(out.iter().all(|v| v.is_finite()) && out.iter().any(|v| *v != 0.0));
+    assert!(out.iter().copied().all(f32::is_finite) && out.iter().any(|v| *v != 0.0));
     let receipts: Vec<_> = c.receipts().collect();
     assert_eq!(receipts[0].seq(), pending);
     assert_eq!(receipts[0].outcome(), &Outcome::Rejected(Rejection::Stale));
@@ -236,7 +236,7 @@ mod tail {
 fn main() -> Result<()> {
     let head = Clip::try_new(pcm(&DATA[..2]))?;
     scenario(
-        Clip::try_new(pcm(&DATA))?,
+        &Clip::try_new(pcm(&DATA))?,
         DfdSlice::try_new(head, 0, 8, None)?,
     )
 }
@@ -260,7 +260,7 @@ fn main() -> Result<()> {
     assert_eq!(clip.pcm().channel(0)?, DATA);
     let load = DfdLoad::new(NonZeroUsize::new(2).expect("invariant: head"));
     let load = load.with_start(spec.duration_for(2)?).with_frames(n);
-    let dfd = load.materialize(&mut rd, &p, tk)?;
+    let dfd = load.materialize(&mut rd, &p, &tk)?;
     assert_eq!(dfd.total_frames(), DATA.len());
-    scenario(clip, dfd)
+    scenario(&clip, dfd)
 }
