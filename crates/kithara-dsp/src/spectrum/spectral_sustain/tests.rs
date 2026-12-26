@@ -248,7 +248,7 @@ fn band_energy(bins: &[(f64, f64)], start: usize, end: usize) -> f64 {
     (start..=end).map(|bin| bin_energy(bins, bin)).sum()
 }
 
-fn interior_phases(bins: &[Complex<f64>]) -> Vec<f64> {
+fn interior_phases(bins: &[Complex<f64>; N_2048]) -> Vec<f64> {
     bins.get(1..NYQUIST_BIN)
         .expect("interior bins")
         .iter()
@@ -769,7 +769,12 @@ fn uniform_phase_distribution_and_decorrelation_hold() {
             .map(|&sample| Complex::new(f64::from(sample), 0.0))
             .collect();
         analysis.process(&mut bins);
-        let frame_phases: Vec<_> = bins.chunks_exact(N_2048).map(interior_phases).collect();
+        let frame_phases: Vec<_> = bins
+            .as_chunks::<N_2048>()
+            .0
+            .iter()
+            .map(interior_phases)
+            .collect();
         assert_eq!(frame_phases.len(), HOP_SPAN);
         let all_phases: Vec<_> = frame_phases.iter().flatten().copied().collect();
         let first_moment = circular_resultant(&all_phases, 1.0);
