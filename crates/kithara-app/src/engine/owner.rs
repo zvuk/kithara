@@ -554,7 +554,7 @@ mod tests {
                 .append(tone_mp3.as_str())
                 .expect("deck A takes the track");
             rig.queues[0]
-                .select(id, ::kithara::queue::Transition::None)
+                .select(id, Transition::None)
                 .expect("deck A loads the selected track while paused");
 
             let queue_tick = |rig: &mut Rig| {
