@@ -1,4 +1,4 @@
-use std::{mem::size_of, num::NonZeroU32};
+use std::{collections::VecDeque, mem::size_of, num::NonZeroU32};
 
 use kithara_apple::audio_toolbox::{
     AUDIO_CONVERTER_DECOMPRESSION_MAGIC_COOKIE, AUDIO_CONVERTER_INPUT_CHANNEL_LAYOUT,
@@ -67,6 +67,7 @@ pub(crate) struct AppleCodec {
     output_frames_seen: u64,
     output_origin: Option<Duration>,
     decoded_pts: Option<Duration>,
+    he_packets: VecDeque<HePacket>,
 }
 
 impl AppleCodec {
@@ -307,6 +308,7 @@ impl AppleCodec {
             output_frames_seen: 0,
             output_origin: None,
             decoded_pts: None,
+            he_packets: VecDeque::new(),
         })
     }
 
@@ -400,15 +402,10 @@ impl AppleCodec {
         }
     }
 
-    /// Subtract only buffered HE-AAC frames from each timestamp to preserve packet gaps.
-    fn update_native_he_pts(&mut self, pts: Duration, buffered: u64) -> DecodeResult<()> {
-        if self.codec == AudioCodec::AacHe
+    fn is_native_he(&self) -> bool {
+        self.codec == AudioCodec::AacHe
             && self.spec.sample_rate == self.codec_sample_rate
             && self.spec.sample_rate.get() == self.source_sample_rate
-        {
-            self.decoded_pts = Some(pts.saturating_sub(self.spec.duration_for(buffered)?));
-        }
-        Ok(())
     }
 
     fn calibrate_output_origin(
@@ -487,20 +484,34 @@ impl FrameCodec for AppleCodec {
         let desc = self.set_input_packet(frame_data, packet_desc)?;
         self.seed_output_origin(pts);
         let input_frames = self.input_frame_count(frame_data.len(), desc)?;
-        let buffered = self
-            .source_frames_seen
-            .saturating_sub(self.output_frames_seen);
+        let packet_start = self.source_frames_seen;
         self.source_frames_seen = self
             .source_frames_seen
             .saturating_add(u64::from(input_frames));
         self.refresh_tail_compensation();
-        let target_frames = output_frame_capacity(
+        let mut capacity = output_frame_capacity(
             input_frames,
             self.source_sample_rate,
             self.spec.sample_rate.get(),
         )?;
-        let frames = self.fill_converter(out, target_frames)?;
-        self.update_native_he_pts(pts, buffered)?;
+        let native_pts = if self.is_native_he() {
+            Some(he_output_pts(
+                &mut self.he_packets,
+                HePacket {
+                    pts,
+                    start: packet_start,
+                },
+                self.spec,
+                self.output_frames_seen,
+                &mut capacity,
+            )?)
+        } else {
+            None
+        };
+        let frames = self.fill_converter(out, capacity)?;
+        if frames > 0 && native_pts.is_some() {
+            self.decoded_pts = native_pts;
+        }
         self.calibrate_output_origin(pts, duration, frames)?;
         self.refresh_gapless_after_first_chunk();
         Ok(crate::codec::DecodedPacket::new(frames, metadata))
@@ -534,6 +545,7 @@ impl FrameCodec for AppleCodec {
             });
         }
         self.input_state.clear();
+        self.he_packets.clear();
         self.eof_drained = false;
         self.source_frames_seen = 0;
         self.output_frames_seen = 0;
@@ -598,6 +610,31 @@ impl FrameCodec for AppleCodec {
     fn track_info(&self) -> DecoderTrackInfo {
         self.track_info.clone()
     }
+}
+
+struct HePacket {
+    pts: Duration,
+    start: u64,
+}
+
+fn he_output_pts(
+    packets: &mut VecDeque<HePacket>,
+    packet: HePacket,
+    spec: AudioSpec,
+    emitted: u64,
+    capacity: &mut u32,
+) -> DecodeResult<Duration> {
+    packets.push_back(packet);
+    while packets.get(1).is_some_and(|next| next.start <= emitted) {
+        packets.pop_front();
+    }
+    if let Some(next) = packets.get(1) {
+        *capacity = u32::try_from(u64::from(*capacity).min(next.start - emitted))?;
+    }
+    let current = packets.front().ok_or(DecodeError::InvalidData {
+        detail: "missing HE-AAC packet timestamp",
+    })?;
+    output_timestamp(spec, current.pts, emitted - current.start)
 }
 
 fn packet_description(
@@ -877,8 +914,11 @@ mod output_rate_tests {
 
 #[cfg(test)]
 mod aac_lc_decode_tests {
+    use std::{collections::VecDeque, num::NonZeroU32};
+
     use kithara_bufpool::PoolRegion;
     use kithara_platform::time::Duration;
+    use kithara_signal::{AudioSpec, ChannelLayout};
     use kithara_stream::AudioCodec;
     use kithara_test_fixtures::{
         assets::he_aac_v1,
@@ -886,7 +926,9 @@ mod aac_lc_decode_tests {
     };
     use kithara_test_utils::kithara;
 
-    use super::{AppleCodec, ceil_resampled_frames, output_frame_capacity};
+    use super::{
+        AppleCodec, HePacket, ceil_resampled_frames, he_output_pts, output_frame_capacity,
+    };
     use crate::{
         codec::FrameCodec,
         consts,
@@ -1002,7 +1044,36 @@ mod aac_lc_decode_tests {
     }
 
     #[kithara::test(platform = apple)]
+    fn native_he_aac_delays_gaps_until_buffered_pcm_ends() {
+        const RATE: u32 = 44_100;
+        const PACKET_FRAMES: u32 = 2048;
+        const CASES: [(u64, u64, u64, u64, u32); 5] = [
+            (0, 0, 0, 0, 2048),
+            (2048, 2048, 0, 0, 2048),
+            (4096, 48_196, 2048, 2048, 2048),
+            (6144, 50_244, 3072, 3072, 1024),
+            (8192, 52_292, 4096, 48_196, 2048),
+        ];
+
+        let spec = AudioSpec::new(ChannelLayout::STEREO, NonZeroU32::new(RATE).expect("rate"));
+        let mut packets = VecDeque::new();
+        for (start, pts, emitted, expected, limit) in CASES {
+            let packet = HePacket {
+                pts: spec.duration_for(pts).expect("packet time"),
+                start,
+            };
+            let mut capacity = PACKET_FRAMES;
+            let actual = he_output_pts(&mut packets, packet, spec, emitted, &mut capacity)
+                .expect("PCM timestamp");
+            assert_eq!(spec.frame_at(actual).expect("PCM frame"), expected);
+            assert_eq!(capacity, limit);
+        }
+    }
+
+    #[kithara::test(platform = apple)]
     fn native_he_aac_preserves_packet_origin_and_gaps_across_reset() {
+        const GAP_INDEX: usize = 2;
+        const PACKETS: usize = 6;
         const GAP: Duration = Duration::from_secs(1);
         const SEEK: Duration = Duration::from_secs(3);
 
@@ -1021,12 +1092,18 @@ mod aac_lc_decode_tests {
                 codec.flush().expect("reset HE-AAC");
             }
             let mut emitted = 0;
-            let mut before_gap = false;
-            let mut after_gap = false;
-            for (packet, gap) in packets
-                .iter()
-                .zip([Duration::ZERO, Duration::ZERO, GAP, GAP])
-            {
+            let boundary = spec
+                .frame_at(
+                    init.time_at(packets.get(GAP_INDEX).expect("post-gap packet").decode_time)
+                        - first,
+                )
+                .expect("gap boundary");
+            for (index, packet) in packets.iter().take(PACKETS).enumerate() {
+                let gap = if index < GAP_INDEX {
+                    Duration::ZERO
+                } else {
+                    GAP
+                };
                 let pts = origin + init.time_at(packet.decode_time) + gap;
                 let decoded = codec
                     .decode_frame(
@@ -1041,18 +1118,25 @@ mod aac_lc_decode_tests {
                     )
                     .expect("decode HE-AAC");
                 if decoded.frames > 0 {
-                    let start = origin + first + gap;
+                    let start = origin
+                        + first
+                        + if emitted < boundary {
+                            Duration::ZERO
+                        } else {
+                            GAP
+                        };
                     let actual = codec.decoded_pts().expect("native HE-AAC timestamp");
                     assert_eq!(
                         spec.frame_at(actual).expect("decoded frame"),
                         spec.frame_at(start).expect("packet origin") + emitted
                     );
+                    if emitted < boundary {
+                        assert!(emitted + u64::from(decoded.frames) <= boundary);
+                    }
                     emitted += u64::from(decoded.frames);
-                    before_gap |= gap.is_zero();
-                    after_gap |= !gap.is_zero();
                 }
             }
-            assert!(before_gap && after_gap, "need PCM on both sides of the gap");
+            assert!(emitted > boundary, "need PCM on both sides of the gap");
         }
     }
 
