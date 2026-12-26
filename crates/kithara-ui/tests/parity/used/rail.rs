@@ -120,23 +120,33 @@ fn a_nested_rail_tab_consumes_the_press() {
 }
 
 #[kithara::test]
-fn nested_leaf_consumes_the_press() {
+#[case("page")]
+#[case("app-bar")]
+fn nested_leaf_consumes_the_press(#[case] module: &str) {
     let resolver = documents(
-        "page",
+        module,
         r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
         Pressable(id: "switch", press: Command(id: "fixture.show0"),
-            child: Button(id: "tab", label: "Tab", write: Command(id: "fixture.show1"))),
+            button: (name: "Switch"), child: Button(id: "tab", label: "Tab", write: Command(id: "fixture.show1"))),
     ])"#,
     );
-    for (host, events) in published("page", &resolver, || Desk::at(0.5), "demo/tab", &CLICK) {
+    for (host, events) in published(
+        module,
+        &resolver,
+        || Desk::at(0.5),
+        "demo/tab",
+        &[Act::Press, Act::Release, ENTER],
+    ) {
         assert_eq!(events, [show(1)], "{host}");
     }
 }
 
 #[kithara::test]
-fn nested_step_surface_consumes_the_drag() {
+#[case("page")]
+#[case("app-bar")]
+fn nested_step_surface_consumes_the_drag(#[case] module: &str) {
     let resolver = documents(
-        "page",
+        module,
         r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
         Pressable(id: "switch", press: Command(id: "fixture.show0"),
             child: Row(id: "tempo", size: (w: Fixed(60.0), h: Fixed(42.0)), gap: 0.0, pad: 0.0,
@@ -147,7 +157,7 @@ fn nested_step_surface_consumes_the_drag() {
     );
     let acts = [Act::Press, Act::Travel(0.0, 14.0), Act::Release];
     let [(_, kept), (_, rebuilt)] =
-        published("page", &resolver, || Desk::at(0.5), "demo/face", &acts);
+        published(module, &resolver, || Desk::at(0.5), "demo/face", &acts);
     assert_eq!(
         rebuilt,
         [

@@ -948,15 +948,19 @@ fn a_hidden_reveal_button_loses_keyboard_focus() {
 }
 
 #[kithara::test]
-fn conflicting_resets_on_one_path_fail_compilation() {
+#[case(r#"write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")"#)]
+#[case(r#"reset: Command(id: "fixture.show1")"#)]
+fn conflicting_knob_writes_fail_compilation(#[case] base: &str) {
     let resolver = documents(
         "app-bar",
-        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
+        &format!(
+            r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
             base: Knob(id: "dial", read: Model(id: "fixture.dial"),
-                write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")),
+                {base}),
             steps: [(from: 180.0, node: Knob(id: "dial", disabled: Model(id: "fixture.front0"),
                 read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"),
-                reset: Command(id: "fixture.show1")))])"#,
+                reset: Command(id: "fixture.show1")))])"#
+        ),
     );
     let endpoints = endpoints();
     let config = Config::builder()

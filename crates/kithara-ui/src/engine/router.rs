@@ -113,12 +113,12 @@ impl Router {
         if let Input::ModifiersChanged(modifiers) = input {
             self.modifiers = modifiers;
         }
-        self.focus_on_press(components, input, targets);
-        if let Some(component) = components
-            .iter_mut()
-            .find(|component| component.captures_pointer())
+        if let Some(index) = components
+            .iter()
+            .position(RetainedComponent::captures_pointer)
         {
-            return Self::handle_captured(component, input, targets, now);
+            self.focus_on_press(components, input, targets);
+            return Self::handle_captured(&mut components[index], input, targets, now);
         }
         let press = match input {
             Input::ModifiersChanged(_) => return None,
@@ -141,8 +141,11 @@ impl Router {
             if outcome == Outcome::IGNORED {
                 continue;
             }
-            return emission(component.event_path().to_owned(), child, outcome);
+            let result = emission(component.event_path().to_owned(), child, outcome);
+            self.focus_on_press(components, input, std::slice::from_ref(target));
+            return result;
         }
+        self.focus_on_press(components, input, &[]);
         None
     }
 

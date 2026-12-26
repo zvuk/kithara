@@ -447,6 +447,27 @@ impl HostedLayout {
         }
     }
 
+    pub(super) fn hits_pressable_surface(&self, targets: &[Target<'_>]) -> bool {
+        let Some(hit) = targets.iter().rev().find(|target| target.hit.over()) else {
+            return false;
+        };
+        let mut found = false;
+        self.for_each_layout(&mut |node| {
+            if let Self::Pressable {
+                plan,
+                child: Some(child),
+                ..
+            } = node
+                && plan.path() == hit.path
+            {
+                child.for_each_layout(&mut |descendant| {
+                    found |= matches!(descendant, Self::Group { surfaced: true, .. });
+                });
+            }
+        });
+        found
+    }
+
     pub(super) fn module(spec: ModuleHost<'_>) -> Self {
         let ModuleHost {
             instance,

@@ -149,6 +149,7 @@ pub(crate) struct Census {
     writes: BTreeMap<String, BTreeMap<Gesture, Target>>,
     read: BTreeSet<String>,
     named: Vec<Named>,
+    read_only_knobs: BTreeMap<String, SourceUri>,
 }
 
 impl Census {
@@ -171,6 +172,15 @@ impl Census {
     }
 
     pub(crate) fn finish(self) -> Result<ViewWrites, UiDocError> {
+        for (path, origin) in self.read_only_knobs {
+            if self
+                .writes
+                .get(&path)
+                .is_some_and(|writes| writes.contains_key(&Gesture::Scalar))
+            {
+                return Err(UiDocError::ConflictingWrite { origin, path });
+            }
+        }
         if let Some(named) = self.named.iter().find(|named| {
             !self
                 .declared
@@ -250,6 +260,10 @@ impl Census {
         site: ControlSite<'_>,
         origin: &SourceUri,
     ) -> Result<(), UiDocError> {
+        if matches!(site.control, ControlNode::Knob { .. }) && site.write.is_none() {
+            self.read_only_knobs
+                .insert(site.path.to_owned(), origin.clone());
+        }
         if let Some(selection) = Tabs::selected(site, origin) {
             self.note_pages(selection);
         }

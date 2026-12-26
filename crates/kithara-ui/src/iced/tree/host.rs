@@ -189,6 +189,20 @@ impl Zone {
 }
 
 impl Host<'_> {
+    fn child_first(
+        &self,
+        input: Option<Input<'_>>,
+        targets: &[Target<'_>],
+        engine: &Engine,
+        menu_open: bool,
+    ) -> bool {
+        matches!(self.layout, HostedLayout::Pressable { child: None, .. })
+            || (matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
+                && !engine.captures_pointer()
+                && !menu_open
+                && self.layout.hits_pressable_surface(targets))
+    }
+
     /// The box of the control that the keyboard drives, unless a window around
     /// it hides a part of it.
     fn focused_bounds(
@@ -220,8 +234,7 @@ impl Host<'_> {
         &self,
         engine: &mut Engine,
         input: Option<Input<'_>>,
-        layout: Layout<'_>,
-        cursor: Cursor,
+        targets: &[Target<'_>],
         shell: &mut Shell<'_, Published>,
         child_first: bool,
     ) -> Captured {
@@ -234,10 +247,7 @@ impl Host<'_> {
             }
             return Captured::default();
         }
-        let targets = self
-            .layout
-            .targets_with_engine(layout, cursor, Some(engine));
-        let Some(emission) = engine.handle(input, &targets, Instant::now()) else {
+        let Some(emission) = engine.handle(input, targets, Instant::now()) else {
             return Captured::default();
         };
         let event = emission.outcome.is_captured();
@@ -539,7 +549,18 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
         let text_before = state.engine.text_input_snapshots();
-        let child_first = matches!(self.layout, HostedLayout::Pressable { child: None, .. });
+        let targets = input
+            .map(|_| {
+                self.layout
+                    .targets_with_engine(layout, cursor, Some(&state.engine))
+            })
+            .unwrap_or_default();
+        let child_first = self.child_first(
+            input,
+            &targets,
+            &state.engine,
+            picker_before.iter().any(|(_, snapshot)| snapshot.open),
+        );
         if child_first {
             self.child.as_widget_mut().update(
                 &mut tree.children[0],
@@ -553,8 +574,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             );
         }
         let state = tree.state.downcast_mut::<State>();
-        let captured =
-            self.route_input(&mut state.engine, input, layout, cursor, shell, child_first);
+        let captured = self.route_input(&mut state.engine, input, &targets, shell, child_first);
         if state.engine.focused_path().is_some()
             && focus_before.as_deref() != state.engine.focused_path()
         {
