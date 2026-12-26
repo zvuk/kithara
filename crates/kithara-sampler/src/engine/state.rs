@@ -184,7 +184,7 @@ impl State {
         let streamed = matches!(item, SampleBacking::Dfd(d) if !d.is_fully_resident());
         let rev_dfd = streamed && start.direction() == Direction::Reverse;
         require(!rev_dfd, Refusal::ReverseDfd(id))?;
-        self.validate_rate(id, start.rate(), start.zero_rate(), streamed)?;
+        Self::validate_rate(id, start.rate(), start.zero_rate(), streamed)?;
         validate_start_params(start, self.max_mod_routes, rate)?;
         let span = checked_span(item, id, start.span())?;
         let drone = (start.rate() == 0.0)
@@ -214,12 +214,12 @@ impl State {
     fn set_rate(&mut self, id: VoiceId, next: f64) -> Result<(), Refusal> {
         let v = self.live_mut(id)?;
         let (mode, streamed, current) = (v.zero_rate, v.dfd.is_some(), v.drone);
-        self.validate_rate(id, next, mode, streamed)?;
+        Self::validate_rate(id, next, mode, streamed)?;
         if next == 0.0 && current.is_none() {
             let slot = self.drone_slot()?;
             self.live_mut(id)?.drone = Some(slot);
         }
-        self.live_mut(id)?.rate = next;
+        self.live_mut(id)?.set_rate(next);
         Ok(())
     }
 
@@ -230,7 +230,6 @@ impl State {
     }
 
     fn validate_rate(
-        &self,
         id: VoiceId,
         rate: f64,
         mode: ZeroRateMode,

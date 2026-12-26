@@ -13,7 +13,7 @@ use kithara_test_utils::{
 };
 
 use super::{
-    support::{RATE, Rig, bits, count, hz, mono_clip},
+    support::{RATE, Rig, applied_at, bits, count, hz, mono_clip},
     voices::{play, refused},
 };
 
@@ -38,6 +38,29 @@ fn spectral_setup_uses_the_caller_budget_and_zero_capacity_needs_no_pcm() {
 
 fn pad(start: Start) -> Start {
     start.with_rate(0.0).with_zero_rate(ZeroRateMode::DronePad)
+}
+
+#[kithara::test]
+fn same_frame_rate_override_frees_an_unstarted_drone() {
+    for separate in [false, true] {
+        let mut r = rig(&[0.25; 512], 1);
+        let (voice, _) = play(&mut r, 0, 0, |s| s.with_zero_rate(ZeroRateMode::DronePad));
+        assert_eq!(r.render(1), [0.25]);
+        let enter = Command::Rate { voice, rate: 0.0 };
+        let resume = Command::Rate { voice, rate: 1.0 };
+        let next = r.control.voice().expect("generation");
+        let start = Command::Start(pad(Start::new(next, SlotId(0))));
+        let seq = if separate {
+            r.at(1, vec![enter]);
+            r.at(1, vec![resume]);
+            r.at(1, vec![start])
+        } else {
+            r.at(1, vec![enter, resume, start])
+        };
+        assert_eq!(r.render(1), [0.25]);
+        assert_eq!(r.outcomes().pop(), Some((seq, applied_at(1))));
+        assert_eq!(r.last_report.active_voices(), 2);
+    }
 }
 
 fn source() -> Vec<f32> {

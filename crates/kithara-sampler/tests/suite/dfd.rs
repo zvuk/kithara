@@ -1,7 +1,7 @@
 use kithara_assets::{AssetStore, StorageBackend};
 use kithara_audio::{
-    AudioConfig, AudioControlMock, AudioRead, AudioReadMock, NoResamplerBackend, PendingReason,
-    ReadOutcome, SeekOutcome, mock::TestPcmReader,
+    AudioConfig, AudioRead, NoResamplerBackend, PendingReason, ReadOutcome, SeekOutcome,
+    mock::{AudioControlMock, AudioReadMock, TestPcmReader},
 };
 use kithara_dsp::filter::Response;
 use kithara_file::{File, FileConfig, FileSrc};
@@ -36,11 +36,12 @@ fn dfd_load_observes_cancellation_from_a_pending_read(cancel_token: CancelToken)
     let mut reader = Unimock::new((
         AudioReadMock::spec.each_call(matching!()).returns(spec),
         AudioControlMock::seek
-            .each_call(matching!(_))
+            .some_call(matching!(_))
             .returns(Ok(SeekOutcome::Landed {
                 target: Duration::ZERO,
                 landed_at: Duration::ZERO,
-            })),
+            }))
+            .once(),
         AudioReadMock::read
             .each_call(matching!(_))
             .answers_arc(Arc::new(move |_, _| {

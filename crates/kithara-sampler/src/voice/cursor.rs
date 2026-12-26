@@ -76,7 +76,7 @@ pub(crate) struct Voice {
     pub(crate) id: VoiceId,
     pub(crate) zero_rate: ZeroRateMode,
     pub(crate) gain: f32,
-    pub(crate) rate: f64,
+    rate: f64,
     direction: Direction,
     position: f64,
     drone_fade: u32,
@@ -109,6 +109,13 @@ impl Voice {
                 Direction::Reverse => frames.saturating_sub(1).as_(),
             },
             drone_fade: consts::DRONE_FADE_FRAMES * u32::from(start.rate() == 0.0),
+        }
+    }
+
+    pub(crate) fn set_rate(&mut self, rate: f64) {
+        self.rate = rate;
+        if rate != 0.0 && self.drone_fade == 0 {
+            self.drone = None;
         }
     }
 

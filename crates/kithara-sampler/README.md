@@ -82,9 +82,10 @@ Then drain `reclaim_dfd`, call `DfdDispatcher::release` for each lane, and retry
 
 Unbuffered entries support forward playback and loops within one resident head.
 They refuse reverse, scrub and zero rate. Missing tail frames emit silence as the cursor advances.
-`DronePad` sustains resident PCM at zero rate with the shared `SpectralSustain` kernel.
-Configure `max_drone_voices` before construction. Zero capacity builds no FFT plans or spectral buffers.
-Each slot uses a 256-frame FFT, a 128-frame hop, and separate channel state.
-Scrub commands update the cursor at their target frame. The next spectral hop reads the new window and preserves overlap history.
-Rate transitions use a 64-frame equal-power fade. Fade-outs retain their spectral slot until the fade completes.
-Sampler construction takes the caller's `PoolRegion` off-RT and returns `SamplerError` if spectral setup or pooled allocation fails.
+
+`DronePad` uses `SpectralSustain` at zero rate. Set `max_drone_voices` to zero to skip FFT setup and spectral buffers.
+Construction uses the caller's `PoolRegion` off-RT and returns `SamplerError` on failure.
+
+Each channel uses a 256-frame FFT with a 128-frame hop.
+Scrub updates the cursor at the target frame. The next hop reads the new window and keeps overlap history.
+A 64-frame equal-power fade retains the slot until fade-out ends.
