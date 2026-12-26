@@ -45,9 +45,16 @@ impl LruIndex {
         self.inner.attach_to(hub);
     }
 
-    #[must_use]
-    pub(crate) fn contains(&self, root: &str) -> bool {
-        self.inner.state.lock().contains_key(root)
+    delegate::delegate! {
+        to self.inner.state.lock() {
+            #[must_use]
+            #[call(contains_key)]
+            pub(crate) fn contains(&self, root: &str) -> bool;
+            #[must_use]
+            pub(crate) fn roots(&self) -> Vec<String>;
+            #[call(total_bytes)]
+            pub(crate) fn total_bytes_best_effort(&self) -> u64;
+        }
     }
 
     pub(crate) fn ephemeral() -> Self {
@@ -94,15 +101,6 @@ impl LruIndex {
             flush_sync(&self.inner)?;
         }
         Ok(())
-    }
-
-    #[must_use]
-    pub(crate) fn roots(&self) -> Vec<String> {
-        self.inner.state.lock().roots()
-    }
-
-    pub(crate) fn total_bytes_best_effort(&self) -> u64 {
-        self.inner.state.lock().total_bytes()
     }
 
     /// Touch (mark as most-recent) an asset. Returns `true` if a new

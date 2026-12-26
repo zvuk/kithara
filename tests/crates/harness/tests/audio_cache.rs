@@ -1,10 +1,9 @@
 use std::num::NonZeroU32;
 
+use kithara::{platform::sync::mpsc::channel, signal::AudioSpec};
 use kithara_audio_cache::{
     AudioCache, AudioCacheConfig, CacheError, MaterializedAudio, ReadOutcome, TrackScope,
 };
-use kithara_platform::sync::mpsc::channel;
-use kithara_signal::AudioSpec;
 use kithara_test_utils::{bufpool::pools, cancel_token, kithara};
 
 #[kithara::rtsan_forbid_blocking]

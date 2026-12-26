@@ -216,10 +216,17 @@ where
         Ok(())
     }
 
-    /// Return the configured page length in frames.
-    #[must_use]
-    pub const fn page_frames(&self) -> usize {
-        self.config.page_frames
+    delegate::delegate! {
+        to self.config {
+            /// Return the configured page length in frames.
+            #[must_use]
+            #[field]
+            pub const fn page_frames(&self) -> usize;
+            /// Return the configured RAM budget in bytes.
+            #[must_use]
+            #[field]
+            pub const fn ram_bytes(&self) -> usize;
+        }
     }
 
     pub(crate) fn page_payload_bytes(&self, spec: AudioSpec) -> Result<usize, CacheError> {
@@ -291,12 +298,6 @@ where
             loaded += 1;
         }
         Ok(loaded)
-    }
-
-    /// Return the configured RAM budget in bytes.
-    #[must_use]
-    pub const fn ram_bytes(&self) -> usize {
-        self.config.ram_bytes
     }
 
     /// Reserve pooled decoder storage. Pass zero to release the reservation.

@@ -5142,6 +5142,7 @@ dependencies = [
 name = "kithara-audio-cache"
 version = "0.0.1-alpha5"
 dependencies = [
+ "delegate",
  "fieldwork",
  "kithara-assets",
  "kithara-bufpool",
@@ -6129,8 +6130,6 @@ dependencies = [
  "kithara",
  "kithara-audio-cache",
  "kithara-integration-tests",
- "kithara-platform",
- "kithara-signal",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",

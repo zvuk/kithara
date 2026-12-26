@@ -205,6 +205,42 @@ where
         })
     }
 
+    fn convert_page<DstK>(
+        &mut self,
+        source: PageView<'_, B::Element>,
+        policy: ConversionPolicy,
+        dst_bytes: usize,
+        staged_bytes: usize,
+    ) -> Result<(Arc<Page<DstK::Buffer>>, usize), CacheError>
+    where
+        DstK: PageKey<S>,
+        DstK::Buffer: PlaneStorage + Send + Sync + 'static,
+        <DstK::Buffer as PlaneStorage>::Element: SamplePrepare<B::Element>,
+    {
+        if self.cancel.is_cancelled() {
+            return Err(CacheError::Cancelled);
+        }
+        self.collect();
+        self.make_room_with(dst_bytes, staged_bytes, CacheWritePolicy::Playback)?;
+        let mut dst_page = loop {
+            match DstK::allocate_page(&self.pools, source.samples.len()) {
+                Err(CacheError::Budget) => self.evict_one()?,
+                result => break result?,
+            }
+        };
+        let actual = page_bytes(&dst_page);
+        self.make_room_with(actual, staged_bytes, CacheWritePolicy::Playback)?;
+        for (&s, out) in source.samples.iter().zip(dst_page.iter_mut()) {
+            *out = <<DstK::Buffer as PlaneStorage>::Element as SamplePrepare<B::Element>>::convert_sample(s, policy)?;
+        }
+        let arc = Arc::new(Page {
+            samples: dst_page,
+            frames: source.valid_frames,
+            span: source.source_span,
+        });
+        Ok((arc, actual))
+    }
+
     /// Prepare and pin `pages` in representation `DstK` under `policy` off RT.
     ///
     /// # Errors
@@ -248,27 +284,8 @@ where
                 table.push(None);
                 continue;
             };
-            if self.cancel.is_cancelled() {
-                return Err(CacheError::Cancelled);
-            }
-            self.collect();
-            self.make_room_with(dst_bytes, staged_bytes, CacheWritePolicy::Playback)?;
-            let mut dst_page = loop {
-                match DstK::allocate_page(&self.pools, src_page.samples.len()) {
-                    Err(CacheError::Budget) => self.evict_one()?,
-                    result => break result?,
-                }
-            };
-            let actual = page_bytes(&dst_page);
-            self.make_room_with(actual, staged_bytes, CacheWritePolicy::Playback)?;
-            for (&s, out) in src_page.samples.iter().zip(dst_page.iter_mut()) {
-                *out = <Elem<DstK> as SamplePrepare<B::Element>>::convert_sample(s, policy)?;
-            }
-            let arc = Arc::new(Page {
-                samples: dst_page,
-                frames: src_page.valid_frames,
-                span: src_page.source_span,
-            });
+            let (arc, actual) =
+                self.convert_page::<DstK>(src_page, policy, dst_bytes, staged_bytes)?;
             staged_bytes += actual;
             staged.push((idx, Arc::clone(&arc)));
             table.push(Some(arc));

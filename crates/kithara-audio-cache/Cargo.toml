@@ -14,6 +14,7 @@ kithara-platform = { workspace = true }
 kithara-sample = { workspace = true }
 kithara-signal = { workspace = true }
 
+delegate = { workspace = true }
 fieldwork = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

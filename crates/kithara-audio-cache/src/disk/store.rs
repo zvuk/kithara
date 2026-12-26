@@ -325,6 +325,28 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         dp(self.store.scope::<Self>(&AssetSource::Local { path }))
     }
 
+    fn read_geometry(
+        r: &AssetReader<S>,
+        got: &mut [u8; consts::MAX_HEADER],
+        base: usize,
+    ) -> Result<Option<SourceSpan>, CacheError> {
+        match &got[..4] {
+            b"KAC2" => Ok(None),
+            b"KAM2" => {
+                let bytes = &mut got[base..base + consts::SPAN_BYTES];
+                if dp(r.read_at(to_u64(base)?, bytes))? != bytes.len() {
+                    return Err(CacheError::DiskPage);
+                }
+                let mut words = [0; 24];
+                for (word, bytes) in words.iter_mut().zip(bytes.chunks_exact(8)) {
+                    *word = u64::from_le_bytes(dp(bytes.try_into())?);
+                }
+                Ok(Some(dp(SourceSpan::try_from(words))?))
+            }
+            _ => Err(CacheError::DiskPage),
+        }
+    }
+
     fn verify_header(
         r: &AssetReader<S>,
         k: &MaterializationKey,
@@ -346,21 +368,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         if valid > c.1 {
             return Err(CacheError::DiskPage);
         }
-        let span = match &got[..4] {
-            b"KAC2" => None,
-            b"KAM2" => {
-                let bytes = &mut got[base..base + consts::SPAN_BYTES];
-                if dp(r.read_at(to_u64(base)?, bytes))? != bytes.len() {
-                    return Err(CacheError::DiskPage);
-                }
-                let mut words = [0; 24];
-                for (word, bytes) in words.iter_mut().zip(bytes.chunks_exact(8)) {
-                    *word = u64::from_le_bytes(dp(bytes.try_into())?);
-                }
-                Some(dp(SourceSpan::try_from(words))?)
-            }
-            _ => return Err(CacheError::DiskPage),
-        };
+        let span = Self::read_geometry(r, &mut got, base)?;
         let (hdr, hlen) = Self::header(k, (c.0, valid), span)?;
         let len = hlen.checked_add(pay).ok_or(CacheError::DiskPage)?;
         if r.len() != Some(to_u64(len)?) || got[..hlen] != hdr[..hlen] {

@@ -28,24 +28,13 @@ pub enum WriteStatus {
 }
 
 impl AudioCacheWriter {
-    /// Publish one complete page. An existing page is never mutated.
-    ///
-    /// # Errors
-    /// Returns an error for cancellation, invalid producer output, or budget refusal.
-    pub fn write<S, B, P>(
+    fn check_write<S: Send + Sync + 'static, B: PlaneStorage>(
         &self,
-        cache: &mut AudioCache<S, B>,
+        cache: &AudioCache<S, B>,
         index: usize,
         frames: usize,
         span: Option<SourceSpan>,
-        producer: &mut P,
-    ) -> Result<WriteStatus, CacheError>
-    where
-        S: Send + Sync + 'static,
-        B: PlaneStorage + Send + Sync + 'static,
-        B::Element: CacheElement,
-        P: AudioProducer<B::Element> + ?Sized,
-    {
+    ) -> Result<(), CacheError> {
         if self.cancel.is_cancelled() {
             return Err(CacheError::Cancelled);
         }
@@ -66,6 +55,29 @@ impl AudioCacheWriter {
         {
             return Err(CacheError::Configuration);
         }
+        Ok(())
+    }
+
+    /// Publish one complete page. An existing page is never mutated.
+    ///
+    /// # Errors
+    /// Returns an error for cancellation, invalid producer output, or budget refusal.
+    pub fn write<S, B, P>(
+        &self,
+        cache: &mut AudioCache<S, B>,
+        index: usize,
+        frames: usize,
+        span: Option<SourceSpan>,
+        producer: &mut P,
+    ) -> Result<WriteStatus, CacheError>
+    where
+        S: Send + Sync + 'static,
+        B: PlaneStorage + Send + Sync + 'static,
+        B::Element: CacheElement,
+        P: AudioProducer<B::Element> + ?Sized,
+    {
+        self.check_write(cache, index, frames, span)?;
+        let pf = cache.config.page_frames;
         if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index)) {
             cache.clock = cache.clock.saturating_add(1);
             entry.touched = cache.clock;
