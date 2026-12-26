@@ -87,6 +87,14 @@ impl DfdSlice {
         }
     }
 
+    #[cfg(feature = "dfd")]
+    pub(crate) fn tail_offset(&self, info: &kithara_signal::AudioChunkInfo) -> Option<usize> {
+        if info.spec != self.spec() || info.media_origin != Some(self.media_origin) {
+            return None;
+        }
+        usize::try_from(info.frame_offset).ok()
+    }
+
     pub(crate) fn resident_sample(&self, channel: usize, frame: usize) -> Option<f32> {
         let (offset, clip) = if frame < self.head_frames() {
             (frame, &self.attack_head)

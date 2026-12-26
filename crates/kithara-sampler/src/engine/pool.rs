@@ -201,11 +201,10 @@ mod inner {
     }
 
     fn chunk_bounds(chunk: &AudioChunk, dfd: &DfdSlice, frame: usize) -> Option<(usize, usize)> {
-        let start = usize::try_from(chunk.meta.frame_offset).ok()?;
+        let start = dfd.tail_offset(&chunk.meta)?;
         let frames = usize::try_from(chunk.meta.frames).ok()?;
         let end = start.checked_add(frames)?;
-        (chunk.spec() == dfd.spec()
-            && frames != 0
+        (frames != 0
             && frames.checked_mul(dfd.channels()) == Some(chunk.samples.len())
             && start <= frame)
             .then_some((start, end))

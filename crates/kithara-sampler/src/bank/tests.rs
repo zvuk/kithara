@@ -5,14 +5,18 @@ use kithara_audio::{
     mock::{AudioControlMock, AudioReadMock, AudioSessionMock},
 };
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
-use kithara_signal::{AudioSpec, SourceSpan};
+use kithara_render::{
+    PcmPacket,
+    mock::{PacketRing, chunk},
+};
+use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SegmentId, SourceSpan};
 use kithara_test_utils::{
     bufpool::pools,
     cancel_token, kithara,
     mock::{MockFn, Unimock, matching},
 };
 
-use super::{DfdLoad, DfdProgress, LoadError, tail::tail_position};
+use super::{Clip, DfdLoad, DfdProgress, DfdSlice, DfdTail, LoadError, tail::tail_position};
 
 #[kithara::test]
 fn tail_seek_subtracts_the_reader_origin_once(cancel_token: CancelToken) {
@@ -251,5 +255,32 @@ fn shared_heads_reject_a_gap_between_reads(cancel_token: CancelToken) {
             })
         ));
         assert!(matches!(loader.step(), Err(LoadError::Finished)));
+    }
+}
+
+#[kithara::test]
+fn tail_admission_checks_encoder_delay_before_raw_offsets() {
+    let spec = AudioSpec::mono(NonZeroU32::new(1_000).expect("sample rate"));
+    let origin = Duration::from_millis(23);
+    let pcm = PlanarBuffer::new(&pools(), spec, FrameCount::new(64)).expect("head");
+    let head = Clip::try_new(Arc::new(pcm)).expect("clip");
+    let slice = DfdSlice::try_new(head, 23, 128, None)
+        .expect("slice")
+        .with_media_origin(origin);
+    assert_eq!(
+        tail_position(&slice).expect("seek"),
+        Duration::from_millis(64)
+    );
+    for (offset, media_origin, accepted) in [
+        (64, Some(Duration::ZERO), false),
+        (64, None, false),
+        (87, Some(origin), true),
+    ] {
+        let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
+        let mut packet = chunk(spec, SegmentId::FIRST, 0, offset, &[0.5; 64]);
+        packet.meta.media_origin = media_origin;
+        ring.push(PcmPacket::Chunk(Box::new(packet)));
+        let tail = DfdTail::new(ring.receiver.take().expect("receiver"));
+        assert_eq!(tail.covers(&slice), accepted);
     }
 }

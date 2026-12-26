@@ -6,13 +6,16 @@ use kithara_audio::{
 use kithara_dsp::filter::Response;
 use kithara_file::{File, FileConfig, FileSrc};
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
-use kithara_render::{LaneId, PlayWorker, PlayWorkerConfig, TrackConfig};
+use kithara_render::{
+    LaneId, PcmPacket, PlayWorker, PlayWorkerConfig, TrackConfig,
+    mock::{PacketRing, chunk},
+};
 use kithara_sampler::{
     Adsr, Command, DfdDispatcher, DfdError, DfdLoad, DfdProgress, DfdSlice, DfdTail, Direction,
     Lfo, LfoWave, LoadError, ModRoute, ModSource, ModTarget, Refusal, SampleBacking, SamplerConfig,
     SlotId, Start, SubmitError, VoiceFilter,
 };
-use kithara_signal::{AudioSpec, SessionFrame};
+use kithara_signal::{AudioSpec, SegmentId, SessionFrame};
 use kithara_test_utils::{
     TestTempDir,
     bufpool::{TestPools, pools},
@@ -437,4 +440,36 @@ fn shared_heads_preserve_slot_order_bounds_and_source_offsets(cancel_token: Canc
         [17.0, 18.0, 32.0, 34.0, 36.0, 38.0, 40.0, 42.0, 19.0, 20.0]
     );
     assert_eq!(rig.last_report.tail_underruns(), 2);
+}
+
+#[kithara::test]
+fn tail_origin_change_fails_before_shifted_pcm_is_mixed() {
+    let spec = AudioSpec::mono(hz(RATE));
+    let origin = spec.duration_for(23).expect("encoder delay");
+    let head = mono_clip(&[0.25; HEAD], hz(RATE));
+    let slice = DfdSlice::try_new(head, 23, FRAMES, None)
+        .expect("slice")
+        .with_media_origin(origin);
+    let mut ring = PacketRing::new(spec, Duration::from_secs(1), 4);
+    let mut first = chunk(spec, SegmentId::FIRST, 0, 87, &[0.5]);
+    first.meta.media_origin = Some(origin);
+    ring.push(PcmPacket::Chunk(Box::new(first)));
+    let tail = DfdTail::new(ring.receiver.take().expect("receiver"));
+    let mut rig = Rig::new(SamplerConfig::builder().build());
+    rig.control.bind(SlotId(0), slice).expect("bind");
+    let (voice, _) = rig
+        .control
+        .trigger_next(Start::new(SlotId(0)))
+        .expect("trigger");
+    rig.next(vec![Command::AttachTail {
+        voice,
+        tail: Some(tail),
+    }]);
+    assert_eq!(rig.render(HEAD), [0.25; HEAD]);
+    assert_eq!(rig.render(1), [0.5]);
+    let changed = chunk(spec, SegmentId::FIRST, 1, 65, &[0.75; 64]);
+    ring.push(PcmPacket::Chunk(Box::new(changed)));
+    assert_eq!(rig.render(1), [0.0]);
+    assert_eq!(rig.last_report.tail_failures(), 1);
+    assert_eq!(rig.last_report.tail_underruns(), 0);
 }

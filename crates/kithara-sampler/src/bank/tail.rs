@@ -80,12 +80,12 @@ impl DfdTail {
     }
 
     pub(crate) fn covers(&self, dfd: &DfdSlice) -> bool {
-        let spec = dfd.spec();
         let end = dfd.source_start() + dfd.head_frames();
-        self.receiver.spec() == spec
-            && self.receiver.next_chunk_info().is_none_or(|info| {
-                info.spec == spec && usize::try_from(info.frame_offset).is_ok_and(|at| at <= end)
-            })
+        self.receiver.spec() == dfd.spec()
+            && self
+                .receiver
+                .next_chunk_info()
+                .is_none_or(|info| dfd.tail_offset(&info).is_some_and(|at| at <= end))
     }
 }
 
