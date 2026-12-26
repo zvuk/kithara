@@ -60,12 +60,13 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
         cancel: CancelToken,
     ) -> Result<Self, LoadError> {
         let spec = reader.spec();
+        let media_origin = reader.media_origin();
         let mut loader = Self {
             reader,
             cancel,
             pools,
             spec,
-            media_origin: None,
+            media_origin,
             layout: Layout::default(),
             discovery: None,
             clips: Vec::new(),
@@ -108,7 +109,7 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
             return Ok(());
         };
         check_reader(&self.cancel, self.spec, self.reader.spec())?;
-        let outcome = self.reader.read(&mut probe.frame)?;
+        let outcome = read_dfd(self.reader, &mut probe.frame, self.media_origin)?;
         check_reader(&self.cancel, self.spec, self.reader.spec())?;
         let start = match outcome {
             ReadOutcome::Pending { .. } => return Ok(()),
@@ -121,7 +122,6 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
                 if count.get() != probe.frame.len() {
                     return Err(LoadError::Landing);
                 }
-                check_origin(&mut self.media_origin, self.reader.media_origin())?;
                 block_start(self.spec, position, source_span, 1)?
             }
         };
@@ -157,9 +157,9 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
             let Some(head) = self.head.take() else {
                 return self.complete();
             };
-            let origin = &mut self.media_origin;
-            match head.step_checked(self.reader, |reader| {
-                check_origin(origin, reader.media_origin())
+            let origin = self.media_origin;
+            match head.step_with(self.reader, |reader, samples| {
+                read_dfd(reader, samples, origin)
             })? {
                 Progress::Pending(next) => {
                     self.head = Some(next);
@@ -222,13 +222,21 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
     }
 }
 
-fn check_origin(saved: &mut Option<Duration>, current: Option<Duration>) -> Result<(), LoadError> {
-    let actual = current.unwrap_or_default();
-    let expected = *saved.get_or_insert(actual);
-    if actual != expected {
-        return Err(LoadError::OriginChanged { expected, actual });
-    }
-    Ok(())
+fn read_dfd<R: AudioRead + AudioSession + ?Sized>(
+    reader: &mut R,
+    samples: &mut [f32],
+    expected: Option<Duration>,
+) -> Result<ReadOutcome, LoadError> {
+    let check = |actual| {
+        if actual != expected {
+            return Err(LoadError::OriginChanged { expected, actual });
+        }
+        Ok(())
+    };
+    check(reader.media_origin())?;
+    let outcome = reader.read(samples)?;
+    check(reader.media_origin())?;
+    Ok(outcome)
 }
 
 async fn wait_pending(cancel: &CancelToken, wait: Duration) -> Result<(), LoadError> {

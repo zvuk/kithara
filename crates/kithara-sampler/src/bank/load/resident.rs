@@ -171,13 +171,15 @@ impl Loader {
     /// # Errors
     /// Returns [`LoadError`] for cancellation, invalid PCM, reader failure, or budget exhaustion.
     pub fn step<R: AudioRead + ?Sized>(self, reader: &mut R) -> Result<Progress, LoadError> {
-        self.step_checked(reader, |_| Ok(()))
+        self.step_with(reader, |source, samples| {
+            source.read(samples).map_err(LoadError::from)
+        })
     }
 
-    pub(super) fn step_checked<R: AudioRead + ?Sized>(
+    pub(super) fn step_with<R: AudioRead + ?Sized>(
         mut self,
         reader: &mut R,
-        mut check_pcm: impl FnMut(&R) -> Result<(), LoadError>,
+        mut read: impl FnMut(&mut R, &mut [f32]) -> Result<ReadOutcome, LoadError>,
     ) -> Result<Progress, LoadError> {
         let spec = self.buffer.spec();
         let channels = usize::from(spec.channels());
@@ -188,7 +190,7 @@ impl Loader {
                 break;
             }
             let capacity = self.scratch.len().min(remaining.max(1) * channels);
-            let outcome = reader.read(&mut self.scratch[..capacity])?;
+            let outcome = read(reader, &mut self.scratch[..capacity])?;
             check_reader(&self.cancel, spec, reader.spec())?;
             let (count, end, span) = match outcome {
                 ReadOutcome::Pending { .. } => return Ok(Progress::Pending(self)),
@@ -202,7 +204,6 @@ impl Loader {
                     source_span,
                 } => (count.get(), position, source_span),
             };
-            check_pcm(reader)?;
             let frames = self.admit_frames(spec, count, capacity, remaining)?;
             self.append(frames, end, span)?;
         }
@@ -252,8 +253,8 @@ pub enum LoadError {
     FormatChanged,
     #[error("media origin changed from {expected:?} to {actual:?} during DFD loading")]
     OriginChanged {
-        expected: Duration,
-        actual: Duration,
+        expected: Option<Duration>,
+        actual: Option<Duration>,
     },
     #[error("DFD loader already completed or failed")]
     Finished,

@@ -292,14 +292,15 @@ fn tail_admission_checks_encoder_delay_before_raw_offsets() {
 }
 
 #[kithara::test]
-fn shared_heads_reject_origin_changes_before_binding(cancel_token: CancelToken) {
+fn shared_heads_reject_origin_changes_during_first_read_and_later_reads(cancel_token: CancelToken) {
     let spec = AudioSpec::mono(NonZeroU32::new(1_000).expect("sample rate"));
     let origin = Duration::from_millis(23);
     let head = NonZeroUsize::new(64).expect("head");
     let budget = NonZeroUsize::new(128).expect("bank");
-    for second in [87, 151] {
+    for (second, switch_at) in [(87, 1), (87, 2), (151, 2)] {
         let reads = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&reads);
+        let completed = Arc::clone(&reads);
         let mut reader = Unimock::new((
             AudioSessionMock::duration
                 .each_call(matching!())
@@ -310,9 +311,10 @@ fn shared_heads_reject_origin_changes_before_binding(cancel_token: CancelToken) 
             AudioSessionMock::media_origin
                 .each_call(matching!())
                 .answers_arc(Arc::new(move |_| {
-                    Some(match observed.load(Ordering::Relaxed) {
-                        1 => origin,
-                        _ => Duration::ZERO,
+                    Some(if observed.load(Ordering::Relaxed) < switch_at {
+                        origin
+                    } else {
+                        Duration::ZERO
                     })
                 })),
             AudioReadMock::spec.each_call(matching!()).returns(spec),
@@ -328,7 +330,11 @@ fn shared_heads_reject_origin_changes_before_binding(cancel_token: CancelToken) 
                 .each_call(matching!(_))
                 .answers_arc(Arc::new(move |_, samples| {
                     let end = match reads.fetch_add(1, Ordering::Relaxed) {
-                        0 => 87,
+                        0 => {
+                            let capacity = if second == 87 { budget } else { head };
+                            assert_eq!(samples.len(), capacity.get());
+                            87
+                        }
                         1 => second + 64,
                         _ => panic!("unexpected read"),
                     };
@@ -350,8 +356,9 @@ fn shared_heads_reject_origin_changes_before_binding(cancel_token: CancelToken) 
         assert!(matches!(
             loader.step(),
             Err(LoadError::OriginChanged { expected, actual })
-                if expected == origin && actual == Duration::ZERO
+                if expected == Some(origin) && actual == Some(Duration::ZERO)
         ));
+        assert_eq!(completed.load(Ordering::Relaxed), switch_at);
         assert!(matches!(loader.step(), Err(LoadError::Finished)));
     }
 }

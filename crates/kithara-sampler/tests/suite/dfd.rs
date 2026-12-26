@@ -38,6 +38,9 @@ fn dfd_load_observes_cancellation_from_a_pending_read(cancel_token: CancelToken)
     let pending = std::sync::atomic::AtomicBool::new(true);
     let spec = AudioSpec::mono(hz(RATE));
     let mut reader = Unimock::new((
+        AudioSessionMock::media_origin
+            .each_call(matching!())
+            .returns(None),
         AudioSessionMock::visible_origin
             .each_call(matching!())
             .returns(None),
