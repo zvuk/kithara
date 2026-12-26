@@ -181,7 +181,12 @@ fn uses_argument_tokens_for_commas_after_comments() -> syn::Result<()> {
             format!("#[kithara::test({expected})] fn check() {{}}")
         );
         let function = syn::parse_str::<syn::ItemFn>(&fixed)?;
-        let syn::Meta::List(attribute) = &function.attrs[0].meta else {
+        let syn::Meta::List(attribute) = &function
+            .attrs
+            .first()
+            .expect("rewritten test attribute")
+            .meta
+        else {
             panic!("expected harness arguments");
         };
         let _ = attribute.parse_args::<kithara_test_args::TestArgs>()?;

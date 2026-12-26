@@ -39,13 +39,15 @@ fn inspect_tokens(tokens: TokenStream, findings: &mut Vec<Finding>) {
         if !attributes.is_empty() {
             inspect_attributes(&attributes, findings);
         }
-        if let [
-            TokenTree::Ident(keyword),
-            TokenTree::Punct(bang),
-            TokenTree::Ident(_),
-            TokenTree::Group(body),
-            ..,
-        ] = &tokens[index..]
+        if let Some(
+            [
+                TokenTree::Ident(keyword),
+                TokenTree::Punct(bang),
+                TokenTree::Ident(_),
+                TokenTree::Group(body),
+                ..,
+            ],
+        ) = tokens.get(index..)
             && keyword == "macro_rules"
             && bang.as_char() == '!'
         {
@@ -53,7 +55,7 @@ fn inspect_tokens(tokens: TokenStream, findings: &mut Vec<Finding>) {
             index += 4;
             continue;
         }
-        if let [TokenTree::Punct(bang), TokenTree::Group(_), ..] = &tokens[index..]
+        if let Some([TokenTree::Punct(bang), TokenTree::Group(_), ..]) = tokens.get(index..)
             && bang.as_char() == '!'
         {
             index += 2;
@@ -103,11 +105,11 @@ fn inspect_attributes(attributes: &[(Span, Group)], findings: &mut Vec<Finding>)
             harness = Some(group.clone());
         }
     }
-    if !gates.is_empty()
+    if let Some((hash, _)) = gates.first()
         && let Some(harness) = harness
     {
         findings.push(Finding {
-            line: gates[0].0.start().line,
+            line: hash.start().line,
             gates,
             harness,
         });
@@ -157,7 +159,10 @@ fn arguments(attribute: &Group) -> Option<Group> {
 }
 
 fn inner(source: &str, group: &Group) -> String {
-    source[group.span_open().byte_range().end..group.span_close().byte_range().start].to_owned()
+    source
+        .get(group.span_open().byte_range().end..group.span_close().byte_range().start)
+        .expect("group spans lie within the parsed source")
+        .to_owned()
 }
 
 fn append(group: &Group, option: &str) -> (Range<usize>, String) {
@@ -183,8 +188,8 @@ fn edits(source: &str, finding: &Finding) -> Vec<(Range<usize>, String)> {
         .filter_map(|(_, group)| arguments(group))
         .map(|g| inner(source, &g))
         .collect();
-    let predicate = if predicates.len() == 1 {
-        predicates[0].clone()
+    let predicate = if let [predicate] = predicates.as_slice() {
+        predicate.clone()
     } else {
         format!("all({})", predicates.join(", "))
     };
@@ -214,7 +219,9 @@ fn edits(source: &str, finding: &Finding) -> Vec<(Range<usize>, String)> {
     }
     for (hash, gate) in &finding.gates {
         let range = gate.span().byte_range();
-        let end = source[range.end..]
+        let end = source
+            .get(range.end..)
+            .expect("attribute spans lie within the parsed source")
             .find(|c: char| !c.is_whitespace())
             .map_or(range.end, |n| range.end + n);
         edits.push((hash.byte_range().start..end, String::new()));

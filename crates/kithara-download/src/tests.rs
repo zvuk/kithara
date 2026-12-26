@@ -1639,7 +1639,7 @@ async fn shared_client_keepalive_bounds_connection_count() {
     const MAX_CONCURRENT: usize = 5;
     /// Client-observed opened connections are a churn sentinel. Correct
     /// shared-pool behavior stays close to a few waves; per-Downloader pools
-    /// produce `WAVES * PARALLEL_DLS * MAX_CONCURRENT` ≈ 1000 connections.
+    /// produce `WAVES * PARALLEL_DLS * MAX_CONCURRENT` - about 1000 connections.
     const MAX_CLIENT_CONNECTIONS: usize = PARALLEL_DLS * MAX_CONCURRENT * 5;
 
     let total_served = Arc::new(AtomicUsize::new(0));

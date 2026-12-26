@@ -89,7 +89,7 @@ mod os {
     /// thread exits, so the handle is not kept.
     pub(super) fn audio_feed() -> io::Result<()> {
         let mut task_index = 0;
-        // SAFETY: the task name is a static NUL-terminated wide string and
+        // SAFETY: the task name is a static wide string that ends with NUL and
         // the index a live local the call writes once.
         let registration =
             unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &raw mut task_index) };

@@ -70,7 +70,11 @@ mod mocking {
     }
 }
 
-#[kithara::test(tokio, multi_thread, cfg(all(feature = "multithread", not(target_arch = "wasm32"))))]
+#[kithara::test(
+    tokio,
+    multi_thread,
+    cfg(all(feature = "multithread", not(target_arch = "wasm32")))
+)]
 async fn multithread_runtime() {
     assert_eq!(
         Handle::current().runtime_flavor(),
