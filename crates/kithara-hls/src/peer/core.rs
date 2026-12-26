@@ -172,11 +172,11 @@ where
     }
 
     fn progress(&self) -> Option<AbrProgressSnapshot> {
-        let (session, segment) = {
-            let guard = self.state.lock();
-            let state = guard.as_ref()?;
-            (state.coord.active_session(), state.reader_segment)
-        };
+        let (session, segment) = self
+            .state
+            .lock()
+            .as_ref()
+            .map(|state| (state.coord.active_session(), state.reader_segment))?;
         session.variant().progress(segment as usize)
     }
 

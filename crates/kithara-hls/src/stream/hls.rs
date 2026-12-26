@@ -246,12 +246,12 @@ where
 
         let lane = SerialLane::default();
         let plan_ctx = PlanCtx {
-            lane,
+            scope,
+            bus,
             config,
             look_ahead_segments,
-            bus,
-            scope,
             signal,
+            lane,
         };
 
         let variants: Vec<Arc<HlsVariant<S>>> = media_playlists
