@@ -76,12 +76,10 @@ impl LruIndex {
     }
 
     #[must_use]
-    pub(crate) fn fits(&self, config: &EvictConfig) -> bool {
-        let state = self.inner.state.lock();
-        config.max_assets.is_none_or(|limit| state.len() <= limit)
-            && config
-                .max_bytes
-                .is_none_or(|limit| state.total_bytes() <= limit)
+    pub(crate) fn fits(&self, config: &EvictConfig, excluded: &HashSet<String>) -> bool {
+        let (assets, bytes) = self.inner.state.lock().streaming_usage(excluded);
+        config.max_assets.is_none_or(|limit| assets <= limit)
+            && config.max_bytes.is_none_or(|limit| bytes <= limit)
     }
 
     /// Remove an asset from the index (eviction or full deletion).

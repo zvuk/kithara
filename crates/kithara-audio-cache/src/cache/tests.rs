@@ -373,7 +373,7 @@ mod native {
     };
     use crate::{
         AudioCache, AudioCacheConfig, AudioCacheWriter, AudioDisk, CacheElement,
-        CacheError::DiskPage,
+        CacheError::{Budget, DiskPage},
         CacheWritePolicy::{BackgroundScan, Playback},
         ConversionPolicy::Exact,
         DiskCodec,
@@ -666,6 +666,67 @@ mod native {
         eq_err(tight.prefetch(&tk, [1]), DiskPage);
         assert_eq!(write_ramp(&mut tight, &tscan, 1), STORED);
         assert_eq!(tight.prefetch(&tk, [1]), Ok(1));
+    }
+
+    #[kithara::test]
+    fn replacement_keeps_prior_samples_on_budget_and_late_pcm_failure() {
+        let (root, mut cache, k) = bootk(216, QuotaLru);
+        let writer = scan_writer(&mut cache, &k);
+        for idx in 1..=2 {
+            assert_eq!(write_ramp(&mut cache, &writer, idx), STORED);
+        }
+        let mut held = cache.materialize(&k, 8, &mut ramp).expect("pin");
+        let samples = ch0(&held, 0).to_vec();
+        cache.config.ram_bytes = cache.resident_bytes();
+        eq_err(cache.prefetch_replacing(&k, [1], Some(&mut held)), Budget);
+        assert_eq!(ch0(&held, 0), samples);
+        cache.config.ram_bytes = 1024;
+        overwrite_disk_page(root.path(), &k, 2, |bytes| {
+            bytes
+                .last_chunk_mut::<4>()
+                .expect("PCM")
+                .copy_from_slice(&f32::NAN.to_le_bytes());
+        });
+        eq_err(
+            cache.prefetch_replacing(&k, [1, 2], Some(&mut held)),
+            DiskPage,
+        );
+        assert_eq!(ch0(&held, 0), samples);
+        assert!(cache.contains_page(&k, 1));
+        assert!(!cache.contains_page(&k, 2));
+        assert_eq!(write_ramp(&mut cache, &writer, 2), STORED);
+        assert_eq!(cache.prefetch_replacing(&k, [2], Some(&mut held)), Ok(1));
+        assert!(held.view(0).is_none());
+    }
+
+    #[kithara::test]
+    fn reopened_ephemeral_writer_survives_concurrent_retirement() {
+        let (root, mut cache, k) = bootk(4096, Ephemeral);
+        let old = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &old, 0), STORED);
+        let retiring = kithara_platform::thread::spawn(move || drop(old));
+        let current = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &current, 1), STORED);
+        retiring.join().expect("retire");
+        assert_eq!(cache.prefetch(&k, [1]), Ok(1));
+        drop(current);
+        assert!(!root_path(root.path(), &k).exists());
+    }
+
+    #[kithara::test]
+    fn two_roots_fit_before_the_oldest_is_evicted() {
+        let root = tempfile::tempdir().expect("dir");
+        let mut cache = make_cache(1024 * 1024);
+        let disk = disk_store(root.path(), cache.pools().clone(), 4096, 2, QuotaLru);
+        cache.config.disk = Some(Box::new(disk));
+        let [a, b, c] = [1, 2, 3].map(|id| key(&cache, id, 0, 0));
+        seed(&mut cache, &a);
+        seed(&mut cache, &b);
+        assert!(root_path(root.path(), &a).exists());
+        seed(&mut cache, &c);
+        assert_eq!(cache.prefetch(&a, [0]), Ok(0));
+        assert_eq!(cache.prefetch(&b, [0]), Ok(1));
+        assert_eq!(cache.prefetch(&c, [0]), Ok(1));
     }
 
     #[kithara::test]

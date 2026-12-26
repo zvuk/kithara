@@ -24,15 +24,7 @@ impl LruState {
             return Vec::new();
         }
 
-        let mut total_assets = 0usize;
-        let mut total_bytes = 0u64;
-        for (root, entry) in &self.by_root {
-            if offline_excluded.contains(root) {
-                continue;
-            }
-            total_assets += 1;
-            total_bytes = total_bytes.saturating_add(entry.bytes.unwrap_or(0));
-        }
+        let (total_assets, total_bytes) = self.streaming_usage(offline_excluded);
 
         if max_assets.is_none_or(|max| total_assets <= max)
             && max_bytes.is_none_or(|max| total_bytes <= max)
@@ -67,6 +59,19 @@ impl LruState {
 
     pub(super) fn roots(&self) -> Vec<String> {
         self.by_root.keys().cloned().collect()
+    }
+
+    pub(super) fn streaming_usage(&self, offline_excluded: &HashSet<String>) -> (usize, u64) {
+        let mut total_assets = 0usize;
+        let mut total_bytes = 0u64;
+        for (root, entry) in &self.by_root {
+            if offline_excluded.contains(root) {
+                continue;
+            }
+            total_assets += 1;
+            total_bytes = total_bytes.saturating_add(entry.bytes.unwrap_or(0));
+        }
+        (total_assets, total_bytes)
     }
 
     pub(super) fn total_bytes(&self) -> u64 {

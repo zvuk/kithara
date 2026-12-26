@@ -257,14 +257,14 @@ where
         self.prefetch_replacing(key, indices, None)
     }
 
-    /// Release the caller's prior pins only when a disk page is ready for admission.
+    /// Release prior pins only after a successful reload of at least one page.
     /// # Errors
     /// Returns the same errors as [`Self::prefetch`].
     pub fn prefetch_replacing<I: IntoIterator<Item = usize>>(
         &mut self,
         key: &MaterializationKey,
         indices: I,
-        mut prior: Option<&mut MaterializedAudio<B>>,
+        prior: Option<&mut MaterializedAudio<B>>,
     ) -> Result<usize, CacheError> {
         self.validate_key(key)?;
         let (frames, mut loaded) = (self.config.page_frames, 0);
@@ -283,9 +283,6 @@ where
             let Some(read) = disk.load_page(key, (idx, frames), codec, loaded == 0)? else {
                 continue;
             };
-            if let Some(window) = prior.take() {
-                window.table.clear();
-            }
             let mut page = self.allocate_page(key, CacheWritePolicy::Playback)?;
             let (frames, span) = read(&mut page)?;
             self.insert(
@@ -298,6 +295,11 @@ where
                 },
             );
             loaded += 1;
+        }
+        if loaded > 0
+            && let Some(window) = prior
+        {
+            window.table.clear();
         }
         Ok(loaded)
     }

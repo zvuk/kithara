@@ -9,7 +9,7 @@ use kithara_assets::{
     ReadSide, ResourceKey, StorageBackend, WriteSide,
 };
 use kithara_bufpool::HasPool;
-use kithara_platform::sync::{Arc, Weak};
+use kithara_platform::sync::{Arc, CondvarGate, Weak};
 use kithara_signal::SourceSpan;
 
 use crate::{CacheError, DiskCodec, MaterializationKey};
@@ -68,11 +68,15 @@ pub enum SpillStatus {
 pub struct AudioDisk<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
     retention: DiskRetentionPolicy,
-    roots: HashMap<MaterializationKey, Weak<ActiveRoot<S>>>,
+    roots: Arc<RootRegistry<S>>,
 }
+
+type RootRegistry<S> = CondvarGate<HashMap<MaterializationKey, Weak<ActiveRoot<S>>>>;
 
 struct ActiveRoot<S: HasPool<u8> + Send + Sync + 'static> {
     scope: AssetScope<S>,
+    key: MaterializationKey,
+    roots: Arc<RootRegistry<S>>,
     delete: AtomicBool,
     reader: Option<AssetReader<S>>,
 }
@@ -85,6 +89,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ActiveRoot<S> {
         {
             tracing::warn!(%error, "audio page retirement failed");
         }
+        self.roots.lock().remove(&self.key);
+        self.roots.notify_all();
     }
 }
 
@@ -117,18 +123,25 @@ pub(crate) trait DiskStore<E>: Send + Sync {
 
 impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
     fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<ActiveRoot<S>>, CacheError> {
-        if let Some(active) = self.roots.get(k).and_then(Weak::upgrade) {
-            return Ok(active);
+        let mut roots = self.roots.lock();
+        while let Some(previous) = roots.get(k) {
+            if let Some(active) = previous.upgrade() {
+                return Ok(active);
+            }
+            // The last owner removes the entry after disk retirement.
+            roots = self.roots.wait(roots);
         }
+        drop(roots);
         let scope = self.scope(k)?;
         let lease = AssetResource::Named {
             namespace: "audio-pages".into(),
             name: "v1-lease.raw".into(),
         };
         let res = dp(scope.key(&lease))?;
-        if !self.committed(&res, Some(0))? && !dp(self.store.make_room(0, 1))? {
+        if !dp(self.store.make_room(&res, 0))? {
             return Err(CacheError::DiskPage);
         }
+        self.committed(&res, Some(0))?;
         let reader = match dp(self.store.acquire_resource(&res, None))? {
             AcquisitionResult::Pending(w) => dp(w.commit(Some(0)))?,
             AcquisitionResult::Ready(r) => r,
@@ -137,12 +150,13 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         dp(scope.refresh_recency())?;
         let delete = AtomicBool::new(self.retention == DiskRetentionPolicy::Ephemeral);
         let active = Arc::new(ActiveRoot {
+            key: k.clone(),
+            roots: Arc::clone(&self.roots),
             delete,
             scope,
             reader: Some(reader),
         });
-        self.roots.retain(|_, weak| weak.strong_count() > 0);
-        self.roots.insert(k.clone(), Arc::downgrade(&active));
+        self.roots.lock().insert(k.clone(), Arc::downgrade(&active));
         Ok(active)
     }
 
@@ -192,11 +206,14 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
 
     fn evict_source(&mut self, source_id: u64) {
         let mut deferred = HashSet::new();
-        let matching = self.roots.iter().filter(|(k, _)| k.source_id == source_id);
-        for (_, weak) in matching {
-            let Some(active) = weak.upgrade() else {
-                continue;
-            };
+        let matching: Vec<_> = self
+            .roots
+            .lock()
+            .iter()
+            .filter(|(k, _)| k.source_id == source_id)
+            .filter_map(|(_, weak)| weak.upgrade())
+            .collect();
+        for active in matching {
             active.delete.store(true, Ordering::Release);
             deferred.insert(active.scope.asset_root().to_owned());
         }
@@ -282,7 +299,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         Ok(Self {
             retention,
             store,
-            roots: HashMap::new(),
+            roots: Arc::new(CondvarGate::default()),
         })
     }
 
@@ -442,7 +459,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
             if self.committed(&res, Some(to_u64(len)?))? {
                 return Ok(());
             }
-            if !dp(self.store.make_room(to_u64(len)?, 0))? {
+            if !dp(self.store.make_room(&res, to_u64(len)?))? {
                 return Err(CacheError::DiskPage);
             }
             let AcquisitionResult::Pending(w) = dp(self.store.acquire_resource(&res, None))? else {

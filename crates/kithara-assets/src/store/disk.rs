@@ -9,7 +9,7 @@ use kithara_platform::{CancelScope, CancelToken, sync::Arc};
 use super::{AssetStore, builder::AssetStoreConfig, chain::StoreChain, handle::StoreBackendInner};
 use crate::{
     backend::{AssetDeleter, DiskAssetDeleter, DiskAssetStore},
-    decorator::{EvictDeps, EvictionEvents},
+    decorator::{Assets, EvictDeps, EvictionEvents},
     index::{AvailabilityIndex, FlushHub, FlushPolicy, LruIndex, OfflinePinIndex, PinsIndex},
 };
 
@@ -100,7 +100,7 @@ where
         disk,
         EvictDeps {
             lru: lru.clone(),
-            deleter: Arc::clone(&deleter),
+            deleter,
             config,
             cancel,
             events: EvictionEvents::new(event_bus),
@@ -115,7 +115,6 @@ where
     StoreBackendInner::Disk {
         store,
         offline: OfflineRuntime {
-            deleter,
             index: offline_index,
             lru,
             pins,
@@ -126,7 +125,6 @@ where
 
 /// Shared offline-pin handles the disk store and its deleter both use.
 pub(super) struct OfflineRuntime {
-    pub(super) deleter: Arc<dyn AssetDeleter>,
     pub(super) index: OfflinePinIndex,
     pub(super) lru: LruIndex,
     pub(super) pins: PinsIndex,
@@ -136,12 +134,23 @@ impl OfflineRuntime {
     pub(super) fn make_room<S>(
         &self,
         config: &AssetStoreConfig<S>,
+        store: &DiskStore<S>,
+        root: Option<&str>,
         bytes: u64,
-        assets: usize,
     ) -> crate::AssetsResult<bool>
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
+        let mut pinned = self.pins.snapshot();
+        let excluded = self.index.pinned_roots();
+        let mut assets = 0;
+        if let Some(root) = root {
+            if excluded.contains(root) {
+                return Ok(true);
+            }
+            pinned.insert(root.to_owned());
+            assets = usize::from(!self.lru.contains(root));
+        }
         let mut limits = crate::index::EvictConfig {
             max_assets: config.max_assets,
             max_bytes: config.max_bytes,
@@ -158,12 +167,10 @@ impl OfflineRuntime {
             };
             limits.max_assets = Some(remaining);
         }
-        let pinned = self.pins.snapshot();
-        let excluded = self.index.pinned_roots();
         for candidate in self.lru.eviction_candidates(&limits, &pinned, &excluded) {
-            self.deleter.delete_asset(&candidate)?;
+            store.delete_asset(&candidate)?;
         }
-        Ok(self.lru.fits(&limits))
+        Ok(self.lru.fits(&limits, &excluded))
     }
 }
 

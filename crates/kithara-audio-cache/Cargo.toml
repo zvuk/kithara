@@ -26,6 +26,7 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 kithara-test-utils = { workspace = true, features = ["test"] }
 
 tempfile = { workspace = true }
+wasm-bindgen-test = { workspace = true }
 
 [lints]
 workspace = true

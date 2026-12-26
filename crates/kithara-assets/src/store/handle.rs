@@ -80,14 +80,14 @@ impl<S> AssetStoreInner<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn make_room(&self, bytes: u64, assets: usize) -> AssetsResult<bool> {
+    fn make_room(&self, root: Option<&str>, bytes: u64) -> AssetsResult<bool> {
         match &self.backend {
             #[cfg(not(target_arch = "wasm32"))]
-            StoreBackendInner::Disk { offline, .. } => {
-                offline.make_room(&self.config, bytes, assets)
+            StoreBackendInner::Disk { offline, store, .. } => {
+                offline.make_room(&self.config, store, root, bytes)
             }
             StoreBackendInner::Memory { .. } => {
-                let _ = (bytes, assets);
+                let _ = (root, bytes);
                 Ok(false)
             }
         }
@@ -256,12 +256,13 @@ where
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// Evict unleased disk roots to admit extra committed bytes and roots.
+    /// Evict other unleased roots to admit extra bytes and the resource root.
     /// This does not reserve capacity. Serialize admission and writes per store.
     /// # Errors
-    /// Returns an error when an eviction cannot remove its backing files.
-    pub fn make_room(&self, bytes: u64, assets: usize) -> AssetsResult<bool> {
-        self.inner.make_room(bytes, assets)
+    /// Returns an error for an absolute key or a failed eviction.
+    pub fn make_room(&self, key: &ResourceKey, bytes: u64) -> AssetsResult<bool> {
+        let root = key.asset_root().ok_or(AssetsError::InvalidKey)?;
+        self.inner.make_room(Some(root), bytes)
     }
 
     pub(super) fn new_handle(inner: AssetStoreInner<S>) -> Self {
@@ -522,7 +523,7 @@ where
         if pinned.contains(&removed.asset_root) {
             return Ok(());
         }
-        if let Err(error) = offline.make_room(&self.inner.config, 0, 0) {
+        if let Err(error) = self.inner.make_room(None, 0) {
             tracing::debug!(%error, "eviction after offline unpin failed");
         }
         Ok(())
@@ -584,6 +585,50 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use crate::{AssetStore, StorageBackend};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(native, flash(false))]
+    fn admission_excludes_offline_bytes_and_clears_evicted_readers() {
+        use crate::{
+            AcquisitionResult, OfflinePinKey, OfflinePinRecord, OfflinePinState, ResourceKey,
+            WriteSide,
+        };
+
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .max_assets(1)
+            .max_bytes(4)
+            .build();
+        let [offline, cold, next] =
+            ["offline", "cold", "next"].map(|root| ResourceKey::relative(root, "track.bin"));
+        let commit = |key: &ResourceKey| {
+            let AcquisitionResult::Pending(writer) =
+                store.acquire_resource(key, None).expect("acquire")
+            else {
+                panic!("new generation requires a writer");
+            };
+            writer.write_at(0, b"data").expect("write");
+            drop(writer.commit(Some(4)).expect("commit"));
+        };
+        commit(&offline);
+        store
+            .pin_offline(OfflinePinRecord {
+                key: OfflinePinKey {
+                    source_identity: "offline".into(),
+                    variant: None,
+                },
+                asset_root: "offline".into(),
+                state: OfflinePinState::AvailableOffline { bytes: 4 },
+                required_resources: vec!["track.bin".into()],
+            })
+            .expect("pin");
+        assert!(store.make_room(&cold, 4).expect("admit cold"));
+        commit(&cold);
+        drop(store.open_resource(&cold, None).expect("open"));
+        assert!(store.make_room(&next, 4).expect("evict cold"));
+        assert_eq!(store.final_len(&offline), Some(4));
+        assert_eq!(store.final_len(&cold), None);
+        commit(&cold);
+    }
 
     #[kithara::test]
     fn clone_shares_one_inner_identity() {
