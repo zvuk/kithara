@@ -827,6 +827,7 @@ fn unordered_pairs(count: usize) -> Vec<[usize; 2]> {
     tokio,
     multi_thread,
     serial,
+    tracing("kithara_audio::pipeline::decode=debug"),
     timeout(Heavy),
     flash(false),
     ignore(
