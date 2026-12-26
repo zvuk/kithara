@@ -45,6 +45,11 @@ impl LruIndex {
         self.inner.attach_to(hub);
     }
 
+    #[must_use]
+    pub(crate) fn contains(&self, root: &str) -> bool {
+        self.inner.state.lock().contains_key(root)
+    }
+
     pub(crate) fn ephemeral() -> Self {
         Self {
             inner: Arc::new(IndexCell::new(Mutex::default())),
@@ -61,6 +66,15 @@ impl LruIndex {
     ) -> Vec<String> {
         let st = self.inner.state.lock();
         st.eviction_candidates(cfg, pinned, offline_excluded)
+    }
+
+    #[must_use]
+    pub(crate) fn fits(&self, config: &EvictConfig) -> bool {
+        let state = self.inner.state.lock();
+        config.max_assets.is_none_or(|limit| state.len() <= limit)
+            && config
+                .max_bytes
+                .is_none_or(|limit| state.total_bytes() <= limit)
     }
 
     /// Remove an asset from the index (eviction or full deletion).
@@ -80,6 +94,11 @@ impl LruIndex {
             flush_sync(&self.inner)?;
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub(crate) fn roots(&self) -> Vec<String> {
+        self.inner.state.lock().roots()
     }
 
     pub(crate) fn total_bytes_best_effort(&self) -> u64 {

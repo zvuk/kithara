@@ -242,7 +242,7 @@ where
             return;
         }
 
-        if !self.mark_seen(asset_root) {
+        if !self.mark_seen(asset_root) && self.lru.contains(asset_root) {
             return;
         }
 

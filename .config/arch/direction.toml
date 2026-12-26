@@ -48,7 +48,7 @@ crates = [
 [[layer]]
 index = 4
 name = "core"
-crates = ["kithara-assets", "kithara-download", "kithara-stream"]
+crates = ["kithara-assets", "kithara-audio-cache", "kithara-download", "kithara-stream"]
 
 [[layer]]
 index = 5

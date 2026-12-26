@@ -1,0 +1,726 @@
+use std::num::{NonZeroU32, NonZeroU64, NonZeroU128};
+
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot, VecKey};
+use kithara_platform::{CancelScope, CancelToken};
+use kithara_sample::{Bounded, I24, RatioBound, Sample};
+use kithara_signal::{AudioSpec, PlaneStorage, SourceSpan};
+use kithara_test_utils::kithara;
+
+use crate::{
+    AudioCache, AudioCacheConfig, AudioCacheWriter,
+    CacheError::{
+        self, Budget, Cancelled, Configuration, Sample as BadSample, UnsupportedPreparation,
+    },
+    CacheWritePolicy::{BackgroundScan, Playback},
+    ConversionLaw as Law,
+    ConversionPolicy::{Exact, RoundNearest, Truncate},
+    DiskCodec, MaterializationKey, MaterializedAudio, PageKey, PageMiss, ReadOutcome, TrackScope,
+    WriteStatus,
+};
+
+type F64Key = VecKey<Sample<f64>, 8>;
+type I16Key = VecKey<Sample<i16>, 8>;
+
+#[derive(Pool)]
+struct Pools {
+    bytes: PoolSlot<u8>,
+    graph: PoolSlot<f32>,
+}
+
+#[derive(Pool)]
+struct ConvPools {
+    bytes: PoolSlot<u8>,
+    f64s: PoolSlot<F64Key>,
+    graph: PoolSlot<f32>,
+    i16s: PoolSlot<I16Key>,
+}
+
+fn cfg_n(n: usize) -> PoolConfig {
+    PoolConfig::builder().max_buffers(n).build()
+}
+
+fn tok() -> CancelToken {
+    CancelScope::new(None).token()
+}
+
+fn pools(budget: usize) -> PoolRegion<Pools> {
+    let b = Pools::builder(OverallBudget(budget)).bytes(cfg_n(32));
+    b.graph(cfg_n(8)).build().expect("pools")
+}
+
+fn conv_cache<K>(budget: usize) -> AudioCache<ConvPools, K::Buffer>
+where
+    K: PageKey<ConvPools>,
+    K::Buffer: PlaneStorage + Send + Sync + 'static,
+    <K::Buffer as PlaneStorage>::Element: crate::CacheElement,
+{
+    let b = ConvPools::builder(OverallBudget(budget)).bytes(cfg_n(32));
+    let b = b.f64s(cfg_n(8)).graph(cfg_n(8)).i16s(cfg_n(8));
+    let reg = b.build().expect("c");
+    AudioCache::try_new::<K>(AudioCacheConfig::new(budget, 8), reg, &tok()).expect("c")
+}
+
+fn ch0<B: PlaneStorage>(a: &MaterializedAudio<B>, p: usize) -> &[B::Element] {
+    a.view(p).expect("page").channel(0).expect("ch0")
+}
+
+fn spec() -> AudioSpec {
+    AudioSpec::mono(NonZeroU32::new(48_000).expect("rate"))
+}
+
+fn geometry(frames: u64) -> SourceSpan {
+    SourceSpan::try_from((
+        0,
+        441,
+        NonZeroU128::new(480).expect("ratio"),
+        NonZeroU32::new(44_100).expect("rate"),
+        frames,
+    ))
+    .expect("span")
+    .with_render_revision(9)
+    .with_mapping_revision(NonZeroU64::new(7))
+}
+
+fn make_cache(budget: usize) -> AudioCache<Pools> {
+    let cfg = AudioCacheConfig::new(budget, 8).with_codec(DiskCodec::graph_f32());
+    AudioCache::try_new::<f32>(cfg, pools(budget), &tok()).expect("cache")
+}
+
+fn key(cache: &AudioCache<Pools>, src: u64, rev: u64, params: u64) -> MaterializationKey {
+    let scope = TrackScope::new(src).with_revision(rev);
+    let scope = scope.with_params_hash(params);
+    cache.key(scope, spec()).expect("k")
+}
+
+fn ramp(frame: usize, _: usize) -> Result<f32, CacheError> {
+    Ok(f32::from(u16::try_from(frame % 65_536).expect("mod u16")))
+}
+
+fn write_ramp(c: &mut AudioCache<Pools>, w: &AudioCacheWriter, i: usize) -> WriteStatus {
+    w.write(c, i, 8, None, &mut ramp).expect("ramp")
+}
+
+fn write_n(cache: &mut AudioCache<Pools>, writer: &AudioCacheWriter, end: usize) {
+    for idx in 0..end {
+        write_ramp(cache, writer, idx);
+    }
+}
+
+fn ram(budget: usize) -> (AudioCache<Pools>, MaterializationKey) {
+    let cache = make_cache(budget);
+    let key = key(&cache, 1, 0, 0);
+    (cache, key)
+}
+
+fn eq_err<T, E: PartialEq + std::fmt::Debug>(r: Result<T, E>, e: E) {
+    assert_eq!(r.err(), Some(e));
+}
+
+#[kithara::test]
+fn shared_pages_tail_padding_cross_page_and_partial_miss() {
+    let (mut cache, k) = ram(128);
+    let a = cache.materialize(&k, 11, &mut ramp).expect("m");
+    let other = cache.prepare::<f32>(&k, 0..3, Exact).expect("m");
+    assert!(ch0(&a, 0).as_ptr() == ch0(&other, 0).as_ptr());
+    assert_eq!(ch0(&a, 1), &[8., 9., 10., 0., 0., 0., 0., 0.]);
+    let mut out = [0.; 12];
+    let r = other.reader();
+    let miss = Some(PageMiss { page_index: 2 });
+    let got = r.read_rt(0, 6, &mut out).expect("rt");
+    assert_eq!(got, ReadOutcome { frames: 10, miss });
+    assert_eq!(&out[..5], &[6., 7., 8., 9., 10.]);
+    eq_err(r.read_rt(1, 0, &mut [0.; 2]), Configuration);
+    eq_err(r.read_rt(0, usize::MAX, &mut [0.; 2]), Configuration);
+}
+
+#[kithara::test]
+fn overlapping_pins_budget_refusal_lru_undo_and_prefetch_lru() {
+    let (mut cache, k) = ram(64);
+    let huge = cache.materialize(&k, usize::MAX, &mut ramp).err();
+    let wide = cache.prepare::<f32>(&k, 0..1_000_000, Exact).err();
+    assert!(huge == Some(Budget) && wide == Some(Budget));
+    let writer = cache.writer(&k, Playback).expect("w");
+    write_n(&mut cache, &writer, 2);
+    let a = cache.pin(&k, 0..1).expect("a");
+    let b = cache.pin(&k, 0..1).expect("b");
+    drop(a);
+    write_ramp(&mut cache, &writer, 2);
+    assert!(cache.pin(&k, 1..2).expect("w").view(1).is_none() && b.view(0).is_some());
+    let c = cache.pin(&k, 2..3).expect("c");
+    eq_err(writer.write(&mut cache, 3, 8, None, &mut ramp), Budget);
+    drop((b, c));
+    let mut no_run = |_, _| -> Result<f32, CacheError> { panic!("Undo must reuse PCM") };
+    let undo = cache.materialize(&k, 8, &mut no_run).expect("Undo");
+    assert!(undo.view(0).is_some() && cache.pools.stats().peak_allocated_bytes <= 64);
+    let (mut lru, lk) = ram(96);
+    let lw = lru.writer(&lk, Playback).expect("w");
+    write_n(&mut lru, &lw, 3);
+    let peak = lru.pools.stats().peak_allocated_bytes;
+    assert_eq!(lru.prefetch(&lk, [100]).expect("miss"), 0);
+    assert!(lru.pools.stats().peak_allocated_bytes == peak && lru.resident_bytes() == 96);
+    write_ramp(&mut lru, &lw, 0);
+    write_ramp(&mut lru, &lw, 3);
+    let win = lru.pin(&lk, 0..3).expect("win");
+    assert!(win.view(0).is_some() && win.view(1).is_none() && win.view(2).is_some());
+}
+
+#[kithara::test]
+fn revision_cancellation_validation_and_generation_retirement() {
+    let (mut cache, old) = ram(96);
+    let old_w = cache.writer(&old, Playback).expect("w0");
+    let mut other = make_cache(96);
+    assert_eq!(
+        old_w.write(&mut other, 0, 8, None, &mut ramp),
+        Err(Configuration)
+    );
+    let audio = cache.materialize(&old, 8, &mut ramp).expect("g");
+    let next = key(&cache, 1, 1, 42);
+    let writer = cache.writer(&next, Playback).expect("w");
+    assert!(old_w.cancel_token().is_cancelled());
+    let short = SourceSpan::new(0, 7, spec().sample_rate, 7).expect("short span");
+    eq_err(
+        writer.write(&mut cache, 0, 8, Some(short), &mut ramp),
+        Configuration,
+    );
+    eq_err(old_w.write(&mut cache, 1, 8, None, &mut ramp), Cancelled);
+    eq_err(
+        writer.write(&mut cache, 0, 8, None, &mut |_, _| Ok(f32::NAN)),
+        BadSample,
+    );
+    assert!(cache.pin(&next, 0..1).expect("w").view(0).is_none());
+    write_ramp(&mut cache, &writer, 0);
+    cache.evict_source(1);
+    assert!(cache.resident_bytes() == 32 && cache.pin(&old, 0..1).expect("w").view(0).is_none());
+    assert_eq!(ch0(&audio, 0)[7], 7.);
+    drop(audio);
+    cache.collect();
+    assert_eq!(cache.resident_bytes(), 0);
+    let (mut cc, ck) = ram(64);
+    let cw = cc.writer(&ck, Playback).expect("cw");
+    let tok = cw.cancel_token().clone();
+    let mid = cw.write(&mut cc, 0, 8, None, &mut |f, _| {
+        if f == 4 {
+            tok.cancel();
+        }
+        ramp(f, 0)
+    });
+    assert!(mid == Err(Cancelled) && cc.resident_bytes() == 0);
+    let next_cw = cc.writer(&key(&cc, 1, 1, 0), Playback).expect("next");
+    drop(cc);
+    assert!(next_cw.cancel_token().is_cancelled());
+}
+
+#[kithara::test]
+fn ram_scan_resistance_and_wire_descriptor_isolation() {
+    let mut cache = make_cache(15 * 1024 * 1024);
+    cache.config.page_frames = 4096;
+    let hot = key(&cache, 1, 0, 0);
+    let audio = cache.materialize(&hot, 8, &mut ramp).expect("h");
+    let sk = key(&cache, 2, 0, 0);
+    let scan = cache.writer(&sk, BackgroundScan).expect("s");
+    write_n(&mut cache, &scan, 100);
+    assert!(audio.view(0).is_some());
+    let pb = cache.writer(&hot, Playback).expect("pb");
+    for idx in 1..1000 {
+        write_ramp(&mut cache, &pb, idx);
+    }
+    assert!(cache.pools.stats().peak_allocated_bytes <= 15 * 1024 * 1024);
+    let (mut unp, uk) = ram(64);
+    let uw = unp.writer(&uk, Playback).expect("uw");
+    write_n(&mut unp, &uw, 2);
+    let sw = unp.writer(&key(&unp, 2, 0, 0), BackgroundScan).expect("sw");
+    for idx in 0..200 {
+        assert_eq!(write_ramp(&mut unp, &sw, idx), WriteStatus::Skipped);
+    }
+    let hw = unp.pin(&uk, 0..2).expect("hw");
+    assert!(hw.view(0).is_some() && hw.view(1).is_some());
+    type Unit = Sample<f32, Bounded<RatioBound<1>>>;
+    let unit = DiskCodec::<Unit>::pcm().expect("unit");
+    let wide = DiskCodec::<Sample<f32>>::pcm().expect("wide");
+    assert_ne!(unit.descriptor, wide.descriptor);
+    let mut bytes = [0; 4];
+    (wide.encode)(Sample::new(2.).expect("fin"), &mut bytes);
+    assert_eq!((unit.decode)(&bytes).err(), Some(BadSample));
+    let i24c = DiskCodec::<Sample<I24>>::pcm().expect("I24");
+    assert!(i24c.width == 3 && size_of::<Sample<I24>>() == 4);
+    let mut geom = make_cache(128);
+    geom.config.page_frames = 16;
+    let mono = key(&unp, 1, 0, 0);
+    assert_ne!(mono, key(&geom, 1, 0, 0));
+    let stereo = unp.key(TrackScope::new(1), AudioSpec::stereo(spec().sample_rate));
+    assert_ne!(mono, stereo.expect("st"));
+}
+
+#[kithara::test]
+fn recycled_capacity_limits_native_and_converted_pages() {
+    let mut typed = conv_cache::<I16Key>(16_384);
+    let mut large = typed.pools.get::<I16Key>();
+    large.try_reserve(4096).expect("pw");
+    let bytes = large.capacity() * size_of::<Sample<i16>>();
+    drop(large);
+    typed.config.ram_bytes = 64;
+    let key = typed.key(TrackScope::new(1), spec()).expect("k");
+    let mut sample = |_, _| Ok(Sample::<i16>::new(1).expect("s"));
+    eq_err(typed.materialize(&key, 8, &mut sample), Budget);
+    typed.config.ram_bytes = bytes;
+    let audio = typed.materialize(&key, 8, &mut sample).expect("a");
+    typed.evict_source(1);
+    assert_eq!(typed.resident_bytes(), bytes);
+    drop(audio);
+    typed.collect();
+    assert_eq!(typed.resident_bytes(), 0);
+    let mut graph = conv_cache::<f32>(16_384);
+    let mut large = graph.pools.get::<I16Key>();
+    large.try_reserve(4096).expect("pw");
+    drop(large);
+    graph.config.ram_bytes = 64;
+    let key = graph.key(TrackScope::new(1), spec()).expect("k");
+    let _audio = graph.materialize(&key, 8, &mut ramp).expect("g");
+    eq_err(graph.prepare::<I16Key>(&key, 0..1, RoundNearest), Budget);
+    assert_eq!(graph.resident_bytes(), 32);
+}
+
+#[kithara::test]
+fn mixed_format_preparation_reuse_provenance_and_budget() {
+    let mut ic = conv_cache::<I16Key>(256);
+    let ik = ic.key(TrackScope::new(1), spec()).expect("k");
+    let s16 = Sample::<i16>::new(-16384).expect("i16");
+    let span = geometry(8);
+    let writer = ic.writer(&ik, Playback).expect("writer");
+    writer
+        .write(&mut ic, 0, 8, Some(span), &mut |_, _| Ok(s16))
+        .expect("p");
+    let audio = ic.pin(&ik, 0..1).expect("pin");
+    let id = ic.prepare::<I16Key>(&ik, 0..1, Exact).expect("i");
+    assert!(id.provenance().law() == Law::Identity && !id.provenance().precision_loss());
+    assert_eq!(ch0(&audio, 0).as_ptr(), ch0(&id, 0).as_ptr());
+    let deck = ic.prepare::<f32>(&ik, 0..2, Exact).expect("d");
+    let samp = ic.prepare::<f32>(&ik, 0..2, Exact).expect("s");
+    let m = deck.reader().page(1).unwrap_err();
+    assert_eq!(m, PageMiss { page_index: 1 });
+    assert!(deck.provenance().law() == Law::Exact && !deck.provenance().precision_loss());
+    assert!(ch0(&deck, 0)[0] == -0.5_f32 && ch0(&deck, 0).as_ptr() == ch0(&samp, 0).as_ptr());
+    assert_eq!(id.view(0).expect("native").source_span(), Some(span));
+    assert_eq!(deck.view(0).expect("converted").source_span(), Some(span));
+    ic.pages.clear();
+    let reused = ic
+        .prepare::<f32>(&ik, 0..1, Exact)
+        .expect("reuse after native eviction");
+    assert_eq!(reused.view(0).expect("reused").source_span(), Some(span));
+    let wide = Sample::<f64>::new(0.25).expect("f64");
+    let mut ft = conv_cache::<F64Key>(64);
+    let fk = ft.key(TrackScope::new(1), spec()).expect("k");
+    let _src = ft.materialize(&fk, 8, &mut |_, _| Ok(wide)).expect("s");
+    for (policy, err) in [
+        (Exact, UnsupportedPreparation),
+        (Truncate, UnsupportedPreparation),
+        (RoundNearest, Budget),
+    ] {
+        eq_err(ft.prepare::<f32>(&fk, 0..1, policy), err);
+    }
+    assert_eq!(ft.resident_bytes(), 64);
+    assert!(ft.pin(&fk, 0..1).expect("s").view(0).is_some());
+    let mut fo = conv_cache::<F64Key>(128);
+    let fk2 = fo.key(TrackScope::new(1), spec()).expect("k");
+    let _s2 = fo.materialize(&fk2, 8, &mut |_, _| Ok(wide)).expect("s2");
+    let nar = fo.prepare::<f32>(&fk2, 0..1, RoundNearest).expect("ok");
+    assert!(nar.provenance().law() == Law::RoundNearest && nar.provenance().precision_loss());
+    let mut gr = conv_cache::<f32>(256);
+    let gk = gr.key(TrackScope::new(1), spec()).expect("k");
+    let half = gr.materialize(&gk, 8, &mut |_, _| Ok(0.5 / 32768.0_f32));
+    let _g = half.expect("g");
+    let rn = gr.prepare::<I16Key>(&gk, 0..1, RoundNearest).expect("rn");
+    let tr = gr.prepare::<I16Key>(&gk, 0..1, Truncate).expect("tr");
+    assert!(rn.provenance().law() == Law::RoundNearest && rn.provenance().precision_loss());
+    assert!(tr.provenance().law() == Law::Truncate && tr.provenance().precision_loss());
+    assert!(ch0(&rn, 0)[0].get() == 1 && ch0(&tr, 0)[0].get() == 0);
+}
+
+#[kithara::test]
+fn ram_only_cache_runs_on_graph_pool_inside_larger_region() {
+    #[derive(Pool)]
+    struct GraphOnly {
+        graph: PoolSlot<f32>,
+    }
+    let graph = PoolConfig::builder().max_buffers(8).build();
+    let b = GraphOnly::builder(OverallBudget(1024));
+    let pools = b.graph(graph).build().expect("pools");
+    let made = AudioCache::try_new::<f32>(AudioCacheConfig::new(128, 8), pools, &tok());
+    let mut cache = made.expect("cache");
+    let k = cache.key(TrackScope::new(1), spec()).expect("k");
+    let audio = cache.materialize(&k, 8, &mut ramp).expect("p");
+    assert!(audio.view(0).is_some() && cache.ram_bytes() == 128);
+    cache.reserve_staging(96, Playback).expect("s");
+    assert_eq!(cache.resident_bytes(), 128);
+    eq_err(cache.reserve_staging(97, Playback), Budget);
+    assert_eq!(cache.resident_bytes(), 128);
+    cache.reserve_staging(0, Playback).expect("rel");
+    assert_eq!(cache.resident_bytes(), 32);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::path::{Path, PathBuf};
+
+    use kithara_assets::{AssetStore, StorageBackend};
+    use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolRegion, PoolSlot, PooledVec, VecKey};
+    use kithara_sample::{I24, Sample, U24};
+    use kithara_test_utils::kithara;
+
+    use super::{
+        Pools, cfg_n, ch0, eq_err, geometry, key, make_cache, ramp, spec, tok, write_n, write_ramp,
+    };
+    use crate::{
+        AudioCache, AudioCacheConfig, AudioCacheWriter, AudioDisk, CacheElement,
+        CacheError::DiskPage,
+        CacheWritePolicy::{BackgroundScan, Playback},
+        ConversionPolicy::Exact,
+        DiskCodec,
+        DiskRetentionPolicy::{self, Ephemeral, QuotaLru},
+        MaterializationKey, PageKey, SpillStatus, TrackScope, WirePolicy, WireRepr, WriteStatus,
+    };
+
+    const STORED: WriteStatus = WriteStatus::Disk(SpillStatus::Stored);
+    const UNAVAILABLE: WriteStatus = WriteStatus::Disk(SpillStatus::Unavailable);
+
+    fn disk_store<S: HasPool<u8> + Send + Sync + 'static>(
+        root: &Path,
+        pools: PoolRegion<S>,
+        max_bytes: u64,
+        max_assets: usize,
+        retention: DiskRetentionPolicy,
+    ) -> AudioDisk<S> {
+        let b = AssetStore::builder(pools).backend(StorageBackend::Disk { root: root.into() });
+        let b = b.max_bytes(max_bytes);
+        let b = b.max_assets(max_assets).cancel(tok());
+        AudioDisk::open(b.into_config(), retention).expect("d")
+    }
+
+    fn run_typed<S, T>(pools: PoolRegion<S>, raw: T::Raw)
+    where
+        S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,
+        T: WireRepr,
+        Sample<T>: CacheElement + crate::SamplePrepare<Sample<T>>,
+        T::DefaultPolicy: WirePolicy<T>,
+        VecKey<Sample<T>, 8>: PageKey<S, Buffer = PooledVec<Sample<T>, 8>>,
+    {
+        let codec = DiskCodec::<Sample<T>>::pcm().expect("codec");
+        let cfg = AudioCacheConfig::<Sample<T>>::new(65536, 8).with_codec(codec);
+        let made = AudioCache::try_new::<VecKey<Sample<T>, 8>>(cfg, pools.clone(), &tok());
+        let mut cache: AudioCache<_, PooledVec<Sample<T>, 8>> = made.expect("cache");
+        let k = cache.key(TrackScope::new(1), spec()).expect("k");
+        let val = Sample::<T>::new(raw).expect("val");
+        let audio = cache.materialize(&k, 3, &mut |_, _| Ok(val)).expect("p");
+        let prep = cache.prepare::<VecKey<Sample<T>, 8>>(&k, 0..1, Exact);
+        let second = prep.expect("i");
+        let a = ch0(&audio, 0);
+        assert_eq!(a.as_ptr(), ch0(&second, 0).as_ptr());
+        let eq = Sample::<T>::silence().expect("eq").get();
+        assert_eq!(format!("{:?}", a[0].get()), format!("{:?}", raw));
+        assert_eq!(format!("{:?}", a[3].get()), format!("{:?}", eq));
+        assert!(pools.stats().allocated_bytes >= 8 * size_of::<Sample<T>>());
+        let root = tempfile::tempdir().expect("dir");
+        let disk = disk_store(root.path(), pools, 65536, 8, QuotaLru);
+        cache.config.disk = Some(Box::new(disk));
+        let scan = cache.writer(&k, BackgroundScan).expect("s");
+        let wrote = scan.write(&mut cache, 1, 3, None, &mut |_, _| Ok(val));
+        assert_eq!(wrote.expect("w"), STORED);
+        assert_eq!(cache.prefetch(&k, [1]).expect("pf"), 1);
+        assert_eq!(cache.valid_frames(&k, 1), Some(3));
+        let reloaded = cache.pin(&k, 1..2).expect("pin");
+        let v = DiskCodec::<Sample<T>>::pcm().expect("v");
+        for (orig, loaded) in a.iter().zip(ch0(&reloaded, 1)) {
+            let (mut b0, mut b1) = ([0; 8], [0; 8]);
+            (v.encode)(*orig, &mut b0[..v.width]);
+            (v.encode)(*loaded, &mut b1[..v.width]);
+            assert_eq!(b0, b1);
+        }
+    }
+
+    macro_rules! check_pcm {
+        ($ty:ty, $val:expr) => {{
+            #[derive(Pool)]
+            struct Typed {
+                bytes: PoolSlot<u8>,
+                pcm: PoolSlot<VecKey<Sample<$ty>, 8>>,
+            }
+            let b = Typed::builder(OverallBudget(65536)).bytes(cfg_n(32));
+            run_typed::<Typed, $ty>(b.pcm(cfg_n(8)).build().expect("p"), $val);
+        }};
+    }
+
+    fn overwrite_disk_page<F: FnOnce(&mut Vec<u8>)>(
+        root: &Path,
+        k: &MaterializationKey,
+        i: usize,
+        f: F,
+    ) {
+        let path = page_file(root, k, &format!("v1-{i:06}.raw"));
+        let mut bytes = std::fs::read(&path).expect("read");
+        f(&mut bytes);
+        std::fs::write(&path, bytes).expect("write");
+    }
+
+    fn seed(cache: &mut AudioCache<Pools>, k: &MaterializationKey) {
+        let w = cache.writer(k, BackgroundScan).expect("s");
+        assert_eq!(write_ramp(cache, &w, 0), STORED);
+    }
+
+    fn root_path(root: &Path, k: &MaterializationKey) -> PathBuf {
+        let (sid, rev, ph) = (k.source_id(), k.revision(), k.params_hash());
+        let sh = k.spec_hash();
+        let dir = format!("s{sid:016x}-{rev}-{ph}-{sh}");
+        root.join("audio-pages-v2").join(dir)
+    }
+
+    fn page_file(root: &Path, k: &MaterializationKey, name: &str) -> PathBuf {
+        root_path(root, k).join("audio-pages").join(name)
+    }
+
+    fn open_disk(root: &Path, quota: u64, retention: DiskRetentionPolicy) -> AudioCache<Pools> {
+        let mut cache = make_cache(1024 * 1024);
+        let disk = disk_store(root, cache.pools().clone(), quota, 8, retention);
+        cache.config.disk = Some(Box::new(disk));
+        cache
+    }
+
+    fn boot(quota: u64, retention: DiskRetentionPolicy) -> (tempfile::TempDir, AudioCache<Pools>) {
+        let root = tempfile::tempdir().expect("dir");
+        let cache = open_disk(root.path(), quota, retention);
+        (root, cache)
+    }
+
+    type BootK = (tempfile::TempDir, AudioCache<Pools>, MaterializationKey);
+
+    fn bootk(quota: u64, retention: DiskRetentionPolicy) -> BootK {
+        let (root, cache) = boot(quota, retention);
+        let key = key(&cache, 1, 0, 0);
+        (root, cache, key)
+    }
+
+    fn scan_writer(cache: &mut AudioCache<Pools>, k: &MaterializationKey) -> AudioCacheWriter {
+        cache.writer(k, BackgroundScan).expect("w")
+    }
+
+    #[kithara::test]
+    fn all_twelve_pcm_formats_share_pages_charge_capacity_and_roundtrip_disk() {
+        check_pcm!(f32, -0.0_f32);
+        check_pcm!(f64, 0.123456789012345_f64);
+        check_pcm!(i8, -127_i8);
+        check_pcm!(u8, 255_u8);
+        check_pcm!(i16, -1234_i16);
+        check_pcm!(u16, 65535_u16);
+        check_pcm!(I24, -8388607_i32);
+        check_pcm!(U24, 16777215_u32);
+        check_pcm!(i32, -1234567_i32);
+        check_pcm!(u32, 1234567_u32);
+        check_pcm!(i64, i64::MAX);
+        check_pcm!(u64, u64::MAX);
+    }
+
+    #[kithara::test]
+    fn disk_scan_prefetch_corruption_and_ephemeral_retirement() {
+        let (root, mut cache, k) = bootk(1024 * 1024, Ephemeral);
+        let writer = scan_writer(&mut cache, &k);
+        for idx in 0..100 {
+            assert_eq!(write_ramp(&mut cache, &writer, idx), STORED);
+        }
+        let peak = cache.pools.stats().peak_allocated_bytes;
+        assert!(cache.resident_bytes() == 0 && peak < 64 * 1024);
+        assert_eq!(cache.prefetch(&k, (0..2).rev()), Ok(2));
+        let audio = cache.pin(&k, 0..2).expect("d");
+        let sampler = cache.pin(&k, 0..2).expect("s");
+        let mut out = [0.; 8];
+        let frames = audio.reader().read_rt(0, 4, &mut out).expect("rt").frames;
+        assert_eq!(frames, 8);
+        assert_eq!(out, [4., 5., 6., 7., 8., 9., 10., 11.]);
+        overwrite_disk_page(root.path(), &k, 2, |bytes| bytes[0] ^= 1);
+        eq_err(cache.prefetch(&k, [2]), DiskPage);
+        assert_eq!(write_ramp(&mut cache, &writer, 2), STORED);
+        overwrite_disk_page(root.path(), &k, 2, |bytes| *bytes = b"torn".to_vec());
+        eq_err(cache.prefetch(&k, [2]), DiskPage);
+        assert_eq!(write_ramp(&mut cache, &writer, 2), STORED);
+        assert_eq!(cache.prefetch(&k, [2]), Ok(1));
+        let path = root_path(root.path(), &k);
+        drop((writer, audio));
+        assert!(path.exists());
+        drop(sampler);
+        assert!(!path.exists());
+    }
+
+    #[kithara::test]
+    fn disk_external_truncation_and_deletion_recovery() {
+        let (root, mut cache, k) = bootk(1024 * 1024, QuotaLru);
+        let w = scan_writer(&mut cache, &k);
+        assert!(write_ramp(&mut cache, &w, 0) == STORED && write_ramp(&mut cache, &w, 1) == STORED);
+        std::fs::write(page_file(root.path(), &k, "v1-000000.raw"), b"torn").expect("trunc");
+        std::fs::remove_file(page_file(root.path(), &k, "v1-000001.raw")).expect("rm");
+        let e0 = cache.prefetch(&k, [0]);
+        let e1 = cache.prefetch(&k, [1]);
+        assert!(e0 == Err(DiskPage) && e1 == Err(DiskPage));
+        assert!(write_ramp(&mut cache, &w, 0) == STORED && write_ramp(&mut cache, &w, 1) == STORED);
+        assert_eq!(cache.prefetch(&k, [0, 1]), Ok(2));
+        drop((w, cache));
+        let (r2, mut c2, k2) = bootk(216, QuotaLru);
+        let w2 = scan_writer(&mut c2, &k2);
+        assert!(write_ramp(&mut c2, &w2, 0) == STORED && write_ramp(&mut c2, &w2, 1) == STORED);
+        drop((w2, c2));
+        std::fs::write(page_file(r2.path(), &k2, "v1-000000.raw"), b"torn").expect("trunc");
+        std::fs::remove_file(page_file(r2.path(), &k2, "v1-000001.raw")).expect("rm");
+        let mut c2 = open_disk(r2.path(), 216, QuotaLru);
+        let k2 = key(&c2, 1, 0, 0);
+        assert_eq!(c2.prefetch(&k2, [0, 1]), Ok(0));
+        let w2 = scan_writer(&mut c2, &k2);
+        assert!(write_ramp(&mut c2, &w2, 0) == STORED && write_ramp(&mut c2, &w2, 1) == STORED);
+        assert_eq!(c2.prefetch(&k2, [0, 1]), Ok(2));
+    }
+
+    #[kithara::test]
+    fn disk_quota_lru_recency_reopen_and_unavailable_degradation() {
+        let (root, mut cache, cold) = bootk(600, QuotaLru);
+        let w = scan_writer(&mut cache, &cold);
+        for idx in 0..4 {
+            assert_eq!(write_ramp(&mut cache, &w, idx), STORED);
+        }
+        drop(w);
+        let cold_path = root_path(root.path(), &cold);
+        assert!(cold_path.exists());
+        let active = key(&cache, 2, 0, 0);
+        let writer = scan_writer(&mut cache, &active);
+        write_n(&mut cache, &writer, 4);
+        assert!(!cold_path.exists() && cache.prefetch(&active, [0]) == Ok(1));
+        let reused = cache.writer(&cold, BackgroundScan).expect("re");
+        assert!(write_ramp(&mut cache, &reused, 0) == STORED);
+        assert!(write_ramp(&mut cache, &reused, 1) == UNAVAILABLE);
+        drop(reused);
+        assert_eq!(cache.prefetch(&cold, [0]), Ok(1));
+        let audio = cache.pin(&active, 0..1).expect("pin");
+        cache.evict_source(2);
+        assert!(audio.view(0).is_some());
+        drop((writer, audio));
+        cache.collect();
+        assert_eq!(cache.prefetch(&active, [0]), Ok(0));
+        let (r2, mut ro) = boot(4096, QuotaLru);
+        let keys = [key(&ro, 7, 0, 0), key(&ro, 7, 1, 1), key(&ro, 8, 0, 0)];
+        for k in &keys {
+            seed(&mut ro, k);
+        }
+        drop(ro);
+        let mut ro = open_disk(r2.path(), 4096, QuotaLru);
+        ro.evict_source(7);
+        assert!(ro.prefetch(&keys[0], [0]) == Ok(0) && ro.prefetch(&keys[1], [0]) == Ok(0));
+        assert_eq!(ro.prefetch(&keys[2], [0]), Ok(1));
+        let (r3, mut rec) = boot(216, QuotaLru);
+        let (a, b, c) = (key(&rec, 1, 0, 0), key(&rec, 2, 0, 0), key(&rec, 3, 0, 0));
+        seed(&mut rec, &a);
+        seed(&mut rec, &b);
+        assert_eq!(rec.prefetch(&a, [0]), Ok(1));
+        rec.pages.clear();
+        seed(&mut rec, &c);
+        assert!(rec.prefetch(&a, [0]) == Ok(1) && rec.prefetch(&b, [0]) == Ok(0));
+        let d = r3.path().join("audio-pages-v2");
+        std::fs::remove_dir_all(&d).expect("r");
+        std::fs::write(&d, b"blocked").expect("blk");
+        let ram_only = rec.materialize(&a, 8, &mut ramp).expect("ram");
+        assert!(ram_only.view(0).is_some());
+        drop(ram_only);
+        rec.evict_one().expect("evict");
+        assert_eq!(rec.last_spill_status(), SpillStatus::Unavailable);
+        let scan = scan_writer(&mut rec, &a);
+        assert_eq!(write_ramp(&mut rec, &scan, 1), UNAVAILABLE);
+    }
+
+    #[kithara::test]
+    fn corrupt_prefetch_and_full_window_reverse_prefetch_protect_playback() {
+        let (root, mut cache) = boot(4 * 1024 * 1024, QuotaLru);
+        cache.config.page_frames = 8192;
+        let hot = key(&cache, 1, 0, 0);
+        let writer = cache.writer(&hot, Playback).expect("pb");
+        write_n(&mut cache, &writer, 29);
+        let bad = key(&cache, 2, 0, 0);
+        let scan = scan_writer(&mut cache, &bad);
+        assert_eq!(write_ramp(&mut cache, &scan, 0), STORED);
+        overwrite_disk_page(root.path(), &bad, 0, |bytes| *bytes = b"torn".to_vec());
+        let before = cache.resident_bytes();
+        assert!(cache.prefetch(&bad, [0]) == Err(DiskPage) && cache.resident_bytes() == before);
+        let pinned = cache.pin(&hot, 0..29).expect("h");
+        assert!((0..29).all(|idx| pinned.view(idx).is_some()));
+        drop(pinned);
+        let rev_scan = scan_writer(&mut cache, &hot);
+        for idx in 29..32 {
+            write_ramp(&mut cache, &rev_scan, idx);
+        }
+        let mut pressure = cache.pools.get::<u8>();
+        let stats = cache.pools.stats();
+        let fill = pressure.capacity() + stats.max_bytes - stats.allocated_bytes;
+        pressure.ensure_len(fill).expect("fill");
+        assert_eq!(cache.prefetch(&hot, (29..32).rev()), Ok(3));
+        let (r2, mut tight, tk) = bootk(108, QuotaLru);
+        let play = tight.materialize(&tk, 8, &mut ramp).expect("pb");
+        let tscan = scan_writer(&mut tight, &tk);
+        assert!(write_ramp(&mut tight, &tscan, 1) == STORED);
+        assert!(write_ramp(&mut tight, &tscan, 2) == UNAVAILABLE);
+        assert!(play.view(0).is_some() && tight.prefetch(&tk, [2]) == Ok(0));
+        overwrite_disk_page(r2.path(), &tk, 1, |bytes| bytes[0] ^= 1);
+        eq_err(tight.prefetch(&tk, [1]), DiskPage);
+        assert_eq!(write_ramp(&mut tight, &tscan, 1), STORED);
+        assert_eq!(tight.prefetch(&tk, [1]), Ok(1));
+    }
+    #[kithara::test]
+    fn mapped_spill_reopen_and_corruption_preserve_geometry_and_prior_pins() {
+        for policy in [Playback, BackgroundScan] {
+            for frames in [3, 8] {
+                let (root, mut cache, k) = bootk(300, QuotaLru);
+                cache.config.ram_bytes = 64;
+                let other = key(&cache, 2, 0, 0);
+                let mut held = cache.materialize(&other, 8, &mut ramp).expect("prior pin");
+                let span = geometry(u64::try_from(frames).expect("frames"));
+                let writer = cache.writer(&k, policy).expect("writer");
+                writer
+                    .write(&mut cache, 0, frames, Some(span), &mut ramp)
+                    .expect("write");
+                if policy == Playback {
+                    cache.evict_one().expect("spill");
+                }
+                for invalid_count in [false, true] {
+                    overwrite_disk_page(root.path(), &k, 0, |bytes| {
+                        if invalid_count {
+                            bytes[12..20].copy_from_slice(&0_u64.to_le_bytes());
+                        } else {
+                            bytes[76] ^= 1;
+                        }
+                    });
+                    eq_err(cache.prefetch_replacing(&k, [0], Some(&mut held)), DiskPage);
+                    assert!(held.view(0).is_some());
+                    writer
+                        .write(&mut cache, 0, frames, Some(span), &mut ramp)
+                        .expect("republish at quota");
+                    if policy == Playback {
+                        cache.evict_one().expect("spill");
+                    }
+                }
+                assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+                let audio = cache.pin(&k, 0..1).expect("mapped pin");
+                assert_eq!(
+                    (
+                        audio.view(0).expect("view").source_span(),
+                        audio.view(0).expect("view").valid_frames()
+                    ),
+                    (Some(span), frames)
+                );
+                drop((audio, held, writer, cache));
+                let mut cache = open_disk(root.path(), 300, QuotaLru);
+                assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+                assert_eq!(
+                    cache
+                        .pin(&k, 0..1)
+                        .expect("reopen")
+                        .view(0)
+                        .expect("view")
+                        .source_span(),
+                    Some(span)
+                );
+            }
+        }
+    }
+}

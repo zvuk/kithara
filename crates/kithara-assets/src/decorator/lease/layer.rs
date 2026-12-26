@@ -103,11 +103,21 @@ where
     A: Assets<Context = ProcessCtx>,
     C: CachePolicy,
 {
-    delegate::delegate! {
-        to self.inner {
-            pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool>;
-            pub(crate) fn cache_capacity(&self) -> NonZeroUsize;
+    pub(crate) fn cache_capacity(&self) -> NonZeroUsize {
+        self.inner.cache_capacity()
+    }
+
+    pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        let removed = self.inner.invalidate_unopenable(key)?;
+        if removed {
+            self.live.remove(key);
+            if let Some(recorder) = &self.byte_recorder
+                && let Some(root) = key.asset_root()
+            {
+                recorder.record_bytes(root, self.availability.verified_committed_bytes(root, &[]));
+            }
         }
+        Ok(removed)
     }
 }
 
@@ -234,7 +244,13 @@ where
 
     fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {
         self.live.remove(key);
-        self.inner.remove_resource(key)
+        self.inner.remove_resource(key)?;
+        if let Some(recorder) = &self.byte_recorder
+            && let Some(root) = key.asset_root()
+        {
+            recorder.record_bytes(root, self.availability.verified_committed_bytes(root, &[]));
+        }
+        Ok(())
     }
 
     fn resource_state(&self, key: &ResourceKey) -> AssetsResult<AssetResourceState> {
