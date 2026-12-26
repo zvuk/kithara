@@ -41,6 +41,7 @@ resample-glide = ["kithara-decode/resample-glide", "kithara-resampler/resample-g
 resample-rubato = ["kithara-resampler/resample-rubato"]
 [dependencies]
 kithara-abr = { workspace = true, default-features = false }
+kithara-audio-cache = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-config = { workspace = true }
 kithara-decode = { workspace = true, default-features = false }

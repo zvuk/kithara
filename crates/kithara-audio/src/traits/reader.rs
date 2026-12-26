@@ -64,6 +64,12 @@ pub trait AudioRead {
     ) -> Result<ReadOutcome, AudioReadError>;
 
     fn spec(&self) -> AudioSpec;
+
+    /// Chunk producers must return true to enable cached chunk reads.
+    /// Relays must forward the inner capability.
+    fn supports_chunks(&self) -> bool {
+        false
+    }
 }
 
 #[kithara::mock(api = AudioSessionMock)]
@@ -92,6 +98,11 @@ pub trait AudioSession {
     }
 
     fn metadata(&self) -> &TrackMetadata;
+
+    /// Current source generation, including same-format discontinuities.
+    fn source_discontinuity(&self) -> Option<super::SourceDiscontinuity> {
+        None
+    }
 
     /// Original raw coordinate of the first visible PCM frame.
     fn visible_origin(&self) -> Option<Duration> {

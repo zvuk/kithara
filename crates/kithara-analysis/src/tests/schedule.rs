@@ -232,6 +232,10 @@ impl AudioRead for Source {
     fn spec(&self) -> AudioSpec {
         spec()
     }
+
+    fn supports_chunks(&self) -> bool {
+        true
+    }
 }
 
 impl AudioControl for Source {

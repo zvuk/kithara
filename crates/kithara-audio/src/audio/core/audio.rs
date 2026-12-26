@@ -539,6 +539,10 @@ impl<S> AudioRead for Audio<S> {
             .map_or_else(|| self.position(), |chunk| chunk.meta.end_timestamp)
     }
 
+    fn supports_chunks(&self) -> bool {
+        true
+    }
+
     delegate::delegate! {
         to self {
             fn spec(&self) -> AudioSpec;
@@ -556,6 +560,10 @@ impl<S> AudioRead for Audio<S> {
 impl<S> AudioSession for Audio<S> {
     fn event_bus(&self) -> &EventBus {
         self.emit.bus()
+    }
+
+    fn source_discontinuity(&self) -> Option<crate::SourceDiscontinuity> {
+        self.source.discontinuity()
     }
 
     delegate::delegate! {
