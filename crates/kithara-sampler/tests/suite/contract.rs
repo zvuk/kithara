@@ -6,7 +6,7 @@ use kithara_signal::SessionFrame;
 use kithara_test_utils::kithara;
 
 use super::{
-    support::{RATE, Rig, applied_at, config, hz, mono_clip, output},
+    support::{RATE, Rig, applied_at, config, count, hz, mono_clip, output},
     voices::{play, refused},
 };
 
@@ -250,4 +250,31 @@ fn backing_replacement_stops_only_its_slot() {
         .expect("other slot");
     assert_eq!(out, [1.0; 2]);
     assert_eq!(sampler.active_voices(), 1);
+}
+
+#[kithara::test]
+fn only_implicit_capacity_grows_to_fit_the_initial_bank() {
+    let slot = SlotConfig::new(mono_clip(&[1.0; 8], hz(RATE)));
+    for capacity in [1, 64] {
+        let required = capacity + 1;
+        let bank = vec![Some(slot.clone()); required];
+        let config = SamplerConfig::builder()
+            .slots(count(capacity))
+            .initial_slots(bank.clone())
+            .build();
+        assert!(
+            matches!(Sampler::new(config), Err(kithara_sampler::SamplerError::Slots { required: n, capacity: limit }) if n == required && limit == capacity)
+        );
+        let config = SamplerConfig::builder().initial_slots(bank).build();
+        let mut sampler = Sampler::new(config).expect("automatic capacity");
+        sampler
+            .control_mut()
+            .trigger_next(Start::new(SlotId(capacity)))
+            .expect("last slot");
+        let mut out = [0.0; 1];
+        sampler
+            .render(&output(0, 0, 1), &mut [&mut out])
+            .expect("first frame");
+        assert_eq!(out, [1.0]);
+    }
 }

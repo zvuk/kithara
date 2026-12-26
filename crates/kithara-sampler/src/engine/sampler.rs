@@ -30,9 +30,8 @@ pub struct SamplerConfig {
     /// Forward horizon in frames beyond applied output end.
     #[config(builder(default = consts::HORIZON_FRAMES))]
     pub(crate) horizon: NonZeroUsize,
-    /// Maximum bank slots.
-    #[config(builder(default = consts::SLOTS))]
-    pub(crate) slots: NonZeroUsize,
+    /// Maximum bank slots. The default grows to fit the initial bank.
+    pub(crate) slots: Option<NonZeroUsize>,
     /// Maximum concurrent voices; exceeding it refuses without stealing.
     #[config(builder(default = consts::VOICES))]
     pub(crate) voices: NonZeroUsize,
@@ -95,6 +94,16 @@ impl Sampler {
         drones: DronePool,
     ) -> SamplerResult<Self> {
         let channels = config.channels()?;
+        let required = config.initial_slots.len();
+        let slots = config
+            .slots
+            .map_or_else(|| consts::SLOTS.get().max(required), NonZeroUsize::get);
+        if required > slots {
+            return Err(SamplerError::Slots {
+                required,
+                capacity: slots,
+            });
+        }
         let state = State::new(&config, drones_count);
         for (index, slot) in config.initial_slots.iter().enumerate() {
             let Some(slot) = slot else { continue };
@@ -111,7 +120,6 @@ impl Sampler {
         let (dfd_pool, retired) = dfd_channel(config.dfd_streams, config.commands.get());
         let voices = config.voices.get();
         let mut table = config.initial_slots;
-        let slots = config.slots.get().max(table.len());
         table.resize_with(slots, || None);
         let control = SamplerControl::new(
             sender,
@@ -362,6 +370,8 @@ impl Engine {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SamplerError {
+    #[error("initial bank needs {required} slots but capacity is {capacity}")]
+    Slots { required: usize, capacity: usize },
     #[error("maximum channels must be in 1..=8")]
     Channels,
     #[error("invalid initial slot {slot:?}: {reason}")]
