@@ -1335,7 +1335,8 @@ fn staged_config_child() {
     assert_eq!(fs::read(ctx.root.join("Cargo.lock")).unwrap(), locked);
 }
 
-const QUALIFICATION_KERNEL_SOURCE: &str = r#"
+pub(in super::super) fn qualification_fixture(ids: &str) -> (TempDir, Ctx) {
+    const QUALIFICATION_KERNEL_SOURCE: &str = r#"
 use std::{env, fs, io::Write};
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -1409,7 +1410,6 @@ fn main() {
 }
 "#;
 
-pub(in super::super) fn qualification_fixture(ids: &str) -> (TempDir, Ctx) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repository");
     fs::create_dir_all(root.join("benches")).unwrap();
