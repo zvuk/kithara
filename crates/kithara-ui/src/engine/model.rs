@@ -23,15 +23,6 @@ impl ScrollConfig {
         self.content_extent
     }
 
-    /// The strip along the list's far edge where the scroll thumb lives.
-    pub(crate) const fn lane(self) -> f32 {
-        self.lane
-    }
-
-    pub(crate) fn with_lane(self, lane: f32) -> Self {
-        Self { lane, ..self }
-    }
-
     pub(super) const fn item_layout(self) -> Option<ScrollItems> {
         self.items
     }
@@ -57,6 +48,11 @@ impl ScrollConfig {
         }
     }
 
+    /// The strip along the list's far edge where the scroll thumb lives.
+    pub(crate) const fn lane(self) -> f32 {
+        self.lane
+    }
+
     pub(crate) const fn plain(axis: ScrollAxis, content_extent: f32) -> Self {
         Self {
             axis,
@@ -64,6 +60,10 @@ impl ScrollConfig {
             lane: 0.0,
             items: None,
         }
+    }
+
+    pub(crate) fn with_lane(self, lane: f32) -> Self {
+        Self { lane, ..self }
     }
 }
 

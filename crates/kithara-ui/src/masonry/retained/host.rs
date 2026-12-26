@@ -77,6 +77,14 @@ pub struct MasonryState {
 }
 
 impl MasonryState {
+    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
+        self.hinted.borrow().clone()
+    }
+
+    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
+        self.placed.borrow().clone()
+    }
+
     fn popover(&self, path: &str, open: bool, kind: SurfaceKind) -> Rc<PopoverState> {
         let mut popovers = self.popovers.borrow_mut();
         let state = Rc::clone(
@@ -92,10 +100,6 @@ impl MasonryState {
         self.hinted.borrow_mut().push(id);
     }
 
-    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
-        self.hinted.borrow().clone()
-    }
-
     pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {
         self.paths
             .borrow_mut()
@@ -106,10 +110,6 @@ impl MasonryState {
 
     pub(crate) fn tag_placed(&self, kind: AreaKind, id: WidgetId) {
         self.placed.borrow_mut().push((kind, id));
-    }
-
-    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
-        self.placed.borrow().clone()
     }
 
     /// The window one scroll of the document looks through.

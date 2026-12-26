@@ -1,5 +1,6 @@
 use kithara_ui::{
     builtin,
+    builtin::endpoints,
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, MapEndpoints, ValueKind},
 };
 
@@ -160,7 +161,7 @@ fn insert_pivot_endpoints(registry: &mut MapEndpoints) {
 pub fn registry() -> impl EndpointRegistry {
     let mut registry = MapEndpoints::default();
     insert_deck_endpoints(&mut registry);
-    builtin::endpoints::insert_builtin_endpoints(&mut registry);
+    endpoints::insert_builtin_endpoints(&mut registry);
     insert_pivot_endpoints(&mut registry);
     mixer::insert_endpoints(&mut registry);
     stress::insert_endpoints(&mut registry);

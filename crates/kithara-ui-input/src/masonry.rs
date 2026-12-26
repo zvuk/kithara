@@ -19,8 +19,8 @@ use masonry::{
 use num_traits::cast::AsPrimitive;
 
 use super::{
-    CursorShape, Input, InputMethod, Key, MOUSE, Modifiers, PointerButton, PointerId, Scroll,
-    pointer::Kind,
+    CursorShape, Input, InputMethod, Key, MOUSE, Modifiers, PointerButton, PointerId, PointerInput,
+    Scroll, pointer::Kind,
 };
 
 mod consts {
@@ -236,7 +236,7 @@ pub fn portable_scroll(delta: ScrollDelta, scale: f64) -> Option<Scroll> {
 ///
 /// Masonry numbers pointers from one, its primary pointer being one. That
 /// primary pointer is the [`MOUSE`]. Each later masonry number is the finger
-/// two below it. An event that names no pointer is the mouse's.
+/// two below it. A cancellation without an ID stops all pointers.
 #[must_use]
 pub fn portable_pointer_id(event: &PointerEvent) -> PointerId {
     let PointerInfo {
@@ -244,7 +244,11 @@ pub fn portable_pointer_id(event: &PointerEvent) -> PointerId {
         ..
     } = pointer_info(event)
     else {
-        return MOUSE;
+        return if matches!(event, PointerEvent::Cancel(_)) {
+            PointerInput::cancel_every().id
+        } else {
+            MOUSE
+        };
     };
     let mut number = PointerNumber(0);
     id.hash(&mut number);

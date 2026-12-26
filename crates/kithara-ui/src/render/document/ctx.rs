@@ -105,12 +105,6 @@ impl<'a, 'r> Ctx<'a, 'r> {
         }
     }
 
-    /// Module instance highlighted by an active OS file drag, if any.
-    #[must_use]
-    pub const fn os_drop_zone(self) -> Option<&'a str> {
-        self.os_drop_zone
-    }
-
     /// Resolves a colour source for this frame.
     #[must_use]
     pub fn color_role(self, color: Option<&ColorSpec>) -> Option<ColorRole> {
@@ -121,6 +115,25 @@ impl<'a, 'r> Ctx<'a, 'r> {
                 _ => *base,
             }),
         }
+    }
+
+    /// The instance of the module that takes drops and contains `at`.
+    ///
+    /// A module that is laid out here but does not take drops is skipped, so a
+    /// point over ordinary content names nothing. The near and far edges of the
+    /// box both count.
+    #[must_use]
+    pub fn drop_zone_at(self, viewport: Rect, at: Pt) -> Option<&'a str> {
+        self.modules_at(viewport)
+            .into_iter()
+            .find(|(name, rect)| {
+                rect.x <= at.x
+                    && at.x <= rect.x + rect.w
+                    && rect.y <= at.y
+                    && at.y <= rect.y + rect.h
+                    && takes_drops(&self.ui.root, self.ui, name)
+            })
+            .map(|(name, _)| name)
     }
 
     /// The endpoint a binding reads from, or nothing when it only writes.
@@ -137,21 +150,6 @@ impl<'a, 'r> Ctx<'a, 'r> {
             )
         })
         .map(|binding| self.ui.resolve(binding.key))
-    }
-
-    /// The words of a hover title for this frame. An empty read shows none.
-    #[must_use]
-    pub fn hint(self, hint: Option<&HintSpec>) -> Option<&'r str>
-    where
-        'a: 'r,
-    {
-        match hint? {
-            HintSpec::Text(text) => Some(self.ui.resolve(*text)),
-            HintSpec::Read(binding) => match self.read(binding) {
-                Some(ReadValue::Text(text)) => Some(text).filter(|text| !text.is_empty()),
-                _ => None,
-            },
-        }
     }
 
     /// Whether a binding reads true. An absent binding, or one that reads
@@ -186,6 +184,21 @@ impl<'a, 'r> Ctx<'a, 'r> {
         self.reads.get(endpoint)
     }
 
+    /// The words of a hover title for this frame. An empty read shows none.
+    #[must_use]
+    pub fn hint(self, hint: Option<&HintSpec>) -> Option<&'r str>
+    where
+        'a: 'r,
+    {
+        match hint? {
+            HintSpec::Text(text) => Some(self.ui.resolve(*text)),
+            HintSpec::Read(binding) => match self.read(binding) {
+                Some(ReadValue::Text(text)) => Some(text).filter(|text| !text.is_empty()),
+                _ => None,
+            },
+        }
+    }
+
     /// Solves the layout's module boxes using the same weighted solver as the hosts.
     /// User-hidden modules and branches outside their size band are absent.
     /// This is a read of this frame, never a second visibility state.
@@ -204,23 +217,10 @@ impl<'a, 'r> Ctx<'a, 'r> {
         modules
     }
 
-    /// The instance of the module that takes drops and contains `at`.
-    ///
-    /// A module that is laid out here but does not take drops is skipped, so a
-    /// point over ordinary content names nothing. The near and far edges of the
-    /// box both count.
+    /// Module instance highlighted by an active OS file drag, if any.
     #[must_use]
-    pub fn drop_zone_at(self, viewport: Rect, at: Pt) -> Option<&'a str> {
-        self.modules_at(viewport)
-            .into_iter()
-            .find(|(name, rect)| {
-                rect.x <= at.x
-                    && at.x <= rect.x + rect.w
-                    && rect.y <= at.y
-                    && at.y <= rect.y + rect.h
-                    && takes_drops(&self.ui.root, self.ui, name)
-            })
-            .map(|(name, _)| name)
+    pub const fn os_drop_zone(self) -> Option<&'a str> {
+        self.os_drop_zone
     }
 
     /// The point one binding answers with, or nothing when there is no

@@ -174,6 +174,15 @@ impl HostedEngine {
         self.targets.iter().map(|target| &target.item)
     }
 
+    /// A standalone activation receives a press after its child widgets.
+    pub(crate) fn bubbles_press(&self) -> bool {
+        let [target] = self.targets.as_slice() else {
+            return false;
+        };
+        target.item.stood.node == self.owner
+            && matches!(target.item.plan, HostedControlPlan::Activation { .. })
+    }
+
     /// Whether this engine holds the pointer, so the event is its alone.
     ///
     /// A gesture that captured the pointer keeps it until release, and the

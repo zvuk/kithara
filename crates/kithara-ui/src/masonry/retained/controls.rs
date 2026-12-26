@@ -44,13 +44,13 @@ use crate::{
 pub(crate) trait MasonryControl {
     fn accepts_input(&self) -> bool;
 
-    /// Says what the control is, and what it stands at, to an accessibility
-    /// reader.
-    fn describe(&self, _node: &mut AccessNode) {}
-
     fn cursor(&self, _hit: &Hit) -> CursorShape {
         CursorShape::None
     }
+
+    /// Says what the control is, and what it stands at, to an accessibility
+    /// reader.
+    fn describe(&self, _node: &mut AccessNode) {}
 
     fn draw_list(&mut self, bounds: Rect) -> DrawList;
 

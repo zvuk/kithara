@@ -126,12 +126,6 @@ impl Leaf {
         }
     }
 
-    pub(crate) fn describe(&self, node: &mut AccessNode) {
-        if let Self::Control(control) = self {
-            control.describe(node);
-        }
-    }
-
     pub(crate) fn cursor(&self, hit: &Hit) -> CursorShape {
         match self {
             Self::Control(control) => control.cursor(hit),
@@ -140,6 +134,12 @@ impl Leaf {
             | Self::Custom { .. }
             | Self::Shader(_)
             | Self::Vis(_) => CursorShape::None,
+        }
+    }
+
+    pub(crate) fn describe(&self, node: &mut AccessNode) {
+        if let Self::Control(control) = self {
+            control.describe(node);
         }
     }
 

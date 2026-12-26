@@ -412,16 +412,6 @@ impl DemoReads {
         Some(ReadValue::Bool(value))
     }
 
-    /// The band split a scoped deck's waveform is read with: deck `b` shows the
-    /// four-band split and every other deck the three-band one.
-    fn wave_bands(scope: Scope<'_>) -> WaveBands {
-        if scope.get("deck") == Some("b") {
-            WaveBands::Four
-        } else {
-            WaveBands::Three
-        }
-    }
-
     /// Told which page the screen now stands at. A page arriving is a page
     /// opening, so the feed behind it starts where the page does.
     pub fn show(&mut self, page: Page) {
@@ -488,6 +478,16 @@ impl DemoReads {
             return;
         };
         self.table_columns[index] = !self.table_columns[index];
+    }
+
+    /// The band split a scoped deck's waveform is read with: deck `b` shows the
+    /// four-band split and every other deck the three-band one.
+    fn wave_bands(scope: Scope<'_>) -> WaveBands {
+        if scope.get("deck") == Some("b") {
+            WaveBands::Four
+        } else {
+            WaveBands::Three
+        }
     }
 
     /// Answers one write a page declares, by the endpoint it names and the
@@ -768,6 +768,35 @@ impl Default for SettingsDemo {
 }
 
 impl DemoReads {
+    fn set_number(&mut self, number: f64) {
+        self.settings.number = number;
+        let text = format!("{number:.4}");
+        self.settings.number_text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
+    }
+
+    fn setting_text(&self, key: &str) -> ReadValue<'_> {
+        match key {
+            "sample.switch" => ReadValue::Text(if self.settings.on { "true" } else { "false" }),
+            "sample.choice" => ReadValue::Text(label_at(&consts::CHOICES, self.settings.choice)),
+            "sample.number" => ReadValue::Text(&self.settings.number_text),
+            "sample.text" => ReadValue::Text(&self.settings.text),
+            "sample.path" => ReadValue::Text(&self.settings.path),
+            "sample.list" => ReadValue::Text(label_at(&consts::LISTS, self.settings.list)),
+            _ => ReadValue::Text(""),
+        }
+    }
+
+    fn setting_value(&self, key: &str) -> ReadValue<'_> {
+        match key {
+            "sample.switch" => ReadValue::Bool(self.settings.on),
+            "sample.choice" => ReadValue::Scalar(self.settings.choice.as_()),
+            "sample.number" => ReadValue::Scalar(self.settings.number),
+            "sample.text" => ReadValue::Text(&self.settings.text),
+            "sample.path" => ReadValue::Text(&self.settings.path),
+            _ => ReadValue::Text(""),
+        }
+    }
+
     fn settings_get(&self, endpoint: &str, scope: Scope<'_>) -> Option<ReadValue<'_>> {
         match endpoint {
             "settings.refusal" => Some(ReadValue::Text("")),
@@ -810,35 +839,6 @@ impl DemoReads {
             ("sample.text", WriteValue::Text(text)) => self.settings.text.clone_from(text),
             ("sample.path", WriteValue::Text(text)) => self.settings.path.clone_from(text),
             _ => {}
-        }
-    }
-
-    fn set_number(&mut self, number: f64) {
-        self.settings.number = number;
-        let text = format!("{number:.4}");
-        self.settings.number_text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
-    }
-
-    fn setting_value(&self, key: &str) -> ReadValue<'_> {
-        match key {
-            "sample.switch" => ReadValue::Bool(self.settings.on),
-            "sample.choice" => ReadValue::Scalar(self.settings.choice.as_()),
-            "sample.number" => ReadValue::Scalar(self.settings.number),
-            "sample.text" => ReadValue::Text(&self.settings.text),
-            "sample.path" => ReadValue::Text(&self.settings.path),
-            _ => ReadValue::Text(""),
-        }
-    }
-
-    fn setting_text(&self, key: &str) -> ReadValue<'_> {
-        match key {
-            "sample.switch" => ReadValue::Text(if self.settings.on { "true" } else { "false" }),
-            "sample.choice" => ReadValue::Text(label_at(&consts::CHOICES, self.settings.choice)),
-            "sample.number" => ReadValue::Text(&self.settings.number_text),
-            "sample.text" => ReadValue::Text(&self.settings.text),
-            "sample.path" => ReadValue::Text(&self.settings.path),
-            "sample.list" => ReadValue::Text(label_at(&consts::LISTS, self.settings.list)),
-            _ => ReadValue::Text(""),
         }
     }
 }

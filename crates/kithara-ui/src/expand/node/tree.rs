@@ -517,19 +517,6 @@ impl ControlSpec {
         }
     }
 
-    /// Whether a press gives the control the focus, so that keys drive it.
-    #[cfg(any(feature = "iced", feature = "masonry"))]
-    pub(crate) const fn takes_focus(&self) -> bool {
-        matches!(
-            self,
-            Self::Knob { .. }
-                | Self::TabLarge {
-                    side: TabSide::Left,
-                    ..
-                }
-        )
-    }
-
     /// Whether the control needs a new frame without endpoint changes or input.
     /// Visualisation retains temporal decay, so stopping frames stops it. Other
     /// controls redraw when their reads change. Shader uniforms are endpoints:
@@ -583,6 +570,19 @@ impl ControlSpec {
             | Self::WindowControls { .. }
             | Self::WindowDrag => false,
         }
+    }
+
+    /// Whether a press gives the control the focus, so that keys drive it.
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) const fn takes_focus(&self) -> bool {
+        matches!(
+            self,
+            Self::Knob { .. }
+                | Self::TabLarge {
+                    side: TabSide::Left,
+                    ..
+                }
+        )
     }
 }
 

@@ -124,6 +124,13 @@ where
         skin.rgba(skin.layout.page_background)
     }
 
+    /// Tells the document that its window lost the focus.
+    pub fn blur(&mut self) {
+        self.text(TextEvent::WindowFocusChange(false));
+        self.lose_pointer();
+        self.settle();
+    }
+
     /// Current allocation-reuse counters for this mounted document.
     #[must_use]
     pub fn draw_pool_stats(&self) -> PoolStats {
@@ -185,6 +192,15 @@ where
         };
         self.settle();
         handled
+    }
+
+    /// Ends the gesture under way, because its pointer can lift where the
+    /// document cannot see.
+    fn lose_pointer(&mut self) {
+        let lost = PointerInput::cancel_every();
+        if let Some(event) = self.pointers.event(lost, self.scale) {
+            self.pointer_input(event);
+        }
     }
 
     /// Lights the drop zone under an OS file drag and hands the event to the application.
@@ -283,22 +299,6 @@ where
         std::mem::take(&mut self.commands)
     }
 
-    /// Tells the document that its window lost the focus.
-    pub fn blur(&mut self) {
-        self.text(TextEvent::WindowFocusChange(false));
-        self.lose_pointer();
-        self.settle();
-    }
-
-    /// Ends the gesture under way, because its pointer can lift where the
-    /// document cannot see.
-    fn lose_pointer(&mut self) {
-        let lost = PointerInput::cancel_every();
-        if let Some(event) = self.pointers.event(lost, self.scale) {
-            self.pointer_input(event);
-        }
-    }
-
     fn text(&mut self, event: TextEvent) -> Handled {
         self.root.handle_text_event(event).unwrap_or_else(|error| {
             tracing::error!(%error, "masonry text");
@@ -359,36 +359,6 @@ where
         self.root.ink_of(self.visible_widget_id(path)?)
     }
 
-    /// Resolves one control's document path to the rect its layout gave it, in
-    /// the same logical units [`Self::input`] takes a point in.
-    ///
-    /// A harness names a control by its path and acts at the rect this returns.
-    /// It does not compute a pixel by hand. A scenario clicks the control, and a
-    /// capture photographs it. A control a hidden block stashed takes an empty
-    /// box.
-    pub fn rect_of(&self, path: &str) -> Option<Rect> {
-        let id = self.visible_widget_id(path)?;
-        let widget = self.root.root().get_widget(id)?;
-        let bounds = widget
-            .ctx()
-            .window_transform()
-            .transform_rect_bbox(widget.ctx().size().to_rect());
-        let corner = Rect {
-            x: bounds.x0.as_(),
-            y: bounds.y0.as_(),
-            w: 0.0,
-            h: 0.0,
-        };
-        if widget.ctx().is_stashed() {
-            return Some(corner);
-        }
-        Some(Rect {
-            w: (bounds.x1 - bounds.x0).as_(),
-            h: (bounds.y1 - bounds.y0).as_(),
-            ..corner
-        })
-    }
-
     /// The solved geometry of the mounted document: the viewport this host was
     /// given, and the split and module rectangles its layout stands in.
     ///
@@ -429,6 +399,36 @@ where
             })
             .collect();
         LayoutGeometry::new(viewport, areas)
+    }
+
+    /// Resolves one control's document path to the rect its layout gave it, in
+    /// the same logical units [`Self::input`] takes a point in.
+    ///
+    /// A harness names a control by its path and acts at the rect this returns.
+    /// It does not compute a pixel by hand. A scenario clicks the control, and a
+    /// capture photographs it. A control a hidden block stashed takes an empty
+    /// box.
+    pub fn rect_of(&self, path: &str) -> Option<Rect> {
+        let id = self.visible_widget_id(path)?;
+        let widget = self.root.root().get_widget(id)?;
+        let bounds = widget
+            .ctx()
+            .window_transform()
+            .transform_rect_bbox(widget.ctx().size().to_rect());
+        let corner = Rect {
+            x: bounds.x0.as_(),
+            y: bounds.y0.as_(),
+            w: 0.0,
+            h: 0.0,
+        };
+        if widget.ctx().is_stashed() {
+            return Some(corner);
+        }
+        Some(Rect {
+            w: (bounds.x1 - bounds.x0).as_(),
+            h: (bounds.y1 - bounds.y0).as_(),
+            ..corner
+        })
     }
 
     fn visible_widget_id(&self, path: &str) -> Option<WidgetId> {

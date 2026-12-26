@@ -102,7 +102,7 @@ impl Root {
     fn hears(&mut self, event: &Event) -> bool {
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                self.modifiers = *modifiers
+                self.modifiers = *modifiers;
             }
             Event::Window(iced::window::Event::Unfocused) => self.modifiers = Modifiers::default(),
             _ => {}

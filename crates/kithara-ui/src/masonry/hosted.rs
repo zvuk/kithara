@@ -181,22 +181,6 @@ pub(crate) struct TreeSource {
 }
 
 impl HostedControlPlan<MasonryHostedState> {
-    fn descriptor_count(&self) -> usize {
-        if let Self::Tree(plan) = self {
-            return plan.descriptor_count();
-        }
-        if let Self::Table(plan) = self {
-            return plan.descriptor_count();
-        }
-        1
-    }
-
-    pub(crate) fn descriptors(&self) -> Vec<Descriptor> {
-        let mut descriptors = Vec::with_capacity(self.descriptor_count());
-        self.append_descriptors(&mut descriptors);
-        descriptors
-    }
-
     pub(crate) fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -278,13 +262,25 @@ impl HostedControlPlan<MasonryHostedState> {
             _ => None,
         }
     }
+
+    fn descriptor_count(&self) -> usize {
+        if let Self::Tree(plan) = self {
+            return plan.descriptor_count();
+        }
+        if let Self::Table(plan) = self {
+            return plan.descriptor_count();
+        }
+        1
+    }
+
+    pub(crate) fn descriptors(&self) -> Vec<Descriptor> {
+        let mut descriptors = Vec::with_capacity(self.descriptor_count());
+        self.append_descriptors(&mut descriptors);
+        descriptors
+    }
 }
 
 impl TreePlan<MasonryHostedState> {
-    fn descriptor_count(&self) -> usize {
-        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
-    }
-
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -339,6 +335,10 @@ impl TreePlan<MasonryHostedState> {
                 )
                 .ok_or(MissingEntry { entry: &self.path })?,
         })
+    }
+
+    fn descriptor_count(&self) -> usize {
+        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
     }
 
     pub(crate) fn drawn(&self) -> Option<TreeDrawn> {
@@ -398,22 +398,6 @@ impl TreePlan<MasonryHostedState> {
 }
 
 impl TablePlan<MasonryHostedState> {
-    fn descriptor_count(&self) -> usize {
-        let picture = self.picture.borrow();
-        picture
-            .columns()
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| column_resizable(picture.columns(), *index))
-            .count()
-            + picture
-                .columns()
-                .iter()
-                .filter(|column| column.column.write().is_some())
-                .count()
-            + 3
-    }
-
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -538,6 +522,22 @@ impl TablePlan<MasonryHostedState> {
             vertical,
             thumb,
         })
+    }
+
+    fn descriptor_count(&self) -> usize {
+        let picture = self.picture.borrow();
+        picture
+            .columns()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| column_resizable(picture.columns(), *index))
+            .count()
+            + picture
+                .columns()
+                .iter()
+                .filter(|column| column.column.write().is_some())
+                .count()
+            + 3
     }
 
     pub(crate) fn drawn(&self) -> Option<Drawn> {

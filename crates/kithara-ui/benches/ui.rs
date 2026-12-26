@@ -4,6 +4,7 @@ use criterion::{BenchmarkId, Criterion};
 use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
+    geom::Rect,
     ids::{DocId, EndpointId, NodeId, SourceUri},
     module::{
         BindingRef, ButtonStyle, ControlNode, FaderStyle, KnobOrigin, KnobStyle, ModuleDoc,
@@ -176,7 +177,7 @@ fn bench_view_build(c: &mut Criterion) {
                     builtin::skin().document(),
                     Clock::default(),
                 )
-                .with_viewport(Some(kithara_ui::geom::Rect {
+                .with_viewport(Some(Rect {
                     x: 0.0,
                     y: 0.0,
                     w: 1280.0,
@@ -203,7 +204,7 @@ fn bench_data_push(c: &mut Criterion) {
                     builtin::skin().document(),
                     Clock::default(),
                 )
-                .with_viewport(Some(kithara_ui::geom::Rect {
+                .with_viewport(Some(Rect {
                     x: 0.0,
                     y: 0.0,
                     w: 1280.0,
@@ -239,7 +240,7 @@ fn bench_event_apply(c: &mut Criterion) {
                             builtin::skin().document(),
                             Clock::default(),
                         )
-                        .with_viewport(Some(kithara_ui::geom::Rect {
+                        .with_viewport(Some(Rect {
                             x: 0.0,
                             y: 0.0,
                             w: 1280.0,
@@ -650,7 +651,7 @@ fn render_view(prepared: &ViewPrepared) {
             builtin::skin().document(),
             Clock::default(),
         )
-        .with_viewport(Some(kithara_ui::geom::Rect {
+        .with_viewport(Some(Rect {
             x: 0.0,
             y: 0.0,
             w: 1280.0,

@@ -21,7 +21,7 @@ use crate::{
     mount::{
         badge::deck_tag::host::DeckTag,
         deck::{summary::host::Summary, wave::host::Wave},
-        label::glyph::host::Glyph,
+        label::{glyph::host::Glyph, select::host::Select},
         panel::{
             context_bar::host::ContextBar, lottie::host::Lottie, shader::host::Shader,
             sprite::host::Sprite, table::host::Table, tree::host::Tree,
@@ -93,7 +93,7 @@ impl ViewControl for mount::label::text::host::Text<'_> {
     }
 }
 
-impl ViewControl for mount::label::select::host::Select<'_> {
+impl ViewControl for Select<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }

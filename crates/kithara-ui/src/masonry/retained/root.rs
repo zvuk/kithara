@@ -32,7 +32,7 @@ use crate::{
     draw::{Pt, Rect},
     hosts::drag::DragSession,
     interact::{
-        CursorShape, Input, Modifiers,
+        CursorShape, Input, Modifiers, PointerInput,
         masonry::{changes_modifiers, cursor_icon, portable_modifiers, portable_text_input},
     },
     masonry::{
@@ -198,6 +198,13 @@ where
     pub fn handle_text_event(&mut self, event: TextEvent) -> Result<Handled, MasonryRootError> {
         if let TextEvent::Keyboard(key) = &event {
             self.tell_modifiers(portable_modifiers(key.modifiers));
+        } else if matches!(event, TextEvent::WindowFocusChange(false)) {
+            self.modifiers = Modifiers::default();
+            for engine in &self.engines {
+                engine
+                    .item
+                    .route(Input::Pointer(PointerInput::cancel_every()), None);
+            }
         }
         let dismiss = matches!(
             &event,
@@ -675,6 +682,9 @@ where
         for engine in self.routers() {
             let owner = engine.owner();
             let held = engine.captures_pointer();
+            if matches!(event, PointerEvent::Down(_)) && engine.bubbles_press() {
+                continue;
+            }
             if !self.reaches(&engine, covered) {
                 continue;
             }

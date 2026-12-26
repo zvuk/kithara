@@ -75,6 +75,43 @@ impl TabLarge {
         }
     }
 
+    fn paint_across(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        label: &str,
+        active: bool,
+        bounds: Rect,
+    ) {
+        let run = self.shape(text, label);
+        let label_height =
+            (bounds.h - self.metrics.pad_y * 2.0 - self.metrics.underline_width).max(0.0);
+        list.text(
+            &run,
+            label,
+            Transform::translate(Pt {
+                x: bounds.x + self.metrics.pad_x,
+                y: bounds.y + self.metrics.pad_y + (label_height - run.height()) / 2.0,
+            }),
+            if active {
+                self.active_color
+            } else {
+                self.idle_color
+            },
+        );
+        if active {
+            list.fill_rect(
+                Rect {
+                    h: self.metrics.underline_width,
+                    w: (bounds.w - self.metrics.pad_x * 2.0).max(0.0),
+                    x: bounds.x + self.metrics.pad_x,
+                    y: bounds.y + bounds.h - self.metrics.pad_y - self.metrics.underline_width,
+                },
+                self.underline,
+            );
+        }
+    }
+
     /// The label stands on its end and reads from bottom to top, centred in
     /// what the mark and the divider leave.
     fn paint_upright(
@@ -125,43 +162,6 @@ impl TabLarge {
                     w: mark,
                     x: bounds.x + bounds.w - mark,
                     y: bounds.y,
-                },
-                self.underline,
-            );
-        }
-    }
-
-    fn paint_across(
-        &self,
-        list: &mut DrawListBuilder,
-        text: &mut TextContext,
-        label: &str,
-        active: bool,
-        bounds: Rect,
-    ) {
-        let run = self.shape(text, label);
-        let label_height =
-            (bounds.h - self.metrics.pad_y * 2.0 - self.metrics.underline_width).max(0.0);
-        list.text(
-            &run,
-            label,
-            Transform::translate(Pt {
-                x: bounds.x + self.metrics.pad_x,
-                y: bounds.y + self.metrics.pad_y + (label_height - run.height()) / 2.0,
-            }),
-            if active {
-                self.active_color
-            } else {
-                self.idle_color
-            },
-        );
-        if active {
-            list.fill_rect(
-                Rect {
-                    h: self.metrics.underline_width,
-                    w: (bounds.w - self.metrics.pad_x * 2.0).max(0.0),
-                    x: bounds.x + self.metrics.pad_x,
-                    y: bounds.y + bounds.h - self.metrics.pad_y - self.metrics.underline_width,
                 },
                 self.underline,
             );

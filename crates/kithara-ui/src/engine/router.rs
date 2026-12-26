@@ -4,7 +4,7 @@ use super::{
     component::RetainedComponent,
     model::{Emission, EngineEvent, Target},
 };
-use crate::interact::{CursorShape, Input, Modifiers, Outcome, PointerPhase};
+use crate::interact::{CursorShape, Input, Modifiers, Outcome, PointerInput, PointerPhase};
 
 /// Routes keys to the focused component and pointer events to the active gesture.
 #[derive(Default)]
@@ -106,8 +106,7 @@ impl Router {
         ) {
             return self.handle_key(components, input);
         }
-        if matches!(input, Input::Pointer(pointer) if pointer == crate::interact::PointerInput::cancel_every())
-        {
+        if matches!(input, Input::Pointer(pointer) if pointer == PointerInput::cancel_every()) {
             self.blur(components);
             self.modifiers = Modifiers::default();
         }

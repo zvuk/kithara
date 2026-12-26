@@ -7,11 +7,12 @@ use iced::keyboard::{
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
-    app::{App, Config, Ui},
+    app::{App, Config, RunError, Ui},
     backends::paint_color,
     builtin,
     compile::compile,
     draw::{Pt, Rect},
+    error::UiDocError,
     interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase},
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{ReadValue, Reads, Skin, UiEvent, WriteValue},
@@ -41,6 +42,8 @@ pub(super) const SPACE: Act = Act::Key(Key::Space, Named::Space, Code::Space);
 /// One thing the hand does. Points are offsets from the middle of the control.
 #[derive(Clone, Copy)]
 pub(super) enum Act {
+    Blur,
+    HoldEnter,
     Press,
     Travel(f32, f32),
     Resize((u32, u32)),
@@ -258,6 +261,12 @@ pub(super) fn retained<R>(
 fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
     let point = |phase, at| Input::Pointer(PointerInput::new(MOUSE, None, phase, Some(at), 1));
     match act {
+        Act::Blur => ui.blur(),
+        Act::HoldEnter => drop(ui.input(Input::KeyPressed {
+            key: Key::Enter,
+            modifiers: Modifiers::default(),
+            text: None,
+        })),
         Act::Resize(size) => ui.resize(size, 1.0),
         Act::Press => drop(ui.input(point(PointerPhase::Down, *at))),
         Act::Travel(across, up) => {
@@ -307,6 +316,10 @@ pub(super) fn immediate<R>(
     host.hover_at(at);
     for act in acts {
         match *act {
+            Act::Blur => host.window_at(at, iced::window::Event::Unfocused),
+            Act::HoldEnter => {
+                host.key_down_at(at, iced::keyboard::Key::Named(Named::Enter), Code::Enter)
+            }
             Act::Resize(size) => {
                 host.resize(size);
                 false
@@ -931,5 +944,76 @@ fn a_hidden_reveal_button_loses_keyboard_focus() {
     ];
     for (host, events) in published("app-bar", &resolver, || Desk::at(0.5), "demo/face", &acts) {
         assert_eq!(events.len(), 2, "{host}: {events:?}");
+    }
+}
+
+#[kithara::test]
+fn conflicting_resets_on_one_path_fail_compilation() {
+    let resolver = documents(
+        "app-bar",
+        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
+            base: Knob(id: "dial", read: Model(id: "fixture.dial"),
+                write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")),
+            steps: [(from: 180.0, node: Knob(id: "dial", disabled: Model(id: "fixture.front0"),
+                read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"),
+                reset: Command(id: "fixture.show1")))])"#,
+    );
+    let endpoints = endpoints();
+    let config = Config::builder()
+        .endpoints(&endpoints)
+        .resolver(&resolver)
+        .text(builtin::text_doc())
+        .build();
+    let retained = Ui::new(Desk::at(0.5), config, WINDOW, 1.0);
+    let immediate = compile(
+        "desk.klayout.ron",
+        &resolver,
+        &endpoints,
+        builtin::skin_doc(),
+        builtin::text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    );
+    assert!(
+        matches!(retained, Err(RunError::Document(UiDocError::ConflictingWrite {path,..})) if path == DIAL)
+    );
+    assert!(matches!(immediate, Err(UiDocError::ConflictingWrite {path,..}) if path == DIAL));
+}
+
+#[kithara::test]
+fn blur_clears_shift() {
+    assert_values(
+        "",
+        || Desk::at(0.5),
+        &[
+            Act::Shift(true),
+            Act::Blur,
+            Act::Press,
+            Act::Travel(0.0, 14.0),
+            Act::Release,
+        ],
+        &[0.6],
+    );
+}
+
+#[kithara::test]
+fn blur_clears_held_keys_and_rings() {
+    let fields = r#"reset: Command(id: "fixture.reset")"#;
+    let acts = [Act::Press, Act::Release, Act::HoldEnter, Act::Blur];
+    for module in MODULES {
+        assert_eq!(rings(&dial(module, fields), DIAL, &acts), [0; 2]);
+    }
+    for (host, events) in written(fields, || Desk::at(0.5), &[&acts[..], &[ENTER]].concat()) {
+        assert_eq!(
+            events,
+            vec![
+                UiEvent::Write {
+                    key: "fixture.reset".to_owned(),
+                    value: WriteValue::Trigger
+                };
+                2
+            ],
+            "{host}"
+        );
     }
 }
