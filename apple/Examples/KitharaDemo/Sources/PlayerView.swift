@@ -135,6 +135,8 @@ struct PlayerView: View {
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .accessibilityIdentifier("playlistSelector")
                 .padding(.top, 16)
             }

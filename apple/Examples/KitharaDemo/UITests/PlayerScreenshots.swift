@@ -16,6 +16,8 @@ final class PlayerScreenshots: XCTestCase {
         // The Playlist tab is selected by default - wait for the
         // header to confirm the UI rendered, then capture.
         XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
+        let selector = app.descendants(matching: .any).matching(identifier: "playlistSelector").firstMatch
+        XCTAssertTrue(selector.waitForExistence(timeout: 5))
         attachScreenshot(named: "ios-playlist")
     }
 

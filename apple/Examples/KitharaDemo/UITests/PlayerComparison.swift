@@ -39,6 +39,8 @@ final class PlayerComparison: XCTestCase {
         XCTAssertTrue(tabs.buttons["Playlist"].exists)
         XCTAssertTrue(tabs.buttons["Equalizer"].exists)
         XCTAssertTrue(tabs.buttons["Crossfade"].exists)
+        let selector = app.descendants(matching: .any).matching(identifier: "playlistSelector").firstMatch
+        XCTAssertTrue(selector.waitForExistence(timeout: 5))
         tabs.buttons["Settings"].tap()
         let backend = app.segmentedControls["backendPicker"]
         XCTAssertTrue(backend.waitForExistence(timeout: 5))
@@ -61,6 +63,9 @@ final class PlayerComparison: XCTestCase {
         backend.buttons["Kithara"].tap()
         XCTAssertTrue(app.switches["syncToggle"].isEnabled)
         XCTAssertTrue(app.switches["keyLockToggle"].isEnabled)
+        tabs.buttons["Playlist"].tap()
+        XCTAssertTrue(selector.waitForExistence(timeout: 5))
+        XCTAssertTrue(selector.isHittable)
     }
 }
 #endif
