@@ -353,6 +353,21 @@ mod tests {
     }
 
     #[kithara::test]
+    fn published_cover_exists_until_shutdown() {
+        let (mut adapter, mut rx) = channel_adapter();
+        adapter.publish(&projected(1)).expect("publish");
+        let uri = published_art_url(&mut rx).expect("cover URI");
+        assert!(uri.starts_with("file://"));
+        let path = super::Url::parse(&uri)
+            .expect("file URI")
+            .to_file_path()
+            .expect("cover path");
+        assert_eq!(fs::read(&path).expect("cover"), PNG_MAGIC);
+        assert!(adapter.shutdown().is_none());
+        assert!(!path.exists());
+    }
+
+    #[kithara::test]
     fn artwork_write_failure_still_publishes_without_cover() {
         let (mut adapter, mut rx) = channel_adapter();
         adapter

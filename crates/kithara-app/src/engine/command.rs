@@ -45,7 +45,7 @@ pub(crate) enum DeckCmd {
     #[cfg(not(target_arch = "wasm32"))]
     SeekBy(f64),
     #[cfg(not(target_arch = "wasm32"))]
-    SeekPosition {
+    SeekSeconds {
         queue_rev: u64,
         track_index: usize,
         seconds: f64,

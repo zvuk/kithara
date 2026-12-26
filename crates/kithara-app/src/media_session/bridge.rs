@@ -329,7 +329,7 @@ pub(super) fn deck_cmd(deck: &DeckSnapshot, event: &MediaRemoteEvent) -> Option<
             if deck_track_key(deck) != Some(*key) {
                 return None;
             }
-            Some(DeckCmd::SeekPosition {
+            Some(DeckCmd::SeekSeconds {
                 queue_rev: deck.media.queue_rev,
                 track_index: deck.current_track_index?,
                 seconds: *seconds,

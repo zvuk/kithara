@@ -343,7 +343,7 @@ async fn seek_bounds_ignore_absolute_overflow_but_advance_relative_overflow(tone
             rig.engine.apply(Envelope {
                 command: Command::Deck {
                     deck: deck.id,
-                    cmd: DeckCmd::SeekPosition {
+                    cmd: DeckCmd::SeekSeconds {
                         queue_rev: deck.media.queue_rev,
                         track_index: 0,
                         seconds,
