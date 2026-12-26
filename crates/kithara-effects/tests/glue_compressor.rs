@@ -342,33 +342,46 @@ fn glue_compressor_non_finite_detector_keeps_the_finite_channel(
     #[case] invalid: f32,
     #[case] invalid_left: bool,
 ) {
-    let mut actual = compressor(48_000, 1.0);
-    let mut expected = compressor(48_000, 1.0);
-    let finite = [1.0; 4800];
-    let invalid_plane = [invalid; 4800];
-    let silent = [0.0; 4800];
-    let output = if invalid_left {
-        render(&mut actual, [&invalid_plane, &finite], 37)
-    } else {
-        render(&mut actual, [&finite, &invalid_plane], 37)
-    };
-    let reference = render(&mut expected, [&silent, &finite], 37);
-    assert_eq!(output[usize::from(invalid_left)], reference[1]);
-    assert!(
-        reference[1][4799] < 0.75,
-        "finite channel must drive compression"
-    );
-    assert!(output[usize::from(!invalid_left)].iter().all(|x| {
-        if invalid.is_nan() {
-            x.is_nan()
-        } else {
-            *x == invalid
+    for primed in [false, true] {
+        let mut actual = compressor(48_000, 1.0);
+        let mut expected = compressor(48_000, 1.0);
+        if primed {
+            // A 0.32 input requests about 1.63 dB before the full-scale step.
+            let lead = vec![0.32; 48_000];
+            for effect in [&mut actual, &mut expected] {
+                let _ = render(effect, [&lead, &lead], 257);
+            }
         }
-    }));
-    assert_eq!(
-        render(&mut actual, [&finite, &finite], 37),
-        render(&mut expected, [&finite, &finite], 37)
-    );
+        let finite = [1.0; 4800];
+        let invalid_plane = [invalid; 4800];
+        let silent = [0.0; 4800];
+        let output = if invalid_left {
+            render(&mut actual, [&invalid_plane, &finite], 37)
+        } else {
+            render(&mut actual, [&finite, &invalid_plane], 37)
+        };
+        let reference = render(&mut expected, [&silent, &finite], 37);
+        assert_eq!(output[usize::from(invalid_left)], reference[1]);
+        let gain = reference[1][4799];
+        if primed {
+            assert!(gain < 0.75, "finite channel must drive compression");
+        } else {
+            // At 100 ms the two attack poles give 5.962 dB and make-up restores 4.180 dB.
+            let target = 10.0_f32.powf((4.180 - 5.962) / 20.0);
+            assert!((gain - target).abs() < 0.001, "gain from rest: {gain}");
+        }
+        assert!(output[usize::from(!invalid_left)].iter().all(|x| {
+            if invalid.is_nan() {
+                x.is_nan()
+            } else {
+                *x == invalid
+            }
+        }));
+        assert_eq!(
+            render(&mut actual, [&finite, &finite], 37),
+            render(&mut expected, [&finite, &finite], 37)
+        );
+    }
 }
 
 #[kithara::test]
