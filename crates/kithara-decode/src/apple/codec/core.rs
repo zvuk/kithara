@@ -539,6 +539,15 @@ impl FrameCodec for AppleCodec {
         Ok(())
     }
 
+    fn landing_clock(&self) -> crate::LandingClock {
+        match self.codec {
+            AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2 => {
+                crate::LandingClock::Restarted
+            }
+            _ => crate::LandingClock::Kept,
+        }
+    }
+
     fn prepare_output(&self, out: &mut SampleBuffer) -> DecodeResult<()> {
         let input_frames = if let Some(packets) =
             AppleAudioFileDemuxer::CBR_BATCH_TARGET_BYTES.checked_div(self.input_bytes_per_packet)
@@ -998,6 +1007,8 @@ mod aac_lc_decode_tests {
             pcm.iter().all(|sample| sample.is_finite()),
             "Apple AAC-LC decode produced non-finite PCM",
         );
+        codec.flush().expect("reset the AAC converter");
+        assert_eq!(codec.landing_clock(), crate::LandingClock::Restarted);
     }
 
     #[kithara::test(platform = apple)]
