@@ -8,7 +8,9 @@ use kithara_test_utils::{
     bufpool::{pools, pools_with_budget},
     kithara,
 };
+use num_complex::Complex;
 use num_traits::ToPrimitive;
+use rustfft::FftPlanner;
 
 use super::{HopFraction, SpectralSustain};
 use crate::spectrum::{Fft, FftLen, SpectrumError, oracle};
@@ -246,13 +248,11 @@ fn band_energy(bins: &[(f64, f64)], start: usize, end: usize) -> f64 {
     (start..=end).map(|bin| bin_energy(bins, bin)).sum()
 }
 
-fn interior_phases(frame: &[f32]) -> Vec<f64> {
-    let bins = oracle::dft(frame);
-    (1..NYQUIST_BIN)
-        .map(|bin| {
-            let (re, im) = bins.get(bin).copied().expect("interior bin");
-            im.atan2(re).rem_euclid(std::f64::consts::TAU)
-        })
+fn interior_phases(bins: &[Complex<f64>]) -> Vec<f64> {
+    bins.get(1..NYQUIST_BIN)
+        .expect("interior bins")
+        .iter()
+        .map(|bin| bin.im.atan2(bin.re).rem_euclid(std::f64::consts::TAU))
         .collect()
 }
 
@@ -757,22 +757,21 @@ fn nyquist_preserves_magnitude_and_loudness() {
 
 #[kithara::test]
 fn uniform_phase_distribution_and_decorrelation_hold() {
+    let analysis = FftPlanner::<f64>::new().plan_fft_forward(N_2048);
     let mut window = vec![0.0_f32; N_2048];
     *window.first_mut().expect("first sample") = -1.0;
     *window.get_mut(NYQUIST_BIN).expect("center sample") = 1.0;
     for hop_fraction in [HopFraction::Half, HopFraction::Quarter] {
         let frames = N_2048.saturating_mul(HOP_SPAN);
         let output = render(&mut kernel(N_2048, hop_fraction, SEED), &window, frames);
-        let mut all_phases = Vec::new();
-        let mut frame_phases = Vec::new();
-        for frame_idx in 0..HOP_SPAN {
-            let start = frame_idx.saturating_mul(N_2048);
-            let end = start.saturating_add(N_2048);
-            let frame = output.get(start..end).expect("sustain frame");
-            let phases = interior_phases(frame);
-            all_phases.extend_from_slice(&phases);
-            frame_phases.push(phases);
-        }
+        let mut bins: Vec<_> = output
+            .iter()
+            .map(|&sample| Complex::new(f64::from(sample), 0.0))
+            .collect();
+        analysis.process(&mut bins);
+        let frame_phases: Vec<_> = bins.chunks_exact(N_2048).map(interior_phases).collect();
+        assert_eq!(frame_phases.len(), HOP_SPAN);
+        let all_phases: Vec<_> = frame_phases.iter().flatten().copied().collect();
         let first_moment = circular_resultant(&all_phases, 1.0);
         let second_moment = circular_resultant(&all_phases, 2.0);
         assert!(
