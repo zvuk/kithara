@@ -53,16 +53,17 @@ private final class RxSelectionModel: PlayerViewModelRx {
 @MainActor
 func makeSelectionModel(
     binding: DemoBinding,
+    loadPlaylist: Bool = false,
     configure: (SelectionFixture) -> Void = { _ in }
 ) -> PlayerViewModelBase {
     let model: PlayerViewModelBase
     switch binding {
     case .combine:
-        let combine = CombineSelectionModel(loadPlaylist: false)
+        let combine = CombineSelectionModel(loadPlaylist: loadPlaylist)
         configure(combine.fixture)
         model = combine
     case .rx:
-        let rx = RxSelectionModel(loadPlaylist: false)
+        let rx = RxSelectionModel(loadPlaylist: loadPlaylist)
         configure(rx.fixture)
         model = rx
     }
