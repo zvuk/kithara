@@ -466,16 +466,12 @@ pub(super) async fn master_mix(
     (harness, owned)
 }
 
-/// Both taps of a sine deck and a constant deck that sends half to [`Late`],
-/// under the metronome, and the confirmed FX values. Each batch of `edits`
-/// lands before the take, and `live` at its frame [`LIVE`].
 async fn mastered_take(
     master: Vec<FxSlot>,
     ducking: SessionDuckingMode,
     edits: &[Vec<FxSlotChange>],
     live: Vec<FxSlotChange>,
 ) -> Mastered {
-    /// Blocks of a master chain take: longer than one beat, so a click sounds.
     const MASTERED_BLOCKS: usize = 48;
 
     let (harness, owned) = master_mix(master, ducking).await;
@@ -573,8 +569,6 @@ async fn second_source(
     (owned, control)
 }
 
-/// A quiet transient-rich deck overlaps a dense clipped deck. Repeat the
-/// same overlap for each on and off comparison before the first deck leaves.
 fn listening_decks(period: usize) -> [PcmDeck; 2] {
     use std::f64::consts::TAU;
 
@@ -1338,7 +1332,6 @@ mod slot_params_and_production_rack {
                 .await
                 .expect("Glue");
         }
-        // Cut the constant input upstream. A nonzero probe exposes the release gain.
         host.fx(
             at(20 * BLOCK),
             vec![control(Master(1), Tone, 0, 0.51), switch(Master(1), true)],

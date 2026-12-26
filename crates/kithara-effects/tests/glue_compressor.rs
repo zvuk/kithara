@@ -353,7 +353,6 @@ fn glue_compressor_non_finite_detector_keeps_the_finite_channel(
         let mut actual = compressor(48_000, 1.0);
         let mut expected = compressor(48_000, 1.0);
         if primed {
-            // A 0.32 input requests about 1.63 dB before the full-scale step.
             let lead = vec![0.32; 48_000];
             for effect in [&mut actual, &mut expected] {
                 let _ = render(effect, [&lead, &lead], 257);
@@ -373,7 +372,6 @@ fn glue_compressor_non_finite_detector_keeps_the_finite_channel(
         if primed {
             assert!(gain < 0.75, "finite channel must drive compression");
         } else {
-            // At 100 ms the two attack poles give 5.962 dB and make-up restores 4.180 dB.
             let target = 10.0_f32.powf((4.180 - 5.962) / 20.0);
             assert!((gain - target).abs() < 0.001, "gain from rest: {gain}");
         }

@@ -263,6 +263,10 @@ mod tests {
     use super::*;
     use crate::rt::test_effects::{Scaled, feedback_delay, heard, prepare};
 
+    mod consts {
+        pub(super) const FRAMES: usize = 64;
+    }
+
     /// Its wet signal is its input `line.len()` frames late; it counts its
     /// calls and records each sample rate it is tuned to.
     struct Echo {
@@ -317,8 +321,6 @@ mod tests {
             self.rates.lock().push(sample_rate.get());
         }
     }
-
-    const FRAMES: usize = 64;
 
     /// One pass of `effect` over `input` on both channels as the send feeds it;
     /// answers the left wet signal.
@@ -425,11 +427,11 @@ mod tests {
             &calls,
             &Arc::new(Mutex::new(Vec::new())),
         ));
-        let mut impulse = vec![0.0; FRAMES];
+        let mut impulse = vec![0.0; consts::FRAMES];
         impulse[0] = 1.0;
         let wet = run(&mut processor, &impulse[..4]).expect("a fed send runs");
         assert_eq!(wet, [0.0; 4], "no dry copy of the input returns");
-        let silence = [0.0; FRAMES];
+        let silence = [0.0; consts::FRAMES];
         let tail = run(&mut processor, &silence[..DELAY]).expect("the tail rings on");
         assert_eq!(
             tail[DELAY - 4],
@@ -539,7 +541,7 @@ mod tests {
     fn an_idle_send_never_calls_its_effect() {
         let heard = heard();
         let mut processor = SendProcessor::new(Scaled::boxed(1.0, &heard));
-        assert!(run(&mut processor, &[0.0; FRAMES]).is_none());
+        assert!(run(&mut processor, &[0.0; consts::FRAMES]).is_none());
         assert!(heard.lock().is_empty());
     }
 
@@ -567,11 +569,11 @@ mod tests {
         for block in 0..BLOCKS {
             // Deck A sends at 0.8 for half the blocks, then leaves; B stays at 0.4.
             let a = if block < BLOCKS / 2 { 0.8 } else { 0.0 };
-            let input: Vec<f32> = (0..FRAMES)
-                .map(|frame| deck_sends(block * FRAMES + frame, a, 0.4))
+            let input: Vec<f32> = (0..consts::FRAMES)
+                .map(|frame| deck_sends(block * consts::FRAMES + frame, a, 0.4))
                 .collect();
             let wet = run(&mut processor, &input).expect("B keeps the send fed");
-            let mut expected = [vec![0.0; FRAMES], vec![0.0; FRAMES]];
+            let mut expected = [vec![0.0; consts::FRAMES], vec![0.0; consts::FRAMES]];
             let [left, right] = &mut expected;
             reference.process([&input, &input], [&mut left[..], &mut right[..]]);
             assert_eq!(
@@ -587,7 +589,7 @@ mod tests {
             heard.extend(wet);
         }
         assert!(
-            heard[BLOCKS / 2 * FRAMES..]
+            heard[BLOCKS / 2 * consts::FRAMES..]
                 .iter()
                 .any(|sample| *sample != 0.0),
             "B goes on sounding through the shared effect"

@@ -67,12 +67,8 @@ impl Dynamics {
         self.reduction.is_reset() && self.makeup_weight == 0.0
     }
 
-    /// Weight the start by the strongest request in the current tail.
-    /// A fourth-power curve gives little weight to the foot of the knee.
-    /// From a 1 dB request through recovery, every frame has full weight.
     fn makeup_db(&mut self, applied: f64, requested: f64) -> Result<f64, FilterError> {
-        // Five milliseconds of zero reduction keep the first attack audible.
-        const PRIOR: f64 = 0.005 / consts::GLUE_MAKEUP_SECONDS;
+        const ATTACK_PRIOR: f64 = 0.005 / consts::GLUE_MAKEUP_SECONDS;
         if self.makeup_weight < 1.0 {
             self.makeup_weight = self.makeup_weight.max(requested.min(1.0).powi(4));
         }
@@ -95,7 +91,7 @@ impl Dynamics {
             return Ok(0.0);
         }
         let filled = f64::from(weight[0]);
-        Ok((average / (filled + PRIOR * (1.0 - filled))).min(consts::GLUE_MAX_REDUCTION_DB))
+        Ok((average / (filled + ATTACK_PRIOR * (1.0 - filled))).min(consts::GLUE_MAX_REDUCTION_DB))
     }
 
     /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.

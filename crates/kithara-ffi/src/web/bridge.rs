@@ -73,7 +73,6 @@ pub(crate) fn initialize() -> Result<(), JsValue> {
     ensure_host_channel().map(drop)
 }
 
-/// The local dispatcher drains the postbox on the browser main thread.
 pub(crate) fn with_session<R>(
     apply: impl FnOnce(&WebHost) -> Result<R, PlayError>,
 ) -> Result<R, PlayError> {
