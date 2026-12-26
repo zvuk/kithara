@@ -17,6 +17,9 @@ load = ["kithara-integration-tests/load"]
 no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 
 [dependencies]
+kithara-audio-cache = { workspace = true }
+kithara-platform = { workspace = true }
+kithara-signal = { workspace = true }
 kithara = { workspace = true, features = ["test", "platform"] }
 kithara-integration-tests = { workspace = true, features = ["all"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock"] }

@@ -408,6 +408,11 @@ impl AvailabilityIndex {
         let _ = self.update(&entry, |next| next.retain_prefix(written_offset));
     }
 
+    #[must_use]
+    pub(crate) fn roots(&self) -> Vec<String> {
+        self.inner.state.assets.load().keys().cloned().collect()
+    }
+
     /// Apply a mutation to one resource's availability, publish the result,
     /// and retire the snapshot it displaced.
     ///

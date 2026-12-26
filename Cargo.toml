@@ -13,6 +13,7 @@ members = [
     "crates/kithara-apple",
     "crates/kithara-assets",
     "crates/kithara-audio",
+    "crates/kithara-audio-cache",
     "crates/kithara-beat",
     "crates/kithara-blob",
     "crates/kithara-broadcast",
@@ -131,6 +132,7 @@ default-members = [
     "crates/kithara-apple",
     "crates/kithara-assets",
     "crates/kithara-audio",
+    "crates/kithara-audio-cache",
     "crates/kithara-broadcast",
     "crates/kithara-blob",
     "crates/kithara-bufpool",
@@ -343,6 +345,7 @@ kithara-app-zvuk = { path = "crates/kithara-app-zvuk", default-features = false 
 kithara-apple = { path = "crates/kithara-apple", version = "0.0.1-alpha5" }
 kithara-assets = { path = "crates/kithara-assets", version = "0.0.1-alpha5", default-features = false }
 kithara-audio = { path = "crates/kithara-audio", version = "0.0.1-alpha5", default-features = false }
+kithara-audio-cache = { path = "crates/kithara-audio-cache", version = "0.0.1-alpha5", default-features = false }
 kithara-beat = { path = "crates/kithara-beat", version = "0.0.1-alpha5" }
 kithara-blob = { path = "crates/kithara-blob", version = "0.0.1-alpha5" }
 kithara-broadcast = { path = "crates/kithara-broadcast", version = "0.0.1-alpha5", default-features = false }

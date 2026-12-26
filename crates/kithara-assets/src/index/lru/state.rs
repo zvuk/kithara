@@ -65,6 +65,10 @@ impl LruState {
             .collect()
     }
 
+    pub(super) fn roots(&self) -> Vec<String> {
+        self.by_root.keys().cloned().collect()
+    }
+
     pub(super) fn total_bytes(&self) -> u64 {
         self.by_root.values().filter_map(|e| e.bytes).sum()
     }
@@ -105,6 +109,7 @@ impl LruState {
 
     delegate::delegate! {
         to self.by_root {
+            pub(super) fn contains_key(&self, key: &str) -> bool;
             pub(super) fn len(&self) -> usize;
             #[expr($.is_some())]
             pub(super) fn remove(&mut self, asset_root: &str) -> bool;
@@ -172,7 +177,7 @@ mod tests {
 
     use kithara_test_utils::kithara;
 
-    use super::{super::core::EvictConfig, *};
+    use super::{EvictConfig, LruState};
 
     #[kithara::test(timeout(Quick))]
     fn update_bytes_keeps_clock_unchanged() {

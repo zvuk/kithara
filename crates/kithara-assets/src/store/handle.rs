@@ -76,6 +76,24 @@ where
     },
 }
 
+impl<S> AssetStoreInner<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    fn make_room(&self, bytes: u64, assets: usize) -> AssetsResult<bool> {
+        match &self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            StoreBackendInner::Disk { offline, .. } => {
+                offline.make_room(&self.config, bytes, assets)
+            }
+            StoreBackendInner::Memory { .. } => {
+                let _ = (bytes, assets);
+                Ok(false)
+            }
+        }
+    }
+}
+
 impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -213,9 +231,37 @@ where
         }
     }
 
+    /// Delete selected persisted roots. Exclude active leases in `select`.
+    /// # Errors
+    /// Returns an error when a selected root cannot be deleted.
+    pub fn evict_assets<F>(&self, select: F) -> AssetsResult<()>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let roots: Vec<String> = self
+            .inner
+            .availability
+            .roots()
+            .into_iter()
+            .filter(|root| select(root))
+            .collect();
+        for root in roots {
+            self.delete_asset(&root)?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Evict unleased disk roots to admit extra committed bytes and roots.
+    /// This does not reserve capacity. Serialize admission and writes per store.
+    /// # Errors
+    /// Returns an error when an eviction cannot remove its backing files.
+    pub fn make_room(&self, bytes: u64, assets: usize) -> AssetsResult<bool> {
+        self.inner.make_room(bytes, assets)
     }
 
     pub(super) fn new_handle(inner: AssetStoreInner<S>) -> Self {
@@ -234,6 +280,19 @@ where
         identity: Option<&RequestIdentity>,
     ) -> AssetsResult<AssetReader<S>> {
         delegate_to_store!(self, open_resource, key, identity)
+    }
+
+    pub(crate) fn refresh_recency(&self, root: &str) -> AssetsResult<()> {
+        match &self.inner.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            StoreBackendInner::Disk { offline, .. } => {
+                offline.lru.touch(root, None)?;
+            }
+            StoreBackendInner::Memory { .. } => {
+                let _ = root;
+            }
+        }
+        Ok(())
     }
 
     /// Remove a single resource from the store. The concrete store dispatches
@@ -463,22 +522,8 @@ where
         if pinned.contains(&removed.asset_root) {
             return Ok(());
         }
-        let excluded = offline.index.pinned_roots();
-        let cfg = crate::index::EvictConfig {
-            max_assets: self.inner.config.max_assets,
-            max_bytes: self.inner.config.max_bytes,
-        };
-        for candidate in offline.lru.eviction_candidates(&cfg, &pinned, &excluded) {
-            if pinned.contains(&candidate) || excluded.contains(&candidate) {
-                continue;
-            }
-            if let Err(error) = offline.deleter.delete_asset(&candidate) {
-                tracing::debug!(
-                    asset_root = %candidate,
-                    %error,
-                    "eviction after offline unpin failed"
-                );
-            }
+        if let Err(error) = offline.make_room(&self.inner.config, 0, 0) {
+            tracing::debug!(%error, "eviction after offline unpin failed");
         }
         Ok(())
     }

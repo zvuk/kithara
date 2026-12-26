@@ -1,0 +1,456 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use kithara_assets::{
+    AcquisitionResult, AssetLayout, AssetLayoutRegistry, AssetReader, AssetResource,
+    AssetResourceState, AssetScope, AssetSource, AssetStore, AssetStoreConfig, DefaultLayout,
+    ReadSide, ResourceKey, StorageBackend, WriteSide,
+};
+use kithara_bufpool::HasPool;
+use kithara_platform::sync::{Arc, Weak};
+use kithara_signal::SourceSpan;
+
+use crate::{CacheError, DiskCodec, MaterializationKey};
+
+mod consts {
+    pub(super) const CHUNK_BYTES: usize = 4096;
+    pub(super) const SPAN_BYTES: usize = 24 * size_of::<u64>();
+    pub(super) const MAX_HEADER: usize = 128 + SPAN_BYTES;
+    pub(super) const VALID_FRAMES: std::ops::Range<usize> = 12..20;
+}
+
+fn dp<T, E>(res: Result<T, E>) -> Result<T, CacheError> {
+    res.map_err(|_| CacheError::DiskPage)
+}
+
+fn to_u64(value: usize) -> Result<u64, CacheError> {
+    dp(u64::try_from(value))
+}
+
+#[derive(Debug)]
+struct AudioPages;
+
+impl AssetLayout for AudioPages {
+    fn path(&self, resource: &AssetResource) -> String {
+        DefaultLayout.path(resource)
+    }
+
+    fn root(&self, source: &AssetSource) -> String {
+        let AssetSource::Local { path } = source else {
+            return String::new();
+        };
+        let name = path.file_name().and_then(std::ffi::OsStr::to_str);
+        name.unwrap_or_default().into()
+    }
+}
+
+/// Derived-page disk lifetime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DiskRetentionPolicy {
+    QuotaLru,
+    Ephemeral,
+}
+
+/// Non-fatal disk spill result. Playback continues in RAM-only mode on failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpillStatus {
+    Disabled,
+    Stored,
+    Unavailable,
+}
+
+/// One owner for a dedicated derived-page store.
+#[non_exhaustive]
+pub struct AudioDisk<S: HasPool<u8> + Send + Sync + 'static> {
+    store: AssetStore<S>,
+    retention: DiskRetentionPolicy,
+    roots: HashMap<MaterializationKey, Weak<ActiveRoot<S>>>,
+}
+
+struct ActiveRoot<S: HasPool<u8> + Send + Sync + 'static> {
+    scope: AssetScope<S>,
+    delete: AtomicBool,
+    reader: Option<AssetReader<S>>,
+}
+
+impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ActiveRoot<S> {
+    fn drop(&mut self) {
+        drop(self.reader.take());
+        if self.delete.load(Ordering::Acquire)
+            && let Err(error) = self.scope.delete_asset()
+        {
+            tracing::warn!(%error, "audio page retirement failed");
+        }
+    }
+}
+
+type PageRead<E> = Box<dyn FnOnce(&mut [E]) -> Result<(usize, Option<SourceSpan>), CacheError>>;
+
+pub(crate) trait DiskStore<E>: Send + Sync {
+    fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<dyn Send + Sync>, CacheError>;
+    fn evict_source(&mut self, source_id: u64);
+
+    fn load_page(
+        &self,
+        k: &MaterializationKey,
+        coord: (usize, usize),
+        codec: &DiskCodec<E>,
+        refresh: bool,
+    ) -> Result<Option<PageRead<E>>, CacheError>;
+
+    fn write_page(
+        &mut self,
+        k: &MaterializationKey,
+        coord: (usize, usize),
+        span: Option<SourceSpan>,
+        samples: &[E],
+        codec: &DiskCodec<E>,
+    ) -> SpillStatus;
+}
+
+impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
+    fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<ActiveRoot<S>>, CacheError> {
+        if let Some(active) = self.roots.get(k).and_then(Weak::upgrade) {
+            return Ok(active);
+        }
+        let scope = self.scope(k)?;
+        let lease = AssetResource::Named {
+            namespace: "audio-pages".into(),
+            name: "v1-lease.raw".into(),
+        };
+        let res = dp(scope.key(&lease))?;
+        if !self.committed(&res, Some(0))? && !dp(self.store.make_room(0, 1))? {
+            return Err(CacheError::DiskPage);
+        }
+        let reader = match dp(self.store.acquire_resource(&res, None))? {
+            AcquisitionResult::Pending(w) => dp(w.commit(Some(0)))?,
+            AcquisitionResult::Ready(r) => r,
+            _ => return Err(CacheError::DiskPage),
+        };
+        dp(scope.refresh_recency())?;
+        let delete = AtomicBool::new(self.retention == DiskRetentionPolicy::Ephemeral);
+        let active = Arc::new(ActiveRoot {
+            delete,
+            scope,
+            reader: Some(reader),
+        });
+        self.roots.retain(|_, weak| weak.strong_count() > 0);
+        self.roots.insert(k.clone(), Arc::downgrade(&active));
+        Ok(active)
+    }
+
+    fn committed(&self, res: &ResourceKey, exp: Option<u64>) -> Result<bool, CacheError> {
+        if dp(self.store.invalidate_unopenable(res))? {
+            return Ok(false);
+        }
+        if let Some(idx_len) = self.store.final_len(res) {
+            let opened = self.store.open_resource(res, None).ok();
+            let open_len = opened.and_then(|r| r.len());
+            let disk_ok = self.on_disk_len(res) == Some(idx_len);
+            if exp.is_none_or(|l| l == idx_len) && disk_ok && open_len == Some(idx_len) {
+                return Ok(true);
+            }
+            dp(self.store.remove_resource(res))?;
+            return Ok(false);
+        }
+        let state = self.store.resource_state(res);
+        let stale = matches!(state, Ok(AssetResourceState::Committed { .. }));
+        if self.on_disk_len(res).is_some() || stale {
+            dp(self.store.remove_resource(res))?;
+        }
+        Ok(false)
+    }
+
+    fn decode_samples<E: Copy>(
+        r: &AssetReader<S>,
+        range: (usize, usize),
+        dst: &mut [E],
+        c: &DiskCodec<E>,
+    ) -> Result<(), CacheError> {
+        let mut bytes = [0_u8; consts::CHUNK_BYTES];
+        let (mut sample, mut off) = (0, range.0);
+        while off < range.1 {
+            let n = (range.1 - off).min(bytes.len() / c.width * c.width);
+            if dp(r.read_at(to_u64(off)?, &mut bytes[..n]))? != n {
+                return Err(CacheError::DiskPage);
+            }
+            for chunk in bytes[..n].chunks_exact(c.width) {
+                *dst.get_mut(sample).ok_or(CacheError::DiskPage)? = (c.decode)(chunk)?;
+                sample += 1;
+            }
+            off += n;
+        }
+        Ok(())
+    }
+
+    fn evict_source(&mut self, source_id: u64) {
+        let mut deferred = HashSet::new();
+        let matching = self.roots.iter().filter(|(k, _)| k.source_id == source_id);
+        for (_, weak) in matching {
+            let Some(active) = weak.upgrade() else {
+                continue;
+            };
+            active.delete.store(true, Ordering::Release);
+            deferred.insert(active.scope.asset_root().to_owned());
+        }
+        let pfx = format!("s{source_id:016x}-");
+        let evict = |r: &str| r.starts_with(&pfx) && !deferred.contains(r);
+        if let Err(error) = self.store.evict_assets(evict) {
+            tracing::warn!(%error, "audio source eviction failed");
+        }
+    }
+
+    fn header(
+        k: &MaterializationKey,
+        coord: (usize, usize),
+        span: Option<SourceSpan>,
+    ) -> Result<([u8; consts::MAX_HEADER], usize), CacheError> {
+        const FIXED_LEN: usize = 44;
+        const MAGIC_LEN: usize = 4;
+        const MAX_LEN: usize = 128;
+        const U64_LEN: usize = 8;
+        let spec = k.spec_hash.as_bytes();
+        let Some(len) = FIXED_LEN.checked_add(spec.len()).filter(|&n| n <= MAX_LEN) else {
+            return Err(CacheError::DiskPage);
+        };
+        let mut out = [0_u8; consts::MAX_HEADER];
+        out[..MAGIC_LEN].copy_from_slice(if span.is_some() { b"KAM2" } else { b"KAC2" });
+        let c0 = to_u64(coord.0)?;
+        let c1 = to_u64(coord.1)?;
+        let fields = [c0, c1, k.source_id, k.revision, k.params_hash];
+        let slots = out[MAGIC_LEN..FIXED_LEN].chunks_exact_mut(U64_LEN);
+        for (slot, val) in slots.zip(fields) {
+            slot.copy_from_slice(&val.to_le_bytes());
+        }
+        out[FIXED_LEN..len].copy_from_slice(spec);
+        let mut end = len;
+        if let Some(span) = span {
+            if usize::try_from(span.output_frames()) != Ok(coord.1) {
+                return Err(CacheError::DiskPage);
+            }
+            for word in <[u64; 24]>::from(span) {
+                out[end..end + U64_LEN].copy_from_slice(&word.to_le_bytes());
+                end += U64_LEN;
+            }
+        }
+        Ok((out, end))
+    }
+
+    fn invalidate(&self, k: &MaterializationKey, idx: usize) -> Result<(), CacheError> {
+        let res = dp(self.scope(k)?.key(&Self::resource(idx)))?;
+        dp(self.store.remove_resource(&res))
+    }
+
+    fn on_disk_len(&self, res: &ResourceKey) -> Option<u64> {
+        let root = res.asset_root()?;
+        let rel = res.rel_path()?;
+        let path = self.store.root_dir().join(root).join(rel);
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        meta.is_file().then_some(meta.len())
+    }
+
+    /// Open a dedicated `audio-pages-v2` child root with explicit quotas.
+    ///
+    /// # Errors
+    /// Returns an error for absent disk storage or absent or zero quotas.
+    pub fn open(
+        mut cfg: AssetStoreConfig<S>,
+        retention: DiskRetentionPolicy,
+    ) -> Result<Self, CacheError> {
+        if cfg.max_bytes.is_none_or(|n| n == 0) || cfg.max_assets.is_none_or(|n| n == 0) {
+            return Err(CacheError::Configuration);
+        }
+        let Some(StorageBackend::Disk { root }) = &mut cfg.backend else {
+            return Err(CacheError::Configuration);
+        };
+        if !root.is_absolute() {
+            return Err(CacheError::Configuration);
+        }
+        *root = root.join("audio-pages-v2");
+        cfg.layouts = Some(AssetLayoutRegistry::new(Arc::new(AudioPages)));
+        let store = AssetStore::open(cfg);
+        if store.ephemeral_cache_capacity().is_some() {
+            return Err(CacheError::Configuration);
+        }
+        Ok(Self {
+            retention,
+            store,
+            roots: HashMap::new(),
+        })
+    }
+
+    fn open_page(
+        &self,
+        k: &MaterializationKey,
+        idx: usize,
+    ) -> Result<Option<(AssetScope<S>, AssetReader<S>)>, CacheError> {
+        let scope = self.scope(k)?;
+        let res = dp(scope.key(&Self::resource(idx)))?;
+        let Some(idx_len) = self.store.final_len(&res) else {
+            return Ok(None);
+        };
+        if dp(self.store.invalidate_unopenable(&res))? {
+            return Err(CacheError::DiskPage);
+        }
+        if self.on_disk_len(&res) != Some(idx_len) {
+            dp(self.store.remove_resource(&res))?;
+            return Err(CacheError::DiskPage);
+        }
+        match self.store.open_resource(&res, None) {
+            Ok(r) if r.len() == Some(idx_len) => Ok(Some((scope, r))),
+            _ => {
+                let _ = self.store.invalidate_unopenable(&res);
+                let _ = self.store.remove_resource(&res);
+                Err(CacheError::DiskPage)
+            }
+        }
+    }
+
+    fn resource(index: usize) -> AssetResource {
+        AssetResource::Named {
+            namespace: "audio-pages".into(),
+            name: format!("v1-{index:06}.raw"),
+        }
+    }
+
+    fn scope(&self, k: &MaterializationKey) -> Result<AssetScope<S>, CacheError> {
+        let (sid, rev, ph) = (k.source_id, k.revision, k.params_hash);
+        let sh = &k.spec_hash;
+        let dir = format!("s{sid:016x}-{rev}-{ph}-{sh}");
+        let path = self.store.root_dir().join(dir);
+        dp(self.store.scope::<Self>(&AssetSource::Local { path }))
+    }
+
+    fn verify_header(
+        r: &AssetReader<S>,
+        k: &MaterializationKey,
+        c: (usize, usize),
+        w: usize,
+    ) -> Result<(usize, usize, usize, Option<SourceSpan>), CacheError> {
+        let (_, base) = Self::header(k, c, None)?;
+        let n = usize::from(k.spec.channels());
+        let pay =
+            c.1.checked_mul(n)
+                .and_then(|n| n.checked_mul(w))
+                .ok_or(CacheError::DiskPage)?;
+        let mut got = [0_u8; consts::MAX_HEADER];
+        if dp(r.read_at(0, &mut got[..base]))? != base {
+            return Err(CacheError::DiskPage);
+        }
+        let encoded = dp(got[consts::VALID_FRAMES].try_into())?;
+        let valid = dp(usize::try_from(u64::from_le_bytes(encoded)))?;
+        if valid > c.1 {
+            return Err(CacheError::DiskPage);
+        }
+        let span = match &got[..4] {
+            b"KAC2" => None,
+            b"KAM2" => {
+                let bytes = &mut got[base..base + consts::SPAN_BYTES];
+                if dp(r.read_at(to_u64(base)?, bytes))? != bytes.len() {
+                    return Err(CacheError::DiskPage);
+                }
+                let mut words = [0; 24];
+                for (word, bytes) in words.iter_mut().zip(bytes.chunks_exact(8)) {
+                    *word = u64::from_le_bytes(dp(bytes.try_into())?);
+                }
+                Some(dp(SourceSpan::try_from(words))?)
+            }
+            _ => return Err(CacheError::DiskPage),
+        };
+        let (hdr, hlen) = Self::header(k, (c.0, valid), span)?;
+        let len = hlen.checked_add(pay).ok_or(CacheError::DiskPage)?;
+        if r.len() != Some(to_u64(len)?) || got[..hlen] != hdr[..hlen] {
+            return Err(CacheError::DiskPage);
+        }
+        Ok((hlen, len, valid, span))
+    }
+}
+
+impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for AudioDisk<S> {
+    fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<dyn Send + Sync>, CacheError> {
+        Ok(AudioDisk::activate(self, k)?)
+    }
+
+    fn evict_source(&mut self, source_id: u64) {
+        AudioDisk::evict_source(self, source_id);
+    }
+
+    fn load_page(
+        &self,
+        k: &MaterializationKey,
+        coord: (usize, usize),
+        codec: &DiskCodec<E>,
+        refresh: bool,
+    ) -> Result<Option<PageRead<E>>, CacheError> {
+        let Some((scope, reader)) = self.open_page(k, coord.0)? else {
+            return Ok(None);
+        };
+        if refresh {
+            scope.refresh_recency().map_err(|_| CacheError::DiskPage)?;
+        }
+        let (start, len, valid, span) = match Self::verify_header(&reader, k, coord, codec.width) {
+            Ok(v) => v,
+            Err(err) => {
+                drop(reader);
+                self.invalidate(k, coord.0)?;
+                return Err(err);
+            }
+        };
+        let store = self.store.clone();
+        let res = dp(scope.key(&Self::resource(coord.0)))?;
+        let codec = codec.clone();
+        Ok(Some(Box::new(move |dst| {
+            let result = Self::decode_samples(&reader, (start, len), dst, &codec);
+            drop(reader);
+            if result.is_err() {
+                dp(store.remove_resource(&res))?;
+            }
+            dp(result).map(|()| (valid, span))
+        })))
+    }
+
+    fn write_page(
+        &mut self,
+        k: &MaterializationKey,
+        coord: (usize, usize),
+        span: Option<SourceSpan>,
+        samples: &[E],
+        codec: &DiskCodec<E>,
+    ) -> SpillStatus {
+        let result = (|| {
+            let active = self.activate(k)?;
+            let res = dp(active.scope.key(&Self::resource(coord.0)))?;
+            let (hdr, hlen) = Self::header(k, coord, span)?;
+            let ns = samples.len();
+            let pay = ns.checked_mul(codec.width).ok_or(CacheError::Budget)?;
+            let len = hlen.checked_add(pay).ok_or(CacheError::Budget)?;
+            if self.committed(&res, Some(to_u64(len)?))? {
+                return Ok(());
+            }
+            if !dp(self.store.make_room(to_u64(len)?, 0))? {
+                return Err(CacheError::DiskPage);
+            }
+            let AcquisitionResult::Pending(w) = dp(self.store.acquire_resource(&res, None))? else {
+                return Err(CacheError::DiskPage);
+            };
+            dp(w.write_at(0, &hdr[..hlen]))?;
+            let mut offset = hlen;
+            let mut bytes = [0_u8; consts::CHUNK_BYTES];
+            for block in samples.chunks(bytes.len() / codec.width) {
+                for (s, chunk) in block.iter().zip(bytes.chunks_exact_mut(codec.width)) {
+                    (codec.encode)(*s, chunk);
+                }
+                let n = block.len() * codec.width;
+                dp(w.write_at(to_u64(offset)?, &bytes[..n]))?;
+                offset += n;
+            }
+            dp(w.commit(Some(to_u64(len)?)))?;
+            Ok(())
+        })();
+        result.map_or(SpillStatus::Unavailable, |()| SpillStatus::Stored)
+    }
+}
