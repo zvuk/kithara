@@ -27,12 +27,12 @@ impl ComputeRuntime {
         }
     }
 
-    pub(crate) fn threads(&self) -> &Arc<Threads> {
-        &self.pool.threads
-    }
-
-    pub(crate) fn stop(&self) {
-        self.pool.stop();
+    delegate::delegate! {
+        to self.pool {
+            #[field(&threads)]
+            pub(crate) fn threads(&self) -> &Arc<Threads>;
+            pub(crate) fn stop(&self);
+        }
     }
 
     pub(crate) fn submit<T, F>(

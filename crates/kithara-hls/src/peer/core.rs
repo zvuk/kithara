@@ -50,12 +50,11 @@ impl AbrTransitions {
         Self(state)
     }
 
-    pub(crate) fn abort_pending(&self, ticket: AbrTicket) -> bool {
-        self.0.abort_pending(ticket)
-    }
-
-    pub(crate) fn commit_pending(&self, claim: PendingAbrDecision, now: Instant) -> bool {
-        self.0.commit_pending(claim, now)
+    delegate::delegate! {
+        to self.0 {
+            pub(crate) fn abort_pending(&self, ticket: AbrTicket) -> bool;
+            pub(crate) fn commit_pending(&self, claim: PendingAbrDecision, now: Instant) -> bool;
+        }
     }
 }
 
