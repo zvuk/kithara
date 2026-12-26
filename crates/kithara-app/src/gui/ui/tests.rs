@@ -1900,6 +1900,28 @@ fn the_layouts_head_opens_and_folds_the_layouts_block() {
 }
 
 #[kithara::test]
+fn each_deck_toggles_its_own_signal_path_popover() {
+    for layout in LAYOUTS {
+        let (ui, mut view) = (compile_ui(layout).expect("ui"), ViewState::new());
+        for &l in layout.letters() {
+            let cell = format!("deck-{l}/signal-path/cell");
+            let flag = format!("deck-{l}/signal-path");
+            assert!(pressables(&ui).contains(&(cell.as_str(), flag.as_str())));
+            assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
+            assert!(view.flag(&flag));
+            for &o in layout.letters() {
+                assert!(o == l || !view.flag(&format!("deck-{o}/signal-path")));
+            }
+            assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
+            assert!(!view.flag(&flag));
+        }
+    }
+    let pkg = test_fixture::package(None).expect("embedded package");
+    let title = pkg.text().get("deck.signal_path.title");
+    assert_eq!(title, Some("SIGNAL PATH"));
+}
+
+#[kithara::test]
 fn each_deck_picks_its_own_stream_quality() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
@@ -4717,6 +4739,7 @@ mod size_stability {
         layouts_active: String,
         module_state: String,
         quality: String,
+        signal_path: String,
         on_air: bool,
         playing: bool,
         gain: f64,
@@ -4737,6 +4760,7 @@ mod size_stability {
                 layouts_active: "CLUB".to_owned(),
                 module_state: "OFF".to_owned(),
                 quality: "AUTO".to_owned(),
+                signal_path: "SHARED".to_owned(),
                 on_air: false,
                 playing: false,
                 gain: 0.0,
@@ -4757,6 +4781,7 @@ mod size_stability {
                 layouts_active: "STUDIO - 4 DECKS + VST".to_owned(),
                 module_state: "OPEN".to_owned(),
                 quality: "AUTO\u{b7}320k".to_owned(),
+                signal_path: "BIT-PERFECT".to_owned(),
                 on_air: true,
                 playing: true,
                 gain: 1.0,
@@ -4787,6 +4812,7 @@ mod size_stability {
                 "ui.layouts.active" => Some(ReadValue::Text(&self.layouts_active)),
                 "ui.module.state" => Some(ReadValue::Text(&self.module_state)),
                 "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
+                "deck.signal_path.verdict" => Some(ReadValue::Text(&self.signal_path)),
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
                 "mixer.gain" | "deck.tempo.rate" | "mix.crossfader" | "player.output.volume" => {
                     Some(ReadValue::Scalar(self.gain))
@@ -5200,10 +5226,11 @@ mod size_stability {
 
     #[::kithara::test(native, tokio, timeout(Long))]
     async fn deck_size_stability_holds_when_tempo_and_bpm_change() {
+        const SIGNAL_W: f32 = 780.0;
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
         let view = ViewState::new();
-        for width in [466.0, 528.0, 660.0] {
+        for width in [466.0, 528.0, 660.0, SIGNAL_W] {
             let bounds = Size::new(width, 280.0);
             let before = lay_out_module(
                 &ui,
@@ -5227,6 +5254,7 @@ mod size_stability {
                     before.keys().collect::<Vec<_>>()
                 );
             }
+            assert!(width < SIGNAL_W || before.contains_key("deck-a/signal-path/value"));
             assert_same_boxes(&before, &after, &format!("deck-a@{width}"));
         }
     }

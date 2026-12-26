@@ -189,19 +189,26 @@ where
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::io::Cursor;
+    use std::{io::Cursor, num::NonZeroU32};
 
-    use kithara_test_fixtures::{assets::signal_mp3_track_sine440_187s, without_xing_frame};
+    #[cfg(feature = "resample-rubato")]
+    use kithara_resampler::rubato::RubatoBackend;
+    use kithara_signal::AudioSpec;
+    use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
+    use kithara_test_fixtures::{assets, without_xing_frame};
     use kithara_test_utils::kithara;
 
+    #[cfg(feature = "resample-rubato")]
+    use crate::DecoderResamplerConfig;
     use crate::{
         DecoderBackend, DecoderConfig, DecoderFactory,
+        demuxer::Demuxer,
         test_pools::{TestPools, pools},
     };
 
     #[kithara::test]
     fn software_factory_estimates_headerless_mp3_duration() {
-        let bytes = without_xing_frame(signal_mp3_track_sine440_187s().bytes());
+        let bytes = without_xing_frame(assets::signal_mp3_track_sine440_187s().bytes());
         let config: DecoderConfig<kithara_resampler::NoResamplerBackend, TestPools> =
             DecoderConfig::builder()
                 .backend(DecoderBackend::Symphonia)
@@ -231,15 +238,7 @@ mod tests {
 
     #[kithara::test]
     fn file_demuxer_places_mp4_media_by_its_edit_list() {
-        use std::num::NonZeroU32;
-
-        use kithara_signal::AudioSpec;
-        use kithara_stream::{AudioCodec, ContainerFormat};
-        use kithara_test_fixtures::assets::signal_profile_m4a_aac_44100_2ch;
-
-        use crate::demuxer::Demuxer;
-
-        let bytes = signal_profile_m4a_aac_44100_2ch().bytes().to_vec();
+        let bytes = assets::signal_profile_m4a_aac_44100_2ch().bytes().to_vec();
         let config: DecoderConfig<kithara_resampler::NoResamplerBackend, TestPools> =
             DecoderConfig::builder()
                 .backend(DecoderBackend::Symphonia)
@@ -264,5 +263,59 @@ mod tests {
             Some(crate::DecoderDuration::MediaEnd(end))
                 if end == kithara_platform::time::Duration::from_secs(6)
         ));
+    }
+
+    #[kithara::test]
+    #[case::mp4_aac(assets::signal_profile_m4a_aac_44100_2ch().bytes(), ContainerFormat::Mp4, AudioCodec::AacLc)]
+    #[case::mp4_alac(assets::signal_profile_m4a_alac_44100_2ch_16bit().bytes(), ContainerFormat::Mp4, AudioCodec::Alac)]
+    #[case::ogg_vorbis(assets::signal_profile_ogg_vorbis_44100_2ch().bytes(), ContainerFormat::Ogg, AudioCodec::Vorbis)]
+    fn container_only_media_info_resolves_codec(
+        #[case] bytes: &'static [u8],
+        #[case] container: ContainerFormat,
+        #[case] expected_codec: AudioCodec,
+    ) {
+        const NATIVE_RATE: u32 = 44_100;
+        let info = MediaInfo::builder().container(container).build();
+        let config: DecoderConfig<kithara_resampler::NoResamplerBackend, TestPools> =
+            DecoderConfig::builder()
+                .backend(DecoderBackend::Symphonia)
+                .pools(pools())
+                .build();
+        let decoder =
+            DecoderFactory::create_from_media_info(Cursor::new(bytes.to_vec()), &info, config)
+                .expect("container-only media info opens");
+        assert_eq!(decoder.codec(), Some(expected_codec));
+        assert_eq!(decoder.native_sample_rate().get(), NATIVE_RATE);
+    }
+
+    #[cfg(feature = "resample-rubato")]
+    #[kithara::test]
+    #[case::mp4_aac(assets::signal_profile_m4a_aac_44100_2ch().bytes(), ContainerFormat::Mp4, AudioCodec::AacLc)]
+    #[case::mp4_alac(assets::signal_profile_m4a_alac_44100_2ch_16bit().bytes(), ContainerFormat::Mp4, AudioCodec::Alac)]
+    #[case::ogg_vorbis(assets::signal_profile_ogg_vorbis_44100_2ch().bytes(), ContainerFormat::Ogg, AudioCodec::Vorbis)]
+    fn container_only_media_info_resolves_codec_after_resampling(
+        #[case] bytes: &'static [u8],
+        #[case] container: ContainerFormat,
+        #[case] expected_codec: AudioCodec,
+    ) {
+        const NATIVE_RATE: u32 = 44_100;
+        const TARGET_RATE: u32 = 48_000;
+        let info = MediaInfo::builder().container(container).build();
+        let config: DecoderConfig<RubatoBackend, TestPools> = DecoderConfig::builder()
+            .backend(DecoderBackend::Symphonia)
+            .pools(pools())
+            .maybe_resampler(Some(
+                DecoderResamplerConfig::builder()
+                    .target_sample_rate(NonZeroU32::new(TARGET_RATE).expect("rate"))
+                    .backend(RubatoBackend::default())
+                    .build(),
+            ))
+            .build();
+        let resampled =
+            DecoderFactory::create_from_media_info(Cursor::new(bytes.to_vec()), &info, config)
+                .expect("container-only media info opens with resampling");
+        assert_eq!(resampled.codec(), Some(expected_codec));
+        assert_eq!(resampled.native_sample_rate().get(), NATIVE_RATE);
+        assert_eq!(resampled.spec().sample_rate.get(), TARGET_RATE);
     }
 }

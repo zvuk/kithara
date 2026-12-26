@@ -15,6 +15,7 @@ impl Endpoint {
     const LAYOUT: &[&str] = &["layout"];
     const MODULE: &[&str] = &["module"];
     const SOURCE: &[&str] = &["source"];
+    const STAGE: &[&str] = &["deck", "stage"];
     const VARIANT: &[&str] = &["deck", "variant"];
     const WINDOW: &[&str] = &["window"];
 
@@ -45,12 +46,29 @@ impl Endpoint {
         }
     }
 
+    const fn deck_tl(id: &'static str, value: ValueKind) -> Self {
+        Self::tel(id, value, Self::DECK)
+    }
+
     pub(super) fn desc(&self) -> EndpointDesc {
         self.scopes
             .iter()
             .fold(EndpointDesc::new(self.value), |desc, scope| {
                 desc.with_scope(scope)
             })
+    }
+
+    const fn stage_tl(id: &'static str, value: ValueKind) -> Self {
+        Self::tel(id, value, Self::STAGE)
+    }
+
+    const fn tel(id: &'static str, value: ValueKind, scopes: &'static [&'static str]) -> Self {
+        Self {
+            id,
+            value,
+            scopes,
+            category: EndpointCategory::Telemetry,
+        }
     }
 
     const fn telemetry(id: &'static str, value: ValueKind) -> Self {
@@ -869,6 +887,18 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Trigger,
         scopes: Endpoint::VARIANT,
     },
+    Endpoint::deck_tl("deck.signal_path.hidden", ValueKind::Bool),
+    Endpoint::deck_tl("deck.signal_path.clean", ValueKind::Bool),
+    Endpoint::deck_tl("deck.signal_path.unverified", ValueKind::Bool),
+    Endpoint::deck_tl("deck.signal_path.verdict", ValueKind::Text),
+    Endpoint::deck_tl("deck.signal_path.summary", ValueKind::Text),
+    Endpoint::deck_tl("deck.signal_path.stage_count", ValueKind::Scalar),
+    Endpoint::stage_tl("deck.signal_path.stage_hidden", ValueKind::Bool),
+    Endpoint::stage_tl("deck.signal_path.stage_active", ValueKind::Bool),
+    Endpoint::stage_tl("deck.signal_path.stage_bypassed", ValueKind::Bool),
+    Endpoint::stage_tl("deck.signal_path.stage_label", ValueKind::Text),
+    Endpoint::stage_tl("deck.signal_path.stage_detail", ValueKind::Text),
+    Endpoint::stage_tl("deck.signal_path.stage_status", ValueKind::Text),
 ];
 
 #[cfg(test)]

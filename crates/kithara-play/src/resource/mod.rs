@@ -6,6 +6,8 @@ mod lane;
 mod prepare;
 mod reader;
 mod resampler;
+#[cfg(test)]
+mod resolved_codec_tests;
 mod source;
 
 pub use artifact::{

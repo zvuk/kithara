@@ -214,7 +214,10 @@ where
             status: self.status.clone(),
             source_changing: self.source_change.is_some(),
             source_failed: self.source_failed,
-            protocol: self.protocol,
+            protocol: self
+                .source_change
+                .as_ref()
+                .map_or(self.protocol, |change| change.previous_protocol),
         }
     }
 
@@ -232,6 +235,7 @@ where
     source: TrackSource<S>,
     position: Position,
     previous_status: TrackStatus,
+    previous_protocol: Option<SourceProtocol>,
 }
 
 pub(crate) struct TrackRow<S>
@@ -709,6 +713,7 @@ where
             return false;
         };
         drop(record.load.take());
+        record.protocol = change.previous_protocol;
         self.set_status(id, change.previous_status);
         true
     }
@@ -759,6 +764,7 @@ where
             source,
             position,
             previous_status: record.status.clone(),
+            previous_protocol: record.protocol,
         });
         record.source_failed = false;
         Ok(())
@@ -1395,6 +1401,44 @@ mod tests {
             watch: running,
         });
         assert_eq!(status(&tracks), TrackStatus::Slow);
+    }
+
+    #[kithara::test]
+    #[case::accepted(true)]
+    #[case::rejected(false)]
+    fn protocol_follows_the_accepted_source(#[case] accepted: bool) {
+        let id = TrackId(1);
+        let mut tracks = tracks_with(id);
+        begin(&mut tracks, id);
+        let watch = tracks.records()[0]
+            .load
+            .as_ref()
+            .expect("active load")
+            .watch()
+            .clone();
+        tracks.apply_report(LoadReport::Protocol {
+            id,
+            watch,
+            protocol: SourceProtocol::Hls,
+        });
+        tracks
+            .stage_source(id, "https://x/b.mp3".into(), Position::ZERO)
+            .expect("replacement");
+        begin(&mut tracks, id);
+        assert_eq!(
+            tracks.records()[0].entry().protocol,
+            Some(SourceProtocol::Hls)
+        );
+        if accepted {
+            assert!(tracks.commit_source(id, None));
+            assert_eq!(tracks.records()[0].entry().protocol, None);
+        } else {
+            assert!(tracks.restore_source(id));
+            assert_eq!(
+                tracks.records()[0].entry().protocol,
+                Some(SourceProtocol::Hls)
+            );
+        }
     }
 
     #[kithara::test]

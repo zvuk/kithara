@@ -1,9 +1,9 @@
-use std::{sync::atomic::Ordering, task::Poll};
+use std::{num::NonZeroU32, sync::atomic::Ordering, task::Poll};
 
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
-use kithara_stream::{PendingReason, ReaderSeekSignal};
+use kithara_stream::{AudioCodec, PendingReason, ReaderSeekSignal};
 use kithara_test_utils::kithara;
 
 use super::{ComposedDecoder, DecoderRuntime, HeadStrip, PcmOriginState, Prefill, state::SeekTrim};
@@ -674,12 +674,17 @@ where
 
     delegate::delegate! {
         to self {
+            #[expr(Some($))]
+            #[call(codec_kind)]
+            fn codec(&self) -> Option<AudioCodec>;
             #[call(source_media_origin)]
             fn media_origin(&self) -> Option<Duration>;
             #[call(resolved_delay)]
             fn encoder_delay(&self) -> Option<EncoderDelay>;
             #[call(codec_delay_profile)]
             fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
+            #[call(codec_sample_rate)]
+            fn native_sample_rate(&self) -> NonZeroU32;
         }
         to self.demuxer {
             fn metadata(&self) -> crate::TrackMetadata;

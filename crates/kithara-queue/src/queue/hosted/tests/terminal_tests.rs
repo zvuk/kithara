@@ -268,6 +268,7 @@ fn every_queue_turn_drains_active_and_parked_lane_feedback() {
         .expect("parked track");
     queue.active.park(crate::queue::slots::Parked {
         item: id,
+        signal_origin: queue.bus.id(),
         track,
         load: None,
     });
@@ -602,6 +603,7 @@ fn park_track(queue: &mut TestQueue, status: PlayerTrackStatus) {
     track.0.lane_room = 4;
     queue.active.park(crate::queue::slots::Parked {
         item: id,
+        signal_origin: queue.bus.id(),
         track,
         load: None,
     });
@@ -636,6 +638,7 @@ fn selected_second() -> (TestQueue, TrackId, TrackId) {
         };
         queue.active.push(Active {
             item: id,
+            signal_origin: queue.bus.id(),
             slot,
             track,
             role,
@@ -1171,6 +1174,7 @@ fn should_arm_crossfade_cases(
     track.0.status = PlayerTrackStatus::Loading;
     queue.active.push(Active {
         item: incoming,
+        signal_origin: queue.bus.id(),
         slot: Slot::new(2),
         track,
         role: Role::Preloaded,
@@ -1256,6 +1260,7 @@ fn only_a_failed_private_receiver_ends_its_source_change(#[case] fault: Option<P
     });
     queue.active.push(Active {
         item: current,
+        signal_origin: queue.bus.id(),
         slot,
         track,
         role: Role::Incoming,
@@ -1348,6 +1353,7 @@ fn an_applied_seat_hands_the_slot_to_its_replacement(#[case] fault: Option<Playb
     });
     queue.active.stage(Active {
         item: current,
+        signal_origin: queue.bus.id(),
         slot,
         track,
         role: Role::Incoming,
@@ -1452,6 +1458,7 @@ fn a_seek_waits_for_a_submitted_paused_replacement_seat(#[case] submitted: bool)
     track.0.status = PlayerTrackStatus::Loaded;
     queue.active.stage(Active {
         item: current,
+        signal_origin: queue.bus.id(),
         slot,
         track,
         role: Role::Incoming,
@@ -1534,6 +1541,7 @@ fn a_submitted_paused_seat_only_blocks_cancellation_of_its_current_slot(
         .expect("the incoming receiver");
     queue.active.stage(Active {
         item: incoming,
+        signal_origin: queue.bus.id(),
         slot,
         track,
         role: Role::Incoming,
@@ -1624,6 +1632,7 @@ fn a_replacement_keeps_its_target_until_the_previous_receiver_finishes_leaving(
     track.0.status = PlayerTrackStatus::Loaded;
     queue.active.stage(Active {
         item: current,
+        signal_origin: queue.bus.id(),
         slot,
         track,
         role: Role::Incoming,

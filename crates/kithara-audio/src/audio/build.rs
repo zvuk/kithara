@@ -14,15 +14,13 @@ use kithara_platform::{
     tokio::{runtime::Handle, task::spawn_blocking},
 };
 use kithara_resampler::ResamplerBackend;
-use kithara_signal::AudioSpec;
 use kithara_stream::{MediaInfo, OpenedReader, Stream, StreamType, WorkerWake};
 use kithara_test_utils::kithara;
 
 use super::{
     core::{Audio, AudioContext},
     event::{
-        DecoderChangedEventData, decoder_changed_event, decoder_gapless_event,
-        decoder_resampler_event, playback_resampler_event,
+        DecoderChangedEventData, decoder_changed_event, decoder_gapless_event, resampler_events,
     },
 };
 use crate::{
@@ -49,39 +47,35 @@ impl<B: Default + ResamplerBackend, S> DecoderDeps<B, S> {
         &self,
         bus: &EventBus,
         info: Option<&MediaInfo>,
-        spec: AudioSpec,
-        track_info: &kithara_decode::DecoderTrackInfo,
+        decoder: &dyn Decoder,
         duration: Option<Duration>,
         rate: Option<NonZeroU32>,
     ) {
+        let spec = decoder.spec();
+        let track_info = decoder.track_info();
+        let codec = decoder.codec().or_else(|| info.and_then(|info| info.codec));
         bus.publish(decoder_changed_event(DecoderChangedEventData {
             media_info: info,
+            codec,
             spec,
-            track_info,
+            track_info: &track_info,
             duration,
             backend: self.decoder.backend(),
             cause: DecoderChangeCause::Initial,
             base_offset: 0,
         }));
-        if let Some(event) = decoder_gapless_event(info, spec, track_info, FrameDomain::Output) {
+        if let Some(event) = decoder_gapless_event(codec, spec, &track_info, FrameDomain::Output) {
             bus.publish(event);
         }
-        let resampler = self.resampler_config(rate);
-        if let Some(event) = decoder_resampler_event(
-            resampler.as_ref(),
-            spec,
-            info.and_then(|info| info.sample_rate),
-        ) {
-            bus.publish(event);
-        }
-        if let (Some(host_rate), Some(resampler)) = (rate, resampler.as_ref())
-            && let Some(event) = playback_resampler_event(
-                &resampler.backend,
-                host_rate.get(),
-                info.and_then(|info| info.sample_rate),
-            )
-        {
-            bus.publish(event);
+        if let Some(host_rate) = rate {
+            let (conversion, playback) = resampler_events(
+                decoder.native_sample_rate(),
+                spec,
+                host_rate,
+                self.decoder.resampler_backend_name(),
+            );
+            bus.publish(conversion);
+            bus.publish(playback);
         }
     }
 
@@ -145,7 +139,6 @@ impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
         let factory = create_decoder_factory(&deps, user_info, hint, shared.variant_control());
         let initial = create_initial_decoder(reader, info.clone(), factory.clone(), rate).await?;
         let spec = initial.spec();
-        let track_info = initial.track_info();
         let metadata = initial.metadata();
         let codec = info.as_ref().and_then(|info| info.codec);
         let profile = initial.gapless_profile(codec);
@@ -165,7 +158,7 @@ impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
             playhead.set_duration(Some(duration));
         }
         let duration = playhead.duration();
-        deps.publish_initial_events(&bus, info.as_ref(), spec, &track_info, duration, rate);
+        deps.publish_initial_events(&bus, info.as_ref(), initial.as_ref(), duration, rate);
         let generation =
             DecoderGeneration::new(initial, info, 0, gate, None, deps.decoder.gapless_mode())
                 .with_encoder_delays(Some(Arc::clone(factory.encoder_delays())));
@@ -385,11 +378,17 @@ mod tests {
     use kithara_file::{File, FileConfig, FileSrc};
     use kithara_resampler::NoResamplerBackend;
     use kithara_stream::mock::NoopWorkerWake;
+    #[cfg(all(feature = "symphonia", feature = "resample-rubato"))]
+    use kithara_stream::{AudioCodec, ContainerFormat};
     use kithara_test_fixtures::assets;
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::test_pools::{TestPools, pools};
+    #[cfg(all(feature = "symphonia", feature = "resample-rubato"))]
+    use crate::{
+        AudioEvent, AudioSource, DecoderEvent, ResamplerKind, RubatoBackend, mock::produced_audio,
+    };
 
     #[cfg(feature = "symphonia")]
     #[kithara::test(native, tokio, timeout(Long))]
@@ -445,6 +444,80 @@ mod tests {
         })
         .await
         .expect("resident decoder owning thread");
+    }
+
+    #[cfg(all(feature = "symphonia", feature = "resample-rubato"))]
+    #[kithara::test(native, tokio, timeout(Long))]
+    async fn local_wav_reports_codec_and_one_conversion_on_open_and_route_change() {
+        const FIRST_RATE: u32 = 48_000;
+        const NEXT_RATE: u32 = 32_000;
+
+        let pools = pools();
+        let bus = EventBus::default();
+        let mut decoder = bus.subscribe::<DecoderEvent>();
+        let mut playback = bus.subscribe::<AudioEvent>();
+        let path = assets::audio_wav_frames_44100()
+            .path()
+            .expect("local WAV fixture");
+        let stream = FileConfig::for_src(FileSrc::Local(path))
+            .store(AssetStore::builder(pools.clone()).build())
+            .events(bus)
+            .build();
+        let config = AudioConfig::<File<TestPools>, RubatoBackend>::for_stream(stream)
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(kithara_decode::DecoderBackend::Symphonia)
+                    .build(),
+            )
+            .host_sample_rate(NonZeroU32::new(FIRST_RATE).expect("host rate"))
+            .build();
+        let mut audio = Audio::prepare(config, Arc::new(NoopWorkerWake), pools)
+            .await
+            .expect("prepare WAV");
+        for rate in [FIRST_RATE, NEXT_RATE] {
+            audio.set_host_sample_rate(NonZeroU32::new(rate).expect("host rate"));
+            let chunk = produced_audio(&mut audio).await;
+            audio.finish_deferred();
+            assert_eq!(chunk.spec().sample_rate.get(), rate);
+            let mut changes = Vec::new();
+            let mut conversions = Vec::new();
+            while let Ok(envelope) = decoder.try_recv() {
+                match envelope.event {
+                    DecoderEvent::DecoderChanged {
+                        codec, container, ..
+                    } => {
+                        changes.push((codec, container));
+                    }
+                    DecoderEvent::ResamplerConfigured {
+                        backend,
+                        input_rate,
+                        output_rate,
+                        bypassed,
+                        ..
+                    } => {
+                        conversions.push((backend, input_rate, output_rate, bypassed));
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                changes,
+                [(Some(AudioCodec::Pcm), Some(ContainerFormat::Wav))]
+            );
+            assert_eq!(conversions, [(ResamplerKind::Rubato, 44_100, rate, false)]);
+            let stages: Vec<_> = std::iter::from_fn(|| playback.try_recv().ok())
+                .filter_map(|envelope| match envelope.event {
+                    AudioEvent::PlaybackResamplerConfigured {
+                        source_sample_rate,
+                        host_sample_rate,
+                        active,
+                        ..
+                    } => Some((source_sample_rate, host_sample_rate, active)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(stages, [(44_100, rate, true)]);
+        }
     }
 
     #[kithara::test(native, tokio)]

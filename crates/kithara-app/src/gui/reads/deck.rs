@@ -5,6 +5,7 @@ use kithara::{
         builtin::{MAJOR_KEY_COLORS, MINOR_KEY_COLORS},
         render::{Node, ReadValue, Scope, WaveBands, WaveformView},
         skin::ColorRole,
+        text::TextDoc,
     },
 };
 use num_traits::cast::AsPrimitive;
@@ -14,6 +15,7 @@ use crate::{
     deck::{EqMode, TempoPercent},
     engine::DeckSnapshot,
     gui::{deck::consts::TEMPO_RANGE, ui::cache::DeckCache},
+    signal::{StageStatus, VerdictKind},
     state::AbrVariant,
 };
 
@@ -48,6 +50,7 @@ pub(super) struct DeckNode<'a> {
     cache: &'a DeckCache,
     shown: &'a DeckSnapshot,
     eq_mode: EqMode,
+    text: Option<&'a TextDoc>,
     focused: bool,
 }
 
@@ -62,8 +65,14 @@ impl<'a> DeckNode<'a> {
             cache,
             shown,
             eq_mode,
+            text: None,
             focused,
         }
+    }
+
+    pub(super) const fn with_text(mut self, text: &'a TextDoc) -> Self {
+        self.text = Some(text);
+        self
     }
 }
 
@@ -92,6 +101,10 @@ impl_child_node!(DeckNode<'a>, |this, segment, _scope| {
         "stream" => Box::new(StreamNode {
             shown: this.shown,
             cache: this.cache,
+        }),
+        "signal_path" => Box::new(SignalPathNode {
+            shown: this.shown,
+            text: this.text,
         }),
         "view" => Box::new(ViewNode { cache: this.cache }),
         "focused" => Box::new(Value(ReadValue::Bool(this.focused))),
@@ -273,6 +286,57 @@ impl_child_node!(StreamNode<'a>, |this, segment, scope| {
         }
         "variant_label" => ReadValue::Text(&stream.rung(scope.get("variant")?)?.label),
         "variant_sub" => ReadValue::Text(&stream.rung(scope.get("variant")?)?.detail),
+        _ => return None,
+    };
+    Some(Box::new(Value(value)))
+});
+
+#[derive(Clone, Copy)]
+struct SignalPathNode<'deck> {
+    shown: &'deck DeckSnapshot,
+    text: Option<&'deck TextDoc>,
+}
+
+impl_child_node!(SignalPathNode<'a>, |this, segment, scope| {
+    const STAGES: [(&str, &str); 7] = [
+        ("deck.signal_path.stage.transport", "Transport & Codec"),
+        ("deck.signal_path.stage.loudness", "Loudness Trim"),
+        ("deck.signal_path.stage.stretch", "Time-Stretch"),
+        ("deck.signal_path.stage.eq_fx", "EQ & FX"),
+        ("deck.signal_path.stage.dynamics", "Limiter & Crossfade"),
+        ("deck.signal_path.stage.resampling", "Resampling"),
+        ("deck.signal_path.stage.output", "Output Device"),
+    ];
+    let view = &this.shown.signal_path_view;
+    let idx = || scope.get("stage")?.parse::<usize>().ok();
+    let row = || view.stages.get(idx()?);
+    let tr = |k: &str, default_text: &'a str| {
+        this.text
+            .and_then(|t| (!k.is_empty()).then(|| t.get(k))?)
+            .unwrap_or(default_text)
+    };
+    let value = match segment {
+        "hidden" => ReadValue::Bool(this.shown.signal_path.is_none()),
+        "clean" => ReadValue::Bool(view.verdict.is_clean()),
+        "unverified" => ReadValue::Bool(view.verdict == VerdictKind::Unverified),
+        "verdict" => ReadValue::Text(tr(view.verdict.text_key(), view.verdict.label())),
+        "summary" => ReadValue::Text(&view.summary),
+        "stage_count" => ReadValue::Scalar(view.stages.len().as_()),
+        "stage_hidden" => ReadValue::Bool(row().is_none()),
+        "stage_active" => ReadValue::Bool(row().is_some_and(|r| r.status == StageStatus::Active)),
+        "stage_bypassed" => {
+            ReadValue::Bool(row().is_some_and(|r| r.status == StageStatus::Bypassed))
+        }
+        "stage_label" => {
+            let (_r, i) = (row()?, idx()?);
+            let (key, default_text) = STAGES.get(i)?;
+            ReadValue::Text(tr(key, default_text))
+        }
+        "stage_detail" => ReadValue::Text(&row()?.detail),
+        "stage_status" => {
+            let s = row()?.status;
+            ReadValue::Text(tr(s.text_key(), s.label()))
+        }
         _ => return None,
     };
     Some(Box::new(Value(value)))

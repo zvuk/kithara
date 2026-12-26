@@ -184,6 +184,8 @@ fn text(endpoint: &str) -> &'static str {
         "deck.playback.remain" => "-03:42",
         "deck.playback.tempo" => "+0.0%",
         "deck.stream.quality" => "320 kbps",
+        "deck.signal_path.verdict" => "SHARED",
+        "deck.signal_path.summary" => "Transparent path via shared OS mixer",
         "broadcast.url" => "OFF AIR",
         "broadcast.segments" | "broadcast.dropped_samples" | "broadcast.active_listeners" => "0",
         "broadcast.last_error" | "broadcast.qr" | "recording.last_error" => "",

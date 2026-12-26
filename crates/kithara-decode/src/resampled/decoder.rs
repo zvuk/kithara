@@ -573,6 +573,10 @@ where
         self.initial_pcm_origin
     }
 
+    fn native_sample_rate(&self) -> NonZeroU32 {
+        self.source_spec.sample_rate
+    }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         self.prepare_next_chunk();
         self.next_chunk_prepared()
@@ -705,6 +709,7 @@ where
 
     delegate::delegate! {
         to self.decoder {
+            fn codec(&self) -> Option<kithara_stream::AudioCodec>;
             fn metadata(&self) -> crate::TrackMetadata;
             fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay>;
             fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;

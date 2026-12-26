@@ -33,6 +33,7 @@ use crate::{
     master_outputs::MasterOutputsHandle,
     pools::AppPools,
     recording::{RecordingController, RecordingStopOutcome},
+    signal::SignalOutputContext,
 };
 
 #[derive(fieldwork::Fieldwork)]
@@ -257,15 +258,19 @@ impl Engine {
     }
 
     fn snapshot(&self) -> EngineSnapshot {
+        let (h, wb) = (self.session.host(), self.config.warp.backend());
+        let output_device = h.output_device();
+        let mut sig_out = SignalOutputContext::new(&output_device, h.output_sample_rate(), wb);
+        sig_out.limiter_active = h.take_limiter_reduction() > 0.0;
         EngineSnapshot {
-            output_device: self.session.host().output_device(),
+            output_device,
             output_devices: self.output_devices.clone(),
             track_facts: Arc::clone(&self.analysis.track_facts()),
             decks: self
                 .session
                 .records()
                 .iter()
-                .map(DeckRecord::snapshot)
+                .map(|record| record.snapshot(sig_out.clone()))
                 .collect(),
             broadcast: BroadcastPhase::new(&self.broadcast),
             recording: self.recording.snapshot(),
@@ -430,21 +435,27 @@ mod tests {
 
     use ::kithara::{
         assets::StorageBackend,
+        effects::Ceiling,
+        host::HostSettingsControl,
         platform::{CancelToken, time::Instant},
-        play::OfflineDownloadStatus,
-        queue::QueueControl,
+        play::{
+            CrossfadeLength::Seconds, CrossfadeSettings, OfflineDownloadStatus,
+            SignalPathStage::DynamicsAndMix,
+        },
+        queue::{QueueControl, Transition},
     };
     use kithara_config::ConfigOwner;
     use kithara_test_utils::{kithara, off_thread::OffThread};
     use url::Url;
 
     use crate::{
-        analysis::fixtures::tone_mp3,
+        analysis::fixtures::{constant_fifth_wav, long_wav, tone_mp3},
         broadcast::BroadcastBindMode,
         engine::{AppCmd, BroadcastPhase, Command, DeckCmd, EngineSnapshot, Envelope},
         gui::rig::Rig,
         pools::AppStore,
         recording::RecordingPhase,
+        signal::{StageStatus, VerdictKind},
     };
 
     fn projects_owner(rig: &Rig) -> bool {
@@ -543,7 +554,7 @@ mod tests {
                 .append(tone_mp3.as_str())
                 .expect("deck A takes the track");
             rig.queues[0]
-                .select(id, ::kithara::queue::Transition::None)
+                .select(id, Transition::None)
                 .expect("deck A loads the selected track while paused");
 
             let queue_tick = |rig: &mut Rig| {
@@ -750,5 +761,122 @@ mod tests {
         assert!(snapshot.broadcast.qr_ascii.is_empty());
         assert!((snapshot.recording.pre_gain - 0.5).abs() < f32::EPSILON);
         assert!(!snapshot.recording.clipped && !snapshot.recording.is_recording);
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn both_decks_report_the_same_limiter_interval(constant_fifth_wav: String) {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::playback()))
+            .await
+            .expect("rig fixture is infallible");
+        rig.call(move |rig| {
+            rig.engine
+                .session
+                .host()
+                .set_limiter_ceiling(Ceiling::MIN)
+                .expect("ceiling");
+            for queue in &rig.queues {
+                let id = queue.append(constant_fifth_wav.as_str()).expect("append");
+                queue.select(id, Transition::None).expect("select");
+                queue.play();
+            }
+            let flags = |r: &Rig| {
+                let snapshot = r.snapshots.load();
+                [0, 1].map(|i| {
+                    let path = snapshot.decks[i].signal_path.as_ref()?;
+                    path.stages.iter().find_map(|stage| match stage {
+                        DynamicsAndMix { limiter_active, .. } => Some(*limiter_active),
+                        _ => None,
+                    })
+                })
+            };
+            rig.until(
+                "both decks report reduction",
+                Rig::DEADLINE,
+                |_| {},
+                |r| flags(r) == [Some(true), Some(true)],
+            );
+            rig.engine.publish();
+            assert_eq!(
+                flags(rig),
+                [Some(false), Some(false)],
+                "no new audio rendered"
+            );
+            close(rig);
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn signal_path_tracks_open_and_crossfade(tone_mp3: String, long_wav: String) {
+        const DYN: usize = 4;
+        const EQ_DB: f32 = 3.0;
+        const SECS: f32 = 0.25;
+        let mk = || Ok::<_, Infallible>(Rig::playback());
+        let rig = OffThread::spawn("engine", mk).await.expect("rig");
+        rig.call(move |rig| {
+            let id1 = rig.queues[0].append(long_wav.as_str()).expect("append");
+            let step = |r: &mut Rig| drop(r.queues[0].tick());
+            let idx0 = |r: &mut Rig| r.snapshots.load().decks[0].current_track_index == Some(0);
+            rig.until("preview", Rig::DEADLINE, step, idx0);
+            assert!(rig.snapshots.load().decks[0].signal_path.is_none());
+            let xf = CrossfadeSettings {
+                duration: Seconds(SECS),
+                ..CrossfadeSettings::default()
+            };
+            rig.queues[0].set_crossfade_settings(xf).expect("cfg");
+            rig.queues[0]
+                .step_pitch(::kithara::play::PitchStep::ToggleKeylock)
+                .expect("unlock");
+            let sel = |r: &Rig, id, t| r.queues[0].select(id, t).expect("sel");
+            sel(rig, id1, Transition::None);
+            rig.queues[0].play();
+            let verd = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.verdict;
+            rig.until("play", Rig::DEADLINE, step, |r| {
+                verd(r) == VerdictKind::Shared
+            });
+            let (deck, mut seq) = (rig.deck("a"), 0);
+            let mut set_eq = |r: &mut Rig, db| {
+                seq += 1;
+                let cmd = DeckCmd::SetEqGain {
+                    layout: r.engine.eq_mode,
+                    band: 0,
+                    gain: ::kithara::effects::GainDb::from(db),
+                };
+                let command = Command::Deck { deck, cmd };
+                r.engine.apply(Envelope { command, seq });
+            };
+            set_eq(rig, EQ_DB);
+            rig.engine.publish();
+            assert_eq!(verd(rig), VerdictKind::Shared);
+            rig.until("eq_on", Rig::DEADLINE, step, |r| {
+                verd(r) == VerdictKind::Altered
+            });
+            set_eq(rig, 0.0);
+            rig.until("eq_off", Rig::DEADLINE, step, |r| {
+                verd(r) == VerdictKind::Shared
+            });
+            let id2 = rig.queues[0].append(tone_mp3.as_str()).expect("append2");
+            sel(rig, id2, Transition::Crossfade);
+            let ds = |r: &Rig| r.snapshots.load().decks[0].signal_path_view.stages[DYN].clone();
+            rig.until("xfade_on", Rig::DEADLINE, step, |r| {
+                ds(r).status == StageStatus::Active
+            });
+            assert_eq!(ds(rig).detail, "Crossfade active");
+            rig.until("xfade_off", Rig::DEADLINE, step, |r| {
+                ds(r).status == StageStatus::Unverified
+            });
+            sel(rig, id1, Transition::Crossfade);
+            rig.until("xf2_on", Rig::DEADLINE, step, |r| {
+                ds(r).status == StageStatus::Active
+            });
+            sel(rig, id2, Transition::None);
+            rig.until("xf2_cut", Rig::DEADLINE, step, |r| {
+                ds(r).status == StageStatus::Unverified
+            });
+            close(rig);
+        })
+        .await;
+        rig.close().await;
     }
 }

@@ -37,6 +37,7 @@
                 Reveal(from: 640.0, child: Text(id: "remain", size: (w: Fixed(62.0), h: Fill), style: Telemetry,
                     read: Telemetry(id: "deck.playback.remain", with: { "deck": "$deck" }))),
                 Reveal(from: 740.0, child: Include(id: "quality", source: "deck/quality.kmodule.ron", with: { "deck": "$deck" })),
+                Reveal(from: 960.0, child: Row(gap: 0.0, pad: 0.0, size: (w: Shrink, h: Fill), children: [Optional(id: "signal-path-block", hidden: Telemetry(id: "deck.signal_path.hidden", with: { "deck": "$deck" }), child: Include(id: "signal-path", source: "app-deck/signal-path.kmodule.ron", with: { "deck": "$deck" }))])),
                 Reveal(from: 860.0, child: Row(
                     gap: 0.0,
                     pad: 0.0,

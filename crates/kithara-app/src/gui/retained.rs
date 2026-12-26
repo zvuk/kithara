@@ -189,13 +189,19 @@ mod tests {
 
 #[cfg(test)]
 mod library {
-    use ::kithara::ui::app::Ui;
+    use ::kithara::ui::{
+        app::{App as _, Ui},
+        render::ReadValue::Text,
+    };
     use kithara_test_utils::kithara;
 
     use super::{Studio, window_size};
-    use crate::gui::test_fixture::{
-        self,
-        retained::{click, laid, studio, tree_row},
+    use crate::{
+        gui::test_fixture::{
+            self,
+            retained::{click, laid, press, studio, studio_with_snapshot, tree_row},
+        },
+        signal::tests::fixture_deck,
     };
 
     fn mounted(check: impl FnOnce(&mut Ui<'_, Studio>)) {
@@ -266,6 +272,28 @@ mod library {
 
             click(ui, chevron);
             assert_eq!(labels(ui), closed);
+        });
+    }
+
+    #[kithara::test(native)]
+    fn signal_path_popover_toggles_per_deck_in_retained_studio() {
+        const WIDE_STUDIO: (u32, u32) = (1800, 900);
+        let mut engine = crate::engine::EngineSnapshot::unpublished();
+        engine.decks = vec![fixture_deck("a", 0, true), fixture_deck("b", 1, false)];
+        studio_with_snapshot(Vec::new(), WIDE_STUDIO, engine, |ui| {
+            let (cell_a, cell_b) = ("deck-a/signal-path/value", "deck-b/signal-path/value");
+            assert!(laid(ui, cell_a).is_some() && laid(ui, cell_b).is_none());
+            ui.app().reads(|r| {
+                let v = r.get("deck.signal_path.verdict@deck=a");
+                let s0 = r.get("deck.signal_path.stage_label@deck=a,stage=0");
+                assert!(v == Some(Text("SHARED")) && s0 == Some(Text("Transport & Codec")));
+            });
+            press(ui, cell_a);
+            let head = "deck-a/signal-path/head-label";
+            let s5 = "deck-a/signal-path/stage-5/detail";
+            assert!(laid(ui, head).is_some() && laid(ui, s5).is_some());
+            press(ui, cell_a);
+            assert!(laid(ui, head).is_none());
         });
     }
 }

@@ -21,6 +21,7 @@ use crate::{
     engine::DeckSnapshot,
     mix::MixStrip,
     pools::{self, AppHost, AppQueue, AppQueueControl},
+    signal::{SignalOutputContext, applied_eq_active, loaded_signal_origin},
     state::{GridPost, StateController},
 };
 
@@ -260,9 +261,13 @@ impl DeckRecord {
         self.queue().follows_host().unwrap_or(self.synced)
     }
 
-    pub(crate) fn snapshot(&self) -> DeckSnapshot {
+    pub(crate) fn snapshot(&self, mut signal_output: SignalOutputContext) -> DeckSnapshot {
         let synced = self.shows_sync();
         let queue = self.queue();
+        signal_output.active_source = loaded_signal_origin(queue);
+        signal_output.crossfade_active = queue.is_crossfading();
+        signal_output.eq_active = applied_eq_active(queue);
+        signal_output.pitch = queue.applied_controls().as_ref().map(WarpControls::pitch);
         self.controller.read(|state| {
             let tempo = if self.synced && !synced {
                 TempoPercent::at_speed(state.speed)
@@ -278,6 +283,7 @@ impl DeckRecord {
                 .synced(synced)
                 .settings(queue.track_settings())
                 .warp_controls_available(queue.warp_controls().is_some())
+                .signal_output(&signal_output)
                 .state(state)
                 .maybe_catalogue(
                     state

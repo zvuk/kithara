@@ -1,3 +1,4 @@
+use kithara_audio::DecoderEvent;
 use kithara_command::{Batch, Port, Receipt};
 use kithara_play::{Bound, DeckEvent, DeckMixSettingsChange, Position, TrackCommand};
 use kithara_render::bridge::{DeckProtocol, PlaybackFault, Slot, SlotState};
@@ -31,8 +32,16 @@ async fn a_source_change_follows_its_native_receipt_after_selection_changes(
     let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let id = rig.ids[0];
     let before = rig.queue.control().current().unwrap().url;
+    let control = rig.queue.control();
+    let original = control.current_signal_origin().expect("playing source");
+    let mut decoder_events = control.subscribe::<DecoderEvent>();
     let alternate = rig.replace_with_alternate(id);
     rig.load(0, 64.295).await;
+    let opened = decoder_events.try_recv().expect("alternate decoder").meta;
+    assert_eq!(opened.track, Some(id));
+    let replacement = (id, opened.origin);
+    assert_ne!(replacement, original);
+    assert_eq!(control.current_signal_origin(), Some(original));
     let pending = rig
         .queue
         .pending_handover
@@ -63,6 +72,14 @@ async fn a_source_change_follows_its_native_receipt_after_selection_changes(
     );
     rig.settle(receipts);
     assert!(!rig.queue.tracks.is_changing_source(id));
+    assert_eq!(
+        control.current_signal_origin(),
+        Some(if applied_before_cancel {
+            replacement
+        } else {
+            original
+        })
+    );
     assert_eq!(
         rig.queue.control().track(id).unwrap().url,
         if applied_before_cancel {
@@ -1966,17 +1983,27 @@ async fn returning_to_an_outgoing_item_replaces_its_old_owner_in_the_same_slot(
     .await;
     let old_slot = rig.slot(0);
     let old_lane = rig.last_lane.expect("original A lane");
+    let control = rig.queue.control();
+    let original = control.current_signal_origin().expect("original A");
+    assert_eq!(original.0, rig.ids[0]);
     let source = rig.held_item(0);
     let source_pcm = rig.held_receiver(0);
     rig.arm(1).await;
     let entry = rig.entry(1, Transition::Crossfade);
     rig.settle(entry);
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    let second = control.current_signal_origin().expect("current B");
+    assert_eq!(second.0, rig.ids[1]);
+    let mut decoder_events = control.subscribe::<DecoderEvent>();
     assert_eq!(rig.deck.mixer.held(old_slot), Some(source));
     rig.queue.deck.mixer.slots[usize::from(old_slot.get())].state = SlotState::Playing;
     rig.select(0, Transition::Crossfade)
         .expect("return to A on a full deck");
     rig.load(0, 64.295).await;
+    let opened = decoder_events.try_recv().expect("reopened A decoder").meta;
+    assert_eq!(opened.track, Some(rig.ids[0]));
+    assert_ne!(original.1, opened.origin);
+    assert_eq!(control.current_signal_origin(), Some(second));
     let replacement = rig.queue.incoming_index(rig.ids[0]).expect("new staged A");
     assert!(rig.queue.active.is_replacement(replacement));
     assert_eq!(
@@ -2029,6 +2056,10 @@ async fn returning_to_an_outgoing_item_replaces_its_old_owner_in_the_same_slot(
     );
     rig.settle(receipts);
     assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    assert_eq!(
+        control.current_signal_origin(),
+        Some((rig.ids[0], opened.origin))
+    );
     assert!(rig.queue.active.replacement_index().is_none());
     assert_eq!(
         rig.queue
