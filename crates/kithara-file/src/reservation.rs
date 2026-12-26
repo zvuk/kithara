@@ -1,6 +1,6 @@
 use std::{any::Any, fmt};
 
-use kithara_assets::{AssetReader, ResourceKey, ResourceLease, WriterHandle};
+use kithara_assets::{AssetReader, ResourceKey, ResourceLease, WriterEpoch, WriterHandle};
 use kithara_bufpool::HasPool;
 use kithara_events::EventBus;
 use kithara_platform::sync::{Arc, Mutex};
@@ -59,11 +59,9 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
     /// Fails the reserved session like its first fetch fails. `reason` and its
     /// typed cause reach every lease, and the bus emits once.
     pub fn fail(&self, reason: FileIoError) {
-        let attachment = self.0.attachment.lock();
-        let Some((_, _, Some(writer))) = &*attachment else {
-            return;
-        };
-        crate::session::fail_epoch(&writer.epoch(), &self.0.bus, reason);
+        if let Some(epoch) = self.0.writer_epoch() {
+            crate::session::fail_epoch(&epoch, &self.0.bus, reason);
+        }
     }
 
     /// Whether this reservation owns the network producer role.
@@ -87,13 +85,21 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
     }
 }
 
+impl<S: HasPool<u8> + Send + Sync + 'static> ReservedFile<S> {
+    fn writer_epoch(&self) -> Option<WriterEpoch<S>> {
+        self.attachment
+            .lock()
+            .as_ref()
+            .and_then(|(_, _, writer)| writer.as_ref().map(WriterHandle::epoch))
+    }
+}
+
 /// Dropping a reservation with a live writer fails its epoch. HLS, detection
 /// failure, and cancellation then stop joined readers instead of stalling.
 impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ReservedFile<S> {
     fn drop(&mut self) {
-        if let Some((_, _, Some(writer))) = &*self.attachment.lock()
-            && let Some(Err(error)) = writer
-                .epoch()
+        if let Some(epoch) = self.writer_epoch()
+            && let Some(Err(error)) = epoch
                 .fail("file protocol detection did not select a file".to_owned())
                 .current()
         {

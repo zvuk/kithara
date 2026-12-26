@@ -145,12 +145,12 @@ impl FileCoord {
         look_ahead: Option<u64>,
         context: Option<Arc<dyn Any + Send + Sync>>,
     ) -> AssetsResult<AcquisitionResult<ResourceAttachment<S>, AssetReader<S>>> {
-        store.attach_pending_resource_with_context(
-            key,
-            Arc::clone(&self.read_pos),
-            look_ahead,
-            context,
-        )
+        let read_pos = Arc::clone(&self.read_pos);
+        if context.is_some() {
+            store.attach_pending_resource_with_context(key, read_pos, look_ahead, context)
+        } else {
+            store.attach_pending_resource(key, read_pos, look_ahead)
+        }
     }
 
     /// Publish the end of contiguous cached coverage from the active reader cursor.
