@@ -274,7 +274,7 @@ mod tests {
     async fn web_master_slots_round_trip_one_host_batch() {
         thread::set_wasm_shim_name("wasm-bindgen-test");
         bridge::initialize().expect("browser Host");
-        let player = AudioPlayer::new_js();
+        let player = Arc::new(AudioPlayer::new_js());
         let errors = Arc::new(Errors::default());
         player.set_observer(errors.clone());
         let select = edit("select");
