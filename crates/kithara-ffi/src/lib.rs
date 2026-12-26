@@ -24,7 +24,7 @@ pub use core::{analysis, item, layout, observer, types};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{EventBridge, FFI_RUNTIME, Inner, Router};
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{asset, cipher, config, logging, meter, salt};
+pub use native::{asset, cipher, config, logging, master_slots, meter, salt};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::inner::Inner;
 mod consts;

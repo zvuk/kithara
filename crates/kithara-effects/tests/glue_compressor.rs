@@ -155,6 +155,72 @@ fn glue_compressor_integrated_loudness_matches_within_one_lu(
     );
 }
 
+fn after_reset(lead: &[f32], body: [&[f32]; 2]) -> [Vec<f32>; 2] {
+    let mut effect = compressor(48_000, 1.0);
+    effect.reset();
+    let _ = render(&mut effect, [lead, lead], 257);
+    render(&mut effect, body, 257)
+}
+
+fn assert_same_gain(input: &[f32], first: &[f32], second: &[f32]) {
+    assert_eq!(first.len(), input.len());
+    assert_eq!(second.len(), input.len());
+    for (frame, sample) in input.iter().enumerate() {
+        if *sample != 0.0 {
+            let ratio = f64::from(first[frame]) / f64::from(second[frame]);
+            assert!((20.0 * ratio.log10()).abs() <= 0.05, "gain at {frame}");
+        }
+    }
+}
+
+#[kithara::test]
+#[case::immediate(0)]
+#[case::after_silence(240_000)]
+#[case::quiet_lead(96_000)]
+fn glue_compressor_keeps_each_half_second_of_a_loud_start(#[case] frames: usize) {
+    const WINDOW: usize = 24_000;
+    let [left, right] = reference(Corpus::Loud);
+    let input = [left.as_slice(), right.as_slice()];
+    let output = after_reset(&vec![0.0; frames], input);
+    let energy = |planes: [&[f32]; 2], start| {
+        planes
+            .into_iter()
+            .flat_map(|plane| &plane[start..start + WINDOW])
+            .map(|&sample| f64::from(sample).powi(2))
+            .sum::<f64>()
+    };
+    let wet = output.each_ref().map(Vec::as_slice);
+    for start in (0..left.len()).step_by(WINDOW) {
+        let delta = 10.0 * (energy(wet, start) / energy(input, start)).log10();
+        assert!(delta.abs() <= 1.0, "window at {start}: {delta} dB");
+    }
+    if frames == 96_000 {
+        let body = input.map(|plane| &plane[..WINDOW]);
+        let quiet = after_reset(&vec![1e-8; frames], body);
+        let delta =
+            10.0 * (energy(quiet.each_ref().map(Vec::as_slice), 0) / energy(body, 0)).log10();
+        assert!(delta.abs() <= 1.0);
+        assert_same_gain(body[0], &wet[0][..WINDOW], &quiet[0]);
+    }
+}
+
+#[kithara::test]
+fn glue_compressor_knee_floor_lead_keeps_the_following_gain() {
+    use kithara_fixture_media::signal::Wave;
+
+    let sine = Wave::sine(100.0);
+    let tone: Vec<_> = (0..48_000)
+        .map(|i| f32::from(sine.sample(i, 48_000)) / f32::from(i16::MAX))
+        .collect();
+    let body = &tone[..24_000];
+    let take = |db: f32| {
+        let peak = 10.0_f32.powf(db / 20.0);
+        let lead: Vec<_> = tone.iter().map(|sample| sample * peak).collect();
+        after_reset(&lead, [body, body])
+    };
+    assert_same_gain(body, &take(-15.05)[0], &take(-14.95)[0]);
+}
+
 #[kithara::test]
 fn glue_compressor_controls_are_ranged_and_amount_changes_are_continuous() {
     let mut effect = compressor(8000, 0.0);

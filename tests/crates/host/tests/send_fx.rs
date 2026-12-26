@@ -681,6 +681,7 @@ async fn the_shared_send_rings_out_after_the_last_deck_leaves() {
 
 mod slot_params_and_production_rack {
     use kithara::{
+        config::Configure,
         effects::{
             FxPrepareError, FxSlotParam,
             MasterFx::{Drive, Glue, Sub, Tone},
@@ -688,13 +689,13 @@ mod slot_params_and_production_rack {
             glue_compressor::{Amount, GlueCompressor},
         },
         host::{
-            DeckControl, FxParamMapping, FxParamUnit, HostOwned, MetronomeConfig,
-            production_fx_rack,
+            DeckControl, FxParamMapping, FxParamUnit, HostOwned, HostSettingsChange,
+            MetronomeConfig, production_fx_rack,
         },
         platform::tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
         play::{
             CurveShape, DeckParameter, DeckPass, DeckProgram, FxSlotAddress::Rack, FxSlotRefusal,
-            FxTarget, HostedDeck, Outbox, ParameterKnot, TrackReceipt,
+            FxTarget, HostedDeck, Outbox, ParameterKnot, Tempo, TrackReceipt,
         },
         render::{
             bridge::{DeckPart, Returned},
@@ -1120,6 +1121,146 @@ mod slot_params_and_production_rack {
         assert!(heard.iter().all(|s| (0.9..=0.98).contains(s)), "limited");
         assert_eq!(h.metrics().underruns(), 0);
         h.close().await;
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum TempoCase {
+        Release,
+        EnableAfter,
+        ReselectAfter,
+        Coincident,
+    }
+
+    async fn tempo_take(wet: bool, case: TempoCase, split: usize) -> [Vec<f32>; 2] {
+        let session = session(Vec::new(), production_master_fx(), SessionDuckingMode::Off).await;
+        let source = asset_source(&assets::fixed_constant_wav_cd_half_441000());
+        let h = play_source(session, source.into()).await;
+        let host = h.host();
+        let slot = Master(2);
+        let returning = matches!(case, TempoCase::EnableAfter | TempoCase::ReselectAfter);
+        let reselect = matches!(case, TempoCase::ReselectAfter);
+        if returning {
+            host.fx(When::Next, vec![switch(slot, true)])
+                .await
+                .expect("first enable");
+            let _ = render_blocks(&h, 8).await;
+            let away = if reselect {
+                select(slot, Some(Tone))
+            } else {
+                switch(slot, false)
+            };
+            host.fx(When::Next, vec![away]).await.expect("retire Glue");
+            let _ = render_blocks(&h, 4).await;
+            let tempo = Tempo::new(150.0).expect("tempo");
+            host.with(move |host| host.set_tempo(tempo))
+                .await
+                .expect("tempo before return");
+            let _ = render_blocks(&h, 8).await;
+            assert_eq!(host.with(|host| host.tempo()).await, tempo);
+        }
+        let start = host.position();
+        let at = |offset: usize| {
+            let frame = start + u64::try_from(offset).expect("frame offset");
+            When::At(SessionFrame::new(i64::try_from(frame).expect("frame")))
+        };
+        if wet {
+            let on = if reselect {
+                select(slot, Some(Glue))
+            } else {
+                switch(slot, true)
+            };
+            host.fx(When::Next, vec![control(slot, Glue, 0, 1.0), on])
+                .await
+                .expect("Glue");
+        }
+        // Cut the constant input upstream. A nonzero probe exposes the release gain.
+        host.fx(
+            at(20 * BLOCK),
+            vec![control(Master(1), Tone, 0, 0.51), switch(Master(1), true)],
+        )
+        .await
+        .expect("low shelf");
+        if !returning {
+            let when = at(split);
+            let tempo = Tempo::new(100.0).expect("tempo");
+            host.with(move |host| host.configure(HostSettingsChange::Tempo(tempo), when))
+                .await
+                .expect("tempo during release");
+            if wet && matches!(case, TempoCase::Coincident) {
+                host.fx(at(split), vec![control(slot, Glue, 0, 0.75)])
+                    .await
+                    .expect("coincident Amount");
+            }
+        }
+        let rendered = render_blocks(&h, 40).await;
+        assert_eq!(h.metrics().underruns(), 0);
+        h.close().await;
+        [left(&rendered), right(&rendered)]
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    #[case::release(TempoCase::Release)]
+    #[case::enable_after(TempoCase::EnableAfter)]
+    #[case::reselect_after(TempoCase::ReselectAfter)]
+    #[case::coincident(TempoCase::Coincident)]
+    async fn glue_half_beat_tracks_mid_block_tempo_on_the_production_master(
+        #[case] case: TempoCase,
+    ) {
+        let split = 24 * BLOCK + 173;
+        let [l, r] = tempo_take(false, case, split).await;
+        let heard = tempo_take(true, case, split).await;
+        let reference = |timed: bool| {
+            let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
+            let definition: FxSlot = Arc::new(Switch::new(GlueCompressorConfig::default()));
+            let mut glue = definition
+                .prepare(rate, DEFAULT_MAX_SAMPLE_RATE, &pools())
+                .expect("Glue");
+            for index in [0, 1] {
+                glue.set(FxParamChange { index, value: 1.0 });
+            }
+            let returning = matches!(case, TempoCase::EnableAfter | TempoCase::ReselectAfter);
+            if timed && returning {
+                glue.set_half_beat(0.20);
+            }
+            let mut out = [vec![0.0; l.len()], vec![0.0; r.len()]];
+            let [a, b] = &mut out;
+            glue.process(
+                [&l[..split], &r[..split]],
+                [&mut a[..split], &mut b[..split]],
+            );
+            if timed && !returning {
+                glue.set_half_beat(0.30);
+            }
+            if matches!(case, TempoCase::Coincident) {
+                glue.set(FxParamChange {
+                    index: 0,
+                    value: 0.75,
+                });
+            }
+            glue.process(
+                [&l[split..], &r[split..]],
+                [&mut a[split..], &mut b[split..]],
+            );
+            out
+        };
+        let expected = reference(true);
+        let held = reference(false);
+        for (channel, actual) in heard.iter().enumerate() {
+            assert_eq!(actual.len(), 40 * BLOCK);
+            for (frame, (sample, target)) in actual.iter().zip(&expected[channel]).enumerate() {
+                assert!(
+                    (sample - target).abs() <= 1e-5,
+                    "{case:?} channel {channel}, frame {frame}"
+                );
+            }
+            assert!(
+                actual[split..]
+                    .iter()
+                    .zip(&held[channel][split..])
+                    .any(|(a, b)| (a - b).abs() > 1e-4),
+                "fixed release must differ"
+            );
+        }
     }
 
     #[kithara::test(tokio, platform = all)]

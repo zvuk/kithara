@@ -108,6 +108,20 @@ pub(crate) fn applied_spans(
         })
 }
 
+/// Visit the applied target tempo as a half-beat duration for each master range.
+pub(crate) fn master_timing(
+    store: &ProcStore,
+    frames: usize,
+    visit: &mut dyn FnMut(Range<usize>, f64),
+) {
+    if let Some(spans) = applied_spans(store, frames) {
+        for (range, span) in spans {
+            let bpm = span.settings().tempo().beats_per_minute();
+            visit(range, 30.0 / bpm);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_helpers {
     use std::num::NonZeroU32;

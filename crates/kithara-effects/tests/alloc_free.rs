@@ -642,14 +642,26 @@ fn master_slot_choices_edits_and_retunes_never_allocate() {
         };
         for hz in [48_000, 192_000, 44_100] {
             slot.update_sample_rate(rate(hz));
+            slot.set_half_beat(0.25);
             edit(&mut *slot, FxChoices::ENABLED, 1.0, 17);
-            for choice in [1.0, 2.0, 3.0, 4.0, 2.0, 0.0, 3.0] {
+            for (choice, seconds) in [
+                (1.0, 0.25),
+                (2.0, 0.30),
+                (3.0, 0.24),
+                (4.0, 0.20),
+                (2.0, 0.03),
+                (0.0, 30.0),
+                (3.0, 0.25),
+            ] {
+                slot.set_half_beat(seconds);
                 edit(&mut *slot, FxChoices::SELECTOR, choice, 100);
                 for (index, end) in ends.iter().enumerate().skip(2) {
                     edit(&mut *slot, index, *end, 7);
                 }
+                slot.set_half_beat(0.30);
                 edit(&mut *slot, FxChoices::SELECTOR, choice, 513);
             }
+            slot.set_half_beat(0.20);
             edit(&mut *slot, FxChoices::ENABLED, 0.0, 1);
         }
         while !slot.tail_exhausted() {

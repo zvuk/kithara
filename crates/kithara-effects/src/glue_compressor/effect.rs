@@ -29,9 +29,10 @@ pub enum GlueCompressorError {
     ParameterDomain,
 }
 
-/// Stereo bus compressor with a linked detector, a 30 ms attack, fixed 250 ms
-/// release and a 6 dB reduction cap. Automatic make-up averages applied reduction
-/// over one second. Amount changes glide over 30 ms; exact bypass resumes once
+/// Stereo bus compressor with a linked detector, a 30 ms attack, half-beat
+/// release on the master (250 ms elsewhere) and a 6 dB reduction cap.
+/// Make-up averages reduction over one second from the first 0.01 dB of compression.
+/// Amount changes glide over 30 ms. Exact bypass resumes once
 /// Amount is zero and both reduction and make-up are below 0.01 dB.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -189,6 +190,10 @@ impl DeckEffect for GlueCompressor {
 
     fn set(&mut self, change: FxParamChange) {
         let _ = Self::set(self, change);
+    }
+
+    fn set_half_beat(&mut self, seconds: f64) {
+        self.dynamics.set_half_beat(seconds);
     }
 
     fn tail_exhausted(&self) -> bool {

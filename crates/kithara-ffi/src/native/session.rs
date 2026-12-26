@@ -129,6 +129,20 @@ pub(crate) mod mock {
     }
 
     pub(crate) fn offline_with_settings(settings: kithara::host::HostSettings) {
+        install_offline(settings, Vec::new());
+    }
+
+    pub(crate) fn offline_master() {
+        install_offline(
+            kithara::host::HostSettings::default(),
+            super::production_master_fx(),
+        );
+    }
+
+    fn install_offline(
+        settings: kithara::host::HostSettings,
+        master: kithara::host::FxRack<crate::pools::FfiPools>,
+    ) {
         let mut slot = host()
             .try_lock()
             .expect("the process Host fixture is uncontended");
@@ -138,6 +152,7 @@ pub(crate) mod mock {
         );
         let pools = crate::pools::build().expect("FFI pools");
         let config = HostConfig::offline(pools.clone())
+            .master_fx(master)
             .settings(settings)
             .build();
         slot.session = Some(SessionHost::new(config, pools).expect("offline FFI Host"));
