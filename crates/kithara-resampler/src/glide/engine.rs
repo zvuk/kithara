@@ -20,6 +20,7 @@ pub(in crate::glide) struct RenderRequest<'a, I, O> {
     pub(in crate::glide) input: &'a [I],
     pub(in crate::glide) output: &'a mut [O],
     pub(in crate::glide) filter_ratio: Option<f64>,
+    pub(in crate::glide) pending: usize,
     pub(in crate::glide) produced: usize,
     pub(in crate::glide) consumed: usize,
 }
@@ -44,7 +45,7 @@ pub(in crate::glide) struct GlideEngine<T: GlideSample = f32> {
     lookahead: T::Filter,
     candidate: T::Filter,
     output: SmallVec<[Buffer<T::Output>; 8]>,
-    tuned: Option<f64>,
+    tuned: Option<Coefficients<f64>>,
     seeded: bool,
     interpolation: Interpolation,
     sample_rate: f64,
@@ -103,13 +104,23 @@ impl<T: GlideSample> GlideEngine<T> {
     fn filter_window(
         &mut self,
         ratio: f64,
+        pending: usize,
         consumed: usize,
         end: usize,
-    ) -> Result<f64, ResamplerError> {
+    ) -> Result<Coefficients<f64>, ResamplerError> {
         let cutoff = low_pass_cutoff(self.sample_rate, ratio);
         let low_pass =
             low_pass_design(self.sample_rate, cutoff).map_err(|_| FilterError::Parameters)?;
         self.candidate.copy_state(&self.filter)?;
+        let mut start = 1;
+        if let Some(previous) = self.tuned.filter(|_| pending > 0) {
+            start = pending.min(consumed).saturating_add(1);
+            self.candidate.retune(previous)?;
+            self.candidate.process(&mut self.windows[..], 1..start)?;
+            if pending > consumed {
+                return Ok(previous);
+            }
+        }
         self.candidate.retune(low_pass)?;
         self.lookahead.retune(low_pass)?;
         if self.tuned.is_none() {
@@ -119,10 +130,11 @@ impl<T: GlideSample> GlideEngine<T> {
             self.candidate.settle(&self.levels)?;
         }
         let split = consumed.saturating_add(1);
-        self.candidate.process(&mut self.windows[..], 1..split)?;
+        self.candidate
+            .process(&mut self.windows[..], start..split)?;
         self.lookahead.copy_state(&self.candidate)?;
         self.lookahead.process(&mut self.windows[..], split..end)?;
-        Ok(cutoff)
+        Ok(low_pass)
     }
 
     pub(in crate::glide) fn pass(
@@ -165,6 +177,7 @@ impl<T: GlideSample> GlideEngine<T> {
             input,
             output,
             filter_ratio,
+            pending,
             produced,
             consumed,
         } = request;
@@ -189,7 +202,7 @@ impl<T: GlideSample> GlideEngine<T> {
             }
         }
         let tuned = match filter_ratio {
-            Some(ratio) => Some(self.filter_window(ratio, consumed, end)?),
+            Some(ratio) => Some(self.filter_window(ratio, pending, consumed, end)?),
             None => None,
         };
         let tail = end.saturating_add(usize::from(self.interpolation.padding().1));

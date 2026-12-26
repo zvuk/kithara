@@ -57,13 +57,16 @@ impl Cursor {
         if complete {
             return input_frames;
         }
+        self.whole_frames(ramp).min(input_frames.saturating_sub(1))
+    }
+
+    fn whole_frames(self, ramp: RateRamp) -> usize {
         let whole = self.local().floor();
         let carry = self.reached(ramp, whole + 1.0);
         whole
             .to_usize()
             .unwrap_or(usize::MAX)
             .saturating_add(usize::from(carry))
-            .min(input_frames.saturating_sub(1))
     }
 }
 
@@ -186,6 +189,7 @@ impl<T: GlideSample> GlideResampler<T> {
             input,
             output,
             filter_ratio: (self.config.anti_alias && !within).then_some(ratio),
+            pending: 0,
             produced: output_frames,
             consumed: input_frames,
         })?;
@@ -236,6 +240,7 @@ impl<T: GlideSample> GlideResampler<T> {
             produced,
             consumed,
             filter_ratio: self.config.anti_alias.then_some(peak),
+            pending: self.cursor.whole_frames(ramp),
         })?;
         cursor.consumed += consumed.to_f64().unwrap_or(0.0);
         self.cursor = if complete { Cursor::default() } else { cursor };
