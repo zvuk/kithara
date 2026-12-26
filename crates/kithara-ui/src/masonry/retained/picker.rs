@@ -170,17 +170,22 @@ impl HostedEngine {
         (self.map_event)(event)
     }
 
+    fn activation(&self) -> Option<&str> {
+        let target = &self.targets.first()?.item;
+        match &target.plan {
+            HostedControlPlan::Activation { path, .. } if target.stood.node == self.owner => {
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
     fn all(&self) -> impl Iterator<Item = &EngineTarget> {
         self.targets.iter().map(|target| &target.item)
     }
 
-    /// A standalone activation receives a press after its child widgets.
     pub(crate) fn bubbles_press(&self) -> bool {
-        let [target] = self.targets.as_slice() else {
-            return false;
-        };
-        target.item.stood.node == self.owner
-            && matches!(target.item.plan, HostedControlPlan::Activation { .. })
+        self.activation().is_some()
     }
 
     /// Whether this engine holds the pointer, so the event is its alone.
@@ -203,6 +208,27 @@ impl HostedEngine {
         let engine = self.engine.borrow();
         let targets = self.targets(&engine, Some(point));
         engine.cursor(&targets)
+    }
+
+    pub(crate) fn defers_press(&self, point: Option<Pt>) -> bool {
+        let Some(owner) = self.activation() else {
+            return false;
+        };
+        if self.captures_pointer() || self.has_open_picker() {
+            return false;
+        }
+        let engine = self.engine.borrow();
+        self.targets(&engine, point)
+            .iter()
+            .rev()
+            .find(|target| {
+                target.hit.over()
+                    && engine
+                        .components
+                        .iter()
+                        .any(|component| component.path() == target.path)
+            })
+            .is_some_and(|target| target.path == owner)
     }
 
     fn faces(&self, engine: &Engine, point: Option<Pt>) -> Vec<Face> {

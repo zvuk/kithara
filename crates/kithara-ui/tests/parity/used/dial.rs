@@ -962,16 +962,34 @@ fn conflicting_knob_writes_fail_compilation(#[case] base: &str) {
                 reset: Command(id: "fixture.show1")))])"#
         ),
     );
+    assert_conflicting_write(&resolver);
+}
+
+#[kithara::test]
+#[case("page")]
+#[case("app-bar")]
+fn conflicting_tab_and_reset_fail_compilation(#[case] module: &str) {
+    let resolver = documents(
+        module,
+        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
+        base: TabLarge(id: "dial", side: Left, label: "Mix", read: Model(id: "fixture.front1")),
+        steps: [(from: 180.0, node: Knob(id: "dial", read: Model(id: "fixture.dial"),
+            write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")))])"#,
+    );
+    assert_conflicting_write(&resolver);
+}
+
+fn assert_conflicting_write(resolver: &MemResolver) {
     let endpoints = endpoints();
     let config = Config::builder()
         .endpoints(&endpoints)
-        .resolver(&resolver)
+        .resolver(resolver)
         .text(builtin::text_doc())
         .build();
     let retained = Ui::new(Desk::at(0.5), config, WINDOW, 1.0);
     let immediate = compile(
         "desk.klayout.ron",
-        &resolver,
+        resolver,
         &endpoints,
         builtin::skin_doc(),
         builtin::text_doc(),

@@ -142,18 +142,28 @@ fn nested_leaf_consumes_the_press(#[case] module: &str) {
 }
 
 #[kithara::test]
-#[case("page")]
-#[case("app-bar")]
-fn nested_step_surface_consumes_the_drag(#[case] module: &str) {
+#[case("page", None)]
+#[case("app-bar", None)]
+#[case("page", Some("fixture.front0"))]
+#[case("app-bar", Some("fixture.front0"))]
+#[case("app-bar", Some("fixture.front1"))]
+fn nested_step_surface_consumes_the_drag(#[case] module: &str, #[case] disabled: Option<&str>) {
+    let surface = r#"Row(id: "tempo", size: (w: Fixed(60.0), h: Fixed(42.0)), gap: 0.0, pad: 0.0,
+        write: Parameter(id: "fixture.dial"), children: [
+            Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fixed(42.0)))),
+        ])"#;
+    let child = disabled.map_or_else(|| surface.to_owned(), |flag| {
+        format!(r#"Row(gap: 0.0, pad: 0.0, children: [{surface},
+            Knob(id: "dial", style: Small, disabled: Model(id: "{flag}"), read: Model(id: "fixture.dial")),
+        ])"#)
+    });
     let resolver = documents(
         module,
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
-        Pressable(id: "switch", press: Command(id: "fixture.show0"),
-            child: Row(id: "tempo", size: (w: Fixed(60.0), h: Fixed(42.0)), gap: 0.0, pad: 0.0,
-                write: Parameter(id: "fixture.dial"), children: [
-                    Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fixed(42.0)))),
-                ])),
-    ])"#,
+        &format!(
+            r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
+        Pressable(id: "switch", press: Command(id: "fixture.show0"), child: {child}),
+    ])"#
+        ),
     );
     let acts = [Act::Press, Act::Travel(0.0, 14.0), Act::Release];
     let [(_, kept), (_, rebuilt)] =

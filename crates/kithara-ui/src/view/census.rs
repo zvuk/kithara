@@ -6,7 +6,7 @@ use crate::{
     ids::SourceUri,
     interact::recognizers::Edge,
     module::{BindingRef, ControlNode, ViewSet},
-    validate::{Gesture, column_writes, write_slots},
+    validate::{Gesture, column_writes, primary, write_slots},
     view::ViewState,
 };
 
@@ -149,7 +149,7 @@ pub(crate) struct Census {
     writes: BTreeMap<String, BTreeMap<Gesture, Target>>,
     read: BTreeSet<String>,
     named: Vec<Named>,
-    read_only_knobs: BTreeMap<String, SourceUri>,
+    unbound: BTreeMap<(String, Gesture), SourceUri>,
 }
 
 impl Census {
@@ -172,11 +172,11 @@ impl Census {
     }
 
     pub(crate) fn finish(self) -> Result<ViewWrites, UiDocError> {
-        for (path, origin) in self.read_only_knobs {
+        for ((path, gesture), origin) in self.unbound {
             if self
                 .writes
                 .get(&path)
-                .is_some_and(|writes| writes.contains_key(&Gesture::Scalar))
+                .is_some_and(|writes| writes.contains_key(&gesture))
             {
                 return Err(UiDocError::ConflictingWrite { origin, path });
             }
@@ -260,9 +260,11 @@ impl Census {
         site: ControlSite<'_>,
         origin: &SourceUri,
     ) -> Result<(), UiDocError> {
-        if matches!(site.control, ControlNode::Knob { .. }) && site.write.is_none() {
-            self.read_only_knobs
-                .insert(site.path.to_owned(), origin.clone());
+        if site.write.is_none()
+            && let Some((gesture, _)) = primary(site.control)
+        {
+            self.unbound
+                .insert((site.path.to_owned(), gesture), origin.clone());
         }
         if let Some(selection) = Tabs::selected(site, origin) {
             self.note_pages(selection);

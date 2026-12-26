@@ -682,7 +682,7 @@ where
         for engine in self.routers() {
             let owner = engine.owner();
             let held = engine.captures_pointer();
-            if matches!(event, PointerEvent::Down(_)) && engine.bubbles_press() {
+            if matches!(event, PointerEvent::Down(_)) && engine.defers_press(at) {
                 continue;
             }
             if !self.reaches(&engine, covered) {
