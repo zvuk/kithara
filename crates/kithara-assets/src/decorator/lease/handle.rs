@@ -137,12 +137,7 @@ where
             && let Ok(metadata) = fs::metadata(path)
             && metadata.is_file()
         {
-            recorder.record_bytes(
-                asset_root,
-                binding
-                    .availability
-                    .verified_committed_bytes(asset_root, &[]),
-            );
+            recorder.record_bytes(asset_root, binding.availability.charged_bytes(asset_root));
         }
         binding
             .events

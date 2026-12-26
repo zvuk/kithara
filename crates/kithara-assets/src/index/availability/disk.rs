@@ -98,17 +98,10 @@ impl AvailabilityIndex {
 
             for (path, res_record) in asset_record.resources.iter() {
                 let mut avail = Availability::default();
-                for r in res_record.ranges.iter() {
-                    avail.insert(r.0.to_native()..r.1.to_native());
-                }
-
-                let final_len: Option<u64> = res_record.final_len.as_ref().map(|l| l.to_native());
-
-                match final_len {
-                    Some(flen) => {
-                        avail.mark_committed(flen);
-                    }
-                    None => avail.committed = res_record.is_committed,
+                if res_record.is_committed
+                    && let Some(len) = res_record.final_len.as_ref()
+                {
+                    avail.mark_committed(len.to_native());
                 }
 
                 asset_map.insert(
@@ -128,21 +121,49 @@ impl AvailabilityIndex {
         write_record(file, &snapshot_aggregate(&self.inner.state), false)
     }
 
-    /// Drop entries unless a regular file's length equals the committed final length.
-    ///
-    /// Unknown length, a missing path, a symlink, or any other non-regular
-    /// inode does not keep the entry. Length is an immutable snapshot read,
-    /// so it is safe to call from [`Self::retain`].
-    pub(crate) fn reconcile_files(&self, root_dir: &Path) {
-        self.retain(|root, rel| {
-            let Some(expected) = self.final_len(&ResourceKey::relative(root, rel)) else {
+    /// Only matching files are readable. Keep damaged files charged until removal or replacement.
+    pub(crate) fn reconcile_files(&self, root_dir: &Path) -> bool {
+        match self.recover_tree(root_dir) {
+            Ok(Some(recovered)) => {
+                self.edit_tree(|tree| tree.clone_from(&recovered));
+                self.inner.mark_dirty();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "cannot verify stored files");
+                self.edit_tree(AssetTree::clear);
                 return false;
-            };
-            indexed_path(root_dir, root, rel).is_some_and(|path| {
-                fs::symlink_metadata(&path)
-                    .is_ok_and(|meta| meta.is_file() && meta.len() == expected)
-            })
-        });
+            }
+        }
+        true
+    }
+
+    fn recover_tree(&self, root_dir: &Path) -> AssetsResult<Option<AssetTree>> {
+        let mut recovered = AssetTree::new();
+        let mut changed = false;
+        for (root, entries) in self.inner.state.assets.load().iter() {
+            let mut kept = HashMap::new();
+            for (relative, entry) in entries.iter() {
+                let Some(path) = indexed_path(root_dir, root, relative) else {
+                    return Err(AssetsError::InvalidKey);
+                };
+                let Some(len) = payload_len(&path)? else {
+                    changed = true;
+                    continue;
+                };
+                let value = if entry.load().final_len == Some(len) {
+                    Arc::clone(entry)
+                } else {
+                    changed = true;
+                    Entry::new(ArcSwap::from_pointee(Availability::unverified(len)))
+                };
+                kept.insert(relative.clone(), value);
+            }
+            if !kept.is_empty() {
+                recovered.insert(root.clone(), Arc::new(kept));
+            }
+        }
+        Ok(changed.then_some(recovered))
     }
 }
 
@@ -217,6 +238,14 @@ fn sync_selected_file(
     Ok(())
 }
 
+fn payload_len(path: &Path) -> AssetsResult<Option<u64>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_file().then_some(meta.len())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn snapshot_aggregate(inner: &InnerIndex) -> AvailabilityFile {
     let tree = inner.assets.load();
     let assets = tree
@@ -227,7 +256,16 @@ fn snapshot_aggregate(inner: &InnerIndex) -> AvailabilityFile {
                 .filter_map(|(path, entry)| {
                     let avail = entry.load();
                     if !avail.committed {
-                        return None;
+                        return avail.unverified_bytes.map(|_| {
+                            (
+                                path.clone(),
+                                ResourceAvailabilityFile {
+                                    final_len: None,
+                                    ranges: Vec::new(),
+                                    is_committed: false,
+                                },
+                            )
+                        });
                     }
                     let record = ResourceAvailabilityFile {
                         ranges: avail.ranges.iter().map(|r| (r.start, r.end)).collect(),

@@ -70,8 +70,8 @@ where
     if pins.is_persisted()
         && lru.is_persisted()
         && availability.enable_persistence(manifest, pools.get::<u8>(), require_snapshot)
+        && availability.reconcile_files(&root_dir)
     {
-        availability.reconcile_files(&root_dir);
         lru.reconcile(&availability);
         availability.attach_to(&hub);
         if offline_index.corruption().is_none()
@@ -82,6 +82,9 @@ where
         }
     } else {
         cancel.cancel();
+        if offline_index.corruption().is_none() {
+            offline_index.recovery_failed(&availability, "asset index recovery failed".into());
+        }
     }
 
     let deleter: Arc<dyn AssetDeleter> = Arc::new(DiskAssetDeleter::with_offline(

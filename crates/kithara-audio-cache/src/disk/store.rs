@@ -140,8 +140,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         };
         let res = dp(scope.key(&lease))?;
         let additional = if let Some((index, bytes)) = page {
-            let resource = dp(scope.key(&Self::resource(index)))?;
-            bytes.saturating_sub(self.store.final_len(&resource).unwrap_or(0))
+            self.admission_bytes(&scope, index, bytes)?
         } else {
             0
         };
@@ -188,6 +187,20 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             roots = self.roots.wait(roots);
         }
         Ok(None)
+    }
+
+    fn admission_bytes(
+        &self,
+        scope: &AssetScope<S>,
+        index: usize,
+        bytes: u64,
+    ) -> Result<u64, CacheError> {
+        let resource = dp(scope.key(&Self::resource(index)))?;
+        let current = self
+            .store
+            .final_len(&resource)
+            .or_else(|| self.on_disk_len(&resource));
+        Ok(bytes.saturating_sub(current.unwrap_or(0)))
     }
 
     fn committed(&self, res: &ResourceKey, expected: u64) -> Result<bool, CacheError> {
@@ -495,6 +508,12 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
             let page_bytes = to_u64(len)?;
             let page = Some((coord.0, page_bytes));
             if let Some(lease) = scan {
+                let res = dp(self.scope(k)?.key(&Self::resource(coord.0)))?;
+                if let Some(current) = self.store.final_len(&res)
+                    && current != page_bytes
+                {
+                    return Err(CacheError::DiskPage);
+                }
                 let held = lease.get_or_init(|| {
                     let active = self.activate(k, page).ok()?;
                     Some(active)
@@ -510,6 +529,13 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                 DiskRetentionPolicy::QuotaLru => self.activate(k, page)?,
             };
             let res = dp(active.scope.key(&Self::resource(coord.0)))?;
+            if scan.is_some() && self.store.final_len(&res).is_some() {
+                return if self.on_disk_len(&res) == Some(page_bytes) {
+                    Ok(())
+                } else {
+                    Err(CacheError::DiskPage)
+                };
+            }
             if self.committed(&res, page_bytes)? {
                 return Ok(());
             }

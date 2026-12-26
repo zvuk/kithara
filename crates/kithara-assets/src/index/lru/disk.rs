@@ -28,14 +28,11 @@ impl LruIndex {
         let mut state = self.inner.state.lock();
         let mut changed = false;
         for root in state.roots() {
-            changed |= state.update_bytes(&root, availability.verified_committed_bytes(&root, &[]));
+            changed |= state.update_bytes(&root, availability.charged_bytes(&root));
         }
         for root in availability.roots() {
             if !state.contains_key(&root) {
-                state.touch(
-                    &root,
-                    Some(availability.verified_committed_bytes(&root, &[])),
-                );
+                state.touch(&root, Some(availability.charged_bytes(&root)));
                 changed = true;
             }
         }

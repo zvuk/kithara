@@ -486,14 +486,13 @@ where
         if offline.index.pins_root(&removed.asset_root) {
             return Ok(());
         }
-        if let Err(error) = offline.lru.touch(
-            &removed.asset_root,
-            Some(
-                self.inner
-                    .availability
-                    .offline_bytes(&removed.asset_root, &[]),
-            ),
-        ) {
+        let bytes = self
+            .inner
+            .availability
+            .offline_resource_bytes(&removed.asset_root)
+            .into_values()
+            .fold(0, u64::saturating_add);
+        if let Err(error) = offline.lru.touch(&removed.asset_root, Some(bytes)) {
             tracing::warn!(
                 asset_root = %removed.asset_root,
                 %error,
@@ -585,6 +584,128 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use crate::{AssetStore, StorageBackend};
+
+    #[kithara::test(native, flash(false))]
+    fn mismatched_voucher_charges_the_file_across_reopens() {
+        use std::fs;
+
+        use rkyv::rancor::Error;
+
+        use crate::{AcquisitionResult, ResourceKey, WriteSide, index::schema::AvailabilityFile};
+
+        let dir = tempfile::tempdir().expect("store");
+        let open = || {
+            AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .max_bytes(108)
+                .build()
+        };
+        let key = ResourceKey::relative("first", "page");
+        let store = open();
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&key, None).expect("acquire")
+        else {
+            panic!("expected a writer");
+        };
+        writer.write_at(0, &[1; 108]).expect("write");
+        drop(writer.commit(Some(108)).expect("commit"));
+        store.checkpoint().expect("checkpoint");
+        drop(store);
+        let manifest = dir.path().join("_index/availability.bin");
+        let bytes = fs::read(&manifest).expect("manifest");
+        let mut snapshot = rkyv::from_bytes::<AvailabilityFile, Error>(&bytes).expect("decode");
+        snapshot
+            .assets
+            .get_mut("first")
+            .expect("root")
+            .resources
+            .get_mut("page")
+            .expect("page")
+            .final_len = Some(109);
+        fs::write(
+            manifest,
+            rkyv::to_bytes::<Error>(&snapshot).expect("encode"),
+        )
+        .expect("replace");
+        let store = open();
+        assert_eq!(store.final_len(&key), None);
+        assert!(!store.contains_range(&key, 0..108));
+        assert!(store.open_resource(&key, None).is_err());
+        assert!(
+            !store
+                .make_room(&ResourceKey::relative("first", "other"), 1)
+                .expect("same root")
+        );
+        store.checkpoint().expect("checkpoint");
+        drop(store);
+        let store = open();
+        assert_eq!(store.final_len(&key), None);
+        assert!(!store.make_room(&key, 1).expect("still charged"));
+        assert!(dir.path().join("first/page").is_file());
+        assert!(
+            store
+                .make_room(&ResourceKey::relative("second", "page"), 108)
+                .expect("admit")
+        );
+        assert!(!dir.path().join("first/page").exists());
+    }
+
+    #[kithara::test(native, flash(false))]
+    fn failed_recovery_cannot_advertise_offline_playback() {
+        use std::fs;
+
+        use crate::{
+            AcquisitionResult, OfflinePinKey, OfflinePinRecord, OfflinePinState, ResourceKey,
+            WriteSide,
+        };
+
+        let dir = tempfile::tempdir().expect("store");
+        let open = || {
+            AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .max_bytes(4)
+                .build()
+        };
+        let store = open();
+        let resource = ResourceKey::relative("track", "page");
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&resource, None).expect("acquire")
+        else {
+            panic!("expected a writer");
+        };
+        writer.write_at(0, b"data").expect("write");
+        drop(writer.commit(Some(4)).expect("commit"));
+        let record = OfflinePinRecord {
+            key: OfflinePinKey {
+                source_identity: "track".into(),
+                variant: None,
+            },
+            asset_root: "track".into(),
+            state: OfflinePinState::AvailableOffline { bytes: 4 },
+            required_resources: vec!["page".into()],
+        };
+        store.pin_offline(record.clone()).expect("pin");
+        drop(store);
+        let manifest = dir.path().join("_index/availability.bin");
+        let saved = fs::read(&manifest).expect("snapshot");
+        fs::write(&manifest, b"broken").expect("damage");
+        let store = open();
+        assert!(store.offline_manifest_error().is_some());
+        assert!(store.open_resource(&resource, None).is_err());
+        let row = store.offline_pin(&record.key).expect("pin");
+        assert!(matches!(&row.state, OfflinePinState::Failed { .. }));
+        assert_eq!(store.offline_pins(), vec![row]);
+        drop(store);
+        fs::write(manifest, saved).expect("restore");
+        let store = open();
+        assert!(store.offline_manifest_error().is_none());
+        assert_eq!(store.offline_pin(&record.key), Some(record.clone()));
+        assert!(store.open_resource(&resource, None).is_ok());
+    }
 
     #[kithara::test(native, flash(false))]
     fn stale_eviction_candidate_cannot_unlink_a_pending_writer() {

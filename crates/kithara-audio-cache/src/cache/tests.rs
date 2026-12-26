@@ -713,6 +713,28 @@ mod native {
     }
 
     #[kithara::test]
+    fn unmapped_scan_cannot_replace_live_playback_geometry() {
+        let (root, mut cache, k) = bootk(300, QuotaLru);
+        let playback = cache.writer(&k, Playback).expect("playback");
+        let span = geometry(8);
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(span), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        cache.evict_one().expect("spill");
+        let path = page_file(root.path(), &k, "v1-000000.raw");
+        let original = std::fs::read(&path).expect("mapped page");
+        assert_eq!(original.len(), 300);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &scan, 0), UNAVAILABLE);
+        assert_eq!(std::fs::read(path).expect("preserved page"), original);
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let audio = cache.pin(&k, 0..1).expect("pin");
+        assert_eq!(audio.view(0).expect("page").source_span(), Some(span));
+        drop(playback);
+    }
+
+    #[kithara::test]
     fn oversized_replacement_keeps_the_active_playback_page() {
         let (root, mut cache, k) = bootk(108, QuotaLru);
         let playback = cache.writer(&k, Playback).expect("playback");

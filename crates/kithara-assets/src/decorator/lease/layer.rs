@@ -116,7 +116,7 @@ where
             if let Some(recorder) = &self.byte_recorder
                 && let Some(root) = key.asset_root()
             {
-                recorder.record_bytes(root, self.availability.verified_committed_bytes(root, &[]));
+                recorder.record_bytes(root, self.availability.charged_bytes(root));
             }
         }
         Ok(removed)
@@ -255,7 +255,7 @@ where
         if let Some(recorder) = &self.byte_recorder
             && let Some(root) = key.asset_root()
         {
-            recorder.record_bytes(root, self.availability.verified_committed_bytes(root, &[]));
+            recorder.record_bytes(root, self.availability.charged_bytes(root));
         }
         Ok(())
     }
