@@ -101,7 +101,7 @@ impl Rig {
     }
 
     pub(crate) fn with_clip(config: SamplerConfig, clip: Clip) -> Self {
-        let (mut control, sampler) = sampler(config);
+        let (mut control, sampler) = sampler(config, &pools()).expect("sampler setup");
         let (applied, frames) = (output(0, 0, 0), clip.pcm().frames().get());
         let bind = |slot, range| Command::Bind {
             slot: SlotId(slot),

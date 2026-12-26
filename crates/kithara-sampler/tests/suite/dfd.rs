@@ -1,18 +1,24 @@
 use kithara_assets::{AssetStore, StorageBackend};
-use kithara_audio::{AudioConfig, AudioRead, NoResamplerBackend, mock::TestPcmReader};
+use kithara_audio::{
+    AudioConfig, AudioRead, NoResamplerBackend, PendingReason, ReadOutcome, SeekOutcome,
+    mock::{AudioControlMock, AudioReadMock, TestPcmReader},
+};
 use kithara_dsp::filter::Response;
 use kithara_file::{File, FileConfig, FileSrc};
-use kithara_platform::{CancelToken, time::Duration};
+use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_render::{PlayWorker, PlayWorkerConfig, TrackConfig};
 use kithara_sampler::{
-    Adsr, Command, DfdDispatcher, DfdLoad, DfdTail, Direction, Lfo, LfoWave, LoadError, ModRoute,
-    ModSource, ModTarget, Refusal, SampleBacking, SamplerConfig, SlotId, Start, VoiceFilter,
+    Adsr, Command, DfdDispatcher, DfdError, DfdLoad, DfdSlice, DfdTail, Direction, Lfo, LfoWave,
+    LoadError, ModRoute, ModSource, ModTarget, Refusal, SampleBacking, SamplerConfig, SlotId,
+    Start, VoiceFilter,
 };
 use kithara_signal::AudioSpec;
 use kithara_test_utils::{
     TestTempDir,
     bufpool::{TestPools, pools},
-    cancel_token, cancel_token_cancelled, kithara, temp_dir,
+    cancel_token, cancel_token_cancelled, kithara,
+    mock::{MockFn, Unimock, matching},
+    temp_dir,
 };
 
 use super::{
@@ -22,6 +28,111 @@ use super::{
 
 const FRAMES: usize = 256;
 const HEAD: usize = 64;
+
+#[kithara::test]
+fn dfd_load_observes_cancellation_from_a_pending_read(cancel_token: CancelToken) {
+    let cancel = cancel_token.clone();
+    let spec = AudioSpec::mono(hz(RATE));
+    let mut reader = Unimock::new((
+        AudioReadMock::spec.each_call(matching!()).returns(spec),
+        AudioControlMock::seek
+            .some_call(matching!(_))
+            .returns(Ok(SeekOutcome::Landed {
+                target: Duration::ZERO,
+                landed_at: Duration::ZERO,
+            }))
+            .once(),
+        AudioReadMock::read
+            .each_call(matching!(_))
+            .answers_arc(Arc::new(move |_, _| {
+                cancel.cancel();
+                Ok(ReadOutcome::Pending {
+                    reason: PendingReason::Buffering,
+                    position: Duration::ZERO,
+                })
+            })),
+    ));
+    let request = DfdLoad::new(count(8)).with_frames(count(64));
+    assert!(matches!(
+        request.materialize(&mut reader, &pools(), &cancel_token),
+        Err(LoadError::Cancelled)
+    ));
+}
+
+#[kithara::test]
+fn dfd_heads_keep_exact_source_ranges_and_refuse_invalid_loops(cancel_token: CancelToken) {
+    let spec = AudioSpec::mono(hz(RATE));
+    let samples: Vec<_> = (0..256_u16).map(f32::from).collect();
+    let mut reader = TestPcmReader::with_samples(spec, samples.clone());
+    let start = spec.duration_for(48).expect("source offset");
+    let load = DfdLoad::new(count(16))
+        .with_start(start)
+        .with_frames(count(64))
+        .with_loop_span(40..48);
+    let dfd = load
+        .materialize(&mut reader, &pools(), &cancel_token)
+        .expect("heads");
+    assert_eq!((dfd.source_start(), dfd.total_frames()), (48, 64));
+    assert_eq!(
+        dfd.attack_head().pcm().channel(0).expect("mono"),
+        &samples[48..64]
+    );
+    let (at, head) = dfd.loop_head().expect("loop head");
+    assert_eq!(*at, 40);
+    assert_eq!(head.pcm().channel(0).expect("mono"), &samples[88..96]);
+    let clipped = DfdLoad::new(count(16)).with_frames(count(8));
+    let clipped = clipped
+        .materialize(&mut reader, &pools(), &cancel_token)
+        .expect("short head");
+    assert_eq!(clipped.attack_head().pcm().frames().get(), 8);
+    assert!(clipped.is_fully_resident());
+    for (lo, hi) in [(12, 12), (20, 12), (60, 65)] {
+        let invalid = DfdLoad::new(count(8))
+            .with_frames(count(64))
+            .with_loop_span(lo..hi);
+        assert!(matches!(
+            invalid.materialize(&mut reader, &pools(), &cancel_token),
+            Err(LoadError::Dfd(DfdError::LoopBounds { .. }))
+        ));
+    }
+    let head = mono_clip(&[1.0; 8], hz(RATE));
+    let other = mono_clip(&[1.0; 8], hz(RATE / 2));
+    assert!(matches!(
+        DfdSlice::try_new(head.clone(), 0, 64, Some((16, other))),
+        Err(DfdError::LoopSpecMismatch)
+    ));
+    assert!(matches!(
+        DfdSlice::try_new(head, 0, 64, Some((60, mono_clip(&[1.0; 8], hz(RATE))))),
+        Err(DfdError::LoopBounds { .. })
+    ));
+}
+
+#[kithara::test]
+fn dfd_stream_capacity_recovers_after_stop_and_resident_heads_allow_reverse() {
+    let head = mono_clip(&[1.0, 2.0, 3.0, 4.0], hz(RATE));
+    let streamed = DfdSlice::try_new(head.clone(), 0, 32, None).expect("head");
+    let bound = |backing| Command::Bind {
+        slot: SlotId(0),
+        backing: Some(backing),
+    };
+    let mut zero = Rig::new(SamplerConfig::builder().dfd_streams(0).build());
+    zero.next(vec![bound(streamed.clone().into())]);
+    play(&mut zero, 0, 0, |s| s);
+    assert_eq!(zero.render(1), [0.0]);
+    assert_eq!(zero.outcomes()[1].1, refused(Refusal::DfdStreams));
+    let mut r = Rig::new(SamplerConfig::builder().dfd_streams(1).build());
+    r.next(vec![bound(streamed.into())]);
+    let (voice, _) = play(&mut r, 0, 0, |s| s);
+    r.at(2, vec![Command::Stop(voice)]);
+    play(&mut r, 2, 0, |s| s);
+    assert_eq!(r.render(4), [1.0, 2.0, 1.0, 2.0]);
+    assert_eq!(r.last_report.active_voices(), 1);
+    let fully = DfdSlice::try_new(head, 0, 4, None).expect("resident DFD");
+    zero.next(vec![bound(fully.into())]);
+    play(&mut zero, 1, 0, |s| s.with_direction(Direction::Reverse));
+    assert_eq!(zero.render(4), [4.0, 3.0, 2.0, 1.0]);
+    assert_eq!(zero.last_report.active_voices(), 0);
+}
 
 #[kithara::test(tokio, native, flash(false))]
 async fn dfd_admission_tail_continuity_underrun_and_retirement(
