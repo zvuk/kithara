@@ -28,11 +28,13 @@ use kithara::{
         FxSlotChange, FxSlotEdit, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, RouteKnob,
         SessionDuckingMode,
     },
-    queue::{Queue, QueueConfig, QueueControl, Transition},
+    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
     signal::{AudioSpec, SessionFrame},
 };
 use kithara_integration_tests::{
+    audio_artifact::{AudioArtifactTap, artifact_label},
     bufpool_ext::TestPools,
+    mock::PcmDeck,
     offline::{
         OfflinePlayer, OfflinePlayerOptions, ROOMY_CAPACITY, append_source_loaded, asset_source,
         fx_slot, host::FxSlot, load_source, play_source, render_blocks,
@@ -446,18 +448,10 @@ struct Mastered {
     fx: FxRackSnapshot,
 }
 
-/// Both taps of a sine deck and a constant deck that sends half to [`Late`],
-/// under the metronome, and the confirmed FX values. Each batch of `edits`
-/// lands before the take, and `live` at its frame [`LIVE`].
-async fn mastered_take(
+pub(super) async fn master_mix(
     master: Vec<FxSlot>,
     ducking: SessionDuckingMode,
-    edits: &[Vec<FxSlotChange>],
-    live: Vec<FxSlotChange>,
-) -> Mastered {
-    /// Blocks of a master chain take: longer than one beat, so a click sounds.
-    const MASTERED_BLOCKS: usize = 48;
-
+) -> (OfflinePlayer, kithara::host::HostOwned<Queue<TestPools>>) {
     let harness = load_source(
         session(vec![Late::slot(64)], master, ducking).await,
         asset_source(&assets::metronome_sine_wav_full()).into(),
@@ -469,6 +463,18 @@ async fn mastered_take(
         .run(&other, |queue| queue.fx(When::Next, half))
         .await;
     sent.expect("the constant deck sends");
+    (harness, owned)
+}
+
+async fn mastered_take(
+    master: Vec<FxSlot>,
+    ducking: SessionDuckingMode,
+    edits: &[Vec<FxSlotChange>],
+    live: Vec<FxSlotChange>,
+) -> Mastered {
+    const MASTERED_BLOCKS: usize = 48;
+
+    let (harness, owned) = master_mix(master, ducking).await;
     let host = harness.host();
     let clicking = host.with(|host| host.metronome().set_enabled(true)).await;
     clicking.expect("the metronome turns on");
@@ -529,6 +535,20 @@ async fn second_deck(
     kithara::host::HostOwned<Queue<TestPools>>,
     QueueControl<TestPools>,
 ) {
+    second_source(
+        harness,
+        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
+    )
+    .await
+}
+
+async fn second_source(
+    harness: &OfflinePlayer,
+    source: TrackSource<TestPools>,
+) -> (
+    kithara::host::HostOwned<Queue<TestPools>>,
+    QueueControl<TestPools>,
+) {
     let owned = harness
         .insert(Queue::new(
             QueueConfig::builder()
@@ -537,21 +557,160 @@ async fn second_deck(
         ))
         .await;
     let control = owned.control().clone();
-    let id = append_source_loaded(
-        harness,
-        &control,
-        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()),
-    )
-    .await;
+    let id = append_source_loaded(harness, &control, source).await;
     harness
         .run(&control, move |queue| {
             queue
                 .select(id, Transition::None)
-                .expect("select the constant");
+                .expect("select the second deck");
             queue.play();
         })
         .await;
     (owned, control)
+}
+
+fn listening_decks(period: usize) -> [PcmDeck; 2] {
+    use std::f64::consts::TAU;
+
+    use num_traits::ToPrimitive as _;
+
+    let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("fixture rate"));
+    let mut quiet = Vec::new();
+    let mut loud = Vec::new();
+    for frame in 0..17 * period {
+        let phase = (frame % period).to_f64().expect("phase") / period.to_f64().expect("period");
+        let cycle = frame / period;
+        let incoming = match cycle {
+            0 => 0.0,
+            1 => 0.60 * phase,
+            12 => 0.60 * (1.0 - phase),
+            13 => 0.0,
+            14 => phase,
+            15.. => 1.0,
+            _ => 0.60,
+        };
+        let outgoing = match cycle {
+            0..=13 => 1.0,
+            14 => 1.0 - phase,
+            _ => 0.0,
+        };
+        let sine = |cycles: f64| (TAU * phase * cycles).sin();
+        let kick = (-18.0 * (2.0 * phase).fract()).exp() * sine(52.0);
+        for side in [-1.0, 1.0] {
+            let older = 0.09 * sine(204.0) + 0.22 * kick + side * 0.05 * sine(79.0);
+            let modern =
+                (2.0 * sine(307.0) + 0.4 * kick + side * 0.25 * sine(619.0)).clamp(-0.88, 0.88);
+            quiet.push((outgoing * older).to_f32().expect("bounded signal"));
+            loud.push((incoming * modern).to_f32().expect("bounded signal"));
+        }
+    }
+    [quiet, loud].map(|samples| PcmDeck::from_interleaved(spec, &samples))
+}
+
+#[kithara::test(tokio, platform = all, timeout(Long))]
+#[case::neutral(0.0)]
+#[case::default_amount(1.0 / 3.0)]
+#[case::full(1.0)]
+async fn overlapping_decks_through_each_master_position_and_the_whole_chain(#[case] amount: f64) {
+    const BLOCKS: usize = 80;
+    let [quiet, loud] = listening_decks(BLOCKS * BLOCK);
+    let player = session(Vec::new(), production_master_fx(), SessionDuckingMode::Off).await;
+    let h = load_source(player, quiet.source()).await;
+    let (owned, _control) = second_source(&h, loud.source()).await;
+    let mut artifact =
+        AudioArtifactTap::from_env(&artifact_label(), SAMPLE_RATE, 2).expect("listening tap");
+    let edits = vec![
+        control(Master(0), MasterFx::Sub, 0, 150.0),
+        control(Master(1), MasterFx::Tone, 1, 1.4),
+        control(Master(2), MasterFx::Glue, 0, amount),
+        control(Master(3), MasterFx::Drive, 0, 1.0),
+    ];
+    h.host()
+        .fx(When::Next, edits)
+        .await
+        .expect("native controls");
+    let mut dry = Vec::new();
+    let mut quiet_energy = 0.0;
+    for (cycle, (label, mask)) in [
+        ("quiet", 0),
+        ("overlap", 0),
+        ("dry", 0),
+        ("Sub", 1),
+        ("Sub off", 0),
+        ("Tone", 2),
+        ("Tone off", 0),
+        ("Glue", 4),
+        ("Glue off", 0),
+        ("Drive", 8),
+        ("Drive off", 0),
+        ("all", 15),
+        ("return to quiet", 15),
+        ("quiet mastered", 15),
+        ("crossfade", 15),
+        ("loud", 15),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let edits = (0..4)
+            .map(|i| switch(Master(i), mask & (1 << i) != 0))
+            .collect();
+        h.host()
+            .fx(When::Next, edits)
+            .await
+            .expect("switch positions");
+        let take = render_blocks(&h, BLOCKS).await;
+        assert_eq!(take.len(), 2 * BLOCKS * BLOCK);
+        assert!(
+            take.iter()
+                .all(|sample| sample.is_finite() && sample.abs() <= 0.98001)
+        );
+        let steady = &take[BLOCKS * BLOCK..];
+        assert!(steady.iter().any(|sample| sample.abs() > 0.01), "{label}");
+        let energy = steady.iter().map(|sample| sample * sample).sum::<f32>();
+        if cycle == 0 || cycle == 13 {
+            quiet_energy = energy;
+        } else if cycle == 2 || cycle == 15 {
+            assert!(energy > 2.0 * quiet_energy, "{label}: missing loud deck");
+        }
+        if cycle == 2 {
+            dry.extend_from_slice(steady);
+        } else if (3..=11).contains(&cycle) {
+            let error = steady
+                .iter()
+                .zip(&dry)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            if mask == 0 || (mask == 4 && amount == 0.0) {
+                assert!(error < 1e-5, "{label}: bypass error {error}");
+            } else {
+                assert!(error > 1e-5, "{label}: processor must change the overlap");
+            }
+        }
+        let snapshot = h.host().fx_snapshot().await;
+        assert_eq!(
+            snapshot.master()[2]
+                .params()
+                .next()
+                .expect("Amount")
+                .value(),
+            amount
+        );
+        for (i, slot) in snapshot.master()[..4].iter().enumerate() {
+            assert_eq!(
+                slot.params().last().expect("Enabled").value(),
+                f64::from(mask & (1 << i) != 0),
+                "{label}"
+            );
+        }
+        if let Some(tap) = &mut artifact {
+            tap.mark(label);
+            tap.push(&take);
+        }
+    }
+    assert_eq!(h.metrics().underruns(), 0);
+    drop(owned);
+    h.close().await;
 }
 
 #[kithara::test(tokio, platform = all)]
@@ -681,6 +840,7 @@ async fn the_shared_send_rings_out_after_the_last_deck_leaves() {
 
 mod slot_params_and_production_rack {
     use kithara::{
+        config::Configure,
         effects::{
             FxPrepareError, FxSlotParam,
             MasterFx::{Drive, Glue, Sub, Tone},
@@ -688,13 +848,13 @@ mod slot_params_and_production_rack {
             glue_compressor::{Amount, GlueCompressor},
         },
         host::{
-            DeckControl, FxParamMapping, FxParamUnit, HostOwned, MetronomeConfig,
-            production_fx_rack,
+            DeckControl, FxParamMapping, FxParamUnit, HostOwned, HostSettingsChange,
+            MetronomeConfig, production_fx_rack,
         },
         platform::tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
         play::{
             CurveShape, DeckParameter, DeckPass, DeckProgram, FxSlotAddress::Rack, FxSlotRefusal,
-            FxTarget, HostedDeck, Outbox, ParameterKnot, TrackReceipt,
+            FxTarget, HostedDeck, Outbox, ParameterKnot, Tempo, TrackReceipt,
         },
         render::{
             bridge::{DeckPart, Returned},
@@ -1120,6 +1280,145 @@ mod slot_params_and_production_rack {
         assert!(heard.iter().all(|s| (0.9..=0.98).contains(s)), "limited");
         assert_eq!(h.metrics().underruns(), 0);
         h.close().await;
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum TempoCase {
+        Release,
+        EnableAfter,
+        ReselectAfter,
+        Coincident,
+    }
+
+    async fn tempo_take(wet: bool, case: TempoCase, split: usize) -> [Vec<f32>; 2] {
+        let session = session(Vec::new(), production_master_fx(), SessionDuckingMode::Off).await;
+        let source = asset_source(&assets::fixed_constant_wav_cd_half_441000());
+        let h = play_source(session, source.into()).await;
+        let host = h.host();
+        let slot = Master(2);
+        let returning = matches!(case, TempoCase::EnableAfter | TempoCase::ReselectAfter);
+        let reselect = matches!(case, TempoCase::ReselectAfter);
+        if returning {
+            host.fx(When::Next, vec![switch(slot, true)])
+                .await
+                .expect("first enable");
+            let _ = render_blocks(&h, 8).await;
+            let away = if reselect {
+                select(slot, Some(Tone))
+            } else {
+                switch(slot, false)
+            };
+            host.fx(When::Next, vec![away]).await.expect("retire Glue");
+            let _ = render_blocks(&h, 4).await;
+            let tempo = Tempo::new(150.0).expect("tempo");
+            host.with(move |host| host.set_tempo(tempo))
+                .await
+                .expect("tempo before return");
+            let _ = render_blocks(&h, 8).await;
+            assert_eq!(host.with(|host| host.tempo()).await, tempo);
+        }
+        let start = host.position();
+        let at = |offset: usize| {
+            let frame = start + u64::try_from(offset).expect("frame offset");
+            When::At(SessionFrame::new(i64::try_from(frame).expect("frame")))
+        };
+        if wet {
+            let on = if reselect {
+                select(slot, Some(Glue))
+            } else {
+                switch(slot, true)
+            };
+            host.fx(When::Next, vec![control(slot, Glue, 0, 1.0), on])
+                .await
+                .expect("Glue");
+        }
+        host.fx(
+            at(20 * BLOCK),
+            vec![control(Master(1), Tone, 0, 0.51), switch(Master(1), true)],
+        )
+        .await
+        .expect("low shelf");
+        if !returning {
+            let when = at(split);
+            let tempo = Tempo::new(100.0).expect("tempo");
+            host.with(move |host| host.configure(HostSettingsChange::Tempo(tempo), when))
+                .await
+                .expect("tempo during release");
+            if wet && matches!(case, TempoCase::Coincident) {
+                host.fx(at(split), vec![control(slot, Glue, 0, 0.75)])
+                    .await
+                    .expect("coincident Amount");
+            }
+        }
+        let rendered = render_blocks(&h, 40).await;
+        assert_eq!(h.metrics().underruns(), 0);
+        h.close().await;
+        [left(&rendered), right(&rendered)]
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    #[case::release(TempoCase::Release)]
+    #[case::enable_after(TempoCase::EnableAfter)]
+    #[case::reselect_after(TempoCase::ReselectAfter)]
+    #[case::coincident(TempoCase::Coincident)]
+    async fn glue_half_beat_tracks_mid_block_tempo_on_the_production_master(
+        #[case] case: TempoCase,
+    ) {
+        let split = 24 * BLOCK + 173;
+        let [l, r] = tempo_take(false, case, split).await;
+        let heard = tempo_take(true, case, split).await;
+        let reference = |timed: bool| {
+            let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
+            let definition: FxSlot = Arc::new(Switch::new(GlueCompressorConfig::default()));
+            let mut glue = definition
+                .prepare(rate, DEFAULT_MAX_SAMPLE_RATE, &pools())
+                .expect("Glue");
+            for index in [0, 1] {
+                glue.set(FxParamChange { index, value: 1.0 });
+            }
+            let returning = matches!(case, TempoCase::EnableAfter | TempoCase::ReselectAfter);
+            if timed && returning {
+                glue.set_half_beat(0.20);
+            }
+            let mut out = [vec![0.0; l.len()], vec![0.0; r.len()]];
+            let [a, b] = &mut out;
+            glue.process(
+                [&l[..split], &r[..split]],
+                [&mut a[..split], &mut b[..split]],
+            );
+            if timed && !returning {
+                glue.set_half_beat(0.30);
+            }
+            if matches!(case, TempoCase::Coincident) {
+                glue.set(FxParamChange {
+                    index: 0,
+                    value: 0.75,
+                });
+            }
+            glue.process(
+                [&l[split..], &r[split..]],
+                [&mut a[split..], &mut b[split..]],
+            );
+            out
+        };
+        let expected = reference(true);
+        let held = reference(false);
+        for (channel, actual) in heard.iter().enumerate() {
+            assert_eq!(actual.len(), 40 * BLOCK);
+            for (frame, (sample, target)) in actual.iter().zip(&expected[channel]).enumerate() {
+                assert!(
+                    (sample - target).abs() <= 1e-5,
+                    "{case:?} channel {channel}, frame {frame}"
+                );
+            }
+            assert!(
+                actual[split..]
+                    .iter()
+                    .zip(&held[channel][split..])
+                    .any(|(a, b)| (a - b).abs() > 1e-4),
+                "fixed release must differ"
+            );
+        }
     }
 
     #[kithara::test(tokio, platform = all)]

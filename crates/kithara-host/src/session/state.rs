@@ -773,19 +773,20 @@ where
         .negotiated_shape()
         .ok_or(SessionError::NoContext)?
         .sample_rate;
-    let nodes = |effects: Vec<_>, address: fn(usize) -> FxSlotAddress| {
-        effects
-            .into_iter()
-            .enumerate()
-            .map(|(slot, effect)| SendNode::new(address(slot), effect))
-            .collect()
-    };
-    let sends = nodes(state.output.prepare_fx(rate)?, FxSlotAddress::Rack);
+    let sends = state
+        .output
+        .prepare_fx(rate)?
+        .into_iter()
+        .enumerate()
+        .map(|(slot, effect)| SendNode::new(FxSlotAddress::Rack(slot), effect))
+        .collect();
     let master = state.output.prepare_master_fx(rate);
-    let chain = nodes(
-        master.map_err(SessionError::MasterFx)?,
-        FxSlotAddress::Master,
-    );
+    let chain = master
+        .map_err(SessionError::MasterFx)?
+        .into_iter()
+        .enumerate()
+        .map(|(slot, effect)| SendNode::master(slot, effect, crate::rt::spans::master_timing))
+        .collect();
     let mut added = Vec::with_capacity(crate::consts::SESSION_OUTPUT_NODES);
     let ([session_id, limiter_id, metronome_id], send_ids) =
         match build_session_output(fw_ctx, limiter, metronome, sends, chain, &mut added) {

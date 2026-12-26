@@ -249,6 +249,12 @@ impl DeckEffect for Switched {
         }
     }
 
+    fn set_half_beat(&mut self, seconds: f64) {
+        for choice in &mut self.choices {
+            choice.set_half_beat(seconds);
+        }
+    }
+
     fn tail_exhausted(&self) -> bool {
         let choice = self.target.checked_sub(1).map(|index| &self.choices[index]);
         self.goal() == self.target

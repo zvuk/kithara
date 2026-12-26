@@ -112,6 +112,10 @@ pub trait DeckEffect: Send {
     /// from the next frame processed, without allocating or freeing.
     fn set(&mut self, change: FxParamChange);
 
+    /// Applies the master half-beat duration in seconds from the next frame.
+    /// Effects without tempo controls retain their settings.
+    fn set_half_beat(&mut self, _seconds: f64) {}
+
     /// Reports whether silent input stays silent with no pending glide, fade
     /// or tail. Until true, the owner keeps calling on silent input.
     fn tail_exhausted(&self) -> bool;

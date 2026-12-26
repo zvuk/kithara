@@ -10,7 +10,7 @@ use kithara::{
         thread,
         tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
     },
-    play::{ResourcePrep, wasm as play_wasm},
+    play::{PlayError, ResourcePrep, wasm as play_wasm},
     queue::{Queue, QueueCommand, QueueConfig, QueueError, TrackId},
 };
 use kithara_command::Ticket;
@@ -23,11 +23,11 @@ use crate::{
     web::{analysis::AnalysisRequest, resources::ResourceBuilder},
 };
 
-pub(in crate::web) type WebHost = Host<FfiPools>;
+pub(crate) type WebHost = Host<FfiPools>;
 pub(in crate::web) type WebQueue = Queue<FfiPools>;
 
 struct HostChannel {
-    _host: WebHost,
+    host: WebHost,
     receiver: wasm::HostReceiver<FfiPools>,
     sender: wasm::HostSender<FfiPools>,
     pools: Pools,
@@ -61,7 +61,7 @@ fn ensure_host_channel() -> Result<(wasm::HostSender<FfiPools>, Pools), JsValue>
     CHANNEL.with(|slot| {
         *slot.borrow_mut() = Some(HostChannel {
             receiver,
-            _host: host,
+            host,
             pools: pools.clone(),
             sender: sender.clone(),
         })
@@ -71,6 +71,19 @@ fn ensure_host_channel() -> Result<(wasm::HostSender<FfiPools>, Pools), JsValue>
 
 pub(crate) fn initialize() -> Result<(), JsValue> {
     ensure_host_channel().map(drop)
+}
+
+pub(crate) fn with_session<R>(
+    apply: impl FnOnce(&WebHost) -> Result<R, PlayError>,
+) -> Result<R, PlayError> {
+    thread::assert_main_thread(concat!(module_path!(), "::with_session"));
+    CHANNEL.with(|slot| {
+        let channel = slot.borrow();
+        let channel = channel.as_ref().ok_or(PlayError::SessionGone {
+            reason: "web audio Host is unavailable",
+        })?;
+        apply(&channel.host)
+    })
 }
 
 pub(crate) fn tick_and_poll() {

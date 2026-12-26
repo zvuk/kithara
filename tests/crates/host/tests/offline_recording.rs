@@ -1,20 +1,38 @@
 #![cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 
-use std::{env, io, num::NonZeroU32};
+use std::{
+    env, io,
+    num::{NonZeroU32, NonZeroUsize},
+};
 
 use kithara::{
     assets::{AssetResource, AssetResourceState, AssetSource, AssetStore, ReadSide, ResourceKey},
+    broadcast::{Broadcast, BroadcastConfig},
+    command::When,
     encode::EncodeConfig,
-    host::{Host, HostConfig, HostSettings},
-    output::{OfflineRenderError, OfflineRenderRequest, OfflineRenderer},
-    platform::CancelScope,
-    record::{RecordingConfig, RecordingCore, RecordingSink, assets::AssetPartSink},
+    host::{
+        Host, HostConfig, HostSettings, HostSettingsControl, MetronomeConfigControl, Tap,
+        production_master_fx,
+    },
+    output::{OfflineRenderError, OfflineRenderRequest, OfflineRenderer, OutputGroup},
+    platform::{CancelScope, time::Duration, tokio::task::spawn_blocking},
+    play::{FxSlotAddress, FxSlotChange, FxSlotEdit, SessionDuckingMode},
+    record::{
+        LiveRecorder, LiveRecordingConfig, PartSinkFactory, RecordingConfig, RecordingCore,
+        RecordingSink,
+        assets::{AssetPartSink, AssetPartSinkError},
+    },
     signal::AudioSpec,
+    worker::{Worker, WorkerConfig},
 };
 use kithara_integration_tests::{
     bufpool_ext::{TestPools, pools},
     kithara, memory_asset_store,
+    offline::render_blocks,
 };
+use kithara_test_utils::wait_until_blocking;
+
+use crate::send_fx::master_mix;
 
 const CHANNELS: u16 = 2;
 
@@ -161,5 +179,136 @@ fn offline_renderer_publishes_only_complete_recordings() {
             .resource_state(&failed_key)
             .unwrap_or_else(|error| panic!("failed resource state: {error}")),
         AssetResourceState::Missing
+    );
+}
+
+fn wav_samples(reader: &impl ReadSide) -> Vec<f32> {
+    let len = reader
+        .len()
+        .unwrap_or_else(|| panic!("committed recording length"));
+    let mut bytes = vec![0_u8; usize::try_from(len).expect("recording length fits usize")];
+    let read = reader
+        .read_at(0, &mut bytes)
+        .unwrap_or_else(|error| panic!("read recording: {error}"));
+    assert_eq!(read, bytes.len());
+    assert_eq!(&bytes[0..4], b"RIFF");
+    assert_eq!(&bytes[8..12], b"WAVE");
+    bytes[44..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|sample| f32::from_le_bytes(*sample))
+        .collect()
+}
+
+struct MasterParts(AssetStore<TestPools>);
+
+impl PartSinkFactory for MasterParts {
+    type Sink = AssetPartSink<TestPools>;
+
+    fn open(&mut self, part: u64) -> Result<Self::Sink, AssetPartSinkError> {
+        let key = recording_key(&self.0, &format!("master-{part}.wav"));
+        AssetPartSink::acquire(&self.0, &key)
+    }
+}
+
+async fn take(processed: bool, outputs: Option<OutputGroup>) -> Vec<f32> {
+    let (harness, second) = master_mix(production_master_fx(), SessionDuckingMode::Off).await;
+    let host = harness.host();
+    if processed {
+        let sub = FxSlotChange {
+            slot: FxSlotAddress::Master(0),
+            edit: FxSlotEdit::Switch(true),
+        };
+        host.fx(When::Next, vec![sub]).await.expect("enable Sub");
+    }
+    let click = outputs.is_some();
+    host.with(move |host| host.metronome().set_enabled(click))
+        .await
+        .expect("set metronome");
+    if let Some(outputs) = outputs {
+        host.attach_outputs(Tap::Master, outputs)
+            .await
+            .expect("master fanout");
+    }
+    let samples = render_blocks(&harness, 64).await;
+    if click {
+        host.detach_tap(Tap::Master).await.expect("release master");
+    }
+    assert_eq!(harness.metrics().underruns(), 0);
+    drop(second);
+    harness.close().await;
+    samples
+}
+
+#[kithara::test(tokio, timeout(Heavy))]
+async fn master_fanout_records_and_broadcasts_the_processed_sum_without_the_click() {
+    let dry = take(false, None).await;
+    let reference = take(true, None).await;
+    assert_eq!(dry.len(), reference.len());
+    assert!(
+        dry.iter()
+            .zip(&reference)
+            .any(|(a, b)| (a - b).abs() > 0.01)
+    );
+    assert!(reference.iter().any(|sample| sample.abs() > 0.01));
+
+    let store = memory_asset_store();
+    let worker = Worker::new(WorkerConfig::new());
+    let capacity = NonZeroUsize::new(65_536).expect("two takes");
+    let recorder =
+        LiveRecordingConfig::builder(worker.clone(), pools(), MasterParts(store.clone()))
+            .recording(recording_config(44_100, 512))
+            .buffer_frames(capacity)
+            .build();
+    let (record, recording) = LiveRecorder::start(recorder).expect("start recorder");
+    let scope = CancelScope::new(None);
+    let config = BroadcastConfig::builder(worker, pools())
+        .cancel(scope.token())
+        .sample_rate(44_100)
+        .channels(CHANNELS)
+        .segment_target(Duration::from_millis(500))
+        .buffer_frames(capacity)
+        .build();
+    let (broadcast, stream) = Broadcast::start(config).expect("loopback broadcast");
+    let mut group = OutputGroup::new();
+    group.push(record);
+    group.push(broadcast);
+    let monitor = take(true, Some(group)).await;
+    assert_eq!(monitor.len(), reference.len());
+    let clicks = monitor
+        .iter()
+        .zip(&reference)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!((1..reference.len()).contains(&clicks));
+
+    let frames = reference.len() / usize::from(CHANNELS);
+    spawn_blocking(move || {
+        stream.stop();
+        let status = stream.status();
+        assert_eq!(status.dropped_samples, 0);
+        assert!(status.last_error.is_none(), "{status:?}");
+        assert!(status.segments > 0 && !status.is_live);
+        wait_until_blocking(Duration::from_secs(10), "master recording", || {
+            let Some(result) = recording.finish() else {
+                return false;
+            };
+            let report = result.expect("commit master recording");
+            assert_eq!(report.parts, 1);
+            assert_eq!(report.frames, u64::try_from(frames).expect("frame count"));
+            true
+        })
+        .expect("recorder drained");
+    })
+    .await
+    .expect("drain output workers");
+    let key = recording_key(&store, "master-1.wav");
+    let reader = store.open_resource(&key, None).expect("master WAV");
+    let recorded = wav_samples(&reader);
+    assert_eq!(recorded.len(), reference.len());
+    assert!(
+        recorded.iter().eq(&reference),
+        "recorded mix differs from the click-free master"
     );
 }

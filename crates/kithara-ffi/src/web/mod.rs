@@ -6,6 +6,7 @@ pub(crate) mod decode_item;
 pub(crate) mod inner;
 pub(crate) mod interop;
 pub(crate) mod keys;
+mod master_slots;
 pub(crate) mod observer;
 pub(crate) mod resources;
 pub mod surface;
