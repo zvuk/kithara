@@ -7,7 +7,7 @@ use kithara_dsp::{
 use num_traits::AsPrimitive;
 
 use super::{
-    drone::DroneWindow,
+    drone::DronePool,
     envelope::EnvelopeState,
     filter::{ChunkMod, FilterSlot},
     modulate::{LfoState, ModValues},
@@ -57,7 +57,7 @@ pub(crate) struct StepOutcome {
 
 pub(crate) struct VoiceRender<'engine> {
     pub(crate) dfd: &'engine mut DfdPool,
-    pub(crate) window: &'engine DroneWindow,
+    pub(crate) drones: &'engine mut DronePool,
     pub(crate) filter: &'engine mut FilterSlot,
     pub(crate) backing: &'engine SampleBacking,
     pub(crate) routes: &'engine [ModRoute],
@@ -69,6 +69,7 @@ pub(crate) struct Voice {
     pub(crate) envelope: EnvelopeState,
     pub(crate) lfo: LfoState,
     pub(crate) dfd: Option<usize>,
+    pub(crate) drone: Option<usize>,
     pub(crate) span: Option<Span>,
     pub(crate) slot: SlotId,
     pub(crate) filter: VoiceFilter,
@@ -79,7 +80,6 @@ pub(crate) struct Voice {
     direction: Direction,
     position: f64,
     drone_fade: u32,
-    drone_frame: u64,
 }
 
 impl Voice {
@@ -89,9 +89,11 @@ impl Voice {
         span: Option<Span>,
         rate: NonZeroU32,
         dfd: Option<usize>,
+        drone: Option<usize>,
     ) -> Self {
         Self {
             dfd,
+            drone,
             span,
             envelope: EnvelopeState::start(start.adsr(), rate),
             lfo: LfoState::start(start.lfo()),
@@ -107,12 +109,7 @@ impl Voice {
                 Direction::Reverse => frames.saturating_sub(1).as_(),
             },
             drone_fade: consts::DRONE_FADE_FRAMES * u32::from(start.rate() == 0.0),
-            drone_frame: 0,
         }
-    }
-
-    pub(crate) fn uses_drone(&self) -> bool {
-        self.rate == 0.0 || self.drone_fade > 0
     }
 
     pub(crate) fn scrub(&mut self, position: f64, frames: usize) {
@@ -218,7 +215,7 @@ impl Voice {
         } else {
             self.drone_fade = self.drone_fade.saturating_sub(1);
             if self.drone_fade == 0 {
-                self.drone_frame = 0;
+                self.drone = None;
             }
         }
         if self.drone_fade < consts::DRONE_FADE_FRAMES {
@@ -227,10 +224,20 @@ impl Voice {
         if self.drone_fade == 0 {
             return dry;
         }
-        let wet =
-            ctx.window
-                .sample_frame(self.drone_frame, ctx.backing, self.position, out_channels);
-        self.drone_frame = self.drone_frame.wrapping_add(1);
+        let last: i64 = ctx.backing.frames().saturating_sub(1).as_();
+        let center: i64 = self.position.floor().as_();
+        let half: i64 = (consts::DRONE_WINDOW_FRAMES / 2).as_();
+        let channels = usize::from(ctx.backing.spec().channels());
+        let slot = self
+            .drone
+            .expect("invariant: active fade reserves a spectral slot");
+        let wet = ctx.drones.sample_frame(slot, channels, |channel, window| {
+            for (offset, sample) in window.iter_mut().enumerate() {
+                let offset: i64 = offset.as_();
+                let frame = self.tap(center.saturating_add(offset).saturating_sub(half), last);
+                *sample = ctx.backing.resident_sample(channel, frame).unwrap_or(0.0);
+            }
+        });
         if self.drone_fade >= consts::DRONE_FADE_FRAMES {
             return wet;
         }

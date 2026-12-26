@@ -34,7 +34,7 @@ pub enum ZeroRateMode {
     /// Zero playback rate is refused; playback rates must stay strictly positive.
     #[default]
     Refuse,
-    /// Sustain resident PCM with two overlapping windowed grains at zero rate.
+    /// Sustain resident PCM with random-phase spectral overlap-add at zero rate.
     DronePad,
 }
 

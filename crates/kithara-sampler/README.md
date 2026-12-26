@@ -32,7 +32,7 @@ let rate = NonZeroU32::new(48_000).expect("rate");
 let mut pcm = PlanarBuffer::new(&pools, AudioSpec::mono(rate), FrameCount::new(4)).expect("pcm");
 pcm.channel_mut(0).expect("mono").copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
 let clip = Clip::try_new(Arc::new(pcm)).expect("valid clip");
-let (mut control, mut engine) = sampler(SamplerConfig::builder().voices(NonZeroUsize::MIN).build());
+let (mut control, mut engine) = sampler(SamplerConfig::builder().voices(NonZeroUsize::MIN).build(), &pools).expect("sampler setup");
 let applied = OutputContext::new(SessionFrame::new(0)..SessionFrame::new(0), rate, SessionEpoch::new(0), None).expect("ctx");
 let (voice, slice) = (control.voice().expect("generation"), clip.slice(1..3).expect("slice"));
 control.submit(&applied, When::Next, vec![Command::Bind { slot: SlotId(0), backing: Some(slice.into()) }, Command::Start(Start::new(voice, SlotId(0)))]).expect("submit");
@@ -82,4 +82,9 @@ Then drain `reclaim_dfd`, call `DfdDispatcher::release` for each lane, and retry
 
 Unbuffered entries support forward playback and loops within one resident head.
 They refuse reverse, scrub and zero rate. Missing tail frames emit silence as the cursor advances.
-`DronePad` sustains resident PCM at zero rate with two windowed grains.
+`DronePad` sustains resident PCM at zero rate with the shared `SpectralSustain` kernel.
+Configure `max_drone_voices` before construction. Zero capacity builds no FFT plans or spectral buffers.
+Each slot uses a 256-frame FFT, a 128-frame hop, and separate channel state.
+Scrub commands update the cursor at their target frame. The next spectral hop reads the new window and preserves overlap history.
+Rate transitions use a 64-frame equal-power fade. Fade-outs retain their spectral slot until the fade completes.
+Sampler construction takes the caller's `PoolRegion` off-RT and returns `SamplerError` if spectral setup or pooled allocation fails.
