@@ -97,6 +97,34 @@ impl AppleCodec {
         Ok(u32::try_from(remaining.min(u128::from(capacity)))?)
     }
 
+    fn set_input_packet(
+        &mut self,
+        frame_data: &[u8],
+        packet_desc: &[u8],
+    ) -> DecodeResult<AudioStreamPacketDescription> {
+        let desc = if packet_desc.len() == size_of::<AudioStreamPacketDescription>() {
+            pod_from_prefix(packet_desc).ok_or(DecodeError::InvalidData {
+                detail: "packet descriptor has invalid Apple ABI shape",
+            })?
+        } else {
+            let frame_bytes = u32::try_from(frame_data.len())?;
+            AudioStreamPacketDescription {
+                start_offset: 0,
+                variable_frames_in_packet: 0,
+                data_byte_size: frame_bytes,
+            }
+        };
+        self.eof_drained = false;
+        let status = self.input_state.set(frame_data, desc);
+        if status != consts::NO_ERR {
+            return Err(DecodeError::BackendStatus {
+                code: status,
+                op: "AudioConverter input packet",
+            });
+        }
+        Ok(desc)
+    }
+
     fn input_frame_count(
         &self,
         packet_bytes: usize,
@@ -381,6 +409,29 @@ impl AppleCodec {
         );
     }
 
+    fn seed_output_origin(&mut self, pts: Duration) {
+        let lossless_rate_conversion = matches!(
+            self.codec,
+            AudioCodec::Pcm | AudioCodec::Flac | AudioCodec::Alac
+        ) && self.spec.sample_rate.get() != self.source_sample_rate;
+        if self.output_origin.is_none()
+            && (self.codec == AudioCodec::Mp3 || lossless_rate_conversion)
+        {
+            self.output_origin = Some(pts);
+            self.decoded_pts = Some(pts);
+        }
+    }
+
+    fn update_native_he_pts(&mut self, pts: Duration, buffered: u64) -> DecodeResult<()> {
+        if self.codec == AudioCodec::AacHe
+            && self.spec.sample_rate == self.codec_sample_rate
+            && self.spec.sample_rate.get() == self.source_sample_rate
+        {
+            self.decoded_pts = Some(pts.saturating_sub(self.spec.duration_for(buffered)?));
+        }
+        Ok(())
+    }
+
     fn calibrate_output_origin(
         &mut self,
         pts: Duration,
@@ -454,37 +505,8 @@ impl FrameCodec for AppleCodec {
                 .map(|frames| crate::codec::DecodedPacket::new(frames, metadata));
         }
 
-        let desc = if packet_desc.len() == size_of::<AudioStreamPacketDescription>() {
-            pod_from_prefix(packet_desc).ok_or(DecodeError::InvalidData {
-                detail: "packet descriptor has invalid Apple ABI shape",
-            })?
-        } else {
-            let frame_bytes = u32::try_from(frame_data.len())?;
-            AudioStreamPacketDescription {
-                start_offset: 0,
-                variable_frames_in_packet: 0,
-                data_byte_size: frame_bytes,
-            }
-        };
-        self.eof_drained = false;
-        let status = self.input_state.set(frame_data, desc);
-        if status != consts::NO_ERR {
-            return Err(DecodeError::BackendStatus {
-                code: status,
-                op: "AudioConverter input packet",
-            });
-        }
-
-        let lossless_rate_conversion = matches!(
-            self.codec,
-            AudioCodec::Pcm | AudioCodec::Flac | AudioCodec::Alac
-        ) && self.spec.sample_rate.get() != self.source_sample_rate;
-        if self.output_origin.is_none()
-            && (self.codec == AudioCodec::Mp3 || lossless_rate_conversion)
-        {
-            self.output_origin = Some(pts);
-            self.decoded_pts = Some(pts);
-        }
+        let desc = self.set_input_packet(frame_data, packet_desc)?;
+        self.seed_output_origin(pts);
         let input_frames = self.input_frame_count(frame_data.len(), desc)?;
         // Native HE-AAC can buffer part of an access unit during SBR warm-up.
         // Subtract only prior buffered frames from each PTS to retain packet gaps.
@@ -501,12 +523,7 @@ impl FrameCodec for AppleCodec {
             self.spec.sample_rate.get(),
         )?;
         let frames = self.fill_converter(out, target_frames)?;
-        if self.codec == AudioCodec::AacHe
-            && self.spec.sample_rate == self.codec_sample_rate
-            && self.spec.sample_rate.get() == self.source_sample_rate
-        {
-            self.decoded_pts = Some(pts.saturating_sub(self.spec.duration_for(buffered)?));
-        }
+        self.update_native_he_pts(pts, buffered)?;
         self.calibrate_output_origin(pts, duration, frames)?;
         self.refresh_gapless_after_first_chunk();
         Ok(crate::codec::DecodedPacket::new(frames, metadata))
@@ -1010,8 +1027,8 @@ mod aac_lc_decode_tests {
                 let decoded = codec
                     .decode_frame(
                         crate::demuxer::Frame {
-                            data: &bytes[packet.offset..packet.offset + packet.size],
                             pts,
+                            data: &bytes[packet.offset..packet.offset + packet.size],
                             duration: init.time_at(u64::from(packet.duration)),
                             packet_desc: &[],
                         },
