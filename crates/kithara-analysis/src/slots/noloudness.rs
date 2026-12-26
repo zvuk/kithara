@@ -17,6 +17,12 @@ impl Slot {
         Self(None)
     }
 
+    pub(crate) fn set_origin(&mut self, _origin: u64, _skip_to: Option<u64>) {
+        if let Some(never) = &self.0 {
+            match *never {}
+        }
+    }
+
     pub(crate) fn accepts(&self, _layout: ChannelLayout) -> bool {
         self.0.as_ref().is_none_or(|never| match *never {})
     }
@@ -33,6 +39,22 @@ impl Slot {
 
     pub(crate) fn ordered_next(&self) -> Option<u64> {
         self.0.as_ref().map(|never| match *never {})
+    }
+
+    pub(crate) fn weighted_next(&self) -> Option<u64> {
+        self.0.as_ref().map(|never| match *never {})
+    }
+
+    pub(crate) fn needs_weighted(&self, _range: &Range<u64>) -> bool {
+        self.0.as_ref().is_some_and(|never| match *never {})
+    }
+
+    pub(crate) fn validate_input(
+        &self,
+        _pcm: &[f32],
+        _range: &Range<u64>,
+    ) -> Result<(), PassError> {
+        self.0.as_ref().map_or(Ok(()), |never| match *never {})
     }
 
     pub(crate) fn push<S>(
@@ -73,6 +95,17 @@ impl Slot {
 
     pub(crate) fn with_weighted(self, _preparation: Option<crate::WeightedPreparation>) -> Self {
         self
+    }
+
+    pub(crate) const fn with_local(self, _rate: NonZeroU32, _enabled: bool) -> Self {
+        self
+    }
+
+    pub(crate) fn local_snapshot(
+        &self,
+        _end: Option<u64>,
+    ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
+        self.0.as_ref().map_or(Ok(None), |never| match *never {})
     }
 
     pub(crate) fn write_resume(&self) -> Option<Vec<u8>> {

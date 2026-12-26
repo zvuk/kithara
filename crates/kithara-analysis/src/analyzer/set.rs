@@ -37,6 +37,7 @@ where
     /// Whether a gated loudness summary is measured at all.
     loudness: bool,
     weighted_loudness: Option<crate::WeightedPreparation>,
+    local_peak_rms: bool,
 }
 
 impl<B, S> AnalyzerBuilder<B, S>
@@ -57,6 +58,7 @@ where
             key: false,
             loudness: false,
             weighted_loudness: None,
+            local_peak_rms: false,
         }
     }
 
@@ -67,6 +69,9 @@ where
         revision: u64,
         demand: AnalysisDemand,
     ) -> Result<TrackAnalyzers<B, S>, PassError> {
+        if self.local_peak_rms && demand.local_peak_rms() && rate.get().checked_mul(4).is_none() {
+            return Err(BlobError::TooLarge.into());
+        }
         let waveform = match self.waveform.filter(|_| demand.waveform()) {
             Some(fold) => waveform::Slot::try_from((fold, rate, self.params, &self.pools))?,
             None => waveform::Slot::default(),
@@ -89,7 +94,8 @@ where
                 key::Slot::default()
             },
             loudness: LoudnessSlot::new(rate, self.loudness && demand.loudness(), energy.is_none())
-                .with_weighted(self.weighted_loudness.clone().filter(|_| demand.loudness())),
+                .with_weighted(self.weighted_loudness.clone().filter(|_| demand.loudness()))
+                .with_local(rate, self.local_peak_rms && demand.local_peak_rms()),
             coverage: RangeSet::new(),
             fingerprint: self.fingerprint_for(demand),
             settled: false,
@@ -138,6 +144,10 @@ where
                     .then(|| waveform::cache_tag(self.waveform, self.params))
                     .flatten(),
             )
+            .maybe_local_peak_rms(
+                (self.local_peak_rms && demand.local_peak_rms())
+                    .then_some(crate::consts::LOCAL_METHOD),
+            )
             .maybe_key(demand.key().then(|| key::cache_tag(self.key)).flatten())
             .maybe_energy(
                 self.energy
@@ -155,9 +165,9 @@ where
             })
             .maybe_loudness((self.loudness && demand.loudness()).then_some(
                 if self.weighted_loudness.is_some() {
-                    "loudness:bs1770-4:tp4:zero:v3"
+                    "loudness:bs1770-4:tp4:zero:v4"
                 } else {
-                    "loudness:bs1770-4:tp4:v2"
+                    "loudness:bs1770-4:tp4:v4"
                 },
             ))
             .build()
@@ -169,6 +179,7 @@ where
             && self.energy.is_none()
             && !self.key
             && !self.loudness
+            && !self.local_peak_rms
             && self.beat.is_empty()
     }
 
@@ -199,7 +210,7 @@ where
             beat: !self.beat.is_empty(),
             energy: self.energy.is_some(),
             key: self.key,
-            loudness: self.loudness,
+            loudness: self.loudness || self.local_peak_rms,
             waveform: self.waveform.is_some() || self.energy.is_some(),
         }
     }
@@ -299,6 +310,15 @@ where
         let mut builder = self;
         builder.waveform = Some(fold);
         builder
+    }
+
+    /// Enable unweighted half-second blocks at four times the source rate.
+    /// Requires known media zero. Source gaps stay unavailable until filled.
+    #[must_use]
+    #[cfg(feature = "analysis-loudness")]
+    pub const fn with_local_peak_rms(mut self) -> Self {
+        self.local_peak_rms = true;
+        self
     }
 
     /// Prepare exact native-source K powers for these confirmed source-clock bars.

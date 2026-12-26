@@ -31,11 +31,11 @@ impl Extent {
         self.proved = Some(self.proved.map_or(frame, |limit| limit.min(frame)));
     }
 
-    pub(crate) const fn restore(frames: u64) -> Self {
+    pub(crate) const fn restore(frames: u64, delivered: u64) -> Self {
         Self {
             claimed: Some(frames),
             proved: None,
-            delivered: 0,
+            delivered,
         }
     }
 }

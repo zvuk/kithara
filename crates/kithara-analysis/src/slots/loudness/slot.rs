@@ -20,6 +20,33 @@ impl Slot {
         Self(enabled.then(|| LoudnessAnalyzer::new(rate, bounds)))
     }
 
+    pub(crate) fn with_local(mut self, rate: NonZeroU32, enabled: bool) -> Self {
+        if enabled {
+            let meter = self.0.get_or_insert_with(|| {
+                let mut meter = LoudnessAnalyzer::new(rate, false);
+                meter.summary = false;
+                meter
+            });
+            meter.local = Some(super::local::LocalStream::new(rate));
+        }
+        self
+    }
+
+    pub(crate) fn local_snapshot(
+        &self,
+        end: Option<u64>,
+    ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
+        self.0
+            .as_ref()
+            .map_or(Ok(None), |meter| meter.local_snapshot(end))
+    }
+
+    pub(crate) fn set_origin(&mut self, origin: u64, skip_to: Option<u64>) {
+        if let Some(local) = self.0.as_mut().and_then(|meter| meter.local.as_mut()) {
+            local.set_origin(origin, skip_to);
+        }
+    }
+
     pub(crate) fn accepts(&self, layout: ChannelLayout) -> bool {
         self.0.as_ref().is_none_or(|meter| meter.accepts(layout))
     }
@@ -59,7 +86,9 @@ impl Slot {
         super::super::restore(self.0.as_mut(), resume, |meter, resume| {
             resume.validate_snapshot(analysis)?;
             meter.restore(resume)?;
-            if meter.weighted_snapshot()?.as_ref() != analysis.weighted_loudness() {
+            if meter.local_snapshot(None)?.as_ref() != analysis.local_peak_rms()
+                || meter.weighted_snapshot()?.as_ref() != analysis.weighted_loudness()
+            {
                 return Err(BlobError::Corrupt);
             }
             Ok(())
@@ -93,6 +122,9 @@ impl Slot {
             #[expr($.and_then(LoudnessAnalyzer::ordered_next))]
             #[call(as_ref)]
             pub(crate) fn ordered_next(&self) -> Option<u64>;
+            #[expr($.and_then(LoudnessAnalyzer::weighted_next))]
+            #[call(as_ref)]
+            pub(crate) fn weighted_next(&self) -> Option<u64>;
             #[expr($.map_or(Ok(None), LoudnessAnalyzer::weighted_snapshot))]
             #[call(as_ref)]
             pub(crate) fn weighted_snapshot(&self) -> Result<Option<crate::WeightedLoudness>, BlobError>;
@@ -100,6 +132,18 @@ impl Slot {
             #[call(as_ref)]
             pub(crate) fn write_resume(&self) -> Option<Vec<u8>>;
         }
+    }
+
+    pub(crate) fn needs_weighted(&self, range: &Range<u64>) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|meter| meter.needs_weighted(range))
+    }
+
+    pub(crate) fn validate_input(&self, pcm: &[f32], range: &Range<u64>) -> Result<(), PassError> {
+        self.0
+            .as_ref()
+            .map_or(Ok(()), |meter| meter.validate_input(pcm, range))
     }
 }
 

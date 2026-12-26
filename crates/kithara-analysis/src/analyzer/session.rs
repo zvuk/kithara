@@ -109,11 +109,16 @@ where
         }
         let channels =
             NonZeroUsize::new(usize::from(layout.channels())).unwrap_or(NonZeroUsize::MIN);
-        extent.deliver(&range);
         let seen = self.coverage.covers(&range);
-        if !seen {
+        let weighted_before = self.loudness.weighted_next();
+        let needs_loudness = !seen || self.loudness.needs_weighted(&range);
+        if needs_loudness {
             self.loudness
                 .push(&self.pools, pcm, range.clone(), &self.coverage)?;
+        }
+        let loudness_grew = self.loudness.weighted_next() != weighted_before;
+        extent.deliver(&range);
+        if !seen {
             self.coverage.insert(range.clone());
             waveform::push(
                 &mut self.waveform,
@@ -136,28 +141,19 @@ where
         tracing::debug!(
             ?range,
             seen,
+            loudness_grew,
             beat_took = took,
             coverage = ?self.coverage,
             beat_coverage = ?self.beat.coverage(&RangeSet::new()),
             "analysis: PCM admission completed"
         );
-        if took || !seen {
+        if took || !seen || loudness_grew {
             return Ok(Ingest::Accepted);
         }
         if analysed {
             return Ok(Ingest::Covered);
         }
         Ok(Ingest::Deferred)
-    }
-
-    fn missing_preceding_state(&self, range: &Range<u64>) -> bool {
-        self.loudness
-            .ordered_next()
-            .is_some_and(|next| !self.coverage.covers(range) && range.start > next)
-    }
-
-    pub(crate) fn ordered_next(&self) -> Option<u64> {
-        self.loudness.ordered_next()
     }
 
     pub(crate) fn prepare_detection(&mut self, trailing: bool) -> Option<beat::DetectRequest> {
@@ -211,24 +207,30 @@ where
             return Ok(Ingest::ForeignRate);
         }
         let layout = chunk.spec().layout;
-        let range = chunk.meta.frame_range();
+        let channels = usize::from(layout.channels());
+        let frames = u64::from(chunk.meta.frames);
+        let end = chunk
+            .meta
+            .frame_offset
+            .checked_add(frames)
+            .ok_or(BlobError::Corrupt)?;
+        let range = chunk.meta.frame_offset..end;
         if self.foreign_layout(layout, &range) {
             return Ok(Ingest::ForeignLayout);
         }
-        if self.missing_preceding_state(&range) {
-            return Ok(Ingest::Deferred);
+        let whole_samples = match chunk.samples.len().checked_div(channels) {
+            Some(count) if u64::try_from(count).ok() == Some(frames) => count * channels,
+            None if frames == 0 && chunk.samples.is_empty() => 0,
+            _ => return Err(BlobError::Corrupt.into()),
+        };
+        let pcm = &chunk.samples[..whole_samples];
+        self.loudness.validate_input(pcm, &range)?;
+        if let Err(reason) =
+            self.take_origins(&range, chunk.meta.media_origin, chunk.meta.visible_origin)
+        {
+            return Ok(reason);
         }
-        if !self.take_origins(chunk.meta.media_origin, chunk.meta.visible_origin) {
-            return Ok(Ingest::ForeignClock);
-        }
-        self.ingest(
-            &chunk.samples[..],
-            layout,
-            range,
-            Opens::Run,
-            extent,
-            detector,
-        )
+        self.ingest(pcm, layout, range, Opens::Run, extent, detector)
     }
 
     pub(crate) fn push_ingest(
@@ -239,16 +241,17 @@ where
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
         let channels = usize::from(span.spec.channels());
-        let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
-        let range = span.start..span.start + frames;
+        if channels == 0 || !pcm.len().is_multiple_of(channels) {
+            return Err(BlobError::Corrupt.into());
+        }
+        let frames = (pcm.len() / channels).to_u64().ok_or(BlobError::TooLarge)?;
+        let range = span.start..span.start.checked_add(frames).ok_or(BlobError::TooLarge)?;
         if self.foreign_layout(span.spec.layout, &range) {
             return Ok(Ingest::ForeignLayout);
         }
-        if self.missing_preceding_state(&range) {
-            return Ok(Ingest::Deferred);
-        }
-        if !self.take_origins(span.media_origin, span.visible_origin) {
-            return Ok(Ingest::ForeignClock);
+        self.loudness.validate_input(pcm, &range)?;
+        if let Err(reason) = self.take_origins(&range, span.media_origin, span.visible_origin) {
+            return Ok(reason);
         }
         self.ingest(
             pcm,
@@ -320,6 +323,9 @@ where
         #[cfg(not(feature = "analysis-energy"))]
         let (energy, bounds) = (None, None);
         let finalized = extent.filter(|end| self.settled && self.coverage.covers(&(0..*end)));
+        let local_peak_rms = self
+            .loudness
+            .local_snapshot(extent.filter(|_| self.settled))?;
         let loudness = self.loudness.snapshot(&self.pools, finalized)?;
         let bounds = bounds.or(self.loudness.bounds()?);
         let state = self.beat_state();
@@ -346,6 +352,7 @@ where
             .maybe_energy(energy)
             .maybe_active_bounds(bounds)
             .maybe_weighted_loudness(self.loudness.weighted_snapshot()?)
+            .maybe_local_peak_rms(local_peak_rms)
             .maybe_loudness(loudness)
             .maybe_beat(beat)
             .build())
@@ -353,9 +360,10 @@ where
 
     fn take_origins(
         &mut self,
+        range: &Range<u64>,
         media_origin: Option<Duration>,
         visible_origin: Option<Duration>,
-    ) -> bool {
+    ) -> Result<(), Ingest> {
         if self
             .media_origin
             .zip(media_origin)
@@ -372,23 +380,63 @@ where
                 ?visible_origin,
                 "analysis: original source clock facts differ; range dropped"
             );
-            return false;
+            return Err(Ingest::ForeignClock);
         }
+        let media_origin = self.media_origin.or(media_origin);
+        let local_origin = if self.fingerprint.local_peak_rms().is_some() {
+            let frame = media_origin
+                .and_then(|time| crate::artifact::local::media_frame(self.source_sample_rate, time))
+                .ok_or(Ingest::ForeignClock)?;
+            Some(frame)
+        } else {
+            None
+        };
+        let skip_priming = !range.is_empty()
+            && local_origin.is_some_and(|origin| range.start <= origin)
+            && self.ordered_next().is_some_and(|next| next < range.start);
+        self.validate_ordered_range(range, local_origin, skip_priming)?;
         let visible_origin = self.visible_origin.or(visible_origin);
         #[cfg(feature = "analysis-beat")]
         if let Some(origin) = visible_origin {
             let Ok(frame) = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate)
                 .frame_at(origin)
             else {
-                return false;
+                return Err(Ingest::ForeignClock);
             };
             if !self.beat.observe_origin(frame) {
-                return false;
+                return Err(Ingest::ForeignClock);
             }
         }
-        self.media_origin = self.media_origin.or(media_origin);
+        if let Some(frame) = local_origin {
+            self.loudness
+                .set_origin(frame, skip_priming.then_some(range.start));
+        }
+        self.media_origin = media_origin;
         self.visible_origin = visible_origin;
-        true
+        Ok(())
+    }
+
+    fn validate_ordered_range(
+        &self,
+        range: &Range<u64>,
+        local_origin: Option<u64>,
+        skip_priming: bool,
+    ) -> Result<(), Ingest> {
+        if let Some(next) = self.ordered_next() {
+            let raw_prefix = self.coverage.get(&0).map_or(0, |run| run.end);
+            let weighted_next = self.loudness.weighted_next();
+            let extends_raw =
+                range.start <= weighted_next.map_or(raw_prefix, |cursor| cursor.min(raw_prefix));
+            let admitted = extends_raw
+                || skip_priming
+                || (local_origin.is_some() && range.start <= next)
+                || (self.coverage.covers(range)
+                    && weighted_next.is_none_or(|cursor| range.end <= cursor));
+            if !admitted {
+                return Err(Ingest::Deferred);
+            }
+        }
+        Ok(())
     }
 
     delegate::delegate! {
@@ -396,6 +444,10 @@ where
             pub(crate) fn apply_detection(&mut self, output: beat::DetectOutput);
             #[call(intake)]
             pub(crate) fn beat_intake(&self) -> Intake;
+        }
+        to self.loudness {
+            pub(crate) fn ordered_next(&self) -> Option<u64>;
+            pub(crate) fn weighted_next(&self) -> Option<u64>;
         }
     }
 }
