@@ -12,6 +12,10 @@ use crate::{
     store::{AssetStoreConfig, AssetStoreConfigOwnerAccess},
 };
 
+mod kithara {
+    pub(crate) use kithara_test_macros::probe;
+}
+
 /// Applies optional resource processing to another asset store.
 #[derive_where::derive_where(Clone; A: Assets)]
 #[derive(kithara_config::ConfigOwner)]
@@ -58,6 +62,7 @@ where
     type Context = ProcessCtx;
     type ReadyRes = ProcessedReader<A::ReadyRes, S>;
 
+    #[kithara::probe]
     fn acquire_resource_with_ctx(
         &self,
         key: &ResourceKey,
@@ -83,6 +88,7 @@ where
         }
     }
 
+    #[kithara::probe]
     fn open_resource_with_ctx(
         &self,
         key: &ResourceKey,

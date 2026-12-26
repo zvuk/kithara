@@ -551,3 +551,37 @@ mod native {
         }
     }
 }
+
+#[kithara::test(native)]
+fn cached_seeks_only_probe_backend_misses(temp_dir: kithara_test_utils::TestTempDir) {
+    let scope = asset_scope(&temp_dir, "seek");
+    let store = scope.store();
+    let key = scope.key(&resource("segment.bin")).unwrap();
+    let trace = kithara_test_utils::test::usdt::scope();
+    assert!(store.open_resource(&key, None).is_err());
+    let writer = pending(store.acquire_resource(&key, None).unwrap());
+    writer.write_at(0, b"abcd").unwrap();
+    drop(writer.commit(Some(4)).unwrap());
+
+    for offset in [3, 0, 2, 1].into_iter().cycle().take(100) {
+        let reader = store.open_resource(&key, None).unwrap();
+        assert_eq!(
+            read_bytes(&reader, offset, 1),
+            [b'a' + u8::try_from(offset).unwrap()]
+        );
+    }
+    let events = trace.events();
+    drop(trace);
+    let thread = thread::current().id();
+    for probe in ["acquire_resource_with_ctx", "open_resource_with_ctx"] {
+        let count = events
+            .iter()
+            .filter(|event| {
+                event.target == "kithara_assets_probe"
+                    && event.thread == thread
+                    && event.probe == probe
+            })
+            .count();
+        assert_eq!(count, 1, "{probe}");
+    }
+}

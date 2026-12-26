@@ -266,7 +266,6 @@ where
     type Context = A::Context;
     type ReadyRes = A::ReadyRes;
 
-    #[kithara::probe]
     fn acquire_resource_with_ctx(
         &self,
         key: &ResourceKey,
@@ -282,7 +281,6 @@ where
         self.inner.acquire_resource_with_ctx(key, identity, ctx)
     }
 
-    #[kithara::probe]
     fn open_resource_with_ctx(
         &self,
         key: &ResourceKey,
