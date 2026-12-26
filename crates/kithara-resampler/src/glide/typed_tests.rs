@@ -17,33 +17,48 @@ use crate::{
 };
 
 macro_rules! typed_pools {
-    ($($name:ident: $ty:ty),+ $(,)?) => {
+    ($($name:ident: $ty:ty = $base:expr),+ $(,)?) => {
         #[derive(Pool)]
         struct TypedPools {
             raw: PoolSlot<f32>,
             integer: PoolSlot<VecKey<i128, 8>>,
             double: PoolSlot<VecKey<f64, 8>>,
+            f32s: PoolSlot<VecKey<Sample<f32>, 8>>,
+            f64s: PoolSlot<VecKey<Sample<f64>, 8>>,
             $($name: PoolSlot<VecKey<Sample<$ty>, 8>>,)+
         }
         fn pools(bytes: usize) -> PoolRegion<TypedPools> {
             let config = PoolConfig::builder().max_buffers(64).build();
             TypedPools::builder(OverallBudget(bytes))
                 .raw(config).integer(config).double(config)
-                $(.$name(config))+
+                .f32s(config).f64s(config)$(.$name(config))+
                 .build().expect("typed pool budget")
         }
+        $(
+            #[kithara::test(native)]
+            fn $name() {
+                let b = $base;
+                native_control::<$ty>([b, b + 2, b + 4, b + 6, b + 8], b + 1);
+            }
+        )+
     };
 }
+
 typed_pools!(
-    s8: i8, u8s: u8, s16: i16, u16s: u16, s24: I24, u24s: U24,
-    s32: i32, u32s: u32, s64: i64, u64s: u64, f32s: f32, f64s: f64,
+    signed_8: i8 = 100_i8, unsigned_8: u8 = 200_u8,
+    signed_16: i16 = 30_000_i16, unsigned_16: u16 = 60_000_u16,
+    signed_24: I24 = 8_000_000_i32, unsigned_24: U24 = 16_000_000_u32,
+    signed_32: i32 = i32::MAX - 16, unsigned_32: u32 = u32::MAX - 16,
+    signed_64: i64 = i64::MAX - 16, unsigned_64: u64 = u64::MAX - 16,
 );
+
 fn processor<T: GlideSample>(ratio: f64, anti_alias: bool) -> GlideResampler<T>
 where
     TypedPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
     configured_processor(ratio, anti_alias, 1, Interpolation::Linear)
 }
+
 fn configured_processor<T: GlideSample>(
     ratio: f64,
     anti_alias: bool,
@@ -64,12 +79,10 @@ where
         .build();
     create_resampler(&config).expect("typed Glide preparation")
 }
-fn settings(
-    ratio: f64,
-    channels: usize,
-    chunk: usize,
-    bytes: usize,
-) -> ResamplerSettings<TypedPools> {
+
+type Settings = ResamplerSettings<TypedPools>;
+
+fn settings(ratio: f64, channels: usize, chunk: usize, bytes: usize) -> Settings {
     ResamplerSettings::builder()
         .channels(NonZeroUsize::new(channels).expect("channels"))
         .mode(ResamplerMode::VariableRatio {
@@ -81,29 +94,31 @@ fn settings(
         .pools(pools(bytes))
         .build()
 }
+
 fn glide<T: GlideSample>(stream: &mut GlideResampler<T>, frames: u32, target: f64) {
     let frames = NonZeroU32::new(frames).expect("ramp");
-    stream
-        .control_mut()
-        .expect("control")
-        .glide_ratio(RatioGlide::new(frames, target))
-        .expect("glide");
+    let control = stream.control_mut().expect("control");
+    let command = RatioGlide::new(frames, target);
+    control.glide_ratio(command).expect("glide");
 }
+
 fn process<T>(r: &mut impl Resampler<T>, src: &[T], dst: &mut [T]) -> ResamplerProcess {
     r.process_into_buffer(&[src], &mut [dst]).expect("process")
 }
+
 fn flush<T>(r: &mut impl Resampler<T>, src: &[T], dst: &mut [T]) -> ResamplerProcess {
     r.flush_into_buffer(&[src], &mut [dst]).expect("flush")
 }
-fn drain_partitions<T: GlideSample>(
-    resampler: &mut GlideResampler<T>,
+
+fn drain_partitions<T: Copy>(
+    r: &mut impl Resampler<T>,
     input: &[T],
-    capacity: usize,
+    cap: usize,
 ) -> (usize, Vec<T>) {
     let (mut result, mut consumed) = (Vec::new(), 0);
     for _ in 0..64 {
-        let mut output = vec![input[0]; capacity];
-        let c = process(resampler, &input[consumed..], &mut output);
+        let mut output = vec![input[0]; cap];
+        let c = process(r, &input[consumed..], &mut output);
         consumed += c.first();
         result.extend_from_slice(&output[..c.second()]);
         if c.first() == 0 && c.second() == 0 {
@@ -112,6 +127,7 @@ fn drain_partitions<T: GlideSample>(
     }
     (consumed, result)
 }
+
 #[kithara::test(native)]
 fn position_and_output_planes_share_the_region_budget() {
     let backend = GlideBackend::new();
@@ -128,6 +144,7 @@ fn position_and_output_planes_share_the_region_budget() {
         ));
     }
 }
+
 fn native_control<T>(raw: [T::Raw; 5], midpoint: T::Raw)
 where
     T: SampleRepr,
@@ -153,22 +170,7 @@ where
     backend.validate_format::<T>().expect("native capability");
     assert!(!backend.supports_format::<u8>() || T::BIT_DEPTH == 8);
 }
-macro_rules! native {
-    ($($name:ident: $ty:ty = $base:expr),+ $(,)?) => {$(
-        #[kithara::test(native)]
-        fn $name() {
-            let b = $base;
-            native_control::<$ty>([b, b + 2, b + 4, b + 6, b + 8], b + 1);
-        }
-    )+};
-}
-native!(
-    signed_8: i8 = 100_i8, unsigned_8: u8 = 200_u8,
-    signed_16: i16 = 30_000_i16, unsigned_16: u16 = 60_000_u16,
-    signed_24: I24 = 8_000_000_i32, unsigned_24: U24 = 16_000_000_u32,
-    signed_32: i32 = i32::MAX - 16, unsigned_32: u32 = u32::MAX - 16,
-    signed_64: i64 = i64::MAX - 16, unsigned_64: u64 = u64::MAX - 16,
-);
+
 #[kithara::test(native)]
 fn float_native_controls() {
     native_control::<f32>([-0.0, 0.5, 1.0, 1.5, 2.0], 0.25);
@@ -178,19 +180,18 @@ fn float_native_controls() {
         base + 0.25,
     );
 }
+
 #[kithara::test(native)]
 fn typed_unity_preserves_signed_zero_and_subnormal_bits() {
     let input = [-0.0, f64::from_bits(1), 1.0 + 2.0_f64.powi(-40)]
         .map(|x| Sample::<f64>::new(x).expect("finite"));
     let mut output = [Sample::<f64>::new(42.0).expect("sentinel"); 3];
-    let mut stream = processor::<Sample<f64>>(1.0, true);
-    let counts = process(&mut stream, &input, &mut output);
+    let counts = process(&mut processor(1.0, true), &input, &mut output);
     assert_eq!((counts.first(), counts.second()), (3, 3));
-    assert_eq!(
-        input.map(|s| s.get().to_bits()),
-        output.map(|s| s.get().to_bits())
-    );
+    let bits = |s: Sample<f64>| s.get().to_bits();
+    assert_eq!(input.map(bits), output.map(bits));
 }
+
 #[kithara::test(native)]
 fn unity_after_ramp_bypasses_filter_at_every_capacity() {
     let input = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(|x| Sample::<f64>::new(x).expect("finite"));
@@ -216,6 +217,37 @@ fn unity_after_ramp_bypasses_filter_at_every_capacity() {
     let (_, output) = drain_partitions(&mut fractional, &input, 2);
     assert_eq!(output[3].get(), 0.5);
 }
+
+#[kithara::test(native)]
+fn unity_boundary_is_independent_of_input_and_output_splits() {
+    let mut input = [Sample::<f64>::new(0.0).expect("zero"); 18];
+    input[16] = Sample::<f64>::new(1.0).expect("impulse");
+    let mut out = [input[0]; 9];
+    let start = || {
+        let mut stream = processor::<Sample<f64>>(2.4, true);
+        glide(&mut stream, 9, 1.0);
+        stream
+    };
+    let pair = ResamplerProcess::new;
+    let mut split = start();
+    let dst = &mut out[..8];
+    assert_eq!(flush(&mut split, &input[..16], dst), pair(14, 8));
+    assert_eq!(flush(&mut split, &input[14..16], dst), pair(2, 1));
+    assert_eq!(flush(&mut start(), &input[..16], &mut out), pair(16, 9));
+    for end in [15, 18] {
+        let mut stream = start();
+        let a = process(&mut stream, &input[..end], &mut out);
+        if end == 15 {
+            assert_eq!(a, pair(14, 8));
+            assert_eq!(flush(&mut stream, &input[14..], &mut out), pair(2, 1));
+        } else {
+            assert_eq!(a, pair(16, 9));
+        }
+        assert_eq!(flush(&mut stream, &input[16..], &mut out), pair(2, 2));
+        assert_eq!(out[..2], input[16..]);
+    }
+}
+
 #[kithara::test(native)]
 fn pending_impulse_keeps_the_ramp_cutoff_across_input_splits() {
     let input = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0].map(|x| Sample::<f64>::new(x).expect("finite"));
@@ -232,6 +264,7 @@ fn pending_impulse_keeps_the_ramp_cutoff_across_input_splits() {
     };
     assert_eq!(render(4), render(7));
 }
+
 #[kithara::test(native)]
 fn typed_ramp_capacity_and_reset_preserve_phase() {
     let input: Vec<_> = (0_i64..31)
@@ -241,26 +274,19 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
         let mut resampler = processor::<Sample<i64>>(0.75, false);
         glide(&mut resampler, 9, 1.25);
         let (consumed, result) = drain_partitions(&mut resampler, &input, capacity);
-        (
-            consumed,
-            result.into_iter().map(Sample::get).collect::<Vec<_>>(),
-        )
+        let codes: Vec<_> = result.into_iter().map(Sample::get).collect();
+        (consumed, codes)
     };
     assert_eq!(render(1), render(32));
     let (_, actual) = render(32);
-    let mut position = 0.0_f64;
-    let mut reference = Vec::new();
+    let (mut reference, mut position) = (Vec::new(), 0.0_f64);
     for frame in 0..64_u32 {
         if position >= 30.0 {
             break;
         }
         let delta = num_traits::ToPrimitive::to_i64(&(position * 16.0).round()).expect("ref");
         reference.push((1_i64 << 60) + delta);
-        position += if frame < 9 {
-            0.75 + f64::from(frame) * (0.5 / 9.0)
-        } else {
-            1.25
-        };
+        position += 0.75 + f64::from(frame.min(9)) * (0.5 / 9.0);
     }
     assert_eq!(actual, reference);
     let mut live = processor::<Sample<i64>>(1.25, true);
@@ -275,6 +301,7 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
     assert_eq!(scratch[..a.second()], expected[..b.second()]);
     assert_drained(&mut live, &mut scratch);
 }
+
 fn assert_drained<T: GlideSample>(stream: &mut GlideResampler<T>, output: &mut [T]) {
     let mut planes = [output];
     for _ in 0..3 {
@@ -282,6 +309,7 @@ fn assert_drained<T: GlideSample>(stream: &mut GlideResampler<T>, output: &mut [
         assert_eq!(frames, 0);
     }
 }
+
 #[kithara::test(native)]
 fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
     let sample = Sample::<u64>::new(u64::MAX - 3).expect("sample");
@@ -300,6 +328,7 @@ fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
     resampler.reset();
     assert_eq!(flush(&mut resampler, &[sample], &mut output), counts);
 }
+
 #[kithara::test(native)]
 fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
     let sample = Sample::<i64>::new(123).expect("sample");
@@ -356,16 +385,19 @@ fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
         assert!(consumed >= min_consumed);
     }
 }
+
+#[kithara::allow_block]
+fn release<T>(value: T) {
+    drop(value);
+}
+
 #[kithara::test(native)]
 async fn typed_filter_retuning_uses_only_prepared_storage() {
     #[kithara::allow_block]
     fn prepare() -> GlideResampler<Sample<i64>> {
         processor(1.0, true)
     }
-    #[kithara::allow_block]
-    fn release(resampler: GlideResampler<Sample<i64>>) {
-        drop(resampler);
-    }
+
     #[kithara::no_block(budget_ms = 1_000)]
     async fn process(
         resampler: &mut GlideResampler<Sample<i64>>,
@@ -385,6 +417,7 @@ async fn typed_filter_retuning_uses_only_prepared_storage() {
     }
     release(resampler);
 }
+
 #[kithara::test(native)]
 async fn typed_rejection_preserves_all_planes_and_stream_state() {
     #[kithara::allow_block]
@@ -393,10 +426,7 @@ async fn typed_rejection_preserves_all_planes_and_stream_state() {
         glide(&mut processor, 9, 1.25);
         processor
     }
-    #[kithara::allow_block]
-    fn release(processors: [GlideResampler<Sample<f64>>; 2]) {
-        drop(processors);
-    }
+
     #[kithara::no_block(budget_ms = 1_000)]
     async fn check(processors: &mut [GlideResampler<Sample<f64>>; 2], exact: bool) {
         let [live, fresh] = processors;
@@ -407,10 +437,8 @@ async fn typed_rejection_preserves_all_planes_and_stream_state() {
         let sentinel = Sample::<f64>::new(42.0).expect("sentinel");
         let mut output = [[sentinel; 10]; 2];
         for ratio in [f64::NAN, 0.0, 9.0] {
-            assert!(matches!(
-                live.control_mut().expect("control").set_ratio(ratio),
-                Err(ResamplerError::InvalidRatio(_))
-            ));
+            let result = live.control_mut().expect("control").set_ratio(ratio);
+            assert!(matches!(result, Err(ResamplerError::InvalidRatio(_))));
         }
         let mut planes = output.each_mut().map(<[_; 10]>::as_mut_slice);
         let failure = if exact {
@@ -439,6 +467,7 @@ async fn typed_rejection_preserves_all_planes_and_stream_state() {
         }
     }
 }
+
 #[kithara::test(native)]
 fn anti_alias_glide_partitions_match_independent_recurrence() {
     let input: Vec<_> = (0..31)
@@ -480,11 +509,8 @@ fn anti_alias_glide_partitions_match_independent_recurrence() {
             let plane = if frame < 9 { &ramp_f } else { &post_f };
             let b = num_traits::ToPrimitive::to_usize(&pos.floor()).expect("coordinate");
             reference.push((plane[b + 1] - plane[b]).mul_add(pos.fract(), plane[b]));
-            pos += if frame < 9 {
-                from + f64::from(frame) * step
-            } else {
-                to
-            };
+            let rate = from + f64::from(frame) * step;
+            pos += if frame < 9 { rate } else { to };
         }
         for capacity in [1, 3, 32] {
             let mut resampler = processor::<Sample<f64>>(from, true);
@@ -492,11 +518,8 @@ fn anti_alias_glide_partitions_match_independent_recurrence() {
             let (_, actual) = drain_partitions(&mut resampler, &input, capacity);
             assert_eq!(actual.len(), reference.len());
             for (a, b) in actual.iter().zip(&reference) {
-                assert!(
-                    (a.get() - b).abs() < 1e-12,
-                    "cap {capacity}: {} vs {b}",
-                    a.get()
-                );
+                let value = a.get();
+                assert!((value - b).abs() < 1e-12, "cap {capacity}: {value} vs {b}");
             }
         }
     }
