@@ -1214,18 +1214,25 @@ mod slot_params_and_production_rack {
         assert_eq!(shown(&glue, 2), (Some(Glue), vec![0.2, 1.0]));
         let (drive, _) = edit(vec![select(second, Some(Drive))]).await;
         assert_eq!(shown(&drive, 1).0, Some(Drive));
-        let (back, heard) = edit(vec![select(second, Some(Glue))]).await;
+        const ATTACK_FRAME: usize = 1024;
+        h.host()
+            .fx(When::Next, vec![select(second, Some(Glue))])
+            .await
+            .expect("recall Glue");
+        let _ = h.render(ATTACK_FRAME).await;
+        let heard = left(&h.render(512).await);
+        let back = h.host().fx_snapshot().await;
         assert_eq!(shown(&back, 1), shown(&glue, 1), "its own Amount returns");
         let distance_to_a_lone_glue = |amount| {
             let amount = Amount::checked(amount).expect("an Amount");
             let config = GlueCompressorConfig::builder().amount(amount).build();
             let rate = NonZeroU32::new(SAMPLE_RATE).expect("rate");
             let mut alone = GlueCompressor::new(rate, rate, config).expect("a processor");
-            let level = vec![LEVEL * 1.9; 8_192 + heard.len()];
+            let level = vec![LEVEL * 1.9; ATTACK_FRAME + heard.len()];
             let [mut pressed, mut right] = [level.clone(), level.clone()];
             let wet = [&mut pressed[..], &mut right[..]];
             alone.process([&level, &level], wet).expect("equal lengths");
-            let pairs = heard.iter().zip(&pressed[8_192..]);
+            let pairs = heard.iter().zip(&pressed[ATTACK_FRAME..]);
             pairs.fold(0.0_f32, |far, (out, alone)| far.max((out - alone).abs()))
         };
         assert!(distance_to_a_lone_glue(0.9) <= 1e-4);

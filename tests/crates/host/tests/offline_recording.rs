@@ -3,18 +3,23 @@
 use std::{
     env, io,
     num::{NonZeroU32, NonZeroUsize},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use kithara::{
     assets::{AssetResource, AssetResourceState, AssetSource, AssetStore, ReadSide, ResourceKey},
     broadcast::{Broadcast, BroadcastConfig},
     command::When,
+    effects::MasterFx,
     encode::EncodeConfig,
     host::{
-        Host, HostConfig, HostSettings, HostSettingsControl, MetronomeConfigControl, Tap,
-        production_master_fx,
+        FxParamChange, Host, HostConfig, HostSettings, HostSettingsControl, MetronomeConfigControl,
+        Tap, production_master_fx,
     },
-    output::{OfflineRenderError, OfflineRenderRequest, OfflineRenderer, OutputGroup},
+    output::{LiveOutput, OfflineRenderError, OfflineRenderRequest, OfflineRenderer, OutputGroup},
     platform::{CancelScope, time::Duration, tokio::task::spawn_blocking},
     play::{FxSlotAddress, FxSlotChange, FxSlotEdit, SessionDuckingMode},
     record::{
@@ -28,7 +33,7 @@ use kithara::{
 use kithara_integration_tests::{
     bufpool_ext::{TestPools, pools},
     kithara, memory_asset_store,
-    offline::render_blocks,
+    offline::{ROOMY_CAPACITY, render_blocks},
 };
 use kithara_test_utils::wait_until_blocking;
 
@@ -216,29 +221,83 @@ async fn take(processed: bool, outputs: Option<OutputGroup>) -> Vec<f32> {
     let (harness, second) = master_mix(production_master_fx(), SessionDuckingMode::Off).await;
     let host = harness.host();
     if processed {
-        let sub = FxSlotChange {
-            slot: FxSlotAddress::Master(0),
+        let slot = FxSlotAddress::Master(2);
+        let amount = FxSlotChange {
+            slot,
+            edit: FxSlotEdit::Control(
+                MasterFx::Glue,
+                FxParamChange {
+                    index: 0,
+                    value: 1.0,
+                },
+            ),
+        };
+        let enable = FxSlotChange {
+            slot,
             edit: FxSlotEdit::Switch(true),
         };
-        host.fx(When::Next, vec![sub]).await.expect("enable Sub");
+        host.fx(When::Next, vec![amount, enable])
+            .await
+            .expect("enable Glue");
     }
     let click = outputs.is_some();
     host.with(move |host| host.metronome().set_enabled(click))
         .await
         .expect("set metronome");
-    if let Some(outputs) = outputs {
+    let mut tap = if let Some(outputs) = outputs {
         host.attach_outputs(Tap::Master, outputs)
             .await
             .expect("master fanout");
-    }
+        None
+    } else {
+        Some(
+            host.attach_tap(Tap::Master, ROOMY_CAPACITY)
+                .await
+                .expect("reference master"),
+        )
+    };
     let samples = render_blocks(&harness, 64).await;
-    if click {
-        host.detach_tap(Tap::Master).await.expect("release master");
+    if let Some(master) = &mut tap {
+        assert_eq!(master.drain(), samples);
     }
+    host.detach_tap(Tap::Master).await.expect("release master");
     assert_eq!(harness.metrics().underruns(), 0);
     drop(second);
     harness.close().await;
     samples
+}
+
+struct CheckedFeed<O> {
+    output: O,
+    reference: Vec<f32>,
+    matched: Arc<AtomicUsize>,
+    cursor: usize,
+}
+
+impl<O: LiveOutput> LiveOutput for CheckedFeed<O> {
+    fn reconfigure(&mut self, spec: AudioSpec) {
+        self.output.reconfigure(spec);
+    }
+
+    fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
+        let end = self.cursor + 2 * frames;
+        let samples = left
+            .iter()
+            .zip(right)
+            .take(frames)
+            .flat_map(|(&l, &r)| [l, r]);
+        let matches = self
+            .reference
+            .get(self.cursor..end)
+            .is_some_and(|expected| samples.eq(expected.iter().copied()));
+        if matches && self.matched.load(Ordering::Relaxed) == self.cursor / 2 {
+            self.matched.store(end / 2, Ordering::Relaxed);
+        } else {
+            self.matched.store(usize::MAX, Ordering::Relaxed);
+        }
+        self.cursor = end;
+        self.output.write_stereo(frames, left, right);
+    }
 }
 
 #[kithara::test(tokio, timeout(Heavy))]
@@ -273,7 +332,13 @@ async fn master_fanout_records_and_broadcasts_the_processed_sum_without_the_clic
     let (broadcast, stream) = Broadcast::start(config).expect("loopback broadcast");
     let mut group = OutputGroup::new();
     group.push(record);
-    group.push(broadcast);
+    let matched = Arc::new(AtomicUsize::new(0));
+    group.push(CheckedFeed {
+        output: broadcast,
+        reference: reference.clone(),
+        matched: Arc::clone(&matched),
+        cursor: 0,
+    });
     let monitor = take(true, Some(group)).await;
     assert_eq!(monitor.len(), reference.len());
     let clicks = monitor
@@ -284,6 +349,7 @@ async fn master_fanout_records_and_broadcasts_the_processed_sum_without_the_clic
     assert!((1..reference.len()).contains(&clicks));
 
     let frames = reference.len() / usize::from(CHANNELS);
+    assert_eq!(matched.load(Ordering::Relaxed), frames);
     spawn_blocking(move || {
         stream.stop();
         let status = stream.status();

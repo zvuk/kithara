@@ -20,7 +20,7 @@ use crate::{
 /// Caller object custody and main-thread continuations for the Queue's postbox.
 pub(crate) struct WasmInner {
     pub(super) items: Arc<Mutex<ItemRegistry>>,
-    pub(super) routes: Routes,
+    pub(in crate::web) routes: Routes,
     pub(super) bridge: QueueBridge,
 }
 

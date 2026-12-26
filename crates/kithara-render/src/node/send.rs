@@ -1,24 +1,21 @@
-use std::ops::Range;
-
 use firewheel::{
     StreamInfo,
     channel_config::{ChannelConfig, ChannelCount},
     node::{
         AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig,
-        NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStore, ProcStreamCtx, ProcessStatus,
+        NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
     },
 };
 use kithara_effects::{DeckEffect, FxParamChange};
 use kithara_platform::sync::Mutex;
 use kithara_test_utils::kithara;
+use kithara_warp::RenderContext;
 
 use crate::{
     bridge::FxSlotAddress,
     consts::MIN_STEREO,
-    rt::{FxSlotStore, read_fx_slots},
+    rt::{FxSlotStore, read_fx_slots, read_render_context},
 };
-
-type MasterTiming = fn(&ProcStore, usize, &mut dyn FnMut(Range<usize>, f64));
 
 /// One session FX slot's effect over the node input.
 /// A rack slot's shared SEND returns only its wet signal.
@@ -26,20 +23,9 @@ type MasterTiming = fn(&ProcStore, usize, &mut dyn FnMut(Range<usize>, f64));
 pub struct SendNode {
     effect: Mutex<Option<Box<dyn DeckEffect>>>,
     slot: FxSlotAddress,
-    timing: Option<MasterTiming>,
 }
 
 impl SendNode {
-    /// Visits the applied master ranges in order with their half-beat durations.
-    /// The ranges must partition the block at the original frame offsets.
-    #[must_use]
-    pub fn master(index: usize, effect: Box<dyn DeckEffect>, timing: MasterTiming) -> Self {
-        Self {
-            timing: Some(timing),
-            ..Self::new(FxSlotAddress::Master(index), effect)
-        }
-    }
-
     /// A node that runs `effect` for `slot`, prepared off the audio thread,
     /// for the session's lifetime.
     #[must_use]
@@ -47,7 +33,6 @@ impl SendNode {
         Self {
             effect: Mutex::new(Some(effect)),
             slot,
-            timing: None,
         }
     }
 }
@@ -70,9 +55,7 @@ impl AudioNode for SendNode {
             .take()
             .ok_or_else(|| NodeError(Box::new(EffectTaken)))?;
         effect.update_sample_rate(cx.stream_info.sample_rate);
-        let mut processor = SendProcessor::with_slot(self.slot, effect);
-        processor.timing = self.timing;
-        Ok(processor)
+        Ok(SendProcessor::with_slot(self.slot, effect))
     }
 
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
@@ -90,24 +73,13 @@ pub(crate) struct SendProcessor {
     effect: Box<dyn DeckEffect>,
     seen_revision: u64,
     slot: FxSlotAddress,
-    timing: Option<MasterTiming>,
+    half_beat: Option<f64>,
 }
 
 impl SendProcessor {
     #[cfg(test)]
     fn new(effect: Box<dyn DeckEffect>) -> Self {
         Self::with_slot(FxSlotAddress::Rack(0), effect)
-    }
-
-    fn with_slot(slot: FxSlotAddress, effect: Box<dyn DeckEffect>) -> Self {
-        let delivered = vec![None; effect.parameters().len()].into_boxed_slice();
-        Self {
-            delivered,
-            effect,
-            slot,
-            timing: None,
-            seen_revision: 0,
-        }
     }
 
     fn deliver_at(&mut self, store: &FxSlotStore, offset: usize) {
@@ -146,7 +118,7 @@ impl SendProcessor {
     fn run_with_store(
         &mut self,
         store: &FxSlotStore,
-        context: &ProcStore,
+        tempos: impl Iterator<Item = (usize, f64)>,
         silent: bool,
         (inputs, outputs): (&[&[f32]], &mut [&mut [f32]]),
         frames: usize,
@@ -160,63 +132,59 @@ impl SendProcessor {
             }
             return false;
         }
-        if self.timing.is_none()
-            && (!changed || store.next_slot_change_offset(self.slot, 0, frames) == frames)
-        {
-            if changed {
-                self.deliver_at(store, 0);
-                self.seen_revision = target_revision;
-            }
-            return self.run(silent, inputs, outputs, frames);
-        }
-        let ([left, right, ..], [wet_left, wet_right, ..]) = (inputs, outputs) else {
-            self.deliver_at(store, frames.saturating_sub(1));
-            self.seen_revision = target_revision;
-            return false;
-        };
+        let mut tempos = tempos.peekable();
+        let mut next_edit = if changed { 0 } else { frames };
+        let mut cursor = 0;
         let mut ran = false;
-        let timing = self.timing;
-        let mut process = |range: Range<usize>, seconds: Option<f64>| {
-            if let Some(seconds) = seconds {
+        while cursor < frames {
+            if cursor == next_edit {
+                self.deliver_at(store, cursor);
+                next_edit = store.next_slot_change_offset(self.slot, cursor, frames);
+            }
+            while let Some((_, seconds)) = tempos.next_if(|&(offset, _)| offset == cursor) {
                 self.effect.set_half_beat(seconds);
+                self.half_beat = Some(seconds);
             }
-            let mut cursor = range.start;
-            while cursor < range.end {
-                let end = if changed {
-                    self.deliver_at(store, cursor);
-                    store.next_slot_change_offset(self.slot, cursor, range.end)
-                } else {
-                    range.end
-                };
-                if !silent || !self.effect.tail_exhausted() {
-                    if !ran && cursor > 0 {
-                        wet_left[..cursor].fill(0.0);
-                        wet_right[..cursor].fill(0.0);
-                    }
-                    self.effect.process(
-                        [&left[cursor..end], &right[cursor..end]],
-                        [&mut wet_left[cursor..end], &mut wet_right[cursor..end]],
-                    );
-                    ran = true;
-                } else if ran {
-                    wet_left[cursor..end].fill(0.0);
-                    wet_right[cursor..end].fill(0.0);
+            let end = tempos
+                .peek()
+                .map_or(next_edit, |&(offset, _)| offset.min(next_edit));
+            if cursor == 0 && end == frames {
+                self.seen_revision = target_revision;
+                return self.run(silent, inputs, outputs, frames);
+            }
+            let ([left, right, ..], [wet_left, wet_right, ..]) = (inputs, &mut *outputs) else {
+                self.deliver_at(store, frames - 1);
+                break;
+            };
+            if !silent || !self.effect.tail_exhausted() {
+                if !ran && cursor > 0 {
+                    wet_left[..cursor].fill(0.0);
+                    wet_right[..cursor].fill(0.0);
                 }
-                cursor = end;
+                self.effect.process(
+                    [&left[cursor..end], &right[cursor..end]],
+                    [&mut wet_left[cursor..end], &mut wet_right[cursor..end]],
+                );
+                ran = true;
+            } else if ran {
+                wet_left[cursor..end].fill(0.0);
+                wet_right[cursor..end].fill(0.0);
             }
-        };
-        let mut covered = false;
-        if let Some(visit) = timing {
-            visit(context, frames, &mut |range, seconds| {
-                covered = true;
-                process(range, Some(seconds));
-            });
-        }
-        if !covered {
-            process(0..frames, None);
+            cursor = end;
         }
         self.seen_revision = target_revision;
         ran
+    }
+
+    fn with_slot(slot: FxSlotAddress, effect: Box<dyn DeckEffect>) -> Self {
+        let delivered = vec![None; effect.parameters().len()].into_boxed_slice();
+        Self {
+            delivered,
+            effect,
+            slot,
+            half_beat: None,
+            seen_revision: 0,
+        }
     }
 }
 
@@ -235,7 +203,29 @@ impl AudioNodeProcessor for SendProcessor {
         let silent = info.in_silence_mask.all_channels_silent(MIN_STEREO);
         let io = (buffers.inputs, buffers.outputs);
         let ran = match read_fx_slots(&extra.store) {
-            Some(s) => self.run_with_store(s, &extra.store, silent, io, info.frames),
+            Some(s) => {
+                let context = (info.frames != 0 && matches!(self.slot, FxSlotAddress::Master(_)))
+                    .then(|| read_render_context(&extra.store, info).ok())
+                    .flatten();
+                let mut last = self.half_beat;
+                let tempos = context
+                    .iter()
+                    .flat_map(RenderContext::tempos)
+                    .filter_map(|anchor| {
+                        let offset = i64::from(anchor.frame()).saturating_sub(info.clock_samples.0);
+                        let offset = usize::try_from(offset.max(0)).ok()?;
+                        let seconds = 0.5 / anchor.target_beats_per_second();
+                        if offset >= info.frames
+                            || !(0.03..=30.0).contains(&seconds)
+                            || last == Some(seconds)
+                        {
+                            return None;
+                        }
+                        last = Some(seconds);
+                        Some((offset, seconds))
+                    });
+                self.run_with_store(s, tempos, silent, io, info.frames)
+            }
             None => self.run(silent, io.0, io.1, info.frames),
         };
         if ran {
@@ -347,6 +337,25 @@ mod tests {
             .then(|| wet[0].clone())
     }
 
+    fn run_block(
+        processor: &mut SendProcessor,
+        store: &FxSlotStore,
+        input: &[f32],
+        timing: &[(usize, f64)],
+    ) -> Vec<f32> {
+        let mut left = vec![0.0; input.len()];
+        let mut right = left.clone();
+        assert!(processor.run_with_store(
+            store,
+            timing.iter().copied(),
+            false,
+            (&[input, input], &mut [&mut left, &mut right]),
+            input.len()
+        ));
+        assert_eq!(left, right);
+        left
+    }
+
     #[kithara::test]
     #[case::tempo_alone(false)]
     #[case::coincident_amount(true)]
@@ -368,30 +377,13 @@ mod tests {
         let slot = FxSlotAddress::Master(0);
         let mut processor = SendProcessor::with_slot(slot, prepare(&config));
         let mut reference = prepare(&config);
-        let context = ProcStore::with_capacity(1);
+
         let loud = [1.0; 22_050];
-        let run_block = |processor: &mut SendProcessor, store: &FxSlotStore, input: &[f32]| {
-            let mut left = vec![0.0; input.len()];
-            let mut right = left.clone();
-            assert!(processor.run_with_store(
-                store,
-                &context,
-                false,
-                (&[input, input], &mut [&mut left, &mut right]),
-                input.len()
-            ));
-            assert_eq!(left, right);
-            left
-        };
         assert_eq!(
-            run_block(&mut processor, &store, &loud),
+            run_block(&mut processor, &store, &loud, &[]),
             predict(&mut *reference, &loud)
         );
         store.begin_block();
-        processor.timing = Some(|_, frames, visit| {
-            visit(0..CHANGE, 0.25);
-            visit(CHANGE..frames, 0.30);
-        });
         let mut probe = [0.1; BLOCK];
         let mut expected = predict(&mut *reference, &probe[..CHANGE]);
         if edit {
@@ -415,7 +407,69 @@ mod tests {
         }
         reference.set_half_beat(0.30);
         expected.extend(predict(&mut *reference, &probe[CHANGE..]));
-        assert_eq!(run_block(&mut processor, &store, &probe), expected);
+        assert_eq!(
+            run_block(&mut processor, &store, &probe, &[(0, 0.25), (CHANGE, 0.30)]),
+            expected
+        );
+    }
+
+    #[kithara::test]
+    fn master_edits_during_a_fade_retain_tempo_across_missing_blocks() {
+        use kithara_command::{Batch, When};
+        use kithara_effects::{FxSlot, Switch, glue_compressor::GlueCompressorConfig};
+
+        use crate::bridge::{DeckProtocol, FxCellChange, FxRackSnapshot};
+
+        let config = Switch::new(GlueCompressorConfig::default());
+        let params = <Switch<GlueCompressorConfig> as FxSlot<()>>::parameters(&config);
+        let schema = FxRackSnapshot::new([], [(params, None)]);
+        let mut store = FxSlotStore::new(&schema, 2);
+        let slot = FxSlotAddress::Master(0);
+        let mut processor = SendProcessor::with_slot(slot, prepare(&config));
+        let mut reference = prepare(&config);
+        let cfg = kithara_command::ChannelConfig::builder().build();
+        let seq = kithara_command::channel::<DeckProtocol>(cfg)
+            .0
+            .send(
+                When::Next,
+                Batch {
+                    basis: Vec::new(),
+                    commands: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert!(!processor.run_with_store(
+            &store,
+            [(0, 0.3)].into_iter(),
+            false,
+            (&[], &mut []),
+            0
+        ));
+        assert_eq!(processor.half_beat, None);
+        store.begin_block();
+        store.record_change(30, seq, FxCellChange::new(slot, 1, 1.0));
+        store.record_change(173, seq, FxCellChange::new(slot, 0, 1.0));
+        let mut expected = predict(&mut *reference, &[1.0; 30]);
+        reference.set(FxParamChange {
+            index: 1,
+            value: 1.0,
+        });
+        expected.extend(predict(&mut *reference, &[1.0; 143]));
+        reference.set(FxParamChange {
+            index: 0,
+            value: 1.0,
+        });
+        reference.set_half_beat(0.2);
+        expected.extend(predict(&mut *reference, &[1.0; 851]));
+        assert_eq!(
+            run_block(&mut processor, &store, &[1.0; 1024], &[(173, 0.2)]),
+            expected
+        );
+        store.begin_block();
+        assert_eq!(
+            run_block(&mut processor, &store, &[0.1; 1024], &[]),
+            predict(&mut *reference, &[0.1; 1024])
+        );
     }
 
     #[kithara::test]

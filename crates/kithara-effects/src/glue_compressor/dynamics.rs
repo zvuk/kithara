@@ -14,8 +14,10 @@ pub(super) struct Dynamics {
     rate: NonZeroU32,
     release_seconds: f64,
     reduction: AttackPoles,
-    makeup: OnePoleLowPass<2>,
-    makeup_weight: f64,
+    makeup: OnePoleLowPass<1>,
+    elapsed: f64,
+    initial: f64,
+    steady: f64,
 }
 
 impl Dynamics {
@@ -24,25 +26,68 @@ impl Dynamics {
             rate,
             release_seconds: consts::GLUE_RELEASE_SECONDS,
             reduction: AttackPoles::new(0.0, 0.0),
-            makeup: OnePoleLowPass::new(makeup_coefficient(rate))?,
-            makeup_weight: 0.0,
+            makeup: OnePoleLowPass::new(0.0)?,
+            elapsed: 0.0,
+            initial: 0.0,
+            steady: 0.0,
         };
         state.retune(rate)?;
         Ok(state)
     }
 
+    /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
+    pub(super) fn gain(&mut self, peak: f64, amount: f64) -> Result<Option<f32>, FilterError> {
+        let requested = reduction_db(peak, amount);
+        let mut request = [requested];
+        self.reduction.process(&mut request);
+        let applied = self.reduction.applied();
+        let makeup = self.makeup_db(applied)?;
+        if amount == 0.0 && applied < consts::GLUE_SETTLED_DB && makeup < consts::GLUE_SETTLED_DB {
+            return Ok(None);
+        }
+        Ok(Some(db_gain(makeup - applied)))
+    }
+
+    fn makeup_db(&mut self, applied: f64) -> Result<f64, FilterError> {
+        let hz = f64::from(self.rate.get());
+        let elapsed = (self.elapsed + applied / (consts::GLUE_MAX_REDUCTION_DB * hz)).min(1.0);
+        let step = if elapsed == 0.0 {
+            self.initial
+        } else if elapsed >= 1.0 {
+            self.steady
+        } else {
+            (hz * elapsed).recip().clamp(self.steady, self.initial)
+        };
+        self.makeup.retune(feedback(step))?;
+        let mut average = [applied.to_f32().expect("reduction is bounded to 0..=6 dB")];
+        self.makeup.process(&mut [&mut average[..]], 0..1)?;
+        self.elapsed = elapsed;
+        let average = f64::from(average[0]);
+        if average < consts::GLUE_FLUSH_DB {
+            self.makeup.reset();
+            if self.reduction.is_reset() {
+                self.elapsed = 0.0;
+            }
+            return Ok(0.0);
+        }
+        Ok(average.min(consts::GLUE_MAX_REDUCTION_DB))
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.reduction.reset();
+        self.makeup.reset();
+        self.elapsed = 0.0;
+    }
+
     pub(super) fn retune(&mut self, rate: NonZeroU32) -> Result<(), FilterError> {
-        self.makeup.retune(makeup_coefficient(rate))?;
+        let frame = f64::from(rate.get()).recip();
+        let steady = -(-frame / consts::GLUE_MAKEUP_SECONDS).exp_m1();
+        self.makeup.retune(feedback(steady))?;
+        self.steady = steady;
+        self.initial = -(-frame / consts::GLUE_ATTACK_SECONDS).exp_m1();
         self.rate = rate;
         self.retune_poles();
         Ok(())
-    }
-
-    pub(super) fn set_half_beat(&mut self, seconds: f64) {
-        if seconds.is_finite() && seconds > 0.0 && seconds != self.release_seconds {
-            self.release_seconds = seconds;
-            self.retune_poles();
-        }
     }
 
     fn retune_poles(&mut self) {
@@ -55,64 +100,22 @@ impl Dynamics {
         self.reduction.retune(attack_step, release_step);
     }
 
-    pub(super) fn reset(&mut self) {
-        self.reduction.reset();
-        self.makeup.reset();
-        self.makeup_weight = 0.0;
+    pub(super) fn set_half_beat(&mut self, seconds: f64) {
+        if (0.03..=30.0).contains(&seconds) && seconds != self.release_seconds {
+            self.release_seconds = seconds;
+            self.retune_poles();
+        }
     }
 
     /// True when silent input leaves no gain history. Both poles and the
     /// make-up average must be exact zero.
     pub(super) fn tail_exhausted(&self) -> bool {
-        self.reduction.is_reset() && self.makeup_weight == 0.0
-    }
-
-    fn makeup_db(&mut self, applied: f64, requested: f64) -> Result<f64, FilterError> {
-        const ATTACK_PRIOR: f64 = 0.005 / consts::GLUE_MAKEUP_SECONDS;
-        if self.makeup_weight < 1.0 {
-            self.makeup_weight = self.makeup_weight.max(requested.min(1.0).powi(4));
-        }
-        if self.makeup_weight == 0.0 {
-            return Ok(0.0);
-        }
-        let mut average = [(applied * self.makeup_weight)
-            .to_f32()
-            .expect("invariant: weighted reduction is bounded to 0..=6 dB")];
-        let mut weight = [self
-            .makeup_weight
-            .to_f32()
-            .expect("invariant: weight is in 0..=1")];
-        self.makeup
-            .process(&mut [&mut average[..], &mut weight[..]], 0..1)?;
-        let average = f64::from(average[0]).min(consts::GLUE_MAX_REDUCTION_DB);
-        if average < consts::GLUE_FLUSH_DB {
-            self.makeup.reset();
-            self.makeup_weight = 0.0;
-            return Ok(0.0);
-        }
-        let filled = f64::from(weight[0]);
-        Ok((average / (filled + ATTACK_PRIOR * (1.0 - filled))).min(consts::GLUE_MAX_REDUCTION_DB))
-    }
-
-    /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
-    pub(super) fn gain(&mut self, peak: f64, amount: f64) -> Result<Option<f32>, FilterError> {
-        let requested = reduction_db(peak, amount);
-        let mut request = [requested];
-        self.reduction.process(&mut request);
-        let applied = self.reduction.applied();
-        let makeup = self.makeup_db(applied, requested)?;
-        if amount == 0.0 && applied < consts::GLUE_SETTLED_DB && makeup < consts::GLUE_SETTLED_DB {
-            return Ok(None);
-        }
-        Ok(Some(db_gain(makeup - applied)))
+        self.reduction.is_reset() && self.elapsed == 0.0
     }
 }
 
-fn makeup_coefficient(rate: NonZeroU32) -> f32 {
-    (-1.0 / (f64::from(rate.get()) * consts::GLUE_MAKEUP_SECONDS))
-        .exp()
-        .to_f32()
-        .expect("an exponential of a finite negative value fits f32")
+fn feedback(step: f64) -> f32 {
+    (1.0 - step).to_f32().expect("finite feedback fits f32")
 }
 
 /// Quadratic soft knee joining unity slope to the selected compression ratio.
@@ -192,14 +195,19 @@ mod tests {
         let rate = NonZeroU32::new(1000).unwrap();
         let mut state = Dynamics::new(rate).unwrap();
         let mut average = 0.0;
-        let mut weight = 0.005;
-        let step = -(-0.001_f64).exp_m1();
+        let mut elapsed = 0.0_f64;
+        let hz = 1000.0;
         for peak in std::iter::repeat_n(1.0, 2000).chain(std::iter::repeat_n(0.0, 7000)) {
             let gain = state.gain(peak, 1.0).unwrap().expect("active Amount");
             let applied = state.reduction.applied();
+            elapsed = (elapsed + applied / (6.0 * hz)).min(1.0);
+            let step = if elapsed >= 1.0 {
+                -(-1.0 / hz).exp_m1()
+            } else {
+                (hz * elapsed).recip().min(-(-1.0 / (0.03 * hz)).exp_m1())
+            };
             average += step * (applied - average);
-            weight += step * (1.0 - weight);
-            let expected = average / weight;
+            let expected = average;
             let actual_makeup = 20.0 * f64::from(gain).log10() + applied;
             assert!((actual_makeup - expected).abs() < 0.001);
         }
@@ -210,14 +218,19 @@ mod tests {
     fn final_gain_does_not_scale_reduction_by_amount_again() {
         let mut state = Dynamics::new(NonZeroU32::new(48_000).unwrap()).unwrap();
         let mut average = 0.0;
-        let mut weight = 0.005;
-        let step = -(-1.0 / 48_000.0_f64).exp_m1();
+        let mut elapsed = 0.0_f64;
+        let hz = 48_000.0;
         for _ in 0..480 {
             let gain = state.gain(1.0, 0.25).unwrap().expect("active Amount");
             let applied = state.reduction.applied();
+            elapsed = (elapsed + applied / (6.0 * hz)).min(1.0);
+            let step = if elapsed >= 1.0 {
+                -(-1.0 / hz).exp_m1()
+            } else {
+                (hz * elapsed).recip().min(-(-1.0 / (0.03 * hz)).exp_m1())
+            };
             average += step * (applied - average);
-            weight += step * (1.0 - weight);
-            let expected = average / weight;
+            let expected = average;
             let actual_db = 20.0 * f64::from(gain).log10();
             assert!((actual_db - (expected - applied)).abs() < 0.0001);
         }
@@ -272,6 +285,7 @@ mod tests {
         for blocks in [&[64][..], &[37, 64, 13, 50, 1, 63]] {
             for (bpm, millis, expected) in [
                 (100, 300, 0.60),
+                (120, 250, 0.60),
                 (125, 240, 0.60),
                 (150, 200, 0.60),
                 (100, 150, 1.90),
@@ -288,6 +302,31 @@ mod tests {
                     assert!((after - 0.19).abs() <= 0.05);
                 }
             }
+        }
+    }
+
+    #[kithara::test]
+    fn release_survives_invalid_durations_and_rate_changes() {
+        let mut state = Dynamics::new(NonZeroU32::new(48_000).unwrap()).unwrap();
+        for _ in 0..24_000 {
+            let _ = state.gain(1.0, 1.0).unwrap();
+        }
+        state.set_half_beat(0.30);
+        for duration in [f64::NAN, f64::INFINITY, -1.0, 0.0, 0.029, 30.001] {
+            state.set_half_beat(duration);
+            assert_eq!(state.release_seconds, 0.30);
+        }
+        for _ in 0..7200 {
+            let _ = state.gain(0.1, 1.0).unwrap();
+        }
+        assert!((state.reduction.applied() - 1.90).abs() <= 0.05);
+        let elapsed = state.elapsed;
+        state.retune(NonZeroU32::new(96_000).unwrap()).unwrap();
+        assert_eq!(elapsed, state.elapsed);
+        assert!((recover(&mut state, 96_000, 150, 200, &[37, 64]) - 0.19).abs() <= 0.05);
+        for duration in [0.03, 30.0] {
+            state.set_half_beat(duration);
+            assert_eq!(state.release_seconds, duration);
         }
     }
 }

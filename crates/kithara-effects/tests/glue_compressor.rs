@@ -8,7 +8,7 @@ use std::{
 use ebur128::{EbuR128, Mode};
 use kithara_effects::{
     DeckEffect, FxParamChange, FxParamMapping, FxParamUnit, FxSlot, LimiterConfig, LowestGain,
-    PeakLimiter,
+    PeakLimiter, Switch,
     glue_compressor::{Amount, GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
     saturator::{Drive, Saturator, SaturatorConfig},
     sub_mono::{Frequency, SubMono, SubMonoConfig},
@@ -162,8 +162,8 @@ fn glue_compressor_integrated_loudness_matches_within_one_lu(
     );
 }
 
-fn after_reset(lead: &[f32], body: [&[f32]; 2]) -> [Vec<f32>; 2] {
-    let mut effect = compressor(48_000, 1.0);
+fn after_reset(amount: f64, lead: &[f32], body: [&[f32]; 2]) -> [Vec<f32>; 2] {
+    let mut effect = compressor(48_000, amount);
     effect.reset();
     let _ = render(&mut effect, [lead, lead], 257);
     render(&mut effect, body, 257)
@@ -180,15 +180,8 @@ fn assert_same_gain(input: &[f32], first: &[f32], second: &[f32]) {
     }
 }
 
-#[kithara::test]
-#[case::immediate(0)]
-#[case::after_silence(240_000)]
-#[case::quiet_lead(96_000)]
-fn glue_compressor_keeps_each_half_second_of_a_loud_start(#[case] frames: usize) {
+fn assert_windows(input: [&[f32]; 2], output: &[Vec<f32>; 2]) {
     const WINDOW: usize = 24_000;
-    let [left, right] = reference(Corpus::Loud);
-    let input = [left.as_slice(), right.as_slice()];
-    let output = after_reset(&vec![0.0; frames], input);
     let energy = |planes: [&[f32]; 2], start| {
         planes
             .into_iter()
@@ -197,38 +190,58 @@ fn glue_compressor_keeps_each_half_second_of_a_loud_start(#[case] frames: usize)
             .sum::<f64>()
     };
     let wet = output.each_ref().map(Vec::as_slice);
-    for start in (0..left.len()).step_by(WINDOW) {
+    for start in (0..input[0].len()).step_by(WINDOW) {
         let delta = 10.0 * (energy(wet, start) / energy(input, start)).log10();
         assert!(delta.abs() <= 1.0, "window at {start}: {delta} dB");
-    }
-    if frames == 96_000 {
-        let body = input.map(|plane| &plane[..WINDOW]);
-        let quiet = after_reset(&vec![1e-8; frames], body);
-        let delta =
-            10.0 * (energy(quiet.each_ref().map(Vec::as_slice), 0) / energy(body, 0)).log10();
-        assert!(delta.abs() <= 1.0);
-        assert_same_gain(body[0], &wet[0][..WINDOW], &quiet[0]);
     }
 }
 
 #[kithara::test]
-fn glue_compressor_knee_floor_lead_keeps_the_following_gain() {
-    use kithara_fixture_media::signal::Wave;
-
-    let sine = Wave::sine(100.0);
-    let tone: Vec<_> = (0..48_000)
-        .map(|i| f32::from(sine.sample(i, 48_000)) / f32::from(i16::MAX))
-        .collect();
-    let body = &tone[..24_000];
-    let take = |db: f32| {
-        let peak = 10.0_f32.powf(db / 20.0);
-        let lead: Vec<_> = tone.iter().map(|sample| sample * peak).collect();
-        after_reset(&lead, [body, body])
-    };
-    let below = take(-15.05);
-    for lead_db in [-14.95, -14.25] {
-        assert_same_gain(body, &below[0], &take(lead_db)[0]);
+#[case(1.0 / 3.0)]
+#[case(1.0)]
+fn glue_compressor_keeps_each_half_second_of_a_loud_start(#[case] amount: f64) {
+    let loud = reference(Corpus::Loud);
+    let input = loud.each_ref().map(Vec::as_slice);
+    let config = GlueCompressorConfig::builder()
+        .amount(Amount::checked(amount).unwrap())
+        .build();
+    let mut switched = Switch::new(config)
+        .prepare(rate(48_000), rate(96_000), &pools())
+        .unwrap();
+    switched.set(FxParamChange {
+        index: 1,
+        value: 1.0,
+    });
+    assert_windows(input, &render(switched.as_mut(), input, 257));
+    let quiet = reference(Corpus::Quiet);
+    for lead in [&[][..], &vec![0.0; 240_000], &quiet[0][..48_000]] {
+        assert_windows(input, &after_reset(amount, lead, input));
     }
+    let silence = after_reset(amount, &vec![0.0; 96_000], input);
+    let low = after_reset(amount, &vec![1e-8; 96_000], input);
+    assert_windows(input, &silence);
+    assert_windows(input, &low);
+    assert_same_gain(
+        &input[0][..24_000],
+        &silence[0][..24_000],
+        &low[0][..24_000],
+    );
+}
+
+#[kithara::test]
+#[case(1.0 / 3.0)]
+#[case(1.0)]
+fn glue_compressor_knee_floor_lead_keeps_the_following_gain(#[case] amount: f64) {
+    let tone = sine(100.0, 48_000, 1.0);
+    let body = &tone[..24_000];
+    let take = |offset: f64| {
+        let peak = 10.0_f64.powf((-15.0 * amount + offset) / 20.0);
+        let lead = sine(100.0, 48_000, peak);
+        let wet = after_reset(amount, &lead, [body, body]);
+        assert_windows([body, body], &wet);
+        wet
+    };
+    assert_same_gain(body, &take(-0.1)[0], &take(0.1)[0]);
 }
 
 #[kithara::test]
@@ -372,7 +385,7 @@ fn glue_compressor_non_finite_detector_keeps_the_finite_channel(
         if primed {
             assert!(gain < 0.75, "finite channel must drive compression");
         } else {
-            let target = 10.0_f32.powf((4.180 - 5.962) / 20.0);
+            let target = 10.0_f32.powf((4.856 - 5.962) / 20.0);
             assert!((gain - target).abs() < 0.001, "gain from rest: {gain}");
         }
         assert!(output[usize::from(!invalid_left)].iter().all(|x| {

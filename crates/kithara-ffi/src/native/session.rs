@@ -509,25 +509,47 @@ mod tests {
                 crate::mock::render(cursor..cursor + 512, &scope.token()).expect("offline render");
                 cursor += 512;
                 let slots = player.master_slots().expect("confirmed positions");
-                assert_eq!(slots.len(), 4);
-                let current = &slots[0];
+                assert_eq!(slots.len(), 5);
+                let current = &slots[1];
                 current.choice == choice
-                    && current.is_enabled == enabled
-                    && current.controls == controls
+                    && current.params.iter().map(|p| p.value).eq(controls
+                        .iter()
+                        .copied()
+                        .chain(choice.map(|_| f64::from(enabled))))
             })
             .expect("confirmed master slot");
             let snapshot = with_active(|host| Ok(host.fx_snapshot())).expect("active session");
-            let first = &snapshot.master()[0];
+            let slots = player.master_slots().unwrap();
+            assert!(slots[4].choices.is_empty() && slots[4].choice.is_none());
+            assert_eq!(slots[4].params.len(), 12);
+            for (slot, owner) in slots.iter().zip(snapshot.master().iter()) {
+                assert!(
+                    slot.choices
+                        .iter()
+                        .copied()
+                        .map(MasterFx::from)
+                        .eq(owner.choices())
+                );
+                assert_eq!(slot.params.len(), owner.params().count());
+                for (p, source) in slot.params.iter().zip(owner.params()) {
+                    let domain = source.descriptor();
+                    assert_eq!(p.value, source.value());
+                    assert_eq!(p.min..=p.max, *domain.range());
+                    assert_eq!(p.mapping, domain.mapping().map(Into::into));
+                    assert_eq!(p.unit, domain.unit().into());
+                }
+            }
+            let first = &snapshot.master()[1];
             assert_eq!(first.choice(), choice.map(MasterFx::from));
             let mut values: Vec<_> = first.params().map(FxSlotParamSnapshot::value).collect();
             assert_eq!(values.pop(), choice.map(|_| f64::from(enabled)));
             assert_eq!(values, controls);
         };
         let glue = FfiMasterFx::Glue;
-        let switch = |enabled| FfiMasterEdit::Switch { enabled, slot: 0 };
-        let select = |choice| FfiMasterEdit::Select { choice, slot: 0 };
+        let switch = |enabled| FfiMasterEdit::Switch { enabled, slot: 1 };
+        let select = |choice| FfiMasterEdit::Select { choice, slot: 1 };
         let amount = |value| FfiMasterEdit::Control {
-            slot: 0,
+            slot: 1,
             choice: glue,
             index: 0,
             value,
@@ -545,6 +567,43 @@ mod tests {
             Err(FfiError::InvalidArgument { .. })
         ));
         confirm(Some(glue), false, &[0.75]);
+        let fixed = |index| FfiMasterEdit::Param {
+            index,
+            slot: 4,
+            value: 1.0,
+        };
+        for invalid in [
+            fixed(12),
+            FfiMasterEdit::Select {
+                slot: 4,
+                choice: Some(glue),
+            },
+        ] {
+            let before = player.master_slots().unwrap();
+            assert!(
+                player
+                    .edit_master_slots(vec![switch(true), invalid])
+                    .is_err()
+            );
+            confirm(Some(glue), false, &[0.75]);
+            assert_eq!(before, player.master_slots().unwrap());
+        }
+        let drive = FfiMasterFx::Drive;
+        player
+            .edit_master_slots(vec![
+                fixed(0),
+                FfiMasterEdit::Control {
+                    slot: 1,
+                    choice: drive,
+                    index: 0,
+                    value: 0.5,
+                },
+            ])
+            .unwrap();
+        confirm(Some(glue), false, &[0.75]);
+        player.edit_master_slots(vec![select(Some(drive))]).unwrap();
+        confirm(Some(drive), false, &[0.5]);
+        assert_eq!(player.master_slots().unwrap()[4].params[0].value, 1.0);
         player.edit_master_slots(vec![select(None)]).expect("clear");
         confirm(None, false, &[]);
         player
