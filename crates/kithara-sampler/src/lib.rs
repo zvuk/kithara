@@ -8,14 +8,23 @@ mod engine;
 mod voice;
 
 pub use bank::{AdmitError, Clip, DfdError, DfdSlice, SampleBacking, Slice, SliceError};
-#[cfg(feature = "dfd")]
-pub use bank::{DfdDispatcher, DfdOpen, DfdTail};
 #[cfg(feature = "stream")]
-pub use bank::{DfdLoad, Load, LoadError, Loader, Progress};
+pub use bank::{DfdClip, DfdLoad, DfdLoader, DfdProgress, Load, LoadError, Loader, Progress};
+#[cfg(feature = "dfd")]
+pub use bank::{DfdDispatcher, DfdLane, DfdOpen, DfdRequestError, DfdTail};
 pub use control::{
-    Command, Control, Direction, Refusal, SlotId, Start, SubmitError, VoiceId, Voices, ZeroRateMode,
+    BatchBuilder, Command, Direction, Refusal, SamplerControl, SamplerOutcome, SamplerReceipt,
+    Scheduled, SlotConfig, SlotId, Start, SubmitError, VoiceId, Voices, ZeroRateMode,
 };
-pub use engine::{RenderError, RenderReport, Sampler, SamplerConfig, SamplerError, sampler};
+pub use engine::{
+    RenderError, RenderReport, Sampler, SamplerConfig, SamplerError, SamplerRender, SamplerResult,
+};
+pub use kithara_command::{Outcome, Rejection, Seq, When};
+pub use kithara_dsp::{
+    curve::CurveShape,
+    filter::{Response, Type},
+};
+pub use kithara_signal::{AudioSpec, OutputContext, SessionEpoch, SessionFrame};
 pub use voice::{Adsr, FilterKind, Lfo, LfoWave, ModRoute, ModSource, ModTarget, VoiceFilter};
 
 #[cfg(doctest)]

@@ -13,8 +13,8 @@ use super::{
     modulate::{LfoState, ModValues},
 };
 use crate::{
-    Direction, ModRoute, SampleBacking, SlotId, Start, VoiceFilter, VoiceId, ZeroRateMode, consts,
-    engine::DfdPool,
+    Direction, ModRoute, SampleBacking, SlotId, VoiceFilter, VoiceId, ZeroRateMode, consts,
+    control::Trigger, engine::DfdPool,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +84,7 @@ pub(crate) struct Voice {
 
 impl Voice {
     pub(crate) fn start(
-        start: &Start,
+        start: &Trigger<'_>,
         frames: usize,
         span: Option<Span>,
         rate: NonZeroU32,
@@ -92,23 +92,23 @@ impl Voice {
         drone: Option<usize>,
     ) -> Self {
         Self {
+            envelope: EnvelopeState::start(start.adsr, rate),
+            lfo: LfoState::start(start.lfo),
             dfd,
             drone,
             span,
-            envelope: EnvelopeState::start(start.adsr(), rate),
-            lfo: LfoState::start(start.lfo()),
-            slot: start.slot(),
-            filter: start.filter(),
-            id: start.voice(),
-            zero_rate: start.zero_rate(),
-            gain: start.gain(),
-            rate: start.rate(),
-            direction: start.direction(),
-            position: match start.direction() {
+            slot: start.slot,
+            filter: start.filter,
+            id: start.voice,
+            zero_rate: start.zero_rate,
+            gain: start.gain,
+            rate: start.rate,
+            direction: start.direction,
+            position: match start.direction {
                 Direction::Forward => 0.0,
                 Direction::Reverse => frames.saturating_sub(1).as_(),
             },
-            drone_fade: consts::DRONE_FADE_FRAMES * u32::from(start.rate() == 0.0),
+            drone_fade: consts::DRONE_FADE_FRAMES * u32::from(start.rate == 0.0),
         }
     }
 
@@ -226,7 +226,7 @@ impl Voice {
             }
         }
         if self.drone_fade < consts::DRONE_FADE_FRAMES {
-            self.read_backing(ctx, out_channels, &mut dry, outcome);
+            ctx.read_backing(self, out_channels, &mut dry, outcome);
         }
         if self.drone_fade == 0 {
             return dry;
@@ -266,19 +266,21 @@ impl Voice {
         }
         index.clamp(0, last).as_()
     }
+}
 
+impl VoiceRender<'_> {
     fn read_backing(
-        &self,
-        ctx: &mut VoiceRender<'_>,
+        &mut self,
+        voice: &Voice,
         out_channels: usize,
         out: &mut [f32; consts::MAX_CHANNELS],
         outcome: &mut StepOutcome,
     ) {
-        let last: i64 = ctx.backing.frames().saturating_sub(1).as_();
-        let floor = self.position.floor();
-        let (base, frac): (i64, f64) = (floor.as_(), self.position - floor);
-        let [prev, curr, next] = [base - 1, base, base + 1].map(|i| self.tap(i, last));
-        match ctx.backing {
+        let last: i64 = self.backing.frames().saturating_sub(1).as_();
+        let floor = voice.position.floor();
+        let (base, frac): (i64, f64) = (floor.as_(), voice.position - floor);
+        let [prev, curr, next] = [base - 1, base, base + 1].map(|i| voice.tap(i, last));
+        match self.backing {
             SampleBacking::Resident(slice) => {
                 let chs = slice.channels().max(1);
                 for (ch, dst) in out.iter_mut().enumerate().take(out_channels) {
@@ -290,8 +292,8 @@ impl Voice {
                     };
                 }
             }
-            SampleBacking::Dfd(dfd) => ctx.dfd.interpolate(
-                self.dfd,
+            SampleBacking::Dfd(dfd) => self.dfd.interpolate(
+                voice.dfd,
                 dfd,
                 ([prev, curr, next], frac),
                 (out_channels, out, outcome),

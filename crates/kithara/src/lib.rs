@@ -134,6 +134,9 @@ pub mod ring {
     pub use kithara_ring::*;
 }
 
+#[cfg(feature = "sampler")]
+pub use kithara_sampler as sampler;
+
 #[cfg(feature = "signal")]
 pub mod signal {
     pub use kithara_signal::*;

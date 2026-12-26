@@ -1,22 +1,19 @@
-use std::{num::NonZeroUsize, ops::Range};
+use std::num::NonZeroUsize;
 
-use kithara_audio::{
-    AudioControl, AudioRead, AudioReadError, AudioSession, ReadOutcome, SeekOutcome,
-};
+use kithara_audio::{AudioControl, AudioRead, AudioReadError, ReadOutcome, SeekOutcome};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
-use kithara_platform::{CancelToken, sync::Arc, thread, time::Duration};
+use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SampleCount, SignalError, SourceSpan};
 
-use super::{AdmitError, Clip, DfdError, DfdSlice};
-use crate::consts;
+use crate::{AdmitError, Clip, DfdError, consts};
 
 /// Off-RT load. A frame count requests an exact range. Otherwise read to EOF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, with)]
 #[non_exhaustive]
 pub struct Load {
-    #[field(get, copy, with)]
-    start: Duration,
+    #[field(get, copy, with, option_set_some)]
+    start: Option<Duration>,
     #[field(get, copy)]
     budget: NonZeroUsize,
     #[field(get, copy, with, option_set_some)]
@@ -28,7 +25,7 @@ impl Load {
     pub const fn new(budget: NonZeroUsize) -> Self {
         Self {
             budget,
-            start: Duration::ZERO,
+            start: None,
             frames: None,
         }
     }
@@ -54,115 +51,32 @@ impl Load {
         let scratch = pools
             .get_with_len::<f32>(required_samples)
             .map_err(|_| SignalError::PoolCapacity { required_samples })?;
-        let target = frame_index(spec, self.start)?;
+        let target = self
+            .start
+            .map(|start| frame_index(spec, start))
+            .transpose()?;
         check_cancel(&cancel)?;
-        let landing = match reader.seek(self.start)? {
-            SeekOutcome::Landed { landed_at, .. } => {
-                Landing::Skip(preroll(target, frame_index(spec, landed_at)?)?)
-            }
-            SeekOutcome::Pending { .. } => Landing::Pending(target),
-            SeekOutcome::PastEof { duration, .. } => return Err(LoadError::PastEnd { duration }),
-        };
+        if let SeekOutcome::PastEof { duration, .. } =
+            reader.seek(self.start.unwrap_or_default())?
+        {
+            return Err(LoadError::PastEnd { duration });
+        }
         check_reader(&cancel, spec, reader.spec())?;
         Ok(Loader {
             cancel,
-            landing,
             scratch,
             limit,
+            landing: Landing::First(target),
             buffer: PlanarBuffer::new(pools, spec, FrameCount::new(0))?,
             exact: self.frames.is_some(),
         })
     }
 }
 
-/// Off-RT request to preload a [`DfdSlice`]'s resident attack and loop heads.
-#[derive(Clone, Debug, PartialEq, Eq, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, with)]
-#[non_exhaustive]
-pub struct DfdLoad {
-    #[field(with)]
-    start: Duration,
-    head_frames: NonZeroUsize,
-    #[field(with, option_set_some)]
-    frames: Option<NonZeroUsize>,
-    #[field(with, option_set_some)]
-    loop_span: Option<Range<usize>>,
-}
-
-impl DfdLoad {
-    #[must_use]
-    pub const fn new(head_frames: NonZeroUsize) -> Self {
-        Self {
-            head_frames,
-            start: Duration::ZERO,
-            frames: None,
-            loop_span: None,
-        }
-    }
-
-    /// # Errors
-    /// Returns [`LoadError`] for invalid bounds, unknown length, or a head load failure.
-    pub fn materialize<R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f32>>(
-        &self,
-        reader: &mut R,
-        pools: &PoolRegion<S>,
-        cancel: &CancelToken,
-    ) -> Result<DfdSlice, LoadError> {
-        check_cancel(cancel)?;
-        let spec = reader.spec();
-        let source_start = frame_index(spec, self.start)?;
-        let total = if let Some(frames) = self.frames {
-            frames
-        } else {
-            let duration = reader.duration().ok_or(LoadError::UnknownDuration)?;
-            frame_index(spec, duration)?
-                .checked_sub(source_start)
-                .and_then(NonZeroUsize::new)
-                .ok_or(LoadError::PastEnd { duration })?
-        };
-        let mut read = |start, frames| -> Result<Clip, LoadError> {
-            let len = self.head_frames.min(frames);
-            let request = Load::new(len).with_start(start).with_frames(len);
-            let mut loader = request.open(reader, pools, cancel.clone())?;
-            loop {
-                match loader.step(reader)? {
-                    Progress::Ready(clip) => return Ok(clip),
-                    Progress::Pending(next) => {
-                        thread::yield_now();
-                        loader = next;
-                    }
-                }
-            }
-        };
-        let attack = read(self.start, total)?;
-        let loop_head = if let Some(span) = &self.loop_span {
-            let len = NonZeroUsize::new(span.len())
-                .filter(|_| span.end <= total.get())
-                .ok_or_else(|| DfdError::LoopBounds {
-                    loop_start: span.start,
-                    total_frames: total.get(),
-                })?;
-            let frame = source_start
-                .checked_add(span.start)
-                .ok_or(DfdError::SourceOverflow)?;
-            let time =
-                spec.duration_for(u64::try_from(frame).map_err(|_| DfdError::SourceOverflow)?)?;
-            Some((span.start, read(time, len)?))
-        } else {
-            None
-        };
-        Ok(DfdSlice::try_new(
-            attack,
-            source_start,
-            total.get(),
-            loop_head,
-        )?)
-    }
-}
-
+// The decoder can trim preroll before it returns the first PCM block.
 enum Landing {
-    Pending(usize),
-    Skip(usize),
+    First(Option<usize>),
+    Next { expected: usize, skip: usize },
 }
 
 /// A clip load in progress.
@@ -198,7 +112,18 @@ impl Loader {
         Ok(frames)
     }
 
-    fn append(&mut self, skip: usize, frames: usize, channels: usize) -> Result<(), SignalError> {
+    fn append(
+        &mut self,
+        frames: usize,
+        end: Duration,
+        span: Option<SourceSpan>,
+    ) -> Result<(), LoadError> {
+        let spec = self.buffer.spec();
+        let skip = self.block_discard(spec, end, span, frames)?;
+        if skip == frames {
+            return Ok(());
+        }
+        let channels = usize::from(spec.channels());
         let range = self.buffer.extend_frames(FrameCount::new(frames - skip))?;
         let src = &self.scratch[skip * channels..frames * channels];
         for ch in 0..channels {
@@ -210,33 +135,52 @@ impl Loader {
         Ok(())
     }
 
-    fn landing_skip(
-        &self,
+    fn block_discard(
+        &mut self,
         spec: AudioSpec,
         end: Duration,
         span: Option<SourceSpan>,
         frames: usize,
     ) -> Result<usize, LoadError> {
-        match self.landing {
-            Landing::Skip(skip) => Ok(skip),
-            Landing::Pending(target) => {
-                let start = match span {
-                    Some(span) => {
-                        frame_index(spec, span.position_at(0).ok_or(LoadError::Landing)?)?
-                    }
-                    None => frame_index(spec, end)?
-                        .checked_sub(frames)
-                        .ok_or(LoadError::Landing)?,
-                };
-                preroll(target, start)
+        let start = block_start(spec, end, span, frames)?;
+        let skip = match self.landing {
+            Landing::First(target) => target
+                .unwrap_or(start)
+                .checked_sub(start)
+                .ok_or(LoadError::Landing)?,
+            Landing::Next { expected, skip } => {
+                if start != expected {
+                    return Err(LoadError::Discontinuity {
+                        expected,
+                        actual: start,
+                    });
+                }
+                skip
             }
-        }
+        };
+        let expected = start.checked_add(frames).ok_or(DfdError::SourceOverflow)?;
+        let discard = skip.min(frames);
+        self.landing = Landing::Next {
+            expected,
+            skip: skip - discard,
+        };
+        Ok(discard)
     }
 
     /// Reads until the clip completes or the reader needs more input.
     /// # Errors
     /// Returns [`LoadError`] for cancellation, invalid PCM, reader failure, or budget exhaustion.
-    pub fn step<R: AudioRead + ?Sized>(mut self, reader: &mut R) -> Result<Progress, LoadError> {
+    pub fn step<R: AudioRead + ?Sized>(self, reader: &mut R) -> Result<Progress, LoadError> {
+        self.step_with(reader, |source, samples| {
+            source.read(samples).map_err(LoadError::from)
+        })
+    }
+
+    pub(super) fn step_with<R: AudioRead + ?Sized>(
+        mut self,
+        reader: &mut R,
+        mut read: impl FnMut(&mut R, &mut [f32]) -> Result<ReadOutcome, LoadError>,
+    ) -> Result<Progress, LoadError> {
         let spec = self.buffer.spec();
         let channels = usize::from(spec.channels());
         loop {
@@ -246,7 +190,7 @@ impl Loader {
                 break;
             }
             let capacity = self.scratch.len().min(remaining.max(1) * channels);
-            let outcome = reader.read(&mut self.scratch[..capacity])?;
+            let outcome = read(reader, &mut self.scratch[..capacity])?;
             check_reader(&self.cancel, spec, reader.spec())?;
             let (count, end, span) = match outcome {
                 ReadOutcome::Pending { .. } => return Ok(Progress::Pending(self)),
@@ -261,13 +205,12 @@ impl Loader {
                 } => (count.get(), position, source_span),
             };
             let frames = self.admit_frames(spec, count, capacity, remaining)?;
-            let skip = self.landing_skip(spec, end, span, frames)?;
-            let discard = skip.min(frames);
-            self.landing = Landing::Skip(skip - discard);
-            if frames > discard {
-                self.append(discard, frames, channels)?;
-            }
+            self.append(frames, end, span)?;
         }
+        self.finish()
+    }
+
+    fn finish(mut self) -> Result<Progress, LoadError> {
         self.buffer.shrink_to_fit();
         let clip = Clip::try_new(Arc::new(self.buffer))?;
         check_cancel(&self.cancel)?;
@@ -302,30 +245,58 @@ pub enum LoadError {
     UnknownDuration,
     #[error("seek landing is invalid or past the requested frame")]
     Landing,
+    #[error("expected source frame {expected}, got {actual}")]
+    Discontinuity { expected: usize, actual: usize },
+    #[error("loop span of {frames} frames exceeds the {head_frames}-frame DFD head")]
+    LoopHead { frames: usize, head_frames: usize },
     #[error("reader format changed during loading")]
     FormatChanged,
+    #[error("media origin changed from {expected:?} to {actual:?} during DFD loading")]
+    OriginChanged {
+        expected: Option<Duration>,
+        actual: Option<Duration>,
+    },
+    #[error("DFD loader already completed or failed")]
+    Finished,
     #[error("load was cancelled")]
     Cancelled,
 }
 
-fn check_cancel(cancel: &CancelToken) -> Result<(), LoadError> {
+pub(super) fn check_cancel(cancel: &CancelToken) -> Result<(), LoadError> {
     (!cancel.is_cancelled())
         .then_some(())
         .ok_or(LoadError::Cancelled)
 }
 
-fn check_reader(cancel: &CancelToken, spec: AudioSpec, actual: AudioSpec) -> Result<(), LoadError> {
+pub(super) fn check_reader(
+    cancel: &CancelToken,
+    spec: AudioSpec,
+    actual: AudioSpec,
+) -> Result<(), LoadError> {
     check_cancel(cancel)?;
     (actual == spec)
         .then_some(())
         .ok_or(LoadError::FormatChanged)
 }
 
-fn preroll(target: usize, landed: usize) -> Result<usize, LoadError> {
-    target.checked_sub(landed).ok_or(LoadError::Landing)
+pub(super) fn block_start(
+    spec: AudioSpec,
+    end: Duration,
+    span: Option<SourceSpan>,
+    frames: usize,
+) -> Result<usize, LoadError> {
+    match span {
+        Some(span) => Ok(frame_index(
+            spec,
+            span.position_at(0).ok_or(LoadError::Landing)?,
+        )?),
+        None => frame_index(spec, end)?
+            .checked_sub(frames)
+            .ok_or(LoadError::Landing),
+    }
 }
 
-fn frame_index(spec: AudioSpec, time: Duration) -> Result<usize, SignalError> {
+pub(super) fn frame_index(spec: AudioSpec, time: Duration) -> Result<usize, SignalError> {
     usize::try_from(spec.frame_at(time)?).map_err(|_| SignalError::FrameCountOverflow {
         duration_nanos: time.as_nanos(),
         sample_rate: spec.sample_rate.get(),

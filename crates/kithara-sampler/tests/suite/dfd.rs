@@ -1,18 +1,21 @@
 use kithara_assets::{AssetStore, StorageBackend};
 use kithara_audio::{
     AudioConfig, AudioRead, NoResamplerBackend, PendingReason, ReadOutcome, SeekOutcome,
-    mock::{AudioControlMock, AudioReadMock, TestPcmReader},
+    mock::{AudioControlMock, AudioReadMock, AudioSessionMock, TestPcmReader},
 };
 use kithara_dsp::filter::Response;
 use kithara_file::{File, FileConfig, FileSrc};
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
-use kithara_render::{PlayWorker, PlayWorkerConfig, TrackConfig};
-use kithara_sampler::{
-    Adsr, Command, DfdDispatcher, DfdError, DfdLoad, DfdSlice, DfdTail, Direction, Lfo, LfoWave,
-    LoadError, ModRoute, ModSource, ModTarget, Refusal, SampleBacking, SamplerConfig, SlotId,
-    Start, VoiceFilter,
+use kithara_render::{
+    LaneId, PcmPacket, PlayWorker, PlayWorkerConfig, TrackConfig,
+    mock::{PacketRing, chunk},
 };
-use kithara_signal::AudioSpec;
+use kithara_sampler::{
+    Adsr, Command, DfdDispatcher, DfdError, DfdLoad, DfdProgress, DfdSlice, DfdTail, Direction,
+    Lfo, LfoWave, LoadError, ModRoute, ModSource, ModTarget, Refusal, SampleBacking, SamplerConfig,
+    SlotId, Start, SubmitError, VoiceFilter,
+};
+use kithara_signal::{AudioSpec, SegmentId, SessionFrame};
 use kithara_test_utils::{
     TestTempDir,
     bufpool::{TestPools, pools},
@@ -32,8 +35,18 @@ const HEAD: usize = 64;
 #[kithara::test]
 fn dfd_load_observes_cancellation_from_a_pending_read(cancel_token: CancelToken) {
     let cancel = cancel_token.clone();
+    let pending = std::sync::atomic::AtomicBool::new(true);
     let spec = AudioSpec::mono(hz(RATE));
     let mut reader = Unimock::new((
+        AudioSessionMock::media_origin
+            .each_call(matching!())
+            .returns(None),
+        AudioSessionMock::visible_origin
+            .each_call(matching!())
+            .returns(None),
+        AudioSessionMock::duration
+            .each_call(matching!())
+            .returns(None),
         AudioReadMock::spec.each_call(matching!()).returns(spec),
         AudioControlMock::seek
             .some_call(matching!(_))
@@ -45,7 +58,9 @@ fn dfd_load_observes_cancellation_from_a_pending_read(cancel_token: CancelToken)
         AudioReadMock::read
             .each_call(matching!(_))
             .answers_arc(Arc::new(move |_, _| {
-                cancel.cancel();
+                if !pending.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    cancel.cancel();
+                }
                 Ok(ReadOutcome::Pending {
                     reason: PendingReason::Buffering,
                     position: Duration::ZERO,
@@ -53,14 +68,16 @@ fn dfd_load_observes_cancellation_from_a_pending_read(cancel_token: CancelToken)
             })),
     ));
     let request = DfdLoad::new(count(8)).with_frames(count(64));
-    assert!(matches!(
-        request.materialize(&mut reader, &pools(), &cancel_token),
-        Err(LoadError::Cancelled)
-    ));
+    let mut loader = request
+        .open(&mut reader, &pools(), &cancel_token)
+        .expect("seek");
+    assert!(matches!(loader.step(), Ok(DfdProgress::Pending)));
+    assert!(matches!(loader.step(), Err(LoadError::Cancelled)));
+    assert!(matches!(loader.step(), Err(LoadError::Finished)));
 }
 
-#[kithara::test]
-fn dfd_heads_keep_exact_source_ranges_and_refuse_invalid_loops(cancel_token: CancelToken) {
+#[kithara::test(tokio)]
+async fn dfd_heads_keep_exact_source_ranges_and_refuse_invalid_loops(cancel_token: CancelToken) {
     let spec = AudioSpec::mono(hz(RATE));
     let samples: Vec<_> = (0..256_u16).map(f32::from).collect();
     let mut reader = TestPcmReader::with_samples(spec, samples.clone());
@@ -70,31 +87,46 @@ fn dfd_heads_keep_exact_source_ranges_and_refuse_invalid_loops(cancel_token: Can
         .with_frames(count(64))
         .with_loop_span(40..48);
     let dfd = load
-        .materialize(&mut reader, &pools(), &cancel_token)
+        .load(&mut reader, &pools(), &cancel_token)
+        .await
         .expect("heads");
+    let dfd = dfd.slice(0).expect("first slot");
     assert_eq!((dfd.source_start(), dfd.total_frames()), (48, 64));
     assert_eq!(
-        dfd.attack_head().pcm().channel(0).expect("mono"),
+        dfd.attack_head().clip().pcm().channel(0).expect("mono"),
         &samples[48..64]
     );
     let (at, head) = dfd.loop_head().expect("loop head");
     assert_eq!(*at, 40);
-    assert_eq!(head.pcm().channel(0).expect("mono"), &samples[88..96]);
+    assert_eq!(
+        head.clip().pcm().channel(0).expect("mono"),
+        &samples[88..96]
+    );
     let clipped = DfdLoad::new(count(16)).with_frames(count(8));
     let clipped = clipped
-        .materialize(&mut reader, &pools(), &cancel_token)
+        .load(&mut reader, &pools(), &cancel_token)
+        .await
         .expect("short head");
-    assert_eq!(clipped.attack_head().pcm().frames().get(), 8);
+    let clipped = clipped.slice(0).expect("short slot");
+    assert_eq!(clipped.attack_head().region().len(), 8);
     assert!(clipped.is_fully_resident());
     for (lo, hi) in [(12, 12), (20, 12), (60, 65)] {
         let invalid = DfdLoad::new(count(8))
             .with_frames(count(64))
             .with_loop_span(lo..hi);
         assert!(matches!(
-            invalid.materialize(&mut reader, &pools(), &cancel_token),
+            invalid.open(&mut reader, &pools(), &cancel_token),
             Err(LoadError::Dfd(DfdError::LoopBounds { .. }))
         ));
     }
+    let long_loop = DfdLoad::new(count(8)).with_loop_span(16..25);
+    assert!(matches!(
+        long_loop.open(&mut reader, &pools(), &cancel_token),
+        Err(LoadError::LoopHead {
+            frames: 9,
+            head_frames: 8
+        })
+    ));
     let head = mono_clip(&[1.0; 8], hz(RATE));
     let other = mono_clip(&[1.0; 8], hz(RATE / 2));
     assert!(matches!(
@@ -134,6 +166,72 @@ fn dfd_stream_capacity_recovers_after_stop_and_resident_heads_allow_reverse() {
     assert_eq!(zero.last_report.active_voices(), 0);
 }
 
+fn abandon_tail(tail: DfdTail, lane: LaneId, retry: bool) {
+    let mut rig = Rig::new(SamplerConfig::builder().build());
+    rig.render(1);
+    let mut batch = rig.control.batch();
+    let voice = batch.start(Start::new(SlotId(0))).expect("start");
+    batch
+        .push(Command::AttachTail {
+            voice,
+            tail: Some(tail),
+        })
+        .expect("attach");
+    let error = batch
+        .submit_at(&rig.applied, SessionFrame::new(0))
+        .expect_err("late submission");
+    assert!(rig.control.reclaim_dfd().is_empty());
+    if retry {
+        let SubmitError::Late { commands, .. } = error else {
+            panic!("late submission");
+        };
+        let mut batch = rig.control.batch();
+        for command in commands {
+            batch.push(command).expect("retry");
+        }
+    } else {
+        drop(error);
+    }
+    assert_eq!(rig.control.reclaim_dfd(), [lane]);
+    assert!(rig.control.reclaim_dfd().is_empty());
+}
+
+fn render_tail(
+    backing: SampleBacking,
+    tail: Option<DfdTail>,
+    blocks: &[usize],
+) -> (Vec<u32>, Vec<LaneId>) {
+    let mut rig = Rig::new(SamplerConfig::builder().build());
+    let bound = rig.control.bind(SlotId(0), backing).expect("bind");
+    let adsr = Adsr::builder().sustain(0.8).build();
+    let start = Start::new(SlotId(0)).with_rate(1.25).with_adsr(adsr);
+    let start = start.with_filter(VoiceFilter::svf(Response::LowPass, 8_000.0, 0.7));
+    let start = start.with_lfo(Lfo::new(LfoWave::Sine, 5.0));
+    let start = start.with_routes(vec![ModRoute::new(ModSource::Lfo, ModTarget::Gain, 0.2)]);
+    let mut cmds = rig.control.batch();
+    let voice = cmds.start(start).expect("mint");
+    if tail.is_some() {
+        cmds.push(Command::AttachTail { voice, tail })
+            .expect("attach");
+    }
+    let began = cmds
+        .submit_at(&rig.applied, SessionFrame::new(8))
+        .expect("timed start");
+    assert_eq!(rig.render(8), [0.0; 8]);
+    let mut out = Vec::new();
+    for &frames in blocks {
+        out.extend(rig.render(frames));
+        assert_eq!(rig.last_report.tail_underruns(), 0);
+        assert_eq!(rig.last_report.tail_failures(), 0);
+    }
+    let stopped = rig.next(vec![Command::Stop(voice)]);
+    assert_eq!(rig.render(4), [0.0; 4]);
+    let expected =
+        [(bound, 0), (began, 8), (stopped, 168)].map(|(seq, frame)| (seq, applied_at(frame)));
+    assert_eq!(rig.outcomes(), expected);
+    (bits(&out), rig.control.reclaim_dfd())
+}
+
 #[kithara::test(tokio, native, flash(false))]
 async fn dfd_admission_tail_continuity_underrun_and_retirement(
     cancel_token: CancelToken,
@@ -152,29 +250,43 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
     wav.extend_from_slice(b"\x80\x00\x00\xaa\x00\x38\x9b\x71data\x00\x04\x00\x00");
     wav.extend(pcm.iter().copied().flat_map(f32::to_le_bytes));
     let load = DfdLoad::new(count(HEAD)).with_loop_span(96..160);
-    let slice = load.materialize(&mut reader(), &pools(), &cancel_token);
-    let slice = slice.expect("invariant: head");
-    assert_eq!(slice.attack_head().pcm().frames().get(), HEAD);
+    let slice = load.load(&mut reader(), &pools(), &cancel_token).await;
+    let slice = slice
+        .expect("invariant: head")
+        .slice(0)
+        .expect("slot")
+        .clone();
+    assert_eq!(slice.attack_head().region().len(), HEAD);
     assert_eq!(slice.total_frames(), FRAMES);
     assert!(!slice.is_fully_resident());
-    let head = slice.attack_head().pcm();
+    let head = slice.attack_head().clip().pcm();
     assert_eq!(head.channel(0).expect("invariant: mono"), &pcm[..HEAD]);
     let (at, loop_head) = slice.loop_head().expect("invariant: loop");
-    assert_eq!((*at, loop_head.pcm().frames().get()), (96, HEAD));
+    assert_eq!((*at, loop_head.region().len()), (96, HEAD));
     let mut source = reader();
     let first_load = DfdLoad::new(count(16)).with_frames(count(40));
     let second_load = DfdLoad::new(count(16))
         .with_frames(count(32))
         .with_start(t80);
-    let mut load_slice = |req: DfdLoad| {
-        req.materialize(&mut source, &pools(), &cancel_token)
-            .expect("slice")
-    };
-    let (first, second) = (load_slice(first_load), load_slice(second_load));
+    let clip = DfdLoad::open_many(
+        &[first_load, second_load],
+        count(32),
+        &mut source,
+        &pools(),
+        &cancel_token,
+    )
+    .expect("open heads")
+    .finish()
+    .await
+    .expect("shared clip");
+    let (first, second) = (
+        clip.slice(0).expect("first"),
+        clip.slice(1).expect("second"),
+    );
     assert_eq!((first.source_start(), first.total_frames()), (0, 40));
     assert_eq!((second.source_start(), second.total_frames()), (80, 32));
     let cancelled = DfdLoad::new(count(8));
-    let cancelled = cancelled.materialize(&mut reader(), &pools(), &cancel_token_cancelled);
+    let cancelled = cancelled.open(&mut source, &pools(), &cancel_token_cancelled);
     assert!(matches!(cancelled, Err(LoadError::Cancelled)));
     let bind = |slot, backing| Command::Bind {
         slot: SlotId(slot),
@@ -214,68 +326,153 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
     let store = AssetStore::builder(worker.pools().clone());
     let store = store.backend(StorageBackend::Memory).build();
-    let disp = DfdDispatcher::<TestPools, File<TestPools>>::try_new(worker.clone());
+    let disp = DfdDispatcher::<TestPools>::try_new(worker.clone());
     let mut disp = disp.expect("invariant: dispatcher");
     let file = |path: &std::path::Path| {
         let src = FileSrc::Local(path.to_path_buf());
         let cfg = FileConfig::for_src(src).store(store.clone()).build();
         AudioConfig::<File<TestPools>, NoResamplerBackend>::for_stream(cfg).build()
     };
-    for _ in 0..2 {
-        disp.request(file(&path), TrackConfig::default(), Duration::ZERO, 0)
-            .expect("open tail");
-    }
-    let mut tails = Vec::new();
-    while tails.len() < 2 {
-        tails.extend(disp.poll().map(|item| item.expect("invariant: tail")));
-        kithara_platform::time::sleep(Duration::from_millis(5)).await;
-    }
-    let dfd = DfdLoad::new(count(HEAD)).materialize(&mut reader(), &pools(), &cancel_token);
-    let dfd = dfd.expect("invariant: dfd");
     let clip = mono_clip(&pcm, hz(RATE));
-    let resident = clip.slice(0..FRAMES).expect("invariant: whole");
-    let run = |backing: SampleBacking, tail: Option<DfdTail>, blocks: &[usize]| {
-        let mut rig = Rig::new(SamplerConfig::builder().build());
-        let voice = rig.control.voice().expect("generation");
-        let bound = rig.next(vec![bind(0, backing)]);
-        let adsr = Adsr::builder().sustain(0.8).build();
-        let start = Start::new(voice, SlotId(0)).with_rate(1.25).with_adsr(adsr);
-        let start = start.with_filter(VoiceFilter::svf(Response::LowPass, 8_000.0, 0.7));
-        let start = start.with_lfo(Lfo::new(LfoWave::Sine, 5.0));
-        let start = start.with_routes(vec![ModRoute::new(ModSource::Lfo, ModTarget::Gain, 0.2)]);
-        let mut cmds = vec![Command::Start(start)];
-        if tail.is_some() {
-            cmds.push(Command::AttachTail { voice, tail });
+    for offset in [0, 17] {
+        let start = reader().spec().duration_for(offset).expect("slice offset");
+        let load = DfdLoad::new(count(HEAD)).with_start(start);
+        let requests = [DfdLoad::new(count(HEAD)), load];
+        let slots = DfdLoad::open_many(
+            &requests,
+            count(HEAD + 17),
+            &mut reader(),
+            &pools(),
+            &cancel_token,
+        )
+        .expect("open heads")
+        .finish()
+        .await
+        .expect("shared heads");
+        let dfd = slots.slice(1).expect("second slot").clone();
+        let resident = clip.slice(dfd.source_start()..FRAMES).expect("oracle");
+        for _ in 0..3 {
+            disp.request(file(&path), TrackConfig::default(), &dfd)
+                .expect("open tail");
         }
-        let began = rig.at(8, cmds);
-        assert_eq!(rig.render(8), [0.0; 8]);
-        let mut out = Vec::new();
-        for &frames in blocks {
-            out.extend(rig.render(frames));
-            assert_eq!(rig.last_report.tail_underruns(), 0);
-            assert_eq!(rig.last_report.tail_failures(), 0);
+        let mut tails = Vec::new();
+        while tails.len() < 3 {
+            tails.extend(disp.poll().map(|item| item.expect("invariant: tail")));
+            kithara_platform::time::sleep(Duration::from_millis(5)).await;
         }
-        let stopped = rig.next(vec![Command::Stop(voice)]);
-        assert_eq!(rig.render(4), [0.0; 4]);
-        let expected =
-            [(bound, 0), (began, 8), (stopped, 168)].map(|(seq, frame)| (seq, applied_at(frame)));
-        assert_eq!(rig.outcomes(), expected);
-        (bits(&out), rig.control.reclaim_dfd())
-    };
-    let (oracle, _) = run(resident.into(), None, &[160]);
-    assert!(oracle.iter().any(|&v| v != 0));
-    let (_, one_tail) = tails.remove(0);
-    let (_, two_tail) = tails.remove(0);
-    let (one, lanes_a) = run(dfd.clone().into(), Some(one_tail.opened), &[160]);
-    let (many, lanes_b) = run(dfd.into(), Some(two_tail.opened), &[5, 11, 64, 80]);
-    assert_eq!(lanes_a, [one_tail.lane]);
-    assert_eq!(lanes_b, [two_tail.lane]);
-    assert_eq!(one, oracle);
-    assert_eq!(many, one);
-    for lane in lanes_a.into_iter().chain(lanes_b) {
-        disp.release(lane).expect("release");
+        let (oracle, _) = render_tail(resident.into(), None, &[160]);
+        assert!(oracle.iter().any(|&v| v != 0));
+        let (_, abandoned) = tails.remove(0);
+        abandon_tail(abandoned.opened, abandoned.lane, offset != 0);
+        disp.release(abandoned.lane)
+            .expect("release abandoned lane");
+        let (_, one_tail) = tails.remove(0);
+        let (_, two_tail) = tails.remove(0);
+        let (one, lanes_a) = render_tail(dfd.clone().into(), Some(one_tail.opened), &[160]);
+        let (many, lanes_b) = render_tail(dfd.into(), Some(two_tail.opened), &[5, 11, 64, 80]);
+        assert_eq!(lanes_a, [one_tail.lane]);
+        assert_eq!(lanes_b, [two_tail.lane]);
+        assert_eq!(one, oracle);
+        assert_eq!(many, one);
+        for lane in lanes_a.into_iter().chain(lanes_b) {
+            disp.release(lane).expect("release");
+        }
     }
     drop(disp);
     let stopped = kithara_platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join());
     stopped.await.expect("join task").expect("worker shutdown");
+}
+
+#[kithara::test]
+fn shared_heads_preserve_slot_order_bounds_and_source_offsets(cancel_token: CancelToken) {
+    let spec = AudioSpec::mono(hz(RATE));
+    let samples: Vec<_> = (0..256_u16).map(f32::from).collect();
+    let mut reader = TestPcmReader::with_samples(spec, samples);
+    let load = |offset| {
+        DfdLoad::new(count(8))
+            .with_start(spec.duration_for(offset).expect("fixture offset"))
+            .with_frames(count(96))
+    };
+    let requests = [
+        load(17).with_loop_span(64..68),
+        load(13),
+        load(81),
+        load(17),
+    ];
+    assert!(matches!(
+        load(180).open(&mut reader, &pools(), &cancel_token),
+        Err(LoadError::PastEnd { .. })
+    ));
+    assert!(matches!(
+        DfdLoad::open_many(&requests, count(19), &mut reader, &pools(), &cancel_token),
+        Err(LoadError::Budget { budget: 19 })
+    ));
+    let mut loader = DfdLoad::open_many(&requests, count(20), &mut reader, &pools(), &cancel_token)
+        .expect("12 attack frames and 8 distant frames");
+    let DfdProgress::Ready(clip) = loader.step().expect("read") else {
+        panic!("ready PCM")
+    };
+    assert!(matches!(loader.step(), Err(LoadError::Finished)));
+    let slots: Vec<DfdSlice> = clip.into();
+    assert_eq!(slots.len(), 4);
+    let first = &slots[0];
+    assert_eq!(first.source_start(), 17);
+    assert_eq!(first.attack_head().region(), 4..12);
+    let shared = first.attack_head().clip().pcm();
+    assert_eq!(shared.frames().get(), 12);
+    for index in [1, 3] {
+        assert!(Arc::ptr_eq(shared, slots[index].attack_head().clip().pcm()));
+    }
+    let (at, head) = first.loop_head().expect("loop");
+    assert_eq!((*at, head.region()), (64, 0..4));
+    assert!(Arc::ptr_eq(
+        head.clip().pcm(),
+        slots[2].attack_head().clip().pcm()
+    ));
+    let mut rig = Rig::new(SamplerConfig::builder().dfd_streams(2).build());
+    for (index, slice) in slots.into_iter().take(2).enumerate() {
+        rig.next(vec![Command::Bind {
+            slot: SlotId(index),
+            backing: Some(slice.into()),
+        }]);
+    }
+    play(&mut rig, 0, 0, |s| s);
+    play(&mut rig, 2, 1, |s| s);
+    assert_eq!(
+        rig.render(10),
+        [17.0, 18.0, 32.0, 34.0, 36.0, 38.0, 40.0, 42.0, 19.0, 20.0]
+    );
+    assert_eq!(rig.last_report.tail_underruns(), 2);
+}
+
+#[kithara::test]
+fn tail_origin_change_fails_before_shifted_pcm_is_mixed() {
+    let spec = AudioSpec::mono(hz(RATE));
+    let origin = spec.duration_for(23).expect("encoder delay");
+    let head = mono_clip(&[0.25; HEAD], hz(RATE));
+    let slice = DfdSlice::try_new(head, 23, FRAMES, None)
+        .expect("slice")
+        .with_media_origin(origin);
+    let mut ring = PacketRing::new(spec, Duration::from_secs(1), 4);
+    let mut first = chunk(spec, SegmentId::FIRST, 0, 87, &[0.5]);
+    first.meta.media_origin = Some(origin);
+    ring.push(PcmPacket::Chunk(Box::new(first)));
+    let tail = DfdTail::new(ring.receiver.take().expect("receiver"));
+    let mut rig = Rig::new(SamplerConfig::builder().build());
+    rig.control.bind(SlotId(0), slice).expect("bind");
+    let (voice, _) = rig
+        .control
+        .trigger_next(Start::new(SlotId(0)))
+        .expect("trigger");
+    rig.next(vec![Command::AttachTail {
+        voice,
+        tail: Some(tail),
+    }]);
+    assert_eq!(rig.render(HEAD), [0.25; HEAD]);
+    assert_eq!(rig.render(1), [0.5]);
+    let changed = chunk(spec, SegmentId::FIRST, 1, 65, &[0.75; 64]);
+    ring.push(PcmPacket::Chunk(Box::new(changed)));
+    assert_eq!(rig.render(1), [0.0]);
+    assert_eq!(rig.last_report.tail_failures(), 1);
+    assert_eq!(rig.last_report.tail_underruns(), 0);
 }

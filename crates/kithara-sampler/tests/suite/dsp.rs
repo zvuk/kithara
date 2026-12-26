@@ -39,11 +39,8 @@ fn r16<F: FnOnce(Start) -> Start>(clip: Clip, f: F) -> Vec<f32> {
 
 fn drn(voices: usize) -> Rig {
     let p = [0.2, -0.3, 0.25, -0.15, 0.8, -0.7, 0.75, -0.85];
-    let c = SamplerConfig::builder()
-        .voices(count(voices))
-        .max_drone_voices(1)
-        .build();
-    Rig::with_clip(c, mono_clip(&p, hz(RATE)))
+    let c = SamplerConfig::builder().voices(count(voices)).build();
+    Rig::with_drones(c, mono_clip(&p, hz(RATE)), 1)
 }
 
 #[kithara::test]
@@ -282,7 +279,7 @@ fn drone_scrub_crossfade_capacity_and_partition() {
     let gm = route(ModSource::Lfo, ModTarget::Gain, 0.25);
     let sn = Lfo::new(LfoWave::Sine, 8.0);
     let (voice, _) = play(&mut d, 0, 0, |s| {
-        let s = pad(s).with_span(0..8).with_adsr(ak).with_filter(SVF);
+        let s = pad(s).with_loop(0..8).with_adsr(ak).with_filter(SVF);
         s.with_lfo(sn).with_routes(gm)
     });
     let hl = d.render(16);
@@ -322,7 +319,7 @@ fn drone_scrub_crossfade_capacity_and_partition() {
         let r1 = route(ModSource::Lfo, ModTarget::Gain, 0.25);
         let r2 = route(ModSource::Lfo, ModTarget::FilterCutoffOctaves, 0.5);
         let (a, _) = play(x, 0, 0, |s| {
-            let s = s.with_rate(0.5).with_span(0..8).with_adsr(lin);
+            let s = s.with_rate(0.5).with_loop(0..8).with_adsr(lin);
             s.with_filter(SVF).with_lfo(l1).with_routes(r1)
         });
         play(x, 1, 1, |s| {
