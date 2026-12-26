@@ -1,11 +1,18 @@
 #![forbid(unsafe_code)]
 
-use std::{f64::consts::TAU, num::NonZeroU32};
+use std::{
+    f64::consts::TAU,
+    num::{NonZeroU32, NonZeroUsize},
+};
 
 use ebur128::{EbuR128, Mode};
 use kithara_effects::{
-    DeckEffect, FxParamChange, FxParamMapping, FxParamUnit, FxSlot,
+    DeckEffect, FxParamChange, FxParamMapping, FxParamUnit, FxSlot, LimiterConfig, LowestGain,
+    PeakLimiter,
     glue_compressor::{Amount, GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
+    saturator::{Drive, Saturator, SaturatorConfig},
+    sub_mono::{Frequency, SubMono, SubMonoConfig},
+    tone::ToneConfig,
 };
 use kithara_test_utils::{bufpool::pools, kithara};
 use num_traits::ToPrimitive;
@@ -21,7 +28,7 @@ fn compressor(hz: u32, amount: f64) -> GlueCompressor {
     GlueCompressor::new(rate(hz), rate(96_000), config).expect("valid glue compressor config")
 }
 
-fn render(effect: &mut GlueCompressor, input: [&[f32]; 2], block: usize) -> [Vec<f32>; 2] {
+fn render(effect: &mut dyn DeckEffect, input: [&[f32]; 2], block: usize) -> [Vec<f32>; 2] {
     let mut output = [vec![0.0; input[0].len()], vec![0.0; input[0].len()]];
     let [left, right] = &mut output;
     for (((a, b), l), r) in input[0]
@@ -425,4 +432,152 @@ fn glue_compressor_slot_declares_its_amount_and_the_prepared_descriptor() {
     assert_eq!(declared.len(), 1);
     assert_eq!(declared[0].initial(), 0.75);
     assert_eq!(prepared.parameters(), [declared[0].descriptor().clone()]);
+}
+
+fn assert_loudness(input: &[Vec<f32>; 2], output: &[Vec<f32>; 2], what: &str) {
+    let difference = integrated_lufs(output) - integrated_lufs(input);
+    assert!(difference.abs() <= 1.0, "{what}: {difference} LU");
+}
+
+fn sub(frequency: Frequency) -> SubMono {
+    let config = SubMonoConfig::builder().frequency(frequency).build();
+    SubMono::new(rate(48_000), rate(96_000), config).expect("valid sub mono config")
+}
+
+fn drive(value: f64) -> Saturator {
+    let config = SaturatorConfig::builder()
+        .drive(Drive::checked(value).expect("test drive must be within 0..=1"))
+        .build();
+    Saturator::new(rate(48_000), rate(96_000), config).expect("valid saturator config")
+}
+
+fn peak_limiter() -> PeakLimiter {
+    PeakLimiter::new(
+        rate(48_000),
+        rate(96_000),
+        NonZeroUsize::new(2).expect("stereo is non-zero"),
+        LimiterConfig::default(),
+        &pools(),
+    )
+    .expect("a stereo limiter fits the detector and the test region")
+}
+
+fn peak_reduction_db(planes: &mut [Vec<f32>; 2]) -> f64 {
+    let mut limiter = peak_limiter();
+    let [left, right] = planes;
+    for (l, r) in left.chunks_mut(512).zip(right.chunks_mut(512)) {
+        limiter.process_planar(&mut [l, r], []);
+    }
+    let gain = match limiter.take_lowest_gain() {
+        LowestGain::Continued(gain) | LowestGain::Restarted(gain) => gain,
+    };
+    assert!(gain > 0.0, "limiter gain {gain}");
+    -20.0 * f64::from(gain).log10()
+}
+
+fn peak(planes: &[Vec<f32>; 2]) -> f32 {
+    planes
+        .iter()
+        .flatten()
+        .map(|sample| sample.abs())
+        .fold(0.0, f32::max)
+}
+
+fn sine(hz: f64, frames: usize, amplitude: f64) -> Vec<f32> {
+    (0..frames)
+        .map(|frame| {
+            (amplitude * (TAU * hz * frame.to_f64().expect("frame") / 48_000.0).sin())
+                .to_f32()
+                .expect("bounded sine")
+        })
+        .collect()
+}
+
+fn opposite_bass(hz: f64, frames: usize, amplitude: f64) -> [Vec<f32>; 2] {
+    let left = sine(hz, frames, amplitude);
+    let right = left.iter().map(|sample| -*sample).collect();
+    [left, right]
+}
+
+#[kithara::test]
+#[case::quiet_min(Corpus::Quiet, Frequency::MIN)]
+#[case::quiet_max(Corpus::Quiet, Frequency::MAX)]
+#[case::loud_min(Corpus::Loud, Frequency::MIN)]
+#[case::loud_max(Corpus::Loud, Frequency::MAX)]
+#[case::crossfade_min(Corpus::Crossfade, Frequency::MIN)]
+#[case::crossfade_max(Corpus::Crossfade, Frequency::MAX)]
+fn sub_integrated_loudness_matches_within_one_lu(
+    #[case] kind: Corpus,
+    #[case] frequency: Frequency,
+) {
+    let input = reference(kind);
+    let output = render(&mut sub(frequency), [&input[0], &input[1]], 257);
+    assert_loudness(&input, &output, &format!("{kind:?}, Sub {frequency:?}"));
+}
+
+#[kithara::test]
+#[case::quiet_zero(Corpus::Quiet, 0.0)]
+#[case::quiet_full(Corpus::Quiet, 1.0)]
+#[case::loud_zero(Corpus::Loud, 0.0)]
+#[case::loud_full(Corpus::Loud, 1.0)]
+#[case::crossfade_zero(Corpus::Crossfade, 0.0)]
+#[case::crossfade_full(Corpus::Crossfade, 1.0)]
+fn drive_preserves_loudness_and_limits_extra_peak_reduction(
+    #[case] kind: Corpus,
+    #[case] amount: f64,
+) {
+    let mut dry = reference(kind);
+    let mut wet = render(&mut drive(amount), [&dry[0], &dry[1]], 257);
+    assert_loudness(&dry, &wet, &format!("{kind:?}, Drive {amount}"));
+    let increase = peak_reduction_db(&mut wet) - peak_reduction_db(&mut dry);
+    assert!(
+        increase <= 1.0,
+        "{kind:?}, Drive {amount}: limiter reduction increase {increase} dB"
+    );
+}
+
+#[kithara::test]
+fn tone_boost_lets_the_peak_exceed_unity() {
+    let mut tone = ToneConfig::default()
+        .prepare(rate(48_000), rate(96_000), &pools())
+        .expect("prepared tone");
+    let boost = *tone.parameters()[0].range().end();
+    for index in 0..3 {
+        tone.set(FxParamChange {
+            index,
+            value: boost,
+        });
+    }
+    let tone_in = sine(1_000.0, 96_000, 0.8);
+    let output = render(tone.as_mut(), [&tone_in, &tone_in], 257);
+    let output_peak = peak(&output);
+    assert!(
+        output_peak > 1.0,
+        "Tone peak {output_peak} stays at or below unity"
+    );
+}
+
+#[kithara::test]
+#[case::min(Frequency::MIN, 20.0)]
+#[case::max(Frequency::MAX, 100.0)]
+fn sub_cancels_opposite_polarity_bass(#[case] frequency: Frequency, #[case] tone: f64) {
+    const WARMUP: usize = 4_800;
+    let input = opposite_bass(tone, 96_000, 0.5);
+    let output = render(&mut sub(frequency), [&input[0], &input[1]], 257);
+    for plane in &output {
+        let residual = plane[WARMUP..]
+            .iter()
+            .map(|sample| sample.abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            residual > 0.0 && residual < 0.15,
+            "{tone} Hz residual {residual}"
+        );
+    }
+    let sum = output[0][WARMUP..]
+        .iter()
+        .zip(&output[1][WARMUP..])
+        .map(|(left, right)| f64::from(*left + *right).abs())
+        .fold(0.0, f64::max);
+    assert!(sum <= 1e-5, "{tone} Hz under {frequency:?} sum {sum}");
 }
