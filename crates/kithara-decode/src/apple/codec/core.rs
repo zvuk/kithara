@@ -486,6 +486,11 @@ impl FrameCodec for AppleCodec {
             self.decoded_pts = Some(pts);
         }
         let input_frames = self.input_frame_count(frame_data.len(), desc)?;
+        // Native HE-AAC can buffer part of an access unit during SBR warm-up.
+        // Subtract only prior buffered frames from each PTS to retain packet gaps.
+        let buffered = self
+            .source_frames_seen
+            .saturating_sub(self.output_frames_seen);
         self.source_frames_seen = self
             .source_frames_seen
             .saturating_add(u64::from(input_frames));
@@ -496,6 +501,12 @@ impl FrameCodec for AppleCodec {
             self.spec.sample_rate.get(),
         )?;
         let frames = self.fill_converter(out, target_frames)?;
+        if self.codec == AudioCodec::AacHe
+            && self.spec.sample_rate == self.codec_sample_rate
+            && self.spec.sample_rate.get() == self.source_sample_rate
+        {
+            self.decoded_pts = Some(pts.saturating_sub(self.spec.duration_for(buffered)?));
+        }
         self.calibrate_output_origin(pts, duration, frames)?;
         self.refresh_gapless_after_first_chunk();
         Ok(crate::codec::DecodedPacket::new(frames, metadata))
@@ -848,7 +859,10 @@ mod aac_lc_decode_tests {
     use kithara_bufpool::PoolRegion;
     use kithara_platform::time::Duration;
     use kithara_stream::AudioCodec;
-    use kithara_test_fixtures::unit_fixtures::{aac_init, aac_segment};
+    use kithara_test_fixtures::{
+        assets::he_aac_v1,
+        unit_fixtures::{aac_init, aac_segment},
+    };
     use kithara_test_utils::kithara;
 
     use super::{AppleCodec, ceil_resampled_frames, output_frame_capacity};
@@ -964,6 +978,61 @@ mod aac_lc_decode_tests {
             total += u64::from(frames);
         }
         panic!("Apple AAC-LC EOF drain did not finish");
+    }
+
+    #[kithara::test(platform = apple)]
+    fn native_he_aac_preserves_packet_origin_and_gaps_across_reset() {
+        const GAP: Duration = Duration::from_secs(1);
+        const SEEK: Duration = Duration::from_secs(3);
+
+        let bytes = he_aac_v1().bytes();
+        let region = pools();
+        let init = parse_init(bytes, &region).expect("HE-AAC init");
+        let packets = parse_segment_frames(&init, bytes).expect("HE-AAC packets");
+        let first = init.time_at(packets.first().expect("HE-AAC access unit").decode_time);
+        let mut codec = AppleCodec::open_with_config(&track_from_init(&init), true, None)
+            .expect("native HE-AAC converter");
+        assert_eq!(codec.decoded_codec(), Some(AudioCodec::AacHe));
+        let spec = codec.spec();
+        let mut output = region.get::<f32>();
+        for origin in [Duration::ZERO, SEEK] {
+            if !origin.is_zero() {
+                codec.flush().expect("reset HE-AAC");
+            }
+            let mut emitted = 0;
+            let mut before_gap = false;
+            let mut after_gap = false;
+            for (packet, gap) in packets
+                .iter()
+                .zip([Duration::ZERO, Duration::ZERO, GAP, GAP])
+            {
+                let pts = origin + init.time_at(packet.decode_time) + gap;
+                let decoded = codec
+                    .decode_frame(
+                        crate::demuxer::Frame {
+                            data: &bytes[packet.offset..packet.offset + packet.size],
+                            pts,
+                            duration: init.time_at(u64::from(packet.duration)),
+                            packet_desc: &[],
+                        },
+                        crate::demuxer::PacketMetadata::default(),
+                        &mut output,
+                    )
+                    .expect("decode HE-AAC");
+                if decoded.frames > 0 {
+                    let start = origin + first + gap;
+                    let actual = codec.decoded_pts().expect("native HE-AAC timestamp");
+                    assert_eq!(
+                        spec.frame_at(actual).expect("decoded frame"),
+                        spec.frame_at(start).expect("packet origin") + emitted
+                    );
+                    emitted += u64::from(decoded.frames);
+                    before_gap |= gap.is_zero();
+                    after_gap |= !gap.is_zero();
+                }
+            }
+            assert!(before_gap && after_gap, "need PCM on both sides of the gap");
+        }
     }
 
     #[kithara::test(platform = apple)]
