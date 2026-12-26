@@ -5,16 +5,20 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{CancelToken, time::Duration};
 use kithara_signal::AudioSpec;
 
-use super::{DfdClip, DfdLoader, LoadError, check_cancel, frame_index};
+use super::{
+    DfdClip, DfdLoader, LoadError,
+    resident::{check_cancel, frame_index},
+};
 use crate::{Clip, DfdError, DfdSlice};
 
 /// Off-RT request to preload a [`DfdClip`]'s resident attack and loop heads.
+/// Start is an absolute PCM timestamp. It defaults to the first visible frame.
 #[derive(Clone, Debug, PartialEq, Eq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
 #[non_exhaustive]
 pub struct DfdLoad {
-    #[field(with)]
-    start: Duration,
+    #[field(with, option_set_some)]
+    start: Option<Duration>,
     head_frames: NonZeroUsize,
     #[field(with, option_set_some)]
     frames: Option<NonZeroUsize>,
@@ -26,7 +30,7 @@ impl DfdLoad {
     #[must_use]
     pub const fn new(head_frames: NonZeroUsize) -> Self {
         Self {
-            start: Duration::ZERO,
+            start: None,
             head_frames,
             frames: None,
             loop_span: None,
@@ -64,19 +68,48 @@ impl DfdLoad {
         cancel: &CancelToken,
     ) -> Result<DfdLoader<'reader, R, S>, LoadError> {
         check_cancel(cancel)?;
-        let spec = reader.spec();
         let duration = reader.duration();
+        if duration.is_none() && requests.iter().any(|request| request.frames.is_none()) {
+            return Err(LoadError::UnknownDuration);
+        }
+        let origin = reader.visible_origin();
+        DfdLoader::start(
+            requests,
+            budget,
+            origin,
+            duration,
+            reader,
+            pools.clone(),
+            cancel.clone(),
+        )
+    }
+
+    pub(super) const fn explicit(&self) -> bool {
+        self.start.is_some() && self.frames.is_some()
+    }
+
+    pub(super) fn layout(
+        requests: &[Self],
+        budget: NonZeroUsize,
+        spec: AudioSpec,
+        origin: Duration,
+        duration: Option<Duration>,
+        cancel: &CancelToken,
+    ) -> Result<Layout, LoadError> {
+        let stream_end = duration
+            .map(|duration| origin.checked_add(duration).ok_or(DfdError::SourceOverflow))
+            .transpose()?;
         let mut plans: Vec<Plan> = Vec::with_capacity(requests.len());
         let mut ranges: Vec<Range<usize>> = Vec::new();
         for request in requests {
             check_cancel(cancel)?;
-            let plan = request.plan(spec, duration)?;
+            let plan = request.plan(spec, origin, stream_end)?;
             ranges.push(plan.attack.clone());
             ranges.extend(plan.loop_head.clone());
             plans.push(plan);
         }
         let ranges = merge(ranges, budget.get())?;
-        DfdLoader::start(plans, ranges, spec, reader, pools.clone(), cancel.clone())
+        Ok(Layout { plans, ranges })
     }
 
     /// Loads one clip off-RT and waits for reader progress.
@@ -92,19 +125,27 @@ impl DfdLoad {
         self.open(reader, pools, cancel)?.finish().await
     }
 
-    fn plan(&self, spec: AudioSpec, duration: Option<Duration>) -> Result<Plan, LoadError> {
-        let start = frame_index(spec, self.start)?;
+    fn plan(
+        &self,
+        spec: AudioSpec,
+        origin: Duration,
+        stream_end: Option<Duration>,
+    ) -> Result<Plan, LoadError> {
+        let start = frame_index(spec, self.start.unwrap_or(origin))?;
+        if start < frame_index(spec, origin)? {
+            return Err(LoadError::Landing);
+        }
         let frames = if let Some(frames) = self.frames {
             frames.get()
         } else {
-            let duration = duration.ok_or(LoadError::UnknownDuration)?;
+            let duration = stream_end.ok_or(LoadError::UnknownDuration)?;
             frame_index(spec, duration)?
                 .checked_sub(start)
                 .filter(|&n| n != 0)
                 .ok_or(LoadError::PastEnd { duration })?
         };
         let end = start.checked_add(frames).ok_or(DfdError::SourceOverflow)?;
-        if let Some(duration) = duration
+        if let Some(duration) = stream_end
             && end > frame_index(spec, duration)?
         {
             return Err(LoadError::PastEnd { duration });
@@ -135,6 +176,34 @@ impl DfdLoad {
             loop_head,
             frames,
         })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Layout {
+    pub(super) plans: Vec<Plan>,
+    pub(super) ranges: Vec<Range<usize>>,
+}
+
+impl Layout {
+    // A visible duration alone gives only a lower bound for the raw endpoint.
+    pub(super) fn endpoint_probe(
+        &self,
+        spec: AudioSpec,
+        duration: Option<Duration>,
+    ) -> Result<Option<usize>, LoadError> {
+        let Some(duration) = duration else {
+            return Ok(None);
+        };
+        let bound = frame_index(spec, duration)?;
+        let end = self
+            .plans
+            .iter()
+            .map(|plan| plan.attack.start + plan.frames)
+            .max();
+        Ok(end
+            .filter(|&end| end > bound && self.ranges.last().is_some_and(|range| range.end < end))
+            .map(|end| end - 1))
     }
 }
 

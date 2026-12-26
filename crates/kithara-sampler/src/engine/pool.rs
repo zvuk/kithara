@@ -6,6 +6,7 @@ type Frame = [f32; consts::MAX_CHANNELS];
 
 #[cfg(feature = "dfd")]
 mod inner {
+    use kithara_platform::sync::mpsc;
     use kithara_render::{LaneId, PcmPacket};
     use kithara_signal::AudioChunk;
     use ringbuf::{
@@ -21,6 +22,8 @@ mod inner {
     pub(crate) struct RetirementRx {
         cons: HeapCons<Retired>,
         lanes: Vec<LaneId>,
+        returns: mpsc::Sender<LaneId>,
+        abandoned: mpsc::Receiver<LaneId>,
     }
 
     impl RetirementRx {
@@ -34,25 +37,42 @@ mod inner {
             self.lanes
                 .extend(commands.iter_mut().filter_map(|command| match command {
                     Command::AttachTail { tail, .. } if tail.as_ref()?.lane.is_some() => {
-                        tail.take()?.lane
+                        let mut owned = tail.take()?;
+                        owned.lane.take()
                     }
                     _ => None,
                 }));
         }
 
+        pub(crate) fn protect(&self, commands: &mut [Command]) {
+            let tails = commands.iter_mut().filter_map(|command| match command {
+                Command::AttachTail {
+                    tail: Some(tail), ..
+                } if tail.lane.is_some() => Some(tail),
+                _ => None,
+            });
+            for tail in tails {
+                tail.on_abandon.get_or_insert_with(|| self.returns.clone());
+            }
+        }
+
         pub(crate) fn take_lanes(&mut self) -> Vec<LaneId> {
             self.drain();
+            self.lanes.extend(self.abandoned.try_iter());
             std::mem::take(&mut self.lanes)
         }
     }
 
     pub(crate) fn dfd_channel(streams: usize, commands: usize) -> (DfdPool, RetirementRx) {
         let (retire, cons) = HeapRb::new(streams.saturating_add(commands)).split();
+        let (returns, abandoned) = mpsc::channel();
         let slots = (0..streams).map(|_| None).collect();
         (
             DfdPool { retire, slots },
             RetirementRx {
                 cons,
+                returns,
+                abandoned,
                 lanes: Vec::new(),
             },
         )
@@ -201,6 +221,7 @@ mod inner {
     impl RetirementRx {
         pub(crate) const fn drain(&mut self) {}
         pub(crate) const fn collect(&mut self, _: &mut [Command]) {}
+        pub(crate) const fn protect(&self, _: &mut [Command]) {}
     }
 
     pub(crate) const fn dfd_channel(_: usize, _: usize) -> (DfdPool, RetirementRx) {

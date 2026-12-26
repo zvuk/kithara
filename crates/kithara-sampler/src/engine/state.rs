@@ -104,7 +104,7 @@ impl State {
             | Command::SetSlot { slot, config } => {
                 let current = table.get(slot.0).ok_or(Refusal::Slot(*slot))?;
                 if let Some(next) = config {
-                    self.validate_slot(*slot, next, rate)?;
+                    self.validate_slot(*slot, next, Some(rate))?;
                     if matches!(command, Command::SetSlot { .. })
                         && current
                             .as_ref()
@@ -161,7 +161,7 @@ impl State {
                 self.live_mut(*voice)?.envelope.update(*adsr);
             }
             Command::Filter { voice, filter } => {
-                require(filter.is_valid(rate), Refusal::Filter(*voice))?;
+                require(filter.is_valid(Some(rate)), Refusal::Filter(*voice))?;
                 self.live_mut(*voice)?.filter = *filter;
             }
             Command::Lfo { voice, lfo } => {
@@ -202,7 +202,7 @@ impl State {
         &self,
         slot: SlotId,
         config: &SlotConfig,
-        rate: NonZeroU32,
+        rate: Option<NonZeroU32>,
     ) -> Result<(), Refusal> {
         let start = Start::new(slot);
         let trigger = start.resolve(config);
@@ -216,7 +216,7 @@ impl State {
     fn validate_start(
         &self,
         start: &Trigger<'_>,
-        rate: NonZeroU32,
+        rate: Option<NonZeroU32>,
         item: &SampleBacking,
     ) -> Result<(bool, Option<Span>), Refusal> {
         let id = start.voice;
@@ -236,7 +236,7 @@ impl State {
         item: &SampleBacking,
     ) -> Result<(), Refusal> {
         let id = start.voice;
-        let (streamed, span) = self.validate_start(start, rate, item)?;
+        let (streamed, span) = self.validate_start(start, Some(rate), item)?;
         let drone = (start.rate == 0.0).then(|| self.drone_slot()).transpose()?;
         let dfd = streamed
             .then(|| reserve_aux(&mut self.dfd_busy, id).ok_or(Refusal::DfdStreams))
@@ -296,7 +296,7 @@ impl State {
 fn validate_start_params(
     start: &Trigger<'_>,
     max_mod_routes: usize,
-    rate: NonZeroU32,
+    rate: Option<NonZeroU32>,
 ) -> Result<(), Refusal> {
     let id = start.voice;
     require(start.gain.is_finite(), Refusal::Gain(id))?;

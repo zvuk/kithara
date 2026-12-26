@@ -1,8 +1,9 @@
 use kithara_command::{Outcome, Rejection};
 use kithara_sampler::{
-    Command, Refusal, Sampler, SamplerConfig, SlotConfig, SlotId, Start, SubmitError,
+    Command, Refusal, Response, Sampler, SamplerConfig, SlotConfig, SlotId, Start, SubmitError,
+    VoiceFilter,
 };
-use kithara_signal::SessionFrame;
+use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
 use kithara_test_utils::kithara;
 
 use super::{
@@ -78,19 +79,19 @@ fn cancel_and_same_frame_order_contracts() {
         [(began, applied_at(4)), (stopped, applied_at(4))]
     );
     let mut rig = rig4();
-    let (voice, pending) = play(&mut rig, 6, 0, |s| s);
-    rig.control.cancel(pending).expect("cancel");
+    let mut batch = rig.control.batch();
+    let voice = batch.start(Start::new(SlotId(1))).expect("start");
+    let Err(SubmitError::Horizon { commands, .. }) = batch.submit_at(&rig.applied, at(16)) else {
+        panic!("outside horizon");
+    };
     let stopped = rig.at(4, vec![Command::Stop(voice)]);
-    let (_, began) = play(&mut rig, 4, 1, |s| s);
+    let began = rig.at(4, commands);
     assert_eq!(
         rig.render_blocks(&[4, 4]),
         [0.0, 0.0, 0.0, 0.0, 3.0, 4.0, 5.0, 6.0]
     );
     let unknown = refused(Refusal::Unknown(voice));
-    assert_eq!(
-        rig.outcomes()[2..],
-        [(stopped, unknown), (began, applied_at(4))]
-    );
+    assert_eq!(rig.outcomes(), [(stopped, unknown), (began, applied_at(4))]);
 }
 
 #[kithara::test]
@@ -277,4 +278,74 @@ fn only_implicit_capacity_grows_to_fit_the_initial_bank() {
             .expect("first frame");
         assert_eq!(out, [1.0]);
     }
+}
+
+#[kithara::test]
+fn retry_keeps_dependent_commands_and_the_original_handle() {
+    let mut rig = Rig::new(config(2, 1, 16));
+    let mut batch = rig.control.batch();
+    let voice = batch.start(Start::new(SlotId(0))).expect("start");
+    batch
+        .push(Command::Gain { voice, gain: 0.5 })
+        .expect("gain");
+    let Err(SubmitError::Full(commands)) = batch.submit_next() else {
+        panic!("initial binding holds the only credit");
+    };
+    rig.render(1);
+    assert!(rig.outcomes().is_empty());
+    let mut other = rig4();
+    let Err(SubmitError::Foreign(commands)) = other.control.submit_next(commands) else {
+        panic!("foreign retry");
+    };
+    let Err(SubmitError::Late { commands, .. }) =
+        rig.control.submit_at(&rig.applied, at(0), commands)
+    else {
+        panic!("late retry");
+    };
+    let seq = rig.control.submit_next(commands).expect("retry");
+    assert_eq!(rig.render(2), [0.5, 1.0]);
+    assert_eq!(rig.outcomes(), [(seq, applied_at(1))]);
+    rig.control.stop_next(voice).expect("original handle");
+    assert_eq!(rig.render(1), [0.0]);
+}
+
+#[kithara::test]
+fn initial_filters_use_the_output_sample_rate() {
+    let clip = mono_clip(&[1.0; 32], hz(16_000));
+    let slot =
+        SlotConfig::new(clip).with_filter(VoiceFilter::svf(Response::LowPass, 12_000.0, 0.7));
+    let cfg = SamplerConfig::builder()
+        .initial_slots(vec![Some(slot)])
+        .build();
+    let mut sampler = Sampler::new(cfg).expect("mixed rates");
+    let start = Start::new(SlotId(0));
+    sampler.control_mut().trigger_next(start).expect("trigger");
+    let mut out = [0.0; 4];
+    sampler
+        .render(&output(0, 0, 4), &mut [&mut out])
+        .expect("48 kHz");
+    assert_eq!(sampler.active_voices(), 1);
+    assert!(out.iter().any(|&sample| sample != 0.0));
+}
+
+#[kithara::test]
+fn initial_filter_above_output_nyquist_refuses_the_trigger() {
+    let clip = mono_clip(&[1.0; 32], hz(RATE));
+    let filter = VoiceFilter::svf(Response::LowPass, 12_000.0, 0.7);
+    let slot = SlotConfig::new(clip).with_filter(filter);
+    let cfg = SamplerConfig::builder()
+        .initial_slots(vec![Some(slot)])
+        .build();
+    let mut sampler = Sampler::new(cfg).expect("mixed rates");
+    let (voice, _) = sampler
+        .control_mut()
+        .trigger_next(Start::new(SlotId(0)))
+        .expect("trigger");
+    let block =
+        OutputContext::new(at(0)..at(4), hz(16_000), SessionEpoch::new(0), None).expect("16 kHz");
+    let mut out = [0.0; 4];
+    sampler.render(&block, &mut [&mut out]).expect("render");
+    let receipt = sampler.control_mut().receipts().next().expect("refusal");
+    assert_eq!(receipt.outcome(), &refused(Refusal::Filter(voice)));
+    assert_eq!(out, [0.0; 4]);
 }

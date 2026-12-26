@@ -41,7 +41,7 @@ pub struct SamplerConfig {
     /// Output channels with preallocated filter and drone state.
     #[config(builder(default = consts::DEFAULT_CHANNELS))]
     pub(crate) max_channels: usize,
-    /// Optional bindings indexed by slot.
+    /// Optional bindings indexed by slot. Triggers check filter limits at the output rate.
     #[config(skip = "moved into the render bank", builder(default))]
     pub(crate) initial_slots: Vec<Option<SlotConfig>>,
     /// Maximum per-voice modulation routes.
@@ -111,7 +111,7 @@ impl Sampler {
         for (index, slot) in config.initial_slots.iter().enumerate() {
             let Some(slot) = slot else { continue };
             state
-                .validate_slot(SlotId(index), slot, slot.backing.spec().sample_rate)
+                .validate_slot(SlotId(index), slot, None)
                 .map_err(|reason| SamplerError::Slot {
                     slot: SlotId(index),
                     reason,

@@ -11,7 +11,7 @@ use kithara_command::{
     Batch, ChannelConfig, Inbox, Outcome, Rejection, SendError, Sender, Seq, When, channel,
 };
 use kithara_events::EventBus;
-use kithara_platform::time::Duration;
+use kithara_platform::{sync::mpsc, time::Duration};
 use kithara_render::{
     Dispatched, DispatcherCommand, DispatcherProtocol, LaneId, LaneProtocol, LaneStart, LaneTask,
     LoadRefusal, LoadRequest, Loaded, Open, OpenResult, PcmReceiver, PlayWorker, ServiceClass,
@@ -41,13 +41,30 @@ pub enum DfdRequestError {
 }
 
 /// Prepared off-RT streaming tail backed by [`PcmReceiver`] for one DFD voice.
-#[derive(Debug, fieldwork::Fieldwork)]
+#[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct DfdTail {
     pub(crate) receiver: Box<PcmReceiver>,
     #[field(get, copy)]
     pub(crate) lane: Option<LaneId>,
+    pub(crate) on_abandon: Option<mpsc::Sender<LaneId>>,
+}
+
+impl fmt::Debug for DfdTail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DfdTail")
+            .field("lane", &self.lane)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for DfdTail {
+    fn drop(&mut self) {
+        if let (Some(sender), Some(lane)) = (&self.on_abandon, self.lane) {
+            sender.send(lane).ok();
+        }
+    }
 }
 
 impl DfdTail {
@@ -58,6 +75,7 @@ impl DfdTail {
         Self {
             receiver: Box::new(receiver),
             lane: None,
+            on_abandon: None,
         }
     }
 
@@ -234,8 +252,8 @@ where
             item: DfdOpen {
                 item: Box::new(TypedOpen {
                     audio,
-                    worker: self.worker.clone(),
                     track,
+                    worker: self.worker.clone(),
                 }),
             },
             class: ServiceClass::Warm,
@@ -269,7 +287,7 @@ where
     }
 }
 
-fn tail_position(slice: &DfdSlice) -> Result<Duration, SignalError> {
+pub(super) fn tail_position(slice: &DfdSlice) -> Result<Duration, SignalError> {
     let spec = slice.spec();
     let frames = slice
         .source_start()
@@ -279,5 +297,6 @@ fn tail_position(slice: &DfdSlice) -> Result<Duration, SignalError> {
             frames: u64::MAX,
             sample_rate: spec.sample_rate.get(),
         })?;
-    spec.duration_for(frames)
+    let raw = spec.duration_for(frames)?;
+    Ok(raw.saturating_sub(slice.media_origin()))
 }

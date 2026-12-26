@@ -5,6 +5,8 @@ mod dfd;
 mod load;
 #[cfg(feature = "dfd")]
 mod tail;
+#[cfg(all(test, feature = "dfd"))]
+mod tests;
 
 pub use backing::SampleBacking;
 pub use clip::{AdmitError, Clip, Slice, SliceError};

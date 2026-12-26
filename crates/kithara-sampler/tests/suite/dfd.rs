@@ -10,7 +10,7 @@ use kithara_render::{LaneId, PlayWorker, PlayWorkerConfig, TrackConfig};
 use kithara_sampler::{
     Adsr, Command, DfdDispatcher, DfdError, DfdLoad, DfdProgress, DfdSlice, DfdTail, Direction,
     Lfo, LfoWave, LoadError, ModRoute, ModSource, ModTarget, Refusal, SampleBacking, SamplerConfig,
-    SlotId, Start, VoiceFilter,
+    SlotId, Start, SubmitError, VoiceFilter,
 };
 use kithara_signal::{AudioSpec, SessionFrame};
 use kithara_test_utils::{
@@ -35,6 +35,9 @@ fn dfd_load_observes_cancellation_from_a_pending_read(cancel_token: CancelToken)
     let pending = std::sync::atomic::AtomicBool::new(true);
     let spec = AudioSpec::mono(hz(RATE));
     let mut reader = Unimock::new((
+        AudioSessionMock::visible_origin
+            .each_call(matching!())
+            .returns(None),
         AudioSessionMock::duration
             .each_call(matching!())
             .returns(None),
@@ -155,6 +158,36 @@ fn dfd_stream_capacity_recovers_after_stop_and_resident_heads_allow_reverse() {
     play(&mut zero, 1, 0, |s| s.with_direction(Direction::Reverse));
     assert_eq!(zero.render(4), [4.0, 3.0, 2.0, 1.0]);
     assert_eq!(zero.last_report.active_voices(), 0);
+}
+
+fn abandon_tail(tail: DfdTail, lane: LaneId, retry: bool) {
+    let mut rig = Rig::new(SamplerConfig::builder().build());
+    rig.render(1);
+    let mut batch = rig.control.batch();
+    let voice = batch.start(Start::new(SlotId(0))).expect("start");
+    batch
+        .push(Command::AttachTail {
+            voice,
+            tail: Some(tail),
+        })
+        .expect("attach");
+    let error = batch
+        .submit_at(&rig.applied, SessionFrame::new(0))
+        .expect_err("late submission");
+    assert!(rig.control.reclaim_dfd().is_empty());
+    if retry {
+        let SubmitError::Late { commands, .. } = error else {
+            panic!("late submission");
+        };
+        let mut batch = rig.control.batch();
+        for command in commands {
+            batch.push(command).expect("retry");
+        }
+    } else {
+        drop(error);
+    }
+    assert_eq!(rig.control.reclaim_dfd(), [lane]);
+    assert!(rig.control.reclaim_dfd().is_empty());
 }
 
 fn render_tail(
@@ -312,17 +345,21 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         .expect("shared heads");
         let dfd = slots.slice(1).expect("second slot").clone();
         let resident = clip.slice(dfd.source_start()..FRAMES).expect("oracle");
-        for _ in 0..2 {
+        for _ in 0..3 {
             disp.request(file(&path), TrackConfig::default(), &dfd)
                 .expect("open tail");
         }
         let mut tails = Vec::new();
-        while tails.len() < 2 {
+        while tails.len() < 3 {
             tails.extend(disp.poll().map(|item| item.expect("invariant: tail")));
             kithara_platform::time::sleep(Duration::from_millis(5)).await;
         }
         let (oracle, _) = render_tail(resident.into(), None, &[160]);
         assert!(oracle.iter().any(|&v| v != 0));
+        let (_, abandoned) = tails.remove(0);
+        abandon_tail(abandoned.opened, abandoned.lane, offset != 0);
+        disp.release(abandoned.lane)
+            .expect("release abandoned lane");
         let (_, one_tail) = tails.remove(0);
         let (_, two_tail) = tails.remove(0);
         let (one, lanes_a) = render_tail(dfd.clone().into(), Some(one_tail.opened), &[160]);

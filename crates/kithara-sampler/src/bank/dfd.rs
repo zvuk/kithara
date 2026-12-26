@@ -1,3 +1,4 @@
+use kithara_platform::time::Duration;
 use kithara_signal::AudioSpec;
 
 use super::{Clip, Slice};
@@ -13,6 +14,9 @@ pub struct DfdSlice {
     source_start: usize,
     #[field(copy)]
     total_frames: usize,
+    /// Raw source time of media zero. Prepared PCM defaults to zero.
+    #[field(get, copy, with)]
+    media_origin: Duration,
 }
 
 impl DfdSlice {
@@ -64,6 +68,7 @@ impl DfdSlice {
             loop_head,
             source_start,
             total_frames,
+            media_origin: Duration::ZERO,
         })
     }
 

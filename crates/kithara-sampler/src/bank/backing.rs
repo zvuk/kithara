@@ -41,6 +41,7 @@ impl SampleBacking {
             (Self::Resident(a), Self::Resident(b)) => same(a, b),
             (Self::Dfd(a), Self::Dfd(b)) => {
                 a.source_start() == b.source_start()
+                    && a.media_origin() == b.media_origin()
                     && a.total_frames() == b.total_frames()
                     && same(a.attack_head(), b.attack_head())
                     && match (a.loop_head(), b.loop_head()) {

@@ -1,27 +1,19 @@
-mod clip;
-mod heads;
-mod run;
-
 use std::num::NonZeroUsize;
 
-pub use clip::DfdClip;
-pub use heads::DfdLoad;
 use kithara_audio::{AudioControl, AudioRead, AudioReadError, ReadOutcome, SeekOutcome};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SampleCount, SignalError, SourceSpan};
-pub use run::{DfdLoader, DfdProgress};
 
-use super::{AdmitError, Clip, DfdError};
-use crate::consts;
+use crate::{AdmitError, Clip, DfdError, consts};
 
 /// Off-RT load. A frame count requests an exact range. Otherwise read to EOF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, with)]
 #[non_exhaustive]
 pub struct Load {
-    #[field(get, copy, with)]
-    start: Duration,
+    #[field(get, copy, with, option_set_some)]
+    start: Option<Duration>,
     #[field(get, copy)]
     budget: NonZeroUsize,
     #[field(get, copy, with, option_set_some)]
@@ -33,7 +25,7 @@ impl Load {
     pub const fn new(budget: NonZeroUsize) -> Self {
         Self {
             budget,
-            start: Duration::ZERO,
+            start: None,
             frames: None,
         }
     }
@@ -59,15 +51,16 @@ impl Load {
         let scratch = pools
             .get_with_len::<f32>(required_samples)
             .map_err(|_| SignalError::PoolCapacity { required_samples })?;
-        let target = frame_index(spec, self.start)?;
-        check_cancel(&cancel)?;
-        let landing = match reader.seek(self.start)? {
-            SeekOutcome::Landed { landed_at, .. } => {
-                Landing::Skip(preroll(target, frame_index(spec, landed_at)?)?)
-            }
-            SeekOutcome::Pending { .. } => Landing::Pending(target),
-            SeekOutcome::PastEof { duration, .. } => return Err(LoadError::PastEnd { duration }),
+        let landing = match self.start {
+            Some(start) => Landing::Pending(frame_index(spec, start)?),
+            None => Landing::Skip(0),
         };
+        check_cancel(&cancel)?;
+        if let SeekOutcome::PastEof { duration, .. } =
+            reader.seek(self.start.unwrap_or_default())?
+        {
+            return Err(LoadError::PastEnd { duration });
+        }
         check_reader(&cancel, spec, reader.spec())?;
         Ok(Loader {
             cancel,
@@ -80,6 +73,7 @@ impl Load {
     }
 }
 
+// The decoder can trim preroll before it returns the first PCM block.
 enum Landing {
     Pending(usize),
     Skip(usize),
@@ -140,15 +134,8 @@ impl Loader {
         match self.landing {
             Landing::Skip(skip) => Ok(skip),
             Landing::Pending(target) => {
-                let start = match span {
-                    Some(span) => {
-                        frame_index(spec, span.position_at(0).ok_or(LoadError::Landing)?)?
-                    }
-                    None => frame_index(spec, end)?
-                        .checked_sub(frames)
-                        .ok_or(LoadError::Landing)?,
-                };
-                preroll(target, start)
+                let start = block_start(spec, end, span, frames)?;
+                target.checked_sub(start).ok_or(LoadError::Landing)
             }
         }
     }
@@ -232,24 +219,41 @@ pub enum LoadError {
     Cancelled,
 }
 
-fn check_cancel(cancel: &CancelToken) -> Result<(), LoadError> {
+pub(super) fn check_cancel(cancel: &CancelToken) -> Result<(), LoadError> {
     (!cancel.is_cancelled())
         .then_some(())
         .ok_or(LoadError::Cancelled)
 }
 
-fn check_reader(cancel: &CancelToken, spec: AudioSpec, actual: AudioSpec) -> Result<(), LoadError> {
+pub(super) fn check_reader(
+    cancel: &CancelToken,
+    spec: AudioSpec,
+    actual: AudioSpec,
+) -> Result<(), LoadError> {
     check_cancel(cancel)?;
     (actual == spec)
         .then_some(())
         .ok_or(LoadError::FormatChanged)
 }
 
-fn preroll(target: usize, landed: usize) -> Result<usize, LoadError> {
-    target.checked_sub(landed).ok_or(LoadError::Landing)
+pub(super) fn block_start(
+    spec: AudioSpec,
+    end: Duration,
+    span: Option<SourceSpan>,
+    frames: usize,
+) -> Result<usize, LoadError> {
+    match span {
+        Some(span) => Ok(frame_index(
+            spec,
+            span.position_at(0).ok_or(LoadError::Landing)?,
+        )?),
+        None => frame_index(spec, end)?
+            .checked_sub(frames)
+            .ok_or(LoadError::Landing),
+    }
 }
 
-fn frame_index(spec: AudioSpec, time: Duration) -> Result<usize, SignalError> {
+pub(super) fn frame_index(spec: AudioSpec, time: Duration) -> Result<usize, SignalError> {
     usize::try_from(spec.frame_at(time)?).map_err(|_| SignalError::FrameCountOverflow {
         duration_nanos: time.as_nanos(),
         sample_rate: spec.sample_rate.get(),

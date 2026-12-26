@@ -1,6 +1,6 @@
-use std::{num::NonZeroUsize, ops::Range};
+use std::num::NonZeroUsize;
 
-use kithara_audio::{AudioControl, AudioRead};
+use kithara_audio::{AudioControl, AudioRead, AudioSession, ReadOutcome, SeekOutcome};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{
     CancelToken,
@@ -10,15 +10,23 @@ use kithara_platform::{
 use kithara_signal::AudioSpec;
 
 use super::{
-    Clip, DfdClip, Load, LoadError, Loader, Progress, check_cancel, check_reader, heads::Plan,
+    DfdClip, DfdLoad, Load, LoadError, Loader, Progress,
+    heads::Layout,
+    resident::{block_start, check_cancel, check_reader},
 };
-use crate::{DfdError, DfdSlice};
+use crate::{Clip, DfdError, DfdSlice};
 
 /// Result of one [`DfdLoader::step`] call.
 #[non_exhaustive]
 pub enum DfdProgress {
     Pending,
     Ready(DfdClip),
+}
+
+struct Discovery {
+    requests: Vec<DfdLoad>,
+    budget: NonZeroUsize,
+    frame: Vec<f32>,
 }
 
 /// In-progress DFD head load. [`Self::step`] returns without blocking.
@@ -28,37 +36,103 @@ pub struct DfdLoader<'reader, R: ?Sized, S> {
     cancel: CancelToken,
     pools: PoolRegion<S>,
     spec: AudioSpec,
-    plans: Vec<Plan>,
-    ranges: Vec<Range<usize>>,
+    layout: Layout,
+    discovery: Option<Discovery>,
     clips: Vec<(usize, Clip)>,
     head: Option<Loader>,
+    probing_end: bool,
     finished: bool,
 }
 
-impl<'reader, R: AudioRead + AudioControl + ?Sized, S: HasPool<f32>> DfdLoader<'reader, R, S> {
+impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f32>>
+    DfdLoader<'reader, R, S>
+{
     const PENDING_WAIT: Duration = Duration::from_millis(1);
 
     pub(crate) fn start(
-        plans: Vec<Plan>,
-        ranges: Vec<Range<usize>>,
-        spec: AudioSpec,
+        requests: &[DfdLoad],
+        budget: NonZeroUsize,
+        origin: Option<Duration>,
+        duration: Option<Duration>,
         reader: &'reader mut R,
         pools: PoolRegion<S>,
         cancel: CancelToken,
     ) -> Result<Self, LoadError> {
+        let spec = reader.spec();
         let mut loader = Self {
             reader,
             cancel,
             pools,
             spec,
-            plans,
-            ranges,
+            layout: Layout::default(),
+            discovery: None,
             clips: Vec::new(),
             head: None,
+            probing_end: false,
             finished: false,
         };
-        loader.open_head()?;
+        if let Some(origin) = origin {
+            loader.layout =
+                DfdLoad::layout(requests, budget, spec, origin, duration, &loader.cancel)?;
+            loader.open_head()?;
+        } else if requests.iter().all(DfdLoad::explicit) {
+            loader.layout =
+                DfdLoad::layout(requests, budget, spec, Duration::ZERO, None, &loader.cancel)?;
+            if let Some(last) = loader.layout.endpoint_probe(spec, duration)? {
+                loader.probing_end = true;
+                loader.open_range(last, NonZeroUsize::MIN)?;
+            } else {
+                loader.open_head()?;
+            }
+        } else {
+            if let SeekOutcome::PastEof { duration, .. } = loader.reader.seek(Duration::ZERO)? {
+                return Err(LoadError::PastEnd { duration });
+            }
+            loader.discovery = Some(Discovery {
+                requests: requests.to_vec(),
+                budget,
+                frame: vec![0.0; usize::from(spec.channels())],
+            });
+            if duration.is_some() {
+                loader.discover()?;
+            }
+        }
         Ok(loader)
+    }
+
+    // Some decoders publish the first visible timestamp only after priming.
+    fn discover(&mut self) -> Result<(), LoadError> {
+        let Some(probe) = &mut self.discovery else {
+            return Ok(());
+        };
+        check_reader(&self.cancel, self.spec, self.reader.spec())?;
+        let outcome = self.reader.read(&mut probe.frame)?;
+        check_reader(&self.cancel, self.spec, self.reader.spec())?;
+        let start = match outcome {
+            ReadOutcome::Pending { .. } => return Ok(()),
+            ReadOutcome::Eof { position } => return Err(LoadError::PastEnd { duration: position }),
+            ReadOutcome::Frames {
+                count,
+                position,
+                source_span,
+            } => {
+                if count.get() != probe.frame.len() {
+                    return Err(LoadError::Landing);
+                }
+                block_start(self.spec, position, source_span, 1)?
+            }
+        };
+        let frame = u64::try_from(start).map_err(|_| DfdError::SourceOverflow)?;
+        self.layout = DfdLoad::layout(
+            &probe.requests,
+            probe.budget,
+            self.spec,
+            self.spec.duration_for(frame)?,
+            self.reader.duration(),
+            &self.cancel,
+        )?;
+        self.discovery = None;
+        self.open_head()
     }
 
     /// Reads until the clip completes or the reader needs more input.
@@ -70,6 +144,11 @@ impl<'reader, R: AudioRead + AudioControl + ?Sized, S: HasPool<f32>> DfdLoader<'
             return Err(LoadError::Finished);
         }
         self.finished = true;
+        self.discover()?;
+        if self.discovery.is_some() {
+            self.finished = false;
+            return Ok(DfdProgress::Pending);
+        }
         loop {
             check_reader(&self.cancel, self.spec, self.reader.spec())?;
             let Some(head) = self.head.take() else {
@@ -81,8 +160,12 @@ impl<'reader, R: AudioRead + AudioControl + ?Sized, S: HasPool<f32>> DfdLoader<'
                     self.finished = false;
                     return Ok(DfdProgress::Pending);
                 }
+                Progress::Ready(_) if self.probing_end => {
+                    self.probing_end = false;
+                    self.open_head()?;
+                }
                 Progress::Ready(clip) => {
-                    let start = self.ranges[self.clips.len()].start;
+                    let start = self.layout.ranges[self.clips.len()].start;
                     self.clips.push((start, clip));
                     self.open_head()?;
                 }
@@ -104,12 +187,16 @@ impl<'reader, R: AudioRead + AudioControl + ?Sized, S: HasPool<f32>> DfdLoader<'
     }
 
     fn open_head(&mut self) -> Result<(), LoadError> {
-        let Some(range) = self.ranges.get(self.clips.len()).cloned() else {
+        let Some(range) = self.layout.ranges.get(self.clips.len()).cloned() else {
             return Ok(());
         };
-        check_reader(&self.cancel, self.spec, self.reader.spec())?;
-        let frame = u64::try_from(range.start).map_err(|_| DfdError::SourceOverflow)?;
         let len = NonZeroUsize::new(range.len()).expect("invariant: nonempty head");
+        self.open_range(range.start, len)
+    }
+
+    fn open_range(&mut self, start: usize, len: NonZeroUsize) -> Result<(), LoadError> {
+        check_reader(&self.cancel, self.spec, self.reader.spec())?;
+        let frame = u64::try_from(start).map_err(|_| DfdError::SourceOverflow)?;
         let request = Load::new(len)
             .with_start(self.spec.duration_for(frame)?)
             .with_frames(len);
@@ -119,10 +206,11 @@ impl<'reader, R: AudioRead + AudioControl + ?Sized, S: HasPool<f32>> DfdLoader<'
 
     fn complete(&mut self) -> Result<DfdProgress, LoadError> {
         check_cancel(&self.cancel)?;
-        let mut slices: Vec<DfdSlice> = Vec::with_capacity(self.plans.len());
-        for plan in self.plans.drain(..) {
+        let mut slices: Vec<DfdSlice> = Vec::with_capacity(self.layout.plans.len());
+        let origin = self.reader.media_origin().unwrap_or_default();
+        for plan in self.layout.plans.drain(..) {
             check_cancel(&self.cancel)?;
-            slices.push(plan.bind(&self.clips)?);
+            slices.push(plan.bind(&self.clips)?.with_media_origin(origin));
         }
         Ok(DfdProgress::Ready(DfdClip { slices }))
     }

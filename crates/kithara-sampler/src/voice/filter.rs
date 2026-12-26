@@ -55,17 +55,21 @@ impl VoiceFilter {
         }
     }
 
-    pub(crate) fn is_valid(&self, rate: NonZeroU32) -> bool {
+    pub(crate) fn is_valid(&self, rate: Option<NonZeroU32>) -> bool {
         if self.kind == FilterKind::Bypass {
             return true;
         }
-        if !(consts::MIN_CUTOFF_HZ..=SvfDesign::max_cutoff(rate)).contains(&self.cutoff_hz)
+        let max_hz = rate.map_or(f64::MAX, SvfDesign::max_cutoff);
+        if !(consts::MIN_CUTOFF_HZ..=max_hz).contains(&self.cutoff_hz)
             || !(consts::MIN_Q..=consts::MAX_Q).contains(&self.q)
         {
             return false;
         }
         let FilterKind::Biquad(kind) = self.kind else {
             return true;
+        };
+        let Some(rate) = rate else {
+            return valid_gain(kind);
         };
         let Some(c) = design(kind, rate, self.cutoff_hz, self.q) else {
             return false;
@@ -85,10 +89,12 @@ impl VoiceFilter {
     }
 }
 
+fn valid_gain(kind: Type<f64>) -> bool {
+    !matches!(kind, Type::LowShelf(db) | Type::HighShelf(db) | Type::PeakingEQ(db) if !db.is_finite())
+}
+
 fn design(kind: Type<f64>, rate: NonZeroU32, hz: f64, q: f64) -> Option<Coefficients<f64>> {
-    if let Type::LowShelf(db) | Type::HighShelf(db) | Type::PeakingEQ(db) = kind
-        && !db.is_finite()
-    {
+    if !valid_gain(kind) {
         return None;
     }
     Coefficients::from_normalized_params(kind, hz / (f64::from(rate.get()) * 0.5), q).ok()

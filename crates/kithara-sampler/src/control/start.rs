@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use kithara_platform::sync::Arc;
+
 use crate::{
     Adsr, Direction, Lfo, ModRoute, SampleBacking, SlotId, VoiceFilter, VoiceId, ZeroRateMode,
 };
@@ -56,13 +58,16 @@ impl<T: Into<SampleBacking>> From<T> for SlotConfig {
 }
 
 /// A trigger inherits omitted parameters at its execution frame.
-#[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
+/// Retry unsent commands on the same sampler to retain their voice IDs.
+/// The control consumes the retry token before it sends the start to the renderer.
+#[derive(Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, with)]
 #[non_exhaustive]
 pub struct Start {
     #[field(get, copy)]
     slot: SlotId,
     pub(crate) voice: VoiceId,
+    pub(super) retry_owner: Option<Arc<()>>,
     #[field(with, option_set_some)]
     adsr: Option<Adsr>,
     #[field(with, option_set_some)]
@@ -88,6 +93,7 @@ impl Start {
         Self {
             slot,
             voice: VoiceId(0),
+            retry_owner: None,
             adsr: None,
             direction: None,
             filter: None,
