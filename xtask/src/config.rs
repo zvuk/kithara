@@ -372,7 +372,7 @@ impl CiLaneStep {
         }
     }
 
-    /// The test request that executes tests, excluding compile-only steps.
+    /// The test request that runs tests, excluding compile-only steps.
     pub(crate) fn suite_execution_request<'a>(
         &self,
         lane: &CiLaneConfig,
@@ -1468,7 +1468,7 @@ steps = ["nightly_retained"]
         assert_eq!(nightly.steps, vec![PublishStep::NightlyRetained]);
     }
 
-    // Both providers carry every lane, so a macOS lane may name GitHub kinds:
+    // Both providers carry every lane, so a macOS lane can name GitHub kinds:
     // GitHub runs it once it has an enabled macOS pool.
     #[test]
     fn a_macos_lane_may_declare_a_github_schedule() {

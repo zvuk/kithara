@@ -11,8 +11,6 @@ use tracing::{info, warn};
 
 use crate::consts;
 
-/// The part of a fingerprint this pass reads. Each dependency is
-/// `[package id, crate name, public, fingerprint]`.
 #[derive(Deserialize)]
 struct Fingerprint {
     features: String,
@@ -21,13 +19,11 @@ struct Fingerprint {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum UnitLayout {
-    /// `<profile>/.fingerprint/<package>-<hash>` + `<profile>/{build,deps,examples}/*-<hash>*`
     Legacy,
-    /// `<profile>/build/<package>/<hash>/{fingerprint,out}` (Cargo 1.100+ unit-dir layout)
+    /// Cargo 1.100+ unit-dir layout (`<profile>/build/<pkg>/<hash>/{fingerprint,out}`).
     UnitDir,
 }
 
-/// One compiled unit inside a Cargo profile directory.
 struct UnitDir {
     profile: PathBuf,
     package: String,
@@ -37,7 +33,6 @@ struct UnitDir {
     unit_root: Option<PathBuf>,
 }
 
-/// One build of a unit: a fingerprint Cargo wrote in a unit's directory.
 struct Build {
     unit: usize,
     kind: String,
@@ -47,12 +42,7 @@ struct Build {
     built: SystemTime,
 }
 
-/// Removes from the build directory `dir` the units no build of it asks for
-/// any more and the scratch its tests left.
-///
-/// # Errors
-///
-/// When a fingerprint cannot be read, before anything is removed.
+/// Removes unreferenced units and test scratch from `dir` while unlocked.
 pub(crate) fn collect(dir: &Path, window: Duration) -> Result<()> {
     let Some(_cargo) = crate::ci::build_cache::hold_cargo_locks(dir)? else {
         info!(path = %dir.display(), "keeping build units while Cargo holds a profile");
@@ -101,11 +91,6 @@ pub(crate) fn collect(dir: &Path, window: Duration) -> Result<()> {
     Ok(())
 }
 
-/// Whether Cargo wrote a unit fingerprint in `dir` after `time`.
-///
-/// # Errors
-///
-/// When the directory cannot be listed.
 pub(super) fn built_after(dir: &Path, time: SystemTime) -> Result<bool> {
     for profile in profiles(dir)? {
         for unit in fingerprint_dirs(&profile)? {
@@ -128,7 +113,6 @@ pub(super) fn built_after(dir: &Path, time: SystemTime) -> Result<bool> {
     Ok(false)
 }
 
-/// Reads every unit of `profile` and the builds Cargo recorded for it.
 fn read_profile(profile: &Path, units: &mut Vec<UnitDir>, builds: &mut Vec<Build>) -> Result<()> {
     for directory in entries(&profile.join(".fingerprint"))? {
         let name = file_name(&directory)?;
@@ -195,8 +179,6 @@ fn fingerprint_dirs(profile: &Path) -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
-/// Discovers Cargo 1.100+ unit directories laid out as
-/// `<profile>/build/<package>/<16 hex hash>/fingerprint/`.
 fn unit_build_dirs(profile: &Path) -> Result<Vec<UnitBuildDir>> {
     let mut found = Vec::new();
     for package_dir in subdirectories(&profile.join("build"))? {
@@ -273,8 +255,6 @@ fn read_optional_string(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// The units some build still asks for: the newest build of each unit kind,
-/// those within `window` of it, and every unit their dependencies reach.
 fn live_units(units: &[UnitDir], builds: &[Build], window: Duration) -> BTreeSet<usize> {
     let mut newest: HashMap<Identity<'_>, SystemTime> = HashMap::new();
     for build in builds {
@@ -326,8 +306,6 @@ fn live_units(units: &[UnitDir], builds: &[Build], window: Duration) -> BTreeSet
         .collect()
 }
 
-/// What one build asks for: a package's target of one kind, with one feature
-/// set, in one profile.
 type Identity<'a> = (&'a Path, &'a str, &'a str, &'a str);
 
 fn identity<'a>(units: &'a [UnitDir], build: &'a Build) -> Identity<'a> {
@@ -340,7 +318,6 @@ fn identity<'a>(units: &'a [UnitDir], build: &'a Build) -> Identity<'a> {
     )
 }
 
-/// Cargo stores a fingerprint as its eight bytes in hex, little end first.
 fn fingerprint_hex(fingerprint: u64) -> String {
     fingerprint
         .to_le_bytes()
@@ -367,11 +344,7 @@ fn file_name(path: &Path) -> Result<&str> {
         .with_context(|| format!("{} has no UTF-8 name", path.display()))
 }
 
-/// Cargo's profile directories: `dir` itself, `<profile>` and
-/// `<triple or nested target>/<profile>`, each told by its `.fingerprint` or
-/// Cargo 1.100+ unit-dir `build/<package>/<hash>/fingerprint` tree.
-/// Directories renamed with [`consts::EVICTING_PREFIX`] belong to the evictor
-/// and are skipped so concurrent removal never fails a scan.
+/// Finds Cargo profile dirs, skipping `EVICTING_PREFIX` dirs being deleted.
 fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut candidates = vec![dir.to_path_buf()];
     for top in root_subdirectories(dir)? {
@@ -394,8 +367,6 @@ fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// `dir` and each subdirectory. Cargo writes `tmp` and `cargo-timings` at
-/// target top level, and lanes can nest targets.
 pub(super) fn targets(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut targets: Vec<PathBuf> = root_subdirectories(dir)?
         .into_iter()
@@ -412,9 +383,6 @@ pub(crate) fn path_evicting(path: &Path) -> bool {
     })
 }
 
-/// The files and directories Cargo names after a unit in `profile`, each with
-/// that unit's hash: `<name>-<hash>` before any extension. What it names
-/// without one, such as an uplifted binary, belongs to no unit.
 fn unit_paths(profile: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut paths = Vec::new();
     for kind in ["build", "deps", "examples"] {
@@ -435,8 +403,6 @@ fn unit_paths(profile: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(paths)
 }
 
-/// Removes the scratch tests left (`CARGO_TARGET_TMPDIR`): no build reads it
-/// back.
 fn scratch(dir: &Path) -> Result<u64> {
     let mut bytes = 0_u64;
     for target in targets(dir)? {
@@ -448,9 +414,6 @@ fn scratch(dir: &Path) -> Result<u64> {
     Ok(bytes)
 }
 
-/// Removes a file or a directory tree and returns the bytes it held. What
-/// cannot be removed stays and is logged: the pass only saves disk, and a job
-/// never fails for it.
 fn remove(path: &Path) -> u64 {
     removed(path).unwrap_or_else(|error| {
         warn!("{error:#}; it stays in the build directory");
@@ -514,7 +477,6 @@ fn root_entries(dir: &Path) -> Result<Vec<PathBuf>> {
     collect_entries(dir, listing)
 }
 
-/// The paths in a child directory; none when it does not exist.
 fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
     let listing = match fs::read_dir(dir) {
         Ok(listing) => listing,
@@ -547,8 +509,6 @@ mod tests {
     use super::{built_after, collect, filter_directories, profiles, read_build};
     use crate::consts;
 
-    /// One Cargo build unit in `profile`. Holds its fingerprint directory, the
-    /// last hash file written at `built`, and its library.
     struct Unit<'a> {
         package: &'a str,
         hash: &'a str,
@@ -599,7 +559,6 @@ mod tests {
         }
     }
 
-    /// Cargo writes a fingerprint as its eight bytes, little end first.
     fn hex(fingerprint: u64) -> String {
         fingerprint
             .to_le_bytes()
@@ -653,8 +612,6 @@ mod tests {
         paths.iter().all(|path| !path.exists())
     }
 
-    /// A dependency update builds a member again under a new hash. The old
-    /// instance and what only it reached are what no build uses any more.
     #[test]
     fn what_only_an_outbuilt_instance_reaches_goes() {
         let dir = tempfile::tempdir().unwrap();
@@ -703,8 +660,6 @@ mod tests {
         assert!(exist(&new_member) && exist(&new_dep));
     }
 
-    /// Two builds of one lane can each want their own instance; they are
-    /// built in the same run, so they are dated within the window.
     #[test]
     fn instances_built_within_the_window_of_the_newest_stay() {
         let dir = tempfile::tempdir().unwrap();
@@ -733,8 +688,6 @@ mod tests {
         assert!(exist(&earlier) && exist(&newest));
     }
 
-    /// Fresh units are never rewritten, so mtime does not reflect use. A
-    /// dependency of a kept unit stays at any age.
     #[test]
     fn a_dependency_a_kept_unit_reaches_stays_however_old() {
         let dir = tempfile::tempdir().unwrap();
@@ -772,8 +725,6 @@ mod tests {
         assert!(exist(&older_version));
     }
 
-    /// Features are part of what a build asks for: each set has its own
-    /// newest instance.
     #[test]
     fn each_feature_set_keeps_its_own_newest_instance() {
         let dir = tempfile::tempdir().unwrap();
@@ -857,8 +808,6 @@ mod tests {
         }
     }
 
-    /// The format is Cargo's own and can change under a toolchain update; a
-    /// pass that cannot read it removes nothing.
     #[test]
     fn an_unknown_layout_removes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -896,9 +845,6 @@ mod tests {
         assert!(exist(&old) && exist(&new));
     }
 
-    /// Cargo 1.100+ writes each unit under `<profile>/build/<pkg>/<hash>/{fingerprint,out}`.
-    /// Superseded units outside the retention window must be collected without
-    /// touching live units or their reachable dependencies.
     #[test]
     fn unit_dir_layout_collects_superseded_units_and_keeps_live_ones() {
         let dir = tempfile::tempdir().unwrap();
@@ -938,7 +884,6 @@ mod tests {
         assert!(new_root.is_dir() && new_artifact.is_file());
     }
 
-    /// Tests write their scratch under the target; no build reads it back.
     #[test]
     fn test_scratch_goes() {
         let dir = tempfile::tempdir().unwrap();

@@ -24,11 +24,10 @@ buffers use `kithara-bufpool`. Feature `spectrum` gates FFT and short-time
 resynthesis. `filter::Crossover` prepares LR4 split and allpass state off the
 audio thread.
 
-Typed layout ops (`append_interleaved`, `deinterleave_channels_into_at`,
+Layout ops (`append_interleaved`, `deinterleave_channels_into_at`,
 `interleave_into`) consume checked `kithara-signal` views. Signal owns shape;
-DSP owns conversion and kernels. Layout uses scalar, SIMD, and Apple routes.
-Stereo uses pair kernels; wider SIMD uses 4x4 transposes. Feature `routes`
-exposes measured forms.
+DSP owns conversion and kernels. Scalar, SIMD, and Apple routes use stereo
+pair kernels and wider 4x4 transposes. Feature `routes` exposes measured forms.
 
 ## Usage
 

@@ -27,9 +27,8 @@ pub(super) struct ServeArgs {
     root: PathBuf,
 }
 
-/// Runs the full cache stack in one process tree: store, setup, and evictor.
-/// The evictor listens for the audit log before the store starts, because the
-/// store gives up on an unreachable startup webhook.
+/// Runs store, setup, and evictor; evictor binds before store startup
+/// because the startup webhook check runs once.
 pub(super) fn run(args: &ServeArgs) -> Result<()> {
     ensure!(
         args.root.is_absolute(),
@@ -77,7 +76,6 @@ fn server(root: &Path) -> Command {
     command
 }
 
-/// Waits until the store answers ready: the setup that follows talks to it.
 fn ready(store: &mut Child, url: &str, cancel: &Cancel) -> Result<()> {
     let client = Client::builder()
         .timeout(consts::CACHE_READY_REQUEST)
@@ -99,9 +97,6 @@ fn ready(store: &mut Child, url: &str, cancel: &Cancel) -> Result<()> {
     }
 }
 
-/// Keeps the stack up until a stop signal, the store's exit or the evictor's
-/// end. A stop signal is a clean end; the store stops with the evictor, and
-/// the stack with the store.
 fn watch(
     store: &mut Child,
     evictor: JoinHandle<Result<Infallible>>,
@@ -217,7 +212,6 @@ mod tests {
         store
     }
 
-    /// A store that serves until it is asked to stop.
     fn serving() -> Child {
         store("while :; do sleep 0.05; done")
     }
@@ -277,8 +271,6 @@ mod tests {
         assert_eq!(status.code(), Some(0), "the store was killed: {status}");
     }
 
-    /// `RustFS` answers 503 while it starts, and the setup that follows talks
-    /// to it.
     #[test]
     fn the_store_is_ready_once_it_answers_ready() {
         let _signals = signals();

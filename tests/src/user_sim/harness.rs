@@ -1240,10 +1240,10 @@ where
 ///
 /// Every variant counted here proves the awaited track's load moved. Fetch
 /// edges are the obvious ones, but a load spends most of its wall time after
-/// the last fetch edge: waiting for a downloader slot, transferring a body that
-/// reports no per-chunk event, committing assets, and opening the decoder. A
-/// predicate that counts only fetch edges reads those stretches as a stall.
-/// Variants that report a stall or a failure stay excluded.
+/// the last fetch edge. It is waiting for a downloader slot, transferring a
+/// body that reports no per-chunk event, committing assets, and opening the
+/// decoder. A predicate that counts only fetch edges reads those stretches as
+/// a stall. Variants that report a stall or a failure stay excluded.
 pub fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> bool {
     event.meta.track == Some(id)
         && matches!(
@@ -1379,10 +1379,11 @@ mod capture_tests {
         }
     }
 
-    /// A load spends most of its wall time after the last fetch edge: waiting
-    /// for a downloader slot, transferring a body that reports no per-chunk
-    /// event, committing assets, and opening the decoder. Those events prove
-    /// the awaited track's load moved and must reset the idle watchdog.
+    /// A load spends most of its wall time after the last fetch edge. It is
+    /// waiting for a downloader slot, transferring a body that reports no
+    /// per-chunk event, committing assets, and opening the decoder. Those
+    /// events prove the awaited track's load moved and must reset the idle
+    /// watchdog.
     #[kithara::test(native)]
     fn source_progress_accepts_post_fetch_load_work_for_awaited_track() {
         let id = TrackId(7);

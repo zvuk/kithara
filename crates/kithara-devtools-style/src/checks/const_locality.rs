@@ -428,11 +428,9 @@ fn format_owner(o: &Owner) -> String {
 }
 
 /// Walks an entire file and records, for one const name, every reference
-/// site. References found in an expression position inside a single fn or
-/// impl-method body are recorded as `owners`. Any reference in a
-/// disqualifying position - fn signature, type / const-generic / array
-/// length, macro or attribute token stream, doc comment, or a non-fn item
-/// sets `disqualified`, so the caller refuses to flag the const.
+/// site. Expression references inside one fn or impl method record `owners`.
+/// References in signatures, types, const generics, array lengths, macros,
+/// attributes, doc comments, or non-fn items set `disqualified`.
 struct RefAnalyzer<'a> {
     /// Module path where the const is declared. An expression-position
     /// reference from a *different* module is a cross-module use, not a
@@ -1037,7 +1035,7 @@ fn check(n: usize) -> bool { n >= LIMIT }
     #[test]
     fn cross_file_ref_is_not_flagged() {
         // `shared_eq.rs::EQ_*` shape: single in-file fn use, but the const is
-        // also referenced from another file of the same crate (passed via the
+        // also referenced from another file of the same crate (passed through the
         // crate-wide `external` set).
         let src = "\
 pub(crate) const GAIN: f32 = 1.0;

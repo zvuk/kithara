@@ -29,7 +29,9 @@ const DETECTOR_GAP_SHORT: f64 = 0.46;
 const DETECTOR_GAP_LONG: f64 = 0.48;
 
 /// Source rate of the analytical fixtures for the public steady-lattice
-/// contract. No detector, audio, or model runs. Provenance: token
+/// contract.
+///
+/// No detector, audio, or model runs. Provenance: token
 /// `steady-lattice-v1`, revision 11, fingerprint `steady-lattice-fixture:v1`,
 /// media zero at frame 0, first onset at 2 s. Coverage spans the extent.
 /// Observed markers are 50 fps quantized unless a test names another source.

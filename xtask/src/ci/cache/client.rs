@@ -20,12 +20,7 @@ use crate::{
     consts,
 };
 
-/// Everything else a client is told, fixed by how a scope is provisioned.
-///
-/// A host can state these, and stated values stay. Missing keys fill in here.
-/// Host files outlive the code, so newer keys are absent from older files.
-/// When the prefix key was missing, sccache wrote to bucket root where nothing
-/// expires, and clients refused to start.
+/// Host-file defaults for older files missing keys (empty prefix maps to root).
 fn defaults(endpoint: &str) -> [(&'static str, &'static str); 4] {
     [
         ("SCCACHE_S3_KEY_PREFIX", consts::SCCACHE_PREFIX),
@@ -42,7 +37,6 @@ fn defaults(endpoint: &str) -> [(&'static str, &'static str); 4] {
     ]
 }
 
-/// The whole environment a client is given for one scope's store.
 pub(super) fn provisioned_environment(
     bucket: &str,
     endpoint: &str,
@@ -59,7 +53,6 @@ pub(super) fn provisioned_environment(
     complete_client_environment(environment)
 }
 
-/// Read the restricted environment a cache client can inherit.
 pub(crate) fn client_environment(path: &Path) -> Result<BTreeMap<String, String>> {
     let mut environment = BTreeMap::new();
     for line in read_secret(path)?.lines() {
@@ -71,7 +64,6 @@ pub(crate) fn client_environment(path: &Path) -> Result<BTreeMap<String, String>
     complete_client_environment(environment)
 }
 
-/// Read the restricted cache credentials injected into a CI job.
 pub(crate) fn current_client_environment() -> Result<BTreeMap<String, String>> {
     let mut environment = BTreeMap::new();
     for key in consts::CACHE_HOST_KEYS {
@@ -86,12 +78,7 @@ pub(crate) fn current_client_environment() -> Result<BTreeMap<String, String>> {
     complete_client_environment(environment)
 }
 
-/// The defaults a job's own processes lack, once the job was given a store.
-///
-/// sccache reads its config from its environment, so missing keys go into the
-/// lane environment. Jobs without a store keep local caches. An empty value
-/// counts as missing, because sccache treats an empty prefix as the bucket
-/// root.
+/// Returns defaults missing or empty in `lookup` (empty prefix maps to root).
 pub(crate) fn missing_defaults(
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Vec<(&'static str, &'static str)> {
@@ -168,9 +155,7 @@ enum CacheCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<String>,
     },
-    /// Run the cache service: the store, its buckets and
-    /// client credentials, and the evictor keeping each scope's compiler cache
-    /// under its budget by last use.
+    /// Run the cache service (store, buckets, credentials, and LRU evictor).
     Serve(serve::ServeArgs),
     /// Check cache reuse between two independent compiler daemons.
     Verify { env_file: Option<PathBuf> },
@@ -186,9 +171,7 @@ enum CacheCommand {
     Snapshot(SnapshotArgs),
 }
 
-/// Compose against the host's environment file, passed as `CACHE_ENV_FILE`.
-/// The evictor reads per-scope quotas that Compose cannot list. The path is
-/// made absolute because Compose resolves it beside the Compose file.
+/// Passes absolute `CACHE_ENV_FILE` because Compose resolves relative to its file.
 fn compose(env_file: &Path) -> Result<Command> {
     let handed = std::path::absolute(env_file)
         .with_context(|| format!("resolving {}", env_file.display()))?;
@@ -278,7 +261,6 @@ pub(crate) fn run(args: &CacheArgs) -> Result<()> {
     }
 }
 
-/// Fails with what the client said on stderr when it exited unsuccessfully.
 pub(super) fn require_success(output: &Output, what: &str) -> Result<()> {
     if output.status.success() {
         return Ok(());
@@ -429,9 +411,6 @@ mod tests {
         (directory, path)
     }
 
-    /// The Linux fleet's host files were written before the prefix existed.
-    /// Refusing them left the lane without its source layer, and sccache,
-    /// which is not asked, wrote to the bucket root.
     #[test]
     fn a_host_file_written_before_the_prefix_still_yields_it() {
         let (_directory, path) = host_file(

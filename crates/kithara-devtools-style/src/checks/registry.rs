@@ -2,9 +2,9 @@ pub(crate) use kithara_devtools_ratchet::Check;
 
 use super::{
     super::config::StyleConfig, comment_hygiene, const_locality, dead_doc_refs,
-    declaration_spacing, doc_examples, doc_size, doc_staleness, non_english_text, platform_cfg,
-    qualified_path_depth, readme_shape, split_module, struct_field_order, struct_init_order,
-    thin_module_dir, trait_item_order,
+    declaration_spacing, doc_examples, doc_size, doc_staleness, doc_ste, non_english_text,
+    platform_cfg, qualified_path_depth, readme_shape, split_module, struct_field_order,
+    struct_init_order, thin_module_dir, trait_item_order,
 };
 
 pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, StyleConfig>;
@@ -19,6 +19,7 @@ pub(crate) fn registry<'a>() -> Vec<Box<dyn Check<StyleConfig> + 'a>> {
         Box::new(doc_examples::DocExamples),
         Box::new(doc_size::DocSize),
         Box::new(doc_staleness::DocStaleness),
+        Box::new(doc_ste::DocSte),
         Box::new(non_english_text::NonEnglishText),
         Box::new(platform_cfg::PlatformCfg),
         Box::new(qualified_path_depth::QualifiedPathDepth),

@@ -14,17 +14,7 @@ pub(crate) mod consts {
     pub(crate) const ID: &str = "declaration_spacing";
 }
 
-/// Blank lines between neighbouring declarations in one item list or block.
-///
-/// One-line `const`, `static`, or `type` declarations separated by blank
-/// lines are written solid. A blank line between matching neighbours marks no
-/// group. Runs where some neighbours touch stay grouped. Items with doc
-/// comments, attributes, or comments keep their spacing.
-///
-/// Two neighbouring items with no blank line between them get one when either
-/// spans more than one line, attributes and doc comments included. Module
-/// headers (`use`, `mod name;`, `extern crate`) stay grouped among themselves,
-/// and so do `const`, `static` and `type` declarations.
+/// Enforces blank-line grouping rules between neighboring declarations.
 pub(crate) struct DeclarationSpacing;
 
 impl DeclarationSpacing {
@@ -58,7 +48,6 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
         consts::ID
     }
 
-    /// Blank lines in a test read the same as anywhere else.
     fn policy(&self) -> ScanPolicy {
         ScanPolicy::Unfiltered
     }
@@ -115,22 +104,15 @@ impl Kind {
     }
 }
 
-/// What a declaration is to the blank lines around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
-    /// `use`, `mod name;` or `extern crate`, which stay grouped together.
     Header,
-    /// Any other item, associated item or item inside a block.
     Item,
-    /// A block statement that declares no item.
     Statement,
-    /// A `const`, `static` or `type`, which stay grouped together.
     Value,
 }
 
-/// A declaration in an item list or block, with 1-based lines. `kind` is set
-/// only for a one-line `const`, `static` or `type` that carries no attribute,
-/// doc comments included.
+/// 1-based lines; `kind` set only for bare one-line `const`/`static`/`type`.
 #[derive(Clone, Copy)]
 struct Entry {
     end: usize,
@@ -147,23 +129,18 @@ impl Entry {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
-    /// Lines between the declarations, every one of them blank.
     blank_lines: Vec<usize>,
     first_line: usize,
     kind: Kind,
     len: usize,
 }
 
-/// Two neighbouring items with nothing but comments between them.
 #[derive(Debug, PartialEq, Eq)]
 struct Glue {
-    /// Last line of the first item; the blank line goes after it.
     after: usize,
-    /// First line of the second item.
     line: usize,
 }
 
-/// Every blank line a file has too many or too few between declarations.
 struct Spacing {
     glued: Vec<Glue>,
     runs: Vec<Run>,
@@ -256,7 +233,6 @@ fn runs_in(lines: &[&str], entries: &[Entry]) -> Vec<Run> {
     runs
 }
 
-/// The run a chain forms when a blank line parts every pair in it.
 fn spaced(chain: &[Entry]) -> Option<Run> {
     let (first, kind) = (chain.first()?, chain.first()?.kind?);
     let every_pair_parted =
@@ -272,7 +248,6 @@ fn spaced(chain: &[Entry]) -> Option<Run> {
     })
 }
 
-/// Source lines strictly between two entries.
 fn gap<'a>(lines: &'a [&'a str], before: &Entry, after: &Entry) -> impl Iterator<Item = &'a str> {
     lines
         .get(before.end..after.start.saturating_sub(1))
@@ -281,7 +256,6 @@ fn gap<'a>(lines: &'a [&'a str], before: &Entry, after: &Entry) -> impl Iterator
         .copied()
 }
 
-/// Every item list and block in a file, as the declarations it holds.
 #[derive(Default)]
 struct Sequences {
     lists: Vec<Vec<Entry>>,

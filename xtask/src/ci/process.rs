@@ -15,9 +15,6 @@ use tracing::{debug, info, warn};
 
 use crate::consts;
 
-/// One thing a lane asked the executor to do, captured instead of done. The
-/// snapshot shows that a lane still resolves to the same command without
-/// spending a CI run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Step {
     pub(crate) label: String,
@@ -32,12 +29,7 @@ pub(crate) struct Step {
 pub(crate) struct Recording {
     #[field(get, vis = "pub(crate)")]
     steps: Vec<Step>,
-    /// What `capture` answers, by the command prefix it names. A lane checking
-    /// a tool version against a pin needs a reply. One tool asked two
-    /// questions needs two replies.
     replies: Vec<(Vec<String>, String)>,
-    /// Environment variables exposed through [`Process::environment_var`] for
-    /// this recording, overriding any ambient values from the test process.
     env: BTreeMap<OsString, OsString>,
 }
 
@@ -62,7 +54,6 @@ enum Mode {
     Record(Mutex<Recording>),
 }
 
-/// How long one step of a lane took, and whether it got there.
 #[derive(Debug)]
 pub(crate) struct Timing {
     pub(crate) elapsed: Duration,
@@ -70,12 +61,6 @@ pub(crate) struct Timing {
     pub(crate) ok: bool,
 }
 
-/// Something a cache layer did during this job.
-///
-/// A lane's wall time is mostly decided by what the caches carried, and until
-/// now a log said only that a step ran. These entries record which layer
-/// acted, what it did, and on what. A pipeline run then gives its own evidence
-/// instead of a local test.
 #[derive(Debug)]
 pub(crate) struct CacheNote {
     pub(crate) detail: String,
@@ -83,7 +68,6 @@ pub(crate) struct CacheNote {
     pub(crate) layer: &'static str,
 }
 
-/// What the job did, in the order it did it.
 #[derive(Debug, Default)]
 pub(crate) struct Journal {
     caches: Vec<CacheNote>,
@@ -113,9 +97,7 @@ impl Process {
         }
     }
 
-    /// A process that captures what a lane asks for instead of running it.
-    /// Requirement checks answer yes: the point is the shape of the work, and a
-    /// machine that lacks the executor's toolchain still has to record it.
+    /// Records commands without running them; requirement checks return true.
     pub(crate) fn recording(root: &FsPath, mut recording: Recording) -> Self {
         let vars = std::mem::take(&mut recording.env);
         Self {
@@ -186,7 +168,6 @@ impl Process {
         self.command_in(program, "")
     }
 
-    /// Keep a command owner's argv/environment while supplying this job's context.
     pub(crate) fn configured_command(&self, mut command: Command) -> Command {
         command.current_dir(&self.root);
         for (name, value) in &self.vars {
@@ -197,9 +178,6 @@ impl Process {
         command
     }
 
-    /// Where the builds this process runs leave their output. A lane running a
-    /// binary it built checks where Cargo wrote it. That is the executor's
-    /// target directory, or the checkout's `target` if none was named.
     pub(crate) fn target_dir(&self) -> PathBuf {
         self.vars
             .get(OsStr::new("CARGO_TARGET_DIR"))
@@ -223,8 +201,6 @@ impl Process {
             .filter(|value| !value.is_empty())
     }
 
-    /// A variable this job was given. A recording stays inside the variables
-    /// it was given; a host job also sees the runner environment.
     pub(crate) fn job_var(&self, name: &str) -> Option<OsString> {
         if self.is_recording() {
             self.vars.get(OsStr::new(name)).cloned()
@@ -233,14 +209,10 @@ impl Process {
         }
     }
 
-    /// Where this process's Cargo keeps its registry and git checkouts.
     pub(crate) fn cargo_home(&self) -> Option<PathBuf> {
         cargo_home(|name| self.environment_path(name))
     }
 
-    /// A command that runs inside a subdirectory of the checkout. Build tools
-    /// such as Gradle walk up from the working directory to find project
-    /// files. They need the directory that owns them, not the workspace root.
     pub(crate) fn command_in(&self, program: impl AsRef<OsStr>, relative: &str) -> Command {
         let mut command = Command::new(program);
         command
@@ -273,10 +245,7 @@ impl Process {
         Ok(())
     }
 
-    /// Runs `command` with both of its streams in one file and returns what it
-    /// wrote, for a step whose verdict is read from its output. A file, not a
-    /// pipe: a server the command leaves running would hold a pipe open, and
-    /// reading it would never end. A failure carries the output's last lines.
+    /// Uses a temp file instead of pipes so leaked daemons cannot hang EOF.
     pub(crate) fn transcript(&self, command: &mut Command, label: &str) -> Result<String> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(String::new());
@@ -313,8 +282,6 @@ impl Process {
         Ok(text)
     }
 
-    /// Record how long a step took. A step that never ran is not recorded, so
-    /// the sum of these is the time the lane spent.
     pub(super) fn time(&self, label: &str, elapsed: Duration, ok: bool) {
         if let Ok(mut journal) = self.journal.lock() {
             journal.steps.push(Timing {
@@ -325,7 +292,6 @@ impl Process {
         }
     }
 
-    /// Record what a cache layer did, for the summary at the end of the job.
     pub(crate) fn note_cache(&self, layer: &'static str, event: &'static str, detail: String) {
         info!(cache = layer, event, detail = %detail, "cache");
         if let Ok(mut journal) = self.journal.lock() {
@@ -337,7 +303,6 @@ impl Process {
         }
     }
 
-    /// Numeric step observations, without command labels, arguments or environment.
     pub(crate) fn timing_evidence(&self) -> Option<serde_json::Value> {
         let (step_count, steps) = {
             let journal = self.journal.lock().ok()?;
@@ -349,12 +314,7 @@ impl Process {
         Some(serde_json::json!({"step_count": step_count, "steps": steps}))
     }
 
-    /// Print what the job spent and what its caches carried.
-    ///
-    /// Steps come out slowest first, because CI log readers ask where time
-    /// went. Cache lines come out in the order the layers acted. That order
-    /// shows what was restored, what the work reused, and what was written
-    /// after.
+    /// Logs steps slowest-first and cache notes in execution order.
     pub(crate) fn report_journal(&self, lane: &str) {
         let Ok(journal) = self.journal.lock() else {
             return;
@@ -414,10 +374,6 @@ impl Process {
         output_text(output, label)
     }
 
-    /// Capture a bounded report without retaining or printing the tool's stderr.
-    ///
-    /// The deadline covers a cache tool's statistics report on a loaded runner,
-    /// where starting the tool alone can take several seconds.
     pub(super) fn capture_bounded(
         &self,
         program: &str,
@@ -460,9 +416,6 @@ impl Process {
         String::from_utf8(output.stdout).with_context(|| format!("{label} was not UTF-8"))
     }
 
-    /// The platform a lane refuses to run anywhere but on. Recorded rather than
-    /// enforced while recording: the shape of a macOS lane is worth capturing
-    /// from a Linux runner too.
     pub(crate) fn require_os<S: AsRef<str>>(&self, expected: &[S], label: &str) -> Result<()> {
         let expected: Vec<String> = expected.iter().map(|os| os.as_ref().to_owned()).collect();
         if self.record(Step::requirement(label, "os", &expected)) {
@@ -471,9 +424,6 @@ impl Process {
         require_os(&expected, label)
     }
 
-    /// What a predecessor job has to have left behind. It is recorded, not
-    /// checked while recording, just like the platform. Whether this checkout
-    /// holds the file says nothing about the lane.
     pub(crate) fn require_left_behind(&self, paths: &[String], by: &str) -> Result<()> {
         if self.record(Step::requirement(by, "left behind", paths)) {
             return Ok(());
@@ -487,9 +437,6 @@ impl Process {
         Ok(())
     }
 
-    /// Start a long-running child the lane owns for its duration. It is
-    /// recorded rather than spawned while recording. Binding a port is a side
-    /// effect, and build state is not part of the lane request.
     pub(crate) fn spawn(&self, command: &mut Command, label: &str) -> Result<Option<Child>> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(None);
@@ -506,9 +453,6 @@ impl Process {
         }
     }
 
-    /// Reach a state, accepting only a caller-classified refusal that proves
-    /// the state already holds. Recorded rather than reached while recording:
-    /// the state is this machine's, and the lane is what the snapshot pins.
     pub(crate) fn ensure(
         &self,
         program: &str,
@@ -644,9 +588,6 @@ fn executable_extensions(vars: &BTreeMap<OsString, OsString>) -> Vec<String> {
     }
 }
 
-/// The directory Cargo itself settles on: the one it was named, else `.cargo`
-/// in the home directory. An image that stops naming it still has one, and a
-/// cache layer restored anywhere else is one Cargo never reads.
 fn cargo_home(lookup: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     lookup("CARGO_HOME").or_else(|| {
         lookup("HOME")
@@ -668,9 +609,6 @@ fn output_text(output: Output, label: &str) -> Result<String> {
         .map(|text| text.trim().to_string())
 }
 
-/// The borrowed text of a path a host or bridge command takes as a text-only
-/// argument. One strict conversion keeps the value as one argument. On
-/// failure, the error names the path that cannot be text.
 pub(crate) fn path_text(path: &FsPath) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("path is not UTF-8: {}", path.display()))
@@ -863,9 +801,6 @@ mod tests {
         assert!(status.success());
     }
 
-    /// One tool asked two questions needs two answers: `xcrun` both creates a
-    /// simulator and reads a result bundle. The longest prefix that names the
-    /// command answers it.
     #[test]
     fn a_reply_answers_the_longest_command_prefix_it_names() {
         let process = Process::recording(
@@ -886,8 +821,6 @@ mod tests {
         assert_eq!(read, "bundle");
     }
 
-    /// Reaching a state changes the machine like any other step, so a
-    /// recording captures it rather than running it.
     #[test]
     fn a_recording_captures_an_ensure_instead_of_running_it() {
         let process = Process::recording(FsPath::new("."), Recording::default());
@@ -930,8 +863,6 @@ mod tests {
         );
     }
 
-    /// A step read from its output returns both streams in write order. A
-    /// failure keeps the tail explaining why, not the head.
     #[cfg(unix)]
     #[test]
     fn a_transcript_holds_both_streams_and_a_failure_keeps_its_tail() {
@@ -961,7 +892,6 @@ mod tests {
         assert!(!failure.to_string().contains("first"), "{failure}");
     }
 
-    /// A text-required path keeps its spaces and stays one command argument.
     #[test]
     fn path_text_keeps_spaces_in_one_argument() {
         let path = FsPath::new("/Users/ci/Library/Application Support/bridge state");
@@ -977,7 +907,6 @@ mod tests {
         );
     }
 
-    /// The failure keeps the diagnostic that names the offending path.
     #[cfg(unix)]
     #[test]
     fn path_text_names_an_invalid_path() {

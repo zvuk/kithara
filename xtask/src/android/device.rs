@@ -35,13 +35,10 @@ impl Screen {
     }
 }
 
-/// Which device the caller asked for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Request<'a> {
     Serial(&'a str),
     Avd(&'a str),
-    /// The single online device, or the configured default AVD when the host
-    /// has none.
     Any,
 }
 
@@ -53,16 +50,13 @@ pub(crate) struct Online {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
-    /// Someone else started it, so it outlives the run.
     Borrowed(String),
-    /// Booted here, and owned for the length of the run.
     Boot(String),
 }
 
 pub(crate) struct Selected {
     pub(crate) serial: String,
     adb: PathBuf,
-    /// Present only for an emulator this run booted.
     emulator: Option<Child>,
 }
 
@@ -105,19 +99,16 @@ impl Selected {
         Ok(())
     }
 
-    /// Keep the emulator this run booted running, and stop owning it.
     pub(crate) fn leave_running(&mut self) {
         if self.emulator.take().is_some() {
             println!("==> Emulator {} is left running", self.serial);
         }
     }
 
-    /// Stop the emulator this run booted, and leave every other device alone.
     pub(crate) fn release(mut self) -> Result<()> {
         self.take_down()
     }
 
-    /// Stop only the process group created for this emulator.
     fn take_down(&mut self) -> Result<()> {
         let Some(mut emulator) = self.emulator.take() else {
             return Ok(());
@@ -147,8 +138,6 @@ fn device_lease(directory: &Path, serial: &str) -> Result<FileLock> {
     FileLock::try_exclusive(lock).context("another Android run owns this device")
 }
 
-/// A device TCP port forwarded to a port on the host, for the length of one
-/// run.
 pub(crate) struct Reverse {
     adb: PathBuf,
     serial: String,
@@ -156,15 +145,13 @@ pub(crate) struct Reverse {
 }
 
 impl Reverse {
-    /// Letting `adb` pick the device port leaves the mappings the device
-    /// already carries alone.
     pub(crate) fn create(
         device: &Selected,
         host_port: u16,
         cancel: Option<&child::Cancel>,
     ) -> Result<Self> {
         child::check(cancel)?;
-        // Finish acquiring the port before honoring cancellation, so cleanup knows its name.
+        // Finish acquiring the port before cancelling so cleanup knows it.
         let output = control(
             device
                 .adb()
@@ -192,7 +179,6 @@ impl Reverse {
         to self {
             #[field(device_port)]
             pub(crate) const fn device_port(&self) -> u16;
-            /// Remove this run's mapping, and only this one.
             #[call(take_down)]
             pub(crate) fn remove(mut self) -> Result<()>;
         }
@@ -221,8 +207,6 @@ impl Reverse {
     }
 }
 
-/// Confirm the device can reach the host fixture server through this run's
-/// reverse mapping before any test fetches a record.
 pub(crate) fn probe_origin(
     device: &Selected,
     device_url: &str,
@@ -294,7 +278,6 @@ impl Drop for Reverse {
     }
 }
 
-/// `adb reverse tcp:0 tcp:<host>` answers with the device port it allocated.
 fn parse_reverse_port(stdout: &str) -> Result<u16> {
     let line = stdout
         .lines()
@@ -348,7 +331,6 @@ fn candidates(online: &[Online]) -> String {
         })
 }
 
-/// Return only devices adb reports as online.
 pub(crate) fn parse_devices(stdout: &str) -> Vec<String> {
     stdout
         .lines()
@@ -360,7 +342,6 @@ pub(crate) fn parse_devices(stdout: &str) -> Vec<String> {
         .collect()
 }
 
-/// `adb -s <serial> emu avd name` answers with the name and then `OK`.
 pub(crate) fn parse_avd_name(stdout: &str) -> Option<String> {
     stdout
         .lines()
@@ -420,7 +401,6 @@ fn online_devices(adb: &Path, cancel: Option<&child::Cancel>) -> Result<Vec<Onli
         .collect())
 }
 
-/// Boot the requested AVD and receive its allocated console port.
 fn boot(
     adb: &Path,
     emulator: &Path,
@@ -500,8 +480,7 @@ fn require_avd(emulator: &Path, avd: &str, cancel: Option<&child::Cancel>) -> Re
     );
 }
 
-/// The emulator reports its allocated console port to this run's bound listener.
-/// Other emulators never receive this endpoint, and no port is guessed from adb.
+/// Emulator reports its allocated console port directly to this listener.
 fn reported_serial(
     report: &TcpListener,
     emulator: &mut Child,
@@ -574,8 +553,7 @@ fn await_serial(
     }
 }
 
-/// `adb` sees a device well before the system finishes booting, so the install
-/// step would race the package manager.
+/// Waits past `adb` online state so installs do not race package manager startup.
 fn await_boot_complete(
     device: &mut Selected,
     android: &AndroidConfig,
@@ -769,7 +747,6 @@ mod tests {
             testing::{install_script, install_scripted_double, signals},
         };
 
-        /// Answers a bounded control call, so it runs nothing newly written.
         fn recording_adb(dir: &Path, trace: &Path, code: i32) -> PathBuf {
             install_scripted_double(
                 dir,
@@ -924,8 +901,7 @@ mod tests {
             let _signals = signals();
             let cancel = child::Cancel::install().unwrap();
             let mapping = Reverse::create(&device, 34567, Some(&cancel)).unwrap();
-            // A signal from another process can arrive after `create` returns,
-            // and it must arrive before the next signal test installs its own.
+            // Drain pending cross-process signal before the next signal test starts.
             let sent = Instant::now();
             while child::check(Some(&cancel)).is_ok() {
                 assert!(

@@ -18,10 +18,7 @@ use crate::ci::{
     environment::CacheTrust,
 };
 
-/// Machine profile of one Linux CI host: the runners it serves and what each
-/// can consume. It is provisioned per machine and never tracked in the
-/// repository; the reviewed build contract lives in
-/// [`crate::ci::config::CiPins`].
+/// Untracked per-host Linux CI profile; build pins live in [`crate::ci::config::CiPins`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LinuxHost {
@@ -32,67 +29,44 @@ pub(crate) struct LinuxHost {
     /// profiles predate it, and refusing to load would kill the cleanup.
     #[serde(default = "default_build_cache_size")]
     pub(crate) build_cache_size: String,
-    /// Directory holding the caches jobs keep between runs.
     pub(crate) cache_root: PathBuf,
     /// Volume for scoped compiler stores and default lane slots.
     #[serde(default)]
     pub(super) compiler_cache_root: Option<PathBuf>,
-    /// Scoped credentials with an endpoint reachable from image builds.
+    /// Scoped credentials reachable from image builds.
     pub(crate) image_cache_env_file: PathBuf,
-    /// Whole gigabytes, such as `50G`, each trust's compiler-cache store can
-    /// hold. Defaulted: installed profiles predate the store.
+    /// Whole gigabytes (for example `50G`) per trust store; defaulted for older profiles.
     #[serde(default = "default_compiler_cache_size")]
     pub(crate) compiler_cache_size: String,
-    /// How long one cleanup pass can run before systemd ends it as wedged.
-    /// Defaulted: installed profiles predate it, and refusing to load would
-    /// kill the cleanup.
+    /// Cleanup watchdog timeout; defaulted for older profiles.
     #[serde(default = "default_cleanup_deadline_seconds")]
     pub(crate) cleanup_deadline_seconds: u64,
-    /// Docker network the runners are confined to.
     pub(crate) network: String,
-    /// Address block of that network, fenced off from the rest of the machine.
     pub(crate) subnet: String,
-    /// Exact private TCP destinations required by the native control/cache boundary.
     #[serde(default)]
     pub(super) private_egress: Vec<SocketAddrV4>,
-    /// Bytes a job needs free on `cache_root`'s volume before it starts:
-    /// the room one cold lane build takes. Required: the room depends on the
-    /// machine's builds, and no number fits every machine.
+    /// Minimum free bytes on `cache_root` before starting a job.
     pub(crate) free_bytes_for_a_job: u64,
-    /// How long a job waits for that room before refusing to start.
-    /// Defaulted as on the Mac: it is matched to the claim a dead job leaves,
-    /// not to the machine.
+    /// Seconds to wait for free room; matches the stale claim timeout.
     #[serde(default = "default_job_room_wait_seconds")]
     pub(crate) job_room_wait_seconds: u64,
-    /// Serialised last: TOML requires tables after plain values.
-    ///
-    /// The repositories this machine serves, each with the token that mints
-    /// registrations for it. Each GitHub registration binds to one repository.
-    /// Serving two repositories needs two credentials and separate runners.
+    /// Kept last because TOML requires tables after scalar fields.
     #[serde(default)]
     pub(crate) repositories: Vec<RepositoryCredential>,
     pub(crate) runners: Vec<LinuxRunner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) gitlab: Option<GitlabManager>,
-    /// The Windows guest this machine hosts, if it hosts one.
     #[serde(default)]
     pub(crate) windows: Option<WindowsGuest>,
 }
 
-/// One repository this machine serves, and the token that speaks for it.
-///
-/// Kept apart from runners so each secret path is written once per repository.
-/// Reading the profile shows which repositories the machine serves directly.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RepositoryCredential {
-    /// `owner/name` of the repository.
     pub(crate) name: String,
-    /// File holding the token that mints registrations for it.
     pub(crate) token_file: PathBuf,
 }
 
-/// Native manager bindings kept outside the validation catalog.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GitlabManager {
@@ -118,25 +92,17 @@ pub(crate) enum RunnerTarget {
     },
 }
 
-/// A Windows virtual machine serving the lane that needs a real Windows.
-///
-/// Cross-compiling to MSVC answers whether the code builds; only a guest
-/// answers whether it runs.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WindowsGuest {
     pub(crate) name: String,
-    /// Which repository of [`LinuxHost::repositories`] this guest enrols with.
     pub(crate) repository: String,
-    /// Scoped credentials with an endpoint reachable from the guest network.
     pub(crate) sccache_s3_env_file: PathBuf,
     pub(crate) vcpus: u32,
     pub(crate) memory_mib: u32,
     pub(crate) disk_gib: u32,
-    /// Labels a workflow selects this guest by.
     pub(crate) labels: Vec<String>,
-    /// libvirt network the guest is attached to. This differs from the Docker
-    /// container network; names do not carry across them.
+    /// libvirt network name (distinct from Docker networks).
     #[serde(default = "default_libvirt_network")]
     pub(crate) network: String,
 }
@@ -145,25 +111,18 @@ fn default_libvirt_network() -> String {
     "default".to_owned()
 }
 
-/// One runner served by this machine.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LinuxRunner {
-    /// Identifies the runner's service, registration, and container.
     pub(crate) name: String,
-    /// Native repository or project registration; no provider is implicit.
     pub(crate) target: RunnerTarget,
-    /// Mode-0600 S3 credentials scoped to this runner's cache namespace.
     pub(crate) sccache_s3_env_file: PathBuf,
-    /// Whether these credentials can publish immutable target snapshots.
     pub(crate) cache_trust: CacheTrust,
-    /// Isolates mutable cache files for runners sharing the same credentials and trust.
     pub(crate) cache_scope: String,
     /// Optional slot volume for this runner. Slots retain their cache scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) build_slots_root: Option<PathBuf>,
-    /// CPU budget for one job. Without an affinity override, the allocator
-    /// assigns this many logical CPUs and Cargo sees that set.
+    /// Pinned as a cpuset so `nproc` and Cargo match the limit (unlike CFS quota).
     pub(crate) cpus: u32,
     /// Optional scheduler affinity for an ordinary runner. With an explicit
     /// set, `cpus` also sets the
@@ -173,22 +132,15 @@ pub(crate) struct LinuxRunner {
     pub(crate) cpu_affinity: Vec<usize>,
     /// Positive bytes, or whole K/M/G/T units of 1024, accepted by Docker.
     pub(crate) memory: String,
-    /// Labels a workflow selects this runner by.
     pub(crate) labels: Vec<String>,
-    /// Host devices the job needs, such as `/dev/kvm` for an emulator.
     #[serde(default)]
     pub(crate) devices: Vec<PathBuf>,
-    /// Groups the job joins on top of its own. Device nodes typically belong
-    /// to a host group whose GID varies per machine.
     #[serde(default)]
     pub(crate) groups: Vec<u32>,
-    /// Which image this runner starts from.
     #[serde(default)]
     pub(crate) flavor: RunnerFlavor,
 }
 
-/// The images a runner can be built on. A plain runner carries the workspace
-/// toolchain; an Android one carries an emulator on top of it.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) enum RunnerFlavor {
@@ -197,8 +149,6 @@ pub(crate) enum RunnerFlavor {
     Android,
 }
 
-/// What one scope's store can hold when the profile does not say: every
-/// runner of the scope shares it, and kache evicts to it.
 fn default_compiler_cache_size() -> String {
     "50G".to_owned()
 }
@@ -345,8 +295,6 @@ impl LinuxHost {
             .context("Linux CI profile build_cache_size is invalid")
     }
 
-    /// The credential a runner or guest registers with, by the repository it
-    /// names. Unknown names fail here rather than reaching GitHub as a 404.
     pub(crate) fn credential(&self, repository: &str) -> Result<&RepositoryCredential> {
         self.repositories
             .iter()
@@ -504,7 +452,6 @@ impl LinuxRunner {
         Ok(())
     }
 
-    /// The systemd unit and container both carry the runner's own name.
     pub(crate) fn service(&self) -> String {
         format!("kithara-ci-{}.service", self.name)
     }
@@ -514,8 +461,6 @@ impl LinuxRunner {
     }
 }
 
-/// Docker accepts any CIDR here. Parsing checks that a malformed profile cannot
-/// widen the generated firewall rules.
 pub(super) fn parse_subnet(value: &str) -> Result<(Ipv4Addr, u32)> {
     let (address, prefix) = value
         .split_once('/')
@@ -559,8 +504,6 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// An installed profile predating the budget must still load. The binary
-    /// ships before profiles update, so refusing would stop cleanup on hosts.
     #[test]
     fn a_profile_without_a_build_cache_size_still_loads() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -583,8 +526,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Installed profiles predate the compiler cache's store, and the binary
-    /// reaches every host before its profile does.
     #[test]
     fn a_profile_without_a_compiler_cache_size_still_loads() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -607,8 +548,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Installed profiles predate the cleanup deadline, and the binary reaches
-    /// every host before its profile does.
     #[test]
     fn a_profile_without_a_cleanup_deadline_still_loads() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -631,7 +570,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A deadline of zero would be written into the unit as no deadline.
     #[test]
     fn a_cleanup_deadline_of_zero_is_refused() {
         let mut host = host_fixture();
@@ -649,7 +587,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Missing profiles fail as the shared read diagnostic, not a silent default.
     #[test]
     fn a_missing_profile_fails_as_a_read_error() {
         let path = PathBuf::from("/no/such/linux-host.toml");
@@ -660,7 +597,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Malformed TOML fails as the shared parse diagnostic before validation.
     #[test]
     fn a_malformed_profile_fails_as_a_parse_error() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -673,7 +609,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Minimal valid shape with one GitHub runner; `extra` injects overrides.
     fn minimal_profile(extra: &str) -> String {
         format!(
             r#"
@@ -703,8 +638,6 @@ repository = "octocat/kithara"
         )
     }
 
-    /// kache reads the budget as whole gigabytes; anything else would reach
-    /// every container and fail the first compile of each job.
     #[test]
     fn a_compiler_cache_size_is_whole_gigabytes() {
         for size in ["0G", "50GB", "", "1.5G"] {
@@ -715,8 +648,6 @@ repository = "octocat/kithara"
         }
     }
 
-    /// A profile shaped like the machines this command provisions: one plain
-    /// runner and one that reaches the hardware a plain one must not.
     pub(crate) fn host_fixture() -> LinuxHost {
         LinuxHost::load(
             &crate::testing::workspace::root().join("xtask/tests/fixtures/ci-linux-host.toml"),
@@ -899,7 +830,6 @@ repository = "octocat/kithara"
         }
     }
 
-    /// A job told it needs no room would be admitted onto a full volume.
     #[test]
     fn a_job_room_of_zero_is_refused() {
         let mut host = host_fixture();
@@ -908,7 +838,6 @@ repository = "octocat/kithara"
         assert!(host.validate().is_err());
     }
 
-    /// The wait is matched to the claim a dead job leaves, as on the Mac.
     #[test]
     fn a_profile_without_a_job_room_wait_waits_as_the_mac_does() {
         assert_eq!(
@@ -952,8 +881,6 @@ repository = "octocat/kithara"
         assert!(host.validate().is_err());
     }
 
-    /// The point of the split: one machine, two repositories, and each runner
-    /// reaching the token of the repository it named - neither is the default.
     #[test]
     fn a_runner_registers_with_the_repository_it_names() {
         let host = host_fixture();
@@ -978,9 +905,6 @@ repository = "octocat/kithara"
         }
     }
 
-    /// A runner naming a repository the machine holds no token for must fail
-    /// while the profile is read. Left to run, it would mint a registration
-    /// against whatever credential happened to be at hand.
     #[test]
     fn a_runner_naming_an_unknown_repository_is_rejected() {
         let mut host = host_fixture();

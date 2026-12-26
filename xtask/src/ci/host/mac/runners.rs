@@ -34,7 +34,6 @@ enum LaunchdServiceState {
 
 impl<'a> RunnerManager<'a> {
     const LEGACY_MACOS_RUNNER_LABEL: &'static str = "com.zvuk.kithara-ci.macos-runner";
-    /// Every CI user agent `activate` (re)loads, by the name in its label.
     const AGENTS: [&'static str; 6] = [
         "cleanup",
         "health",
@@ -43,20 +42,16 @@ impl<'a> RunnerManager<'a> {
         "gitlab-runner-device",
         "gitlab-runner-measured",
     ];
-    /// Runner agents that automatically reload their configuration and
-    /// only require a launchd restart when their `.plist` definition changes.
+    /// Agents that reload config live; restart only when their `.plist` changes.
     const RUNNER_AGENTS: [&'static str; 4] = [
         "gitlab-runner",
         "gitlab-runner-control",
         "gitlab-runner-device",
         "gitlab-runner-measured",
     ];
-    /// Longest timeout among jobs admitted by Mac runners (`release:publish`, 240m).
+    /// Longest Mac runner job timeout (`release:publish`, 240m).
     const MAX_RUNNER_JOB_TIMEOUT_SECS: u64 = 240 * 60;
-    /// Environment variables `gitlab-runner verify` binds to selector flags.
-    /// In a GitLab CI job (`host:provision`), `CI_SERVER_URL` is set with an
-    /// empty `CI_SERVER_TOKEN`. That selector matches no runner in `config.toml`
-    /// or `control.toml`.
+    /// Cleared so `gitlab-runner verify` does not bind `CI_SERVER_*` selectors.
     const VERIFY_CLEARED_ENV: [&'static str; 6] = [
         "CI_SERVER_URL",
         "CI_SERVER_TOKEN",
@@ -66,8 +61,7 @@ impl<'a> RunnerManager<'a> {
         "CONFIG_FILE",
     ];
 
-    /// Cargo workers per general job. Reserve one worker for the device
-    /// consumer's fixture build and one core for host work and cache processes.
+    /// Cargo workers per general job, reserving cores for device and host.
     fn cargo_build_jobs(&self) -> usize {
         self.config
             .host
@@ -321,9 +315,7 @@ impl<'a> RunnerManager<'a> {
         Ok(())
     }
 
-    /// Schedules a one-shot launchd agent to drain `gitlab-runner` with
-    /// `SIGQUIT`. It waits for active jobs to finish, then reloads the agent
-    /// plist.
+    /// Schedules a one-shot launchd agent to drain with `SIGQUIT`, then reload.
     fn schedule_detached_reload(
         &self,
         domain: &str,
@@ -389,8 +381,6 @@ impl<'a> RunnerManager<'a> {
         Ok(())
     }
 
-    /// `launchctl print` answers for a domain or a loaded service and fails
-    /// otherwise. Its output is enormous, so keep it off the console.
     fn launchctl_knows_with(&self, launchctl: &Path, target: &str) -> bool {
         self.process
             .command(launchctl)
@@ -401,8 +391,7 @@ impl<'a> RunnerManager<'a> {
             .is_ok_and(|status| status.success())
     }
 
-    /// launchd tears a service down asynchronously. Bootstrapping one still
-    /// exiting fails with `EIO`, leaving the service unloaded and stopped.
+    /// Waits for async launchd teardown; bootstrapping too early fails with `EIO`.
     fn await_unload_with(&self, launchctl: &Path, service: &str) -> Result<()> {
         const ATTEMPTS: u32 = 120;
         const POLL: Duration = Duration::from_millis(500);
@@ -415,7 +404,6 @@ impl<'a> RunnerManager<'a> {
         bail!("{service} is still loaded after being booted out")
     }
 
-    /// General build registrations leave one slot to the independent device process.
     fn runner_config(&self, tokens: &Tokens) -> Result<String> {
         let registrations = tokens
             .macos
@@ -543,9 +531,6 @@ impl<'a> RunnerManager<'a> {
         ))
     }
 
-    /// The control registration runs one job at a time in its own runner, so
-    /// build `concurrent` never blocks it. It has no compiler cache or
-    /// preflight, and runs the installed CI executable.
     fn control_config(&self, token: &str) -> String {
         let root = self.config.host.host_root.display();
         let builds = self.config.host.build_root().display();
@@ -559,7 +544,6 @@ impl<'a> RunnerManager<'a> {
         )
     }
 
-    /// Issues service registrations before provisioning changes installed host state.
     pub(super) fn enrol_runners(&self) -> Result<()> {
         require_macos()?;
         self.require_ci_user()?;
@@ -669,7 +653,6 @@ impl<'a> RunnerManager<'a> {
         .with_context(|| format!("installing shared {name}"))
     }
 
-    /// Native bootstrap configuration shared by runners; each job selects its trust scope.
     pub(super) fn kache_host_files(&self) -> Result<Vec<(PathBuf, String)>> {
         let Some(environment) = self.store_environment()? else {
             return Ok(Vec::new());
@@ -744,8 +727,6 @@ pub(super) struct Tokens {
 }
 
 impl Tokens {
-    /// Reads the platform tokens and one for each of `registrations` macOS
-    /// runners, numbered from one.
     pub(super) fn load(root: &Path, registrations: usize) -> Result<Self> {
         Ok(Self {
             macos: (1..=registrations)
@@ -805,14 +786,8 @@ pub(crate) fn write_secure(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-/// Provisioning reruns, and some sources are mode `0555` (Homebrew binaries),
-/// so the destination cannot be reopened for writing. Stage beside it and
-/// rename over it. Renaming needs no write permission on the file and keeps a
-/// live copy during self-install.
-///
-/// Renaming also keeps signed executables runnable. macOS caches signature
-/// verdicts per inode. Rewriting bytes in place invalidates the cached verdict,
-/// causing `SIGKILL` on the next exec; renaming creates a fresh inode.
+/// Stages and renames so mode-`0555` files work and signed binaries get a fresh
+/// inode (rewriting in place invalidates macOS's cached signature verdict).
 pub(super) fn replace_file(source: &Path, destination: &Path) -> Result<()> {
     let name = destination
         .file_name()
@@ -935,8 +910,6 @@ mod tests {
     use super::*;
     use crate::{ci::config::fixture, testing::install_double};
 
-    /// A token for every registration the host renders: one per macOS job it
-    /// admits, and one for each other platform.
     fn tokens(config: &CiConfig) -> Tokens {
         Tokens {
             macos: (1..config.host.job_concurrency)
@@ -1143,7 +1116,6 @@ mod tests {
         }
     }
 
-    /// General compilers leave a core for the device and a core for the host.
     #[test]
     fn four_general_jobs_on_ten_cores_build_with_two_workers() {
         let root = crate::testing::workspace::root();
@@ -1407,10 +1379,6 @@ mod tests {
         assert!(!runner.contains(&stale));
     }
 
-    /// Provisioning loads every agent it installs: a runner process whose agent
-    /// is written but never loaded serves nothing, and its jobs sit `pending`.
-    /// The control registration runs in its own process, so the build
-    /// registrations' `concurrent` never holds a control job.
     #[test]
     fn provisioning_loads_a_control_runner_of_its_own() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -1460,9 +1428,6 @@ mod tests {
         }
     }
 
-    /// A control job takes no build slot and builds nothing. It runs one job
-    /// at a time with its own limit, no compiler cache, no Cargo budget, no
-    /// preflight, and uses the installed CI executable.
     #[test]
     fn the_control_runner_takes_one_job_and_compiles_nothing() {
         let root = crate::testing::workspace::root();
@@ -1501,9 +1466,6 @@ mod tests {
         );
     }
 
-    /// Every token gets a runner, and macOS runs on the host. A tag with no
-    /// runner behind it does not fail: its jobs sit `pending` until someone
-    /// notices, which is how an evening went.
     #[test]
     fn every_token_has_a_runner_and_macos_runs_on_the_host() {
         let root = crate::testing::workspace::root();
@@ -1528,9 +1490,6 @@ mod tests {
         }
     }
 
-    /// The host registers one macOS job slot per admitted job. Each slot checks
-    /// out at one stable path, keeping the lane build root beside it. Two jobs
-    /// in one registration would split paths across slots.
     #[test]
     fn the_macos_host_registers_one_single_job_runner_per_admitted_job() {
         let config = fixture();
@@ -1573,8 +1532,6 @@ mod tests {
         );
     }
 
-    /// A lane bound to a registration with no token waits `pending` for a
-    /// runner that never comes, so a missing one stops the configuration.
     #[test]
     fn every_macos_registration_reads_a_token_of_its_own() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -1937,8 +1894,6 @@ mod tests {
         assert!(runner.contains(&config.host.gitlab_origin()));
     }
 
-    /// Homebrew ships tools as mode `0555`, so a plain `fs::copy` onto a
-    /// previous provisioning pass fails with EACCES.
     #[cfg(unix)]
     #[test]
     fn replacing_a_read_only_file_succeeds() {

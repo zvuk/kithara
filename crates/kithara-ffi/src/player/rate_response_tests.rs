@@ -153,7 +153,7 @@ mod portable {
         let before = player.current_time();
         // Warp reports physical output frames when rendering finishes, before the
         // DecoderNode pending packet, forward ring and reader-held packet drain.
-        // Subtract only actually presented PCM (startup silence is not rendered PCM).
+        // Subtract only presented PCM (startup silence is not rendered PCM).
         // Freeze this census BEFORE sending any rate command: a late revision must
         // never earn a larger budget by rendering more old-rate PCM after the request,
         // and assert_rate_response separately budgets at most one in-flight render

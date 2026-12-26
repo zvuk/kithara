@@ -297,9 +297,6 @@ mod tests {
         assert_eq!(steps[4].args, ["-n", "net.bridge.bridge-nf-call-iptables"]);
     }
 
-    /// A machine holds the images its units start from, under the tag the
-    /// units name; a pin is what the next image build tags. Handing a mount
-    /// over through the pin fails on a machine that serves every job.
     #[test]
     fn every_cache_mount_is_handed_over_through_an_image_a_unit_starts_from() {
         let host = host_fixture();
@@ -319,8 +316,6 @@ mod tests {
         }
     }
 
-    /// The archives an operator seeds are not a job's to own: bootstrap must
-    /// neither create the directory nor hand it to the job user.
     #[test]
     fn bootstrap_hands_no_seeded_action_archives_to_the_job() {
         let host = host_fixture();

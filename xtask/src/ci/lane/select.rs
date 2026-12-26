@@ -212,7 +212,7 @@ fn is_asked_for(lane: &CiLaneConfig, name: &str, kind: &str, args: &LanesArgs) -
         return Ok(true);
     }
     args.changed_paths.as_deref().map_or(Ok(true), |changed| {
-        // A change confined to CI's own executor source is verified by the
+        // A change confined to CI's own executor source is checked by the
         // lanes that own it, so a lane reading none of it has nothing to
         // say about it.
         Ok(
@@ -324,9 +324,9 @@ fn dependent_waves(
 ) -> Result<(Vec<Dependent>, Vec<Dependent>)> {
     // A lane with `needs` never earns its own place through `--role`/`--kind`
     // or `--only`: it rides in only once a lane it reads from already made the
-    // matrix above. Asking for one producer therefore brings its consumer with
+    // matrix above. So asking for one producer brings its consumer with
     // it, and asking for an unrelated lane does not. That need-presence test is
-    // necessary but not sufficient: by kind (empty `--only`), the consumer
+    // necessary but not enough: by kind (empty `--only`), the consumer
     // still has to answer for this fleet's kind the same way a matrix lane
     // would, or a producer this fleet never runs would drag in a consumer it
     // never asked for either. By name (`--only` naming the producer), the
@@ -665,7 +665,7 @@ mod tests {
         }
 
         // A full kind, a name and an unreadable diff all answer before the
-        // narrowing, so none of them may lose the lane.
+        // narrowing, so none of them can lose the lane.
         let orchestration = vec!["xtask/src/ci/build_cache.rs".to_owned()];
         let mut full = args("gate", PipelineKind::Main, &[]);
         full.changed_paths = Some(orchestration.clone());

@@ -28,8 +28,8 @@ pub(super) fn splits(lane: &str) -> bool {
 ///
 /// # Errors
 ///
-/// The phase is whole, the lane is not a split native suite, the argv is not
-/// a `test run` step, consume has no pinned nextest, or a real consume cannot
+/// The phase is whole. The lane is not a split native suite. The argv is not
+/// a `test run` step. Consume has no pinned nextest. A real consume cannot
 /// find the producer archive.
 pub(super) fn step(
     process: &Process,

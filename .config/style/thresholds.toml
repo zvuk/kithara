@@ -12,8 +12,6 @@ exclude_paths = ["**/build.rs", "**/tests/**/fixtures/**"]
 
 [non_english_text]
 exclude_paths = [
-  "assets/**",
-  "**/assets/**",
   "fonts/**",
   "**/fonts/**",
   "models/**",
@@ -67,23 +65,33 @@ exclude_paths = [
 # Limits are bytes: a document costs an agent its size, not its line count.
 [[doc_size.limits]]
 globs = ["AGENTS.md"]
-warn = 8000
-deny = 10000
+warn = 5000
+deny = 6500
+
+[[doc_size.limits]]
+globs = ["README.md", "CONTRIBUTING.md", "TESTING.md"]
+warn = 4000
+deny = 6000
+
+[[doc_size.limits]]
+globs = ["docs/workflows/**/*.md", "docs/agents/**/*.md"]
+warn = 2500
+deny = 4000
 
 [[doc_size.limits]]
 globs = ["docs/guides/**/*.md"]
-warn = 10000
-deny = 24000
+warn = 6500
+deny = 8500
 
 [[doc_size.limits]]
 globs = ["**/README.md"]
-warn = 8000
-deny = 16000
+warn = 4000
+deny = 6000
 
 [[doc_size.limits]]
 globs = ["docs/skills/*/SKILL.md"]
-warn = 12000
-deny = 16000
+warn = 4500
+deny = 6500
 
 [doc_examples]
 include_globs = ["crates/**/*.md", "docs/guides/**/*.md"]
@@ -125,6 +133,176 @@ exclude_paths = [
   "docs/superpowers/**",
 ]
 include_globs = ["AGENTS.md", "**/README.md", "docs/**/*.md"]
+
+[doc_ste]
+include_globs = [
+  "**/*.md",
+  "docs/rules/**/*.mdc",
+  "xtask/src/release/app-readme.txt",
+  "**/*.rs",
+  "**/*.swift",
+  "**/*.kt",
+  "**/*.kts",
+]
+exclude_paths = [
+  "CLAUDE.md",
+  "GEMINI.md",
+  "WARP.md",
+  "ARCHITECTURE.md",
+  "CHANGELOG.md",
+  "crates/kithara-app/assets/ui/stage-table.md",
+  "docs/plans/**",
+  "docs/specs/**",
+  "docs/superpowers/**",
+  "docs/skills/openspec-*/SKILL.md",
+]
+forbid_non_ascii_punctuation = true
+max_sentence_words = 25
+max_procedural_sentence_words = 20
+max_paragraph_sentences = 6
+
+[doc_ste.banned_terms]
+# Contractions
+"aren't" = "are not"
+"can't" = "cannot"
+"couldn't" = "could not"
+"didn't" = "did not"
+"doesn't" = "does not"
+"don't" = "do not"
+"hadn't" = "had not"
+"hasn't" = "has not"
+"haven't" = "have not"
+"i'm" = "I am"
+"isn't" = "is not"
+"it'll" = "it will"
+"it's" = "it is"
+"let's" = "let us"
+"shouldn't" = "must not"
+"that's" = "that is"
+"there's" = "there is"
+"they're" = "they are"
+"wasn't" = "was not"
+"we'll" = "we will"
+"we're" = "we are"
+"we've" = "we have"
+"weren't" = "were not"
+"won't" = "will not"
+"wouldn't" = "would not"
+"you'd" = "you would"
+"you'll" = "you will"
+"you're" = "you are"
+"you've" = "you have"
+# Latin abbreviations
+"cf." = "see"
+"e.g." = "for example"
+"etc." = "name each item"
+"i.e." = "that is"
+"incl." = "including"
+"via" = "through or with"
+"viz." = "namely"
+"vs." = "compared to"
+# Verbose and filler phrases
+"are able to" = "can"
+"are being" = "use active voice"
+"as a result of" = "because of"
+"as mentioned above" = "name the section"
+"as well as" = "and"
+"due to the fact that" = "because"
+"for the purpose of" = "to"
+"in addition" = "also"
+"in order to" = "to"
+"in other words" = "rewrite clearly"
+"in the event that" = "if"
+"is able to" = "can"
+"is being" = "use active voice"
+"it is important to" = "delete filler"
+"keep in mind" = "delete filler"
+"make use of" = "use"
+"note that" = "delete filler"
+"on the other hand" = "but"
+"please note" = "delete filler"
+"prior to" = "before"
+"subsequent to" = "after"
+"take advantage of" = "use"
+"was being" = "use active voice"
+"were being" = "use active voice"
+"whether or not" = "whether"
+"with regard to" = "about"
+"with respect to" = "for"
+# Unapproved ASD-STE100 single words
+acquire = "get"
+acquired = "got"
+acquires = "gets"
+actually = "delete filler"
+additional = "more or other"
+additionally = "also"
+approximately = "about"
+attempt = "try"
+attempted = "tried"
+attempting = "trying"
+attempts = "tries"
+basically = "delete filler"
+commence = "start"
+commenced = "started"
+commences = "starts"
+concerning = "about"
+consequently = "so"
+currently = "now or delete"
+ensure = "make sure"
+ensured = "made sure"
+ensures = "makes sure"
+ensuring = "making sure"
+execute = "run"
+executed = "ran"
+executes = "runs"
+executing = "running"
+facilitate = "help"
+facilitates = "helps"
+furthermore = "also"
+hence = "so"
+however = "but"
+leverage = "use"
+leveraged = "used"
+leverages = "uses"
+leveraging = "using"
+may = "can"
+merely = "only"
+might = "can"
+moreover = "also"
+multiple = "more than one"
+nevertheless = "but"
+nonetheless = "but"
+numerous = "many"
+obtain = "get"
+obtained = "got"
+obtains = "gets"
+perform = "do or run"
+performed = "did or ran"
+performing = "doing or running"
+performs = "does or runs"
+presently = "now"
+previously = "before"
+provide = "give"
+provided = "given"
+provides = "gives"
+providing = "giving"
+regarding = "about"
+should = "must"
+simply = "delete filler"
+sufficient = "enough"
+terminate = "stop"
+terminated = "stopped"
+terminates = "stops"
+therefore = "so"
+thus = "so"
+utilize = "use"
+utilized = "used"
+utilizes = "uses"
+utilizing = "using"
+verified = "checked"
+verifies = "checks"
+verify = "check"
+verifying = "checking"
 
 # One shape for every crate README, so an agent that has read one knows where to
 # look in all of them: the shared header (centered logo, then badges keyed to

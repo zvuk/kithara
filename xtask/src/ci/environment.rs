@@ -29,15 +29,13 @@ pub(crate) enum CacheTrust {
 }
 
 impl CacheTrust {
-    /// Every namespace `prepare` can hand a lane, so a sweep over the scratch
-    /// root covers everything that can appear in it.
     pub(super) const ALL: [Self; 3] = [Self::Quarantine, Self::Review, Self::Trusted];
 
     pub(super) fn from_environment() -> Result<Self> {
         Self::read(&process_var)
     }
 
-    /// The trust `KITHARA_CACHE_TRUST` names; `quarantine` when it names none.
+    /// Reads `KITHARA_CACHE_TRUST`; defaults to `quarantine`.
     pub(super) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self> {
         let Some(value) = var("KITHARA_CACHE_TRUST") else {
             return Ok(Self::Quarantine);
@@ -79,7 +77,6 @@ fn lease_owner(job_id: Option<&str>, pid: u32) -> Result<String> {
     }
 }
 
-/// The name this job holds what is its own under.
 pub(crate) fn job_owner() -> Result<String> {
     let job_id = if is_gitlab() {
         Some(env::var("CI_JOB_ID").context("CI_JOB_ID must identify the GitLab job")?)
@@ -107,7 +104,6 @@ fn kache_local_root(shared: &FsPath, var: &dyn Fn(&str) -> Option<OsString>) -> 
     Ok(shared.to_path_buf())
 }
 
-/// Where the compiler cache keeps its local store, and how large it may grow.
 struct SccachePaths {
     directory: PathBuf,
     cache_size: String,
@@ -131,14 +127,10 @@ pub(crate) struct CiEnvironment {
     pub(crate) swiftpm_cache: PathBuf,
     pub(crate) temp: PathBuf,
     leases: [PathBuf; 2],
-    /// The job's own kache, its directory removed when the job ends.
     #[field(get, vis = "pub(crate)")]
     kache: KacheJob,
-    /// Held for the life of the job so a reclaim — this job's own or a sibling
-    /// job's — leaves the directory this one builds into alone. The ceiling
-    /// still charges its bytes; the claim only says they cannot be taken back.
-    /// A lane with a report runs in it until the report is handed over; in a
-    /// GitHub job the report itself is captured in the job's `RUNNER_TEMP`.
+    /// Holds the build directory lease so reclaim jobs skip it.
+    /// Bytes still count against the ceiling.
     #[field(get, vis = "pub(crate)")]
     target: Target,
     _pipeline_checkout: Option<kithara_devtools::lease::Lease>,
@@ -170,8 +162,7 @@ impl CiEnvironment {
         tracing::info!(trust = trust.as_str(), "resolved compiler-cache trust");
         let platform = format!("{}-{}", env::consts::OS, env::consts::ARCH);
         let cache_root = shared_root.join(trust.as_str()).join(&platform);
-        // Entered before anything is reclaimed, including by this job itself:
-        // its lease keeps every reclaim away from the directory it builds in.
+        // Lease the build directory before any reclaim runs.
         let target = Target::enter(&project_root, lane, &process_var)?;
         if is_ci() {
             let volume = match &target {
@@ -221,11 +212,8 @@ impl CiEnvironment {
         {
             super::native_build::configure(&mut vars, build.path(), alias, &process_var)?;
         }
-        // Same reasoning as the justfile's: the system git fetches a large
-        // git history far faster, but it fetches with the machine's
-        // credentials, and a Linux container has none for the challenge
-        // GitHub answers its anonymous request with. Cargo's own client asks
-        // anonymously, so it is what the fleet without credentials uses.
+        // Use Cargo's anonymous git client; Linux containers lack credentials
+        // for system git.
         insert(
             &mut vars,
             "CARGO_NET_GIT_FETCH_WITH_CLI",
@@ -235,19 +223,15 @@ impl CiEnvironment {
                 "false"
             },
         );
-        // Same statement as the GitHub fleet's container: a Linux job links
-        // with `lld`. The lane executor is the other way a job reaches this
-        // machine, and a linker chosen for only one of them is a measurement
-        // that does not carry between them.
+        // Use `lld` on Linux to match the GitHub fleet container.
         if cfg!(target_os = "linux") {
             for (name, value) in consts::LINUX_LINKER_ENV {
                 insert(&mut vars, name, value);
             }
         }
         insert(&mut vars, "GRADLE_USER_HOME", gradle_home);
-        // Beside the fixtures, for the reason the Linux fleet keeps them there:
-        // a model fetched into a job's own temp directory is newer than the
-        // build that embedded it, and Cargo rebuilds everything above it.
+        // Keep beat models beside fixtures so fetched models do not trigger
+        // Cargo rebuilds as newer than embedded inputs.
         insert(
             &mut vars,
             "KITHARA_BEAT_MODEL_CACHE",
@@ -352,12 +336,8 @@ impl Drop for CiEnvironment {
     }
 }
 
-/// Scratch space answers to three constraints at once. It sits outside the
-/// checkout, or tools that walk the working tree — the architecture reporter,
-/// for one — trip over the temporary copies they just created. It stays short,
-/// because macOS caps Unix socket paths at `SUN_LEN` and the suite binds
-/// sockets here. And it lives on local storage: the macOS guest reaches the
-/// shared cache over virtiofs, which cannot bind a socket at all.
+/// Local directory outside the checkout with a short path for Unix sockets
+/// (`SUN_LEN`). Avoids virtiofs shares, which cannot bind sockets.
 pub(crate) fn scratch_root() -> PathBuf {
     PathBuf::from("/tmp/kithara-ci")
 }
@@ -386,9 +366,7 @@ mod open_files {
 mod open_files {
     use anyhow::Result;
 
-    /// Windows hands out handles from a pool and has no per-process ceiling to
-    /// lift, so the suite already gets the budget the Unix executors have to ask
-    /// for.
+    /// Windows has no per-process handle limit to raise.
     pub(super) fn raise_limit() -> Result<()> {
         Ok(())
     }
@@ -428,18 +406,14 @@ fn is_ci() -> bool {
     ci_in(&process_var)
 }
 
-/// Whether the environment `var` reads is a CI job's.
 pub(crate) fn ci_in(var: &dyn Fn(&str) -> Option<OsString>) -> bool {
     var("CI").is_some_and(|value| !value.is_empty())
 }
 
-/// The process environment, in the shape the readers of an environment take.
 pub(super) fn process_var(name: &str) -> Option<OsString> {
     env::var_os(name)
 }
 
-/// Admits a GitLab job by the room its host profile names, on `volume`, the
-/// one it builds on, after holding the host's build caches to their ceiling.
 fn ensure_room_for_a_job(config: &CiConfig, volume: &FsPath) -> Result<()> {
     let workspaces = gitlab_workspaces(config.host.build_root());
     let cache = config.host.host_root.join("cache");
@@ -454,7 +428,6 @@ fn ensure_room_for_a_job(config: &CiConfig, volume: &FsPath) -> Result<()> {
     )
 }
 
-/// The checkouts whose build caches the budget owns.
 fn gitlab_workspaces(build_root: &FsPath) -> PathBuf {
     build_root.join("workspaces/gitlab")
 }
@@ -490,11 +463,8 @@ fn insert(
     vars.insert(name.as_ref().to_os_string(), value.into());
 }
 
-/// sccache takes its configuration from the environment it starts in, so
-/// what the host left out of its store's environment is filled in here rather
-/// than trusted to every host file. Cargo runs it under the name `wrapper`
-/// gives: cc-rs hands a build script's C compiles to the same wrapper only
-/// when it is named after a compiler cache it knows.
+/// Fills missing sccache environment keys and sets `wrapper` as the cache
+/// name so `cc-rs` uses it for build-script C compiles.
 fn insert_sccache_environment(
     vars: &mut BTreeMap<OsString, OsString>,
     paths: &SccachePaths,
@@ -511,8 +481,6 @@ fn insert_sccache_environment(
     }
 }
 
-/// The Android toolchain a mac host carries. Only that fleet builds for the
-/// device, and the paths are the host profile's rather than this crate's.
 fn insert_android_environment(vars: &mut BTreeMap<OsString, OsString>, config: &CiConfig) {
     let android_user_home = config.host.host_root.join("toolchains/android-user");
     insert(vars, "ANDROID_HOME", &config.host.android_home);
@@ -543,8 +511,6 @@ mod tests {
 
     use super::*;
 
-    /// Reclaims every build cache the GitLab gate weighs under `root`, and
-    /// says how many build roots it found them in.
     fn reclaim(root: &FsPath) -> usize {
         let roots =
             build_cache::budget_roots(&gitlab_workspaces(root), &root.join("cache")).unwrap();
@@ -604,9 +570,6 @@ mod tests {
         assert_eq!(paths.cache_size, config.host.sccache_size);
     }
 
-    /// A job compiles through kache, keeps what it compiled in its trust's
-    /// store, shares it through its own scope's bucket, and returns where
-    /// kache's configuration is.
     #[cfg(unix)]
     fn compiles_through_kache(
         vars: &BTreeMap<OsString, OsString>,
@@ -658,8 +621,7 @@ mod tests {
             PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap()).join(consts::BUILD_ALIAS);
         let ctx = Ctx::new(project.clone(), ProjectConfig::default());
         let mut config = super::super::config::fixture();
-        // The gate reads the volume the test runs on; one byte of room is
-        // what this job asks of it.
+        // Require one byte less than quota on the test volume.
         config.host.reject_bytes = config.host.quota_bytes - 1;
 
         let environment = CiEnvironment::prepare(
@@ -727,8 +689,7 @@ mod tests {
                 .map(OsString::as_os_str),
             Some(OsStr::new(consts::SCCACHE_IDLE_TIMEOUT))
         );
-        // The host named its store and left the prefix out, as every
-        // Linux host file did: the server must still write under it.
+        // Missing prefix in host config still receives the default prefix.
         assert_eq!(
             vars.get(OsStr::new("SCCACHE_S3_KEY_PREFIX"))
                 .map(OsString::as_os_str),
@@ -767,12 +728,6 @@ mod tests {
         );
     }
 
-    /// A GitLab lane builds in a directory of its own beside the checkout,
-    /// behind the alias its executor names: Cargo is told the alias, so every
-    /// compilation is keyed on one path whichever lane ran there last, and the
-    /// checkout's `target` names the lane's directory for the paths artifacts
-    /// are collected from. The job claims nothing else: no compiler-cache
-    /// socket or slot, and the Cargo home is the executor's.
     #[cfg(unix)]
     #[test]
     fn a_gitlab_lane_builds_beside_its_checkout_behind_the_alias() {
@@ -822,8 +777,7 @@ mod tests {
                 .env("CI_JOB_URL", "https://gitlab.example/-/jobs/29")
                 .env("HOME", directory.path().join("home"))
                 .env_remove("CARGO_HOME")
-                // A GitLab executor names no slots directory; a Linux runner the
-                // suite itself runs on does.
+                // GitLab executors omit BUILD_SLOTS_DIR; local Linux runners set it.
                 .env_remove(consts::BUILD_SLOTS_ENV)
                 .env_remove("SCCACHE_SERVER_UDS")
                 .env_remove("GIT_DIR")
@@ -933,9 +887,6 @@ mod tests {
         );
     }
 
-    /// A checkout under `root` and the build root beside it, holding build
-    /// `id` with one built unit, the alias naming it as the executor leaves
-    /// it. Returns the build's directory.
     #[cfg(unix)]
     fn build_beside_a_checkout(root: &FsPath, id: &str) -> PathBuf {
         let checkout = root.join("workspaces/gitlab/runner-a/0/disrupt/kithara");
@@ -949,10 +900,6 @@ mod tests {
         build_root.join(id)
     }
 
-    /// A host under a build spends a whole cleanup pass's worth of space before
-    /// the next pass fires, so a job arriving in that window used to be refused
-    /// while evictable caches sat beside it. The gate reclaims them itself now;
-    /// what it must not do is refuse first.
     #[cfg(unix)]
     #[test]
     fn the_gate_reclaims_caches_before_deciding_there_is_no_room() {
@@ -967,10 +914,6 @@ mod tests {
         );
     }
 
-    /// A host deployed from a branch serves `production/main` until the branch
-    /// merges, and main's lane slots under the cache root fill the volume the
-    /// job asks room on. The gate reclaims them like the builds beside the
-    /// checkouts.
     #[test]
     fn the_gate_reclaims_the_slots_the_previous_layout_keeps() {
         let root = tempfile::tempdir().unwrap();
@@ -987,11 +930,8 @@ mod tests {
         assert!(!build.exists(), "an idle slot of main's must be reclaimed");
     }
 
-    /// A sibling job holds the directory it builds into while its tests run.
-    /// Cargo has long released `.cargo-lock` by then, so without the claim the
-    /// reclaim reads the cache as abandoned and deletes the binaries the tests
-    /// are still executing — 1869 of them failed to exec that way before this
-    /// existed.
+    /// Cargo drops `.cargo-lock` before tests run, so the lease prevents
+    /// reclaim jobs from deleting live test binaries.
     #[cfg(unix)]
     #[test]
     fn a_leased_build_directory_is_left_alone_by_a_sibling_job() {
@@ -1016,9 +956,6 @@ mod tests {
         );
     }
 
-    /// A job asks for room on the volume it builds on, and a refusal names
-    /// it: the cache share's free space says nothing about the disk the
-    /// build fills.
     #[test]
     fn a_refused_job_names_the_volume_it_builds_on() {
         let volume = tempfile::tempdir().unwrap();

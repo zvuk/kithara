@@ -316,7 +316,7 @@ pub(crate) fn run_build(
         // `uniffi-bindgen --library` reads the interface out of the static
         // symbol table, and the release profile strips it. The dynamic table
         // survives, so the library still loads and still exports every entry
-        // point - the generator simply finds no components, writes no Kotlin,
+        // point - the generator finds no components, writes no Kotlin,
         // and exits successfully, leaving the Gradle compile to fail on every
         // import of the bindings. Keep the names through this build; Gradle
         // strips the library again on its way into the AAR.
@@ -829,7 +829,7 @@ fn launch_app(
     cmd.args(["shell", "am", "start"]);
     if debug {
         // `-D` suspends the launched process so a JDWP-aware debugger
-        // (Android Studio, Zed via kotlin-debug-adapter) can attach.
+        // (Android Studio, Zed with kotlin-debug-adapter) can attach.
         cmd.arg("-D");
     }
     cmd.args([

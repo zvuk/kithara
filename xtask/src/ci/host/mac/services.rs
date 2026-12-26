@@ -70,9 +70,6 @@ impl<'a> ServiceInstaller<'a> {
         rollback.finish(outcome)
     }
 
-    /// Installs this executable where control jobs and periodic agents run it.
-    /// They then run the default branch code instead of the last provision
-    /// pass.
     pub(super) fn replace_binary(&self) -> Result<()> {
         require_platform("macos", "service installation supports macOS only")?;
         let source = std::env::current_exe().context("resolving current CI executable")?;
@@ -85,12 +82,8 @@ impl<'a> ServiceInstaller<'a> {
         Ok(())
     }
 
-    /// Replace the shared CI executable and run `publish` to install its
-    /// matching host config, pins, and services. If `publish` fails, restore
-    /// the previous shared executable atomically and surface any rollback
-    /// failure in the returned error. On the success path there is a brief
-    /// window between updating the shared executable and `publish` committing
-    /// the matching host config and pins.
+    /// Replaces the shared binary and runs `publish`; restores the old binary
+    /// atomically if `publish` fails.
     pub(super) fn replace_binary_with_rollback<F>(&self, publish: F) -> Result<()>
     where
         F: FnOnce(&Path) -> Result<()>,
@@ -365,10 +358,7 @@ impl<'a> ServiceInstaller<'a> {
         })
     }
 
-    /// Stage and publish all host-config and pins files together as the final
-    /// root install step. Stage and set permissions before touching live files.
-    /// On any persist or final `mac-host.toml` move failure, roll back committed
-    /// files under `host_root` from same-directory backups.
+    /// Stages and commits host config and pins; rolls back on move failure.
     fn publish_config_and_pins(&self) -> Result<()> {
         let staged = self.stage_config_and_pins()?;
         let lane_config = Path::new(consts::MAC_CONFIG_PATH);
@@ -421,15 +411,8 @@ impl<'a> ServiceInstaller<'a> {
             ],
             &logs.join("cleanup.log"),
             &path,
-            // Every five minutes, because the host spends faster than that.
-            // Under a build this volume loses about 2.7 GB a minute - measured
-            // dropping from 53 to 31 GB free in eight minutes - so a quarter of
-            // an hour is enough to fall from a healthy 45 GB to the refusal
-            // threshold. At fifteen minutes the pass was measured *starting* at
-            // 12.5 GB, already refusing work: it arrived at the wreck instead
-            // of preventing it. A pass over a volume already inside its budget
-            // costs nothing (`freed_bytes=0`, well under a second), so the
-            // frequency is only paid for when it is needed.
+            // 5m interval: builds drop free space ~2.7 GB/min (53 -> 31 GB in 8m).
+            // At 15m cleanup started at 12.5 GB, already refusing work; idle runs cost <1s.
             "<key>StartInterval</key><integer>300</integer>",
         );
         let health = launchd(
@@ -452,19 +435,12 @@ impl<'a> ServiceInstaller<'a> {
         );
         self.write_agent("cleanup", &cleanup)?;
         self.write_agent("health", &health)?;
-        // Writing the plist is half the job: launchd keeps the definition it
-        // loaded until something replaces it, and this runs as root, outside
-        // the GUI domain the agents live in. The cleanup agent on this host
-        // ran once an hour for days from an older definition while the file
-        // beside it asked for every five minutes.
+        // Root cannot reload the CI user's GUI launchd domain; callers must run `activate`.
         info!("maintenance agents staged; load them with `ci host mac activate` as the CI user");
         Ok(())
     }
 
-    /// The daemon runs the copy under `toolchains/shared-bin`, which the CI
-    /// user can replace. Otherwise every bridge fix during bring-up needs a
-    /// password. Secrets stay owned by the sync user, unreadable by the CI
-    /// user.
+    /// Runs from `toolchains/shared-bin` so the CI user can update it without sudo.
     fn stage_bridge_agent(&self) -> Result<()> {
         let binary = self
             .config
@@ -608,13 +584,7 @@ impl<'a> ServiceInstaller<'a> {
         }
     }
 
-    /// The copy the CI user can replace, which is what the periodic agents run.
-    ///
-    /// `services/bin` is `root:wheel`, so a fix to cleanup or health reaches
-    /// the host only through an operator with a password. That is how a broken
-    /// cleanup stayed broken: the repository had the fix and the mac kept
-    /// running the binary from before it. The bridge daemon already runs from
-    /// here for exactly this reason.
+    /// Binary path periodic agents run (writable by CI user, unlike `root:wheel` `services/bin`).
     pub(super) fn replaceable_binary(&self) -> PathBuf {
         self.config
             .host
@@ -850,8 +820,6 @@ fn stage_and_rename(target: &Path, write_staged: impl FnOnce(&Path) -> Result<()
     Ok(())
 }
 
-/// Swaps `target` with a copy of `source` in one rename. Running processes
-/// keep the old file; new processes start the new one.
 fn replace_executable(source: &Path, target: &Path) -> Result<()> {
     stage_and_rename(target, |staged| {
         fs::copy(source, staged)
@@ -953,8 +921,6 @@ mod tests {
         ci::{config::fixture, process::Recording},
     };
 
-    /// A control job already running the old executable keeps it; the next
-    /// one starts the new executable, never a half-written file.
     #[cfg(unix)]
     #[test]
     fn replacing_the_binary_leaves_running_copies_whole() -> Result<()> {
@@ -1022,8 +988,6 @@ mod tests {
         assert!(plist.contains("<string>/tmp/a&amp;b.log</string>"));
     }
 
-    /// `launchd` hands agents a minimal PATH, so an agent that shells out to a
-    /// Homebrew tool (colima -> limactl) dies unless PATH is spelled out.
     #[test]
     fn generated_agent_declares_a_path() {
         let plist = launchd(
@@ -1039,8 +1003,6 @@ mod tests {
         ));
     }
 
-    /// Periodic agents ran `services/bin` (`root:wheel`). Cleanup fixes then
-    /// needed a password; one delayed fix caused jobs to fail for a week.
     #[test]
     fn the_periodic_agents_run_the_binary_the_ci_user_can_replace() {
         let mut config = fixture();
@@ -1392,8 +1354,7 @@ mod tests {
 
         let error = services
             .replace_binary_with_rollback(|target| {
-                // Force rollback rename to fail with EISDIR by replacing the target with a
-                // non-empty directory before publish returns its own error.
+                // Replace target with a non-empty dir so rollback rename fails with EISDIR.
                 fs::remove_file(target).unwrap();
                 fs::create_dir_all(target.join("block-rollback")).unwrap();
                 bail!("simulated install-services failure")
@@ -1464,8 +1425,7 @@ mod tests {
         ];
 
         commit_staged_files(staged, || {
-            // Turn first's backup into a non-empty directory so post-commit
-            // cleanup fails with EISDIR/EPERM while finalize already succeeded.
+            // Non-empty dir makes post-commit backup removal fail after finalize succeeded.
             fs::remove_file(&first_backup).unwrap();
             fs::create_dir_all(first_backup.join("block-cleanup")).unwrap();
             Ok(())

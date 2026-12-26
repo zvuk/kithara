@@ -1305,7 +1305,7 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
     Ok(())
 }
 
-/// Normalize ledger repeats to the pipeline GitLab actually ran.
+/// Normalize ledger repeats to the pipeline GitLab ran.
 ///
 /// A recovered partial cannot inherit whole intent. Known Rest stays valid
 /// when stored reuse controls match. A whole fallback clears Rest intent.
@@ -1590,7 +1590,7 @@ enum MoveReach {
 /// them.
 ///
 /// Disjoint rejections stay waiting for the author. A full rejection that
-/// the move reaches re-verifies the whole current plan. Draft rejections
+/// the move reaches triggers a new check of the full plan. Draft rejections
 /// never ran the full set, so they rerun whole. Undecidable rejections
 /// re-check on the new base.
 fn moved_base(
@@ -6535,7 +6535,7 @@ mod tests {
             true,
         )];
 
-        // Tick 1: trusted via variable -> creates quarantine ref and sweeps closed PR ref.
+        // Tick 1: trusted with variable -> creates quarantine ref and sweeps closed PR ref.
         *bridge.variable.borrow_mut() = FakeVariable::Value(Some("1001".into()));
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         let live_ref = quarantine_ref(live_head, consts::CURRENT_BASE, 1, Scope::Full);
@@ -6622,7 +6622,7 @@ mod tests {
                 true,
             );
 
-            // Tick 1: trusted PR succeeds (shared_sha via pipeline);
+            // Tick 1: trusted PR succeeds (shared_sha from pipeline);
             // untrusted PR on shared_sha stays behind in both iteration orders.
             *bridge.variable.borrow_mut() = FakeVariable::Value(Some("1001".into()));
             *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
@@ -6648,7 +6648,7 @@ mod tests {
                 "untrusted PR must not publish GitlabTarget::Untrusted checks for shared SHA"
             );
 
-            // Second PR on the same verified tree settles cleanly via carry_verified_tree.
+            // Second PR on the same checked tree settles cleanly with carry_verified_tree.
             *bridge.pulls.borrow_mut() = vec![
                 trusted_pull.clone(),
                 untrusted_same_sha.clone(),
@@ -6710,7 +6710,7 @@ mod tests {
         assert_eq!(bridge.created_pipelines.borrow().len(), 1);
         assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
 
-        // Tick 2: PR turns ready while pipeline 42 is still running -> keep draft attempt with turned_ready.
+        // Tick 2: PR turns ready while pipeline 42 is still running -> keep draft try with turned_ready.
         pull.scope = Scope::Full;
         *bridge.pulls.borrow_mut() = vec![pull.clone()];
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
@@ -6745,7 +6745,7 @@ mod tests {
                 .contains("the full run of the same merge follows")
         );
 
-        // Tick 4: next tick reopens as Scope::Full attempt 2, clears turned_ready, and starts pipeline 43.
+        // Tick 4: next tick reopens as Scope::Full try 2, clears turned_ready, and starts pipeline 43.
         *bridge.pipeline_state.borrow_mut() = PipelineObservation::Running;
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         let reopened = ledger

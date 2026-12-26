@@ -10,8 +10,6 @@ use tracing::debug;
 use super::entry::Entry;
 use crate::consts;
 
-/// A client read or wrote a bucket entry at this store clock second. `scope`
-/// indexes the scope in the evictor's list.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Event {
     pub(super) scope: usize,
@@ -19,15 +17,12 @@ pub(super) struct Event {
     pub(super) at_s: u64,
 }
 
-/// The events of one request, and how many events the receiver could not
-/// hand over since its last delivery because the owner had fallen behind.
 #[derive(Debug)]
 pub(super) struct Delivery {
     pub(super) events: Vec<Event>,
     pub(super) dropped: u64,
 }
 
-/// What the store's webhook posts: one audit entry per request, wrapped.
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct TargetLog {
@@ -36,7 +31,6 @@ struct TargetLog {
 
 #[derive(Deserialize)]
 struct Record {
-    /// Milliseconds since the epoch on the store's clock.
     time: u64,
     api: Api,
 }
@@ -49,9 +43,6 @@ struct Api {
     status_code: Option<i32>,
 }
 
-/// The uses a delivery reports of entries in the buckets in `managed`. Any
-/// other request - a miss, a snapshot, a delete - is no use, and a body that
-/// is not an audit log reports none.
 pub(super) fn events(body: &[u8], managed: &[String]) -> Vec<Event> {
     let Ok(log) = serde_json::from_slice::<TargetLog>(body) else {
         return Vec::new();
@@ -81,10 +72,7 @@ pub(super) fn events(body: &[u8], managed: &[String]) -> Vec<Event> {
         .collect()
 }
 
-/// Hands each request's events to the owner without waiting, then answers. The
-/// store sends from its own task and queues undelivered events. Blocking here
-/// would only move that queue. Events are queued or counted as dropped before
-/// the answer returns.
+/// Queues events without blocking; overflows increment `dropped`.
 pub(super) fn receive(server: &Server, managed: &[String], sender: &SyncSender<Delivery>) {
     let mut dropped = 0;
     for mut request in server.incoming_requests() {
@@ -166,8 +154,6 @@ mod tests {
         }
     }
 
-    /// A miss is the request a compile makes before it writes the entry, so
-    /// it says nothing about the entry's last use.
     #[test]
     fn a_miss_an_unmanaged_object_or_a_delete_is_no_use() {
         for body in [
@@ -195,8 +181,6 @@ mod tests {
         assert_eq!(recorded[0].scope, 1);
     }
 
-    /// The store reports every bucket it serves, the evictor's own record
-    /// among them; only the scopes this stack provisions are its to evict.
     #[test]
     fn a_bucket_outside_the_scopes_says_nothing() {
         let body = delivery("s3:PutObject", consts::RECENCY_BUCKET, &entry_object(), 200);

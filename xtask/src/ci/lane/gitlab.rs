@@ -100,7 +100,7 @@ fn rule(output: &mut String, condition: &str, mode: RuleMode) -> Result<()> {
 }
 
 /// A manual full request has exactly the dispatch `only=all` union, before
-/// provider placement. Explicit names may reach a dedicated validation lane.
+/// provider placement. Explicit names can reach a dedicated validation lane.
 pub(crate) fn full_lane(lane: &CiLaneConfig) -> bool {
     if !lane.semantics.as_ref().is_some_and(|s| s.kind.validates()) {
         return false;

@@ -14,10 +14,7 @@ use crate::{
     release::{self, sha256},
 };
 
-/// The retained framework, the documentation archive, and the WASM bundle are
-/// built by three jobs. They share nothing but the checkout, so a failure in
-/// one is retried without rebuilding the other two, and the release pipeline
-/// shows which artifact is missing by name.
+/// Builds the framework, docs, and WASM bundle as independent retryable jobs.
 pub(crate) fn xcframework(
     process: &Process,
     ctx: &Ctx,
@@ -28,7 +25,7 @@ pub(crate) fn xcframework(
 ) -> Result<()> {
     process.require_os(&["macos"], "Apple release")?;
     let profile = ext.release.package(package)?;
-    // Every crate has to carry the version before hours go into building it.
+    // Bump crate versions before starting long builds.
     if let Some(version) = version_variable(kind).map(required_env).transpose()? {
         publish::release_crates(&version)?;
     }
@@ -54,10 +51,6 @@ pub(crate) fn xcframework(
     write_provenance(&ctx.root, package, &Provenance::from_env(), &names)
 }
 
-/// What a downloaded archive has to say about itself: the commit it was built
-/// from, the ref it was built on, and the profile that built it. A reviewer
-/// holding several archives at once cannot tell them apart otherwise, and the
-/// job that produced one is not always still at hand.
 struct Provenance {
     sha: String,
     branch: String,
@@ -104,13 +97,8 @@ fn write_provenance(
     fs::write(&path, body).with_context(|| format!("writing {}", path.display()))
 }
 
-/// The variable naming the version this pipeline publishes, or `None` when it
-/// publishes none. A release is a version: someone names it, every crate
-/// carries it, and the tag step stamps the Swift manifest with it.
-/// The rolling nightly channel names no version by design, and neither does
-/// the door that asks only whether the build lanes still work - one job builds
-/// for all three, so a gate the job carries unconditionally fails the two that
-/// have no value to give it.
+/// Env variable holding the published version, or `None` for unversioned
+/// nightly and smoke channels.
 const fn version_variable(kind: PipelineKind) -> Option<&'static str> {
     match kind {
         PipelineKind::Release => Some("KITHARA_RELEASE_VERSION"),
@@ -120,16 +108,14 @@ const fn version_variable(kind: PipelineKind) -> Option<&'static str> {
 
 pub(crate) fn docs(process: &Process, ctx: &Ctx, ext: &KitharaExt) -> Result<()> {
     process.require_os(&["macos"], "Apple documentation release")?;
-    // The documentation is generated against the local Swift package, and the
-    // package resolves its binary target from the debug build tree. Without
-    // it the manifest itself refuses to load, long before anything is
-    // documented, so this job builds the framework it reads.
+    // Build the debug framework first so the local Swift package manifest
+    // resolves its binary target before DocC runs.
     process.run(
         ctx.config.tools.program("just"),
         &["platform", "apple", "xcframework", "--profile", "debug"],
         "Apple XCFramework",
     )?;
-    // DocC writes its links for the path the site serves the archive under.
+    // Match DocC links to the site hosting path.
     let hosting = release::hosting_base(&ext.release, "apple")?;
     process.run(
         ctx.config.tools.program("just"),
@@ -139,8 +125,7 @@ pub(crate) fn docs(process: &Process, ctx: &Ctx, ext: &KitharaExt) -> Result<()>
     package_docs(process, ctx, ext, "apple")
 }
 
-/// Zip one rendered documentation directory into the release asset the channel
-/// names, and record its checksum beside it.
+/// Zips a rendered docs directory with a checksum sidecar.
 fn package_docs(process: &Process, ctx: &Ctx, ext: &KitharaExt, channel: &str) -> Result<()> {
     let docs = ext.release.docs_channel(channel)?;
     zip_directory(
@@ -174,8 +159,7 @@ pub(crate) fn wasm(process: &Process, ctx: &Ctx, ext: &KitharaExt) -> Result<()>
     package_docs(process, ctx, ext, "web")
 }
 
-/// Builds the web bundle for the commit it ships, which is the only build
-/// that tells the FFI crate what to embed.
+/// Builds the WASM bundle stamped with `revision` for FFI embedding.
 fn build_wasm_bundle(process: &Process, just: &str, revision: &str) -> Result<()> {
     let mut command = process.command(just);
     command
@@ -186,10 +170,7 @@ fn build_wasm_bundle(process: &Process, just: &str, revision: &str) -> Result<()
 
 pub(crate) fn build_android(process: &Process, ctx: &Ctx, ext: &KitharaExt) -> Result<()> {
     process.require_os(&["macos"], "Android release")?;
-    // The archive builds the libraries and generates the bindings itself, for
-    // the release profile the artifact ships. A native build before it took
-    // thirteen minutes for both ABIs in the debug profile, and the archive
-    // then recreated the directories it had written and did the work again.
+    // The archive task already builds release libraries and bindings.
     process.run(
         ctx.config.tools.program("just"),
         &["platform", "android", "aar"],
@@ -201,17 +182,14 @@ pub(crate) fn build_android(process: &Process, ctx: &Ctx, ext: &KitharaExt) -> R
         copy_required(&source, &destination)?;
         write_checksum(&destination)?;
     }
-    // Dokka reads the Kotlin the archive above generated, so the documentation
-    // is rendered here rather than in a job that would have to build it again.
+    // Render Dokka here to reuse Kotlin generated by the archive step.
     android::render_docs(process)?;
     package_docs(process, ctx, ext, "android")
 }
 
 pub(crate) fn publish(process: &Process, ctx: &Ctx, ext: &KitharaExt, channel: &str) -> Result<()> {
     let profile = ext.release.channel(channel)?;
-    // The jobs this one waits for take hours, and these tools are reached deep
-    // inside the publish steps. Ask for them first, so a host that lacks one
-    // says so before a release is built rather than after.
+    // Check required publish tools before waiting on long upstream jobs.
     let tools = &ctx.config.tools;
     let mut required = vec!["cargo", "gh", "git", "curl", tools.program("unzip")];
     if profile.steps.contains(&PublishStep::Tag) {
@@ -232,9 +210,7 @@ pub(crate) fn publish(process: &Process, ctx: &Ctx, ext: &KitharaExt, channel: &
         .transpose()?
         .unwrap_or_default();
 
-    // A channel that carries no version replaces one rolling tag with whatever
-    // the branch built today, so an asset it never built is absent rather than
-    // wrong.
+    // Unversioned channels replace one rolling tag and can omit assets.
     verify_assets(&ctx.root, profile.require_all_assets, ext.release.assets())?;
 
     let mut tagged = None;
@@ -275,7 +251,6 @@ pub(crate) fn publish(process: &Process, ctx: &Ctx, ext: &KitharaExt, channel: &
     Ok(())
 }
 
-/// The version a step publishes: only a channel that names one runs it.
 fn versioned(version: Option<&str>, step: PublishStep) -> Result<&str> {
     version.with_context(|| {
         format!("the {step:?} step publishes a version, and this channel names none")
@@ -343,8 +318,7 @@ fn verify_assets<'a>(
     assets: impl Iterator<Item = &'a str>,
 ) -> Result<()> {
     for name in assets {
-        // A checksum sidecar ships as an asset of its own alongside the
-        // archive it checks; it has no sidecar of its own to verify against.
+        // Skip `.sha256` sidecars; they have no sidecar to check.
         if name.ends_with(".sha256") {
             continue;
         }
@@ -394,8 +368,6 @@ mod tests {
     use super::*;
     use crate::ci::process::Recording;
 
-    /// The web bundle embeds the commit it describes only when packaging
-    /// names it, so the release names the commit it is built from.
     #[test]
     fn the_release_bundle_is_told_the_commit_it_is_built_from() {
         let process = Process::recording(Path::new("/checkout"), Recording::default());
@@ -495,8 +467,7 @@ mod tests {
         fs::write(&artifact, b"app").unwrap();
         write_checksum(&artifact).unwrap();
 
-        // The sidecar is an asset of its own, so publication uploads it; the
-        // loop must not ask for a checksum of the checksum.
+        // Do not require a checksum for a `.sha256` sidecar.
         verify_assets(
             directory.path(),
             true,
@@ -515,8 +486,7 @@ mod tests {
         let artifact = directory.path().join("Kithara-macos-universal.zip");
         fs::write(&artifact, b"app").unwrap();
 
-        // The sidecar ships as its own asset, but its presence in the list
-        // must not exempt the archive it belongs to from verification.
+        // A sidecar entry must not skip checking its archive.
         let error = verify_assets(
             directory.path(),
             false,

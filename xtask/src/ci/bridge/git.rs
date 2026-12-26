@@ -22,12 +22,6 @@ pub(super) struct GitRepo {
     config: BridgeConfig,
 }
 
-/// What came of preparing a verification commit.
-///
-/// A branch that will not merge cannot be checked, and the bridge has no
-/// standing to guess what the author meant by a conflict. It reports the
-/// conflict and stops. That gives an actionable verdict, unlike a green run of
-/// an outdated pipeline.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Judged {
     Commit(String),
@@ -154,7 +148,6 @@ impl GitRepo {
         Ok((self.review_lines(target, head)?, limit))
     }
 
-    /// Added text lines in the pull request, excluding unchanged moves.
     pub(super) fn review_lines(&self, base: &str, head: &str) -> Result<u64> {
         let numstat = self.run(
             &[
@@ -179,16 +172,11 @@ impl GitRepo {
         crate::affected::merge_tree(&self.root, base, head)
     }
 
-    /// What the default branch changed from `from` to `to`.
     pub(super) fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>> {
         self.diff_names(&[from, to], [])
     }
 
-    /// What `head` changed since it forked from `base`.
-    ///
-    /// `--merge-base` and not a plain two-dot diff: a branch that has not
-    /// caught up with the default branch differs from it by everything merged
-    /// since.
+    /// Uses `--merge-base` so changes merged to `base` since fork are excluded.
     pub(super) fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>> {
         self.diff_names(&["--merge-base", base, head], [])
     }
@@ -221,9 +209,7 @@ impl GitRepo {
             .collect())
     }
 
-    /// The workspace at `commit`: members read from committed Cargo manifests
-    /// and the CI catalog. Reading git blobs needs no `cargo` binary or
-    /// worktree checkout. The unprivileged sync user has no Rust toolchain.
+    /// Reads git blobs directly because the sync user has no Rust toolchain.
     pub(super) fn workspace(&self, commit: &str) -> Result<Workspace> {
         let members = self
             .workspace_members(commit)
@@ -345,7 +331,6 @@ impl GitRepo {
             .collect())
     }
 
-    /// Content of `path` at `reference`, or `None` when it is absent or non-UTF-8.
     fn file_at(&self, reference: &str, path: &str) -> Result<Option<String>> {
         if !self.exists_at(reference, path)? {
             return Ok(None);
@@ -354,15 +339,7 @@ impl GitRepo {
         Ok(String::from_utf8(bytes).ok())
     }
 
-    /// The commit a verification runs: the pull request with the synchronized
-    /// base merged into it.
-    ///
-    /// Judging the head alone holds only while the branch keeps up with the
-    /// host. The host tracks the default branch. An older head can carry an
-    /// `xtask` that rejects the current profile, or a pipeline with dropped
-    /// jobs. Both fail before tests without saying anything about the pull
-    /// request. Merging fixes this: branch changes stay, and untouched files
-    /// come from the base.
+    /// Merges `base` into `head` so stale branches run current CI config.
     pub(super) fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
         let tree = self.root.join("quarantine-worktree");
         self.discard_worktree(&tree)?;
@@ -409,7 +386,6 @@ impl GitRepo {
         Ok(output.status.success())
     }
 
-    /// The tree a verification commit judges.
     pub(super) fn tree_of(&self, commit: &str) -> Result<String> {
         self.rev_parse(&format!("{commit}^{{tree}}"))
     }
@@ -442,8 +418,7 @@ impl GitRepo {
         Ok(())
     }
 
-    /// The verification branches `GitLab` still carries. Asked of the remote
-    /// rather than of the local mirror, which never fetches them back.
+    /// Queries remote directly because the local mirror does not fetch these.
     pub(super) fn gitlab_quarantine_refs(&self, gitlab: &Gitlab) -> Result<Vec<String>> {
         let listing = self.run(
             &[
@@ -557,7 +532,6 @@ fn numstat_count(bytes: &[u8]) -> Result<u64> {
         .context("git numstat line count exceeds u64")
 }
 
-/// Branch names out of an `ls-remote` listing, which answers `<sha>\t<ref>`.
 fn quarantine_heads(listing: &str) -> Vec<String> {
     listing
         .lines()
@@ -698,13 +672,7 @@ fn head_of(tree: &Path) -> Result<String> {
         .to_owned())
 }
 
-/// Merge `base` into the checked-out head. `false` means the two conflict.
-///
-/// A branch that contains the base stays unchanged. Merging it would add an
-/// empty commit and change the checked sha, which keys the entire ledger.
-///
-/// Only exit code 1 is a conflict. Other errors mean git failed. Reporting them
-/// as conflicts sends authors looking for conflicts that do not exist.
+/// Returns `false` only on exit code 1 (conflict); skips merge if `base` is ancestor.
 fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
     if git_in(tree, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok() {
         return Ok(true);
@@ -732,8 +700,6 @@ fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => {
-            // The worktree is discarded either way; aborting keeps the failure
-            // from leaving index state behind if that ever stops being true.
             let _ = git_in(tree, &["merge", "--abort"]);
             Ok(false)
         }
@@ -1090,9 +1056,6 @@ mod tests {
         assert_eq!(judged(&repo, &base, &product), product);
     }
 
-    /// The failure this replaced: a branch cut before the host moved on. Judged
-    /// as it stands, it arrives with its own months-old CI and dies on the host
-    /// profile before a test runs. The base has to come to it.
     #[test]
     fn a_branch_behind_the_base_is_judged_with_the_base_merged_in() {
         let (_state, repo, _base, _product, head, additive) = repository();
@@ -1114,8 +1077,6 @@ mod tests {
         );
     }
 
-    /// Nothing is guessed at. A branch the base will not merge into cannot be
-    /// checked against it, and saying so is a verdict its author can act on.
     #[test]
     fn a_branch_that_conflicts_with_the_base_is_reported_not_resolved() {
         let (state, repo, base, _product, head, _additive) = repository();

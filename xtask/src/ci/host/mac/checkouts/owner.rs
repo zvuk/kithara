@@ -85,17 +85,7 @@ pub(in crate::ci::host::mac) fn prune(
     Ok(())
 }
 
-/// Leases the pipeline directory for an iOS producer or consumer.
-///
-/// Returns `None` when cleanup is unset or the job has no `GIT_CLONE_PATH`.
-/// The caller keeps the lease until the job is finished. A consumer whose
-/// producer checkout is already gone is refused; a later producer starts a new
-/// checkout rather than replaying a retired tree.
-///
-/// # Errors
-///
-/// The clone path is not this host's pipeline checkout or is a symlink. Also
-/// errors if a consumer cannot see the producer checkout under the lease.
+/// Leases the pipeline dir for an iOS producer/consumer; refuses missing producer.
 pub(in crate::ci) fn hold_for_job(config: &CiConfig, process: &Process) -> Result<Option<Lease>> {
     let Some(cleanup) = &config.host.pipeline_checkout_cleanup else {
         return Ok(None);

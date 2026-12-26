@@ -25,7 +25,6 @@ use crate::{
     consts,
 };
 
-/// A foreground maintenance daemon belongs to this process group, never a job's runtime.
 struct MaintenanceDaemon {
     child: Option<Child>,
 }
@@ -86,7 +85,6 @@ pub(crate) struct KacheJob {
     directory: tempfile::TempDir,
 }
 
-/// Where a job keeps what it compiled, and how much of it.
 pub(crate) struct LocalStore<'a> {
     pub(crate) directory: &'a Path,
     pub(crate) max_size: &'a str,
@@ -125,13 +123,8 @@ impl KacheJob {
         Ok(job)
     }
 
-    /// Configures kache as the wrapper and sccache behind it. cc-rs wraps
-    /// build-script C compiles automatically. `CMake` uses kache as a compiler
-    /// launcher so the recorded compiler stays unchanged across jobs.
-    ///
-    /// Compiles see no CI system. Otherwise kache blocks writes outside
-    /// protected pushes, including fork branches. Scope credentials control
-    /// where a job can write.
+    /// Configures kache as wrapper and `CMake` launcher; hides CI env so kache
+    /// does not block writes on fork branches (scope creds control access).
     pub(crate) fn environment(&self, tools: &ToolsConfig) -> [(&'static str, OsString); 8] {
         [
             ("CMAKE_CXX_COMPILER_LAUNCHER", tools.program("kache").into()),
@@ -148,10 +141,7 @@ impl KacheJob {
         ]
     }
 
-    /// Stops the job's daemon, which first stores what it still holds
-    /// queued: kache uploads after the compile that produced an entry has
-    /// returned. A stop that fails costs the next job those entries, not
-    /// this one its outcome.
+    /// Flushes queued uploads; failures do not fail the job.
     pub(crate) fn stop(&self, process: &Process, tools: &ToolsConfig) {
         let mut command = process.command(tools.program("kache"));
         command
@@ -533,8 +523,6 @@ mod tests {
         }
     }
 
-    /// Records store usage beside the configured target. Eviction amounts can
-    /// come only from measured bytes.
     #[cfg(unix)]
     #[test]
     fn collection_accounts_what_the_store_reports() {
@@ -570,8 +558,6 @@ mod tests {
         );
     }
 
-    /// Unreadable store accounting leaves all values unknown. A failed read is
-    /// not a failed collection, and no value can be marked measured.
     #[cfg(unix)]
     #[test]
     fn a_store_reporting_no_accounting_keeps_its_values_unknown() {
@@ -597,8 +583,6 @@ mod tests {
         assert_eq!(accounting, Accounting::default());
     }
 
-    /// Every store is accounted under the cache scope it keeps, so a reading
-    /// of the record says which trust's store it is looking at.
     #[cfg(unix)]
     #[test]
     fn collection_accounts_every_store_under_its_cache_scope() {
@@ -743,9 +727,6 @@ mod tests {
         toml::from_str(&fs::read_to_string(job.config()).unwrap()).unwrap()
     }
 
-    /// The runner sets the remote in kache's host layer, which job files
-    /// override per key. Setting it here would duplicate the bucket name for
-    /// lanes only.
     #[test]
     fn a_jobs_own_file_leaves_the_remote_to_its_runner() {
         let directory = tempfile::tempdir().unwrap();
@@ -775,10 +756,6 @@ mod tests {
         .collect()
     }
 
-    /// kache drops a remote named only in the environment from the daemon it
-    /// starts itself, so the daemon would run local-only and upload nothing.
-    /// The host layer is a file the daemon reads, so every compile a runner
-    /// serves shares through the scope's bucket, whatever command started it.
     #[test]
     fn a_runners_compiles_share_through_its_scopes_bucket() {
         for bucket in ["kithara-trusted", "kithara-review"] {
@@ -812,8 +789,6 @@ mod tests {
         }
     }
 
-    /// The file is readable by every job the runner serves; the credentials
-    /// stay in the environment, which the daemon inherits.
     #[test]
     fn a_runners_kache_file_carries_no_credentials() {
         let rendered = host_config(
@@ -852,8 +827,6 @@ mod tests {
         );
     }
 
-    /// A cancelled job is killed before it can stop its daemon, which kache
-    /// detaches from the job; only the daemon itself can end it then.
     #[test]
     fn a_daemon_whose_job_never_stops_it_exits_once_idle() {
         let directory = tempfile::tempdir().unwrap();
@@ -865,9 +838,6 @@ mod tests {
         assert!(timeout.is_some_and(|seconds| seconds > 0), "{timeout:?}");
     }
 
-    /// `CMake` uses kache as a compiler launcher, never as its compiler.
-    /// Changing the compiler invalidates the cache and drops `cmake-rs` flags
-    /// such as `-fPIC`.
     #[test]
     fn a_job_compiles_through_kache_and_hands_on_to_sccache() {
         let directory = tempfile::tempdir().unwrap();
@@ -900,8 +870,6 @@ mod tests {
         );
     }
 
-    /// kache keeps jobs read-only outside protected-branch pushes, which blocks
-    /// fork branches. Scope credentials decide what a job can write.
     #[test]
     fn kache_sees_no_ci_system_whose_policy_would_keep_a_job_read_only() {
         let directory = tempfile::tempdir().unwrap();

@@ -11,7 +11,6 @@ use super::{
 };
 use crate::config::ReleaseConfig;
 
-/// The tag a version is released under.
 pub(super) fn tag_of(version: &str) -> String {
     format!("v{version}")
 }
@@ -26,12 +25,8 @@ pub(super) fn validate_version(version: &str) -> Result<()> {
     Ok(())
 }
 
-/// Tag `version` on a commit stamping the Swift manifest checksum and
-/// changelog on `source`. Returns that commit; no branch moves, only the tag
-/// points to it. A rerun finds its tag and pushes it where missing. Another
-/// build's tag is replaced if `registered` (crates already on crates.io at
-/// `version`) is empty. If crates are already registered, it stops because
-/// registry publishes are final.
+/// Tags a stamped commit on `source`; replaces another build's tag only if
+/// `registered` is empty (crates.io publishes are final).
 pub(super) fn ensure(
     cfg: &ReleaseConfig,
     tools: &ToolsConfig,
@@ -121,15 +116,12 @@ pub(super) fn ensure(
     Ok(commit)
 }
 
-/// What becomes of a tag the remotes already carry.
 #[derive(Debug, PartialEq, Eq)]
 enum Existing {
     Reuse,
     Replace,
 }
 
-/// A tag that stamps this build is reused. One another build made is replaced
-/// until crates.io holds a crate at its version; after that it stops the run.
 fn existing_tag(
     tag: &str,
     matched: Result<()>,
@@ -149,9 +141,6 @@ fn existing_tag(
     Ok(Existing::Replace)
 }
 
-/// Delete the release under `tag` on both remotes, then delete the tag. It
-/// clears local and listed remote tags so the new stamp pushes everywhere and
-/// the changelog ignores the old one.
 fn retract(
     cfg: &ReleaseConfig,
     root: &Path,
@@ -175,9 +164,7 @@ fn retract(
     git(root, &["update-ref", "-d", &format!("refs/tags/{tag}")]).map(drop)
 }
 
-/// The commit the release tags: `source` with the stamped manifest and the
-/// changelog that names the version. It is built from objects alone, so the
-/// checkout the release jobs share stays as they built it.
+/// Builds the tagged commit from git objects so the shared checkout stays intact.
 fn stamp(
     cfg: &ReleaseConfig,
     tools: &ToolsConfig,
@@ -236,8 +223,6 @@ fn present(root: &Path, commit: &str) -> bool {
     git(root, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
 }
 
-/// The commit `ls-remote` lists for `tag`. An annotated tag is listed twice,
-/// and the peeled line names the commit under it.
 fn tag_commit(listing: &str, tag: &str) -> Option<String> {
     let direct = format!("refs/tags/{tag}");
     let peeled = format!("{direct}^{{}}");
@@ -250,7 +235,6 @@ fn tag_commit(listing: &str, tag: &str) -> Option<String> {
     lookup(&peeled).or_else(|| lookup(&direct))
 }
 
-/// The commit every remote that carries the tag agrees on.
 fn agreed(tag: &str, remotes: &[Remote], found: &[Option<String>]) -> Result<Option<String>> {
     let mut commits = remotes
         .iter()
@@ -272,9 +256,6 @@ fn agreed(tag: &str, remotes: &[Remote], found: &[Option<String>]) -> Result<Opt
     Ok(Some(first.to_string()))
 }
 
-/// Whether the tagged commit is the stamp of `source` for `version` with the
-/// framework built here. Checks for one parent (the built commit) and a
-/// manifest naming the version and checksum.
 fn stamp_matches(
     parents: &str,
     manifest: &str,
@@ -295,9 +276,6 @@ fn stamp_matches(
     Ok(())
 }
 
-/// Replace the `let version = "..."` / `let checksum = "..."` lines that the
-/// SPM binary target reads. Bails when either line is missing so a manifest
-/// refactor cannot silently produce an unstamped release.
 fn stamp_manifest(manifest: &str, version: &str, checksum: &str) -> Result<String> {
     let mut out = String::with_capacity(manifest.len());
     let mut seen_version = false;

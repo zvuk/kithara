@@ -1,16 +1,8 @@
-//! What a machine must prove before its runners can read seeded action archives.
-//!
-//! Jobs run these archives, so access policy protects them. Root owns the tree,
-//! only root can write it, and no mutable job mount reaches it. Provisioning
-//! checks this before any side effect. A later `chown` cannot fix a writable
-//! seed or undo a directory handoff.
+//! Checks seeded action archives are root-only writable and isolated from job mounts.
 
 #[cfg(unix)]
 pub(super) use unix::require_trusted_seed;
 
-/// Off Unix there is no ownership or mode to read, and the provisioning this
-/// serves never runs there. A machine that cannot prove a seed is trusted
-/// serves none rather than trusting it unchecked.
 #[cfg(not(unix))]
 pub(super) fn require_trusted_seed(host: &super::profile::LinuxHost) -> anyhow::Result<()> {
     let _ = host;
@@ -33,17 +25,9 @@ mod unix {
     };
     use crate::consts;
 
-    /// Refuse a machine whose seeded archives a job could change, or whose job
-    /// mounts reach into them.
-    ///
-    /// Call this before the first side effect of provisioning. That means
-    /// before bootstrap creates or hands over directories, before registration
-    /// changes, before service install, and before Compose writes or reloads.
+    /// Call before any provisioning side effect.
     pub(in super::super) fn require_trusted_seed(host: &LinuxHost) -> Result<()> {
         if !reads_seeded_archives(host) {
-            // A machine that runs no official runner reads no archive: asking
-            // it for a seed would fail every GitLab-only host that was never
-            // seeded.
             return Ok(());
         }
         let seed = Path::new(consts::ACTION_ARCHIVE_ROOT);
@@ -60,15 +44,12 @@ mod unix {
         require_separation(seed, &writable)
     }
 
-    /// Whether any runner on this machine reads the seeded archives at all.
     pub(super) fn reads_seeded_archives(host: &LinuxHost) -> bool {
         host.runners
             .iter()
             .any(|runner| matches!(runner.target, RunnerTarget::Github { .. }))
     }
 
-    /// Every entry of the seed tree, and every directory above it, is root's
-    /// own and writable by root alone.
     pub(super) fn require_trusted_tree(seed: &Path) -> Result<()> {
         let metadata = fs::symlink_metadata(seed)
             .with_context(|| format!("reading the seeded action archives at {}", seed.display()))?;
@@ -88,8 +69,6 @@ mod unix {
                 }
             }
         }
-        // An ancestor a job could write through is a way into the tree that no
-        // entry of the tree shows.
         for ancestor in seed.ancestors().skip(1) {
             let metadata = fs::symlink_metadata(ancestor)
                 .with_context(|| format!("reading {}", ancestor.display()))?;
@@ -98,10 +77,7 @@ mod unix {
         Ok(())
     }
 
-    /// What one trusted entry is: root's own, writable by root alone, an
-    /// ordinary file or directory, and readable by the job user that mounts
-    /// it. A symlink is refused rather than followed, so the entry a job
-    /// reaches is the entry that was checked.
+    /// Requires root-owned, non-symlink, regular file/dir readable by jobs.
     pub(super) fn require_trusted_entry(path: &Path, metadata: &fs::Metadata) -> Result<()> {
         let kind = metadata.file_type();
         if !kind.is_file() && !kind.is_dir() {
@@ -110,11 +86,6 @@ mod unix {
         require_trusted_access(path, metadata.uid(), metadata.mode(), kind.is_dir())
     }
 
-    /// The access policy alone, kept free of the filesystem so a lane that
-    /// cannot own a root-owned file still proves what it refuses.
-    ///
-    /// A job mounts the tree read-only as a non-root image user. A runner
-    /// cannot consume an archive that only root can read.
     pub(super) fn require_trusted_access(
         path: &Path,
         uid: u32,
@@ -149,8 +120,6 @@ mod unix {
         Ok(())
     }
 
-    /// No mutable job mount can reach the seed or contain it. Either way, a
-    /// job could write content its own workflow runs.
     pub(super) fn require_separation(seed: &Path, writable: &[PathBuf]) -> Result<()> {
         let seed =
             fs::canonicalize(seed).with_context(|| format!("resolving {}", seed.display()))?;
@@ -176,14 +145,10 @@ mod tests {
     use super::{super::container::Container, unix::*};
     use crate::ci::host::linux::profile::tests::{gitlab_fixture, host_fixture};
 
-    /// What a seeded tree must be, proven on values a lane can hold without
-    /// owning a root-owned file.
     #[test]
     fn a_seed_a_job_could_write_or_could_not_read_is_refused() {
         let archive = Path::new("/etc/kithara-ci/action-archives/owner_repo/sha.tar.gz");
         assert!(require_trusted_access(archive, 0, 0o644, false).is_ok());
-        // The job mounts the tree and is not root: an entry only root can read
-        // is an archive no runner can consume.
         assert!(require_trusted_access(archive, 0, 0o600, false).is_err());
         assert!(require_trusted_access(archive, 0, 0o640, false).is_err());
         assert!(require_trusted_access(archive, 1000, 0o644, false).is_err());
@@ -276,8 +241,6 @@ mod tests {
         );
     }
 
-    /// A machine that runs no official runner reads no archive, so it needs
-    /// none seeded: refusing it would fail every GitLab-only host.
     #[test]
     fn a_machine_without_a_github_runner_needs_no_seed() {
         let gitlab = gitlab_fixture();

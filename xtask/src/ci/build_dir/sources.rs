@@ -16,35 +16,23 @@ use crate::{
     consts,
 };
 
-/// The checkout's files by path, each named by its git blob id.
 type Contents = BTreeMap<String, String>;
 
-/// A file's content and the mtime a claim gave it.
 #[derive(Debug)]
 struct Stamped {
     blob: String,
     mtime: SystemTime,
 }
 
-/// A build directory's hold on the checkout's mtimes, settled when it is
-/// dropped - which a job that dies never does.
+/// Holds checkout mtime stamps until drop (a killed job leaves it unsettled).
 #[derive(Debug)]
 pub(crate) struct Claim {
     checkout: PathBuf,
     record: PathBuf,
     stamped: BTreeMap<String, Stamped>,
-    /// Each stamped file's and directory's mtime before the claim and the one
-    /// it was given; the first comes back when the claim settles.
     before: BTreeMap<String, (SystemTime, SystemTime)>,
 }
 
-/// Stamps `checkout` for a build in `dir` and records what it stamped, held
-/// until the claim settles.
-///
-/// # Errors
-///
-/// When the checkout cannot be listed, a file cannot be stamped or the
-/// record cannot be read or written.
 pub(crate) fn claim(checkout: &Path, dir: &Path) -> Result<Claim> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     ensure!(
@@ -169,12 +157,8 @@ pub(crate) fn claim_beside_alias(
 }
 
 impl Drop for Claim {
-    /// Settles the claim. Files whose mtime changed were written during the
-    /// job, so the record drops them.
-    ///
-    /// Unchanged files and directories regain their pre-claim mtimes. Builds
-    /// without claims judge files by git write time. Older stamps would treat
-    /// stale outputs as fresh.
+    /// Drops files modified during the job and restores pre-claim mtimes on
+    /// untouched paths so unclaimed builds do not treat stale outputs as fresh.
     fn drop(&mut self) {
         let checkout = &self.checkout;
         let untouched = |path: &str, given: SystemTime| {
@@ -197,8 +181,6 @@ impl Drop for Claim {
     }
 }
 
-/// What the record says the directory's builds read, while it speaks for
-/// them; nothing once it does not.
 fn trusted(dir: &Path, record: &Path) -> Result<BTreeMap<String, Stamped>> {
     let text = match fs::read_to_string(record) {
         Ok(text) => text,
@@ -229,8 +211,6 @@ fn trusted(dir: &Path, record: &Path) -> Result<BTreeMap<String, Stamped>> {
     Ok(recorded)
 }
 
-/// Each directory holding a listed file and its stamp. The stamp is the newest
-/// child file, or `now` after removing a file in `gone`.
 fn directory_stamps(
     stamped: &BTreeMap<String, Stamped>,
     gone: &[&String],
@@ -253,7 +233,6 @@ fn directory_stamps(
     directories
 }
 
-/// The directories `path` lies in, the checkout's own included.
 fn directories_of(path: &str) -> impl Iterator<Item = String> + '_ {
     Path::new(path)
         .ancestors()
@@ -261,8 +240,6 @@ fn directories_of(path: &str) -> impl Iterator<Item = String> + '_ {
         .map(|directory| directory.to_string_lossy().into_owned())
 }
 
-/// Sets `path`'s mtime to `at` if different. Returns the previous mtime and the
-/// stored mtime, which can be coarser.
 fn stamp(path: &Path, at: SystemTime) -> Result<(SystemTime, SystemTime)> {
     let modified = || {
         fs::metadata(path)
@@ -278,8 +255,7 @@ fn stamp(path: &Path, at: SystemTime) -> Result<(SystemTime, SystemTime)> {
     Ok((mtime, modified()?))
 }
 
-/// The record's header, `held` or `settled`, then one
-/// `<blob>\t<seconds>\t<nanoseconds>\t<path>` line per file.
+/// Header (`held`/`settled`) then `<blob>\t<sec>\t<nsec>\t<path>` lines.
 fn parse(text: &str) -> Result<(bool, BTreeMap<String, Stamped>)> {
     let mut lines = text.split('\n').filter(|line| !line.is_empty());
     let settled = match lines.next() {
@@ -357,8 +333,6 @@ fn write(record: &Path, stamped: &BTreeMap<String, Stamped>, held: bool) -> Resu
     Ok(())
 }
 
-/// Checkout files as seen in the worktree (and by Cargo). Includes the index
-/// with unstaged edits, deletions, and non-ignored untracked files.
 fn list(checkout: &Path) -> Result<Contents> {
     let mut contents = parse_stage(&git(checkout, &["ls-files", "--stage", "-z"])?);
     let changed = git(
@@ -392,9 +366,7 @@ fn list(checkout: &Path) -> Result<Contents> {
     Ok(contents)
 }
 
-/// Runs git in the checkout and returns what it printed. A hook or a caller
-/// can point git at another repository through its environment, so those
-/// variables are dropped and git names this checkout alone.
+/// Clears inherited git env vars so hooks cannot redirect the query.
 fn git(checkout: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .current_dir(checkout)
@@ -415,9 +387,6 @@ fn git(checkout: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// `git ls-files --stage -z` entries are `<mode> <blob> <stage>\t<path>`.
-/// Links and submodules carry no content Cargo reads through them. A path
-/// with conflicting stages is named by all of its blobs.
 fn parse_stage(listed: &str) -> Contents {
     let mut contents = Contents::new();
     for entry in listed.split('\0') {
@@ -484,8 +453,6 @@ mod tests {
         fs::metadata(path).unwrap().modified().unwrap()
     }
 
-    /// Whether Cargo compiled the probe package when asked to build the
-    /// checkout into `dir`.
     fn compiles(checkout: &Path, dir: &Path) -> bool {
         let output = cargo_build(checkout, dir);
         assert!(output.status.success(), "{output:?}");
@@ -494,8 +461,6 @@ mod tests {
         })
     }
 
-    /// What claims are for: Cargo rebuilds a package only when content changed
-    /// since the last build, even if git rewrote the file in between.
     #[test]
     fn cargo_reuses_what_the_directory_built_from_the_same_content() {
         let checkout = git_checkout(&[
@@ -522,9 +487,6 @@ mod tests {
         );
     }
 
-    /// A build script watching a directory reruns if anything below it is
-    /// newer, including subdirectories. Git updates a directory mtime whenever
-    /// it writes a file inside.
     #[test]
     fn cargo_reuses_a_build_script_whose_directory_holds_what_it_built_from() {
         let checkout = git_checkout(&[
@@ -546,8 +508,6 @@ mod tests {
                 "a first build compiles"
             );
         }
-        // Another branch came and went: git wrote the file again, unchanged,
-        // and its directory with it.
         fs::remove_file(&dark).unwrap();
         fs::write(&dark, "()\n").unwrap();
         let rewritten = SystemTime::now() + consts::DAY;
@@ -563,8 +523,6 @@ mod tests {
         );
     }
 
-    /// A file the directory built from left a directory, which only the
-    /// directory's own mtime says.
     #[test]
     fn a_directory_a_built_file_left_is_stamped_when_it_is_claimed() {
         let checkout = git_checkout(&[("assets/kept.ron", "same"), ("assets/gone.ron", "old")]);
@@ -581,9 +539,6 @@ mod tests {
         assert!(mtime(&assets.join("kept.ron")) < claimed);
     }
 
-    /// A checkout between runs rewrites files with the built content. The claim
-    /// restores each stamped mtime for matching content. Unbuilt files get the
-    /// claim time.
     #[test]
     fn a_claim_gives_content_the_directory_built_from_its_stamp_back() {
         let checkout = git_checkout(&[("kept.rs", "same"), ("changed.rs", "before")]);
@@ -608,10 +563,6 @@ mod tests {
         );
     }
 
-    /// A settled claim restores pre-claim mtimes for unchanged files. Unclaimed
-    /// builds, like `production/main`, judge files by git write time. Older
-    /// stamps would treat stale outputs as fresh. Written files keep their new
-    /// mtimes.
     #[test]
     fn a_settled_claim_gives_the_checkout_its_mtimes_back() {
         let checkout = git_checkout(&[("src/kept.rs", "same"), ("written.rs", "before")]);
@@ -640,8 +591,6 @@ mod tests {
         assert_eq!(mtime(&written), job_wrote);
     }
 
-    /// The job wrote a file and restored its content. Builds in between saw
-    /// other content, so the file drops from the record.
     #[test]
     fn a_file_written_during_the_job_is_stamped_at_the_next_claim() {
         let checkout = git_checkout(&[("lib.rs", "one")]);
@@ -660,8 +609,6 @@ mod tests {
         assert!(mtime(&file) >= claimed);
     }
 
-    /// A job that died never settled its claim, and can have written what it
-    /// built from: nothing in the record is trusted.
     #[test]
     fn after_a_claim_no_job_settled_every_file_is_stamped() {
         let checkout = git_checkout(&[("lib.rs", "one")]);
@@ -676,8 +623,6 @@ mod tests {
         assert!(mtime(&file) >= claimed);
     }
 
-    /// A build that went through no claim read whatever the checkout held,
-    /// so the record no longer speaks for the directory.
     #[test]
     fn after_a_build_the_record_did_not_see_every_file_is_stamped() {
         let checkout = git_checkout(&[("lib.rs", "one")]);
@@ -696,8 +641,6 @@ mod tests {
         assert!(mtime(&file) >= claimed);
     }
 
-    /// Only a CI build directory beside its root's alias claims: everywhere
-    /// else a build that never claims can share the checkout.
     #[cfg(unix)]
     #[test]
     fn only_a_ci_build_directory_beside_the_alias_claims() {
@@ -733,8 +676,6 @@ mod tests {
         );
     }
 
-    /// Cargo reads the worktree, not the index. Unstaged edits, deletions, and
-    /// untracked files appear as if staged, while ignored files are omitted.
     #[test]
     fn the_listing_names_what_the_worktree_holds() {
         let checkout = git_checkout(&[

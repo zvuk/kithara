@@ -22,9 +22,9 @@ pub(crate) struct MutantsArgs {
 
 #[derive(Debug, Subcommand)]
 enum MutantsCommand {
-    /// List the explicitly allowed mutation suites.
+    /// List allowed mutation suites.
     List,
-    /// Run one explicitly allowed mutation suite.
+    /// Run one allowed mutation suite.
     Run {
         /// Suite name from .config/mutation-suites.toml.
         suite: String,
@@ -34,12 +34,11 @@ enum MutantsCommand {
         /// Concurrent cargo-mutants jobs.
         #[arg(long, default_value_t = 1)]
         jobs: usize,
-        /// Run only this slice of the suite's mutants, written `k/n`,
-        /// numbered from zero.
+        /// Zero-based mutant slice, written `k/n`.
         #[arg(long)]
         shard: Option<Shard>,
     },
-    /// Run every explicitly allowed mutation suite sequentially.
+    /// Run every allowed mutation suite sequentially.
     RunAll {
         /// Parent output directory for cargo-mutants reports.
         #[arg(long, default_value = "target/mutants-ci")]
@@ -47,33 +46,16 @@ enum MutantsCommand {
         /// Concurrent cargo-mutants jobs within one suite.
         #[arg(long, default_value_t = 1)]
         jobs: usize,
-        /// Run only the suites in this group; omit to run every suite.
-        ///
-        /// A group is one CI lane. Ten suites in one lane exceed its window.
-        /// The run hit the ninth at 100 minutes and cut the last two unread.
-        /// Groups also scope builds to their own packages and leave green
-        /// groups alone.
+        /// Run only suites in this group (one CI lane); omit to run all.
         #[arg(long)]
         group: Option<String>,
-        /// Run only this slice of each suite's mutants, written `k/n`,
-        /// numbered from zero.
-        ///
-        /// A suite over one file cannot be split between groups; this splits
-        /// its mutants instead, so a lane reports a verdict inside its window.
+        /// Zero-based mutant slice (`k/n`) for splitting single-file suites.
         #[arg(long)]
         shard: Option<Shard>,
     },
 }
 
-/// One slice of a suite's mutants, written `k/n` on the command line.
-///
-/// `cargo-mutants` numbers shards from zero, so `k` runs `0..n` and `n/n` is
-/// invalid. A lane asking for `4/4` was refused; otherwise `0/4` could go
-/// untested while lanes passed.
-///
-/// Groups split suites across lanes, but cannot split a single-file suite. The
-/// UI size rules are 128 heavy mutants in one file, which timed out twice. A
-/// shard splits those mutants so the lane finishes within its window.
+/// Zero-based `cargo-mutants` slice (`k/n`, where `0 <= k < n`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 #[display("{index}/{total}")]
 struct Shard {
@@ -180,10 +162,6 @@ impl MutationConfig {
         })
     }
 
-    /// The suites in `group`, or every suite when no group is named.
-    ///
-    /// A group nobody declares is a typo in a lane, not an empty run: the
-    /// lane would report success having tested nothing.
     fn in_group(&self, group: Option<&str>) -> Result<Vec<&MutationSuite>> {
         let Some(group) = group else {
             return Ok(self.suite.iter().collect());
@@ -328,10 +306,7 @@ impl MutationSuite {
 
     fn command(&self, root: &Path, output: &Path, jobs: usize, shard: Option<Shard>) -> Command {
         let mut command = Command::new("cargo");
-        // cargo-mutants gives every mutant its own copied source tree. A CI
-        // runner's shared target directory would make concurrent mutant builds
-        // overwrite artifacts for the same package/version, so leave target
-        // selection to cargo-mutants' isolated tree.
+        // Prevent concurrent mutant copies from sharing one target dir.
         command.env_remove("CARGO_TARGET_DIR");
         command
             .current_dir(root)
@@ -351,11 +326,8 @@ impl MutationSuite {
             .arg("--output")
             .arg(output)
             .arg("--cargo-test-arg=--lib")
-            // A suite names its own filterset over one file. The test profile's
-            // `default-filter` exists to keep `just test` off the lanes that own
-            // their own runner, and it silently subtracts from that filterset:
-            // for a package it excludes outright, the suite selects nothing and
-            // the run dies on an empty baseline rather than on a mutant.
+            // Override nextest's `default-filter` so excluded packages do not
+            // produce an empty baseline before mutation starts.
             .arg("--cargo-test-arg=--ignore-default-filter")
             .arg("--cargo-test-arg=-E")
             .arg(format!(
@@ -401,10 +373,6 @@ mod tests {
         fs::write(root.join(consts::CONFIG_PATH), content).unwrap();
     }
 
-    /// The suites the repository ships, not a fixture. Other tests use
-    /// synthetic configs, so `crossfader` once named a moved file. Validation
-    /// covers the whole config before any suite runs. One stale path failed
-    /// `list`, `run`, and `run-all`, blinding the lane for a week.
     #[test]
     fn the_shipped_suites_still_name_the_files_they_mutate() {
         let root = crate::testing::workspace::root();
@@ -617,9 +585,6 @@ timeout_seconds = 30
         assert!(config.in_group(Some("no-such-group")).is_err());
     }
 
-    /// A lane addresses its slice on the command line, so the flag must reach
-    /// cargo-mutants verbatim. A dropped shard would run the whole suite twice
-    /// as two verdicts.
     #[test]
     fn a_shard_reaches_the_mutation_tool() {
         let root = tempdir().unwrap();
@@ -647,9 +612,6 @@ timeout_seconds = 30
         assert!(args.windows(2).any(|args| args == ["--shard", "2/4"]));
     }
 
-    /// Shards are numbered from zero, so `4/4` names nothing. `cargo-mutants`
-    /// refused a lane asking for it. Had the count been read otherwise, `0/4`
-    /// would go untested while lanes passed.
     #[test]
     fn a_shard_outside_its_own_count_is_refused() {
         assert!(Shard::from_str("4/4").is_err());
