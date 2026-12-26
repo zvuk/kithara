@@ -112,7 +112,18 @@ impl Loader {
         Ok(frames)
     }
 
-    fn append(&mut self, skip: usize, frames: usize, channels: usize) -> Result<(), SignalError> {
+    fn append(
+        &mut self,
+        frames: usize,
+        end: Duration,
+        span: Option<SourceSpan>,
+    ) -> Result<(), LoadError> {
+        let spec = self.buffer.spec();
+        let skip = self.block_discard(spec, end, span, frames)?;
+        if skip == frames {
+            return Ok(());
+        }
+        let channels = usize::from(spec.channels());
         let range = self.buffer.extend_frames(FrameCount::new(frames - skip))?;
         let src = &self.scratch[skip * channels..frames * channels];
         for ch in 0..channels {
@@ -159,7 +170,15 @@ impl Loader {
     /// Reads until the clip completes or the reader needs more input.
     /// # Errors
     /// Returns [`LoadError`] for cancellation, invalid PCM, reader failure, or budget exhaustion.
-    pub fn step<R: AudioRead + ?Sized>(mut self, reader: &mut R) -> Result<Progress, LoadError> {
+    pub fn step<R: AudioRead + ?Sized>(self, reader: &mut R) -> Result<Progress, LoadError> {
+        self.step_checked(reader, |_| Ok(()))
+    }
+
+    pub(super) fn step_checked<R: AudioRead + ?Sized>(
+        mut self,
+        reader: &mut R,
+        mut check_pcm: impl FnMut(&R) -> Result<(), LoadError>,
+    ) -> Result<Progress, LoadError> {
         let spec = self.buffer.spec();
         let channels = usize::from(spec.channels());
         loop {
@@ -183,12 +202,14 @@ impl Loader {
                     source_span,
                 } => (count.get(), position, source_span),
             };
+            check_pcm(reader)?;
             let frames = self.admit_frames(spec, count, capacity, remaining)?;
-            let discard = self.block_discard(spec, end, span, frames)?;
-            if frames > discard {
-                self.append(discard, frames, channels)?;
-            }
+            self.append(frames, end, span)?;
         }
+        self.finish()
+    }
+
+    fn finish(mut self) -> Result<Progress, LoadError> {
         self.buffer.shrink_to_fit();
         let clip = Clip::try_new(Arc::new(self.buffer))?;
         check_cancel(&self.cancel)?;
@@ -229,6 +250,11 @@ pub enum LoadError {
     LoopHead { frames: usize, head_frames: usize },
     #[error("reader format changed during loading")]
     FormatChanged,
+    #[error("media origin changed from {expected:?} to {actual:?} during DFD loading")]
+    OriginChanged {
+        expected: Duration,
+        actual: Duration,
+    },
     #[error("DFD loader already completed or failed")]
     Finished,
     #[error("load was cancelled")]

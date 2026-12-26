@@ -1,4 +1,7 @@
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::{
+    num::{NonZeroU32, NonZeroUsize},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use kithara_audio::{
     ReadOutcome, SeekOutcome,
@@ -212,6 +215,9 @@ fn shared_heads_reject_a_gap_between_reads(cancel_token: CancelToken) {
             AudioSessionMock::visible_origin
                 .each_call(matching!())
                 .returns(Some(Duration::ZERO)),
+            AudioSessionMock::media_origin
+                .each_call(matching!())
+                .returns(Some(Duration::ZERO)),
             AudioReadMock::spec.each_call(matching!()).returns(spec),
             AudioControlMock::seek
                 .some_call(matching!(_))
@@ -282,5 +288,70 @@ fn tail_admission_checks_encoder_delay_before_raw_offsets() {
         ring.push(PcmPacket::Chunk(Box::new(packet)));
         let tail = DfdTail::new(ring.receiver.take().expect("receiver"));
         assert_eq!(tail.covers(&slice), accepted);
+    }
+}
+
+#[kithara::test]
+fn shared_heads_reject_origin_changes_before_binding(cancel_token: CancelToken) {
+    let spec = AudioSpec::mono(NonZeroU32::new(1_000).expect("sample rate"));
+    let origin = Duration::from_millis(23);
+    let head = NonZeroUsize::new(64).expect("head");
+    let budget = NonZeroUsize::new(128).expect("bank");
+    for second in [87, 151] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&reads);
+        let mut reader = Unimock::new((
+            AudioSessionMock::duration
+                .each_call(matching!())
+                .returns(Some(Duration::from_secs(1))),
+            AudioSessionMock::visible_origin
+                .each_call(matching!())
+                .returns(Some(origin)),
+            AudioSessionMock::media_origin
+                .each_call(matching!())
+                .answers_arc(Arc::new(move |_| {
+                    Some(match observed.load(Ordering::Relaxed) {
+                        1 => origin,
+                        _ => Duration::ZERO,
+                    })
+                })),
+            AudioReadMock::spec.each_call(matching!()).returns(spec),
+            AudioControlMock::seek
+                .each_call(matching!(_))
+                .answers_arc(Arc::new(|_, target| {
+                    Ok(SeekOutcome::Landed {
+                        target,
+                        landed_at: target,
+                    })
+                })),
+            AudioReadMock::read
+                .each_call(matching!(_))
+                .answers_arc(Arc::new(move |_, samples| {
+                    let end = match reads.fetch_add(1, Ordering::Relaxed) {
+                        0 => 87,
+                        1 => second + 64,
+                        _ => panic!("unexpected read"),
+                    };
+                    samples[..head.get()].fill(0.25);
+                    Ok(ReadOutcome::Frames {
+                        count: head,
+                        position: Duration::from_millis(end),
+                        source_span: None,
+                    })
+                })),
+        ));
+        let requests = [
+            DfdLoad::new(head).with_start(origin),
+            DfdLoad::new(head).with_start(Duration::from_millis(second)),
+        ];
+        let mut loader =
+            DfdLoad::open_many(&requests, budget, &mut reader, &pools(), &cancel_token)
+                .expect("open");
+        assert!(matches!(
+            loader.step(),
+            Err(LoadError::OriginChanged { expected, actual })
+                if expected == origin && actual == Duration::ZERO
+        ));
+        assert!(matches!(loader.step(), Err(LoadError::Finished)));
     }
 }

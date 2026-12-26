@@ -36,6 +36,7 @@ pub struct DfdLoader<'reader, R: ?Sized, S> {
     cancel: CancelToken,
     pools: PoolRegion<S>,
     spec: AudioSpec,
+    media_origin: Option<Duration>,
     layout: Layout,
     discovery: Option<Discovery>,
     clips: Vec<(usize, Clip)>,
@@ -64,6 +65,7 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
             cancel,
             pools,
             spec,
+            media_origin: None,
             layout: Layout::default(),
             discovery: None,
             clips: Vec::new(),
@@ -119,6 +121,7 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
                 if count.get() != probe.frame.len() {
                     return Err(LoadError::Landing);
                 }
+                check_origin(&mut self.media_origin, self.reader.media_origin())?;
                 block_start(self.spec, position, source_span, 1)?
             }
         };
@@ -154,7 +157,10 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
             let Some(head) = self.head.take() else {
                 return self.complete();
             };
-            match head.step(self.reader)? {
+            let origin = &mut self.media_origin;
+            match head.step_checked(self.reader, |reader| {
+                check_origin(origin, reader.media_origin())
+            })? {
                 Progress::Pending(next) => {
                     self.head = Some(next);
                     self.finished = false;
@@ -207,13 +213,22 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
     fn complete(&mut self) -> Result<DfdProgress, LoadError> {
         check_cancel(&self.cancel)?;
         let mut slices: Vec<DfdSlice> = Vec::with_capacity(self.layout.plans.len());
-        let origin = self.reader.media_origin().unwrap_or_default();
+        let origin = self.media_origin.unwrap_or_default();
         for plan in self.layout.plans.drain(..) {
             check_cancel(&self.cancel)?;
             slices.push(plan.bind(&self.clips)?.with_media_origin(origin));
         }
         Ok(DfdProgress::Ready(DfdClip { slices }))
     }
+}
+
+fn check_origin(saved: &mut Option<Duration>, current: Option<Duration>) -> Result<(), LoadError> {
+    let actual = current.unwrap_or_default();
+    let expected = *saved.get_or_insert(actual);
+    if actual != expected {
+        return Err(LoadError::OriginChanged { expected, actual });
+    }
+    Ok(())
 }
 
 async fn wait_pending(cancel: &CancelToken, wait: Duration) -> Result<(), LoadError> {
