@@ -120,17 +120,7 @@ impl TestArgs {
                 let value: syn::LitStr = content.parse()?;
                 self.set_tracing_filter(Some(value.value()));
             }
-            "cfg" => {
-                let content;
-                syn::parenthesized!(content in input);
-                let condition = crate::platform::cfg_predicate(&content.parse()?)?;
-                if !content.is_empty() {
-                    return Err(content.error("unexpected tokens after `cfg` predicate"));
-                }
-                if self.cfg.replace(condition).is_some() {
-                    return Err(Error::new(ident.span(), "cfg is repeated"));
-                }
-            }
+            "cfg" => self.parse_cfg(ident, input)?,
             "ignore" => {
                 let content;
                 syn::parenthesized!(content in input);
@@ -152,6 +142,19 @@ impl TestArgs {
                     format!("unknown argument: {other}"),
                 ));
             }
+        }
+        Ok(())
+    }
+
+    fn parse_cfg(&mut self, ident: &Ident, input: ParseStream<'_>) -> syn::Result<()> {
+        let content;
+        syn::parenthesized!(content in input);
+        let condition = crate::platform::cfg_predicate(&content.parse()?)?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected tokens after `cfg` predicate"));
+        }
+        if self.cfg.replace(condition).is_some() {
+            return Err(Error::new(ident.span(), "cfg is repeated"));
         }
         Ok(())
     }

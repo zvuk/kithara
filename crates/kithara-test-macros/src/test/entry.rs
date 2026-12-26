@@ -1332,7 +1332,7 @@ mod tests {
                     "#[case::one(1)] #[case::two(2; cfg(not(miri)))] fn contract(#[case] value: u8) {}",
                 )?;
                 assert!(tests.len() >= 2, "{args}");
-                let expected: syn::Meta = syn::parse_str(predicate)?;
+                let expected: Meta = syn::parse_str(predicate)?;
                 let expected = quote::quote!(#expected).to_string();
                 for (_, source) in tests {
                     assert!(
