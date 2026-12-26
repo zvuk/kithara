@@ -30,6 +30,7 @@ kithara-signal = { workspace = true }
 kithara-stream = { workspace = true, default-features = false, optional = true }
 kithara-worker = { workspace = true, optional = true }
 
+delegate = { workspace = true }
 fieldwork = { workspace = true }
 num-traits = { workspace = true }
 ringbuf = { workspace = true, optional = true }
@@ -39,11 +40,11 @@ thiserror = { workspace = true }
 kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
 
 [dev-dependencies]
-kithara-sampler = { path = ".", default-features = false, features = ["dfd"] }
 kithara-assets = { workspace = true }
 kithara-audio = { workspace = true, default-features = false, features = ["mock", "symphonia"] }
 kithara-file = { workspace = true, default-features = false, features = ["client-reqwest", "tls-rustls"] }
 kithara-render = { workspace = true, features = ["mock", "stretch-identity"] }
+kithara-sampler = { path = ".", default-features = false, features = ["dfd"] }
 kithara-test-utils = { workspace = true, features = ["test", "temp-dir", "mock"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

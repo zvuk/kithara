@@ -193,13 +193,15 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
     let second_load = DfdLoad::new(count(16))
         .with_frames(count(32))
         .with_start(t80);
-    let clip = DfdLoad::load_many(
+    let clip = DfdLoad::open_many(
         &[first_load, second_load],
         count(32),
         &mut source,
         &pools(),
         &cancel_token,
     )
+    .expect("open heads")
+    .finish()
     .await
     .expect("shared clip");
     let (first, second) = (
@@ -292,13 +294,15 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         let start = reader().spec().duration_for(offset).expect("slice offset");
         let load = DfdLoad::new(count(HEAD)).with_start(start);
         let requests = [DfdLoad::new(count(HEAD)), load];
-        let slots = DfdLoad::load_many(
+        let slots = DfdLoad::open_many(
             &requests,
             count(HEAD + 17),
             &mut reader(),
             &pools(),
             &cancel_token,
         )
+        .expect("open heads")
+        .finish()
         .await
         .expect("shared heads");
         let dfd = slots.slice(1).expect("second slot").clone();

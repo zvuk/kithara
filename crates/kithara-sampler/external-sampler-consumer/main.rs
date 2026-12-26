@@ -16,8 +16,8 @@ use kithara_platform::CancelScope;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_sampler::{
     Adsr, Clip, Command, DfdSlice, Direction, Lfo, LfoWave, ModRoute, ModSource, ModTarget,
-    Outcome, Refusal, Rejection, Sampler, SamplerConfig, SamplerControl, SamplerRender, SlotId,
-    Start, SubmitError, VoiceFilter, VoiceId, Voices, ZeroRateMode,
+    Outcome, Refusal, Rejection, Sampler, SamplerConfig, SamplerControl, SamplerOutcome,
+    SamplerRender, SlotId, Start, SubmitError, VoiceFilter, VoiceId, ZeroRateMode,
 };
 #[cfg(feature = "stream")]
 use kithara_sampler::{DfdLoad, DfdProgress, Load, Progress};
@@ -77,7 +77,7 @@ fn ctx(start: i64, end: i64) -> OutputContext {
     OutputContext::new(span, rate(), SessionEpoch::new(0), None).expect("invariant: ctx")
 }
 
-fn refused(reason: Refusal) -> Outcome<Voices> {
+fn refused(reason: Refusal) -> SamplerOutcome {
     Outcome::Rejected(Rejection::Refused(reason))
 }
 
@@ -86,6 +86,14 @@ fn open(cfg: SamplerConfig, pools: &PoolRegion<Pools>) -> Result<(SamplerControl
 }
 
 fn scenario(clip: &Clip, dfd: DfdSlice, pools: &PoolRegion<Pools>) -> Result<()> {
+    check_bank(clip, dfd, pools)?;
+    caller_trace(clip)?;
+    pitch_and_stop(clip)?;
+    dsp_oracle(pools)?;
+    tail::long_ready(pools)
+}
+
+fn check_bank(clip: &Clip, dfd: DfdSlice, pools: &PoolRegion<Pools>) -> Result<()> {
     let nz = |v| NonZeroUsize::new(v).expect("invariant: nz");
     let bind = |slot, backing| Command::Bind { slot, backing };
     let at = SessionFrame::new;
@@ -120,17 +128,16 @@ fn scenario(clip: &Clip, dfd: DfdSlice, pools: &PoolRegion<Pools>) -> Result<()>
     assert_eq!(c.available(), 4);
     let late = c.submit_at(&applied, at(3), vec![]);
     assert!(matches!(late, Err(SubmitError::Late { .. })));
-    exercise(&mut c, &mut s, (one, two))?;
-    caller_trace(clip)?;
-    dsp_oracle(pools)?;
-    tail::long_ready(pools)
+    let voices = start_modulated_pair(&mut c, &mut s, (one, two))?;
+    check_stream(&mut c, &mut s, voices)?;
+    retire_bank(&mut c, &mut s)
 }
 
-fn exercise(
+fn start_modulated_pair(
     c: &mut SamplerControl,
     s: &mut SamplerRender,
     (one, two): (VoiceId, VoiceId),
-) -> Result<()> {
+) -> Result<(VoiceId, VoiceId)> {
     let applied = ctx(0, 4);
     let mut out = [0.0; 4];
     let (_, pending) = c.trigger_at(&applied, SessionFrame::new(5), Start::new(SlotId(0)))?;
@@ -165,6 +172,15 @@ fn exercise(
     for r in &receipts[1..] {
         assert!(matches!(r.outcome(), Outcome::Applied { .. }));
     }
+    Ok((dv, pad))
+}
+
+fn check_stream(
+    c: &mut SamplerControl,
+    s: &mut SamplerRender,
+    (dv, pad): (VoiceId, VoiceId),
+) -> Result<()> {
+    let mut out = [0.0; 4];
     let mut batch = c.batch();
     batch.push(Command::Stop(dv))?;
     batch.push(Command::Stop(pad))?;
@@ -180,6 +196,11 @@ fn exercise(
     assert!(matches!(receipts[0].outcome(), Outcome::Applied { .. }));
     assert_eq!(receipts[1].outcome(), &refused(Refusal::ReverseDfd(id)));
     tail::finish_stream((c, s, stream, applied))?;
+    Ok(())
+}
+
+fn retire_bank(c: &mut SamplerControl, s: &mut SamplerRender) -> Result<()> {
+    let mut out = [0.0; 4];
     let bind = |slot, backing| Command::Bind { slot, backing };
     let retire = (0..4).map(|i| bind(SlotId(i), None)).collect();
     c.submit_next(retire)?;
@@ -205,15 +226,43 @@ fn caller_trace(clip: &Clip) -> Result<()> {
         Some(clip.clone().into()),
         Some(clip.slice(2..6)?.into()),
     ]);
-    let (mut c, mut s) = Sampler::new(cfg.build())?.split();
+    let mut sampler = Sampler::new(cfg.build())?;
+    let c = sampler.control_mut();
     let n0 = ctx(0, 0);
     let (first, _) = c.trigger_at(&n0, SessionFrame::new(0), Start::new(SlotId(0)))?;
     c.trigger_at(&n0, SessionFrame::new(2), Start::new(SlotId(1)))?;
     c.submit_at(&n0, SessionFrame::new(4), vec![Command::Stop(first)])?;
     c.trigger_at(&n0, SessionFrame::new(5), Start::new(SlotId(0)))?;
     let mut out = [0.0; 8];
-    s.render(&ctx(0, 8), &mut [out.as_mut_slice()])?;
+    sampler.render(&ctx(0, 8), &mut [out.as_mut_slice()])?;
     assert_eq!(out, [1.0, 2.0, 6.0, 8.0, 5.0, 7.0, 2.0, 3.0]);
+    Ok(())
+}
+
+fn pitch_and_stop(clip: &Clip) -> Result<()> {
+    let cfg = SamplerConfig::builder()
+        .initial_slots(vec![Some(clip.clone().into())])
+        .build();
+    let mut sampler = Sampler::new(cfg)?;
+    let slot = SlotId(0);
+    let start = Start::new(slot).with_semitones(12.0);
+    let (voice, _) = sampler.control_mut().trigger_next(start)?;
+    let mut out = [0.5; 2];
+    sampler.mix_into(&ctx(0, 2), &mut [&mut out])?;
+    assert_eq!(out, [1.5, 3.5]);
+    assert_eq!(sampler.active_voices(), 1);
+    sampler.control_mut().stop_next(voice)?;
+    sampler.render(&ctx(2, 4), &mut [&mut out])?;
+    assert_eq!(out, [0.0; 2]);
+    sampler.control_mut().unbind(slot)?;
+    sampler.control_mut().trigger_next(Start::new(slot))?;
+    sampler.render(&ctx(4, 6), &mut [&mut out])?;
+    let last = sampler
+        .control_mut()
+        .receipts()
+        .last()
+        .expect("trigger receipt");
+    assert_eq!(last.outcome(), &refused(Refusal::Unbound(slot)));
     Ok(())
 }
 

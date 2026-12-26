@@ -75,42 +75,25 @@ impl DfdTail {
 pub struct DfdLane(Box<dyn LaneTask>);
 
 impl Task for DfdLane {
-    fn backpressure_recheck(&self) -> Option<Duration> {
-        self.0.backpressure_recheck()
-    }
-
-    fn on_cancel(&mut self) {
-        self.0.on_cancel();
-    }
-
-    fn priority(&self) -> Option<Priority> {
-        self.0.priority()
-    }
-
-    fn recycle(&mut self) {
-        self.0.recycle();
-    }
-
-    fn tick(&mut self) -> TickResult {
-        self.0.tick()
-    }
-
-    fn warm_up(&mut self) {
-        self.0.warm_up();
+    delegate::delegate! {
+        to self.0 {
+            fn backpressure_recheck(&self) -> Option<Duration>;
+            fn on_cancel(&mut self);
+            fn priority(&self) -> Option<Priority>;
+            fn recycle(&mut self);
+            fn tick(&mut self) -> TickResult;
+            fn warm_up(&mut self);
+        }
     }
 }
 
 impl LaneTask for DfdLane {
-    fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        self.0.poll_commands(cx)
-    }
-
-    fn preload_status(&mut self) -> Result<bool, LoadRefusal> {
-        self.0.preload_status()
-    }
-
-    fn set_priority(&mut self, class: ServiceClass) {
-        self.0.set_priority(class);
+    delegate::delegate! {
+        to self.0 {
+            fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+            fn preload_status(&mut self) -> Result<bool, LoadRefusal>;
+            fn set_priority(&mut self, class: ServiceClass);
+        }
     }
 }
 
@@ -235,7 +218,7 @@ where
     /// Requests a streaming tail for `slice` after its resident attack head.
     ///
     /// # Errors
-    /// Returns [`DfdRequestError`] when the tail position overflows or the command ring is full or closed.
+    /// Returns [`DfdRequestError`] on position overflow or a full or closed command ring.
     pub fn request<T>(
         &mut self,
         audio: AudioConfig<T, NoResamplerBackend>,
@@ -246,16 +229,17 @@ where
         T: StreamType<Events = EventBus> + Send + 'static,
         T::Config: Send,
     {
+        let position = tail_position(slice)?;
         let cmd = DispatcherCommand::Load(Box::new(LoadRequest {
-            position: tail_position(slice)?,
             item: DfdOpen {
                 item: Box::new(TypedOpen {
                     audio,
-                    track,
                     worker: self.worker.clone(),
+                    track,
                 }),
             },
             class: ServiceClass::Warm,
+            position,
             start: LaneStart::default(),
             inbox: self.worker.lane_channel().1,
         }));

@@ -63,8 +63,11 @@ pub struct RenderReport {
 pub type SamplerResult<T> = Result<T, SamplerError>;
 
 /// Owned sampler for offline rendering or transfer to separate threads.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get_mut)]
 #[non_exhaustive]
 pub struct Sampler {
+    #[field(get_mut)]
     control: SamplerControl,
     render: SamplerRender,
 }
@@ -134,21 +137,17 @@ impl Sampler {
             drones,
             scratch,
             state,
-            table,
             filters: (0..voices).map(|_| FilterSlot::new(channels)).collect(),
+            table,
         };
         Ok(Self {
             control,
             render: SamplerRender {
+                channels,
                 engine,
                 inbox,
-                channels,
             },
         })
-    }
-
-    pub fn control_mut(&mut self) -> &mut SamplerControl {
-        &mut self.control
     }
 
     #[must_use]
@@ -156,31 +155,31 @@ impl Sampler {
         (self.control, self.render)
     }
 
-    #[must_use]
-    pub fn active_voices(&self) -> usize {
-        self.render.active_voices()
-    }
+    delegate::delegate! {
+        to self.render {
+            #[must_use]
+            pub fn active_voices(&self) -> usize;
 
-    /// Clears the requested frames before mixing.
-    /// # Errors
-    /// Returns [`RenderError`] for invalid output dimensions.
-    pub fn render(
-        &mut self,
-        output: &OutputContext,
-        planes: &mut [&mut [f32]],
-    ) -> Result<RenderReport, RenderError> {
-        self.render.render(output, planes)
-    }
+            /// Clears the requested frames before mixing.
+            ///
+            /// # Errors
+            /// Returns [`RenderError`] for invalid output dimensions.
+            pub fn render(
+                &mut self,
+                output: &OutputContext,
+                planes: &mut [&mut [f32]],
+            ) -> Result<RenderReport, RenderError>;
 
-    /// Adds voices to existing output.
-    /// # Errors
-    /// Returns [`RenderError`] for invalid output dimensions.
-    pub fn mix_into(
-        &mut self,
-        output: &OutputContext,
-        planes: &mut [&mut [f32]],
-    ) -> Result<RenderReport, RenderError> {
-        self.render.mix_into(output, planes)
+            /// Adds voices to existing output.
+            ///
+            /// # Errors
+            /// Returns [`RenderError`] for invalid output dimensions.
+            pub fn mix_into(
+                &mut self,
+                output: &OutputContext,
+                planes: &mut [&mut [f32]],
+            ) -> Result<RenderReport, RenderError>;
+        }
     }
 }
 
@@ -246,7 +245,7 @@ impl SamplerRender {
             });
         }
         if clear {
-            for plane in planes.iter_mut() {
+            for plane in &mut *planes {
                 plane[..frames].fill(0.0);
             }
         }
@@ -347,11 +346,11 @@ impl Engine {
                 .as_ref()
                 .expect("invariant: unbind stops voices");
             let mut ctx = VoiceRender {
+                dfd: &mut self.dfd_pool,
+                drones: &mut self.drones,
+                filter: &mut self.filters[idx],
                 backing: &backing.backing,
                 routes: &self.state.routes[idx],
-                filter: &mut self.filters[idx],
-                drones: &mut self.drones,
-                dfd: &mut self.dfd_pool,
                 rate,
             };
             let step = voice.render(&mut ctx, planes, range.clone());

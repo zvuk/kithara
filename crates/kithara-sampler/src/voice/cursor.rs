@@ -92,11 +92,11 @@ impl Voice {
         drone: Option<usize>,
     ) -> Self {
         Self {
+            envelope: EnvelopeState::start(start.adsr, rate),
+            lfo: LfoState::start(start.lfo),
             dfd,
             drone,
             span,
-            envelope: EnvelopeState::start(start.adsr, rate),
-            lfo: LfoState::start(start.lfo),
             slot: start.slot,
             filter: start.filter,
             id: start.voice,

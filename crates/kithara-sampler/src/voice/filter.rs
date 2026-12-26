@@ -189,7 +189,7 @@ impl FilterSlot {
                 }
             };
             if !ok {
-                for plane in refs.iter_mut() {
+                for plane in &mut *refs {
                     plane[run.clone()].fill(0.0);
                 }
             }

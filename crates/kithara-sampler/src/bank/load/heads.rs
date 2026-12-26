@@ -26,8 +26,8 @@ impl DfdLoad {
     #[must_use]
     pub const fn new(head_frames: NonZeroUsize) -> Self {
         Self {
-            head_frames,
             start: Duration::ZERO,
+            head_frames,
             frames: None,
             loop_span: None,
         }
@@ -90,22 +90,6 @@ impl DfdLoad {
         cancel: &CancelToken,
     ) -> Result<DfdClip, LoadError> {
         self.open(reader, pools, cancel)?.finish().await
-    }
-
-    /// Loads slots in request order from one reader. Overlapping heads share PCM.
-    ///
-    /// # Errors
-    /// Returns [`LoadError`] on invalid ranges, budget overflow, cancellation, or read failure.
-    pub async fn load_many<R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f32>>(
-        requests: &[Self],
-        budget: NonZeroUsize,
-        reader: &mut R,
-        pools: &PoolRegion<S>,
-        cancel: &CancelToken,
-    ) -> Result<DfdClip, LoadError> {
-        Self::open_many(requests, budget, reader, pools, cancel)?
-            .finish()
-            .await
     }
 
     fn plan(&self, spec: AudioSpec, duration: Option<Duration>) -> Result<Plan, LoadError> {

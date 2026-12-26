@@ -47,13 +47,13 @@ impl<'reader, R: AudioRead + AudioControl + ?Sized, S: HasPool<f32>> DfdLoader<'
         cancel: CancelToken,
     ) -> Result<Self, LoadError> {
         let mut loader = Self {
+            reader,
             cancel,
             pools,
             spec,
             plans,
             ranges,
             clips: Vec::new(),
-            reader,
             head: None,
             finished: false,
         };

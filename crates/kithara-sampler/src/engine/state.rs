@@ -47,12 +47,12 @@ pub(crate) struct State {
 impl State {
     pub(super) fn new(cfg: &SamplerConfig, max_drones: usize) -> Self {
         Self {
-            voices: vec![None; cfg.voices.get()],
             dfd_busy: vec![None; cfg.dfd_streams],
-            max_drones,
+            voices: vec![None; cfg.voices.get()],
             routes: (0..cfg.voices.get())
                 .map(|_| Vec::with_capacity(cfg.mod_routes))
                 .collect(),
+            max_drones,
             max_mod_routes: cfg.mod_routes,
         }
     }

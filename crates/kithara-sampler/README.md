@@ -97,11 +97,11 @@ A 64-frame equal-power fade retains the slot until fade-out ends.
 
 ### Shared DFD slices
 
-Call `DfdLoad::load_many` off-RT with one reader and a resident frame budget.
+Call `DfdLoad::open_many` off-RT with one reader and a resident frame budget.
 Set each start in source time and each loop span in slice frames.
 The loader counts overlapping attack and loop frames once and skips gaps.
 The returned `DfdClip` holds a `DfdSlice` per request in input order.
-Use `open_many` and `step` for nonblocking progress. Bind each to its own slot.
+Call `step` for nonblocking progress or await `finish()`. Bind each slice to its own slot.
 
 Both head accessors return `Slice` views. Use `region()` to index the shared clip.
 For each streamed voice, open a separate receiver on the same asset.

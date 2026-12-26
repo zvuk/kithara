@@ -26,7 +26,7 @@ pub struct SamplerControl {
 pub struct SamplerReceipt {
     #[field(copy)]
     seq: Seq,
-    outcome: Outcome<Voices>,
+    outcome: SamplerOutcome,
     commands: Vec<Command>,
 }
 
@@ -68,9 +68,9 @@ impl SamplerControl {
             horizon,
             retired,
             sender,
-            max_batch,
-            minted: 0,
             pending: VecDeque::new(),
+            minted: 0,
+            max_batch,
         }
     }
 
@@ -134,18 +134,18 @@ impl SamplerControl {
             When::Next,
             Scheduled {
                 commands: Vec::new(),
-                cancel: Some(seq),
                 epoch: None,
+                cancel: Some(seq),
             },
         )
     }
 
     /// # Errors
     /// Returns the submission failure if the slot update cannot enter the inbox.
-    pub fn bind(
+    pub fn bind<B: Into<SampleBacking>>(
         &mut self,
         slot: SlotId,
-        backing: impl Into<SampleBacking>,
+        backing: B,
     ) -> Result<Seq, SubmitError> {
         self.submit_next(vec![Command::Bind {
             slot,
@@ -210,8 +210,8 @@ impl SamplerControl {
             return Err(SubmitError::Full(envelope.commands));
         }
         let batch = Batch {
-            commands: vec![envelope],
             basis: Vec::new(),
+            commands: vec![envelope],
         };
         self.sender.send(when, batch).map_err(|error| {
             let (kind, mut batch): (fn(Vec<Command>) -> SubmitError, _) = match error {

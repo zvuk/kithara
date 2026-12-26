@@ -33,7 +33,7 @@ pub struct SlotConfig {
 
 impl SlotConfig {
     #[must_use]
-    pub fn new(backing: impl Into<SampleBacking>) -> Self {
+    pub fn new<B: Into<SampleBacking>>(backing: B) -> Self {
         Self {
             backing: backing.into(),
             adsr: Adsr::default(),
@@ -101,7 +101,7 @@ impl Start {
     }
 
     #[must_use]
-    pub fn with_loop(mut self, range: impl Into<Option<Range<usize>>>) -> Self {
+    pub fn with_loop<R: Into<Option<Range<usize>>>>(mut self, range: R) -> Self {
         self.loop_range = Some(range.into());
         self
     }

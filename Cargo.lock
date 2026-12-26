@@ -6890,6 +6890,7 @@ name = "kithara-sampler"
 version = "0.0.1-alpha5"
 dependencies = [
  "criterion",
+ "delegate",
  "fieldwork",
  "kithara-assets",
  "kithara-audio",
