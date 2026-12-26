@@ -28,7 +28,6 @@ schema_version = 1
 "crates/kithara-hls/src/stream/coord.rs::HlsCoord::new" = 1
 
 [fn_cyclomatic]
-"crates/kithara-storage/src/backend/mmap/io.rs::MmapDriver::commit" = 11
 
 [generic_param_count]
 

@@ -107,15 +107,6 @@ where
             .min()
     }
 
-    #[cfg(test)]
-    pub(in crate::stream) fn resident_count(&self) -> usize {
-        if self.publication.load().incoming.is_some() {
-            2
-        } else {
-            1
-        }
-    }
-
     pub(in crate::stream) fn transition_demand_in_flight(
         &self,
         transition: VariantTransition,
