@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use toml::{Table, Value};
 
-use super::{load_config, validate_relative_path};
+use super::config::{load_config, validate_relative_path};
 use crate::consts::PROJECT_CONFIG_REL;
 
 pub(super) fn load(workspace_root: &Path) -> Result<Table> {

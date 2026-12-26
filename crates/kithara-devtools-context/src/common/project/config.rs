@@ -1,5 +1,3 @@
-mod document;
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
@@ -10,8 +8,11 @@ use glob::Pattern;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use toml::Table;
 
-use super::toggle::{ToggleConfig, ToggleSchema};
-use crate::consts;
+use super::document;
+use crate::{
+    common::toggle::{ToggleConfig, ToggleSchema},
+    consts,
+};
 
 /// Read, deserialize, and validate a TOML config file.
 /// # Errors
@@ -1126,7 +1127,7 @@ fn ensure_positive(name: &str, value: usize) -> Result<()> {
     Ok(())
 }
 
-fn validate_relative_path(name: &str, value: &str) -> Result<()> {
+pub(super) fn validate_relative_path(name: &str, value: &str) -> Result<()> {
     require_value(name, value)?;
     let path = Path::new(value);
     if path.is_absolute()
