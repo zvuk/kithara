@@ -273,7 +273,7 @@ where
 
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
-                cancel: cancel.clone(),
+                cancel,
                 emit: emit.clone(),
                 plan: plan_ctx,
             },
