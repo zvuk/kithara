@@ -791,6 +791,31 @@ mod native {
     }
 
     #[kithara::test]
+    fn failed_playback_spill_cannot_reload_superseded_scan() {
+        let (root, mut cache, k) = bootk(108, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(scan.write(&mut cache, 0, 3, None, &mut ramp), Ok(STORED));
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let playback = cache.writer(&k, Playback).expect("playback");
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        cache
+            .reserve_staging(cache.ram_bytes(), Playback)
+            .expect("evict");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Unavailable);
+        cache.reserve_staging(0, Playback).expect("release");
+        assert!(!cache.contains_page(&k, 0));
+        assert_eq!(cache.prefetch(&k, [0]), Ok(0));
+        drop((playback, scan, cache));
+        let mut reopened = open_disk(root.path(), 108, QuotaLru);
+        assert_eq!(reopened.prefetch(&k, [0]), Ok(0));
+        let writer = scan_writer(&mut reopened, &k);
+        assert_eq!(write_ramp(&mut reopened, &writer, 1), STORED);
+    }
+
+    #[kithara::test]
     fn playback_retires_conversions_after_native_eviction() {
         let root = tempfile::tempdir().expect("root");
         let mut cache = conv_cache::<f32>(1024 * 1024);

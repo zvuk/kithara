@@ -105,6 +105,13 @@ pub(crate) trait DiskStore<E>: Send + Sync {
     fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<dyn Send + Sync>, CacheError>;
     fn evict_source(&mut self, source_id: u64);
 
+    fn invalidate_superseded(
+        &self,
+        k: &MaterializationKey,
+        coord: (usize, usize),
+        span: Option<SourceSpan>,
+    ) -> Result<(), CacheError>;
+
     fn load_page(
         &self,
         k: &MaterializationKey,
@@ -215,9 +222,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         if let Some(idx_len) = self.store.final_len(res) {
             if expected == idx_len && self.matches_page(res, expected, header)? {
                 return Ok(true);
-            }
-            if expected > idx_len && !dp(self.store.make_room(res, expected - idx_len))? {
-                return Err(CacheError::DiskPage);
             }
             dp(self.store.remove_resource(res))?;
             return Ok(false);
@@ -474,6 +478,23 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
 
     fn evict_source(&mut self, source_id: u64) {
         Self::evict_source(self, source_id);
+    }
+
+    fn invalidate_superseded(
+        &self,
+        k: &MaterializationKey,
+        coord: (usize, usize),
+        span: Option<SourceSpan>,
+    ) -> Result<(), CacheError> {
+        let res = dp(self.scope(k)?.key(&Self::resource(coord.0)))?;
+        let Some(len) = self.store.final_len(&res) else {
+            return Ok(());
+        };
+        let (header, size) = Self::header(k, coord, span)?;
+        if len < to_u64(size)? || !self.matches_page(&res, len, &header[..size])? {
+            dp(self.store.remove_resource(&res))?;
+        }
+        Ok(())
     }
 
     fn load_page(

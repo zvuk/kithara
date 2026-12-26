@@ -76,7 +76,7 @@ impl AudioCacheWriter {
     /// Publish one complete page. An existing page is never mutated.
     ///
     /// # Errors
-    /// Returns an error for cancellation, invalid producer output, or budget refusal.
+    /// Returns an error for cancellation, invalid samples, budget refusal, or failed disk invalidation.
     pub fn write<S, B, P>(
         &self,
         cache: &mut AudioCache<S, B>,
@@ -127,16 +127,16 @@ impl AudioCacheWriter {
             frames,
             span,
         };
-        let bg_disk = self.policy == CacheWritePolicy::BackgroundScan
-            && cache.config.disk.is_some()
-            && cache.config.codec.is_some();
-        if bg_disk {
-            return Ok(WriteStatus::Disk(cache.spill(
-                &self.key,
-                index,
-                &page,
-                Some(&self.lease),
-            )));
+        if let (Some(disk), Some(_)) = (&cache.config.disk, &cache.config.codec) {
+            if self.policy == CacheWritePolicy::BackgroundScan {
+                return Ok(WriteStatus::Disk(cache.spill(
+                    &self.key,
+                    index,
+                    &page,
+                    Some(&self.lease),
+                )));
+            }
+            disk.invalidate_superseded(&self.key, (index, frames), span)?;
         }
         cache.insert(&self.key, index, page);
         Ok(WriteStatus::Resident)
