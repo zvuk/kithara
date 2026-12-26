@@ -54,17 +54,11 @@ mod fixtures {
     use std::time::Duration;
 
     pub(crate) const NOT_UNDER_TEST: Duration = Duration::MAX;
-
     pub(crate) const PROCESS_CHILD_ENV: &str = "DEVTOOLS_PROCESS_CHILD";
-
     pub(crate) const CHILD_EMIT: &str = "emit";
-
     pub(crate) const CHILD_SLEEP: &str = "sleep";
-
     pub(crate) const PROCESS_CHILD_EXIT_CODE: i32 = 3;
-
     pub(crate) const PROCESS_STDOUT_MARKER: &str = "devtools-process-stdout-marker";
-
     pub(crate) const PROCESS_STDERR_MARKER: &str = "devtools-process-stderr-marker";
 
     pub(crate) const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>

@@ -90,11 +90,11 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     if args.lane == "verdict" {
         crate::ci::verdict::clear(&ctx.root, &args.lane)?;
         let mut process = Process::new(&ctx.root, executor_vars(None, args.kind, trust, &pins));
-        let fallback_root = ctx.root.join("target");
+        let shared_root = ctx.root.join("target");
         return crate::ci::run::journalled(&mut process, &args.lane, |_process| {
             crate::ci::verdict::lane_in(
                 &ctx.root,
-                &fallback_root,
+                &shared_root,
                 args.kind,
                 &ext.ci,
                 &ctx.config.test,

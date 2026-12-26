@@ -179,7 +179,7 @@ fn retire(
 ) -> Result<(), Control> {
     let eviction = fence_checkout(inspected.path, qualified.pipeline_id)?;
     let live = project_root.join(qualified.pipeline_id.to_string());
-    let retry = if inspected.recovering {
+    let live_eviction = if inspected.recovering {
         match node(&live).map_err(|_| Control::Keep)? {
             None => None,
             Some(Node::Dir) => Some(fence_checkout(&live, qualified.pipeline_id)?),
@@ -206,7 +206,7 @@ fn retire(
         _ => return Err(Control::Keep),
     }
     if !tree_is_idle(process, inspected.path, api.deadline)
-        || retry.is_some() && !tree_is_idle(process, &live, api.deadline)
+        || live_eviction.is_some() && !tree_is_idle(process, &live, api.deadline)
     {
         return Err(Control::Keep);
     }

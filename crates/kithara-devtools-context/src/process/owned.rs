@@ -482,7 +482,7 @@ pub struct Cancel {
 }
 
 impl Cancel {
-    /// Installs handlers for interrupt and terminate signals.
+    /// Installs handlers for `SIGINT` and `SIGTERM`.
     ///
     /// # Errors
     /// Returns an error if a signal handler cannot be installed.

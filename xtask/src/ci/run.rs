@@ -332,13 +332,13 @@ pub(crate) fn note_compiler_cache(
     );
     process.note_cache("compiler cache", event.name(), detail);
     let sccache = tools.program("sccache");
-    let fallback = process.capture_bounded(
+    let sccache_stats = process.capture_bounded(
         sccache,
         &["--show-stats"],
         "sccache statistics",
         consts::CACHE_EVIDENCE_INPUT_LIMIT,
     );
-    let (event, detail) = fallback.as_ref().map_or_else(
+    let (event, detail) = sccache_stats.as_ref().map_or_else(
         |error| {
             warn!("sccache statistics unavailable: {error:#}");
             (
@@ -363,7 +363,7 @@ pub(crate) fn note_compiler_cache(
         process,
         tools,
         &primary,
-        &fallback,
+        &sccache_stats,
         summary_markdown.as_deref(),
         lane,
     )
