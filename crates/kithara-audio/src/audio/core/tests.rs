@@ -5,6 +5,7 @@ use std::{
 };
 
 use kithara_abr::{Abr, AbrController, AbrSettings, AbrState};
+use kithara_audio_cache::{AudioCache, AudioCacheConfig, TrackScope};
 use kithara_decode::TrackMetadata;
 use kithara_events::{DeferredBus, EventBus};
 use kithara_platform::{CancelScope, sync::Arc, time::Duration};
@@ -18,8 +19,8 @@ use super::{
     context::AudioContext,
 };
 use crate::{
-    AudioRead, AudioSession, AudioSource, Fetch, ReadOutcome, SeekOutcome, SourceSpan, TrackStep,
-    WaitingReason,
+    AudioCacheExt, AudioRead, AudioSession, AudioSource, Fetch, ReadOutcome, SeekOutcome,
+    SourceSpan, TrackStep, WaitingReason,
     test_pools::{Pools, pools, sample_buffer},
 };
 
@@ -681,10 +682,6 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
 
 #[kithara::test]
 fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation() {
-    use kithara_audio_cache::{AudioCache, AudioCacheConfig, TrackScope};
-
-    use crate::AudioCacheExt;
-
     let pools = pools();
     let rate = NonZeroU32::new(1_000).expect("rate");
     let mono = AudioSpec::mono(rate);
@@ -707,6 +704,8 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation() {
     );
     first.meta.source_revision = 1;
     second.meta.source_revision = 2;
+    let first_span = first.meta.source_geometry().expect("mono geometry");
+    let second_span = second.meta.source_geometry().expect("stereo geometry");
     let scope = CancelScope::new(None);
     let cache = AudioCache::try_new::<f32>(AudioCacheConfig::new(1_024, 64), pools, &scope.token())
         .expect("cache");
@@ -716,13 +715,13 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation() {
     let mut output = [0.; 8];
     let read = reader.read(&mut output).expect("mono prefix");
     assert!(
-        matches!(read, ReadOutcome::Frames { count, position, source_span } if count.get() == 3 && position == Duration::from_millis(3) && source_span == SourceSpan::new(0, 3, rate, 3))
+        matches!(read, ReadOutcome::Frames { count, position, source_span } if count.get() == 3 && position == Duration::from_millis(3) && source_span == Some(first_span))
     );
     assert_eq!(&output[..3], &[1., 2., 3.]);
     assert_eq!(reader.spec(), stereo);
     let read = reader.read(&mut output).expect("stereo continuation");
     assert!(
-        matches!(read, ReadOutcome::Frames { count, position, source_span } if count.get() == 4 && position == Duration::from_millis(5) && source_span == SourceSpan::new(3, 5, rate, 2))
+        matches!(read, ReadOutcome::Frames { count, position, source_span } if count.get() == 4 && position == Duration::from_millis(5) && source_span == Some(second_span))
     );
     assert_eq!(&output[..4], &[4., -4., 5., -5.]);
 }
