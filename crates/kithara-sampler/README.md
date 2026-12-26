@@ -89,3 +89,15 @@ Construction uses the caller's `PoolRegion` off-RT and returns `SamplerError` on
 Each channel uses a 256-frame FFT with a 128-frame hop.
 Scrub updates the cursor at the target frame. The next hop reads the new window and keeps overlap history.
 A 64-frame equal-power fade retains the slot until fade-out ends.
+
+### Shared DFD slices
+
+Call `DfdLoad::materialize_many` off-RT with one reader and a resident frame budget.
+Set each start in source time and each loop span in slice frames.
+The loader counts overlapping attack and loop frames once and skips gaps.
+It returns one `DfdSlice` per request in input order. Bind each to its own slot.
+
+Both head accessors return `Slice` views. Use `region()` to index the shared clip.
+For each streamed voice, open a separate receiver on the same asset.
+Packet offsets use source frames. The first tail frame follows the attack at
+`source_start() + attack_head().region().len()`.

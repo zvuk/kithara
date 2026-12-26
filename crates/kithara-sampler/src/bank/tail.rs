@@ -46,7 +46,7 @@ impl DfdTail {
     }
 
     pub(crate) fn covers(&self, dfd: &DfdSlice) -> bool {
-        let spec = dfd.attack_head().pcm().spec();
+        let spec = dfd.spec();
         let end = dfd.source_start() + dfd.head_frames();
         self.receiver.spec() == spec
             && self.start_frame <= dfd.head_frames()

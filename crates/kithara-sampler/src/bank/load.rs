@@ -1,13 +1,14 @@
-use std::{num::NonZeroUsize, ops::Range};
+mod heads;
 
-use kithara_audio::{
-    AudioControl, AudioRead, AudioReadError, AudioSession, ReadOutcome, SeekOutcome,
-};
+use std::num::NonZeroUsize;
+
+pub use heads::DfdLoad;
+use kithara_audio::{AudioControl, AudioRead, AudioReadError, ReadOutcome, SeekOutcome};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
-use kithara_platform::{CancelToken, sync::Arc, thread, time::Duration};
+use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SampleCount, SignalError, SourceSpan};
 
-use super::{AdmitError, Clip, DfdError, DfdSlice};
+use super::{AdmitError, Clip, DfdError};
 use crate::consts;
 
 /// Off-RT load. A frame count requests an exact range. Otherwise read to EOF.
@@ -72,91 +73,6 @@ impl Load {
             buffer: PlanarBuffer::new(pools, spec, FrameCount::new(0))?,
             exact: self.frames.is_some(),
         })
-    }
-}
-
-/// Off-RT request to preload a [`DfdSlice`]'s resident attack and loop heads.
-#[derive(Clone, Debug, PartialEq, Eq, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, with)]
-#[non_exhaustive]
-pub struct DfdLoad {
-    #[field(with)]
-    start: Duration,
-    head_frames: NonZeroUsize,
-    #[field(with, option_set_some)]
-    frames: Option<NonZeroUsize>,
-    #[field(with, option_set_some)]
-    loop_span: Option<Range<usize>>,
-}
-
-impl DfdLoad {
-    #[must_use]
-    pub const fn new(head_frames: NonZeroUsize) -> Self {
-        Self {
-            head_frames,
-            start: Duration::ZERO,
-            frames: None,
-            loop_span: None,
-        }
-    }
-
-    /// # Errors
-    /// Returns [`LoadError`] for invalid bounds, unknown length, or a head load failure.
-    pub fn materialize<R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f32>>(
-        &self,
-        reader: &mut R,
-        pools: &PoolRegion<S>,
-        cancel: &CancelToken,
-    ) -> Result<DfdSlice, LoadError> {
-        check_cancel(cancel)?;
-        let spec = reader.spec();
-        let source_start = frame_index(spec, self.start)?;
-        let total = if let Some(frames) = self.frames {
-            frames
-        } else {
-            let duration = reader.duration().ok_or(LoadError::UnknownDuration)?;
-            frame_index(spec, duration)?
-                .checked_sub(source_start)
-                .and_then(NonZeroUsize::new)
-                .ok_or(LoadError::PastEnd { duration })?
-        };
-        let mut read = |start, frames| -> Result<Clip, LoadError> {
-            let len = self.head_frames.min(frames);
-            let request = Load::new(len).with_start(start).with_frames(len);
-            let mut loader = request.open(reader, pools, cancel.clone())?;
-            loop {
-                match loader.step(reader)? {
-                    Progress::Ready(clip) => return Ok(clip),
-                    Progress::Pending(next) => {
-                        thread::yield_now();
-                        loader = next;
-                    }
-                }
-            }
-        };
-        let attack = read(self.start, total)?;
-        let loop_head = if let Some(span) = &self.loop_span {
-            let len = NonZeroUsize::new(span.len())
-                .filter(|_| span.end <= total.get())
-                .ok_or_else(|| DfdError::LoopBounds {
-                    loop_start: span.start,
-                    total_frames: total.get(),
-                })?;
-            let frame = source_start
-                .checked_add(span.start)
-                .ok_or(DfdError::SourceOverflow)?;
-            let time =
-                spec.duration_for(u64::try_from(frame).map_err(|_| DfdError::SourceOverflow)?)?;
-            Some((span.start, read(time, len)?))
-        } else {
-            None
-        };
-        Ok(DfdSlice::try_new(
-            attack,
-            source_start,
-            total.get(),
-            loop_head,
-        )?)
     }
 }
 

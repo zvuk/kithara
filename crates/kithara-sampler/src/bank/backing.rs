@@ -17,7 +17,7 @@ impl SampleBacking {
     pub(crate) fn spec(&self) -> AudioSpec {
         match self {
             Self::Resident(slice) => slice.clip().pcm().spec(),
-            Self::Dfd(dfd) => dfd.attack_head().pcm().spec(),
+            Self::Dfd(dfd) => dfd.spec(),
         }
     }
 

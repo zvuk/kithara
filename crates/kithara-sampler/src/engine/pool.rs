@@ -168,7 +168,7 @@ mod inner {
         let start = usize::try_from(chunk.meta.frame_offset).ok()?;
         let frames = usize::try_from(chunk.meta.frames).ok()?;
         let end = start.checked_add(frames)?;
-        (chunk.spec() == dfd.attack_head().pcm().spec()
+        (chunk.spec() == dfd.spec()
             && frames != 0
             && frames.checked_mul(dfd.channels()) == Some(chunk.samples.len())
             && start <= frame)

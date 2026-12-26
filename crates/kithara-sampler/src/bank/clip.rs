@@ -74,6 +74,15 @@ pub struct Slice {
     region: Range<usize>,
 }
 
+impl From<Clip> for Slice {
+    fn from(clip: Clip) -> Self {
+        Self {
+            region: 0..clip.pcm.frames().get(),
+            clip,
+        }
+    }
+}
+
 impl Slice {
     /// Clip frame range bound to this slice.
     #[must_use]

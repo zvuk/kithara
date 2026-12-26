@@ -28,7 +28,7 @@ fn checked_span(
     if let SampleBacking::Dfd(d) = item {
         let buffered = range.end <= d.head_frames()
             || d.loop_head().is_some_and(|(lo, clip)| {
-                range.start >= *lo && range.end <= *lo + clip.pcm().frames().get()
+                range.start >= *lo && range.end <= *lo + clip.region().len()
             });
         require(buffered, Refusal::Unbuffered(id))?;
     }

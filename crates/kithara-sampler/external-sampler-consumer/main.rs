@@ -601,7 +601,14 @@ fn main() -> Result<()> {
     assert_eq!(played, DATA[2..6]);
     let load = DfdLoad::new(NonZeroUsize::new(2).expect("invariant: head"));
     let load = load.with_start(spec.duration_for(2)?).with_frames(n);
-    let dfd = load.materialize(&mut rd, &p, &tk)?;
+    let other = load.clone().with_start(spec.duration_for(3)?);
+    let slots = DfdLoad::materialize_many(&[load, other], nz(3), &mut rd, &p, &tk)?;
+    let [dfd, second]: [DfdSlice; 2] = slots.try_into().expect("two requests");
+    assert!(Arc::ptr_eq(
+        dfd.attack_head().clip().pcm(),
+        second.attack_head().clip().pcm()
+    ));
+    assert_eq!(second.attack_head().region(), 1..3);
     assert_eq!(dfd.total_frames(), DATA.len());
     scenario(&clip, dfd, &p)
 }
