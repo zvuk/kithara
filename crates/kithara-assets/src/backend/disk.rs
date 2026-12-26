@@ -11,7 +11,7 @@ use kithara_bufpool::HasPool;
 use kithara_platform::{CancelToken, sync::Arc, tokio::sync::watch};
 use kithara_storage::{
     AtomicChunked, AvailabilityObserver, MmapDriver, MmapOptions, MmapResource, OpenIntent,
-    OpenMode, Resource, ResourceRead, ResourceStatus, StorageError, StorageResource,
+    OpenMode, Resource, ResourceRead, ResourceStatus, StorageResource,
 };
 
 use super::AssetDeleter;
@@ -450,9 +450,6 @@ impl Assets for DiskAssetStore {
     }
 
     fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
-        if self.cancel.is_cancelled() {
-            return Err(StorageError::Cancelled.into());
-        }
         self.deleter.delete_asset(asset_root)
     }
 

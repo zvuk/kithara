@@ -171,7 +171,6 @@ where
     {
         let records_bytes = inner.capabilities().contains(Capabilities::EVICT);
         let config = Arc::clone(&deps.config);
-        let cancel = deps.cancel.clone();
         let pins = deps.pins.clone();
         let events = LeaseEvents::new(config.event_bus.clone());
         let evict = Arc::new(EvictAssets::new(inner, deps));
@@ -186,7 +185,7 @@ where
             on_invalidated,
             volatile,
         ));
-        LeaseAssets::with_byte_recorder(cached, cancel, availability, byte_recorder, events, pins)
+        LeaseAssets::with_byte_recorder(cached, availability, byte_recorder, events, pins)
     }
 
     /// Open a ready-to-use asset store.

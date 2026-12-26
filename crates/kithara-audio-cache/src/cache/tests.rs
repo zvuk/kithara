@@ -365,6 +365,7 @@ mod native {
 
     use kithara_assets::{AssetStore, StorageBackend};
     use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolRegion, PoolSlot, PooledVec, VecKey};
+    use kithara_platform::CancelToken;
     use kithara_sample::{I24, Sample, U24};
     use kithara_test_utils::kithara;
 
@@ -390,10 +391,11 @@ mod native {
         max_bytes: u64,
         max_assets: usize,
         retention: DiskRetentionPolicy,
+        cancel: CancelToken,
     ) -> AudioDisk<S> {
         let b = AssetStore::builder(pools).backend(StorageBackend::Disk { root: root.into() });
         let b = b.max_bytes(max_bytes);
-        let b = b.max_assets(max_assets).cancel(tok());
+        let b = b.max_assets(max_assets).cancel(cancel);
         AudioDisk::open(b.into_config(), retention).expect("d")
     }
 
@@ -421,7 +423,7 @@ mod native {
         assert_eq!(format!("{:?}", a[3].get()), format!("{:?}", eq));
         assert!(pools.stats().allocated_bytes >= 8 * size_of::<Sample<T>>());
         let root = tempfile::tempdir().expect("dir");
-        let disk = disk_store(root.path(), pools, 65536, 8, QuotaLru);
+        let disk = disk_store(root.path(), pools, 65536, 8, QuotaLru, tok());
         cache.config.disk = Some(Box::new(disk));
         let scan = cache.writer(&k, BackgroundScan).expect("s");
         let wrote = scan.write(&mut cache, 1, 3, None, &mut |_, _| Ok(val));
@@ -480,7 +482,18 @@ mod native {
 
     fn open_disk(root: &Path, quota: u64, retention: DiskRetentionPolicy) -> AudioCache<Pools> {
         let mut cache = make_cache(1024 * 1024);
-        let disk = disk_store(root, cache.pools().clone(), quota, 8, retention);
+        let disk = disk_store(root, cache.pools().clone(), quota, 8, retention, tok());
+        cache.config.disk = Some(Box::new(disk));
+        cache
+    }
+
+    fn single_root_cache(
+        root: &Path,
+        retention: DiskRetentionPolicy,
+        cancel: CancelToken,
+    ) -> AudioCache<Pools> {
+        let mut cache = make_cache(1024 * 1024);
+        let disk = disk_store(root, cache.pools().clone(), 4096, 1, retention, cancel);
         cache.config.disk = Some(Box::new(disk));
         cache
     }
@@ -700,6 +713,61 @@ mod native {
     }
 
     #[kithara::test]
+    fn unleased_ephemeral_writer_cannot_publish_after_capacity_returns() {
+        let root = tempfile::tempdir().expect("dir");
+        let mut cache = single_root_cache(root.path(), Ephemeral, tok());
+        let [a, b] = [1, 2].map(|id| key(&cache, id, 0, 0));
+        let held = scan_writer(&mut cache, &a);
+        assert_eq!(write_ramp(&mut cache, &held, 0), STORED);
+        let blocked = scan_writer(&mut cache, &b);
+        drop(held);
+        assert_eq!(write_ramp(&mut cache, &blocked, 0), UNAVAILABLE);
+        assert_eq!(cache.last_spill_status(), SpillStatus::Unavailable);
+        assert_eq!(cache.prefetch(&b, [0]), Ok(0));
+        let fresh = scan_writer(&mut cache, &b);
+        assert_eq!(write_ramp(&mut cache, &fresh, 0), STORED);
+        assert_eq!(cache.prefetch(&b, [0]), Ok(1));
+    }
+
+    #[kithara::test]
+    fn explicit_eviction_blocks_reuse_until_the_old_root_retires() {
+        let (_root, mut cache, k) = bootk(4096, QuotaLru);
+        let old = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &old, 0), STORED);
+        cache.evict_source(k.source_id());
+        let blocked = scan_writer(&mut cache, &k);
+        assert_eq!(cache.prefetch(&k, [0]), Ok(0));
+        assert_eq!(write_ramp(&mut cache, &blocked, 1), UNAVAILABLE);
+        drop(old);
+        let fresh = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &fresh, 1), STORED);
+        drop((fresh, blocked));
+        assert_eq!(cache.prefetch(&k, [0]), Ok(0));
+        assert_eq!(cache.prefetch(&k, [1]), Ok(1));
+    }
+
+    #[kithara::test]
+    fn cancelled_root_releases_the_only_disk_slot_across_reopen() {
+        for policy in [Ephemeral, QuotaLru] {
+            let root = tempfile::tempdir().expect("dir");
+            let cancel = tok();
+            let mut cache = single_root_cache(root.path(), policy, cancel.clone());
+            let first = key(&cache, 1, 0, 0);
+            let writer = scan_writer(&mut cache, &first);
+            assert_eq!(write_ramp(&mut cache, &writer, 0), STORED);
+            cancel.cancel();
+            drop((writer, cache));
+            assert_eq!(root_path(root.path(), &first).exists(), policy == QuotaLru);
+            let mut reopened = single_root_cache(root.path(), policy, tok());
+            let second = key(&reopened, 2, 0, 0);
+            let replacement = scan_writer(&mut reopened, &second);
+            assert_eq!(write_ramp(&mut reopened, &replacement, 0), STORED);
+            assert_eq!(reopened.prefetch(&second, [0]), Ok(1));
+            assert!(!root_path(root.path(), &first).exists());
+        }
+    }
+
+    #[kithara::test]
     fn reopened_ephemeral_writer_survives_concurrent_retirement() {
         let (root, mut cache, k) = bootk(4096, Ephemeral);
         let old = scan_writer(&mut cache, &k);
@@ -717,7 +785,7 @@ mod native {
     fn two_roots_fit_before_the_oldest_is_evicted() {
         let root = tempfile::tempdir().expect("dir");
         let mut cache = make_cache(1024 * 1024);
-        let disk = disk_store(root.path(), cache.pools().clone(), 4096, 2, QuotaLru);
+        let disk = disk_store(root.path(), cache.pools().clone(), 4096, 2, QuotaLru, tok());
         cache.config.disk = Some(Box::new(disk));
         let [a, b, c] = [1, 2, 3].map(|id| key(&cache, id, 0, 0));
         seed(&mut cache, &a);

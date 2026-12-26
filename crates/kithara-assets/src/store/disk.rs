@@ -141,6 +141,13 @@ impl OfflineRuntime {
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
+        if config
+            .cancel
+            .as_ref()
+            .is_some_and(CancelToken::is_cancelled)
+        {
+            return Ok(false);
+        }
         let mut pinned = self.pins.snapshot();
         let excluded = self.index.pinned_roots();
         let mut assets = 0;

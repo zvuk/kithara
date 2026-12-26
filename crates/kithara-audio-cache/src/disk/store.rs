@@ -77,14 +77,16 @@ struct ActiveRoot<S: HasPool<u8> + Send + Sync + 'static> {
     scope: AssetScope<S>,
     key: MaterializationKey,
     roots: Arc<RootRegistry<S>>,
-    delete: AtomicBool,
+    retention: DiskRetentionPolicy,
+    retiring: AtomicBool,
     reader: Option<AssetReader<S>>,
 }
 
 impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ActiveRoot<S> {
     fn drop(&mut self) {
         drop(self.reader.take());
-        if self.delete.load(Ordering::Acquire)
+        if (self.retention == DiskRetentionPolicy::Ephemeral
+            || self.retiring.load(Ordering::Acquire))
             && let Err(error) = self.scope.delete_asset()
         {
             tracing::warn!(%error, "audio page retirement failed");
@@ -122,16 +124,29 @@ pub(crate) trait DiskStore<E>: Send + Sync {
 }
 
 impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
-    fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<ActiveRoot<S>>, CacheError> {
+    fn active_root(
+        &self,
+        k: &MaterializationKey,
+    ) -> Result<Option<Arc<ActiveRoot<S>>>, CacheError> {
         let mut roots = self.roots.lock();
         while let Some(previous) = roots.get(k) {
             if let Some(active) = previous.upgrade() {
-                return Ok(active);
+                drop(roots);
+                if active.retiring.load(Ordering::Acquire) {
+                    return Err(CacheError::DiskPage);
+                }
+                return Ok(Some(active));
             }
             // The last owner removes the entry after disk retirement.
             roots = self.roots.wait(roots);
         }
-        drop(roots);
+        Ok(None)
+    }
+
+    fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<ActiveRoot<S>>, CacheError> {
+        if let Some(active) = self.active_root(k)? {
+            return Ok(active);
+        }
         let scope = self.scope(k)?;
         let lease = AssetResource::Named {
             namespace: "audio-pages".into(),
@@ -143,16 +158,21 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         }
         self.committed(&res, Some(0))?;
         let reader = match dp(self.store.acquire_resource(&res, None))? {
-            AcquisitionResult::Pending(w) => dp(w.commit(Some(0)))?,
+            AcquisitionResult::Pending(w) => {
+                let committed = dp(w.commit(Some(0)))?;
+                let local = dp(self.store.open_resource(&res, None))?;
+                drop(committed);
+                local
+            }
             AcquisitionResult::Ready(r) => r,
             _ => return Err(CacheError::DiskPage),
         };
         dp(scope.refresh_recency())?;
-        let delete = AtomicBool::new(self.retention == DiskRetentionPolicy::Ephemeral);
         let active = Arc::new(ActiveRoot {
             key: k.clone(),
             roots: Arc::clone(&self.roots),
-            delete,
+            retention: self.retention,
+            retiring: AtomicBool::new(false),
             scope,
             reader: Some(reader),
         });
@@ -214,7 +234,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             .filter_map(|(_, weak)| weak.upgrade())
             .collect();
         for active in matching {
-            active.delete.store(true, Ordering::Release);
+            active.retiring.store(true, Ordering::Release);
             deferred.insert(active.scope.asset_root().to_owned());
         }
         let pfx = format!("s{source_id:016x}-");
@@ -414,6 +434,9 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         codec: &DiskCodec<E>,
         refresh: bool,
     ) -> Result<Option<PageRead<E>>, CacheError> {
+        let Ok(active) = self.active_root(k) else {
+            return Ok(None);
+        };
         let Some((scope, reader)) = self.open_page(k, coord.0)? else {
             return Ok(None);
         };
@@ -432,6 +455,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         let res = dp(scope.key(&Self::resource(coord.0)))?;
         let codec = codec.clone();
         Ok(Some(Box::new(move |dst| {
+            let _lease = active;
             let result = Self::decode_samples(&reader, (start, len), dst, &codec);
             drop(reader);
             if result.is_err() {
@@ -450,7 +474,12 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         codec: &DiskCodec<E>,
     ) -> SpillStatus {
         let result = (|| {
-            let active = self.activate(k)?;
+            let active = match self.retention {
+                DiskRetentionPolicy::Ephemeral => {
+                    self.active_root(k)?.ok_or(CacheError::DiskPage)?
+                }
+                DiskRetentionPolicy::QuotaLru => self.activate(k)?,
+            };
             let res = dp(active.scope.key(&Self::resource(coord.0)))?;
             let (hdr, hlen) = Self::header(k, coord, span)?;
             let ns = samples.len();

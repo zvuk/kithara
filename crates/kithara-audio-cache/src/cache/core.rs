@@ -47,7 +47,7 @@ where
     pub(crate) clock: u64,
     retired: Retired<Page<B>>,
     #[field(get = "last_spill_status", copy)]
-    last_spill: SpillStatus,
+    pub(crate) last_spill: SpillStatus,
     retired_derived: Vec<AnyPage>,
     allocate: PageAllocator<S, B>,
     staging_bytes: usize,
@@ -416,7 +416,7 @@ where
             cancel,
             policy,
             key: key.clone(),
-            _lease: self.activate_disk(key),
+            lease: self.activate_disk(key),
         })
     }
 }

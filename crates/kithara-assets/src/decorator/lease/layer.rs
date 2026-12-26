@@ -4,7 +4,7 @@ use std::{num::NonZeroUsize, path::Path};
 
 use dashmap::{DashMap, mapref::entry::Entry};
 use kithara_events::EventBus;
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::sync::Arc;
 use kithara_storage::ResourceStatus;
 
 use super::{
@@ -87,8 +87,6 @@ pub struct LeaseAssets<A> {
     #[debug(skip)]
     availability: AvailabilityIndex,
     #[debug(skip)]
-    cancel: CancelToken,
-    #[debug(skip)]
     event_bus: LeaseEvents,
     #[debug(skip)]
     byte_recorder: Option<Arc<dyn ByteRecorder>>,
@@ -169,12 +167,8 @@ where
 
         let pins = self.pins.clone();
         let ar = asset_root.to_string();
-        let cancel = self.cancel.clone();
 
         Ok(LeaseGuard::new(move || {
-            if cancel.is_cancelled() {
-                return;
-            }
             tracing::trace!(asset_root = %ar, "LeaseGuard::drop - removing pin");
             if let Err(e) = pins.remove(&ar, durability) {
                 tracing::warn!(
@@ -189,7 +183,6 @@ where
     /// Create with byte recorder for asset-size tracking.
     pub(crate) fn with_byte_recorder(
         inner: Arc<A>,
-        cancel: CancelToken,
         availability: AvailabilityIndex,
         byte_recorder: Option<Arc<dyn ByteRecorder>>,
         event_bus: LeaseEvents,
@@ -197,7 +190,6 @@ where
     ) -> Self {
         Self {
             byte_recorder,
-            cancel,
             availability,
             event_bus,
             inner,
@@ -331,6 +323,7 @@ where
 mod tests {
     use std::{collections::HashSet, fs};
 
+    use kithara_platform::CancelToken;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -355,7 +348,6 @@ mod tests {
         let pins = make_pins_disk(dir);
         LeaseAssets::with_byte_recorder(
             disk,
-            CancelToken::never(),
             AvailabilityIndex::new(),
             None,
             LeaseEvents::new(None),
