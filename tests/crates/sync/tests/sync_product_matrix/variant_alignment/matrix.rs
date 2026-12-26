@@ -512,6 +512,19 @@ fn manual_switches_match(
             .all(|((window, target), (at, variant))| window.contains(at) && target == variant)
 }
 
+// MediaCodec prepares the incoming stream on a worker while offline output advances.
+#[cfg(target_os = "android")]
+async fn pace_switch(started: Instant, frames: usize) {
+    let spec = AudioSpec::stereo(NonZeroU32::new(CASE.sample_rate).expect("output rate"));
+    let elapsed = spec
+        .duration_for(u64::try_from(frames).expect("switch frames fit u64"))
+        .expect("switch duration");
+    let remaining = elapsed.saturating_sub(started.elapsed());
+    if !remaining.is_zero() {
+        sleep(remaining).await;
+    }
+}
+
 async fn run_switch_scenario(
     rig: &mut ProductHarness,
     probes: &mut [DeckProbe],
@@ -537,7 +550,11 @@ async fn run_switch_scenario(
                 .expect("manual variant exists");
             let mut switched = false;
             let mut applied = false;
+            #[cfg(target_os = "android")]
+            let started = Instant::now();
             for _ in 0..SWITCH_BUDGET_BLOCKS {
+                #[cfg(target_os = "android")]
+                pace_switch(started, take.pcm[0].len() / 2 - start).await;
                 take.capture(rig, probes, BLOCK).await;
                 let lagged = drain_abr_events(&mut events, |event| {
                     if is_manual_applied(&event, next) {
