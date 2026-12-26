@@ -140,6 +140,7 @@ mod portable {
         .join()
         .expect("foreign producer exits");
         assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        drop(trace);
     }
 
     fn assert_rate_response(command: u64, backlog: u64, new_start: u64, onset: u64) {
