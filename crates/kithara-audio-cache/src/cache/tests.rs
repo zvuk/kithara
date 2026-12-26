@@ -212,6 +212,25 @@ fn revision_cancellation_validation_and_generation_retirement() {
 }
 
 #[kithara::test]
+fn playback_updates_mapping_while_scan_preserves_playback() {
+    let (mut cache, k) = ram(128);
+    let scan = cache.writer(&k, BackgroundScan).expect("scan");
+    let playback = cache.writer(&k, Playback).expect("playback");
+    let prior = geometry(8);
+    let next = prior.with_render_revision(10);
+    scan.write(&mut cache, 0, 8, Some(prior), &mut ramp)
+        .expect("initial");
+    playback
+        .write(&mut cache, 0, 8, Some(next), &mut |_, _| Ok(0.5))
+        .expect("replace");
+    scan.write(&mut cache, 0, 8, Some(prior), &mut ramp)
+        .expect("rescan");
+    let audio = cache.pin(&k, 0..1).expect("pin");
+    assert_eq!(audio.view(0).expect("page").source_span(), Some(next));
+    assert_eq!(ch0(&audio, 0), &[0.5; 8]);
+}
+
+#[kithara::test]
 fn ram_scan_resistance_and_wire_descriptor_isolation() {
     type Unit = Sample<f32, Bounded<RatioBound<1>>>;
     let mut cache = make_cache(15 * 1024 * 1024);
@@ -370,7 +389,8 @@ mod native {
     use kithara_test_utils::kithara;
 
     use super::{
-        Pools, cfg_n, ch0, eq_err, geometry, key, make_cache, ramp, spec, tok, write_n, write_ramp,
+        F64Key, Pools, cfg_n, ch0, conv_cache, eq_err, geometry, key, make_cache, ramp, spec, tok,
+        write_n, write_ramp,
     };
     use crate::{
         AudioCache, AudioCacheConfig, AudioCacheWriter, AudioDisk, CacheElement,
@@ -739,6 +759,78 @@ mod native {
         assert_eq!(page.valid_frames(), 8);
         assert_eq!(page.source_span(), Some(span));
         assert_eq!(ch0(&audio, 0), &[0., 1., 2., 3., 4., 5., 6., 7.]);
+    }
+
+    #[kithara::test]
+    fn playback_replaces_prefetched_scan_without_changing_pins() {
+        let (_root, mut cache, k) = bootk(300, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(
+            scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp),
+            Ok(STORED)
+        );
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let old = cache.pin(&k, 0..1).expect("scan pin");
+        let bytes = cache.resident_bytes();
+        let playback = cache.writer(&k, Playback).expect("playback");
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        assert_eq!(cache.resident_bytes(), 2 * bytes);
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let new = cache.pin(&k, 0..1).expect("playback pin");
+        assert_eq!(new.view(0).expect("page").source_span(), Some(geometry(8)));
+        assert_eq!(ch0(&new, 0), &[0., 1., 2., 3., 4., 5., 6., 7.]);
+        assert_eq!(old.view(0).expect("page").source_span(), Some(geometry(3)));
+        assert_eq!(ch0(&old, 0)[7], 0.);
+        drop(old);
+        cache.collect();
+        assert_eq!(cache.resident_bytes(), bytes);
+    }
+
+    #[kithara::test]
+    fn playback_retires_conversions_after_native_eviction() {
+        let root = tempfile::tempdir().expect("root");
+        let mut cache = conv_cache::<f32>(1024 * 1024);
+        cache.config.codec = Some(DiskCodec::graph_f32());
+        let disk = disk_store(root.path(), cache.pools().clone(), 300, 1, QuotaLru, tok());
+        cache.config.disk = Some(Box::new(disk));
+        let k = cache.key(TrackScope::new(1), spec()).expect("key");
+        let scan = cache.writer(&k, BackgroundScan).expect("scan");
+        assert_eq!(
+            scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp),
+            Ok(STORED)
+        );
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let native = cache.resident_bytes();
+        let old = cache
+            .prepare::<F64Key>(&k, 0..1, Exact)
+            .expect("converted scan");
+        cache.evict_one().expect("evict native");
+        let converted = cache.resident_bytes();
+        assert!(converted > 0);
+        let playback = cache.writer(&k, Playback).expect("playback");
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let new = cache
+            .prepare::<F64Key>(&k, 0..1, Exact)
+            .expect("converted playback");
+        assert_eq!(new.view(0).expect("page").valid_frames(), 8);
+        assert_eq!(new.view(0).expect("page").source_span(), Some(geometry(8)));
+        assert_eq!(ch0(&new, 0)[7].get(), 7.);
+        assert_eq!(old.view(0).expect("page").source_span(), Some(geometry(3)));
+        assert_eq!(ch0(&old, 0)[7].get(), 0.);
+        cache.collect();
+        assert_eq!(cache.resident_bytes(), native + 2 * converted);
+        drop(old);
+        cache.collect();
+        assert_eq!(cache.resident_bytes(), native + converted);
     }
 
     #[kithara::test]

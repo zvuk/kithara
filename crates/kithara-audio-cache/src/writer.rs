@@ -33,6 +33,16 @@ pub enum WriteStatus {
 }
 
 impl AudioCacheWriter {
+    fn can_reuse<B: PlaneStorage>(
+        &self,
+        page: &Page<B>,
+        frames: usize,
+        span: Option<SourceSpan>,
+    ) -> bool {
+        self.policy == CacheWritePolicy::BackgroundScan
+            || (page.frames == frames && page.span == span)
+    }
+
     fn check_write<S: Send + Sync + 'static, B: PlaneStorage>(
         &self,
         cache: &AudioCache<S, B>,
@@ -83,7 +93,9 @@ impl AudioCacheWriter {
     {
         self.check_write(cache, index, frames, span)?;
         let pf = cache.config.page_frames;
-        if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index)) {
+        if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index))
+            && self.can_reuse(&entry.page, frames, span)
+        {
             cache.clock = cache.clock.saturating_add(1);
             entry.touched = cache.clock;
             return Ok(WriteStatus::Resident);

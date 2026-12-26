@@ -143,15 +143,7 @@ where
             }
             false
         });
-        let keys: Vec<DerivedId> = self
-            .derived
-            .keys()
-            .filter(|(k, _, _, _)| k.source_id == source_id)
-            .cloned()
-            .collect();
-        let pinned = keys.into_iter().filter_map(|dk| self.derived.remove(&dk));
-        self.retired_derived
-            .extend(pinned.filter(|s| !s.is_unpinned()));
+        self.retire_conversions(|key, _| key.source_id == source_id);
         if let Some(d) = &mut self.config.disk {
             d.evict_source(source_id);
         }
@@ -159,13 +151,19 @@ where
 
     pub(crate) fn insert(&mut self, k: &MaterializationKey, idx: usize, page: Page<B>) {
         self.clock = self.clock.saturating_add(1);
-        self.pages.insert(
+        self.retire_conversions(|key, index| key == k && index == idx);
+        let old = self.pages.insert(
             (k.clone(), idx),
             Entry {
                 page: Arc::new(page),
                 touched: self.clock,
             },
         );
+        if let Some(entry) = old
+            && Arc::strong_count(&entry.page) > 1
+        {
+            self.retired.retire(entry.page);
+        }
     }
 
     /// Mint a content key with the cache representation, layout and geometry.
@@ -319,6 +317,14 @@ where
             .chain(self.retired.iter().map(|p| page_bytes(&p.samples)))
             .chain(self.retired_derived.iter().map(|s| s.bytes))
             .sum()
+    }
+
+    fn retire_conversions(&mut self, matches: impl Fn(&MaterializationKey, usize) -> bool) {
+        let removed = self
+            .derived
+            .extract_if(|(key, _, _, index), _| matches(key, *index));
+        self.retired_derived
+            .extend(removed.filter_map(|(_, page)| (!page.is_unpinned()).then_some(page)));
     }
 
     pub(crate) fn spill(
