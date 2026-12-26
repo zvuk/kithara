@@ -83,20 +83,20 @@ impl<T: GlideSample> GlideEngine<T> {
             output.push(T::output_buffer(pools, max_output_frames)?);
         }
         Ok(Self {
-            output,
             windows,
             positions,
             levels,
             history,
-            interpolation,
-            max_input_frames,
-            max_output_frames,
             filter: T::Filter::new(channels, frames)?,
             lookahead: T::Filter::new(channels, frames)?,
             candidate: T::Filter::new(channels, frames)?,
+            output,
             tuned: None,
             seeded: false,
+            interpolation,
             sample_rate: sample_rate(settings.mode),
+            max_input_frames,
+            max_output_frames,
         })
     }
 

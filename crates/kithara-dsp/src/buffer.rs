@@ -156,7 +156,7 @@ pub fn permute_typed_channels<T: SampleRepr, P: SamplePolicy<T>, const N: usize>
             continue;
         }
         let frames = buffer.frames().get();
-        for frame in 0..frames {
+        (0..frames).try_for_each(|frame| {
             let error = SignalError::FrameRange {
                 start: frame,
                 end: frame.saturating_add(1),
@@ -176,7 +176,8 @@ pub fn permute_typed_channels<T: SampleRepr, P: SamplePolicy<T>, const N: usize>
                 }
                 dst = src;
             }
-        }
+            Ok::<_, SignalError>(())
+        })?;
     }
     Ok(())
 }

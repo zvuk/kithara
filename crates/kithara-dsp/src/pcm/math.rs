@@ -244,7 +244,9 @@ pub(crate) fn float_downmix_pass<
         input.chunks_exact(channels.get()),
         write,
         |frame, _| {
-            let first = frame.first().map_or(T::from_ratio(0, 1), |s| s.get());
+            let first = frame
+                .first()
+                .map_or_else(|| T::from_ratio(0, 1), |s| s.get());
             let sum = frame.iter().skip(1).fold(first, |s, v| s.add(v.get()));
             finish_float(sum.mul_raw(scale), store)
         },

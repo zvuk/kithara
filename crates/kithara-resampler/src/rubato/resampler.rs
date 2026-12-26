@@ -56,10 +56,10 @@ impl<T: RubatoSample> RubatoResampler<T> {
             target_sample_rate: non_zero_rate("target", target_rate)?,
         };
         Ok(Self {
+            channels: settings.channels,
+            mode,
             config,
             inner,
-            mode,
-            channels: settings.channels,
             total_in: 0,
             total_out: 0,
             tail: None,

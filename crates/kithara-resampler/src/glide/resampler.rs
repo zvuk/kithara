@@ -30,7 +30,6 @@ impl Cursor {
         let product_error = ramp.held().map_or(0.0, |rate| {
             rate.mul_add(frames.to_f64().unwrap_or(0.0), -offset)
         });
-        // TwoSum keeps the low bits of the phase across input window changes.
         let sum = self.position + offset;
         let step = sum - self.position;
         let error = (self.position - (sum - step)) + (offset - step);
@@ -47,28 +46,24 @@ impl Cursor {
         (self.position - self.consumed + self.residual).max(0.0)
     }
 
-    fn reached(self, ramp: RateRamp, span: f64, target: f64) -> bool {
+    fn reached(self, ramp: RateRamp, span: f64) -> bool {
         self.local() + 1.0 >= span + 1.0
             || ramp
                 .held()
-                .is_some_and(|ratio| self.position / ratio >= target / ratio)
+                .is_some_and(|ratio| self.position / ratio >= (self.consumed + span) / ratio)
     }
 
-    fn consumed(
-        self,
-        span_frames: usize,
-        input_frames: usize,
-        final_input: bool,
-        reached: bool,
-    ) -> usize {
-        if final_input && reached {
+    fn consumed(self, ramp: RateRamp, input_frames: usize, complete: bool) -> usize {
+        if complete {
             return input_frames;
         }
-        let stepped = ((self.local() + 1.0).floor() - 1.0)
+        let whole = self.local().floor();
+        let carry = self.reached(ramp, whole + 1.0);
+        whole
             .to_usize()
-            .unwrap_or(usize::MAX);
-        let floor = if reached { span_frames } else { 0 };
-        stepped.max(floor).min(input_frames.saturating_sub(1))
+            .unwrap_or(usize::MAX)
+            .saturating_add(usize::from(carry))
+            .min(input_frames.saturating_sub(1))
     }
 }
 
@@ -106,11 +101,11 @@ impl<T: GlideSample> GlideResampler<T> {
             engine,
             ramp,
             filter_ratio: ramp.current().max(ramp.target()),
-            input_frames,
             channels: settings.channels,
             mode: settings.mode,
             options: settings.options,
             cursor: Cursor::default(),
+            input_frames,
             finished: false,
         })
     }
@@ -210,20 +205,13 @@ impl<T: GlideSample> GlideResampler<T> {
         };
         let span_frames = input_frames.saturating_sub(after);
         let span = span_frames.to_f64().unwrap_or(0.0);
-        let target = self.cursor.consumed + span;
         let mut produced = T::positions(ramp, self.cursor.local() + 1.0, span + 1.0, positions);
-        while produced > 0
-            && self
-                .cursor
-                .advance(ramp, produced - 1)
-                .reached(ramp, span, target)
-        {
+        while produced > 0 && self.cursor.advance(ramp, produced - 1).reached(ramp, span) {
             produced -= 1;
         }
         let mut cursor = self.cursor.advance(ramp, produced);
-        let reached = cursor.reached(ramp, span, target);
-        let complete = final_input && reached;
-        let consumed = cursor.consumed(span_frames, input_frames, final_input, reached);
+        let complete = final_input && cursor.reached(ramp, span);
+        let consumed = cursor.consumed(ramp, input_frames, complete);
         if produced == 0 && consumed == 0 {
             return Ok((0, 0));
         }

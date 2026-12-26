@@ -75,15 +75,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
     ) -> Result<(), StatefulError> {
         shape(planes, &range, self.channels.get(), self.block.get())?;
         let capacity = self.capacity.get();
-        let maximum = capacity.to_f64().ok_or(StatefulError::Parameters)?;
-        if !(1.0..=maximum).contains(&delay) || !feedback.is_finite() || feedback.abs() >= 1.0 {
-            return Err(StatefulError::Parameters);
-        }
-        let whole = delay.floor().to_usize().ok_or(StatefulError::Parameters)?;
-        let fraction = delay - delay.floor();
-        if whole > capacity || (fraction > 0.0 && whole >= capacity) {
-            return Err(StatefulError::Parameters);
-        }
+        let (whole, fraction) = delay_taps(delay, capacity, feedback)?;
         let newer_gain = T::coefficient(1.0 - fraction)?;
         let older_gain = T::coefficient(fraction)?;
         let feedback = T::coefficient(feedback)?;
@@ -91,26 +83,27 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
             return Err(StatefulError::Parameters);
         }
         let unity = T::coefficient(1.0)?;
-        for (((plane, ring), journal), output) in planes
+        planes
             .iter()
             .zip(self.ring.chunks_exact(capacity))
             .zip(self.journal.chunks_exact_mut(self.block.get()))
             .zip(self.output.chunks_exact_mut(self.block.get()))
-        {
-            let input = plane.get(range.clone()).ok_or(StatefulError::Shape)?;
-            for (frame, (sample, slot)) in input.iter().zip(output).enumerate() {
-                let newer = read(ring, journal, self.cursor, frame, whole)?;
-                let older = if fraction == 0.0 {
-                    newer
-                } else {
-                    read(ring, journal, self.cursor, frame, whole.saturating_add(1))?
-                };
-                let y = T::dot(&[newer, older], &[newer_gain, older_gain])?;
-                let next = T::dot(&[T::input(*sample)?, y], &[unity, feedback])?;
-                *slot = T::output(y, store)?;
-                *journal.get_mut(frame).ok_or(StatefulError::Shape)? = next;
-            }
-        }
+            .try_for_each(|(((plane, ring), journal), output)| {
+                let input = plane.get(range.clone()).ok_or(StatefulError::Shape)?;
+                for (frame, (sample, slot)) in input.iter().zip(output).enumerate() {
+                    let newer = read(ring, journal, self.cursor, frame, whole)?;
+                    let older = if fraction == 0.0 {
+                        newer
+                    } else {
+                        read(ring, journal, self.cursor, frame, whole.saturating_add(1))?
+                    };
+                    let y = T::dot(&[newer, older], &[newer_gain, older_gain])?;
+                    let next = T::dot(&[T::input(*sample)?, y], &[unity, feedback])?;
+                    *slot = T::output(y, store)?;
+                    *journal.get_mut(frame).ok_or(StatefulError::Shape)? = next;
+                }
+                Ok::<_, StatefulError>(())
+            })?;
         for (((plane, ring), journal), output) in planes
             .iter_mut()
             .zip(self.ring.chunks_exact_mut(capacity))
@@ -120,7 +113,10 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
             let mut cursor = self.cursor;
             for &value in journal.iter().take(range.len()) {
                 *ring.get_mut(cursor).ok_or(StatefulError::Shape)? = value;
-                cursor = advance(cursor, capacity);
+                cursor = cursor.wrapping_add(1);
+                if cursor == capacity {
+                    cursor = 0;
+                }
             }
             let dest = plane.get_mut(range.clone()).ok_or(StatefulError::Shape)?;
             dest.copy_from_slice(output.get(..range.len()).ok_or(StatefulError::Shape)?);
@@ -136,12 +132,16 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
             .saturating_add(size_of_val(&*self.output))
     }
 }
-fn advance(cursor: usize, capacity: usize) -> usize {
-    if cursor.saturating_add(1) == capacity {
-        0
-    } else {
-        cursor.saturating_add(1)
+fn delay_taps(delay: f64, capacity: usize, feedback: f64) -> Result<(usize, f64), StatefulError> {
+    if !feedback.is_finite() || feedback.abs() >= 1.0 {
+        return Err(StatefulError::Parameters);
     }
+    let whole = delay.to_usize().ok_or(StatefulError::Parameters)?;
+    let fraction = delay.fract();
+    if whole == 0 || whole > capacity || (whole == capacity && fraction > 0.0) {
+        return Err(StatefulError::Parameters);
+    }
+    Ok((whole, fraction))
 }
 fn read<H: Copy>(
     ring: &[H],

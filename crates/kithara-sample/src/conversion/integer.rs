@@ -27,7 +27,7 @@ impl RoundNearest {
         if rounded == 1_u128 << 127 {
             return i128::MIN;
         }
-        let rounded = i128::try_from(rounded).expect("rounded magnitude is below 2^127");
+        let rounded = i128::try_from(rounded).expect("invariant: magnitude < 2^127");
         if code < 0 { -rounded } else { rounded }
     }
 }
@@ -53,7 +53,7 @@ impl IntegerRounding for RoundNearest {
     #[inline]
     fn integer(code: i128, divisor: i128) -> i128 {
         let divisor = NonZeroU128::new(divisor.unsigned_abs())
-            .expect("conversion divisor is a positive power of two");
+            .expect("invariant: divisor is a positive power of two");
         Self::ratio(code, divisor)
     }
 }
