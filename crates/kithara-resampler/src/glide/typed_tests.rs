@@ -125,6 +125,19 @@ fn drain<T: Copy>(r: &mut impl Resampler<T>, input: &[T], cap: usize) -> (usize,
 }
 
 #[kithara::test(native)]
+fn typed_rebuild_keeps_exact_stereo_capacity() {
+    let backend = GlideBackend::new().for_sample::<Sample<i32>>();
+    let config = settings(1.0, 2, 4_096, 1 << 20);
+    let bytes = (2 * 4_099 + 4) * size_of::<i128>()
+        + 32_770 * (size_of::<(usize, f64)>() + 2 * size_of::<Sample<i32>>());
+    for _ in 0..3 {
+        let stream = backend.build(&config).expect("stereo Glide");
+        assert_eq!(config.pools.stats().allocated_bytes, bytes);
+        drop(stream);
+    }
+}
+
+#[kithara::test(native)]
 fn position_and_output_planes_share_the_region_budget() {
     let backend = GlideBackend::new();
     let typed = backend.for_sample::<Sample<i64>>();
@@ -385,18 +398,13 @@ fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
 #[kithara::test(native)]
 fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
     let sample = Sample::<i64>::new(123).expect("sample");
-    let backend = GlideBackend::with_config(GlideConfig {
-        anti_alias: false,
-        interpolation: Interpolation::Linear,
-    })
-    .for_sample::<Sample<i64>>();
     let check = |frames: u16, total: u16, capacities: &[usize]| {
         let ratio = f64::from(frames) / f64::from(total);
         let (frames, total) = (usize::from(frames), usize::from(total));
         let input = vec![sample; frames];
         let s = settings(ratio, 1, frames.max(32), 4 * 1024 * 1024);
         for &capacity in capacities {
-            let mut resampler = backend.build(&s).expect("flush resampler");
+            let mut resampler = configured(s.clone(), false, Interpolation::Linear);
             let mut consumed = 0;
             for start in (0..total).step_by(capacity) {
                 let mut output = vec![Sample::<i64>::new(0).expect("sentinel"); capacity];
@@ -425,9 +433,8 @@ fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
         (44_100.0 / 48_000.0, 180, 180),
         (54_400.0 / 48_000.0, 40, 40),
     ] {
-        let mut stream = backend
-            .build(&settings(ratio, 1, 1, 4 * 1024 * 1024))
-            .expect("stream");
+        let config = settings(ratio, 1, 1, 4 * 1024 * 1024);
+        let mut stream = configured(config, false, Interpolation::Linear);
         let mut consumed = 0;
         for _ in 0..steps {
             let c = process(&mut stream, &[sample; 2], &mut out[..2]);

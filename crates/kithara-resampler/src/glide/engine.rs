@@ -72,8 +72,6 @@ impl<T: GlideSample> GlideEngine<T> {
         let max_output_frames =
             max_output_frames(max_input_frames, settings.options.max_ratio_adjustment);
         let positions = T::Positions::prepare(pools, max_output_frames)?;
-        let levels = T::Pool::prepare(pools, channels.get())?;
-        let history = T::Pool::prepare(pools, channels.get())?;
         let mut windows = SmallVec::new();
         let mut output = SmallVec::new();
         let window_len = max_input_frames
@@ -86,8 +84,8 @@ impl<T: GlideSample> GlideEngine<T> {
         Ok(Self {
             windows,
             positions,
-            levels,
-            history,
+            levels: T::Pool::prepare(pools, channels.get())?,
+            history: T::Pool::prepare(pools, channels.get())?,
             filter: T::Filter::new(channels, frames)?,
             lookahead: T::Filter::new(channels, frames)?,
             candidate: T::Filter::new(channels, frames)?,
