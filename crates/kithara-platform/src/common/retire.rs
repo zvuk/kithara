@@ -20,6 +20,11 @@ impl<T> Retired<T> {
         self.displaced.retain(|value| Arc::strong_count(value) > 1);
     }
 
+    /// Borrow retained values for off-RT payload accounting.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.displaced.iter().map(|value| &**value)
+    }
+
     /// Free every quiesced value, then hold `displaced` until a later call
     /// finds it quiesced.
     pub fn retire(&mut self, displaced: Arc<T>) {

@@ -5139,6 +5139,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-audio-cache"
+version = "0.0.1-alpha5"
+dependencies = [
+ "delegate",
+ "fieldwork",
+ "kithara-assets",
+ "kithara-bufpool",
+ "kithara-platform",
+ "kithara-sample",
+ "kithara-signal",
+ "kithara-test-utils",
+ "kithara-workspace-hack",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "kithara-audio-tests"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -6111,6 +6129,7 @@ dependencies = [
  "delegate",
  "js-sys",
  "kithara",
+ "kithara-audio-cache",
  "kithara-integration-tests",
  "kithara-sampler",
  "kithara-test-dylib",

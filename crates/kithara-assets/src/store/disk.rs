@@ -67,6 +67,9 @@ where
 
     availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>());
     availability.reconcile_files(&root_dir);
+    for root in lru.roots() {
+        lru.update_bytes(&root, availability.verified_committed_bytes(&root, &[]));
+    }
     availability.attach_to(&hub);
     if offline_index.corruption().is_none()
         && let Err(error) = offline_index.reconcile(&availability)
@@ -127,6 +130,41 @@ pub(super) struct OfflineRuntime {
     pub(super) index: OfflinePinIndex,
     pub(super) lru: LruIndex,
     pub(super) pins: PinsIndex,
+}
+
+impl OfflineRuntime {
+    pub(super) fn make_room<S>(
+        &self,
+        config: &AssetStoreConfig<S>,
+        bytes: u64,
+        assets: usize,
+    ) -> crate::AssetsResult<bool>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let mut limits = crate::index::EvictConfig {
+            max_assets: config.max_assets,
+            max_bytes: config.max_bytes,
+        };
+        if let Some(limit) = limits.max_bytes {
+            let Some(remaining) = limit.checked_sub(bytes) else {
+                return Ok(false);
+            };
+            limits.max_bytes = Some(remaining);
+        }
+        if let Some(limit) = limits.max_assets {
+            let Some(remaining) = limit.checked_sub(assets) else {
+                return Ok(false);
+            };
+            limits.max_assets = Some(remaining);
+        }
+        let pinned = self.pins.snapshot();
+        let excluded = self.index.pinned_roots();
+        for candidate in self.lru.eviction_candidates(&limits, &pinned, &excluded) {
+            self.deleter.delete_asset(&candidate)?;
+        }
+        Ok(self.lru.fits(&limits))
+    }
 }
 
 /// Unique throwaway disk root used when the builder gets no backend. The

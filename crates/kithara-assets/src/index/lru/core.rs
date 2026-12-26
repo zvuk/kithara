@@ -45,6 +45,18 @@ impl LruIndex {
         self.inner.attach_to(hub);
     }
 
+    delegate::delegate! {
+        to self.inner.state.lock() {
+            #[must_use]
+            #[call(contains_key)]
+            pub(crate) fn contains(&self, root: &str) -> bool;
+            #[must_use]
+            pub(crate) fn roots(&self) -> Vec<String>;
+            #[call(total_bytes)]
+            pub(crate) fn total_bytes_best_effort(&self) -> u64;
+        }
+    }
+
     pub(crate) fn ephemeral() -> Self {
         Self {
             inner: Arc::new(IndexCell::new(Mutex::default())),
@@ -61,6 +73,15 @@ impl LruIndex {
     ) -> Vec<String> {
         let st = self.inner.state.lock();
         st.eviction_candidates(cfg, pinned, offline_excluded)
+    }
+
+    #[must_use]
+    pub(crate) fn fits(&self, config: &EvictConfig) -> bool {
+        let state = self.inner.state.lock();
+        config.max_assets.is_none_or(|limit| state.len() <= limit)
+            && config
+                .max_bytes
+                .is_none_or(|limit| state.total_bytes() <= limit)
     }
 
     /// Remove an asset from the index (eviction or full deletion).
@@ -80,10 +101,6 @@ impl LruIndex {
             flush_sync(&self.inner)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn total_bytes_best_effort(&self) -> u64 {
-        self.inner.state.lock().total_bytes()
     }
 
     /// Touch (mark as most-recent) an asset. Returns `true` if a new
