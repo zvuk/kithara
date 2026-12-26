@@ -626,7 +626,7 @@ async fn a_scheduled_pass_seeks_before_it_decodes_anything(analysis_pcm: &'stati
 
 #[kithara::test(cfg(feature = "analysis-loudness"))]
 async fn partially_removed_priming_preserves_media_zero(analysis_pcm: &'static [f32]) {
-    for chunk in [256, 8_820] {
+    for (chunk, prefix) in [(256, 0), (8_820, 0), (256, 256), (8_820, 256)] {
         let mut source = Source::new(analysis_pcm, 2_105)
             .flooring(529)
             .reporting(Some(1_576))
@@ -634,14 +634,19 @@ async fn partially_removed_priming_preserves_media_zero(analysis_pcm: &'static [
         source.media_origin = Some(spec().duration_for(1_105).expect("media origin"));
         source.visible_origin = Some(spec().duration_for(529).expect("visible origin"));
         let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools()).with_local_peak_rms();
+        let media = source.media_origin;
+        let visible = source.visible_origin;
         let mut pass = Pass::open(source, builder);
+        if prefix > 0 {
+            pass.offer_with_origins(0, prefix, media, visible);
+        }
         assert_eq!(pass.drive(consts::TICKS).await, Drive::Ended);
         let completion = pass.completion.take().expect("completion");
         let AnalysisOutcome::Incomplete(progress) = completion.outcome().await else {
             panic!("only the removed priming must remain uncovered");
         };
         let analysis = progress.analysis();
-        assert_eq!(analysis.missing(), vec![0..529]);
+        assert_eq!(analysis.missing(), vec![prefix..529]);
         let series = analysis.local_peak_rms().expect("local result");
         assert_eq!(series.mapping_offset(), 1_105);
         assert_eq!(series.processed_frames(), 4_000);

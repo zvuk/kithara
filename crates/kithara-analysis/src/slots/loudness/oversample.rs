@@ -58,22 +58,17 @@ fn bessel(x: f64) -> f64 {
     sum
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use kithara_test_fixtures::analysis_fixtures::local_impulse_reference;
     use kithara_test_utils::kithara;
 
     use super::{CENTER, Oversampler};
 
     #[kithara::test]
-    fn ffmpeg_impulse_stays_at_media_zero() {
+    fn ffmpeg_impulse_stays_at_media_zero(local_impulse_reference: [f64; 4]) {
         let filter = Oversampler::default();
-        let expected = [
-            1.0,
-            0.9000832353317271,
-            0.6359607479461544,
-            0.2994068400760173,
-        ];
-        for (phase, expected) in expected.into_iter().enumerate() {
+        for (phase, expected) in local_impulse_reference.into_iter().enumerate() {
             let actual = filter.sample(phase, |index| if index == CENTER { 1.0 } else { 0.0 });
             assert!((actual - expected).abs() <= 1e-12);
         }

@@ -131,3 +131,47 @@ fn local_peak_reference() -> Vec<u8> {
         .flat_map(f64::to_le_bytes)
         .collect()
 }
+
+#[kithara::asset(ext = "f32le", content_type = "application/octet-stream", embed)]
+#[case::half(88_200, 0.5, false)]
+#[case::inverted(44_100, 0.5, true)]
+#[case::above_unity(44_100, 1.5, false)]
+#[case::checkpoint(55_125, 0.6, false)]
+#[case::loud(22_050, 0.9, false)]
+#[case::quiet(66_150, 0.1, false)]
+#[case::faint(22_050, 0.001, false)]
+fn local_tone(frames: u32, amplitude: f32, inverted: bool) -> Vec<u8> {
+    (0..frames)
+        .flat_map(|frame| {
+            let phase = std::f64::consts::TAU * 50.0 * f64::from(frame) / 44_100.0;
+            let sample = (f64::from(amplitude) * phase.sin())
+                .to_f32()
+                .expect("bounded amplitude fits f32");
+            [sample, if inverted { -sample } else { sample }]
+        })
+        .flat_map(f32::to_le_bytes)
+        .collect()
+}
+
+#[kithara::asset(ext = "f32le", content_type = "application/octet-stream", embed)]
+#[case::stereo()]
+fn local_priming() -> Vec<u8> {
+    std::iter::repeat_n(2.0_f32, 1_024 * 2)
+        .flat_map(f32::to_le_bytes)
+        .collect()
+}
+
+/// First four output phases of the `FFmpeg` impulse in the local peak profile.
+#[kithara::asset(ext = "f64le", content_type = "application/octet-stream", embed)]
+#[case::default()]
+fn local_impulse_reference() -> Vec<u8> {
+    [
+        1.0,
+        0.9000832353317271,
+        0.6359607479461544,
+        0.2994068400760173,
+    ]
+    .into_iter()
+    .flat_map(f64::to_le_bytes)
+    .collect()
+}

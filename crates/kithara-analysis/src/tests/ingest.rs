@@ -89,7 +89,6 @@ fn a_range_the_beat_pass_turned_down_is_told_apart_from_one_it_has(analysis_pcm:
 #[cfg(feature = "analysis-loudness")]
 pub(crate) mod local_peak_rms {
     use std::{
-        f64::consts::PI,
         num::{NonZeroU32, NonZeroU64},
         ops::Range,
     };
@@ -97,6 +96,7 @@ pub(crate) mod local_peak_rms {
     use kithara_platform::time::Duration;
     use kithara_resampler::rubato::RubatoBackend;
     use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout, FrameCoverage};
+    use kithara_test_fixtures::analysis_fixtures::LocalPcm;
     use kithara_test_utils::{
         bufpool::{Pools, TestPools, pools, sample_buffer},
         kithara,
@@ -114,7 +114,6 @@ pub(crate) mod local_peak_rms {
     const PROCESSED: u32 = 176_400;
     const BLOCK: u64 = 88_200;
     pub(crate) const CHANNELS: usize = 2;
-    const HZ: f64 = 50.0;
     const AMP: f32 = 1.5;
     const TOL_DB: f64 = 0.1;
 
@@ -126,20 +125,6 @@ pub(crate) mod local_peak_rms {
 
     fn source_frames(seconds_num: u64, seconds_den: u64) -> u64 {
         u64::from(RATE) * seconds_num / seconds_den
-    }
-
-    pub(crate) fn stereo_tone(frames: u64, amp: f32, invert_right: bool) -> Vec<f32> {
-        let count = frames.to_usize().expect("frames");
-        let mut pcm = Vec::with_capacity(count * CHANNELS);
-        for frame in 0..count {
-            let sample = (f64::from(amp)
-                * (2.0 * PI * HZ * frame.to_f64().expect("frame") / f64::from(RATE)).sin())
-            .to_f32()
-            .expect("sample");
-            pcm.push(sample);
-            pcm.push(if invert_right { -sample } else { sample });
-        }
-        pcm
     }
 
     pub(crate) fn chunk(pools: &Pools, samples: &[f32], at: u64) -> AudioChunk {
@@ -308,7 +293,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn rejected_media_origin_does_not_set_the_beat_origin() {
         let pools = pools();
-        let pcm = stereo_tone(1_024, 0.5, false);
+        let pcm = LocalPcm::Half.frames(1_024);
         let mut bad = chunk(&pools, &pcm, 0);
         bad.meta.media_origin = Some(Duration::from_nanos(10_000));
         bad.meta.visible_origin = Some(Duration::from_millis(10));
@@ -333,7 +318,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn trimmed_media_resumes_without_covering_priming() {
         let pools = pools();
-        let pcm = stereo_tone(128, 0.5, false);
+        let pcm = LocalPcm::Half.frames(128);
         let origin = AudioSpec::mono(rate()).duration_for(1_024).expect("origin");
         let at = |samples: &[f32], start| {
             let mut audio = chunk(&pools, samples, start);
@@ -345,15 +330,25 @@ pub(crate) mod local_peak_rms {
         let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
         let built = builder(&pools).with_weighted_loudness(preparation);
         let expected = measure(&pcm);
-        for (via_ring, start) in [(false, 1_024), (true, 1_024), (false, 529), (true, 529)] {
+        for (via_ring, start, prefix) in [
+            (false, 1_024, 0),
+            (true, 1_024, 0),
+            (false, 529, 0),
+            (true, 529, 0),
+            (false, 529, 256),
+            (true, 529, 256),
+        ] {
             let mut pass = built
                 .build(rate(), "trimmed".into(), 0, AnalysisDemand::ALL)
                 .expect("combined pass");
             let last = at(&pcm[128..], 1_088);
             assert_eq!(offer(&mut pass, &pools, &last, via_ring), Ingest::Deferred);
             assert_eq!(pass.ordered_next(), Some(0));
-            let priming = usize::try_from(1_024 - start).expect("priming frames");
-            let mut first_pcm = vec![2.0; priming * CHANNELS];
+            if prefix > 0 {
+                let head = at(&LocalPcm::Priming.frames(prefix), 0);
+                assert_eq!(offer(&mut pass, &pools, &head, via_ring), Ingest::Accepted);
+            }
+            let mut first_pcm = LocalPcm::Priming.frames(1_024 - start);
             first_pcm.extend_from_slice(&pcm[..128]);
             let first = at(&first_pcm, start);
             assert_eq!(offer(&mut pass, &pools, &first, via_ring), Ingest::Accepted);
@@ -371,11 +366,11 @@ pub(crate) mod local_peak_rms {
             assert_eq!(pass.ordered_next(), Some(1_088));
             assert_eq!(offer(&mut pass, &pools, &last, via_ring), Ingest::Accepted);
             let analysis = finish(&mut pass, 1_152);
-            assert_eq!(analysis.missing(), vec![0..start]);
+            assert_eq!(analysis.missing(), vec![prefix..start]);
             assert_eq!(series(&analysis).mapping_offset(), 1_024);
             assert_same_blocks(series(&analysis), series(&expected));
             let weighted = analysis.weighted_loudness().expect("prepared powers");
-            assert_eq!(weighted.covered_frames(), 0);
+            assert_eq!(weighted.covered_frames(), prefix);
             assert_eq!(weighted.bars()[0].power(), None);
             assert!(analysis.loudness().is_none());
         }
@@ -385,10 +380,10 @@ pub(crate) mod local_peak_rms {
     fn rejected_nonfinite_or_oversized_trimmed_chunk_leaves_pass_unchanged() {
         let pools = pools();
         let origin = AudioSpec::mono(rate()).duration_for(1_024).expect("origin");
-        let valid = chunk(&pools, &stereo_tone(512, 0.5, false), 0);
+        let valid = chunk(&pools, &LocalPcm::Half.frames(512), 0);
         let built = builder(&pools);
         for bad in [f32::NAN, f32::INFINITY] {
-            let mut pcm = stereo_tone(1_024, 0.5, false);
+            let mut pcm = LocalPcm::Half.frames(1_024);
             pcm[0] = bad;
             for via_ring in [false, true] {
                 let mut pass = built
@@ -435,7 +430,7 @@ pub(crate) mod local_peak_rms {
             .expect("pass");
         let mut oversized = chunk(
             &pools,
-            &stereo_tone(32, 0.5, false),
+            &LocalPcm::Half.frames(32),
             crate::consts::LOCAL_MAX_SOURCE_FRAMES - 16,
         );
         oversized.meta.media_origin = Some(Duration::ZERO);
@@ -458,8 +453,8 @@ pub(crate) mod local_peak_rms {
         let origin = AudioSpec::new(ChannelLayout::STEREO, rate())
             .duration_for(origin_frames)
             .expect("origin");
-        let mut pcm = vec![2.0; origin_frames.to_usize().expect("origin") * CHANNELS];
-        pcm.extend(stereo_tone(u64::from(RATE), 0.5, false));
+        let mut pcm = LocalPcm::Priming.frames(origin_frames);
+        pcm.extend(LocalPcm::Half.frames(u64::from(RATE)));
         let bars = vec![origin_frames..total];
         let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
         let built = builder(&pools).with_weighted_loudness(preparation);
@@ -561,7 +556,7 @@ pub(crate) mod local_peak_rms {
     fn trailing_partial_frame_admits_only_whole_frames_on_combined_pass() {
         let pools = pools();
         let frames = 512;
-        let pcm = stereo_tone(frames, 0.5, false);
+        let pcm = LocalPcm::Half.frames(frames);
         let mut samples = pcm.clone();
         samples.push(0.75);
         let bars = vec![0..frames];
@@ -603,7 +598,7 @@ pub(crate) mod local_peak_rms {
     fn short_stereo_pcm_leaves_the_pass_unchanged() {
         let pools = pools();
         let frames = source_frames(1, 2);
-        let pcm = stereo_tone(frames, 0.5, false);
+        let pcm = LocalPcm::Half.frames(frames);
         let mut short = chunk(&pools, &pcm[..pcm.len() - CHANNELS], 0);
         short.meta.frames = 22_050;
         let mut pass = open(&pools);
@@ -626,7 +621,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn stereo_44100_series_uses_processed_half_second_blocks_and_the_actual_tail() {
         let frames = source_frames(5, 4);
-        let pcm = stereo_tone(frames, 0.5, false);
+        let pcm = LocalPcm::Half.frames(frames);
         let analysis = measure(&pcm);
         let measured = series(&analysis);
         assert_identity(measured, frames);
@@ -646,7 +641,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn above_unity_low_frequency_tone_keeps_peak_above_zero_dbfs() {
         let frames = source_frames(1, 1);
-        let pcm = stereo_tone(frames, AMP, false);
+        let pcm = LocalPcm::AboveUnity.frames(frames);
         let analysis = measure(&pcm);
         let measured = series(&analysis);
         assert_identity(measured, frames);
@@ -669,8 +664,8 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn antiphase_stereo_keeps_unweighted_peak_and_power() {
         let frames = source_frames(1, 1);
-        let phase = measure(&stereo_tone(frames, 0.5, false));
-        let anti_pcm = stereo_tone(frames, 0.5, true);
+        let phase = measure(&LocalPcm::Half.frames(frames));
+        let anti_pcm = LocalPcm::Inverted.frames(frames);
         let anti = measure(&anti_pcm);
         let phased = &series(&phase).blocks()[0];
         let inverted = &series(&anti).blocks()[0];
@@ -685,8 +680,8 @@ pub(crate) mod local_peak_rms {
     fn later_quiet_blocks_drop_after_an_early_loud_block() {
         let half = source_frames(1, 2);
         let frames = half * 4;
-        let mut pcm = stereo_tone(half, 0.9, false);
-        pcm.extend(stereo_tone(half * 3, 0.1, false));
+        let mut pcm = LocalPcm::Loud.frames(half);
+        pcm.extend(LocalPcm::Quiet.frames(half * 3));
         let analysis = measure(&pcm);
         let measured = series(&analysis);
         assert_eq!(measured.blocks().len(), 4);
@@ -703,7 +698,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn silence_keeps_zero_power_and_unavailable_logs() {
         let frames = source_frames(1, 1);
-        let pcm = vec![0.0; frames.to_usize().expect("frames") * CHANNELS];
+        let pcm = LocalPcm::Silence.frames(frames);
         let analysis = measure(&pcm);
         let measured = series(&analysis);
         assert_eq!(measured.blocks().len(), 2);
@@ -719,8 +714,8 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn quiet_blocks_remain_in_the_published_series() {
         let half = source_frames(1, 2);
-        let mut pcm = stereo_tone(half, 0.5, false);
-        pcm.extend(stereo_tone(half, 0.001, false));
+        let mut pcm = LocalPcm::Half.frames(half);
+        pcm.extend(LocalPcm::Faint.frames(half));
         let analysis = measure(&pcm);
         let measured = series(&analysis);
         assert_eq!(measured.blocks().len(), 2);
@@ -731,7 +726,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn nan_and_infinite_samples_fail_instead_of_inventing_silence() {
         let frames = source_frames(1, 2);
-        let mut pcm = stereo_tone(frames, 0.5, false);
+        let mut pcm = LocalPcm::Half.frames(frames);
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             pcm[0] = bad;
             let pools = pools();
@@ -758,7 +753,7 @@ pub(crate) mod local_peak_rms {
     fn a_source_hole_leaves_missing_blocks_without_zero_evidence() {
         let half = source_frames(1, 2);
         let frames = half * 4;
-        let pcm = stereo_tone(frames, 0.5, false);
+        let pcm = LocalPcm::Half.frames(frames);
         let pools = pools();
         let mut pass = open(&pools);
         push(&mut pass, &pools, &pcm, 0..half);
@@ -812,7 +807,7 @@ pub(crate) mod local_peak_rms {
     fn a_settled_source_hole_does_not_claim_the_full_processed_count() {
         let prefix = source_frames(1, 2) + 100;
         let total = source_frames(2, 1);
-        let pcm = stereo_tone(prefix, 0.5, false);
+        let pcm = LocalPcm::Half.frames(prefix);
         let pools = pools();
         let mut pass = open(&pools);
         push(&mut pass, &pools, &pcm, 0..prefix);
@@ -832,7 +827,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn checkpoint_restore_matches_an_uninterrupted_pass() {
         let frames = source_frames(5, 4);
-        let pcm = stereo_tone(frames, 0.6, false);
+        let pcm = LocalPcm::Checkpoint.frames(frames);
         let uninterrupted = measure(&pcm);
         let pools = pools();
         let built = builder(&pools);
@@ -861,7 +856,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn one_resumed_pass_publishes_loudness_and_local_blocks() {
         let frames = source_frames(5, 4);
-        let pcm = stereo_tone(frames, 0.6, false);
+        let pcm = LocalPcm::Checkpoint.frames(frames);
         let pools = pools();
         let built = builder(&pools).with_weighted_loudness(
             crate::WeightedPreparation::new(1, std::iter::once(0..frames).collect()).expect("bar"),
@@ -887,8 +882,8 @@ pub(crate) mod local_peak_rms {
     fn local_combined_loudness_keeps_loud_priming_with_silent_media() {
         let pools = pools();
         let frames = 529 + u64::from(RATE);
-        let mut pcm = vec![2.0; 529 * CHANNELS];
-        pcm.resize(usize::try_from(frames).expect("frames") * CHANNELS, 0.0);
+        let mut pcm = LocalPcm::Priming.frames(529);
+        pcm.extend(LocalPcm::Silence.frames(u64::from(RATE)));
         let origin = AudioSpec::new(ChannelLayout::STEREO, rate())
             .duration_for(529)
             .expect("origin");
@@ -951,8 +946,8 @@ pub(crate) mod local_peak_rms {
 
     #[kithara::test]
     fn local_media_zero_skips_priming_and_survives_checkpoint_storage() {
-        let content = stereo_tone(source_frames(5, 4), 0.5, false);
-        let mut pcm = vec![2.0; 529 * CHANNELS];
+        let content = LocalPcm::Half.frames(source_frames(5, 4));
+        let mut pcm = LocalPcm::Priming.frames(529);
         pcm.extend_from_slice(&content);
         let total = u64::try_from(pcm.len() / CHANNELS).expect("frames");
         let pools = pools();
@@ -1019,7 +1014,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test]
     fn producer_ring_ingest_publishes_the_same_series() {
         let frames = source_frames(5, 4);
-        let pcm = stereo_tone(frames, 0.5, false);
+        let pcm = LocalPcm::Half.frames(frames);
         let direct = measure(&pcm);
         let pools = pools();
         let mut pass = open(&pools);
@@ -1052,7 +1047,7 @@ pub(crate) mod local_peak_rms {
     #[kithara::test(tokio)]
     async fn worker_path_publishes_local_peak_rms() {
         let frames = source_frames(5, 4);
-        let pcm = stereo_tone(frames, 0.5, false);
+        let pcm = LocalPcm::Half.frames(frames);
         let direct = measure(&pcm);
         let pools = pools();
         let worker =

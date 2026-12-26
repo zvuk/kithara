@@ -80,43 +80,19 @@ impl LoudnessResume {
         analysis: &TrackAnalysis,
         origin: Option<u64>,
     ) -> bool {
-        let mut runs = analysis.coverage().iter().cloned();
-        match (runs.next(), runs.next(), runs.next()) {
-            (None, None, None) => {
-                local.next == 0
-                    && self
-                        .continuous
-                        .as_ref()
-                        .is_none_or(|state| state.cursor == 0)
-            }
-            (Some(run), None, None) if run.start == 0 => {
-                let min_cursor = min_continuous_cursor(origin, local.next);
-                run.end == local.next
-                    && self
-                        .continuous
-                        .as_ref()
-                        .is_none_or(|state| (min_cursor..=local.next).contains(&state.cursor))
-            }
-            (Some(run), None, None) => {
-                origin.is_some_and(|frame| run.start <= frame)
-                    && run.end == local.next
-                    && self
-                        .continuous
-                        .as_ref()
-                        .is_none_or(|state| state.cursor == 0)
-            }
-            (Some(prefix), Some(tail), None) => {
-                prefix.start == 0
-                    && origin.is_some_and(|frame| tail.start <= frame)
-                    && prefix.end < tail.start
-                    && tail.end == local.next
-                    && self
-                        .continuous
-                        .as_ref()
-                        .is_none_or(|state| state.cursor == prefix.end)
-            }
-            _ => false,
+        let coverage = analysis.coverage();
+        let media = origin.unwrap_or(0).min(local.next)..local.next;
+        if coverage.frontier() != local.next || !coverage.covers(&media) {
+            return false;
         }
+        let prefix = coverage.get(&0).map_or(0, |run| run.end);
+        self.continuous.as_ref().is_none_or(|state| {
+            if prefix == 0 || origin == Some(0) {
+                state.cursor == prefix
+            } else {
+                (1..=prefix).contains(&state.cursor)
+            }
+        })
     }
 
     fn validate_local_history(
@@ -156,12 +132,5 @@ impl LoudnessResume {
             }
         }
         Ok(())
-    }
-}
-
-fn min_continuous_cursor(origin: Option<u64>, next: u64) -> u64 {
-    match origin {
-        Some(origin) if origin > 0 => 1,
-        _ => next,
     }
 }

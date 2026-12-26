@@ -103,10 +103,11 @@ fn arrival_order_does_not_change_the_artifacts(analysis_pcm: &'static [f32]) {
 mod local_peak_rms {
     use std::ops::Range;
 
+    use kithara_test_fixtures::analysis_fixtures::LocalPcm;
     use kithara_test_utils::{bufpool::pools, kithara};
     use num_traits::ToPrimitive;
 
-    use super::super::ingest::local_peak_rms::{CHANNELS, RATE, chunk, open, series, stereo_tone};
+    use super::super::ingest::local_peak_rms::{CHANNELS, RATE, chunk, open, series};
     use crate::{TrackAnalysis, analyzer::Extent};
 
     fn measure(pcm: &[f32], spans: &[Range<u64>]) -> TrackAnalysis {
@@ -144,7 +145,7 @@ mod local_peak_rms {
     #[kithara::test]
     fn contiguous_chunks_match_one_chunk_bit_exact() {
         let frames = u64::from(RATE) + 11_025;
-        let pcm = stereo_tone(frames, 0.5, false);
+        let pcm = LocalPcm::Half.frames(frames);
         let whole = measure(&pcm, std::slice::from_ref(&(0..frames)));
         let chunked = measure(&pcm, &uneven(frames));
         assert_eq!(series(&chunked), series(&whole));
@@ -161,7 +162,7 @@ mod local_peak_rms {
     #[kithara::test]
     fn duplicated_contiguous_chunks_stay_bit_exact() {
         let frames = u64::from(RATE) + 11_025;
-        let pcm = stereo_tone(frames, 0.5, false);
+        let pcm = LocalPcm::Half.frames(frames);
         let whole = measure(&pcm, std::slice::from_ref(&(0..frames)));
         let mut spans = uneven(frames);
         spans.extend(uneven(frames).into_iter().take(3));
