@@ -242,16 +242,16 @@ where
         let look_ahead_segments = effective_look_ahead_segments(&config);
 
         let signal = SizeSignal::new(Arc::new(CondvarGate::default()), Arc::new(OnceLock::new()));
-        let emit = Arc::new(HlsEvents::new(bus.clone(), 256));
+        let emit = HlsEvents::new(bus.clone(), 256);
 
         let lane = SerialLane::default();
         let plan_ctx = PlanCtx {
-            lane: lane.clone(),
-            config: Arc::clone(&config),
+            lane,
+            config,
             look_ahead_segments,
-            bus: bus.clone(),
-            scope: scope.clone(),
-            signal: signal.clone(),
+            bus,
+            scope,
+            signal,
         };
 
         let variants: Vec<Arc<HlsVariant<S>>> = media_playlists
@@ -273,19 +273,15 @@ where
 
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
-                lane,
-                signal,
                 cancel: cancel.clone(),
-                scope,
-                config,
-                look_ahead_segments,
-                emit: Arc::clone(&emit),
+                emit: emit.clone(),
+                plan: plan_ctx,
             },
             playhead,
             activity_writer,
             stream_peer.peer_handle().abr().clone(),
-            hls_peer.abr_state(),
-            Arc::clone(&variants),
+            hls_peer.transitions(),
+            variants,
         ));
 
         let mut source = HlsSource::new(Arc::clone(&coord), emit, stream_scope);

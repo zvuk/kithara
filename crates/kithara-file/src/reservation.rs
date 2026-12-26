@@ -20,7 +20,7 @@ pub(crate) struct ClaimedFile<S: HasPool<u8> + Send + Sync + 'static> {
 /// One-shot transfer of a file session claimed before protocol detection.
 /// Clones share the same attachment and never duplicate writer ownership.
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
-pub struct FileReservation<S: HasPool<u8> + Send + Sync + 'static>(Arc<Mutex<ReservedFile<S>>>);
+pub struct FileReservation<S: HasPool<u8> + Send + Sync + 'static>(Arc<ReservedFile<S>>);
 
 struct ReservedFile<S: HasPool<u8> + Send + Sync + 'static> {
     /// Storage identity the claimed session lives under.
@@ -28,7 +28,7 @@ struct ReservedFile<S: HasPool<u8> + Send + Sync + 'static> {
     coord: Arc<FileCoord>,
     /// The file bus of the session this reservation claims.
     bus: EventBus,
-    attachment: Option<FileAttachment<S>>,
+    attachment: Mutex<Option<FileAttachment<S>>>,
 }
 
 impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
@@ -38,20 +38,20 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
         bus: EventBus,
         attachment: FileAttachment<S>,
     ) -> Self {
-        Self(Arc::new(Mutex::new(ReservedFile {
+        Self(Arc::new(ReservedFile {
             key,
             coord,
             bus,
-            attachment: Some(attachment),
-        })))
+            attachment: Mutex::new(Some(attachment)),
+        }))
     }
 
     /// Opaque session context attached when the pending file session was created.
     #[must_use]
     pub fn context(&self) -> Option<Arc<dyn Any + Send + Sync>> {
         self.0
-            .lock()
             .attachment
+            .lock()
             .as_ref()
             .and_then(|(_, lease, _)| lease.context())
     }
@@ -59,26 +59,26 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
     /// Fails the reserved session like its first fetch fails. `reason` and its
     /// typed cause reach every lease, and the bus emits once.
     pub fn fail(&self, reason: FileIoError) {
-        let reserved = self.0.lock();
-        let Some((_, _, Some(writer))) = &reserved.attachment else {
+        let attachment = self.0.attachment.lock();
+        let Some((_, _, Some(writer))) = &*attachment else {
             return;
         };
-        crate::session::fail_epoch(&writer.epoch(), &reserved.bus, reason);
+        crate::session::fail_epoch(&writer.epoch(), &self.0.bus, reason);
     }
 
     /// Whether this reservation owns the network producer role.
     #[must_use]
     pub fn is_writer(&self) -> bool {
         self.0
-            .lock()
             .attachment
+            .lock()
             .as_ref()
             .is_some_and(|(_, _, writer)| writer.is_some())
     }
 
     pub(crate) fn take(&self) -> Option<ClaimedFile<S>> {
-        let mut reserved = self.0.lock();
-        let attachment = reserved.attachment.take()?;
+        let reserved = &self.0;
+        let attachment = reserved.attachment.lock().take()?;
         Some(ClaimedFile {
             key: reserved.key.clone(),
             coord: Arc::clone(&reserved.coord),
@@ -91,7 +91,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
 /// failure, and cancellation then stop joined readers instead of stalling.
 impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ReservedFile<S> {
     fn drop(&mut self) {
-        if let Some((_, _, Some(writer))) = &self.attachment
+        if let Some((_, _, Some(writer))) = &*self.attachment.lock()
             && let Some(Err(error)) = writer
                 .epoch()
                 .fail("file protocol detection did not select a file".to_owned())

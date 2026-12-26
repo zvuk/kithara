@@ -1,7 +1,14 @@
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::{
+    any::Any,
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+};
 
+use kithara_assets::{
+    AcquisitionResult, AssetReader, AssetStore, AssetsResult, ResourceAttachment, ResourceKey,
+};
+use kithara_bufpool::HasPool;
 use kithara_platform::sync::{Arc, Mutex, Notify};
 use kithara_stream::{
     Activity, ActivityWriter, CachedSpan, PlayheadRead, PlayheadState, PlayheadWrite,
@@ -20,10 +27,10 @@ pub(crate) struct FileCoord {
     /// Authoritative byte cursor exposed through
     /// [`Source::position`](kithara_stream::Source::position) - File owns
     /// its own atomic, lock-free for both reader and downloader threads.
-    position: Arc<AtomicU64>,
+    position: AtomicU64,
     read_pos: Arc<AtomicU64>,
     activity_writer: Mutex<Option<ActivityWriter>>,
-    total_bytes: Arc<AtomicU64>,
+    total_bytes: AtomicU64,
     /// Whether the origin has shown it serves byte ranges; until it has, a
     /// seek waits for the sequential body instead of asking for a range.
     accepts_ranges: AtomicBool,
@@ -47,10 +54,10 @@ impl FileCoord {
             playhead,
             activity_writer: Mutex::new(Some(writer)),
             activity,
-            position: Arc::new(AtomicU64::new(0)),
+            position: AtomicU64::new(0),
             read_pos: Arc::new(AtomicU64::new(0)),
             reader_advanced: Notify::default(),
-            total_bytes: Arc::new(AtomicU64::new(Self::NO_TOTAL_BYTES)),
+            total_bytes: AtomicU64::new(Self::NO_TOTAL_BYTES),
             accepts_ranges: AtomicBool::new(false),
             cached_publish: AtomicU8::new(0),
         }
@@ -130,11 +137,20 @@ impl FileCoord {
         self.read_pos.load(Ordering::Acquire)
     }
 
-    /// Shared reader-position cell handed to the demand index so the
-    /// elected producer can read the consumer's advances directly.
-    #[must_use]
-    pub(crate) fn read_pos_handle(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.read_pos)
+    /// Only this coordinator writes the cursor. The asset index reads it for look-ahead.
+    pub(crate) fn attach<S: HasPool<u8> + Send + Sync + 'static>(
+        &self,
+        store: &AssetStore<S>,
+        key: &ResourceKey,
+        look_ahead: Option<u64>,
+        context: Option<Arc<dyn Any + Send + Sync>>,
+    ) -> AssetsResult<AcquisitionResult<ResourceAttachment<S>, AssetReader<S>>> {
+        store.attach_pending_resource_with_context(
+            key,
+            Arc::clone(&self.read_pos),
+            look_ahead,
+            context,
+        )
     }
 
     /// Publish the end of contiguous cached coverage from the active reader cursor.
