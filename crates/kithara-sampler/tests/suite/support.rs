@@ -1,9 +1,10 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use kithara_command::{Outcome, Seq, When};
+use kithara_command::{Outcome, Seq};
 use kithara_platform::sync::Arc;
 use kithara_sampler::{
-    Clip, Command, Control, RenderReport, Sampler, SamplerConfig, SlotId, Voices, sampler,
+    Clip, Command, RenderReport, Sampler, SamplerConfig, SamplerControl, SamplerRender, SlotId,
+    Voices,
 };
 use kithara_signal::{
     AudioSpec, FrameCount, OutputContext, PlanarBuffer, SessionEpoch, SessionFrame,
@@ -49,11 +50,11 @@ pub(crate) fn config(voices: usize, commands: usize, horizon: usize) -> SamplerC
 
 pub(crate) struct Rig {
     pub(crate) clip: Clip,
-    pub(crate) control: Control,
+    pub(crate) control: SamplerControl,
     pub(crate) applied: OutputContext,
     pub(crate) last_report: RenderReport,
     pub(crate) epoch: u64,
-    sampler: Sampler,
+    sampler: SamplerRender,
 }
 
 impl Rig {
@@ -63,14 +64,12 @@ impl Rig {
 
     pub(crate) fn at(&mut self, frame: i64, commands: Vec<Command>) -> Seq {
         self.control
-            .submit(&self.applied, When::At(SessionFrame::new(frame)), commands)
+            .submit_at(&self.applied, SessionFrame::new(frame), commands)
             .expect("invariant: at")
     }
 
     pub(crate) fn next(&mut self, commands: Vec<Command>) -> Seq {
-        self.control
-            .submit(&self.applied, When::Next, commands)
-            .expect("invariant: next")
+        self.control.submit_next(commands).expect("invariant: next")
     }
 
     pub(crate) fn outcomes(&mut self) -> Vec<(Seq, Outcome<Voices>)> {
@@ -79,7 +78,7 @@ impl Rig {
             .filter(|r| r.seq().get() > 1)
             .map(|r| {
                 let seq = r.seq();
-                let (outcome, _): (Outcome<Voices>, kithara_command::Batch<Voices>) = r.into();
+                let outcome = Outcome::from(r);
                 (seq, outcome)
             })
             .collect()
@@ -101,7 +100,13 @@ impl Rig {
     }
 
     pub(crate) fn with_clip(config: SamplerConfig, clip: Clip) -> Self {
-        let (mut control, sampler) = sampler(config, &pools()).expect("sampler setup");
+        Self::with_drones(config, clip, 0)
+    }
+
+    pub(crate) fn with_drones(config: SamplerConfig, clip: Clip, drones: usize) -> Self {
+        let (mut control, sampler) = Sampler::with_drones(config, drones, &pools())
+            .expect("sampler setup")
+            .split();
         let (applied, frames) = (output(0, 0, 0), clip.pcm().frames().get());
         let bind = |slot, range| Command::Bind {
             slot: SlotId(slot),
@@ -109,9 +114,7 @@ impl Rig {
         };
         let mid = 2.min(frames - 1)..6.min(frames);
         let bindings = vec![bind(0, 0..frames), bind(1, mid)];
-        control
-            .submit(&applied, When::Next, bindings)
-            .expect("bind");
+        control.submit_next(bindings).expect("bind");
         Self {
             clip,
             control,

@@ -4771,6 +4771,7 @@ dependencies = [
  "kithara-render",
  "kithara-resampler",
  "kithara-ring",
+ "kithara-sampler",
  "kithara-signal",
  "kithara-storage",
  "kithara-stream",
@@ -6908,6 +6909,7 @@ name = "kithara-sampler"
 version = "0.0.1-alpha5"
 dependencies = [
  "criterion",
+ "delegate",
  "fieldwork",
  "kithara-assets",
  "kithara-audio",
@@ -6920,6 +6922,7 @@ dependencies = [
  "kithara-file",
  "kithara-platform",
  "kithara-render",
+ "kithara-sampler",
  "kithara-signal",
  "kithara-stream",
  "kithara-test-utils",

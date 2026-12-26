@@ -3,12 +3,12 @@ use std::{convert::Infallible, ops::Range};
 use kithara_command::{Batch, Protocol, Seq, When};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
+use super::Start;
 #[cfg(feature = "dfd")]
 use crate::DfdTail;
-use crate::{Adsr, Lfo, ModRoute, SampleBacking, VoiceFilter};
+use crate::{Adsr, Lfo, ModRoute, SlotConfig, VoiceFilter};
 
-/// Monotonic generational identity of one voice minted by
-/// [`Control::voice`](crate::Control::voice).
+/// Monotonic identity minted when a voice starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VoiceId(pub(crate) u64);
 
@@ -36,55 +36,6 @@ pub enum ZeroRateMode {
     Refuse,
     /// Sustain resident PCM with random-phase spectral overlap-add at zero rate.
     DronePad,
-}
-
-/// Parameters of one voice trigger.
-#[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get, with)]
-#[non_exhaustive]
-pub struct Start {
-    #[field(get, copy, with)]
-    adsr: Adsr,
-    #[field(get, copy, with)]
-    direction: Direction,
-    #[field(get, copy, with)]
-    lfo: Lfo,
-    #[field(get, with, option_set_some)]
-    span: Option<Range<usize>>,
-    #[field(get, copy)]
-    slot: SlotId,
-    #[field(get, with)]
-    routes: Vec<ModRoute>,
-    #[field(get, copy, with)]
-    filter: VoiceFilter,
-    #[field(get, copy)]
-    voice: VoiceId,
-    #[field(get, copy, with)]
-    zero_rate: ZeroRateMode,
-    #[field(get, copy, with)]
-    gain: f32,
-    #[field(get, copy, with)]
-    rate: f64,
-}
-
-impl Start {
-    /// Forward voice at unit rate, unit gain, gate ADSR, bypassed filter, and no loop.
-    #[must_use]
-    pub fn new(voice: VoiceId, slot: SlotId) -> Self {
-        Self {
-            slot,
-            voice,
-            adsr: Adsr::default(),
-            direction: Direction::Forward,
-            lfo: Lfo::default(),
-            span: None,
-            routes: Vec::new(),
-            filter: VoiceFilter::bypass(),
-            zero_rate: ZeroRateMode::Refuse,
-            gain: 1.0,
-            rate: 1.0,
-        }
-    }
 }
 
 /// One frame-addressed operation inside an atomic command batch.
@@ -128,12 +79,22 @@ pub enum Command {
     /// Binds `backing` to `slot` and stops active voices on `slot`.
     Bind {
         slot: SlotId,
-        backing: Option<SampleBacking>,
+        backing: Option<SlotConfig>,
     },
-    /// Requires the render epoch to match this snapshot.
-    Epoch(SessionEpoch),
-    /// Cancels an earlier unapplied batch. Submit alone at the next block.
-    Cancel(Seq),
+    /// Replaces defaults. A backing change stops this slot's voices.
+    SetSlot {
+        slot: SlotId,
+        config: Option<SlotConfig>,
+    },
+}
+
+/// One scheduled submission. Only the control half sets its timing metadata.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Scheduled {
+    pub(crate) commands: Vec<Command>,
+    pub(crate) epoch: Option<SessionEpoch>,
+    pub(crate) cancel: Option<Seq>,
 }
 
 /// Typed domain refusal for an atomic batch. A refused batch mutates nothing.
@@ -190,7 +151,7 @@ pub enum Voices {}
 impl Protocol for Voices {
     type Applied = ();
     type Clock = SessionFrame;
-    type Command = Command;
+    type Command = Scheduled;
     type Refusal = Refusal;
     type Target = Infallible;
 
@@ -204,7 +165,11 @@ impl Protocol for Voices {
     ) -> bool {
         later.0 > earlier.0
             && later.1 == When::Next
-            && matches!(later.2.commands.as_slice(), [Command::Cancel(seq)] if *seq == earlier.0)
-            && !matches!(earlier.2.commands.as_slice(), [Command::Cancel(_)])
+            && later.2.commands.first().and_then(|b| b.cancel) == Some(earlier.0)
+            && earlier
+                .2
+                .commands
+                .first()
+                .is_some_and(|b| b.cancel.is_none())
     }
 }

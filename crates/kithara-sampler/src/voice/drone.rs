@@ -3,6 +3,7 @@ use kithara_dsp::spectrum::{Fft, FftLen, HopFraction, SpectralSustain};
 
 use crate::{SamplerError, consts};
 
+#[derive(Default)]
 pub(crate) struct DronePool {
     slots: Vec<Vec<SpectralSustain>>,
 }
@@ -10,12 +11,13 @@ pub(crate) struct DronePool {
 impl DronePool {
     pub(crate) fn try_new<S: HasPool<f32>>(
         capacity: usize,
+        max_channels: usize,
         pools: &PoolRegion<S>,
     ) -> Result<Self, SamplerError> {
         let mut slots: Vec<Vec<SpectralSustain>> = Vec::new();
         for _ in 0..capacity {
             let mut channels: Vec<SpectralSustain> = Vec::new();
-            for _ in 0..consts::MAX_CHANNELS {
+            for _ in 0..max_channels {
                 let fft = Fft::new(FftLen::new(consts::DRONE_WINDOW_FRAMES)?)?;
                 channels.push(SpectralSustain::new(fft, HopFraction::Half, 1, pools)?);
             }

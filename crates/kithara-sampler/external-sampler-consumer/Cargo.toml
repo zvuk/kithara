@@ -16,11 +16,10 @@ stream = ["kithara-sampler/stream", "dep:kithara-audio"]
 dfd = ["stream", "kithara-sampler/dfd", "dep:kithara-render"]
 
 [dependencies]
-kithara-sampler = { path = "..", default-features = false }
-kithara-dsp = { path = "../../kithara-dsp", features = ["spectrum"] }
-kithara-command = { path = "../../kithara-command" }
-kithara-signal = { path = "../../kithara-signal" }
-kithara-platform = { path = "../../kithara-platform" }
-kithara-bufpool = { path = "../../kithara-bufpool" }
 kithara-audio = { path = "../../kithara-audio", default-features = false, features = ["mock", "symphonia", "client-reqwest", "tls-rustls"], optional = true }
+kithara-bufpool = { path = "../../kithara-bufpool" }
+kithara-dsp = { path = "../../kithara-dsp", features = ["spectrum"] }
+kithara-platform = { path = "../../kithara-platform" }
 kithara-render = { path = "../../kithara-render", default-features = false, features = ["mock"], optional = true }
+kithara-sampler = { path = "..", default-features = false }
+kithara-signal = { path = "../../kithara-signal" }

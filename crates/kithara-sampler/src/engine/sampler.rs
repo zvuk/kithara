@@ -15,12 +15,12 @@ use super::{
     state::State,
 };
 use crate::{
-    Command, Control, ModRoute, Refusal, SampleBacking, VoiceId, Voices, consts,
+    Command, Refusal, SamplerControl, SlotConfig, SlotId, Voices, consts,
     voice::{DronePool, FilterSlot, VoiceRender},
 };
 
 /// Finite preallocated capacities of one sampler instance.
-#[derive(Clone, Copy, Debug, Config)]
+#[derive(Clone, Debug, Config)]
 #[config(fields(value))]
 #[non_exhaustive]
 pub struct SamplerConfig {
@@ -30,18 +30,20 @@ pub struct SamplerConfig {
     /// Forward horizon in frames beyond applied output end.
     #[config(builder(default = consts::HORIZON_FRAMES))]
     pub(crate) horizon: NonZeroUsize,
-    /// Maximum bank slots.
-    #[config(builder(default = consts::SLOTS))]
-    pub(crate) slots: NonZeroUsize,
+    /// Maximum bank slots. The default grows to fit the initial bank.
+    pub(crate) slots: Option<NonZeroUsize>,
     /// Maximum concurrent voices; exceeding it refuses without stealing.
     #[config(builder(default = consts::VOICES))]
     pub(crate) voices: NonZeroUsize,
     /// Maximum concurrent DFD streaming tails.
     #[config(builder(default = consts::DFD_STREAMS))]
     pub(crate) dfd_streams: usize,
-    /// Maximum concurrent `DronePad` voices, including fade-outs.
-    #[config(builder(default))]
-    pub(crate) max_drone_voices: usize,
+    /// Output channels with preallocated filter and drone state.
+    #[config(builder(default = consts::DEFAULT_CHANNELS))]
+    pub(crate) max_channels: usize,
+    /// Optional bindings indexed by slot. Triggers check filter limits at the output rate.
+    #[config(skip = "moved into the render bank", builder(default))]
+    pub(crate) initial_slots: Vec<Option<SlotConfig>>,
     /// Maximum per-voice modulation routes.
     #[config(builder(default = consts::MOD_ROUTES))]
     pub(crate) mod_routes: usize,
@@ -57,46 +59,147 @@ pub struct RenderReport {
     pub(crate) tail_underruns: usize,
 }
 
-/// Builds the [`Control`] and [`Sampler`] halves for `config`.
-/// # Errors
-/// Returns [`SamplerError`] when spectral setup or pooled buffer allocation fails.
-pub fn sampler<S: HasPool<f32>>(
-    config: SamplerConfig,
-    pools: &PoolRegion<S>,
-) -> Result<(Control, Sampler), SamplerError> {
-    let drones = DronePool::try_new(config.max_drone_voices.min(config.voices.get()), pools)?;
-    let (sender, inbox) =
-        channel::<Voices>(ChannelConfig::builder().capacity(config.commands).build());
-    let (dfd_pool, retired) = dfd_channel(config.dfd_streams, config.commands.get());
-    let (voices, slots, mod_cap) = (config.voices.get(), config.slots.get(), config.mod_routes);
-    let control = Control::new(
-        sender,
-        FrameCount::new(config.horizon.get()),
-        retired,
-        slots
-            .saturating_add(voices)
-            .saturating_add(config.dfd_streams),
-    );
-    let engine = Engine {
-        dfd_pool,
-        drones,
-        scratch: State::new(&config),
-        state: State::new(&config),
-        filters: (0..voices).map(|_| FilterSlot::default()).collect(),
-        routes: (0..voices).map(|_| Vec::with_capacity(mod_cap)).collect(),
-        table: vec![None; slots],
-    };
-    Ok((control, Sampler { engine, inbox }))
+/// Result of sampler preparation.
+pub type SamplerResult<T> = Result<T, SamplerError>;
+
+/// Owned sampler for offline rendering or transfer to separate threads.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get_mut)]
+#[non_exhaustive]
+pub struct Sampler {
+    #[field(get_mut)]
+    control: SamplerControl,
+    render: SamplerRender,
+}
+
+impl Sampler {
+    /// # Errors
+    /// Returns [`SamplerError`] for invalid capacities or slot defaults.
+    pub fn new(config: SamplerConfig) -> SamplerResult<Self> {
+        Self::prepare(config, 0, DronePool::default())
+    }
+
+    /// # Errors
+    /// Returns [`SamplerError`] for invalid configuration or spectral allocation failure.
+    pub fn with_drones<S: HasPool<f32>>(
+        config: SamplerConfig,
+        max_drone_voices: usize,
+        pools: &PoolRegion<S>,
+    ) -> SamplerResult<Self> {
+        let count = max_drone_voices.min(config.voices.get());
+        let drones = DronePool::try_new(count, config.channels()?.get(), pools)?;
+        Self::prepare(config, count, drones)
+    }
+
+    fn prepare(
+        config: SamplerConfig,
+        drones_count: usize,
+        drones: DronePool,
+    ) -> SamplerResult<Self> {
+        let channels = config.channels()?;
+        let required = config.initial_slots.len();
+        let slots = config
+            .slots
+            .map_or_else(|| consts::SLOTS.get().max(required), NonZeroUsize::get);
+        if required > slots {
+            return Err(SamplerError::Slots {
+                required,
+                capacity: slots,
+            });
+        }
+        let state = State::new(&config, drones_count);
+        for (index, slot) in config.initial_slots.iter().enumerate() {
+            let Some(slot) = slot else { continue };
+            state
+                .validate_slot(SlotId(index), slot, None)
+                .map_err(|reason| SamplerError::Slot {
+                    slot: SlotId(index),
+                    reason,
+                })?;
+        }
+        let scratch = State::new(&config, drones_count);
+        let (sender, inbox) =
+            channel::<Voices>(ChannelConfig::builder().capacity(config.commands).build());
+        let (dfd_pool, retired) = dfd_channel(config.dfd_streams, config.commands.get());
+        let voices = config.voices.get();
+        let mut table = config.initial_slots;
+        table.resize_with(slots, || None);
+        let control = SamplerControl::new(
+            sender,
+            FrameCount::new(config.horizon.get()),
+            retired,
+            slots
+                .saturating_add(voices)
+                .saturating_add(config.dfd_streams),
+        );
+        let engine = Engine {
+            dfd_pool,
+            drones,
+            scratch,
+            state,
+            filters: (0..voices).map(|_| FilterSlot::new(channels)).collect(),
+            table,
+        };
+        Ok(Self {
+            control,
+            render: SamplerRender {
+                channels,
+                engine,
+                inbox,
+            },
+        })
+    }
+
+    #[must_use]
+    pub fn split(self) -> (SamplerControl, SamplerRender) {
+        (self.control, self.render)
+    }
+
+    delegate::delegate! {
+        to self.render {
+            #[must_use]
+            pub fn active_voices(&self) -> usize;
+
+            /// Clears the requested frames before mixing.
+            ///
+            /// # Errors
+            /// Returns [`RenderError`] for invalid output dimensions.
+            pub fn render(
+                &mut self,
+                output: &OutputContext,
+                planes: &mut [&mut [f32]],
+            ) -> Result<RenderReport, RenderError>;
+
+            /// Adds voices to existing output.
+            ///
+            /// # Errors
+            /// Returns [`RenderError`] for invalid output dimensions.
+            pub fn mix_into(
+                &mut self,
+                output: &OutputContext,
+                planes: &mut [&mut [f32]],
+            ) -> Result<RenderReport, RenderError>;
+        }
+    }
+}
+
+impl SamplerConfig {
+    fn channels(&self) -> SamplerResult<NonZeroUsize> {
+        NonZeroUsize::new(self.max_channels)
+            .filter(|n| n.get() <= consts::MAX_CHANNELS)
+            .ok_or(SamplerError::Channels)
+    }
 }
 
 /// Real-time render half owning active voices, DSP state, and bound slots.
 #[non_exhaustive]
-pub struct Sampler {
+pub struct SamplerRender {
+    channels: NonZeroUsize,
     engine: Engine,
     inbox: Inbox<Voices>,
 }
 
-impl Sampler {
+impl SamplerRender {
     /// Mixes active voices over `output` into `planes[..frames]`.
     ///
     /// # Errors
@@ -106,24 +209,53 @@ impl Sampler {
         output: &OutputContext,
         planes: &mut [&mut [f32]],
     ) -> Result<RenderReport, RenderError> {
+        self.process(output, planes, true)
+    }
+
+    /// Adds voices to existing output.
+    /// # Errors
+    /// Returns [`RenderError`] for invalid output dimensions.
+    pub fn mix_into(
+        &mut self,
+        output: &OutputContext,
+        planes: &mut [&mut [f32]],
+    ) -> Result<RenderReport, RenderError> {
+        self.process(output, planes, false)
+    }
+
+    #[must_use]
+    pub fn active_voices(&self) -> usize {
+        self.engine.state.voices.iter().flatten().count()
+    }
+
+    fn process(
+        &mut self,
+        output: &OutputContext,
+        planes: &mut [&mut [f32]],
+        clear: bool,
+    ) -> Result<RenderReport, RenderError> {
         let frames = output.frame_count().ok_or(RenderError::Frames)?;
-        if !(1..=consts::MAX_CHANNELS).contains(&planes.len()) {
+        if !(1..=self.channels.get()).contains(&planes.len()) {
             return Err(RenderError::Channels);
         }
-        for plane in planes.iter_mut() {
-            let len = plane.len();
-            plane
-                .get_mut(..frames)
-                .ok_or(RenderError::Plane { frames, len })?
-                .fill(0.0);
+        if let Some(plane) = planes.iter().find(|p| p.len() < frames) {
+            return Err(RenderError::Plane {
+                frames,
+                len: plane.len(),
+            });
+        }
+        if clear {
+            for plane in &mut *planes {
+                plane[..frames].fill(0.0);
+            }
         }
         let mut report = RenderReport::default();
-        let Self { engine, inbox } = self;
+        let Self { engine, inbox, .. } = self;
         inbox.run_block(output.output_frames().start, frames, |step| match step {
             Step::Run(range) => engine.mix(planes, range, output.sample_rate(), &mut report),
             Step::Due(due) => engine.execute(due, output),
         });
-        report.active_voices = self.engine.state.voices.iter().flatten().count();
+        report.active_voices = self.active_voices();
         Ok(report)
     }
 }
@@ -134,17 +266,26 @@ struct Engine {
     scratch: State,
     state: State,
     filters: Vec<FilterSlot>,
-    routes: Vec<Vec<ModRoute>>,
-    table: Vec<Option<SampleBacking>>,
+    table: Vec<Option<SlotConfig>>,
 }
 
 impl Engine {
     fn execute(&mut self, mut due: Due<'_, Voices>, output: &OutputContext) {
-        if !self.dfd_pool.admits(due.commands()) {
+        let batch = due
+            .commands_mut()
+            .first_mut()
+            .expect("invariant: one envelope");
+        if batch
+            .epoch
+            .is_some_and(|epoch| epoch != output.session_epoch())
+        {
+            return due.refuse(Refusal::Epoch);
+        }
+        let commands = &mut batch.commands;
+        if !self.dfd_pool.admits(commands) {
             return due.refuse(Refusal::DfdStreams);
         }
         self.scratch.copy_from(&self.state);
-        let commands = due.commands_mut();
         for index in 0..commands.len() {
             if let Err(reason) = self.scratch.step(&self.table, &commands[index], output) {
                 for earlier in commands[..index].iter_mut().rev() {
@@ -175,41 +316,18 @@ impl Engine {
             self.drones.reset(slot);
         }
         mem::swap(&mut self.state, &mut self.scratch);
-        self.apply_side_effects(commands);
+        self.dfd_pool.attach(&self.state, commands);
         due.apply(());
     }
 
     fn swap_binding(&mut self, command: &mut Command) {
-        if let Command::Bind { slot, backing } = command {
+        if let Command::Bind { slot, backing }
+        | Command::SetSlot {
+            slot,
+            config: backing,
+        } = command
+        {
             mem::swap(&mut self.table[slot.0], backing);
-        }
-    }
-
-    fn apply_side_effects(&mut self, commands: &mut [Command]) {
-        for command in commands {
-            match command {
-                Command::Start(start) => self.set_routes(start.voice(), start.routes()),
-                Command::Modulate { voice, routes } => self.set_routes(*voice, routes),
-                #[cfg(feature = "dfd")]
-                Command::AttachTail { voice, tail } => {
-                    if let Some(idx) = self.state.slot_index_of(*voice)
-                        && let Some(dfd_idx) = self.state.voices[idx].and_then(|v| v.dfd)
-                    {
-                        match tail.take() {
-                            Some(t) => self.dfd_pool.install(dfd_idx, t),
-                            None => self.dfd_pool.retire_slot(dfd_idx),
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn set_routes(&mut self, voice: VoiceId, routes: &[ModRoute]) {
-        if let Some(idx) = self.state.slot_index_of(voice) {
-            self.routes[idx].clear();
-            self.routes[idx].extend_from_slice(routes);
         }
     }
 
@@ -228,11 +346,11 @@ impl Engine {
                 .as_ref()
                 .expect("invariant: unbind stops voices");
             let mut ctx = VoiceRender {
-                backing,
-                routes: &self.routes[idx],
-                filter: &mut self.filters[idx],
-                drones: &mut self.drones,
                 dfd: &mut self.dfd_pool,
+                drones: &mut self.drones,
+                filter: &mut self.filters[idx],
+                backing: &backing.backing,
+                routes: &self.state.routes[idx],
                 rate,
             };
             let step = voice.render(&mut ctx, planes, range.clone());
@@ -251,6 +369,12 @@ impl Engine {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SamplerError {
+    #[error("initial bank needs {required} slots but capacity is {capacity}")]
+    Slots { required: usize, capacity: usize },
+    #[error("maximum channels must be in 1..=8")]
+    Channels,
+    #[error("invalid initial slot {slot:?}: {reason}")]
+    Slot { slot: SlotId, reason: Refusal },
     #[error(transparent)]
     Pool(#[from] PoolError),
     #[error(transparent)]
@@ -263,7 +387,7 @@ pub enum SamplerError {
 pub enum RenderError {
     #[error("output frame span is not representable")]
     Frames,
-    #[error("output requires one to eight planes")]
+    #[error("output exceeds the configured channel range")]
     Channels,
     #[error("output plane holds {len} frames; block requires {frames}")]
     Plane { frames: usize, len: usize },

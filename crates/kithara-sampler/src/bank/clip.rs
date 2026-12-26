@@ -1,7 +1,7 @@
 use std::{fmt, ops::Range};
 
-use kithara_platform::sync::Arc;
-use kithara_signal::{PlanarBuffer, SignalError};
+use kithara_platform::{sync::Arc, time::Duration};
+use kithara_signal::{AudioSpec, PlanarBuffer, SignalError};
 
 /// Validated immutable PCM shared across slices without copying samples.
 #[derive(Clone, fieldwork::Fieldwork)]
@@ -53,6 +53,38 @@ impl Clip {
             clip: self.clone(),
         })
     }
+
+    /// Slice covering every clip frame.
+    #[must_use]
+    pub fn full(&self) -> Slice {
+        self.clone().into()
+    }
+
+    delegate::delegate! {
+        to self.pcm {
+            /// Number of PCM frames.
+            #[must_use]
+            #[expr($.get())]
+            pub fn frames(&self) -> usize;
+            /// PCM format and channel layout.
+            #[must_use]
+            pub fn spec(&self) -> AudioSpec;
+        }
+    }
+
+    /// Duration of all frames on the clip sample grid.
+    ///
+    /// # Errors
+    /// Returns [`SignalError`] when the frame count or duration is not representable.
+    pub fn duration(&self) -> Result<Duration, SignalError> {
+        let spec = self.spec();
+        spec.duration_for(u64::try_from(self.frames()).map_err(|_| {
+            SignalError::DurationOverflow {
+                frames: u64::MAX,
+                sample_rate: spec.sample_rate.get(),
+            }
+        })?)
+    }
 }
 
 impl fmt::Debug for Clip {
@@ -74,11 +106,32 @@ pub struct Slice {
     region: Range<usize>,
 }
 
+impl From<Clip> for Slice {
+    fn from(clip: Clip) -> Self {
+        Self {
+            region: 0..clip.pcm.frames().get(),
+            clip,
+        }
+    }
+}
+
 impl Slice {
-    /// Clip frame range bound to this slice.
-    #[must_use]
-    pub fn region(&self) -> Range<usize> {
-        self.region.clone()
+    delegate::delegate! {
+        to self.region {
+            /// Clip frame range bound to this slice.
+            #[must_use]
+            #[call(clone)]
+            pub fn region(&self) -> Range<usize>;
+            /// Number of frames in this slice.
+            #[must_use]
+            #[call(len)]
+            pub fn frames(&self) -> usize;
+        }
+        to self.clip {
+            /// PCM format and channel layout.
+            #[must_use]
+            pub fn spec(&self) -> AudioSpec;
+        }
     }
 
     pub(crate) fn channels(&self) -> usize {
