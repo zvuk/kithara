@@ -41,10 +41,10 @@ fn graceful_command() -> Child {
             ])
             .stdout(Stdio::piped()),
     )
-    .unwrap();
-    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    .expect("spawn graceful shell");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("shell stdout is piped"));
     let mut ready = String::new();
-    std::io::BufRead::read_line(&mut stdout, &mut ready).unwrap();
+    std::io::BufRead::read_line(&mut stdout, &mut ready).expect("read graceful shell readiness");
     assert_eq!(ready, "ready\n");
 
     child
@@ -167,19 +167,24 @@ fn ready_group() -> (Child, mpsc::Receiver<()>) {
             .args(["-c", "(echo ready; exec sleep 30) & wait"])
             .stdout(Stdio::piped()),
     )
-    .unwrap();
-    let mut stdout = std::io::BufReader::new(owned.stdout.take().unwrap());
+    .expect("spawn owned process group");
+    let mut stdout = std::io::BufReader::new(owned.stdout.take().expect("group stdout is piped"));
     let (ready, started) = mpsc::channel();
     let (closed, receive) = mpsc::channel();
     thread::spawn(move || {
         let mut line = String::new();
-        std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
-        ready.send(line).unwrap();
-        assert_eq!(stdout.read_to_end(&mut Vec::new()).unwrap(), 0);
-        closed.send(()).unwrap();
+        std::io::BufRead::read_line(&mut stdout, &mut line).expect("read descendant readiness");
+        ready.send(line).expect("send readiness to the test");
+        let remaining = stdout
+            .read_to_end(&mut Vec::new())
+            .expect("drain descendant stdout");
+        assert_eq!(remaining, 0);
+        closed.send(()).expect("signal stdout closure");
     });
     assert_eq!(
-        started.recv_timeout(Duration::from_secs(5)).unwrap(),
+        started
+            .recv_timeout(Duration::from_secs(5))
+            .expect("descendant did not report readiness"),
         "ready\n"
     );
     (owned, receive)
