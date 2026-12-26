@@ -45,8 +45,7 @@ assert_eq!(out, [2.0, 3.0, 0.0, 0.0]);
 ### Bounded horizon
 
 The caller owns scheduling and refills from applied `OutputContext`.
-Timed work must fall in `[applied.end, applied.end + horizon)`.
-Timed batches refuse epoch changes and reject late frames.
+Timed work must be in `[applied.end, applied.end + horizon)`. Late frames or epoch changes are refused.
 Missed refills keep voices running without replaying commands.
 
 `When::Next` runs before timed work in the next nonempty block's epoch.
@@ -72,17 +71,15 @@ Stopping at frame 4 gives `[0,0,3,4,0,0]`. Reverse gives `[0,0,6,5,4,3]`.
 ## Features
 
 - Disable defaults for prepared PCM.
-- `stream` enables loading via Symphonia, Reqwest and Rustls.
+- `stream` enables loading with Symphonia, Reqwest and Rustls.
 - `dfd` (default) adds worker receivers to `stream`.
 
 ## Integration
 
 Drain `Control::receipts` off-RT to recover batch credits.
-Batches hold at most `slots + voices + dfd_streams` commands.
-Capacity refusals never steal voices.
+Batches hold at most `slots + voices + dfd_streams` commands. Capacity refusals never steal voices.
 Then drain `reclaim_dfd`, call `DfdDispatcher::release` for each lane, and retry returned lanes.
 
 Unbuffered entries support forward playback and loops within one resident head.
-They refuse reverse, scrub and zero rate.
-Missing tail frames emit silence as the cursor advances.
+They refuse reverse, scrub and zero rate. Missing tail frames emit silence as the cursor advances.
 `DronePad` sustains resident PCM at zero rate with two windowed grains.

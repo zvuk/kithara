@@ -199,7 +199,9 @@ async fn resident_sampler_recycles_starves_replaces_and_retires_tails() {
     let released = dispatcher.release(second.lane);
     released.expect("release stopped lane");
     drop(dispatcher);
-    worker.shutdown_and_join().expect("worker shutdown");
+    let stopped =
+        kithara::platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join());
+    stopped.await.expect("join task").expect("worker shutdown");
 }
 
 #[kithara::test(native, flash(false), timeout(Long))]

@@ -16,7 +16,7 @@ use kithara_test_utils::{
 };
 
 use super::{
-    support::{RATE, Rig, bits, count, hz, mono_clip},
+    support::{RATE, Rig, applied_at, bits, count, hz, mono_clip},
     voices::{play, refused},
 };
 
@@ -34,9 +34,11 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         .collect();
     let reader = || TestPcmReader::with_samples(AudioSpec::mono(hz(RATE)), pcm.clone());
     let t80 = reader().spec().duration_for(80).expect("invariant: t");
-    let mut wav = Vec::with_capacity(44 + FRAMES * 4);
-    wav.extend_from_slice(b"RIFF$\x04\x00\x00WAVEfmt \x10\x00\x00\x00\x03\x00\x01\x00");
-    wav.extend_from_slice(b"\x80\xbb\x00\x00\x00\xee\x02\x00\x04\x00\x20\x00data\x00\x04\x00\x00");
+    let mut wav = Vec::with_capacity(68 + FRAMES * 4);
+    wav.extend_from_slice(b"RIFF<\x04\x00\x00WAVEfmt \x28\x00\x00\x00\xfe\xff\x01\x00");
+    wav.extend_from_slice(b"\x80\xbb\x00\x00\x00\xee\x02\x00\x04\x00\x20\x00");
+    wav.extend_from_slice(b"\x16\x00\x20\x00\x04\x00\x00\x00\x03\x00\x00\x00\x00\x00\x10\x00");
+    wav.extend_from_slice(b"\x80\x00\x00\xaa\x00\x38\x9b\x71data\x00\x04\x00\x00");
     wav.extend(pcm.iter().copied().flat_map(f32::to_le_bytes));
     let load = DfdLoad::new(count(HEAD)).with_loop_span(96..160);
     let slice = load.materialize(&mut reader(), &pools(), &cancel_token);
@@ -49,15 +51,15 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
     let (at, loop_head) = slice.loop_head().expect("invariant: loop");
     assert_eq!((*at, loop_head.pcm().frames().get()), (96, HEAD));
     let mut source = reader();
-    let a = DfdLoad::new(count(16)).with_frames(count(40));
-    let b = DfdLoad::new(count(16))
+    let first_load = DfdLoad::new(count(16)).with_frames(count(40));
+    let second_load = DfdLoad::new(count(16))
         .with_frames(count(32))
         .with_start(t80);
     let mut load_slice = |req: DfdLoad| {
         req.materialize(&mut source, &pools(), &cancel_token)
             .expect("slice")
     };
-    let (first, second) = (load_slice(a), load_slice(b));
+    let (first, second) = (load_slice(first_load), load_slice(second_load));
     assert_eq!((first.source_start(), first.total_frames()), (0, 40));
     assert_eq!((second.source_start(), second.total_frames()), (80, 32));
     let cancelled = DfdLoad::new(count(8));
@@ -82,12 +84,11 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         rig.outcomes().pop(),
         Some((busy, refused(Refusal::DfdStreams)))
     );
-    let bad_loop = Command::Loop {
-        voice,
-        span: Some(0..HEAD + 1),
-    };
     for cmd in [
-        bad_loop,
+        Command::Loop {
+            voice,
+            span: Some(0..HEAD + 1),
+        },
         Command::Scrub {
             voice,
             position: 0.0,
@@ -99,10 +100,9 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         assert_eq!(rig.outcomes(), [(seq, refused(Refusal::Unbuffered(voice)))]);
     }
     let path = temp_dir.write("tone.wav", &wav);
-    let region = pools();
-    let worker = PlayWorker::new(PlayWorkerConfig::builder(region.clone()).build());
-    let store = AssetStore::builder(region).backend(StorageBackend::Memory);
-    let store = store.build();
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+    let store = AssetStore::builder(worker.pools().clone());
+    let store = store.backend(StorageBackend::Memory).build();
     let disp = DfdDispatcher::<TestPools, File<TestPools>>::try_new(worker.clone());
     let mut disp = disp.expect("invariant: dispatcher");
     let file = |path: &std::path::Path| {
@@ -126,18 +126,17 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
     let run = |backing: SampleBacking, tail: Option<DfdTail>, blocks: &[usize]| {
         let mut rig = Rig::new(SamplerConfig::builder().build());
         let voice = rig.control.voice().expect("generation");
-        rig.next(vec![bind(0, backing)]);
+        let bound = rig.next(vec![bind(0, backing)]);
         let adsr = Adsr::builder().sustain(0.8).build();
-        let filter = VoiceFilter::svf(Response::LowPass, 8_000.0, 0.7);
         let start = Start::new(voice, SlotId(0)).with_rate(1.25).with_adsr(adsr);
-        let start = start.with_filter(filter);
+        let start = start.with_filter(VoiceFilter::svf(Response::LowPass, 8_000.0, 0.7));
         let start = start.with_lfo(Lfo::new(LfoWave::Sine, 5.0));
         let start = start.with_routes(vec![ModRoute::new(ModSource::Lfo, ModTarget::Gain, 0.2)]);
         let mut cmds = vec![Command::Start(start)];
         if tail.is_some() {
             cmds.push(Command::AttachTail { voice, tail });
         }
-        rig.at(8, cmds);
+        let began = rig.at(8, cmds);
         assert_eq!(rig.render(8), [0.0; 8]);
         let mut out = Vec::new();
         for &frames in blocks {
@@ -145,8 +144,11 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
             assert_eq!(rig.last_report.tail_underruns(), 0);
             assert_eq!(rig.last_report.tail_failures(), 0);
         }
-        rig.next(vec![Command::Stop(voice)]);
+        let stopped = rig.next(vec![Command::Stop(voice)]);
         assert_eq!(rig.render(4), [0.0; 4]);
+        let expected =
+            [(bound, 0), (began, 8), (stopped, 168)].map(|(seq, frame)| (seq, applied_at(frame)));
+        assert_eq!(rig.outcomes(), expected);
         (bits(&out), rig.control.reclaim_dfd())
     };
     let (oracle, _) = run(resident.into(), None, &[160]);
@@ -163,5 +165,6 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         disp.release(lane).expect("release");
     }
     drop(disp);
-    worker.shutdown_and_join().expect("invariant: stop worker");
+    let stopped = kithara_platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join());
+    stopped.await.expect("join task").expect("worker shutdown");
 }
