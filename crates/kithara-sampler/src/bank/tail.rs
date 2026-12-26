@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     fmt,
     future::Future,
     pin::Pin,
@@ -14,8 +15,8 @@ use kithara_events::EventBus;
 use kithara_platform::{sync::mpsc, time::Duration};
 use kithara_render::{
     Dispatched, DispatcherCommand, DispatcherProtocol, LaneId, LaneProtocol, LaneStart, LaneTask,
-    LoadRefusal, LoadRequest, Loaded, Open, OpenResult, PcmReceiver, PlayWorker, ServiceClass,
-    TrackConfig,
+    LoadRefusal, LoadRequest, Loaded, Open, OpenResult, PcmPacket, PcmReceiver, PlayWorker,
+    ServiceClass, TrackConfig,
 };
 use kithara_signal::SignalError;
 use kithara_stream::StreamType;
@@ -35,6 +36,8 @@ pub enum DfdRequestError {
     /// The tail start frame has no representable source duration.
     #[error(transparent)]
     Position(#[from] SignalError),
+    #[error("tail start {raw:?} must follow media origin {origin:?} for a worker seek")]
+    Seek { raw: Duration, origin: Duration },
     /// The dispatcher command ring is full or closed.
     #[error(transparent)]
     Send(#[from] SendError<DfdProtocol>),
@@ -46,6 +49,7 @@ pub enum DfdRequestError {
 #[non_exhaustive]
 pub struct DfdTail {
     pub(crate) receiver: Box<PcmReceiver>,
+    preroll: Option<u64>,
     #[field(get, copy)]
     pub(crate) lane: Option<LaneId>,
     pub(crate) on_abandon: Option<mpsc::Sender<LaneId>>,
@@ -74,9 +78,27 @@ impl DfdTail {
         receiver.set_playing(true);
         Self {
             receiver: Box::new(receiver),
+            preroll: None,
             lane: None,
             on_abandon: None,
         }
+    }
+
+    pub(super) fn advance_to(&mut self, target: u64) -> bool {
+        for _ in 0..consts::PACKETS_PER_TAP {
+            let info = match self.receiver.peek() {
+                Some(PcmPacket::Chunk(chunk)) => chunk.meta,
+                Some(PcmPacket::Failed { .. }) => return true,
+                None => return self.receiver.is_closed(),
+            };
+            if info.media_origin.is_some() || info.end_of_track || info.frame_range().end > target {
+                return true;
+            }
+            if let Some(packet) = self.receiver.pop() {
+                drop(self.receiver.recycle(packet));
+            }
+        }
+        false
     }
 
     pub(crate) fn covers(&self, dfd: &DfdSlice) -> bool {
@@ -128,6 +150,7 @@ struct TypedOpen<S, T: StreamType> {
     audio: AudioConfig<T, NoResamplerBackend>,
     worker: PlayWorker<S>,
     track: TrackConfig,
+    preroll: Option<u64>,
 }
 
 impl<S, T: StreamType> fmt::Debug for TypedOpen<S, T> {
@@ -153,11 +176,9 @@ where
                 .worker
                 .load(self.audio, self.track, position, start, inbox)
                 .await?;
-            Ok((
-                DfdTail::new(opened.receiver),
-                DfdLane(Box::new(lane)),
-                latency,
-            ))
+            let mut tail = DfdTail::new(opened.receiver);
+            tail.preroll = self.preroll;
+            Ok((tail, DfdLane(Box::new(lane)), latency))
         })
     }
 }
@@ -193,6 +214,7 @@ impl Open for DfdOpen {
 pub struct DfdDispatcher<S> {
     worker: PlayWorker<S>,
     sender: Sender<DfdProtocol>,
+    pending: VecDeque<(Seq, Loaded<DfdTail>)>,
     _task: TaskHandle,
 }
 
@@ -202,7 +224,7 @@ where
 {
     /// Drains ready tail opens or load refusals from [`PlayWorker`].
     pub fn poll(&mut self) -> impl Iterator<Item = DfdResult> + '_ {
-        self.sender.receipts().filter_map(move |receipt| {
+        let mut receipts = self.sender.receipts().filter_map(move |receipt| {
             let seq = receipt.seq();
             let (outcome, _): DfdReceipt = receipt.into();
             match outcome {
@@ -215,6 +237,29 @@ where
                 }
                 Outcome::Applied { .. } => None,
                 Outcome::Rejected(rejection) => Some(Err((seq, rejection))),
+            }
+        });
+        let pending = &mut self.pending;
+        let mut remaining = pending.len();
+        std::iter::from_fn(move || {
+            loop {
+                let next = if remaining == 0 {
+                    receipts.next()?
+                } else {
+                    remaining -= 1;
+                    Ok(pending.pop_front()?)
+                };
+                let Ok((seq, mut loaded)) = next else {
+                    return Some(next);
+                };
+                if loaded
+                    .opened
+                    .preroll
+                    .is_none_or(|target| loaded.opened.advance_to(target))
+                {
+                    return Some(Ok((seq, loaded)));
+                }
+                pending.push_back((seq, loaded));
             }
         })
     }
@@ -233,10 +278,11 @@ where
         Ok(())
     }
 
-    /// Requests a streaming tail for `slice` after its resident attack head.
+    /// Requests a streaming tail after the resident attack head.
+    /// For an unknown origin, each poll skips a bounded prefix from the start.
     ///
     /// # Errors
-    /// Returns [`DfdRequestError`] on position overflow or a full or closed command ring.
+    /// Returns [`DfdRequestError`] for an invalid seek or a full or closed command ring.
     pub fn request<T>(
         &mut self,
         audio: AudioConfig<T, NoResamplerBackend>,
@@ -248,11 +294,17 @@ where
         T::Config: Send,
     {
         let position = tail_position(slice)?;
+        let preroll = slice
+            .media_origin()
+            .is_none()
+            .then(|| tail_frame(slice))
+            .transpose()?;
         let cmd = DispatcherCommand::Load(Box::new(LoadRequest {
             item: DfdOpen {
                 item: Box::new(TypedOpen {
                     audio,
                     track,
+                    preroll,
                     worker: self.worker.clone(),
                 }),
             },
@@ -283,20 +335,28 @@ where
             worker,
             sender,
             _task: task,
+            pending: VecDeque::new(),
         })
     }
 }
 
-pub(super) fn tail_position(slice: &DfdSlice) -> Result<Duration, SignalError> {
-    let spec = slice.spec();
-    let frames = slice
+fn tail_frame(slice: &DfdSlice) -> Result<u64, SignalError> {
+    slice
         .source_start()
         .checked_add(slice.head_frames())
         .and_then(|frames| u64::try_from(frames).ok())
         .ok_or_else(|| SignalError::DurationOverflow {
             frames: u64::MAX,
-            sample_rate: spec.sample_rate.get(),
-        })?;
-    let raw = spec.duration_for(frames)?;
-    Ok(raw.saturating_sub(slice.media_origin()))
+            sample_rate: slice.spec().sample_rate.get(),
+        })
+}
+
+pub(super) fn tail_position(slice: &DfdSlice) -> Result<Duration, DfdRequestError> {
+    let Some(origin) = slice.media_origin() else {
+        return Ok(Duration::ZERO);
+    };
+    let raw = slice.spec().duration_for(tail_frame(slice)?)?;
+    raw.checked_sub(origin)
+        .filter(|position| !position.is_zero())
+        .ok_or(DfdRequestError::Seek { raw, origin })
 }

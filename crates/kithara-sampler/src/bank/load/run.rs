@@ -212,10 +212,9 @@ impl<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f3
     fn complete(&mut self) -> Result<DfdProgress, LoadError> {
         check_cancel(&self.cancel)?;
         let mut slices: Vec<DfdSlice> = Vec::with_capacity(self.layout.plans.len());
-        let origin = self.media_origin.unwrap_or_default();
         for plan in self.layout.plans.drain(..) {
             check_cancel(&self.cancel)?;
-            slices.push(plan.bind(&self.clips)?.with_media_origin(origin));
+            slices.push(plan.bind(&self.clips)?.with_media_origin(self.media_origin));
         }
         Ok(DfdProgress::Ready(DfdClip { slices }))
     }

@@ -5,7 +5,7 @@ use std::{
 
 use kithara_audio::{
     ReadOutcome, SeekOutcome,
-    mock::{AudioControlMock, AudioReadMock, AudioSessionMock},
+    mock::{AudioControlMock, AudioReadMock, AudioSessionMock, TestPcmReader},
 };
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_render::{
@@ -272,7 +272,7 @@ fn tail_admission_checks_encoder_delay_before_raw_offsets() {
     let head = Clip::try_new(Arc::new(pcm)).expect("clip");
     let slice = DfdSlice::try_new(head, 23, 128, None)
         .expect("slice")
-        .with_media_origin(origin);
+        .with_media_origin(Some(origin));
     assert_eq!(
         tail_position(&slice).expect("seek"),
         Duration::from_millis(64)
@@ -361,4 +361,61 @@ fn shared_heads_reject_origin_changes_during_first_read_and_later_reads(cancel_t
         assert_eq!(completed.load(Ordering::Relaxed), switch_at);
         assert!(matches!(loader.step(), Err(LoadError::Finished)));
     }
+}
+
+#[kithara::test]
+fn tail_seek_rejects_nonpositive_media_positions() {
+    let spec = AudioSpec::mono(NonZeroU32::new(1_000).expect("sample rate"));
+    let pcm = PlanarBuffer::new(&pools(), spec, FrameCount::new(64)).expect("head");
+    let head = Clip::try_new(Arc::new(pcm)).expect("clip");
+    let slice = DfdSlice::try_new(head, 23, 128, None).expect("slice");
+    for millis in [87, 88] {
+        let shifted = slice
+            .clone()
+            .with_media_origin(Some(Duration::from_millis(millis)));
+        assert!(tail_position(&shifted).is_err());
+    }
+}
+
+#[kithara::test]
+fn unknown_origin_preserves_raw_tail_coordinates(cancel_token: CancelToken) {
+    let spec = AudioSpec::mono(NonZeroU32::new(1_000).expect("sample rate"));
+    let mut reader = TestPcmReader::with_samples(spec, vec![0.25; 128]);
+    let request = DfdLoad::new(NonZeroUsize::new(64).expect("head"));
+    let mut loader = request
+        .open(&mut reader, &pools(), &cancel_token)
+        .expect("open");
+    let DfdProgress::Ready(bank) = loader.step().expect("load") else {
+        panic!("buffered head");
+    };
+    let slice = bank.slice(0).expect("slot");
+    assert_eq!(
+        tail_position(slice).expect("sequential open"),
+        Duration::ZERO
+    );
+    for origin in [None, Some(Duration::ZERO)] {
+        let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
+        let mut packet = chunk(spec, SegmentId::FIRST, 0, 64, &[0.5; 64]);
+        packet.meta.media_origin = origin;
+        ring.push(PcmPacket::Chunk(Box::new(packet)));
+        let tail = DfdTail::new(ring.receiver.take().expect("receiver"));
+        assert_eq!(tail.covers(slice), origin.is_none());
+    }
+}
+
+#[kithara::test]
+fn sequential_tail_keeps_the_packet_that_contains_the_boundary() {
+    let spec = AudioSpec::mono(NonZeroU32::new(1_000).expect("sample rate"));
+    let mut ring = PacketRing::new(spec, Duration::from_secs(1), 8);
+    let mut tail = DfdTail::new(ring.receiver.take().expect("receiver"));
+    assert!(!tail.advance_to(43));
+    for offset in (0..48).step_by(8) {
+        let mut packet = chunk(spec, SegmentId::FIRST, offset, offset, &[0.5; 8]);
+        packet.meta.media_origin = None;
+        ring.push(PcmPacket::Chunk(Box::new(packet)));
+    }
+    assert!(!tail.advance_to(43));
+    assert!(tail.advance_to(43));
+    let first = tail.receiver.next_chunk_info().expect("tail packet");
+    assert_eq!(first.frame_range(), 40..48);
 }

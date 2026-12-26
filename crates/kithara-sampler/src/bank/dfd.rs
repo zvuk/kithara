@@ -14,9 +14,9 @@ pub struct DfdSlice {
     source_start: usize,
     #[field(copy)]
     total_frames: usize,
-    /// Raw source time of media zero. Prepared PCM defaults to zero.
+    /// Raw time of media zero, if known. Prepared PCM defaults to zero.
     #[field(get, copy, with)]
-    media_origin: Duration,
+    media_origin: Option<Duration>,
 }
 
 impl DfdSlice {
@@ -68,7 +68,7 @@ impl DfdSlice {
             loop_head,
             source_start,
             total_frames,
-            media_origin: Duration::ZERO,
+            media_origin: Some(Duration::ZERO),
         })
     }
 
@@ -89,7 +89,7 @@ impl DfdSlice {
 
     #[cfg(feature = "dfd")]
     pub(crate) fn tail_offset(&self, info: &kithara_signal::AudioChunkInfo) -> Option<usize> {
-        if info.spec != self.spec() || info.media_origin != Some(self.media_origin) {
+        if info.spec != self.spec() || info.media_origin != self.media_origin {
             return None;
         }
         usize::try_from(info.frame_offset).ok()

@@ -349,7 +349,11 @@ async fn dfd_admission_tail_continuity_underrun_and_retirement(
         .finish()
         .await
         .expect("shared heads");
-        let dfd = slots.slice(1).expect("second slot").clone();
+        let dfd = slots
+            .slice(1)
+            .expect("second slot")
+            .clone()
+            .with_media_origin(Some(Duration::ZERO));
         let resident = clip.slice(dfd.source_start()..FRAMES).expect("oracle");
         for _ in 0..3 {
             disp.request(file(&path), TrackConfig::default(), &dfd)
@@ -452,7 +456,7 @@ fn tail_origin_change_fails_before_shifted_pcm_is_mixed() {
     let head = mono_clip(&[0.25; HEAD], hz(RATE));
     let slice = DfdSlice::try_new(head, 23, FRAMES, None)
         .expect("slice")
-        .with_media_origin(origin);
+        .with_media_origin(Some(origin));
     let mut ring = PacketRing::new(spec, Duration::from_secs(1), 4);
     let mut first = chunk(spec, SegmentId::FIRST, 0, 87, &[0.5]);
     first.meta.media_origin = Some(origin);

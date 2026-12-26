@@ -450,7 +450,8 @@ mod tail {
         let spec = AudioSpec::mono(rate());
         let attach = || {
             let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
-            let chunk = chunk(spec, SegmentId::FIRST, 0, 4, &DATA[2..]);
+            let mut chunk = chunk(spec, SegmentId::FIRST, 0, 4, &DATA[2..]);
+            chunk.meta.media_origin = None;
             ring.push(PcmPacket::Chunk(Box::new(chunk)));
             let tail = DfdTail::new(ring.receiver.take().expect("invariant: receiver"));
             let tail = Some(tail);
