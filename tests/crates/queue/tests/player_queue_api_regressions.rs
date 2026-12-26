@@ -43,32 +43,22 @@ const BLOCK_FRAMES: usize = 512;
 #[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn auto_advance_starts_next_track_without_explicit_play(
-    temp_dir: TestTempDir,
     #[future(awt)] queue_sources: (TestServerHelper, [Url; 2]),
 ) {
     const STARTUP_CLEAR_TIMEOUT: Duration = Duration::from_secs(5);
 
-    let (_server, [first_url, second_url]) = queue_sources;
+    let (_server, urls) = queue_sources;
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
+            .downloader(create_test_downloader())
             .build(),
         SAMPLE_RATE,
     )
     .await;
-    let sources = [first_url, second_url].map(|url| {
-        TrackSource::Config(Box::new(
-            ResourceConfig::<TestPools>::for_src(
-                ResourceSrc::parse(url.as_str()).expect("valid signal fixture URL"),
-            )
-            .downloader(create_test_downloader())
-            .store(kithara_integration_tests::disk_asset_store(temp_dir.path()))
-            .build(),
-        ))
-    });
     let [first_id, second_id] = harness
         .with_queue(move |queue| {
-            sources.map(|source| queue.append(source).expect("append signal fixture"))
+            urls.map(|url| queue.append(url.as_str()).expect("append signal fixture"))
         })
         .await;
     harness.with_queue(QueueControl::play).await;
@@ -81,6 +71,7 @@ async fn auto_advance_starts_next_track_without_explicit_play(
     let mut rendered_frames = 0usize;
     let mut second_current_item_changed = None;
     let mut first_item_finished = None;
+    let mut heard_second = false;
     let mut observed = (None, None, 0);
 
     while WallInstant::now() <= deadline {
@@ -129,6 +120,7 @@ async fn auto_advance_starts_next_track_without_explicit_play(
             && harness.player().position_seconds().unwrap_or(0.0) > 0.05
             && block.iter().any(|sample| sample.abs() > 0.0)
         {
+            heard_second = true;
             break;
         }
 
@@ -157,6 +149,7 @@ async fn auto_advance_starts_next_track_without_explicit_play(
         "first track must reach terminal playback before or at the second-track takeover \
          in the zero-crossfade API path; events={events:?}"
     );
+    assert!(heard_second, "the second item must produce audible PCM");
     harness.close().await;
 }
 

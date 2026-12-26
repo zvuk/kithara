@@ -639,6 +639,29 @@ fn bench_allocation_mode_retains_raw_and_canonical_case_results() {
 
 #[test]
 fn bench_allocation_mode_rejects_missing_collection_results() {
+    let sandbox = tempfile::tempdir().expect("private Cargo home");
+    let output = Command::new(std::env::current_exe().expect("test binary"))
+        .args(kithara_devtools_context::common::child_test_args(
+            module_path!(),
+            "missing_allocation_results_child",
+        ))
+        .env("CARGO_HOME", sandbox.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .output()
+        .expect("run the allocation fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "invoked by the missing allocation results parent"]
+fn missing_allocation_results_child() {
     let (temp, ctx, _) = fixture("group/missing", "group/missing");
     let mut request = request("");
     request.mode = BenchMode::Allocation;
@@ -1312,7 +1335,8 @@ fn staged_config_child() {
     assert_eq!(fs::read(ctx.root.join("Cargo.lock")).unwrap(), locked);
 }
 
-const QUALIFICATION_KERNEL_SOURCE: &str = r#"
+pub(in super::super) fn qualification_fixture(ids: &str) -> (TempDir, Ctx) {
+    const QUALIFICATION_KERNEL_SOURCE: &str = r#"
 use std::{env, fs, io::Write};
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -1386,7 +1410,6 @@ fn main() {
 }
 "#;
 
-pub(in super::super) fn qualification_fixture(ids: &str) -> (TempDir, Ctx) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repository");
     fs::create_dir_all(root.join("benches")).unwrap();

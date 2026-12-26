@@ -37,11 +37,115 @@ impl RenderSink for Capture {
 
 #[cfg(not(all(feature = "apple", target_vendor = "apple")))]
 mod portable {
+    use kithara::platform::{thread, time::Instant};
+    use kithara_test_utils::test::usdt::ProbeEvent;
+
     use super::*;
 
-    const IN_FLIGHT_QUANTUM_FRAMES: u64 = 512;
+    fn producer_is_backpressured(events: &[ProbeEvent], fresh_from: usize) -> bool {
+        let Some(producer) = events.iter().find(|event| event.probe == "chunk_admitted") else {
+            return false;
+        };
+        if events
+            .iter()
+            .any(|event| event.probe == "chunk_admitted" && event.thread != producer.thread)
+        {
+            return false;
+        }
+        let mut reports = events
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(index, event)| {
+                *index >= fresh_from
+                    && event.thread == producer.thread
+                    && matches!(
+                        event.probe,
+                        "chunk_admitted" | "rate_smoothed" | "scheduler_pass"
+                    )
+            })
+            .map(|(_, event)| event);
+        [reports.next(), reports.next()].into_iter().all(|report| {
+            report.is_some_and(|event| {
+                event.probe == "scheduler_pass"
+                    && event.field("active") == Some(1)
+                    && event.field("progress") == Some(0)
+                    && event.field("waiting") == Some(0)
+                    && event.field("backpressured") == Some(1)
+                    && event
+                        .field("first_backpressured")
+                        .is_some_and(|task| task > 0)
+            })
+        })
+    }
+
+    #[kithara::test]
+    fn producer_census_rejects_stale_foreign_and_resumed_passes() {
+        fn admitted() {
+            tracing::trace!(target: "kithara_test_probe", probe = "chunk_admitted");
+        }
+
+        fn pass(progress: u64) {
+            tracing::trace!(
+                target: "kithara_test_probe",
+                probe = "scheduler_pass",
+                active = 1_u64,
+                progress = progress,
+                waiting = 0_u64,
+                backpressured = 1_u64,
+                first_backpressured = 1_u64,
+            );
+        }
+
+        let trace = usdt::scope();
+        assert!(!producer_is_backpressured(&trace.events(), 0));
+        admitted();
+        pass(0);
+        assert!(!producer_is_backpressured(&trace.events(), 0));
+        pass(0);
+        assert!(producer_is_backpressured(&trace.events(), 0));
+        let fresh_from = trace.events().len();
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        thread::spawn(move || {
+            tracing::dispatcher::with_default(&dispatch, || pass(0));
+        })
+        .join()
+        .expect("foreign scheduler exits");
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(1);
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
+        assert!(producer_is_backpressured(&trace.events(), fresh_from));
+        admitted();
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
+        assert!(producer_is_backpressured(&trace.events(), fresh_from));
+        tracing::trace!(target: "kithara_test_probe", probe = "rate_smoothed");
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
+        assert!(producer_is_backpressured(&trace.events(), fresh_from));
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        thread::spawn(move || {
+            tracing::dispatcher::with_default(&dispatch, admitted);
+        })
+        .join()
+        .expect("foreign producer exits");
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        drop(trace);
+    }
 
     fn assert_rate_response(command: u64, backlog: u64, new_start: u64, onset: u64) {
+        const IN_FLIGHT_QUANTUM_FRAMES: u64 = 512;
+
         let budget = u64::from(kithara_test_fixtures::signal::rate_response::SAMPLE_RATE / 100);
         let max_new_start = backlog + IN_FLIGHT_QUANTUM_FRAMES;
         let max_onset = max_new_start + budget;
@@ -118,6 +222,7 @@ mod portable {
         player.play();
         let cancel = CancelScope::new(None);
         let mut capture = Capture::default();
+        let setup_deadline = Instant::now() + Duration::from_secs(10);
         wait_until_blocking(
             Duration::from_secs(10),
             "initial presented FFI tone",
@@ -133,6 +238,21 @@ mod portable {
             },
         )
         .expect("precondition: the original rate is audible before the command");
+        let fresh_from = trace.events().len();
+        let mut census = Vec::new();
+        wait_until_blocking(
+            setup_deadline.saturating_duration_since(Instant::now()),
+            "the single playback producer reaches backpressure before the command",
+            || {
+                let events = trace.events();
+                if !producer_is_backpressured(&events, fresh_from) {
+                    return false;
+                }
+                census = events;
+                true
+            },
+        )
+        .expect("precondition: producer lead is full before the backlog census");
         let command_frame = capture.samples.len() / usize::from(CHANNELS);
         let before_source_end = f64::from(
             u32::try_from(
@@ -158,14 +278,14 @@ mod portable {
         // never earn a larger budget by rendering more old-rate PCM after the request,
         // and assert_rate_response separately budgets at most one in-flight render
         // quantum already past service_commands on the worker thread.
-        let rendered: u64 = trace
-            .events_of("rate_smoothed")
+        let rendered: u64 = census
             .iter()
+            .filter(|event| event.probe == "rate_smoothed")
             .map(|event| event.field("frames").expect("rendered frame count"))
             .sum();
-        let presented: u64 = trace
-            .events_of("pcm_consumed")
+        let presented: u64 = census
             .iter()
+            .filter(|event| event.probe == "pcm_consumed")
             .map(|event| {
                 event.field("output_end").expect("presented end")
                     - event.field("output_start").expect("presented start")
