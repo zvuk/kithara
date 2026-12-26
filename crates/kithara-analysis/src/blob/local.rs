@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(got_series.blocks()[1].range(), 400..600);
         assert_eq!(
             got_series.coverage(),
-            want.local_peak_rms().unwrap().coverage()
+            want.local_peak_rms().expect("input series").coverage()
         );
         assert_eq!(got_series.method(), consts::LOCAL_METHOD);
     }

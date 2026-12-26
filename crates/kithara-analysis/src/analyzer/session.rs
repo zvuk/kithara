@@ -218,17 +218,10 @@ where
         if self.foreign_layout(layout, &range) {
             return Ok(Ingest::ForeignLayout);
         }
-        let whole_samples = if channels == 0 {
-            if frames != 0 || !chunk.samples.is_empty() {
-                return Err(BlobError::Corrupt.into());
-            }
-            0
-        } else {
-            let whole_frames = chunk.samples.len() / channels;
-            if u64::try_from(whole_frames).ok() != Some(frames) {
-                return Err(BlobError::Corrupt.into());
-            }
-            whole_frames * channels
+        let whole_samples = match chunk.samples.len().checked_div(channels) {
+            Some(count) if u64::try_from(count).ok() == Some(frames) => count * channels,
+            None if frames == 0 && chunk.samples.is_empty() => 0,
+            _ => return Err(BlobError::Corrupt.into()),
         };
         let pcm = &chunk.samples[..whole_samples];
         self.loudness.validate_input(pcm, &range)?;

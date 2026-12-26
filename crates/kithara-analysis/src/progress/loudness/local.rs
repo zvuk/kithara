@@ -3,10 +3,7 @@ use std::num::NonZeroU32;
 use kithara_signal::ChannelLayout;
 use num_traits::ToPrimitive;
 
-use crate::{
-    BlobError,
-    blob::{Reader, Writer},
-};
+use crate::{BlobError, blob::Reader};
 
 /// Bounded reconstruction history and unweighted block sums at a checkpoint.
 #[derive(Clone)]
@@ -107,7 +104,7 @@ impl LocalResume {
     }
 
     #[cfg(feature = "analysis-loudness")]
-    pub(crate) fn write(&self, writer: &mut Writer<'_>) {
+    pub(crate) fn write(&self, writer: &mut crate::blob::Writer<'_>) {
         writer.write_bool(self.origin.is_some());
         if let Some(origin) = self.origin {
             writer.write_u64(origin);

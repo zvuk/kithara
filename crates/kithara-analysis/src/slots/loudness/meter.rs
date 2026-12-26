@@ -14,6 +14,7 @@ use kithara_signal::{ChannelLayout, FrameCoverage, Speakers};
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 
+use self::consts::HISTORY;
 use super::{
     local::LocalStream,
     oversample::{LOOKAHEAD, Oversampler, TAPS},
@@ -31,7 +32,6 @@ mod consts {
     pub(super) const RADIUS: usize = super::LOOKAHEAD;
     pub(super) const HISTORY: usize = super::TAPS - 1;
 }
-use consts::HISTORY;
 
 /// BS.1770-4 gated loudness and 4x true peak over position-addressed PCM,
 /// measured per 100 ms source segment whatever order the source arrives in.
@@ -779,6 +779,21 @@ impl LoudnessAnalyzer {
         Ok(peak.peak)
     }
 
+    pub(super) fn local_snapshot(
+        &self,
+        end: Option<u64>,
+    ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
+        let Some((local, layout)) = self.local.as_ref().zip(self.layout) else {
+            return Ok(None);
+        };
+        if local.origin().is_none_or(|origin| local.cursor() < origin) {
+            return Ok(None);
+        }
+        local
+            .snapshot(layout, end, &self.true_peak.filter)
+            .map(Some)
+    }
+
     pub(crate) fn write_resume(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut writer = Writer::new(&mut bytes);
@@ -862,23 +877,6 @@ impl TruePeak {
             }
         }
         Ok(())
-    }
-}
-
-impl LoudnessAnalyzer {
-    pub(super) fn local_snapshot(
-        &self,
-        end: Option<u64>,
-    ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
-        let Some((local, layout)) = self.local.as_ref().zip(self.layout) else {
-            return Ok(None);
-        };
-        if local.origin().is_none_or(|origin| local.cursor() < origin) {
-            return Ok(None);
-        }
-        local
-            .snapshot(layout, end, &self.true_peak.filter)
-            .map(Some)
     }
 }
 
