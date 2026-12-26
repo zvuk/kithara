@@ -53,11 +53,23 @@ impl AvailabilityIndex {
     }
 
     /// Keep an unreadable snapshot intact until the store can reopen it.
-    pub(crate) fn enable_persistence(&self, path: PathBuf, mut buffer: ByteBuffer) -> bool {
+    pub(crate) fn enable_persistence(
+        &self,
+        path: PathBuf,
+        mut buffer: ByteBuffer,
+        require_snapshot: bool,
+    ) -> bool {
         let file = IndexFile::new(path);
-        if let Err(error) = self.load_from(&file, &mut buffer) {
-            tracing::warn!(%error, "availability manifest unavailable");
-            return false;
+        match self.load_from(&file, &mut buffer) {
+            Ok(false) if require_snapshot => {
+                tracing::warn!("cannot verify disk quota without a valid availability manifest");
+                return false;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "availability manifest unavailable");
+                return false;
+            }
+            Ok(_) => {}
         }
         self.inner.persist_to(file, InnerIndex::write_manifest);
         true
@@ -70,13 +82,16 @@ impl AvailabilityIndex {
         flush_source(&*self.inner, true, false).map(|_| ())
     }
 
-    pub(crate) fn load_from(&self, file: &IndexFile, buf: &mut ByteBuffer) -> AssetsResult<()> {
+    pub(crate) fn load_from(&self, file: &IndexFile, buf: &mut ByteBuffer) -> AssetsResult<bool> {
         let Some(archived) =
             read_archived::<crate::index::schema::ArchivedAvailabilityFile>(file, buf)?
         else {
-            return Ok(());
+            return Ok(false);
         };
 
+        if archived.version.to_native() != 1 {
+            return Ok(false);
+        }
         let mut loaded = AssetTree::new();
         for (root, asset_record) in archived.assets.iter() {
             let mut asset_map = HashMap::new();
@@ -105,7 +120,7 @@ impl AvailabilityIndex {
             loaded.insert(root.as_str().to_string(), Arc::new(asset_map));
         }
         self.edit_tree(|tree| tree.extend(loaded.clone()));
-        Ok(())
+        Ok(true)
     }
 
     #[cfg(test)]
@@ -276,7 +291,11 @@ mod tests {
         let canonical = dir.path().join("asset/segment.bin");
         let key = ResourceKey::relative("asset", "segment.bin");
         let index = AvailabilityIndex::new();
-        index.enable_persistence(manifest.clone(), crate::test_pools::byte_buffer(&pools));
+        index.enable_persistence(
+            manifest.clone(),
+            crate::test_pools::byte_buffer(&pools),
+            false,
+        );
         let observer: Arc<dyn AvailabilityObserver> = Arc::new(CheckpointOnCommit {
             observer: ScopedAvailabilityObserver::for_file(
                 key.clone(),
@@ -329,7 +348,11 @@ mod tests {
         let canonical = dir.path().join("segment.bin");
         let key = ResourceKey::relative("asset", "segment.bin");
         let index = AvailabilityIndex::new();
-        index.enable_persistence(manifest.clone(), crate::test_pools::byte_buffer(&pools));
+        index.enable_persistence(
+            manifest.clone(),
+            crate::test_pools::byte_buffer(&pools),
+            false,
+        );
         index.record_commit(&ResourceKey::relative("asset", "already-durable.bin"), 3);
         index.flush().unwrap();
         let previous = fs::read(&manifest).unwrap();
@@ -367,7 +390,11 @@ mod tests {
         let canonical = dir.path().join("segment.bin");
         let key = ResourceKey::relative("asset", "segment.bin");
         let index = AvailabilityIndex::new();
-        index.enable_persistence(manifest.clone(), crate::test_pools::byte_buffer(&pools));
+        index.enable_persistence(
+            manifest.clone(),
+            crate::test_pools::byte_buffer(&pools),
+            false,
+        );
         fs::write(&canonical, b"payload").unwrap();
         ScopedAvailabilityObserver::for_file(key.clone(), index.clone(), canonical.clone())
             .on_commit(7);
@@ -396,6 +423,7 @@ mod tests {
         index.enable_persistence(
             dir.path().join("availability.bin"),
             crate::test_pools::byte_buffer(&pools),
+            false,
         );
         let observer = ScopedAvailabilityObserver::for_file(key, index.clone(), canonical.clone());
         fs::write(&canonical, b"first").unwrap();
@@ -470,7 +498,11 @@ mod tests {
         let manifest = dir.path().join("availability.bin");
         let key = ResourceKey::relative("asset", "segment.bin");
         let index = AvailabilityIndex::new();
-        index.enable_persistence(manifest.clone(), crate::test_pools::byte_buffer(&pools));
+        index.enable_persistence(
+            manifest.clone(),
+            crate::test_pools::byte_buffer(&pools),
+            false,
+        );
         let resource = open_observed_resource(canonical.clone(), index.clone(), key.clone());
         resource.write_at(0, b"payload").unwrap();
         resource.commit(Some(7)).unwrap();

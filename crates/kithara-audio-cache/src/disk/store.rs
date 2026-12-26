@@ -148,7 +148,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         if !dp(self.store.make_room(&res, additional))? {
             return Err(CacheError::DiskPage);
         }
-        self.committed(&res, Some(0))?;
+        self.committed(&res, 0)?;
         let reader = match dp(self.store.acquire_resource(&res, None))? {
             AcquisitionResult::Pending(w) => {
                 let committed = dp(w.commit(Some(0)))?;
@@ -190,7 +190,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         Ok(None)
     }
 
-    fn committed(&self, res: &ResourceKey, exp: Option<u64>) -> Result<bool, CacheError> {
+    fn committed(&self, res: &ResourceKey, expected: u64) -> Result<bool, CacheError> {
         if dp(self.store.invalidate_unopenable(res))? {
             return Ok(false);
         }
@@ -198,8 +198,11 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             let opened = self.store.open_resource(res, None).ok();
             let open_len = opened.and_then(|r| r.len());
             let disk_ok = self.on_disk_len(res) == Some(idx_len);
-            if exp.is_none_or(|l| l == idx_len) && disk_ok && open_len == Some(idx_len) {
+            if expected == idx_len && disk_ok && open_len == Some(idx_len) {
                 return Ok(true);
+            }
+            if expected > idx_len && !dp(self.store.make_room(res, expected - idx_len))? {
+                return Err(CacheError::DiskPage);
             }
             dp(self.store.remove_resource(res))?;
             return Ok(false);
@@ -507,7 +510,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                 DiskRetentionPolicy::QuotaLru => self.activate(k, page)?,
             };
             let res = dp(active.scope.key(&Self::resource(coord.0)))?;
-            if self.committed(&res, Some(page_bytes))? {
+            if self.committed(&res, page_bytes)? {
                 return Ok(());
             }
             if !dp(self.store.make_room(&res, page_bytes))? {

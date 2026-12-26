@@ -586,7 +586,6 @@ mod tests {
 
     use crate::{AssetStore, StorageBackend};
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
     fn stale_eviction_candidate_cannot_unlink_a_pending_writer() {
         use crate::{AcquisitionResult, ReadSide, ResourceKey, WriteSide, index::EvictConfig};
@@ -632,7 +631,6 @@ mod tests {
         assert_eq!(store.final_len(&key), None);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
     fn automatic_eviction_forgets_every_cached_reader_of_the_root() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
@@ -664,7 +662,6 @@ mod tests {
         commit(&cold, b"new");
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
     fn admission_excludes_offline_bytes_and_clears_evicted_readers() {
         use crate::{
@@ -722,7 +719,6 @@ mod tests {
         assert!(!store.is_same(&other));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
     fn close_notifies_after_store_and_resource_owners_release() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
@@ -764,7 +760,6 @@ mod tests {
         assert!(!dir.path().exists());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
     fn close_with_an_unset_backend_keeps_the_root_until_the_writer_finishes() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
@@ -802,7 +797,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
     fn an_unset_backend_root_dies_with_its_last_owner() {
         use crate::{AcquisitionResult, ResourceKey};

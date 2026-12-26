@@ -449,10 +449,6 @@ impl Assets for DiskAssetStore {
         Capabilities::all()
     }
 
-    fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
-        self.deleter.delete_asset(asset_root)
-    }
-
     fn open_resource_with_ctx(
         &self,
         key: &ResourceKey,
@@ -476,10 +472,6 @@ impl Assets for DiskAssetStore {
         ))
     }
 
-    fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {
-        self.deleter.remove_resource(key)
-    }
-
     fn resource_state(&self, key: &ResourceKey) -> AssetsResult<AssetResourceState> {
         let path = self.resource_path(key)?;
         match fs::metadata(&path) {
@@ -501,6 +493,13 @@ impl Assets for DiskAssetStore {
 
     fn root_dir(&self) -> &Path {
         &self.root_dir
+    }
+
+    delegate::delegate! {
+        to self.deleter {
+            fn delete_asset(&self, asset_root: &str) -> AssetsResult<()>;
+            fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()>;
+        }
     }
 }
 
@@ -625,6 +624,7 @@ mod tests {
         store.availability.enable_persistence(
             dir.path().join("_index/availability.bin"),
             crate::test_pools::byte_buffer(&pools),
+            false,
         );
         let key = ResourceKey::relative("asset", "segment.bin");
         let AcquisitionResult::Pending(writer) = store.acquire_resource(&key, None).unwrap() else {

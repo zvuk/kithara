@@ -64,9 +64,12 @@ where
     lru.attach_to(&hub);
     offline_index.attach_to(&hub);
 
+    let manifest = index_dir.join("availability.bin");
+    let require_snapshot = (config.max_bytes.is_some() || config.max_assets.is_some())
+        && (manifest.try_exists().unwrap_or(true) || lru.total_bytes_best_effort() > 0);
     if pins.is_persisted()
         && lru.is_persisted()
-        && availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>())
+        && availability.enable_persistence(manifest, pools.get::<u8>(), require_snapshot)
     {
         availability.reconcile_files(&root_dir);
         lru.reconcile(&availability);
