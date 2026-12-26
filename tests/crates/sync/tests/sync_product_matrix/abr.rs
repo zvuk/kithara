@@ -246,22 +246,41 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
         );
         if switch {
             let mut decoded = rig.decoded[0].lock();
-            let chunks = &decoded.view().chunks;
-            let (outgoing, tail) = chunks
+            let capture = decoded.view();
+            let (outgoing, _) = capture
+                .chunks
                 .values()
                 .rfind(|(meta, _)| meta.variant_index == Some(0))
                 .expect("decoded outgoing AAC");
-            let (incoming, head) = chunks
+            let outgoing = *outgoing;
+            let (incoming, _) = capture
+                .chunks
                 .values()
                 .find(|(meta, _)| meta.variant_index == Some(2))
                 .expect("decoded incoming FLAC");
+            let incoming = *incoming;
             let frames = READ_FRAMES_AFTER_SEEK;
-            let samples = frames * channels;
+            let window = u64::try_from(frames).expect("bounded phase window");
+            let tail_end = outgoing.frame_range().end;
+            let tail_start = tail_end
+                .checked_sub(window)
+                .expect("decoded outgoing PCM covers the phase window");
+            let tail = capture
+                .native_window(outgoing, tail_start..tail_end)
+                .expect("decoded outgoing PCM");
+            let head_start = incoming.frame_offset;
+            let head_end = head_start
+                .checked_add(window)
+                .expect("decoded incoming PCM window");
+            let head = capture
+                .native_window(incoming, head_start..head_end)
+                .expect("decoded incoming PCM");
+            drop(decoded);
             let mut anchor = None;
             let reference = check_against_previous(
                 &mut anchor,
                 0.0,
-                &tail[tail.len() - samples..],
+                &tail,
                 channels,
                 SinePhaseSpec::default_440(),
                 "decoded outgoing PCM",
@@ -274,7 +293,7 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
             let native_drift = check_against_previous(
                 &mut anchor,
                 seconds,
-                &head[..samples],
+                &head,
                 channels,
                 SinePhaseSpec::default_440(),
                 "decoded incoming PCM",
@@ -284,7 +303,6 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
                 "decoders meet at one phase before Warp: outgoing={outgoing:?} \
                  incoming={incoming:?} drift={native_drift:?}"
             );
-            drop(decoded);
         }
         drop(rig);
         if switch {
