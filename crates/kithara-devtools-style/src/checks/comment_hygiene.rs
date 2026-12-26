@@ -202,8 +202,8 @@ fn scan_comments(src: &str) -> Vec<Comment> {
             {
                 pos = skip_raw_string(bytes, pos);
             }
-            b'b' if at_token_start(bytes, pos) => {
-                if let Some(next) = skip_byte_string_prefix(bytes, pos) {
+            b'b' | b'c' if at_token_start(bytes, pos) => {
+                if let Some(next) = skip_literal_prefix(bytes, pos) {
                     pos = next;
                 } else {
                     pos += 1;
@@ -280,7 +280,7 @@ fn consume_line_comment(src: &str, bytes: &[u8], start: usize) -> Comment {
     let fourth = bytes.get(after_slashes + 1).copied();
     let doc_style = match third {
         Some(b'/') if fourth != Some(b'/') => DocStyle::Outer,
-        Some(b'!') if fourth != Some(b'!') => DocStyle::Inner,
+        Some(b'!') => DocStyle::Inner,
         _ => DocStyle::None,
     };
     let body_start = match doc_style {
@@ -417,7 +417,7 @@ fn skip_raw_string(bytes: &[u8], start: usize) -> usize {
     len
 }
 
-fn skip_byte_string_prefix(bytes: &[u8], pos: usize) -> Option<usize> {
+fn skip_literal_prefix(bytes: &[u8], pos: usize) -> Option<usize> {
     let next = bytes.get(pos + 1)?;
     match next {
         b'"' => Some(skip_string(bytes, pos + 1)),
@@ -469,7 +469,7 @@ fn comment_finding(rel: &str, first: &Comment, suffix: &str, message: String) ->
 fn category_findings<'a>(
     cfg: &'a CommentHygieneConfig,
     rel: &'a str,
-    src: &str,
+    src: &'a str,
     comments: &[&'a Comment],
 ) -> impl Iterator<Item = Violation> + 'a {
     category_blocks(cfg, src, comments)
@@ -477,6 +477,14 @@ fn category_findings<'a>(
         .map(move |block| {
             let c = block[0];
             let preview = preview_body(&c.body_trimmed);
+            if redundant_block(src, &block, cfg) {
+                return comment_finding(
+                    rel,
+                    c,
+                    "category",
+                    format!("Remove redundant comment `{preview}` with --fix"),
+                );
+            }
             let kind = match c.kind {
                 CommentKind::Line => "line",
                 CommentKind::Block => "block",
@@ -659,64 +667,85 @@ fn collect_doc_target_lines(file: &File) -> HashSet<usize> {
     v.lines
 }
 
-fn standalone_blocks<'a>(src: &str, comments: &'a [Comment]) -> Vec<Vec<&'a Comment>> {
-    let mut out: Vec<Vec<&Comment>> = Vec::new();
-    for c in comments {
-        if !is_standalone_plain_line(src, c) {
-            continue;
-        }
-        match out.last_mut() {
-            Some(last)
-                if last
-                    .last()
-                    .is_some_and(|prev| prev.line_end + 1 == c.line_start) =>
-            {
-                last.push(c);
-            }
-            _ => out.push(vec![c]),
-        }
-    }
-    out
+fn redundant_block(src: &str, block: &[&Comment], cfg: &CommentHygieneConfig) -> bool {
+    block.iter().all(|c| {
+        let body = &c.body_trimmed;
+        is_standalone_plain_line(src, c)
+            && !has_allowed_marker(body, &cfg.allowed_inline_markers)
+            && !has_allowed_marker(body, &cfg.prose_markers)
+            && (is_label(body) || narrates_statement(body, &src[c.byte_range.end..]))
+    })
 }
 
-fn conversion_targets(
-    src: &str,
-    comments: &[Comment],
-    file: &File,
-    macro_spans: &[Range<usize>],
-    cfg: &CommentHygieneConfig,
-) -> Vec<usize> {
-    let doc_lines = collect_doc_target_lines(file);
-    let license = leading_license_range(src, comments);
-    let mut out = Vec::new();
-    for block in standalone_blocks(src, comments) {
-        let (Some(first), Some(last)) = (block.first(), block.last()) else {
-            continue;
-        };
-        if !doc_lines.contains(&(last.line_end + 1)) {
-            continue;
-        }
-        if has_allowed_marker(&first.body_trimmed, &cfg.allowed_inline_markers) {
-            continue;
-        }
-        if cfg
-            .prose_markers
-            .iter()
-            .any(|marker| first.body_trimmed.starts_with(marker.as_str()))
+fn is_label(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    let banner = ["---", "===", "***"]
+        .iter()
+        .any(|prefix| body.starts_with(*prefix));
+    let label = if banner {
+        lower.trim_matches(['-', '=', '*']).trim()
+    } else {
+        lower.as_str()
+    };
+    let title = label.strip_suffix([':', '.']).unwrap_or(label);
+    matches!(title, "arrange" | "act" | "assert")
+        || (banner
+            && matches!(
+                title,
+                "" | "tests" | "test helpers" | "helpers" | "setup" | "teardown"
+            ))
+}
+
+fn narrates_statement(body: &str, tail: &str) -> bool {
+    let Some(code) = tail.strip_prefix('\n').and_then(|rest| rest.lines().next()) else {
+        return false;
+    };
+    let code = code.trim();
+    let lower = body.to_ascii_lowercase();
+    let text = lower.strip_suffix('.').unwrap_or(&lower);
+    let step = text.strip_prefix("step ").unwrap_or(text);
+    let action = match step.split_once([':', '.', ')']) {
+        Some((number, action))
+            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
         {
-            continue;
+            action.trim_start()
         }
-        if block.iter().any(|c| {
-            inside_any(c.byte_range.start, macro_spans)
-                || license
-                    .as_ref()
-                    .is_some_and(|range| contains(range, &c.byte_range))
-        }) {
-            continue;
-        }
-        out.extend(block.iter().map(|c| c.byte_range.start + 2));
+        _ => text,
+    };
+    if let Some(name) = action.strip_prefix("return ") {
+        return is_name(name) && (code == name || code == format!("return {name};"));
     }
-    out
+    if let Some(name) = action.strip_prefix("create ") {
+        let binding = code
+            .strip_prefix("let ")
+            .and_then(|rest| rest.split_once('='));
+        return is_name(name) && binding.is_some_and(|(lhs, _)| lhs.trim_end() == name);
+    }
+    let Some((function, _)) = code.split_once('(') else {
+        return false;
+    };
+    if !is_name(function) {
+        return false;
+    }
+    let call = action.strip_prefix("call ").unwrap_or(action);
+    let name = call.strip_suffix("()").unwrap_or(call);
+    (action != text || action != call) && (name == function || name == function.replace('_', " "))
+}
+
+fn is_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(is_ident_continue)
+}
+
+fn can_promote(c: &Comment, cfg: &CommentHygieneConfig) -> bool {
+    let body = &c.body_trimmed;
+    !has_allowed_marker(body, &cfg.allowed_inline_markers)
+        && !has_allowed_marker(body, &cfg.prose_markers)
+        && body.starts_with(char::is_alphabetic)
+        && !body.contains(':')
+        && !matches!(
+            body.split_whitespace().next(),
+            Some("region" | "endregion" | "rustfmt" | "rust-analyzer" | "noinspection")
+        )
 }
 
 enum Edit {
@@ -733,7 +762,7 @@ impl Edit {
     }
 }
 
-/// Promotes prose above items to docs; deletes other flagged blocks and huge `//!` headers.
+/// Delete only complete blocks of redundant lines. Keep size findings for manual review.
 fn apply_fix(
     src: &str,
     comments: &[Comment],
@@ -742,41 +771,33 @@ fn apply_fix(
     cfg: &CommentHygieneConfig,
     reported: &HashSet<usize>,
 ) -> Option<String> {
-    let converted = conversion_targets(src, comments, file, macro_spans, cfg);
-    let promoted: HashSet<usize> = converted.iter().map(|at| at - 2).collect();
-    let mut edits: Vec<Edit> = converted.into_iter().map(Edit::Convert).collect();
+    let doc_lines = collect_doc_target_lines(file);
+    let mut edits = Vec::new();
     let visible = visible_comments(src, comments, macro_spans);
     for block in category_blocks(cfg, src, &visible) {
         let first = block[0];
-        if !reported.contains(&first.line_start) || promoted.contains(&first.byte_range.start) {
+        if !reported.contains(&first.line_start) || !is_standalone_plain_line(src, first) {
             continue;
         }
-        edits.extend(
-            block
-                .iter()
-                .map(|c| Edit::Remove(removal_range(src, &c.byte_range))),
-        );
+        if redundant_block(src, &block, cfg) {
+            edits.extend(
+                block
+                    .iter()
+                    .map(|c| Edit::Remove(removal_range(src, &c.byte_range))),
+            );
+        } else if block
+            .last()
+            .is_some_and(|last| doc_lines.contains(&(last.line_end + 1)))
+            && block.iter().all(|c| can_promote(c, cfg))
+        {
+            edits.extend(
+                block
+                    .iter()
+                    .map(|c| Edit::Convert(c.byte_range.start + "//".len())),
+            );
+        }
     }
-    edits.extend(size_remove_edits(cfg, src, &visible));
     apply_edits(src, edits)
-}
-
-/// Deletes oversized `//!` headers; oversized `///` stays report-only to preserve `# Errors`.
-fn size_remove_edits(cfg: &CommentHygieneConfig, src: &str, comments: &[&Comment]) -> Vec<Edit> {
-    let mut edits = Vec::new();
-    for run in comment_runs(comments) {
-        if run[0].kind != CommentKind::Line || run[0].doc_style != DocStyle::Inner {
-            continue;
-        }
-        if prose_lines(&run) <= cfg.doc_block_max_lines {
-            continue;
-        }
-        edits.extend(
-            run.iter()
-                .map(|c| Edit::Remove(removal_range(src, &c.byte_range))),
-        );
-    }
-    edits
 }
 
 fn comment_runs<'a>(comments: &[&'a Comment]) -> Vec<Vec<&'a Comment>> {
@@ -822,18 +843,6 @@ fn apply_edits(src: &str, mut edits: Vec<Edit>) -> Option<String> {
     Some(buf)
 }
 
-#[cfg(test)]
-fn apply_category_fix(
-    src: &str,
-    comments: &[Comment],
-    macro_spans: &[Range<usize>],
-    file: &File,
-    cfg: &CommentHygieneConfig,
-    reported: &HashSet<usize>,
-) -> Option<String> {
-    apply_fix(src, comments, macro_spans, file, cfg, reported)
-}
-
 fn is_standalone_line(src: &str, comment_start: usize) -> bool {
     let line_start = src[..comment_start].rfind('\n').map_or(0, |idx| idx + 1);
     src[line_start..comment_start]
@@ -842,21 +851,9 @@ fn is_standalone_line(src: &str, comment_start: usize) -> bool {
 }
 
 fn removal_range(src: &str, comment: &Range<usize>) -> Range<usize> {
-    let bytes = src.as_bytes();
-    let mut start = comment.start;
-    while start > 0 && matches!(bytes[start - 1], b' ' | b'\t') {
-        start -= 1;
-    }
-    let line_start = src[..start].rfind('\n').map_or(0, |idx| idx + 1);
-    let leading_only = src[line_start..start]
-        .bytes()
-        .all(|b| b == b' ' || b == b'\t');
-    let mut end = comment.end;
-    if leading_only && end < bytes.len() && bytes[end] == b'\n' {
-        end += 1;
-        return line_start..end;
-    }
-    start..comment.end
+    let start = src[..comment.start].rfind('\n').map_or(0, |idx| idx + 1);
+    let end = comment.end + usize::from(src[comment.end..].starts_with('\n'));
+    start..end
 }
 
 #[cfg(test)]
@@ -1010,10 +1007,7 @@ mod tests {
         let comments = scan_comments(src);
         let file = parse(src);
         let macros = collect_macro_spans(&file);
-        assert!(
-            apply_category_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src))
-                .is_none()
-        );
+        assert!(apply_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src)).is_none());
     }
 
     #[test]
@@ -1134,9 +1128,10 @@ mod tests {
     }
 
     #[test]
-    fn fix_deletes_an_oversized_file_header_whole() {
+    fn fix_keeps_an_oversized_file_header() {
         let src = doc_lines("//!", 13, "fn f() {}\n");
-        assert_eq!(fixed(&src).as_deref(), Some("fn f() {}\n"));
+        assert!(fixed(&src).is_none());
+        assert_eq!(keys(&run_all(&src)), ["fixture.rs:1:size:doc"]);
     }
 
     #[test]
@@ -1234,7 +1229,7 @@ mod tests {
         let comments = scan_comments(src);
         let file = parse(src);
         let macros = collect_macro_spans(&file);
-        apply_category_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src))
+        apply_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src))
     }
 
     #[test]
@@ -1285,96 +1280,104 @@ mod tests {
     }
 
     #[test]
-    fn a_prose_marker_above_an_item_is_removed_not_promoted() {
-        let out = fixed("// WHY: the queue drains first\nfn f() {}\n");
-
-        assert_eq!(out.as_deref(), Some("fn f() {}\n"));
+    fn fix_keeps_markers_on_any_line_above_items() {
+        for marker in [
+            "WHY: drain before reuse",
+            "SAFETY: the owner holds the buffer",
+            "INVARIANT: one reader",
+            "ast-grep-ignore: rule",
+            "xtask-lint-ignore: generated",
+            "rustfmt::skip",
+            "@generated",
+            "region tests",
+            "TODO: remove after migration",
+        ] {
+            for prefix in ["", "// Arrange\n", "// first\n"] {
+                let src = format!("{prefix}// {marker}\nfn f() {{}}\n");
+                assert!(fixed(&src).is_none(), "{src}");
+            }
+        }
     }
 
     #[test]
-    fn a_trailing_comment_is_never_converted() {
-        let out = fixed("struct S;\nfn f() { let x = 5; }\n");
-
-        assert!(out.is_none(), "got: {out:?}");
-    }
-
-    #[test]
-    fn fix_removes_inline_without_marker() {
-        let src = "fn f() {\n    // foo\n    let x = 1;\n}\n";
-        let comments = scan_comments(src);
-        let file = parse(src);
-        let macros = collect_macro_spans(&file);
-        let out = apply_category_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src))
-            .expect("fix");
-        assert_eq!(out, "fn f() {\n    let x = 1;\n}\n");
-    }
-
-    #[test]
-    fn fix_keeps_safety_marker() {
-        let src = "fn f() {\n    // SAFETY: invariant\n    let x = 1;\n}\n";
-        let comments = scan_comments(src);
-        let file = parse(src);
-        let macros = collect_macro_spans(&file);
-        let out = apply_category_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src));
-        assert!(out.is_none());
-    }
-
-    #[test]
-    fn fix_strips_trailing_comment() {
-        let src = "fn f() {\n    let x = 5; // unused\n}\n";
-        let comments = scan_comments(src);
-        let file = parse(src);
-        let macros = collect_macro_spans(&file);
-        let out = apply_category_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src))
-            .expect("fix");
-        assert_eq!(out, "fn f() {\n    let x = 5;\n}\n");
-    }
-
-    #[test]
-    fn fix_idempotent() {
-        let src = "fn f() {\n    // foo\n    let x = 1; // bar\n    // SAFETY: keep\n}\n";
-        let file = parse(src);
-        let macros = collect_macro_spans(&file);
-        let comments = scan_comments(src);
-        let after_first =
-            apply_category_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src))
-                .expect("first pass");
-        let comments_2 = scan_comments(&after_first);
-        let file_2 = parse(&after_first);
-        let macros_2 = collect_macro_spans(&file_2);
-        let after_second = apply_category_fix(
-            &after_first,
-            &comments_2,
-            &macros_2,
-            &file_2,
-            &cfg(),
-            &all_reported(&after_first),
+    fn fix_removes_only_complete_test_labels() {
+        let src = "#[test]\nfn check() {\n    // Arrange:\n    let x = 1;\n    // ACT\n    let y = x;\n    // Assert.\n    assert_eq!(y, 1);\n}\n";
+        let findings = run_all(src);
+        assert_eq!(
+            keys(&findings),
+            [
+                "fixture.rs:3:category",
+                "fixture.rs:5:category",
+                "fixture.rs:7:category"
+            ]
         );
-        assert!(after_second.is_none(), "second pass should be a no-op");
-    }
-
-    #[test]
-    fn fix_preserves_doc_blocks() {
-        let src = "//! file doc\n/// outer doc\nfn f() { let _ = 1; }\n";
-        let comments = scan_comments(src);
-        let file = parse(src);
-        let macros = collect_macro_spans(&file);
-        let out = apply_category_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src));
-        assert!(out.is_none());
-    }
-
-    #[test]
-    fn fix_handles_multiple_removals() {
-        let src = "fn f() {\n    // a\n    let x = 1;\n    // b\n    let y = 2;\n    // c\n    let z = 3;\n}\n";
-        let comments = scan_comments(src);
-        let file = parse(src);
-        let macros = collect_macro_spans(&file);
-        let out = apply_category_fix(src, &comments, &macros, &file, &cfg(), &all_reported(src))
-            .expect("fix");
+        assert!(findings.iter().all(|v| v.message.contains("--fix")));
+        let out = fixed(src).expect("three labels");
         assert_eq!(
             out,
-            "fn f() {\n    let x = 1;\n    let y = 2;\n    let z = 3;\n}\n"
+            "#[test]\nfn check() {\n    let x = 1;\n    let y = x;\n    assert_eq!(y, 1);\n}\n"
         );
+        assert!(fixed(&out).is_none());
+        assert!(run_all(&out).is_empty());
+    }
+
+    #[test]
+    fn fix_drops_banners_before_doc_promotion() {
+        for banner in [
+            "// ----- Test helpers -----",
+            "// === Tests ===",
+            "// *** Setup ***",
+            "// -----\n// === Helpers ===\n// -----",
+        ] {
+            let src = format!("{banner}\n#[test]\nfn check() {{}}\n");
+            assert_eq!(fixed(&src).as_deref(), Some("#[test]\nfn check() {}\n"));
+        }
+    }
+
+    #[test]
+    fn fix_matches_narration_to_the_next_statement() {
+        let src = "fn read() -> u8 {\n    // Step 1: Load data.\n    load_data();\n    // 2. Call check()\n    check();\n    // Create result\n    let result = 1;\n    // Return result.\n    result\n}\n";
+        let out = fixed(src).expect("redundant steps");
+        assert_eq!(
+            out,
+            "fn read() -> u8 {\n    load_data();\n    check();\n    let result = 1;\n    result\n}\n"
+        );
+        assert!(fixed(&out).is_none());
+    }
+
+    #[test]
+    fn fix_preserves_context_and_ambiguous_steps() {
+        for comment in [
+            "Assert: the pointer stays valid",
+            "Arrange for a single writer",
+            "Act only after the lock drops",
+            "--- Lock order ---",
+            "Step 1: Load data before releasing the lock",
+            "Step 2: Load metadata",
+            "Call load_data() to pin the buffer",
+            "Call load",
+            "Create result",
+            "Return result",
+            "Arrange\n    // The buffer must outlive the reader.",
+            "SAFETY: the owner holds the buffer\n    // Assert",
+            "WHY: the queue drains first",
+        ] {
+            let src = format!("fn f() {{\n    // {comment}\n    load_data();\n}}\n");
+            assert!(fixed(&src).is_none(), "{src}");
+        }
+    }
+
+    #[test]
+    fn fix_keeps_docs_literals_and_macro_definitions() {
+        let src = "//! Arrange\n/// Assert\nfn f() {\n    let _ = cr#\"a\"b\n// Act\n\"#;\n    let _ = r#\"\n// Arrange\n\"#;\n}\nmacro_rules! m { () => {\n    // Assert\n    f();\n}; }\n";
+        assert!(fixed(src).is_none());
+        assert!(run_all(src).is_empty());
+    }
+
+    #[test]
+    fn fix_preserves_line_endings_and_missing_final_newline() {
+        let src = "fn f() {\r\n\t// Act\r\n\tf();\r\n}\r\n// ---";
+        assert_eq!(fixed(src).as_deref(), Some("fn f() {\r\n\tf();\r\n}\r\n"));
     }
 
     #[test]
@@ -1389,39 +1392,21 @@ mod tests {
     }
 
     #[test]
-    fn fix_removes_a_multi_line_prose_block_whole() {
-        let src = "fn f() {\n    // a long explanation that runs onto the next line, so\n    // wrap up\n    let x = 1;\n}\n";
-        assert_eq!(fixed(src).as_deref(), Some("fn f() {\n    let x = 1;\n}\n"));
+    fn fix_keeps_trailing_block_and_multiline_explanations() {
+        let src = "fn f() {\n    // The tag and size follow RFC 6381.\n    // Keep both fields.\n    let x = 1; // Assert\n    let y = /* Act */ x;\n}\n";
+        assert!(fixed(src).is_none());
+        assert_eq!(run_all(src).len(), 3);
     }
 
     #[test]
-    fn fix_removes_prose_whatever_it_mentions() {
-        let src = "fn f() {\n    // ES_Descriptor (tag, size) per RFC 6381, see `foo`\n    let x = 1;\n    /* quick note */\n    let y = 2;\n}\n";
-        assert_eq!(
-            fixed(src).as_deref(),
-            Some("fn f() {\n    let x = 1;\n    let y = 2;\n}\n")
-        );
-    }
-
-    #[test]
-    fn fix_keeps_a_block_the_report_excludes() {
-        let src = "fn f() {\n    // kept: the report drops this code\n    let x = 1;\n    // removed\n    let y = 2;\n}\n";
+    fn fix_uses_reported_lines_for_removal_and_promotion() {
+        let src = "// the queue drains first\nfn f() {\n    // Arrange\n    let x = 1;\n    // Act\n    g(x);\n}\n";
         let comments = scan_comments(src);
         let file = parse(src);
-        let macros = collect_macro_spans(&file);
-        let out = apply_category_fix(src, &comments, &macros, &file, &cfg(), &HashSet::from([4]));
-        assert_eq!(
-            out.as_deref(),
-            Some(
-                "fn f() {\n    // kept: the report drops this code\n    let x = 1;\n    let y = 2;\n}\n"
-            )
-        );
-    }
-
-    #[test]
-    fn fix_still_removes_independent_trailing_comments_on_adjacent_lines() {
-        let src = "fn f() {\n    let x = 1; // a\n    let y = 2; // b\n}\n";
-        let out = fixed(src).expect("fix");
-        assert_eq!(out, "fn f() {\n    let x = 1;\n    let y = 2;\n}\n");
+        let line = comments.last().expect("Act label").line_start;
+        let out = apply_fix(src, &comments, &[], &file, &cfg(), &HashSet::from([line]));
+        let expected =
+            "// the queue drains first\nfn f() {\n    // Arrange\n    let x = 1;\n    g(x);\n}\n";
+        assert_eq!(out.as_deref(), Some(expected));
     }
 }
