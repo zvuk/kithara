@@ -144,10 +144,11 @@ impl SteppingSurface {
                     Outcome::IGNORED
                 }
             }
-            Input::InputMethod(_)
-            | Input::KeyPressed { .. }
-            | Input::KeyReleased { .. }
-            | Input::ModifiersChanged(_) => {
+            Input::ModifiersChanged(_) => {
+                field.edit(input, hit, now, declared.skin);
+                Outcome::IGNORED
+            }
+            Input::InputMethod(_) | Input::KeyPressed { .. } | Input::KeyReleased { .. } => {
                 field.edit(input, hit, now, declared.skin);
                 Outcome::captured()
             }
@@ -182,5 +183,41 @@ impl SteppingSurface {
             StepEvent::By(steps) => ControlAction::StepScalar(steps),
             StepEvent::Activate => ControlAction::Activate,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{builtin, interact::Modifiers};
+
+    #[kithara::test]
+    fn an_open_field_does_not_capture_modifier_updates() {
+        let entry = Entry {
+            value: "120",
+            skin: builtin::skin(),
+        };
+        let mut surface = SteppingSurface {
+            field: Some(NumberField::open(entry)),
+            ..SteppingSurface::default()
+        };
+        let hit = Hit::new(
+            None,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 40.0,
+                h: 20.0,
+            },
+        );
+        let input = Input::ModifiersChanged(Modifiers::default());
+        assert!(
+            !surface
+                .on_input(input, &hit, Instant::now(), Some(entry))
+                .is_captured()
+        );
+        assert!(surface.editing());
     }
 }

@@ -2304,3 +2304,27 @@ fn picker_routes_past_later_option_misses_to_the_hit_option_and_anchor() {
         Some(false)
     );
 }
+
+#[kithara::test]
+fn window_focus_loss_releases_held_reset_keys() {
+    let now = Instant::now();
+    let at = [target("dial", 50.0, 50.0)];
+    for key in [Key::Enter, Key::Space] {
+        let mut engine = Engine::default();
+        engine.reconcile([resetting("dial", true)]);
+        let _ = engine.handle(pointer_input(PointerPhase::Down, None), &at, now);
+        for _ in 0..2 {
+            assert_eq!(
+                engine
+                    .handle(key_pressed(key), &[], now)
+                    .and_then(|event| event.outcome.value()),
+                Some(EngineEvent::Activate)
+            );
+            let _ = engine.handle(
+                Input::Pointer(crate::interact::PointerInput::cancel_every()),
+                &at,
+                now,
+            );
+        }
+    }
+}

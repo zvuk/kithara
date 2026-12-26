@@ -797,3 +797,52 @@ fn a_hint_that_empties_keeps_the_gesture_and_the_focus() {
         }
     }
 }
+
+#[kithara::test]
+fn resize_revokes_keyboard_input_to_the_hidden_branch() {
+    let resolver = documents(
+        "app-bar",
+        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
+            base: Knob(id: "dial", read: Model(id: "fixture.dial"),
+                write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")),
+            steps: [(from: 180.0, node: Spacer(id: "wide", size: Some((w: Fill, h: Fixed(40.0)))))])"#,
+    );
+    let aim = retained(&resolver, Desk::at(0.5), DIAL, &[], |_, aim| aim);
+    immediate(&resolver, Desk::at(0.5), aim, &CLICK, |host| {
+        assert!(host.key_at(aim, iced::keyboard::Key::Named(Named::Home), Code::Home));
+        let count = host.app().published.len();
+        host.resize((240, 200));
+        for (key, code) in [(Named::End, Code::End), (Named::Enter, Code::Enter)] {
+            assert!(!host.key_at(aim, iced::keyboard::Key::Named(key), code));
+        }
+        assert_eq!(host.app().published.len(), count);
+    });
+}
+
+#[kithara::test]
+fn a_nested_knob_consumes_its_reset_press() {
+    let resolver = documents(
+        "page",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
+            Pressable(id: "switch", press: Command(id: "fixture.show0"),
+            child: Knob(id: "dial", read: Model(id: "fixture.dial"),
+                write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset"))),
+        ])"#,
+    );
+    let aim = retained(&resolver, Desk::at(0.5), DIAL, &[], |_, aim| aim);
+    immediate(
+        &resolver,
+        Desk::at(0.5),
+        aim,
+        &[CLICK, CLICK].concat(),
+        |host| {
+            assert_eq!(
+                host.app().published,
+                [UiEvent::Write {
+                    key: "fixture.reset".to_owned(),
+                    value: WriteValue::Trigger,
+                }]
+            );
+        },
+    );
+}

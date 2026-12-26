@@ -70,6 +70,10 @@ impl RetainedComponent {
         self.component_mut().blur();
     }
 
+    pub(in crate::engine) fn cancel_pointer(&mut self) {
+        self.component_mut().cancel_pointer();
+    }
+
     fn component(&self) -> &dyn Component {
         match self {
             Self::Scalar(component) => component,
@@ -116,7 +120,7 @@ impl RetainedComponent {
             Input::Pointer(pointer)
                 if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
         ) {
-            self.component_mut().cancel_pointer();
+            self.cancel_pointer();
         }
         let ownership = match (had_pointer, self.captures_pointer()) {
             (false, true) => PointerOwnership::Claim,

@@ -44,27 +44,13 @@ pub(super) struct Root {
     ghost: DragGhost,
     hovered: Option<String>,
     lead: LeadPointer,
-    /// The modifiers that are held, for an engine that stands since the last
-    /// change of them and did not hear it.
+    /// New engines receive the current modifiers before each press.
     modifiers: Modifiers,
     text: RefCell<Option<TextContext>>,
 }
 
 impl Root {
-    /// Whether the document hears this event. The tree and the surfaces above
-    /// it ask the same lead, so a pointer that one of them follows is the only
-    /// one for all.
-    fn hears(&mut self, event: &Event) -> bool {
-        if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
-            self.modifiers = *modifiers;
-        }
-        match iced_interact::input(event) {
-            Some(Input::Pointer(pointer)) => self.lead.admits(pointer),
-            _ => true,
-        }
-    }
-
-    /// The event that the tree hears first: before a press, the held modifiers.
+    /// Send the current modifiers before each pointer press.
     fn before(&self, event: &Event) -> Option<Event> {
         let input = iced_interact::input(event)?;
         matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Down)
@@ -110,6 +96,21 @@ impl Root {
         }
         self.ghost.carry(self.session.label());
         shell.request_redraw();
+    }
+
+    /// The tree and its overlays accept events from one active pointer.
+    fn hears(&mut self, event: &Event) -> bool {
+        match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                self.modifiers = *modifiers
+            }
+            Event::Window(iced::window::Event::Unfocused) => self.modifiers = Modifiers::default(),
+            _ => {}
+        }
+        match iced_interact::input(event) {
+            Some(Input::Pointer(pointer)) => self.lead.admits(pointer),
+            _ => true,
+        }
     }
 }
 

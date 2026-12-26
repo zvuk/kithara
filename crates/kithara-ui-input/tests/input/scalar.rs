@@ -730,3 +730,25 @@ fn a_key_steps_the_value_unless_a_shortcut_holds_it() {
         "a track without keys leaves them to whoever is behind"
     );
 }
+
+#[kithara::test]
+fn keyboard_edit_reanchors_an_active_drag() {
+    let dial = dial();
+    let mut state = ScalarState::default();
+    let now = Instant::now();
+    dial.on_input(&mut state, pointer(PointerPhase::Down), &hit(25.0), now);
+    dial.on_input(&mut state, moved(17.0), &hit(17.0), now);
+    assert_eq!(
+        dial.on_input(
+            &mut state,
+            key(Key::Home, Modifiers::default()),
+            &hit(17.0),
+            now
+        ),
+        Outcome::set(0.0)
+    );
+    assert_eq!(
+        dial.on_input(&mut state, moved(16.0), &hit(16.0), now),
+        Outcome::set(1.0 / 128.0)
+    );
+}

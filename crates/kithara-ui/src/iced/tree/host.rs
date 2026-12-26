@@ -214,10 +214,17 @@ impl Host<'_> {
         layout: Layout<'_>,
         cursor: Cursor,
         shell: &mut Shell<'_, Published>,
+        child_first: bool,
     ) -> Captured {
         let Some(input) = input else {
             return Captured::default();
         };
+        if child_first && shell.is_event_captured() {
+            if matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Down) {
+                engine.router.clear_focus(&mut engine.components);
+            }
+            return Captured::default();
+        }
         let targets = self
             .layout
             .targets_with_engine(layout, cursor, Some(engine));
@@ -229,7 +236,14 @@ impl Host<'_> {
         let scroll = event
             && (matches!(input, Input::Wheel(_)) || thumb_moved)
             && engine.scroll_offset(&emission.path).is_some();
-        let pointer = control_pointer_answered(engine, input, &emission.path, event);
+        let pointer = control_pointer_answered(engine, input, &emission.path, event)
+            || (event
+                && matches!(
+                    self.layout,
+                    HostedLayout::SelfMeasuredControl(_)
+                        | HostedLayout::Pressable { child: None, .. }
+                )
+                && matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Down));
         let captured = Captured {
             event,
             pointer,
@@ -384,6 +398,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             self.layout
                 .targets_with_engine(child_layout, Cursor::Unavailable, Some(&state.engine));
         state.engine.reconcile(self.layout.descriptors());
+        state.engine.retain_visible_input(&targets);
         for target in &targets {
             state
                 .engine
@@ -534,11 +549,8 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             );
         }
         let state = tree.state.downcast_mut::<State>();
-        let captured = if child_first && shell.is_event_captured() {
-            Captured::default()
-        } else {
-            self.route_input(&mut state.engine, input, layout, cursor, shell)
-        };
+        let captured =
+            self.route_input(&mut state.engine, input, layout, cursor, shell, child_first);
         if state.engine.focused_path().is_some()
             && focus_before.as_deref() != state.engine.focused_path()
         {

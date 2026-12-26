@@ -103,3 +103,19 @@ fn keys_press_a_button_and_no_other_target() {
         }
     }
 }
+
+#[kithara::test]
+fn a_nested_rail_tab_consumes_the_press() {
+    let resolver = documents(
+        "page",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
+            Pressable(id: "switch", press: Command(id: "fixture.show0"),
+            child: TabLarge(id: "tab", side: Left, label: "MASTER",
+                read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))),
+        ])"#,
+    );
+    let aim = retained(&resolver, Desk::at(0.5), "demo/tab", &[], |_, aim| aim);
+    super::dial::immediate(&resolver, Desk::at(0.5), aim, &CLICK, |host| {
+        assert_eq!(host.app().published, [show(1)]);
+    });
+}

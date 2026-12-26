@@ -223,6 +223,16 @@ impl HostedEngine {
             .collect()
     }
 
+    /// Returns the focused descendant when the owner delegates focus.
+    pub(crate) fn focused(&self) -> Option<WidgetId> {
+        let engine = self.engine.borrow();
+        let path = engine.focused_path()?;
+        self.standing()
+            .find(|target| target.plan.path() == path)
+            .map(|target| target.stood.node)
+            .filter(|id| *id != self.owner)
+    }
+
     pub(crate) fn has_open_picker(&self) -> bool {
         self.open_picker().is_some()
     }
@@ -267,21 +277,6 @@ impl HostedEngine {
             .stood;
         let area = stood.area.get();
         (stood.shown() == area).then_some((area, self.focus_color))
-    }
-
-    /// The widget of the control that holds the focus of this engine.
-    pub(crate) fn focused(&self) -> Option<WidgetId> {
-        let engine = self.engine.borrow();
-        let path = engine.focused_path()?;
-        self.standing()
-            .find(|target| target.plan.path() == path)
-            .map(|target| target.stood.node)
-    }
-
-    /// Whether the focus ring stands elsewhere than the owner drew it.
-    pub(crate) fn take_moved_outline(&self) -> bool {
-        let area = self.outline().map(|(area, _)| area);
-        self.outlined.replace(area) != area
     }
 
     /// Re-reads every plan this engine drives against the frame just read.
@@ -388,6 +383,12 @@ impl HostedEngine {
         let moved = self.menu_anchor.replace(anchor) != anchor;
         let changed = self.menu_changed.replace(false);
         (changed || moved).then(|| self.menu.get())?
+    }
+
+    /// Returns true if the focus outline changed since the last check.
+    pub(crate) fn take_moved_outline(&self) -> bool {
+        let area = self.outline().map(|(area, _)| area);
+        self.outlined.replace(area) != area
     }
 
     /// The controls in target order. A control hears the point only where its

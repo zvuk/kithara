@@ -807,11 +807,11 @@ fn a_cell_comes_back_when_the_room_grows_to_reach_it() {
     );
 }
 
-const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
+fn stashed_branches(width: u32) -> Vec<bool> {
+    const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
     base: Spacer(id: "narrow", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
     steps: [(from: 200.0, node: Spacer(id: "wide", size: Some((w: Fixed(40.0), h: Fixed(20.0)))))])"#;
 
-fn stashed_branches(width: u32) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("adaptive-block", ADAPTIVE_BLOCK, &registry);
@@ -868,11 +868,6 @@ fn a_rebuilt_host_keeps_only_the_current_trees_paths() {
     }
 }
 
-const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
-    gap: 0.0, pad: 0.0, children: [
-        Reveal(from: 200.0, child: WindowControls(id: "controls")),
-    ])"#;
-
 fn composes_a_picture<Action>(root: &mut MasonryRoot<Action>) -> bool
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -885,6 +880,11 @@ where
 }
 
 fn controls_draw(width: u32, resizes: &[u32]) -> Vec<bool> {
+    const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
+    gap: 0.0, pad: 0.0, children: [
+        Reveal(from: 200.0, child: WindowControls(id: "controls")),
+    ])"#;
+
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("revealing-controls", REVEALING_CONTROLS, &registry);
@@ -5250,5 +5250,36 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
             "Slider DRIVE: 50% focused (protected)",
             "Button Limiter on: pressed True (protected)",
         ]
+    );
+}
+
+#[kithara::test]
+fn a_leaf_engine_has_no_active_descendant_of_its_own() {
+    let ui = fixture_ui(
+        "page",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Knob(id: "volume", label: "DRIVE", read: Parameter(id: "player.output.volume"),
+                write: Parameter(id: "player.output.volume")),
+        ])"#,
+        &fixture_registry(),
+    );
+    let mut root = fixture_root(&ui, &FixtureReads, (200, 120));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .unwrap_or_else(|error| panic!("{error}"));
+    root.handle_pointer_event(pointer_down(15.0, 60.0))
+        .unwrap_or_else(|error| panic!("{error}"));
+    root.refresh(ctx(&ui, &FixtureReads));
+    let (_, update) = root.redraw().unwrap_or_else(|error| panic!("{error}"));
+    let nodes = update
+        .unwrap_or_else(|| panic!("missing access tree"))
+        .nodes;
+    assert!(
+        nodes.iter().any(|(_, node)| node.label() == Some("DRIVE")),
+        "{nodes:?}"
+    );
+    assert!(
+        nodes
+            .iter()
+            .all(|(id, node)| node.active_descendant() != Some(*id))
     );
 }

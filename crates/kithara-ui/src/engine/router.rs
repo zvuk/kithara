@@ -6,29 +6,31 @@ use super::{
 };
 use crate::interact::{CursorShape, Input, Modifiers, Outcome, PointerPhase};
 
-/// Which component hears an input.
-///
-/// The component that holds the pointer says so itself, and the router asks it.
-/// A copy here would outlive a gesture that a key, a blur or a rebuild ended.
+/// Routes keys to the focused component and pointer events to the active gesture.
 #[derive(Default)]
 pub(crate) struct Router {
     focus: Option<String>,
-    /// Whether the focused component answered a key since the last press.
+    /// The focused component handled a key since the last press.
     keyed: bool,
-    /// The modifiers that are held. A component learns them at each press, and
-    /// hears a change of them only while it holds the pointer.
+    /// Each press and each active gesture receives the current modifiers.
     modifiers: Modifiers,
 }
 
 impl Router {
-    pub(crate) fn clear_focus(&mut self, components: &mut [RetainedComponent]) {
-        if let Some(component) = self.focus.take().and_then(|path| {
+    fn blur(&mut self, components: &mut [RetainedComponent]) {
+        self.keyed = false;
+        if let Some(component) = self.focus.as_deref().and_then(|path| {
             components
                 .iter_mut()
                 .find(|component| component.path() == path && component.focusable())
         }) {
             component.blur();
         }
+    }
+
+    pub(crate) fn clear_focus(&mut self, components: &mut [RetainedComponent]) {
+        self.blur(components);
+        self.focus = None;
     }
 
     pub(super) fn cursor(components: &[RetainedComponent], targets: &[Target<'_>]) -> CursorShape {
@@ -103,6 +105,11 @@ impl Router {
             Input::InputMethod(_) | Input::KeyPressed { .. } | Input::KeyReleased { .. }
         ) {
             return self.handle_key(components, input);
+        }
+        if matches!(input, Input::Pointer(pointer) if pointer == crate::interact::PointerInput::cancel_every())
+        {
+            self.blur(components);
+            self.modifiers = Modifiers::default();
         }
         if let Input::ModifiersChanged(modifiers) = input {
             self.modifiers = modifiers;

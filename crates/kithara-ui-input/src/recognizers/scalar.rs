@@ -111,8 +111,7 @@ impl ScalarState {
         }
     }
 
-    /// Ends the gesture with the value, so that a hand that is still down turns
-    /// nothing until its next press.
+    /// A reset stops the drag until the next press.
     fn reset_to(&mut self, value: f32) -> Outcome {
         self.active = false;
         self.reset = true;
@@ -273,7 +272,11 @@ impl Scalar {
             }
             _ => return Outcome::IGNORED,
         };
-        moved(&mut value, next.clamp(0.0, 1.0))
+        let next = next.clamp(0.0, 1.0);
+        if state.active && matches!(self.track, Track::RelativeVertical { .. }) {
+            state.arm(state.position, next);
+        }
+        moved(&mut value, next)
     }
 }
 

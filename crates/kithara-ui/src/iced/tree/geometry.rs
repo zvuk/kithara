@@ -1,8 +1,9 @@
 use iced::{
-    Background, Border, Color, Element, Length, Padding, Rectangle,
+    Background, Border, Color, Element, Length, Padding, Rectangle, Size,
     advanced::{layout::Layout, mouse::Cursor},
     alignment::{Horizontal, Vertical},
-    widget::{Container, Space, container, container::Style as ContainerStyle},
+    widget,
+    widget::{Container, Space, container, container::Style as ContainerStyle, tooltip::Position},
 };
 
 use super::{
@@ -61,7 +62,7 @@ pub(super) fn hinted<'a>(
     skin: &Skin,
 ) -> Element<'a, Published> {
     let label = hint.map_or_else(|| Space::new().into(), |hint| hint_pill(hint, skin));
-    iced::widget::tooltip(element, label, iced::widget::tooltip::Position::Right)
+    widget::tooltip(element, label, Position::Right)
         .gap(consts::HINT_GAP)
         .into()
 }
@@ -73,7 +74,7 @@ fn hint_pill<'a>(hint: &str, skin: &Skin) -> Element<'a, Published> {
     let radius = skin.pop.frame.radius;
     let border_width = skin.pop.frame.border_width;
     container(
-        iced::widget::text(hint.to_owned())
+        widget::text(hint.to_owned())
             .size(skin.nav.text.size)
             .color(text_color),
     )
@@ -577,7 +578,11 @@ fn append_targets<'a>(
         }
         HostedLayout::Measured { children } | HostedLayout::Stage { children } => {
             for (child, layout) in children.iter().zip(layout.children()) {
-                append_targets(child, layout, cursor, engine, targets);
+                if !matches!(node, HostedLayout::Measured { .. })
+                    || layout.bounds().size() != Size::ZERO
+                {
+                    append_targets(child, layout, cursor, engine, targets);
+                }
             }
         }
         HostedLayout::Wrapper { sized, child } => {
