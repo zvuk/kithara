@@ -56,28 +56,21 @@ fn processor<T: GlideSample>(ratio: f64, anti_alias: bool) -> GlideResampler<T>
 where
     TypedPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
-    configured_processor(ratio, anti_alias, 1, Interpolation::Linear)
+    let config = settings(ratio, 1, 32, 4 * 1024 * 1024);
+    configured(config, anti_alias, Interpolation::Linear)
 }
 
-fn configured_processor<T: GlideSample>(
-    ratio: f64,
-    anti_alias: bool,
-    channels: usize,
-    interpolation: Interpolation,
-) -> GlideResampler<T>
+fn configured<T: GlideSample>(s: Settings, filter: bool, mode: Interpolation) -> GlideResampler<T>
 where
     TypedPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
     let backend = GlideBackend::with_config(GlideConfig {
-        anti_alias,
-        interpolation,
+        anti_alias: filter,
+        interpolation: mode,
     })
     .for_sample::<T>();
-    let config = ResamplerConfig::builder()
-        .backend(backend)
-        .settings(settings(ratio, channels, 32, 4 * 1024 * 1024))
-        .build();
-    create_resampler(&config).expect("typed Glide preparation")
+    let builder = ResamplerConfig::builder().backend(backend);
+    create_resampler(&builder.settings(s).build()).expect("typed Glide preparation")
 }
 
 type Settings = ResamplerSettings<TypedPools>;
@@ -228,6 +221,26 @@ fn unity_after_held_frames_preserves_the_impulse() {
         let tail = process(&mut stream, &input[taken..], &mut out[..3]);
         assert_eq!(tail, ResamplerProcess::new(3, 3));
         assert_eq!(out[..3], input[taken..]);
+    }
+}
+
+#[kithara::test(native)]
+fn unity_after_rounded_product_preserves_the_impulse() {
+    let mut input = [Sample::<f64>::new(0.0).expect("zero"); 121];
+    input[119] = Sample::<f64>::new(1.0).expect("impulse");
+    for capacity in [65, 64] {
+        let config = settings(1.1, 1, 128, 4 * 1024 * 1024);
+        let mut r = configured(config, true, Interpolation::Linear);
+        let warmup = process(&mut r, &input, &mut [input[0]; 50]);
+        assert_eq!(warmup, ResamplerProcess::new(55, 50));
+        let control = r.control_mut().expect("control");
+        control.set_ratio(1.0).expect("unity");
+        let mut out = [input[0]; 65];
+        for (i, dst) in out.chunks_mut(capacity).enumerate() {
+            let count = process(&mut r, &input[55 + i * capacity..], dst);
+            assert_eq!(count, ResamplerProcess::new(dst.len(), dst.len()));
+        }
+        assert_eq!(out, input[55..120]);
     }
 }
 
@@ -399,23 +412,20 @@ fn release<T>(value: T) {
 
 #[kithara::test(native)]
 async fn typed_filter_retuning_uses_only_prepared_storage() {
+    type Pcm = Sample<i64>;
+
     #[kithara::allow_block]
-    fn prepare() -> GlideResampler<Sample<i64>> {
+    fn prepare() -> GlideResampler<Pcm> {
         processor(1.0, true)
     }
 
     #[kithara::no_block(budget_ms = 1_000)]
-    async fn process(
-        resampler: &mut GlideResampler<Sample<i64>>,
-        input: &[Sample<i64>],
-        output: &mut [Sample<i64>],
-    ) {
-        resampler
-            .process_exact_span(&[input], &mut [output])
+    async fn process(r: &mut GlideResampler<Pcm>, input: &[Pcm], output: &mut [Pcm]) {
+        r.process_exact_span(&[input], &mut [output])
             .expect("prepared filter and interpolation storage");
     }
     let mut resampler = prepare();
-    let sample = Sample::<i64>::new((1_i64 << 60) + 1).expect("native fixture");
+    let sample = Pcm::new((1_i64 << 60) + 1).expect("native fixture");
     let input = [sample; 16];
     let mut output = [sample; 16];
     for frames in [8, 4, 16, 8] {
@@ -428,8 +438,8 @@ async fn typed_filter_retuning_uses_only_prepared_storage() {
 async fn typed_rejection_preserves_all_planes_and_stream_state() {
     #[kithara::allow_block]
     fn build(anti_alias: bool) -> GlideResampler<Sample<f64>> {
-        let processor = configured_processor(0.75, anti_alias, 2, Interpolation::Hermite);
-        glide(processor, 9, 1.25)
+        let s = settings(0.75, 2, 32, 4 * 1024 * 1024);
+        glide(configured(s, anti_alias, Interpolation::Hermite), 9, 1.25)
     }
 
     #[kithara::no_block(budget_ms = 1_000)]

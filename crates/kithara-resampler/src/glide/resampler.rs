@@ -45,12 +45,17 @@ impl Cursor {
         let steps = total.min(f64::from(self.ramp.remaining()));
         let start = self.origin + self.ramp.offset(steps.to_usize().unwrap_or(usize::MAX));
         let rate = self.ramp.target();
-        let position = start + (total - steps) * rate;
-        let next = position.ceil();
+        let held = total - steps;
+        let (position, consumed) = if rate == 1.0 {
+            (start, self.consumed - held)
+        } else {
+            (start + held * rate, self.consumed)
+        };
+        let next = position.next_down().ceil().max(position.floor());
         let aligned =
-            position + 1.0 >= next + 1.0 || (total > steps && position / rate >= next / rate);
+            position + 1.0 >= next + 1.0 || (held > 0.0 && position / rate >= next / rate);
         let position = if aligned { next } else { position };
-        (position - self.consumed).max(0.0)
+        (position - consumed).max(0.0)
     }
 
     fn whole_frames(self, frames: usize) -> usize {
@@ -217,9 +222,8 @@ impl<T: GlideSample> GlideResampler<T> {
         final_input: bool,
     ) -> Result<(usize, usize), ResamplerError> {
         let ramp = self.cursor.active();
-        let peak = ramp
-            .held()
-            .unwrap_or_else(|| self.cursor.ramp.current().max(ramp.target()));
+        let peak = self.cursor.ramp.current().max(ramp.target());
+        let peak = ramp.held().unwrap_or(peak);
         let mut position_capacity = self.engine.position_capacity().min(output_capacity);
         let retune = self.config.anti_alias && peak.max(1.0) > ramp.target().max(1.0);
         if retune || T::passthrough(ramp.target(), self.options.passthrough_tolerance) {
