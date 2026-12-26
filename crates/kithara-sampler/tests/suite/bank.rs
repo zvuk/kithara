@@ -41,17 +41,21 @@ fn resident_admission_and_slice_contracts() -> Result<(), Box<dyn std::error::Er
     for (frame, sample) in [(3, f32::NAN), (0, f32::INFINITY)] {
         let mut p = mono_pcm(&RAMP, hz(RATE));
         Arc::get_mut(&mut p).expect("unique").channel_mut(0)?[frame] = sample;
-        assert_eq!(
-            Clip::try_new(p).expect_err("invalid PCM"),
-            AdmitError::NonFinite { channel: 0, frame }
-        );
+        let err = Clip::try_new(p).expect_err("invalid PCM");
+        assert_eq!(err, AdmitError::NonFinite { channel: 0, frame });
     }
     for (s, e) in [(5, 3), (0, 9)] {
         let err = clip.slice(s..e).expect_err("invalid range");
         assert_eq!((err.start(), err.end(), err.frames()), (s, e, 8));
     }
-    let err = DfdSlice::try_new(clip, usize::MAX, 8, None).expect_err("overflow");
-    assert_eq!(err, DfdError::SourceOverflow);
+    let max = usize::try_from(i64::MAX).unwrap_or(usize::MAX);
+    let wide = DfdSlice::try_new(clip.clone(), 0, max, None)?;
+    assert_eq!(wide.total_frames(), max);
+    let rest = max.checked_add(1).map(|frames| (0, frames));
+    for (start, total) in [(usize::MAX, 8)].into_iter().chain(rest) {
+        let err = DfdSlice::try_new(clip.clone(), start, total, None);
+        assert_eq!(err.expect_err("overflow"), DfdError::SourceOverflow);
+    }
     Ok(())
 }
 
@@ -194,9 +198,7 @@ fn shared_resource_pending_preroll(
         panic!("ready")
     };
     assert_eq!(clip.pcm().channel(0)?, &[2.0, 3.0, 4.0, 5.0]);
-    assert_eq!(
-        (first, deck.position(), rd.position()),
-        ([1.0], at(1), at(260))
-    );
+    let pos = (first, deck.position(), rd.position());
+    assert_eq!(pos, ([1.0], at(1), at(260)));
     Ok(())
 }

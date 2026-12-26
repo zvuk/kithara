@@ -22,9 +22,9 @@ impl DfdSlice {
         total_frames: usize,
         loop_head: Option<(usize, Clip)>,
     ) -> Result<Self, DfdError> {
-        source_start
-            .checked_add(total_frames)
-            .ok_or(DfdError::SourceOverflow)?;
+        let frames_ok =
+            source_start.checked_add(total_frames).is_some() && i64::try_from(total_frames).is_ok();
+        frames_ok.then_some(()).ok_or(DfdError::SourceOverflow)?;
         let head_frames = attack_head.pcm().frames().get();
         if total_frames < head_frames {
             return Err(DfdError::TotalFrames {
@@ -72,11 +72,8 @@ impl DfdSlice {
             let (start, clip) = self.loop_head.as_ref()?;
             (frame.checked_sub(*start)?, clip)
         };
-        clip.pcm()
-            .channel(channel % self.channels())
-            .ok()?
-            .get(offset)
-            .copied()
+        let plane = clip.pcm().channel(channel % self.channels()).ok()?;
+        plane.get(offset).copied()
     }
 }
 
@@ -84,7 +81,7 @@ impl DfdSlice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DfdError {
-    #[error("DFD source endpoint exceeds the frame address space")]
+    #[error("DFD frame range exceeds the signed address space")]
     SourceOverflow,
     #[error("total frames ({total_frames}) must be at least attack head ({head_frames})")]
     TotalFrames {
