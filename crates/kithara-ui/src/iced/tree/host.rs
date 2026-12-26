@@ -1092,7 +1092,7 @@ mod tests {
         }
     }
 
-    impl crate::iced::layer::IcedWindowLayerProgram for OverlapWindowProgram {
+    impl crate::hosts::layer::WindowLayerView for OverlapWindowProgram {
         fn resources(&self) -> Option<&TextResources> {
             None
         }
