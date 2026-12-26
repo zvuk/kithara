@@ -202,14 +202,32 @@ fn typed_unity_preserves_signed_zero_and_subnormal_bits() {
 }
 #[kithara::test(native)]
 fn unity_after_ramp_bypasses_filter_at_every_capacity() {
-    let input = [0.0, 0.0, 1.0, 0.0, 0.0].map(|x| Sample::<f64>::new(x).expect("finite"));
-    for capacity in [1, 3, 8] {
-        let mut stream = processor(0.5, true);
-        glide(&mut stream, 3, 1.0);
-        let (consumed, output) = drain_partitions(&mut stream, &input, capacity);
-        assert_eq!(consumed, input.len());
-        assert_eq!(output[3..], input[2..]);
+    let input = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(|x| Sample::<f64>::new(x).expect("finite"));
+    for (ratio, source) in [(0.5, &input[2..]), (1.5, &input[..])] {
+        for capacity in [1, 2, 3, 8] {
+            let mut stream = processor(ratio, true);
+            glide(&mut stream, 3, 1.0);
+            let (consumed, output) = drain_partitions(&mut stream, source, capacity);
+            assert_eq!(consumed, source.len());
+            assert_eq!(output[3..], input[4..]);
+        }
     }
+    let mut stream = processor(1.5, true);
+    glide(&mut stream, 3, 1.0);
+    let mut out = [input[0]; 3];
+    let a = stream
+        .process_into_buffer(&[&input[..4]], &mut [&mut out])
+        .expect("ramp");
+    assert_eq!((a.first(), a.second()), (3, 3));
+    let b = stream
+        .flush_into_buffer(&[&input[3..]], &mut [&mut out])
+        .expect("skip");
+    assert_eq!((b.first(), b.second()), (4, 3));
+    assert_eq!(out, input[4..]);
+    let mut fractional = processor(1.25, false);
+    glide(&mut fractional, 3, 1.0);
+    let (_, output) = drain_partitions(&mut fractional, &input, 2);
+    assert_eq!(output[3].get(), 0.5);
 }
 #[kithara::test(native)]
 fn typed_ramp_capacity_and_reset_preserve_phase() {
@@ -257,11 +275,13 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
         .expect("fresh");
     assert_eq!(a, b);
     assert_eq!(scratch[..a.second()], expected[..b.second()]);
+    assert_drained(&mut live, &mut scratch);
+}
+fn assert_drained<T: GlideSample>(stream: &mut GlideResampler<T>, output: &mut [T]) {
+    let mut planes = [output];
     for _ in 0..3 {
-        assert_eq!(
-            live.drain_into_buffer(&mut [&mut scratch]).expect("drain"),
-            0
-        );
+        let frames = stream.drain_into_buffer(&mut planes).expect("drain");
+        assert_eq!(frames, 0);
     }
 }
 #[kithara::test(native)]
@@ -280,14 +300,7 @@ fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
     assert_eq!((counts.first(), counts.second()), (1, 2));
     assert!(output[..2].iter().all(|s| s.get() == sample.get()));
     assert_eq!(output[2..], [sentinel; 2]);
-    for _ in 0..3 {
-        assert_eq!(
-            resampler
-                .drain_into_buffer(&mut [&mut output])
-                .expect("drain"),
-            0
-        );
-    }
+    assert_drained(&mut resampler, &mut output);
     assert!(
         resampler
             .process_into_buffer(&[&[sample]], &mut [&mut output])
