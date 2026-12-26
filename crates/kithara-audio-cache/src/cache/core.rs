@@ -197,9 +197,9 @@ where
         extra: usize,
         pol: CacheWritePolicy,
     ) -> Result<(), CacheError> {
+        const MIN_PAGES_WITH_SCAN: usize = 3;
         let requested = bytes.checked_add(extra).ok_or(CacheError::Budget)?;
         let limit = self.config.ram_bytes.min(self.pools.stats().max_bytes);
-        const MIN_PAGES_WITH_SCAN: usize = 3;
         let scan_room = self.config.disk.is_some()
             && self.config.codec.is_some()
             && pol == CacheWritePolicy::Playback

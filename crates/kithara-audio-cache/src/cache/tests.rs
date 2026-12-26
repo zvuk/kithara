@@ -93,7 +93,8 @@ fn key(cache: &AudioCache<Pools>, src: u64, rev: u64, params: u64) -> Materializ
 }
 
 fn ramp(frame: usize, _: usize) -> Result<f32, CacheError> {
-    Ok(f32::from(u16::try_from(frame % 65_536).expect("mod u16")))
+    let sample = u16::try_from(frame % 65_536).map_err(|_| Configuration)?;
+    Ok(f32::from(sample))
 }
 
 fn write_ramp(c: &mut AudioCache<Pools>, w: &AudioCacheWriter, i: usize) -> WriteStatus {
@@ -212,6 +213,7 @@ fn revision_cancellation_validation_and_generation_retirement() {
 
 #[kithara::test]
 fn ram_scan_resistance_and_wire_descriptor_isolation() {
+    type Unit = Sample<f32, Bounded<RatioBound<1>>>;
     let mut cache = make_cache(15 * 1024 * 1024);
     cache.config.page_frames = 4096;
     let hot = key(&cache, 1, 0, 0);
@@ -234,7 +236,6 @@ fn ram_scan_resistance_and_wire_descriptor_isolation() {
     }
     let hw = unp.pin(&uk, 0..2).expect("hw");
     assert!(hw.view(0).is_some() && hw.view(1).is_some());
-    type Unit = Sample<f32, Bounded<RatioBound<1>>>;
     let unit = DiskCodec::<Unit>::pcm().expect("unit");
     let wide = DiskCodec::<Sample<f32>>::pcm().expect("wide");
     assert_ne!(unit.descriptor, wide.descriptor);

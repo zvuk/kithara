@@ -88,6 +88,9 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ActiveRoot<S> {
     }
 }
 
+type OpenPage<S> = (AssetScope<S>, AssetReader<S>);
+type PageHeader = (usize, usize, usize, Option<SourceSpan>);
+
 type PageRead<E> = Box<dyn FnOnce(&mut [E]) -> Result<(usize, Option<SourceSpan>), CacheError>>;
 
 pub(crate) trait DiskStore<E>: Send + Sync {
@@ -287,7 +290,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         &self,
         k: &MaterializationKey,
         idx: usize,
-    ) -> Result<Option<(AssetScope<S>, AssetReader<S>)>, CacheError> {
+    ) -> Result<Option<OpenPage<S>>, CacheError> {
         let scope = self.scope(k)?;
         let res = dp(scope.key(&Self::resource(idx)))?;
         let Some(idx_len) = self.store.final_len(&res) else {
@@ -352,7 +355,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         k: &MaterializationKey,
         c: (usize, usize),
         w: usize,
-    ) -> Result<(usize, usize, usize, Option<SourceSpan>), CacheError> {
+    ) -> Result<PageHeader, CacheError> {
         let (_, base) = Self::header(k, c, None)?;
         let n = usize::from(k.spec.channels());
         let pay =
