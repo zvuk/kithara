@@ -17,43 +17,44 @@ use crate::{
     ResamplerError, ResamplerMode, ResamplerOptions, ResamplerProcess, ResamplerSettings,
 };
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Cursor {
-    position: f64,
-    residual: f64,
     consumed: f64,
+    origin: f64,
+    progress: f64,
+    ramp: RateRamp,
 }
 
 impl Cursor {
-    fn advance(self, ramp: RateRamp, frames: usize) -> Self {
-        let offset = ramp.offset(frames);
-        let product_error = ramp.held().map_or(0.0, |rate| {
-            rate.mul_add(frames.to_f64().unwrap_or(0.0), -offset)
-        });
-        let sum = self.position + offset;
-        let step = sum - self.position;
-        let error = (self.position - (sum - step)) + (offset - step);
-        let correction = error + (self.residual + product_error);
-        let position = sum + correction;
+    fn new(origin: f64, ramp: RateRamp) -> Self {
         Self {
-            position,
-            residual: correction - (position - sum),
-            ..self
+            origin,
+            ramp,
+            consumed: 0.0,
+            progress: 0.0,
         }
     }
 
-    fn local(self, ramp: RateRamp) -> f64 {
-        let next = self.position.ceil();
-        let aligned = self.position + 1.0 >= next + 1.0
-            || ramp
-                .held()
-                .is_some_and(|rate| self.position / rate >= next / rate);
-        let position = if aligned { next } else { self.position };
+    fn active(self) -> RateRamp {
+        self.ramp
+            .after(self.progress.to_usize().unwrap_or(usize::MAX))
+    }
+
+    fn local(self, frames: usize) -> f64 {
+        let total = self.progress + frames.to_f64().unwrap_or(0.0);
+        let steps = total.min(f64::from(self.ramp.remaining()));
+        let start = self.origin + self.ramp.offset(steps.to_usize().unwrap_or(usize::MAX));
+        let rate = self.ramp.target();
+        let position = start + (total - steps) * rate;
+        let next = position.ceil();
+        let aligned =
+            position + 1.0 >= next + 1.0 || (total > steps && position / rate >= next / rate);
+        let position = if aligned { next } else { position };
         (position - self.consumed).max(0.0)
     }
 
-    fn whole_frames(self, ramp: RateRamp) -> usize {
-        self.local(ramp).to_usize().unwrap_or(usize::MAX)
+    fn whole_frames(self, frames: usize) -> usize {
+        self.local(frames).to_usize().unwrap_or(usize::MAX)
     }
 }
 
@@ -61,9 +62,6 @@ impl Cursor {
 pub struct GlideResampler<T: GlideSample = f32> {
     config: GlideConfig,
     engine: GlideEngine<T>,
-    ramp: RateRamp,
-    ramp_start: Cursor,
-    progress: usize,
     channels: NonZeroUsize,
     mode: ResamplerMode,
     options: ResamplerOptions,
@@ -89,37 +87,24 @@ impl<T: GlideSample> GlideResampler<T> {
         Ok(Self {
             config,
             engine,
-            ramp,
-            ramp_start: Cursor::default(),
-            progress: 0,
             channels: settings.channels,
             mode: settings.mode,
             options: settings.options,
-            cursor: Cursor::default(),
+            cursor: Cursor::new(0.0, ramp),
             input_frames,
             finished: false,
         })
     }
 
-    fn cursor_after(&self, frames: usize) -> Cursor {
-        if self.ramp.held().is_some() {
-            return self.cursor.advance(self.ramp, frames);
-        }
-        let total = self.progress.saturating_add(frames);
-        let mut cursor = self.ramp_start.advance(self.ramp, total);
-        cursor.consumed = self.cursor.consumed;
-        cursor
-    }
-
     fn output_ratio(&self) -> f64 {
-        let ramp = self.ramp.after(self.progress);
+        let ramp = self.cursor.active();
         ramp.current().min(ramp.target())
     }
 
     fn passthrough_skip(&self) -> Option<usize> {
-        let ratio = self.ramp.held()?;
-        let phase = self.cursor.local(self.ramp);
-        if self.cursor.residual != 0.0 || phase.fract() != 0.0 {
+        let ratio = self.cursor.active().held()?;
+        let phase = self.cursor.local(0);
+        if phase.fract() != 0.0 {
             return None;
         }
         let skip = phase.to_usize()?;
@@ -219,9 +204,7 @@ impl<T: GlideSample> GlideResampler<T> {
             produced: output_frames,
             consumed: input_frames,
         })?;
-        self.ramp = RateRamp::hold(ratio);
-        self.progress = 0;
-        self.cursor = Cursor::default();
+        self.cursor = Cursor::new(0.0, RateRamp::hold(ratio));
         Ok(())
     }
 
@@ -233,8 +216,10 @@ impl<T: GlideSample> GlideResampler<T> {
         output_capacity: usize,
         final_input: bool,
     ) -> Result<(usize, usize), ResamplerError> {
-        let ramp = self.ramp.after(self.progress);
-        let peak = self.ramp.current().max(self.ramp.target());
+        let ramp = self.cursor.active();
+        let peak = ramp
+            .held()
+            .unwrap_or_else(|| self.cursor.ramp.current().max(ramp.target()));
         let mut position_capacity = self.engine.position_capacity().min(output_capacity);
         let retune = self.config.anti_alias && peak.max(1.0) > ramp.target().max(1.0);
         if retune || T::passthrough(ramp.target(), self.options.passthrough_tolerance) {
@@ -248,13 +233,12 @@ impl<T: GlideSample> GlideResampler<T> {
         let after = if final_input { 0 } else { padding };
         let span = input_frames.saturating_sub(after);
         let end = span.to_f64().unwrap_or(0.0) + 1.0;
-        let mut produced = T::positions(ramp, self.cursor.local(ramp) + 1.0, end, positions);
-        while produced > 0 && self.cursor_after(produced - 1).whole_frames(ramp) >= span {
+        let mut produced = T::positions(ramp, self.cursor.local(0) + 1.0, end, positions);
+        while produced > 0 && self.cursor.whole_frames(produced - 1) >= span {
             produced -= 1;
         }
-        let mut cursor = self.cursor_after(produced);
         let limit = input_frames.saturating_sub(usize::from(!final_input));
-        let consumed = cursor.whole_frames(ramp).min(limit);
+        let consumed = self.cursor.whole_frames(produced).min(limit);
         if produced == 0 && consumed == 0 {
             return Ok((0, 0));
         }
@@ -264,16 +248,10 @@ impl<T: GlideSample> GlideResampler<T> {
             produced,
             consumed,
             filter_ratio: self.config.anti_alias.then_some(peak),
-            pending: self.cursor.whole_frames(ramp),
+            pending: self.cursor.whole_frames(0),
         })?;
-        cursor.consumed += consumed.to_f64().unwrap_or(0.0);
-        self.cursor = cursor;
-        if let Some(held) = ramp.after(produced).held() {
-            self.ramp = RateRamp::hold(held);
-            self.progress = 0;
-        } else {
-            self.progress = self.progress.saturating_add(produced);
-        }
+        self.cursor.consumed += consumed.to_f64().unwrap_or(0.0);
+        self.cursor.progress += produced.to_f64().unwrap_or(0.0);
         Ok((consumed, produced))
     }
 }
@@ -338,16 +316,14 @@ impl<T: GlideSample> Resampler<T> for GlideResampler<T> {
 
     fn reset(&mut self) {
         let ratio = initial_ratio(self.mode);
-        self.ramp = match self.mode {
+        let ramp = match self.mode {
             ResamplerMode::VariableRatio {
                 glide: Some(glide), ..
             } => RateRamp::new(ratio, glide.target_ratio, glide.frames),
             _ => RateRamp::hold(ratio),
         };
-        self.progress = 0;
-        self.ramp_start = Cursor::default();
         self.engine.reset();
-        self.cursor = Cursor::default();
+        self.cursor = Cursor::new(0.0, ramp);
         self.finished = false;
     }
 }
@@ -355,17 +331,15 @@ impl<T: GlideSample> Resampler<T> for GlideResampler<T> {
 impl<T: GlideSample> ResamplerControl<T> for GlideResampler<T> {
     fn glide_ratio(&mut self, glide: RatioGlide) -> Result<(), ResamplerError> {
         validate_runtime_ratio(self.options, glide.target_ratio)?;
-        let current = self.ramp.after(self.progress).current();
-        self.ramp = RateRamp::new(current, glide.target_ratio, glide.frames);
-        self.ramp_start = self.cursor;
-        self.progress = 0;
+        let current = self.cursor.active().current();
+        let ramp = RateRamp::new(current, glide.target_ratio, glide.frames);
+        self.cursor = Cursor::new(self.cursor.local(0), ramp);
         Ok(())
     }
 
     fn set_ratio(&mut self, ratio: f64) -> Result<(), ResamplerError> {
         validate_runtime_ratio(self.options, ratio)?;
-        self.ramp = RateRamp::hold(ratio);
-        self.progress = 0;
+        self.cursor = Cursor::new(self.cursor.local(0), RateRamp::hold(ratio));
         Ok(())
     }
 }
