@@ -54,6 +54,29 @@ impl LocalStream {
         layout: ChannelLayout,
         filter: &Oversampler,
     ) -> Result<(), BlobError> {
+        let Some((origin, channels, pcm)) = self.checked_window(pcm, at, layout)? else {
+            return Ok(());
+        };
+        for frame in pcm.chunks_exact(channels) {
+            self.state.next = self.state.next.checked_add(1).ok_or(BlobError::TooLarge)?;
+            if self.state.next <= origin {
+                continue;
+            }
+            self.state.history.extend(frame);
+            while self.state.history.len() > TAPS * channels {
+                self.state.history.pop_front();
+            }
+            self.drain(filter, channels, false)?;
+        }
+        Ok(())
+    }
+
+    fn checked_window<'a>(
+        &self,
+        pcm: &'a [f32],
+        at: u64,
+        layout: ChannelLayout,
+    ) -> Result<Option<(u64, usize, &'a [f32])>, BlobError> {
         let origin = self.state.origin.ok_or(BlobError::Corrupt)?;
         let channels = usize::from(layout.channels());
         if channels == 0
@@ -71,24 +94,13 @@ impl LocalStream {
             return Err(BlobError::Corrupt);
         }
         if end <= self.state.next {
-            return Ok(());
+            return Ok(None);
         }
         let skip = usize::try_from(self.state.next - at).map_err(|_| BlobError::TooLarge)?;
         let pcm = pcm
             .get(skip.checked_mul(channels).ok_or(BlobError::TooLarge)?..)
             .ok_or(BlobError::Corrupt)?;
-        for frame in pcm.chunks_exact(channels) {
-            self.state.next = self.state.next.checked_add(1).ok_or(BlobError::TooLarge)?;
-            if self.state.next <= origin {
-                continue;
-            }
-            self.state.history.extend(frame);
-            while self.state.history.len() > TAPS * channels {
-                self.state.history.pop_front();
-            }
-            self.drain(filter, channels, false)?;
-        }
-        Ok(())
+        Ok(Some((origin, channels, pcm)))
     }
 
     fn drain(
@@ -105,9 +117,7 @@ impl LocalStream {
             .ok_or(BlobError::TooLarge)?;
         while self.state.output < end {
             let native = self.state.output / 4;
-            if !tail
-                && native + u64::try_from(LOOKAHEAD).map_err(|_| BlobError::TooLarge)? >= end / 4
-            {
+            if !Self::output_ready(tail, native, end)? {
                 break;
             }
             let phase = usize::try_from(self.state.output % 4).map_err(|_| BlobError::Corrupt)?;
@@ -132,13 +142,22 @@ impl LocalStream {
             self.state.sum += power;
             self.state.frames += 1;
             self.state.output += 1;
-            let span = u64::from(self.rate.get()) * 2;
-            if self.state.output.is_multiple_of(span) {
-                if self.state.frames == span {
-                    self.publish(channels)?;
-                }
-                self.reset_block();
+            self.close_span(channels)?;
+        }
+        Ok(())
+    }
+
+    fn output_ready(tail: bool, native: u64, end: u64) -> Result<bool, BlobError> {
+        Ok(tail || native + u64::try_from(LOOKAHEAD).map_err(|_| BlobError::TooLarge)? < end / 4)
+    }
+
+    fn close_span(&mut self, channels: usize) -> Result<(), BlobError> {
+        let span = u64::from(self.rate.get()) * 2;
+        if self.state.output.is_multiple_of(span) {
+            if self.state.frames == span {
+                self.publish(channels)?;
             }
+            self.reset_block();
         }
         Ok(())
     }

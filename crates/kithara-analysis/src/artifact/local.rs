@@ -154,11 +154,8 @@ impl LocalPeakRms {
 
     /// Native start and end contexts that keep processed frame zero at source zero.
     #[must_use]
-    pub fn delay_frames(&self) -> (u64, u64) {
-        (
-            u64::try_from(consts::LOCAL_CENTER).expect("fixed filter center"),
-            u64::try_from(consts::LOCAL_LOOKAHEAD).expect("fixed filter lookahead"),
-        )
+    pub const fn delay_frames(&self) -> (u64, u64) {
+        (consts::LOCAL_CENTER as u64, consts::LOCAL_LOOKAHEAD as u64)
     }
 
     #[must_use]

@@ -17,7 +17,11 @@ impl Slot {
         Self(None)
     }
 
-    pub(crate) const fn set_origin(&mut self, _origin: u64, _starts_at_media_zero: bool) {}
+    pub(crate) fn set_origin(&mut self, _origin: u64, _starts_at_media_zero: bool) {
+        if let Some(never) = &self.0 {
+            match *never {}
+        }
+    }
 
     pub(crate) fn accepts(&self, _layout: ChannelLayout) -> bool {
         self.0.as_ref().is_none_or(|never| match *never {})
@@ -101,7 +105,7 @@ impl Slot {
         &self,
         _end: Option<u64>,
     ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
-        Ok(None)
+        self.0.as_ref().map_or(Ok(None), |never| match *never {})
     }
 
     pub(crate) fn write_resume(&self) -> Option<Vec<u8>> {

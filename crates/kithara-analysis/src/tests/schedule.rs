@@ -1366,8 +1366,7 @@ mod artifacts {
             .with_beat_detector(beat_detector(), GridParams::default())
     }
 
-    #[cfg(feature = "analysis-loudness")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "analysis-loudness"))]
     async fn weighted_pass_revisits_the_producer_beat_prefix(analysis_pcm: &'static [f32]) {
         let frames = consts::SCHEDULE_EXTENT;
         let mut reference = None;

@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 
 use crate::{AnalysisDemand, AnalyzerBuilder, LocalPeakRms, analyzer::Extent};
 
-/// FFmpeg 9.1, libswresample 7.6.100; native `f32`, stereo, 44100 Hz, 45100 frames.
+/// `FFmpeg` 9.1, `libswresample` 7.6.100. Native `f32`, stereo, 44100 Hz, 45100 frames.
 /// `aresample=176400:resampler=swr:filter_size=64:phase_shift=10:linear_interp=1:`
 /// `exact_rational=1:cutoff=0.97:filter_type=kaiser:kaiser_beta=9:internal_sample_fmt=dblp`
 /// Output: `pcm_f64le`. Blocks: 88200, 88200, 4000 frames. Power divides by `B*C`.
