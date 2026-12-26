@@ -145,6 +145,11 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --quiet --depth=2147483647 "https://github.com/$BASE_REPOSITORY" "$BASE_SHA"
 
+      # Checkout sets `gc.auto` to zero, so every fetch into the kept report
+      # checkout leaves a pack behind. Repack on Git's default thresholds.
+      - name: Collect the checkout's garbage
+        run: git -c gc.auto=6700 -c gc.autoDetach=false gc --auto --quiet
+
       # The inputs reach the script as environment variables rather than as
       # interpolations: a workflow that pastes a caller's string into a shell
       # command is a command the caller wrote.

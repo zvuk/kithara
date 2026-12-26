@@ -1,8 +1,9 @@
 use kithara_bufpool::HasPool;
-use kithara_command::{Seq, When};
+use kithara_command::{Rejection, Seq, When};
 use kithara_events::TrackId;
 use kithara_play::{
-    Bound, Outbox, PlayError, Player, TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
+    Bound, Outbox, PlayError, Player, SourceFailure, TrackCommand, TrackFactory,
+    TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use kithara_test_utils::kithara;
@@ -96,6 +97,54 @@ where
         &mut self,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
+        let failed = self.active.indices(|active| {
+            matches!(active.role, Role::Incoming | Role::Preloaded)
+                && matches!(
+                    active.track.snapshot().as_ref().status,
+                    PlayingStatus::Failed { .. }
+                )
+        });
+        for index in failed.into_iter().rev() {
+            let fault = {
+                let Some(active) = self.active.get(index) else {
+                    continue;
+                };
+                let PlayingStatus::Failed { fault, .. } = active.track.snapshot().as_ref().status
+                else {
+                    continue;
+                };
+                fault
+            };
+            let wanted = self
+                .target
+                .is_some_and(|target| self.incoming_index(target.to) == Some(index));
+            self.reject_load_reason(
+                index,
+                Some(&Rejection::Refused(PlayError::ItemFailed(
+                    SourceFailure::from(fault),
+                ))),
+                wanted,
+                out,
+            )?;
+        }
+        let announced = self.active.indices(|active| {
+            matches!(active.role, Role::Incoming | Role::Preloaded)
+                && !matches!(active.load, Some(LoadState::Opening(_)))
+        });
+        for index in announced {
+            let Some(active) = self.active.get(index) else {
+                continue;
+            };
+            let snapshot = active.track.snapshot();
+            if !snapshot.as_ref().pending_lane
+                && !matches!(
+                    snapshot.as_ref().status,
+                    PlayingStatus::Idle | PlayingStatus::Failed { .. } | PlayingStatus::Released
+                )
+            {
+                self.announce_loaded(snapshot.as_ref());
+            }
+        }
         let ready = self.active.indices(|active| {
             matches!(active.load, Some(LoadState::Attaching(_)))
                 && matches!(
@@ -194,11 +243,31 @@ where
         let incoming = self.incoming_index(target.to);
         if let Some(index) = incoming {
             if target.chained {
-                self.active
-                    .get_mut(index)
+                let status = self
+                    .active
+                    .get(index)
                     .ok_or(PlayError::NoActiveSlot)?
                     .track
-                    .apply(TrackCommand::Pause { at: When::Next }, out)?;
+                    .snapshot()
+                    .as_ref()
+                    .status;
+                if matches!(status, PlayingStatus::Failed { .. }) {
+                    self.release_track(index, out)?;
+                } else {
+                    match self
+                        .active
+                        .get_mut(index)
+                        .ok_or(PlayError::NoActiveSlot)?
+                        .track
+                        .apply(TrackCommand::Pause { at: When::Next }, out)
+                    {
+                        Ok(_) => {}
+                        Err(PlayError::Lane(_)) => {
+                            self.release_track(index, out)?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
             } else {
                 self.release_track(index, out)?;
             }
@@ -254,12 +323,44 @@ where
             .pending_handover
             .filter(|pending| pending.item == target.to)
         {
-            let pause_seq = self
+            let status = self
+                .active
+                .get(index)
+                .ok_or(PlayError::NoActiveSlot)?
+                .track
+                .snapshot()
+                .as_ref()
+                .status;
+            if let PlayingStatus::Failed { fault, .. } = status {
+                self.reject_load_reason(
+                    index,
+                    Some(&Rejection::Refused(PlayError::ItemFailed(
+                        SourceFailure::from(fault),
+                    ))),
+                    true,
+                    out,
+                )?;
+                return Ok(());
+            }
+            let pause_seq = match self
                 .active
                 .get_mut(index)
                 .ok_or(PlayError::NoActiveSlot)?
                 .track
-                .apply(TrackCommand::Pause { at: When::Next }, out)?;
+                .apply(TrackCommand::Pause { at: When::Next }, out)
+            {
+                Ok(pause_seq) => pause_seq,
+                Err(PlayError::Lane(failure)) => {
+                    self.reject_load_reason(
+                        index,
+                        Some(&Rejection::Refused(PlayError::Lane(failure))),
+                        true,
+                        out,
+                    )?;
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            };
             kithara::probe_event!(
                 handover_withdrawal_submitted,
                 pending_seq = pending.seq.get(),

@@ -632,18 +632,21 @@ where
     /// Records that `id` opened on the deck or in the background.
     /// Passes the token to the resource, fills unset metadata, and marks `Loaded`.
     /// Returns `false` if cancelled, leaving the track `Cancelled` for release.
-    /// An already `Loaded` or `Consumed` record also returns `false` silently.
+    /// A record outside `Loading` or `Slow` returns `false` without changing revision.
     pub(crate) fn loaded(&mut self, id: TrackId, metadata: &TrackMetadata) -> bool {
-        let Some(record) = self.record_mut(id) else {
+        let Some(record) = self.find(id) else {
             return false;
         };
-        if matches!(record.status, TrackStatus::Loaded | TrackStatus::Consumed) {
+        if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
             return false;
         }
         if record.load_cancelled() {
             self.set_status(id, TrackStatus::Cancelled);
             return false;
         }
+        let Some(record) = self.record_mut(id) else {
+            return false;
+        };
         if let Some(mut load) = record.load.take() {
             load.disarm();
         }
@@ -1306,6 +1309,33 @@ mod tests {
             "a cancelled load's track was admitted"
         );
         assert_eq!(status(&tracks), TrackStatus::Cancelled);
+    }
+
+    #[kithara::test]
+    fn a_second_loaded_call_leaves_ineligible_records_unchanged() {
+        let mut tracks = tracks_with(TrackId(1));
+        let token = begin(&mut tracks, TrackId(1));
+        token.cancel();
+        assert!(!tracks.loaded(TrackId(1), &TrackMetadata::default()));
+        assert_eq!(status(&tracks), TrackStatus::Cancelled);
+        let revision = tracks.revision();
+        assert!(!tracks.loaded(TrackId(1), &TrackMetadata::default()));
+        assert_eq!(status(&tracks), TrackStatus::Cancelled);
+        assert_eq!(tracks.revision(), revision);
+
+        let mut loaded = tracks_with(TrackId(1));
+        begin(&mut loaded, TrackId(1));
+        assert!(loaded.loaded(TrackId(1), &TrackMetadata::default()));
+        let revision = loaded.revision();
+        assert!(!loaded.loaded(TrackId(1), &TrackMetadata::default()));
+        assert_eq!(status(&loaded), TrackStatus::Loaded);
+        assert_eq!(loaded.revision(), revision);
+
+        loaded.set_status(TrackId(1), TrackStatus::Consumed);
+        let revision = loaded.revision();
+        assert!(!loaded.loaded(TrackId(1), &TrackMetadata::default()));
+        assert_eq!(status(&loaded), TrackStatus::Consumed);
+        assert_eq!(loaded.revision(), revision);
     }
 
     #[kithara::test]

@@ -303,7 +303,9 @@ where
             return Ok((track, seq.map(LoadState::Opening)));
         };
         let result: Result<(), PlayError> = (|| {
-            if let Some(to) = self.held_position.and_then(SeekPosition::held) {
+            if let Some(to) = self.held_position.and_then(SeekPosition::held)
+                && !matches!(parked.load, Some(LoadState::Opening(_)))
+            {
                 if !Self::holds_position(&parked.track, to) {
                     parked.track.apply(TrackCommand::Seek { to }, out)?;
                 }
@@ -437,7 +439,10 @@ where
             .active
             .parked_position(|parked| {
                 parked.item == id
-                    && parked.track.snapshot().as_ref().status != PlayingStatus::Released
+                    && !matches!(
+                        parked.track.snapshot().as_ref().status,
+                        PlayingStatus::Failed { .. } | PlayingStatus::Released
+                    )
             })
             .map(|index| self.active.take_parked(index));
         let Some(slot) = self.active.free_slot() else {

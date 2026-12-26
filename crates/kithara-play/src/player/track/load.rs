@@ -1,21 +1,43 @@
+use std::num::NonZeroU32;
+
 use kithara_command::{Outcome, Receipt, Rejection, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_render::{
-    Dispatched, DispatcherProtocol, LoadRequest, Loaded, ServiceClass,
+    Dispatched, DispatcherProtocol, LaneCommand, LoadRequest, Loaded, ServiceClass,
     bridge::{DeckPart, Fade},
 };
 use kithara_signal::SegmentId;
+use kithara_sync::SpeedCurve;
 use tracing::warn;
 
 use super::{
-    super::outbox::{Outbox, Settled, rejection},
+    super::{
+        outbox::{Outbox, Settled, rejection},
+        settings::TrackSettingsChange,
+    },
     core::PlayerImpl,
     seat::{Attaching, Seat},
+    segment::Segment,
     state::{Extent, Lane, Loading, Position, TrackStatus},
 };
 use crate::{OpenedTrack, PlayError, ResourceLoad, SourceFailure};
 
 impl PlayerImpl {
+    pub(super) fn awaits_open(&self) -> bool {
+        !self.attached()
+            && self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| loading.opened.is_none())
+    }
+
+    /// Keep one batch for the speed and rate accepted before the PCM arrives.
+    pub(super) fn lane_room(&self) -> usize {
+        self.lane
+            .available()
+            .saturating_sub(usize::from(self.awaits_open()))
+    }
+
     fn accept_opened(
         &mut self,
         seq: Seq,
@@ -38,6 +60,7 @@ impl PlayerImpl {
             self.segment.ready = true;
         }
         let pcm = loaded.opened.pcm;
+        let opened_rate = pcm.spec().sample_rate;
         let prepared = pcm.next_chunk_info();
         if let Some(meta) = prepared.filter(|meta| meta.segment == self.segment.id) {
             self.segment.origin = Some(meta.timestamp);
@@ -57,14 +80,16 @@ impl PlayerImpl {
             return Settled::Pending;
         }
         self.reserved_ready();
-        let speed = self
-            .loading
-            .as_mut()
-            .and_then(|loading| loading.speed.take());
-        let entry = match speed {
-            Some((speed, target)) => self.execute_speed(speed, target, When::Next, out).map(drop),
-            None => Ok(()),
-        };
+        let (speed, pending_rate) = self.loading.as_mut().map_or((None, None), |loading| {
+            (loading.speed.take(), loading.host_rate.take())
+        });
+        let host_rate = out
+            .pass()
+            .and_then(|pass| pass.output.sample_rate.measured)
+            .and_then(NonZeroU32::new)
+            .or(pending_rate)
+            .filter(|&rate| rate != opened_rate);
+        let entry = self.apply_opened_overrides(speed, host_rate, out);
         if let Err(error) = entry.and_then(|()| self.attach(out)) {
             self.loading = None;
             self.status = TrackStatus::Idle;
@@ -78,6 +103,67 @@ impl PlayerImpl {
         }
         self.promote(out);
         Settled::Pending
+    }
+
+    fn apply_opened_overrides(
+        &mut self,
+        speed: Option<(SpeedCurve, f32)>,
+        host_rate: Option<NonZeroU32>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        let Some(rate) = host_rate else {
+            return match speed {
+                Some((speed, target)) => {
+                    self.execute_speed(speed, target, When::Next, out).map(drop)
+                }
+                None => Ok(()),
+            };
+        };
+        let Some(origin) = self.segment.origin else {
+            if let Some((speed, target)) = speed {
+                self.execute_speed(speed, target, When::Next, out)?;
+            }
+            self.segment(self.position, Some(rate), out)?;
+            return Ok(());
+        };
+        let track_speed = speed.is_some();
+        let (curve, target) = speed.unwrap_or_else(|| {
+            let current = self.projected_settings().speed();
+            (SpeedCurve::Constant(current), current)
+        });
+        let starting_speed = self.segment_start_speed(&curve)?;
+        self.check_segment(out)?;
+        let segment = self.issued_segment.next();
+        let entry_speed = starting_speed.unwrap_or(target);
+        let enter = LaneCommand::Segment {
+            id: segment,
+            from: origin,
+            speed: curve,
+        };
+        let set_rate = LaneCommand::SetHostRate { id: segment, rate };
+        let commands = match starting_speed {
+            Some(start) => vec![
+                LaneCommand::SetSpeed(SpeedCurve::Constant(start)),
+                enter,
+                set_rate,
+            ],
+            None => vec![enter, set_rate],
+        };
+        let seq = self.send_lane_batch(commands, When::Next)?;
+        self.issued_segment = segment;
+        if track_speed {
+            self.settings
+                .track(seq, When::Next, TrackSettingsChange::Speed(target));
+        }
+        self.select_segment(Segment::issued(segment, Some(origin), entry_speed).with_request(seq));
+        self.segment.load_entry = true;
+        self.observed_source = None;
+        self.mark = None;
+        self.resume = None;
+        if self.seat.slot().is_none() && self.loading.is_some() {
+            self.status = TrackStatus::Loading;
+        }
+        Ok(())
     }
 
     pub(super) fn attach(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
@@ -178,6 +264,7 @@ impl PlayerImpl {
             seq,
             opened: None,
             speed: None,
+            host_rate: None,
         });
         self.status = TrackStatus::Loading;
         Ok(Some(seq))
@@ -279,6 +366,20 @@ impl PlayerImpl {
         };
         loading.opened = Some(pcm);
         true
+    }
+
+    pub(super) fn set_host_rate(
+        &mut self,
+        rate: NonZeroU32,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        if self.awaits_open()
+            && let Some(loading) = self.loading.as_mut()
+        {
+            loading.host_rate = Some(rate);
+            return Ok(None);
+        }
+        self.segment(self.position, Some(rate), out)
     }
 
     pub(super) fn settle_release(&mut self, receipt: &Receipt<DispatcherProtocol<ResourceLoad>>) {

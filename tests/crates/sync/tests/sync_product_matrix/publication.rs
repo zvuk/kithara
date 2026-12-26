@@ -31,7 +31,7 @@ use kithara_integration_tests::{
     waits::wait_for_loader_done,
 };
 use kithara_test_fixtures::assets;
-use kithara_test_utils::TestTempDir;
+use kithara_test_utils::{TestTempDir, wait_until};
 use num_traits::ToPrimitive;
 
 use super::{
@@ -643,6 +643,30 @@ impl Fixture {
             .publication_guard()
             .map(|guard| guard.state());
         panic!("tempo vote did not reach {state:?}: {seen:?}");
+    }
+
+    async fn render_until_vote_before(
+        &self,
+        guard: &PublicationGuard,
+        before: usize,
+    ) -> PublicationState {
+        const STEP: usize = 128;
+        while self.cursor() + 1 < before {
+            let state = guard.state();
+            if state != PublicationState::Preparing {
+                return state;
+            }
+            let remaining = (before - 1) - self.cursor();
+            self.render_blocks(1, STEP.min(remaining)).await;
+        }
+        wait_until(
+            Duration::from_secs(5),
+            "producer frontier past pending aborts tempo vote",
+            || guard.state() != PublicationState::Preparing,
+        )
+        .await
+        .expect("producer frontier must settle unpublished tempo vote");
+        guard.state()
     }
 
     fn lane_speed_applied(&self, deck: usize, at: usize) -> bool {
@@ -1551,14 +1575,7 @@ async fn a_producer_past_a_pending_frontier_refuses_the_tempo() {
         let end = fixture.axes.end;
         let warm = fixture.axes.warm;
         let (_ticket, root, guard) = fixture.hold_second_vote_at_pending().await;
-        let mut state = PublicationState::Preparing;
-        for _ in 0..48 {
-            state = guard.state();
-            if state != PublicationState::Preparing {
-                break;
-            }
-            fixture.render_blocks(1, fixture.block).await;
-        }
+        let state = fixture.render_until_vote_before(&guard, pending).await;
         assert_eq!(
             state,
             PublicationState::Aborted,

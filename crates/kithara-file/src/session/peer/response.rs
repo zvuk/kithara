@@ -178,13 +178,16 @@ where
     }
 
     /// Settle a fetch against its writer epoch and current byte coverage.
-    /// Cancellation relinquishes; fatal or initial zero-progress errors fail.
+    /// A timeout can leave a gap that the peer can request again.
     pub(super) fn finalize_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
         if !completion.invalid_response
             && matches!(completion.error, Some(NetError::Cancelled))
             && self.commit_fetch_if_complete(epoch)
         {
             return;
+        }
+        if completion.bytes_written > 0 && epoch.is_current() {
+            self.reset_playback_stall_continuation();
         }
         if self.settle_fetch_error(epoch, completion) {
             return;
@@ -208,33 +211,53 @@ where
         let _ = self.commit_fetch_if_complete(epoch);
     }
 
+    /// After playback starts, permit one stalled range continuation between writes.
     fn settle_fetch_error(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) -> bool {
         let Some(error) = completion.error else {
             return false;
         };
         if matches!(error, NetError::Cancelled) {
-            if self.source.cancel.is_cancelled() {
-                let offset = self
-                    .asset
-                    .reader
-                    .next_gap(0, u64::MAX)
-                    .map_or(0, |gap| gap.start);
-                let _ = epoch.leave(offset);
-            } else {
-                let _ = epoch.relinquish();
-            }
+            self.settle_cancelled_fetch(epoch);
             return true;
         }
-        let unknown_exhausted =
-            self.declared_total_bytes().is_none() && completion.end_exclusive.is_none();
-        if unknown_exhausted
-            || error.retryability() == Retryability::Fatal
-            || (completion.resume_from == 0 && completion.bytes_written == 0)
-        {
+        let total = self.declared_total_bytes();
+        let timeout = matches!(error.cause(), NetError::Timeout);
+        if timeout && total.is_some() && self.can_continue_range_timeout(epoch, completion) {
+            return false;
+        }
+        let unknown_exhausted = total.is_none() && completion.end_exclusive.is_none();
+        let stalled = completion.bytes_written == 0 && (completion.resume_from == 0 || timeout);
+        if unknown_exhausted || stalled || error.retryability() == Retryability::Fatal {
             self.fail_current_epoch(epoch, FileIoError::net(error.to_string(), error.clone()));
             return true;
         }
         false
+    }
+
+    fn settle_cancelled_fetch(&self, epoch: &WriterEpoch<S>) {
+        if self.source.cancel.is_cancelled() {
+            let offset = self
+                .asset
+                .reader
+                .next_gap(0, u64::MAX)
+                .map_or(0, |gap| gap.start);
+            let _ = epoch.leave(offset);
+        } else {
+            let _ = epoch.relinquish();
+        }
+    }
+
+    fn can_continue_range_timeout(
+        &self,
+        epoch: &WriterEpoch<S>,
+        completion: FetchCompletion<'_>,
+    ) -> bool {
+        self.accepts_ranges()
+            && (completion.bytes_written > 0
+                || (completion.resume_from > 0
+                    && !self.source.coord.playhead_read().position().is_zero()
+                    && epoch.is_current()
+                    && self.allow_playback_stall_continuation()))
     }
 }
 

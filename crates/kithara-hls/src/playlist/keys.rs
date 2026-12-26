@@ -722,7 +722,7 @@ mod tests {
         KeyRequestResolver, PreparedKeyRequest,
     };
     use kithara_events::EventBus;
-    use kithara_net::NetError;
+    use kithara_net::{NetError, NetOptions, RetryPolicy};
     use kithara_platform::{
         CancelToken,
         sync::{Arc, Notify},
@@ -1007,11 +1007,20 @@ mod tests {
         cancel: CancelToken,
         registry: Option<KeyProcessorRegistry>,
     ) -> TestKeyStore {
+        make_store_with_options(bus, cancel, registry, NetOptions::default())
+    }
+
+    fn make_store_with_options(
+        bus: &EventBus,
+        cancel: CancelToken,
+        registry: Option<KeyProcessorRegistry>,
+        options: NetOptions,
+    ) -> TestKeyStore {
         let store = AssetStore::builder(crate::test_pools::pools())
             .backend(StorageBackend::Memory)
             .cancel(cancel.clone())
             .build();
-        make_store_with_assets(bus, cancel, registry, &store)
+        make_store_with_assets_and_options(bus, cancel, registry, &store, options)
     }
 
     fn test_scope(store: &TestAssetStore) -> TestAssetScope {
@@ -1029,7 +1038,23 @@ mod tests {
         registry: Option<KeyProcessorRegistry>,
         store: &TestAssetStore,
     ) -> TestKeyStore {
-        let downloader = crate::test_downloader::downloader(network_cancel);
+        make_store_with_assets_and_options(
+            bus,
+            network_cancel,
+            registry,
+            store,
+            NetOptions::default(),
+        )
+    }
+
+    fn make_store_with_assets_and_options(
+        bus: &EventBus,
+        network_cancel: CancelToken,
+        registry: Option<KeyProcessorRegistry>,
+        store: &TestAssetStore,
+        options: NetOptions,
+    ) -> TestKeyStore {
+        let downloader = crate::test_downloader::downloader_with_options(options, network_cancel);
         let handle = downloader.register(
             Arc::new(MockPeer {
                 cancel: CancelToken::never(),
@@ -1443,7 +1468,14 @@ mod tests {
         let bus = EventBus::new(8);
         let mut events = bus.subscribe();
         let registry = registry_with_auth_header("127.0.0.1", SECRET);
-        let store = make_store(&bus, CancelToken::never(), Some(registry));
+        let store = make_store_with_options(
+            &bus,
+            CancelToken::never(),
+            Some(registry),
+            NetOptions::builder()
+                .retry_policy(RetryPolicy::builder().max_retries(0).build())
+                .build(),
+        );
         let port = free_loopback_port().expect("loopback port");
         let mut url = Url::parse(&format!("http://127.0.0.1:{port}/key.bin")).expect("closed port");
         url.set_username(USER).expect("username");

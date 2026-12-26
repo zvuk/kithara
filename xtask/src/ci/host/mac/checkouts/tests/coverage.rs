@@ -1926,11 +1926,36 @@ fn a_published_handoff_keeps_retention_and_active_jobs_stay_protected() {
     let target = directory.path().join("apple-ios-test/target");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join(consts::IOS_BUILD_RETENTION_MARKER), "published").unwrap();
-    let retention = super::checkout_retention(directory.path(), &[], false, deadline).unwrap();
+    let unfinished = [job(
+        21,
+        consts::IOS_TEST_CONSUMER_JOB,
+        "skipped",
+        false,
+        None,
+        "success",
+    )];
+    let finished = [job(
+        21,
+        consts::IOS_TEST_CONSUMER_JOB,
+        "success",
+        false,
+        Some(OLD),
+        "success",
+    )];
+    let retention =
+        super::checkout_retention(directory.path(), &unfinished, false, deadline).unwrap();
     assert_eq!(retention, consts::IOS_BUILD_RETENTION);
     assert_eq!(
-        super::checkout_retention(directory.path(), &[], true, deadline).unwrap(),
-        consts::IOS_BUILD_RETENTION
+        super::checkout_retention(directory.path(), &unfinished, true, deadline).unwrap(),
+        Duration::ZERO
+    );
+    assert_eq!(
+        super::checkout_retention(directory.path(), &finished, false, deadline).unwrap(),
+        Duration::ZERO
+    );
+    assert_eq!(
+        super::checkout_retention(directory.path(), &[], false, deadline).unwrap(),
+        Duration::ZERO
     );
     for (path, consumer) in [
         (

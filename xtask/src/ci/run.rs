@@ -2,8 +2,11 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::OsString,
+    fs::OpenOptions,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::Output,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
@@ -305,7 +308,8 @@ pub(crate) fn journalled(
 /// work. A cache that stores nothing resembles a working one except for cold
 /// build times. Only write errors show that compiled outputs will be missing
 /// for the next job. That count is raised to the job summary instead of a
-/// 30-row table.
+/// 30-row table. This also publishes the last-build kache summary and retains
+/// cache evidence.
 pub(crate) fn note_compiler_cache(
     process: &Process,
     tools: &ToolsConfig,
@@ -354,9 +358,105 @@ pub(crate) fn note_compiler_cache(
         }
     }
     process.note_cache("compiler cache fallback", event.name(), detail);
-    if evidence::retain(process, tools, &primary, &fallback, lane).is_err() {
+    let summary_markdown = publish_compiler_cache_summary(process, tools, on_github, lane);
+    if evidence::retain(
+        process,
+        tools,
+        &primary,
+        &fallback,
+        summary_markdown.as_deref(),
+        lane,
+    )
+    .is_err()
+    {
         warn!("cache evidence unavailable; the lane outcome is unchanged");
     }
+}
+
+fn publish_compiler_cache_summary(
+    process: &Process,
+    tools: &ToolsConfig,
+    on_github: bool,
+    lane: &str,
+) -> Option<String> {
+    let has_var = |name: &str| {
+        process
+            .environment_var(name)
+            .is_some_and(|value| !value.is_empty())
+    };
+    if on_github {
+        if !has_var("GITHUB_RUN_ID") {
+            return None;
+        }
+        let summary_path = process
+            .environment_path("GITHUB_STEP_SUMMARY")
+            .filter(|path| !path.as_os_str().is_empty())?;
+        let markdown = match crate::ci::kache::last_build_summary(process, tools, Some("github")) {
+            Ok(output) => output,
+            Err(error) => {
+                warn!("kache last-build summary unavailable: {error:#}");
+                return None;
+            }
+        };
+        let trimmed = markdown.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Err(error) = append_step_summary(&summary_path, lane, trimmed) {
+            warn!(
+                path = %summary_path.display(),
+                error = format!("{error:#}"),
+                "cannot append compiler cache summary to GITHUB_STEP_SUMMARY"
+            );
+        }
+        return Some(trimmed.to_owned());
+    }
+    if !crate::job::is_gitlab() || !has_var("CI_JOB_ID") {
+        return None;
+    }
+    match crate::ci::kache::last_build_summary(process, tools, None) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty()
+                && let Err(error) = write_gitlab_cache_section(lane, trimmed)
+            {
+                warn!(
+                    %error,
+                    "cannot write compiler cache summary to GitLab job log"
+                );
+            }
+        }
+        Err(error) => {
+            warn!("kache last-build text summary unavailable: {error:#}");
+        }
+    }
+    match crate::ci::kache::last_build_summary(process, tools, Some("github")) {
+        Ok(markdown) => {
+            let trimmed = markdown.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Err(error) => {
+            warn!("kache last-build markdown summary unavailable: {error:#}");
+            None
+        }
+    }
+}
+
+fn append_step_summary(path: &Path, lane: &str, markdown: &str) -> Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "\n## Compiler cache (`{lane}`)\n\n{markdown}")?;
+    Ok(())
+}
+
+fn write_gitlab_cache_section(lane: &str, text: &str) -> io::Result<()> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let mut stdout = io::stdout().lock();
+    writeln!(
+        stdout,
+        "\x1b[0Ksection_start:{timestamp}:kache_summary[collapsed=false]\r\x1b[0KCompiler cache summary ({lane})\n{text}\n\x1b[0Ksection_end:{timestamp}:kache_summary\r\x1b[0K"
+    )
 }
 
 /// What the compiler cache did for a lane, as its counts tell it.

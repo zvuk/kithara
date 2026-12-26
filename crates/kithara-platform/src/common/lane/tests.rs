@@ -123,6 +123,71 @@ mod native {
     }
 
     #[kithara::test(native, tokio, multi_thread, timeout(Long))]
+    async fn queued_jobs_on_one_lane_yield_between_turns_to_a_sibling_lane() {
+        let sibling_runtime = Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("sibling runtime");
+        let sibling_thread = platform::tokio::task::spawn_on(sibling_runtime.handle(), async {
+            std::thread::current().id()
+        })
+        .await
+        .expect("sibling runtime thread");
+        let first = SerialLane::default();
+        let second = SerialLane::new(sibling_runtime.handle().clone());
+        let hold_first = Hold::new();
+        let hold_second = Hold::new();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let trace = usdt::scope();
+        let (started, running) = oneshot::channel();
+        let a1_task = first.spawn({
+            let hold_first = Arc::clone(&hold_first);
+            let order = Arc::clone(&order);
+            move || {
+                started.send(()).expect("a1 started");
+                hold_first.wait();
+                order.lock().push("a1");
+            }
+        });
+        let a2_task = first.spawn({
+            let hold_second = Arc::clone(&hold_second);
+            let order = Arc::clone(&order);
+            move || {
+                hold_second.wait();
+                order.lock().push("a2");
+            }
+        });
+        running.await.expect("a1 is running");
+        let b1_task = second.spawn({
+            let order = Arc::clone(&order);
+            move || {
+                order.lock().push("b1");
+            }
+        });
+        trace
+            .wait_for(|events| {
+                events.iter().any(|event| {
+                    event.probe == "serial_lane_submitted" && event.thread == sibling_thread
+                })
+            })
+            .await;
+        drop(trace);
+        hold_first.release();
+
+        platform::time::timeout(Duration::from_secs(2), b1_task)
+            .await
+            .expect("sibling lane runs before second queued job")
+            .expect("b1");
+        a1_task.await.expect("a1 completed");
+        assert_eq!(*order.lock(), ["a1", "b1"]);
+        hold_second.release();
+        a2_task.await.expect("a2");
+        assert_eq!(*order.lock(), ["a1", "b1", "a2"]);
+        sibling_runtime.shutdown_background();
+    }
+
+    #[kithara::test(native, tokio, multi_thread, timeout(Long))]
     async fn a_panicking_job_reports_and_the_lane_keeps_serving() {
         let lane = SerialLane::default();
         let hold = Hold::new();
@@ -271,5 +336,59 @@ mod native {
             .await
             .expect("subsequent abandoned job must resolve");
         assert_eq!(later, Err(LaneError::Abandoned));
+    }
+
+    #[kithara::test(native, tokio, multi_thread, timeout(Long))]
+    async fn a_started_drain_finishes_queued_cleanup_when_its_owner_runtime_stops() {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("owner runtime");
+        let lane = SerialLane::new(runtime.handle().clone());
+        let hold = Hold::new();
+        let cleaned = Arc::new(Mutex::new(false));
+        let (started, running) = oneshot::channel();
+        let first = lane.spawn({
+            let hold = Arc::clone(&hold);
+            move || {
+                started.send(()).expect("first job started");
+                hold.wait();
+                11
+            }
+        });
+        let cleanup = lane.spawn({
+            let cleaned = Arc::clone(&cleaned);
+            move || {
+                assert!(platform::tokio::runtime::Handle::try_current().is_ok());
+                *cleaned.lock() = true;
+                22
+            }
+        });
+        running.await.expect("first job is running");
+        runtime.shutdown_background();
+        assert!(!*cleaned.lock());
+        hold.release();
+
+        let first_res = platform::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("running job finishes");
+        let cleanup_res = platform::time::timeout(Duration::from_secs(5), cleanup)
+            .await
+            .expect("queued cleanup finishes");
+        assert_eq!(first_res, Ok(11));
+        assert_eq!(cleanup_res, Ok(22));
+        assert!(*cleaned.lock());
+
+        let retired =
+            platform::time::timeout(Duration::from_secs(5), SerialLane::default().spawn(|| ()))
+                .await
+                .expect("worker turn retires");
+        assert_eq!(retired, Ok(()));
+
+        let post_shutdown = platform::time::timeout(Duration::from_secs(5), lane.spawn(|| 33))
+            .await
+            .expect("new drain after shutdown abandons");
+        assert_eq!(post_shutdown, Err(LaneError::Abandoned));
     }
 }

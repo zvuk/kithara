@@ -932,6 +932,8 @@ impl SimHarness {
                 .expect("render batch samples");
             capture.pcm.reserve(samples);
         }
+        let mut rx = self.queue.subscribe();
+        let mut observed_frames = self.rig.queue.host().rendered_frames();
         let rendered = {
             let step = async {
                 tracing::debug!(
@@ -959,7 +961,35 @@ impl SimHarness {
                         hang_reset!();
                         break rendered;
                     }
-                    () = sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {}
+                    () = sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {
+                        let rendered_frames = self.rig.queue.host().rendered_frames();
+                        if rendered_frames > observed_frames {
+                            observed_frames = rendered_frames;
+                            hang_reset!();
+                        }
+                        let active_track = self.current_track_id();
+                        loop {
+                            match rx.try_recv() {
+                                Ok(ev) => {
+                                    if let Some(current) = active_track {
+                                        let source_progress = is_track_source_progress(&ev, current);
+                                        let status_progress = matches!(
+                                            &ev.event,
+                                            TestEvent::Queue(QueueEvent::TrackStatusChanged {
+                                                id,
+                                                ..
+                                            }) if *id == current
+                                        );
+                                        if source_progress || status_progress {
+                                            hang_reset!();
+                                        }
+                                    }
+                                }
+                                Err(TryRecvError::Lagged(_)) => {}
+                                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                            }
+                        }
+                    }
                 }
             }
         };

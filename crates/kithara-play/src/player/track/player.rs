@@ -217,7 +217,7 @@ impl Player for PlayerImpl {
             mark: self.mark,
             engine_latency: self.engine_latency,
             ring_depth: self.geometry.ring_depth,
-            lane_room: self.lane.available(),
+            lane_room: self.lane_room(),
             pending_lane: self
                 .lane_commands
                 .operations()
@@ -226,7 +226,7 @@ impl Player for PlayerImpl {
                 || self
                     .loading
                     .as_ref()
-                    .is_some_and(|loading| loading.speed.is_some()),
+                    .is_some_and(|loading| loading.speed.is_some() || loading.host_rate.is_some()),
             attached: self.attached(),
             declick: self.geometry.declick,
         }
@@ -258,7 +258,7 @@ impl PlayerImpl {
                 let to = self.raw_position(to)?;
                 self.segment(to, None, out)
             }
-            TrackCommand::SetHostRate { rate } => self.segment(self.position, Some(rate), out),
+            TrackCommand::SetHostRate { rate } => self.set_host_rate(rate, out),
             TrackCommand::Jump { to, at } => {
                 let to = self.raw_position(to)?;
                 let when = self.jump_when(at, out)?;
@@ -374,9 +374,7 @@ impl PlayerImpl {
                 "a repeat adoption cannot join a timed group".into(),
             ));
         }
-        if self.lane.available() == 0 {
-            return Err(PlayError::Full("lane"));
-        }
+        self.check_lane_room()?;
         if out.deck_available() == 0 {
             return Err(PlayError::Full("deck"));
         }
@@ -417,7 +415,7 @@ impl PlayerImpl {
     }
 
     fn supersede(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        if self.adoptions.parking() && self.lane.available() == 0 {
+        if self.adoptions.parking() && self.lane_room() == 0 {
             return Err(PlayError::Full("lane"));
         }
         out.supersede(self.seat()?)?;

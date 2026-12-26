@@ -1130,11 +1130,17 @@ async fn released_tracks_wait_for_source_retirement_through_the_queue(
 }
 
 #[kithara::test(tokio)]
+#[case::initial_load(false)]
+#[case::before_device_restart(true)]
 async fn early_seek_during_paused_initial_load_preserves_target_position_until_play(
+    #[case] before_restart: bool,
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
     let (mut queue, mut rig, dir) =
         queue_with_load_settings(&worker_owner.0, NonZeroUsize::new(3).expect("cap"), false);
+    if before_restart {
+        queue.clock = None;
+    }
     let id = append(&mut queue, &mut rig, &dir, 1)[0];
     let target_seconds = 0.01;
     let target = Position::try_from_secs_f64(target_seconds).expect("valid seek");
@@ -1144,6 +1150,14 @@ async fn early_seek_during_paused_initial_load_preserves_target_position_until_p
     })
     .expect("queue accepts seek during initial load");
 
+    if before_restart {
+        tick_fixture(&mut queue, &mut rig);
+        assert_eq!(
+            queue.target.map(|target| target.to),
+            Some(id),
+            "resume the initial load after the first clock"
+        );
+    }
     assert_eq!(
         queue.control().playback_view().position,
         Some(target_seconds),
