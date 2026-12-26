@@ -82,7 +82,7 @@ pub(super) async fn answer(ticket: Ticket<QueueError>) -> Result<(), FfiError> {
 }
 
 #[kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
-async fn wait(mut ticket: Ticket<QueueError>) -> Result<(), QueueError> {
+pub(in crate::web) async fn wait<E: From<PlayError>>(mut ticket: Ticket<E>) -> Result<(), E> {
     let seq = ticket.seq().get();
     loop {
         let now = Instant::now();
@@ -99,7 +99,7 @@ async fn wait(mut ticket: Ticket<QueueError>) -> Result<(), QueueError> {
             }
             Err(pending) => {
                 ticket = pending;
-                hang_tick!(format!("Web queue post {seq} wait_outcome=timeout"));
+                hang_tick!(format!("Web owner post {seq} wait_outcome=timeout"));
             }
         }
     }

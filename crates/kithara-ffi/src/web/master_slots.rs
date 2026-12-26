@@ -1,10 +1,16 @@
-use js_sys::{Array, Object, Reflect};
+use js_sys::{Array, Object, Promise, Reflect, futures::future_to_promise};
+use kithara::{host::HostCommand, play::PlayError};
+use kithara_command::{Ticket, When};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 use crate::{
     master_slots::{FfiMasterEdit, FfiMasterFx},
     player::AudioPlayer,
-    web::marshal::{get_bool, get_f64, get_str, get_u64, set_bool},
+    types::FfiError,
+    web::{
+        bridge, inner,
+        marshal::{get_bool, get_f64, get_str, get_u64, set_bool},
+    },
 };
 
 fn index(edit: &JsValue, key: &str) -> Result<u8, JsValue> {
@@ -50,21 +56,42 @@ fn decode(edit: JsValue) -> Result<FfiMasterEdit, JsValue> {
     }
 }
 
+fn refusal(error: PlayError) -> JsValue {
+    JsValue::from_str(&FfiError::from(error).to_string())
+}
+
+fn post(edits: JsValue) -> Result<Ticket<PlayError>, JsValue> {
+    let edits = edits
+        .dyn_into::<Array>()
+        .map_err(|_| JsValue::from_str("expected master edit array"))?;
+    let batch: Result<Vec<_>, _> = edits
+        .iter()
+        .map(|edit| decode(edit).map(Into::into))
+        .collect();
+    let changes = batch?;
+    bridge::with_session(|host| {
+        host.send(HostCommand::Fx {
+            at: When::Next,
+            changes,
+        })
+    })
+    .map_err(refusal)
+}
+
 #[wasm_bindgen]
 impl AudioPlayer {
     /// Submit an array of edits with a zero-based slot and a kind.
     /// Use select with choice (sub, tone, glue, drive or null), switch with
     /// enabled, or control with choice, zero-based index and native value.
-    /// # Errors
-    /// Rejects the entire batch on a malformed edit or Host refusal.
+    /// The promise resolves on Host acceptance. Read masterSlots after render
+    /// confirmation. A malformed edit or Host refusal rejects the whole batch.
     #[wasm_bindgen(js_name = editMasterSlots)]
-    pub fn edit_master_slots_js(&self, edits: JsValue) -> Result<(), JsValue> {
-        let edits = edits
-            .dyn_into::<Array>()
-            .map_err(|_| JsValue::from_str("expected master edit array"))?;
-        let batch: Result<Vec<_>, _> = edits.iter().map(decode).collect();
-        self.edit_master_slots(batch?)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+    pub fn edit_master_slots_js(&self, edits: JsValue) -> Promise {
+        let ticket = post(edits);
+        future_to_promise(async move {
+            inner::wait(ticket?).await.map_err(refusal)?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
 
     /// Return confirmed choice, enabled and native controls in signal order.
@@ -100,14 +127,14 @@ impl AudioPlayer {
 
 #[cfg(test)]
 mod tests {
-    use ::kithara::{host::MasterFx, platform::thread};
-    use kithara_test_utils::kithara;
+    use ::kithara::{
+        host::MasterFx,
+        platform::{thread, time::Duration},
+    };
+    use kithara_test_utils::{kithara, wait_until};
 
     use super::*;
-    use crate::web::{
-        bridge,
-        marshal::{set_f64, set_str},
-    };
+    use crate::web::marshal::{set_f64, set_str};
 
     fn edit(kind: &str) -> Object {
         let item = Object::new();
@@ -116,15 +143,24 @@ mod tests {
         item
     }
 
-    fn submit(player: &AudioPlayer, edits: &[Object]) -> Result<(), JsValue> {
+    async fn submit(player: &AudioPlayer, edits: &[Object]) -> Result<(), JsValue> {
         let batch = Array::new();
         for item in edits {
             batch.push(item);
         }
-        player.edit_master_slots_js(batch.into())
+        player.edit_master_slots_js(batch.into()).await.map(drop)
     }
 
-    fn confirm(player: &AudioPlayer, enabled: bool, amount: Option<f64>) {
+    async fn confirm(player: &AudioPlayer, enabled: bool, amount: Option<f64>) {
+        wait_until(Duration::from_secs(5), "applied master slot", || {
+            let slots = player.master_slots().expect("session snapshot");
+            let first = &slots[0];
+            first.choice == amount.map(|_| FfiMasterFx::Glue)
+                && first.is_enabled == enabled
+                && first.controls == amount.as_slice()
+        })
+        .await
+        .expect("render confirmation");
         let published = player.master_slots_js().expect("published slots");
         assert_eq!(published.length(), 4);
         let slot = published.get(0);
@@ -150,7 +186,7 @@ mod tests {
     }
 
     #[kithara::test(wasm)]
-    fn web_master_slots_round_trip_one_host_batch() {
+    async fn web_master_slots_round_trip_one_host_batch() {
         thread::set_wasm_shim_name("wasm-bindgen-test");
         bridge::initialize().expect("browser Host");
         let player = AudioPlayer::new_js();
@@ -162,29 +198,42 @@ mod tests {
         set_f64(&control, "value", 0.75);
         let on = edit("switch");
         set_bool(&on, "enabled", true);
-        submit(&player, &[select.clone(), control.clone(), on.clone()]).expect("atomic assignment");
-        confirm(&player, true, Some(0.75));
+        submit(&player, &[select.clone(), control.clone(), on.clone()])
+            .await
+            .expect("atomic assignment");
+        confirm(&player, true, Some(0.75)).await;
         let off = edit("switch");
         set_bool(&off, "enabled", false);
-        submit(&player, &[off]).expect("bypass");
-        confirm(&player, false, Some(0.75));
+        submit(&player, &[off]).await.expect("bypass");
+        confirm(&player, false, Some(0.75)).await;
         set_f64(&control, "value", 1.5);
-        assert!(submit(&player, &[on.clone(), control.clone()]).is_err());
+        assert!(
+            submit(&player, &[on.clone(), control.clone()])
+                .await
+                .is_err()
+        );
         let fractional = edit("switch");
         set_bool(&fractional, "enabled", false);
         set_f64(&fractional, "slot", 0.5);
-        assert!(submit(&player, &[on.clone(), fractional]).is_err());
+        assert!(submit(&player, &[on.clone(), fractional]).await.is_err());
         let malformed = edit("select");
-        assert!(submit(&player, &[on, malformed]).is_err());
-        confirm(&player, false, Some(0.75));
+        assert!(submit(&player, &[on, malformed]).await.is_err());
+        confirm(&player, false, Some(0.75)).await;
         let clear = edit("select");
         Reflect::set(&clear, &"choice".into(), &JsValue::NULL).expect("null");
-        submit(&player, &[clear]).expect("clear");
-        confirm(&player, false, None);
-        submit(&player, &[select.clone()]).expect("recall");
-        confirm(&player, false, Some(0.75));
+        submit(&player, &[clear]).await.expect("clear");
+        confirm(&player, false, None).await;
+        submit(&player, &[select.clone()]).await.expect("recall");
+        confirm(&player, false, Some(0.75)).await;
         set_f64(&control, "value", 1.0 / 3.0);
         set_str(&select, "choice", "sub");
-        submit(&player, &[control, select]).expect("restore defaults");
+        submit(&player, &[control, select])
+            .await
+            .expect("restore defaults");
+        wait_until(Duration::from_secs(5), "restore Sub", || {
+            player.master_slots().expect("session snapshot")[0].choice == Some(FfiMasterFx::Sub)
+        })
+        .await
+        .expect("restored position");
     }
 }

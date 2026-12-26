@@ -1,5 +1,4 @@
 use kithara::host::{FxParamChange, FxSlotAddress, FxSlotChange, FxSlotEdit, MasterFx};
-use kithara_command::When;
 
 use crate::{player::AudioPlayer, types::FfiError, with_session};
 
@@ -112,14 +111,6 @@ impl From<FfiMasterEdit> for FxSlotChange {
 
 #[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), uniffi::export)]
 impl AudioPlayer {
-    /// Submit one atomic batch for the next session frame.
-    /// # Errors
-    /// Returns an error if the session is unavailable or refuses the batch.
-    pub fn edit_master_slots(&self, edits: Vec<FfiMasterEdit>) -> Result<(), FfiError> {
-        let changes = edits.into_iter().map(FxSlotChange::from).collect();
-        with_session(|host| host.fx(When::Next, changes)).map_err(FfiError::from)
-    }
-
     /// Read all assignable positions in signal order from one confirmed snapshot.
     /// # Errors
     /// Returns an error if the session or a processor is unavailable.

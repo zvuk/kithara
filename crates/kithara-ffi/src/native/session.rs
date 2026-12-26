@@ -3,15 +3,17 @@ use std::sync::OnceLock;
 use kithara::{
     effects::Ceiling,
     host::{
-        DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostOwned, HostSettings, HostSettingsControl,
-        RealtimeOutput, production_fx_rack, production_master_fx,
+        DEFAULT_MAX_SAMPLE_RATE, FxSlotChange, HostConfig, HostOwned, HostSettings,
+        HostSettingsControl, RealtimeOutput, production_fx_rack, production_master_fx,
     },
     link::LinkedDeck,
     platform::{CancelScope, sync::Mutex},
     play::{DeckControl, PlayError, PlayWorkerConfig},
 };
+use kithara_command::When;
 
 use crate::{
+    master_slots::FfiMasterEdit,
     native::pools::FfiHost,
     player::AudioPlayer,
     pools::{FfiPools, FfiWorker, Pools},
@@ -277,6 +279,14 @@ where
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl AudioPlayer {
+    /// Submit one atomic batch for the next session frame.
+    /// # Errors
+    /// Returns an error if the session is unavailable or refuses the batch.
+    pub fn edit_master_slots(&self, edits: Vec<FfiMasterEdit>) -> Result<(), FfiError> {
+        let changes = edits.into_iter().map(FxSlotChange::from).collect();
+        with_active(|host| host.fx(When::Next, changes)).map_err(FfiError::from)
+    }
+
     /// Notify the native player that the platform audio route changed.
     ///
     /// This does not change queue state. If playback is active, the
