@@ -345,14 +345,17 @@ pub(crate) mod local_peak_rms {
         let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
         let built = builder(&pools).with_weighted_loudness(preparation);
         let expected = measure(&pcm);
-        for via_ring in [false, true] {
+        for (via_ring, start) in [(false, 1_024), (true, 1_024), (false, 529), (true, 529)] {
             let mut pass = built
                 .build(rate(), "trimmed".into(), 0, AnalysisDemand::ALL)
                 .expect("combined pass");
             let last = at(&pcm[128..], 1_088);
             assert_eq!(offer(&mut pass, &pools, &last, via_ring), Ingest::Deferred);
             assert_eq!(pass.ordered_next(), Some(0));
-            let first = at(&pcm[..128], 1_024);
+            let priming = usize::try_from(1_024 - start).expect("priming frames");
+            let mut first_pcm = vec![2.0; priming * CHANNELS];
+            first_pcm.extend_from_slice(&pcm[..128]);
+            let first = at(&first_pcm, start);
             assert_eq!(offer(&mut pass, &pools, &first, via_ring), Ingest::Accepted);
             let checkpoint = pass
                 .progress(None, false, NonZeroU64::MIN, Some(1_152))
@@ -368,7 +371,7 @@ pub(crate) mod local_peak_rms {
             assert_eq!(pass.ordered_next(), Some(1_088));
             assert_eq!(offer(&mut pass, &pools, &last, via_ring), Ingest::Accepted);
             let analysis = finish(&mut pass, 1_152);
-            assert_eq!(analysis.missing(), vec![0..1_024]);
+            assert_eq!(analysis.missing(), vec![0..start]);
             assert_eq!(series(&analysis).mapping_offset(), 1_024);
             assert_same_blocks(series(&analysis), series(&expected));
             let weighted = analysis.weighted_loudness().expect("prepared powers");
@@ -399,7 +402,7 @@ pub(crate) mod local_peak_rms {
                 let mut audio = chunk(&pools, &pcm, 1_024);
                 audio.meta.media_origin = Some(origin);
                 audio.meta.visible_origin = Some(origin);
-                let mut extent = Extent::restore(0);
+                let mut extent = Extent::restore(0, 0);
                 assert!(try_ingest(&mut pass, &pools, &audio, &mut extent, via_ring).is_err());
                 assert_eq!(extent.frames(), Some(0));
                 assert_eq!(pass.visible_origin(), None);
@@ -436,7 +439,7 @@ pub(crate) mod local_peak_rms {
             crate::consts::LOCAL_MAX_SOURCE_FRAMES - 16,
         );
         oversized.meta.media_origin = Some(Duration::ZERO);
-        let mut extent = Extent::restore(0);
+        let mut extent = Extent::restore(0, 0);
         assert!(pass.push(&oversized, &mut extent, None).is_err());
         assert_eq!(pass.covered_frames(), 0);
         assert_eq!(pass.ordered_next(), Some(0));
@@ -604,7 +607,7 @@ pub(crate) mod local_peak_rms {
         let mut short = chunk(&pools, &pcm[..pcm.len() - CHANNELS], 0);
         short.meta.frames = 22_050;
         let mut pass = open(&pools);
-        let mut extent = Extent::restore(0);
+        let mut extent = Extent::restore(0, 0);
         let next = pass.ordered_next();
         assert!(pass.push(&short, &mut extent, None).is_err());
         assert_eq!(extent.frames(), Some(0));

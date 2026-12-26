@@ -398,9 +398,8 @@ where
         } else {
             None
         };
-        let starts_at_media_zero =
-            self.coverage.is_empty() && !range.is_empty() && local_origin == Some(range.start);
-        self.validate_ordered_range(range, local_origin, starts_at_media_zero)?;
+        let first = self.coverage.is_empty() && !range.is_empty();
+        self.validate_ordered_range(range, local_origin, first)?;
         let visible_origin = self.visible_origin.or(visible_origin);
         #[cfg(feature = "analysis-beat")]
         if let Some(origin) = visible_origin {
@@ -414,7 +413,8 @@ where
             }
         }
         if let Some(frame) = local_origin {
-            self.loudness.set_origin(frame, starts_at_media_zero);
+            self.loudness
+                .set_origin(frame, first.then_some(range.start));
         }
         self.media_origin = media_origin;
         self.visible_origin = visible_origin;
@@ -425,7 +425,7 @@ where
         &self,
         range: &Range<u64>,
         local_origin: Option<u64>,
-        starts_at_media_zero: bool,
+        first: bool,
     ) -> Result<(), Ingest> {
         if let Some(next) = self.ordered_next() {
             let raw_prefix = self.coverage.get(&0).map_or(0, |run| run.end);
@@ -433,10 +433,15 @@ where
             let extends_raw =
                 range.start <= weighted_next.map_or(raw_prefix, |cursor| cursor.min(raw_prefix));
             let extends_local = local_origin.is_some_and(|origin| {
-                !self.coverage.is_empty() && range.start >= origin && range.start <= next
+                if first {
+                    return range.start <= origin;
+                }
+                self.coverage
+                    .iter()
+                    .next_back()
+                    .is_some_and(|tail| range.start <= next && range.end >= tail.start)
             });
-            let admitted = starts_at_media_zero
-                || extends_raw
+            let admitted = extends_raw
                 || extends_local
                 || (self.coverage.covers(range)
                     && weighted_next.is_none_or(|cursor| range.end <= cursor));

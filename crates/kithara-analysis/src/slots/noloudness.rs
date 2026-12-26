@@ -17,7 +17,7 @@ impl Slot {
         Self(None)
     }
 
-    pub(crate) fn set_origin(&mut self, _origin: u64, _starts_at_media_zero: bool) {
+    pub(crate) fn set_origin(&mut self, _origin: u64, _first_frame: Option<u64>) {
         if let Some(never) = &self.0 {
             match *never {}
         }

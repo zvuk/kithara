@@ -73,3 +73,61 @@ fn waveform_peak_tone(hz: f64) -> Vec<u8> {
         .flat_map(|frame| (f32::from(wave.sample(frame, 44_100)) / 32_768.0).to_le_bytes())
         .collect()
 }
+
+#[kithara::asset(ext = "f32le", content_type = "application/octet-stream", embed)]
+#[case::antiphase(0)]
+#[case::impulse(1)]
+#[case::treble(2)]
+fn local_peak_pcm(kind: u8) -> Vec<u8> {
+    (0..45_100)
+        .flat_map(|frame| {
+            let n = f64::from(frame);
+            let value = match kind {
+                0 => {
+                    (std::f64::consts::TAU * 1000.0 * n / 44_100.0).sin()
+                        * if frame < 22_050 { 1.5 } else { 0.125 }
+                }
+                1 => {
+                    if frame == 0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                _ => (std::f64::consts::TAU * 21_000.0 * n / 44_100.0).sin(),
+            }
+            .to_f32()
+            .expect("finite fixture");
+            [value, if kind == 0 { -value } else { value }]
+        })
+        .flat_map(f32::to_le_bytes)
+        .collect()
+}
+
+/// `FFmpeg` 9.1, `libswresample` 7.6.100. Native `f32`, stereo, 44100 Hz, 45100 frames.
+/// `aresample=176400:resampler=swr:filter_size=64:phase_shift=10:linear_interp=1:`
+/// `exact_rational=1:cutoff=0.97:filter_type=kaiser:kaiser_beta=9:internal_sample_fmt=dblp`
+/// Output: `pcm_f64le`. Blocks: 88200, 88200, 4000 frames. Power divides by `B*C`.
+#[kithara::asset(ext = "f64le", content_type = "application/octet-stream", embed)]
+#[case::default()]
+fn local_peak_reference() -> Vec<u8> {
+    let blocks: [[(f64, f64); 3]; 3] = [
+        [
+            (1.5004654041210534, 1.1250012409393872),
+            (0.12557340793354954, 0.007812522252811958),
+            (0.12500054536377742, 0.007788459710562465),
+        ],
+        [(1.0, 2.7971349312383964e-5), (0.0, 0.0), (0.0, 0.0)],
+        [
+            (0.9972038269042969, 0.4515264209708317),
+            (0.9972038269042969, 0.4515964102034589),
+            (2.4083373213418025, 0.4545727464070414),
+        ],
+    ];
+    blocks
+        .into_iter()
+        .flatten()
+        .flat_map(|(peak, power)| [peak, power])
+        .flat_map(f64::to_le_bytes)
+        .collect()
+}

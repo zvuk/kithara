@@ -41,9 +41,9 @@ impl Slot {
             .map_or(Ok(None), |meter| meter.local_snapshot(end))
     }
 
-    pub(crate) fn set_origin(&mut self, origin: u64, starts_at_media_zero: bool) {
+    pub(crate) fn set_origin(&mut self, origin: u64, first_frame: Option<u64>) {
         if let Some(local) = self.0.as_mut().and_then(|meter| meter.local.as_mut()) {
-            local.set_origin(origin, starts_at_media_zero);
+            local.set_origin(origin, first_frame);
         }
     }
 

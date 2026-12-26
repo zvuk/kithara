@@ -98,7 +98,7 @@ impl LoudnessResume {
                         .is_none_or(|state| (min_cursor..=local.next).contains(&state.cursor))
             }
             (Some(run), None, None) => {
-                Some(run.start) == origin
+                origin.is_some_and(|frame| run.start <= frame)
                     && run.end == local.next
                     && self
                         .continuous
@@ -107,7 +107,7 @@ impl LoudnessResume {
             }
             (Some(prefix), Some(tail), None) => {
                 prefix.start == 0
-                    && Some(tail.start) == origin
+                    && origin.is_some_and(|frame| tail.start <= frame)
                     && prefix.end < tail.start
                     && tail.end == local.next
                     && self
@@ -161,7 +161,7 @@ impl LoudnessResume {
 
 fn min_continuous_cursor(origin: Option<u64>, next: u64) -> u64 {
     match origin {
-        Some(origin) if origin > 0 && next > origin => origin,
+        Some(origin) if origin > 0 => 1,
         _ => next,
     }
 }

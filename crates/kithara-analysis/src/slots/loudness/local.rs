@@ -31,10 +31,10 @@ impl LocalStream {
         }
     }
 
-    pub(super) fn set_origin(&mut self, origin: u64, starts_at_media_zero: bool) {
+    pub(super) fn set_origin(&mut self, origin: u64, first_frame: Option<u64>) {
         self.state.origin = Some(origin);
-        if starts_at_media_zero {
-            self.state.next = origin;
+        if let Some(start) = first_frame {
+            self.state.next = start;
         }
     }
 

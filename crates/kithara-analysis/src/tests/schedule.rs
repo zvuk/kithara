@@ -402,9 +402,18 @@ where
     }
 
     fn open(source: Source, builder: AnalyzerBuilder<B, TestPools>) -> Self {
+        Self::open_with_resume(source, builder, None)
+    }
+
+    fn open_with_resume(
+        source: Source,
+        builder: AnalyzerBuilder<B, TestPools>,
+        resume: Option<AnalysisProgress>,
+    ) -> Self {
         Self::open_with_settings(
             source,
             builder,
+            resume,
             NonZeroU32::new(consts::SCHEDULE_WINDOW_SECONDS)
                 .expect("test chunk duration is non-zero"),
             NonZeroUsize::new(8).expect("test drain limit is non-zero"),
@@ -415,6 +424,7 @@ where
     fn open_with_settings(
         mut source: Source,
         builder: AnalyzerBuilder<B, TestPools>,
+        resume: Option<AnalysisProgress>,
         chunk_seconds: NonZeroU32,
         producer_drain_limit: NonZeroUsize,
         publish_seconds: NonZeroU32,
@@ -438,7 +448,7 @@ where
             token: consts::SCHEDULE_TOKEN.into(),
             revision: 0,
             reader: Box::new(source),
-            resume: None,
+            resume,
             report: Some(report),
         })
         .expect("analysis node accepts the test job");
@@ -487,6 +497,7 @@ pub(super) fn assert_reader_visible_length_basis(analysis_pcm: &'static [f32]) {
         let mut pass = Pass::open_with_settings(
             reader,
             builder,
+            None,
             NonZeroU32::new(16).expect("chunk seconds are non-zero"),
             NonZeroUsize::MIN,
             NonZeroU32::MIN,
@@ -611,6 +622,84 @@ async fn a_scheduled_pass_seeks_before_it_decodes_anything(analysis_pcm: &'stati
         "the source reports its length, so where the run goes is known before \
          the first chunk is decoded"
     );
+}
+
+#[kithara::test(cfg(feature = "analysis-loudness"))]
+async fn partially_removed_priming_preserves_media_zero(analysis_pcm: &'static [f32]) {
+    for chunk in [256, 8_820] {
+        let mut source = Source::new(analysis_pcm, 2_105)
+            .flooring(529)
+            .reporting(Some(1_576))
+            .chunking(chunk);
+        source.media_origin = Some(spec().duration_for(1_105).expect("media origin"));
+        source.visible_origin = Some(spec().duration_for(529).expect("visible origin"));
+        let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools()).with_local_peak_rms();
+        let mut pass = Pass::open(source, builder);
+        assert_eq!(pass.drive(consts::TICKS).await, Drive::Ended);
+        let completion = pass.completion.take().expect("completion");
+        let AnalysisOutcome::Incomplete(progress) = completion.outcome().await else {
+            panic!("only the removed priming must remain uncovered");
+        };
+        let analysis = progress.analysis();
+        assert_eq!(analysis.missing(), vec![0..529]);
+        let series = analysis.local_peak_rms().expect("local result");
+        assert_eq!(series.mapping_offset(), 1_105);
+        assert_eq!(series.processed_frames(), 4_000);
+        assert_eq!(series.blocks()[0].range(), 0..4_000);
+        progress.write_to(&mut Vec::new()).expect("valid archive");
+    }
+}
+
+#[kithara::test(cfg(feature = "analysis-loudness"))]
+async fn short_reader_cannot_erase_or_retry_producer_coverage(analysis_pcm: &'static [f32]) {
+    let origin = spec().duration_for(1_024).expect("origin");
+    for resumed in [false, true] {
+        let mut source = Source::new(analysis_pcm, 4_096);
+        source.media_origin = Some(origin);
+        let bars = std::iter::once(1_024..9_844).collect();
+        let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools())
+            .with_local_peak_rms()
+            .with_weighted_loudness(crate::WeightedPreparation::new(7, bars).expect("bar"));
+        let resume = resumed.then(|| {
+            let rate = spec().sample_rate;
+            let mut pass = builder
+                .build(rate, consts::SCHEDULE_TOKEN.into(), 0, AnalysisDemand::ALL)
+                .expect("combined pass");
+            for (at, frames) in [(1_024, 8_820), (0, 4_096)] {
+                let mut audio = decoded(analysis_pcm, builder.pools(), at, frames);
+                audio.meta.media_origin = Some(origin);
+                audio.meta.visible_origin = Some(Duration::ZERO);
+                pass.push(&audio, &mut crate::analyzer::Extent::default(), None)
+                    .expect("checkpoint input");
+            }
+            pass.progress(None, false, rate.into(), Some(45_124))
+                .expect("checkpoint")
+        });
+        let mut pass = Pass::open_with_resume(source, builder, resume);
+        if !resumed {
+            pass.offer_with_origins(1_024, 8_820, Some(origin), Some(Duration::ZERO));
+        }
+        assert_eq!(pass.drive(consts::TICKS).await, Drive::Ended);
+        assert_eq!(pass.calls().last(), Some(&Call::PastEof { to: 4_096 }));
+        let completion = pass.completion.take().expect("completion");
+        let AnalysisOutcome::Incomplete(progress) = completion.outcome().await else {
+            panic!("the weighted prefix must remain incomplete");
+        };
+        let analysis = progress.analysis();
+        assert_eq!(analysis.extent(), Some(9_844));
+        assert_eq!(
+            analysis
+                .weighted_loudness()
+                .expect("prefix")
+                .covered_frames(),
+            4_096
+        );
+        assert_eq!(
+            analysis.local_peak_rms().expect("local").source_frames(),
+            9_844
+        );
+        progress.write_to(&mut Vec::new()).expect("valid archive");
+    }
 }
 
 #[kithara::test(cfg(feature = "analysis-loudness"))]

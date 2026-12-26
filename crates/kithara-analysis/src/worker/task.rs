@@ -117,7 +117,11 @@ where
         let published_at = analyzers.as_ref().map_or(0, TrackAnalyzers::covered_frames);
         let extent = match &job.resume {
             Some(progress) => {
-                Extent::restore(progress.analysis().extent().ok_or(BlobError::Corrupt)?)
+                let analysis = progress.analysis();
+                Extent::restore(
+                    analysis.extent().ok_or(BlobError::Corrupt)?,
+                    analysis.coverage().frontier(),
+                )
             }
             None => Extent::default(),
         };
@@ -445,6 +449,7 @@ where
             Ok(SeekOutcome::PastEof { duration, .. }) => {
                 debug!(at, ?duration, "analysis: scheduled position past the end");
                 self.extent.prove_end(at);
+                self.schedule.barren(at);
             }
             Err(error) => {
                 warn!(?error, at, "analysis: seek failed; position retired");
