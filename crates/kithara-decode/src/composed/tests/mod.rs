@@ -8,7 +8,7 @@ use kithara_stream::{AudioCodec, NotReadyCause};
 use kithara_test_utils::kithara;
 use test_frame::write_silent_test_frame;
 
-use super::{trim::frames_to_trim, *};
+use super::{ComposedDecoder, DecoderRuntime, state, trim::frames_to_trim};
 use crate::{
     PcmOrigin, consts,
     demuxer::Demuxer,
@@ -19,6 +19,8 @@ use crate::{
 
 #[macro_use]
 mod fixtures;
+#[cfg(apple_backend)]
+mod apple_tests;
 #[cfg(any(feature = "symphonia", android_backend))]
 mod default_priming_tests;
 mod eof_drain_tests;

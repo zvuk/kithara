@@ -366,7 +366,10 @@ mod native {
             }
         });
         running.await.expect("first job is running");
-        runtime.shutdown_background();
+        // Join the owner workers while the independent lane drain is still held.
+        platform::tokio::task::spawn_sync(move || drop(runtime))
+            .await
+            .expect("owner runtime stopped");
         assert!(!*cleaned.lock());
         hold.release();
 
