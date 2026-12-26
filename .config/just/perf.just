@@ -18,6 +18,10 @@ sample-path:
 spectral-sustain:
     just perf bench run --bench-target kithara-dsp:spectral_sustain:spectrum
 
+# Sampler voice mixing: voice count, block size, and read mode.
+sampler-voices:
+    just perf bench run --bench-target kithara-sampler:voices
+
 # Per-widget frame time on both UI hosts, immediate and retained.
 frames:
     just perf bench run --bench-target kithara-ui:frame_perf:iced,masonry,perf

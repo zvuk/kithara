@@ -38,11 +38,10 @@ use url::Url;
 ///
 /// Variant 2 is the top AAC variant, below the FLAC variant used by auto.
 ///
-/// `app_track_source` mirrors `kithara-app` `build_source` using shared
-/// `AppConfig` resources, so only the network differs from e2e. Data and
-/// uniform latency do NOT reproduce the stall. A mid-body stall does, pinned
-/// by `playlist_stall_fails_load` and kithara-net `*_when_body_stalls` tests.
-/// This mirror pins healthy playback across decoder and ABR axes.
+/// The fixture uses the app's shared resources and a modeled network.
+/// The disk cache allocates space on write. The live app reserves it on open.
+/// The seek cases check playback with uniform latency. Separate tests cover
+/// a stalled response body.
 async fn drm_source(delay_ms: Option<u64>) -> (TestServerHelper, Url) {
     let helper = TestServerHelper::new().await;
     let mut builder = mixed_codec_ladder_encrypted();
@@ -95,6 +94,7 @@ async fn run_seek_scenario(
         .backend(StorageBackend::Disk {
             root: temp.path().to_path_buf(),
         })
+        .segment_reservation(0)
         .flush_hub(flush_hub)
         .build();
     let worker = PlayWorker::new(

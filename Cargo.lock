@@ -6124,12 +6124,14 @@ dependencies = [
 name = "kithara-harness-tests"
 version = "0.0.1-alpha5"
 dependencies = [
+ "assert_no_alloc",
  "cochlea-features",
  "delegate",
  "js-sys",
  "kithara",
  "kithara-audio-cache",
  "kithara-integration-tests",
+ "kithara-sampler",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6898,6 +6900,33 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "ordered-float 5.5.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kithara-sampler"
+version = "0.0.1-alpha5"
+dependencies = [
+ "criterion",
+ "fieldwork",
+ "kithara-assets",
+ "kithara-audio",
+ "kithara-bufpool",
+ "kithara-command",
+ "kithara-config",
+ "kithara-derive",
+ "kithara-dsp",
+ "kithara-events",
+ "kithara-file",
+ "kithara-platform",
+ "kithara-render",
+ "kithara-signal",
+ "kithara-stream",
+ "kithara-test-utils",
+ "kithara-worker",
+ "kithara-workspace-hack",
+ "num-traits",
+ "ringbuf 0.6.0",
  "thiserror 2.0.21",
 ]
 

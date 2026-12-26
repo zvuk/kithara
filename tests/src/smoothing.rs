@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use kithara::{
-    assets::AssetStore,
+    assets::{AssetStore, StorageBackend},
     dsp::param::{MIN_SETTLE_RATIO, SmoothingFilterCoeff},
     effects::{GainDb, eq::FilterKind},
     host::{HostConfig, HostSettings},
@@ -127,7 +127,11 @@ pub async fn sine_queue(case: SmoothingCase) -> (OfflineQueue<TestPools>, u64) {
     let source = TrackSource::Config(Box::new(
         ResourceConfig::for_src(src)
             .downloader(create_test_downloader())
-            .store(AssetStore::builder(pools).build())
+            .store(
+                AssetStore::builder(pools)
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
             .build(),
     ));
     let id = harness
