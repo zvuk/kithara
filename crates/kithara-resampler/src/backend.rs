@@ -18,6 +18,16 @@ pub trait ResamplerBackend<T = f32, K: PoolKey = f32, P: PoolKey = K, O: PoolKey
     ) -> Result<Self::Resampler, ResamplerBuildError>
     where
         S: HasPool<K> + HasPool<P> + HasPool<O>;
+
+    fn capabilities(&self) -> ResamplerCapabilities;
+
+    fn name(&self) -> &'static str;
+
+    /// Whether this binding accepts the representation without conversion.
+    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
+        std::any::TypeId::of::<R>() == std::any::TypeId::of::<f32>()
+    }
+
     /// Reject a format mismatch before any stream state exists.
     /// No conversion adapter or alternate backend is selected.
     /// # Errors
@@ -32,14 +42,6 @@ pub trait ResamplerBackend<T = f32, K: PoolKey = f32, P: PoolKey = K, O: PoolKey
             bits: R::BIT_DEPTH,
         })
     }
-    /// Whether this binding accepts the representation without conversion.
-    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
-        std::any::TypeId::of::<R>() == std::any::TypeId::of::<f32>()
-    }
-
-    fn capabilities(&self) -> ResamplerCapabilities;
-
-    fn name(&self) -> &'static str;
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -48,9 +50,6 @@ pub struct NoResamplerBackend;
 pub struct NoResampler;
 
 impl ResamplerBackend for NoResamplerBackend {
-    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
-        false
-    }
     type Resampler = NoResampler;
 
     fn build<S>(
@@ -72,6 +71,10 @@ impl ResamplerBackend for NoResamplerBackend {
 
     fn name(&self) -> &'static str {
         "none"
+    }
+
+    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
+        false
     }
 }
 

@@ -82,68 +82,6 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
         self.channels
     }
 
-    fn mode(&self) -> ResamplerMode {
-        self.mode
-    }
-
-    fn output_frames_for_input(&self, input_frames: usize) -> usize {
-        let Some(input_frames) = input_frames.to_f64() else {
-            return usize::MAX;
-        };
-        crate::traits::ceil_to_frames(input_frames * self.ratio())
-    }
-
-    fn process_into_buffer(
-        &mut self,
-        input: &[&[T]],
-        output: &mut [&mut [T]],
-    ) -> Result<ResamplerProcess, ResamplerError> {
-        if self.tail.is_some() {
-            return Err(ResamplerError::InvalidBuffer {
-                detail: "reset required after final Rubato input",
-            });
-        }
-        let process = self
-            .inner
-            .process_into_buffer(input, output, false)
-            .map_err(process_error)?;
-        self.total_in = self.total_in.saturating_add(process.first());
-        self.total_out = self.total_out.saturating_add(process.second());
-        Ok(process)
-    }
-    fn flush_into_buffer(
-        &mut self,
-        input: &[&[T]],
-        output: &mut [&mut [T]],
-    ) -> Result<ResamplerProcess, ResamplerError> {
-        if self.tail.is_some() {
-            return Err(ResamplerError::InvalidBuffer {
-                detail: "Rubato final input was already supplied",
-            });
-        }
-        if input
-            .first()
-            .is_some_and(|p| p.len() > self.input_frames_next())
-        {
-            return Err(ResamplerError::InvalidBuffer {
-                detail: "final Rubato input exceeds the prepared quantum",
-            });
-        }
-        let process = self
-            .inner
-            .process_into_buffer(input, output, true)
-            .map_err(process_error)?;
-        self.total_in = self.total_in.saturating_add(process.first());
-        let expected = self
-            .output_frames_for_input(self.total_in)
-            .saturating_add(self.output_delay().saturating_mul(2));
-        let produced = process
-            .second()
-            .min(expected.saturating_sub(self.total_out));
-        self.total_out = self.total_out.saturating_add(produced);
-        self.tail = Some(expected.saturating_sub(self.total_out));
-        Ok(ResamplerProcess::new(process.first(), produced))
-    }
     fn drain_into_buffer(&mut self, output: &mut [&mut [T]]) -> Result<usize, ResamplerError> {
         let Some(remaining @ 1..) = self.tail else {
             return Ok(0);
@@ -165,6 +103,55 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
         self.total_out = self.total_out.saturating_add(produced);
         Ok(produced)
     }
+
+    fn flush_into_buffer(
+        &mut self,
+        input: &[&[T]],
+        output: &mut [&mut [T]],
+    ) -> Result<ResamplerProcess, ResamplerError> {
+        if self.tail.is_some() {
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "Rubato final input was already supplied",
+            });
+        }
+        let frames = input.first().map_or(0, |p| p.len());
+        if input.len() != self.channels.get() || input.iter().any(|p| p.len() != frames) {
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "invalid final Rubato channel shape",
+            });
+        }
+        if frames > self.input_frames_next() {
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "final Rubato input exceeds the prepared quantum",
+            });
+        }
+        let process = self
+            .inner
+            .process_into_buffer(input, output, true)
+            .map_err(process_error)?;
+        self.total_in = self.total_in.saturating_add(process.first());
+        let expected = self
+            .output_frames_for_input(self.total_in)
+            .saturating_add(self.output_delay().saturating_mul(2));
+        let produced = process
+            .second()
+            .min(expected.saturating_sub(self.total_out));
+        self.total_out = self.total_out.saturating_add(produced);
+        self.tail = Some(expected.saturating_sub(self.total_out));
+        Ok(ResamplerProcess::new(process.first(), produced))
+    }
+
+    fn mode(&self) -> ResamplerMode {
+        self.mode
+    }
+
+    fn output_frames_for_input(&self, input_frames: usize) -> usize {
+        let Some(input_frames) = input_frames.to_f64() else {
+            return usize::MAX;
+        };
+        crate::traits::ceil_to_frames(input_frames * self.ratio())
+    }
+
     fn output_frames_next(&self) -> usize {
         match (self.tail, self.inner.output_frames_next()) {
             (Some(0), _) => 0,
@@ -172,6 +159,26 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
             (_, next) => next,
         }
     }
+
+    fn process_into_buffer(
+        &mut self,
+        input: &[&[T]],
+        output: &mut [&mut [T]],
+    ) -> Result<ResamplerProcess, ResamplerError> {
+        if self.tail.is_some() {
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "reset required after final Rubato input",
+            });
+        }
+        let process = self
+            .inner
+            .process_into_buffer(input, output, false)
+            .map_err(process_error)?;
+        self.total_in = self.total_in.saturating_add(process.first());
+        self.total_out = self.total_out.saturating_add(process.second());
+        Ok(process)
+    }
+
     fn reset(&mut self) {
         self.inner.reset();
         self.total_in = 0;
@@ -198,6 +205,7 @@ fn non_zero_rate(
         rate: sample_rate,
     })
 }
+
 fn process_error(err: rubato::ResampleError) -> ResamplerError {
     ResamplerError::Backend {
         detail: err.to_string(),

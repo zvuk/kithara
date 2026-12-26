@@ -59,9 +59,6 @@ impl<T: GlideSample> ResamplerBackend<T, T::Pool, T::Positions, T::Output> for G
         GlideResampler::new(self.name(), self.config, settings)
     }
 
-    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
-        T::supports_format::<R>()
-    }
     fn capabilities(&self) -> ResamplerCapabilities {
         ResamplerCapabilities::FIXED_RATIO
             | ResamplerCapabilities::VARIABLE_RATIO
@@ -74,5 +71,9 @@ impl<T: GlideSample> ResamplerBackend<T, T::Pool, T::Positions, T::Output> for G
         const BACKEND_GLIDE: &str = "glide";
 
         BACKEND_GLIDE
+    }
+
+    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
+        T::supports_format::<R>()
     }
 }

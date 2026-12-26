@@ -1,6 +1,6 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use criterion::{BenchmarkId, Criterion, Throughput, measurement::Measurement};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, measurement::Measurement};
 use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot, VecKey};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use kithara_resampler::apple::AppleAudioConverterBackend;
@@ -13,7 +13,7 @@ use kithara_resampler::{
 };
 use kithara_resampler::{
     Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode, ResamplerOptions,
-    ResamplerSettings, create_resampler,
+    ResamplerSettings, create_resampler, glide::GlideSample,
 };
 use kithara_sample::Sample;
 use num_traits::cast::ToPrimitive;
@@ -606,6 +606,7 @@ metabench::main!(
 #[derive(Pool)]
 struct TypedBenchPools {
     integer: PoolSlot<VecKey<i128, 8>>,
+    positions: PoolSlot<VecKey<(usize, f64), 8>>,
     double: PoolSlot<VecKey<f64, 8>>,
     integer_output: PoolSlot<VecKey<Sample<i64>, 8>>,
     double_output: PoolSlot<VecKey<Sample<f64>, 8>>,
@@ -616,6 +617,7 @@ fn typed_config<B>(backend: B, mode: ResamplerMode) -> ResamplerConfig<B, TypedB
     let pools = TypedBenchPools::builder(OverallBudget(16 * 1024 * 1024))
         .integer(pool)
         .double(pool)
+        .positions(pool)
         .integer_output(pool)
         .double_output(pool)
         .build()
@@ -648,7 +650,7 @@ fn drain_mono<T>(resampler: &mut impl Resampler<T>, output: &mut [T]) -> usize {
 
 fn bench_typed_glide<T>(c: &mut Criterion, name: &str, sample: T)
 where
-    T: kithara_resampler::glide::GlideSample,
+    T: GlideSample,
     TypedBenchPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
     let build = || {
@@ -716,7 +718,7 @@ fn native_precision_controls(c: &mut Criterion) {
                 (resampler, scratch)
             },
             |(mut resampler, mut scratch)| drain_mono(&mut resampler, &mut scratch),
-            criterion::BatchSize::SmallInput,
+            BatchSize::SmallInput,
         );
     });
     group.finish();

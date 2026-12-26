@@ -65,6 +65,15 @@ fn rubato_resamples_borrowed_planar_slices(rubato_stereo: Vec<f32>) {
 
     assert_eq!(process.first(), resampler.input_frames_next());
     assert!(process.second() > 0);
+    let invalid = [&input[0][..13], &input[1][..32]];
+    let mut tail = [(); 2].map(|()| vec![0.0; resampler.output_frames_max()]);
+    let mut dst = tail.each_mut().map(Vec::as_mut_slice);
+    assert!(resampler.flush_into_buffer(&invalid, &mut dst).is_err());
+    let valid = [invalid[0], &invalid[1][..13]];
+    let retry = resampler
+        .flush_into_buffer(&valid, &mut dst)
+        .expect("retry");
+    assert_eq!(retry.first(), 13);
 }
 
 #[kithara::test(native)]

@@ -56,32 +56,20 @@ macro_rules! float {
                 finite(value)
             }
             fn weighted_from(base: f64, values: &[f64], gains: &[f64]) -> Result<f64, SampleError> {
-                finite(
-                    values
-                        .iter()
-                        .zip(gains)
-                        .filter(|(_, gain)| **gain != 0.0)
-                        .fold(base, |sum, (x, g)| sum + (x - base) * g),
-                )
+                let terms = values.iter().zip(gains).filter(|(_, g)| **g != 0.0);
+                finite(terms.fold(base, |sum, (x, g)| sum + (x - base) * g))
             }
             fn weighted(values: &[f64], gains: &[f64]) -> Result<f64, SampleError> {
-                finite(
-                    values
-                        .iter()
-                        .zip(gains)
-                        .fold(0.0, |sum, (x, g)| sum + x * g),
-                )
+                let terms = values.iter().zip(gains);
+                finite(terms.fold(0.0, |sum, (x, g)| sum + x * g))
             }
             fn dot(values: &[f64], gains: &[f64]) -> Result<f64, SampleError> {
-                finite(
-                    values
-                        .iter()
-                        .zip(gains)
-                        .fold(0.0, |sum, (x, g)| x.mul_add(*g, sum)),
-                )
+                let terms = values.iter().zip(gains);
+                finite(terms.fold(0.0, |sum, (x, g)| x.mul_add(*g, sum)))
             }
         }
     };
 }
+
 float!(f32, to_f32);
 float!(f64, to_f64);

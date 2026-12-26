@@ -50,6 +50,7 @@ pub fn deinterleave_channels_into_at(
     deinterleave_variable(source.samples(), channel_count, output, offset..required);
     Ok(())
 }
+
 /// Interleave the logical channels of a checked planar view into caller storage.
 ///
 /// # Errors
@@ -71,6 +72,7 @@ pub fn interleave_into<'out>(
     }
     InterleavedView::new(output, spec, frames)
 }
+
 /// Append admitted interleaved PCM. Copies stored codes without conversion or rescans.
 /// # Errors
 /// Channel mismatch, size overflow, or pool exhaustion.
@@ -92,6 +94,7 @@ pub fn append_interleaved_typed<T: SampleRepr, P: SamplePolicy<T>, const N: usiz
     }
     Ok(())
 }
+
 /// Deinterleave admitted PCM into a caller offset. Failures leave channels unchanged.
 /// # Errors
 /// Channel mismatch, unequal lengths, overflow, or short capacity.
@@ -107,6 +110,7 @@ pub fn deinterleave_typed_into_at<T: SampleRepr, P: SamplePolicy<T>>(
     }
     Ok(())
 }
+
 /// Interleave typed planar channels into caller storage. Short output stays unchanged.
 /// # Errors
 /// Insufficient capacity.
@@ -128,6 +132,7 @@ pub fn interleave_typed_into<'out, T: SampleRepr, P: SamplePolicy<T>>(
         frames,
     )
 }
+
 /// Permute logical channels. `order[dst]` is the source index. Padding stays put.
 /// # Errors
 /// Bad length, missing channel, or repeated channel. Failure writes nothing.
@@ -181,6 +186,7 @@ pub fn permute_typed_channels<T: SampleRepr, P: SamplePolicy<T>, const N: usize>
     }
     Ok(())
 }
+
 fn check_dest<E>(
     output: &[&mut [E]],
     channels: usize,
@@ -214,6 +220,3 @@ fn check_dest<E>(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

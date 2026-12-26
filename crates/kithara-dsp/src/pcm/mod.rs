@@ -9,16 +9,9 @@ mod simd;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "routes"))]
+pub use api::routes;
 pub use api::{add, downmix, scale_add, scale_in_place};
 pub use gain::{BinaryGain, PcmError, Route, RouteMeta, Store, TypedPcm, Working};
 #[doc(hidden)]
 pub use run::Kernel;
-
-/// Candidate controls for the existing route promotion gate.
-#[cfg(any(test, feature = "routes"))]
-pub mod routes {
-    pub use super::run::{
-        add_kernel as add, downmix_kernel as downmix, scale_add_kernel as scale_add,
-        scale_kernel as scale_in_place,
-    };
-}

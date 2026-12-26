@@ -6,20 +6,24 @@ use kithara_sample::{Sample, SampleRepr, SampleSlice};
 use kithara_signal::Interleaved;
 
 const TYPED_SIZES: [usize; 3] = [128, 512, 513];
+
 fn typed_codes<T: SampleRepr>(codes: &[T::Raw]) -> Vec<Sample<T>> {
     codes
         .iter()
         .map(|&c| Sample::new(c).expect("code"))
         .collect()
 }
+
 fn even_i16(len: usize) -> Vec<i16> {
     (0..len)
         .map(|i| (i16::try_from(i % 32).unwrap_or(0) - 16) * 2)
         .collect()
 }
+
 fn dyadic_f64(len: usize) -> Vec<f64> {
     dyadic_f32(len).into_iter().map(f64::from).collect()
 }
+
 fn bench_layout<T, F>(c: &mut Criterion, name: &str, poison: T::Raw, fill: F, wide: bool)
 where
     T: SampleRepr,
@@ -67,6 +71,7 @@ where
     }
     group.finish();
 }
+
 fn gain_pair<T: pcm::Kernel>(
     c: &mut Criterion,
     name: &str,
@@ -110,6 +115,7 @@ fn gain_pair<T: pcm::Kernel>(
     }
     group.finish();
 }
+
 fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_layout::<f32, _>(c, "typed_layout_f32", POISON32, dyadic_f32, false);
     bench_layout::<i16, _>(c, "typed_layout_i16", POISON16, even_i16, false);
@@ -119,19 +125,13 @@ fn typed_pcm_comparisons(c: &mut Criterion) {
         gain_pair(c, "i16", typed_codes::<i16>(&even_i16(size)), half, |x| {
             Sample::new(x.get() / 2).expect("even half")
         });
-        gain_pair(
-            c,
-            "f32",
-            typed_codes::<f32>(&dyadic_f32(size)),
-            GAIN32,
-            |x| x.checked_scale(GAIN32).expect("finite gain"),
-        );
-        gain_pair(
-            c,
-            "f64",
-            typed_codes::<f64>(&dyadic_f64(size)),
-            GAIN64,
-            |x| x.checked_scale(GAIN64).expect("finite gain"),
-        );
+        let input = typed_codes::<f32>(&dyadic_f32(size));
+        gain_pair(c, "f32", input, GAIN32, |x| {
+            x.checked_scale(GAIN32).expect("finite gain")
+        });
+        let input = typed_codes::<f64>(&dyadic_f64(size));
+        gain_pair(c, "f64", input, GAIN64, |x| {
+            x.checked_scale(GAIN64).expect("finite gain")
+        });
     }
 }

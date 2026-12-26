@@ -32,12 +32,12 @@ fn integer_dot(base: i128, values: &[i128], gains: &[i128]) -> Result<i128, Samp
             })?;
     let floor = whole
         .checked_add(fraction.div_euclid(SCALE))
+        .and_then(|delta| base.checked_add(delta))
         .ok_or(SampleError::ArithmeticOverflow)?;
     let remainder = fraction.rem_euclid(SCALE);
     let increment = remainder > SCALE / 2 || (remainder == SCALE / 2 && floor >= 0);
     let result = floor
         .checked_add(i128::from(increment))
-        .and_then(|delta| base.checked_add(delta))
         .ok_or(SampleError::ArithmeticOverflow)?;
     if result.unsigned_abs() > STATE_LIMIT.unsigned_abs() {
         return Err(SampleError::ArithmeticOverflow);
@@ -93,4 +93,5 @@ macro_rules! integer {
         }
     )+};
 }
+
 integer!(i8, u8, i16, u16, I24, U24, i32, u32, i64, u64);

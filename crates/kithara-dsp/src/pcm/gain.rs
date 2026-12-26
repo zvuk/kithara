@@ -14,11 +14,7 @@ pub enum PcmError {
     Policy(SampleError),
     /// An output element failed its arithmetic or policy check.
     #[error("invalid sample at index {index}: {source}")]
-    Sample {
-        index: usize,
-        #[source]
-        source: SampleError,
-    },
+    Sample { index: usize, source: SampleError },
     /// The binary exponent exceeds the admitted range.
     #[error("invalid binary PCM gain")]
     InvalidGain,
@@ -29,6 +25,7 @@ pub enum PcmError {
     #[error("requested SIMD PCM route is unavailable")]
     SimdUnavailable,
 }
+
 /// Destination write policy after working-precision accumulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -38,6 +35,7 @@ pub enum Store {
     /// Round, then clip to the representation and policy.
     Saturating,
 }
+
 /// Requested execution form for a typed PCM kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -49,6 +47,7 @@ pub enum Route {
     /// Require an available hardware SIMD candidate.
     Simd,
 }
+
 /// Working arithmetic selected for a typed PCM kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -60,6 +59,7 @@ pub enum Working {
     /// Exact integer arithmetic bounded by `i128`.
     I128,
 }
+
 /// Route metadata recorded for one typed PCM call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -71,6 +71,7 @@ pub struct RouteMeta {
     /// Actual SIMD target, or `none` for scalar.
     pub target: &'static str,
 }
+
 /// Signed mantissa and binary shift. Gain equals `mantissa / 2^fractional_bits`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -80,6 +81,23 @@ pub struct BinaryGain {
 }
 
 impl BinaryGain {
+    /// Binary shift applied after the product.
+    #[must_use]
+    pub const fn fractional_bits(self) -> u32 {
+        self.fractional_bits
+    }
+
+    /// Signed mantissa.
+    #[must_use]
+    pub const fn mantissa(self) -> i64 {
+        self.mantissa
+    }
+
+    #[must_use]
+    pub(crate) fn simd_mantissa(self) -> bool {
+        i32::try_from(self.mantissa).is_ok()
+    }
+
     /// Admit a binary gain. Unity is `mantissa = 1`, `fractional_bits = 0`.
     /// # Errors
     /// Returns [`PcmError::InvalidGain`] when `fractional_bits` exceeds 126.
@@ -87,20 +105,14 @@ impl BinaryGain {
         if fractional_bits > MAX_FRACTIONAL_BITS {
             return Err(PcmError::InvalidGain);
         }
-        let shift = mantissa.trailing_zeros().min(fractional_bits);
-        let (mantissa, fractional_bits) = if mantissa == 0 {
-            (0, 0)
-        } else {
-            (
-                mantissa.wrapping_shr(shift),
-                fractional_bits.wrapping_sub(shift),
-            )
-        };
+        let bits = if mantissa == 0 { 0 } else { fractional_bits };
+        let shift = mantissa.trailing_zeros().min(bits);
         Ok(Self {
-            mantissa,
-            fractional_bits,
+            mantissa: mantissa.wrapping_shr(shift),
+            fractional_bits: bits.wrapping_sub(shift),
         })
     }
+
     /// Exact unity gain.
     #[must_use]
     pub const fn unity() -> Self {
@@ -109,24 +121,12 @@ impl BinaryGain {
             fractional_bits: 0,
         }
     }
-    /// Signed mantissa.
-    #[must_use]
-    pub const fn mantissa(self) -> i64 {
-        self.mantissa
-    }
-    /// Binary shift applied after the product.
-    #[must_use]
-    pub const fn fractional_bits(self) -> u32 {
-        self.fractional_bits
-    }
-    #[must_use]
-    pub(crate) fn simd_mantissa(self) -> bool {
-        i32::try_from(self.mantissa).is_ok()
-    }
 }
+
 pub(crate) mod sealed {
     pub trait Sealed {}
 }
+
 /// Built-in PCM representation with an operation gain type.
 pub trait TypedPcm: sealed::Sealed + SampleRepr {
     /// Native float gain or integer [`BinaryGain`].

@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
+    PreparedStorage,
     delay::{DelayLine, Tap, TypedDelay},
     pcm::Store,
 };
@@ -120,6 +121,7 @@ fn bench_typed(c: &mut Criterion) {
     }
     group.finish();
 }
+
 fn criterion_benchmarks(c: &mut Criterion) {
     const DELAYS: [(&str, f64); 3] = [
         ("integer_480", 480.0),

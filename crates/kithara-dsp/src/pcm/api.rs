@@ -2,51 +2,50 @@ use std::num::NonZeroUsize;
 
 use kithara_sample::{Sample, SamplePolicy};
 
-use super::{
-    gain::{PcmError, Route, Store},
-    run::{self, Kernel},
-};
+use super::{Kernel, PcmError, Route, Store, run};
 
-/// Scale `samples` in place by `gain` through `store`.
-/// # Errors
-/// Rejects invalid gains, accumulator bounds or output policy without writes.
-pub fn scale_in_place<T: Kernel, P: SamplePolicy<T>>(
-    samples: &mut [Sample<T, P>],
-    gain: T::Gain,
-    store: Store,
-) -> Result<usize, PcmError> {
-    run::scale_kernel(samples, gain, store, Route::Default).map(|(count, _)| count)
+macro_rules! operations {
+    ($(#[doc = $doc:literal] $name:ident($($arg:ident: $ty:ty),+) => $kernel:ident($($value:expr),+)),+ $(,)?) => {
+        $(
+            #[doc = $doc]
+            /// # Errors
+            /// Rejects invalid inputs, bounds or output policy before writes.
+            pub fn $name<T: Kernel, P: SamplePolicy<T>>(
+                $($arg: $ty,)+ store: Store,
+            ) -> Result<usize, PcmError> {
+                run::$kernel($($value,)+ store, Route::Default).map(|(count, _)| count)
+            }
+        )+
+
+        /// Candidate controls for the route promotion gate.
+        #[cfg(any(test, feature = "routes"))]
+        pub mod routes {
+            use super::{Kernel, NonZeroUsize, PcmError, Route, Sample, SamplePolicy, Store, run};
+            use crate::pcm::RouteMeta;
+
+            $(
+                #[doc = $doc]
+                /// # Errors
+                /// Rejects invalid inputs, bounds, policy or unavailable routes before writes.
+                pub fn $name<T: Kernel, P: SamplePolicy<T>>(
+                    $($arg: $ty,)+ store: Store, route: Route,
+                ) -> Result<(usize, RouteMeta), PcmError> {
+                    run::$kernel($($value,)+ store, route)
+                }
+            )+
+        }
+    };
 }
-/// Add `input` into `acc` through `store`.
-/// # Errors
-/// Rejects unequal lengths, accumulator bounds or output policy without writes.
-pub fn add<T: Kernel, P: SamplePolicy<T>>(
-    input: &[Sample<T, P>],
-    acc: &mut [Sample<T, P>],
-    store: Store,
-) -> Result<usize, PcmError> {
-    run::add_kernel(input, acc, store, Route::Default).map(|(count, _)| count)
-}
-/// Add `input * gain` into `acc` through `store`.
-/// # Errors
-/// Rejects unequal lengths, invalid gains, accumulator bounds or output policy without writes.
-pub fn scale_add<T: Kernel, P: SamplePolicy<T>>(
-    input: &[Sample<T, P>],
-    gain: T::Gain,
-    acc: &mut [Sample<T, P>],
-    store: Store,
-) -> Result<usize, PcmError> {
-    run::scale_add_kernel(input, gain, acc, store, Route::Default).map(|(count, _)| count)
-}
-/// Average complete interleaved frames into `output` through `store`.
-/// Integer ties round away from zero. Floats sum in channel order, then multiply by `1 / channels`.
-/// # Errors
-/// Rejects accumulator bounds or output policy without writes.
-pub fn downmix<T: Kernel, P: SamplePolicy<T>>(
-    input: &[Sample<T, P>],
-    channels: NonZeroUsize,
-    output: &mut [Sample<T, P>],
-    store: Store,
-) -> Result<usize, PcmError> {
-    run::downmix_kernel(input, channels, output, store, Route::Default).map(|(count, _)| count)
+
+operations! {
+    /// Scale samples in place.
+    scale_in_place(samples: &mut [Sample<T, P>], gain: T::Gain) => scale_kernel(samples, gain),
+    /// Add equal-length input into the accumulator.
+    add(input: &[Sample<T, P>], acc: &mut [Sample<T, P>]) => accumulate(input, acc, None),
+    /// Add scaled input into the equal-length accumulator.
+    scale_add(input: &[Sample<T, P>], gain: T::Gain, acc: &mut [Sample<T, P>])
+        => accumulate(input, acc, Some(gain)),
+    /// Average complete frames. Floats sum in channel order, then multiply by the reciprocal.
+    downmix(input: &[Sample<T, P>], channels: NonZeroUsize, output: &mut [Sample<T, P>])
+        => downmix_kernel(input, channels, output),
 }

@@ -21,3 +21,14 @@ where
         Ok(())
     }
 }
+
+pub(crate) fn channel_window_len(len: usize, channels: usize) -> Option<usize> {
+    len.checked_sub(channels)?.checked_add(1)
+}
+
+pub(crate) fn validate_fraction(fraction: f64) -> Result<(), StatefulError> {
+    if !(0.0..1.0).contains(&fraction) {
+        return Err(StatefulError::Parameters);
+    }
+    Ok(())
+}

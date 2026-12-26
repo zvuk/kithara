@@ -8,7 +8,7 @@ use kithara_bufpool::{
 };
 use kithara_dsp::{
     filter::{Biquad, Coefficients, StatefulSample, TypedFilter},
-    interp::{Interpolation, RateRamp, interpolate, interpolate_working},
+    interp::{Interpolation, interpolate, interpolate_working},
     pcm::Store,
 };
 use kithara_sample::{Sample, SamplePolicy};
@@ -116,7 +116,7 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
     ) -> Result<<Self::Output as PoolKey>::Buffer, ResamplerBuildError>;
 
     fn passthrough(ratio: f64, tolerance: f64) -> bool;
-    fn positions(ramp: RateRamp, at: (usize, f64), end: f64, dst: &mut [Self::Position]) -> usize;
+    fn position(frame: usize, phase: f64) -> Self::Position;
 
     fn read(self) -> Result<Self::Working, ResamplerError>;
 
@@ -124,7 +124,6 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
         method: Interpolation,
         window: &[Self::Working],
         positions: &[Self::Position],
-        unity_phase: Option<f64>,
         output: &mut [Self],
     ) -> Result<(), ResamplerError>;
 
@@ -152,14 +151,10 @@ impl GlideSample for f32 {
         (ratio - 1.0).abs() <= tolerance
     }
 
-    fn positions(ramp: RateRamp, start: (usize, f64), end: f64, output: &mut [f32]) -> usize {
-        let base = start.0.to_f64().unwrap_or(0.0) + 1.0;
-        let limit = if ramp.held() == Some(1.0) {
-            end.next_up()
-        } else {
-            end
-        };
-        ramp.positions(base + start.1, limit, output)
+    fn position(frame: usize, phase: f64) -> Self::Position {
+        (frame.to_f64().unwrap_or(0.0) + phase)
+            .to_f32()
+            .unwrap_or(0.0)
     }
 
     fn read(self) -> Result<f32, ResamplerError> {
@@ -170,7 +165,6 @@ impl GlideSample for f32 {
         method: Interpolation,
         window: &[f32],
         positions: &[f32],
-        _: Option<f64>,
         output: &mut [f32],
     ) -> Result<(), ResamplerError> {
         interpolate(method, window, positions, output)?;
@@ -194,8 +188,8 @@ where
 
     type Pool = VecKey<T::History, 8>;
 
-    type Position = f64;
-    type Positions = VecKey<f64, 8>;
+    type Position = (usize, f64);
+    type Positions = VecKey<Self::Position, 8>;
     type Working = T::History;
 
     fn output_buffer<S: HasPool<Self::Output>>(
@@ -213,18 +207,8 @@ where
         ratio == 1.0
     }
 
-    fn positions(ramp: RateRamp, start: (usize, f64), end: f64, output: &mut [f64]) -> usize {
-        let base = start.0.to_f64().unwrap_or(0.0) + 1.0;
-        let unity = ramp.held() == Some(1.0);
-        let start = if unity { base } else { base + start.1 };
-        for (index, slot) in output.iter_mut().enumerate() {
-            let position = start + ramp.offset(index);
-            if !position.is_finite() || position >= end {
-                return index;
-            }
-            *slot = position;
-        }
-        output.len()
+    fn position(frame: usize, phase: f64) -> Self::Position {
+        (frame, phase)
     }
 
     fn read(self) -> Result<T::History, ResamplerError> {
@@ -235,24 +219,18 @@ where
         method: Interpolation,
         window: &[T::History],
         positions: &[Self::Position],
-        unity_phase: Option<f64>,
         output: &mut [Self],
     ) -> Result<(), ResamplerError> {
         let (before, after) = method.padding();
-        if positions.iter().any(|&p| {
-            !(p >= f64::from(before) && p < window.len().to_f64().unwrap_or(0.0) - f64::from(after))
-        }) {
-            return Err(ResamplerError::InvalidBuffer {
-                detail: "source position outside prepared window",
-            });
-        }
-        for (&position, slot) in positions.iter().zip(output) {
-            let base = position.to_usize().ok_or(ResamplerError::InvalidBuffer {
-                detail: "source position exceeds usize",
-            })?;
+        let valid = usize::from(before)..window.len().saturating_sub(usize::from(after));
+        for (&(base, phase), slot) in positions.iter().zip(output) {
+            if !valid.contains(&base) {
+                return Err(ResamplerError::InvalidBuffer {
+                    detail: "source position outside prepared window",
+                });
+            }
             let tap = |index: usize| window.get(index).copied().unwrap_or(T::ZERO);
             let taps = [base.wrapping_sub(1), base, base + 1, base + 2].map(tap);
-            let phase = unity_phase.unwrap_or_else(|| position.fract());
             let value = interpolate_working::<T>(method, taps, phase)?;
             *slot = T::output(value, Store::Saturating)?;
         }

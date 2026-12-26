@@ -56,11 +56,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
             cursor: 0,
         })
     }
-    /// Clear the ring and cursor without allocating.
-    pub fn reset(&mut self) {
-        self.ring.fill(T::ZERO);
-        self.cursor = 0;
-    }
+
     /// Process a block with linear interpolation and `|feedback| < 1`.
     /// # Errors
     /// Rejects invalid shape, delay outside `1..=capacity`, invalid feedback,
@@ -121,17 +117,25 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
             let dest = plane.get_mut(range.clone()).ok_or(StatefulError::Shape)?;
             dest.copy_from_slice(output.get(..range.len()).ok_or(StatefulError::Shape)?);
         }
-        self.cursor = self.cursor.wrapping_add(range.len()).wrapping_rem(capacity);
+        self.cursor = self.cursor.wrapping_add(range.len()) % self.capacity;
         Ok(())
     }
-    /// Heap bytes prepared for the ring, tentative writes and output.
-    #[must_use]
-    pub fn storage_bytes(&self) -> usize {
+
+    /// Clear the ring and cursor without allocating.
+    pub fn reset(&mut self) {
+        self.ring.fill(T::ZERO);
+        self.cursor = 0;
+    }
+}
+
+impl<T: StatefulSample, P: SamplePolicy<T>> crate::PreparedStorage for TypedDelay<T, P> {
+    fn storage_bytes(&self) -> usize {
         size_of_val(&*self.ring)
             .saturating_add(size_of_val(&*self.journal))
             .saturating_add(size_of_val(&*self.output))
     }
 }
+
 fn delay_taps(delay: f64, capacity: usize, feedback: f64) -> Result<(usize, f64), StatefulError> {
     if !feedback.is_finite() || feedback.abs() >= 1.0 {
         return Err(StatefulError::Parameters);
@@ -143,6 +147,7 @@ fn delay_taps(delay: f64, capacity: usize, feedback: f64) -> Result<(usize, f64)
     }
     Ok((whole, fraction))
 }
+
 fn read<H: Copy>(
     ring: &[H],
     journal: &[H],
@@ -150,17 +155,18 @@ fn read<H: Copy>(
     frame: usize,
     delay: usize,
 ) -> Result<H, StatefulError> {
-    if let Some(index) = frame.checked_sub(delay) {
-        journal.get(index)
-    } else {
-        let behind = delay.wrapping_sub(frame);
-        let index = if cursor >= behind {
-            cursor.wrapping_sub(behind)
-        } else {
-            ring.len().wrapping_sub(behind.wrapping_sub(cursor))
-        };
-        ring.get(index)
-    }
-    .copied()
-    .ok_or(StatefulError::Shape)
+    frame
+        .checked_sub(delay)
+        .map_or_else(
+            || {
+                let behind = delay.wrapping_sub(frame);
+                let index = cursor
+                    .checked_sub(behind)
+                    .unwrap_or_else(|| ring.len().wrapping_sub(behind.wrapping_sub(cursor)));
+                ring.get(index)
+            },
+            |index| journal.get(index),
+        )
+        .copied()
+        .ok_or(StatefulError::Shape)
 }

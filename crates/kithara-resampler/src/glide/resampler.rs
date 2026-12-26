@@ -58,6 +58,17 @@ impl Cursor {
         let pending = whole.saturating_sub(self.consumed);
         (pending.to_usize().unwrap_or(usize::MAX), position.fract())
     }
+
+    fn positions<T: GlideSample>(self, span: usize, output: &mut [T::Position]) -> usize {
+        for (i, dst) in output.iter_mut().enumerate() {
+            let (frame, phase) = self.at(i);
+            if frame >= span {
+                return i;
+            }
+            *dst = T::position(frame + 1, phase);
+        }
+        output.len()
+    }
 }
 
 #[non_exhaustive]
@@ -190,8 +201,8 @@ impl<T: GlideSample> GlideResampler<T> {
             })?;
         validate_runtime_ratio(self.options, ratio)?;
         let positions = self.engine.positions_mut(output_frames)?;
-        let end = input_frames.saturating_add(2).to_f64().unwrap_or(0.0);
-        if T::positions(RateRamp::hold(ratio), (0, 0.0), end, positions) < output_frames {
+        let cursor = Cursor::new((0, 0.0), RateRamp::hold(ratio));
+        if cursor.positions::<T>(input_frames.saturating_add(1), positions) < output_frames {
             return Err(ResamplerError::InvalidBuffer {
                 detail: "exact Glide source position is not representable",
             });
@@ -202,11 +213,10 @@ impl<T: GlideSample> GlideResampler<T> {
             output,
             filter_ratio: (self.config.anti_alias && !within).then_some(ratio),
             pending: 0,
-            unity_phase: None,
             produced: output_frames,
             consumed: input_frames,
         })?;
-        self.cursor = Cursor::new((0, 0.0), RateRamp::hold(ratio));
+        self.cursor = cursor;
         Ok(())
     }
 
@@ -233,12 +243,7 @@ impl<T: GlideSample> GlideResampler<T> {
         let padding = usize::from(self.config.interpolation.padding().1);
         let after = if final_input { 0 } else { padding };
         let span = input_frames.saturating_sub(after);
-        let end = span.to_f64().unwrap_or(0.0) + 1.0;
-        let start = self.cursor.at(0);
-        let mut produced = T::positions(ramp, start, end, positions);
-        while produced > 0 && self.cursor.at(produced - 1).0 >= span {
-            produced -= 1;
-        }
+        let produced = self.cursor.positions::<T>(span, positions);
         let limit = input_frames.saturating_sub(usize::from(!final_input));
         let consumed = self.cursor.at(produced).0.min(limit);
         if produced == 0 && consumed == 0 {
@@ -250,8 +255,7 @@ impl<T: GlideSample> GlideResampler<T> {
             produced,
             consumed,
             filter_ratio: self.config.anti_alias.then_some(peak),
-            pending: start.0,
-            unity_phase: (ramp.held() == Some(1.0)).then_some(start.1),
+            pending: self.cursor.at(0).0,
         })?;
         self.cursor.consumed += consumed.to_u64().unwrap_or(0);
         self.cursor.progress += produced.to_u64().unwrap_or(0);

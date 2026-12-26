@@ -9,5 +9,5 @@ mod shape;
 mod tests;
 
 pub use error::StatefulError;
-pub use sample::StatefulSample;
-pub(crate) use shape::shape;
+pub use sample::{PreparedStorage, StatefulSample};
+pub(crate) use shape::{channel_window_len, shape, validate_fraction};

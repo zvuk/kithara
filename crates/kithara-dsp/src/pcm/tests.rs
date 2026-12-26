@@ -15,16 +15,20 @@ use super::{
 fn sample<T: SampleRepr>(raw: T::Raw) -> Sample<T> {
     Sample::new(raw).expect("valid fixture")
 }
+
 fn gain(mantissa: i64, bits: u32) -> BinaryGain {
     BinaryGain::try_new(mantissa, bits).expect("admitted gain")
 }
+
 fn raws<T: SampleRepr, P: SamplePolicy<T>>(samples: &[Sample<T, P>]) -> Vec<T::Raw> {
     samples.iter().map(|s| s.get()).collect()
 }
+
 fn raw<T: IntSample>(centered: i128) -> T::Raw {
     let code = centered.checked_add(T::EQUILIBRIUM_I128).expect("offset");
     T::to_raw(T::from_i128_checked(code).expect("code"))
 }
+
 fn integer_routes<T: IntSample + Kernel<Gain = BinaryGain>>(lanes: usize, available: bool)
 where
     T::Raw: PartialEq,
@@ -38,12 +42,8 @@ where
     let tail = lanes.checked_add(above).expect("tail");
     for len in [0, 1, below, lanes, above, tail] {
         let codes: Vec<_> = [lo, hi, -1, 0, 1].into_iter().cycle().take(len).collect();
-        for g in [
-            gain(3, 1),
-            gain(-3, 1),
-            gain(40_001, 1),
-            gain(2_147_483_649, 1),
-        ] {
+        for mantissa in [3, -3, 40_001, 2_147_483_649] {
+            let g = gain(mantissa, 1);
             let unsigned = T::DOMAIN == kithara_sample::SampleDomain::UnsignedInt;
             let limit = i64::from(if T::BIT_DEPTH == 16 {
                 i32::from(i16::MAX)
@@ -78,6 +78,7 @@ where
         }
     }
 }
+
 #[kithara::test]
 fn integer_gain_routes_match_independent_codes_in_bodies_and_tails() {
     macro_rules! check {
@@ -95,6 +96,7 @@ fn integer_gain_routes_match_independent_codes_in_bodies_and_tails() {
         i64 => i64s: false, u64 => u64s: false,
     );
 }
+
 #[kithara::test]
 fn wide_codes_keep_low_bits_cancellation_and_one_final_round() {
     let mut signed = [sample::<i64>(9_007_199_254_740_993)];
@@ -133,6 +135,7 @@ fn wide_codes_keep_low_bits_cancellation_and_one_final_round() {
     assert_eq!(RoundNearest::ratio(i128::MIN, NonZeroU128::MAX), -1);
     assert_eq!(RoundNearest::ratio(i128::MAX, NonZeroU128::MAX), 0);
 }
+
 #[kithara::test]
 fn checked_failures_preserve_body_tail_and_poisoned_suffix() {
     type P = Bounded<IntOffset<100>>;
@@ -142,12 +145,8 @@ fn checked_failures_preserve_body_tail_and_poisoned_suffix() {
             let mut samples = [s(10); 34];
             *samples.get_mut(failure).unwrap() = s(80);
             let before = samples;
-            let result = routes::scale_in_place(
-                samples.get_mut(..33).unwrap(),
-                gain(2, 0),
-                Store::Checked,
-                route,
-            );
+            let body = samples.get_mut(..33).unwrap();
+            let result = routes::scale_in_place(body, gain(2, 0), Store::Checked, route);
             if route == Route::Simd
                 && (Level::new().is_fallback() || crate::backend::route::simd_target() == "sse2")
             {
@@ -173,13 +172,13 @@ fn checked_failures_preserve_body_tail_and_poisoned_suffix() {
     assert!(scale_in_place(&mut bounded, 2.0, Store::Checked).is_err());
     assert_eq!(bounded, before);
 }
+
 #[derive(Clone, Copy)]
 struct Reject;
+
 impl SamplePolicy<i16> for Reject {
     const IS_FULL_SCALE_COMPATIBLE: bool = false;
-    fn validate() -> Result<(), SampleError> {
-        Ok(())
-    }
+
     fn check(v: i16) -> Result<(), SampleError> {
         if v.unsigned_abs() > 50 || v == 30 {
             Err(SampleError::OutOfRange)
@@ -187,10 +186,16 @@ impl SamplePolicy<i16> for Reject {
             Ok(())
         }
     }
+
     fn clip(v: i16) -> Result<i16, SampleError> {
         Self::check(v).map(|()| v)
     }
+
+    fn validate() -> Result<(), SampleError> {
+        Ok(())
+    }
 }
+
 #[kithara::test]
 fn saturating_policy_rejection_is_atomic_for_every_expression() {
     let s = |v| Sample::<i16, Reject>::new(v).unwrap();
@@ -208,18 +213,15 @@ fn saturating_policy_rejection_is_atomic_for_every_expression() {
     assert!(downmix(&stereo, channels, &mut acc, Store::Saturating).is_err());
     assert_eq!(raws(&acc), before);
 }
+
 #[kithara::test]
 fn native_float_routes_keep_precision_fusion_and_signed_zero() {
     macro_rules! check {
         ($ty:ty, $working:expr) => {{
             let x = 1.0 + <$ty>::EPSILON;
             let g = 1.0 - <$ty>::EPSILON;
-            let input: Vec<_> = [-0.0, <$ty>::from_bits(1), x, -1.0]
-                .into_iter()
-                .cycle()
-                .take(33)
-                .map(sample::<$ty>)
-                .collect();
+            let values = [-0.0, <$ty>::from_bits(1), x, -1.0].map(sample::<$ty>);
+            let input: Vec<_> = values.into_iter().cycle().take(33).collect();
             for route in [Route::Scalar, Route::Simd] {
                 let mut output = input.clone();
                 let result = routes::scale_in_place(&mut output, g, Store::Checked, route);

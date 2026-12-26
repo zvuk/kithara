@@ -20,7 +20,6 @@ pub(in crate::glide) struct RenderRequest<'a, I, O> {
     pub(in crate::glide) input: &'a [I],
     pub(in crate::glide) output: &'a mut [O],
     pub(in crate::glide) filter_ratio: Option<f64>,
-    pub(in crate::glide) unity_phase: Option<f64>,
     pub(in crate::glide) pending: usize,
     pub(in crate::glide) produced: usize,
     pub(in crate::glide) consumed: usize,
@@ -179,7 +178,6 @@ impl<T: GlideSample> GlideEngine<T> {
             output,
             filter_ratio,
             pending,
-            unity_phase,
             produced,
             consumed,
         } = request;
@@ -214,7 +212,6 @@ impl<T: GlideSample> GlideEngine<T> {
                 self.interpolation,
                 &window[..=tail],
                 &self.positions[..produced],
-                unity_phase,
                 &mut target.deref_mut()[..produced],
             )?;
         }

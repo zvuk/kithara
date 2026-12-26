@@ -3,8 +3,8 @@ use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::{
-    InterpError, Interpolation, interpolate_frame, interpolate_typed_frame, interpolate_working,
-    weighted_frames, weighted_run, weighted_typed_frames,
+    InterpError, Interpolation, interpolate_frame, interpolate_working, weighted_frames,
+    weighted_run,
 };
 use crate::{
     pcm::Store,
@@ -267,7 +267,7 @@ fn typed_interpolation_keeps_wide_low_bits_and_zero_coordinates() {
     let a = Sample::<i64>::new(i64::MAX - 2).expect("fixture");
     let b = Sample::<i64>::new(i64::MAX).expect("fixture");
     let mut output = [a];
-    interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("linear");
+    i64::interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("linear");
     assert_eq!(output.map(Sample::get), [i64::MAX - 1]);
     let taps = [a, b, a, b].map(|s| i64::input(s).expect("unpacked"));
     for method in [
@@ -280,21 +280,21 @@ fn typed_interpolation_keeps_wide_low_bits_and_zero_coordinates() {
         assert_eq!(i64::output::<FullScale>(value, Store::Checked), Ok(b));
     }
     let min = Sample::<i64>::new(i64::MIN).expect("min");
-    interpolate_typed_frame(&[min], &[b], 0.5, &mut output).expect("opposite extremes");
+    i64::interpolate_typed_frame(&[min], &[b], 0.5, &mut output).expect("opposite extremes");
     assert_eq!(output.map(Sample::get), [-1]);
     let mut sums = [0_i128];
-    weighted_typed_frames(&[a, b], &[0, 1], &[0.5, 0.5], 1, &mut sums).expect("ordered sum");
+    i64::weighted_typed_frames(&[a, b], &[0, 1], &[0.5, 0.5], 1, &mut sums).expect("ordered sum");
     let [sum] = sums;
     let stored = i64::output::<FullScale>(sum, Store::Checked).expect("store");
     assert_eq!(stored.get(), i64::MAX - 1);
     let saved = sums;
-    assert!(weighted_typed_frames(&[a], &[usize::MAX], &[1.0], 1, &mut sums).is_err());
+    assert!(i64::weighted_typed_frames(&[a], &[usize::MAX], &[1.0], 1, &mut sums).is_err());
     assert_eq!(sums, saved);
     let value = 1.0 + 2.0_f64.powi(-40);
     let sample = Sample::<f64>::new(value).expect("double");
     let next = Sample::<f64>::new(value + 2.0_f64.powi(-42)).expect("double");
     let mut result = [sample];
-    interpolate_typed_frame(&[sample], &[next], 0.5, &mut result).expect("double phase");
+    f64::interpolate_typed_frame(&[sample], &[next], 0.5, &mut result).expect("double phase");
     assert_eq!(result.map(Sample::get), [value + 2.0_f64.powi(-43)]);
 }
 
@@ -303,7 +303,7 @@ fn typed_double_linear_midpoint_does_not_overflow_the_difference() {
     let a = Sample::<f64>::new(-f64::MAX).expect("finite");
     let b = Sample::<f64>::new(f64::MAX).expect("finite");
     let mut output = [a];
-    interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("finite midpoint");
+    f64::interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("finite midpoint");
     assert_eq!(output.map(Sample::get), [0.0]);
 }
 
@@ -311,12 +311,12 @@ fn typed_double_linear_midpoint_does_not_overflow_the_difference() {
 fn typed_frames_reject_invalid_phase_and_late_overflow() {
     let b = Sample::<f64>::new(f64::MAX).expect("finite");
     for fraction in [-0.5, 1.0, f64::NAN] {
-        let result = interpolate_typed_frame(&[], &[b], fraction, &mut [b]);
+        let result = f64::interpolate_typed_frame(&[], &[b], fraction, &mut [b]);
         assert_eq!(result, Err(StatefulError::Parameters));
     }
     let mut sums = [7.0; 3];
     let samples = [Sample::<f64>::silence().expect("zero"), b];
-    let result = weighted_typed_frames(&samples, &[0], &[2.0], 2, &mut sums);
+    let result = f64::weighted_typed_frames(&samples, &[0], &[2.0], 2, &mut sums);
     assert_eq!(result, Err(SampleError::ArithmeticOverflow.into()));
     assert_eq!(sums, [7.0; 3]);
 }
@@ -326,14 +326,17 @@ struct RejectMidpoint;
 
 impl SamplePolicy<i16> for RejectMidpoint {
     const IS_FULL_SCALE_COMPATIBLE: bool = false;
-    fn validate() -> Result<(), SampleError> {
-        Ok(())
-    }
+
     fn check(value: i16) -> Result<(), SampleError> {
         (value != 1).then_some(()).ok_or(SampleError::OutOfRange)
     }
+
     fn clip(value: i16) -> Result<i16, SampleError> {
         Self::check(value).map(|()| value)
+    }
+
+    fn validate() -> Result<(), SampleError> {
+        Ok(())
     }
 }
 
@@ -341,7 +344,7 @@ impl SamplePolicy<i16> for RejectMidpoint {
 fn typed_frame_preserves_output_on_late_policy_error() {
     let [a, b] = [0, 2].map(|v| Sample::<i16, RejectMidpoint>::new(v).expect("endpoint"));
     let mut output = [b; 3];
-    let result = interpolate_typed_frame(&[a, a], &[a, b], 0.5, &mut output);
+    let result = i16::interpolate_typed_frame(&[a, a], &[a, b], 0.5, &mut output);
     assert_eq!(result, Err(SampleError::OutOfRange.into()));
     assert_eq!(output.map(Sample::get), [2; 3]);
 }

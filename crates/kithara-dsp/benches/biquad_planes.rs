@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
+    PreparedStorage,
     filter::{Biquad, Coefficients, Hertz, Type, TypedFilter},
     pcm::Store,
     routes::biquad_window,

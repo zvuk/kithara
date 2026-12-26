@@ -710,6 +710,7 @@ mod pcm16_routes {
         assert_eq!(&encoded[65..], &[123; 2]);
     }
 }
+
 #[kithara::test(native)]
 fn typed_filter_and_delay_commit_retry_and_reset_never_allocate() {
     let channels = NonZeroUsize::new(2).unwrap();

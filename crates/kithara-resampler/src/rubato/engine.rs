@@ -1,7 +1,7 @@
 use std::num::NonZeroUsize;
 
 use rubato::{
-    Async, Fft, FixedAsync, FixedSync, PolynomialDegree, ResampleError,
+    Async, Fft, FixedAsync, FixedSync, Indexing, PolynomialDegree, ResampleError,
     Resampler as RubatoResamplerTrait, ResamplerConstructionError, SincInterpolationParameters,
     SincInterpolationType, WindowFunction, audioadapter_buffers::direct::SequentialSliceOfSlices,
 };
@@ -95,8 +95,8 @@ impl<T: RubatoSample> RubatoEngine<T> {
         partial: bool,
     ) -> Result<ResamplerProcess, ResampleError> {
         let channels = input.len();
-        let indexing = partial
-            .then(|| rubato::Indexing::default().partial_len(input.first().map_or(0, |p| p.len())));
+        let indexing =
+            partial.then(|| Indexing::default().partial_len(input.first().map_or(0, |p| p.len())));
         let input_frames = input.first().map_or(0, |channel| channel.len());
         let input_adapter =
             SequentialSliceOfSlices::new(input, channels, input_frames).map_err(|_| {

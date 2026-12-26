@@ -49,31 +49,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
             block,
         })
     }
-    /// Prepare `y = (1 - a) * x + a * previous`, for `0 <= a < 1`.
-    /// # Errors
-    /// Rejects an invalid coefficient, policy or prepared size.
-    pub fn one_pole(
-        channels: NonZeroUsize,
-        block: NonZeroUsize,
-        a: f64,
-    ) -> Result<Self, StatefulError> {
-        if !(0.0..1.0).contains(&a) {
-            return Err(StatefulError::Parameters);
-        }
-        let mut filter = Self::new(
-            channels,
-            block,
-            Coefficients {
-                b0: 0.0,
-                b1: 0.0,
-                b2: 0.0,
-                a1: -a,
-                a2: 0.0,
-            },
-        )?;
-        filter.coefficients[0] = T::complement(filter.coefficients[3]);
-        Ok(filter)
-    }
+
     /// Prepare the first-order all-pass `y = -a*x + x1 + a*y1`.
     /// # Errors
     /// Rejects `|a| >= 1`, nonfinite coefficients, invalid policy or size.
@@ -85,29 +61,36 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         if !a.is_finite() || a.abs() >= 1.0 {
             return Err(StatefulError::Parameters);
         }
-        Self::new(
-            channels,
-            block,
-            Coefficients {
-                b0: -a,
-                b1: 1.0,
-                b2: 0.0,
-                a1: -a,
-                a2: 0.0,
-            },
-        )
+        Self::new(channels, block, first_order(a, -a, 1.0))
     }
-    /// Replace coefficients without changing history. Refusal changes nothing.
+
+    /// Copy unpacked history between equally shaped prepared filters.
     /// # Errors
-    /// Rejects nonfinite, out-of-range or quantized unstable coefficients.
-    pub fn retune(&mut self, coefficients: Coefficients<f64>) -> Result<(), StatefulError> {
-        self.coefficients = prepare::<T>(coefficients)?;
+    /// Rejects different channel counts before mutation.
+    pub fn copy_state(&mut self, source: &Self) -> Result<(), StatefulError> {
+        if self.history.len() != source.history.len() {
+            return Err(StatefulError::Shape);
+        }
+        self.history.copy_from_slice(&source.history);
         Ok(())
     }
-    /// Clear history without changing coefficients or allocating.
-    pub fn reset(&mut self) {
-        self.history.fill([T::ZERO; 4]);
+
+    /// Prepare `y = (1 - a) * x + a * previous`, for `0 <= a < 1`.
+    /// # Errors
+    /// Rejects an invalid coefficient, policy or prepared size.
+    pub fn one_pole(
+        channels: NonZeroUsize,
+        block: NonZeroUsize,
+        a: f64,
+    ) -> Result<Self, StatefulError> {
+        if !(0.0..1.0).contains(&a) {
+            return Err(StatefulError::Parameters);
+        }
+        let mut filter = Self::new(channels, block, first_order(a, 0.0, 0.0))?;
+        filter.coefficients[0] = T::complement(filter.coefficients[3]);
+        Ok(filter)
     }
+
     /// Process all planes atomically with bounded prepared storage.
     /// # Errors
     /// Rejects invalid shape, a block larger than prepared, arithmetic failure
@@ -141,28 +124,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         self.history.copy_from_slice(&self.candidate);
         Ok(())
     }
-    /// Copy unpacked history between equally shaped prepared filters.
-    /// # Errors
-    /// Rejects different channel counts before mutation.
-    pub fn copy_state(&mut self, source: &Self) -> Result<(), StatefulError> {
-        if self.history.len() != source.history.len() {
-            return Err(StatefulError::Shape);
-        }
-        self.history.copy_from_slice(&source.history);
-        Ok(())
-    }
-    /// Set unity-DC section history to constant unpacked input levels.
-    /// # Errors
-    /// Rejects different channel counts before mutation.
-    pub fn settle_working(&mut self, levels: &[T::History]) -> Result<(), StatefulError> {
-        if self.history.len() != levels.len() {
-            return Err(StatefulError::Shape);
-        }
-        for (history, &level) in self.history.iter_mut().zip(levels) {
-            *history = [level; 4];
-        }
-        Ok(())
-    }
+
     /// Filter unpacked planes without a PCM store between compatible stages.
     /// # Errors
     /// Rejects invalid shapes or working arithmetic overflow.
@@ -185,14 +147,52 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         }
         Ok(())
     }
-    /// Heap bytes prepared for history, candidate history and output.
-    #[must_use]
-    pub fn storage_bytes(&self) -> usize {
+
+    /// Clear history without changing coefficients or allocating.
+    pub fn reset(&mut self) {
+        self.history.fill([T::ZERO; 4]);
+    }
+
+    /// Replace coefficients without changing history. Refusal changes nothing.
+    /// # Errors
+    /// Rejects nonfinite, out-of-range or quantized unstable coefficients.
+    pub fn retune(&mut self, coefficients: Coefficients<f64>) -> Result<(), StatefulError> {
+        self.coefficients = prepare::<T>(coefficients)?;
+        Ok(())
+    }
+
+    /// Set unity-DC section history to constant unpacked input levels.
+    /// # Errors
+    /// Rejects different channel counts before mutation.
+    pub fn settle_working(&mut self, levels: &[T::History]) -> Result<(), StatefulError> {
+        if self.history.len() != levels.len() {
+            return Err(StatefulError::Shape);
+        }
+        for (history, &level) in self.history.iter_mut().zip(levels) {
+            *history = [level; 4];
+        }
+        Ok(())
+    }
+}
+
+impl<T: StatefulSample, P: SamplePolicy<T>> crate::PreparedStorage for TypedFilter<T, P> {
+    fn storage_bytes(&self) -> usize {
         size_of_val(&*self.history)
             .saturating_add(size_of_val(&*self.candidate))
             .saturating_add(size_of_val(&*self.output))
     }
 }
+
+fn first_order(a: f64, b0: f64, b1: f64) -> Coefficients<f64> {
+    Coefficients {
+        b0,
+        b1,
+        b2: 0.0,
+        a1: -a,
+        a2: 0.0,
+    }
+}
+
 fn step<T: StatefulSample>(
     history: &mut [T::History; 4],
     coefficients: &[T::History; 5],
@@ -203,6 +203,7 @@ fn step<T: StatefulSample>(
     *history = [x, x1, y, y1];
     Ok(y)
 }
+
 fn prepare<T: StatefulSample>(c: Coefficients<f64>) -> Result<[T::History; 5], StatefulError> {
     let values = [c.b0, c.b1, c.b2, -c.a1, -c.a2];
     let mut prepared = [T::ZERO; 5];

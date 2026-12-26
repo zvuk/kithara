@@ -11,6 +11,7 @@ pub(crate) fn interleave<E: Copy>(source: PlanarView<'_, E>, output: &mut [E]) {
         }
     }
 }
+
 pub(crate) fn unpack<E: Copy>(
     input: &[E],
     width: NonZeroUsize,

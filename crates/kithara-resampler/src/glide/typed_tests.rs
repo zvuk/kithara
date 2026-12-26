@@ -22,6 +22,7 @@ macro_rules! typed_pools {
         struct TypedPools {
             raw: PoolSlot<f32>,
             integer: PoolSlot<VecKey<i128, 8>>,
+            positions: PoolSlot<VecKey<(usize, f64), 8>>,
             double: PoolSlot<VecKey<f64, 8>>,
             f32s: PoolSlot<VecKey<Sample<f32>, 8>>,
             f64s: PoolSlot<VecKey<Sample<f64>, 8>>,
@@ -30,7 +31,7 @@ macro_rules! typed_pools {
         fn pools(bytes: usize) -> PoolRegion<TypedPools> {
             let config = PoolConfig::builder().max_buffers(64).build();
             TypedPools::builder(OverallBudget(bytes))
-                .raw(config).integer(config).double(config)
+                .raw(config).integer(config).double(config).positions(config)
                 .f32s(config).f64s(config)$(.$name(config))+
                 .build().expect("typed pool budget")
         }
@@ -306,6 +307,16 @@ fn pending_impulse_keeps_the_ramp_cutoff_across_input_splits() {
         (ramp, out)
     };
     assert_eq!(render(4), render(7));
+}
+
+#[kithara::test(native)]
+fn absolute_coordinates_survive_output_splits() {
+    let mut input = [Sample::<i64>::new(0).expect("zero"); 9];
+    input[7] = Sample::<i64>::new(1 << 60).expect("impulse");
+    let run = |cap| drain(&mut processor(1.4, false), &input, cap);
+    let whole = run(6);
+    assert_eq!(whole.1[5], input[7]);
+    assert_eq!(run(3), whole);
 }
 
 #[kithara::test(native)]
