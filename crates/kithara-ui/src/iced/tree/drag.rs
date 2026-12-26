@@ -12,6 +12,7 @@ use iced::{
             tree::{State, Tag},
         },
     },
+    keyboard::{self, Modifiers},
 };
 
 use super::host::Zone;
@@ -21,7 +22,7 @@ use crate::{
         window::DragGhost,
     },
     iced::{layer::draw_host_layer, table::carried},
-    interact::{Input, LeadPointer, PointerInput, iced as iced_interact},
+    interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
 };
@@ -43,6 +44,9 @@ pub(super) struct Root {
     ghost: DragGhost,
     hovered: Option<String>,
     lead: LeadPointer,
+    /// The modifiers that are held, for an engine that stands since the last
+    /// change of them and did not hear it.
+    modifiers: Modifiers,
     text: RefCell<Option<TextContext>>,
 }
 
@@ -51,10 +55,20 @@ impl Root {
     /// it ask the same lead, so a pointer that one of them follows is the only
     /// one for all.
     fn hears(&mut self, event: &Event) -> bool {
+        if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
+            self.modifiers = *modifiers;
+        }
         match iced_interact::input(event) {
             Some(Input::Pointer(pointer)) => self.lead.admits(pointer),
             _ => true,
         }
+    }
+
+    /// The event that the tree hears first: before a press, the held modifiers.
+    fn before(&self, event: &Event) -> Option<Event> {
+        let input = iced_interact::input(event)?;
+        matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Down)
+            .then(|| Event::Keyboard(keyboard::Event::ModifiersChanged(self.modifiers)))
     }
 
     fn follow(
@@ -130,14 +144,17 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
             shell.capture_event();
             return;
         }
+        let before = self.root.before(event);
         let overlay = RefCell::new(&mut self.overlay);
         self.root.follow(
             shell,
             |local| {
-                overlay
-                    .borrow_mut()
-                    .as_overlay_mut()
-                    .update(event, layout, cursor, renderer, clipboard, local);
+                for event in before.iter().chain([event]) {
+                    overlay
+                        .borrow_mut()
+                        .as_overlay_mut()
+                        .update(event, layout, cursor, renderer, clipboard, local);
+                }
             },
             |operation| {
                 overlay
@@ -347,6 +364,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             ghost: DragGhost::new(None, self.skin),
             hovered: None,
             lead: LeadPointer::default(),
+            modifiers: Modifiers::default(),
             text: RefCell::new(None),
         })
     }
@@ -379,14 +397,17 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         {
             shell.request_redraw();
         }
+        let before = root.before(event);
         let child = RefCell::new((&mut self.child, &mut children[0]));
         root.follow(
             shell,
             |local| {
                 let (child, tree) = &mut *child.borrow_mut();
-                child.as_widget_mut().update(
-                    tree, event, layout, cursor, renderer, clipboard, local, viewport,
-                );
+                for event in before.iter().chain([event]) {
+                    child.as_widget_mut().update(
+                        tree, event, layout, cursor, renderer, clipboard, local, viewport,
+                    );
+                }
             },
             |operation| {
                 let (child, tree) = &mut *child.borrow_mut();

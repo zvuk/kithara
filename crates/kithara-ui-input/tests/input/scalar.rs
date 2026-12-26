@@ -2,7 +2,8 @@ use kithara_platform::time::Instant;
 use kithara_test_utils::kithara;
 use kithara_ui_draw::{Pt, Rect};
 use kithara_ui_input::{
-    CursorShape, Hit, Hover, Input, Outcome, PointerPhase, Scroll, mouse as mouse_input,
+    CursorShape, Hit, Hover, Input, Key, Modifiers, Outcome, PointerPhase, Scroll,
+    mouse as mouse_input,
     recognizers::{Scalar, ScalarState, Track, WheelStep},
 };
 
@@ -38,6 +39,7 @@ fn drag(value: f32) -> Scalar {
         .track(Track::RelativeVertical {
             value,
             range: 128.0,
+            fine: None,
         })
         .hover(Hover::new(CursorShape::ResizeV))
         .build()
@@ -48,6 +50,7 @@ fn resetting(reset: f32) -> Scalar {
         .track(Track::RelativeVertical {
             range: 128.0,
             value: 0.8,
+            fine: None,
         })
         .hover(Hover::new(CursorShape::ResizeV))
         .reset(reset)
@@ -59,6 +62,7 @@ fn wheel_drag() -> Scalar {
         .track(Track::RelativeVertical {
             range: 140.0,
             value: 0.5,
+            fine: None,
         })
         .hover(Hover::new(CursorShape::ResizeV))
         .wheel(WheelStep {
@@ -592,5 +596,137 @@ fn without_a_reset_the_second_press_is_an_ordinary_press() {
         seeking.on_input(&mut state, moved_on_meter(20.0), &on_meter(20.0), now),
         Outcome::set(0.75),
         "and it armed the gesture, so the move that follows still drags"
+    );
+}
+
+fn dial() -> Scalar {
+    Scalar::builder()
+        .track(Track::RelativeVertical {
+            range: 128.0,
+            value: 0.5,
+            fine: Some(0.25),
+        })
+        .hover(Hover::new(CursorShape::ResizeV))
+        .keys(WheelStep {
+            step: 0.125,
+            value: 0.5,
+        })
+        .reset(0.25)
+        .build()
+}
+
+const fn shift(held: bool) -> Input<'static> {
+    Input::ModifiersChanged(Modifiers::new(false, false, false, held))
+}
+
+const fn key(key: Key<'static>, modifiers: Modifiers) -> Input<'static> {
+    Input::KeyPressed {
+        key,
+        modifiers,
+        text: None,
+    }
+}
+
+#[kithara::test]
+fn shift_scales_the_travel_from_the_value_the_drag_stands_at() {
+    let dial = dial();
+    let mut state = ScalarState::default();
+    let now = Instant::now();
+    dial.on_input(&mut state, pointer(PointerPhase::Down), &hit(33.0), now);
+
+    for (input, expected) in [
+        (moved(17.0), Outcome::set(0.625)),
+        (shift(true), Outcome::IGNORED),
+        (moved(17.0), Outcome::captured()),
+        (moved(1.0), Outcome::set(0.65625)),
+        (shift(false), Outcome::IGNORED),
+        (moved(1.0), Outcome::captured()),
+        (moved(-15.0), Outcome::set(0.78125)),
+        (moved(-300.0), Outcome::set(1.0)),
+        (moved(-301.0), Outcome::captured()),
+    ] {
+        assert_eq!(
+            dial.on_input(&mut state, input, &hit(17.0), now),
+            expected,
+            "{input:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::horizontal(Track::RelativeHorizontal { scale: 0.5, value: 0.5 })]
+#[case::pixels(Track::HorizontalPixels {
+    minimum: 28.0,
+    maximum: None,
+    direction: 1.0,
+    value: 64.0,
+})]
+fn a_track_without_a_fine_drag_does_not_notice_shift(#[case] track: Track) {
+    let now = Instant::now();
+    let walk = |shifts: bool| {
+        let drag = sliding(track);
+        let mut state = ScalarState::default();
+        [130.0, 150.0, 151.0, 90.0]
+            .into_iter()
+            .enumerate()
+            .map(|(step, x)| {
+                let at = Some(Pt { x, y: x / 10.0 });
+                let phase = if step == 0 {
+                    PointerPhase::Down
+                } else {
+                    PointerPhase::Move
+                };
+                let hit = Hit::new(at, rail());
+                if shifts {
+                    let told = drag.on_input(&mut state, shift(step % 2 == 0), &hit, now);
+                    assert_eq!(told, Outcome::IGNORED);
+                }
+                drag.on_input(
+                    &mut state,
+                    Input::Pointer(mouse_input(phase, at)),
+                    &hit,
+                    now,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(walk(true), walk(false));
+}
+
+#[kithara::test]
+fn a_key_steps_the_value_unless_a_shortcut_holds_it() {
+    let dial = dial();
+    let (plain, control) = (
+        Modifiers::default(),
+        Modifiers::new(false, true, false, false),
+    );
+    let mut state = ScalarState::default();
+    let now = Instant::now();
+    for (pressed, expected) in [
+        (Key::ArrowUp, Outcome::set(0.625)),
+        (Key::ArrowRight, Outcome::set(0.625)),
+        (Key::ArrowDown, Outcome::set(0.375)),
+        (Key::ArrowLeft, Outcome::set(0.375)),
+        (Key::Home, Outcome::set(0.0)),
+        (Key::End, Outcome::set(1.0)),
+        (Key::Enter, Outcome::set(0.25)),
+        (Key::Space, Outcome::set(0.25)),
+        (Key::Escape, Outcome::IGNORED),
+    ] {
+        assert_eq!(
+            dial.on_input(&mut state, key(pressed, plain), &hit(100.0), now),
+            expected,
+            "{pressed:?}"
+        );
+        assert_eq!(
+            dial.on_input(&mut state, key(pressed, control), &hit(100.0), now),
+            Outcome::IGNORED,
+            "{pressed:?} with a shortcut modifier"
+        );
+    }
+    assert_eq!(
+        drag(0.5).on_input(&mut state, key(Key::ArrowUp, plain), &hit(17.0), now),
+        Outcome::IGNORED,
+        "a track without keys leaves them to whoever is behind"
     );
 }

@@ -453,6 +453,7 @@ where
     fn mount_shown(&mut self) -> Result<(), RunError> {
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
+        let held = self.root.modifiers();
         self.root = mount(
             &self.app,
             &self.config,
@@ -462,6 +463,7 @@ where
             self.clock,
             &self.view,
         )?;
+        self.root.tell_modifiers(held);
         self.root
             .handle_window_event(WindowEvent::Resize(self.size))
             .map(|_| ())

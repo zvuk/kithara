@@ -2,7 +2,7 @@ use iced::{
     Background, Border, Color, Element, Length, Padding, Rectangle,
     advanced::{layout::Layout, mouse::Cursor},
     alignment::{Horizontal, Vertical},
-    widget::{Container, container, container::Style as ContainerStyle},
+    widget::{Container, Space, container, container::Style as ContainerStyle},
 };
 
 use super::{
@@ -45,32 +45,49 @@ impl<'a> Rendered<'a> {
         Self::new(element, Horizontal::Left)
     }
 
-    pub(super) fn with_hint(self, hint: &'a str, skin: &Skin) -> Self {
-        let background = Color::from(skin.rgba(skin.pop.background));
-        let border = Color::from(skin.rgba(skin.pop.frame.border));
-        let text_color = Color::from(skin.rgba(skin.nav.text.color));
-        let radius = skin.pop.frame.radius;
-        let border_width = skin.pop.frame.border_width;
-        let label = container(
-            iced::widget::text(hint)
-                .size(skin.nav.text.size)
-                .color(text_color),
-        )
-        .padding(padding(consts::HINT_PAD_X, consts::HINT_PAD_Y))
-        .style(move |_| ContainerStyle {
-            background: Some(Background::Color(background)),
-            border: Border {
-                color: border,
-                width: border_width,
-                radius: radius.into(),
-            },
-            ..ContainerStyle::default()
-        });
-        let wrapped =
-            iced::widget::tooltip(self.element, label, iced::widget::tooltip::Position::Right)
-                .gap(consts::HINT_GAP);
-        Self::new(wrapped.into(), self.align)
+    pub(super) fn map(
+        self,
+        wrap: impl FnOnce(Element<'a, Published>) -> Element<'a, Published>,
+    ) -> Self {
+        Self::new(wrap(self.element), self.align)
     }
+}
+
+/// Gives an element its hover title. An empty title draws nothing and keeps the
+/// wrap, because this toolkit drops the state below a wrap that comes or goes.
+pub(super) fn hinted<'a>(
+    element: Element<'a, Published>,
+    hint: Option<&str>,
+    skin: &Skin,
+) -> Element<'a, Published> {
+    let label = hint.map_or_else(|| Space::new().into(), |hint| hint_pill(hint, skin));
+    iced::widget::tooltip(element, label, iced::widget::tooltip::Position::Right)
+        .gap(consts::HINT_GAP)
+        .into()
+}
+
+fn hint_pill<'a>(hint: &str, skin: &Skin) -> Element<'a, Published> {
+    let background = Color::from(skin.rgba(skin.pop.background));
+    let border = Color::from(skin.rgba(skin.pop.frame.border));
+    let text_color = Color::from(skin.rgba(skin.nav.text.color));
+    let radius = skin.pop.frame.radius;
+    let border_width = skin.pop.frame.border_width;
+    container(
+        iced::widget::text(hint.to_owned())
+            .size(skin.nav.text.size)
+            .color(text_color),
+    )
+    .padding(padding(consts::HINT_PAD_X, consts::HINT_PAD_Y))
+    .style(move |_| ContainerStyle {
+        background: Some(Background::Color(background)),
+        border: Border {
+            color: border,
+            width: border_width,
+            radius: radius.into(),
+        },
+        ..ContainerStyle::default()
+    })
+    .into()
 }
 
 pub(super) fn padding(horizontal: f32, vertical: f32) -> Padding {
@@ -288,6 +305,7 @@ impl HostedLayout {
                 path,
                 secondary,
                 double,
+                button,
                 child,
                 ..
             } => Self::Pressable {
@@ -297,6 +315,7 @@ impl HostedLayout {
                     presses: Presses {
                         secondary: secondary.is_some(),
                         double: double.is_some(),
+                        keys: button.is_some(),
                     },
                 },
                 child: Some(Box::new(Self::new(child, ctx, skin))),
@@ -778,6 +797,8 @@ mod tests {
             press: model(interner.intern("deck.eq.menu", &origin).unwrap()),
             secondary: None,
             double: None,
+            button: None,
+            hint: None,
             child: Box::new(ExpandedNode::Adaptive {
                 measure: MeasureSpec::Read(model(
                     interner.intern("deck.eq.bands", &origin).unwrap(),
@@ -847,6 +868,8 @@ mod tests {
             press: model(interner.intern("ui.menu.toggle", &origin).unwrap()),
             secondary: None,
             double: None,
+            button: None,
+            hint: None,
             child: Box::new(control(&mut interner, &origin, "cell", content)),
         };
 

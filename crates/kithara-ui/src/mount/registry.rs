@@ -26,7 +26,7 @@ macro_rules! controls {
                 $crate::mount::window::title_bar::host::TitleBar::builder().label(*label).build();
             WindowControls { style } {} => apply
                 $crate::mount::Controls { style: *style };
-            Text { style } { elide, label, color, active_color, active, align, font, weight } => apply
+            Text { style } { elide, label, color, active_color, active, align, font, weight, hint: _hint } => apply
                 $crate::mount::Text { style: *style },
                 $crate::mount::label::text::host::Text::builder()
                     .maybe_elide(*elide)
@@ -56,9 +56,9 @@ macro_rules! controls {
                     .label(*label)
                     .maybe_style(*style)
                     .build();
-            TabLarge {} { label } => painted
-                $crate::mount::Tab,
-                $crate::mount::press::tab::host::Tab::builder().label(*label).build();
+            TabLarge { side } { label } => painted
+                $crate::mount::Tab { side: *side },
+                $crate::mount::press::tab::host::Tab::builder().label(*label).side(*side).build();
             Button { style } { label, icon, active_label, frame } => painted
                 $crate::mount::Button { style: *style },
                 $crate::mount::press::button::host::Button::builder()
@@ -205,9 +205,14 @@ macro_rules! controls {
                     .maybe_master(master.as_ref())
                     .maybe_active(active.as_ref())
                     .build();
-            Knob { style } { label } => painted
+            Knob { style } { label, origin, resets: _resets, disabled, hint: _hint } => apply
                 $crate::mount::Knob { style: *style },
-                $crate::mount::scalar::knob::host::Knob::builder().maybe_label(*label).build();
+                $crate::mount::scalar::knob::host::Knob::builder()
+                    .maybe_disabled(disabled.as_ref())
+                    .maybe_label(*label)
+                    .origin(*origin)
+                    .style(*style)
+                    .build();
             Meter {} {} => painted $crate::mount::Meter;
             VuStereo { style } {} => painted
                 $crate::mount::VuStereo { style: *style },

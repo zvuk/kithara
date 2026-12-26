@@ -80,6 +80,8 @@ pub struct DemoReads {
     scene: SceneState,
     stress: StressState,
     library_query: String,
+    /// The one tab of the rail that is open.
+    rail: String,
     tree_expanded: Vec<bool>,
     tree_rows: Vec<TreeRow<'static>>,
     tree_visible_indices: Vec<usize>,
@@ -89,7 +91,7 @@ pub struct DemoReads {
     table_columns: [bool; 9],
     table_widths: BTreeMap<String, f64>,
     vis_levels: [f32; 2],
-    knobs: [f64; 4],
+    knobs: [f64; 5],
     button_cue: bool,
     button_play: bool,
     button_sync: bool,
@@ -160,9 +162,10 @@ impl Default for DemoReads {
             collapsed: BTreeSet::new(),
             clock: ClockState::default(),
             context: ContextState::default(),
-            knobs: [0.35, 0.5, 0.65, 0.8],
+            knobs: [0.35, 0.5, 0.65, 0.8, 0.6],
             levels_volume: 0.7,
             library_query: String::new(),
+            rail: consts::RAIL_OPEN.to_owned(),
             library_scope: 0,
             menu: MenuState::default(),
             pivot: PivotState::default(),
@@ -219,6 +222,9 @@ impl DemoReads {
             ("demo.volume" | "player.output.volume", WriteValue::Scalar(value)) => {
                 self.volume = value.clamp(0.0, 1.0);
             }
+            ("demo.knob.reset", WriteValue::Trigger) => {
+                self.demo_write("demo.knob.start", WriteValue::Scalar(consts::KNOB_RESET));
+            }
             (id, WriteValue::Scalar(value)) => {
                 if let Some(knob) = knob(id) {
                     self.knobs[knob] = value.clamp(0.0, 1.0);
@@ -266,6 +272,11 @@ impl DemoReads {
                     && !self.collapsed.remove(module)
                 {
                     self.collapsed.insert(module.to_owned());
+                }
+            }
+            ("gallery.rail.open", WriteValue::Trigger) => {
+                if let Some(tab) = scope.get("tab") {
+                    tab.clone_into(&mut self.rail);
                 }
             }
             ("gallery.table.select_preset", WriteValue::Index(index)) => {
@@ -631,6 +642,7 @@ impl Reads for DemoReads {
             "demo.toggle.on" => ReadValue::Bool(self.toggle_on),
             "demo.toggle.off" => ReadValue::Bool(self.toggle_off),
             "demo.checkbox.on" => ReadValue::Bool(self.checkbox_on),
+            "gallery.rail.open" => ReadValue::Bool(scope.get("tab") == Some(self.rail.as_str())),
             "demo.checkbox.off" => ReadValue::Bool(self.checkbox_off),
             "demo.chip.active" => ReadValue::Bool(self.chip_active),
             "demo.chip.inactive" => ReadValue::Bool(self.chip_inactive),

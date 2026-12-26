@@ -1,7 +1,7 @@
 use std::any::Any;
 
 use iced::{
-    Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
+    Border, Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
         Clipboard, Renderer as _, Shell, Widget as IcedWidget,
         layout::{self, Layout},
@@ -17,21 +17,25 @@ use iced::{
 };
 use kithara_platform::time::Instant;
 
-use super::geometry::HostedLayout;
+use super::{control::HostedControl, geometry::HostedLayout};
 use crate::{
+    backends::rect_rectangle,
+    consts,
     engine::{Engine, Presses, Target},
     expand::ExpandedNode,
     iced::{
-        controls::sync_tree_scroll,
-        immediate::Pressed,
+        controls::{snapped, sync_tree_scroll},
+        immediate::{Pressed, clipped},
         picker::{hosted_picker_overlay, sync_picker},
+        skin::IcedSkin,
         table::sync_table_scroll,
         text_input::sync_text_input,
         tree::engine as engine_event,
     },
-    interact::{Input, PointerPhase, iced as iced_interact},
+    interact::{Hit, Input, PointerPhase, iced as iced_interact},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
+    skin::ColorRole,
 };
 
 #[derive(Clone, Copy)]
@@ -51,6 +55,7 @@ pub(super) fn module_host<'a>(
         child,
         layout: HostedLayout::module(spec),
         outline: spec.drop.unwrap_or_default(),
+        focus: Border::default(),
         os_hovered: spec.os_hovered,
     })
 }
@@ -59,13 +64,38 @@ pub(super) fn pressable<'a>(
     child: Element<'a, Published>,
     path: &str,
     presses: Presses,
+    skin: &Skin,
 ) -> Element<'a, Published> {
     Element::new(Host {
         child,
         layout: HostedLayout::pressable(path, presses),
         outline: Border::default(),
+        focus: focus_ring(skin),
         os_hovered: false,
     })
+}
+
+/// Hosts one control that takes the focus where no engine stands above it.
+pub(super) fn control<'a>(
+    child: Element<'a, Published>,
+    control: Option<HostedControl>,
+    skin: &Skin,
+) -> Element<'a, Published> {
+    Element::new(Host {
+        child,
+        layout: HostedLayout::SelfMeasuredControl(control),
+        outline: Border::default(),
+        focus: focus_ring(skin),
+        os_hovered: false,
+    })
+}
+
+fn focus_ring(skin: &Skin) -> Border {
+    Border {
+        color: skin.color(ColorRole::AccentStrong),
+        width: consts::FOCUS_WIDTH,
+        ..Border::default()
+    }
 }
 
 pub(super) fn host<'a>(
@@ -78,6 +108,7 @@ pub(super) fn host<'a>(
         child,
         layout: HostedLayout::new(root, ctx, skin),
         outline: Border::default(),
+        focus: focus_ring(skin),
         os_hovered: false,
     })
 }
@@ -86,6 +117,8 @@ struct Host<'a> {
     child: Element<'a, Published>,
     layout: HostedLayout,
     outline: Border,
+    /// The ring around the control that the keyboard drives.
+    focus: Border,
     os_hovered: bool,
 }
 
@@ -147,6 +180,33 @@ impl Zone {
 }
 
 impl Host<'_> {
+    /// The box of the control that the keyboard drives, unless a window around
+    /// it hides a part of it.
+    fn focused_bounds(
+        &self,
+        engine: &Engine,
+        layout: Layout<'_>,
+        viewport: Rectangle,
+    ) -> Option<Rectangle> {
+        let path = engine.outlined_path()?;
+        let hit = |cursor| {
+            self.layout
+                .targets_with_engine(layout, cursor, Some(engine))
+                .into_iter()
+                .find(|target| target.path == path)
+                .map(|target| target.hit)
+        };
+        let bounds = rect_rectangle(hit(Cursor::Unavailable)?.area());
+        let inner = bounds.shrink(consts::FOCUS_WIDTH / 2.0);
+        [
+            inner.position(),
+            Point::new(inner.x + inner.width, inner.y + inner.height),
+        ]
+        .into_iter()
+        .all(|corner| hit(clipped(Cursor::Available(corner), viewport)).is_some_and(Hit::over))
+        .then(|| snapped(bounds))
+    }
+
     fn route_input(
         &self,
         engine: &mut Engine,
@@ -285,7 +345,18 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             cursor,
             viewport,
         );
-        if tree.state.downcast_ref::<State>().zone.hovered || self.os_hovered {
+        let state = tree.state.downcast_ref::<State>();
+        if let Some(bounds) = self.focused_bounds(&state.engine, layout, *viewport) {
+            renderer.fill_quad(
+                Quad {
+                    bounds: bounds.expand(consts::FOCUS_REACH),
+                    border: self.focus,
+                    ..Quad::default()
+                },
+                Color::TRANSPARENT,
+            );
+        }
+        if state.zone.hovered || self.os_hovered {
             renderer.fill_quad(
                 Quad {
                     bounds: layout.bounds(),
@@ -445,6 +516,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let event = pasted.as_ref().unwrap_or(event);
         let input = iced_interact::input_at(event, cursor);
         let focus_before = state.engine.focused_path().map(ToOwned::to_owned);
+        let outlined_before = state.engine.outlined_path().map(ToOwned::to_owned);
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
         let text_before = state.engine.text_input_snapshots();
@@ -499,6 +571,9 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 shell,
                 viewport,
             );
+        }
+        if outlined_before.as_deref() != state.engine.outlined_path() {
+            shell.request_redraw();
         }
         let item_projection_changed = item_was_pressed || state.engine.has_pressed_item();
         let picker_after = self.layout.picker_snapshots(&state.engine);
@@ -2118,6 +2193,7 @@ mod tests {
             child,
             layout: HostedLayout::Control(None),
             outline: Border::default(),
+            focus: Border::default(),
             os_hovered: false,
         });
         let renderer = headless_renderer();
@@ -2196,6 +2272,7 @@ mod tests {
             child,
             layout: HostedLayout::Control(None),
             outline: Border::default(),
+            focus: Border::default(),
             os_hovered: false,
         });
         let renderer = headless_renderer();
@@ -2513,6 +2590,7 @@ mod tests {
                 child,
                 layout,
                 outline: Border::default(),
+                focus: Border::default(),
                 os_hovered: false,
             });
             let (tree, node) = layout_tree(&mut element, &renderer, viewport);
@@ -4798,6 +4876,7 @@ mod tests {
             child,
             layout: HostedLayout::new(root, ctx(&ui, &reads), builtin::skin()),
             outline: Border::default(),
+            focus: Border::default(),
             os_hovered: false,
         });
         let renderer = headless_renderer();
@@ -4993,7 +5072,7 @@ mod tests {
             Point::new(area.x + area.w / 2.0, area.y + area.h / 2.0)
         };
         let start = center(high_a);
-        let over_b = center(high_b);
+        let over_b = center(high_b) - Vector::new(0.0, 7.0);
         let mut clipboard = clipboard::Null;
         let mut messages = Vec::new();
         let mut shell = Shell::new(&mut messages);
@@ -5068,7 +5147,10 @@ mod tests {
             panic!("the captured strip A knob must publish a control event");
         };
         assert_eq!(path, "mixer/a/high");
-        assert_eq!(action, &ControlAction::SetScalar(0.5));
+        assert_eq!(
+            action,
+            &ControlAction::SetScalar(f64::from(0.5_f32 + 7.0 / 140.0))
+        );
     }
 
     #[kithara::test]

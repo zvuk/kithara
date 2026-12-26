@@ -4,14 +4,15 @@ use kithara_ui_shaping::Elision;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    binding::BindingRef,
+    binding::{BindingRef, HintSource},
     color::ColorSource,
     measure::{Measure, MeasureAxis, RowSide},
     motion::{Motion, Pose},
     style::{
         ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
-        KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TableColumn, TextAlign,
-        TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
+        KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TabSide,
+        TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle,
+        WindowControlsStyle,
     },
 };
 use crate::{
@@ -216,6 +217,13 @@ pub enum ControlNode {
         /// Written by a double click, after the two presses it is made of.
         #[serde(default)]
         double: Option<BindingRef>,
+        /// Makes the target a button. A button takes the focus, and Enter and
+        /// Space press it.
+        #[serde(default)]
+        button: Option<PressButton>,
+        /// Shown while the pointer rests on the target.
+        #[serde(default)]
+        hint: Option<HintSource>,
         child: Box<Self>,
     },
     /// Offsets its child from wherever its container placed it.
@@ -414,6 +422,9 @@ pub enum ControlNode {
         font: Option<Param<FontFamily>>,
         #[serde(default)]
         weight: Option<Param<FontWeight>>,
+        /// Shown while the pointer rests on the run.
+        #[serde(default)]
+        hint: Option<HintSource>,
     },
     Glyph {
         id: NodeId,
@@ -459,6 +470,8 @@ pub enum ControlNode {
         #[serde(default)]
         write: Option<BindingRef>,
         label: String,
+        #[serde(default)]
+        side: TabSide,
     },
     Button {
         id: NodeId,
@@ -851,6 +864,18 @@ pub enum ControlNode {
         label: Option<String>,
         #[serde(default)]
         style: KnobStyle,
+        #[serde(default)]
+        origin: KnobOrigin,
+        /// Written by a double click, Enter or Space, so the owner of the value
+        /// resets it. A knob without one writes the middle of its travel.
+        #[serde(default)]
+        reset: Option<BindingRef>,
+        /// Binds the flag that makes the knob inert.
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        /// Shown while the pointer rests on the knob.
+        #[serde(default)]
+        hint: Option<HintSource>,
     },
     VuStereo {
         id: NodeId,
@@ -877,6 +902,18 @@ pub enum ControlNode {
         #[serde(default)]
         style: VuVerticalStyle,
     },
+}
+
+/// The name and the state of a pressable that is a button. Only a host that
+/// builds an accessibility tree reads them.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PressButton {
+    pub name: String,
+    /// Binds the flag that says the button is pressed in.
+    #[serde(default)]
+    pub active: Option<BindingRef>,
 }
 
 /// Slot item template. Its `content` slot receives the fill document.

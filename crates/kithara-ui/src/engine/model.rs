@@ -94,12 +94,6 @@ pub(crate) enum Kind {
     HeroWave,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Identity {
-    pub(super) kind: Kind,
-    pub(super) path: String,
-}
-
 /// What a pressed activation publishes.
 pub(crate) enum Press {
     /// The control's own activation, and the presses it declares besides.
@@ -155,9 +149,7 @@ pub(crate) enum Descriptor {
     },
     Knob {
         path: String,
-        current: f32,
-        drag_range: f32,
-        wheel_step: f32,
+        knob: KnobInput,
     },
     StereoMeter {
         path: String,
@@ -176,6 +168,40 @@ pub(crate) enum Descriptor {
         wheel_positive: f32,
         wheel_non_positive: f32,
     },
+}
+
+/// How a hand and the keys turn one knob.
+#[derive(Clone, Copy)]
+pub(crate) struct KnobInput {
+    pub(crate) current: f32,
+    pub(crate) drag_range: f32,
+    pub(crate) fine_drag: f32,
+    pub(crate) step: f32,
+    /// Whether a reset is a command to the owner of the value.
+    pub(crate) owner_resets: bool,
+}
+
+impl KnobInput {
+    /// Where a knob without an owner to ask resets: the middle of its travel.
+    const RESET: f32 = 0.5;
+
+    pub(super) fn scalar(self) -> Scalar {
+        let step = WheelStep {
+            step: self.step,
+            value: self.current,
+        };
+        Scalar::builder()
+            .track(Track::RelativeVertical {
+                range: self.drag_range,
+                value: self.current,
+                fine: Some(self.fine_drag),
+            })
+            .hover(Hover::new(CursorShape::ResizeV))
+            .keys(step)
+            .reset(Self::RESET)
+            .wheel(step)
+            .build()
+    }
 }
 
 impl Descriptor {
@@ -261,13 +287,8 @@ impl Descriptor {
         }
     }
 
-    pub(crate) fn knob(path: String, current: f32, drag_range: f32, wheel_step: f32) -> Self {
-        Self::Knob {
-            path,
-            drag_range,
-            wheel_step,
-            current: current.clamp(0.0, 1.0),
-        }
+    pub(crate) fn knob(path: String, knob: KnobInput) -> Self {
+        Self::Knob { path, knob }
     }
 
     pub(super) fn path(&self) -> &str {

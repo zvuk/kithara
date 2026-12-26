@@ -5,7 +5,7 @@ use super::Band;
 use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Pt, Rect},
-    expand::{Binding, BindingKind, BlockSpec, ColorSpec},
+    expand::{Binding, BindingKind, BlockSpec, ColorSpec, HintSpec},
     module::MeasureAxis,
     registry::SECONDS,
     render::{DEFAULT_ZOOM, ReadValue, Reads, custom::CustomKinds},
@@ -137,6 +137,21 @@ impl<'a, 'r> Ctx<'a, 'r> {
             )
         })
         .map(|binding| self.ui.resolve(binding.key))
+    }
+
+    /// The words of a hover title for this frame. An empty read shows none.
+    #[must_use]
+    pub fn hint(self, hint: Option<&HintSpec>) -> Option<&'r str>
+    where
+        'a: 'r,
+    {
+        match hint? {
+            HintSpec::Text(text) => Some(self.ui.resolve(*text)),
+            HintSpec::Read(binding) => match self.read(binding) {
+                Some(ReadValue::Text(text)) => Some(text).filter(|text| !text.is_empty()),
+                _ => None,
+            },
+        }
     }
 
     /// Whether a binding reads true. An absent binding, or one that reads

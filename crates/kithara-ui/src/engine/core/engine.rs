@@ -19,8 +19,20 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
+    pub(crate) fn captures(&self, path: &str) -> bool {
+        self.components
+            .iter()
+            .any(|component| component.path() == path && component.captures_pointer())
+    }
+
+    pub(crate) fn captures_pointer(&self) -> bool {
+        self.components
+            .iter()
+            .any(RetainedComponent::captures_pointer)
+    }
+
     pub(crate) fn cursor(&self, targets: &[Target<'_>]) -> CursorShape {
-        self.router.cursor(&self.components, targets)
+        Router::cursor(&self.components, targets)
     }
 
     pub(crate) fn handle(
@@ -67,6 +79,19 @@ impl Engine {
             component.select_all();
             self.router.focus(path);
         }
+    }
+
+    /// The control that shows a focus ring: one a key drives, and no text
+    /// field, which shows its caret.
+    pub(crate) fn outlined_path(&self) -> Option<&str> {
+        let path = self.router.keyed_path()?;
+        self.components
+            .iter()
+            .any(|component| {
+                component.path() == path
+                    && matches!(component.kind(), Kind::Activation | Kind::Knob)
+            })
+            .then_some(path)
     }
 
     pub(crate) fn picker_snapshot(&self, path: &str) -> Option<PickerSnapshot> {
@@ -128,8 +153,6 @@ impl Engine {
 
     delegate::delegate! {
         to self.router {
-            pub(crate) const fn captures_pointer(&self) -> bool;
-            pub(crate) fn captures(&self, path: &str) -> bool;
             pub(crate) fn focused_path(&self) -> Option<&str>;
         }
     }

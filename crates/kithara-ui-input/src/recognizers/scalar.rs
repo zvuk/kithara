@@ -2,8 +2,8 @@ use kithara_platform::time::Instant;
 use kithara_ui_draw::{Pt, Rect};
 
 use super::{
-    super::{CursorShape, Hit, Hover, Input, Outcome, PointerInput, PointerPhase},
-    DoubleClick, wheel,
+    super::{CursorShape, Hit, Hover, Input, Key, Outcome, PointerInput, PointerPhase},
+    DoubleClick, HeldKeys, wheel,
 };
 
 /// How a pointer position becomes a value. A relative track counts travel
@@ -12,7 +12,12 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Track {
     /// Vertical travel divided by `range` and added to `value`; up is positive.
-    RelativeVertical { range: f32, value: f32 },
+    /// While Shift is held the travel is multiplied by `fine`, when it is set.
+    RelativeVertical {
+        range: f32,
+        value: f32,
+        fine: Option<f32>,
+    },
     /// Horizontal travel over the area's width, scaled and *subtracted* from
     /// `value`. Content follows the pointer under a fixed playhead, so dragging
     /// right walks backward.
@@ -37,35 +42,22 @@ impl Track {
     const fn arms(self) -> bool {
         !matches!(self, Self::HorizontalClick)
     }
-
-    /// The same track counting from a new value.
-    ///
-    /// A relative track starts from its build value. A host that keeps widgets
-    /// must rebuild it when the endpoint moves, or the next drag resets the
-    /// control. An absolute track reads the position itself and has nothing to
-    /// move. A pixel track holds a width, not an endpoint fraction.
-    #[must_use]
-    pub const fn at(self, value: f32) -> Self {
-        match self {
-            Self::RelativeVertical { range, .. } => Self::RelativeVertical { range, value },
-            Self::RelativeHorizontal { scale, .. } => Self::RelativeHorizontal { scale, value },
-            Self::HorizontalPixels { .. }
-            | Self::AbsoluteVertical
-            | Self::AbsoluteHorizontal
-            | Self::HorizontalClick => self,
-        }
-    }
 }
 
 #[derive(bon::Builder)]
 pub struct Scalar {
     hover: Hover,
+    /// The value the arrow keys step from, and the step.
+    keys: Option<WheelStep>,
+    /// The value that the second press of a double click sets and, where the
+    /// keys drive the control, Enter or Space.
     reset: Option<f32>,
     wheel: Option<WheelStep>,
     track: Track,
 }
 
-/// Opt-in wheel stepping: the current normalized value plus the per-tick step.
+/// Opt-in stepping by the wheel or the arrow keys: the current normalized value
+/// plus the step.
 #[derive(Clone, Copy)]
 pub struct WheelStep {
     pub step: f32,
@@ -76,8 +68,16 @@ pub struct WheelStep {
 #[fieldwork(opt_in, get)]
 pub struct ScalarState {
     double_click: DoubleClick,
+    held: HeldKeys,
     #[field(get = captures_pointer)]
     active: bool,
+    fine: bool,
+    /// Whether the last input was a reset. The owner of the value reads it when
+    /// the owner, and not the recognizer, knows the value to reset to.
+    #[field(get = was_reset)]
+    reset: bool,
+    position: f32,
+    value: f32,
     start_position: f32,
     start_value: f32,
     start_direction: f32,
@@ -86,8 +86,37 @@ pub struct ScalarState {
 }
 
 impl ScalarState {
+    fn arm(&mut self, position: f32, value: f32) {
+        self.start_position = position;
+        self.position = position;
+        self.start_value = value;
+        self.value = value;
+    }
+
+    /// Forgets the keys that are down, for a control that lost the keyboard.
+    pub fn blur(&mut self) {
+        self.held = HeldKeys::default();
+    }
+
     pub fn cancel_pointer(&mut self) {
         self.active = false;
+    }
+
+    /// Counts the travel from here on at another speed, from the value the
+    /// drag stands at.
+    fn refine(&mut self, fine: bool) {
+        if self.fine != fine {
+            self.fine = fine;
+            self.arm(self.position, self.value);
+        }
+    }
+
+    /// Ends the gesture with the value, so that a hand that is still down turns
+    /// nothing until its next press.
+    fn reset_to(&mut self, value: f32) -> Outcome {
+        self.active = false;
+        self.reset = true;
+        Outcome::set(value)
     }
 }
 
@@ -104,6 +133,7 @@ impl Scalar {
         hit: &Hit,
         now: Instant,
     ) -> Outcome {
+        state.reset = false;
         match input {
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
                 let Some(position) = hit.inside() else {
@@ -112,15 +142,13 @@ impl Scalar {
                 if let Some(value) = self.reset
                     && state.double_click.register(position, now)
                 {
-                    state.active = false;
-                    return Outcome::set(value);
+                    return state.reset_to(value);
                 }
                 let travel_position = pointer.at.unwrap_or(position);
                 state.active = self.track.arms();
                 match self.track {
                     Track::RelativeVertical { value, .. } => {
-                        state.start_position = travel_position.y;
-                        state.start_value = value;
+                        state.arm(travel_position.y, value);
                         Outcome::captured()
                     }
                     Track::RelativeHorizontal { value, .. } => {
@@ -151,9 +179,15 @@ impl Scalar {
                 at: Some(at),
                 ..
             }) if state.active => match self.track {
-                Track::RelativeVertical { range, .. } => Outcome::set(
-                    (state.start_value + (state.start_position - at.y) / range).clamp(0.0, 1.0),
-                ),
+                Track::RelativeVertical { range, fine, .. } => {
+                    let scale = fine.filter(|_| state.fine).unwrap_or(1.0);
+                    let travel = (state.start_position - at.y) / range * scale;
+                    state.position = at.y;
+                    moved(
+                        &mut state.value,
+                        (state.start_value + travel).clamp(0.0, 1.0),
+                    )
+                }
                 Track::RelativeHorizontal { scale, .. } => {
                     let width = hit.area().w;
                     if width > 0.0 {
@@ -200,8 +234,55 @@ impl Scalar {
                 let value = wheel.step.mul_add(steps, wheel.value);
                 Outcome::set(value.clamp(0.0, 1.0))
             }
-            crate::unhandled_input!() => Outcome::IGNORED,
+            Input::ModifiersChanged(modifiers)
+                if matches!(self.track, Track::RelativeVertical { fine: Some(_), .. }) =>
+            {
+                state.refine(modifiers.shift());
+                Outcome::IGNORED
+            }
+            Input::KeyPressed { .. } | Input::KeyReleased { .. } => self.on_key(state, input),
+            Input::InputMethod(_)
+            | Input::ModifiersChanged(_)
+            | Input::Pointer(_)
+            | Input::Wheel(_) => Outcome::IGNORED,
         }
+    }
+
+    /// A key is a command of its own, so it ends the click series before it.
+    fn on_key(&self, state: &mut ScalarState, input: Input<'_>) -> Outcome {
+        let repeats = state.held.repeats(input);
+        let (Some(WheelStep { step, mut value }), Input::KeyPressed { key, modifiers, .. }) =
+            (self.keys, input)
+        else {
+            return Outcome::IGNORED;
+        };
+        if !modifiers.is_plain() {
+            return Outcome::IGNORED;
+        }
+        state.double_click = DoubleClick::default();
+        let next = match key {
+            Key::ArrowUp | Key::ArrowRight => value + step,
+            Key::ArrowDown | Key::ArrowLeft => value - step,
+            Key::Home => 0.0,
+            Key::End => 1.0,
+            Key::Enter | Key::Space if repeats => return Outcome::captured(),
+            Key::Enter | Key::Space => {
+                return self
+                    .reset
+                    .map_or(Outcome::IGNORED, |value| state.reset_to(value));
+            }
+            _ => return Outcome::IGNORED,
+        };
+        moved(&mut value, next.clamp(0.0, 1.0))
+    }
+}
+
+/// An edit that leaves the value where it stands writes nothing.
+fn moved(value: &mut f32, next: f32) -> Outcome {
+    if std::mem::replace(value, next) == next {
+        Outcome::captured()
+    } else {
+        Outcome::set(next)
     }
 }
 

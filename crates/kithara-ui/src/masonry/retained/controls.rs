@@ -1,3 +1,4 @@
+use masonry::accesskit::{Node as AccessNode, Role};
 use num_traits::{ToPrimitive, cast::AsPrimitive};
 
 use super::custom::{HostAction, Repaint};
@@ -42,6 +43,10 @@ use crate::{
 /// does not expose.
 pub(crate) trait MasonryControl {
     fn accepts_input(&self) -> bool;
+
+    /// Says what the control is, and what it stands at, to an accessibility
+    /// reader.
+    fn describe(&self, _node: &mut AccessNode) {}
 
     fn cursor(&self, _hit: &Hit) -> CursorShape {
         CursorShape::None
@@ -194,7 +199,7 @@ mod flags {
         builtin,
         draw::{DrawBuffers, Rect},
         hosts::icons::Mark,
-        module::{ButtonStyle, ChipStyle},
+        module::{ButtonStyle, ChipStyle, TabSide},
         render::{ReadValue, Skin},
     };
 
@@ -238,7 +243,7 @@ mod flags {
             (
                 "TabLarge",
                 Box::new(Painted::pooled(
-                    TabLarge::new(skin),
+                    TabLarge::new(TabSide::Top, skin),
                     labelled(),
                     skin,
                     &DrawBuffers::default(),
@@ -354,116 +359,6 @@ mod analysed {
     }
 }
 
-#[cfg(test)]
-mod dragged {
-    use std::rc::Rc;
-
-    use kithara_test_utils::kithara;
-
-    use super::{HostAction, MasonryControl, Painted};
-    use crate::{
-        atoms::{knob::Knob, painter::Captioned},
-        builtin,
-        draw::{DrawBuffers, Pt, Rect},
-        hosts::controls::Draws,
-        interact::{Hit, Input, PointerPhase, mouse},
-        mount,
-        render::{ControlAction, Published, ReadValue},
-    };
-
-    mod consts {
-        pub(super) const STEP: f32 = 0.05;
-    }
-
-    fn area() -> Rect {
-        Rect {
-            h: 40.0,
-            w: 40.0,
-            x: 0.0,
-            y: 0.0,
-        }
-    }
-
-    #[kithara::test]
-    fn a_knob_drags_on_from_the_value_its_endpoint_last_reported() {
-        let mut knob = mounted(0.5);
-
-        assert!(knob.set_read(&ReadValue::Scalar(0.9)));
-        knob.input(down(20.0), &at(20.0));
-
-        assert!(
-            (dragged(&mut knob, 20.0) - 0.95).abs() < 0.001,
-            "a knob told its endpoint ctx 0.9 must drag on from there"
-        );
-    }
-
-    /// And the same the second time a hand touches it. The knob draws what its
-    /// own gesture authored, so that is where the next one starts. The
-    /// application's answer is a frame behind and can remain absent forever.
-    ///
-    /// The second press lands away from the first. The two presses are then not
-    /// read as a double click, which would reset the knob instead of dragging
-    /// it.
-    #[kithara::test]
-    fn a_knob_drags_on_from_the_value_its_own_last_gesture_set() {
-        let mut knob = mounted(0.5);
-
-        knob.input(down(20.0), &at(20.0));
-        let first = dragged(&mut knob, 20.0);
-        knob.input(up(20.0), &at(20.0));
-        knob.input(down(32.0), &at(32.0));
-
-        assert!(
-            (dragged(&mut knob, 32.0) - (first + f64::from(consts::STEP))).abs() < 0.001,
-            "the second drag must start where the first one left the knob"
-        );
-    }
-
-    fn mounted(value: f32) -> Painted<Knob> {
-        let skin = builtin::skin();
-        let control = mount::scalar::knob::host::Knob::builder().build();
-        let data = Captioned { value, label: None };
-        let grip = control.grip(skin, &data);
-        Painted::pooled(control.painter(skin), data, skin, &DrawBuffers::default()).interactive(
-            grip,
-            "mixer/gain".to_owned(),
-            Rc::new(HostAction::new),
-            control.index_event(),
-        )
-    }
-
-    fn dragged(knob: &mut Painted<Knob>, from: f32) -> f64 {
-        let to = from - builtin::skin().knob.drag_range * consts::STEP;
-        knob.input(moved(to), &at(to))
-            .value()
-            .and_then(|action| action.downcast::<Published>().ok())
-            .and_then(|event| match event {
-                Published::Gesture {
-                    action: ControlAction::SetScalar(value),
-                    ..
-                } => Some(value),
-                _ => None,
-            })
-            .expect("a move after a press must publish a scalar")
-    }
-
-    fn at(y: f32) -> Hit {
-        Hit::new(Some(Pt { y, x: 20.0 }), area())
-    }
-
-    fn down(y: f32) -> Input<'static> {
-        Input::Pointer(mouse(PointerPhase::Down, Some(Pt { y, x: 20.0 })))
-    }
-
-    fn moved(y: f32) -> Input<'static> {
-        Input::Pointer(mouse(PointerPhase::Move, Some(Pt { y, x: 20.0 })))
-    }
-
-    fn up(y: f32) -> Input<'static> {
-        Input::Pointer(mouse(PointerPhase::Up, Some(Pt { y, x: 20.0 })))
-    }
-}
-
 /// The half of the painter contract only a host that keeps its widgets needs.
 ///
 /// A host that rebuilds its tree on every message learns a new value by
@@ -472,6 +367,8 @@ mod dragged {
 /// away the pointer capture feeding it, and the run of clicks a double click
 /// is made of. So it tells the mounted control instead, through here.
 pub(crate) trait Retained: ControlPainter {
+    fn describe(&self, _data: &Self::Data, _node: &mut AccessNode) {}
+
     /// Puts what the endpoint now ctx into the data this painter draws, and
     /// says whether that changed the picture.
     fn set_read(_data: &mut Self::Data, _value: &ReadValue<'_>) -> bool {
@@ -547,6 +444,21 @@ impl Retained for DeckTag {}
 impl Retained for Glyph {}
 
 impl Retained for Knob {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        const PERCENT: f64 = 100.0;
+
+        node.set_role(Role::Slider);
+        if let Some(label) = &data.label {
+            node.set_label(label.as_str());
+        }
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(PERCENT);
+        node.set_numeric_value((f64::from(data.value) * PERCENT).round());
+        if data.disabled {
+            node.set_disabled();
+        }
+    }
+
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
         set_scalar(&mut data.value, value)
     }
@@ -563,6 +475,12 @@ impl Retained for Lottie {}
 impl Retained for Sprite {}
 
 impl Retained for TabLarge {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        node.set_role(Role::Tab);
+        node.set_label(data.label.as_str());
+        node.set_selected(data.active);
+    }
+
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
         set_labelled(data, value)
     }

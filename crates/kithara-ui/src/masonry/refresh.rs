@@ -7,6 +7,7 @@ use crate::{
         deck_tag::DeckTagData,
         design::{crossfader::Drawn as CrossfaderDrawn, select::SelectData},
         icon::glyph::GlyphData,
+        knob::KnobData,
         painter::ControlPainter,
         wave::face::Drawn,
     },
@@ -25,7 +26,10 @@ use crate::{
         },
         label::{glyph::host::Glyph, select::host::Select},
         panel::{lottie::host::Lottie, sprite::host::Sprite},
-        scalar::crossfader::host::{Crossfader, Side},
+        scalar::{
+            crossfader::host::{Crossfader, Side},
+            knob::host::Knob,
+        },
     },
     render::{ReadValue, document::Ctx},
 };
@@ -286,6 +290,21 @@ impl NodeControl for DeckTag<'_> {
         }
     }
 }
+
+impl Refresh for Knob<'_> {
+    fn refresh(
+        &self,
+        _read: Reading<'_>,
+        _binding: Option<&Binding>,
+    ) -> Option<DataRefresh<KnobData>> {
+        let disabled = self.disabled?.clone();
+        Some(Box::new(move |data, ctx| {
+            replace_if_changed(&mut data.disabled, ctx.flag(Some(&disabled)))
+        }))
+    }
+}
+
+refreshing_control!(Knob<'_>);
 
 impl Refresh for Crossfader<'_> {
     fn refresh(

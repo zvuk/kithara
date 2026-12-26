@@ -9,7 +9,9 @@ use vello::{
 
 use super::backend::*;
 use crate::{
+    atoms::knob::{Knob, KnobData},
     draw::{DrawCmd, DrawListBuilder, LineCap, LineJoin, Pen, Pt, Rect, Rgba, Transform, replay},
+    module::{KnobOrigin, KnobStyle},
     shaping::{FontId, FontPolicy, GlyphFace, GlyphRun, TextContext, TextResources},
     skin::{ColorRole, FontFamily, FontWeight, TextCase, TextRoleSkin},
 };
@@ -272,11 +274,19 @@ fn replaying_a_knob_list_encodes_one_path_per_geometry_command() {
     };
 
     let mut builder = DrawListBuilder::default();
-    crate::atoms::knob::Knob::new(crate::builtin::skin()).paint(
+    Knob::new(
+        KnobStyle::Default,
+        KnobOrigin::Center,
+        crate::builtin::skin(),
+    )
+    .paint(
         &mut builder,
         &mut TextContext::new().unwrap(),
-        0.25,
-        Some("GAIN"),
+        &KnobData {
+            disabled: false,
+            label: Some("GAIN".to_owned()),
+            value: 0.25,
+        },
         BOUNDS,
     );
     let list = builder.finish();

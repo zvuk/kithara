@@ -96,7 +96,7 @@ impl PainterLength for NavItem {}
 
 impl PainterLength for TabLarge {
     fn length(&self) -> Size<Length> {
-        Self::declared_length(self.height())
+        self.declared_length()
     }
 }
 

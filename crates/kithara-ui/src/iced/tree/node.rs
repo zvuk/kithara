@@ -5,7 +5,7 @@ use iced::{
 
 use super::{
     control::{Placed, render_control},
-    geometry::{Rendered, apply_box, apply_size, bordered, filled, padding},
+    geometry::{Rendered, apply_box, apply_size, bordered, filled, hinted, padding},
     host,
     measure::{Flex, Measured},
 };
@@ -28,7 +28,7 @@ use crate::{
     render::{
         ControlAction, InputOwner, Published, Skin,
         document::{
-            Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
+            About, Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
             Modal as DocumentModal, Module as DocumentModule, PlacedMount,
             Popover as DocumentPopover, SplitMount, StageMount,
         },
@@ -70,6 +70,15 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
             ),
             size.map(|size| declared_box(spec, Some(size), self.skin)),
         )
+    }
+
+    /// Draws the hover title. This toolkit has no accessibility tree, so the
+    /// name and the state have no reader here.
+    fn described(&mut self, output: Self::Output, about: About<'_>) -> Self::Output {
+        match about.hint() {
+            Some(hint) => hinted(output, self.ctx.hint(Some(hint)), self.skin),
+            None => output,
+        }
     }
 
     fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output {
@@ -247,7 +256,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         let element = if owner == InputOwner::Engine {
             child
         } else {
-            host::pressable(child, self.ctx.ui.resolve(path), presses)
+            host::pressable(child, self.ctx.ui.resolve(path), presses, self.skin)
         };
         apply_size(Rendered::leading(element), size)
     }

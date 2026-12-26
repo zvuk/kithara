@@ -10,20 +10,28 @@ use crate::{
     ids::{InternId, Interner, SourceUri},
     layout::Axis,
     module::{
-        ChromeStyle, GlyphStyle, IconName, KnobStyle, MeasureAxis, PopoverAlign, PopoverAt,
-        TextAlign, TextStyle,
+        ChromeStyle, GlyphStyle, IconName, KnobOrigin, KnobStyle, MeasureAxis, PopoverAlign,
+        PopoverAt, TabSide, TextAlign, TextStyle,
     },
 };
+
+fn knob() -> ControlSpec {
+    ControlSpec::Knob {
+        label: None,
+        style: KnobStyle::default(),
+        origin: KnobOrigin::default(),
+        resets: false,
+        disabled: None,
+        hint: None,
+    }
+}
 
 fn control(interner: &mut Interner, id: &str, size: SizeSpec) -> ExpandedNode {
     let origin = SourceUri("size-test.ron".to_owned());
     ExpandedNode::Control {
         path: interner.intern(id, &origin).unwrap(),
         id: interner.intern(id, &origin).unwrap(),
-        spec: ControlSpec::Knob {
-            label: None,
-            style: KnobStyle::default(),
-        },
+        spec: knob(),
         read: None,
         write: None,
         size: Some(size),
@@ -334,6 +342,7 @@ fn a_shrinking_text_role_is_one_line_tall() {
                 align: TextAlign::Start,
                 font: None,
                 weight: None,
+                hint: None,
             },
             skin,
         )
@@ -878,18 +887,23 @@ fn a_control_with_no_box_of_its_own_offers_the_one_its_skin_gives_it() {
     };
 
     assert_eq!(
-        effective_size(
-            &bare(ControlSpec::Knob {
-                label: None,
-                style: KnobStyle::default(),
-            }),
-            skin,
-            DEFAULTS,
-        ),
+        effective_size(&bare(knob()), skin, DEFAULTS,),
         Some(skin.knob.size),
         "a knob composes, so a parent may size itself on it",
     );
-    let tab = bare(ControlSpec::TabLarge { label: id });
+    let rail = bare(ControlSpec::TabLarge {
+        label: id,
+        side: TabSide::Left,
+    });
+    assert_eq!(
+        effective_size(&rail, skin, DEFAULTS),
+        Some(SizeSpec::new(Dim::Fixed(20.0), Dim::Fill)),
+        "a rail tab is one column wide and shares the height of its column",
+    );
+    let tab = bare(ControlSpec::TabLarge {
+        label: id,
+        side: TabSide::Top,
+    });
     assert_eq!(
         effective_size(&tab, skin, DEFAULTS),
         None,

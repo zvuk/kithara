@@ -136,9 +136,11 @@ fn knob_gallery_values_cover_both_sides_of_center() {
     assert_eq!(reads.get("demo.knob.38"), Some(ReadValue::Scalar(0.8)));
 
     hand.gesture("atoms/knobs/size-26", ControlAction::SetScalar(0.45));
+    hand.press("atoms/knobs/start-26");
     let reads = &hand.reads;
     assert_eq!(reads.get("demo.knob.26"), Some(ReadValue::Scalar(0.45)));
     assert_eq!(reads.get("demo.knob.38"), Some(ReadValue::Scalar(0.8)));
+    assert_eq!(reads.get("demo.knob.start"), Some(ReadValue::Scalar(0.975)));
 }
 
 #[kithara::test]
@@ -224,6 +226,22 @@ fn table_reset_restores_current_preset_defaults() {
         reads.get("gallery.table.preset"),
         Some(ReadValue::Scalar(1.0))
     );
+}
+
+#[kithara::test]
+fn the_gallery_rail_keeps_one_tab_open() {
+    let mut hand = Hand::at("atoms");
+    let open = |hand: &Hand| {
+        ["waves", "master", "mix"].map(|tab| {
+            hand.reads.get(&format!("gallery.rail.open@tab={tab}")) == Some(ReadValue::Bool(true))
+        })
+    };
+
+    assert_eq!(open(&hand), [true, false, false]);
+    for _ in 0..2 {
+        hand.press("atoms/rail/master");
+        assert_eq!(open(&hand), [false, true, false]);
+    }
 }
 
 #[kithara::test]

@@ -1,5 +1,6 @@
 mod bars;
 mod blocks;
+mod dial;
 mod extension;
 mod fill;
 mod hand;
@@ -7,6 +8,7 @@ mod key_lock;
 mod modal;
 mod press;
 mod rack;
+mod rail;
 mod run;
 mod select;
 mod stepper;

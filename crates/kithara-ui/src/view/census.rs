@@ -236,6 +236,8 @@ impl Census {
             site.active,
             site.color_read,
             site.columns_state,
+            site.disabled,
+            site.hint,
             site.status,
             site.query,
             site.scope,

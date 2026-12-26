@@ -14,6 +14,7 @@ mod consts {
             "gallery.label.knobs",
             ReadValue::Text("KNOB · 26 / 28 / 34 / 38"),
         ),
+        ("gallery.label.rail", ReadValue::Text("LEFT RAIL TABS")),
         (
             "gallery.label.meters",
             ReadValue::Text("VU · STEREO / VERTICAL"),

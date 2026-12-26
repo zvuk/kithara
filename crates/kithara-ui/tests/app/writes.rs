@@ -138,7 +138,12 @@ fn mount(play: &str) -> (MapEndpoints, MemResolver) {
     (endpoints(), deck(play))
 }
 
+/// The last write that the gesture delivers.
 fn delivered(play: &str, gesture: impl FnOnce(&mut Scenario<'_, Deck>)) -> Option<UiEvent> {
+    writes(play, gesture).pop()
+}
+
+fn writes(play: &str, gesture: impl FnOnce(&mut Scenario<'_, Deck>)) -> Vec<UiEvent> {
     let (endpoints, resolver) = mount(play);
     let mut scenario = Scenario::mount(
         Deck,
@@ -154,9 +159,9 @@ fn delivered(play: &str, gesture: impl FnOnce(&mut Scenario<'_, Deck>)) -> Optio
     scenario
         .published()
         .iter()
-        .rev()
-        .find(|event| matches!(event, UiEvent::Write { .. }))
+        .filter(|event| matches!(event, UiEvent::Write { .. }))
         .cloned()
+        .collect()
 }
 
 fn write(key: &str, value: WriteValue) -> Option<UiEvent> {
@@ -246,7 +251,7 @@ fn a_declared_surface_writes_nothing_until_a_number_is_entered() {
     });
     let unfocused = delivered("play", |scenario| {
         scenario.double_click("deck-b/typed-label");
-        scenario.click("deck-b/gain");
+        scenario.click("deck-b/tempo-label");
         scenario.type_text("128");
         scenario.key(Key::Enter);
     });
@@ -257,6 +262,25 @@ fn a_declared_surface_writes_nothing_until_a_number_is_entered() {
         refused_then_corrected,
         write("fixture.rate@deck=b", WriteValue::Scalar(90.0)),
         "a refused input leaves the field open"
+    );
+}
+
+#[kithara::test]
+fn a_press_on_a_knob_takes_the_keys_from_an_open_number_field() {
+    let written = writes("play", |scenario| {
+        scenario.double_click("deck-b/typed-label");
+        scenario.type_text("128");
+        scenario.click("deck-b/gain");
+        scenario.key(Key::Enter);
+    });
+
+    assert_eq!(
+        written,
+        [UiEvent::Write {
+            key: "fixture.gain@deck=b".to_owned(),
+            value: WriteValue::Scalar(0.5),
+        }],
+        "Enter resets the knob and leaves the number unwritten"
     );
 }
 

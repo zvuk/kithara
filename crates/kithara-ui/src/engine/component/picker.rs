@@ -3,7 +3,9 @@ use kithara_platform::time::Instant;
 use super::retained::Component;
 use crate::{
     engine::model::{EngineEvent, Kind},
-    interact::{CursorShape, Hit, Input, Key, Modifiers, Outcome, PointerPhase},
+    interact::{
+        CursorShape, Hit, Input, Key, Modifiers, Outcome, PointerPhase, recognizers::HeldKeys,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,10 +17,9 @@ pub(crate) struct PickerSnapshot {
 pub(crate) struct PickerComponent {
     highlighted: Option<usize>,
     selected: Option<usize>,
+    held: HeldKeys,
     path: String,
-    enter_held: bool,
     open: bool,
-    space_held: bool,
     item_count: usize,
 }
 
@@ -26,13 +27,12 @@ impl PickerComponent {
     pub(super) fn new(path: String, item_count: usize, selected: Option<usize>) -> Self {
         let selected = clamp(selected, item_count);
         Self {
-            enter_held: false,
+            held: HeldKeys::default(),
             highlighted: selected,
             item_count,
             open: false,
             path,
             selected,
-            space_held: false,
         }
     }
 
@@ -58,22 +58,15 @@ impl PickerComponent {
                 }
                 Outcome::captured()
             }
-            Key::Enter if self.enter_held => Outcome::captured(),
-            Key::Enter if self.open => {
-                self.enter_held = true;
-                self.highlighted.map_or_else(Outcome::captured, |index| {
-                    self.open = false;
-                    Outcome::set(EngineEvent::Index(index))
-                })
-            }
+            Key::Enter if self.open => self.highlighted.map_or_else(Outcome::captured, |index| {
+                self.open = false;
+                Outcome::set(EngineEvent::Index(index))
+            }),
             Key::Enter => {
-                self.enter_held = true;
                 self.open();
                 Outcome::captured()
             }
-            Key::Space if self.space_held => Outcome::captured(),
             Key::Space => {
-                self.space_held = true;
                 if self.open {
                     self.open = false;
                 } else {
@@ -95,16 +88,6 @@ impl PickerComponent {
             | Key::PageDown
             | Key::PageUp => Outcome::IGNORED,
         }
-    }
-
-    fn key_released(&mut self, key: Key<'_>, modifiers: Modifiers) -> Outcome<EngineEvent> {
-        match key {
-            Key::Enter => self.enter_held = false,
-            Key::Space => self.space_held = false,
-            _ if owns_key(key, modifiers) => return Outcome::captured(),
-            _ => return Outcome::IGNORED,
-        }
-        Outcome::captured()
     }
 
     fn open(&mut self) {
@@ -170,8 +153,7 @@ impl PickerComponent {
 
 impl Component for PickerComponent {
     fn blur(&mut self) {
-        self.enter_held = false;
-        self.space_held = false;
+        self.held = HeldKeys::default();
     }
 
     fn captures_pointer(&self) -> bool {
@@ -213,10 +195,15 @@ impl Component for PickerComponent {
     }
 
     fn handle_key(&mut self, input: Input<'_>) -> (Outcome<EngineEvent>, Option<&'static str>) {
+        let repeats = self.held.repeats(input);
         let outcome = match input {
+            Input::KeyPressed { .. } if repeats => Outcome::captured(),
             Input::KeyPressed { key, modifiers, .. } => self.key_pressed(key, modifiers),
-            Input::KeyReleased { key, modifiers } => self.key_released(key, modifiers),
+            Input::KeyReleased { key, modifiers } if owns_key(key, modifiers) => {
+                Outcome::captured()
+            }
             Input::InputMethod(_)
+            | Input::KeyReleased { .. }
             | Input::ModifiersChanged(_)
             | Input::Pointer(_)
             | Input::Wheel(_) => Outcome::IGNORED,

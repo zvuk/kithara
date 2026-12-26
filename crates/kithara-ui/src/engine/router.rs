@@ -2,76 +2,44 @@ use kithara_platform::time::Instant;
 
 use super::{
     component::RetainedComponent,
-    model::{Emission, EngineEvent, Identity, Target},
+    model::{Emission, EngineEvent, Target},
 };
-use crate::interact::{CursorShape, Input, Outcome, PointerOwnership, PointerPhase};
+use crate::interact::{CursorShape, Input, Modifiers, Outcome, PointerPhase};
 
+/// Which component hears an input.
+///
+/// The component that holds the pointer says so itself, and the router asks it.
+/// A copy here would outlive a gesture that a key, a blur or a rebuild ended.
 #[derive(Default)]
 pub(crate) struct Router {
-    capture: Option<Identity>,
     focus: Option<String>,
+    /// Whether the focused component answered a key since the last press.
+    keyed: bool,
+    /// The modifiers that are held. A component learns them at each press, and
+    /// hears a change of them only while it holds the pointer.
+    modifiers: Modifiers,
 }
 
 impl Router {
-    fn broadcast_modifiers(
-        components: &mut [RetainedComponent],
-        input: Input<'_>,
-        targets: &[Target<'_>],
-        now: Instant,
-    ) {
-        for target in targets {
-            if let Some(component) = components
-                .iter_mut()
-                .find(|component| component.path() == target.path)
-            {
-                let _ = component.handle(input, &target.hit, target.index, now);
-            }
-        }
-    }
-
-    pub(super) fn captures(&self, path: &str) -> bool {
-        self.capture
-            .as_ref()
-            .is_some_and(|identity| identity.path == path)
-    }
-
-    pub(super) const fn captures_pointer(&self) -> bool {
-        self.capture.is_some()
-    }
-
     pub(crate) fn clear_focus(&mut self, components: &mut [RetainedComponent]) {
-        let focus = self.focus.take();
-        if let Some(component) = focus.as_deref().and_then(|path| {
+        if let Some(component) = self.focus.take().and_then(|path| {
             components
                 .iter_mut()
                 .find(|component| component.path() == path && component.focusable())
         }) {
             component.blur();
         }
-        if self
-            .capture
-            .as_ref()
-            .is_some_and(|identity| Some(identity.path.as_str()) == focus.as_deref())
-        {
-            self.capture = None;
-        }
     }
 
-    pub(super) fn cursor(
-        &self,
-        components: &[RetainedComponent],
-        targets: &[Target<'_>],
-    ) -> CursorShape {
-        if let Some(identity) = &self.capture {
-            let component = components
+    pub(super) fn cursor(components: &[RetainedComponent], targets: &[Target<'_>]) -> CursorShape {
+        if let Some(component) = components
+            .iter()
+            .find(|component| component.captures_pointer())
+        {
+            return targets
                 .iter()
-                .find(|component| component.has_identity(identity));
-            let target = targets.iter().find(|target| target.path == identity.path);
-            return component
-                .zip(target)
-                .map_or(CursorShape::None, |(component, target)| {
-                    component.cursor(&target.hit)
-                });
+                .find(|target| target.path == component.path())
+                .map_or(CursorShape::None, |target| component.cursor(&target.hit));
         }
 
         targets
@@ -103,6 +71,7 @@ impl Router {
         ) {
             return;
         }
+        self.keyed = false;
         let focus = targets.iter().rev().find_map(|target| {
             if !target.hit.over() {
                 return None;
@@ -135,14 +104,21 @@ impl Router {
         ) {
             return self.handle_key(components, input);
         }
-        if matches!(input, Input::ModifiersChanged(_)) {
-            Self::broadcast_modifiers(components, input, targets, now);
-            return None;
+        if let Input::ModifiersChanged(modifiers) = input {
+            self.modifiers = modifiers;
         }
         self.focus_on_press(components, input, targets);
-        if self.capture.is_some() {
-            return self.handle_captured(components, input, targets, now);
+        if let Some(component) = components
+            .iter_mut()
+            .find(|component| component.captures_pointer())
+        {
+            return Self::handle_captured(component, input, targets, now);
         }
+        let press = match input {
+            Input::ModifiersChanged(_) => return None,
+            Input::Pointer(pointer) => pointer.phase == PointerPhase::Down,
+            _ => false,
+        };
 
         for target in targets.iter().rev() {
             let Some(component) = components
@@ -151,13 +127,13 @@ impl Router {
             else {
                 continue;
             };
+            if press {
+                let held = Input::ModifiersChanged(self.modifiers);
+                let _ = component.handle(held, &target.hit, target.index, now);
+            }
             let (outcome, child) = component.handle(input, &target.hit, target.index, now);
             if outcome == Outcome::IGNORED {
                 continue;
-            }
-            match outcome.ownership() {
-                PointerOwnership::Claim => self.capture = Some(component.identity()),
-                PointerOwnership::Release | PointerOwnership::Unchanged => {}
             }
             return emission(component.event_path().to_owned(), child, outcome);
         }
@@ -165,29 +141,20 @@ impl Router {
     }
 
     fn handle_captured(
-        &mut self,
-        components: &mut [RetainedComponent],
+        component: &mut RetainedComponent,
         input: Input<'_>,
         targets: &[Target<'_>],
         now: Instant,
     ) -> Option<Emission> {
-        let identity = self.capture.as_ref()?;
-        let component_index = components
+        let target = targets
             .iter()
-            .position(|component| component.has_identity(identity))?;
-        let target = targets.iter().find(|target| target.path == identity.path)?;
-        let component = &mut components[component_index];
+            .find(|target| target.path == component.path())?;
         let (outcome, child) = component.handle(input, &target.hit, target.index, now);
-        let path = component.event_path().to_owned();
-        match outcome.ownership() {
-            PointerOwnership::Release => self.capture = None,
-            PointerOwnership::Claim | PointerOwnership::Unchanged => {}
-        }
-        emission(path, child, outcome)
+        emission(component.event_path().to_owned(), child, outcome)
     }
 
     fn handle_key(
-        &self,
+        &mut self,
         components: &mut [RetainedComponent],
         input: Input<'_>,
     ) -> Option<Emission> {
@@ -196,18 +163,20 @@ impl Router {
             .iter_mut()
             .find(|component| component.path() == path && component.focusable())?;
         let (outcome, child) = component.handle_key(input);
+        self.keyed |= outcome.is_captured();
         emission(component.event_path().to_owned(), child, outcome)
     }
 
-    pub(super) fn reconcile(&mut self, components: &[RetainedComponent]) {
-        let missing = self.capture.as_ref().is_some_and(|identity| {
-            !components
-                .iter()
-                .any(|component| component.has_identity(identity))
-        });
-        if missing {
-            self.capture = None;
+    /// The focused path, while the keyboard and not the pointer drives it.
+    pub(super) fn keyed_path(&self) -> Option<&str> {
+        if self.keyed {
+            self.focused_path()
+        } else {
+            None
         }
+    }
+
+    pub(super) fn reconcile(&mut self, components: &[RetainedComponent]) {
         let missing = self.focus.as_ref().is_some_and(|path| {
             !components
                 .iter()

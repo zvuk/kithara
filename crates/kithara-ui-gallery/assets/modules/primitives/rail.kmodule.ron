@@ -1,0 +1,35 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-rail",
+    root: Column(
+        size: (w: Fill, h: Shrink),
+        gap: Some(8.0),
+        children: [
+            Text(id: "title", style: Section, read: Model(id: "gallery.label.rail")),
+            Row(
+                size: (w: Shrink, h: Fixed(82.0)),
+                gap: Some(0.0),
+                pad: Some(0.0),
+                background: BgFooter,
+                children: [
+                    Column(size: (w: Shrink, h: Fill), gap: Some(0.0), pad: Some(0.0), children: [
+                        TabLarge(id: "waves", side: Left, label: "WAVES",
+                            read: Model(id: "gallery.rail.open", with: {"tab": "waves"}),
+                            write: Command(id: "gallery.rail.open", with: {"tab": "waves"})),
+                        TabLarge(id: "master", side: Left, label: "MASTER",
+                            read: Model(id: "gallery.rail.open", with: {"tab": "master"}),
+                            write: Command(id: "gallery.rail.open", with: {"tab": "master"})),
+                    ]),
+                    Column(size: (w: Shrink, h: Fill), gap: Some(0.0), pad: Some(0.0), children: [
+                        TabLarge(id: "mix", side: Left, label: "MIX",
+                            read: Model(id: "gallery.rail.open", with: {"tab": "mix"}),
+                            write: Command(id: "gallery.rail.open", with: {"tab": "mix"})),
+                        Column(size: (w: Fixed(20.0), h: Fill), children: []),
+                    ]),
+                    Column(size: (w: Fixed(1.0), h: Fill), background: Line, children: []),
+                ],
+            ),
+        ],
+    ),
+)

@@ -4,6 +4,7 @@ use iced::advanced::{layout::Layout, mouse};
 
 use super::{
     geometry::{Rendered, tree_input_layouts},
+    host,
     mount::{Cx, ViewControl, painted},
     table::TableHost,
 };
@@ -52,11 +53,16 @@ pub(super) fn render_control<'a>(
         value: value.as_ref(),
     };
     let rendered = mount::controls!(host: spec, Mount { cx: &cx });
-    if let ControlSpec::NavItem {
-        hint: Some(hint), ..
-    } = spec
-    {
-        return rendered.with_hint(ctx.ui.resolve(*hint), skin);
+    if placed.owner == InputOwner::Leaf && spec.takes_focus() {
+        let control = HostedControl::new(
+            path,
+            spec,
+            value,
+            read,
+            ctx.scope(read),
+            Resolving { skin, ctx },
+        );
+        return rendered.map(|element| host::control(element, control, skin));
     }
     rendered
 }

@@ -43,7 +43,7 @@ use crate::{
     render::{
         ControlAction, CustomSkin, InputOwner, Published, ReadValue, Skin,
         document::{
-            Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
+            About, Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
             SplitMount, StageMount,
         },
         geometry::AreaKind,
@@ -606,13 +606,6 @@ where
             |widget| self.installed(widget, path, declared),
         );
         output.place(path, transform);
-        if let ControlSpec::NavItem {
-            hint: Some(hint), ..
-        } = spec
-        {
-            output.set_hint(self.ctx.ui.resolve(*hint).to_owned());
-            self.state.tag_hint(output.widget_id());
-        }
         if self.ctx.ui.driven {
             output.watch_placement(path_id);
         }
@@ -649,6 +642,17 @@ where
             }
         } else if activates(spec) {
             output.set_primary(self.control_action(path.to_owned(), ControlAction::Activate));
+        }
+        output
+    }
+
+    fn described(&mut self, mut output: Self::Output, about: About<'_>) -> Self::Output {
+        let (hint, button) = (about.hint(), about.button());
+        if hint.is_some() {
+            self.state.tag_hint(output.widget_id());
+        }
+        if hint.is_some() || button.is_some() {
+            output.describe(self.ctx, hint, button);
         }
         output
     }

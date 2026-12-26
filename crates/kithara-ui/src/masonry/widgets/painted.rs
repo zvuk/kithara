@@ -1,17 +1,16 @@
 use std::rc::Rc;
 
-use kithara_platform::time::Instant;
-use num_traits::cast::AsPrimitive;
+use masonry::accesskit::Node as AccessNode;
 
 use crate::{
     draw::{DrawBuffers, DrawList, DrawListBuilder, Rect},
     hosts::{
-        controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
+        controls::{Grip, IndexEvent, IndexPress, Indexing, Press, Span},
         event::{control_event, span_event},
     },
     interact::{
         CursorShape, Hit, Hover, Input, Outcome, PointerOwnership, PointerPhase,
-        recognizers::{Edge, Scalar, ScalarState, Span as SpanRecognizer, SpanState, click},
+        recognizers::{Edge, Span as SpanRecognizer, SpanState, click},
     },
     masonry::{
         refresh::DataRefresh,
@@ -47,7 +46,6 @@ struct Interaction<Data> {
 
 enum Recognize<Data> {
     Press,
-    Drag(Box<Dragged>),
     Index {
         count: usize,
         map: Option<IndexEvent<Data>>,
@@ -55,47 +53,9 @@ enum Recognize<Data> {
     Span(Box<Spanned>),
 }
 
-/// A scalar drag in flight: what it was described as, the recognizer made from
-/// that description, and the gesture's own state.
-///
-/// The recognizer is re-made whenever the value moves, because a relative track
-/// counts travel from the value it was built with. The state is kept across
-/// that, so a hand already dragging is not interrupted by its own answer coming
-/// back from the application.
-struct Dragged {
-    spec: Drag,
-    recognizer: Scalar,
-    state: ScalarState,
-}
-
-impl Dragged {
-    fn new(spec: Drag) -> Self {
-        Self {
-            recognizer: spec.recognizer(),
-            spec,
-            state: ScalarState::default(),
-        }
-    }
-
-    fn at(&mut self, value: f32) {
-        self.spec = self.spec.at(value);
-        self.recognizer = self.spec.recognizer();
-    }
-
-    fn follow(&mut self, input: Input<'_>, hit: &Hit) -> Outcome {
-        let had_pointer = self.state.captures_pointer();
-        let outcome = self
-            .recognizer
-            .on_input(&mut self.state, input, hit, Instant::now());
-        cancel_gesture_pointer(input, || self.state.cancel_pointer());
-        outcome.with_ownership(pointer_transfer(had_pointer, self.state.captures_pointer()))
-    }
-}
-
-/// An interval drag in flight, kept like a scalar drag. The press
-/// picks a handle against the recognizer's interval. New intervals
-/// rebuild the recognizer while gesture state survives application
-/// updates.
+/// An interval drag in flight. The press picks a handle against the
+/// recognizer's interval. New intervals rebuild the recognizer while gesture
+/// state survives application updates.
 struct Spanned {
     spec: Span,
     recognizer: SpanRecognizer,
@@ -158,9 +118,8 @@ where
         index_event: Option<IndexEvent<Painter::Data>>,
     ) -> Self {
         let recognize = match grip {
-            Grip::None => return self,
+            Grip::None | Grip::Drag(_) => return self,
             Grip::Press => Recognize::Press,
-            Grip::Drag(drag) => Recognize::Drag(Box::new(Dragged::new(drag))),
             Grip::Index { count } => Recognize::Index {
                 count,
                 map: index_event,
@@ -179,12 +138,10 @@ where
         let Some(interaction) = &mut self.interaction else {
             return;
         };
-        match (&mut interaction.recognize, value) {
-            (Recognize::Drag(drag), ReadValue::Scalar(value)) => {
-                drag.at(AsPrimitive::<f32>::as_(value.clamp(0.0, 1.0)));
-            }
-            (Recognize::Span(span), ReadValue::Range(value)) => span.at(*value),
-            _ => {}
+        if let (Recognize::Span(span), ReadValue::Range(value)) =
+            (&mut interaction.recognize, value)
+        {
+            span.at(*value);
         }
     }
 
@@ -229,9 +186,6 @@ where
                     Recognize::Press => {
                         Hover::new(CursorShape::Pointer).cursor(self.press.is_pressed(), hit)
                     }
-                    Recognize::Drag(drag) => {
-                        drag.recognizer.cursor(&drag.state, &self.gripped(hit))
-                    }
                     Recognize::Index { count, .. } => self
                         .painter
                         .index_at(&self.data, hit, *count)
@@ -241,6 +195,10 @@ where
                     }
                 }
             })
+    }
+
+    fn describe(&self, node: &mut AccessNode) {
+        self.painter.describe(&self.data, node);
     }
 
     fn draw_list(&mut self, bounds: Rect) -> DrawList {
@@ -314,21 +272,16 @@ where
         let Some(interaction) = &mut self.interaction else {
             return Outcome::IGNORED;
         };
-        let (outcome, spec) = match &mut interaction.recognize {
-            Recognize::Press => {
-                return click::on_input(input, hit).map(|()| {
-                    (interaction.map_event)(control_event(
-                        &interaction.path,
-                        ControlAction::Activate,
-                    ))
-                });
-            }
+        match &mut interaction.recognize {
+            Recognize::Press => click::on_input(input, hit).map(|()| {
+                (interaction.map_event)(control_event(&interaction.path, ControlAction::Activate))
+            }),
             Recognize::Index { map, .. } => {
                 let index = indexed.and_then(|(_, index)| index);
                 let (changed, outcome) = Indexing::new(&self.data, &interaction.path, *map)
                     .on_input(&mut self.index, input, index);
                 self.repaint |= Painter::READS_POINTER && changed;
-                return outcome.map(|event| (interaction.map_event)(event));
+                outcome.map(|event| (interaction.map_event)(event))
             }
             Recognize::Span(span) => {
                 let outcome = span.follow(input, &gripped);
@@ -337,25 +290,11 @@ where
                     span.at(next);
                     self.repaint |= Painter::set_read(&mut self.data, &ReadValue::Range(next));
                 }
-                return outcome.map(|(edge, value)| {
+                outcome.map(|(edge, value)| {
                     (interaction.map_event)(span_event(&interaction.path, edge, value))
-                });
+                })
             }
-            Recognize::Drag(drag) => (drag.follow(input, &gripped), drag.spec),
-        };
-        if let Some(value) = outcome.value() {
-            self.repaint |= Painter::set_read(&mut self.data, &ReadValue::Scalar(f64::from(value)));
-            self.moved_to(&ReadValue::Scalar(f64::from(value)));
         }
-        let Some(interaction) = &self.interaction else {
-            return Outcome::IGNORED;
-        };
-        outcome.map(|value| {
-            (interaction.map_event)(control_event(
-                &interaction.path,
-                ControlAction::SetScalar(spec.published(input, value)),
-            ))
-        })
     }
 
     fn measure(&mut self) -> crate::hosts::solve::Size {
