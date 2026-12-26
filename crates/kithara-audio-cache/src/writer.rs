@@ -1,4 +1,7 @@
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::{
+    CancelToken,
+    sync::{Arc, OnceLock},
+};
 use kithara_signal::{PlaneStorage, SourceSpan};
 
 use crate::{
@@ -15,7 +18,7 @@ pub struct AudioCacheWriter {
     pub(crate) cancel: Arc<CancelToken>,
     pub(crate) policy: CacheWritePolicy,
     pub(crate) key: MaterializationKey,
-    pub(crate) lease: Option<Arc<dyn Send + Sync>>,
+    pub(crate) lease: OnceLock<Option<Arc<dyn Send + Sync>>>,
 }
 
 /// Result of one page admission.
@@ -83,13 +86,6 @@ impl AudioCacheWriter {
             entry.touched = cache.clock;
             return Ok(WriteStatus::Resident);
         }
-        let bg_disk = self.policy == CacheWritePolicy::BackgroundScan
-            && cache.config.disk.is_some()
-            && cache.config.codec.is_some();
-        if bg_disk && self.lease.is_none() {
-            cache.last_spill = SpillStatus::Unavailable;
-            return Ok(WriteStatus::Disk(cache.last_spill));
-        }
         let mut page = match cache.allocate_page(&self.key, self.policy) {
             Ok(p) => p,
             Err(CacheError::Budget) if self.policy == CacheWritePolicy::BackgroundScan => {
@@ -117,6 +113,18 @@ impl AudioCacheWriter {
             frames,
             span,
         };
+        let bg_disk = self.policy == CacheWritePolicy::BackgroundScan
+            && cache.config.disk.is_some()
+            && cache.config.codec.is_some();
+        if bg_disk
+            && self
+                .lease
+                .get_or_init(|| cache.activate_disk(&self.key))
+                .is_none()
+        {
+            cache.last_spill = SpillStatus::Unavailable;
+            return Ok(WriteStatus::Disk(cache.last_spill));
+        }
         if bg_disk {
             return Ok(WriteStatus::Disk(cache.spill(&self.key, index, &page)));
         }

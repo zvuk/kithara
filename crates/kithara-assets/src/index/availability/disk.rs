@@ -25,6 +25,10 @@ use crate::{
 };
 
 impl AvailabilityIndex {
+    pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {
+        self.inner.attach_to(hub);
+    }
+
     pub(crate) fn checkpoint_offline(&self, root: &str, required: &[String]) -> AssetsResult<()> {
         let directory = self
             .inner
@@ -48,21 +52,15 @@ impl AvailabilityIndex {
         flush_source(&*self.inner, true, true).map(|_| ())
     }
 
-    pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {
-        self.inner.attach_to(hub);
-    }
-
-    /// Enable disk persistence rooted at `path`. Hydrates the in-memory
-    /// aggregate from the existing on-disk snapshot (if any). Idempotent.
-    ///
-    /// A failed load collapses silently - the aggregate stays empty and the
-    /// file is replaced on the first flush.
-    pub(crate) fn enable_persistence(&self, path: PathBuf, mut buffer: ByteBuffer) {
+    /// Keep an unreadable snapshot intact until the store can reopen it.
+    pub(crate) fn enable_persistence(&self, path: PathBuf, mut buffer: ByteBuffer) -> bool {
         let file = IndexFile::new(path);
-        if let Err(e) = self.load_from(&file, &mut buffer) {
-            tracing::debug!("read existing availability.bin failed: {e}");
+        if let Err(error) = self.load_from(&file, &mut buffer) {
+            tracing::warn!(%error, "availability manifest unavailable");
+            return false;
         }
         self.inner.persist_to(file, InnerIndex::write_manifest);
+        true
     }
 
     pub(crate) fn flush(&self) -> AssetsResult<()> {
@@ -70,23 +68,6 @@ impl AvailabilityIndex {
             return hub.flush_now();
         }
         flush_source(&*self.inner, true, false).map(|_| ())
-    }
-
-    /// Drop entries unless a regular file's length equals the committed final length.
-    ///
-    /// Unknown length, a missing path, a symlink, or any other non-regular
-    /// inode does not keep the entry. Length is an immutable snapshot read,
-    /// so it is safe to call from [`Self::retain`].
-    pub(crate) fn reconcile_files(&self, root_dir: &Path) {
-        self.retain(|root, rel| {
-            let Some(expected) = self.final_len(&ResourceKey::relative(root, rel)) else {
-                return false;
-            };
-            indexed_path(root_dir, root, rel).is_some_and(|path| {
-                fs::symlink_metadata(&path)
-                    .is_ok_and(|meta| meta.is_file() && meta.len() == expected)
-            })
-        });
     }
 
     pub(crate) fn load_from(&self, file: &IndexFile, buf: &mut ByteBuffer) -> AssetsResult<()> {
@@ -130,6 +111,23 @@ impl AvailabilityIndex {
     #[cfg(test)]
     pub(crate) fn persist_to(&self, file: &IndexFile) -> AssetsResult<()> {
         write_record(file, &snapshot_aggregate(&self.inner.state), false)
+    }
+
+    /// Drop entries unless a regular file's length equals the committed final length.
+    ///
+    /// Unknown length, a missing path, a symlink, or any other non-regular
+    /// inode does not keep the entry. Length is an immutable snapshot read,
+    /// so it is safe to call from [`Self::retain`].
+    pub(crate) fn reconcile_files(&self, root_dir: &Path) {
+        self.retain(|root, rel| {
+            let Some(expected) = self.final_len(&ResourceKey::relative(root, rel)) else {
+                return false;
+            };
+            indexed_path(root_dir, root, rel).is_some_and(|path| {
+                fs::symlink_metadata(&path)
+                    .is_ok_and(|meta| meta.is_file() && meta.len() == expected)
+            })
+        });
     }
 }
 

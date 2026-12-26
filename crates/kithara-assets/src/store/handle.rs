@@ -251,6 +251,15 @@ where
         Ok(())
     }
 
+    /// Invalidate a missing resource only if no shared writer or readable generation owns it.
+    /// Returns whether the stale resource and its availability voucher were removed.
+    ///
+    /// # Errors
+    /// Returns an error for absolute keys or when inspection or removal fails.
+    pub fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        delegate_to_store!(self, invalidate_unopenable, key)
+    }
+
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
@@ -308,15 +317,6 @@ where
             return Err(AssetsError::InvalidKey);
         }
         delegate_to_store!(self, remove_resource, key)
-    }
-
-    /// Invalidate a missing resource only if no shared writer or readable generation owns it.
-    /// Returns whether the stale resource and its availability voucher were removed.
-    ///
-    /// # Errors
-    /// Returns an error for absolute keys or when inspection or removal fails.
-    pub fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
-        delegate_to_store!(self, invalidate_unopenable, key)
     }
 
     /// Inspect the current resource state.
@@ -387,6 +387,55 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Why the offline manifest was left untouched, when open could not read it.
+    ///
+    /// Open itself stays infallible. Mutations fail with `CorruptOfflineManifest`
+    /// and do not replace the file.
+    #[must_use]
+    pub fn offline_manifest_error(&self) -> Option<String> {
+        match &self.inner.backend {
+            StoreBackendInner::Disk { offline, .. } => offline.index.corruption(),
+            StoreBackendInner::Memory { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn offline_pin(&self, key: &OfflinePinKey) -> Option<OfflinePinRecord> {
+        match &self.inner.backend {
+            StoreBackendInner::Disk { offline, .. } => offline
+                .index
+                .get(key)
+                .map(|record| self.offline_view(record)),
+            StoreBackendInner::Memory { .. } => {
+                let _ = key;
+                None
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
+        match &self.inner.backend {
+            StoreBackendInner::Disk { offline, .. } => offline
+                .index
+                .list()
+                .into_iter()
+                .map(|record| self.offline_view(record))
+                .collect(),
+            StoreBackendInner::Memory { .. } => Vec::new(),
+        }
+    }
+
+    fn offline_view(&self, mut record: OfflinePinRecord) -> OfflinePinRecord {
+        if let crate::OfflinePinState::Downloading { bytes, .. } = &mut record.state {
+            *bytes = self
+                .inner
+                .availability
+                .offline_bytes(&record.asset_root, &record.required_resources);
+        }
+        record
+    }
+
     /// Insert or replace a durable offline pin.
     ///
     /// Memory stores refuse the operation. A failed durable publish leaves the
@@ -412,25 +461,6 @@ where
         }
     }
 
-    /// Advance an existing offline pin, including a growing unknown total.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidKey` when the pin is absent. Other errors match [`Self::pin_offline`].
-    pub fn update_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
-        match &self.inner.backend {
-            StoreBackendInner::Disk { offline, .. } => offline.index.update(
-                record,
-                self.inner.config.offline_quota_bytes,
-                &self.inner.availability,
-            ),
-            StoreBackendInner::Memory { .. } => {
-                let _ = record;
-                Err(AssetsError::UnsupportedBackend)
-            }
-        }
-    }
-
     /// Remove a durable offline pin and return an unleased root to streaming eviction.
     ///
     /// An active playback lease still protects the root. Missing keys succeed.
@@ -443,55 +473,6 @@ where
             StoreBackendInner::Disk { offline, .. } => self.unpin_released(offline, key),
             StoreBackendInner::Memory { .. } => Err(AssetsError::UnsupportedBackend),
         }
-    }
-
-    #[must_use]
-    pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
-        match &self.inner.backend {
-            StoreBackendInner::Disk { offline, .. } => offline
-                .index
-                .list()
-                .into_iter()
-                .map(|record| self.offline_view(record))
-                .collect(),
-            StoreBackendInner::Memory { .. } => Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn offline_pin(&self, key: &OfflinePinKey) -> Option<OfflinePinRecord> {
-        match &self.inner.backend {
-            StoreBackendInner::Disk { offline, .. } => offline
-                .index
-                .get(key)
-                .map(|record| self.offline_view(record)),
-            StoreBackendInner::Memory { .. } => {
-                let _ = key;
-                None
-            }
-        }
-    }
-
-    /// Why the offline manifest was left untouched, when open could not read it.
-    ///
-    /// Open itself stays infallible. Mutations fail with `CorruptOfflineManifest`
-    /// and do not replace the file.
-    #[must_use]
-    pub fn offline_manifest_error(&self) -> Option<String> {
-        match &self.inner.backend {
-            StoreBackendInner::Disk { offline, .. } => offline.index.corruption(),
-            StoreBackendInner::Memory { .. } => None,
-        }
-    }
-
-    fn offline_view(&self, mut record: OfflinePinRecord) -> OfflinePinRecord {
-        if let crate::OfflinePinState::Downloading { bytes, .. } = &mut record.state {
-            *bytes = self
-                .inner
-                .availability
-                .offline_bytes(&record.asset_root, &record.required_resources);
-        }
-        record
     }
 
     fn unpin_released(
@@ -528,6 +509,25 @@ where
         }
         Ok(())
     }
+
+    /// Advance an existing offline pin, including a growing unknown total.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidKey` when the pin is absent. Other errors match [`Self::pin_offline`].
+    pub fn update_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
+        match &self.inner.backend {
+            StoreBackendInner::Disk { offline, .. } => offline.index.update(
+                record,
+                self.inner.config.offline_quota_bytes,
+                &self.inner.availability,
+            ),
+            StoreBackendInner::Memory { .. } => {
+                let _ = record;
+                Err(AssetsError::UnsupportedBackend)
+            }
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -535,22 +535,27 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    #[must_use]
+    pub fn offline_manifest_error(&self) -> Option<String> {
+        None
+    }
+
+    #[must_use]
+    pub fn offline_pin(&self, _key: &OfflinePinKey) -> Option<OfflinePinRecord> {
+        None
+    }
+
+    #[must_use]
+    pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
+        Vec::new()
+    }
+
     /// Insert or replace a durable offline pin.
     ///
     /// # Errors
     ///
     /// Always `UnsupportedBackend`. Wasm stores have no durable manifest.
     pub fn pin_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
-        let _ = record;
-        Err(AssetsError::UnsupportedBackend)
-    }
-
-    /// Advance an existing offline pin.
-    ///
-    /// # Errors
-    ///
-    /// Always `UnsupportedBackend`. Wasm stores have no durable manifest.
-    pub fn update_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
         let _ = record;
         Err(AssetsError::UnsupportedBackend)
     }
@@ -564,19 +569,14 @@ where
         Err(AssetsError::UnsupportedBackend)
     }
 
-    #[must_use]
-    pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
-        Vec::new()
-    }
-
-    #[must_use]
-    pub fn offline_pin(&self, _key: &OfflinePinKey) -> Option<OfflinePinRecord> {
-        None
-    }
-
-    #[must_use]
-    pub fn offline_manifest_error(&self) -> Option<String> {
-        None
+    /// Advance an existing offline pin.
+    ///
+    /// # Errors
+    ///
+    /// Always `UnsupportedBackend`. Wasm stores have no durable manifest.
+    pub fn update_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
+        let _ = record;
+        Err(AssetsError::UnsupportedBackend)
     }
 }
 
@@ -585,6 +585,38 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use crate::{AssetStore, StorageBackend};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(native, flash(false))]
+    fn automatic_eviction_forgets_every_cached_reader_of_the_root() {
+        use crate::{AcquisitionResult, ResourceKey, WriteSide};
+
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .max_bytes(12)
+            .build();
+        let cold = ResourceKey::relative("cold", "track.bin");
+        let commit = |key: &ResourceKey, data: &[u8]| {
+            let AcquisitionResult::Pending(writer) =
+                store.acquire_resource(key, None).expect("acquire")
+            else {
+                panic!("new generation requires a writer");
+            };
+            writer.write_at(0, data).expect("write");
+            drop(
+                writer
+                    .commit(Some(u64::try_from(data.len()).expect("length")))
+                    .expect("commit"),
+            );
+        };
+        commit(&cold, b"cold");
+        drop(store.open_resource(&cold, None).expect("cached"));
+        for name in ["one", "two"] {
+            commit(&ResourceKey::relative("hot", name), b"12345");
+        }
+        assert_eq!(store.final_len(&cold), None);
+        assert!(store.open_resource(&cold, None).is_err());
+        commit(&cold, b"new");
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]

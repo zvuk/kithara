@@ -34,8 +34,7 @@ where
     pub(super) pools: PoolRegion<S>,
 }
 
-/// Assemble the disk decorator chain: evict over the disk store, processing
-/// over that, the memory cache over that, leases on top.
+/// Evict through the handle cache so deletion invalidates every cached reader.
 ///
 /// Disk bytes survive LRU displacement, so the disk store needs no invalidation hook, unlike memory
 /// bytes.
@@ -65,17 +64,23 @@ where
     lru.attach_to(&hub);
     offline_index.attach_to(&hub);
 
-    availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>());
-    availability.reconcile_files(&root_dir);
-    for root in lru.roots() {
-        lru.update_bytes(&root, availability.verified_committed_bytes(&root, &[]));
-    }
-    availability.attach_to(&hub);
-    if offline_index.corruption().is_none()
-        && let Err(error) = offline_index.reconcile(&availability)
+    if pins.is_persisted()
+        && lru.is_persisted()
+        && availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>())
     {
-        tracing::error!(%error, "offline pin reconciliation was not persisted");
-        offline_index.recovery_failed(&availability, error.to_string());
+        availability.reconcile_files(&root_dir);
+        for root in lru.roots() {
+            lru.update_bytes(&root, availability.verified_committed_bytes(&root, &[]));
+        }
+        availability.attach_to(&hub);
+        if offline_index.corruption().is_none()
+            && let Err(error) = offline_index.reconcile(&availability)
+        {
+            tracing::error!(%error, "offline pin reconciliation was not persisted");
+            offline_index.recovery_failed(&availability, error.to_string());
+        }
+    } else {
+        cancel.cancel();
     }
 
     let deleter: Arc<dyn AssetDeleter> = Arc::new(DiskAssetDeleter::with_offline(
@@ -90,7 +95,7 @@ where
         root_dir,
         cancel.clone(),
         availability.clone(),
-        Arc::clone(&deleter),
+        deleter,
         Arc::clone(&config),
         offline_index.clone(),
         throwaway_root,
@@ -100,9 +105,8 @@ where
         disk,
         EvictDeps {
             lru: lru.clone(),
-            deleter,
             config,
-            cancel,
+            cancel: cancel.clone(),
             events: EvictionEvents::new(event_bus),
             offline: offline_index.clone(),
             pins: pins.clone(),
@@ -115,6 +119,7 @@ where
     StoreBackendInner::Disk {
         store,
         offline: OfflineRuntime {
+            cancel,
             index: offline_index,
             lru,
             pins,
@@ -125,6 +130,7 @@ where
 
 /// Shared offline-pin handles the disk store and its deleter both use.
 pub(super) struct OfflineRuntime {
+    cancel: CancelToken,
     pub(super) index: OfflinePinIndex,
     pub(super) lru: LruIndex,
     pub(super) pins: PinsIndex,
@@ -141,11 +147,7 @@ impl OfflineRuntime {
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
-        if config
-            .cancel
-            .as_ref()
-            .is_some_and(CancelToken::is_cancelled)
-        {
+        if self.cancel.is_cancelled() {
             return Ok(false);
         }
         let mut pinned = self.pins.snapshot();

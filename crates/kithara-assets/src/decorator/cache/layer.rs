@@ -112,38 +112,6 @@ where
     A: Assets,
     C: CachePolicy,
 {
-    /// Repair a stale availability voucher without retiring a live or restored generation.
-    /// Acquisition and removal share this cache lock. A writer stays protected through
-    /// commit, so publication either precedes this check or remains owned by that writer.
-    pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
-        if key.is_absolute() {
-            return Err(AssetsError::InvalidKey);
-        }
-        let mut cache = self.cache.lock();
-        if cache.iter().any(|(candidate, entry)| {
-            candidate.key == *key && (Self::is_protected_resource(entry) || entry.is_committed())
-        }) {
-            return Ok(false);
-        }
-        match self.inner.open_resource(key, None) {
-            Ok(_) => return Ok(false),
-            Err(AssetsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        self.inner.remove_resource(key)?;
-        let keys: Vec<_> = cache
-            .iter()
-            .filter(|(candidate, _)| candidate.key == *key)
-            .map(|(candidate, _)| candidate.clone())
-            .collect();
-        for candidate in keys {
-            cache.pop(&candidate);
-        }
-        drop(cache);
-        self.pinned.remove(key);
-        Ok(true)
-    }
-
     pub(crate) fn cache_capacity(&self) -> NonZeroUsize {
         self.policy.capacity()
     }
@@ -242,6 +210,38 @@ where
         if let Some(enforce) = &self.enforce_capacity {
             enforce();
         }
+    }
+
+    /// Repair a stale availability voucher without retiring a live or restored generation.
+    /// Acquisition and removal share this cache lock. A writer stays protected through
+    /// commit, so publication either precedes this check or remains owned by that writer.
+    pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        if key.is_absolute() {
+            return Err(AssetsError::InvalidKey);
+        }
+        let mut cache = self.cache.lock();
+        if cache.iter().any(|(candidate, entry)| {
+            candidate.key == *key && (Self::is_protected_resource(entry) || entry.is_committed())
+        }) {
+            return Ok(false);
+        }
+        match self.inner.open_resource(key, None) {
+            Ok(_) => return Ok(false),
+            Err(AssetsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.inner.remove_resource(key)?;
+        let keys: Vec<_> = cache
+            .iter()
+            .filter(|(candidate, _)| candidate.key == *key)
+            .map(|(candidate, _)| candidate.clone())
+            .collect();
+        for candidate in keys {
+            cache.pop(&candidate);
+        }
+        drop(cache);
+        self.pinned.remove(key);
+        Ok(true)
     }
 
     fn is_pinned(pinned: &DashSet<ResourceKey>, key: &CacheKey) -> bool {
@@ -502,20 +502,16 @@ where
     }
 
     fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
-        {
-            let mut cache = self.cache.lock();
-
-            let keys_to_remove: Vec<CacheKey> = cache
-                .iter()
-                .filter(|(k, _)| k.key.asset_root() == Some(asset_root))
-                .map(|(k, _)| k.clone())
-                .collect();
-
-            for key in keys_to_remove {
-                cache.pop(&key);
-            }
+        let mut cache = self.cache.lock();
+        let keys: Vec<_> = cache
+            .iter()
+            .filter(|(k, _)| k.key.asset_root() == Some(asset_root))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            cache.pop(&key);
+            self.pinned.remove(&key.key);
         }
-
         self.inner.delete_asset(asset_root)
     }
 

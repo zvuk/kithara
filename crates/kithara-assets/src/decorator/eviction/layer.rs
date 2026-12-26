@@ -6,10 +6,10 @@ use dashmap::DashSet;
 use kithara_bufpool::HasPool;
 use kithara_events::EventBus;
 use kithara_platform::{CancelToken, sync::Arc};
+use kithara_storage::StorageError;
 
 use crate::{
     AssetEvent, EvictReason,
-    backend::AssetDeleter,
     decorator::{Assets, Capabilities},
     error::AssetsResult,
     index::{EvictConfig, LruIndex, OfflinePinIndex, PinsIndex},
@@ -73,9 +73,7 @@ where
     A: Assets,
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Single canonical removal channel - see [`crate::backend::AssetDeleter`].
-    deleter: Arc<dyn AssetDeleter>,
-    inner: Arc<A>,
+    pub(in crate::decorator) inner: Arc<A>,
     seen: Arc<DashSet<String>>,
     cancel: CancelToken,
     config: Arc<AssetStoreConfig<S>>,
@@ -94,12 +92,11 @@ where
 
 /// Eviction wiring for [`EvictAssets::new`], separate from the wrapped
 /// `inner` store: the retained config, the `cancel` token, the shared `lru` / `pins`
-/// indices, and the canonical `deleter`.
+/// indices.
 pub(crate) struct EvictDeps<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) deleter: Arc<dyn AssetDeleter>,
     pub(crate) cancel: CancelToken,
     pub(crate) config: Arc<AssetStoreConfig<S>>,
     pub(crate) events: EvictionEvents,
@@ -124,7 +121,6 @@ where
             lru,
             offline,
             pins,
-            deleter,
         } = deps;
         Self {
             inner,
@@ -134,7 +130,6 @@ where
             lru,
             offline,
             pins,
-            deleter,
             seen: Arc::new(DashSet::new()),
         }
     }
@@ -182,7 +177,7 @@ where
             tracing::debug!(asset_root = %cand, "Skipping pinned asset");
             return;
         }
-        let result = self.deleter.delete_asset(cand);
+        let result = self.inner.delete_asset(cand);
         if self.offline.pins_root(cand) {
             return;
         }
@@ -219,7 +214,7 @@ where
             if pinned.contains(&cand) || offline.contains(&cand) {
                 continue;
             }
-            let result = self.deleter.delete_asset(&cand);
+            let result = self.inner.delete_asset(&cand);
             if self.offline.pins_root(&cand) {
                 continue;
             }
@@ -272,6 +267,9 @@ where
         identity: Option<&RequestIdentity>,
         ctx: Option<Self::Context>,
     ) -> AssetsResult<AcquisitionResult<Self::ActiveRes, Self::ReadyRes>> {
+        if self.cancel.is_cancelled() {
+            return Err(StorageError::Cancelled.into());
+        }
         if let Some(asset_root) = key.asset_root() {
             self.touch_and_maybe_evict(asset_root, None);
         }
@@ -285,6 +283,9 @@ where
         identity: Option<&RequestIdentity>,
         ctx: Option<Self::Context>,
     ) -> AssetsResult<Self::ReadyRes> {
+        if self.cancel.is_cancelled() {
+            return Err(StorageError::Cancelled.into());
+        }
         if let Some(asset_root) = key.asset_root() {
             self.touch_and_maybe_evict(asset_root, None);
         }

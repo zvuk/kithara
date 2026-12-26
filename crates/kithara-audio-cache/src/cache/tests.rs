@@ -713,6 +713,50 @@ mod native {
     }
 
     #[kithara::test]
+    fn skipped_scan_preserves_the_only_playback_spill() {
+        let root = tempfile::tempdir().expect("dir");
+        let mut cache = single_root_cache(root.path(), QuotaLru, tok());
+        let [a, b] = [1, 2].map(|id| key(&cache, id, 0, 0));
+        let playback = cache.writer(&a, Playback).expect("playback");
+        assert_eq!(write_ramp(&mut cache, &playback, 0), WriteStatus::Resident);
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Stored);
+        drop(playback);
+        cache
+            .reserve_staging(cache.ram_bytes(), Playback)
+            .expect("reserve");
+        let scan = scan_writer(&mut cache, &b);
+        assert_eq!(write_ramp(&mut cache, &scan, 0), WriteStatus::Skipped);
+        cache.reserve_staging(0, Playback).expect("release");
+        assert_eq!(cache.prefetch(&a, [0]), Ok(1));
+        assert!(!root_path(root.path(), &b).exists());
+    }
+
+    #[kithara::test]
+    fn oversized_manifest_preserves_charges_and_refuses_new_pages() {
+        let (root, mut cache, k) = bootk(108, QuotaLru);
+        seed(&mut cache, &k);
+        drop(cache);
+        let manifest = root.path().join("audio-pages-v2/_index/availability.bin");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
+            .expect("manifest");
+        file.set_len(2 * 1024 * 1024).expect("oversized manifest");
+        drop(file);
+        for idx in 1..=2 {
+            let mut reopened = open_disk(root.path(), 108, QuotaLru);
+            let writer = scan_writer(&mut reopened, &k);
+            assert_eq!(write_ramp(&mut reopened, &writer, idx), UNAVAILABLE);
+        }
+        assert_eq!(
+            std::fs::metadata(manifest).expect("manifest").len(),
+            2 * 1024 * 1024
+        );
+        assert!(page_file(root.path(), &k, "v1-000000.raw").exists());
+    }
+
+    #[kithara::test]
     fn unleased_ephemeral_writer_cannot_publish_after_capacity_returns() {
         let root = tempfile::tempdir().expect("dir");
         let mut cache = single_root_cache(root.path(), Ephemeral, tok());
@@ -720,6 +764,7 @@ mod native {
         let held = scan_writer(&mut cache, &a);
         assert_eq!(write_ramp(&mut cache, &held, 0), STORED);
         let blocked = scan_writer(&mut cache, &b);
+        assert_eq!(write_ramp(&mut cache, &blocked, 0), UNAVAILABLE);
         drop(held);
         assert_eq!(write_ramp(&mut cache, &blocked, 0), UNAVAILABLE);
         assert_eq!(cache.last_spill_status(), SpillStatus::Unavailable);

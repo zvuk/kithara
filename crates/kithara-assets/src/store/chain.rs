@@ -17,7 +17,7 @@ pub(crate) type OnInvalidatedFn = Arc<dyn Fn(&ResourceKey) + Send + Sync>;
 /// Fully decorated store chain. Processing travels on each open as a
 /// [`crate::ProcessCtx`], so the chain is not generic over context.
 pub(crate) type StoreChain<A, S> =
-    LeaseAssets<CachedAssets<ProcessingAssets<EvictAssets<A, S>, S>, Arc<AssetStoreConfig<S>>>>;
+    LeaseAssets<EvictAssets<CachedAssets<ProcessingAssets<A, S>, Arc<AssetStoreConfig<S>>>, S>>;
 
 /// Pending (writer) handle returned by the `Pending` arm of
 /// [`super::AssetStore::acquire_resource`]. Owns the streaming write + decrypt-on-commit

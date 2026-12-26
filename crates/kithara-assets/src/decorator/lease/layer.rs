@@ -3,6 +3,7 @@
 use std::{num::NonZeroUsize, path::Path};
 
 use dashmap::{DashMap, mapref::entry::Entry};
+use kithara_bufpool::HasPool;
 use kithara_events::EventBus;
 use kithara_platform::sync::Arc;
 use kithara_storage::ResourceStatus;
@@ -14,7 +15,9 @@ use super::{
 };
 use crate::{
     AssetEvent,
-    decorator::{Assets, ByteRecorder, CachePolicy, CachedAssets, Capabilities, ProcessCtx},
+    decorator::{
+        Assets, ByteRecorder, CachePolicy, CachedAssets, Capabilities, EvictAssets, ProcessCtx,
+    },
     error::AssetsResult,
     index::{AvailabilityIndex, PinDurability, PinsIndex},
     layout::ResourceKey,
@@ -96,17 +99,18 @@ pub struct LeaseAssets<A> {
     pins: PinsIndex,
 }
 
-impl<A, C> LeaseAssets<CachedAssets<A, C>>
+impl<A, C, S> LeaseAssets<EvictAssets<CachedAssets<A, C>, S>>
 where
     A: Assets<Context = ProcessCtx>,
     C: CachePolicy,
+    S: HasPool<u8> + Send + Sync + 'static,
 {
     pub(crate) fn cache_capacity(&self) -> NonZeroUsize {
-        self.inner.cache_capacity()
+        self.inner.inner.cache_capacity()
     }
 
     pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
-        let removed = self.inner.invalidate_unopenable(key)?;
+        let removed = self.inner.inner.invalidate_unopenable(key)?;
         if removed {
             self.live.remove(key);
             if let Some(recorder) = &self.byte_recorder

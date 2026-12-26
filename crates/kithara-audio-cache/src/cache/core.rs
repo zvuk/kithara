@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use kithara_bufpool::{PoolRegion, SampleBuffer};
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Retired, Weak},
+    sync::{Arc, OnceLock, Retired, Weak},
 };
 use kithara_signal::{AudioSpec, FrameCount, PlaneStorage, SourceSpan};
 
@@ -218,19 +218,6 @@ where
         Ok(())
     }
 
-    delegate::delegate! {
-        to self.config {
-            /// Return the configured page length in frames.
-            #[must_use]
-            #[field]
-            pub const fn page_frames(&self) -> usize;
-            /// Return the configured RAM budget in bytes.
-            #[must_use]
-            #[field]
-            pub const fn ram_bytes(&self) -> usize;
-        }
-    }
-
     pub(crate) fn page_payload_bytes(&self, spec: AudioSpec) -> Result<usize, CacheError> {
         spec.sample_count(FrameCount::new(self.config.page_frames))
             .map_err(|_| CacheError::Configuration)?
@@ -412,12 +399,29 @@ where
                 .insert(key.source_id, (key.clone(), Arc::downgrade(&next)));
             next
         });
+        let lease = OnceLock::new();
+        if policy == CacheWritePolicy::Playback {
+            lease.get_or_init(|| self.activate_disk(key));
+        }
         Ok(AudioCacheWriter {
             cancel,
             policy,
             key: key.clone(),
-            lease: self.activate_disk(key),
+            lease,
         })
+    }
+
+    delegate::delegate! {
+        to self.config {
+            /// Return the configured page length in frames.
+            #[must_use]
+            #[field]
+            pub const fn page_frames(&self) -> usize;
+            /// Return the configured RAM budget in bytes.
+            #[must_use]
+            #[field]
+            pub const fn ram_bytes(&self) -> usize;
+        }
     }
 }
 

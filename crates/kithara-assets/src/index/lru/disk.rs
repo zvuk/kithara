@@ -18,6 +18,10 @@ use crate::{
 };
 
 impl LruIndex {
+    pub(crate) fn is_persisted(&self) -> bool {
+        self.inner.is_persisted()
+    }
+
     /// Construct a disk-backed index rooted at `path`.
     ///
     /// An existing file is read and hydrated synchronously. Otherwise the
