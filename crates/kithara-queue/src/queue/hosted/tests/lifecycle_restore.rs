@@ -1914,7 +1914,7 @@ async fn host_rate_change_during_loading_forwards_set_host_rate_to_loading_track
     rig.opens
         .resume(seq, (), ())
         .expect("owner load command")
-        .apply(kithara_render::Dispatched::Loaded(loaded));
+        .apply(Dispatched::Loaded(loaded));
     let receipt = rig.dispatcher.receipts().next().expect("load receipt");
     {
         let deck = queue.deck.mixer.clone();
@@ -1937,13 +1937,13 @@ async fn host_rate_change_during_loading_forwards_set_host_rate_to_loading_track
     let due = lane_inbox
         .next_due(LaneFrame::default(), 1)
         .expect("rate rebuild batch");
-    let expected_segment = kithara_signal::SegmentId::FIRST.next();
+    let expected_segment = SegmentId::FIRST.next();
     assert!(
         matches!(
             due.commands(),
             [
-                kithara_render::LaneCommand::Segment { id: seg_id, from, .. },
-                kithara_render::LaneCommand::SetHostRate { id: rate_id, rate },
+                LaneCommand::Segment { id: seg_id, from, .. },
+                LaneCommand::SetHostRate { id: rate_id, rate },
             ] if *seg_id == expected_segment
                 && *rate_id == expected_segment
                 && *from == Duration::ZERO
