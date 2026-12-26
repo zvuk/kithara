@@ -30,8 +30,8 @@ impl DfdLoad {
     #[must_use]
     pub const fn new(head_frames: NonZeroUsize) -> Self {
         Self {
-            start: None,
             head_frames,
+            start: None,
             frames: None,
             loop_span: None,
         }
@@ -135,6 +135,22 @@ impl DfdLoad {
         if start < frame_index(spec, origin)? {
             return Err(LoadError::Landing);
         }
+        let frames = self.slice_frames(spec, start, stream_end)?;
+        let attack = start..start + self.head_frames.get().min(frames);
+        let loop_head = self.loop_head(start, frames)?;
+        Ok(Plan {
+            attack,
+            loop_head,
+            frames,
+        })
+    }
+
+    fn slice_frames(
+        &self,
+        spec: AudioSpec,
+        start: usize,
+        stream_end: Option<Duration>,
+    ) -> Result<usize, LoadError> {
         let frames = if let Some(frames) = self.frames {
             frames.get()
         } else {
@@ -151,31 +167,27 @@ impl DfdLoad {
             return Err(LoadError::PastEnd { duration });
         }
         i64::try_from(frames).map_err(|_| DfdError::SourceOverflow)?;
-        let limit = self.head_frames.get();
-        let loop_head = if let Some(span) = &self.loop_span {
-            if span.is_empty() || span.end > frames {
-                return Err(DfdError::LoopBounds {
-                    loop_start: span.start,
-                    total_frames: frames,
-                }
-                .into());
-            }
-            if span.len() > limit {
-                return Err(LoadError::LoopHead {
-                    frames: span.len(),
-                    head_frames: limit,
-                });
-            }
-            let at = start + span.start;
-            Some(at..at + span.len())
-        } else {
-            None
+        Ok(frames)
+    }
+
+    fn loop_head(&self, start: usize, frames: usize) -> Result<Option<Range<usize>>, LoadError> {
+        let Some(span) = &self.loop_span else {
+            return Ok(None);
         };
-        Ok(Plan {
-            attack: start..start + limit.min(frames),
-            loop_head,
-            frames,
-        })
+        if span.is_empty() || span.end > frames {
+            return Err(DfdError::LoopBounds {
+                loop_start: span.start,
+                total_frames: frames,
+            }
+            .into());
+        }
+        if span.len() > self.head_frames.get() {
+            return Err(LoadError::LoopHead {
+                frames: span.len(),
+                head_frames: self.head_frames.get(),
+            });
+        }
+        Ok(Some(start + span.start..start + span.end))
     }
 }
 

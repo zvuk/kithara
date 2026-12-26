@@ -119,9 +119,9 @@ impl Rig {
             clip,
             control,
             applied,
+            sampler,
             last_report: RenderReport::default(),
             epoch: 0,
-            sampler,
         }
     }
 }

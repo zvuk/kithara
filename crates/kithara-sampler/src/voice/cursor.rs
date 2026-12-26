@@ -226,7 +226,7 @@ impl Voice {
             }
         }
         if self.drone_fade < consts::DRONE_FADE_FRAMES {
-            self.read_backing(ctx, out_channels, &mut dry, outcome);
+            ctx.read_backing(self, out_channels, &mut dry, outcome);
         }
         if self.drone_fade == 0 {
             return dry;
@@ -266,19 +266,21 @@ impl Voice {
         }
         index.clamp(0, last).as_()
     }
+}
 
+impl VoiceRender<'_> {
     fn read_backing(
-        &self,
-        ctx: &mut VoiceRender<'_>,
+        &mut self,
+        voice: &Voice,
         out_channels: usize,
         out: &mut [f32; consts::MAX_CHANNELS],
         outcome: &mut StepOutcome,
     ) {
-        let last: i64 = ctx.backing.frames().saturating_sub(1).as_();
-        let floor = self.position.floor();
-        let (base, frac): (i64, f64) = (floor.as_(), self.position - floor);
-        let [prev, curr, next] = [base - 1, base, base + 1].map(|i| self.tap(i, last));
-        match ctx.backing {
+        let last: i64 = self.backing.frames().saturating_sub(1).as_();
+        let floor = voice.position.floor();
+        let (base, frac): (i64, f64) = (floor.as_(), voice.position - floor);
+        let [prev, curr, next] = [base - 1, base, base + 1].map(|i| voice.tap(i, last));
+        match self.backing {
             SampleBacking::Resident(slice) => {
                 let chs = slice.channels().max(1);
                 for (ch, dst) in out.iter_mut().enumerate().take(out_channels) {
@@ -290,8 +292,8 @@ impl Voice {
                     };
                 }
             }
-            SampleBacking::Dfd(dfd) => ctx.dfd.interpolate(
-                self.dfd,
+            SampleBacking::Dfd(dfd) => self.dfd.interpolate(
+                voice.dfd,
                 dfd,
                 ([prev, curr, next], frac),
                 (out_channels, out, outcome),

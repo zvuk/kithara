@@ -121,7 +121,7 @@ impl State {
                     self.dfd_busy[idx] = None;
                 }
             }
-            _ => self.step_dsp(table, command, rate)?,
+            _ => step_dsp(self, table, command, rate)?,
         }
         Ok(())
     }
@@ -142,49 +142,6 @@ impl State {
             Command::Loop { voice, span } => {
                 let v = self.live_mut(*voice)?;
                 v.span = checked_span(&entry(table, v.slot)?.backing, *voice, span.as_ref())?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn step_dsp(
-        &mut self,
-        table: &Bank,
-        command: &Command,
-        rate: NonZeroU32,
-    ) -> Result<(), Refusal> {
-        let _ = table;
-        match command {
-            Command::Envelope { voice, adsr } => {
-                require(adsr.is_valid(), Refusal::Envelope(*voice))?;
-                self.live_mut(*voice)?.envelope.update(*adsr);
-            }
-            Command::Filter { voice, filter } => {
-                require(filter.is_valid(Some(rate)), Refusal::Filter(*voice))?;
-                self.live_mut(*voice)?.filter = *filter;
-            }
-            Command::Lfo { voice, lfo } => {
-                require(lfo.is_valid(), Refusal::Lfo(*voice))?;
-                self.live_mut(*voice)?
-                    .lfo
-                    .retarget(*lfo, f64::from(rate.get()));
-            }
-            Command::Modulate { voice, routes } => {
-                let idx = self.slot_index_of(*voice).ok_or(Refusal::Unknown(*voice))?;
-                validate_routes(*voice, routes, self.max_mod_routes)?;
-                self.routes[idx].clone_from(routes);
-            }
-            #[cfg(feature = "dfd")]
-            Command::AttachTail { voice, tail } => {
-                let v = self.live_mut(*voice)?;
-                require(v.dfd.is_some(), Refusal::NotDfd(*voice))?;
-                if let Some(tail) = tail {
-                    let SampleBacking::Dfd(d) = &entry(table, v.slot)?.backing else {
-                        return Err(Refusal::NotDfd(*voice));
-                    };
-                    require(tail.covers(d), Refusal::Tail)?;
-                }
             }
             _ => {}
         }
@@ -223,7 +180,7 @@ impl State {
         let streamed = matches!(item, SampleBacking::Dfd(d) if !d.is_fully_resident());
         let rev_dfd = streamed && start.direction == Direction::Reverse;
         require(!rev_dfd, Refusal::ReverseDfd(id))?;
-        Self::validate_rate(id, start.rate, start.zero_rate, streamed)?;
+        validate_rate(id, start.rate, start.zero_rate, streamed)?;
         validate_start_params(start, self.max_mod_routes, rate)?;
         let span = checked_span(item, id, start.span)?;
         Ok((streamed, span))
@@ -264,7 +221,7 @@ impl State {
     fn set_rate(&mut self, id: VoiceId, next: f64) -> Result<(), Refusal> {
         let v = self.live_mut(id)?;
         let (mode, streamed, current) = (v.zero_rate, v.dfd.is_some(), v.drone);
-        Self::validate_rate(id, next, mode, streamed)?;
+        validate_rate(id, next, mode, streamed)?;
         if next == 0.0 && current.is_none() {
             let slot = self.drone_slot()?;
             self.live_mut(id)?.drone = Some(slot);
@@ -278,19 +235,65 @@ impl State {
             .find(|&slot| !self.voices.iter().flatten().any(|v| v.drone == Some(slot)))
             .ok_or(Refusal::DroneVoices)
     }
+}
 
-    fn validate_rate(
-        id: VoiceId,
-        rate: f64,
-        mode: ZeroRateMode,
-        streamed: bool,
-    ) -> Result<(), Refusal> {
-        if rate != 0.0 {
-            return require(rate > 0.0 && rate <= consts::MAX_RATE, Refusal::Rate(id));
+fn step_dsp(
+    state: &mut State,
+    table: &Bank,
+    command: &Command,
+    rate: NonZeroU32,
+) -> Result<(), Refusal> {
+    let _ = table;
+    match command {
+        Command::Envelope { voice, adsr } => {
+            require(adsr.is_valid(), Refusal::Envelope(*voice))?;
+            state.live_mut(*voice)?.envelope.update(*adsr);
         }
-        require(!streamed, Refusal::Unbuffered(id))?;
-        require(mode == ZeroRateMode::DronePad, Refusal::Rate(id))
+        Command::Filter { voice, filter } => {
+            require(filter.is_valid(Some(rate)), Refusal::Filter(*voice))?;
+            state.live_mut(*voice)?.filter = *filter;
+        }
+        Command::Lfo { voice, lfo } => {
+            require(lfo.is_valid(), Refusal::Lfo(*voice))?;
+            state
+                .live_mut(*voice)?
+                .lfo
+                .retarget(*lfo, f64::from(rate.get()));
+        }
+        Command::Modulate { voice, routes } => {
+            let idx = state
+                .slot_index_of(*voice)
+                .ok_or(Refusal::Unknown(*voice))?;
+            validate_routes(*voice, routes, state.max_mod_routes)?;
+            state.routes[idx].clone_from(routes);
+        }
+        #[cfg(feature = "dfd")]
+        Command::AttachTail { voice, tail } => {
+            let v = state.live_mut(*voice)?;
+            require(v.dfd.is_some(), Refusal::NotDfd(*voice))?;
+            if let Some(tail) = tail {
+                let SampleBacking::Dfd(d) = &entry(table, v.slot)?.backing else {
+                    return Err(Refusal::NotDfd(*voice));
+                };
+                require(tail.covers(d), Refusal::Tail)?;
+            }
+        }
+        _ => {}
     }
+    Ok(())
+}
+
+fn validate_rate(
+    id: VoiceId,
+    rate: f64,
+    mode: ZeroRateMode,
+    streamed: bool,
+) -> Result<(), Refusal> {
+    if rate != 0.0 {
+        return require(rate > 0.0 && rate <= consts::MAX_RATE, Refusal::Rate(id));
+    }
+    require(!streamed, Refusal::Unbuffered(id))?;
+    require(mode == ZeroRateMode::DronePad, Refusal::Rate(id))
 }
 
 fn validate_start_params(
