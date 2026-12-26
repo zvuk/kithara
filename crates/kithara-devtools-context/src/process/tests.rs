@@ -12,9 +12,7 @@ use signal_hook::{
     low_level,
 };
 
-use super::{
-    Cancel, bounded_output, check, consts, output, spawn, stop, supervise, terminate, wait,
-};
+use super::{Cancel, bounded_output, check, consts, output, spawn, stop, supervise, terminate};
 
 pub(super) fn signals() -> std::sync::MutexGuard<'static, ()> {
     static SIGNALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -34,8 +32,7 @@ fn shell(script: &str) -> Child {
     .expect("sh spawns")
 }
 
-#[test]
-fn terminate_lets_the_command_stop_on_its_own() {
+fn graceful_command() -> Child {
     let mut child = spawn(
         Command::new("sh")
             .args([
@@ -50,6 +47,12 @@ fn terminate_lets_the_command_stop_on_its_own() {
     std::io::BufRead::read_line(&mut stdout, &mut ready).unwrap();
     assert_eq!(ready, "ready\n");
 
+    child
+}
+
+#[test]
+fn terminate_lets_the_command_stop_on_its_own() {
+    let mut child = graceful_command();
     let status = terminate(&mut child, consts::GRACE).unwrap();
 
     assert_eq!(status.code(), Some(0), "{status}");
@@ -149,12 +152,10 @@ fn bounded_output_stops_a_writer_before_it_exits() {
 
 #[test]
 fn timeout_stops_a_ready_descendant_and_reaps_its_leader() {
-    let cancel = Cancel::install_signals(&[]).unwrap();
     let (mut owned, closed) = ready_group();
-    let outcome = wait(&mut owned, &cancel, Duration::ZERO).unwrap();
-    assert!(outcome.timed_out);
-    assert_eq!(outcome.status.signal(), Some(SIGKILL));
-    assert_eq!(owned.try_wait().unwrap(), Some(outcome.status));
+    let error = supervise(&mut owned, None, Some(Duration::ZERO)).unwrap_err();
+    assert!(error.to_string().contains("deadline"));
+    assert_eq!(owned.try_wait().unwrap().unwrap().signal(), Some(SIGKILL));
     closed
         .recv_timeout(Duration::from_secs(2))
         .expect("descendant still holds stdout");
@@ -256,5 +257,24 @@ mod native {
         assert!(!group_was_finished.unwrap());
         assert!(group_is_finished.unwrap());
         assert_eq!(result.unwrap().code(), Some(7));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod procfs {
+    use std::time::{Duration, Instant};
+
+    use nix::sys::signal::Signal;
+
+    use super::{super::parent, graceful_command};
+
+    #[test]
+    fn graceful_exit_does_not_wait_for_a_zombie_leader() {
+        let mut child = graceful_command();
+        let grace = Duration::from_secs(5);
+        let started = Instant::now();
+        let status = parent::terminate(&mut child, Signal::SIGTERM, grace).unwrap();
+        assert!(status.success());
+        assert!(started.elapsed() < grace);
     }
 }

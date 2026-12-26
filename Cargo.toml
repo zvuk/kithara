@@ -24,8 +24,8 @@ members = [
     "crates/kithara-devtools",
     "crates/kithara-devtools-arch",
     "crates/kithara-devtools-context",
-    "crates/kithara-devtools-lease",
     "crates/kithara-devtools-idioms",
+    "crates/kithara-devtools-lease",
     "crates/kithara-devtools-perf",
     "crates/kithara-devtools-quality",
     "crates/kithara-devtools-ratchet",
@@ -358,8 +358,8 @@ kithara-derive = { path = "crates/kithara-derive", version = "0.0.1-alpha5", def
 kithara-devtools = { path = "crates/kithara-devtools", version = "0.0.1-alpha5" }
 kithara-devtools-arch = { path = "crates/kithara-devtools-arch", version = "0.0.1-alpha5" }
 kithara-devtools-context = { path = "crates/kithara-devtools-context", version = "0.0.1-alpha5" }
-kithara-devtools-lease = { path = "crates/kithara-devtools-lease", version = "0.0.1-alpha5" }
 kithara-devtools-idioms = { path = "crates/kithara-devtools-idioms", version = "0.0.1-alpha5" }
+kithara-devtools-lease = { path = "crates/kithara-devtools-lease", version = "0.0.1-alpha5" }
 kithara-devtools-perf = { path = "crates/kithara-devtools-perf", version = "0.0.1-alpha5" }
 kithara-devtools-quality = { path = "crates/kithara-devtools-quality", version = "0.0.1-alpha5" }
 kithara-devtools-ratchet = { path = "crates/kithara-devtools-ratchet", version = "0.0.1-alpha5" }
@@ -651,9 +651,9 @@ tower-http = { version = "0.7", features = ["cors", "fs", "set-header"] }
 tower-layer = "0.3.3"
 tower-service = "0.3.3"
 tracing = "0.1.45"
-tracing-minimal = { package = "tracing", version = "0.1.45", default-features = false, features = ["std"] }
 tracing-android = "0.2.0"
 tracing-log = "0.2"
+tracing-minimal = { package = "tracing", version = "0.1.45", default-features = false, features = ["std"] }
 tracing-oslog = "0.3.0"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "registry"] }
 tracing-wasm = "0.2"

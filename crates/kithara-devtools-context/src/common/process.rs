@@ -1,8 +1,7 @@
 use std::{
     ffi::OsStr,
     fs::File,
-    io,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -37,14 +36,15 @@ pub fn owned_cmd_args(args: &[&str]) -> Vec<String> {
 
 /// Run a child process with captured files.
 /// # Errors
-/// Returns a file, launch, cancellation, or supervision error.
+/// Returns a file, launch, or supervision error.
 pub fn run_process(request: &ProcessRequest<'_>) -> Result<ProcessOutcome, ProcessError> {
     run_process_with_env(request, &[])
 }
 
-/// Run a child process with extra environment variables.
+/// Run a child in the caller's foreground group with extra environment variables.
+/// A timeout stops only the direct child. Terminal signals reach the entire group.
 /// # Errors
-/// Returns a file, launch, cancellation, or supervision error.
+/// Returns a file, launch, or supervision error.
 pub fn run_process_with_env(
     request: &ProcessRequest<'_>,
     environment: &[(&str, &OsStr)],
@@ -60,9 +60,6 @@ pub fn run_process_with_env(
         .stderr(Stdio::from(stderr));
     remove_secret_environment(&mut command);
     command.envs(environment.iter().copied());
-    let cancel =
-        process::Cancel::install().map_err(|error| ProcessError::Io(io::Error::other(error)))?;
-    process::isolate(&mut command);
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             ProcessError::MissingExecutable(request.program.to_owned())
@@ -71,7 +68,7 @@ pub fn run_process_with_env(
         }
     })?;
 
-    process::wait(&mut child, &cancel, request.timeout)
+    process::wait_foreground(&mut child, request.timeout)
         .map_err(|error| ProcessError::Io(io::Error::other(error)))
 }
 
@@ -229,6 +226,7 @@ mod tests {
     mod native {
         use std::{
             io::{BufRead as _, BufReader, Read as _},
+            os::unix::process::ExitStatusExt as _,
             sync::mpsc,
         };
 
@@ -271,7 +269,7 @@ mod tests {
             let mut runner = process::spawn(
                 Command::new(env::current_exe().unwrap())
                     .args(child_test_args(module_path!(), "interrupted_runner"))
-                    .env(consts::PROCESS_CHILD_ENV, signal.to_string())
+                    .env(consts::PROCESS_CHILD_ENV, "interrupt")
                     .current_dir(temp.path()),
             )
             .unwrap();
@@ -280,11 +278,11 @@ mod tests {
             assert_eq!(receive.recv_timeout(bound).unwrap(), "ready\n");
             let mut unrelated = process::spawn(Command::new("sleep").arg("30")).unwrap();
             killpg(group, Signal::try_from(signal).unwrap()).unwrap();
-            let status = process::supervise(&mut runner, None, Some(bound));
+            let status = process::wait_foreground(&mut runner, bound);
             let survived = unrelated.try_wait().unwrap().is_none();
             process::stop(&mut unrelated, "unrelated command").unwrap();
             assert!(survived);
-            assert!(status.unwrap().success());
+            assert_eq!(status.unwrap().status.signal(), Some(signal));
             assert_eq!(
                 receive
                     .recv_timeout(bound)
@@ -296,23 +294,20 @@ mod tests {
         #[test]
         #[ignore = "subprocess entrypoint"]
         fn interrupted_runner() {
-            let signal = env::var(consts::PROCESS_CHILD_ENV).unwrap();
-            let error = run_process(&ProcessRequest {
+            assert_eq!(
+                env::var(consts::PROCESS_CHILD_ENV).as_deref(),
+                Ok("interrupt")
+            );
+            run_process(&ProcessRequest {
                 program: "sh",
-                args: &owned_cmd_args(&[
-                    "-c",
-                    "(trap '' INT TERM; echo ready; exec sleep 30) & wait",
-                ]),
+                args: &owned_cmd_args(&["-c", "echo ready; exec sleep 30"]),
                 cwd: Path::new("."),
                 stdout_path: Path::new("stdout"),
                 stderr_path: Path::new("stderr"),
                 timeout: Duration::from_secs(20),
             })
-            .expect_err("the caller received a termination signal");
-            assert_eq!(
-                error.to_string(),
-                format!("run cancelled by signal {signal}")
-            );
+            .unwrap();
+            panic!("the foreground signal did not terminate the runner");
         }
     }
 }

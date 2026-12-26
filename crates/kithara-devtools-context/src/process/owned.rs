@@ -294,18 +294,22 @@ pub struct ProcessOutcome {
     pub timed_out: bool,
 }
 
-pub(crate) fn wait(
-    child: &mut Child,
-    cancel: &Cancel,
-    timeout: Duration,
-) -> Result<ProcessOutcome> {
-    supervise_controlled(
-        child,
-        Some(cancel),
-        Some(timeout),
-        || Ok(()),
-        |child| stop(child, "cancelled or timed-out command"),
-    )
+pub(crate) fn wait_foreground(child: &mut Child, timeout: Duration) -> Result<ProcessOutcome> {
+    let started = Instant::now();
+    let status = reap(child, timeout, "foreground command")?;
+    let timed_out = status.is_none();
+    let status = match status {
+        Some(status) => status,
+        None => {
+            child.kill().context("stop timed-out foreground command")?;
+            child.wait().context("reap timed-out foreground command")?
+        }
+    };
+    Ok(ProcessOutcome {
+        status,
+        duration: started.elapsed(),
+        timed_out,
+    })
 }
 
 pub(super) fn supervise_controlled(
@@ -456,7 +460,7 @@ where
 }
 
 fn reap(child: &mut Child, grace: Duration, what: &str) -> Result<Option<ExitStatus>> {
-    let deadline = Instant::now() + grace;
+    let started = Instant::now();
     loop {
         if let Some(status) = child
             .try_wait()
@@ -464,7 +468,7 @@ fn reap(child: &mut Child, grace: Duration, what: &str) -> Result<Option<ExitSta
         {
             return Ok(Some(status));
         }
-        if Instant::now() >= deadline {
+        if started.elapsed() >= grace {
             return Ok(None);
         }
         thread::sleep(consts::CHILD_POLL);
@@ -543,8 +547,7 @@ mod tests {
             thread::sleep(consts::CHILD_POLL);
         }
 
-        let cancel = Cancel::install_signals(&[]).unwrap();
-        let outcome = wait(&mut child, &cancel, Duration::ZERO).unwrap();
+        let outcome = wait_foreground(&mut child, Duration::ZERO).unwrap();
 
         assert!(outcome.status.success());
         assert!(!outcome.timed_out);
