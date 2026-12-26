@@ -229,6 +229,10 @@ impl FrameCodec for AndroidCodec {
         Ok(())
     }
 
+    fn landing_clock(&self) -> crate::LandingClock {
+        crate::LandingClock::Restarted
+    }
+
     fn media_time_rebase(&self) -> Option<Duration> {
         Some(self.media_time_rebase)
     }

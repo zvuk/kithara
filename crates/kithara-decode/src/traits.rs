@@ -36,6 +36,7 @@ pub enum InputReadOutcome {
 /// `Restarted` means post-seek PCM is not a pure function of the landing
 /// frame. A resampler restarted at an integer frame changes phase. Earlier
 /// output coordinates no longer name the same PCM.
+/// A native codec reset can also change PCM or packet boundaries at the same sample rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandingClock {
     Kept,

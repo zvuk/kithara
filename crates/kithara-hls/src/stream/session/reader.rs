@@ -36,7 +36,7 @@ where
         session: Arc<HlsSession<S>>,
         control: ReaderControl,
         construction_gate: Option<ConstructionGate>,
-        emit: Arc<HlsEvents>,
+        emit: HlsEvents,
     ) -> OpenedReader {
         let reader = Self {
             session: Arc::clone(&session),

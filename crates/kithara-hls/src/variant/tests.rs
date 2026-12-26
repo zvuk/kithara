@@ -263,7 +263,7 @@ async fn media_info_carries_playlist_container() {
 }
 
 fn push_planned(v: &HlsVariant, seg: u32) {
-    v.flow.queue.lock().push_back(PlannedFetch::Segment(seg));
+    v.flow.queue.lock().push_front(PlannedFetch::Segment(seg));
 }
 
 fn queue_seg_indices(v: &HlsVariant) -> Vec<u32> {
@@ -429,7 +429,7 @@ async fn published_range_walk_answers_both_gates() {
             assert!(!v.sizes_complete());
             range = v.total_bytes()..v.total_bytes() + 1;
         }
-        for segment in planned {
+        for segment in planned.into_iter().rev() {
             push_planned(&v, segment);
         }
         let mut demand = Vec::new();
@@ -925,7 +925,7 @@ async fn variant_init_not_applicable_no_acquire() {
     );
     assert_eq!(v.init_size(), 0);
     assert!(
-        v.init_resource().is_none(),
+        v.init().map(Segment::resource_id).is_none(),
         "a None init slot carries no init resource"
     );
     v.rebuild(&ctx, 0);
@@ -1012,10 +1012,11 @@ async fn variant_init_pending_for_fmp4() {
     assert_eq!(entry.size().get(), 200);
     assert_eq!(v.init_size(), 200);
     let init_url = entry.url().clone();
-    assert!(
-        v.init_resource().is_some(),
-        "Pending init exposes its resource key"
-    );
+    let key = ctx
+        .scope
+        .key(&AssetResource::Url(init_url.clone()))
+        .expect("init key");
+    assert_eq!(entry.resource_id(), &key);
     v.rebuild(&ctx, 0);
     assert!(
         queue_has_init(&v),
@@ -1034,6 +1035,7 @@ async fn variant_init_pending_stays_pending_after_commit_shrink() {
     let ctx = test_ctx(3);
     let v = make_var(0, 200, &[400, 400], &ctx);
 
+    let key = v.init().expect("declared init").resource_id().clone();
     v.layout.apply_commit(|| {
         v.apply_loaded_size(PlannedFetch::Init, 160);
         v.init_size()
@@ -1044,7 +1046,7 @@ async fn variant_init_pending_stays_pending_after_commit_shrink() {
         matches!(v.init(), Some(Segment::Init(_))),
         "a shrink (still > 0) keeps the init present — size never crosses to 0"
     );
-    assert!(v.init_resource().is_some());
+    assert_eq!(v.init().map(Segment::resource_id), Some(&key));
 }
 
 /// Regression: an unsized `#EXT-X-MAP` init must still be fetched.
@@ -1195,7 +1197,7 @@ async fn failed_init_prevents_loaded_media_from_satisfying_the_read(#[case] init
         .state()
         .try_claim(
             PlannedFetch::Init,
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
@@ -1240,7 +1242,7 @@ async fn a_refused_segment_surfaces_its_typed_fetch_cause() {
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
@@ -1279,7 +1281,7 @@ async fn an_unsized_init_keeps_its_own_reader_demand() {
         .state()
         .try_claim(
             PlannedFetch::Init,
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
@@ -1318,7 +1320,7 @@ async fn reader_wait_phase_reports_unsized_ext_x_map_init_downloading() {
         .prepare_reader(profile, Duration::ZERO)
         .expect("prepare reader");
     assert!(!v.reader_is_ready(&preparation).expect("readiness check"));
-    v.flow.queue.lock().clear();
+    v.flow.queue.lock().replace_with(std::iter::empty());
     assert_eq!(v.reader_wait_phase(&preparation), SourcePhase::Waiting);
 
     let init = v.init().expect("declared init");
@@ -1326,7 +1328,7 @@ async fn reader_wait_phase_reports_unsized_ext_x_map_init_downloading() {
         .state()
         .try_claim(
             PlannedFetch::Init,
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
@@ -1874,16 +1876,16 @@ async fn dispatch_requeues_orphaned_downloading_segment() {
         .state()
         .try_claim(
             PlannedFetch::Segment(1),
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
         .expect("seg 1 must be claimable");
 
-    v.flow.queue.lock().clear();
-    for seg in 0..3_u32 {
-        push_planned(&v, seg);
-    }
+    v.flow
+        .queue
+        .lock()
+        .replace_with((0..3).map(PlannedFetch::Segment));
     let session = active_session(&v, &ctx, 0);
 
     // First dispatch: seg 0 + seg 2 emit; seg 1 is Downloading -> claim fails.
@@ -1924,7 +1926,7 @@ async fn a_dropped_claim_returns_its_fetch_to_the_plan() {
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
@@ -1950,7 +1952,7 @@ async fn a_seek_supersedes_claims_from_the_previous_plan() {
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
@@ -1988,7 +1990,7 @@ async fn a_noop_rebuild_disowns_a_cancelled_fetch() {
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
@@ -2008,7 +2010,7 @@ async fn phase_at_reports_waiting_demand_for_claimed_segment() {
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(&v),
             ctx.signal.clone(),
         )
@@ -2025,7 +2027,7 @@ fn claim_segment_zero(v: &Arc<HlsVariant>, ctx: &PlanCtx) -> FetchClaim<Download
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(v),
             ctx.signal.clone(),
         )
@@ -3110,7 +3112,7 @@ async fn rebuilding_a_pending_tail_retires_its_loaded_prefix(#[case] probe: Opti
     for segment in variant.segments().iter().take(3) {
         assert!(segment.state().mark_loaded());
     }
-    for segment in 0..4 {
+    for segment in (0..4).rev() {
         push_planned(&variant, segment);
     }
 
@@ -3139,8 +3141,8 @@ async fn rebuild_retires_a_loaded_prefix_before_eviction() {
     for segment in variant.segments().iter() {
         segment.state().mark_loaded();
     }
-    push_planned(&variant, 2);
     push_planned(&variant, 3);
+    push_planned(&variant, 2);
 
     assert!(
         !variant.queue_matches_plan(8),
@@ -3173,8 +3175,8 @@ async fn rebuild_drops_prefix_fetches_when_forward_window_is_cached() {
     for segment in v.segments().iter().skip(8) {
         segment.state().mark_loaded();
     }
-    push_planned(&v, 2);
     push_planned(&v, 3);
+    push_planned(&v, 2);
 
     v.rebuild(&ctx, 8);
 
@@ -3290,7 +3292,7 @@ async fn dispatch_cmd_cancel_shares_cancellation_with_session() {
     let v = make_var(0, 0, &[100, 100], &ctx);
     let root = CancelToken::root();
     let session = HlsSession::active(root, ctx.signal.clone(), 0, Arc::clone(&v), 0);
-    for seg in 0..2_u32 {
+    for seg in (0..2_u32).rev() {
         push_planned(&v, seg);
     }
     let cmds = session.dispatch(&ctx, 10);
@@ -3514,7 +3516,7 @@ async fn a_queued_reader_demand_uses_the_next_download_slot() {
     let v = make_var(0, 0, &[100, 100, 100, 100, 100, 100], &ctx);
     v.rebuild(&ctx, 0);
     let session = active_session(&v, &ctx, 0);
-    let revision = v.flow.queue.revision();
+    let revision = v.flow.queue.lock().revision();
     let parked = v.wait_range(400..401, Some(Duration::ZERO));
     assert!(matches!(
         parked,
@@ -3525,7 +3527,7 @@ async fn a_queued_reader_demand_uses_the_next_download_slot() {
 
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0].url(), v.segments()[4].url());
-    assert_eq!(v.flow.queue.revision(), revision);
+    assert_eq!(v.flow.queue.lock().revision(), revision);
     assert_eq!(
         v.flow.queue.lock().iter().copied().collect::<Vec<_>>(),
         vec![
@@ -3754,9 +3756,9 @@ async fn unchanged_pending_tail_is_not_rebuilt_across_cached_seeks() {
     ));
     let trace = usdt::scope();
     for from in [0, 1, 0, 1, 0] {
-        let revision = variant.flow.queue.revision();
+        let revision = variant.flow.queue.lock().revision();
         variant.rebuild(&ctx, from);
-        assert_ne!(variant.flow.queue.revision(), revision);
+        assert_ne!(variant.flow.queue.lock().revision(), revision);
     }
     assert_eq!(
         trace.events_of("rebuild_queue").len(),
@@ -3792,9 +3794,9 @@ async fn requeue_planned_reenters_in_plan_order() {
     v.rebuild(&ctx, 0);
     let revision = {
         let mut queue = v.flow.queue.lock();
-        let (_, revision) = queue.pop_front().expect("planned fetch");
+        let (_, revision, ()) = queue.pop_front_with(|_, _| ()).expect("planned fetch");
         for _ in 0..2 {
-            queue.pop_front();
+            queue.pop_front_with(|_, _| ());
         }
         revision
     };
@@ -3854,7 +3856,7 @@ fn settle_seg(v: &Arc<HlsVariant>, ctx: &PlanCtx, idx: u32, len: u64) {
         .state()
         .try_claim(
             PlannedFetch::Segment(idx),
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(v),
             ctx.signal.clone(),
         )
@@ -3974,7 +3976,7 @@ fn settle_init(v: &Arc<HlsVariant>, ctx: &PlanCtx, len: u64) {
         .state()
         .try_claim(
             PlannedFetch::Init,
-            v.flow.queue.revision(),
+            v.flow.queue.lock().revision(),
             Arc::downgrade(v),
             ctx.signal.clone(),
         )
@@ -4698,7 +4700,7 @@ async fn failing_live_playlist_releases_unpublished_blocking_reader() {
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            variant.flow.queue.revision(),
+            variant.flow.queue.lock().revision(),
             Arc::downgrade(&variant),
             ctx.signal.clone(),
         )
@@ -4749,7 +4751,7 @@ async fn identical_backpressured_manifest_does_not_rearm_unpublished_media() {
             .state()
             .try_claim(
                 PlannedFetch::Segment(4),
-                variant.flow.queue.revision(),
+                variant.flow.queue.lock().revision(),
                 Arc::downgrade(&variant),
                 ctx.signal.clone(),
             )
@@ -4799,7 +4801,7 @@ async fn backpressured_publication_reconciles_a_late_expired_404() {
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            variant.flow.queue.revision(),
+            variant.flow.queue.lock().revision(),
             Arc::downgrade(&variant),
             ctx.signal.clone(),
         )
@@ -4834,7 +4836,7 @@ async fn live_publication_reconciles_while_catalogue_is_backpressured(
         .state()
         .try_claim(
             PlannedFetch::Segment(4),
-            variant.flow.queue.revision(),
+            variant.flow.queue.lock().revision(),
             Arc::downgrade(&variant),
             ctx.signal.clone(),
         )
@@ -4874,7 +4876,7 @@ async fn closing_playlist_between_404_check_and_settle_cannot_strand_media(
         .state()
         .try_claim(
             PlannedFetch::Segment(0),
-            variant.flow.queue.revision(),
+            variant.flow.queue.lock().revision(),
             Arc::downgrade(&variant),
             ctx.signal.clone(),
         )
@@ -5111,10 +5113,10 @@ async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
     let ctx = test_ctx(4);
     let (variant, mut media) = live_fixture(&ctx, ContainerFormat::Fmp4, 6);
     let frame = variant.segments();
-    let revision = variant.flow.queue.revision();
+    let revision = variant.flow.queue.lock().revision();
     refresh_live(&variant, &ctx, &media, 0);
     assert!(Arc::ptr_eq(&frame, &variant.segments()));
-    assert_eq!(revision, variant.flow.queue.revision());
+    assert_eq!(revision, variant.flow.queue.lock().revision());
     drop(frame);
     advance_live(&variant, &ctx, &mut media, 2);
     assert_eq!(variant.segments().first_segment(), 1);
@@ -5404,10 +5406,8 @@ async fn landed_reader_seek_keeps_metadata_across_publication() {
     variant.set_seek_alias(953_288, 0);
     let session = Arc::new(active_session(&variant, &ctx, 0));
     let mut events = ctx.bus.subscribe();
-    let mut sink = crate::reader::HlsReaderEventSink::for_session(
-        Arc::new(HlsEvents::new(ctx.bus.clone(), 8)),
-        session,
-    );
+    let mut sink =
+        crate::reader::HlsReaderEventSink::for_session(HlsEvents::new(ctx.bus.clone(), 8), session);
     assert!(variant.segment_at_byte(953_289).is_some());
     variant.layout.with_metadata_update(|| {
         assert!(variant.poll_segment_at_byte(953_289).is_pending());

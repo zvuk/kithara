@@ -5,7 +5,7 @@ use crate::{config::PoolConfig, threads::Threads};
 
 /// Owned compute pool that runs each admitted job on its own spawned thread.
 pub(crate) struct ComputePool {
-    threads: Arc<Threads>,
+    pub(super) threads: Arc<Threads>,
 }
 
 impl ComputePool {

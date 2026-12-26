@@ -107,15 +107,6 @@ where
             .min()
     }
 
-    #[cfg(test)]
-    pub(in crate::stream) fn resident_count(&self) -> usize {
-        if self.publication.load().incoming.is_some() {
-            2
-        } else {
-            1
-        }
-    }
-
     pub(in crate::stream) fn transition_demand_in_flight(
         &self,
         transition: VariantTransition,
@@ -641,7 +632,7 @@ mod tests {
             Arc::clone(&session),
             session.new_reader_control(),
             None,
-            Arc::clone(&coord.emit),
+            coord.emit.clone(),
         )
         .into_inner();
         let mut buf = [0_u8; 8];

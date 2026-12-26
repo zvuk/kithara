@@ -1,17 +1,17 @@
 #![forbid(unsafe_code)]
 
-use std::{
-    sync::atomic::{AtomicU32, Ordering},
-    task::{Context, Poll, Waker},
-};
+use std::task::{Context, Poll, Waker};
 
-use kithara_abr::{Abr, AbrMode, AbrProgressSnapshot, AbrState, VariantInfo};
+use kithara_abr::{
+    Abr, AbrMode, AbrProgressSnapshot, AbrState, AbrTicket, PendingAbrDecision, VariantInfo,
+};
 use kithara_assets::ResourceKey;
 use kithara_bufpool::HasPool;
 use kithara_download::{FetchCmd, Peer, RequestPriority};
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, Weak},
+    time::Instant,
     tokio::sync::mpsc,
 };
 use kithara_stream::{Activity, DeferredWake, WorkerWake};
@@ -41,6 +41,23 @@ where
     }
 }
 
+/// Only the transition owner can settle a pending ABR claim.
+#[derive(Clone)]
+pub(crate) struct AbrTransitions(Arc<AbrState>);
+
+impl AbrTransitions {
+    pub(crate) fn new(state: Arc<AbrState>) -> Self {
+        Self(state)
+    }
+
+    delegate::delegate! {
+        to self.0 {
+            pub(crate) fn abort_pending(&self, ticket: AbrTicket) -> bool;
+            pub(crate) fn commit_pending(&self, claim: PendingAbrDecision, now: Instant) -> bool;
+        }
+    }
+}
+
 /// HLS peer - one per track. Pre-init:`poll_next` returns Pending.
 /// After [`activate`](Self::activate): each `poll_next` drains seek/ABR
 /// commit/eviction events and asks the active [`HlsVariant`] for the
@@ -52,7 +69,6 @@ where
     abr: Arc<AbrState>,
     activity: Activity,
     reader_advanced: Arc<DeferredWake>,
-    reader_segment: Arc<AtomicU32>,
     state: Mutex<Option<HlsTrackState<S>>>,
     cancel: CancelToken,
     pending_waker: Mutex<Option<Waker>>,
@@ -77,13 +93,12 @@ where
             state: Mutex::new(None),
             pending_waker: Mutex::default(),
             variants: Mutex::default(),
-            reader_segment: Arc::new(AtomicU32::new(0)),
             reader_advanced: Arc::new(DeferredWake::default()),
         }
     }
 
-    pub(crate) fn abr_state(&self) -> Arc<AbrState> {
-        Arc::clone(&self.abr)
+    pub(crate) fn transitions(&self) -> AbrTransitions {
+        AbrTransitions::new(Arc::clone(&self.abr))
     }
 
     pub(crate) fn activate(
@@ -101,24 +116,14 @@ where
             .map_or(0, |(idx, _, _)| idx);
         let active = coord.active();
         let plan_ctx = PlanCtx {
-            lane: coord.lane.clone(),
-            config: Arc::clone(&coord.config),
-            look_ahead_segments: coord.look_ahead_segments,
             bus: active.event_bus(),
-            scope: coord.scope.clone(),
-            signal: coord.signal(),
+            ..coord.plan.clone()
         };
         active.rebuild(&plan_ctx, initial_seg);
-        self.reader_segment.store(initial_seg, Ordering::Release);
 
         {
             let mut guard = self.state.lock();
-            *guard = Some(HlsTrackState::new(
-                coord,
-                Arc::clone(&self.reader_segment),
-                eviction_rx,
-                refresh,
-            ));
+            *guard = Some(HlsTrackState::new(coord, initial_seg, eviction_rx, refresh));
         }
 
         let pending_waker = self.pending_waker.lock().take();
@@ -166,10 +171,12 @@ where
     }
 
     fn progress(&self) -> Option<AbrProgressSnapshot> {
-        let session = self.state.lock().as_ref()?.coord.active_session();
-        session
-            .variant()
-            .progress(self.reader_segment.load(Ordering::Acquire) as usize)
+        let (session, segment) = self
+            .state
+            .lock()
+            .as_ref()
+            .map(|state| (state.coord.active_session(), state.reader_segment))?;
+        session.variant().progress(segment as usize)
     }
 
     fn state(&self) -> Option<Arc<AbrState>> {

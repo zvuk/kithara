@@ -139,15 +139,7 @@ async fn a_synced_hls_rung_change_keeps_the_pcm_beat_grid(#[case] mode: AbrMode)
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-#[kithara::test(
-    native,
-    tokio,
-    multi_thread,
-    serial,
-    timeout(Heavy),
-    flash(false),
-    ignore(flash, "real-clock CPU work; runs in real-clock lane")
-)]
+#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy), flash(false))]
 #[case::after_two_seconds(2)]
 #[case::after_four_seconds(4)]
 async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at: usize) {
@@ -166,7 +158,8 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
                 .segments_per_variant(30)
                 .segment_duration_secs(2.0)
                 .packaged_audio_sine_aac_lc(SAMPLE_RATE, CHANNELS, FREQ_HZ)
-                .override_variant_codec(2, AudioCodec::Flac),
+                .override_variant_codec(2, AudioCodec::Flac)
+                .packaged_audio_bit_rate(Some(320_000)),
         )
         .await
         .expect("registered mixed-codec sine ladder");
@@ -253,22 +246,41 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
         );
         if switch {
             let mut decoded = rig.decoded[0].lock();
-            let chunks = &decoded.view().chunks;
-            let (outgoing, tail) = chunks
+            let capture = decoded.view();
+            let (outgoing, _) = capture
+                .chunks
                 .values()
                 .rfind(|(meta, _)| meta.variant_index == Some(0))
                 .expect("decoded outgoing AAC");
-            let (incoming, head) = chunks
+            let outgoing = *outgoing;
+            let (incoming, _) = capture
+                .chunks
                 .values()
                 .find(|(meta, _)| meta.variant_index == Some(2))
                 .expect("decoded incoming FLAC");
+            let incoming = *incoming;
             let frames = READ_FRAMES_AFTER_SEEK;
-            let samples = frames * channels;
+            let window = u64::try_from(frames).expect("bounded phase window");
+            let tail_end = outgoing.frame_range().end;
+            let tail_start = tail_end
+                .checked_sub(window)
+                .expect("decoded outgoing PCM covers the phase window");
+            let tail = capture
+                .native_window(outgoing, tail_start..tail_end)
+                .expect("decoded outgoing PCM");
+            let head_start = incoming.frame_offset;
+            let head_end = head_start
+                .checked_add(window)
+                .expect("decoded incoming PCM window");
+            let head = capture
+                .native_window(incoming, head_start..head_end)
+                .expect("decoded incoming PCM");
+            drop(decoded);
             let mut anchor = None;
             let reference = check_against_previous(
                 &mut anchor,
                 0.0,
-                &tail[tail.len() - samples..],
+                &tail,
                 channels,
                 SinePhaseSpec::default_440(),
                 "decoded outgoing PCM",
@@ -281,7 +293,7 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
             let native_drift = check_against_previous(
                 &mut anchor,
                 seconds,
-                &head[..samples],
+                &head,
                 channels,
                 SinePhaseSpec::default_440(),
                 "decoded incoming PCM",
@@ -291,7 +303,6 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
                 "decoders meet at one phase before Warp: outgoing={outgoing:?} \
                  incoming={incoming:?} drift={native_drift:?}"
             );
-            drop(decoded);
         }
         drop(rig);
         if switch {

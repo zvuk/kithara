@@ -87,12 +87,8 @@ where
             return Ok(None);
         };
         let ctx = PlanCtx {
-            scope: self.scope.clone(),
             bus: variant.event_bus(),
-            config: Arc::clone(&self.config),
-            look_ahead_segments: self.look_ahead_segments,
-            signal: self.signal(),
-            lane: self.lane.clone(),
+            ..self.plan.clone()
         };
         let Some(projection) = variant.inactive_projection(&ctx) else {
             return Ok(None);
