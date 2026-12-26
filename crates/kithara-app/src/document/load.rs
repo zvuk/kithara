@@ -624,8 +624,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "gui")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "gui"))]
     fn the_ui_and_draw_pool_sections_compose_one_ui_config() {
         let dir = tempdir();
         let path = write(
@@ -668,8 +667,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "beat-dsp")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-dsp"))]
     fn a_beat_section_the_detector_refuses_names_the_key_that_carried_it() {
         let dir = tempdir();
         let path = write(
@@ -1166,8 +1164,7 @@ mod tests {
         assert!(document.assets.cache_identity.is_empty());
     }
 
-    #[cfg(not(feature = "zvuk"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(not(feature = "zvuk")))]
     fn public_config_load_has_tls_empty_tracks_and_zero_disabled_providers() {
         let config = Config::load_with(None, None, &|_| None)
             .expect("the public document loads without credentials");

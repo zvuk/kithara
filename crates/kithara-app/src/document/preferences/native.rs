@@ -568,8 +568,7 @@ mod tests {
         assert_eq!(fs::read(quarantined).expect("preserved bytes"), broken);
     }
 
-    #[cfg(unix)]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(unix))]
     fn corrupt_preferences_in_a_read_only_directory_do_not_block_startup() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -640,8 +639,7 @@ mod tests {
         assert!(!fs::read_to_string(path).expect("file").contains("private"));
     }
 
-    #[cfg(unix)]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(unix))]
     fn a_read_only_directory_preserves_the_previous_file_and_returns_an_error() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -668,8 +666,7 @@ mod tests {
         assert_eq!(preferences.patch(), &before_patch);
     }
 
-    #[cfg(unix)]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(unix))]
     fn directory_sync_failure_after_commit_reports_durability_error() {
         let (dir, config) = fixture();
         let path = dir.path().join("preferences.yaml");

@@ -73,8 +73,7 @@ fn mp3_universal_decoder_seeks_back_to_start_after_pulling_chunks(tone_mp3: &'st
     }
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn symphonia_mp3_demuxer_emits_notneeded_preroll_after_seek(tone_mp3: &'static [u8]) {
     let (demuxer, _byte_len_handle) = SymphoniaDemuxer::open_file(
         Cursor::new(tone_mp3),

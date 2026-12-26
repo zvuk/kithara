@@ -530,12 +530,11 @@ mod tests {
         );
     }
 
-    #[cfg(any(
+    #[kithara::test(cfg(any(
         feature = "stretch-signalsmith",
         feature = "stretch-bungee",
         feature = "stretch-glide"
-    ))]
-    #[kithara::test]
+    )))]
     fn config_preserves_a_continuous_window_with_a_discrete_request() {
         let config = ElasticConfig::builder()
             .pools(pools())
@@ -554,12 +553,11 @@ mod tests {
         );
     }
 
-    #[cfg(any(
+    #[kithara::test(cfg(any(
         feature = "stretch-signalsmith",
         feature = "stretch-bungee",
         feature = "stretch-glide"
-    ))]
-    #[kithara::test]
+    )))]
     fn config_accepts_a_request_on_the_tolerated_ulp_boundary() {
         let boundary = 0.75_f64.next_up();
         let config = ElasticConfig::builder()
@@ -575,12 +573,11 @@ mod tests {
         assert!(config.rate_envelope().contains_rate(0.75));
     }
 
-    #[cfg(any(
+    #[kithara::test(cfg(any(
         feature = "stretch-signalsmith",
         feature = "stretch-bungee",
         feature = "stretch-glide"
-    ))]
-    #[kithara::test]
+    )))]
     fn config_accounts_for_rounding_the_request_rate() {
         let config = ElasticConfig::builder()
             .pools(pools())
@@ -595,8 +592,7 @@ mod tests {
         assert!(config.rate_envelope().contains_rate(2.0 / 3.0));
     }
 
-    #[cfg(feature = "stretch-identity")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "stretch-identity"))]
     #[case::broad(0.05..=4.0)]
     #[case::unity(1.0..=1.0)]
     fn identity_intersects_policy_with_unity(#[case] rate_envelope: RangeInclusive<f64>) {
@@ -617,8 +613,7 @@ mod tests {
         assert_eq!(config.rate_envelope().max_source_frames_per_output(), 1.0);
     }
 
-    #[cfg(feature = "stretch-identity")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "stretch-identity"))]
     #[case::below(0.05..=0.5, 1.0, 0.5)]
     #[case::above(2.0..=4.0, 2.0, 1.0)]
     fn identity_rejects_policy_excluding_unity(

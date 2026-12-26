@@ -114,11 +114,10 @@ fn prepared_output_storage_follows_the_quantum_without_narrowing_rates(
     }
 }
 
-#[cfg(all(
+#[kithara::test(cfg(all(
     not(target_arch = "wasm32"),
     any(feature = "stretch-signalsmith", feature = "stretch-bungee")
-))]
-#[kithara::test]
+)))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_output_preparation_retains_native_priming_capacity(#[case] backend: StretchKind) {
@@ -141,11 +140,10 @@ fn keylocked_output_preparation_retains_native_priming_capacity(#[case] backend:
     }
 }
 
-#[cfg(all(
+#[kithara::test(cfg(all(
     not(target_arch = "wasm32"),
     any(feature = "stretch-signalsmith", feature = "stretch-bungee")
-))]
-#[kithara::test]
+)))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_quantum_bounds_scratch_and_reuses_pooled_buffers(#[case] backend: StretchKind) {

@@ -91,8 +91,7 @@ fn realtime_host_refuses_sample_rates_out_of_bounds(
     );
 }
 
-#[cfg(feature = "offline")]
-#[kithara::test(native, tokio)]
+#[kithara::test(native, tokio, cfg(feature = "offline"))]
 async fn hosts_report_their_configured_session_mode() {
     use kithara_test_utils::{bufpool::pools, off_thread::OffThread};
 
@@ -108,8 +107,7 @@ async fn hosts_report_their_configured_session_mode() {
     hosts.close().await;
 }
 
-#[cfg(feature = "offline")]
-#[kithara::test(native, tokio)]
+#[kithara::test(native, tokio, cfg(feature = "offline"))]
 #[kithara::hang_watchdog]
 async fn an_offline_deck_publishes_owner_commands_without_a_render_pull() {
     use kithara_platform::time::{self, Duration, WallInstant};

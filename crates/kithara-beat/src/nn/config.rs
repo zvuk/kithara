@@ -70,8 +70,7 @@ mod tests {
         assert_eq!(config.backend(), BeatBackend::Cpu);
     }
 
-    #[cfg(feature = "cuda")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "cuda"))]
     fn a_document_patch_configures_the_model_runtime() {
         let mut config = BeatConfig::default();
         let patch: BeatConfigPatch = serde_json::from_str(

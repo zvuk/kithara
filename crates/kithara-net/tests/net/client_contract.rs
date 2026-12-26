@@ -332,8 +332,7 @@ async fn cancelling_the_client_ends_every_wait_on_a_derived_handle() {
     ));
 }
 
-#[cfg(not(feature = "client-host"))]
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(tokio, timeout(Long), cfg(not(feature = "client-host")))]
 async fn connection_count_reports_connections_opened_by_any_handle() {
     let server = TestHttpServer::new(Router::new().route("/ok", get(|| async { "ok" }))).await;
     let client = HttpClient::new(NetOptions::default(), pools(), cancel_token());
@@ -609,8 +608,7 @@ async fn cancelling_during_a_refused_resume_backoff_ends_the_body() {
     assert!(wall.elapsed() < consts::WALL_BUDGET);
 }
 
-#[cfg(not(feature = "client-host"))]
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(tokio, timeout(Long), cfg(not(feature = "client-host")))]
 async fn content_coding_policy_is_authoritative_per_request() {
     const PLAYLIST: &[u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n";
 

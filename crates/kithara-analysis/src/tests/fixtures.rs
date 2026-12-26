@@ -13,9 +13,10 @@ use kithara_platform::sync::Arc;
 use kithara_platform::thread;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
-use kithara_test_utils::bufpool::{Pools, sample_buffer};
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-use kithara_test_utils::kithara;
+use kithara_test_utils::{
+    bufpool::{Pools, sample_buffer},
+    kithara,
+};
 #[cfg(feature = "analysis-beat")]
 use unimock::Unimock;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
@@ -67,8 +68,10 @@ pub(super) fn shareable(mock: Unimock) -> Unimock {
 
 /// The node drops its detector wherever the compute pool ends, so a mock
 /// [`shareable`] hands out must outlive the thread that built it.
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))
+)]
 fn a_detector_survives_a_drop_off_the_thread_that_built_it() {
     let detector = shareable(Unimock::new(
         BeatDetectorMock

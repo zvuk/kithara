@@ -266,8 +266,7 @@ fn no_page_asks_for_frames_its_document_never_declared() {
     );
 }
 
-#[cfg(feature = "masonry")]
-#[kithara::test(timeout(Long))]
+#[kithara::test(timeout(Long), cfg(feature = "masonry"))]
 fn a_page_the_application_keeps_feeding_asks_for_the_frame_after_it() {
     let page = Shot::all()
         .into_iter()
@@ -288,8 +287,7 @@ fn a_page_the_application_keeps_feeding_asks_for_the_frame_after_it() {
 /// every message redraws while `redraw_request` stays `Wait`, so "not asking"
 /// means nothing. `page_perf` fingerprints moving-page frames on both hosts
 /// to check real redraws.
-#[cfg(feature = "masonry")]
-#[kithara::test(timeout(Long))]
+#[kithara::test(timeout(Long), cfg(feature = "masonry"))]
 fn every_page_that_declares_motion_keeps_asking_for_frames() {
     let stalled: Vec<String> = Shot::all()
         .into_iter()

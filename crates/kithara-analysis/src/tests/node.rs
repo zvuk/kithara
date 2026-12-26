@@ -230,8 +230,7 @@ where
     }
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn pending_reader_yields_one_scheduler_tick(analysis_pcm: &'static [f32]) {
     let builder = waveform_only();
     let (jobs, receiver) = mpsc::channel();
@@ -259,8 +258,7 @@ fn pending_reader_yields_one_scheduler_tick(analysis_pcm: &'static [f32]) {
     assert_eq!(node.tick(), TickResult::Progress);
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn cancel_racing_finalize_publishes_partial_before_dropping_sender(analysis_pcm: &'static [f32]) {
     let builder = waveform_only();
     let (jobs, receiver) = mpsc::channel();
@@ -332,8 +330,7 @@ fn offered(analysis_pcm: &'static [f32], ranges: &[(u64, usize)]) -> Option<Trac
     latest_analysis(&results)
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn offered_ranges_land_where_they_were_offered(analysis_pcm: &'static [f32]) {
     let analysis = offered(analysis_pcm, &[(0, 1024), (4096, 1024)]).expect("the pass publishes");
 
@@ -348,8 +345,7 @@ fn offered_ranges_land_where_they_were_offered(analysis_pcm: &'static [f32]) {
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn an_offer_reaches_only_the_pass_its_handle_names(analysis_pcm: &'static [f32]) {
     let rate = fixtures::spec().sample_rate;
     let open = |token: &str| {
@@ -402,8 +398,7 @@ fn an_offer_reaches_only_the_pass_its_handle_names(analysis_pcm: &'static [f32])
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn an_offer_on_another_axis_leaves_the_coverage_alone(analysis_pcm: &'static [f32]) {
     let rate = fixtures::spec().sample_rate;
     let foreign = AudioSpec {
@@ -459,8 +454,7 @@ fn an_offer_on_another_axis_leaves_the_coverage_alone(analysis_pcm: &'static [f3
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn a_pass_fed_by_a_producer_publishes_as_it_goes(analysis_pcm: &'static [f32]) {
     const BLOCK: u64 = 8192;
     const BLOCKS: u64 = 90;
@@ -626,8 +620,7 @@ fn refusal_run(analysis_pcm: &'static [f32], reoffer: bool) -> (TrackAnalysis, R
     (analysis, refused, reached)
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn a_range_the_transport_refused_is_reported_missing(analysis_pcm: &'static [f32]) {
     let (analysis, refused, reached) = refusal_run(analysis_pcm, false);
 
@@ -647,8 +640,7 @@ fn a_range_the_transport_refused_is_reported_missing(analysis_pcm: &'static [f32
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn a_refused_range_offered_again_leaves_the_missing_set(analysis_pcm: &'static [f32]) {
     let (analysis, refused, reached) = refusal_run(analysis_pcm, true);
 
@@ -668,8 +660,7 @@ fn a_refused_range_offered_again_leaves_the_missing_set(analysis_pcm: &'static [
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn a_seek_order_pass_keeps_publishing_and_covers_the_union(analysis_pcm: &'static [f32]) {
     const BLOCK: u64 = 8192;
     const BLOCKS: u64 = 90;
@@ -754,8 +745,7 @@ fn a_seek_order_pass_keeps_publishing_and_covers_the_union(analysis_pcm: &'stati
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn offers_out_of_order_cover_their_union(analysis_pcm: &'static [f32]) {
     let ascending = offered(analysis_pcm, &[(0, 1024), (1024, 1024), (2048, 1024)]);
     let shuffled = offered(analysis_pcm, &[(2048, 1024), (0, 1024), (1024, 1024)]);
@@ -834,8 +824,7 @@ where
     out
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 async fn matches_direct_waveform_analyzer_over_chunked_stream(analysis_pcm: &'static [f32]) {
     let samples = sine(
         analysis_pcm,
@@ -878,8 +867,7 @@ async fn matches_direct_waveform_analyzer_over_chunked_stream(analysis_pcm: &'st
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 async fn cancelled_token_yields_none(analysis_pcm: &'static [f32]) {
     let builder = waveform_only();
     let cancel = CancelToken::root();
@@ -892,24 +880,24 @@ async fn cancelled_token_yields_none(analysis_pcm: &'static [f32]) {
     assert!(stages(reader, builder, &cancel).await.is_empty());
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 async fn decode_error_yields_none() {
     let reader = Box::new(FakeReader::failing());
     let out = stages(reader, waveform_only(), &CancelToken::root()).await;
     assert!(out.is_empty());
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 async fn empty_stream_yields_none() {
     let reader = Box::new(FakeReader::empty());
     let out = stages(reader, waveform_only(), &CancelToken::root()).await;
     assert!(out.is_empty(), "EOF with no chunks is not an analysis");
 }
 
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))
+)]
 fn a_slow_detector_does_not_stop_decoder_or_ring_progress(analysis_pcm: &'static [f32]) {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_for_detector = Arc::clone(&calls);
@@ -995,8 +983,10 @@ fn a_slow_detector_does_not_stop_decoder_or_ring_progress(analysis_pcm: &'static
     drive_until(&mut node, || results.has_changed().is_err());
 }
 
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))
+)]
 fn saturation_retries_the_exact_detection_payload_once(analysis_pcm: &'static [f32]) {
     let (detected, detected_rx) = mpsc::channel();
     let detector = Box::new(shareable(Unimock::new(
@@ -1073,8 +1063,10 @@ fn saturation_retries_the_exact_detection_payload_once(analysis_pcm: &'static [f
     );
 }
 
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))
+)]
 fn cancelled_late_result_cannot_contaminate_the_same_token_next_pass(analysis_pcm: &'static [f32]) {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_for_detector = Arc::clone(&calls);
@@ -1176,8 +1168,10 @@ fn cancelled_late_result_cannot_contaminate_the_same_token_next_pass(analysis_pc
     );
 }
 
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))
+)]
 fn final_publication_waits_for_trailing_detection(analysis_pcm: &'static [f32]) {
     let (started, started_rx) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
@@ -1247,8 +1241,11 @@ fn final_publication_waits_for_trailing_detection(analysis_pcm: &'static [f32]) 
     );
 }
 
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(tokio, native)]
+#[kithara::test(
+    tokio,
+    native,
+    cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))
+)]
 async fn cancel_during_trailing_detection_never_settles(analysis_pcm: &'static [f32]) {
     let (completion, progress) = spawn_sync(move || {
         let (started, started_rx) = mpsc::channel();
@@ -1338,8 +1335,7 @@ async fn cancel_during_trailing_detection_never_settles(analysis_pcm: &'static [
     assert_eq!(last.analysis().revision(), progress.analysis().revision());
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "analysis-waveform"))]
 fn producer_drain_limit_bounds_one_tick(analysis_pcm: &'static [f32]) {
     let rate = fixtures::spec().sample_rate;
     let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
@@ -1385,8 +1381,7 @@ fn producer_drain_limit_bounds_one_tick(analysis_pcm: &'static [f32]) {
     }
 }
 
-#[cfg(feature = "analysis-beat")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-beat"))]
 async fn beat_slot_fills_the_beat_grid(analysis_pcm: &'static [f32]) {
     let raw = RawBeats::new(
         Vec::new(),
@@ -1493,8 +1488,7 @@ async fn beat_slot_fills_the_beat_grid(analysis_pcm: &'static [f32]) {
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 async fn pending_is_tolerated_mid_stream(analysis_pcm: &'static [f32]) {
     let builder = waveform_only();
     let samples = sine(analysis_pcm, 8192);
@@ -1510,12 +1504,11 @@ async fn pending_is_tolerated_mid_stream(analysis_pcm: &'static [f32]) {
     );
 }
 
-#[cfg(all(
+#[kithara::test(cfg(all(
     feature = "analysis-beat",
     feature = "analysis-waveform",
     not(feature = "beat-backend")
-))]
-#[kithara::test]
+)))]
 fn a_pass_with_no_detector_publishes_the_rest(analysis_pcm: &'static [f32]) {
     let rate = fixtures::spec().sample_rate;
     let (jobs, receiver) = mpsc::channel();
@@ -1561,8 +1554,7 @@ fn a_pass_with_no_detector_publishes_the_rest(analysis_pcm: &'static [f32]) {
     );
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn a_reader_visible_length_claims_a_raw_endpoint_only_after_its_basis_is_known(
     analysis_pcm: &'static [f32],
 ) {

@@ -1121,8 +1121,7 @@ async fn incoming_retired_seek_fails_only_its_slot_before_publication(route_pcm:
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test(tokio)]
+#[kithara::test(tokio, cfg(not(target_arch = "wasm32")))]
 async fn route_change_replacement_runs_on_named_audio_rebuild_thread(route_pcm: RoutePcm) {
     let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
     let factory = fixture.source.factory.clone();

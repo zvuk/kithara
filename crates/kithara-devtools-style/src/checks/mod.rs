@@ -16,6 +16,7 @@ mod runner;
 pub(crate) mod split_module;
 pub(crate) mod struct_field_order;
 pub(crate) mod struct_init_order;
+pub(crate) mod test_cfg;
 pub(crate) mod thin_module_dir;
 pub(crate) mod trait_item_order;
 

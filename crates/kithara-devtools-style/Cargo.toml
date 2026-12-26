@@ -11,6 +11,7 @@ description = "Source formatting, comment hygiene, const locality, and documenta
 [dependencies]
 kithara-devtools-context = { workspace = true }
 kithara-devtools-ratchet = { workspace = true }
+kithara-test-args = { workspace = true }
 
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }

@@ -227,8 +227,7 @@ mod tests {
         assert!(!control.retired_seek(), "the window closes with the seek");
     }
 
-    #[cfg(feature = "symphonia")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "symphonia"))]
     #[kithara::hang_watchdog]
     fn an_open_cancelled_while_the_format_reader_reads_its_header_restores_the_origin() {
         let control = ReaderControl::new(None);

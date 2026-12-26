@@ -83,8 +83,10 @@ mod tests {
     const RENDER_BLOCK: u64 = 512;
     const TEN_SECOND_WAIT_CAP: u64 = 220_500;
 
-    #[cfg(any(all(feature = "apple", target_vendor = "apple"), feature = "android"))]
-    #[kithara::test(timeout(Long))]
+    #[kithara::test(
+        timeout(Long),
+        cfg(any(all(feature = "apple", target_vendor = "apple"), feature = "android"))
+    )]
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
     fn mobile_key_lock_is_applied_and_can_be_changed() {
         crate::mock::offline();

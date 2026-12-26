@@ -158,8 +158,7 @@ mod tests {
         assert_eq!(merge_headers(None, Some(&Headers::default())), None);
     }
 
-    #[cfg(feature = "gui")]
-    #[kithara::test(native, tokio)]
+    #[kithara::test(native, tokio, cfg(feature = "gui"))]
     async fn authorized_streams_isolate_cache_keys_across_accounts_for_identical_urls() {
         use ::kithara::{assets::AssetResource, platform::CancelScope};
         use kithara_app_library::ResolvedStream;

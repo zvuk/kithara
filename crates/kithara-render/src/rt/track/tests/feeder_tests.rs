@@ -281,8 +281,7 @@ fn read_packet_sequence(delayed: bool, base: i64) -> (Vec<f32>, Vec<AudioChunkIn
     (pcm, snapshots)
 }
 
-#[cfg(feature = "usdt")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "usdt"))]
 fn consumed_geometry_keeps_a_one_frame_packet_between_maintenance_passes() {
     use kithara_test_utils::test::usdt;
 

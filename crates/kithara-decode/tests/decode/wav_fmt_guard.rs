@@ -230,8 +230,7 @@ fn assert_symphonia_refuses(bytes: Vec<u8>, media: &MediaInfo) {
     }
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn symphonia_probe_refuses_wav_hidden_behind_leading_junk() {
     let mut bytes = b"APETAGEX".to_vec();
     bytes.extend_from_slice(FUZZ_WAV_FMT_OVERFLOW);
@@ -239,20 +238,17 @@ fn symphonia_probe_refuses_wav_hidden_behind_leading_junk() {
     assert_symphonia_refuses(bytes, &media);
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn symphonia_rejects_fmt_hidden_by_odd_list_pad() {
     assert_invalid_data(&odd_list_desynced_fmt());
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn symphonia_rejects_bounded_riff_exhausted_before_data() {
     assert_invalid_data(&lagged_lists_then_overflow_fmt());
 }
 
-#[cfg(any(feature = "symphonia", apple_backend))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "symphonia", apple_backend)))]
 fn mpeg_wav_at_the_current_cursor_uses_that_payload() {
     let suffix = kithara_test_fixtures::assets::decoder_mp3_wave_plain()
         .bytes()
@@ -275,8 +271,7 @@ fn mpeg_wav_at_the_current_cursor_uses_that_payload() {
     assert_eq!(decoder.spec().channels(), reference.spec().channels());
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn symphonia_pcm_opens_the_wav_at_the_current_cursor() {
     let suffix = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024()
         .bytes()
@@ -300,8 +295,7 @@ fn symphonia_pcm_opens_the_wav_at_the_current_cursor() {
     assert_eq!(decoder.spec().channels(), 2);
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn mpeg_wav_gapless_comes_from_the_wav_at_the_cursor() {
     let first = lame_mpeg_wav(576, 100);
     let second = lame_mpeg_wav(100, 200);
@@ -403,8 +397,7 @@ fn wav_around(frame: &[u8]) -> Vec<u8> {
     wav
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn elementary_mp3_at_a_later_cursor_stays_on_the_first_stream() {
     let first = kithara_test_fixtures::assets::signal_profile_mp3_libmp3lame_44100_2ch()
         .bytes()
@@ -450,8 +443,7 @@ fn elementary_mp3_at_a_later_cursor_stays_on_the_first_stream() {
     }
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn mpeg_wav_gapless_stops_at_the_data_chunk() {
     let frame = {
         let mut frame = vec![0u8; 104];
@@ -520,8 +512,7 @@ impl Drop for MarkedCursor {
     }
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn failed_mpeg_wav_open_restores_the_caller_cursor() {
     let wav = lame_mpeg_wav(576, 100);
     let at = 16_u64;
@@ -544,8 +535,7 @@ fn failed_mpeg_wav_open_restores_the_caller_cursor() {
     assert_eq!(landed.load(Ordering::Relaxed), at);
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn failed_mpeg_wav_open_after_the_data_seek_restores_the_caller_cursor() {
     let wav = wav_around(&[]);
     let at = 16_u64;
@@ -611,8 +601,7 @@ impl Drop for LengthRestore {
     }
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn failed_length_restore_rejects_the_mpeg_wav_open() {
     let landed = Arc::new(AtomicU64::new(u64::MAX));
     let source = LengthRestore {
@@ -633,8 +622,7 @@ fn failed_length_restore_rejects_the_mpeg_wav_open() {
     assert_eq!(landed.load(Ordering::Relaxed), 0);
 }
 
-#[cfg(apple_backend)]
-#[kithara::test(platform = apple)]
+#[kithara::test(platform = apple, cfg(apple_backend))]
 fn apple_flac_at_a_later_cursor_stays_on_the_first_stream() {
     let first = kithara_test_fixtures::assets::signal_profile_flac_flac_44100_2ch_16bit()
         .bytes()
@@ -669,8 +657,7 @@ fn apple_flac_at_a_later_cursor_stays_on_the_first_stream() {
     }
 }
 
-#[cfg(apple_backend)]
-#[kithara::test(platform = apple)]
+#[kithara::test(platform = apple, cfg(apple_backend))]
 fn apple_opens_the_wav_at_the_current_cursor() {
     let mono = pcm_fmt_wav(1, 16, 2);
     let mut stereo = pcm_fmt_wav(2, 16, 4);
@@ -689,8 +676,7 @@ fn apple_opens_the_wav_at_the_current_cursor() {
     assert_eq!(decoder.spec().channels(), 2);
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn symphonia_rejects_overflow_wav_at_nonzero_cursor() {
     let valid = pcm_fmt_wav(1, 16, 2);
     let mut bytes = valid.clone();
@@ -786,8 +772,7 @@ fn odd_list_desynced_fmt() -> Vec<u8> {
     riff_wave(&body)
 }
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "symphonia"))]
 fn symphonia_mp4_probe_refuses_embedded_wav() {
     let media = MediaInfo::builder()
         .codec(AudioCodec::AacLc)
@@ -845,8 +830,7 @@ impl Seek for SecondStart {
     }
 }
 
-#[cfg(any(feature = "symphonia", apple_backend))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "symphonia", apple_backend)))]
 fn failed_container_restore_rejects_pcm_without_a_container(tone_wav: &'static [u8]) {
     let at = u64::try_from(tone_wav.len()).expect("wav fits u64");
     let mut bytes = tone_wav.to_vec();
@@ -870,8 +854,7 @@ fn failed_container_restore_rejects_pcm_without_a_container(tone_wav: &'static [
     );
 }
 
-#[cfg(any(feature = "symphonia", apple_backend))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "symphonia", apple_backend)))]
 fn elementary_adts_at_a_later_cursor_stays_on_the_first_stream() {
     let first: &[u8] =
         include_bytes!("../../../kithara-test-fixtures/seeds/encoded-media/adts_aac_valid.aac");

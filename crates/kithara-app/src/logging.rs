@@ -88,8 +88,7 @@ mod tests {
 
     use super::*;
 
-    #[cfg(not(all(target_os = "macos", feature = "system-log")))]
-    #[kithara::test(native, platform = [default, apple])]
+    #[kithara::test(native, platform = [default, apple], cfg(not(all(target_os = "macos", feature = "system-log"))))]
     fn file_logging_retains_fields_and_filtering() {
         let dir = kithara_test_utils::TestTempDir::new();
         let path = dir.path().join("app.log");
@@ -104,8 +103,7 @@ mod tests {
         assert!(!text.contains("filtered logging probe"));
     }
 
-    #[cfg(all(target_os = "macos", feature = "system-log"))]
-    #[kithara::test(native, platform = apple)]
+    #[kithara::test(native, platform = apple, cfg(all(target_os = "macos", feature = "system-log")))]
     fn packaged_logging_uses_unified_logging() {
         let dispatch = platform::subscriber(EnvFilter::new("info"));
         assert!(dispatch.downcast_ref::<tracing_oslog::OsLogger>().is_some());

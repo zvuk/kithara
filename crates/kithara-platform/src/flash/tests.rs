@@ -115,8 +115,7 @@ fn poll_once_no_block<F: Future>(fut: F) -> std::task::Poll<F::Output> {
     fut.as_mut().poll(&mut cx)
 }
 
-#[cfg(feature = "no-block")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(feature = "no-block"))]
 fn no_block_bridged_engine_wait_panics() {
     #[cfg(feature = "no-block")]
     const NO_BLOCK_BRIDGED_BUDGET_MS: u64 = 10_000;
@@ -151,8 +150,7 @@ fn no_block_bridged_engine_wait_panics() {
     assert!(msg.contains("BRIDGED"), "panic message: {msg}");
 }
 
-#[cfg(feature = "no-block")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(feature = "no-block"))]
 fn no_block_permit_poll_suppresses_bridged_wait_and_budget() {
     #[cfg(feature = "no-block")]
     const NO_BLOCK_TIGHT_BUDGET_MS: u64 = 1;
@@ -249,8 +247,7 @@ fn an_ambient_spawn_keeps_its_dedicated_slot() {
 /// construction, so `true` vs `false`. Mode is pure TLS (no engine state),
 /// so no GUARD; `feature = "flash"` is structural (the whole module is gated
 /// in `lib.rs`), only the assert needs `debug_assertions`.
-#[cfg(debug_assertions)]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(debug_assertions))]
 #[should_panic(expected = "non-LIFO mode-scope drop")]
 fn non_lifo_mode_scope_drop_is_caught() {
     let outer = ambient_scope(true);
@@ -399,8 +396,7 @@ fn the_dump_header_names_every_way_an_advance_can_end() {
 /// The site is
 /// so taken on the PARENT at spawn and carried in the reservation.
 /// Only an ambient spawn holds credit, so the test spawns in an ambient scope.
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(not(feature = "loom")))]
 fn a_spawned_holder_is_named_by_its_spawn_site_not_the_platform_shim() {
     let _g = guard();
     reset();
@@ -429,8 +425,7 @@ fn a_spawned_holder_is_named_by_its_spawn_site_not_the_platform_shim() {
 /// used to read the VIRTUAL clock that the holder stopped. So it printed 0
 /// on every wedge dump of the 2026-09-26 stress run after minutes of real
 /// time. It is aged on the real clock instead.
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(not(feature = "loom")))]
 fn a_pinning_holder_is_aged_on_the_real_clock_not_the_virtual_one_it_stops() {
     let flash = FlashInner::new_arc();
     flash.sync_holder_running(Location::caller());
@@ -1801,8 +1796,7 @@ fn a_starved_backoff_loop_does_not_advance_the_virtual_clock() {
 /// the engine's `unpark_pending` while the target sleeps out its full real
 /// timeout. Delivery must hold in BOTH orderings (wake-then-park / park-then-wake),
 /// so no synchronization beyond the handle send is needed.
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(not(feature = "loom")))]
 fn unpark_from_flash_callstack_reaches_real_parked_thread() {
     let _g = guard();
     reset();
@@ -2704,8 +2698,7 @@ fn a_parked_async_abort_preserves_native_cancellation_without_credit() {
     assert_eq!(super::system::FLASH.timed_count(), 0);
 }
 
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(not(feature = "loom")))]
 fn synchronous_work_keeps_worker_deadlines_behind_its_completion() {
     let _g = guard();
     reset();
@@ -2745,8 +2738,7 @@ fn synchronous_work_keeps_worker_deadlines_behind_its_completion() {
     assert_fast(wall_started);
 }
 
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(not(feature = "loom")))]
 fn synchronous_participation_reuses_async_credit_and_settles_unwinds() {
     let _g = guard();
     reset();
@@ -2773,8 +2765,7 @@ fn synchronous_participation_reuses_async_credit_and_settles_unwinds() {
     assert_eq!(forward::async_active_count(), 0);
 }
 
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false), timeout(Long))]
+#[kithara::test(native, flash(false), timeout(Long), cfg(not(feature = "loom")))]
 #[case::unnamed(false)]
 #[case::named(true)]
 fn a_sync_driver_joins_a_child_waiting_on_virtual_time(#[case] named: bool) {
@@ -2801,8 +2792,12 @@ fn a_sync_driver_joins_a_child_waiting_on_virtual_time(#[case] named: bool) {
     assert_eq!(super::system::FLASH.timed_count(), 0);
 }
 
-#[cfg(all(feature = "no-block", not(feature = "loom")))]
-#[kithara::test(native, flash(false), timeout(Long))]
+#[kithara::test(
+    native,
+    flash(false),
+    timeout(Long),
+    cfg(all(feature = "no-block", not(feature = "loom")))
+)]
 fn an_async_poll_cannot_join_a_child_waiting_on_virtual_time() {
     let _g = guard();
     reset();
@@ -2867,8 +2862,12 @@ enum RejectedSyncWait {
     HarnessPark,
 }
 
-#[cfg(all(feature = "no-block", not(feature = "loom")))]
-#[kithara::test(native, flash(false), timeout(Long))]
+#[kithara::test(
+    native,
+    flash(false),
+    timeout(Long),
+    cfg(all(feature = "no-block", not(feature = "loom")))
+)]
 #[case::timed_condvar(RejectedSyncWait::TimedCondvar)]
 #[case::untimed_condvar(RejectedSyncWait::UntimedCondvar)]
 #[case::sleep(RejectedSyncWait::Sleep)]
@@ -2945,8 +2944,7 @@ fn a_rejected_sync_wait_publishes_no_waiter(#[case] kind: RejectedSyncWait) {
     assert_eq!(forward::async_active_count(), 0);
 }
 
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(not(feature = "loom")))]
 fn a_sync_driver_joins_an_immediate_child_without_changing_its_result() {
     let _g = guard();
     reset();
@@ -2963,8 +2961,7 @@ fn a_sync_driver_joins_an_immediate_child_without_changing_its_result() {
     assert_eq!(super::system::FLASH.active_count(), 0);
 }
 
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false), timeout(Long))]
+#[kithara::test(native, flash(false), timeout(Long), cfg(not(feature = "loom")))]
 fn a_detached_platform_child_finishes_and_releases_its_credit() {
     let _g = guard();
     reset();
@@ -2991,8 +2988,7 @@ fn a_detached_platform_child_finishes_and_releases_its_credit() {
     assert_eq!(super::system::FLASH.timed_count(), 0);
 }
 
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false), timeout(Long))]
+#[kithara::test(native, flash(false), timeout(Long), cfg(not(feature = "loom")))]
 fn a_timed_panicking_child_releases_its_joiner_and_preserves_the_payload() {
     let _g = guard();
     reset();
@@ -3011,8 +3007,7 @@ fn a_timed_panicking_child_releases_its_joiner_and_preserves_the_payload() {
     assert_eq!(super::system::FLASH.timed_count(), 0);
 }
 
-#[cfg(not(feature = "loom"))]
-#[kithara::test(native, flash(false), timeout(Long))]
+#[kithara::test(native, flash(false), timeout(Long), cfg(not(feature = "loom")))]
 fn a_platform_thread_is_finished_when_its_closure_returns() {
     /// Holds the OS thread past its closure until the test lets it go.
     struct HeldTeardown(mpsc::Receiver<()>);

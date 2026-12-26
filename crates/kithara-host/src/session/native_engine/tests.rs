@@ -238,8 +238,7 @@ fn render(client: &SessionClient<Command>, position: u64) -> Vec<f32> {
     receive(&receiver, "rendered block").expect("rendered block")
 }
 
-#[cfg(all(feature = "offline", not(feature = "backend-cpal")))]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(all(feature = "offline", not(feature = "backend-cpal"))))]
 fn device_output_without_cpal_is_refused_without_activating_output() {
     let rate = NonZeroU32::new(48_000).expect("test sample rate");
     let pools = pools();
@@ -285,8 +284,7 @@ fn device_output_without_cpal_is_refused_without_activating_output() {
 
 /// Commands posted before the deck was held woke no one, so the session
 /// thread runs them as soon as it holds the deck.
-#[kithara::test]
-#[cfg(feature = "offline")]
+#[kithara::test(cfg(feature = "offline"))]
 fn the_session_thread_drains_a_deck_as_it_takes_it() {
     let (client, worker, _view) = deck_session();
     let (id, deck, seen) = probe();
@@ -302,8 +300,7 @@ fn the_session_thread_drains_a_deck_as_it_takes_it() {
     shut_down(&client, worker);
 }
 
-#[kithara::test]
-#[cfg(feature = "offline")]
+#[kithara::test(cfg(feature = "offline"))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
 fn the_session_thread_ticks_a_held_deck_until_it_is_released() {
     let (client, worker, _view) = deck_session();
@@ -334,8 +331,7 @@ fn the_session_thread_ticks_a_held_deck_until_it_is_released() {
     shut_down(&client, worker);
 }
 
-#[kithara::test]
-#[cfg(feature = "offline")]
+#[kithara::test(cfg(feature = "offline"))]
 fn a_deck_the_session_lets_go_is_released_before_it_is_handed_back() {
     let (client, worker, _view) = deck_session();
     let (id, deck, seen) = probe();
@@ -356,8 +352,7 @@ fn a_deck_the_session_lets_go_is_released_before_it_is_handed_back() {
 
 /// The session lets go of its decks on its own thread as it shuts down:
 /// each is released, then dropped, before the shutdown answers.
-#[kithara::test]
-#[cfg(feature = "offline")]
+#[kithara::test(cfg(feature = "offline"))]
 fn shutdown_lets_go_of_every_deck_before_it_answers() {
     let (client, worker, _view) = deck_session();
     let (id, deck, seen) = probe();
@@ -375,8 +370,7 @@ fn shutdown_lets_go_of_every_deck_before_it_answers() {
     );
 }
 
-#[kithara::test]
-#[cfg(feature = "offline")]
+#[kithara::test(cfg(feature = "offline"))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
 fn a_woken_deck_drains_on_the_session_thread() {
     let (client, worker, _view) = deck_session();
@@ -407,8 +401,7 @@ fn a_woken_deck_drains_on_the_session_thread() {
     shut_down(&client, worker);
 }
 
-#[cfg(feature = "backend-cpal")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "backend-cpal"))]
 fn output_block_override_preserves_the_backend_default_or_sets_128() {
     let inherited = cpal_config(44_100, None);
     assert_eq!(
@@ -421,8 +414,7 @@ fn output_block_override_preserves_the_backend_default_or_sets_128() {
     assert_eq!(configured.output.desired_block_frames, Some(128));
 }
 
-#[kithara::test]
-#[cfg(feature = "offline")]
+#[kithara::test(cfg(feature = "offline"))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
 fn idle_native_worker_publishes_rendered_transport_without_a_deck_tick() {
     let (client, worker, root_view) = deck_session();
