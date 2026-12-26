@@ -14,7 +14,7 @@
 
 # kithara-sampler
 
-Bounded polyphonic sampler voices over shared resident PCM and DFD (`PlayWorker` / `PcmReceiver`) tails, triggered at exact `SessionFrame` boundaries without an internal musical timeline.
+Shared PCM and DFD voices with exact `SessionFrame` commands.
 
 ## Usage
 
@@ -44,43 +44,45 @@ assert_eq!(out, [2.0, 3.0, 0.0, 0.0]);
 
 ### Bounded horizon
 
-The caller owns the schedule. Refill from each applied `OutputContext`.
-Submit timed work in `[applied.end, applied.end + horizon)`.
-The control inserts an epoch check in each timed batch.
-The mixer rejects late work and refuses a different epoch at execution.
-A missed refill leaves active voices running. The sampler never repeats commands.
+The caller owns scheduling and refills from applied `OutputContext`.
+Timed work must fall in `[applied.end, applied.end + horizon)`.
+Timed batches refuse epoch changes and reject late frames.
+Missed refills keep voices running without replaying commands.
 
-`When::Next` runs in the next nonempty block's epoch, before timed work.
-Equal-frame commands run in submission order. A batch applies in full or returns its resources.
+`When::Next` runs before timed work in the next nonempty block's epoch.
+Equal-frame batches keep submission order. Batches apply atomically or return their resources.
+
 Submit starts once in generation order. Execution times can differ.
-To revise pending work, submit `Cancel(seq)` alone with `When::Next`, then submit the revision.
-Cancellation marks the pending batch stale. It cannot undo applied work or another cancellation.
+To revise work, submit `Cancel(seq)` alone with `When::Next`, then its replacement.
+Cancellation marks pending work stale and cannot undo applied work or cancellation.
 
-With mono PCM `[1,2,3,4,5,6,7,8]`, the slice `2..6` at frame 2 gives `[0,0,3,4,5,6]`.
-A stop at frame 4 gives `[0,0,3,4,0,0]`. Reverse playback gives `[0,0,6,5,4,3]`.
+Slice `2..6` from PCM `[1,2,3,4,5,6,7,8]` at frame 2 gives `[0,0,3,4,5,6]`.
+Stopping at frame 4 gives `[0,0,3,4,0,0]`. Reverse gives `[0,0,6,5,4,3]`.
 
 ## Key Types
 
 | Type | Role |
 | --- | --- |
-| `Clip` / `Slice` | Shared immutable `PlanarBuffer` and zero-copy `start..end` region |
-| `DfdSlice` / `DfdTail` | Resident attack + loop heads paired with a `PlayWorker` / `PcmReceiver` tail |
-| `SampleBacking` | Unified RT backing seam (`Resident` and `Dfd`) |
-| `Control` / `Sampler` | Bounded-horizon command sender/reclaimer and zero-alloc RT mixer |
-| `Adsr` / `VoiceFilter` / `Lfo` / `ModRoute` | Per-voice envelope, SVF/biquad filter, LFO, and bounded modulation |
+| `Clip` / `Slice` | Shared PCM and zero-copy region |
+| `DfdSlice` / `DfdTail` | DFD heads and receiver |
+| `SampleBacking` | Backing type |
+| `Control` / `Sampler` | Control and RT mixer |
+| `Adsr` / `VoiceFilter` / `Lfo` / `ModRoute` | Voice DSP |
 
 ## Features
 
 - Disable defaults for prepared PCM.
-- `stream` enables off-RT loading with Symphonia, Reqwest and Rustls.
+- `stream` enables loading via Symphonia, Reqwest and Rustls.
 - `dfd` (default) adds worker receivers to `stream`.
 
 ## Integration
 
-External callers and deck slots must drain `Control::receipts` off the audio thread to recover batch credits.
-Each batch holds at most `slots + voices + dfd_streams` commands. Full capacity refuses work without stealing voices.
-Drain `reclaim_dfd` after receipts. Pass each lane to `DfdDispatcher::release` and retry returned lanes.
+Drain `Control::receipts` off-RT to recover batch credits.
+Batches hold at most `slots + voices + dfd_streams` commands.
+Capacity refusals never steal voices.
+Then drain `reclaim_dfd`, call `DfdDispatcher::release` for each lane, and retry returned lanes.
 
-Unbuffered entries support forward playback and loops inside one resident head.
-They refuse reverse, scrub and zero rate. Missing tail frames contribute silence while the cursor advances.
-At zero rate, `DronePad` now sustains resident PCM with two overlapping windowed grains.
+Unbuffered entries support forward playback and loops within one resident head.
+They refuse reverse, scrub and zero rate.
+Missing tail frames emit silence as the cursor advances.
+`DronePad` sustains resident PCM at zero rate with two windowed grains.
