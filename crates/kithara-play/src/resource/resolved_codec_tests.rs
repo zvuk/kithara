@@ -28,6 +28,9 @@ use crate::{
     test_pools::{TestPools, pools},
 };
 
+type DecoderChanges = Vec<(Option<AudioCodec>, Option<ContainerFormat>)>;
+type DecoderConversions = Vec<(ResamplerKind, u32, u32, bool)>;
+
 #[kithara::hang_watchdog]
 async fn produced_audio(audio: &mut Audio<Stream<File<TestPools>>>) -> AudioChunk {
     loop {
@@ -51,10 +54,7 @@ async fn produced_audio(audio: &mut Audio<Stream<File<TestPools>>>) -> AudioChun
 
 fn decoder_observations(
     decoder: &mut EventReceiver<DecoderEvent>,
-) -> (
-    Vec<(Option<AudioCodec>, Option<ContainerFormat>)>,
-    Vec<(ResamplerKind, u32, u32, bool)>,
-) {
+) -> (DecoderChanges, DecoderConversions) {
     let events: Vec<_> = std::iter::from_fn(|| decoder.try_recv().ok())
         .map(|envelope| envelope.event)
         .collect();
