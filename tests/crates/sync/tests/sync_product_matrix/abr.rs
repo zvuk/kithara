@@ -139,15 +139,7 @@ async fn a_synced_hls_rung_change_keeps_the_pcm_beat_grid(#[case] mode: AbrMode)
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-#[kithara::test(
-    native,
-    tokio,
-    multi_thread,
-    serial,
-    timeout(Heavy),
-    flash(false),
-    ignore(flash, "real-clock CPU work; runs in real-clock lane")
-)]
+#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy), flash(false))]
 #[case::after_two_seconds(2)]
 #[case::after_four_seconds(4)]
 async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at: usize) {
@@ -166,7 +158,8 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
                 .segments_per_variant(30)
                 .segment_duration_secs(2.0)
                 .packaged_audio_sine_aac_lc(SAMPLE_RATE, CHANNELS, FREQ_HZ)
-                .override_variant_codec(2, AudioCodec::Flac),
+                .override_variant_codec(2, AudioCodec::Flac)
+                .packaged_audio_bit_rate(Some(320_000)),
         )
         .await
         .expect("registered mixed-codec sine ladder");
