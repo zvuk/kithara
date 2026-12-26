@@ -32,6 +32,21 @@ fn session_queue() -> (Queue<TestPools>, EventReceiver<SessionEvent>) {
     (queue, rx)
 }
 
+fn stream_activation_boundary(trace: &usdt::Scope) -> usize {
+    if !cfg!(feature = "usdt") {
+        return 0;
+    }
+    let recorded = trace.events();
+    let (index, event) = recorded
+        .iter()
+        .enumerate()
+        .find(|(_, event)| event.target == "kithara_host_probe")
+        .expect("host activation probe");
+    assert_eq!(event.probe, "start_stream");
+    assert_eq!(event.field("sample_rate"), Some(48_000));
+    index + 1
+}
+
 #[kithara::test]
 fn offline_host_with_registered_probes_retains_settings_without_callback_tracing() {
     probe::register_probes();
@@ -52,6 +67,7 @@ fn offline_host_with_registered_probes_retains_settings_without_callback_tracing
     let owned = host
         .insert(queue)
         .expect("host registers the session event bus");
+    let after_start = stream_activation_boundary(&trace);
     assert!(!host.is_empty());
     host.remove(&owned).expect("remove player");
     let recorded = trace.events();
@@ -59,6 +75,7 @@ fn offline_host_with_registered_probes_retains_settings_without_callback_tracing
     assert!(
         recorded
             .iter()
+            .skip(after_start)
             .all(|event| event.target != "kithara_host_probe")
     );
 }
@@ -78,6 +95,7 @@ async fn null_realtime_host_with_registered_probes_keeps_active_device_empty_wit
         let mut host = Host::<TestPools>::new(config)?;
         let (queue, _rx) = session_queue();
         let owned = host.insert(queue)?;
+        let after_start = stream_activation_boundary(&trace);
         host.set_tempo(Tempo::new(110.0).expect("fixture tempo"))?;
         assert!(host.output_device().active.is_none());
         assert_eq!(host.output_sample_rate().output(), 48_000);
@@ -88,6 +106,7 @@ async fn null_realtime_host_with_registered_probes_keeps_active_device_empty_wit
         assert!(
             recorded
                 .iter()
+                .skip(after_start)
                 .all(|event| event.target != "kithara_host_probe")
         );
         Ok::<_, PlayError>(host)

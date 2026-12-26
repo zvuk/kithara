@@ -852,8 +852,24 @@ mod tests {
         );
     }
 
+    fn stream_activation_boundary(trace: &usdt::Scope) -> usize {
+        if !cfg!(feature = "usdt") {
+            return 0;
+        }
+        let recorded = trace.events();
+        let (index, event) = recorded
+            .iter()
+            .enumerate()
+            .find(|(_, event)| event.target == "kithara_host_probe")
+            .expect("host activation probe");
+        assert_eq!(event.probe, "start_stream");
+        assert_eq!(event.field("sample_rate"), Some(48_000));
+        index + 1
+    }
+
     #[kithara::test]
     fn enabled_raw_emitter_preserves_transport_event_publication_order_and_timestamps() {
+        const TRANSPORT_CALLBACK_INVOCATIONS: u64 = 4;
         let mut session =
             GraphSession::<(HeapProd<SessionProcessor>, ConvertedOutput)>::with_sample_rate(
                 NonZeroU32::new(48_000).expect("rate"),
@@ -889,6 +905,7 @@ mod tests {
         session
             .install(BeatGridId::allocate().expect("grid id"), bus)
             .expect("install");
+        let after_start = stream_activation_boundary(&trace);
         let mut buf = [i16::MAX; 512 * 2];
         session
             .stream_mut()
@@ -955,11 +972,16 @@ mod tests {
             committed.revision()
         );
         assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(
+            session.stream_mut().expect("stream").1.scope.invocation_seq,
+            TRANSPORT_CALLBACK_INVOCATIONS
+        );
         let recorded = trace.events();
         drop(trace);
         assert!(
             recorded
                 .iter()
+                .skip(after_start)
                 .all(|event| event.target != "kithara_host_probe")
         );
     }
