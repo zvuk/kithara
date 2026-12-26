@@ -422,6 +422,7 @@ impl AppleCodec {
         }
     }
 
+    /// Subtract only buffered HE-AAC frames from each timestamp to preserve packet gaps.
     fn update_native_he_pts(&mut self, pts: Duration, buffered: u64) -> DecodeResult<()> {
         if self.codec == AudioCodec::AacHe
             && self.spec.sample_rate == self.codec_sample_rate
@@ -508,8 +509,6 @@ impl FrameCodec for AppleCodec {
         let desc = self.set_input_packet(frame_data, packet_desc)?;
         self.seed_output_origin(pts);
         let input_frames = self.input_frame_count(frame_data.len(), desc)?;
-        // Native HE-AAC can buffer part of an access unit during SBR warm-up.
-        // Subtract only prior buffered frames from each PTS to retain packet gaps.
         let buffered = self
             .source_frames_seen
             .saturating_sub(self.output_frames_seen);
