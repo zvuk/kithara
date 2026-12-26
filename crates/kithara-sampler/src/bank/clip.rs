@@ -1,7 +1,7 @@
 use std::{fmt, ops::Range};
 
-use kithara_platform::sync::Arc;
-use kithara_signal::{PlanarBuffer, SignalError};
+use kithara_platform::{sync::Arc, time::Duration};
+use kithara_signal::{AudioSpec, PlanarBuffer, SignalError};
 
 /// Validated immutable PCM shared across slices without copying samples.
 #[derive(Clone, fieldwork::Fieldwork)]
@@ -53,6 +53,38 @@ impl Clip {
             clip: self.clone(),
         })
     }
+
+    /// Slice covering every clip frame.
+    #[must_use]
+    pub fn full(&self) -> Slice {
+        self.clone().into()
+    }
+
+    /// Number of PCM frames.
+    #[must_use]
+    pub fn frames(&self) -> usize {
+        self.pcm.frames().get()
+    }
+
+    /// PCM format and channel layout.
+    #[must_use]
+    pub fn spec(&self) -> AudioSpec {
+        self.pcm.spec()
+    }
+
+    /// Duration of all frames on the clip sample grid.
+    ///
+    /// # Errors
+    /// Returns [`SignalError`] when the frame count or duration is not representable.
+    pub fn duration(&self) -> Result<Duration, SignalError> {
+        let spec = self.spec();
+        spec.duration_for(u64::try_from(self.frames()).map_err(|_| {
+            SignalError::DurationOverflow {
+                frames: u64::MAX,
+                sample_rate: spec.sample_rate.get(),
+            }
+        })?)
+    }
 }
 
 impl fmt::Debug for Clip {
@@ -88,6 +120,18 @@ impl Slice {
     #[must_use]
     pub fn region(&self) -> Range<usize> {
         self.region.clone()
+    }
+
+    /// Number of frames in this slice.
+    #[must_use]
+    pub fn frames(&self) -> usize {
+        self.region.len()
+    }
+
+    /// PCM format and channel layout.
+    #[must_use]
+    pub fn spec(&self) -> AudioSpec {
+        self.clip.spec()
     }
 
     pub(crate) fn channels(&self) -> usize {

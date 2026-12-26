@@ -5,7 +5,6 @@ use std::{convert::identity, f32::consts::TAU, hint::black_box, num::NonZeroUsiz
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use kithara_bufpool::PoolConfig;
-use kithara_command::When;
 use kithara_dsp as dsp;
 use kithara_platform::{
     sync::Arc,
@@ -13,9 +12,9 @@ use kithara_platform::{
 };
 use kithara_render::{self as render, mock::PacketRing};
 use kithara_sampler::{
-    Adsr, Clip, Command, Control, DfdSlice, Direction, Lfo, LfoWave, ModRoute, ModSource,
-    ModTarget, SampleBacking, Sampler, SamplerConfig, SlotId, Start, VoiceFilter, ZeroRateMode,
-    sampler,
+    Adsr, Clip, Command, DfdSlice, Direction, Lfo, LfoWave, ModRoute, ModSource, ModTarget,
+    SampleBacking, Sampler, SamplerConfig, SamplerControl, SamplerRender, SlotId, Start,
+    VoiceFilter, ZeroRateMode,
 };
 use kithara_signal::{self as signal, PlanarBuffer, SessionFrame};
 use kithara_test_utils::bufpool::{Pools, pools, pools_with};
@@ -30,36 +29,34 @@ fn prepare(
     drones: usize,
     tail: &[f32],
     pools: &Pools,
-) -> (Control, Sampler, Vec<PacketRing>) {
+) -> (SamplerControl, SamplerRender, Vec<PacketRing>) {
     let count = NonZeroUsize::new(voices).expect("positive voices");
     let cfg = SamplerConfig::builder()
         .voices(count)
         .dfd_streams(voices)
-        .max_drone_voices(drones);
-    let (mut control, engine) = sampler(cfg.build(), pools).expect("sampler setup");
+        .initial_slots(vec![Some(backing.clone().into())]);
+    let (mut control, engine) = Sampler::with_drones(cfg.build(), drones, pools)
+        .expect("sampler setup")
+        .split();
     let slot = SlotId(0);
-    let bind = Command::Bind {
-        slot,
-        backing: Some(backing.clone()),
-    };
-    let mut commands = vec![bind];
+    let mut commands = control.batch();
     let mut rings = Vec::new();
     for _ in 0..voices {
-        let voice = control.voice().expect("generation");
-        commands.push(Command::Start(trigger(Start::new(voice, slot))));
+        let voice = commands
+            .start(trigger(Start::new(slot)))
+            .expect("generation");
         if matches!(backing, SampleBacking::Dfd(_)) {
             let (ring, tail) = receiver(tail);
             rings.push(ring);
-            commands.push(Command::AttachTail {
-                voice,
-                tail: Some(tail),
-            });
+            commands
+                .push(Command::AttachTail {
+                    voice,
+                    tail: Some(tail),
+                })
+                .expect("attach");
         }
     }
-    let origin = output(SessionFrame::new(0), 0);
-    control
-        .submit(&origin, When::Next, commands)
-        .expect("start");
+    commands.submit_next().expect("start");
     (control, engine, rings)
 }
 
@@ -219,7 +216,7 @@ fn bench_sampler_voices(c: &mut Criterion) {
     let modes: [(&str, &SampleBacking, Trigger); 10] = [
         ("resident", &dry, identity),
         ("pitched", &dry, |s| s.with_rate(1.37)),
-        ("looped", &dry, |s| s.with_span(16..96)),
+        ("looped", &dry, |s| s.with_loop(16..96)),
         ("reversed", &dry, |s| s.with_direction(Direction::Reverse)),
         ("bare_baked", &baked, identity),
         ("dsp_full", &dry, modulated),

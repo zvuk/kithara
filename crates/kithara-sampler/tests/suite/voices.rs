@@ -1,6 +1,7 @@
 use kithara_command::{Outcome, Rejection, Seq};
 use kithara_platform::sync::Arc;
 use kithara_sampler::{Command, Direction, Refusal, SampleBacking, SlotId, Start, VoiceId, Voices};
+use kithara_signal::SessionFrame;
 use kithara_test_utils::kithara;
 
 use super::support::{RAMP, Rig, applied_at, bits, config, hz, mono_clip};
@@ -15,9 +16,13 @@ pub(super) fn play<F: FnOnce(Start) -> Start>(
     slot: usize,
     f: F,
 ) -> (VoiceId, Seq) {
-    let voice = rig.control.voice().expect("voice capacity");
-    let start = f(Start::new(voice, SlotId(slot)));
-    (voice, rig.at(at, vec![Command::Start(start)]))
+    rig.control
+        .trigger_at(
+            &rig.applied,
+            SessionFrame::new(at),
+            f(Start::new(SlotId(slot))),
+        )
+        .expect("trigger")
 }
 
 fn once<F: FnOnce(Start) -> Start>(slot: usize, f: F, pcm: &[f32]) {
@@ -35,7 +40,7 @@ fn voice_playback_capacity_and_ratio_match_the_readme() {
         o
     };
     let a = applied_at;
-    let rev_span = |s: Start| s.with_direction(Direction::Reverse).with_span(2..5);
+    let rev_span = |s: Start| s.with_direction(Direction::Reverse).with_loop(2..5);
     let half = [
         1.0, 1.375, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.125, 0.0,
         0.0, 0.0, 0.0,
@@ -58,7 +63,7 @@ fn voice_playback_capacity_and_ratio_match_the_readme() {
     once(1, |s| s.with_direction(Direction::Reverse), &rev);
     let fl = [1.0, 2.0, 3.0, 4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 4.0];
     let rl = [8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 5.0, 4.0, 3.0, 5.0];
-    once(0, |s| s.with_span(2..5), &fl);
+    once(0, |s| s.with_loop(2..5), &fl);
     once(0, rev_span, &rl);
     once(0, |s| s.with_rate(2.0), &pad(&[1.0, 3.0, 5.0, 7.0], 8));
     once(0, |s| s.with_rate(0.5), &half);
@@ -93,7 +98,7 @@ fn fractional_taps_follow_the_lead_in_then_wrap_inside_the_loop() {
     ] {
         let mut rig = Rig::new(config(1, 16, 64));
         play(&mut rig, 0, 0, |s| {
-            s.with_direction(direction).with_span(2..5).with_rate(0.5)
+            s.with_direction(direction).with_loop(2..5).with_rate(0.5)
         });
         let out = rig.render_blocks(&[10, 6]);
         assert_eq!(
@@ -106,7 +111,7 @@ fn fractional_taps_follow_the_lead_in_then_wrap_inside_the_loop() {
 #[kithara::test]
 fn stale_bounds_partition_and_rebind_match_the_readme() {
     let a = applied_at;
-    let rev_span = |s: Start| s.with_direction(Direction::Reverse).with_span(2..5);
+    let rev_span = |s: Start| s.with_direction(Direction::Reverse).with_loop(2..5);
     let lp = |voice, s| Command::Loop {
         voice,
         span: Some(s),
@@ -132,7 +137,7 @@ fn stale_bounds_partition_and_rebind_match_the_readme() {
     assert_eq!(rig.outcomes(), [(s0, a(0)), (pe, bs()), (vc, bs())]);
     let (mut whole, mut parts) = (Rig::new(config(4, 16, 64)), Rig::new(config(4, 16, 64)));
     for r in [&mut whole, &mut parts] {
-        play(r, 0, 0, |s| s.with_span(2..5));
+        play(r, 0, 0, |s| s.with_loop(2..5));
         play(r, 1, 0, rev_span);
         play(r, 2, 0, |s| s.with_rate(0.5));
         play(r, 3, 1, |s| s);
@@ -153,14 +158,10 @@ fn stale_bounds_partition_and_rebind_match_the_readme() {
     assert_eq!((first.seq(), first.outcome()), (s0, &a(0)));
     let last = receipts.next().expect("rebind");
     assert_eq!((last.seq(), last.outcome()), (bind, &a(4)));
-    let returned = last
-        .batch()
-        .commands
-        .iter()
-        .find_map(|command| match command {
-            Command::Bind { backing, .. } => backing.as_ref(),
-            _ => None,
-        });
+    let returned = last.commands().iter().find_map(|command| match command {
+        Command::Bind { backing, .. } => backing.as_ref().map(|slot| slot.backing()),
+        _ => None,
+    });
     let Some(SampleBacking::Resident(old)) = returned else {
         panic!("missing retired slice");
     };

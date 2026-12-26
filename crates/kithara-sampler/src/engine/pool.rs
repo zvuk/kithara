@@ -14,7 +14,7 @@ mod inner {
     };
 
     use super::{Command, DfdSlice, Frame, StepOutcome, consts};
-    use crate::DfdTail;
+    use crate::{DfdTail, engine::state::State};
 
     type Retired = (DfdTail, Option<PcmPacket>);
 
@@ -30,12 +30,12 @@ mod inner {
             }
         }
 
-        pub(crate) fn collect(&mut self, commands: &[Command]) {
+        pub(crate) fn collect(&mut self, commands: &mut [Command]) {
             self.lanes
-                .extend(commands.iter().filter_map(|command| match command {
-                    Command::AttachTail {
-                        tail: Some(tail), ..
-                    } => tail.lane,
+                .extend(commands.iter_mut().filter_map(|command| match command {
+                    Command::AttachTail { tail, .. } if tail.as_ref()?.lane.is_some() => {
+                        tail.take()?.lane
+                    }
                     _ => None,
                 }));
         }
@@ -79,7 +79,23 @@ mod inner {
             self.slots.iter().flatten().count() + incoming <= self.retire.vacant_len()
         }
 
-        pub(crate) fn install(&mut self, index: usize, tail: DfdTail) {
+        pub(in crate::engine) fn attach(&mut self, state: &State, commands: &mut [Command]) {
+            for command in commands {
+                let Command::AttachTail { voice, tail } = command else {
+                    continue;
+                };
+                if let Some(idx) = state.slot_index_of(*voice)
+                    && let Some(dfd_idx) = state.voices[idx].and_then(|v| v.dfd)
+                {
+                    match tail.take() {
+                        Some(t) => self.install(dfd_idx, t),
+                        None => self.retire_slot(dfd_idx),
+                    }
+                }
+            }
+        }
+
+        fn install(&mut self, index: usize, tail: DfdTail) {
             self.retire_slot(index);
             self.slots[index] = Some(StreamSlot {
                 tail,
@@ -184,7 +200,7 @@ mod inner {
 
     impl RetirementRx {
         pub(crate) const fn drain(&mut self) {}
-        pub(crate) const fn collect(&mut self, _: &[Command]) {}
+        pub(crate) const fn collect(&mut self, _: &mut [Command]) {}
     }
 
     pub(crate) const fn dfd_channel(_: usize, _: usize) -> (DfdPool, RetirementRx) {
@@ -194,6 +210,13 @@ mod inner {
     pub(crate) struct DfdPool;
 
     impl DfdPool {
+        pub(in crate::engine) const fn attach(
+            &mut self,
+            _: &crate::engine::state::State,
+            _: &mut [Command],
+        ) {
+        }
+
         pub(crate) const fn admits(&self, _: &[Command]) -> bool {
             true
         }

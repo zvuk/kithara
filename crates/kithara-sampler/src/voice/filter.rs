@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_dsp::filter::{Biquad, Coefficients, Response, StateVariableFilter, SvfDesign, Type};
 use num_traits::AsPrimitive;
@@ -104,25 +104,27 @@ pub(crate) struct FilterSlot {
     biquad: Biquad,
     cached_biquad: Option<(Type<f64>, f64, f64, NonZeroU32)>,
     owner: Option<VoiceId>,
-    svf: StateVariableFilter<{ consts::MAX_CHANNELS }>,
-}
-
-impl Default for FilterSlot {
-    fn default() -> Self {
-        Self {
-            biquad: Biquad::new(consts::FILTER_CHANNELS, consts::BIQUAD_SECTIONS)
-                .expect("invariant: 8-channel 1-section biquad shape is valid"),
-            cached_biquad: None,
-            owner: None,
-            svf: StateVariableFilter::new(),
-        }
-    }
+    svf: Vec<StateVariableFilter<1>>,
 }
 
 impl FilterSlot {
+    pub(crate) fn new(channels: NonZeroUsize) -> Self {
+        Self {
+            biquad: Biquad::new(channels, consts::BIQUAD_SECTIONS)
+                .expect("invariant: validated single-section biquad shape is valid"),
+            cached_biquad: None,
+            owner: None,
+            svf: (0..channels.get())
+                .map(|_| StateVariableFilter::new())
+                .collect(),
+        }
+    }
+
     pub(crate) fn bind_voice(&mut self, id: VoiceId) {
         if self.owner != Some(id) {
-            self.svf.reset();
+            for channel in &mut self.svf {
+                channel.reset();
+            }
             self.biquad.reset();
             self.cached_biquad = None;
             self.owner = Some(id);
@@ -148,6 +150,7 @@ impl FilterSlot {
             *hz = (*hz).clamp(consts::MIN_CUTOFF_HZ, max_hz);
         }
         let mut refs = planes.each_mut().map(|p| &mut p[..]);
+        let refs = &mut refs[..self.svf.len()];
         let mut start = 0;
         while start < mods.len {
             let hz = cutoffs[start];
@@ -164,17 +167,29 @@ impl FilterSlot {
             let hz_run = &cutoffs[run.clone()];
             let ok = match filter.kind {
                 FilterKind::Bypass => return,
-                FilterKind::Svf(response) => self
-                    .svf
-                    .process(&mut refs, run.clone(), hz_run, rate, q, response)
-                    .is_ok(),
+                FilterKind::Svf(response) => {
+                    self.svf
+                        .iter_mut()
+                        .zip(refs.iter_mut())
+                        .all(|(filter, plane)| {
+                            filter
+                                .process(
+                                    std::slice::from_mut(plane),
+                                    run.clone(),
+                                    hz_run,
+                                    rate,
+                                    q,
+                                    response,
+                                )
+                                .is_ok()
+                        })
+                }
                 FilterKind::Biquad(kind) => {
-                    self.retune(kind, rate, hz, q)
-                        && self.biquad.process(&mut refs, run.clone()).is_ok()
+                    self.retune(kind, rate, hz, q) && self.biquad.process(refs, run.clone()).is_ok()
                 }
             };
             if !ok {
-                for plane in &mut refs {
+                for plane in refs.iter_mut() {
                     plane[run.clone()].fill(0.0);
                 }
             }

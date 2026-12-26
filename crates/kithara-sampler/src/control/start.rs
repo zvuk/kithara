@@ -1,0 +1,156 @@
+use std::ops::Range;
+
+use crate::{
+    Adsr, Direction, Lfo, ModRoute, SampleBacking, SlotId, VoiceFilter, VoiceId, ZeroRateMode,
+};
+
+/// Immutable backing and defaults for new voices on one bank slot.
+#[derive(Clone, Debug, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, with)]
+#[non_exhaustive]
+pub struct SlotConfig {
+    #[field(get)]
+    pub(crate) backing: SampleBacking,
+    #[field(with)]
+    adsr: Adsr,
+    #[field(with)]
+    direction: Direction,
+    #[field(with)]
+    filter: VoiceFilter,
+    #[field(with)]
+    gain: f32,
+    #[field(with)]
+    lfo: Lfo,
+    #[field(with = with_loop, option_set_some)]
+    loop_range: Option<Range<usize>>,
+    #[field(with)]
+    rate: f64,
+    #[field(with)]
+    routes: Vec<ModRoute>,
+    #[field(with)]
+    zero_rate: ZeroRateMode,
+}
+
+impl SlotConfig {
+    #[must_use]
+    pub fn new(backing: impl Into<SampleBacking>) -> Self {
+        Self {
+            backing: backing.into(),
+            adsr: Adsr::default(),
+            direction: Direction::Forward,
+            filter: VoiceFilter::bypass(),
+            gain: 1.0,
+            lfo: Lfo::default(),
+            loop_range: None,
+            rate: 1.0,
+            routes: Vec::new(),
+            zero_rate: ZeroRateMode::Refuse,
+        }
+    }
+}
+
+impl<T: Into<SampleBacking>> From<T> for SlotConfig {
+    fn from(backing: T) -> Self {
+        Self::new(backing)
+    }
+}
+
+/// A trigger inherits omitted parameters at its execution frame.
+#[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, with)]
+#[non_exhaustive]
+pub struct Start {
+    #[field(get, copy)]
+    slot: SlotId,
+    pub(crate) voice: VoiceId,
+    #[field(with, option_set_some)]
+    adsr: Option<Adsr>,
+    #[field(with, option_set_some)]
+    direction: Option<Direction>,
+    #[field(with, option_set_some)]
+    filter: Option<VoiceFilter>,
+    #[field(with, option_set_some)]
+    gain: Option<f32>,
+    #[field(with, option_set_some)]
+    lfo: Option<Lfo>,
+    loop_range: Option<Option<Range<usize>>>,
+    #[field(with, option_set_some)]
+    rate: Option<f64>,
+    #[field(with, option_set_some)]
+    routes: Option<Vec<ModRoute>>,
+    #[field(with, option_set_some)]
+    zero_rate: Option<ZeroRateMode>,
+}
+
+impl Start {
+    #[must_use]
+    pub const fn new(slot: SlotId) -> Self {
+        Self {
+            slot,
+            voice: VoiceId(0),
+            adsr: None,
+            direction: None,
+            filter: None,
+            gain: None,
+            lfo: None,
+            loop_range: None,
+            rate: None,
+            routes: None,
+            zero_rate: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_loop(mut self, range: impl Into<Option<Range<usize>>>) -> Self {
+        self.loop_range = Some(range.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_semitones(self, semitones: f64) -> Self {
+        self.with_rate((semitones / crate::consts::SEMITONES_PER_OCTAVE).exp2())
+    }
+
+    #[must_use]
+    pub fn with_route(mut self, route: ModRoute) -> Self {
+        self.routes.get_or_insert_default().push(route);
+        self
+    }
+
+    pub(crate) fn resolve<'params>(
+        &'params self,
+        defaults: &'params SlotConfig,
+    ) -> Trigger<'params> {
+        Trigger {
+            voice: self.voice,
+            slot: self.slot,
+            adsr: self.adsr.unwrap_or(defaults.adsr),
+            direction: self.direction.unwrap_or(defaults.direction),
+            filter: self.filter.unwrap_or(defaults.filter),
+            gain: self.gain.unwrap_or(defaults.gain),
+            lfo: self.lfo.unwrap_or(defaults.lfo),
+            span: self
+                .loop_range
+                .as_ref()
+                .unwrap_or(&defaults.loop_range)
+                .as_ref(),
+            rate: self.rate.unwrap_or(defaults.rate),
+            routes: self.routes.as_deref().unwrap_or(&defaults.routes),
+            zero_rate: self.zero_rate.unwrap_or(defaults.zero_rate),
+        }
+    }
+}
+
+pub(crate) struct Trigger<'params> {
+    pub(crate) voice: VoiceId,
+    pub(crate) slot: SlotId,
+    pub(crate) adsr: Adsr,
+    pub(crate) direction: Direction,
+    pub(crate) filter: VoiceFilter,
+    pub(crate) gain: f32,
+    pub(crate) lfo: Lfo,
+    pub(crate) span: Option<&'params Range<usize>>,
+    pub(crate) rate: f64,
+    pub(crate) routes: &'params [ModRoute],
+    pub(crate) zero_rate: ZeroRateMode,
+}

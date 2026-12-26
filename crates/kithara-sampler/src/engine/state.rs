@@ -3,14 +3,15 @@ use std::{num::NonZeroU32, ops::Range};
 use kithara_signal::OutputContext;
 
 use crate::{
-    Command, Direction, ModRoute, Refusal, SampleBacking, SamplerConfig, SlotId, Start, VoiceId,
-    ZeroRateMode, consts,
+    Command, Direction, ModRoute, Refusal, SampleBacking, SamplerConfig, SlotConfig, SlotId, Start,
+    VoiceId, ZeroRateMode, consts,
+    control::Trigger,
     voice::{Span, Voice},
 };
 
-type Bank = [Option<SampleBacking>];
+type Bank = [Option<SlotConfig>];
 
-fn entry(table: &Bank, slot: SlotId) -> Result<&SampleBacking, Refusal> {
+fn entry(table: &Bank, slot: SlotId) -> Result<&SlotConfig, Refusal> {
     table
         .get(slot.0)
         .ok_or(Refusal::Slot(slot))?
@@ -38,22 +39,29 @@ fn checked_span(
 pub(crate) struct State {
     pub(crate) dfd_busy: Vec<Option<VoiceId>>,
     pub(super) voices: Vec<Option<Voice>>,
+    pub(super) routes: Vec<Vec<ModRoute>>,
     max_drones: usize,
     max_mod_routes: usize,
 }
 
 impl State {
-    pub(super) fn new(cfg: &SamplerConfig) -> Self {
+    pub(super) fn new(cfg: &SamplerConfig, max_drones: usize) -> Self {
         Self {
             voices: vec![None; cfg.voices.get()],
             dfd_busy: vec![None; cfg.dfd_streams],
-            max_drones: cfg.max_drone_voices.min(cfg.voices.get()),
+            max_drones,
+            routes: (0..cfg.voices.get())
+                .map(|_| Vec::with_capacity(cfg.mod_routes))
+                .collect(),
             max_mod_routes: cfg.mod_routes,
         }
     }
 
     pub(super) fn copy_from(&mut self, other: &Self) {
         self.voices.copy_from_slice(&other.voices);
+        for (dst, src) in self.routes.iter_mut().zip(&other.routes) {
+            dst.clone_from(src);
+        }
         self.dfd_busy.copy_from_slice(&other.dfd_busy);
     }
 
@@ -77,7 +85,10 @@ impl State {
     ) -> Result<(), Refusal> {
         let rate = output.sample_rate();
         match command {
-            Command::Start(start) => self.start(start, rate, entry(table, start.slot())?)?,
+            Command::Start(start) => {
+                let config = entry(table, start.slot())?;
+                self.start(&start.resolve(config), rate, &config.backing)?;
+            }
             Command::Release(id) => self.release(*id, rate)?,
             Command::Stop(id) => {
                 self.clear_finished(self.slot_index_of(*id).ok_or(Refusal::Unknown(*id))?);
@@ -86,9 +97,22 @@ impl State {
             | Command::Rate { .. }
             | Command::Scrub { .. }
             | Command::Loop { .. } => self.step_motion(table, command)?,
-            Command::Epoch(epoch) => require(*epoch == output.session_epoch(), Refusal::Epoch)?,
-            Command::Bind { slot, .. } => {
-                require(slot.0 < table.len(), Refusal::Slot(*slot))?;
+            Command::Bind {
+                slot,
+                backing: config,
+            }
+            | Command::SetSlot { slot, config } => {
+                let current = table.get(slot.0).ok_or(Refusal::Slot(*slot))?;
+                if let Some(next) = config {
+                    self.validate_slot(*slot, next, rate)?;
+                    if matches!(command, Command::SetSlot { .. })
+                        && current
+                            .as_ref()
+                            .is_some_and(|old| old.backing.same_source(&next.backing))
+                    {
+                        return Ok(());
+                    }
+                }
                 let removed = self
                     .voices
                     .iter_mut()
@@ -97,7 +121,6 @@ impl State {
                     self.dfd_busy[idx] = None;
                 }
             }
-            Command::Cancel(_) => {}
             _ => self.step_dsp(table, command, rate)?,
         }
         Ok(())
@@ -114,11 +137,11 @@ impl State {
                 require(position.is_finite(), Refusal::Scrub(*voice))?;
                 let v = self.live_mut(*voice)?;
                 require(v.dfd.is_none(), Refusal::Unbuffered(*voice))?;
-                v.scrub(*position, entry(table, v.slot)?.frames());
+                v.scrub(*position, entry(table, v.slot)?.backing.frames());
             }
             Command::Loop { voice, span } => {
                 let v = self.live_mut(*voice)?;
-                v.span = checked_span(entry(table, v.slot)?, *voice, span.as_ref())?;
+                v.span = checked_span(&entry(table, v.slot)?.backing, *voice, span.as_ref())?;
             }
             _ => {}
         }
@@ -148,15 +171,16 @@ impl State {
                     .retarget(*lfo, f64::from(rate.get()));
             }
             Command::Modulate { voice, routes } => {
-                self.live_mut(*voice)?;
+                let idx = self.slot_index_of(*voice).ok_or(Refusal::Unknown(*voice))?;
                 validate_routes(*voice, routes, self.max_mod_routes)?;
+                self.routes[idx].clone_from(routes);
             }
             #[cfg(feature = "dfd")]
             Command::AttachTail { voice, tail } => {
                 let v = self.live_mut(*voice)?;
                 require(v.dfd.is_some(), Refusal::NotDfd(*voice))?;
                 if let Some(tail) = tail {
-                    let SampleBacking::Dfd(d) = entry(table, v.slot)? else {
+                    let SampleBacking::Dfd(d) = &entry(table, v.slot)?.backing else {
                         return Err(Refusal::NotDfd(*voice));
                     };
                     require(tail.covers(d), Refusal::Tail)?;
@@ -174,31 +198,57 @@ impl State {
             .ok_or(Refusal::Unknown(id))
     }
 
+    pub(super) fn validate_slot(
+        &self,
+        slot: SlotId,
+        config: &SlotConfig,
+        rate: NonZeroU32,
+    ) -> Result<(), Refusal> {
+        let start = Start::new(slot);
+        let trigger = start.resolve(config);
+        self.validate_start(&trigger, rate, &config.backing)?;
+        require(
+            trigger.rate != 0.0 || self.max_drones != 0,
+            Refusal::DroneVoices,
+        )
+    }
+
+    fn validate_start(
+        &self,
+        start: &Trigger<'_>,
+        rate: NonZeroU32,
+        item: &SampleBacking,
+    ) -> Result<(bool, Option<Span>), Refusal> {
+        let id = start.voice;
+        let streamed = matches!(item, SampleBacking::Dfd(d) if !d.is_fully_resident());
+        let rev_dfd = streamed && start.direction == Direction::Reverse;
+        require(!rev_dfd, Refusal::ReverseDfd(id))?;
+        Self::validate_rate(id, start.rate, start.zero_rate, streamed)?;
+        validate_start_params(start, self.max_mod_routes, rate)?;
+        let span = checked_span(item, id, start.span)?;
+        Ok((streamed, span))
+    }
+
     fn start(
         &mut self,
-        start: &Start,
+        start: &Trigger<'_>,
         rate: NonZeroU32,
         item: &SampleBacking,
     ) -> Result<(), Refusal> {
-        let id = start.voice();
-        let streamed = matches!(item, SampleBacking::Dfd(d) if !d.is_fully_resident());
-        let rev_dfd = streamed && start.direction() == Direction::Reverse;
-        require(!rev_dfd, Refusal::ReverseDfd(id))?;
-        Self::validate_rate(id, start.rate(), start.zero_rate(), streamed)?;
-        validate_start_params(start, self.max_mod_routes, rate)?;
-        let span = checked_span(item, id, start.span())?;
-        let drone = (start.rate() == 0.0)
-            .then(|| self.drone_slot())
-            .transpose()?;
+        let id = start.voice;
+        let (streamed, span) = self.validate_start(start, rate, item)?;
+        let drone = (start.rate == 0.0).then(|| self.drone_slot()).transpose()?;
         let dfd = streamed
             .then(|| reserve_aux(&mut self.dfd_busy, id).ok_or(Refusal::DfdStreams))
             .transpose()?;
         let free = self
             .voices
-            .iter_mut()
-            .find(|e| e.is_none())
+            .iter()
+            .position(Option::is_none)
             .ok_or(Refusal::Voices)?;
-        *free = Some(Voice::start(start, item.frames(), span, rate, dfd, drone));
+        self.routes[free].clear();
+        self.routes[free].extend_from_slice(start.routes);
+        self.voices[free] = Some(Voice::start(start, item.frames(), span, rate, dfd, drone));
         Ok(())
     }
 
@@ -244,16 +294,16 @@ impl State {
 }
 
 fn validate_start_params(
-    start: &Start,
+    start: &Trigger<'_>,
     max_mod_routes: usize,
     rate: NonZeroU32,
 ) -> Result<(), Refusal> {
-    let id = start.voice();
-    require(start.gain().is_finite(), Refusal::Gain(id))?;
-    require(start.adsr().is_valid(), Refusal::Envelope(id))?;
-    require(start.filter().is_valid(rate), Refusal::Filter(id))?;
-    require(start.lfo().is_valid(), Refusal::Lfo(id))?;
-    validate_routes(id, start.routes(), max_mod_routes)
+    let id = start.voice;
+    require(start.gain.is_finite(), Refusal::Gain(id))?;
+    require(start.adsr.is_valid(), Refusal::Envelope(id))?;
+    require(start.filter.is_valid(rate), Refusal::Filter(id))?;
+    require(start.lfo.is_valid(), Refusal::Lfo(id))?;
+    validate_routes(id, start.routes, max_mod_routes)
 }
 
 fn require(ok: bool, err: Refusal) -> Result<(), Refusal> {

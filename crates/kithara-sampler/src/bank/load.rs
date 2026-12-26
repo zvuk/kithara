@@ -1,12 +1,16 @@
+mod clip;
 mod heads;
+mod run;
 
 use std::num::NonZeroUsize;
 
+pub use clip::DfdClip;
 pub use heads::DfdLoad;
 use kithara_audio::{AudioControl, AudioRead, AudioReadError, ReadOutcome, SeekOutcome};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SampleCount, SignalError, SourceSpan};
+pub use run::{DfdLoader, DfdProgress};
 
 use super::{AdmitError, Clip, DfdError};
 use crate::consts;
@@ -218,8 +222,12 @@ pub enum LoadError {
     UnknownDuration,
     #[error("seek landing is invalid or past the requested frame")]
     Landing,
+    #[error("loop span of {frames} frames exceeds the {head_frames}-frame DFD head")]
+    LoopHead { frames: usize, head_frames: usize },
     #[error("reader format changed during loading")]
     FormatChanged,
+    #[error("DFD loader already completed or failed")]
+    Finished,
     #[error("load was cancelled")]
     Cancelled,
 }

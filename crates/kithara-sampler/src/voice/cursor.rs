@@ -13,8 +13,8 @@ use super::{
     modulate::{LfoState, ModValues},
 };
 use crate::{
-    Direction, ModRoute, SampleBacking, SlotId, Start, VoiceFilter, VoiceId, ZeroRateMode, consts,
-    engine::DfdPool,
+    Direction, ModRoute, SampleBacking, SlotId, VoiceFilter, VoiceId, ZeroRateMode, consts,
+    control::Trigger, engine::DfdPool,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +84,7 @@ pub(crate) struct Voice {
 
 impl Voice {
     pub(crate) fn start(
-        start: &Start,
+        start: &Trigger<'_>,
         frames: usize,
         span: Option<Span>,
         rate: NonZeroU32,
@@ -95,20 +95,20 @@ impl Voice {
             dfd,
             drone,
             span,
-            envelope: EnvelopeState::start(start.adsr(), rate),
-            lfo: LfoState::start(start.lfo()),
-            slot: start.slot(),
-            filter: start.filter(),
-            id: start.voice(),
-            zero_rate: start.zero_rate(),
-            gain: start.gain(),
-            rate: start.rate(),
-            direction: start.direction(),
-            position: match start.direction() {
+            envelope: EnvelopeState::start(start.adsr, rate),
+            lfo: LfoState::start(start.lfo),
+            slot: start.slot,
+            filter: start.filter,
+            id: start.voice,
+            zero_rate: start.zero_rate,
+            gain: start.gain,
+            rate: start.rate,
+            direction: start.direction,
+            position: match start.direction {
                 Direction::Forward => 0.0,
                 Direction::Reverse => frames.saturating_sub(1).as_(),
             },
-            drone_fade: consts::DRONE_FADE_FRAMES * u32::from(start.rate() == 0.0),
+            drone_fade: consts::DRONE_FADE_FRAMES * u32::from(start.rate == 0.0),
         }
     }
 

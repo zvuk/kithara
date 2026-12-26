@@ -1,6 +1,7 @@
+use kithara_platform::sync::Arc;
 use kithara_signal::AudioSpec;
 
-use super::{DfdSlice, Slice};
+use super::{Clip, DfdSlice, Slice};
 
 /// RT-safe backing seam unifying resident slices and DFD head-plus-tail entries.
 #[derive(Clone, Debug)]
@@ -14,17 +15,41 @@ pub enum SampleBacking {
 }
 
 impl SampleBacking {
-    pub(crate) fn spec(&self) -> AudioSpec {
+    /// Format of this backing.
+    #[must_use]
+    pub fn spec(&self) -> AudioSpec {
         match self {
             Self::Resident(slice) => slice.clip().pcm().spec(),
             Self::Dfd(dfd) => dfd.spec(),
         }
     }
 
-    pub(crate) fn frames(&self) -> usize {
+    /// Frame count of this backing.
+    #[must_use]
+    pub fn frames(&self) -> usize {
         match self {
             Self::Resident(slice) => slice.region().len(),
             Self::Dfd(dfd) => dfd.total_frames(),
+        }
+    }
+
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        let same = |a: &Slice, b: &Slice| {
+            a.region() == b.region() && Arc::ptr_eq(a.clip().pcm(), b.clip().pcm())
+        };
+        match (self, other) {
+            (Self::Resident(a), Self::Resident(b)) => same(a, b),
+            (Self::Dfd(a), Self::Dfd(b)) => {
+                a.source_start() == b.source_start()
+                    && a.total_frames() == b.total_frames()
+                    && same(a.attack_head(), b.attack_head())
+                    && match (a.loop_head(), b.loop_head()) {
+                        (Some((x, left)), Some((y, right))) => x == y && same(left, right),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
+            _ => false,
         }
     }
 
@@ -39,6 +64,12 @@ impl SampleBacking {
 impl From<Slice> for SampleBacking {
     fn from(slice: Slice) -> Self {
         Self::Resident(slice)
+    }
+}
+
+impl From<Clip> for SampleBacking {
+    fn from(clip: Clip) -> Self {
+        Self::Resident(clip.into())
     }
 }
 

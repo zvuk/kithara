@@ -1,6 +1,11 @@
-use std::fmt;
+use std::{
+    fmt,
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
-use kithara_audio::{Audio, AudioConfig, NoResamplerBackend};
+use kithara_audio::{AudioConfig, NoResamplerBackend};
 use kithara_bufpool::HasPool;
 use kithara_command::{
     Batch, ChannelConfig, Inbox, Outcome, Rejection, SendError, Sender, Seq, When, channel,
@@ -8,18 +13,32 @@ use kithara_command::{
 use kithara_events::EventBus;
 use kithara_platform::time::Duration;
 use kithara_render::{
-    DecoderNode, Dispatched, DispatcherCommand, DispatcherProtocol, LaneId, LaneProtocol,
-    LaneStart, LoadRefusal, LoadRequest, Loaded, Open, OpenResult, PcmReceiver, PlayWorker,
-    ServiceClass, TrackConfig,
+    Dispatched, DispatcherCommand, DispatcherProtocol, LaneId, LaneProtocol, LaneStart, LaneTask,
+    LoadRefusal, LoadRequest, Loaded, Open, OpenResult, PcmReceiver, PlayWorker, ServiceClass,
+    TrackConfig,
 };
-use kithara_stream::{Stream, StreamType};
-use kithara_worker::TaskHandle;
+use kithara_signal::SignalError;
+use kithara_stream::StreamType;
+use kithara_worker::{Priority, Task, TaskHandle, TickResult};
 
 use crate::{DfdSlice, consts};
 
-type DfdProtocol<S, T> = DispatcherProtocol<DfdOpen<S, T>>;
-type DfdReceipt<S, T> = (Outcome<DfdProtocol<S, T>>, Batch<DfdProtocol<S, T>>);
+type DfdProtocol = DispatcherProtocol<DfdOpen>;
+type DfdReceipt = (Outcome<DfdProtocol>, Batch<DfdProtocol>);
 type DfdResult = Result<(Seq, Loaded<DfdTail>), (Seq, Rejection<LoadRefusal>)>;
+type OpenFuture = Pin<Box<dyn Future<Output = OpenResult<DfdTail, DfdLane>>>>;
+
+/// Why [`DfdDispatcher::request`] did not admit a tail open.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DfdRequestError {
+    /// The tail start frame has no representable source duration.
+    #[error(transparent)]
+    Position(#[from] SignalError),
+    /// The dispatcher command ring is full or closed.
+    #[error(transparent)]
+    Send(#[from] SendError<DfdProtocol>),
+}
 
 /// Prepared off-RT streaming tail backed by [`PcmReceiver`] for one DFD voice.
 #[derive(Debug, fieldwork::Fieldwork)]
@@ -29,17 +48,14 @@ pub struct DfdTail {
     pub(crate) receiver: Box<PcmReceiver>,
     #[field(get, copy)]
     pub(crate) lane: Option<LaneId>,
-    #[field(get, copy)]
-    pub(crate) start_frame: usize,
 }
 
 impl DfdTail {
-    /// Wraps an opened [`PcmReceiver`] whose stream begins at `start_frame` in slice coordinates.
+    /// Wraps an opened [`PcmReceiver`] and marks it playing.
     #[must_use]
-    pub fn new(mut receiver: PcmReceiver, start_frame: usize) -> Self {
+    pub fn new(mut receiver: PcmReceiver) -> Self {
         receiver.set_playing(true);
         Self {
-            start_frame,
             receiver: Box::new(receiver),
             lane: None,
         }
@@ -49,34 +65,116 @@ impl DfdTail {
         let spec = dfd.spec();
         let end = dfd.source_start() + dfd.head_frames();
         self.receiver.spec() == spec
-            && self.start_frame <= dfd.head_frames()
             && self.receiver.next_chunk_info().is_none_or(|info| {
                 info.spec == spec && usize::try_from(info.frame_offset).is_ok_and(|at| at <= end)
             })
     }
 }
 
-/// Source open request dispatched onto [`PlayWorker`] for a DFD tail.
-#[non_exhaustive]
-pub struct DfdOpen<S, T: StreamType> {
+/// Worker lane that erases the concrete [`StreamType`] decoder.
+pub struct DfdLane(Box<dyn LaneTask>);
+
+impl Task for DfdLane {
+    fn backpressure_recheck(&self) -> Option<Duration> {
+        self.0.backpressure_recheck()
+    }
+
+    fn on_cancel(&mut self) {
+        self.0.on_cancel();
+    }
+
+    fn priority(&self) -> Option<Priority> {
+        self.0.priority()
+    }
+
+    fn recycle(&mut self) {
+        self.0.recycle();
+    }
+
+    fn tick(&mut self) -> TickResult {
+        self.0.tick()
+    }
+
+    fn warm_up(&mut self) {
+        self.0.warm_up();
+    }
+}
+
+impl LaneTask for DfdLane {
+    fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.0.poll_commands(cx)
+    }
+
+    fn preload_status(&mut self) -> Result<bool, LoadRefusal> {
+        self.0.preload_status()
+    }
+
+    fn set_priority(&mut self, class: ServiceClass) {
+        self.0.set_priority(class);
+    }
+}
+
+trait ErasedOpen: fmt::Debug + Send {
+    fn open(
+        self: Box<Self>,
+        position: Duration,
+        start: LaneStart,
+        inbox: Inbox<LaneProtocol>,
+    ) -> OpenFuture;
+}
+
+struct TypedOpen<S, T: StreamType> {
     audio: AudioConfig<T, NoResamplerBackend>,
     worker: PlayWorker<S>,
     track: TrackConfig,
-    start_frame: usize,
 }
 
-impl<S, T: StreamType> fmt::Debug for DfdOpen<S, T> {
+impl<S, T: StreamType> fmt::Debug for TypedOpen<S, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedOpen").finish_non_exhaustive()
+    }
+}
+
+impl<S, T> ErasedOpen for TypedOpen<S, T>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    T: StreamType<Events = EventBus> + Send + 'static,
+    T::Config: Send,
+{
+    fn open(
+        self: Box<Self>,
+        position: Duration,
+        start: LaneStart,
+        inbox: Inbox<LaneProtocol>,
+    ) -> OpenFuture {
+        Box::pin(async move {
+            let (opened, lane, latency) = self
+                .worker
+                .load(self.audio, self.track, position, start, inbox)
+                .await?;
+            Ok((
+                DfdTail::new(opened.receiver),
+                DfdLane(Box::new(lane)),
+                latency,
+            ))
+        })
+    }
+}
+
+/// Source open request dispatched onto [`PlayWorker`] for a DFD tail.
+#[non_exhaustive]
+pub struct DfdOpen {
+    item: Box<dyn ErasedOpen>,
+}
+
+impl fmt::Debug for DfdOpen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DfdOpen").finish_non_exhaustive()
     }
 }
 
-impl<S, T> Open for DfdOpen<S, T>
-where
-    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    T: StreamType<Events = EventBus>,
-{
-    type Lane = DecoderNode<Audio<Stream<T>>, S>;
+impl Open for DfdOpen {
+    type Lane = DfdLane;
     type Opened = DfdTail;
 
     async fn open(
@@ -85,40 +183,27 @@ where
         start: LaneStart,
         inbox: Inbox<LaneProtocol>,
     ) -> OpenResult<Self::Opened, Self::Lane> {
-        let (opened, lane, latency) = self
-            .worker
-            .load(self.audio, self.track, position, start, inbox)
-            .await?;
-        Ok((
-            DfdTail::new(opened.receiver, self.start_frame),
-            lane,
-            latency,
-        ))
+        self.item.open(position, start, inbox).await
     }
 }
 
-/// Off-RT coordinator opening and retiring [`PcmReceiver`] tails on a [`PlayWorker`].
+/// Off-RT coordinator opening and retiring [`PcmReceiver`] tails on one [`PlayWorker`].
 #[non_exhaustive]
-pub struct DfdDispatcher<S, T: StreamType>
-where
-    DfdOpen<S, T>: Open,
-{
+pub struct DfdDispatcher<S> {
     worker: PlayWorker<S>,
-    sender: Sender<DfdProtocol<S, T>>,
+    sender: Sender<DfdProtocol>,
     _task: TaskHandle,
 }
 
-impl<S, T> DfdDispatcher<S, T>
+impl<S> DfdDispatcher<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    T: StreamType<Events = EventBus> + Send + 'static,
-    T::Config: Send,
 {
     /// Drains ready tail opens or load refusals from [`PlayWorker`].
     pub fn poll(&mut self) -> impl Iterator<Item = DfdResult> + '_ {
         self.sender.receipts().filter_map(move |receipt| {
             let seq = receipt.seq();
-            let (outcome, _): DfdReceipt<S, T> = receipt.into();
+            let (outcome, _): DfdReceipt = receipt.into();
             match outcome {
                 Outcome::Applied {
                     data: Dispatched::Loaded(mut loaded),
@@ -147,24 +232,28 @@ where
         Ok(())
     }
 
-    /// Requests a streaming tail starting at `position` (`start_frame` in slice coordinates).
+    /// Requests a streaming tail for `slice` after its resident attack head.
     ///
     /// # Errors
-    /// Returns [`SendError`] if the dispatcher command ring is full or closed.
-    pub fn request(
+    /// Returns [`DfdRequestError`] when the tail position overflows or the command ring is full or closed.
+    pub fn request<T>(
         &mut self,
         audio: AudioConfig<T, NoResamplerBackend>,
         track: TrackConfig,
-        position: Duration,
-        start_frame: usize,
-    ) -> Result<Seq, SendError<DfdProtocol<S, T>>> {
+        slice: &DfdSlice,
+    ) -> Result<Seq, DfdRequestError>
+    where
+        T: StreamType<Events = EventBus> + Send + 'static,
+        T::Config: Send,
+    {
         let cmd = DispatcherCommand::Load(Box::new(LoadRequest {
-            position,
+            position: tail_position(slice)?,
             item: DfdOpen {
-                audio,
-                track,
-                start_frame,
-                worker: self.worker.clone(),
+                item: Box::new(TypedOpen {
+                    audio,
+                    track,
+                    worker: self.worker.clone(),
+                }),
             },
             class: ServiceClass::Warm,
             start: LaneStart::default(),
@@ -194,4 +283,21 @@ where
             _task: task,
         })
     }
+}
+
+fn tail_position(slice: &DfdSlice) -> Result<Duration, SignalError> {
+    let spec = slice.spec();
+    let frames = slice
+        .source_start()
+        .checked_add(slice.head_frames())
+        .ok_or(SignalError::DurationOverflow {
+            frames: u64::MAX,
+            sample_rate: spec.sample_rate.get(),
+        })?;
+    spec.duration_for(
+        u64::try_from(frames).map_err(|_| SignalError::DurationOverflow {
+            frames: u64::MAX,
+            sample_rate: spec.sample_rate.get(),
+        })?,
+    )
 }

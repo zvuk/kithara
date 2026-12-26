@@ -2,13 +2,13 @@ use std::{num::NonZeroUsize, ops::Range};
 
 use kithara_audio::{AudioControl, AudioRead, AudioSession};
 use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_platform::{CancelToken, thread, time::Duration};
+use kithara_platform::{CancelToken, time::Duration};
 use kithara_signal::AudioSpec;
 
-use super::{Load, LoadError, Progress, check_cancel, check_reader, frame_index};
+use super::{DfdClip, DfdLoader, LoadError, check_cancel, frame_index};
 use crate::{Clip, DfdError, DfdSlice};
 
-/// Off-RT request to preload a [`DfdSlice`]'s resident attack and loop heads.
+/// Off-RT request to preload a [`DfdClip`]'s resident attack and loop heads.
 #[derive(Clone, Debug, PartialEq, Eq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
 #[non_exhaustive]
@@ -33,37 +33,36 @@ impl DfdLoad {
         }
     }
 
-    /// Loads one slice off the audio thread.
+    /// Opens one nonblocking DFD head load.
     ///
     /// # Errors
-    /// Returns [`LoadError`] for invalid bounds, unknown length, or a head load failure.
-    pub fn materialize<R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f32>>(
+    /// Returns [`LoadError`] for invalid bounds, unknown length, or a head open failure.
+    pub fn open<'reader, R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f32>>(
         &self,
-        reader: &mut R,
+        reader: &'reader mut R,
         pools: &PoolRegion<S>,
         cancel: &CancelToken,
-    ) -> Result<DfdSlice, LoadError> {
+    ) -> Result<DfdLoader<'reader, R, S>, LoadError> {
         let budget = self.head_frames.saturating_add(self.head_frames.get());
-        let mut slices =
-            Self::materialize_many(std::slice::from_ref(self), budget, reader, pools, cancel)?;
-        Ok(slices.pop().expect("invariant: one slice per request"))
+        Self::open_many(std::slice::from_ref(self), budget, reader, pools, cancel)
     }
 
-    /// Loads slots in request order from one reader. Overlapping heads share PCM.
+    /// Opens slots in request order from one reader. Overlapping heads share PCM.
     /// The budget counts distinct resident source frames across all slots.
     ///
     /// # Errors
-    /// Returns [`LoadError`] on invalid ranges, budget overflow, cancellation, or read failure.
-    pub fn materialize_many<
+    /// Returns [`LoadError`] on invalid ranges, budget overflow, cancellation, or open failure.
+    pub fn open_many<
+        'reader,
         R: AudioRead + AudioControl + AudioSession + ?Sized,
         S: HasPool<f32>,
     >(
         requests: &[Self],
         budget: NonZeroUsize,
-        reader: &mut R,
+        reader: &'reader mut R,
         pools: &PoolRegion<S>,
         cancel: &CancelToken,
-    ) -> Result<Vec<DfdSlice>, LoadError> {
+    ) -> Result<DfdLoader<'reader, R, S>, LoadError> {
         check_cancel(cancel)?;
         let spec = reader.spec();
         let duration = reader.duration();
@@ -77,19 +76,36 @@ impl DfdLoad {
             plans.push(plan);
         }
         let ranges = merge(ranges, budget.get())?;
-        let mut clips: Vec<(usize, Clip)> = Vec::with_capacity(ranges.len());
-        for range in ranges {
-            check_reader(cancel, spec, reader.spec())?;
-            let clip = read_head(range.clone(), spec, reader, pools, cancel)?;
-            clips.push((range.start, clip));
-        }
-        plans
-            .into_iter()
-            .map(|plan| {
-                check_cancel(cancel)?;
-                plan.bind(&clips)
-            })
-            .collect()
+        DfdLoader::start(plans, ranges, spec, reader, pools.clone(), cancel.clone())
+    }
+
+    /// Loads one clip off-RT and waits for reader progress.
+    ///
+    /// # Errors
+    /// Returns [`LoadError`] for invalid bounds, unknown length, cancellation, or a head load failure.
+    pub async fn load<R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f32>>(
+        &self,
+        reader: &mut R,
+        pools: &PoolRegion<S>,
+        cancel: &CancelToken,
+    ) -> Result<DfdClip, LoadError> {
+        self.open(reader, pools, cancel)?.finish().await
+    }
+
+    /// Loads slots in request order from one reader. Overlapping heads share PCM.
+    ///
+    /// # Errors
+    /// Returns [`LoadError`] on invalid ranges, budget overflow, cancellation, or read failure.
+    pub async fn load_many<R: AudioRead + AudioControl + AudioSession + ?Sized, S: HasPool<f32>>(
+        requests: &[Self],
+        budget: NonZeroUsize,
+        reader: &mut R,
+        pools: &PoolRegion<S>,
+        cancel: &CancelToken,
+    ) -> Result<DfdClip, LoadError> {
+        Self::open_many(requests, budget, reader, pools, cancel)?
+            .finish()
+            .await
     }
 
     fn plan(&self, spec: AudioSpec, duration: Option<Duration>) -> Result<Plan, LoadError> {
@@ -119,8 +135,14 @@ impl DfdLoad {
                 }
                 .into());
             }
+            if span.len() > limit {
+                return Err(LoadError::LoopHead {
+                    frames: span.len(),
+                    head_frames: limit,
+                });
+            }
             let at = start + span.start;
-            Some(at..at + limit.min(span.len()))
+            Some(at..at + span.len())
         } else {
             None
         };
@@ -132,14 +154,14 @@ impl DfdLoad {
     }
 }
 
-struct Plan {
+pub(crate) struct Plan {
     attack: Range<usize>,
     loop_head: Option<Range<usize>>,
     frames: usize,
 }
 
 impl Plan {
-    fn bind(self, clips: &[(usize, Clip)]) -> Result<DfdSlice, LoadError> {
+    pub(crate) fn bind(self, clips: &[(usize, Clip)]) -> Result<DfdSlice, LoadError> {
         let view = |range: Range<usize>| {
             let end = clips.partition_point(|(start, _)| *start <= range.start);
             let (base, clip) = &clips[end - 1];
@@ -166,28 +188,4 @@ fn merge(mut ranges: Vec<Range<usize>>, budget: usize) -> Result<Vec<Range<usize
         return Err(LoadError::Budget { budget });
     }
     Ok(merged)
-}
-
-fn read_head<R: AudioRead + AudioControl + ?Sized, S: HasPool<f32>>(
-    range: Range<usize>,
-    spec: AudioSpec,
-    reader: &mut R,
-    pools: &PoolRegion<S>,
-    cancel: &CancelToken,
-) -> Result<Clip, LoadError> {
-    let frame = u64::try_from(range.start).map_err(|_| DfdError::SourceOverflow)?;
-    let len = NonZeroUsize::new(range.len()).expect("invariant: nonempty head");
-    let request = Load::new(len)
-        .with_start(spec.duration_for(frame)?)
-        .with_frames(len);
-    let mut loader = request.open(reader, pools, cancel.clone())?;
-    loop {
-        match loader.step(reader)? {
-            Progress::Ready(clip) => return Ok(clip),
-            Progress::Pending(next) => {
-                thread::yield_now();
-                loader = next;
-            }
-        }
-    }
 }

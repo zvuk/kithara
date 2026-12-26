@@ -1,23 +1,64 @@
-use kithara_command::{Batch, Receipt, SendError, Sender, Seq, When};
+use std::collections::VecDeque;
+
+use kithara_command::{Batch, Outcome, Receipt, SendError, Sender, Seq, When};
 use kithara_signal::{FrameCount, OutputContext, SessionFrame};
 
-use crate::{Command, VoiceId, Voices, engine::RetirementRx};
+use super::Scheduled;
+use crate::{
+    Command, SampleBacking, SlotConfig, SlotId, Start, VoiceId, Voices, engine::RetirementRx,
+};
 
-type SubmitFailure = fn(Vec<Command>) -> SubmitError;
-
-/// Control half: mints [`VoiceId`] handles, enforces the bounded horizon, and reclaims off-RT.
+/// Off-thread producer and retirement owner.
 #[non_exhaustive]
-pub struct Control {
+pub struct SamplerControl {
     horizon: FrameCount,
     retired: RetirementRx,
     sender: Sender<Voices>,
+    pending: VecDeque<SamplerReceipt>,
     minted: u64,
-    submitted: u64,
     max_batch: usize,
 }
 
-impl Control {
-    pub(crate) const fn new(
+/// Result and returned resources for one atomic submission.
+#[derive(Debug, fieldwork::Fieldwork)]
+#[fieldwork(get)]
+#[non_exhaustive]
+pub struct SamplerReceipt {
+    #[field(copy)]
+    seq: Seq,
+    outcome: Outcome<Voices>,
+    commands: Vec<Command>,
+}
+
+impl SamplerReceipt {
+    fn collect(receipt: Receipt<Voices>, retired: &mut RetirementRx) -> Self {
+        let seq = receipt.seq();
+        let (outcome, mut batch): (Outcome<Voices>, Batch<Voices>) = receipt.into();
+        let mut commands = batch
+            .commands
+            .pop()
+            .expect("invariant: one envelope")
+            .commands;
+        retired.collect(&mut commands);
+        Self {
+            seq,
+            outcome,
+            commands,
+        }
+    }
+}
+
+impl From<SamplerReceipt> for Outcome<Voices> {
+    fn from(receipt: SamplerReceipt) -> Self {
+        receipt.outcome
+    }
+}
+
+/// Outcome of an atomic sampler batch.
+pub type SamplerOutcome = Outcome<Voices>;
+
+impl SamplerControl {
+    pub(crate) fn new(
         sender: Sender<Voices>,
         horizon: FrameCount,
         retired: RetirementRx,
@@ -29,107 +70,247 @@ impl Control {
             sender,
             max_batch,
             minted: 0,
-            submitted: 0,
+            pending: VecDeque::new(),
         }
     }
 
-    /// Remaining command batch credits.
     #[must_use]
     pub fn available(&self) -> usize {
-        self.sender.available()
+        self.sender.available().saturating_sub(self.pending.len())
     }
 
-    /// Drains receipts since the last check and reclaims retired DFD tails off-RT.
-    pub fn receipts(&mut self) -> impl Iterator<Item = Receipt<Voices>> + '_ {
+    /// Drains outcomes in execution order and returns command credits.
+    pub fn receipts(&mut self) -> impl Iterator<Item = SamplerReceipt> + '_ {
         self.retired.drain();
         let retired = &mut self.retired;
-        self.sender.receipts().inspect(move |receipt| {
-            retired.collect(&receipt.batch().commands);
-        })
+        let pending = &mut self.pending;
+        std::iter::from_fn(move || pending.pop_front()).chain(
+            self.sender
+                .receipts()
+                .map(move |receipt| SamplerReceipt::collect(receipt, retired)),
+        )
     }
 
-    /// Reclaims retired DFD receivers off-RT and returns retired worker lanes.
+    /// Retires receivers and collects lanes. Unread outcomes retain their credits.
     #[cfg(feature = "dfd")]
     pub fn reclaim_dfd(&mut self) -> Vec<kithara_render::LaneId> {
+        for receipt in self.sender.receipts() {
+            self.pending
+                .push_back(SamplerReceipt::collect(receipt, &mut self.retired));
+        }
         self.retired.take_lanes()
     }
 
-    /// Submits `commands` as one atomic batch within the bounded forward horizon of `applied`.
-    ///
+    pub fn batch(&mut self) -> BatchBuilder<'_> {
+        BatchBuilder {
+            control: self,
+            commands: Vec::new(),
+        }
+    }
+
     /// # Errors
-    /// Returns [`SubmitError`] when the target frame is late, past horizon,
-    /// deferred, full, or closed.
-    pub fn submit(
+    /// Returns the unsent commands on backpressure or shutdown.
+    pub fn submit_next(&mut self, commands: Vec<Command>) -> Result<Seq, SubmitError> {
+        self.batch().extend_commands(commands)?.submit_next()
+    }
+
+    /// # Errors
+    /// Returns unsent commands on timing or channel failure.
+    pub fn submit_at(
         &mut self,
         applied: &OutputContext,
-        when: When<SessionFrame>,
-        mut commands: Vec<Command>,
+        at: SessionFrame,
+        commands: Vec<Command>,
     ) -> Result<Seq, SubmitError> {
+        self.batch()
+            .extend_commands(commands)?
+            .submit_at(applied, at)
+    }
+
+    /// # Errors
+    /// Returns the submission failure if the request cannot enter the inbox.
+    pub fn cancel(&mut self, seq: Seq) -> Result<Seq, SubmitError> {
+        self.send(
+            When::Next,
+            Scheduled {
+                commands: Vec::new(),
+                cancel: Some(seq),
+                epoch: None,
+            },
+        )
+    }
+
+    /// # Errors
+    /// Returns the submission failure if the slot update cannot enter the inbox.
+    pub fn bind(
+        &mut self,
+        slot: SlotId,
+        backing: impl Into<SampleBacking>,
+    ) -> Result<Seq, SubmitError> {
+        self.submit_next(vec![Command::Bind {
+            slot,
+            backing: Some(SlotConfig::new(backing)),
+        }])
+    }
+
+    /// # Errors
+    /// Returns the submission failure if the update cannot enter the inbox.
+    pub fn set_slot(&mut self, slot: SlotId, config: SlotConfig) -> Result<Seq, SubmitError> {
+        self.submit_next(vec![Command::SetSlot {
+            slot,
+            config: Some(config),
+        }])
+    }
+
+    /// # Errors
+    /// Returns the submission failure if the update cannot enter the inbox.
+    pub fn unbind(&mut self, slot: SlotId) -> Result<Seq, SubmitError> {
+        self.submit_next(vec![Command::Bind {
+            slot,
+            backing: None,
+        }])
+    }
+
+    /// # Errors
+    /// Returns the submission failure if the trigger cannot enter the inbox.
+    pub fn trigger_next(&mut self, start: Start) -> Result<(VoiceId, Seq), SubmitError> {
+        let mut batch = self.batch();
+        let id = batch.start(start)?;
+        Ok((id, batch.submit_next()?))
+    }
+
+    /// # Errors
+    /// Returns the submission failure for an invalid frame or unavailable channel.
+    pub fn trigger_at(
+        &mut self,
+        applied: &OutputContext,
+        at: SessionFrame,
+        start: Start,
+    ) -> Result<(VoiceId, Seq), SubmitError> {
+        let mut batch = self.batch();
+        let id = batch.start(start)?;
+        Ok((id, batch.submit_at(applied, at)?))
+    }
+
+    /// # Errors
+    /// Returns the submission failure if the stop cannot enter the inbox.
+    pub fn stop_next(&mut self, voice: VoiceId) -> Result<Seq, SubmitError> {
+        self.submit_next(vec![Command::Stop(voice)])
+    }
+
+    /// # Errors
+    /// Returns the submission failure if the release cannot enter the inbox.
+    pub fn release_next(&mut self, voice: VoiceId) -> Result<Seq, SubmitError> {
+        self.submit_next(vec![Command::Release(voice)])
+    }
+
+    fn send(&mut self, when: When<SessionFrame>, envelope: Scheduled) -> Result<Seq, SubmitError> {
         self.retired.drain();
-        if commands.len() > self.max_batch {
-            return Err(SubmitError::Full(commands));
-        }
-        let mut submitted = self.submitted;
-        for command in &commands {
-            match command {
-                Command::Cancel(_) if when != When::Next || commands.len() != 1 => {
-                    return Err(SubmitError::Cancel(commands));
-                }
-                Command::Start(start) => {
-                    let id = start.voice().0;
-                    if id <= submitted || id > self.minted {
-                        return Err(SubmitError::Generation(commands));
-                    }
-                    submitted = id;
-                }
-                _ => {}
-            }
-        }
-        match when {
-            When::At(at) => {
-                let end = applied.output_frames().end;
-                if at < end {
-                    return Err(SubmitError::Late { at, end, commands });
-                }
-                let limit = end + self.horizon;
-                if at >= limit {
-                    return Err(SubmitError::Horizon {
-                        at,
-                        limit,
-                        commands,
-                    });
-                }
-                commands.insert(0, Command::Epoch(applied.session_epoch()));
-            }
-            When::Deferred => return Err(SubmitError::Deferred(commands)),
-            When::Next => {}
+        if envelope.commands.len() > self.max_batch || self.available() == 0 {
+            return Err(SubmitError::Full(envelope.commands));
         }
         let batch = Batch {
-            commands,
+            commands: vec![envelope],
             basis: Vec::new(),
         };
-        let seq = self.sender.send(when, batch).map_err(|error| {
-            let (kind, mut batch): (SubmitFailure, _) = match error {
+        self.sender.send(when, batch).map_err(|error| {
+            let (kind, mut batch): (fn(Vec<Command>) -> SubmitError, _) = match error {
                 SendError::Full(b) => (SubmitError::Full, b),
                 SendError::Target(b) | SendError::Closed(b) => (SubmitError::Closed, b),
             };
-            if matches!(when, When::At(_)) {
-                batch.commands.remove(0);
-            }
-            kind(batch.commands)
-        })?;
-        self.submitted = submitted;
-        Ok(seq)
-    }
-
-    /// Returns the next single-use generation, or `None` after the last generation.
-    pub fn voice(&mut self) -> Option<VoiceId> {
-        self.minted = self.minted.checked_add(1)?;
-        Some(VoiceId(self.minted))
+            kind(
+                batch
+                    .commands
+                    .pop()
+                    .expect("invariant: one envelope")
+                    .commands,
+            )
+        })
     }
 }
 
-/// Why a batch was rejected before reaching the render inbox.
+/// One atomic submission. Starts mint handles before dependent commands.
+#[non_exhaustive]
+pub struct BatchBuilder<'control> {
+    control: &'control mut SamplerControl,
+    commands: Vec<Command>,
+}
+
+impl BatchBuilder<'_> {
+    fn extend_commands(mut self, commands: Vec<Command>) -> Result<Self, SubmitError> {
+        for command in commands {
+            self.push(command)?;
+        }
+        Ok(self)
+    }
+
+    /// # Errors
+    /// Returns an error when the voice identity space is exhausted.
+    pub fn start(&mut self, mut start: Start) -> Result<VoiceId, SubmitError> {
+        let next = self
+            .control
+            .minted
+            .checked_add(1)
+            .ok_or(SubmitError::Exhausted)?;
+        self.control.minted = next;
+        start.voice = VoiceId(next);
+        self.commands.push(Command::Start(start));
+        Ok(VoiceId(next))
+    }
+
+    /// # Errors
+    /// Returns an error if a start cannot mint a handle.
+    pub fn push(&mut self, command: Command) -> Result<(), SubmitError> {
+        match command {
+            Command::Start(start) => {
+                self.start(start)?;
+            }
+            other => self.commands.push(other),
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns the unsent batch when the inbox is unavailable.
+    pub fn submit_next(self) -> Result<Seq, SubmitError> {
+        self.control.send(
+            When::Next,
+            Scheduled {
+                commands: self.commands,
+                epoch: None,
+                cancel: None,
+            },
+        )
+    }
+
+    /// # Errors
+    /// Returns the unsent batch on timing or channel failure.
+    pub fn submit_at(self, applied: &OutputContext, at: SessionFrame) -> Result<Seq, SubmitError> {
+        let commands = self.commands;
+        let end = applied.output_frames().end;
+        if at < end {
+            return Err(SubmitError::Late { at, end, commands });
+        }
+        let limit = end + self.control.horizon;
+        if at >= limit {
+            return Err(SubmitError::Horizon {
+                at,
+                limit,
+                commands,
+            });
+        }
+        self.control.send(
+            When::At(at),
+            Scheduled {
+                commands,
+                epoch: Some(applied.session_epoch()),
+                cancel: None,
+            },
+        )
+    }
+}
+
+/// Why a batch failed before it reached the render inbox.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SubmitError {
@@ -145,12 +326,8 @@ pub enum SubmitError {
         limit: SessionFrame,
         commands: Vec<Command>,
     },
-    #[error("sampler protocol does not accept deferred batches")]
-    Deferred(Vec<Command>),
-    #[error("cancellation requires one immediate command")]
-    Cancel(Vec<Command>),
-    #[error("submit starts once in voice generation order")]
-    Generation(Vec<Command>),
+    #[error("voice identities exhausted")]
+    Exhausted,
     #[error("command capacity is full")]
     Full(Vec<Command>),
     #[error("sampler render half is closed")]

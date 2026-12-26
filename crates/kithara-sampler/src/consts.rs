@@ -26,5 +26,5 @@ pub(crate) const DFD_HISTORY: usize = 2;
 #[cfg(feature = "dfd")]
 pub(crate) const PACKETS_PER_TAP: usize = 4;
 pub(crate) const BIQUAD_SECTIONS: NonZeroUsize = NonZeroUsize::MIN;
-pub(crate) const FILTER_CHANNELS: NonZeroUsize =
-    NonZeroUsize::new(MAX_CHANNELS).expect("invariant: MAX_CHANNELS is non-zero");
+pub(crate) const DEFAULT_CHANNELS: usize = 2;
+pub(crate) const SEMITONES_PER_OCTAVE: f64 = 12.0;

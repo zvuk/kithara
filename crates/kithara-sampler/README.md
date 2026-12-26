@@ -21,9 +21,8 @@ Shared PCM and DFD voices with exact `SessionFrame` commands.
 ```rust
 use std::num::{NonZeroU32, NonZeroUsize};
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
-use kithara_command::When;
 use kithara_platform::sync::Arc;
-use kithara_sampler::{Clip, Command, SamplerConfig, SlotId, Start, sampler};
+use kithara_sampler::{Clip, Sampler, SamplerConfig, SlotConfig, SlotId, Start};
 use kithara_signal::{AudioSpec, FrameCount, OutputContext, PlanarBuffer, SessionEpoch, SessionFrame};
 #[derive(Pool)]
 struct Pools { samples: PoolSlot<f32> }
@@ -32,10 +31,10 @@ let rate = NonZeroU32::new(48_000).expect("rate");
 let mut pcm = PlanarBuffer::new(&pools, AudioSpec::mono(rate), FrameCount::new(4)).expect("pcm");
 pcm.channel_mut(0).expect("mono").copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
 let clip = Clip::try_new(Arc::new(pcm)).expect("valid clip");
-let (mut control, mut engine) = sampler(SamplerConfig::builder().voices(NonZeroUsize::MIN).build(), &pools).expect("sampler setup");
-let applied = OutputContext::new(SessionFrame::new(0)..SessionFrame::new(0), rate, SessionEpoch::new(0), None).expect("ctx");
-let (voice, slice) = (control.voice().expect("generation"), clip.slice(1..3).expect("slice"));
-control.submit(&applied, When::Next, vec![Command::Bind { slot: SlotId(0), backing: Some(slice.into()) }, Command::Start(Start::new(voice, SlotId(0)))]).expect("submit");
+let slot = SlotConfig::new(clip.slice(1..3).expect("slice"));
+let config = SamplerConfig::builder().voices(NonZeroUsize::MIN).initial_slots(vec![Some(slot)]).build();
+let mut engine = Sampler::new(config).expect("sampler setup");
+engine.control_mut().trigger_next(Start::new(SlotId(0))).expect("start");
 let block = OutputContext::new(SessionFrame::new(0)..SessionFrame::new(4), rate, SessionEpoch::new(0), None).expect("block");
 let mut out = [0.0_f32; 4];
 engine.render(&block, &mut [out.as_mut_slice()]).expect("render");
@@ -51,8 +50,9 @@ Missed refills keep voices running without replaying commands.
 `When::Next` runs before timed work in the next nonempty block's epoch.
 Equal-frame batches keep submission order. Batches apply atomically or return their resources.
 
-Submit starts once in generation order. Execution times can differ.
-To revise work, submit `Cancel(seq)` alone with `When::Next`, then its replacement.
+Use `batch().start(...)` to mint a handle for later commands in the same batch.
+Use `submit_next()` for immediate work and `submit_at(&applied, frame)` for timed work.
+To revise work, call `cancel(seq)` before submitting its replacement.
 Cancellation marks pending work stale and cannot undo applied work or cancellation.
 
 Slice `2..6` from PCM `[1,2,3,4,5,6,7,8]` at frame 2 gives `[0,0,3,4,5,6]`.
@@ -65,26 +65,31 @@ Stopping at frame 4 gives `[0,0,3,4,0,0]`. Reverse gives `[0,0,6,5,4,3]`.
 | `Clip` / `Slice` | Shared PCM and zero-copy region |
 | `DfdSlice` / `DfdTail` | DFD heads and receiver |
 | `SampleBacking` | Backing type |
-| `Control` / `Sampler` | Control and RT mixer |
+| `SamplerControl` / `SamplerRender` | Control and RT mixer |
 | `Adsr` / `VoiceFilter` / `Lfo` / `ModRoute` | Voice DSP |
 
 ## Features
 
-- Disable defaults for prepared PCM.
-- `stream` enables loading with Symphonia, Reqwest and Rustls.
-- `dfd` (default) adds worker receivers to `stream`.
+- Prepared PCM needs no features.
+- `stream` enables audio readers. The caller selects decoder, HTTP and TLS backends.
+- `dfd` adds worker receivers to `stream`.
 
 ## Integration
 
-Drain `Control::receipts` off-RT to recover batch credits.
+Use `Sampler::split` to move only the render half to the callback.
+Use `mix_into` for additive output and `render` to clear the block first.
+`set_slot` preserves live voices when the backing and range stay the same.
+`bind` and `unbind` stop voices on the target slot.
+
+Drain `SamplerControl::receipts` off-RT to recover batch credits.
 Batches hold at most `slots + voices + dfd_streams` commands. Capacity refusals never steal voices.
-Then drain `reclaim_dfd`, call `DfdDispatcher::release` for each lane, and retry returned lanes.
+Call `reclaim_dfd` before or after receipts. It keeps unread outcomes. Call `DfdDispatcher::release` for each lane, and retry returned lanes.
 
 Unbuffered entries support forward playback and loops within one resident head.
 They refuse reverse, scrub and zero rate. Missing tail frames emit silence as the cursor advances.
 
-`DronePad` uses `SpectralSustain` at zero rate. Set `max_drone_voices` to zero to skip FFT setup and spectral buffers.
-Construction uses the caller's `PoolRegion` off-RT and returns `SamplerError` on failure.
+`DronePad` uses `SpectralSustain` at zero rate. Use `Sampler::with_drones(config, capacity, &pools)` for spectral voices.
+`Sampler::new` allocates no spectral buffers. Set `max_channels` to 1 through 8 (default 2).
 
 Each channel uses a 256-frame FFT with a 128-frame hop.
 Scrub updates the cursor at the target frame. The next hop reads the new window and keeps overlap history.
@@ -92,10 +97,11 @@ A 64-frame equal-power fade retains the slot until fade-out ends.
 
 ### Shared DFD slices
 
-Call `DfdLoad::materialize_many` off-RT with one reader and a resident frame budget.
+Call `DfdLoad::load_many` off-RT with one reader and a resident frame budget.
 Set each start in source time and each loop span in slice frames.
 The loader counts overlapping attack and loop frames once and skips gaps.
-It returns one `DfdSlice` per request in input order. Bind each to its own slot.
+The returned `DfdClip` holds a `DfdSlice` per request in input order.
+Use `open_many` and `step` for nonblocking progress. Bind each to its own slot.
 
 Both head accessors return `Slice` views. Use `region()` to index the shared clip.
 For each streamed voice, open a separate receiver on the same asset.

@@ -10,8 +10,8 @@ keywords = ["audio", "sampler", "voices", "dsp", "realtime"]
 categories = ["multimedia::audio"]
 
 [features]
-default = ["dfd"]
-stream = ["dep:kithara-audio", "kithara-audio/symphonia", "kithara-audio/client-reqwest", "kithara-audio/tls-rustls"]
+default = []
+stream = ["dep:kithara-audio"]
 dfd = ["stream", "dep:kithara-events", "dep:kithara-render", "dep:kithara-stream", "dep:kithara-worker", "dep:ringbuf", "kithara-render/stretch-identity"]
 flash = ["kithara-platform/flash", "kithara-render?/flash", "kithara-stream?/flash"]
 no-block = ["kithara-platform/no-block", "kithara-render?/no-block", "kithara-stream?/no-block"]
@@ -39,6 +39,7 @@ thiserror = { workspace = true }
 kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
 
 [dev-dependencies]
+kithara-sampler = { path = ".", default-features = false, features = ["dfd"] }
 kithara-assets = { workspace = true }
 kithara-audio = { workspace = true, default-features = false, features = ["mock", "symphonia"] }
 kithara-file = { workspace = true, default-features = false, features = ["client-reqwest", "tls-rustls"] }
@@ -62,4 +63,3 @@ path = "external-sampler-consumer/main.rs"
 
 [[test]]
 name = "suite"
-required-features = ["dfd"]

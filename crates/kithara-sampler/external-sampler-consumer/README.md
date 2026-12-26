@@ -15,7 +15,7 @@ Run from the repository root.
 
 The process MUST print nothing. A mismatch MUST exit nonzero.
 The default graph MUST omit `reqwest`, `symphonia`, `rustls`, `kithara-net`, and `kithara-render`.
-`sampler` MUST take the caller `PoolRegion` and return `Result`.
+`Sampler::new` needs no pool. `Sampler::with_drones` takes the caller pool.
 
 ## Scenario
 
