@@ -5,6 +5,7 @@ use kithara_assets::{
     ResourceKey, ResourceLease,
 };
 use kithara_bufpool::HasPool;
+#[cfg(test)]
 use kithara_download::Downloader;
 use kithara_events::EventBus;
 use kithara_net::NetError;
@@ -21,7 +22,7 @@ use crate::{
     consts,
     coord::FileCoord,
     error::SourceError,
-    reservation::{ClaimedFile, FileAttachment, FileReservation},
+    reservation::{ClaimedFile, FileReservation},
     session::{
         FileAssetCtx, FileInner, FileLocalConfig, FilePeer, FileSource, FileSourceCtx,
         sniff_media_info,
@@ -30,17 +31,6 @@ use crate::{
 
 /// Marker type for file streaming.
 pub struct File<S>(PhantomData<fn() -> S>);
-
-struct RemoteFileOpen<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    config: Arc<FileConfig<S>>,
-    coord: Arc<FileCoord>,
-    cancel: CancelToken,
-    downloader: Downloader,
-    bus: EventBus,
-}
 
 fn local_key(path: PathBuf) -> Result<ResourceKey, SourceError> {
     if !path.is_absolute() {
@@ -171,45 +161,6 @@ where
     }
 }
 
-impl<S> RemoteFileOpen<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    fn into_source(self, attachment: FileAttachment<S>) -> FileSource<S> {
-        let Self {
-            config,
-            bus,
-            cancel,
-            coord,
-            downloader,
-        } = self;
-
-        let (reader, resource_lease, writer) = attachment;
-        if let Some(len) = reader.len() {
-            coord.set_download_pos(len);
-        }
-
-        let inner = Arc::new(FileInner::new(
-            config,
-            FileSourceCtx {
-                cancel,
-                coord: Arc::clone(&coord),
-                bus: bus.clone(),
-            },
-            FileAssetCtx { reader },
-            false,
-            Some(resource_lease),
-        ));
-
-        let peer_handle = downloader.register(Arc::new(FilePeer::new(&inner, writer)), Some(bus));
-
-        inner.arm_reader_waker();
-        let mut source = FileSource::with_inner(inner, coord);
-        source.set_peer_handle(peer_handle);
-        source
-    }
-}
-
 impl<S> StreamType for File<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -279,9 +230,8 @@ where
         } else {
             let key = config.resource_key()?;
             let coord = coord_with_total(None);
-            let attached = config
-                .store
-                .attach_pending_resource(&key, coord.read_pos_handle(), None)
+            let attached = coord
+                .attach(&config.store, &key, None, None)
                 .map_err(SourceError::from)?;
             let AcquisitionResult::Pending(attachment) = attached else {
                 return Ok(None);
@@ -328,9 +278,9 @@ where
             && matches!(inner.asset.reader.status(), ResourceStatus::Active)
         {
             let attachment = inner
-                .config
-                .store
-                .attach_pending_resource(&key, inner.source.coord.read_pos_handle(), Some(0))
+                .source
+                .coord
+                .attach(&inner.config.store, &key, Some(0), None)
                 .map_err(SourceError::from)?;
             if let AcquisitionResult::Pending(attachment) = attachment {
                 let (_, lease, writer) = attachment.into();
@@ -363,14 +313,8 @@ where
         )
         .map_err(StreamSourceError::from)?;
         let coord = coord_with_total(None);
-        match config
-            .store
-            .attach_pending_resource_with_context(
-                &key,
-                coord.read_pos_handle(),
-                config.look_ahead_bytes,
-                context,
-            )
+        match coord
+            .attach(&config.store, &key, config.look_ahead_bytes, context)
             .map_err(|error| StreamSourceError::from(SourceError::Assets(error)))?
         {
             AcquisitionResult::Pending(attachment) => {
@@ -442,8 +386,8 @@ where
                 config.extension.as_deref(),
             )?;
             let coord = coord_with_total(None);
-            let acq = backend
-                .attach_pending_resource(&key, coord.read_pos_handle(), config.look_ahead_bytes)
+            let acq = coord
+                .attach(backend, &key, config.look_ahead_bytes, None)
                 .map_err(SourceError::Assets)
                 .inspect_err(|error| publish_open_error(publish_bus.as_ref(), error))?;
             let attachment = match acq {
@@ -457,14 +401,26 @@ where
             };
             (coord, attachment)
         };
-        Ok(RemoteFileOpen {
-            config,
-            coord,
-            cancel,
-            downloader,
-            bus,
+        let (reader, resource_lease, writer) = attachment;
+        if let Some(len) = reader.len() {
+            coord.set_download_pos(len);
         }
-        .into_source(attachment))
+        let inner = Arc::new(FileInner::new(
+            config,
+            FileSourceCtx {
+                cancel,
+                coord: Arc::clone(&coord),
+                bus: bus.clone(),
+            },
+            FileAssetCtx { reader },
+            false,
+            Some(resource_lease),
+        ));
+        let peer_handle = downloader.register(Arc::new(FilePeer::new(&inner, writer)), Some(bus));
+        inner.arm_reader_waker();
+        let mut source = FileSource::with_inner(inner, coord);
+        source.set_peer_handle(peer_handle);
+        Ok(source)
     }
 
     async fn create_remote_wait_for_claim(

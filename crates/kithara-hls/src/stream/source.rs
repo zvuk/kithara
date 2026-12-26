@@ -27,7 +27,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     coord: Arc<HlsCoord<S>>,
-    emit: Arc<HlsEvents>,
+    emit: HlsEvents,
     stream_scope: CancelScope,
     hls_peer: Option<Arc<HlsPeer<S>>>,
     invalidation_guard: Option<EvictionSubscription>,
@@ -41,7 +41,7 @@ where
 {
     pub(crate) const fn new(
         coord: Arc<HlsCoord<S>>,
-        emit: Arc<HlsEvents>,
+        emit: HlsEvents,
         stream_scope: CancelScope,
     ) -> Self {
         Self {
@@ -121,7 +121,7 @@ where
     }
 
     fn take_reader_event_sink(&mut self) -> Option<BoxedEventSink> {
-        let sink = HlsReaderEventSink::new(Arc::clone(&self.emit), Arc::clone(&self.coord));
+        let sink = HlsReaderEventSink::new(self.emit.clone(), Arc::clone(&self.coord));
         Some(Box::new(sink))
     }
 
@@ -281,18 +281,14 @@ mod tests {
             let handle = controller.register(&peer);
             Arc::new(HlsCoord::new(
                 HlsCoordEnv {
-                    lane: ctx.lane.clone(),
                     cancel,
-                    scope: ctx.scope.clone(),
-                    config: Arc::clone(&ctx.config),
-                    look_ahead_segments: ctx.look_ahead_segments,
-                    emit: Arc::new(HlsEvents::new(bus.clone(), 8)),
-                    signal: ctx.signal.clone(),
+                    emit: HlsEvents::new(bus.clone(), 8),
+                    plan: ctx.clone(),
                 },
                 Arc::new(PlayheadState::new()),
                 ActivityWriter::new(),
                 handle,
-                state,
+                crate::peer::AbrTransitions::new(state),
                 Arc::from(vec![variant]),
             ))
         }
@@ -364,7 +360,7 @@ mod tests {
             let variant = coord.active();
             let mut source = HlsSource::new(
                 Arc::clone(&coord),
-                Arc::new(HlsEvents::new(bus, 8)),
+                HlsEvents::new(bus, 8),
                 CancelScope::new(Some(cancel.clone())),
             );
             let peer = Arc::new(HlsPeer::new(

@@ -641,7 +641,7 @@ mod tests {
             Arc::clone(&session),
             session.new_reader_control(),
             None,
-            Arc::clone(&coord.emit),
+            coord.emit.clone(),
         )
         .into_inner();
         let mut buf = [0_u8; 8];

@@ -71,7 +71,7 @@ pub(crate) struct HlsReaderEventSink<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    bus: Arc<HlsEvents>,
+    bus: HlsEvents,
     route: HlsReaderRoute<S>,
     /// `(variant_index, segment_index)` of the last segment the reader was observed in.
     /// A change between `on_chunk` calls drives [`HlsEvent::SegmentReadStart`].
@@ -87,11 +87,11 @@ impl<S> HlsReaderEventSink<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) fn new(bus: Arc<HlsEvents>, coord: Arc<HlsCoord<S>>) -> Self {
+    pub(crate) fn new(bus: HlsEvents, coord: Arc<HlsCoord<S>>) -> Self {
         Self::with_route(bus, HlsReaderRoute::Active(coord))
     }
 
-    pub(crate) fn for_session(bus: Arc<HlsEvents>, session: Arc<HlsSession<S>>) -> Self {
+    pub(crate) fn for_session(bus: HlsEvents, session: Arc<HlsSession<S>>) -> Self {
         Self::with_route(bus, HlsReaderRoute::Session(session))
     }
 
@@ -153,7 +153,7 @@ where
         });
     }
 
-    fn with_route(bus: Arc<HlsEvents>, route: HlsReaderRoute<S>) -> Self {
+    fn with_route(bus: HlsEvents, route: HlsReaderRoute<S>) -> Self {
         let last_cursor = route.position();
         Self {
             bus,
@@ -344,18 +344,14 @@ mod tests {
         let handle = controller.register(&peer);
         Arc::new(HlsCoord::new(
             HlsCoordEnv {
-                lane: ctx.lane.clone(),
                 cancel,
-                scope: ctx.scope.clone(),
-                config: Arc::clone(&ctx.config),
-                look_ahead_segments: ctx.look_ahead_segments,
-                emit: Arc::new(HlsEvents::new(bus.clone(), 8)),
-                signal: ctx.signal,
+                emit: HlsEvents::new(bus.clone(), 8),
+                plan: ctx,
             },
             Arc::new(PlayheadState::new()),
             ActivityWriter::new(),
             handle,
-            state,
+            crate::peer::AbrTransitions::new(state),
             Arc::from(vec![variant]),
         ))
     }
@@ -366,7 +362,7 @@ mod tests {
         let mut events = bus.subscribe();
         let coord = coord(&bus);
         coord.set_position(250);
-        let mut sink = HlsReaderEventSink::new(Arc::new(HlsEvents::new(bus, 8)), coord.clone());
+        let mut sink = HlsReaderEventSink::new(HlsEvents::new(bus, 8), coord.clone());
         coord.set_position(300);
         sink.on_chunk(ReaderChunkSignal::Chunk);
         sink.flush();
@@ -386,7 +382,7 @@ mod tests {
         let mut events = bus.subscribe();
         let coord = coord(&bus);
         coord.set_position(60);
-        let mut sink = HlsReaderEventSink::new(Arc::new(HlsEvents::new(bus, 8)), coord.clone());
+        let mut sink = HlsReaderEventSink::new(HlsEvents::new(bus, 8), coord.clone());
 
         sink.on_chunk(ReaderChunkSignal::Chunk);
         coord.set_position(100);

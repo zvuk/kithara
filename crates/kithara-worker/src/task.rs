@@ -2,11 +2,7 @@ use kithara_platform::{
     CancelGroup, CancelToken, sync::Arc, time::Duration, tokio::runtime::Handle,
 };
 
-use crate::{
-    ComputeContext, ComputeRejected, Wake,
-    compute::{Budget, ComputeRuntime},
-    config::TaskConfig,
-};
+use crate::{ComputeContext, ComputeRejected, Wake, compute::TaskCompute, config::TaskConfig};
 
 /// Numeric scheduler priority. Higher values run first.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -123,8 +119,7 @@ impl TaskControl {
 #[non_exhaustive]
 #[derive(Clone)]
 pub struct TaskContext {
-    compute: Arc<ComputeRuntime>,
-    compute_budget: Arc<Budget>,
+    compute: TaskCompute,
     cancel: CancelGroup,
     token: CancelToken,
     runtime: Option<Handle>,
@@ -134,15 +129,13 @@ pub struct TaskContext {
 impl TaskContext {
     pub(crate) const fn new(
         cancel: CancelGroup,
-        compute: Arc<ComputeRuntime>,
-        compute_budget: Arc<Budget>,
+        compute: TaskCompute,
         control: TaskControl,
         runtime: Option<Handle>,
         token: CancelToken,
     ) -> Self {
         Self {
             compute,
-            compute_budget,
             cancel,
             token,
             runtime,
@@ -185,7 +178,6 @@ impl TaskContext {
         F: FnOnce(ComputeContext, T) + Send + 'static,
     {
         self.compute.submit(
-            &self.compute_budget,
             self.control.config.max_compute_tasks,
             &self.token,
             self.control.wake_handle(),

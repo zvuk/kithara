@@ -5404,10 +5404,8 @@ async fn landed_reader_seek_keeps_metadata_across_publication() {
     variant.set_seek_alias(953_288, 0);
     let session = Arc::new(active_session(&variant, &ctx, 0));
     let mut events = ctx.bus.subscribe();
-    let mut sink = crate::reader::HlsReaderEventSink::for_session(
-        Arc::new(HlsEvents::new(ctx.bus.clone(), 8)),
-        session,
-    );
+    let mut sink =
+        crate::reader::HlsReaderEventSink::for_session(HlsEvents::new(ctx.bus.clone(), 8), session);
     assert!(variant.segment_at_byte(953_289).is_some());
     variant.layout.with_metadata_update(|| {
         assert!(variant.poll_segment_at_byte(953_289).is_pending());

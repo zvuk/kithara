@@ -5,8 +5,9 @@ use kithara_stream::ByteMap;
 use super::HlsEvent;
 
 /// Retains reader observations until metadata can be resolved outside the decode core.
+#[derive(Clone)]
 pub(crate) struct HlsEvents {
-    pending: DeferredBus<Observation>,
+    pending: Arc<DeferredBus<Observation>>,
 }
 
 enum Observation {
@@ -21,7 +22,7 @@ enum Observation {
 impl HlsEvents {
     pub(crate) fn new(bus: EventBus, capacity: usize) -> Self {
         Self {
-            pending: DeferredBus::new(bus, capacity),
+            pending: Arc::new(DeferredBus::new(bus, capacity)),
         }
     }
 
