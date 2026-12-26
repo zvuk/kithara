@@ -1,8 +1,6 @@
 use std::ops::Range;
 
 use kithara_assets::AssetResource;
-#[cfg(test)]
-use kithara_assets::ResourceKey;
 use kithara_bufpool::HasPool;
 use kithara_drm::DecryptContext;
 use kithara_net::NetError;
@@ -113,11 +111,6 @@ where
                 Ok(read)
             },
         )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn init_resource(&self) -> Option<ResourceKey> {
-        Some(self.resources.init.as_ref()?.resource_id().clone())
     }
 
     pub(in crate::variant) fn needs_init_fetch(&self) -> bool {

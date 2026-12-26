@@ -1242,7 +1242,7 @@ pub(super) mod tests {
     async fn exact_session_starts_with_one_resident() {
         let (coord, _bus, _ctx, _abr_state) = switch_coord();
 
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(coord.variant_index(), 0);
     }
 
@@ -1264,9 +1264,8 @@ pub(super) mod tests {
         );
         assert_eq!(plan.media_info().variant_index, Some(1));
         assert_eq!(plan.landing_time(), Duration::ZERO);
-        assert_eq!(
-            coord.sessions.resident_count(),
-            1,
+        assert!(
+            coord.sessions.incoming_session().is_none(),
             "planning must not open the incoming session"
         );
     }
@@ -1389,14 +1388,14 @@ pub(super) mod tests {
                 .expect("reject stale plan"),
             None
         );
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(
             coord
                 .prepare_planned_variant_reader(current.clone(), incremental_profile(32))
                 .expect("prepare current plan"),
             Some(current.transition())
         );
-        assert_eq!(coord.sessions.resident_count(), 2);
+        assert!(coord.sessions.incoming_session().is_some());
         assert!(coord.abort_variant(current.transition()));
     }
 
@@ -1424,7 +1423,6 @@ pub(super) mod tests {
             coord.promote_planned_variant(transition),
             VariantPromotion::Stale
         );
-        assert_eq!(coord.sessions.resident_count(), 1);
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(0));
         assert!(coord.sessions.incoming_session().is_none());
@@ -1438,7 +1436,7 @@ pub(super) mod tests {
         let transition = prepare_incoming(&coord, incremental_profile(32))
             .expect("prepare incoming")
             .expect("pending switch");
-        assert_eq!(coord.sessions.resident_count(), 2);
+        assert!(coord.sessions.incoming_session().is_some());
 
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(coord.position(), 17);
@@ -1452,7 +1450,7 @@ pub(super) mod tests {
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(coord.position(), 17);
         assert!(coord.abort_variant(transition));
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(0));
         assert_eq!(coord.position(), 17);
@@ -1618,7 +1616,7 @@ pub(super) mod tests {
             coord.promote_planned_variant(transition),
             VariantPromotion::Promoted
         );
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(coord.variant_index(), 1);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(1));
         assert_eq!(coord.abr.current_variant_index(), Some(1));
@@ -2060,7 +2058,7 @@ pub(super) mod tests {
         );
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(0));
-        assert_eq!(coord.sessions.resident_count(), 2);
+        assert!(coord.sessions.incoming_session().is_some());
 
         coord.abr.unlock();
         let ready = coord
@@ -2080,7 +2078,7 @@ pub(super) mod tests {
         );
         assert_eq!(coord.variant_index(), 1);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(1));
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
     }
 
     #[kithara::test(tokio)]
@@ -2097,7 +2095,6 @@ pub(super) mod tests {
         );
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(0));
         assert_eq!(coord.variant_index(), 0);
-        assert_eq!(coord.sessions.resident_count(), 1);
         assert!(coord.sessions.incoming_session().is_none());
     }
 
@@ -2120,7 +2117,7 @@ pub(super) mod tests {
             coord.plan_variant_reader(None).expect("reject old epoch"),
             None
         );
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(abr_state.pending_target(), Some(VariantIndex::new(1)));
     }
 
@@ -2143,7 +2140,7 @@ pub(super) mod tests {
                 .expect("retired reader"),
             VariantReaderTake::Stale
         ));
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(coord.abr.claim_pending_decision(), Some(claim));
     }
 
