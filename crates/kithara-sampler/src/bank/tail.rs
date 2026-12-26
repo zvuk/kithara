@@ -274,14 +274,10 @@ fn tail_position(slice: &DfdSlice) -> Result<Duration, SignalError> {
     let frames = slice
         .source_start()
         .checked_add(slice.head_frames())
-        .ok_or(SignalError::DurationOverflow {
+        .and_then(|frames| u64::try_from(frames).ok())
+        .ok_or_else(|| SignalError::DurationOverflow {
             frames: u64::MAX,
             sample_rate: spec.sample_rate.get(),
         })?;
-    spec.duration_for(
-        u64::try_from(frames).map_err(|_| SignalError::DurationOverflow {
-            frames: u64::MAX,
-            sample_rate: spec.sample_rate.get(),
-        })?,
-    )
+    spec.duration_for(frames)
 }

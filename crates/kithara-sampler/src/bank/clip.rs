@@ -60,16 +60,16 @@ impl Clip {
         self.clone().into()
     }
 
-    /// Number of PCM frames.
-    #[must_use]
-    pub fn frames(&self) -> usize {
-        self.pcm.frames().get()
-    }
-
-    /// PCM format and channel layout.
-    #[must_use]
-    pub fn spec(&self) -> AudioSpec {
-        self.pcm.spec()
+    delegate::delegate! {
+        to self.pcm {
+            /// Number of PCM frames.
+            #[must_use]
+            #[expr($.get())]
+            pub fn frames(&self) -> usize;
+            /// PCM format and channel layout.
+            #[must_use]
+            pub fn spec(&self) -> AudioSpec;
+        }
     }
 
     /// Duration of all frames on the clip sample grid.
@@ -116,22 +116,22 @@ impl From<Clip> for Slice {
 }
 
 impl Slice {
-    /// Clip frame range bound to this slice.
-    #[must_use]
-    pub fn region(&self) -> Range<usize> {
-        self.region.clone()
-    }
-
-    /// Number of frames in this slice.
-    #[must_use]
-    pub fn frames(&self) -> usize {
-        self.region.len()
-    }
-
-    /// PCM format and channel layout.
-    #[must_use]
-    pub fn spec(&self) -> AudioSpec {
-        self.clip.spec()
+    delegate::delegate! {
+        to self.region {
+            /// Clip frame range bound to this slice.
+            #[must_use]
+            #[call(clone)]
+            pub fn region(&self) -> Range<usize>;
+            /// Number of frames in this slice.
+            #[must_use]
+            #[call(len)]
+            pub fn frames(&self) -> usize;
+        }
+        to self.clip {
+            /// PCM format and channel layout.
+            #[must_use]
+            pub fn spec(&self) -> AudioSpec;
+        }
     }
 
     pub(crate) fn channels(&self) -> usize {

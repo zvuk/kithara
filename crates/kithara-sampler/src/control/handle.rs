@@ -214,7 +214,8 @@ impl SamplerControl {
             commands: vec![envelope],
         };
         self.sender.send(when, batch).map_err(|error| {
-            let (kind, mut batch): (fn(Vec<Command>) -> SubmitError, _) = match error {
+            type Failure = fn(Vec<Command>) -> SubmitError;
+            let (kind, mut batch): (Failure, _) = match error {
                 SendError::Full(b) => (SubmitError::Full, b),
                 SendError::Target(b) | SendError::Closed(b) => (SubmitError::Closed, b),
             };

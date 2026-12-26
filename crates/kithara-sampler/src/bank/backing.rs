@@ -19,7 +19,7 @@ impl SampleBacking {
     #[must_use]
     pub fn spec(&self) -> AudioSpec {
         match self {
-            Self::Resident(slice) => slice.clip().pcm().spec(),
+            Self::Resident(slice) => slice.spec(),
             Self::Dfd(dfd) => dfd.spec(),
         }
     }
@@ -28,7 +28,7 @@ impl SampleBacking {
     #[must_use]
     pub fn frames(&self) -> usize {
         match self {
-            Self::Resident(slice) => slice.region().len(),
+            Self::Resident(slice) => slice.frames(),
             Self::Dfd(dfd) => dfd.total_frames(),
         }
     }

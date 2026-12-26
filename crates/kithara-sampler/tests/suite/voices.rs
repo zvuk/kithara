@@ -1,6 +1,8 @@
 use kithara_command::{Outcome, Rejection, Seq};
 use kithara_platform::sync::Arc;
-use kithara_sampler::{Command, Direction, Refusal, SampleBacking, SlotId, Start, VoiceId, Voices};
+use kithara_sampler::{
+    Command, Direction, Refusal, SampleBacking, SlotConfig, SlotId, Start, VoiceId, Voices,
+};
 use kithara_signal::SessionFrame;
 use kithara_test_utils::kithara;
 
@@ -159,7 +161,7 @@ fn stale_bounds_partition_and_rebind_match_the_readme() {
     let last = receipts.next().expect("rebind");
     assert_eq!((last.seq(), last.outcome()), (bind, &a(4)));
     let returned = last.commands().iter().find_map(|command| match command {
-        Command::Bind { backing, .. } => backing.as_ref().map(|slot| slot.backing()),
+        Command::Bind { backing, .. } => backing.as_ref().map(SlotConfig::backing),
         _ => None,
     });
     let Some(SampleBacking::Resident(old)) = returned else {

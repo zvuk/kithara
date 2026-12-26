@@ -73,16 +73,13 @@ impl DfdSlice {
         self.head_frames() >= self.total_frames
     }
 
-    pub(crate) fn head_frames(&self) -> usize {
-        self.attack_head.region().len()
-    }
-
-    pub(crate) fn spec(&self) -> AudioSpec {
-        self.attack_head.clip().pcm().spec()
-    }
-
-    pub(crate) fn channels(&self) -> usize {
-        self.attack_head.channels()
+    delegate::delegate! {
+        to self.attack_head {
+            #[call(frames)]
+            pub(crate) fn head_frames(&self) -> usize;
+            pub(crate) fn spec(&self) -> AudioSpec;
+            pub(crate) fn channels(&self) -> usize;
+        }
     }
 
     pub(crate) fn resident_sample(&self, channel: usize, frame: usize) -> Option<f32> {
