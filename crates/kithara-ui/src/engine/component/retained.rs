@@ -15,11 +15,11 @@ use super::{
 use crate::atoms::scroll_thumb::ThumbUse;
 use crate::{
     draw::Rect,
-    engine::model::{Descriptor, EngineEvent, Identity, Kind},
+    engine::model::{Descriptor, EngineEvent, Kind},
     interact::{
         CursorShape, Hit, Hover, Input, InputMethodRequest, Outcome, PointerOwnership,
         PointerPhase,
-        recognizers::{Scalar, Track, WheelStep},
+        recognizers::{Scalar, Track},
     },
 };
 
@@ -131,17 +131,6 @@ impl RetainedComponent {
         input: Input<'_>,
     ) -> (Outcome<EngineEvent>, Option<&'static str>) {
         self.component_mut().handle_key(input)
-    }
-
-    pub(in crate::engine) fn has_identity(&self, identity: &Identity) -> bool {
-        self.kind() == identity.kind && self.path() == identity.path
-    }
-
-    pub(in crate::engine) fn identity(&self) -> Identity {
-        Identity {
-            path: self.path().to_owned(),
-            kind: self.kind(),
-        }
     }
 
     pub(in crate::engine) fn input_method(&self, area: Rect) -> Option<InputMethodRequest<'_>> {
@@ -311,29 +300,7 @@ impl From<Descriptor> for RetainedComponent {
                 None,
                 None,
             )),
-            Descriptor::Knob {
-                path,
-                current,
-                drag_range,
-                wheel_step,
-            } => Self::Scalar(ScalarComponent::new(
-                path,
-                Kind::Knob,
-                Scalar::builder()
-                    .track(Track::RelativeVertical {
-                        range: drag_range,
-                        value: current,
-                    })
-                    .hover(Hover::new(CursorShape::ResizeV))
-                    .reset(0.5)
-                    .wheel(WheelStep {
-                        value: current,
-                        step: wheel_step,
-                    })
-                    .build(),
-                None,
-                None,
-            )),
+            Descriptor::Knob { path, knob } => Self::Scalar(ScalarComponent::knob(path, knob)),
             Descriptor::StereoMeter { path } => Self::Scalar(ScalarComponent::new(
                 path,
                 Kind::StereoMeter,

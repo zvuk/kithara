@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use kithara_platform::time::Duration;
 use masonry::{
-    accesskit::{Node as AccessNode, Role},
+    accesskit::{Node as AccessNode, Role, Toggled},
     core::{
         AccessCtx, AllowRawMut, BoxConstraints, ChildrenIds, ComposeCtx, CursorIcon, EventCtx,
         LayoutCtx, PaintCtx, PointerButton as MasonryPointerButton, PointerEvent, PropertiesMut,
@@ -26,6 +26,7 @@ use super::{
 pub(crate) use crate::masonry::widgets::detent::Detent;
 use crate::{
     backends::VelloBackend,
+    consts,
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform, replay},
     hosts::{
         solve::{self, Limits, Size},
@@ -43,6 +44,7 @@ use crate::{
         external::ExternalImageDeclaration,
         paint::corner::{paint_node_background, paint_node_frame},
         shader::ShaderDeclaration,
+        widgets::draw_rect,
     },
     render::{ReadValue, document::Ctx},
 };
@@ -59,9 +61,17 @@ pub(crate) struct Faces {
     pub(crate) lit: Face,
 }
 
+/// The accessible name of a button, and whether it is pressed in where the
+/// document says so.
+pub(crate) struct ButtonAccess {
+    pub(crate) name: String,
+    pub(crate) pressed: Option<bool>,
+}
+
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Node {
+    button: Option<ButtonAccess>,
     round: FrameCorners,
     layout: NodeLayout,
     background: Option<Rgba>,
@@ -102,6 +112,7 @@ impl Node {
             children,
             background,
             frame,
+            button: None,
             hint: None,
             hovered: false,
             limits: None,
@@ -161,6 +172,27 @@ impl Node {
             ctx.set_handled();
         }
         captured
+    }
+
+    /// The ring around the control of this engine that the keyboard drives.
+    /// It stands over the children, outside the box of the control.
+    fn paint_focus(&self, ctx: &PaintCtx<'_>, list: &mut DrawListBuilder) {
+        let Some((area, color)) = self.engine.as_ref().and_then(|engine| engine.outline()) else {
+            return;
+        };
+        let reach = f64::from(consts::FOCUS_REACH);
+        let area = ctx
+            .window_transform()
+            .inverse()
+            .transform_rect_bbox(area)
+            .inflate(reach, reach);
+        paint_node_frame(
+            draw_rect(area),
+            Some((FrameSides::default(), color, consts::FOCUS_WIDTH)),
+            FrameCorners::EMPTY,
+            0.0,
+            list,
+        );
     }
 
     pub(crate) const fn face(&self) -> Face {
@@ -422,10 +454,6 @@ impl Node {
         self.lit = Some(faces);
     }
 
-    pub(crate) fn set_hint(&mut self, hint: String) {
-        self.hint = Some(hint);
-    }
-
     /// Shows the value an engine just published for this node's control, without
     /// waiting for the rebuild that follows the gesture.
     pub(crate) fn show_live(&mut self, value: &ReadValue<'_>) -> bool {
@@ -564,6 +592,23 @@ impl Node {
         moved
     }
 
+    pub(crate) fn set_button(&mut self, button: ButtonAccess) {
+        self.button = Some(button);
+    }
+
+    /// Shows another hover title, answering whether it changed.
+    pub(crate) fn set_hint(&mut self, hint: Option<String>) -> bool {
+        let changed = self.hint != hint;
+        self.hint = hint;
+        changed
+    }
+
+    pub(crate) fn set_pressed(&mut self, pressed: bool) -> bool {
+        self.button
+            .as_mut()
+            .is_some_and(|button| button.pressed.replace(pressed) != Some(pressed))
+    }
+
     pub(crate) fn set_detent(&mut self, detent: Detent) {
         self.detent = Some(detent);
     }
@@ -638,8 +683,24 @@ impl Widget for Node {
         _props: &PropertiesRef<'_>,
         node: &mut AccessNode,
     ) {
+        if let NodeLayout::Leaf(leaf) = &self.layout {
+            leaf.describe(node);
+        }
+        if let Some(button) = &self.button {
+            node.set_role(Role::Button);
+            node.set_label(button.name.as_str());
+            if let Some(pressed) = button.pressed {
+                node.set_toggled(Toggled::from(pressed));
+            }
+        }
         if let Some(hint) = &self.hint {
+            if node.role() == Role::Slider && node.label().is_none() {
+                node.set_label(hint.as_str());
+            }
             node.set_tooltip(hint.as_str());
+        }
+        if let Some(focused) = self.engine.as_ref().and_then(|engine| engine.focused()) {
+            node.set_active_descendant(focused.into());
         }
     }
 
@@ -839,6 +900,7 @@ impl Widget for Node {
             detent.paint(bounds, &mut list);
         }
         paint_node_frame(bounds, self.frame, self.round, self.radius, &mut list);
+        self.paint_focus(ctx, &mut list);
         replay(&list.finish(), &mut VelloBackend::new(scene));
     }
 

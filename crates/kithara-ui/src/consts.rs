@@ -18,3 +18,8 @@ pub(crate) const HINT_GAP: f32 = 6.0;
 pub(crate) const HINT_PAD_X: f32 = 8.0;
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) const HINT_PAD_Y: f32 = 4.0;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) const FOCUS_WIDTH: f32 = 1.0;
+/// How far a focus ring stands out of its control: a clear pixel and the ring.
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) const FOCUS_REACH: f32 = 1.0 + FOCUS_WIDTH;

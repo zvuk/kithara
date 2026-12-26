@@ -26,7 +26,7 @@ use crate::{
             context_bar::host::ContextBar, lottie::host::Lottie, shader::host::Shader,
             sprite::host::Sprite, table::host::Table, tree::host::Tree,
         },
-        scalar::crossfader::host::Crossfader,
+        scalar::{crossfader::host::Crossfader, knob::host::Knob},
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Ctx},
@@ -106,6 +106,12 @@ impl ViewControl for Glyph<'_> {
 }
 
 impl ViewControl for DeckTag<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(self, cx)
+    }
+}
+
+impl ViewControl for Knob<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }

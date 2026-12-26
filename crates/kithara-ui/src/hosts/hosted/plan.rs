@@ -19,7 +19,7 @@ use crate::{
         wave::zoom_math::{window_bounds, zoom_for_wheel},
     },
     draw::{Pt, Rect},
-    engine::{Descriptor, Presses, ScrollConfig, Target},
+    engine::{Descriptor, KnobInput, Presses, ScrollConfig, Target},
     expand::{Binding, ControlSpec, drop_path},
     hosts::{hosted::SearchPlan, model::derived, picker::picker_selected_index},
     ids::InternId,
@@ -102,12 +102,7 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
     Crossfader {
         path: String,
     },
-    Knob {
-        path: String,
-        current: f32,
-        drag_range: f32,
-        wheel_step: f32,
-    },
+    Knob(KnobPlan),
     StereoMeter {
         path: String,
     },
@@ -123,6 +118,34 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         zoom: Option<Binding>,
         window: Cell<HeroWindow>,
     },
+}
+
+/// A knob and what drives it.
+///
+/// The value and the inert flag are live state. A retained host re-reads them
+/// in place, so the next gesture starts from the value the knob shows.
+#[derive(Clone)]
+pub(crate) struct KnobPlan {
+    path: String,
+    disabled: Option<Binding>,
+    read: Option<Binding>,
+    inert: Cell<bool>,
+    input: Cell<KnobInput>,
+}
+
+impl KnobPlan {
+    fn reread(&self, ctx: Ctx<'_, '_>) -> bool {
+        let inert = ctx.flag(self.disabled.as_ref());
+        if let Some(ReadValue::Scalar(value)) =
+            self.read.as_ref().and_then(|binding| ctx.read(binding))
+        {
+            self.input.set(KnobInput {
+                current: value.clamp(0.0, 1.0).as_(),
+                ..self.input.get()
+            });
+        }
+        self.inert.replace(inert) != inert
+    }
 }
 
 /// The stretch of a track a hero wave is showing, which is what a hand on it is
@@ -321,17 +344,9 @@ impl<S: HostedState> HostedControlPlan<S> {
             Self::Crossfader { path } => {
                 descriptors.push(Descriptor::crossfader(path.clone()));
             }
-            Self::Knob {
-                path,
-                current,
-                drag_range,
-                wheel_step,
-            } => descriptors.push(Descriptor::knob(
-                path.clone(),
-                *current,
-                *drag_range,
-                *wheel_step,
-            )),
+            Self::Knob(plan) => descriptors.extend(
+                (!plan.inert.get()).then(|| Descriptor::knob(plan.path.clone(), plan.input.get())),
+            ),
             Self::StereoMeter { path } => {
                 descriptors.push(Descriptor::stereo_meter(path.clone()));
             }
@@ -363,31 +378,36 @@ impl<S: HostedState> HostedControlPlan<S> {
             | Self::Picker { path, .. }
             | Self::Fader { path, .. }
             | Self::Crossfader { path }
-            | Self::Knob { path, .. }
             | Self::StereoMeter { path }
             | Self::VerticalVu { path }
             | Self::Wave { path }
             | Self::HeroWave { path, .. } => path,
+            Self::Knob(plan) => &plan.path,
             Self::Search(plan) => &plan.path,
             Self::Tree(plan) => &plan.path,
             Self::Table(plan) => &plan.path,
         }
     }
 
-    /// Re-reads whatever this plan measures a gesture against.
+    /// Re-reads whatever this plan measures a gesture against. Answers whether
+    /// the control went inert or came back.
     ///
     /// A host that rebuilds its tree every frame resolves the whole plan afresh
     /// and never calls this. One that keeps a tree calls it instead, so a
     /// standing control answers a hand the same way a newly mounted one would.
-    pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {
-        if let Self::HeroWave {
-            scope,
-            zoom,
-            window,
-            ..
-        } = self
-        {
-            window.set(HeroWindow::read(scope, zoom.as_ref(), ctx));
+    pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) -> bool {
+        match self {
+            Self::HeroWave {
+                scope,
+                zoom,
+                window,
+                ..
+            } => {
+                window.set(HeroWindow::read(scope, zoom.as_ref(), ctx));
+                false
+            }
+            Self::Knob(plan) => plan.reread(ctx),
+            _ => false,
         }
     }
 
@@ -420,7 +440,10 @@ impl<S: HostedState> HostedControlPlan<S> {
                 Some(ReadValue::Bool(_)),
             ) => Some(Self::Activation {
                 path: path.to_owned(),
-                presses: Presses::default(),
+                presses: Presses {
+                    keys: spec.takes_focus(),
+                    ..Presses::default()
+                },
             }),
             (ControlSpec::Segmented { items }, Some(ReadValue::Scalar(_))) if !items.is_empty() => {
                 Some(Self::Segmented {
@@ -508,12 +531,24 @@ impl<S: HostedState> HostedControlPlan<S> {
                     path: path.to_owned(),
                 })
             }
-            (ControlSpec::Knob { .. }, Some(ReadValue::Scalar(value))) => Some(Self::Knob {
+            (
+                ControlSpec::Knob {
+                    disabled, resets, ..
+                },
+                Some(ReadValue::Scalar(value)),
+            ) => Some(Self::Knob(KnobPlan {
                 path: path.to_owned(),
-                current: value.clamp(0.0, 1.0).as_(),
-                drag_range: skin.knob.drag_range,
-                wheel_step: skin.knob.wheel_step,
-            }),
+                disabled: disabled.clone(),
+                read: read.cloned(),
+                inert: Cell::new(ctx.flag(disabled.as_ref())),
+                input: Cell::new(KnobInput {
+                    current: value.clamp(0.0, 1.0).as_(),
+                    drag_range: skin.knob.drag_range,
+                    fine_drag: skin.knob.fine_drag,
+                    step: skin.knob.wheel_step,
+                    owner_resets: *resets,
+                }),
+            })),
             (ControlSpec::VuStereo { .. }, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
                 path: path.to_owned(),
             }),

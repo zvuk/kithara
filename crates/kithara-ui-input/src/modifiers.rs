@@ -38,6 +38,12 @@ impl Modifiers {
         self.control
     }
 
+    /// Whether no modifier but Shift is held, so the key belongs to a control
+    /// and not to a shortcut.
+    pub(crate) const fn is_plain(self) -> bool {
+        !self.alt && !self.control && !self.logo
+    }
+
     #[must_use]
     pub const fn logo(self) -> bool {
         self.logo

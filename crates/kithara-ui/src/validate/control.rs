@@ -8,7 +8,7 @@ use crate::{
     error::UiDocError,
     expand::ControlSite,
     ids::{EndpointId, SourceUri},
-    module::{BindingRef, ControlNode, TableColumn},
+    module::{BindingRef, ControlNode, KnobStyle, TableColumn},
     registry::{EndpointRegistry, ValueKind},
 };
 
@@ -19,6 +19,7 @@ pub(crate) fn check_controls(
     kinds: &BTreeSet<String>,
 ) -> Result<(), UiDocError> {
     check_context_scope(site, origin)?;
+    check_knob_label(site, origin)?;
     check_custom_kind(site, origin, kinds)?;
     if matches!(site.control, ControlNode::Table { .. }) {
         check_table(
@@ -154,6 +155,20 @@ pub(super) fn check_context_scope(
         origin: origin.clone(),
         path: site.path.to_owned(),
     })
+}
+
+fn check_knob_label(site: ControlSite<'_>, origin: &SourceUri) -> Result<(), UiDocError> {
+    match site.control {
+        ControlNode::Knob {
+            style: KnobStyle::Small,
+            label: Some(_),
+            ..
+        } => Err(UiDocError::SmallKnobLabel {
+            origin: origin.clone(),
+            path: site.path.to_owned(),
+        }),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn check_table(

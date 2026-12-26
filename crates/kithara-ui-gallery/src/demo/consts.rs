@@ -11,14 +11,19 @@ pub const CUES: &[f32] = &[0.27, 0.31];
 pub const DURATION_SECS: f64 = 360.0;
 pub const ENGINE_LOAD: f64 = 0.21;
 pub const KEY: &str = "4m";
-pub const KNOBS: [&str; 4] = [
+pub const KNOBS: [&str; 5] = [
     "demo.knob.26",
     "demo.knob.28",
     "demo.knob.34",
     "demo.knob.38",
+    "demo.knob.start",
 ];
+/// Where the owner of `demo.knob.start` resets it.
+pub const KNOB_RESET: f64 = 0.975;
 pub const LATENCY: &str = "5.3 MS";
 pub const LOOP_REGION: [f32; 2] = [0.30, 0.34];
+/// The tab of the rail that is open at first.
+pub const RAIL_OPEN: &str = "waves";
 /// Where the artwork page's fader starts, and - because a capture never
 /// ticks - the frame both hosts photograph the scrubbed artwork at. Far
 /// enough along its one second pass to stand at a plainly different frame

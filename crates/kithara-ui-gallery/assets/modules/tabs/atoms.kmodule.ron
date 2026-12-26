@@ -7,6 +7,7 @@
         pad: Some(14.0),
         children: [
             Include(id: "knobs", source: "../primitives/knobs.kmodule.ron"),
+            Include(id: "rail", source: "../primitives/rail.kmodule.ron"),
             Include(id: "meters", source: "../primitives/meters.kmodule.ron"),
             Include(id: "toggles", source: "../primitives/toggles.kmodule.ron"),
             Include(id: "readouts", source: "../primitives/readouts.kmodule.ron"),

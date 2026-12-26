@@ -831,7 +831,7 @@ mod tests {
                 swatch::Swatch,
             },
             icon::glyph::{Glyph, GlyphData},
-            knob::Knob,
+            knob::{Knob, KnobData},
             nav_item::NavItem,
             painter::{ButtonData, Captioned, CellData, Labelled, NavData},
             tab::TabLarge,
@@ -843,7 +843,7 @@ mod tests {
         hosts::controls::{Draws, Grip},
         interact::{PointerPhase, mouse as pointer_input},
         masonry::retained::{MasonryControl, Painted, controls::Retained, custom::HostAction},
-        module::{ButtonStyle, FaderStyle, IconName, Tone},
+        module::{ButtonStyle, FaderStyle, IconName, KnobOrigin, KnobStyle, TabSide, Tone},
         mount,
         render::{ReadValue, Reads, StereoLevels, document::probe},
         skin::ColorRole,
@@ -1263,22 +1263,27 @@ mod tests {
     #[kithara::test]
     fn iced_and_masonry_record_the_same_tab() {
         let skin = builtin::skin();
-        let bounds = Rect {
-            h: skin.tab_large.height,
-            w: 94.0,
-            x: 0.0,
-            y: 0.0,
-        };
-        for active in [false, true] {
-            assert_idle_parity("", bounds, || {
-                (
-                    TabLarge::new(skin),
-                    Labelled {
-                        active,
-                        label: "DECK MICRO".to_owned(),
-                    },
-                )
-            });
+        for (side, w, h) in [
+            (TabSide::Top, 94.0, skin.tab_large.height),
+            (TabSide::Left, skin.tab_large.rail.width, 41.0),
+        ] {
+            let bounds = Rect {
+                h,
+                w,
+                x: 0.0,
+                y: 0.0,
+            };
+            for active in [false, true] {
+                assert_idle_parity("", bounds, || {
+                    (
+                        TabLarge::new(side, skin),
+                        Labelled {
+                            active,
+                            label: "MASTER".to_owned(),
+                        },
+                    )
+                });
+            }
         }
     }
 
@@ -1362,12 +1367,18 @@ mod tests {
             x: 0.0,
             y: 0.0,
         };
-        for label in [None, Some("GAIN".to_owned())] {
+        for (style, origin, disabled, label) in [
+            (KnobStyle::Default, KnobOrigin::Center, false, None),
+            (KnobStyle::Default, KnobOrigin::Center, false, Some("GAIN")),
+            (KnobStyle::Small, KnobOrigin::Start, false, None),
+            (KnobStyle::Small, KnobOrigin::Center, true, None),
+        ] {
             assert_idle_parity("", bounds, || {
                 (
-                    Knob::new(skin),
-                    Captioned {
-                        label: label.clone(),
+                    Knob::new(style, origin, skin),
+                    KnobData {
+                        disabled,
+                        label: label.map(str::to_owned),
                         value: 0.25,
                     },
                 )
@@ -1933,83 +1944,13 @@ mod dragged {
 
     use super::*;
     use crate::{
-        atoms::{design::crossfader::Drawn, knob::Knob, painter::Captioned},
+        atoms::{design::crossfader::Drawn, painter::Captioned},
         builtin,
         hosts::controls::{Draws, Grip},
-        interact::recognizers::Track,
         module::FaderStyle,
         mount,
         render::ControlAction,
     };
-
-    mod consts {
-        pub(super) const RANGE: f32 = 100.0;
-    }
-
-    #[kithara::test]
-    fn a_relative_drag_publishes_the_value_it_walked_to() {
-        let skin = builtin::skin();
-        let gesture = Gesture::drag(
-            "mixer/gain",
-            Paint::pooled(
-                Knob::new(skin),
-                Captioned {
-                    label: None,
-                    value: 0.5,
-                },
-                skin,
-                &DrawBuffers::default(),
-            ),
-            Drag::builder()
-                .cursor(CursorShape::ResizeV)
-                .track(Track::RelativeVertical {
-                    range: consts::RANGE,
-                    value: 0.5,
-                })
-                .build(),
-        );
-        let bounds = Rectangle {
-            height: 40.0,
-            width: 40.0,
-            x: 0.0,
-            y: 0.0,
-        };
-        let mut state = GestureState::default();
-
-        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let armed = gesture.on_input(
-            &mut state,
-            &press,
-            bounds,
-            Cursor::Available(Point::new(20.0, 30.0)),
-        );
-
-        assert_eq!(
-            armed.and_then(|action| action.into_inner().0),
-            None,
-            "a relative press arms the drag rather than seeking"
-        );
-
-        let moved = Event::Mouse(mouse::Event::CursorMoved {
-            position: Point::new(20.0, 20.0),
-        });
-        let action = gesture
-            .on_input(
-                &mut state,
-                &moved,
-                bounds,
-                Cursor::Available(Point::new(20.0, 20.0)),
-            )
-            .expect("a drag after a press must publish");
-
-        assert_eq!(
-            action.into_inner().0,
-            Some(Published::Gesture {
-                path: "mixer/gain".to_owned(),
-                action: ControlAction::SetScalar(f64::from(0.5 + 10.0 / consts::RANGE)),
-            })
-        );
-    }
 
     #[kithara::test]
     fn a_fader_press_seeks_to_the_fraction_of_the_rail_it_landed_on() {
@@ -2079,7 +2020,7 @@ mod dragged {
     }
 
     #[kithara::test]
-    fn an_absolute_drag_seeks_to_the_fraction_the_press_landed_on() {
+    fn an_absolute_drag_seeks_to_the_fraction_under_the_pointer() {
         let skin = builtin::skin();
         let control = mount::scalar::crossfader::host::Crossfader::builder()
             .ticks(false)
@@ -2105,23 +2046,29 @@ mod dragged {
         };
         let mut state = GestureState::default();
 
-        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let action = gesture
-            .on_input(
-                &mut state,
-                &press,
-                bounds,
-                Cursor::Available(Point::new(50.0, 20.0)),
-            )
-            .expect("an absolute press must seek");
+        for (x, event, value) in [
+            (50.0, mouse::Event::ButtonPressed(mouse::Button::Left), 0.25),
+            (
+                150.0,
+                mouse::Event::CursorMoved {
+                    position: Point::new(150.0, 20.0),
+                },
+                0.75,
+            ),
+        ] {
+            let cursor = Cursor::Available(Point::new(x, 20.0));
+            let action = gesture
+                .on_input(&mut state, &Event::Mouse(event), bounds, cursor)
+                .expect("a press and a move under it must seek");
 
-        assert_eq!(
-            action.into_inner().0,
-            Some(Published::Gesture {
-                path: "mixer/xfade".to_owned(),
-                action: ControlAction::SetScalar(0.25),
-            })
-        );
+            assert_eq!(
+                action.into_inner().0,
+                Some(Published::Gesture {
+                    path: "mixer/xfade".to_owned(),
+                    action: ControlAction::SetScalar(value),
+                })
+            );
+        }
     }
 }
 
@@ -2139,7 +2086,7 @@ mod lengths {
         },
         builtin,
         iced::testing::headless_renderer,
-        module::ButtonStyle,
+        module::{ButtonStyle, TabSide},
     };
 
     fn paint(style: ButtonStyle, skin: &Skin) -> Paint<'_, Button> {
@@ -2198,7 +2145,7 @@ mod lengths {
         let skin = builtin::skin();
         let renderer = headless_renderer();
         let mut element = Paint::pooled(
-            TabLarge::new(skin),
+            TabLarge::new(TabSide::Top, skin),
             Labelled {
                 active: true,
                 label: "DECK MICRO".to_owned(),
@@ -2261,17 +2208,6 @@ mod lengths {
                 declared_box(&ControlSpec::SettingsButton, Some(stated), skin),
                 Size::new(Neutral::Fixed(100.0), Neutral::Shrink),
                 "a stated dimension answers for the axis it names"
-            );
-        }
-
-        #[kithara::test]
-        fn both_hosts_ask_for_the_same_tab_box() {
-            let skin = builtin::skin();
-            let painter = TabLarge::new(skin);
-
-            assert_eq!(
-                painter.length(),
-                TabLarge::declared_length(skin.tab_large.height)
             );
         }
     }

@@ -258,11 +258,11 @@ impl HostedControlPlan<MasonryHostedState> {
                 path,
                 Hit::new(point, fader_bounds(bounds, *style, *labelled, *metrics)),
             )),
+            Self::Knob(_) => targets.push(Target::new(self.path(), Hit::new(point, bounds))),
             Self::Activation { path, .. }
             | Self::Crossing { path }
             | Self::Segmented { path, .. }
             | Self::Crossfader { path }
-            | Self::Knob { path, .. }
             | Self::StereoMeter { path }
             | Self::VerticalVu { path }
             | Self::Wave { path }

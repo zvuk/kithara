@@ -2,11 +2,11 @@ use kithara_test_utils::kithara;
 
 use super::{StereoMeter, VerticalVu};
 use crate::{
-    atoms::knob::Knob,
+    atoms::knob::{Knob, KnobData},
     builtin,
     draw::{DrawCmd, DrawList, DrawListBuilder, Geom, Paint, Rect, Rgba},
     expand::ControlSpec,
-    module::{KnobStyle, VuStereoStyle, VuVerticalStyle},
+    module::{KnobOrigin, KnobStyle, VuStereoStyle, VuVerticalStyle},
     render::StereoLevels,
     shaping::TextContext,
     size::{Dim, SizeSpec, control_size},
@@ -179,13 +179,16 @@ fn expected_zone(index: usize, count: usize, success_end: usize, warning_end: us
 }
 
 fn paint_knob(area: Rect, value: f32) -> DrawList {
-    let knob = Knob::new(builtin::skin());
+    let knob = Knob::new(KnobStyle::Default, KnobOrigin::Center, builtin::skin());
     paint_list(|list| {
         knob.paint(
             list,
             &mut TextContext::new().expect("text context"),
-            value,
-            None,
+            &KnobData {
+                value,
+                disabled: false,
+                label: None,
+            },
             area,
         );
     })
@@ -478,36 +481,22 @@ fn stated_skin_sizes_match_each_place() {
         ),
         skin_doc.vu_vertical.layout_size
     );
-    assert_eq!(
-        control_size(
-            &ControlSpec::Knob {
-                label: None,
-                style: KnobStyle::Default,
-            },
-            skin_doc,
-        ),
-        skin_doc.knob.size
-    );
-    assert_eq!(
-        control_size(
-            &ControlSpec::Knob {
-                label: None,
-                style: KnobStyle::Medium,
-            },
-            skin_doc,
-        ),
-        skin_doc.knob.medium_size
-    );
-    assert_eq!(
-        control_size(
-            &ControlSpec::Knob {
-                label: None,
-                style: KnobStyle::Large,
-            },
-            skin_doc,
-        ),
-        skin_doc.knob.large_size
-    );
+    for (style, size) in [
+        (KnobStyle::Small, skin_doc.knob.small_size),
+        (KnobStyle::Default, skin_doc.knob.size),
+        (KnobStyle::Medium, skin_doc.knob.medium_size),
+        (KnobStyle::Large, skin_doc.knob.large_size),
+    ] {
+        let knob = ControlSpec::Knob {
+            style,
+            label: None,
+            origin: KnobOrigin::Center,
+            resets: false,
+            disabled: None,
+            hint: None,
+        };
+        assert_eq!(control_size(&knob, skin_doc), size);
+    }
 }
 
 #[kithara::test]

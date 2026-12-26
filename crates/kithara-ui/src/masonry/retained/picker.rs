@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     atoms::{bar::context::Context, table::face::Drawn},
-    draw::{Pt, Rect},
+    draw::{Pt, Rect, Rgba},
     engine::{Descriptor, Engine, PickerSnapshot, Target, TextInputSnapshot},
     hosts::{
         drag::Carried,
@@ -48,11 +48,11 @@ pub(crate) struct EngineTarget {
 }
 
 impl EngineTarget {
-    pub(crate) fn new(
+    pub(crate) const fn new(
         stood: Rc<NodeBox>,
         plan: HostedControlPlan<MasonryHostedState>,
-    ) -> Option<Self> {
-        (!plan.descriptors().is_empty()).then_some(Self { plan, stood })
+    ) -> Self {
+        Self { plan, stood }
     }
 }
 
@@ -93,6 +93,9 @@ pub(crate) struct HostedEngine {
     /// Where that layer drew the menu last.
     menu_anchor: Cell<Option<Rect>>,
     menu_changed: Cell<bool>,
+    /// Where the owner drew the focus ring last.
+    outlined: Cell<Option<MasonryRect>>,
+    focus_color: Rgba,
     engine: Rc<RefCell<Engine>>,
     map_event: Rc<dyn Fn(Published) -> HostAction>,
     pointer: Rc<Cell<Option<Pt>>>,
@@ -110,6 +113,7 @@ impl HostedEngine {
         owner: WidgetId,
         targets: Vec<Within<EngineTarget>>,
         map_event: Rc<dyn Fn(Published) -> HostAction>,
+        focus_color: Rgba,
     ) -> Rc<Self> {
         let text_input = targets.iter().any(|target| {
             matches!(
@@ -150,7 +154,9 @@ impl HostedEngine {
                 owner,
                 targets,
                 text_input,
+                focus_color,
                 engine: Rc::clone(&engine),
+                outlined: Cell::new(None),
                 menu: Cell::new(None),
                 menu_anchor: Cell::new(None),
                 menu_changed: Cell::new(false),
@@ -250,14 +256,46 @@ impl HostedEngine {
         })
     }
 
+    /// The box of the control that the keyboard drives, and the colour of its
+    /// ring. A window that hides a part of the control hides the ring too.
+    pub(crate) fn outline(&self) -> Option<(MasonryRect, Rgba)> {
+        let engine = self.engine.borrow();
+        let path = engine.outlined_path()?;
+        let stood = &self
+            .standing()
+            .find(|target| target.plan.path() == path)?
+            .stood;
+        let area = stood.area.get();
+        (stood.shown() == area).then_some((area, self.focus_color))
+    }
+
+    /// The widget of the control that holds the focus of this engine.
+    pub(crate) fn focused(&self) -> Option<WidgetId> {
+        let engine = self.engine.borrow();
+        let path = engine.focused_path()?;
+        self.standing()
+            .find(|target| target.plan.path() == path)
+            .map(|target| target.stood.node)
+    }
+
+    /// Whether the focus ring stands elsewhere than the owner drew it.
+    pub(crate) fn take_moved_outline(&self) -> bool {
+        let area = self.outline().map(|(area, _)| area);
+        self.outlined.replace(area) != area
+    }
+
     /// Re-reads every plan this engine drives against the frame just read.
     ///
     /// The tree persists between frames, so a build-time plan goes stale
-    /// for later gestures. Nothing reconciles here because descriptors
-    /// rebuild from these plans on the next event.
+    /// for later gestures. A control that turned inert loses its gesture and
+    /// its focus here. The rest of a plan reconciles on the next event.
     pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {
+        let mut turned = false;
         for target in self.standing() {
-            target.plan.reread(ctx);
+            turned |= target.plan.reread(ctx);
+        }
+        if turned {
+            self.stand(true);
         }
     }
 

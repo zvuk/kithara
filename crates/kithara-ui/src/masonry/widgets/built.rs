@@ -16,7 +16,7 @@ use super::{mount::NodeLayout, spot::Spot};
 use crate::{
     backends::affine,
     draw::{Pt, Rgba, Transform},
-    expand::{Binding, ColorSpec},
+    expand::{Binding, ButtonSpec, ColorSpec, HintSpec},
     hosts::{hosted::HostedControlPlan, solve},
     ids::InternId,
     layout::{FrameCorners, FrameSides},
@@ -25,13 +25,14 @@ use crate::{
         retained::{
             custom::HostAction,
             menu::PickerLayer,
-            node::{Detent, Face, Faces, Node},
+            node::{ButtonAccess, Detent, Face, Faces, Node},
             picker::{EngineTarget, HostedEngine},
             popover::{PopoverState, SurfaceKind},
         },
     },
     render::{Published, Skin, document::Ctx, theme::RenderPalette},
     size::SizeSpec,
+    skin::ColorRole,
 };
 
 /// Whether the document hides one block right now.
@@ -284,6 +285,12 @@ pub(crate) enum Watched {
     Snapshot {
         id: WidgetId,
     },
+    /// A node whose hover title or pressed state the document reads.
+    About {
+        id: WidgetId,
+        hint: Option<HintSpec>,
+        pressed: Option<Binding>,
+    },
     /// A leaf some object places. Its pose comes from the document walk rather
     /// than from an endpoint of its own, so it is re-read by path.
     Placed {
@@ -345,6 +352,15 @@ impl Watched {
             Self::Color { id, appearance } => {
                 show_node(root, *id, |node| (appearance.apply(ctx, node), false))
             }
+            Self::About { id, hint, pressed } => show_node(root, *id, |node| {
+                let hinted = hint
+                    .as_ref()
+                    .is_some_and(|hint| node.set_hint(ctx.hint(Some(hint)).map(str::to_owned)));
+                let turned = pressed
+                    .as_ref()
+                    .is_some_and(|flag| node.set_pressed(ctx.flag(Some(flag))));
+                (hinted || turned, false)
+            }),
             Self::Custom { .. } | Self::Placed { .. } | Self::Zone { .. } => false,
         }
     }
@@ -363,6 +379,9 @@ fn show_node(
             node.ctx.request_layout();
         } else if shown {
             node.ctx.request_paint_only();
+        }
+        if shown {
+            node.ctx.request_accessibility_update();
         }
         shown
     })
@@ -453,9 +472,7 @@ impl<Action> MasonryNode<Action> {
         plan: HostedControlPlan<MasonryHostedState>,
         prepend: bool,
     ) {
-        let Some(target) = EngineTarget::new(self.node_box(), plan) else {
-            return;
-        };
+        let target = EngineTarget::new(self.node_box(), plan);
         let targets = &mut self.registrations.engine_targets;
         let index = if prepend { 0 } else { targets.len() };
         targets.insert(index, target.into());
@@ -618,7 +635,12 @@ impl<Action> MasonryNode<Action> {
         let raises_menu = targets
             .iter()
             .any(|target| matches!(target.item.plan, HostedControlPlan::Picker { .. }));
-        let engine = HostedEngine::new(self.widget.id(), targets, map_event);
+        let engine = HostedEngine::new(
+            self.widget.id(),
+            targets,
+            map_event,
+            skin.rgba(ColorRole::AccentStrong),
+        );
         if raises_menu {
             let layer = NewWidget::new(PickerLayer::new(Rc::clone(&engine), skin));
             engine.set_menu_layer(layer.id());
@@ -741,6 +763,33 @@ impl<Action> MasonryNode<Action> {
         self.registrations.watch(Watched::Read { id, binding });
     }
 
+    /// Gives the node its hover title and its accessible button, and re-reads
+    /// what the document reads for them.
+    pub(crate) fn describe(
+        &mut self,
+        ctx: Ctx<'_, '_>,
+        hint: Option<&HintSpec>,
+        button: Option<&ButtonSpec>,
+    ) {
+        let node = &mut self.widget.widget;
+        node.set_hint(ctx.hint(hint).map(str::to_owned));
+        let pressed = button.and_then(|button| button.active.as_ref());
+        if let Some(button) = button {
+            node.set_button(ButtonAccess {
+                name: ctx.ui.resolve(button.name).to_owned(),
+                pressed: pressed.map(|flag| ctx.flag(Some(flag))),
+            });
+        }
+        let hint = hint.filter(|hint| matches!(hint, HintSpec::Read(_)));
+        if hint.is_some() || pressed.is_some() {
+            self.registrations.watch(Watched::About {
+                hint: hint.cloned(),
+                id: self.widget.id(),
+                pressed: pressed.cloned(),
+            });
+        }
+    }
+
     pub(crate) fn watch_color(
         &mut self,
         source: &ColorSpec,
@@ -790,7 +839,6 @@ impl<Action> MasonryNode<Action> {
             pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
             pub(crate) fn set_detent(&mut self, detent: Detent);
             pub(crate) fn set_faces(&mut self, faces: Faces);
-            pub(crate) fn set_hint(&mut self, hint: String);
             pub(crate) fn set_spot(&mut self, spot: Spot);
         }
         to self.layers {

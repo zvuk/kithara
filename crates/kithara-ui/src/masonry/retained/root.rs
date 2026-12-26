@@ -32,8 +32,8 @@ use crate::{
     draw::{Pt, Rect},
     hosts::drag::DragSession,
     interact::{
-        CursorShape, Input,
-        masonry::{changes_modifiers, cursor_icon, portable_text_input},
+        CursorShape, Input, Modifiers,
+        masonry::{changes_modifiers, cursor_icon, portable_modifiers, portable_text_input},
     },
     masonry::{
         external::ExternalImageDeclaration, poses::placements, rack::Racks,
@@ -72,6 +72,8 @@ pub struct MasonryRoot<Action> {
     #[field(with, vis = "pub")]
     animates: bool,
     drag: DragSession,
+    #[field(get(copy), vis = "pub(crate)")]
+    modifiers: Modifiers,
     double_click: bool,
     moved: bool,
     scale: f64,
@@ -138,6 +140,7 @@ where
             moved: false,
             platform: Vec::new(),
             racks: Racks::new(racks),
+            modifiers: Modifiers::default(),
             double_click: false,
             drag: DragSession::default(),
         };
@@ -193,6 +196,9 @@ where
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn handle_text_event(&mut self, event: TextEvent) -> Result<Handled, MasonryRootError> {
+        if let TextEvent::Keyboard(key) = &event {
+            self.tell_modifiers(portable_modifiers(key.modifiers));
+        }
         let dismiss = matches!(
             &event,
             TextEvent::Keyboard(event)
@@ -353,6 +359,7 @@ where
     fn sync(&mut self) -> Result<(), MasonryRootError> {
         self.sync_boxes();
         self.sync_menus();
+        self.sync_outlines();
         loop {
             let pending = {
                 let mut signals = self.signals.borrow_mut();
@@ -864,6 +871,7 @@ where
         self.reread_plans(ctx);
         let placed = self.place_objects(ctx);
         self.open_surfaces(ctx);
+        self.sync_outlines();
         let carried = self.carry_ghost();
         self.moved = shown || placed || carried;
     }
@@ -905,6 +913,39 @@ where
             engine.item.stand(engine.within.shown());
         }
         self.sync_menus();
+    }
+}
+
+/// What the root does for the control that holds the keyboard.
+impl<Action> MasonryRoot<Action>
+where
+    Action: std::fmt::Debug + Send + 'static,
+{
+    /// Repaints the owner of every engine whose focus ring moved, came or went.
+    fn sync_outlines(&mut self) {
+        let moved: Vec<WidgetId> = self
+            .engines
+            .iter()
+            .filter(|engine| engine.item.take_moved_outline())
+            .map(|engine| engine.item.owner())
+            .collect();
+        for owner in moved {
+            self.root.edit_widget(owner, |mut owner| {
+                owner.ctx.request_post_paint();
+                owner.ctx.request_accessibility_update();
+            });
+        }
+    }
+
+    /// Tells every engine which modifiers are held. The tree sends them only to
+    /// the widget that has the focus, and a hand can take a control without it.
+    /// A root that replaces another hears here what the other one knew.
+    pub(crate) fn tell_modifiers(&mut self, held: Modifiers) {
+        if std::mem::replace(&mut self.modifiers, held) != held {
+            for engine in &self.engines {
+                engine.item.route(Input::ModifiersChanged(held), None);
+            }
+        }
     }
 }
 

@@ -1948,7 +1948,7 @@ fn leaf_owned_knob_uses_scalar_drag_wheel_reset_and_cursor() {
     assert_scalar_value(
         &root.take_actions(),
         "demo/volume",
-        0.5 + (50.0 - 43.0) / builtin::skin().knob.drag_range,
+        0.8 + (50.0 - 43.0) / builtin::skin().knob.drag_range,
     );
     assert_eq!(
         root.handle_pointer_event(pointer_up(150.0, 43.0))
@@ -5130,4 +5130,125 @@ fn shrink_live_text_grows_and_shrinks_between_nonempty_values() {
     let _ = root.complete_frame();
     root.refresh(ctx(&ui, &reads));
     assert!(!root.complete_frame());
+}
+
+#[derive(Default)]
+struct LimiterReads {
+    ceiling: Cell<f64>,
+    on: Cell<bool>,
+    inert: Cell<bool>,
+}
+
+impl Reads for LimiterReads {
+    fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        match endpoint {
+            "limiter.ceiling" => Some(ReadValue::Scalar(self.ceiling.get())),
+            "limiter.on" => Some(ReadValue::Bool(self.on.get())),
+            "limiter.inert" => Some(ReadValue::Bool(self.inert.get())),
+            "limiter.title" => Some(ReadValue::Text(if self.on.get() {
+                "protected"
+            } else {
+                "not protected"
+            })),
+            _ => None,
+        }
+    }
+}
+
+/// What a reader hears of every named node this frame changed.
+fn spoken(root: &mut MasonryRoot<Published>) -> Vec<String> {
+    let (_, update) = root
+        .redraw()
+        .unwrap_or_else(|error| panic!("the limiter must draw: {error}"));
+    let nodes = update
+        .unwrap_or_else(|| panic!("an active accessibility tree must report each frame"))
+        .nodes;
+    let focused = nodes.iter().find_map(|(_, node)| node.active_descendant());
+    nodes
+        .iter()
+        .filter_map(|(id, node)| {
+            let name = node.label()?;
+            let state = [
+                node.numeric_value().map(|value| format!("{value}%")),
+                node.is_selected().map(|on| format!("selected {on}")),
+                node.toggled().map(|on| format!("pressed {on:?}")),
+                node.is_disabled().then(|| "disabled".to_owned()),
+                (focused == Some(*id)).then(|| "focused".to_owned()),
+                node.tooltip().map(|tip| format!("({tip})")),
+            ];
+            let state: Vec<String> = state.into_iter().flatten().collect();
+            Some(format!("{:?} {name}: {}", node.role(), state.join(" ")))
+        })
+        .collect()
+}
+
+#[kithara::test]
+fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
+    let mut registry = FixtureRegistry::default();
+    for (category, id, kind) in [
+        (
+            EndpointCategory::Model,
+            "limiter.ceiling",
+            ValueKind::Scalar,
+        ),
+        (EndpointCategory::Model, "limiter.on", ValueKind::Bool),
+        (EndpointCategory::Model, "limiter.inert", ValueKind::Bool),
+        (EndpointCategory::Model, "limiter.title", ValueKind::Text),
+        (
+            EndpointCategory::Command,
+            "limiter.turn",
+            ValueKind::Trigger,
+        ),
+    ] {
+        registry.insert(category, id, EndpointDesc::new(kind));
+    }
+    let ui = fixture_ui(
+        "gallery-knobs",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "limiter.on")),
+            Knob(id: "ceiling", style: Small, hint: "Ceiling", read: Model(id: "limiter.ceiling"),
+                disabled: Model(id: "limiter.inert")),
+            Knob(id: "drive", label: "DRIVE", hint: Model(id: "limiter.title"),
+                read: Model(id: "limiter.ceiling")),
+            Pressable(id: "switch", press: Command(id: "limiter.turn"),
+                button: (name: "Limiter on", active: Model(id: "limiter.on")),
+                hint: Model(id: "limiter.title"),
+                child: Spacer(id: "face", size: Some((w: Fixed(20.0), h: Fixed(18.0))))),
+        ])"#,
+        &registry,
+    );
+    let reads = LimiterReads {
+        ceiling: Cell::new(0.975),
+        ..LimiterReads::default()
+    };
+    let mut root = fixture_root(&ui, &reads, (240, 120));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .unwrap_or_else(|error| panic!("the accessibility tree must start: {error}"));
+
+    assert_eq!(
+        spoken(&mut root),
+        [
+            "Tab MASTER: selected false",
+            "Slider Ceiling: 98% (Ceiling)",
+            "Slider DRIVE: 98% (not protected)",
+            "Button Limiter on: pressed False (not protected)",
+        ]
+    );
+
+    root.handle_pointer_event(pointer_down(60.0, 60.0))
+        .unwrap_or_else(|error| panic!("the knob must hear the press: {error}"));
+    reads.on.set(true);
+    reads.inert.set(true);
+    reads.ceiling.set(0.5);
+    root.refresh(ctx(&ui, &reads));
+
+    assert_eq!(
+        spoken(&mut root),
+        [
+            "Tab MASTER: selected true",
+            "Slider Ceiling: 50% disabled (Ceiling)",
+            "Slider DRIVE: 50% focused (protected)",
+            "Button Limiter on: pressed True (protected)",
+        ]
+    );
 }

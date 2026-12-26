@@ -8,9 +8,10 @@ use crate::{
     layout::FrameSides,
     module::{
         BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
-        DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, KnobStyle, MeasureAxis, Motion,
-        PopoverAlign, PopoverAt, Pose, ScalarFormat, TableColumn, TableFrame, TextAlign, TextStyle,
-        Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
+        DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, KnobOrigin, KnobStyle, MeasureAxis,
+        Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat, TabSide, TableColumn, TableFrame,
+        TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle,
+        WindowControlsStyle,
     },
     resolve::Filled,
     shader::ShaderSpec,
@@ -118,6 +119,8 @@ pub enum ExpandedNode {
         press: Binding,
         secondary: Option<Binding>,
         double: Option<Binding>,
+        button: Option<ButtonSpec>,
+        hint: Option<HintSpec>,
         child: Box<Self>,
     },
     /// Puts its child at a point in the stage that holds it.
@@ -187,6 +190,7 @@ pub enum ControlSpec {
         align: TextAlign,
         font: Option<FontFamily>,
         weight: Option<FontWeight>,
+        hint: Option<HintSpec>,
     },
     Glyph {
         icon: IconName,
@@ -204,6 +208,7 @@ pub enum ControlSpec {
     },
     TabLarge {
         label: InternId,
+        side: TabSide,
     },
     Button {
         label: InternId,
@@ -318,6 +323,11 @@ pub enum ControlSpec {
     Knob {
         label: Option<InternId>,
         style: KnobStyle,
+        origin: KnobOrigin,
+        /// Whether a reset is a command to the owner of the value.
+        resets: bool,
+        disabled: Option<Binding>,
+        hint: Option<HintSpec>,
     },
     Meter,
     VuStereo {
@@ -327,6 +337,23 @@ pub enum ControlSpec {
         ticks: bool,
         style: VuVerticalStyle,
     },
+}
+
+/// The accessible name of a pressable that is a button, and the flag that says
+/// it is pressed in.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ButtonSpec {
+    pub active: Option<Binding>,
+    pub name: InternId,
+}
+
+/// The words of a hover title: fixed, or read as text.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HintSpec {
+    Text(InternId),
+    Read(Binding),
 }
 
 /// One side of a crossfader, with its bindings interned.
@@ -480,6 +507,29 @@ impl BlockNode for ExpandedNode {
 }
 
 impl ControlSpec {
+    /// The hover title the document gives the control.
+    #[cfg(feature = "render")]
+    pub(crate) fn hint(&self) -> Option<HintSpec> {
+        match self {
+            Self::NavItem { hint, .. } => hint.map(HintSpec::Text),
+            Self::Knob { hint, .. } | Self::Text { hint, .. } => hint.clone(),
+            _ => None,
+        }
+    }
+
+    /// Whether a press gives the control the focus, so that keys drive it.
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) const fn takes_focus(&self) -> bool {
+        matches!(
+            self,
+            Self::Knob { .. }
+                | Self::TabLarge {
+                    side: TabSide::Left,
+                    ..
+                }
+        )
+    }
+
     /// Whether the control needs a new frame without endpoint changes or input.
     /// Visualisation retains temporal decay, so stopping frames stops it. Other
     /// controls redraw when their reads change. Shader uniforms are endpoints:
@@ -628,6 +678,8 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) master: Option<&'a BindingRef>,
     pub(crate) color_read: Option<&'a BindingRef>,
     pub(crate) columns_state: Option<&'a BindingRef>,
+    pub(crate) disabled: Option<&'a BindingRef>,
+    pub(crate) hint: Option<&'a BindingRef>,
     pub(crate) status: Option<&'a BindingRef>,
     pub(crate) query: Option<&'a BindingRef>,
     pub(crate) read: Option<&'a BindingRef>,
@@ -652,6 +704,8 @@ impl<'a> ControlSite<'a> {
             master: None,
             color_read: None,
             columns_state: None,
+            disabled: None,
+            hint: None,
             status: None,
             query: None,
             read: None,

@@ -31,7 +31,7 @@ use crate::{
             node::Node,
         },
     },
-    module::{MeasureAxis, TextAlign},
+    module::{MeasureAxis, TabSide, TextAlign},
     mount,
     mount::{
         label::text::host::Text,
@@ -462,7 +462,8 @@ pub(crate) const fn alignment(value: TextAlign) -> Alignment {
 ///
 /// The document says whether a leaf can own input. This host narrows
 /// that to painted controls. Empty-box controls stay on the engine plan
-/// to avoid two recognizers on one pointer.
+/// to avoid two recognizers on one pointer. So do the controls that take
+/// the focus, because the engine is the one owner of the keys.
 pub(crate) fn pointer_owner(owner: InputOwner, spec: &ControlSpec) -> InputOwner {
     if owner == InputOwner::Leaf && leaf_paints(spec) {
         InputOwner::Leaf
@@ -476,12 +477,14 @@ const fn leaf_paints(spec: &ControlSpec) -> bool {
         spec,
         ControlSpec::Button { .. }
             | ControlSpec::Chip { .. }
-            | ControlSpec::Knob { .. }
             | ControlSpec::NavItem { .. }
             | ControlSpec::PresetSelector
             | ControlSpec::Range
             | ControlSpec::SettingsButton
-            | ControlSpec::TabLarge { .. }
+            | ControlSpec::TabLarge {
+                side: TabSide::Top,
+                ..
+            }
     )
 }
 
@@ -587,7 +590,20 @@ mod owns {
     use kithara_test_utils::kithara;
 
     use super::{ControlSpec, InputOwner, pointer_owner};
-    use crate::module::{KnobStyle, VuVerticalStyle};
+    use crate::{
+        ids::{Interner, SourceUri},
+        module::{TabSide, VuVerticalStyle},
+    };
+
+    fn top_tab() -> ControlSpec {
+        let label = Interner::new(16)
+            .intern("tab", &SourceUri("owns.ron".to_owned()))
+            .expect("a short label interns");
+        ControlSpec::TabLarge {
+            label,
+            side: TabSide::Top,
+        }
+    }
 
     #[kithara::test]
     fn a_control_this_host_does_not_paint_is_left_to_the_engine() {
@@ -606,13 +622,7 @@ mod owns {
     #[kithara::test]
     fn a_control_this_host_paints_keeps_the_leaf_the_document_gave_it() {
         assert_eq!(
-            pointer_owner(
-                InputOwner::Leaf,
-                &ControlSpec::Knob {
-                    label: None,
-                    style: KnobStyle::default(),
-                },
-            ),
+            pointer_owner(InputOwner::Leaf, &top_tab()),
             InputOwner::Leaf
         );
         assert_eq!(
@@ -624,13 +634,7 @@ mod owns {
     #[kithara::test]
     fn an_engine_owned_control_stays_engine_owned() {
         assert_eq!(
-            pointer_owner(
-                InputOwner::Engine,
-                &ControlSpec::Knob {
-                    label: None,
-                    style: KnobStyle::default(),
-                },
-            ),
+            pointer_owner(InputOwner::Engine, &top_tab()),
             InputOwner::Engine
         );
     }

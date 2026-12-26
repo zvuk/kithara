@@ -19,19 +19,29 @@ pub struct KnobSkin {
     pub size: SizeSpec,
     pub large_size: SizeSpec,
     pub medium_size: SizeSpec,
+    pub small_size: SizeSpec,
     pub label_text: TextRoleSkin,
     pub body_border_width: f32,
     pub body_ratio: f32,
+    /// How opaque an inert knob is.
+    pub disabled_alpha: f32,
     pub drag_range: f32,
+    /// What Shift multiplies the travel of a drag by.
+    pub fine_drag: f32,
     pub indicator_width: f32,
     pub label_gap: f32,
     pub label_height: f32,
     pub neutral_angle: f32,
     pub outer_inset: f32,
+    /// How far short of the rim the pointer of the small face ends.
+    pub small_indicator_inset: f32,
+    /// Where the pointer of the small face begins, as a share of the body.
+    pub small_indicator_start: f32,
     pub start_angle: f32,
     pub sweep_angle: f32,
     pub track_alpha: f32,
     pub track_width: f32,
+    /// One wheel tick or one arrow key.
     pub wheel_step: f32,
 }
 
@@ -43,7 +53,9 @@ pub struct KnobPatch {
     pub body_border_width: Option<f32>,
     pub body_fill: Option<ColorRole>,
     pub body_ratio: Option<f32>,
+    pub disabled_alpha: Option<f32>,
     pub drag_range: Option<f32>,
+    pub fine_drag: Option<f32>,
     pub indicator_color: Option<ColorRole>,
     pub indicator_width: Option<f32>,
     pub label_gap: Option<f32>,
@@ -54,6 +66,9 @@ pub struct KnobPatch {
     pub neutral_angle: Option<f32>,
     pub outer_inset: Option<f32>,
     pub size: Option<SizeSpec>,
+    pub small_indicator_inset: Option<f32>,
+    pub small_indicator_start: Option<f32>,
+    pub small_size: Option<SizeSpec>,
     pub start_angle: Option<f32>,
     pub sweep_angle: Option<f32>,
     pub track_alpha: Option<f32>,
@@ -73,15 +88,20 @@ impl KnobSkin {
         super::patch::patch_field(&mut self.size, patch.size);
         super::patch::patch_field(&mut self.large_size, patch.large_size);
         super::patch::patch_field(&mut self.medium_size, patch.medium_size);
+        super::patch::patch_field(&mut self.small_size, patch.small_size);
         super::patch::patch_field(&mut self.label_text, patch.label_text);
         super::patch::patch_field(&mut self.body_border_width, patch.body_border_width);
         super::patch::patch_field(&mut self.body_ratio, patch.body_ratio);
+        super::patch::patch_field(&mut self.disabled_alpha, patch.disabled_alpha);
         super::patch::patch_field(&mut self.drag_range, patch.drag_range);
+        super::patch::patch_field(&mut self.fine_drag, patch.fine_drag);
         super::patch::patch_field(&mut self.indicator_width, patch.indicator_width);
         super::patch::patch_field(&mut self.label_gap, patch.label_gap);
         super::patch::patch_field(&mut self.label_height, patch.label_height);
         super::patch::patch_field(&mut self.neutral_angle, patch.neutral_angle);
         super::patch::patch_field(&mut self.outer_inset, patch.outer_inset);
+        super::patch::patch_field(&mut self.small_indicator_inset, patch.small_indicator_inset);
+        super::patch::patch_field(&mut self.small_indicator_start, patch.small_indicator_start);
         super::patch::patch_field(&mut self.start_angle, patch.start_angle);
         super::patch::patch_field(&mut self.sweep_angle, patch.sweep_angle);
         super::patch::patch_field(&mut self.track_alpha, patch.track_alpha);
@@ -808,6 +828,7 @@ impl NavSkin {
 pub struct TabLargeSkin {
     pub idle_text_color: ColorRole,
     pub underline_color: ColorRole,
+    pub rail: TabRailSkin,
     pub text: TextRoleSkin,
     pub height: f32,
     pub pad_x: f32,
@@ -823,9 +844,23 @@ pub struct TabLargePatch {
     pub idle_text_color: Option<ColorRole>,
     pub pad_x: Option<f32>,
     pub pad_y: Option<f32>,
+    pub rail: Option<TabRailSkin>,
     pub text: Option<TextRoleSkin>,
     pub underline_color: Option<ColorRole>,
     pub underline_width: Option<f32>,
+}
+
+/// What a tab in a left rail draws apart from one in a strip. The mark of the
+/// open tab keeps the colour and the width of the underline.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TabRailSkin {
+    pub divider_color: ColorRole,
+    pub idle_text_color: ColorRole,
+    pub text: TextRoleSkin,
+    pub divider_width: f32,
+    pub width: f32,
 }
 
 impl TabLargeSkin {
@@ -833,6 +868,7 @@ impl TabLargeSkin {
         super::patch::patch_field(&mut self.height, patch.height);
         super::patch::patch_field(&mut self.pad_x, patch.pad_x);
         super::patch::patch_field(&mut self.pad_y, patch.pad_y);
+        super::patch::patch_field(&mut self.rail, patch.rail);
         super::patch::patch_field(&mut self.text, patch.text);
         super::patch::patch_field(&mut self.idle_text_color, patch.idle_text_color);
         super::patch::patch_field(&mut self.underline_color, patch.underline_color);

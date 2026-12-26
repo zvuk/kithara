@@ -116,6 +116,8 @@ pub(super) fn read_slots(
         (site.zoom, Some(ValueKind::Scalar)),
         (site.master, Some(ValueKind::Bool)),
         (site.active, Some(ValueKind::Bool)),
+        (site.disabled, Some(ValueKind::Bool)),
+        (site.hint, Some(ValueKind::Text)),
         (site.read, read_kind(site.control)),
     ]
     .into_iter()

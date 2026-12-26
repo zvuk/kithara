@@ -335,6 +335,8 @@ pub enum UiDocError {
     },
     #[error("{origin}: ContextBar at {path} requires scope_items, scope, and write together")]
     InvalidContextScope { origin: SourceUri, path: String },
+    #[error("{origin}: a Small Knob at {path} takes no label; write the caption beside it")]
+    SmallKnobLabel { origin: SourceUri, path: String },
     #[error("{origin}: container at {path} declares write but has no id to address it by")]
     UnaddressedSurface { origin: SourceUri, path: String },
     #[error("{origin}: container at {path} declares entry, which needs a write and no reset")]
