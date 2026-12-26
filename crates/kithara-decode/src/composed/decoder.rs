@@ -456,10 +456,6 @@ where
     C: FrameCodec,
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    fn codec(&self) -> Option<AudioCodec> {
-        Some(self.codec_kind())
-    }
-
     fn duration(&self) -> Option<crate::DecoderDuration> {
         match self.demuxer.duration()? {
             crate::DecoderDuration::MediaEnd(end) => {
@@ -678,6 +674,9 @@ where
 
     delegate::delegate! {
         to self {
+            #[expr(Some($))]
+            #[call(codec_kind)]
+            fn codec(&self) -> Option<AudioCodec>;
             #[call(source_media_origin)]
             fn media_origin(&self) -> Option<Duration>;
             #[call(resolved_delay)]
