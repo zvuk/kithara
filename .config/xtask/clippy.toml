@@ -1,0 +1,2 @@
+[clippy]
+macos_features = ["kithara-ffi/apple"]

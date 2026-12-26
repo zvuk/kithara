@@ -6,7 +6,11 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use cargo_metadata::{Metadata, Package, TargetKind};
-use kithara_devtools_context::{common::shell::is_env_assignment, markdown::is_shell_doctest};
+use kithara_devtools_context::{
+    common::{project::ProjectConfig, shell::is_env_assignment},
+    consts::PROJECT_CONFIG_REL,
+    markdown::is_shell_doctest,
+};
 use kithara_devtools_ratchet::violation::Violation;
 use toml::Value;
 
@@ -188,14 +192,10 @@ fn load_lanes(
     workspace_root: &Path,
     packages: &BTreeSet<String>,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
-    let path = workspace_root.join(".config/xtask.toml");
-    if !path.is_file() {
+    if !workspace_root.join(PROJECT_CONFIG_REL).is_file() {
         return Ok((BTreeSet::new(), BTreeSet::new()));
     }
-    let raw =
-        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    let parsed: Value =
-        toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
+    let parsed = ProjectConfig::load_document(workspace_root)?;
     let mut lanes = BTreeSet::new();
     let mut doc_packages = BTreeSet::new();
     if let Some(tbl) = parsed

@@ -32,7 +32,7 @@ enum ReadyClockNarrow {
 fn workspace_wide(path: &str) -> bool {
     attribution::global(path)
         || attribution::graph_input(path)
-        || attribution::rendered_input(path)
+        || attribution::just_input(path)
         || consts::WORKSPACE_INPUTS
             .iter()
             .chain(consts::GLOBAL_CI_INPUTS)
@@ -223,4 +223,18 @@ fn suite_configuration_ids(lane: &str, config: &crate::config::CiLaneConfig) -> 
         })
         .map(|(index, _)| format!("{lane}/{}", index + 1))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_keeps_the_full_suite_for_every_project_document() -> Result<()> {
+        let paths = ProjectConfig::input_paths(&crate::testing::workspace::root())?;
+        for path in paths {
+            assert!(workspace_wide(&path), "{path}");
+        }
+        Ok(())
+    }
 }

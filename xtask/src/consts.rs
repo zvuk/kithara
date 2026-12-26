@@ -157,9 +157,6 @@ pub(crate) const PATCH_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const PATCH_OPERATIONS: usize = 4096;
 pub(crate) const PATH_BYTES: usize = 4096;
 
-#[cfg(test)]
-pub(crate) const OVERRIDE_ENV: &str = "KITHARA_AGENT_ALLOW_DESTRUCTIVE_GIT";
-
 /// Android target triples paired with ABI names.
 pub(crate) const RUST_TARGETS: &[(&str, &str)] = &[
     ("aarch64-linux-android", "arm64-v8a"),
@@ -173,55 +170,7 @@ pub(crate) const EMULATOR: &str = "the emulator this run booted";
 pub(crate) const ORIGIN_PROBE: Duration = Duration::from_secs(5);
 pub(crate) const PACKAGE: &str = "com.kithara.nativetest";
 
-#[cfg(test)]
-pub(crate) const ASSETS_LIB: &str = r#""kithara-assets": {
-        "binary-id": "kithara-assets",
-        "binary-name": "kithara_assets",
-        "kind": "lib",
-        "binary-path": "/deps/kithara_assets-1",
-        "build-platform": "target"
-    }"#;
-
-#[cfg(test)]
-pub(crate) const ASSETS_TEST: &str = r#""kithara-assets::crash_recovery": {
-        "binary-id": "kithara-assets::crash_recovery",
-        "binary-name": "crash_recovery",
-        "kind": "test",
-        "binary-path": "/deps/crash_recovery-2",
-        "build-platform": "target"
-    }"#;
-
-#[cfg(test)]
-pub(crate) const MACROS_PROC: &str = r#""kithara-test-macros": {
-        "binary-id": "kithara-test-macros",
-        "binary-name": "kithara_test_macros",
-        "kind": "proc-macro",
-        "binary-path": "/deps/kithara_test_macros-3",
-        "build-platform": "host"
-    }"#;
-
-#[cfg(test)]
-pub(crate) const DEVTOOLS_LIB: &str = r#""kithara-devtools": {
-        "binary-id": "kithara-devtools",
-        "binary-name": "kithara_devtools",
-        "kind": "lib",
-        "binary-path": "/deps/kithara_devtools-4",
-        "build-platform": "host"
-    }"#;
-
-#[cfg(test)]
-pub(crate) const INTEGRATION_LIB: &str = r#""kithara-integration-tests": {
-        "binary-id": "kithara-integration-tests",
-        "binary-name": "kithara_integration_tests",
-        "kind": "lib",
-        "binary-path": "/deps/kithara_integration_tests-5",
-        "build-platform": "target"
-    }"#;
-
 pub(crate) const TRANSPORT_INSTALL: &str = "Java_com_kithara_net_NativeHttpTransport_install";
-
-#[cfg(test)]
-pub(crate) const RENDER: &str = "com.kithara.OfflineCaptureTest#rendersCleanWav";
 
 /// `panic=immediate-abort` drops `core::fmt` panic code from each slice.
 /// Omit `embed-bitcode=no`: fat LTO in `build_slice_staticlib` needs rlib bitcode.
@@ -370,10 +319,6 @@ pub(crate) const RECENCY_RECORD_BYTES: usize = 32 + 8;
 /// Cap on one audit delivery body.
 pub(crate) const AUDIT_BODY_LIMIT: u64 = 1 << 20;
 
-#[cfg(test)]
-pub(crate) const ENTRY_HASH: &str =
-    "abc0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc";
-
 /// The integration suite opens far more files across its cache and segment
 /// fixtures than the 256 descriptor soft limit a macOS session starts
 /// with. The lane raises its own ceiling so every executor gets the same
@@ -408,13 +353,6 @@ pub(crate) const PROJECT_IMAGE_REPOSITORIES: &[&str] = &[
     "kithara-ci-android",
     "kithara-ci-android-runner",
 ];
-
-#[cfg(test)]
-pub(crate) const LISTED: &str = "kithara-ci:linux-20260729\n\
-                      kithara-ci:linux-20260806d\n\
-                      kithara-ci-android:linux-20260806c\n\
-                      kithara-ci-android-runner:linux-20260806c\n\
-                      kithara-ci-runner:linux-20260806d\n";
 
 pub(crate) const FILE: &str = "/etc/kithara-ci/docker-compose.yml";
 
@@ -769,13 +707,6 @@ pub(crate) const IDENTITY: [(&str, &str); 4] = [
     ("GIT_COMMITTER_EMAIL", "kithara-release@localhost"),
 ];
 
-#[cfg(test)]
-pub(crate) const CHANGELOG: &str = "# Changelog\n\n\
-    ## [0.0.2](https://github.com/zvuk/kithara/releases/tag/v0.0.2) - 2026-09-24\n\n\
-    ### Features\n\n- **audio**: Faster seeks\n\n\
-    ## [0.0.1](https://github.com/zvuk/kithara/releases/tag/v0.0.1) - 2026-07-01\n\n\
-    ### Fixed\n\n- Older fix\n";
-
 pub(crate) const STYLE: &str = "
 .release{flex:1 1 460px;min-width:0}
 .release a{color:var(--accent-strong);text-decoration:none}
@@ -798,10 +729,6 @@ pub(crate) const STYLE: &str = "
 .release-crates span{flex:1;min-width:0;overflow:hidden;color:var(--text-main);font:12px var(--font-mono);text-overflow:ellipsis;white-space:nowrap}
 .release-foot{padding:8px 12px;border-top:1px solid var(--line);color:var(--text-muted);font-size:11px}
 ";
-
-#[cfg(test)]
-pub(crate) const MANIFEST_SAMPLE: &str =
-    "// header\nlet version = \"0.0.1-alpha3\"\nlet checksum = \"abc\"\nlet other = 1\n";
 
 pub(crate) const BUILD_OUTPUT_LIMIT: usize = 4096;
 
@@ -927,10 +854,6 @@ pub(crate) const EXTERNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) const SERVICE_RENEWAL_UNIT: &str = "kithara-ci-windows-renewal.service";
 pub(crate) const SERVICE_RENEWAL_TIMER: &str = "kithara-ci-windows-renewal.timer";
-
-#[cfg(test)]
-pub(crate) const PROBE_MANIFEST: &str =
-    "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
 
 pub(crate) const GARBAGE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 

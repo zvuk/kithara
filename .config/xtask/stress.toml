@@ -1,0 +1,343 @@
+[stress]
+# One run, both clocks. The first collapses the fixtures' artificial
+# delays and is fast; the second keeps them and is the only one where a defect
+# decided by the order requests are served in can reproduce at all.
+default_modes = [
+  "reproduction-flash-on",
+  "reproduction-flash-off",
+  "reproduction-no-block",
+  "rtsan",
+  "rtsan-file",
+  "rtsan-hls",
+]
+default_tier = "nightly"
+nextest_config = ".config/nextest.toml"
+nextest_profile = "stress"
+default_filter = "all()"
+default_count = 50
+max_count = 1000
+test_threads = "num-cpus"
+max_test_threads = 256
+# A directory of this run's own, inside the checkout it builds. Sharing the
+# machine's target directory cost five runs a whole lane: something else on the
+# host cleared it hours in, and every remaining repeat failed to exec in
+# milliseconds. The price is one cold build per run.
+build_dir = "target-stress"
+raw_output = "target/stress"
+report_output = "target/stress-report.md"
+workflow_job_timeout_minutes = 1380
+
+# A night repeats the player's core. Its domains share one build per mode:
+# a lane per domain cost a build each, and a repeat waits on its slowest test,
+# so nine small lanes left the host idle between repeats. `warp` keeps its own
+# lane because it runs without an audio backend.
+[stress.tiers.nightly]
+lanes = ["player", "warp"]
+
+# A week repeats every engine contract, including distinct backend and
+# analysis feature builds.
+[stress.tiers.weekly]
+lanes = [
+  "engine",
+  "engine-broadcast",
+  "net-host",
+  "analysis",
+  "integration-regressions",
+]
+
+# A month repeats everything a repeat can count: each lane not exempt below,
+# either itself or through a lane that runs all of its tests with its features.
+[stress.tiers.monthly]
+covers_every_lane = true
+lanes = [
+  "workspace",
+  "analysis",
+  "tooling",
+  "harness",
+  "fixtures",
+  "broadcast",
+  "net-host",
+  "engine-broadcast",
+  "integration-regressions",
+]
+
+[stress.not_stressed]
+affected-native-parity = "compiler artifact qualification under cargo test, admitted once per host through the manual CI binding"
+loom = "a loom model explores every interleaving in one run; a repeat replays the same search"
+ui = "its suites draw through a GPU adapter and the host's fonts, which a stress host does not promise"
+ui-perf = "frame-time measurements run one test at a time; under the campaign's thread count they measure contention"
+network = "it reaches the public CDN with credentials only some runners hold; a repeat measures the network"
+network-manual = "it reaches hosts only the corporate network resolves, and no runner can"
+doc = "doc-tests run under `cargo test`, which leaves no per-test verdict a campaign can count"
+binary-doc = "README commands run natively and have no nextest case inventory"
+apple-doc = "doc-tests run under `cargo test`, which leaves no per-test verdict a campaign can count"
+ui-doc = "doc-tests run under `cargo test`, which leaves no per-test verdict a campaign can count"
+selenium-firefox = "it drives a real browser under `cargo test`, which leaves no per-test verdict a campaign can count"
+apple = "a review selection of the workspace, tooling and ui lanes' packages in one Apple build; the month repeats each of those lanes it can, and `ui` is exempt above"
+
+[stress.artifacts]
+attempts = "attempts.json"
+subject_junit = "target/nextest/stress/junit.xml"
+inventory = "inventory.json"
+junit = "junit.xml"
+log = "nextest.log"
+manifest = "manifest.json"
+pressure = "pressure.jsonl"
+report = "stress-report.md"
+envelope_dir = "hang"
+line_log = "no-block.log"
+
+[stress.environment]
+remove = [
+  "KITHARA_AUDIO_ARTIFACT_DIR",
+  "KITHARA_FLASH_SYNC_BT",
+  "KITHARA_FLASH_SYNC_TRACE",
+  "KITHARA_HANG_DUMP_DIR",
+  "KITHARA_HANG_PREKILL_SECS",
+  "KITHARA_NO_BLOCK",
+  "KITHARA_NO_BLOCK_BUDGET_MS",
+  "KITHARA_NO_BLOCK_LOG",
+  "KITHARA_STRESS_REPEATS",
+  "NEXTEST_FINAL_STATUS_LEVEL",
+  "NEXTEST_SHOW_PROGRESS",
+  "NEXTEST_STATUS_LEVEL",
+  "RUST_BACKTRACE",
+  "RUST_LOG",
+]
+
+[stress.evidence]
+envelope_schema = "kithara.hang.v1"
+envelope_marker = "[kithara_hang_detector]"
+envelope_text_field = "flash"
+envelope_suffix_markers = [" payload=", " \u2014 "]
+line_marker = "[no_block]"
+primitive_marker = "created_at="
+holder_marker = "held by"
+wait_marker = "WAITING:"
+# `pace_anchor=` selects the engine's own counter line, the causal one in a
+# flash hang dump: `real_io` and `pace_anchor` together say whether virtual time
+# was advancing while real work was in flight. It is neither a holder nor a
+# waiter, so only this list can carry it into a section - without it the report
+# named who held quiescence but never why the clock moved, and reading that
+# meant opening the raw dump by hand.
+direct_markers = [
+  "active_async holder",
+  "active holder thread=",
+  "engine core lock held",
+  "pace_anchor=",
+  "BRIDGED sync wait",
+  "state lock held",
+]
+source_excludes = ["kithara-test-macros/", "kithara-test-utils/src/test/"]
+
+[stress.modes.reproduction-flash-on]
+flash = true
+
+# Reproduction lanes set no RUST_LOG: a run-wide one used to override the
+# per-test `tracing(...)` annotations and silence exactly the verdict lines the
+# annotated flaky tests were given (`setup_tracing_with_filter` now merges the
+# two, keeping the wider level per target). Unannotated tests keep the "warn"
+# default from `setup_tracing`.
+#
+# `KITHARA_FLASH_SYNC_TRACE` is on in every reproduction lane, not just the
+# diagnostic ones: `flash::diag` reads it once and caches, so with it off every
+# primitive carries `meta = None` and the hang dump cannot name a holder or a
+# waiter - the dump degrades to "something is stuck" in exactly the lanes a
+# stress run repeats. `KITHARA_FLASH_SYNC_BT` stays out: measured at
+# count=50 it inflates JUnit past the 512 MiB artifact limit, and it has its own
+# lane for when a stack is worth that price.
+[stress.modes.reproduction-flash-on.set_env]
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+
+[stress.modes.reproduction-flash-on.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+
+# The same run on real clocks. Flash collapses the fixtures' artificial
+# delays, so a defect that shows itself as "the needed request queued behind an
+# unneeded one" cannot reproduce under it: at zero real delay the order of
+# service does not change the outcome. Loader priorities, stale-fetch
+# cancellation, and everything else decided by ORDER are invisible to the lane
+# above, for every repeat.
+[stress.modes.reproduction-flash-off]
+flash = false
+
+[stress.modes.reproduction-flash-off.set_env]
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+
+[stress.modes.reproduction-flash-off.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+
+# The async contract, measured with the same repetition as the flakes. The
+# blocking census reports a call that parks inside an async poll, which is a
+# defect with or without a test failure on that run - and a
+# run that repeats every test fifty times is exactly what walks the paths
+# where such a call hides. It rides the virtual clock because the census
+# measures poll duration, and a real clock's scheduling noise would report the
+# machine's load as the code's fault.
+[stress.modes.reproduction-no-block]
+flash = true
+no_block = true
+
+[stress.modes.reproduction-no-block.set_env]
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+KITHARA_NO_BLOCK = "census"
+KITHARA_NO_BLOCK_BUDGET_MS = "100"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+
+[stress.modes.reproduction-no-block.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+KITHARA_NO_BLOCK_LOG = "no-block.log"
+
+# One flaky test repeated under the CPU contention a full run gives it. A run
+# of every test supplies that contention only as a side effect of the other
+# tests it schedules, and pays hours for it; filtered to one test, the lanes
+# above repeat it on an idle machine, where a race decided by scheduling never
+# shows. The `load` feature spins one thread per CPU inside each test process,
+# for the test's whole body. Off the default list: these lanes answer a
+# `filter` aimed at one test, not the nightly sweep.
+[stress.modes.reproduction-load-flash-on]
+flash = true
+load = true
+# Each test fills the CPU set; its spinners already supply concurrent pressure.
+test_threads = "1"
+
+[stress.modes.reproduction-load-flash-on.set_env]
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+
+[stress.modes.reproduction-load-flash-on.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+
+[stress.modes.reproduction-load-flash-off]
+flash = false
+load = true
+test_threads = "1"
+
+[stress.modes.reproduction-load-flash-off.set_env]
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+
+[stress.modes.reproduction-load-flash-off.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+
+# The real-time contract, measured the same way. They belong in the run
+# because the violation is intermittent: one was seen firing on a single run
+# out of two, which a gate that runs each lane once reports as green half the
+# time. Their own recipes own the sanitizer flags, the pinned nightly and
+# `-Zbuild-std`, which is why these lanes name a command instead of a feature set.
+#
+# `owns_repeats` is what stops the run from launching that command once per
+# repeat. The recipes run under nextest, so handing them the count builds the
+# suite once and lands every repeat in one report with a per-test verdict -
+# measured the same way as the lanes above, and comparable with them. Launched per
+# repeat instead, each one paid a rebuild and a cold start and could report only
+# an exit code, which names no test.
+#
+# `attempt_junit` is that report. The runner overwrites the one path, so the lane
+# keeps its own copy.
+[stress.modes.rtsan]
+attempt_junit = "target/nextest/rtsan/junit.xml"
+command = ["just", "test", "rtsan"]
+owns_repeats = true
+
+[stress.modes.rtsan-file]
+attempt_junit = "target/nextest/rtsan/junit.xml"
+command = ["just", "test", "rtsan-file"]
+owns_repeats = true
+
+[stress.modes.rtsan-hls]
+attempt_junit = "target/nextest/rtsan/junit.xml"
+command = ["just", "test", "rtsan-hls"]
+owns_repeats = true
+
+[stress.modes.diagnostic]
+flash = true
+
+[stress.modes.diagnostic.set_env]
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+RUST_LOG = "warn,flash::hang=debug,kithara_platform::no_block=debug,kithara_queue=debug,kithara_hls=debug,kithara_download=debug,kithara_stream=debug,kithara_net=debug,kithara_audio=debug"
+
+[stress.modes.diagnostic.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+
+[stress.modes.diagnostic-no-block]
+flash = true
+no_block = true
+
+[stress.modes.diagnostic-no-block.set_env]
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+KITHARA_NO_BLOCK = "census"
+KITHARA_NO_BLOCK_BUDGET_MS = "100"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+RUST_LOG = "warn,flash::hang=debug,kithara_platform::no_block=debug,kithara_queue=debug,kithara_hls=debug,kithara_download=debug,kithara_stream=debug,kithara_net=debug,kithara_audio=debug"
+
+[stress.modes.diagnostic-no-block.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+KITHARA_NO_BLOCK_LOG = "no-block.log"
+
+[stress.modes.diagnostic-backtrace]
+flash = true
+
+[stress.modes.diagnostic-backtrace.set_env]
+KITHARA_FLASH_SYNC_BT = "1"
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+RUST_LOG = "warn,flash::hang=debug,kithara_platform::no_block=debug,kithara_queue=debug,kithara_hls=debug,kithara_download=debug,kithara_stream=debug,kithara_net=debug,kithara_audio=debug"
+
+[stress.modes.diagnostic-backtrace.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+
+[stress.modes.diagnostic-full]
+flash = true
+no_block = true
+
+[stress.modes.diagnostic-full.set_env]
+KITHARA_FLASH_SYNC_BT = "1"
+KITHARA_FLASH_SYNC_TRACE = "1"
+KITHARA_HANG_PREKILL_SECS = "630"
+KITHARA_NO_BLOCK = "census"
+KITHARA_NO_BLOCK_BUDGET_MS = "100"
+NEXTEST_FINAL_STATUS_LEVEL = "fail"
+NEXTEST_SHOW_PROGRESS = "counter"
+NEXTEST_STATUS_LEVEL = "fail"
+RUST_BACKTRACE = "1"
+RUST_LOG = "warn,flash::hang=debug,kithara_platform::no_block=debug,kithara_queue=debug,kithara_hls=debug,kithara_download=debug,kithara_stream=debug,kithara_net=debug,kithara_audio=debug"
+
+[stress.modes.diagnostic-full.raw_path_env]
+KITHARA_HANG_DUMP_DIR = "hang"
+KITHARA_NO_BLOCK_LOG = "no-block.log"

@@ -338,10 +338,7 @@ pub(super) fn plan_changes(
         return Ok(full_plan(catalog, &format!("global input changed: {path}")));
     }
     let changed_graph = paths.iter().find(|path| attribution::graph_input(path));
-    let changed_render = paths.iter().find(|path| attribution::rendered_input(path));
-    let changed_just = paths
-        .iter()
-        .any(|path| path == "justfile" || path.starts_with(".config/just/"));
+    let changed_just = paths.iter().any(|path| attribution::just_input(path));
     let toolchain = required_pin(context.pins, "nightly_toolchain")?;
     let cargo = pinned_cargo(toolchain, &BTreeMap::new())?;
     let mut workspace = graphs::workspace(context.root, &cargo, toolchain)?;
@@ -399,8 +396,9 @@ pub(super) fn plan_changes(
             &format!("runner source changed: {path}"),
         ));
     }
-    let render_reason = changed_render
-        .cloned()
+    let render_reason = inputs
+        .rendered
+        .clone()
         .or(runner_graph_changed)
         .or(runner_source_changed);
     if render_reason.is_some() && snapshot.is_none() {
@@ -724,7 +722,7 @@ fn load_base_catalog(
     kind: PipelineKind,
 ) -> Result<BTreeMap<String, Entry>> {
     let project = ProjectConfig::load(base_root)?;
-    let ext = KitharaExt::load(base_root)?;
+    let ext = KitharaExt::from_project_config(&project)?;
     catalog_entries(
         base_root,
         &project,

@@ -3,6 +3,8 @@ use std::{collections::BTreeMap, path::Path};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use super::project::ProjectConfig;
+
 /// External tool overrides keyed by role name.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(transparent)]
@@ -33,10 +35,7 @@ impl ToolsConfig {
     /// # Errors
     /// Returns read or parse errors.
     pub fn load(workspace_root: &Path) -> Result<Self> {
-        let mut table: toml::Table = super::project::load_optional_config(
-            &workspace_root.join(crate::consts::PROJECT_CONFIG_REL),
-            "project tools config",
-        )?;
+        let mut table = ProjectConfig::load_document(workspace_root)?;
         table.remove("tools").map_or_else(
             || Ok(Self::default()),
             |tools| tools.try_into().context("parse project tools config"),
@@ -76,13 +75,20 @@ mod tests {
 
     #[test]
     fn loading_tools_does_not_parse_unrelated_project_settings() {
-        let root = project(
+        let root = project("include = ['tools.toml']\n[tools.kache]\npin = 'kache'\n");
+        std::fs::write(
+            root.path().join(".config/tools.toml"),
             "[tools.kache]\nprogram = '/pinned tools/kache'\n[stress.modes.future]\nfuture_budget = 1\n",
-        );
+        )
+        .expect("tools fragment");
 
-        assert!(super::super::project::ProjectConfig::load(root.path()).is_err());
+        assert!(ProjectConfig::load(root.path()).is_err());
         let tools = ToolsConfig::load(root.path()).expect("tools settings are independent");
         assert_eq!(tools.program("kache"), "/pinned tools/kache");
+        assert_eq!(
+            tools.pinned_roles().collect::<Vec<_>>(),
+            [("kache", "kache")]
+        );
     }
 
     #[test]

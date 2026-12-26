@@ -1,0 +1,89 @@
+[affected."tests/bin/wasm_test_runner/**"]
+configurations = ["web-chromium", "web-firefox", "apple-safari"]
+
+[affected."tests/crates/ffi-web-analysis/**"]
+configurations = ["web-chromium", "web-firefox", "apple-safari"]
+
+[affected."tests/wasm-runner-fixture/**"]
+configurations = ["web-chromium", "web-firefox", "apple-safari"]
+
+[affected."tests/fuzz/**"]
+packages = ["kithara-fuzz"]
+
+[affected."tests/fuzz/**".custody]
+corpus = [
+  "crates/kithara-test-fixtures/seeds/**",
+  "tests/fuzz/artifacts/*/corpus-*/**",
+  "tests/fuzz/artifacts/*/acceptance-corpus/**",
+]
+config = ["tests/fuzz/Cargo.toml", "tests/fuzz/fuzz_targets/**"]
+invocation = [
+  "tests/fuzz/artifacts/*/receipts/invocation-*.json",
+  "tests/fuzz/artifacts/*/receipts/outcome-*.json",
+]
+retrieval = [
+  "tests/fuzz/artifacts/*/receipts/custody-*.json",
+  "tests/fuzz/artifacts/*/crash-*",
+  "tests/fuzz/artifacts/*/timeout-*",
+  "tests/fuzz/artifacts/*/oom-*",
+]
+trust = [
+  "manifest_checksum",
+  "record_checksum",
+  "policy_checksum",
+  "origin.run",
+  "members",
+]
+
+[affected."xtask/src/fuzz/**"]
+packages = ["xtask"]
+
+[affected."xtask/src/fuzz/**".custody]
+corpus = [
+  "crates/kithara-test-fixtures/seeds/**",
+  "tests/fuzz/artifacts/*/corpus-*/**",
+  "tests/fuzz/artifacts/*/acceptance-corpus/**",
+]
+config = ["tests/fuzz/Cargo.toml", "tests/fuzz/fuzz_targets/**"]
+invocation = [
+  "tests/fuzz/artifacts/*/receipts/invocation-*.json",
+  "tests/fuzz/artifacts/*/receipts/outcome-*.json",
+]
+retrieval = [
+  "tests/fuzz/artifacts/*/receipts/custody-*.json",
+  "tests/fuzz/artifacts/*/crash-*",
+  "tests/fuzz/artifacts/*/timeout-*",
+  "tests/fuzz/artifacts/*/oom-*",
+]
+trust = [
+  "manifest_checksum",
+  "record_checksum",
+  "policy_checksum",
+  "origin.run",
+  "members",
+]
+
+[affected."Cargo.lock"]
+packages = [
+  "kithara-devtools",
+  "kithara-devtools-test",
+  "kithara-wasm-test-runner",
+  "xtask",
+]
+
+[affected."**/Cargo.toml"]
+packages = ["kithara-devtools", "kithara-devtools-arch", "xtask"]
+
+[affected."justfile"]
+packages = ["kithara-devtools", "xtask"]
+
+[affected.".config/just/**"]
+packages = ["kithara-devtools", "xtask"]
+
+[affected.".config/xtask.toml"]
+packages = [
+  "kithara-devtools",
+  "kithara-devtools-context",
+  "kithara-devtools-test",
+  "xtask",
+]

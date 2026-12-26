@@ -217,8 +217,12 @@ impl GitRepo {
         let text = self
             .file_at(commit, ".config/xtask.toml")?
             .with_context(|| format!("missing .config/xtask.toml at {commit}"))?;
-        let project: ProjectConfig = toml::from_str(&text)
-            .with_context(|| format!("parsing .config/xtask.toml at {commit}"))?;
+        let project = ProjectConfig::load_snapshot(&text, |include| {
+            let path = format!(".config/{include}");
+            self.file_at(commit, &path)?
+                .with_context(|| format!("missing or unreadable {path} at {commit}"))
+        })
+        .with_context(|| format!("parsing .config/xtask.toml at {commit}"))?;
         let tooling_paths = project
             .lint_exclude
             .tooling_paths
@@ -332,8 +336,22 @@ impl GitRepo {
     }
 
     fn file_at(&self, reference: &str, path: &str) -> Result<Option<String>> {
-        if !self.exists_at(reference, path)? {
+        let entry = self.run(
+            &[
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                reference,
+                "--",
+                path,
+            ],
+            None,
+        )?;
+        if entry.is_empty() {
             return Ok(None);
+        }
+        if !entry.starts_with(b"100644 blob ") && !entry.starts_with(b"100755 blob ") {
+            bail!("{path} at {reference} must be a regular file");
         }
         let bytes = self.run(&["show", &format!("{reference}:{path}")], None)?;
         Ok(String::from_utf8(bytes).ok())
@@ -375,15 +393,6 @@ impl GitRepo {
         }
         let _ = self.run(&["worktree", "prune"], None);
         Ok(())
-    }
-
-    fn exists_at(&self, reference: &str, path: &str) -> Result<bool> {
-        let output = Command::new("git")
-            .current_dir(&self.root)
-            .args(["cat-file", "-e", &format!("{reference}:{path}")])
-            .output()
-            .context("running git cat-file")?;
-        Ok(output.status.success())
     }
 
     pub(super) fn tree_of(&self, commit: &str) -> Result<String> {
@@ -885,7 +894,9 @@ mod tests {
         let work = state.path().join("work");
         fs::write(
             work.join(".config/xtask.toml"),
-            "[ext.ci]\npr_review_line_limit = 7\n[ext.ci.lanes.x]\ntest_packages = ['future-package']\nfuture_lane_option = true\n",
+            "include = ['xtask/missing.toml']\n\
+             [ext.ci]\npr_review_line_limit = 7\n\
+             [ext.ci.lanes.x]\ntest_packages = ['future-package']\nfuture_lane_option = true\n",
         )
         .unwrap();
         let target = commit_review(&repo, &work);

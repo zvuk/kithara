@@ -1,0 +1,12 @@
+[ext.agent_hook]
+destructive_git_override_env = "KITHARA_AGENT_ALLOW_DESTRUCTIVE_GIT"
+
+[[ext.agent_hook.routes]]
+event = "pre-tool-use"
+tool_kind = "shell"
+handler = "command-guard"
+
+[[ext.agent_hook.routes]]
+event = "post-tool-use"
+tool_kind = "file-edit"
+handler = "format-edited-paths"

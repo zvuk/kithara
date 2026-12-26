@@ -29,6 +29,10 @@ with `just tooling refresh`.
   stay unchanged, and Unix cancels by process group (Windows shares the
   console).
 
+The [project loader](../crates/kithara-devtools/README.md#usage) reads fragments
+listed in `.config/xtask.toml`. The bridge reads them from the same commit.
+Keep `[test]`, `[ext.ci]`, and `[ext.xtask.cache]` in the root document.
+
 ## Bootstrap
 
 `ci-bootstrap` (`bin/`) builds with `--no-default-features` (`serde_json`,
@@ -75,8 +79,8 @@ parses raw snapshots.
 ## Agent Hooks
 
 Tool adapters call hidden `just _agent-hook` in optional cache mode (no Cargo,
-no refresh, no build wait). Policy and routing live in
-`docs/guides/agent-hooks.md`.
+no refresh, no build wait). Routes and the override key live in
+`.config/xtask/agent_hook.toml`. See `docs/guides/agent-hooks.md`.
 
 ## Baselines
 
