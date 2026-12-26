@@ -5,7 +5,7 @@ use kithara_audio::{
     mock::{AudioControlMock, AudioReadMock, AudioSessionMock},
 };
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, SourceSpan};
 use kithara_test_utils::{
     bufpool::pools,
     cancel_token, kithara,
@@ -190,4 +190,66 @@ fn explicit_slice_seeks_directly_into_a_retained_stream(cancel_token: CancelToke
         panic!("buffered head");
     };
     assert_eq!(bank.slice(0).expect("slot").source_start(), 1_000);
+}
+
+#[kithara::test]
+fn shared_heads_reject_a_gap_between_reads(cancel_token: CancelToken) {
+    let spec = AudioSpec::mono(NonZeroU32::new(1_000).expect("sample rate"));
+    let head = NonZeroUsize::new(4).expect("head");
+    let requests = [
+        DfdLoad::new(head),
+        DfdLoad::new(head).with_start(Duration::from_millis(4)),
+    ];
+    for mapped in [false, true] {
+        let mut reader = Unimock::new((
+            AudioSessionMock::duration
+                .each_call(matching!())
+                .returns(Some(Duration::from_millis(16))),
+            AudioSessionMock::visible_origin
+                .each_call(matching!())
+                .returns(Some(Duration::ZERO)),
+            AudioReadMock::spec.each_call(matching!()).returns(spec),
+            AudioControlMock::seek
+                .some_call(matching!(_))
+                .returns(Ok(SeekOutcome::Landed {
+                    target: Duration::ZERO,
+                    landed_at: Duration::ZERO,
+                }))
+                .once(),
+            AudioReadMock::read
+                .each_call(matching!(_))
+                .answers_arc(Arc::new(move |_, samples| {
+                    let (start, end) = match samples.len() {
+                        8 => (0, 2),
+                        6 => (4, 10),
+                        _ => panic!("unexpected read"),
+                    };
+                    let frames = end - start;
+                    let count = usize::try_from(frames).expect("small block");
+                    samples[..count].fill(0.25);
+                    let source_span = if mapped {
+                        Some(SourceSpan::new(start, end, spec.sample_rate, frames).expect("span"))
+                    } else {
+                        None
+                    };
+                    Ok(ReadOutcome::Frames {
+                        source_span,
+                        count: NonZeroUsize::new(count).expect("nonempty block"),
+                        position: Duration::from_millis(if mapped && start != 0 { 8 } else { end }),
+                    })
+                })),
+        ));
+        let budget = NonZeroUsize::new(8).expect("merged range");
+        let mut loader =
+            DfdLoad::open_many(&requests, budget, &mut reader, &pools(), &cancel_token)
+                .expect("open");
+        assert!(matches!(
+            loader.step(),
+            Err(LoadError::Discontinuity {
+                expected: 2,
+                actual: 4
+            })
+        ));
+        assert!(matches!(loader.step(), Err(LoadError::Finished)));
+    }
 }

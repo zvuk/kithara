@@ -51,10 +51,10 @@ impl Load {
         let scratch = pools
             .get_with_len::<f32>(required_samples)
             .map_err(|_| SignalError::PoolCapacity { required_samples })?;
-        let landing = match self.start {
-            Some(start) => Landing::Pending(frame_index(spec, start)?),
-            None => Landing::Skip(0),
-        };
+        let target = self
+            .start
+            .map(|start| frame_index(spec, start))
+            .transpose()?;
         check_cancel(&cancel)?;
         if let SeekOutcome::PastEof { duration, .. } =
             reader.seek(self.start.unwrap_or_default())?
@@ -64,9 +64,9 @@ impl Load {
         check_reader(&cancel, spec, reader.spec())?;
         Ok(Loader {
             cancel,
-            landing,
             scratch,
             limit,
+            landing: Landing::First(target),
             buffer: PlanarBuffer::new(pools, spec, FrameCount::new(0))?,
             exact: self.frames.is_some(),
         })
@@ -75,8 +75,8 @@ impl Load {
 
 // The decoder can trim preroll before it returns the first PCM block.
 enum Landing {
-    Pending(usize),
-    Skip(usize),
+    First(Option<usize>),
+    Next { expected: usize, skip: usize },
 }
 
 /// A clip load in progress.
@@ -124,20 +124,36 @@ impl Loader {
         Ok(())
     }
 
-    fn landing_skip(
-        &self,
+    fn block_discard(
+        &mut self,
         spec: AudioSpec,
         end: Duration,
         span: Option<SourceSpan>,
         frames: usize,
     ) -> Result<usize, LoadError> {
-        match self.landing {
-            Landing::Skip(skip) => Ok(skip),
-            Landing::Pending(target) => {
-                let start = block_start(spec, end, span, frames)?;
-                target.checked_sub(start).ok_or(LoadError::Landing)
+        let start = block_start(spec, end, span, frames)?;
+        let skip = match self.landing {
+            Landing::First(target) => target
+                .unwrap_or(start)
+                .checked_sub(start)
+                .ok_or(LoadError::Landing)?,
+            Landing::Next { expected, skip } => {
+                if start != expected {
+                    return Err(LoadError::Discontinuity {
+                        expected,
+                        actual: start,
+                    });
+                }
+                skip
             }
-        }
+        };
+        let expected = start.checked_add(frames).ok_or(DfdError::SourceOverflow)?;
+        let discard = skip.min(frames);
+        self.landing = Landing::Next {
+            expected,
+            skip: skip - discard,
+        };
+        Ok(discard)
     }
 
     /// Reads until the clip completes or the reader needs more input.
@@ -168,9 +184,7 @@ impl Loader {
                 } => (count.get(), position, source_span),
             };
             let frames = self.admit_frames(spec, count, capacity, remaining)?;
-            let skip = self.landing_skip(spec, end, span, frames)?;
-            let discard = skip.min(frames);
-            self.landing = Landing::Skip(skip - discard);
+            let discard = self.block_discard(spec, end, span, frames)?;
             if frames > discard {
                 self.append(discard, frames, channels)?;
             }
@@ -209,6 +223,8 @@ pub enum LoadError {
     UnknownDuration,
     #[error("seek landing is invalid or past the requested frame")]
     Landing,
+    #[error("expected source frame {expected}, got {actual}")]
+    Discontinuity { expected: usize, actual: usize },
     #[error("loop span of {frames} frames exceeds the {head_frames}-frame DFD head")]
     LoopHead { frames: usize, head_frames: usize },
     #[error("reader format changed during loading")]
