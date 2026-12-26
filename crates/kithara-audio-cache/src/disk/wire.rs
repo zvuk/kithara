@@ -2,7 +2,7 @@ use kithara_assets::LayoutHasher;
 use kithara_sample::{
     Bounded, Finite, FullScale, I24, IntOffset, RatioBound, Sample, SamplePolicy, SampleRepr, U24,
 };
-use kithara_signal::{AudioSpec, PlaneStorage, Speakers};
+use kithara_signal::{AudioSpec, PlaneStorage};
 
 use crate::CacheError;
 
@@ -15,9 +15,12 @@ pub trait WireRepr: SampleRepr {
     const WIDTH: usize;
 
     /// Decode one wire scalar.
+    /// # Errors
+    /// Returns an error for an invalid byte length or scalar encoding.
     fn decode(bytes: &[u8]) -> Result<Self::Raw, CacheError>;
 
-    /// Append one little-endian scalar.
+    /// Write one little-endian scalar.
+    /// Output must contain exactly [`Self::WIDTH`] bytes.
     fn encode(raw: Self::Raw, output: &mut [u8]);
 }
 
@@ -149,7 +152,12 @@ pub(crate) fn spec_hash<B: PlaneStorage>(
     let mut h = LayoutHasher::new(b"kithara-audio-pages-v2-source-geometry");
     h.update_bytes(&s.sample_rate.get().to_le_bytes());
     h.update_bytes(&s.channels().to_le_bytes());
-    h.update_bytes(&s.layout.speakers().map_or(0, Speakers::bits).to_le_bytes());
+    h.update_bytes(
+        &s.layout
+            .speakers()
+            .map_or(0_u16, |speakers| speakers.bits())
+            .to_le_bytes(),
+    );
     h.update_len(f);
     h.update_field(c.map_or_else(
         || std::any::type_name::<B::Element>().as_bytes(),

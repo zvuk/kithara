@@ -68,8 +68,8 @@ trait Scalar: CacheElement {
 }
 
 impl Scalar for f32 {
-    type Checked = Sample<f32>;
-    type Repr = f32;
+    type Checked = Sample<Self>;
+    type Repr = Self;
 
     fn checked(self) -> Result<Self::Checked, CacheError> {
         Sample::new(self).map_err(|_| CacheError::Sample)

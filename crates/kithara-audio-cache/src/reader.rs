@@ -13,6 +13,8 @@ use crate::{
     cache::{AnyPage, Page, page_bytes},
 };
 
+type SharedPage<B> = Arc<Page<B>>;
+
 /// Borrowed channel-major PCM from a fixed-size cache page.
 #[derive(Clone, Copy, Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -49,7 +51,7 @@ impl<'page, E> PageView<'page, E> {
 pub struct MaterializedAudio<B: PlaneStorage = SampleBuffer> {
     #[field(get, copy)]
     pub(crate) provenance: ConversionProvenance,
-    pub(crate) table: Vec<Option<Arc<Page<B>>>>,
+    pub(crate) table: Vec<Option<SharedPage<B>>>,
     spec: AudioSpec,
     _lease: Option<Arc<dyn Send + Sync>>,
     first_page: usize,
@@ -59,7 +61,7 @@ pub struct MaterializedAudio<B: PlaneStorage = SampleBuffer> {
 impl<B: PlaneStorage> MaterializedAudio<B> {
     /// Borrow the pinned generation. This reader owns no allocations or destructors.
     #[must_use]
-    pub fn reader(&self) -> AudioCacheReader<'_, B> {
+    pub const fn reader(&self) -> AudioCacheReader<'_, B> {
         AudioCacheReader { audio: self }
     }
 
@@ -101,6 +103,8 @@ pub struct AudioCacheReader<'audio, B: PlaneStorage = SampleBuffer> {
 
 impl<'audio, B: PlaneStorage> AudioCacheReader<'audio, B> {
     /// O(1) resident lookup. A miss does no I/O and does not change the page table.
+    /// # Errors
+    /// Returns the requested page coordinate when the page is absent.
     pub fn page(&self, index: usize) -> Result<PageView<'audio, B::Element>, PageMiss> {
         self.audio.view(index).ok_or(PageMiss { page_index: index })
     }
@@ -211,7 +215,7 @@ where
         policy: ConversionPolicy,
         dst_bytes: usize,
         staged_bytes: usize,
-    ) -> Result<(Arc<Page<DstK::Buffer>>, usize), CacheError>
+    ) -> Result<(SharedPage<DstK::Buffer>, usize), CacheError>
     where
         DstK: PageKey<S>,
         DstK::Buffer: PlaneStorage + Send + Sync + 'static,
@@ -267,8 +271,8 @@ where
         let provenance = <Elem<DstK> as SamplePrepare<B::Element>>::authorize(policy)?;
         let dst_id = TypeId::of::<DstK::Buffer>();
         let source = self.pin(key, pages.clone())?;
-        let mut staged: Vec<(usize, Arc<Page<DstK::Buffer>>)> = Vec::new();
-        let mut table: Vec<Option<Arc<Page<DstK::Buffer>>>> = Vec::with_capacity(pages.len());
+        let mut staged: Vec<(usize, SharedPage<DstK::Buffer>)> = Vec::new();
+        let mut table: Vec<Option<SharedPage<DstK::Buffer>>> = Vec::with_capacity(pages.len());
         let mut staged_bytes = 0;
         for idx in pages {
             if let Some(slot) = self

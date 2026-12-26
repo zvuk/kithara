@@ -666,6 +666,7 @@ mod native {
         assert_eq!(write_ramp(&mut tight, &tscan, 1), STORED);
         assert_eq!(tight.prefetch(&tk, [1]), Ok(1));
     }
+
     #[kithara::test]
     fn mapped_spill_reopen_and_corruption_preserve_geometry_and_prior_pins() {
         for policy in [Playback, BackgroundScan] {

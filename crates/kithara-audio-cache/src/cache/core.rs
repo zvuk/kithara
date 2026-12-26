@@ -17,6 +17,8 @@ pub(crate) fn page_bytes<B: PlaneStorage>(page: &B) -> usize {
     page.capacity() * size_of::<B::Element>()
 }
 
+type PageAllocator<S, B> = fn(&PoolRegion<S>, usize) -> Result<B, CacheError>;
+
 pub(crate) struct Page<B: PlaneStorage> {
     pub(crate) samples: B,
     pub(crate) frames: usize,
@@ -47,7 +49,7 @@ where
     #[field(get = "last_spill_status", copy)]
     last_spill: SpillStatus,
     retired_derived: Vec<AnyPage>,
-    allocate: fn(&PoolRegion<S>, usize) -> Result<B, CacheError>,
+    allocate: PageAllocator<S, B>,
     staging_bytes: usize,
 }
 

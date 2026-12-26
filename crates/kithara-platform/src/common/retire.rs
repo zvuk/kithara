@@ -21,7 +21,6 @@ impl<T> Retired<T> {
     }
 
     /// Borrow retained values for off-RT payload accounting.
-    #[must_use]
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.displaced.iter().map(|value| &**value)
     }
