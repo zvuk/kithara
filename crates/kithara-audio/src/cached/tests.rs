@@ -733,3 +733,48 @@ fn incompatible_mapping_revisions_discard_only_the_partial_page() {
         assert_eq!(reader.cache().contains_page(reader.key(), 1), !tail);
     }
 }
+
+#[kithara::test]
+fn a_wider_generation_recalculates_its_window_before_a_resident_seek() {
+    let scope = CancelScope::new(None);
+    let mut seed = cache(&scope)
+        .wrap_reader(
+            Decoder {
+                revision: 1,
+                cursor: 9 * PAGE,
+                ..Decoder::default()
+            },
+            TrackScope::new(1),
+        )
+        .expect("seed");
+    let spec = seed.spec();
+    seed.apply_discontinuity(SourceDiscontinuity::new(1, spec))
+        .expect("generation");
+    drain(&mut seed, 1);
+    let key = seed.key().clone();
+    let (_, cache): (_, AudioCache<_>) = seed.into();
+    let mut reader = cache
+        .wrap_reader(
+            Decoder {
+                spec: kithara_signal::AudioSpec::mono(spec.sample_rate),
+                ..Decoder::default()
+            },
+            TrackScope::new(1),
+        )
+        .expect("mono reader");
+    assert!(
+        matches!(reader.read(&mut [0.; PAGE]), Ok(ReadOutcome::Frames { count, .. }) if count.get() == PAGE)
+    );
+    reader.inner.spec = spec;
+    reader.inner.revision = 1;
+    reader
+        .seek(time(spec, 9 * PAGE))
+        .expect("resident wider seek");
+    assert_eq!(reader.key(), &key);
+    let mut output = [0.; 4];
+    assert!(
+        matches!(reader.read(&mut output), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 4)
+    );
+    assert_eq!(output, [576., -576., 577., -577.]);
+    assert_eq!((reader.inner.calls, reader.inner.seeks), (1, 0));
+}

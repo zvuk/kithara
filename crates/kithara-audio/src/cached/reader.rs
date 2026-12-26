@@ -252,11 +252,34 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
                     position,
                     source_span,
                 } => {
-                    let (_, scale) = output.capacity(usize::from(self.spec().channels()))?;
-                    if count.get() > limit || !count.get().is_multiple_of(scale) {
+                    if count.get() > limit {
                         return Err(cache_error(CacheError::Configuration));
                     }
-                    let n = count.get() / scale;
+                    let Some(geometry) = source_span else {
+                        self.preroll(None, 0)?;
+                        self.window.clear_pending();
+                        self.decoded_position(position, None);
+                        return Ok(ReadOutcome::Frames {
+                            count,
+                            position,
+                            source_span,
+                        });
+                    };
+                    let n = usize::try_from(geometry.output_frames())
+                        .map_err(|_| cache_error(CacheError::Configuration))?;
+                    let scale = match &output {
+                        Output::Interleaved(_) if n > 0 && count.get().is_multiple_of(n) => {
+                            count.get() / n
+                        }
+                        Output::Planar(_) if count.get() == n => 1,
+                        _ => return Err(cache_error(CacheError::Configuration)),
+                    };
+                    if !changed
+                        && matches!(output, Output::Interleaved(_))
+                        && scale != usize::from(self.spec().channels())
+                    {
+                        return Err(cache_error(CacheError::Configuration));
+                    }
                     let skip = self.preroll(source_span, n)?;
                     if skip >= n {
                         self.check_failure()?;
@@ -278,12 +301,10 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
                         )
                     };
                     let written = n - skip;
-                    let admitted = if changed || self.failure.is_some() {
-                        None
-                    } else {
-                        span
-                    };
-                    let end = self.window.append(&output, written, admitted, position)?;
+                    let admit = !changed && self.failure.is_none();
+                    let end = self
+                        .window
+                        .append(&output, written, span, position, admit)?;
                     self.decoded_position(position, end);
                     let count = NonZeroUsize::new(written * scale)
                         .ok_or_else(|| cache_error(CacheError::Configuration))?;
@@ -526,15 +547,11 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioRead
                             .inspect_err(|error| self.fail(error))?;
                     }
                     let frames = chunk.frames();
-                    let span = if admit {
-                        chunk.meta.source_geometry()
-                    } else {
-                        None
-                    };
+                    let span = chunk.meta.source_geometry();
                     let data = Output::Interleaved(&mut chunk.samples);
                     let end = self
                         .window
-                        .append(&data, frames, span, meta.end_timestamp)?;
+                        .append(&data, frames, span, meta.end_timestamp, admit)?;
                     self.decoded_position(meta.end_timestamp, end);
                 }
                 ChunkOutcome::Eof { position } => {

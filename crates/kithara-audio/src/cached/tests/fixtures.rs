@@ -154,16 +154,23 @@ impl AudioRead for Decoder {
             });
             self.switch = false;
         }
-        let frames = (buf.len() / 2).min(self.end.saturating_sub(self.cursor));
-        let Some(count) = NonZeroUsize::new(frames * 2) else {
+        let channels = usize::from(self.spec.channels());
+        let frames = (buf.len() / channels).min(self.end.saturating_sub(self.cursor));
+        let Some(count) = NonZeroUsize::new(frames * channels) else {
             return Ok(ReadOutcome::Eof {
                 position: self.position(),
             });
         };
         let start = u64::try_from(self.cursor).expect("frame");
-        for pair in buf.chunks_exact_mut(2).take(frames) {
+        for frame in buf.chunks_exact_mut(channels).take(frames) {
             let value = f32::from(u16::try_from(self.cursor).expect("sample")) + self.offset;
-            pair.copy_from_slice(&[value, -value]);
+            for (channel, sample) in frame.iter_mut().enumerate() {
+                *sample = if channel.is_multiple_of(2) {
+                    value
+                } else {
+                    -value
+                };
+            }
             self.cursor += 1;
         }
         let n = u64::try_from(frames).expect("count");

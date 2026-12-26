@@ -228,6 +228,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
         frames: usize,
         span: Option<SourceSpan>,
         position: Duration,
+        admit: bool,
     ) -> Result<Option<usize>, AudioReadError> {
         let Some(range) = linear_range(self.key.spec(), span, frames, position) else {
             if frames != 0 {
@@ -235,6 +236,10 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
             }
             return Ok(None);
         };
+        if !admit {
+            self.clear_pending();
+            return Ok(Some(range.end));
+        }
         let start = range.start;
         let channels = usize::from(self.key.spec().channels());
         if matches!(output, Output::Planar(planes) if planes.len() < channels) {
@@ -440,6 +445,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
         self.key = key;
         self.clear_pending();
         self.staging = None;
+        self.slots = 0;
         self.cache.reserve_staging(0, scope.policy())
     }
 
