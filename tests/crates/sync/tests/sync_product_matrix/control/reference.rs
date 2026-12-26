@@ -1012,6 +1012,15 @@ pub(in super::super) struct DecodedRecorder {
     sample_limit: usize,
 }
 
+fn same_decoded_chunk(previous: &AudioChunkInfo, incoming: &AudioChunkInfo) -> bool {
+    if previous.media_end.is_some() && incoming.media_end.is_none() {
+        return false;
+    }
+    let mut normalized = *incoming;
+    normalized.media_end = previous.media_end;
+    *previous == normalized
+}
+
 impl DecodedRecorder {
     pub(in super::super) fn open() -> (Arc<Mutex<Self>>, DecodedObserver) {
         Self::with_limits(8_192, 16_777_216)
@@ -1035,8 +1044,8 @@ impl DecodedRecorder {
                 }
             };
             let key = (info.source_revision, info.frame_offset);
-            if let Some((previous, samples)) = self.capture.chunks.get(&key) {
-                let conflict = *previous != info || samples[..] != pcm[..];
+            if let Some((previous, samples)) = self.capture.chunks.get_mut(&key) {
+                let conflict = !same_decoded_chunk(previous, &info) || samples[..] != pcm[..];
                 if conflict && !self.capture.rejected {
                     tracing::warn!(
                         ?previous,
@@ -1046,6 +1055,8 @@ impl DecodedRecorder {
                         first_pcm_mismatch = ?samples.iter().zip(pcm.iter()).position(|(previous, incoming)| previous != incoming),
                         "decoder observation has conflicting source chunks"
                     );
+                } else if !conflict && info.media_end.is_some() {
+                    previous.media_end = info.media_end;
                 }
                 self.capture.rejected |= conflict;
             } else if self.capture.chunks.len() >= self.chunk_limit
@@ -1361,6 +1372,66 @@ impl DecodedCapture {
             ));
         }
         Ok(chunk)
+    }
+
+    pub(in super::super) fn consumed_variants(
+        &self,
+        geometry: &std::collections::BTreeMap<i64, consumed::Interval>,
+        capture_origin: i64,
+    ) -> Result<Vec<(usize, usize)>, String> {
+        if self.rejected {
+            return Err("decoder observer rejected or conflicted while capturing PCM".to_owned());
+        }
+        if geometry.is_empty() {
+            return Err("no consumed source intervals".to_owned());
+        }
+        let mut variants = Vec::new();
+        let mut frame = 0_u64;
+        for (&start, interval) in geometry {
+            let start = start
+                .checked_sub(capture_origin)
+                .and_then(|offset| u64::try_from(offset).ok())
+                .ok_or("invalid capture-relative frame")?;
+            if start != frame {
+                return Err(format!("expected consumed frame {frame}, got {start}"));
+            }
+            let end = start
+                .checked_add(interval.source.output_frames())
+                .ok_or("consumed output endpoint overflows")?;
+            let source_floor = |output: u64| {
+                let (numerator, denominator) = interval
+                    .source
+                    .source_ratio_at(output - start)
+                    .ok_or("missing consumed source coordinate")?;
+                u64::try_from(numerator / denominator).map_err(|error| error.to_string())
+            };
+            while frame < end {
+                let source = source_floor(frame)?;
+                let ((chunk, _), range) = self.chunk_covering(interval.identity, source)?;
+                let variant = chunk
+                    .variant_index
+                    .ok_or_else(|| format!("no decoded variant at source frame {source}"))?;
+                if variants.last().is_none_or(|(_, last)| *last != variant) {
+                    let output = usize::try_from(frame).map_err(|error| error.to_string())?;
+                    variants.push((output, variant));
+                }
+                if source_floor(end - 1)? < range.end {
+                    frame = end;
+                    break;
+                }
+                frame += 1;
+                let mut high = end;
+                while frame < high {
+                    let mid = frame.midpoint(high);
+                    if source_floor(mid)? < range.end {
+                        frame = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+            }
+        }
+        Ok(variants)
     }
 
     fn chunk_covering(
@@ -3187,6 +3258,37 @@ fn decoded_test_chunk(frame_offset: u64, samples: &[f32]) -> AudioChunk {
 }
 
 #[kithara::test(native)]
+fn consumed_variants_follow_chunk_changes_inside_one_source_span() {
+    let (recording, mut observer) = DecodedRecorder::open();
+    for (start, variant) in [(10, 2), (12, 0), (14, 0), (16, 2)] {
+        let mut chunk = decoded_test_chunk(start, &[0.25; 4]);
+        chunk.meta.variant_index = Some(variant);
+        observer.try_observe(&chunk).expect("decoded chunk");
+    }
+    let mut capture = recording.lock().view().clone();
+    let info = capture.chunks[&(7, 10)].0;
+    let interval = consumed::Interval {
+        identity: info.into(),
+        segment: 1,
+        transport_revision: None,
+        source: SourceSpan::new(10, 18, info.spec.sample_rate, 11).expect("continuous clock"),
+    };
+    let geometry = std::collections::BTreeMap::from([(128, interval)]);
+    assert_eq!(
+        capture.consumed_variants(&geometry, 128),
+        Ok(vec![(0, 2), (3, 0), (9, 2)])
+    );
+    capture.rejected = true;
+    assert!(capture.consumed_variants(&geometry, 128).is_err());
+    capture.rejected = false;
+    let (middle, _) = capture.chunks.get_mut(&(7, 14)).expect("repeated variant");
+    middle.variant_index = None;
+    assert!(capture.consumed_variants(&geometry, 128).is_err());
+    capture.chunks.remove(&(7, 14));
+    assert!(capture.consumed_variants(&geometry, 128).is_err());
+}
+
+#[kithara::test(native)]
 fn fixture_range_retains_true_eof_and_checks_every_captured_chunk() {
     let rate = NonZeroU32::new(48_000).expect("test rate");
     let spec = AudioSpec::stereo(rate);
@@ -3356,6 +3458,60 @@ fn decoded_capture_conflicting_fact_is_visible(#[case] change_metadata: bool) {
     assert_eq!(after.chunks[&(7, 0)].0, first.meta);
     assert_eq!(&after.chunks[&(7, 0)].1[..], first.as_ref());
     assert!(!before.rejected);
+}
+
+#[kithara::test(native)]
+fn decoded_capture_accepts_media_end_refinement_for_identical_chunk() {
+    let (recording, mut observer) = DecodedRecorder::with_limits(2, 16);
+    let mut initial = decoded_test_chunk(0, &[0.125, -0.25, 0.5, -0.75]);
+    initial.meta.media_end = None;
+    initial.meta.variant_index = Some(1);
+    observer.try_observe(&initial).expect("initial fact");
+    let mut populated = decoded_test_chunk(0, initial.as_ref());
+    populated.meta.media_end = Some(Duration::from_millis(61_504));
+    populated.meta.variant_index = Some(1);
+    observer
+        .try_observe(&populated)
+        .expect("populated media_end");
+    let mid = recording.lock().view().clone();
+    assert!(!mid.rejected);
+    assert_eq!(mid.chunks.len(), 1);
+    assert_eq!(
+        mid.chunks[&(7, 0)].0.media_end,
+        Some(Duration::from_millis(61_504))
+    );
+    let mut refined = decoded_test_chunk(0, initial.as_ref());
+    refined.meta.media_end = Some(Duration::from_millis(61_440));
+    refined.meta.variant_index = Some(1);
+    observer.try_observe(&refined).expect("refined media_end");
+    let after = recording.lock().view().clone();
+    assert!(!after.rejected);
+    assert_eq!(after.chunks.len(), 1);
+    assert_eq!(
+        after.chunks[&(7, 0)].0.media_end,
+        Some(Duration::from_millis(61_440))
+    );
+    let mut dropped = decoded_test_chunk(0, initial.as_ref());
+    dropped.meta.media_end = None;
+    dropped.meta.variant_index = Some(1);
+    observer.try_observe(&dropped).expect("dropped media_end");
+    let regressed = recording.lock().view().clone();
+    assert!(regressed.rejected);
+    assert_eq!(
+        regressed.chunks[&(7, 0)].0.media_end,
+        Some(Duration::from_millis(61_440))
+    );
+    let (variant_recording, mut variant_observer) = DecodedRecorder::with_limits(2, 16);
+    variant_observer
+        .try_observe(&refined)
+        .expect("baseline fact");
+    let mut conflicting_variant = decoded_test_chunk(0, initial.as_ref());
+    conflicting_variant.meta.media_end = Some(Duration::from_millis(61_440));
+    conflicting_variant.meta.variant_index = Some(2);
+    variant_observer
+        .try_observe(&conflicting_variant)
+        .expect("conflicting variant fact");
+    assert!(variant_recording.lock().view().rejected);
 }
 
 #[kithara::test(native)]

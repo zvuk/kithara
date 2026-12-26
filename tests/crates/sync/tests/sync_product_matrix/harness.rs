@@ -1,12 +1,14 @@
 #[cfg(not(target_os = "android"))]
 use kithara::warp::WarpControls;
 use kithara::{
+    assets::{AssetStore, StorageBackend},
     audio::{
         AudioDecoderConfig, DecoderBackend as EventDecoderBackend, DecoderChangeCause, DecoderEvent,
     },
     command::{Seq, When},
     decode::DecoderBackend,
     events::TrackId,
+    link::SyncStatus,
     play::{DeckMixSettingsChange, Settled, TrackSettings, TrackSnapshot},
     render::bridge::{Slot, SlotSnapshot},
     signal::SegmentId,
@@ -167,7 +169,7 @@ pub(crate) struct ProductHarness {
     block_frames: usize,
     pub(crate) host: OfflineHostHarness<TestPools, LinkedOwner<TestPools>>,
     master: TapProbe,
-    output_frames: u64,
+    pub(super) output_frames: u64,
     provider: Provider,
     grids: Vec<Arc<BeatGridModel>>,
     worker: PlayWorker<TestPools>,
@@ -355,7 +357,7 @@ fn curve_evidence_references_preserve_every_exact_definition() {
     assert_eq!(definitions.len(), curves.len());
 }
 
-fn native_start_at(
+pub(super) fn native_start_at(
     observation: &LinkObservation,
     item: TrackId,
     seq: Seq,
@@ -529,6 +531,14 @@ fn segment_custody(
 struct DeckSetup {
     track: Option<TrackSettings>,
     fx: Vec<FxSlot>,
+    initial_variants: Vec<usize>,
+}
+
+pub(super) fn assert_sync_binding(status: SyncStatus) {
+    assert!(
+        matches!(status, SyncStatus::On | SyncStatus::Correcting { .. }),
+        "a playing synchronized track must expose its steady binding or finite correction: {status:?}"
+    );
 }
 
 fn linked_mixer() -> kithara::play::DeckMixerConfig {
@@ -713,7 +723,15 @@ impl ProductHarness {
         decoder: Option<DecoderBackend>,
         setup: DeckSetup,
     ) -> Self {
-        let DeckSetup { track, fx } = setup;
+        let DeckSetup {
+            track,
+            fx,
+            initial_variants,
+        } = setup;
+        assert!(
+            initial_variants.is_empty() || initial_variants.len() == case.decks,
+            "initial_variants must be empty or match deck count"
+        );
         let provider = prepared.provider();
         let sources: Vec<_> = prepared
             .paths
@@ -798,13 +816,30 @@ impl ProductHarness {
                 .insert_linked(queue, observation)
                 .await
                 .unwrap_or_else(|error| panic!("{}: insert deck {index}: {error}", case.id));
+            let store = if initial_variants.is_empty() {
+                memory_asset_store()
+            } else {
+                AssetStore::builder(kithara_integration_tests::bufpool_ext::pools())
+                    .backend(StorageBackend::Memory)
+                    .cache_capacity(NonZeroUsize::new(128).expect("alignment cache is nonzero"))
+                    .build()
+            };
             let config = ResourceConfig::for_src(
                 ResourceSrc::parse(&source)
                     .unwrap_or_else(|error| panic!("{}: parse source {source}: {error}", case.id)),
             )
-            .downloader(prepared.server.modeled_downloader())
-            .store(memory_asset_store())
-            .initial_abr_mode(AbrMode::manual(0))
+            .downloader(
+                prepared
+                    .deck_b_downloader
+                    .as_ref()
+                    .filter(|_| index == 1)
+                    .cloned()
+                    .unwrap_or_else(|| prepared.server.modeled_downloader()),
+            )
+            .store(store)
+            .initial_abr_mode(AbrMode::manual(
+                initial_variants.get(index).copied().unwrap_or(0),
+            ))
             .discriminator(format!("{}-{provider:?}-{index}", case.id));
             let events = deck.bus().scoped();
             decoder_receivers.push(events.subscribe::<DecoderEvent>());
@@ -1134,6 +1169,10 @@ impl ProductHarness {
             CaptureMode::SourceBoundaries,
         )
         .await
+    }
+
+    pub(super) fn declick_frames(sample_rate: NonZeroU32) -> usize {
+        linked_mixer().declick_frames(sample_rate).get()
     }
 
     pub(super) fn captured_source_geometry(
@@ -1583,7 +1622,7 @@ impl ProductHarness {
                     if ordinal + 1 == placements.len() {
                         let status = observation.tracks.iter().find(|track| track.track.item == item)
                             .ok_or_else(|| "selected relocation has no published Linked snapshot".to_owned())?.sync;
-                        let errors = if matches!(status, kithara::link::SyncStatus::Correcting { .. }) {
+                        let errors = if matches!(status, SyncStatus::Correcting { .. }) {
                             anchor.corrected_consumption_failures(&model, &host_grid, consumed, segment, observation, item)?
                         } else {
                             anchor.consumption_failures(&model, evaluation_rate, &host_grid, consumed, segment)?
@@ -1649,13 +1688,7 @@ impl ProductHarness {
                 snapshot.track.status,
                 OwnerTrackStatus::Playing { .. }
             ));
-            assert!(
-                matches!(
-                    snapshot.sync,
-                    kithara::link::SyncStatus::On | kithara::link::SyncStatus::Correcting { .. }
-                ),
-                "a playing synchronized track must expose its steady binding or finite correction"
-            );
+            assert_sync_binding(snapshot.sync);
             let evaluation_rate = deck
                 .observe(|observation| observation.consumed_rate)
                 .expect("real DeckPass grid evaluation axis");
@@ -1750,7 +1783,7 @@ impl ProductHarness {
                     continue;
                 }
             };
-            if matches!(snapshot.sync, kithara::link::SyncStatus::Correcting { .. }) {
+            if matches!(snapshot.sync, SyncStatus::Correcting { .. }) {
                 continue;
             }
             let binding = super::binding::check(
@@ -1898,6 +1931,30 @@ impl ProductHarness {
             DeckSetup {
                 track: Some(track),
                 fx,
+                ..DeckSetup::default()
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn new_with_variant_capture(
+        case: SyncCase,
+        prepared: &PreparedSources,
+        decoder: DecoderBackend,
+        variants: [usize; 2],
+        fx: Vec<FxSlot>,
+    ) -> Self {
+        Self::build(
+            case,
+            prepared,
+            Start::Seconds(0.0),
+            Audible::Mix,
+            BLOCK_FRAMES,
+            Some(decoder),
+            DeckSetup {
+                track: Some(TrackSettings::default()),
+                fx,
+                initial_variants: variants.to_vec(),
             },
         )
         .await
@@ -2394,7 +2451,7 @@ impl ProductHarness {
         self.settle(case, 2).await;
     }
 
-    async fn tick_all(&self, case: SyncCase) -> kithara::warp::BeatGridSnapshot {
+    pub(super) async fn tick_all(&self, case: SyncCase) -> kithara::warp::BeatGridSnapshot {
         let controls: Vec<_> = self
             .decks
             .iter()

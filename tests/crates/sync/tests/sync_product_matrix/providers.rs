@@ -1,5 +1,7 @@
 use std::{collections::BTreeMap, sync::OnceLock};
 
+use kithara::download::Downloader;
+
 use super::{cases::*, imports::*};
 use crate::providers::sources;
 pub(crate) use crate::providers::{HlsProtection, Provider};
@@ -123,10 +125,11 @@ impl Provider {
 }
 
 pub(crate) struct PreparedSources {
-    provider: Provider,
     pub(crate) server: TestServerHelper,
     pub(crate) paths: Vec<String>,
+    pub(super) deck_b_downloader: Option<Downloader>,
     grids: OnceLock<Vec<Arc<BeatGridModel>>>,
+    provider: Provider,
 }
 
 impl PreparedSources {
@@ -137,6 +140,11 @@ impl PreparedSources {
 
     pub(super) fn grids(&self) -> &[Arc<BeatGridModel>] {
         self.grids.get_or_init(|| self.provider.beat_grids())
+    }
+
+    pub(super) fn with_grid(mut self, grid: Arc<BeatGridModel>) -> Self {
+        self.grids = OnceLock::from(vec![grid]);
+        self
     }
 
     pub(crate) fn start_seconds(&self, deck: usize, start: Start) -> f64 {
@@ -171,10 +179,11 @@ pub(crate) async fn prepared_sources(provider: Provider) -> PreparedSources {
     let paths = paths.expect("fixture sources arrive within their liveness budget");
     hang_reset!();
     PreparedSources {
-        provider,
         server,
         paths,
+        deck_b_downloader: None,
         grids: OnceLock::new(),
+        provider,
     }
 }
 
