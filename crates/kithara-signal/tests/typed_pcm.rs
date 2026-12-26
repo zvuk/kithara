@@ -248,7 +248,9 @@ where
 #[kithara::test]
 fn twelve_formats_keep_exact_codes_across_trim_and_views() {
     keep_codes::<f32>(&[0.25, -0.5, 0.75, -1.0, 1.25, -1.5, 0.125, -0.0625]);
-    keep_codes::<f64>(&[0.25, -0.5, 0.75, -1.0, 1.25, -1.5, 0.125, -0.0625]);
+    keep_codes::<f64>(&std::array::from_fn(|i| {
+        f64::from_bits(1.0_f64.to_bits() + u64::try_from(i).expect("fixture index"))
+    }));
     keep_codes::<i8>(&[1, -2, 3, -4, 5, -6, 7, -8]);
     keep_codes::<u8>(&[1, 2, 3, 4, 200, 201, 202, 203]);
     keep_codes::<i16>(&[100, -200, 300, -400, 500, -600, 700, -800]);
@@ -266,7 +268,9 @@ fn twelve_formats_keep_exact_codes_across_trim_and_views() {
         3_000_000_002,
         3_000_000_003,
     ]);
-    keep_codes::<i64>(&[1, -2, 3, -4, 5, -6, 7, -8]);
+    keep_codes::<i64>(&std::array::from_fn(|i| {
+        i64::MAX - i64::try_from(i).expect("fixture index")
+    }));
     keep_codes::<u64>(&[
         1,
         2,

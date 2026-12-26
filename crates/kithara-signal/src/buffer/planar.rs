@@ -133,8 +133,7 @@ impl<B: PlaneStorage> PlanarStorage<B> {
                     channels,
                     frames: frames.get(),
                 })?;
-        let silence = B::silence()?;
-        self.reserve_frames(FrameCount::new(end))?;
+        let silence = self.reserve_frames(FrameCount::new(end))?;
         self.samples.expose(
             channels,
             self.stride.get(),
@@ -150,11 +149,11 @@ impl<B: PlaneStorage> PlanarStorage<B> {
         self.frames
     }
 
-    fn reserve_frames(&mut self, frames: FrameCount) -> Result<(), SignalError> {
+    fn reserve_frames(&mut self, frames: FrameCount) -> Result<B::Element, SignalError> {
         let silence = B::silence()?;
         let old_stride = self.stride.get();
         if frames.get() <= old_stride.saturating_sub(self.start) {
-            return Ok(());
+            return Ok(silence);
         }
         let channels = self.spec.channel_count()?.get();
         let stride = if frames.get() <= old_stride {
@@ -196,15 +195,14 @@ impl<B: PlaneStorage> PlanarStorage<B> {
         }
         self.start = 0;
         self.stride = FrameCount::new(stride);
-        Ok(())
+        Ok(silence)
     }
 
     /// Change the logical frame count, growing pooled storage when necessary.
     /// # Errors
     /// Returns [`SignalError`] when the requested storage cannot be represented or reserved.
     pub fn resize_frames(&mut self, frames: FrameCount) -> Result<(), SignalError> {
-        let silence = B::silence()?;
-        self.reserve_frames(frames)?;
+        let silence = self.reserve_frames(frames)?;
         if frames > self.frames {
             let channels = self.spec.channel_count()?.get();
             let old_frames = self.frames.get();
@@ -272,7 +270,6 @@ impl<B: PlaneStorage> PlanarStorage<B> {
 
     fn with_storage(samples: B, spec: AudioSpec, frames: FrameCount) -> Result<Self, SignalError> {
         spec.sample_count(frames)?;
-        B::silence()?;
         let mut buffer = Self {
             spec,
             samples,
