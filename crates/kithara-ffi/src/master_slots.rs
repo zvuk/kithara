@@ -1,11 +1,13 @@
 use kithara::host::{FxParamChange, FxSlotAddress, FxSlotChange, FxSlotEdit, MasterFx};
 use kithara_command::When;
 
-use super::session::with_active;
-use crate::{player::AudioPlayer, types::FfiError};
+use crate::{player::AudioPlayer, types::FfiError, with_session};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    all(feature = "uniffi", not(target_arch = "wasm32")),
+    derive(uniffi::Enum)
+)]
 #[non_exhaustive]
 pub enum FfiMasterFx {
     Sub,
@@ -43,7 +45,10 @@ impl TryFrom<MasterFx> for FfiMasterFx {
 
 /// Slot and control indices start at zero. Select None to clear a position.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    all(feature = "uniffi", not(target_arch = "wasm32")),
+    derive(uniffi::Enum)
+)]
 #[non_exhaustive]
 pub enum FfiMasterEdit {
     Select {
@@ -64,7 +69,10 @@ pub enum FfiMasterEdit {
 
 /// Confirmed native controls in processor order. Empty positions have no controls.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    all(feature = "uniffi", not(target_arch = "wasm32")),
+    derive(uniffi::Record)
+)]
 #[non_exhaustive]
 pub struct FfiMasterSlot {
     pub choice: Option<FfiMasterFx>,
@@ -102,21 +110,21 @@ impl From<FfiMasterEdit> for FxSlotChange {
     }
 }
 
-#[cfg_attr(feature = "uniffi", uniffi::export)]
+#[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), uniffi::export)]
 impl AudioPlayer {
     /// Submit one atomic batch for the next session frame.
     /// # Errors
     /// Returns an error if the session is unavailable or refuses the batch.
     pub fn edit_master_slots(&self, edits: Vec<FfiMasterEdit>) -> Result<(), FfiError> {
         let changes = edits.into_iter().map(FxSlotChange::from).collect();
-        with_active(|host| host.fx(When::Next, changes)).map_err(FfiError::from)
+        with_session(|host| host.fx(When::Next, changes)).map_err(FfiError::from)
     }
 
     /// Read all assignable positions in signal order from one confirmed snapshot.
     /// # Errors
     /// Returns an error if the session or a processor is unavailable.
     pub fn master_slots(&self) -> Result<Vec<FfiMasterSlot>, FfiError> {
-        let snapshot = with_active(|host| Ok(host.fx_snapshot()))?;
+        let snapshot = with_session(|host| Ok(host.fx_snapshot()))?;
         snapshot
             .master()
             .iter()
@@ -132,69 +140,5 @@ impl AudioPlayer {
                 })
             })
             .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ::kithara::platform::{CancelScope, time::Duration};
-    use kithara_test_utils::{kithara, wait_until_blocking};
-
-    use super::*;
-    use crate::{config::FfiPlayerConfig, mock};
-
-    #[kithara::test(native)]
-    fn master_edits_round_trip_through_the_active_session() {
-        crate::native::session::mock::offline_master();
-        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("player");
-        let scope = CancelScope::new(None);
-        let mut cursor = 0;
-        let mut confirm = |choice: Option<FfiMasterFx>, enabled: bool, controls: &[f64]| {
-            wait_until_blocking(Duration::from_secs(2), "master edit", || {
-                mock::render(cursor..cursor + 512, &scope.token()).expect("offline render");
-                cursor += 512;
-                let slots = player.master_slots().expect("confirmed positions");
-                assert_eq!(slots.len(), 4);
-                let current = &slots[0];
-                current.choice == choice
-                    && current.is_enabled == enabled
-                    && current.controls == controls
-            })
-            .expect("confirmed master slot");
-            let snapshot = with_active(|host| Ok(host.fx_snapshot())).expect("active session");
-            let first = &snapshot.master()[0];
-            assert_eq!(first.choice(), choice.map(MasterFx::from));
-            let mut values: Vec<_> = first.params().map(|param| param.value()).collect();
-            assert_eq!(values.pop(), choice.map(|_| f64::from(enabled)));
-            assert_eq!(values, controls);
-        };
-        let glue = FfiMasterFx::Glue;
-        let switch = |enabled| FfiMasterEdit::Switch { slot: 0, enabled };
-        let select = |choice| FfiMasterEdit::Select { slot: 0, choice };
-        let amount = |value| FfiMasterEdit::Control {
-            slot: 0,
-            choice: glue,
-            index: 0,
-            value,
-        };
-        player
-            .edit_master_slots(vec![select(Some(glue)), amount(0.75), switch(true)])
-            .expect("assign");
-        confirm(Some(glue), true, &[0.75]);
-        player
-            .edit_master_slots(vec![switch(false)])
-            .expect("bypass");
-        confirm(Some(glue), false, &[0.75]);
-        assert!(matches!(
-            player.edit_master_slots(vec![switch(true), amount(1.5)]),
-            Err(FfiError::InvalidArgument { .. })
-        ));
-        confirm(Some(glue), false, &[0.75]);
-        player.edit_master_slots(vec![select(None)]).expect("clear");
-        confirm(None, false, &[]);
-        player
-            .edit_master_slots(vec![select(Some(glue))])
-            .expect("recall");
-        confirm(Some(glue), false, &[0.75]);
     }
 }

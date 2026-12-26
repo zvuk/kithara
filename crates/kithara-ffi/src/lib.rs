@@ -8,6 +8,7 @@ use kithara::events::TrackId;
 uniffi::custom_type!(TrackId, u64, { remote });
 
 mod core;
+pub mod master_slots;
 #[cfg(feature = "mock")]
 pub mod mock;
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,11 +23,13 @@ pub(crate) use core::registry;
 pub use core::{analysis, item, layout, observer, types};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{EventBridge, FFI_RUNTIME, Inner, Router};
+pub(crate) use native::{
+    EventBridge, FFI_RUNTIME, Inner, Router, session::with_active as with_session,
+};
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{asset, cipher, config, logging, master_slots, meter, salt};
+pub use native::{asset, cipher, config, logging, meter, salt};
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::inner::Inner;
+pub(crate) use web::{bridge::with_session, inner::Inner};
 mod consts;
 
 #[cfg(doctest)]

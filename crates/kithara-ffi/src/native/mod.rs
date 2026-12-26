@@ -8,7 +8,6 @@ pub(crate) mod inner;
 pub(crate) mod layout;
 mod linked;
 pub mod logging;
-pub mod master_slots;
 pub mod meter;
 pub(crate) mod pools;
 mod runtime;

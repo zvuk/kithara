@@ -28,11 +28,13 @@ use kithara::{
         FxSlotChange, FxSlotEdit, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, RouteKnob,
         SessionDuckingMode,
     },
-    queue::{Queue, QueueConfig, QueueControl, Transition},
+    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
     signal::{AudioSpec, SessionFrame},
 };
 use kithara_integration_tests::{
+    audio_artifact::{AudioArtifactTap, artifact_label},
     bufpool_ext::TestPools,
+    mock::PcmDeck,
     offline::{
         OfflinePlayer, OfflinePlayerOptions, ROOMY_CAPACITY, append_source_loaded, asset_source,
         fx_slot, host::FxSlot, load_source, play_source, render_blocks,
@@ -529,6 +531,20 @@ async fn second_deck(
     kithara::host::HostOwned<Queue<TestPools>>,
     QueueControl<TestPools>,
 ) {
+    second_source(
+        harness,
+        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
+    )
+    .await
+}
+
+async fn second_source(
+    harness: &OfflinePlayer,
+    source: TrackSource<TestPools>,
+) -> (
+    kithara::host::HostOwned<Queue<TestPools>>,
+    QueueControl<TestPools>,
+) {
     let owned = harness
         .insert(Queue::new(
             QueueConfig::builder()
@@ -537,21 +553,162 @@ async fn second_deck(
         ))
         .await;
     let control = owned.control().clone();
-    let id = append_source_loaded(
-        harness,
-        &control,
-        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()),
-    )
-    .await;
+    let id = append_source_loaded(harness, &control, source).await;
     harness
         .run(&control, move |queue| {
             queue
                 .select(id, Transition::None)
-                .expect("select the constant");
+                .expect("select the second deck");
             queue.play();
         })
         .await;
     (owned, control)
+}
+
+/// A quiet transient-rich deck overlaps a dense clipped deck. Repeat the
+/// same overlap for each on and off comparison before the first deck leaves.
+fn listening_decks(period: usize) -> [PcmDeck; 2] {
+    use std::f64::consts::TAU;
+
+    use num_traits::ToPrimitive as _;
+
+    let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("fixture rate"));
+    let mut quiet = Vec::new();
+    let mut loud = Vec::new();
+    for frame in 0..17 * period {
+        let phase = (frame % period).to_f64().expect("phase") / period.to_f64().expect("period");
+        let cycle = frame / period;
+        let incoming = match cycle {
+            0 => 0.0,
+            1 => 0.60 * phase,
+            12 => 0.60 * (1.0 - phase),
+            13 => 0.0,
+            14 => phase,
+            15.. => 1.0,
+            _ => 0.60,
+        };
+        let outgoing = match cycle {
+            0..=13 => 1.0,
+            14 => 1.0 - phase,
+            _ => 0.0,
+        };
+        let sine = |cycles: f64| (TAU * phase * cycles).sin();
+        let kick = (-18.0 * (2.0 * phase).fract()).exp() * sine(52.0);
+        for side in [-1.0, 1.0] {
+            let older = 0.09 * sine(204.0) + 0.22 * kick + side * 0.05 * sine(79.0);
+            let modern =
+                (2.0 * sine(307.0) + 0.4 * kick + side * 0.25 * sine(619.0)).clamp(-0.88, 0.88);
+            quiet.push((outgoing * older).to_f32().expect("bounded signal"));
+            loud.push((incoming * modern).to_f32().expect("bounded signal"));
+        }
+    }
+    [quiet, loud].map(|samples| PcmDeck::from_interleaved(spec, &samples))
+}
+
+#[kithara::test(tokio, platform = all, timeout(Long))]
+#[case::neutral(0.0)]
+#[case::default_amount(1.0 / 3.0)]
+#[case::full(1.0)]
+async fn overlapping_decks_through_each_master_position_and_the_whole_chain(#[case] amount: f64) {
+    const BLOCKS: usize = 80;
+    let [quiet, loud] = listening_decks(BLOCKS * BLOCK);
+    let player = session(Vec::new(), production_master_fx(), SessionDuckingMode::Off).await;
+    let h = load_source(player, quiet.source()).await;
+    let (owned, _control) = second_source(&h, loud.source()).await;
+    let mut artifact =
+        AudioArtifactTap::from_env(&artifact_label(), SAMPLE_RATE, 2).expect("listening tap");
+    let edits = vec![
+        control(Master(0), MasterFx::Sub, 0, 150.0),
+        control(Master(1), MasterFx::Tone, 1, 1.4),
+        control(Master(2), MasterFx::Glue, 0, amount),
+        control(Master(3), MasterFx::Drive, 0, 1.0),
+    ];
+    h.host()
+        .fx(When::Next, edits)
+        .await
+        .expect("native controls");
+    let mut dry = Vec::new();
+    let mut quiet_energy = 0.0;
+    for (cycle, (label, mask)) in [
+        ("quiet", 0),
+        ("overlap", 0),
+        ("dry", 0),
+        ("Sub", 1),
+        ("Sub off", 0),
+        ("Tone", 2),
+        ("Tone off", 0),
+        ("Glue", 4),
+        ("Glue off", 0),
+        ("Drive", 8),
+        ("Drive off", 0),
+        ("all", 15),
+        ("return to quiet", 15),
+        ("quiet mastered", 15),
+        ("crossfade", 15),
+        ("loud", 15),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let edits = (0..4)
+            .map(|i| switch(Master(i), mask & (1 << i) != 0))
+            .collect();
+        h.host()
+            .fx(When::Next, edits)
+            .await
+            .expect("switch positions");
+        let take = render_blocks(&h, BLOCKS).await;
+        assert_eq!(take.len(), 2 * BLOCKS * BLOCK);
+        assert!(
+            take.iter()
+                .all(|sample| sample.is_finite() && sample.abs() <= 0.98001)
+        );
+        let steady = &take[BLOCKS * BLOCK..];
+        assert!(steady.iter().any(|sample| sample.abs() > 0.01), "{label}");
+        let energy = steady.iter().map(|sample| sample * sample).sum::<f32>();
+        if cycle == 0 || cycle == 13 {
+            quiet_energy = energy;
+        } else if cycle == 2 || cycle == 15 {
+            assert!(energy > 2.0 * quiet_energy, "{label}: missing loud deck");
+        }
+        if cycle == 2 {
+            dry.extend_from_slice(steady);
+        } else if (3..=11).contains(&cycle) {
+            let error = steady
+                .iter()
+                .zip(&dry)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            if mask == 0 || (mask == 4 && amount == 0.0) {
+                assert!(error < 1e-5, "{label}: bypass error {error}");
+            } else {
+                assert!(error > 1e-5, "{label}: processor must change the overlap");
+            }
+        }
+        let snapshot = h.host().fx_snapshot().await;
+        assert_eq!(
+            snapshot.master()[2]
+                .params()
+                .next()
+                .expect("Amount")
+                .value(),
+            amount
+        );
+        for (i, slot) in snapshot.master()[..4].iter().enumerate() {
+            assert_eq!(
+                slot.params().last().expect("Enabled").value(),
+                f64::from(mask & (1 << i) != 0),
+                "{label}"
+            );
+        }
+        if let Some(tap) = &mut artifact {
+            tap.mark(label);
+            tap.push(&take);
+        }
+    }
+    assert_eq!(h.metrics().underruns(), 0);
+    drop(owned);
+    h.close().await;
 }
 
 #[kithara::test(tokio, platform = all)]
