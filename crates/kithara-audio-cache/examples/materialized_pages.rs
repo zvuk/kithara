@@ -19,10 +19,11 @@ fn build(
     scope: &CancelScope,
     root: &Path,
 ) -> Result<AudioCache<Pools>, Box<dyn std::error::Error>> {
-    let config = PoolConfig::builder().max_buffers(8).build();
+    let bytes = PoolConfig::builder().max_buffers(32).build();
+    let graph = PoolConfig::builder().max_buffers(8).build();
     let pools = Pools::builder(OverallBudget(1 << 20))
-        .bytes(config)
-        .graph(config)
+        .bytes(bytes)
+        .graph(graph)
         .build()?;
     let disk = AudioDisk::open(
         AssetStore::builder(pools.clone())

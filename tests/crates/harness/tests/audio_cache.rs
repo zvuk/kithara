@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use kithara::{platform::sync::mpsc::channel, signal::AudioSpec};
+use ::kithara::{platform::sync::mpsc::channel, signal::AudioSpec};
 use kithara_audio_cache::{
     AudioCache, AudioCacheConfig, CacheError, MaterializedAudio, ReadOutcome, TrackScope,
 };
