@@ -516,7 +516,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(stages, [(rate, rate, false)]);
+            assert_eq!(stages, [(44_100, rate, true)]);
         }
     }
 

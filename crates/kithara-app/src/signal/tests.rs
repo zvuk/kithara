@@ -37,6 +37,7 @@ use crate::{
     deck::TempoPercent,
     engine::DeckSnapshot,
     mix::MixStrip,
+    pools::AppQueueControl,
     state::{UiState, apply_event, resync_after_lag},
 };
 
@@ -109,7 +110,7 @@ pub(crate) fn stamp_shared(d: &mut DeckSnapshot) {
 
 pub(crate) fn fixture_deck(letter: &'static str, idx: usize, loaded: bool) -> DeckSnapshot {
     let (e, def) = (UiState::empty(), TrackSettings::default());
-    let mut d = build_snap((&e, None, None), &[], def, (OM::SharedMixer, false));
+    let mut d = build_snap((&e, None, None), &[], def, (OM::SharedMixer, false, R48));
     (d.letter, d.strip) = (letter, MixStrip::new(idx, 2));
     if loaded {
         stamp_shared(&mut d);
@@ -117,9 +118,14 @@ pub(crate) fn fixture_deck(letter: &'static str, idx: usize, loaded: bool) -> De
     d
 }
 
-fn build_snap(ctx: SnapCtx<'_>, eq: &[GainDb], cfg: TrackSettings, m: (OM, bool)) -> DeckSnapshot {
+fn build_snap(
+    ctx: SnapCtx<'_>,
+    eq: &[GainDb],
+    cfg: TrackSettings,
+    m: (OM, bool, u32),
+) -> DeckSnapshot {
     let (mut dev, mut out) = (shared_device(), SignalOutputContext::default());
-    (dev.mode, dev.channels, dev.sample_rate_hz) = (m.0, Some(2), Some(R48));
+    (dev.mode, dev.channels, dev.sample_rate_hz) = (m.0, Some(2), Some(m.2));
     (out.active_source, out.device, out.eq_active) = (ctx.2, Some(dev), m.1);
     let b = DeckSnapshot::builder().id(::kithara::host::DeckId::allocate().expect("id"));
     let b = b.letter("a").strip(MixStrip::new(0, 1));
@@ -258,12 +264,60 @@ fn check_t0(d: &DeckSnapshot, (o, v, c, hz): &(TO, Option<u32>, AC, u32)) -> boo
 }
 
 fn shared_snapshot(state: &Mutex<UiState>, source: Source) -> DeckSnapshot {
+    snapshot_at_host(state, source, R48)
+}
+
+fn snapshot_at_host(state: &Mutex<UiState>, source: Source, host: u32) -> DeckSnapshot {
     build_snap(
         (&state.lock(), None, Some(source)),
         &[],
         TrackSettings::default(),
-        (OM::SharedMixer, false),
+        (OM::SharedMixer, false, host),
     )
+}
+
+fn drain_apply(rx: &mut EventReceiver<AE>, n: usize, q: &AppQueueControl, state: &Mutex<UiState>) {
+    for _ in 0..n {
+        let env = rx.try_recv().expect("queued event");
+        apply_event(&env.event, &env.meta, q, state);
+    }
+}
+
+fn conversion_count(deck: &DeckSnapshot) -> usize {
+    let path = deck.signal_path.as_ref().expect("the track is loaded");
+    let SignalPathStage::Resampling {
+        decoder_resampler,
+        playback_resampler,
+        ..
+    } = &path.stages[5]
+    else {
+        panic!("resampling precedes the output device");
+    };
+    [*decoder_resampler, *playback_resampler]
+        .into_iter()
+        .flatten()
+        .filter(|stage| {
+            stage.bypassed == Some(false)
+                || matches!(
+                    (stage.input_rate_hz, stage.output_rate_hz),
+                    (Some(input), Some(output)) if input > 0 && output > 0 && input != output
+                )
+        })
+        .count()
+}
+
+fn src_reason_count(deck: &DeckSnapshot) -> usize {
+    match deck
+        .signal_path
+        .as_ref()
+        .and_then(|path| path.verdict.as_ref())
+    {
+        Some(SignalPathVerdict::Altered(reasons)) => reasons
+            .iter()
+            .filter(|reason| **reason == AlterationReason::SampleRateConversion)
+            .count(),
+        _ => 0,
+    }
 }
 
 fn check_resamplers(
@@ -305,7 +359,7 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue(sh
     let (host, q) = queue_off().await;
     let state = Mutex::new(UiState::new(&q));
     let (def, both) = (TrackSettings::default(), (true, true));
-    let (sh_flat, sh_eq) = ((OM::SharedMixer, false), (OM::SharedMixer, true));
+    let (sh_flat, sh_eq) = ((OM::SharedMixer, false, R48), (OM::SharedMixer, true, R48));
     let snap = |id, c, eq: &[GainDb], m| build_snap((&state.lock(), c, id), eq, def, m);
     let sh = |id| snap(id, None, &[], sh_flat);
     let status = |id, idx: usize| sh(id).signal_path_view.stages[idx].status;
@@ -421,7 +475,7 @@ async fn live_signal_projection_tracks_resampling_route_abr_dsp_and_catalogue(sh
         previous_route: RouteDescription::default(),
     };
     on(AE::Session(rc));
-    let ex = (OM::ExclusiveDirect, false);
+    let ex = (OM::ExclusiveDirect, false, R48);
     assert_eq!(status(cur, 5), StageStatus::Unverified);
     assert_eq!(verdict(cur, &[], ex), VerdictKind::Unverified);
     assert_eq!(sh(c2).signal_path_view.stages[5].detail, "Active");
@@ -695,6 +749,225 @@ async fn reopened_track_uses_new_facts_after_queue_events_drain_first(short_wav:
     assert!(check_t0(&snapshot(), &(TO::Local, None, AC::Mp3, R44)));
     check_resamplers(
         &snapshot(),
+        Some(resampler((R44, R48), false)),
+        Some(resampler((R48, R48), true)),
+    );
+    host.close().await;
+}
+
+#[kithara::test(native, tokio)]
+#[case::up_playback_first(R44, R48, true)]
+#[case::up_decoder_first(R44, R48, false)]
+#[case::same_playback_first(R48, R48, true)]
+#[case::same_decoder_first(R48, R48, false)]
+#[case::down_playback_first(R48, R44, true)]
+#[case::down_decoder_first(R48, R44, false)]
+async fn real_receiver_collapses_native_host_aggregate_with_decoder(
+    short_wav: String,
+    #[case] native: u32,
+    #[case] host_rate: u32,
+    #[case] playback_first: bool,
+) {
+    let (host, q) = queue_off().await;
+    let (id, _) = track(&host, 1, &short_wav).await;
+    let state = Mutex::new(UiState::new(&q));
+    let bus = EventBus::default();
+    let scoped = scope(&bus, id);
+    let source = (id, scoped.id());
+    let mut rx: EventReceiver<AE> = bus.subscribe();
+    scoped.publish(decoder_changed(AC::Flac, CF::Flac, native, None));
+    drain_apply(&mut rx, 1, &q, &state);
+    let converted = native != host_rate;
+    if playback_first {
+        scoped.publish(playback_resampler(native, host_rate));
+        drain_apply(&mut rx, 1, &q, &state);
+        check_resamplers(
+            &snapshot_at_host(&state, source, host_rate),
+            None,
+            Some(resampler((native, host_rate), !converted)),
+        );
+        scoped.publish(decoder_resampler(native, host_rate));
+    } else {
+        scoped.publish(decoder_resampler(native, host_rate));
+        drain_apply(&mut rx, 1, &q, &state);
+        check_resamplers(
+            &snapshot_at_host(&state, source, host_rate),
+            Some(resampler((native, host_rate), !converted)),
+            None,
+        );
+        scoped.publish(playback_resampler(native, host_rate));
+    }
+    drain_apply(&mut rx, 1, &q, &state);
+    let decoder = Some(resampler((native, host_rate), !converted));
+    let playback = Some(resampler((host_rate, host_rate), true));
+    let snap = snapshot_at_host(&state, source, host_rate);
+    assert!(check_t0(&snap, &(TO::Local, None, AC::Flac, native)));
+    check_resamplers(&snap, decoder, playback);
+    assert_eq!(conversion_count(&snap), usize::from(converted));
+    assert_eq!(src_reason_count(&snap), usize::from(converted));
+    if converted {
+        assert_eq!(
+            snap.signal_path
+                .as_ref()
+                .and_then(|path| path.verdict.clone()),
+            Some(SignalPathVerdict::Altered(vec![
+                AlterationReason::SampleRateConversion
+            ]))
+        );
+        assert_eq!(snap.signal_path_view.verdict, VerdictKind::Altered);
+        assert_eq!(snap.signal_path_view.stages[5].status, StageStatus::Active);
+        assert!(snap.signal_path_view.stages[5].detail.contains("kHz ->"));
+    } else {
+        assert_eq!(
+            snap.signal_path
+                .as_ref()
+                .and_then(|path| path.verdict.clone()),
+            Some(SignalPathVerdict::Shared)
+        );
+        assert_eq!(snap.signal_path_view.verdict, VerdictKind::Shared);
+    }
+    host.close().await;
+}
+
+#[kithara::test(native, tokio)]
+#[case::playback_only(false)]
+#[case::distinct_decoder(true)]
+async fn real_receiver_keeps_aggregate_playback_without_matching_decoder(
+    short_wav: String,
+    #[case] distinct: bool,
+) {
+    let (host, q) = queue_off().await;
+    let (id, _) = track(&host, 1, &short_wav).await;
+    let state = Mutex::new(UiState::new(&q));
+    let bus = EventBus::default();
+    let scoped = scope(&bus, id);
+    let source = (id, scoped.id());
+    let mut rx: EventReceiver<AE> = bus.subscribe();
+    scoped.publish(decoder_changed(AC::Flac, CF::Flac, R44, None));
+    drain_apply(&mut rx, 1, &q, &state);
+    if distinct {
+        scoped.publish(playback_resampler(R44, R44));
+        drain_apply(&mut rx, 1, &q, &state);
+        scoped.publish(decoder_resampler(R44, R48));
+        drain_apply(&mut rx, 1, &q, &state);
+    } else {
+        scoped.publish(playback_resampler(R44, R48));
+        drain_apply(&mut rx, 1, &q, &state);
+    }
+    let decoder = distinct.then_some(resampler((R44, R48), false));
+    let playback = Some(if distinct {
+        resampler((R44, R44), true)
+    } else {
+        resampler((R44, R48), false)
+    });
+    let host_rate = if distinct { R44 } else { R48 };
+    let snap = snapshot_at_host(&state, source, host_rate);
+    assert!(check_t0(&snap, &(TO::Local, None, AC::Flac, R44)));
+    check_resamplers(&snap, decoder, playback);
+    assert_eq!(conversion_count(&snap), 1);
+    assert_eq!(src_reason_count(&snap), 1);
+    assert_eq!(
+        snap.signal_path
+            .as_ref()
+            .and_then(|path| path.verdict.clone()),
+        Some(SignalPathVerdict::Altered(vec![
+            AlterationReason::SampleRateConversion
+        ]))
+    );
+    host.close().await;
+}
+
+#[kithara::test(native, tokio)]
+async fn real_receiver_route_change_drops_stale_native_host_aggregate(short_wav: String) {
+    let (host, q) = queue_off().await;
+    let (id, _) = track(&host, 1, &short_wav).await;
+    let state = Mutex::new(UiState::new(&q));
+    let bus = EventBus::default();
+    let scoped = scope(&bus, id);
+    let source = (id, scoped.id());
+    let mut rx: EventReceiver<AE> = bus.subscribe();
+    scoped.publish(decoder_changed(AC::Flac, CF::Flac, R44, None));
+    scoped.publish(playback_resampler(R44, R48));
+    scoped.publish(decoder_resampler(R44, R48));
+    drain_apply(&mut rx, 3, &q, &state);
+    let collapsed = snapshot_at_host(&state, source, R48);
+    check_resamplers(
+        &collapsed,
+        Some(resampler((R44, R48), false)),
+        Some(resampler((R48, R48), true)),
+    );
+    assert_eq!(conversion_count(&collapsed), 1);
+    assert_eq!(src_reason_count(&collapsed), 1);
+    let observe = |ev, seq| {
+        let mut env = publish(&scoped, ev);
+        env.meta.seq = seq;
+        apply_event(&env.event, &env.meta, &q, &state);
+    };
+    observe(
+        AE::Session(SessionEvent::RouteChanged {
+            reason: RouteChangeReason::Unknown,
+            previous_route: RouteDescription::default(),
+        }),
+        120,
+    );
+    observe(AE::Audio(playback_resampler(R44, R48)), 119);
+    observe(AE::Decoder(decoder_resampler(R44, R48)), 118);
+    let cleared = snapshot_at_host(&state, source, R48);
+    check_resamplers(&cleared, None, None);
+    observe(AE::Decoder(decoder_resampler(R44, R48)), 121);
+    observe(AE::Audio(playback_resampler(R44, R48)), 122);
+    let restored = snapshot_at_host(&state, source, R48);
+    check_resamplers(
+        &restored,
+        Some(resampler((R44, R48), false)),
+        Some(resampler((R48, R48), true)),
+    );
+    assert_eq!(conversion_count(&restored), 1);
+    assert_eq!(src_reason_count(&restored), 1);
+    host.close().await;
+}
+
+#[kithara::test(native, tokio)]
+async fn real_receiver_isolates_native_host_aggregate_by_origin(short_wav: String) {
+    let (host, q) = queue_off().await;
+    let (id, _) = track(&host, 1, &short_wav).await;
+    let bus = EventBus::default();
+    let accepted = scope(&bus, id);
+    let rejected = scope(&bus, id);
+    let state = Mutex::new(UiState::new(&q));
+    let current = (id, accepted.id());
+    let mut rx = bus.subscribe::<AE>();
+    accepted.publish(decoder_changed(AC::Flac, CF::Flac, R44, None));
+    accepted.publish(playback_resampler(R44, R48));
+    accepted.publish(decoder_resampler(R44, R48));
+    rejected.publish(decoder_changed(AC::Mp3, CF::MpegAudio, R48, None));
+    rejected.publish(decoder_resampler(R48, R48));
+    rejected.publish(playback_resampler(R48, R48));
+    for _ in 0..6 {
+        let env = rx.try_recv().expect("queued media");
+        state
+            .lock()
+            .signal
+            .observe_media(&env.event, &env.meta, Some(current));
+    }
+    let snap = snapshot_at_host(&state, current, R48);
+    assert!(check_t0(&snap, &(TO::Local, None, AC::Flac, R44)));
+    check_resamplers(
+        &snap,
+        Some(resampler((R44, R48), false)),
+        Some(resampler((R48, R48), true)),
+    );
+    assert_eq!(conversion_count(&snap), 1);
+    assert_eq!(src_reason_count(&snap), 1);
+    let late = publish(&rejected, AE::Audio(playback_resampler(R44, R48)));
+    state
+        .lock()
+        .signal
+        .observe_media(&late.event, &late.meta, Some(current));
+    let isolated = snapshot_at_host(&state, current, R48);
+    assert!(check_t0(&isolated, &(TO::Local, None, AC::Flac, R44)));
+    check_resamplers(
+        &isolated,
         Some(resampler((R44, R48), false)),
         Some(resampler((R48, R48), true)),
     );

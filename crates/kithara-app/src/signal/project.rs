@@ -194,6 +194,19 @@ impl TrackSignalFacts {
         let stage = resampler((source_sample_rate, host_sample_rate), !active);
         self.playback_resampler = Some((seq, stage));
     }
+
+    fn playback_stage(&self) -> Option<ResamplerStage> {
+        let (_, playback) = self.playback_resampler?;
+        if let Some((_, decoder)) = self.decoder_resampler
+            && decoder == playback
+            && decoder.input_rate_hz.is_some()
+            && decoder.bypassed == Some(false)
+            && let Some(rate) = decoder.output_rate_hz
+        {
+            return Some(resampler((rate, rate), true));
+        }
+        Some(playback)
+    }
 }
 
 impl SignalObservation {
@@ -311,7 +324,7 @@ pub(crate) fn project_deck_signal_path(
         limiter_active: out.limiter_active,
         crossfade_active: out.crossfade_active,
         decoder_resampler: facts.decoder_resampler.map(|(_, stage)| stage),
-        playback_resampler: facts.playback_resampler.map(|(_, stage)| stage),
+        playback_resampler: facts.playback_stage(),
         os_resampler_active: None,
         device: out.device.clone().unwrap_or_else(shared_device),
         evidence: PathEvidence::default(),

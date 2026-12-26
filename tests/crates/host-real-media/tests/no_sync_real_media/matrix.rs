@@ -81,7 +81,7 @@ const MP3_ONE: &[Media] = &[Media::Mp3(SignalAsset::MP3_TRACK_SINE440_187S)];
 const MP3_MONO_ONE: &[Media] = &[Media::Mp3(SignalAsset::MP3_MONO_SINE440_60S)];
 const MP3_TWO: &[Media] = &[
     Media::Mp3(SignalAsset::MP3_TRACK_SINE440_187S),
-    Media::Mp3(SignalAsset::MP3_SINE880_48K_162S),
+    Media::Mp3(SignalAsset::MP3_SINE880_30S),
 ];
 /// Alternating media put two decks in the same body, `CAPTURE_START_STEP_SECS`
 /// apart. The mix oracle solves one gain per deck and needs independent stems.
@@ -93,10 +93,10 @@ const MP3_FOUR: &[Media] = &[
     Media::Mp3(SignalAsset::MP3_SWEEP_DOWN_60S),
 ];
 const HLS_ONE: &[Media] = &[Media::Hls];
-const HLS_MP3_TWO: &[Media] = &[Media::Hls, Media::Mp3(SignalAsset::MP3_SINE880_48K_162S)];
+const HLS_MP3_TWO: &[Media] = &[Media::Hls, Media::Mp3(SignalAsset::MP3_SINE880_30S)];
 const HLS_MP3_FOUR: &[Media] = &[
     Media::Hls,
-    Media::Mp3(SignalAsset::MP3_SINE880_48K_162S),
+    Media::Mp3(SignalAsset::MP3_SINE880_30S),
     Media::Hls,
     Media::Mp3(SignalAsset::MP3_TRACK_SINE440_187S),
 ];

@@ -186,8 +186,113 @@ pub(crate) fn resampler_events(
     let playback = AudioEvent::PlaybackResamplerConfigured {
         backend: map_playback_resampler_kind(backend),
         host_sample_rate: host_rate.get(),
-        source_sample_rate: spec.sample_rate.get(),
-        active: host_rate != spec.sample_rate && backend != "none",
+        source_sample_rate: native_rate.get(),
+        active: host_rate != native_rate && backend != "none",
     };
     (decoder, playback)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use kithara_signal::AudioSpec;
+    use kithara_test_utils::kithara;
+
+    use super::resampler_events;
+    use crate::{AudioEvent, DecoderEvent, PlaybackResamplerKind, ResamplerKind};
+
+    #[kithara::test]
+    fn resampler_events_keep_decoder_geometry_and_native_playback_source() {
+        const RATE_32: u32 = 32_000;
+        const RATE_44: u32 = 44_100;
+        const RATE_48: u32 = 48_000;
+        for (native, spec_rate, host, backend, decoder_kind, playback_kind, bypassed, active) in [
+            (
+                RATE_44,
+                RATE_48,
+                RATE_48,
+                "rubato",
+                ResamplerKind::Rubato,
+                PlaybackResamplerKind::Rubato,
+                false,
+                true,
+            ),
+            (
+                RATE_44,
+                RATE_32,
+                RATE_32,
+                "rubato",
+                ResamplerKind::Rubato,
+                PlaybackResamplerKind::Rubato,
+                false,
+                true,
+            ),
+            (
+                RATE_48,
+                RATE_48,
+                RATE_48,
+                "rubato",
+                ResamplerKind::Rubato,
+                PlaybackResamplerKind::Rubato,
+                true,
+                false,
+            ),
+            (
+                RATE_44,
+                RATE_48,
+                RATE_48,
+                "none",
+                ResamplerKind::None,
+                PlaybackResamplerKind::None,
+                false,
+                false,
+            ),
+            (
+                RATE_44,
+                RATE_44,
+                RATE_48,
+                "rubato",
+                ResamplerKind::Rubato,
+                PlaybackResamplerKind::Rubato,
+                true,
+                true,
+            ),
+        ] {
+            let (decoder, playback) = resampler_events(
+                NonZeroU32::new(native).expect("native rate"),
+                AudioSpec::stereo(NonZeroU32::new(spec_rate).expect("spec rate")),
+                NonZeroU32::new(host).expect("host rate"),
+                backend,
+            );
+            let DecoderEvent::ResamplerConfigured {
+                backend: actual_decoder_kind,
+                input_rate,
+                output_rate,
+                channels,
+                bypassed: actual_bypassed,
+            } = decoder
+            else {
+                panic!("decoder resampler event");
+            };
+            assert_eq!(actual_decoder_kind, decoder_kind);
+            assert_eq!(input_rate, native);
+            assert_eq!(output_rate, spec_rate);
+            assert_eq!(channels, 2);
+            assert_eq!(actual_bypassed, bypassed);
+            let AudioEvent::PlaybackResamplerConfigured {
+                backend: actual_playback_kind,
+                host_sample_rate,
+                source_sample_rate,
+                active: actual_active,
+            } = playback
+            else {
+                panic!("playback resampler event");
+            };
+            assert_eq!(actual_playback_kind, playback_kind);
+            assert_eq!(source_sample_rate, native);
+            assert_eq!(host_sample_rate, host);
+            assert_eq!(actual_active, active);
+        }
+    }
 }

@@ -12,7 +12,7 @@ use kithara_audio::{
     ResamplerKind, RubatoBackend, TrackStep,
 };
 use kithara_decode::DecoderBackend;
-use kithara_events::EventBus;
+use kithara_events::{EventBus, EventReceiver};
 use kithara_file::{File, FileConfig, FileSrc};
 use kithara_platform::{sync::Arc, tokio::task::yield_runnable};
 use kithara_signal::AudioChunk;
@@ -49,6 +49,104 @@ async fn produced_audio(audio: &mut Audio<Stream<File<TestPools>>>) -> AudioChun
     }
 }
 
+fn decoder_observations(
+    decoder: &mut EventReceiver<DecoderEvent>,
+) -> (
+    Vec<(Option<AudioCodec>, Option<ContainerFormat>)>,
+    Vec<(ResamplerKind, u32, u32, bool)>,
+) {
+    let events: Vec<_> = std::iter::from_fn(|| decoder.try_recv().ok())
+        .map(|envelope| envelope.event)
+        .collect();
+    let changes = events
+        .iter()
+        .filter_map(|event| match event {
+            DecoderEvent::DecoderChanged {
+                codec, container, ..
+            } => Some((*codec, *container)),
+            _ => None,
+        })
+        .collect();
+    let conversions = events
+        .iter()
+        .filter_map(|event| match event {
+            DecoderEvent::ResamplerConfigured {
+                backend,
+                input_rate,
+                output_rate,
+                bypassed,
+                ..
+            } => Some((*backend, *input_rate, *output_rate, *bypassed)),
+            _ => None,
+        })
+        .collect();
+    (changes, conversions)
+}
+
+fn playback_observations(playback: &mut EventReceiver<AudioEvent>) -> Vec<(u32, u32, bool)> {
+    std::iter::from_fn(|| playback.try_recv().ok())
+        .filter_map(|envelope| match envelope.event {
+            AudioEvent::PlaybackResamplerConfigured {
+                source_sample_rate,
+                host_sample_rate,
+                active,
+                ..
+            } => Some((source_sample_rate, host_sample_rate, active)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn local_path_snapshot(
+    media: MediaInfo,
+    host_rate: u32,
+    decoder: ResamplerStage,
+    playback: ResamplerStage,
+) -> SignalPathSnapshot {
+    SignalPathSnapshot::from(&PathInputs {
+        media,
+        transport: TransportOrigin::Local,
+        source_bit_depth: None,
+        source_bitrate_kbps: None,
+        source_format: None,
+        source_layout: None,
+        loudness_trim_db: None,
+        speed: 1.0,
+        keylock: false,
+        stretch_active: false,
+        stretch_backend: None,
+        eq_active: false,
+        fx_active: false,
+        limiter_active: false,
+        crossfade_active: false,
+        decoder_resampler: Some(decoder),
+        playback_resampler: Some(playback),
+        os_resampler_active: None,
+        device: DeviceStage {
+            name: None,
+            sample_rate_hz: Some(host_rate),
+            block_frames: None,
+            channels: Some(2),
+            layout: None,
+            sample_format: None,
+            mode: OutputMode::SharedMixer,
+        },
+        evidence: PathEvidence::default(),
+    })
+}
+
+fn expected_verdict(same_rate: bool, lossy: bool) -> SignalPathVerdict {
+    match (same_rate, lossy) {
+        (true, true) => SignalPathVerdict::Altered(vec![AlterationReason::LossyCodec]),
+        (true, false) => SignalPathVerdict::Shared,
+        (false, true) => SignalPathVerdict::Altered(vec![
+            AlterationReason::LossyCodec,
+            AlterationReason::SampleRateConversion,
+        ]),
+        (false, false) => SignalPathVerdict::Altered(vec![AlterationReason::SampleRateConversion]),
+    }
+}
+
 #[kithara::test(native, tokio, timeout(Long))]
 #[case::mp4_aac(
     assets::signal_profile_m4a_aac_44100_2ch()
@@ -56,7 +154,8 @@ async fn produced_audio(audio: &mut Audio<Stream<File<TestPools>>>) -> AudioChun
         .expect("AAC M4A fixture"),
     ContainerFormat::Mp4,
     AudioCodec::AacLc,
-    true
+    true,
+    44_100
 )]
 #[case::mp4_alac(
     assets::signal_profile_m4a_alac_44100_2ch_16bit()
@@ -64,7 +163,8 @@ async fn produced_audio(audio: &mut Audio<Stream<File<TestPools>>>) -> AudioChun
         .expect("ALAC M4A fixture"),
     ContainerFormat::Mp4,
     AudioCodec::Alac,
-    false
+    false,
+    44_100
 )]
 #[case::flac(
     assets::signal_profile_flac_flac_44100_2ch_16bit()
@@ -72,16 +172,28 @@ async fn produced_audio(audio: &mut Audio<Stream<File<TestPools>>>) -> AudioChun
         .expect("FLAC fixture"),
     ContainerFormat::Flac,
     AudioCodec::Flac,
-    false
+    false,
+    44_100
+)]
+#[case::flac_48k(
+    assets::signal_profile_flac_flac_48000_2ch_16bit()
+        .path()
+        .expect("FLAC 48 kHz fixture"),
+    ContainerFormat::Flac,
+    AudioCodec::Flac,
+    false,
+    48_000
 )]
 async fn local_files_publish_resolved_codec_and_native_rate_on_open_and_reinstall(
     #[case] path: PathBuf,
     #[case] expected_container: ContainerFormat,
     #[case] expected_codec: AudioCodec,
     #[case] lossy: bool,
+    #[case] native_rate: u32,
 ) {
-    const NATIVE_RATE: u32 = 44_100;
-    const TARGET_RATE: u32 = 48_000;
+    const RATE_44: u32 = 44_100;
+    const RATE_48: u32 = 48_000;
+    let convert_rate = [RATE_48, RATE_44][usize::from(native_rate == RATE_48)];
     let pools = pools();
     let bus = EventBus::new(32);
     let mut decoder = bus.subscribe::<DecoderEvent>();
@@ -96,120 +208,53 @@ async fn local_files_publish_resolved_codec_and_native_rate_on_open_and_reinstal
                 .backend(DecoderBackend::Symphonia)
                 .build(),
         )
-        .host_sample_rate(NonZeroU32::new(NATIVE_RATE).expect("host rate"))
+        .host_sample_rate(NonZeroU32::new(native_rate).expect("host rate"))
         .build();
     let mut audio = Audio::prepare(config, Arc::new(NoopWorkerWake), pools)
         .await
         .expect("prepare local file");
-    for rate in [NATIVE_RATE, TARGET_RATE] {
+    for rate in [native_rate, convert_rate] {
         audio.set_host_sample_rate(NonZeroU32::new(rate).expect("host rate"));
         let chunk = produced_audio(&mut audio).await;
         audio.finish_deferred();
         assert_eq!(chunk.spec().sample_rate.get(), rate);
-        let decoder_events: Vec<_> = std::iter::from_fn(|| decoder.try_recv().ok())
-            .map(|envelope| envelope.event)
-            .collect();
-        let changes: Vec<_> = decoder_events
-            .iter()
-            .filter_map(|event| match event {
-                DecoderEvent::DecoderChanged {
-                    codec, container, ..
-                } => Some((*codec, *container)),
-                _ => None,
-            })
-            .collect();
-        let conversions: Vec<_> = decoder_events
-            .iter()
-            .filter_map(|event| match event {
-                DecoderEvent::ResamplerConfigured {
-                    backend,
-                    input_rate,
-                    output_rate,
-                    bypassed,
-                    ..
-                } => Some((*backend, *input_rate, *output_rate, *bypassed)),
-                _ => None,
-            })
-            .collect();
+        let (changes, conversions) = decoder_observations(&mut decoder);
         assert_eq!(changes, [(Some(expected_codec), Some(expected_container))]);
         assert_eq!(
             conversions,
             [(
                 ResamplerKind::Rubato,
-                NATIVE_RATE,
+                native_rate,
                 rate,
-                rate == NATIVE_RATE
+                rate == native_rate
             )]
         );
-        let stages: Vec<_> = std::iter::from_fn(|| playback.try_recv().ok())
-            .filter_map(|envelope| match envelope.event {
-                AudioEvent::PlaybackResamplerConfigured {
-                    source_sample_rate,
-                    host_sample_rate,
-                    active,
-                    ..
-                } => Some((source_sample_rate, host_sample_rate, active)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(stages, [(rate, rate, false)]);
-        let snapshot = SignalPathSnapshot::from(&PathInputs {
-            transport: TransportOrigin::Local,
-            media: MediaInfo::builder()
+        let stages = playback_observations(&mut playback);
+        assert_eq!(stages, [(native_rate, rate, rate != native_rate)]);
+        let chunk_rate = chunk.spec().sample_rate.get();
+        let host_rate = stages[0].1;
+        let snapshot = local_path_snapshot(
+            MediaInfo::builder()
                 .maybe_codec(changes[0].0)
                 .maybe_container(changes[0].1)
                 .sample_rate(conversions[0].1)
                 .channels(2)
                 .build(),
-            source_bit_depth: None,
-            source_bitrate_kbps: None,
-            source_format: None,
-            source_layout: None,
-            loudness_trim_db: None,
-            speed: 1.0,
-            keylock: false,
-            stretch_active: false,
-            stretch_backend: None,
-            eq_active: false,
-            fx_active: false,
-            limiter_active: false,
-            crossfade_active: false,
-            decoder_resampler: Some(ResamplerStage {
+            rate,
+            ResamplerStage {
                 input_rate_hz: Some(conversions[0].1),
                 output_rate_hz: Some(conversions[0].2),
                 bypassed: Some(conversions[0].3),
-            }),
-            playback_resampler: Some(ResamplerStage {
-                input_rate_hz: Some(stages[0].0),
-                output_rate_hz: Some(stages[0].1),
-                bypassed: Some(!stages[0].2),
-            }),
-            os_resampler_active: None,
-            device: DeviceStage {
-                name: None,
-                sample_rate_hz: Some(rate),
-                block_frames: None,
-                channels: Some(2),
-                layout: None,
-                sample_format: None,
-                mode: OutputMode::SharedMixer,
             },
-            evidence: PathEvidence::default(),
-        });
-        let expected = match (rate, lossy) {
-            (NATIVE_RATE, true) => Some(SignalPathVerdict::Altered(vec![
-                AlterationReason::LossyCodec,
-            ])),
-            (NATIVE_RATE, false) => Some(SignalPathVerdict::Shared),
-            (TARGET_RATE, true) => Some(SignalPathVerdict::Altered(vec![
-                AlterationReason::LossyCodec,
-                AlterationReason::SampleRateConversion,
-            ])),
-            (TARGET_RATE, false) => Some(SignalPathVerdict::Altered(vec![
-                AlterationReason::SampleRateConversion,
-            ])),
-            _ => panic!("unexpected host rate"),
-        };
-        assert_eq!(snapshot.verdict, expected);
+            ResamplerStage {
+                input_rate_hz: Some(chunk_rate),
+                output_rate_hz: Some(host_rate),
+                bypassed: Some(chunk_rate == host_rate),
+            },
+        );
+        assert_eq!(
+            snapshot.verdict,
+            Some(expected_verdict(rate == native_rate, lossy))
+        );
     }
 }
