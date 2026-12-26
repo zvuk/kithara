@@ -94,7 +94,7 @@ where
     completion_started: AtomicBool,
     terminal_state: AtomicU8,
     unknown_drop_continuations: AtomicU8,
-    playback_stall_retried: AtomicBool,
+    playback_stall_continued: AtomicBool,
 
     opened_emitted: OnceLock<()>,
 
@@ -129,7 +129,7 @@ where
             complete: AtomicBool::new(complete),
             terminal_state: AtomicU8::new(terminal_state as u8),
             unknown_drop_continuations: AtomicU8::new(0),
-            playback_stall_retried: AtomicBool::new(false),
+            playback_stall_continued: AtomicBool::new(false),
         };
         if complete {
             inner.try_build_segment_index();
@@ -173,12 +173,13 @@ where
         false
     }
 
-    pub(super) fn take_playback_stall_retry(&self) -> bool {
-        !self.playback_stall_retried.swap(true, Ordering::AcqRel)
+    pub(super) fn allow_playback_stall_continuation(&self) -> bool {
+        !self.playback_stall_continued.swap(true, Ordering::AcqRel)
     }
 
-    pub(super) fn reset_playback_stall_retry(&self) {
-        self.playback_stall_retried.store(false, Ordering::Release);
+    pub(super) fn reset_playback_stall_continuation(&self) {
+        self.playback_stall_continued
+            .store(false, Ordering::Release);
     }
 
     pub(crate) fn declared_total_bytes(&self) -> Option<u64> {

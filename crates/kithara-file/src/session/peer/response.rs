@@ -187,7 +187,7 @@ where
             return;
         }
         if completion.bytes_written > 0 && epoch.is_current() {
-            self.reset_playback_stall_retry();
+            self.reset_playback_stall_continuation();
         }
         if self.settle_fetch_error(epoch, completion) {
             return;
@@ -211,7 +211,7 @@ where
         let _ = self.commit_fetch_if_complete(epoch);
     }
 
-    /// After playback starts, retry a stalled range once between writes.
+    /// After playback starts, permit one stalled range continuation between writes.
     fn settle_fetch_error(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) -> bool {
         let Some(error) = completion.error else {
             return false;
@@ -257,7 +257,7 @@ where
                 || (completion.resume_from > 0
                     && !self.source.coord.playhead_read().position().is_zero()
                     && epoch.is_current()
-                    && self.take_playback_stall_retry()))
+                    && self.allow_playback_stall_continuation()))
     }
 }
 
