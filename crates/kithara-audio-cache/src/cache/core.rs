@@ -120,7 +120,7 @@ where
             (None, Some((_, dk))) => drop(self.derived.remove(&dk)),
             (Some((_, pk)), _) => {
                 let entry = self.pages.remove(&pk).ok_or(CacheError::Budget)?;
-                self.spill(&pk.0, pk.1, &entry.page);
+                self.spill(&pk.0, pk.1, &entry.page, None);
             }
             (None, None) => return Err(CacheError::Budget),
         }
@@ -321,9 +321,15 @@ where
             .sum()
     }
 
-    pub(crate) fn spill(&mut self, k: &MaterializationKey, idx: usize, p: &Page<B>) -> SpillStatus {
+    pub(crate) fn spill(
+        &mut self,
+        k: &MaterializationKey,
+        idx: usize,
+        p: &Page<B>,
+        scan: Option<&crate::writer::DiskLease>,
+    ) -> SpillStatus {
         self.last_spill = match (&mut self.config.disk, &self.config.codec) {
-            (Some(d), Some(c)) => d.write_page(k, (idx, p.frames), p.span, &p.samples, c),
+            (Some(d), Some(c)) => d.write_page(k, (idx, p.frames), p.span, &p.samples, c, scan),
             _ => SpillStatus::Disabled,
         };
         self.last_spill

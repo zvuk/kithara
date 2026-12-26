@@ -9,6 +9,8 @@ use crate::{
     MaterializedAudio, SpillStatus, cache::Page,
 };
 
+pub(crate) type DiskLease = OnceLock<Option<Arc<dyn Send + Sync>>>;
+
 /// Off-RT write capability for one immutable source revision.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -18,7 +20,7 @@ pub struct AudioCacheWriter {
     pub(crate) cancel: Arc<CancelToken>,
     pub(crate) policy: CacheWritePolicy,
     pub(crate) key: MaterializationKey,
-    pub(crate) lease: OnceLock<Option<Arc<dyn Send + Sync>>>,
+    pub(crate) lease: DiskLease,
 }
 
 /// Result of one page admission.
@@ -116,17 +118,13 @@ impl AudioCacheWriter {
         let bg_disk = self.policy == CacheWritePolicy::BackgroundScan
             && cache.config.disk.is_some()
             && cache.config.codec.is_some();
-        if bg_disk
-            && self
-                .lease
-                .get_or_init(|| cache.activate_disk(&self.key))
-                .is_none()
-        {
-            cache.last_spill = SpillStatus::Unavailable;
-            return Ok(WriteStatus::Disk(cache.last_spill));
-        }
         if bg_disk {
-            return Ok(WriteStatus::Disk(cache.spill(&self.key, index, &page)));
+            return Ok(WriteStatus::Disk(cache.spill(
+                &self.key,
+                index,
+                &page,
+                Some(&self.lease),
+            )));
         }
         cache.insert(&self.key, index, page);
         Ok(WriteStatus::Resident)

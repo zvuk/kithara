@@ -12,7 +12,7 @@ use kithara_bufpool::HasPool;
 use kithara_platform::sync::{Arc, CondvarGate, Weak};
 use kithara_signal::SourceSpan;
 
-use crate::{CacheError, DiskCodec, MaterializationKey};
+use crate::{CacheError, DiskCodec, MaterializationKey, writer::DiskLease};
 
 mod consts {
     pub(super) const CHUNK_BYTES: usize = 4096;
@@ -120,30 +120,16 @@ pub(crate) trait DiskStore<E>: Send + Sync {
         span: Option<SourceSpan>,
         samples: &[E],
         codec: &DiskCodec<E>,
+        scan: Option<&DiskLease>,
     ) -> SpillStatus;
 }
 
 impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
-    fn active_root(
-        &self,
+    fn activate(
+        &mut self,
         k: &MaterializationKey,
-    ) -> Result<Option<Arc<ActiveRoot<S>>>, CacheError> {
-        let mut roots = self.roots.lock();
-        while let Some(previous) = roots.get(k) {
-            if let Some(active) = previous.upgrade() {
-                drop(roots);
-                if active.retiring.load(Ordering::Acquire) {
-                    return Err(CacheError::DiskPage);
-                }
-                return Ok(Some(active));
-            }
-            // The last owner removes the entry after disk retirement.
-            roots = self.roots.wait(roots);
-        }
-        Ok(None)
-    }
-
-    fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<ActiveRoot<S>>, CacheError> {
+        page: Option<(usize, u64)>,
+    ) -> Result<Arc<ActiveRoot<S>>, CacheError> {
         if let Some(active) = self.active_root(k)? {
             return Ok(active);
         }
@@ -153,7 +139,13 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             name: "v1-lease.raw".into(),
         };
         let res = dp(scope.key(&lease))?;
-        if !dp(self.store.make_room(&res, 0))? {
+        let additional = if let Some((index, bytes)) = page {
+            let resource = dp(scope.key(&Self::resource(index)))?;
+            bytes.saturating_sub(self.store.final_len(&resource).unwrap_or(0))
+        } else {
+            0
+        };
+        if !dp(self.store.make_room(&res, additional))? {
             return Err(CacheError::DiskPage);
         }
         self.committed(&res, Some(0))?;
@@ -178,6 +170,24 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         });
         self.roots.lock().insert(k.clone(), Arc::downgrade(&active));
         Ok(active)
+    }
+
+    fn active_root(
+        &self,
+        k: &MaterializationKey,
+    ) -> Result<Option<Arc<ActiveRoot<S>>>, CacheError> {
+        let mut roots = self.roots.lock();
+        while let Some(previous) = roots.get(k) {
+            if let Some(active) = previous.upgrade() {
+                drop(roots);
+                if active.retiring.load(Ordering::Acquire) {
+                    return Err(CacheError::DiskPage);
+                }
+                return Ok(Some(active));
+            }
+            roots = self.roots.wait(roots);
+        }
+        Ok(None)
     }
 
     fn committed(&self, res: &ResourceKey, exp: Option<u64>) -> Result<bool, CacheError> {
@@ -350,21 +360,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         }
     }
 
-    fn resource(index: usize) -> AssetResource {
-        AssetResource::Named {
-            namespace: "audio-pages".into(),
-            name: format!("v1-{index:06}.raw"),
-        }
-    }
-
-    fn scope(&self, k: &MaterializationKey) -> Result<AssetScope<S>, CacheError> {
-        let (sid, rev, ph) = (k.source_id, k.revision, k.params_hash);
-        let sh = &k.spec_hash;
-        let dir = format!("s{sid:016x}-{rev}-{ph}-{sh}");
-        let path = self.store.root_dir().join(dir);
-        dp(self.store.scope::<Self>(&AssetSource::Local { path }))
-    }
-
     fn read_geometry(
         r: &AssetReader<S>,
         got: &mut [u8; consts::MAX_HEADER],
@@ -385,6 +380,21 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             }
             _ => Err(CacheError::DiskPage),
         }
+    }
+
+    fn resource(index: usize) -> AssetResource {
+        AssetResource::Named {
+            namespace: "audio-pages".into(),
+            name: format!("v1-{index:06}.raw"),
+        }
+    }
+
+    fn scope(&self, k: &MaterializationKey) -> Result<AssetScope<S>, CacheError> {
+        let (sid, rev, ph) = (k.source_id, k.revision, k.params_hash);
+        let sh = &k.spec_hash;
+        let dir = format!("s{sid:016x}-{rev}-{ph}-{sh}");
+        let path = self.store.root_dir().join(dir);
+        dp(self.store.scope::<Self>(&AssetSource::Local { path }))
     }
 
     fn verify_header(
@@ -420,7 +430,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
 
 impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for AudioDisk<S> {
     fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<dyn Send + Sync>, CacheError> {
-        Ok(Self::activate(self, k)?)
+        Ok(Self::activate(self, k, None)?)
     }
 
     fn evict_source(&mut self, source_id: u64) {
@@ -472,23 +482,35 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         span: Option<SourceSpan>,
         samples: &[E],
         codec: &DiskCodec<E>,
+        scan: Option<&DiskLease>,
     ) -> SpillStatus {
         let result = (|| {
-            let active = match self.retention {
-                DiskRetentionPolicy::Ephemeral => {
-                    self.active_root(k)?.ok_or(CacheError::DiskPage)?
-                }
-                DiskRetentionPolicy::QuotaLru => self.activate(k)?,
-            };
-            let res = dp(active.scope.key(&Self::resource(coord.0)))?;
             let (hdr, hlen) = Self::header(k, coord, span)?;
             let ns = samples.len();
             let pay = ns.checked_mul(codec.width).ok_or(CacheError::Budget)?;
             let len = hlen.checked_add(pay).ok_or(CacheError::Budget)?;
-            if self.committed(&res, Some(to_u64(len)?))? {
+            let page_bytes = to_u64(len)?;
+            let page = Some((coord.0, page_bytes));
+            if let Some(lease) = scan {
+                let held = lease.get_or_init(|| {
+                    let active = self.activate(k, page).ok()?;
+                    Some(active)
+                });
+                if held.is_none() {
+                    return Err(CacheError::DiskPage);
+                }
+            }
+            let active = match self.retention {
+                DiskRetentionPolicy::Ephemeral => {
+                    self.active_root(k)?.ok_or(CacheError::DiskPage)?
+                }
+                DiskRetentionPolicy::QuotaLru => self.activate(k, page)?,
+            };
+            let res = dp(active.scope.key(&Self::resource(coord.0)))?;
+            if self.committed(&res, Some(page_bytes))? {
                 return Ok(());
             }
-            if !dp(self.store.make_room(&res, to_u64(len)?))? {
+            if !dp(self.store.make_room(&res, page_bytes))? {
                 return Err(CacheError::DiskPage);
             }
             let AcquisitionResult::Pending(w) = dp(self.store.acquire_resource(&res, None))? else {
@@ -505,7 +527,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                 dp(w.write_at(to_u64(offset)?, &bytes[..n]))?;
                 offset += n;
             }
-            dp(w.commit(Some(to_u64(len)?)))?;
+            dp(w.commit(Some(page_bytes)))?;
             Ok(())
         })();
         result.map_or(SpillStatus::Unavailable, |()| SpillStatus::Stored)

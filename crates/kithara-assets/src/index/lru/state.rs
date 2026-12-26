@@ -57,6 +57,7 @@ impl LruState {
             .collect()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn roots(&self) -> Vec<String> {
         self.by_root.keys().cloned().collect()
     }

@@ -588,6 +588,52 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
+    fn stale_eviction_candidate_cannot_unlink_a_pending_writer() {
+        use crate::{AcquisitionResult, ReadSide, ResourceKey, WriteSide, index::EvictConfig};
+
+        let store = AssetStore::builder(crate::test_pools::pools()).build();
+        let super::StoreBackendInner::Disk { offline, .. } = &store.inner.backend else {
+            panic!("disk store required");
+        };
+        let key = ResourceKey::relative("track", "page");
+        offline.lru.touch("track", None).expect("register");
+        let limits = EvictConfig {
+            max_assets: Some(0),
+            max_bytes: None,
+        };
+        let candidates = offline.lru.eviction_candidates(
+            &limits,
+            &offline.pins.snapshot(),
+            &offline.index.pinned_roots(),
+        );
+        let [root] = candidates.as_slice() else {
+            panic!("expected one eviction candidate");
+        };
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&key, None).expect("acquire")
+        else {
+            panic!("expected a writer");
+        };
+        writer.write_at(0, b"data").expect("write");
+        let evict = || {
+            offline
+                .pins
+                .evict_unpinned(root, || store.delete_asset(root))
+                .expect("evict")
+        };
+        assert!(!evict());
+        let reader = writer.commit(Some(4)).expect("commit");
+        let mut bytes = [0; 4];
+        assert_eq!(reader.read_at(0, &mut bytes).expect("read"), 4);
+        assert_eq!(&bytes, b"data");
+        assert!(!evict());
+        drop(reader);
+        assert!(evict());
+        assert_eq!(store.final_len(&key), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(native, flash(false))]
     fn automatic_eviction_forgets_every_cached_reader_of_the_root() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
 

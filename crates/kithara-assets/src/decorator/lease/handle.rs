@@ -19,9 +19,9 @@ use crate::{
 /// records bytes + updates the live mirror on `commit`, and removes the partial
 /// resource if dropped without committing.
 pub struct LeaseWriter<W, L> {
-    _lease: L,
     inner: W,
     cleanup: WriterCleanup,
+    _lease: L,
 }
 
 impl<W: WriteSide, L> LeaseWriter<W, L> {

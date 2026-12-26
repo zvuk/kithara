@@ -713,6 +713,52 @@ mod native {
     }
 
     #[kithara::test]
+    fn oversized_scan_preserves_the_only_playback_spill() {
+        let root = tempfile::tempdir().expect("dir");
+        let mut cache = make_cache(1024 * 1024);
+        let disk = disk_store(root.path(), cache.pools().clone(), 108, 1, QuotaLru, tok());
+        cache.config.disk = Some(Box::new(disk));
+        let [a, b] = [1, 2].map(|id| key(&cache, id, 0, 0));
+        let playback = cache.writer(&a, Playback).expect("playback");
+        assert_eq!(write_ramp(&mut cache, &playback, 0), WriteStatus::Resident);
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Stored);
+        drop(playback);
+        let scan = scan_writer(&mut cache, &b);
+        assert_eq!(
+            scan.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(UNAVAILABLE)
+        );
+        assert!(!root_path(root.path(), &b).exists());
+        assert_eq!(cache.prefetch(&a, [0]), Ok(1));
+    }
+
+    #[kithara::test]
+    fn missing_and_corrupt_lru_restore_root_and_byte_limits() {
+        for corrupt in [false, true] {
+            let (root, mut cache, first) = bootk(108, QuotaLru);
+            seed(&mut cache, &first);
+            drop(cache);
+            let lru = root.path().join("audio-pages-v2/_index/lru.bin");
+            if corrupt {
+                std::fs::write(lru, b"broken").expect("corrupt");
+            } else {
+                std::fs::remove_file(lru).expect("remove");
+            }
+            let mut reopened = if corrupt {
+                single_root_cache(root.path(), QuotaLru, tok())
+            } else {
+                open_disk(root.path(), 108, QuotaLru)
+            };
+            assert!(page_file(root.path(), &first, "v1-000000.raw").exists());
+            let next = key(&reopened, 2, 0, 0);
+            seed(&mut reopened, &next);
+            assert!(!root_path(root.path(), &first).exists());
+            assert_eq!(reopened.prefetch(&next, [0]), Ok(1));
+        }
+    }
+
+    #[kithara::test]
     fn skipped_scan_preserves_the_only_playback_spill() {
         let root = tempfile::tempdir().expect("dir");
         let mut cache = single_root_cache(root.path(), QuotaLru, tok());

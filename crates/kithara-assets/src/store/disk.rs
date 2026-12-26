@@ -69,9 +69,7 @@ where
         && availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>())
     {
         availability.reconcile_files(&root_dir);
-        for root in lru.roots() {
-            lru.update_bytes(&root, availability.verified_committed_bytes(&root, &[]));
-        }
+        lru.reconcile(&availability);
         availability.attach_to(&hub);
         if offline_index.corruption().is_none()
             && let Err(error) = offline_index.reconcile(&availability)
@@ -176,8 +174,18 @@ impl OfflineRuntime {
             };
             limits.max_assets = Some(remaining);
         }
-        for candidate in self.lru.eviction_candidates(&limits, &pinned, &excluded) {
-            store.delete_asset(&candidate)?;
+        let candidates = self.lru.eviction_candidates(&limits, &pinned, &excluded);
+        if candidates.is_empty() {
+            return Ok(self.lru.fits(&limits, &excluded));
+        }
+        let mut removed = excluded.clone();
+        removed.extend(candidates.iter().cloned());
+        if !self.lru.fits(&limits, &removed) {
+            return Ok(false);
+        }
+        for candidate in candidates {
+            self.pins
+                .evict_unpinned(&candidate, || store.delete_asset(&candidate))?;
         }
         Ok(self.lru.fits(&limits, &excluded))
     }

@@ -217,14 +217,24 @@ where
         identity: Option<&RequestIdentity>,
         ctx: Option<Self::Context>,
     ) -> AssetsResult<AcquisitionResult<Self::ActiveRes, Self::ReadyRes>> {
+        let (lease, mut binding) = self.lease_for(key)?;
         match self.inner.acquire_resource_with_ctx(key, identity, ctx)? {
             AcquisitionResult::Pending(w) => {
-                Ok(AcquisitionResult::Pending(self.wrap_writer(key, w)?))
+                let durable = match key.asset_root() {
+                    Some(root) if lease.is_active() => self.pin(root, PinDurability::Durable)?,
+                    _ => LeaseGuard::inactive(),
+                };
+                binding.live = Some(self.open_live_resource(key, ResourceStatus::Active));
+                Ok(AcquisitionResult::Pending(LeaseWriter::new(
+                    w, durable, binding,
+                )))
             }
-            AcquisitionResult::Ready(r) => Ok(AcquisitionResult::Ready(self.wrap_reader(key, r)?)),
-            AcquisitionResult::Joined(r) => {
-                Ok(AcquisitionResult::Joined(self.wrap_reader(key, r)?))
-            }
+            AcquisitionResult::Ready(r) => Ok(AcquisitionResult::Ready(
+                self.wrap_reader(key, r, lease, binding),
+            )),
+            AcquisitionResult::Joined(r) => Ok(AcquisitionResult::Joined(
+                self.wrap_reader(key, r, lease, binding),
+            )),
         }
     }
 
@@ -234,8 +244,9 @@ where
         identity: Option<&RequestIdentity>,
         ctx: Option<Self::Context>,
     ) -> AssetsResult<Self::ReadyRes> {
+        let (lease, binding) = self.lease_for(key)?;
         let inner = self.inner.open_resource_with_ctx(key, identity, ctx)?;
-        self.wrap_reader(key, inner)
+        Ok(self.wrap_reader(key, inner, lease, binding))
     }
 
     fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {
@@ -270,20 +281,13 @@ impl<A> LeaseAssets<A>
 where
     A: Assets,
 {
-    /// Resolve the pin guard and lease wiring for `key`. Absolute keys (and
-    /// the bypass capability) yield a no-op lease that neither removes the
-    /// resource nor records its bytes.
-    fn lease_for(
-        &self,
-        key: &ResourceKey,
-        durability: PinDurability,
-        live: Option<Arc<LiveResource>>,
-    ) -> AssetsResult<(LeaseGuard, LeaseBinding)> {
+    /// Pin before lookup. A pending writer takes its durable pin before this lease drops.
+    fn lease_for(&self, key: &ResourceKey) -> AssetsResult<(LeaseGuard, LeaseBinding)> {
         let mut binding = LeaseBinding {
             availability: self.availability.clone(),
             byte_recorder: None,
             events: self.event_bus.clone(),
-            live,
+            live: None,
             remove: None,
             resource_key: Some(key.clone()),
         };
@@ -293,7 +297,7 @@ where
         let Some(asset_root) = pin else {
             return Ok((LeaseGuard::inactive(), binding));
         };
-        let lease = self.pin(asset_root, durability)?;
+        let lease = self.pin(asset_root, PinDurability::Local)?;
         let inner = Arc::clone(&self.inner);
         binding.byte_recorder = self.byte_recorder.clone();
         binding.remove = Some(Arc::new(move |key: &ResourceKey| {
@@ -306,20 +310,11 @@ where
         &self,
         key: &ResourceKey,
         inner: A::ReadyRes,
-    ) -> AssetsResult<LeaseReader<A::ReadyRes, LeaseGuard>> {
-        let live = self.open_live_resource(key, inner.status());
-        let (lease, binding) = self.lease_for(key, PinDurability::Local, Some(live))?;
-        Ok(LeaseReader::new(inner, lease, binding))
-    }
-
-    fn wrap_writer(
-        &self,
-        key: &ResourceKey,
-        inner: A::ActiveRes,
-    ) -> AssetsResult<LeaseWriter<A::ActiveRes, LeaseGuard>> {
-        let live = self.open_live_resource(key, ResourceStatus::Active);
-        let (lease, binding) = self.lease_for(key, PinDurability::Durable, Some(live))?;
-        Ok(LeaseWriter::new(inner, lease, binding))
+        lease: LeaseGuard,
+        mut binding: LeaseBinding,
+    ) -> LeaseReader<A::ReadyRes, LeaseGuard> {
+        binding.live = Some(self.open_live_resource(key, inner.status()));
+        LeaseReader::new(inner, lease, binding)
     }
 }
 

@@ -10,6 +10,7 @@ use super::{core::LruIndex, state::LruState};
 use crate::{
     error::AssetsResult,
     index::{
+        AvailabilityIndex,
         persistence::{
             IndexFile, hydrate_index_cell, read_archived, schema::LruIndexFile, write_record,
         },
@@ -20,6 +21,28 @@ use crate::{
 impl LruIndex {
     pub(crate) fn is_persisted(&self) -> bool {
         self.inner.is_persisted()
+    }
+
+    /// Restore missing roots without changing the order of known roots.
+    pub(crate) fn reconcile(&self, availability: &AvailabilityIndex) {
+        let mut state = self.inner.state.lock();
+        let mut changed = false;
+        for root in state.roots() {
+            changed |= state.update_bytes(&root, availability.verified_committed_bytes(&root, &[]));
+        }
+        for root in availability.roots() {
+            if !state.contains_key(&root) {
+                state.touch(
+                    &root,
+                    Some(availability.verified_committed_bytes(&root, &[])),
+                );
+                changed = true;
+            }
+        }
+        drop(state);
+        if changed {
+            self.inner.mark_dirty();
+        }
     }
 
     /// Construct a disk-backed index rooted at `path`.

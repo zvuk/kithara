@@ -29,6 +29,7 @@ impl PinsIndex {
     #[must_use]
     pub fn with_persist_at(path: PathBuf, mut buffer: ByteBuffer) -> Self {
         Self {
+            eviction: Default::default(),
             inner: hydrate_index_cell(path, |file| read_pins(file, &mut buffer), write_pins),
         }
     }
