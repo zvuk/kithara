@@ -52,20 +52,22 @@ mod portable {
         {
             return false;
         }
-        events
+        let mut reports = events
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, event)| {
-                event.thread == producer.thread
+            .filter(|(index, event)| {
+                *index >= fresh_from
+                    && event.thread == producer.thread
                     && matches!(
                         event.probe,
                         "chunk_admitted" | "rate_smoothed" | "scheduler_pass"
                     )
             })
-            .is_some_and(|(index, event)| {
-                index >= fresh_from
-                    && event.probe == "scheduler_pass"
+            .map(|(_, event)| event);
+        [reports.next(), reports.next()].into_iter().all(|report| {
+            report.is_some_and(|event| {
+                event.probe == "scheduler_pass"
                     && event.field("active") == Some(1)
                     && event.field("progress") == Some(0)
                     && event.field("waiting") == Some(0)
@@ -74,6 +76,7 @@ mod portable {
                         .field("first_backpressured")
                         .is_some_and(|task| task > 0)
             })
+        })
     }
 
     #[kithara::test]
@@ -98,8 +101,12 @@ mod portable {
         assert!(!producer_is_backpressured(&trace.events(), 0));
         admitted();
         pass(0);
+        assert!(!producer_is_backpressured(&trace.events(), 0));
+        pass(0);
         assert!(producer_is_backpressured(&trace.events(), 0));
         let fresh_from = trace.events().len();
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
         assert!(!producer_is_backpressured(&trace.events(), fresh_from));
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         thread::spawn(move || {
@@ -111,12 +118,18 @@ mod portable {
         pass(1);
         assert!(!producer_is_backpressured(&trace.events(), fresh_from));
         pass(0);
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
         assert!(producer_is_backpressured(&trace.events(), fresh_from));
         admitted();
         assert!(!producer_is_backpressured(&trace.events(), fresh_from));
         pass(0);
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
         assert!(producer_is_backpressured(&trace.events(), fresh_from));
         tracing::trace!(target: "kithara_test_probe", probe = "rate_smoothed");
+        assert!(!producer_is_backpressured(&trace.events(), fresh_from));
+        pass(0);
         assert!(!producer_is_backpressured(&trace.events(), fresh_from));
         pass(0);
         assert!(producer_is_backpressured(&trace.events(), fresh_from));
