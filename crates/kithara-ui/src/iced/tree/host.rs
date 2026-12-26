@@ -90,6 +90,15 @@ pub(super) fn control<'a>(
     })
 }
 
+pub(super) fn deactivate(tree: &mut Tree) {
+    if tree.tag == Tag::of::<State>() {
+        tree.state.downcast_mut::<State>().engine.reconcile([]);
+    }
+    for child in &mut tree.children {
+        deactivate(child);
+    }
+}
+
 fn focus_ring(skin: &Skin) -> Border {
     Border {
         color: skin.color(ColorRole::AccentStrong),
@@ -335,7 +344,6 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
 
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
-        state.engine.reconcile(self.layout.descriptors());
         state.zone.follow(self.layout.drop_zone());
         tree.diff_children(std::slice::from_ref(&self.child));
     }
@@ -394,11 +402,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .layout(&mut tree.children[0], renderer, limits);
         let child_layout = Layout::new(&node);
         let state = tree.state.downcast_mut::<State>();
-        let targets =
-            self.layout
-                .targets_with_engine(child_layout, Cursor::Unavailable, Some(&state.engine));
-        state.engine.reconcile(self.layout.descriptors());
-        state.engine.retain_visible_input(&targets);
+        let targets = self.layout.reconcile(child_layout, &mut state.engine);
         for target in &targets {
             state
                 .engine

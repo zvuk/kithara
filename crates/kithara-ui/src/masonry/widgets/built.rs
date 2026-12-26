@@ -572,6 +572,33 @@ impl<Action> MasonryNode<Action> {
         self.natural.now()
     }
 
+    /// Gives the node its hover title and its accessible button, and re-reads
+    /// what the document reads for them.
+    pub(crate) fn describe(
+        &mut self,
+        ctx: Ctx<'_, '_>,
+        hint: Option<&HintSpec>,
+        button: Option<&ButtonSpec>,
+    ) {
+        let node = &mut self.widget.widget;
+        node.set_hint(ctx.hint(hint).map(str::to_owned));
+        let pressed = button.and_then(|button| button.active.as_ref());
+        if let Some(button) = button {
+            node.set_button(ButtonAccess {
+                name: ctx.ui.resolve(button.name).to_owned(),
+                pressed: pressed.map(|flag| ctx.flag(Some(flag))),
+            });
+        }
+        let hint = hint.filter(|hint| matches!(hint, HintSpec::Read(_)));
+        if hint.is_some() || pressed.is_some() {
+            self.registrations.watch(Watched::About {
+                hint: hint.cloned(),
+                id: self.widget.id(),
+                pressed: pressed.cloned(),
+            });
+        }
+    }
+
     /// A node standing for one node of the document.
     ///
     /// Announced at build time with whether its children are document
@@ -646,7 +673,9 @@ impl<Action> MasonryNode<Action> {
             engine.set_menu_layer(layer.id());
             self.layers.push(layer.erased());
         }
-        self.registrations.engines.push(Rc::clone(&engine).into());
+        self.registrations
+            .engines
+            .insert(0, Rc::clone(&engine).into());
         self.widget.widget.set_engine(engine);
     }
 
@@ -763,33 +792,6 @@ impl<Action> MasonryNode<Action> {
         self.registrations.watch(Watched::Read { id, binding });
     }
 
-    /// Gives the node its hover title and its accessible button, and re-reads
-    /// what the document reads for them.
-    pub(crate) fn describe(
-        &mut self,
-        ctx: Ctx<'_, '_>,
-        hint: Option<&HintSpec>,
-        button: Option<&ButtonSpec>,
-    ) {
-        let node = &mut self.widget.widget;
-        node.set_hint(ctx.hint(hint).map(str::to_owned));
-        let pressed = button.and_then(|button| button.active.as_ref());
-        if let Some(button) = button {
-            node.set_button(ButtonAccess {
-                name: ctx.ui.resolve(button.name).to_owned(),
-                pressed: pressed.map(|flag| ctx.flag(Some(flag))),
-            });
-        }
-        let hint = hint.filter(|hint| matches!(hint, HintSpec::Read(_)));
-        if hint.is_some() || pressed.is_some() {
-            self.registrations.watch(Watched::About {
-                hint: hint.cloned(),
-                id: self.widget.id(),
-                pressed: pressed.cloned(),
-            });
-        }
-    }
-
     pub(crate) fn watch_color(
         &mut self,
         source: &ColorSpec,
@@ -873,16 +875,6 @@ impl<Action> MasonryNode<Action> {
         Rc::clone(&self.node_box().area)
     }
 
-    fn node_box(&mut self) -> Rc<NodeBox> {
-        if let Some(stood) = &self.geometry {
-            return Rc::clone(stood);
-        }
-        let stood = Rc::new(NodeBox::new(self.widget.id()));
-        self.geometry = Some(Rc::clone(&stood));
-        self.boxes.push(Rc::clone(&stood));
-        stood
-    }
-
     /// Makes this node a viewport with rails this wide: what stands in it is
     /// hidden outside its box and under the rails. A surface that hangs on a
     /// node inside stands above it.
@@ -902,6 +894,16 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn hold_keys(&mut self) {
         let rack = self.node_box();
         self.registrations.racks.push(rack);
+    }
+
+    fn node_box(&mut self) -> Rc<NodeBox> {
+        if let Some(stood) = &self.geometry {
+            return Rc::clone(stood);
+        }
+        let stood = Rc::new(NodeBox::new(self.widget.id()));
+        self.geometry = Some(Rc::clone(&stood));
+        self.boxes.push(Rc::clone(&stood));
+        stood
     }
 }
 

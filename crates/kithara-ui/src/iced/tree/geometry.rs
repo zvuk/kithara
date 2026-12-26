@@ -333,7 +333,7 @@ impl HostedLayout {
     }
 
     fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
-        self.for_each_layout(&mut |node| match node {
+        match self {
             Self::Chrome { drop, header, .. } => {
                 if let Some(plan) = drop {
                     plan.append_descriptors(descriptors);
@@ -354,7 +354,7 @@ impl HostedLayout {
             | Self::Wrapper { .. }
             | Self::Control(None)
             | Self::SelfMeasuredControl(None) => {}
-        });
+        }
     }
 
     fn append_open_picker_targets<'a>(
@@ -410,7 +410,7 @@ impl HostedLayout {
 
     pub(super) fn descriptors(&self) -> Vec<Descriptor> {
         let mut descriptors = Vec::new();
-        self.append_descriptors(&mut descriptors);
+        self.for_each_layout(&mut |node| node.append_descriptors(&mut descriptors));
         descriptors
     }
 
@@ -493,6 +493,27 @@ impl HostedLayout {
         }
     }
 
+    pub(super) fn reconcile<'a>(
+        &'a self,
+        layout: Layout<'_>,
+        engine: &mut Engine,
+    ) -> Vec<Target<'a>> {
+        let mut targets = Vec::new();
+        let mut descriptors = Vec::new();
+        append_targets(
+            self,
+            layout,
+            Cursor::Unavailable,
+            Some(engine),
+            &mut targets,
+            &mut |node| node.append_descriptors(&mut descriptors),
+        );
+        engine.reconcile(descriptors);
+        engine.retain_visible_input(&targets);
+        self.append_open_picker_targets(engine, Cursor::Unavailable, &mut targets);
+        targets
+    }
+
     pub(super) fn targets_with_engine<'a>(
         &'a self,
         layout: Layout<'_>,
@@ -500,7 +521,7 @@ impl HostedLayout {
         engine: Option<&Engine>,
     ) -> Vec<Target<'a>> {
         let mut targets = Vec::new();
-        append_targets(self, layout, cursor, engine, &mut targets);
+        append_targets(self, layout, cursor, engine, &mut targets, &mut |_| {});
         if let Some(engine) = engine {
             self.append_open_picker_targets(engine, cursor, &mut targets);
         }
@@ -514,7 +535,12 @@ fn append_targets<'a>(
     cursor: Cursor,
     engine: Option<&Engine>,
     targets: &mut Vec<Target<'a>>,
+    visit: &mut impl FnMut(&HostedLayout),
 ) {
+    if layout.bounds().size() == Size::ZERO {
+        return;
+    }
+    visit(node);
     match node {
         HostedLayout::Chrome {
             drop,
@@ -565,7 +591,7 @@ fn append_targets<'a>(
                 return;
             };
             for (child, layout) in children.iter().zip(layout.children()) {
-                append_targets(child, layout, cursor, engine, targets);
+                append_targets(child, layout, cursor, engine, targets, visit);
             }
         }
         HostedLayout::Slot { sized, children } => {
@@ -573,21 +599,17 @@ fn append_targets<'a>(
                 return;
             };
             for (child, layout) in children.iter().zip(layout.children()) {
-                append_targets(child, layout, cursor, engine, targets);
+                append_targets(child, layout, cursor, engine, targets, visit);
             }
         }
         HostedLayout::Measured { children } | HostedLayout::Stage { children } => {
             for (child, layout) in children.iter().zip(layout.children()) {
-                if !matches!(node, HostedLayout::Measured { .. })
-                    || layout.bounds().size() != Size::ZERO
-                {
-                    append_targets(child, layout, cursor, engine, targets);
-                }
+                append_targets(child, layout, cursor, engine, targets, visit);
             }
         }
         HostedLayout::Wrapper { sized, child } => {
             if let Some(layout) = sized_child(layout, *sized) {
-                append_targets(child, layout, cursor, engine, targets);
+                append_targets(child, layout, cursor, engine, targets, visit);
             }
         }
         HostedLayout::Scroll { rail, child } => {
@@ -605,7 +627,7 @@ fn append_targets<'a>(
             let Some(layout) = first_child(layout) else {
                 return;
             };
-            append_targets(child, layout, cursor, engine, targets);
+            append_targets(child, layout, cursor, engine, targets, visit);
         }
         HostedLayout::Control(Some(control)) => {
             let Some(layout) = first_child(layout) else {
@@ -625,7 +647,7 @@ fn append_targets<'a>(
                 iced_interact::hit(layout.bounds(), cursor),
             ));
             if let Some(child) = child {
-                append_targets(child, layout, cursor, engine, targets);
+                append_targets(child, layout, cursor, engine, targets, visit);
             }
         }
         HostedLayout::Control(None) | HostedLayout::SelfMeasuredControl(None) => {}

@@ -250,7 +250,7 @@ impl HostedEngine {
     /// time, so the first open one is the answer.
     pub(crate) fn open_picker(&self) -> Option<OpenPicker> {
         let engine = self.engine.borrow();
-        self.all().find_map(|target| {
+        self.standing().find_map(|target| {
             let HostedControlPlan::Picker {
                 path, items, face, ..
             } = &target.plan
@@ -286,8 +286,8 @@ impl HostedEngine {
     /// its focus here. The rest of a plan reconciles on the next event.
     pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {
         let mut turned = false;
-        for target in self.standing() {
-            turned |= target.plan.reread(ctx);
+        for target in self.targets.iter().filter(|target| target.within.shown()) {
+            turned |= target.item.plan.reread(ctx);
         }
         if turned {
             self.stand(true);
@@ -372,7 +372,9 @@ impl HostedEngine {
     fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
         self.targets
             .iter()
-            .filter(|target| target.within.shown())
+            .filter(|target| {
+                target.within.shown() && target.item.stood.area.get() != MasonryRect::ZERO
+            })
             .map(|target| &target.item)
     }
 

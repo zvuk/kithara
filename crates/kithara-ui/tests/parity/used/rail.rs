@@ -114,8 +114,7 @@ fn a_nested_rail_tab_consumes_the_press() {
                 read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))),
         ])"#,
     );
-    let aim = retained(&resolver, Desk::at(0.5), "demo/tab", &[], |_, aim| aim);
-    super::dial::immediate(&resolver, Desk::at(0.5), aim, &CLICK, |host| {
-        assert_eq!(host.app().published, [show(1)]);
-    });
+    for (host, events) in published("page", &resolver, || Desk::at(0.5), "demo/tab", &CLICK) {
+        assert_eq!(events, [show(1)], "{host}");
+    }
 }

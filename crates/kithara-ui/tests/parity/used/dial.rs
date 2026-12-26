@@ -43,6 +43,7 @@ pub(super) const SPACE: Act = Act::Key(Key::Space, Named::Space, Code::Space);
 pub(super) enum Act {
     Press,
     Travel(f32, f32),
+    Resize((u32, u32)),
     Release,
     Wheel,
     Shift(bool),
@@ -257,6 +258,7 @@ pub(super) fn retained<R>(
 fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
     let point = |phase, at| Input::Pointer(PointerInput::new(MOUSE, None, phase, Some(at), 1));
     match act {
+        Act::Resize(size) => ui.resize(size, 1.0),
         Act::Press => drop(ui.input(point(PointerPhase::Down, *at))),
         Act::Travel(across, up) => {
             *at = from(*at, across, up);
@@ -305,6 +307,10 @@ pub(super) fn immediate<R>(
     host.hover_at(at);
     for act in acts {
         match *act {
+            Act::Resize(size) => {
+                host.resize(size);
+                false
+            }
             Act::Press => host.press_at(at),
             Act::Travel(across, up) => {
                 at = from(at, across, up);
@@ -807,7 +813,18 @@ fn resize_revokes_keyboard_input_to_the_hidden_branch() {
                 write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")),
             steps: [(from: 180.0, node: Spacer(id: "wide", size: Some((w: Fill, h: Fixed(40.0)))))])"#,
     );
-    let aim = retained(&resolver, Desk::at(0.5), DIAL, &[], |_, aim| aim);
+    let acts = [
+        Act::Press,
+        Act::Release,
+        HOME,
+        Act::Resize((240, 200)),
+        END,
+        ENTER,
+    ];
+    let aim = retained(&resolver, Desk::at(0.5), DIAL, &acts, |ui, aim| {
+        assert_wrote("retained app-bar", &ui.app().published, &[0.0]);
+        aim
+    });
     immediate(&resolver, Desk::at(0.5), aim, &CLICK, |host| {
         assert!(host.key_at(aim, iced::keyboard::Key::Named(Named::Home), Code::Home));
         let count = host.app().published.len();
@@ -829,20 +846,90 @@ fn a_nested_knob_consumes_its_reset_press() {
                 write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset"))),
         ])"#,
     );
-    let aim = retained(&resolver, Desk::at(0.5), DIAL, &[], |_, aim| aim);
-    immediate(
+    for (host, events) in published(
+        "page",
         &resolver,
-        Desk::at(0.5),
-        aim,
+        || Desk::at(0.5),
+        DIAL,
         &[CLICK, CLICK].concat(),
-        |host| {
-            assert_eq!(
-                host.app().published,
-                [UiEvent::Write {
-                    key: "fixture.reset".to_owned(),
-                    value: WriteValue::Trigger,
-                }]
-            );
-        },
+    ) {
+        assert_eq!(
+            events,
+            [UiEvent::Write {
+                key: "fixture.reset".to_owned(),
+                value: WriteValue::Trigger,
+            }],
+            "{host}"
+        );
+    }
+}
+
+#[kithara::test]
+fn a_hidden_branch_releases_the_leaf_drag() {
+    let resolver = documents(
+        "page",
+        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
+            base: Knob(id: "dial", read: Model(id: "fixture.dial"),
+                write: Parameter(id: "fixture.dial")),
+            steps: [(from: 180.0, node: Spacer(id: "wide", size: Some((w: Fill, h: Fixed(40.0)))))])"#,
     );
+    let acts = [
+        Act::Press,
+        Act::Travel(0.0, 7.0),
+        Act::Resize((240, 200)),
+        Act::Release,
+        Act::Resize(WINDOW),
+        Act::Travel(0.0, 7.0),
+    ];
+    for (host, events) in published("page", &resolver, || Desk::at(0.5), DIAL, &acts) {
+        assert_wrote(&host, &events, &[0.55]);
+    }
+}
+
+#[kithara::test]
+fn a_disabled_branch_rejects_input_for_a_shared_id() {
+    let resolver = documents(
+        "app-bar",
+        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
+            base: Knob(id: "dial", read: Model(id: "fixture.dial"),
+                write: Parameter(id: "fixture.dial")),
+            steps: [(from: 180.0, node: Knob(id: "dial", disabled: Model(id: "fixture.front0"),
+                read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")))])"#,
+    );
+    let acts = [
+        Act::Press,
+        Act::Release,
+        Act::Resize((240, 200)),
+        END,
+        Act::Press,
+        Act::Travel(0.0, 7.0),
+        Act::Release,
+    ];
+    for (host, events) in published("app-bar", &resolver, || Desk::at(0.5), DIAL, &acts) {
+        assert!(events.is_empty(), "{host}: {events:?}");
+    }
+}
+
+#[kithara::test]
+fn a_hidden_reveal_button_loses_keyboard_focus() {
+    let resolver = documents(
+        "app-bar",
+        r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fixed(42.0)), pad: 0.0, gap: 0.0, children: [
+            Reveal(from: 100.0, child: Pressable(id: "switch", press: Command(id: "fixture.show1"),
+                button: (name: "Switch"), child: Row(pad: 0.0, gap: 0.0, children: [
+                    Spacer(id: "face", size: Some((w: Fixed(40.0), h: Fixed(18.0)))),
+                ]))),
+        ])"#,
+    );
+    let acts = [
+        Act::Press,
+        Act::Release,
+        ENTER,
+        Act::Resize((80, 200)),
+        ENTER,
+        SPACE,
+    ];
+    for (host, events) in published("app-bar", &resolver, || Desk::at(0.5), "demo/face", &acts) {
+        assert_eq!(events.len(), 2, "{host}: {events:?}");
+    }
 }

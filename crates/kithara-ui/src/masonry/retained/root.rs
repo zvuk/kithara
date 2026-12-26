@@ -393,10 +393,14 @@ where
     /// the boxes are read out of the tree here, after every event, the same way
     /// a popover reads its anchor.
     fn sync_boxes(&self) {
+        let mut changed = false;
         for stood in &self.boxes {
-            stood
-                .area
-                .set(self.anchor_box(stood.node).unwrap_or(MasonryRect::ZERO));
+            let area = self.anchor_box(stood.node).unwrap_or(MasonryRect::ZERO);
+            let previous = stood.area.replace(area);
+            changed |= (previous == MasonryRect::ZERO) != (area == MasonryRect::ZERO);
+        }
+        if changed {
+            self.stand_engines();
         }
     }
 
@@ -901,6 +905,7 @@ where
             return;
         }
         self.stand_engines();
+        self.sync_menus();
         for flow in changed {
             self.root.edit_widget(flow, |mut flow| {
                 flow.ctx.request_layout();
@@ -908,11 +913,10 @@ where
         }
     }
 
-    fn stand_engines(&mut self) {
+    fn stand_engines(&self) {
         for engine in &self.engines {
             engine.item.stand(engine.within.shown());
         }
-        self.sync_menus();
     }
 }
 

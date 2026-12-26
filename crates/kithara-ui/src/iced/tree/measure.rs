@@ -335,6 +335,13 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         let state = state.downcast_mut::<State>();
         self.record(&limits, state);
         let State { shown, slots } = &*state;
+        if self.measure.is_some() {
+            for (tree, visible) in trees.iter_mut().zip(shown) {
+                if !visible {
+                    super::host::deactivate(tree);
+                }
+            }
+        }
         let padding = fitted_padding(self.padding, limits.max());
         let solver_limits = limits.into();
         let items = slots
@@ -648,7 +655,11 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
     ) -> layout::Node {
         let limits = limits.width(self.size.width).height(self.size.height);
         let drawn = self.pick(limits.max());
-        tree.state.downcast_mut::<Drawn>().drawn = drawn;
+        let previous = self.drawn(tree);
+        if previous != drawn {
+            super::host::deactivate(&mut tree.children[previous]);
+            tree.state.downcast_mut::<Drawn>().drawn = drawn;
+        }
 
         let mut nodes = vec![LayoutNode::default(); self.branches.len()];
         let node = self.branches[drawn].as_widget_mut().layout(
