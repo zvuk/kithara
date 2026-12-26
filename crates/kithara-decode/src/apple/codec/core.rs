@@ -102,18 +102,7 @@ impl AppleCodec {
         frame_data: &[u8],
         packet_desc: &[u8],
     ) -> DecodeResult<AudioStreamPacketDescription> {
-        let desc = if packet_desc.len() == size_of::<AudioStreamPacketDescription>() {
-            pod_from_prefix(packet_desc).ok_or(DecodeError::InvalidData {
-                detail: "packet descriptor has invalid Apple ABI shape",
-            })?
-        } else {
-            let frame_bytes = u32::try_from(frame_data.len())?;
-            AudioStreamPacketDescription {
-                start_offset: 0,
-                variable_frames_in_packet: 0,
-                data_byte_size: frame_bytes,
-            }
-        };
+        let desc = packet_description(packet_desc, frame_data.len())?;
         self.eof_drained = false;
         let status = self.input_state.set(frame_data, desc);
         if status != consts::NO_ERR {
@@ -148,21 +137,10 @@ impl AppleCodec {
             return Ok(0);
         }
 
-        let decoded_pts =
-            self.output_origin
-                .map(|origin| {
-                    let start = self.spec.frame_at(origin)?;
-                    let end = start.checked_add(self.output_frames_seen).ok_or(
-                        DecodeError::InvalidData {
-                            detail: "Apple PCM output frame offset overflows",
-                        },
-                    )?;
-                    let elapsed = self.spec.duration_for(end)? - self.spec.duration_for(start)?;
-                    origin.checked_add(elapsed).ok_or(DecodeError::InvalidData {
-                        detail: "Apple PCM output timestamp overflows",
-                    })
-                })
-                .transpose()?;
+        let decoded_pts = self
+            .output_origin
+            .map(|origin| output_timestamp(self.spec, origin, self.output_frames_seen))
+            .transpose()?;
         self.spec = negotiated_output_spec(
             &mut self.converter,
             self.spec.channels(),
@@ -620,6 +598,33 @@ impl FrameCodec for AppleCodec {
     fn track_info(&self) -> DecoderTrackInfo {
         self.track_info.clone()
     }
+}
+
+fn packet_description(
+    bytes: &[u8],
+    packet_size: usize,
+) -> DecodeResult<AudioStreamPacketDescription> {
+    if bytes.len() == size_of::<AudioStreamPacketDescription>() {
+        return pod_from_prefix(bytes).ok_or(DecodeError::InvalidData {
+            detail: "packet descriptor has invalid Apple ABI shape",
+        });
+    }
+    Ok(AudioStreamPacketDescription {
+        start_offset: 0,
+        variable_frames_in_packet: 0,
+        data_byte_size: u32::try_from(packet_size)?,
+    })
+}
+
+fn output_timestamp(spec: AudioSpec, origin: Duration, frames: u64) -> DecodeResult<Duration> {
+    let start = spec.frame_at(origin)?;
+    let end = start.checked_add(frames).ok_or(DecodeError::InvalidData {
+        detail: "Apple PCM output frame offset overflows",
+    })?;
+    let elapsed = spec.duration_for(end)? - spec.duration_for(start)?;
+    origin.checked_add(elapsed).ok_or(DecodeError::InvalidData {
+        detail: "Apple PCM output timestamp overflows",
+    })
 }
 
 const fn audio_toolbox_status(err: &AudioToolboxError) -> i32 {
