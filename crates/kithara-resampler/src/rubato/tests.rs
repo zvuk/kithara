@@ -168,6 +168,7 @@ struct NativePools {
     raw: kithara_bufpool::PoolSlot<f32>,
     samples: kithara_bufpool::PoolSlot<kithara_bufpool::VecKey<f64, 8>>,
 }
+
 fn native_resampler<T: super::RubatoSample>(algorithm: RubatoAlgorithm) -> super::RubatoResampler<T>
 where
     NativePools: kithara_bufpool::HasPool<T::Pool>,
@@ -187,14 +188,10 @@ where
         .pools(pools)
         .build();
     let backend = RubatoBackend::with_config(RubatoConfig { algorithm }).for_sample::<T>();
-    create_resampler(
-        &ResamplerConfig::builder()
-            .backend(backend)
-            .settings(settings)
-            .build(),
-    )
-    .expect("native f64 Rubato")
+    let builder = ResamplerConfig::builder().backend(backend);
+    create_resampler(&builder.settings(settings).build()).expect("native Rubato")
 }
+
 #[kithara::test(native)]
 fn native_double_rejects_mismatches_and_keeps_low_bits() {
     let backend = RubatoBackend::new().for_sample::<f64>();
@@ -218,106 +215,78 @@ fn native_double_rejects_mismatches_and_keeps_low_bits() {
     }
     assert!(distinct, "native output must retain precision beyond f32");
 }
-#[kithara::test(native)]
-fn native_double_partial_tail_drains_once_and_reset_matches_fresh() {
-    let mut live = native_resampler::<f64>(RubatoAlgorithm::Async);
-    let mut input = [0.0; 13];
-    input[12] = 1.0 + 2.0_f64.powi(-40);
-    let mut output = vec![0.0; live.output_frames_max()];
-    let expected = live.output_frames_for_input(input.len()) + 2 * live.output_delay();
-    let final_counts = live
-        .flush_into_buffer(&[&input], &mut [&mut output])
-        .expect("final");
-    assert_eq!(final_counts.first(), input.len());
-    let mut total = final_counts.second();
-    let mut energy = output[..total].iter().map(|x| x * x).sum::<f64>();
+
+fn partial_tail<T>(algorithm: RubatoAlgorithm, impulse: T)
+where
+    T: super::RubatoSample + num_traits::ToPrimitive + std::fmt::Debug + PartialEq,
+    NativePools: kithara_bufpool::HasPool<T::Pool>,
+{
+    let fft = algorithm == RubatoAlgorithm::Fft;
+    let mut r = native_resampler::<T>(algorithm);
+    let mut input = [T::coerce_from(0.0); 13];
+    input[12] = impulse;
+    let mut out = vec![T::coerce_from(0.0); r.output_frames_max()];
+    let expected = r.output_frames_for_input(input.len()) + 2 * r.output_delay();
+    if fft {
+        assert_eq!(r.output_frames_next(), 0);
+    }
+    let flush = |r: &mut super::RubatoResampler<T>, dst: &mut [T]| {
+        r.flush_into_buffer(&[&input], &mut [dst]).expect("final")
+    };
+    let counts = flush(&mut r, &mut out);
+    assert_eq!(counts.first(), input.len());
+    let mut total = counts.second();
+    if fft {
+        assert_eq!(total, 0);
+    }
+    let power = |x: &T| num_traits::ToPrimitive::to_f64(x).expect("float").powi(2);
+    let mut energy = out[..total].iter().map(power).sum::<f64>();
     for _ in 0..64 {
-        let produced = live.drain_into_buffer(&mut [&mut output]).expect("tail");
-        total += produced;
-        energy += output[..produced].iter().map(|x| x * x).sum::<f64>();
-        if produced == 0 {
+        let next = r.output_frames_next();
+        let capacity = if fft { next } else { out.len() };
+        if fft && total < expected {
+            assert!(next > 0);
+            let short = &mut out[..next - 1];
+            assert!(r.drain_into_buffer(&mut [short]).is_err());
+            assert_eq!(r.output_frames_next(), next);
+        }
+        let dst = &mut out[..capacity];
+        let n = r.drain_into_buffer(&mut [dst]).expect("tail");
+        if n == 0 {
             break;
         }
+        total += n;
+        energy += out[..n].iter().map(power).sum::<f64>();
     }
     assert_eq!(total, expected);
     assert!(energy > 0.1);
-    for _ in 0..3 {
-        assert_eq!(
-            live.drain_into_buffer(&mut [&mut output]).expect("drained"),
-            0
-        );
+    if fft {
+        assert_eq!(r.output_frames_next(), 0);
+        assert_eq!(r.drain_into_buffer(&mut [&mut []]).expect("drained"), 0);
+    } else {
+        for _ in 0..3 {
+            let n = r.drain_into_buffer(&mut [&mut out]).expect("drained");
+            assert_eq!(n, 0);
+        }
+        r.reset();
+        let mut reference = out.clone();
+        let a = flush(&mut r, &mut out);
+        assert_eq!(a, flush(&mut native_resampler(algorithm), &mut reference));
+        assert_eq!(out[..a.second()], reference[..a.second()]);
     }
-    live.reset();
-    let mut fresh = native_resampler::<f64>(RubatoAlgorithm::Async);
-    let mut reference = output.clone();
-    let a = live
-        .flush_into_buffer(&[&input], &mut [&mut output])
-        .expect("reset");
-    let b = fresh
-        .flush_into_buffer(&[&input], &mut [&mut reference])
-        .expect("fresh");
-    assert_eq!(a, b);
-    assert_eq!(output[..a.second()], reference[..b.second()]);
 }
-fn fft_partial_tail<T: super::RubatoSample + num_traits::ToPrimitive>()
-where
-    NativePools: kithara_bufpool::HasPool<T::Pool>,
-{
-    let mut resampler = native_resampler::<T>(RubatoAlgorithm::Fft);
-    let mut input = [T::coerce_from(0.0); 13];
-    input[12] = T::coerce_from(1.0);
-    let mut output = vec![T::coerce_from(0.0); resampler.output_frames_max()];
-    let expected = resampler.output_frames_for_input(input.len()) + 2 * resampler.output_delay();
-    assert_eq!(resampler.output_frames_next(), 0);
-    let counts = resampler
-        .flush_into_buffer(&[&input], &mut [&mut output])
-        .expect("FFT final");
-    assert_eq!((counts.first(), counts.second()), (input.len(), 0));
-    let (mut total, mut energy) = (0, 0.0);
-    for _ in 0..64 {
-        let next = resampler.output_frames_next();
-        if total < expected {
-            assert!(next > 0);
-            assert!(
-                resampler
-                    .drain_into_buffer(&mut [&mut output[..next - 1]])
-                    .is_err()
-            );
-            assert_eq!(resampler.output_frames_next(), next);
-        }
-        let produced = resampler
-            .drain_into_buffer(&mut [&mut output[..next]])
-            .expect("FFT tail");
-        total += produced;
-        for sample in &output[..produced] {
-            let x = num_traits::ToPrimitive::to_f64(sample).expect("float");
-            energy += x * x;
-        }
-        if produced == 0 {
-            break;
-        }
-    }
-    assert_eq!(
-        total, expected,
-        "zero output must mean the complete FFT tail is drained"
-    );
-    assert!(
-        energy > 0.1,
-        "the final impulse must survive the internal FFT quantum"
-    );
-    assert_eq!(resampler.output_frames_next(), 0);
-    assert_eq!(
-        resampler
-            .drain_into_buffer(&mut [&mut []])
-            .expect("drained"),
-        0
-    );
+
+#[kithara::test(native)]
+fn native_double_partial_tail_drains_once_and_reset_matches_fresh() {
+    partial_tail(RubatoAlgorithm::Async, 1.0 + 2.0_f64.powi(-40));
 }
+
 #[kithara::test(native)]
 fn fft_partial_tail_f32_survives_zero_output_quanta() {
-    fft_partial_tail::<f32>();
+    partial_tail(RubatoAlgorithm::Fft, 1.0_f32);
 }
+
 #[kithara::test(native)]
 fn fft_partial_tail_f64_survives_zero_output_quanta() {
-    fft_partial_tail::<f64>();
+    partial_tail(RubatoAlgorithm::Fft, 1.0_f64);
 }

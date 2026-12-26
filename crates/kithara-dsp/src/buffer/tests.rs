@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
-use kithara_bufpool::{HasPool, OverallBudget, PoolConfig, PoolRegion, PoolSlot, VecKey};
-use kithara_sample::{Bounded, I24, IntOffset, Sample, SamplePolicy, SampleRepr, SampleSlice, U24};
+use kithara_bufpool::{HasPool, OverallBudget, PoolConfig, PoolKey, PoolRegion, PoolSlot};
+use kithara_sample::{Bounded, I24, IntOffset, Sample, SampleRepr, SampleSlice, U24};
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, Interleaved, Planar};
 use kithara_test_utils::kithara;
 
@@ -10,83 +10,42 @@ use super::{
     permute_typed_channels,
 };
 
-const RATE: NonZeroU32 = NonZeroU32::MIN;
-struct Pools<T: SampleRepr, P: 'static>(PoolSlot<VecKey<Sample<T, P>, 8>>)
-where
-    Sample<T, P>: Send;
-impl<T: SampleRepr, P: SamplePolicy<T>> HasPool<VecKey<Sample<T, P>, 8>> for Pools<T, P>
-where
-    Sample<T, P>: Send + 'static,
-{
-    fn __slot(&self) -> &PoolSlot<VecKey<Sample<T, P>, 8>> {
+struct Pools<K: PoolKey>(PoolSlot<K>);
+
+impl<K: PoolKey> HasPool<K> for Pools<K> {
+    fn __slot(&self) -> &PoolSlot<K> {
         &self.0
     }
 }
-fn pools<T: SampleRepr, P: SamplePolicy<T>>() -> PoolRegion<Pools<T, P>>
-where
-    Sample<T, P>: Send + 'static,
-{
+
+fn pools<K: PoolKey>() -> PoolRegion<Pools<K>> {
     PoolRegion::__build(OverallBudget(64 * 1024), |c| {
         Ok(Pools(c.slot(PoolConfig::builder().max_buffers(8).build())?))
     })
     .expect("pool")
 }
+
 fn spec(ch: u16) -> AudioSpec {
-    AudioSpec::new(ChannelLayout::unspecified(ch), RATE)
+    AudioSpec::new(ChannelLayout::unspecified(ch), NonZeroU32::MIN)
 }
-fn admit<T: SampleRepr, P: SamplePolicy<T>>(raw: T::Raw) -> Sample<T, P> {
-    Sample::new(raw).expect("admit")
+
+#[kithara::test]
+fn typed_layout_preserves_independent_codes_for_every_format() {
+    check::<f32>(|c, f| f32::from(c) - f32::from(f) * 0.25);
+    check::<f64>(|c, f| f64::from(c) - f64::from(f) * 0.125);
+    check::<i8>(|c, f| i8::try_from(c + f).expect("code") - 4);
+    check::<i16>(|c, f| i16::try_from(c * 32 + f).expect("code") - 8);
+    check::<i32>(|c, f| i32::from(c * 64 + f));
+    check::<i64>(|c, f| i64::from(c + f) - 2);
+    check::<u8>(|c, f| 128 + u8::try_from(c + f).expect("code"));
+    check::<u16>(|c, f| 32_768 + c + f);
+    check::<u32>(|c, f| 0x8000_0000 + u32::from(c + f));
+    check::<u64>(|c, f| (1 << 63) + u64::from(c + f));
+    check::<I24>(|c, f| I24::MIN + i32::from(c + f));
+    check::<U24>(|c, f| (1 << 23) + u32::from(c + f));
 }
-fn n(v: usize) -> u16 {
-    u16::try_from(v).unwrap_or(0)
-}
-trait Codes: SampleRepr {
-    fn code(channel: usize, frame: usize) -> Self::Raw;
-}
-macro_rules! codes {
-    ($($ty:ty => |$channel:ident, $frame:ident| $e:expr),+ $(,)?) => {
-        $(impl Codes for $ty {
-            fn code($channel: usize, $frame: usize) -> Self::Raw { $e }
-        })+
-        #[kithara::test]
-        fn typed_layout_preserves_independent_codes_for_every_format() {
-            $(check::<$ty>();)+
-        }
-    };
-}
-codes! {
-    f32 => |channel, frame| f32::from(n(channel)) - f32::from(n(frame)) * 0.25,
-    f64 => |channel, frame| f64::from(n(channel)) - f64::from(n(frame)) * 0.125,
-    i8 => |channel, frame| i8::try_from(channel.wrapping_add(frame)).unwrap_or(0).wrapping_sub(4),
-    i16 => |channel, frame| i16::try_from(channel.wrapping_mul(32).wrapping_add(frame)).unwrap_or(0).wrapping_sub(8),
-    i32 => |channel, frame| i32::try_from(channel.wrapping_mul(64).wrapping_add(frame)).unwrap_or(0),
-    i64 => |channel, frame| i64::try_from(channel.wrapping_add(frame)).unwrap_or(0).wrapping_sub(2),
-    u8 => |channel, frame| 128u8.wrapping_add(u8::try_from(channel.wrapping_add(frame)).unwrap_or(0)),
-    u16 => |channel, frame| 32_768u16.wrapping_add(u16::try_from(channel.wrapping_add(frame)).unwrap_or(0)),
-    u32 => |channel, frame| 0x8000_0000u32.wrapping_add(u32::try_from(channel.wrapping_add(frame)).unwrap_or(0)),
-    u64 => |channel, frame| (1u64 << 63).wrapping_add(u64::try_from(channel.wrapping_add(frame)).unwrap_or(0)),
-    I24 => |channel, frame| I24::MIN.wrapping_add(i32::try_from(channel.wrapping_add(frame)).unwrap_or(0)),
-    U24 => |channel, frame| (1u32 << 23).wrapping_add(u32::try_from(channel.wrapping_add(frame)).unwrap_or(0)),
-}
-fn fill<T: Codes, P: SamplePolicy<T>>(planar: &mut Planar<T, P>, frames: usize) {
-    for channel in 0..usize::from(planar.spec().channels()) {
-        let plane = planar.channel_mut(channel).expect("fixture channel");
-        for (frame, slot) in plane.iter_mut().take(frames).enumerate() {
-            *slot = admit(T::code(channel, frame));
-        }
-    }
-}
-fn check_channel<T: Codes>(plane: &[Sample<T>], channel: usize, offset: usize, frames: usize)
-where
-    T::Raw: PartialEq,
-{
-    for frame in 0..frames {
-        let index = offset.checked_add(frame).expect("fixture index");
-        let actual = plane.get(index).map(|s| s.get());
-        assert_eq!(actual, Some(T::code(channel, frame)));
-    }
-}
-fn check<T: Codes>()
+
+fn check<T: SampleRepr>(raw: fn(u16, u16) -> T::Raw)
 where
     T::Raw: PartialEq,
     Sample<T>: Send + PartialEq,
@@ -96,36 +55,43 @@ where
     const END: usize = OFFSET + FRAMES;
     const WIDTH: usize = 3;
     const SAMPLES: usize = WIDTH * FRAMES;
-    let pools = pools::<T, T::DefaultPolicy>();
+    let index = |v| u16::try_from(v).expect("fixture index");
+    let code = |c, f| raw(index(c), index(f));
+    let sample = |c, f| Sample::<T>::new(code(c, f)).expect("code");
+    let fill = |planar: &mut Planar<T>, frames| {
+        for channel in 0..WIDTH {
+            let plane = planar.channel_mut(channel).expect("channel");
+            for (f, slot) in plane.iter_mut().take(frames).enumerate() {
+                *slot = sample(channel, f);
+            }
+        }
+    };
+    let check_channel = |plane: &[Sample<T>], channel, offset: usize, frames| {
+        for f in 0..frames {
+            assert_eq!(plane[offset + f].get(), code(channel, f));
+        }
+    };
+    let pools = pools();
     let mut planar = Planar::<T>::new(&pools, spec(3), FrameCount::new(7)).expect("p");
     fill(&mut planar, 7);
     let view = planar.view().range(OFFSET..END).expect("range");
-    let sample = |c, f| admit::<T, T::DefaultPolicy>(T::code(c, f));
-    let mut out = vec![sample(0, 0); SAMPLES + 1];
-    let tail = out.last().copied();
+    let mut out = [sample(0, 0); SAMPLES + 1];
     let written = interleave_typed_into(view, &mut out).expect("il");
-    let want: Vec<_> = (OFFSET..END)
-        .flat_map(|f| (0..WIDTH).map(move |c| T::code(c, f)))
-        .collect();
+    let want: [_; SAMPLES] = std::array::from_fn(|i| code(i % WIDTH, OFFSET + i / WIDTH));
     let actual: Vec<_> = written.samples().iter().map(|s| s.get()).collect();
     assert_eq!(actual, want);
-    assert_eq!(out.last().copied(), tail);
-    let mut short = vec![sample(1, 1); SAMPLES - 1];
-    let before = short.clone();
+    assert_eq!(out[SAMPLES], sample(0, 0));
+    let mut short = [sample(1, 1); SAMPLES - 1];
+    let before = short;
     assert!(interleave_typed_into(view, &mut short).is_err());
     assert_eq!(short, before);
-    let samples: Vec<_> = (0..FRAMES)
-        .flat_map(|f| (0..WIDTH).map(move |c| sample(c, f)))
-        .collect();
-    let interleaved = |s: &[Sample<T>], ch| {
-        Interleaved::<T>::new(
-            SampleSlice::try_from_samples(s).expect("s"),
-            spec(ch),
-            FrameCount::new(FRAMES),
-        )
-        .expect("v")
+    let samples: [_; SAMPLES] = std::array::from_fn(|i| sample(i % WIDTH, i / WIDTH));
+    let interleaved = |ch| {
+        let slice = &samples[..FRAMES * usize::from(ch)];
+        let data = SampleSlice::try_from_samples(slice).expect("samples");
+        Interleaved::<T>::new(data, spec(ch), FrameCount::new(FRAMES)).expect("view")
     };
-    let src = interleaved(&samples, 3);
+    let src = interleaved(3);
     let mark = sample(2, 2);
     let mut planes = [[mark; END + 2]; WIDTH];
     let mut dest = planes.each_mut().map(<[_; END + 2]>::as_mut_slice);
@@ -154,7 +120,7 @@ where
         check_channel(dest.channel(channel).expect("ch"), channel, 1, FRAMES);
     }
     let stored = dest.as_samples().to_vec();
-    let foreign = interleaved(samples.get(..FRAMES * 2).expect("stereo prefix"), 2);
+    let foreign = interleaved(2);
     assert!(append_interleaved_typed(&mut dest, foreign).is_err());
     assert_eq!(dest.as_samples(), stored.as_slice());
     permute_typed_channels(&mut planar, &[2, 0, 1]).expect("pm");
@@ -165,29 +131,22 @@ where
     assert!(permute_typed_channels(&mut planar, &[0, 0, 1]).is_err());
     assert_eq!(planar.as_samples(), snap.as_slice());
 }
+
 #[kithara::test]
 fn bounded_i16_layout_keeps_policy_and_stride_padding() {
     type P = Bounded<IntOffset<64>>;
-    let pools = pools::<i16, P>();
+    let pools = pools();
     let mut planar = Planar::<i16, P>::new(&pools, spec(2), FrameCount::new(4)).expect("p");
-    for ch in 0_usize..2 {
-        for (f, slot) in planar
-            .channel_mut(ch)
-            .expect("ch")
-            .iter_mut()
-            .take(4)
-            .enumerate()
-        {
-            let raw = i16::try_from(ch.wrapping_mul(8).wrapping_add(f))
-                .unwrap_or(0)
-                .wrapping_sub(4);
-            *slot = admit::<i16, P>(raw);
+    for (ch, start) in [-4, 4].into_iter().enumerate() {
+        let plane = planar.channel_mut(ch).expect("ch");
+        for (slot, raw) in plane.iter_mut().zip(start..start + 4) {
+            *slot = Sample::<i16, P>::new(raw).expect("bounded");
         }
     }
     planar.resize_frames(FrameCount::new(3)).expect("shrink");
     assert!(planar.stride().get() > planar.frames().get());
     let stored = planar.as_samples().to_vec();
-    let mut output = vec![admit::<i16, P>(0); 6];
+    let mut output = [Sample::<i16, P>::new(0).expect("zero"); 6];
     let written = interleave_typed_into(planar.view(), &mut output).expect("il");
     let actual: Vec<_> = written.samples().iter().map(|s| s.get()).collect();
     assert_eq!(actual, [-4, 4, -3, 5, -2, 6]);

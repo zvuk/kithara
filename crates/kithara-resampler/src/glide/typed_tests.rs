@@ -96,6 +96,11 @@ fn glide<T: GlideSample>(mut r: GlideResampler<T>, frames: u32, target: f64) -> 
     r
 }
 
+fn set_unity<T: GlideSample>(r: &mut GlideResampler<T>) {
+    let control = r.control_mut().expect("control");
+    control.set_ratio(1.0).expect("unity");
+}
+
 fn process<T>(r: &mut impl Resampler<T>, src: &[T], dst: &mut [T]) -> ResamplerProcess {
     r.process_into_buffer(&[src], &mut [dst]).expect("process")
 }
@@ -216,8 +221,7 @@ fn unity_after_held_frames_preserves_the_impulse() {
             taken += counts.first();
         }
         assert_eq!(taken, 5);
-        let control = stream.control_mut().expect("control");
-        control.set_ratio(1.0).expect("unity");
+        set_unity(&mut stream);
         let tail = process(&mut stream, &input[taken..], &mut out[..3]);
         assert_eq!(tail, ResamplerProcess::new(3, 3));
         assert_eq!(out[..3], input[taken..]);
@@ -226,21 +230,39 @@ fn unity_after_held_frames_preserves_the_impulse() {
 
 #[kithara::test(native)]
 fn unity_after_rounded_product_preserves_the_impulse() {
-    let mut input = [Sample::<f64>::new(0.0).expect("zero"); 121];
-    input[119] = Sample::<f64>::new(1.0).expect("impulse");
-    for capacity in [65, 64] {
-        let config = settings(1.1, 1, 128, 4 * 1024 * 1024);
-        let mut r = configured(config, true, Interpolation::Linear);
-        let warmup = process(&mut r, &input, &mut [input[0]; 50]);
-        assert_eq!(warmup, ResamplerProcess::new(55, 50));
-        let control = r.control_mut().expect("control");
-        control.set_ratio(1.0).expect("unity");
-        let mut out = [input[0]; 65];
-        for (i, dst) in out.chunks_mut(capacity).enumerate() {
-            let count = process(&mut r, &input[55 + i * capacity..], dst);
-            assert_eq!(count, ResamplerProcess::new(dst.len(), dst.len()));
+    let cases = [
+        (1.1, 50, 55, 65, 128, true),
+        (1.15, 100, 114, 129, 256, false),
+    ];
+    for (ratio, warm, skip, len, chunk, streaming) in cases {
+        let zero = Sample::<f64>::new(0.0).expect("zero");
+        let mut input = vec![zero; skip + len + usize::from(streaming)];
+        input[skip + len - 1] = Sample::<f64>::new(1.0).expect("impulse");
+        let render = |capacity| {
+            let config = settings(ratio, 1, chunk, 4 * 1024 * 1024);
+            let mut r = configured(config, true, Interpolation::Linear);
+            let mut out = vec![zero; len];
+            let c = process(&mut r, &input, &mut out[..warm]);
+            assert_eq!(c, ResamplerProcess::new(skip, warm));
+            set_unity(&mut r);
+            for (i, dst) in out.chunks_mut(capacity).enumerate() {
+                let src = &input[skip + i * capacity..];
+                let c = if streaming {
+                    process(&mut r, src, dst)
+                } else {
+                    flush(&mut r, src, dst)
+                };
+                assert_eq!(c, ResamplerProcess::new(dst.len(), dst.len()));
+            }
+            out
+        };
+        let expected = render(len);
+        assert_eq!(render(64), expected);
+        if streaming {
+            assert_eq!(expected, input[skip..skip + len]);
+        } else {
+            assert_eq!(render(128), expected);
         }
-        assert_eq!(out, input[55..120]);
     }
 }
 
@@ -540,8 +562,7 @@ fn anti_alias_glide_partitions_match_independent_recurrence() {
     let mut unity = processor::<Sample<f64>>(2.0, true);
     let mut out = [Sample::<f64>::new(0.0).expect("zero"); 8];
     process(&mut unity, &input[..8], &mut out[..3]);
-    let control = unity.control_mut().expect("control");
-    control.set_ratio(1.0).expect("unity");
+    set_unity(&mut unity);
     let c = process(&mut unity, &input[..8], &mut out);
     assert_eq!((c.first(), c.second()), (8, 8));
     assert_eq!(out, input[..8]);

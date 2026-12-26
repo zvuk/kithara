@@ -20,6 +20,7 @@ pub(in crate::glide) struct RenderRequest<'a, I, O> {
     pub(in crate::glide) input: &'a [I],
     pub(in crate::glide) output: &'a mut [O],
     pub(in crate::glide) filter_ratio: Option<f64>,
+    pub(in crate::glide) unity_phase: Option<f64>,
     pub(in crate::glide) pending: usize,
     pub(in crate::glide) produced: usize,
     pub(in crate::glide) consumed: usize,
@@ -178,6 +179,7 @@ impl<T: GlideSample> GlideEngine<T> {
             output,
             filter_ratio,
             pending,
+            unity_phase,
             produced,
             consumed,
         } = request;
@@ -201,10 +203,9 @@ impl<T: GlideSample> GlideEngine<T> {
                 *slot = sample.read()?;
             }
         }
-        let tuned = match filter_ratio {
-            Some(ratio) => Some(self.filter_window(ratio, pending, consumed, end)?),
-            None => None,
-        };
+        let tuned = filter_ratio
+            .map(|rate| self.filter_window(rate, pending, consumed, end))
+            .transpose()?;
         let tail = end.saturating_add(usize::from(self.interpolation.padding().1));
         for (window, target) in self.windows.iter_mut().zip(self.output.iter_mut()) {
             let last = window[frames];
@@ -213,6 +214,7 @@ impl<T: GlideSample> GlideEngine<T> {
                 self.interpolation,
                 &window[..=tail],
                 &self.positions[..produced],
+                unity_phase,
                 &mut target.deref_mut()[..produced],
             )?;
         }
