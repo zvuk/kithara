@@ -100,14 +100,37 @@ where
     }
 }
 
+#[doc(hidden)]
+pub trait ScratchKey: PoolKeyWithLen + Sized {
+    fn prepare<S: HasPool<Self>>(
+        pools: &PoolRegion<S>,
+        frames: usize,
+    ) -> Result<Self::Buffer, ResamplerBuildError> {
+        Ok(pools.get_with_len::<Self>(frames)?)
+    }
+}
+
+impl<T: Clone + Default + Send + 'static> ScratchKey for VecKey<T, 8> {}
+
+impl ScratchKey for f32 {
+    fn prepare<S: HasPool<Self>>(
+        pools: &PoolRegion<S>,
+        frames: usize,
+    ) -> Result<SampleBuffer, ResamplerBuildError> {
+        let mut buffer = pools.get_with_len::<Self>(frames)?;
+        buffer.shrink_to_fit();
+        Ok(buffer)
+    }
+}
+
 /// Storage and arithmetic binding for native Glide processing.
 #[doc(hidden)]
 pub trait GlideSample: Copy + Send + Sync + 'static {
     type Filter: WindowFilter<Self::Working>;
     type Output: PoolKey<Buffer: DerefMut<Target = [Self]> + Send + 'static>;
-    type Pool: PoolKeyWithLen<Buffer: DerefMut<Target = [Self::Working]> + Send + 'static>;
+    type Pool: ScratchKey<Buffer: DerefMut<Target = [Self::Working]> + Send + 'static>;
     type Position: Copy + Send + 'static;
-    type Positions: PoolKeyWithLen<Buffer: DerefMut<Target = [Self::Position]> + Send + 'static>;
+    type Positions: ScratchKey<Buffer: DerefMut<Target = [Self::Position]> + Send + 'static>;
     type Working: Copy + Send + 'static;
 
     fn output_buffer<S: HasPool<Self::Output>>(
@@ -132,19 +155,19 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
 
 impl GlideSample for f32 {
     type Filter = Biquad;
-    type Output = f32;
+    type Output = Self;
 
-    type Pool = f32;
+    type Pool = Self;
 
-    type Position = f32;
-    type Positions = f32;
-    type Working = f32;
+    type Position = Self;
+    type Positions = Self;
+    type Working = Self;
 
-    fn output_buffer<S: HasPool<f32>>(
+    fn output_buffer<S: HasPool<Self>>(
         pools: &PoolRegion<S>,
         frames: usize,
     ) -> Result<SampleBuffer, ResamplerBuildError> {
-        Ok(pools.get_with_len::<f32>(frames)?)
+        Self::prepare(pools, frames)
     }
 
     fn passthrough(ratio: f64, tolerance: f64) -> bool {
@@ -157,22 +180,22 @@ impl GlideSample for f32 {
             .unwrap_or(0.0)
     }
 
-    fn read(self) -> Result<f32, ResamplerError> {
+    fn read(self) -> Result<Self, ResamplerError> {
         Ok(self)
     }
 
     fn render(
         method: Interpolation,
-        window: &[f32],
-        positions: &[f32],
-        output: &mut [f32],
+        window: &[Self],
+        positions: &[Self],
+        output: &mut [Self],
     ) -> Result<(), ResamplerError> {
         interpolate(method, window, positions, output)?;
         Ok(())
     }
 
     fn supports_format<R: kithara_sample::SampleRepr>() -> bool {
-        std::any::TypeId::of::<R>() == std::any::TypeId::of::<f32>()
+        std::any::TypeId::of::<R>() == std::any::TypeId::of::<Self>()
     }
 }
 
@@ -196,7 +219,7 @@ where
         pools: &PoolRegion<S>,
         frames: usize,
     ) -> Result<PooledVec<Self, 8>, ResamplerBuildError> {
-        let silence = Sample::silence().map_err(build_error)?;
+        let silence = Self::silence().map_err(build_error)?;
         let mut buffer = pools.get::<Self::Output>();
         buffer.try_reserve(frames)?;
         buffer.try_extend(std::iter::repeat_n(silence, frames))?;

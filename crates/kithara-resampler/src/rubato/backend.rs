@@ -44,11 +44,11 @@ pub trait RubatoSample: rubato::Sample + Send + Sync + 'static {
 }
 
 impl RubatoSample for f32 {
-    type Pool = f32;
+    type Pool = Self;
 }
 
 impl RubatoSample for f64 {
-    type Pool = kithara_bufpool::VecKey<f64, 8>;
+    type Pool = kithara_bufpool::VecKey<Self, 8>;
 }
 
 impl<T> RubatoBackend<T> {

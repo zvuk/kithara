@@ -702,6 +702,15 @@ fn native_precision_controls(c: &mut Criterion) {
     let mut resampler = build();
     let input = vec![double.get(); 1_024];
     let mut output = vec![0.0; resampler.output_frames_max()];
+    let mut adapted = vec![0.0_f32; input.len()];
+    c.bench_function("resampler_adaptation/f64_to_f32", |b| {
+        b.iter(|| {
+            for (slot, &sample) in adapted.iter_mut().zip(&input) {
+                *slot = sample.to_f32().expect("finite fixture");
+            }
+            std::hint::black_box(&adapted);
+        });
+    });
     let mut group = c.benchmark_group("resampler_native/rubato_high_blackman_harris2/f64");
     group.bench_function("startup", |b| b.iter(build));
     group.bench_function("steady", |b| {
@@ -722,13 +731,4 @@ fn native_precision_controls(c: &mut Criterion) {
         );
     });
     group.finish();
-    let mut adapted = vec![0.0_f32; input.len()];
-    c.bench_function("resampler_adaptation/f64_to_f32", |b| {
-        b.iter(|| {
-            for (slot, &sample) in adapted.iter_mut().zip(&input) {
-                *slot = sample.to_f32().expect("finite fixture");
-            }
-            std::hint::black_box(&adapted);
-        });
-    });
 }

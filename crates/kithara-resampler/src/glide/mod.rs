@@ -5,7 +5,7 @@ mod resampler;
 mod sample;
 
 #[doc(hidden)]
-pub use sample::{GlideSample, WindowFilter};
+pub use sample::{GlideSample, ScratchKey, WindowFilter};
 
 #[cfg(test)]
 mod tests;

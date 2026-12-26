@@ -11,7 +11,7 @@ use kithara_dsp::{
 use num_traits::cast::ToPrimitive;
 use smallvec::SmallVec;
 
-use super::sample::{GlideSample, WindowFilter};
+use super::sample::{GlideSample, ScratchKey, WindowFilter};
 use crate::{ResamplerBuildError, ResamplerError, ResamplerMode, ResamplerSettings};
 
 type Buffer<K> = <K as PoolKey>::Buffer;
@@ -71,16 +71,16 @@ impl<T: GlideSample> GlideEngine<T> {
             })?;
         let max_output_frames =
             max_output_frames(max_input_frames, settings.options.max_ratio_adjustment);
-        let positions = pools.get_with_len::<T::Positions>(max_output_frames)?;
-        let levels = pools.get_with_len::<T::Pool>(channels.get())?;
-        let history = pools.get_with_len::<T::Pool>(channels.get())?;
+        let positions = T::Positions::prepare(pools, max_output_frames)?;
+        let levels = T::Pool::prepare(pools, channels.get())?;
+        let history = T::Pool::prepare(pools, channels.get())?;
         let mut windows = SmallVec::new();
         let mut output = SmallVec::new();
         let window_len = max_input_frames
             .saturating_add(2)
             .saturating_add(usize::from(interpolation.padding().1));
         for _ in 0..channels.get() {
-            windows.push(pools.get_with_len::<T::Pool>(window_len)?);
+            windows.push(T::Pool::prepare(pools, window_len)?);
             output.push(T::output_buffer(pools, max_output_frames)?);
         }
         Ok(Self {
@@ -192,10 +192,10 @@ impl<T: GlideSample> GlideEngine<T> {
             self.windows.iter_mut().zip(input).zip(self.history.iter())
         {
             window[0] = history;
-            if !self.seeded {
-                if let Some(&first) = source.first() {
-                    window[0] = first.read()?;
-                }
+            if !self.seeded
+                && let Some(&first) = source.first()
+            {
+                window[0] = first.read()?;
             }
             for (slot, &sample) in window[1..end].iter_mut().zip(source.deref()) {
                 *slot = sample.read()?;
