@@ -31,7 +31,7 @@ pub enum GlueCompressorError {
 
 /// Stereo bus compressor with a linked detector, a 30 ms attack, half-beat
 /// release on the master (250 ms elsewhere) and a 6 dB reduction cap.
-/// Make-up averages reduction over one second from the first 0.01 dB of compression.
+/// Make-up averages reduction over one second and weights quiet starts by the request.
 /// Amount changes glide over 30 ms. Exact bypass resumes once
 /// Amount is zero and both reduction and make-up are below 0.01 dB.
 #[derive(Debug)]

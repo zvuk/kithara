@@ -15,7 +15,7 @@ pub(super) struct Dynamics {
     release_seconds: f64,
     reduction: AttackPoles,
     makeup: OnePoleLowPass<2>,
-    makeup_at_rest: bool,
+    makeup_weight: f64,
 }
 
 impl Dynamics {
@@ -25,7 +25,7 @@ impl Dynamics {
             release_seconds: consts::GLUE_RELEASE_SECONDS,
             reduction: AttackPoles::new(0.0, 0.0),
             makeup: OnePoleLowPass::new(makeup_coefficient(rate))?,
-            makeup_at_rest: true,
+            makeup_weight: 0.0,
         };
         state.retune(rate)?;
         Ok(state)
@@ -58,47 +58,53 @@ impl Dynamics {
     pub(super) fn reset(&mut self) {
         self.reduction.reset();
         self.makeup.reset();
-        self.makeup_at_rest = true;
+        self.makeup_weight = 0.0;
     }
 
     /// True when silent input leaves no gain history. Both poles and the
     /// make-up average must be exact zero.
     pub(super) fn tail_exhausted(&self) -> bool {
-        self.reduction.is_reset() && self.makeup_at_rest
+        self.reduction.is_reset() && self.makeup_weight == 0.0
     }
 
-    /// Start the average at the first reduction above the neutral tolerance.
-    /// Filter unity with the same pole to measure how much history exists.
-    /// Five milliseconds of initial zero reduction keep the first attack audible.
-    fn makeup_db(&mut self, applied: f64) -> Result<f64, FilterError> {
+    /// Weight the start by the strongest request in the current tail.
+    /// A fourth-power curve gives little weight to the foot of the knee.
+    /// From a 1 dB request through recovery, every frame has full weight.
+    fn makeup_db(&mut self, applied: f64, requested: f64) -> Result<f64, FilterError> {
+        // Five milliseconds of zero reduction keep the first attack audible.
         const PRIOR: f64 = 0.005 / consts::GLUE_MAKEUP_SECONDS;
-        if self.makeup_at_rest && applied < consts::GLUE_SETTLED_DB {
+        if self.makeup_weight < 1.0 {
+            self.makeup_weight = self.makeup_weight.max(requested.min(1.0).powi(4));
+        }
+        if self.makeup_weight == 0.0 {
             return Ok(0.0);
         }
-        let reduction = applied
+        let mut average = [(applied * self.makeup_weight)
             .to_f32()
-            .expect("invariant: reduction is bounded to 0..=6 dB");
-        let mut average = [reduction];
-        let mut weight = [1.0];
+            .expect("invariant: weighted reduction is bounded to 0..=6 dB")];
+        let mut weight = [self
+            .makeup_weight
+            .to_f32()
+            .expect("invariant: weight is in 0..=1")];
         self.makeup
             .process(&mut [&mut average[..], &mut weight[..]], 0..1)?;
         let average = f64::from(average[0]).min(consts::GLUE_MAX_REDUCTION_DB);
         if average < consts::GLUE_FLUSH_DB {
             self.makeup.reset();
-            self.makeup_at_rest = true;
+            self.makeup_weight = 0.0;
             return Ok(0.0);
         }
-        self.makeup_at_rest = false;
         let filled = f64::from(weight[0]);
         Ok((average / (filled + PRIOR * (1.0 - filled))).min(consts::GLUE_MAX_REDUCTION_DB))
     }
 
     /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
     pub(super) fn gain(&mut self, peak: f64, amount: f64) -> Result<Option<f32>, FilterError> {
-        let mut request = [reduction_db(peak, amount)];
+        let requested = reduction_db(peak, amount);
+        let mut request = [requested];
         self.reduction.process(&mut request);
         let applied = self.reduction.applied();
-        let makeup = self.makeup_db(applied)?;
+        let makeup = self.makeup_db(applied, requested)?;
         if amount == 0.0 && applied < consts::GLUE_SETTLED_DB && makeup < consts::GLUE_SETTLED_DB {
             return Ok(None);
         }
@@ -195,10 +201,8 @@ mod tests {
         for peak in std::iter::repeat_n(1.0, 2000).chain(std::iter::repeat_n(0.0, 7000)) {
             let gain = state.gain(peak, 1.0).unwrap().expect("active Amount");
             let applied = state.reduction.applied();
-            if average > 0.0 || applied >= 0.01 {
-                average += step * (applied - average);
-                weight += step * (1.0 - weight);
-            }
+            average += step * (applied - average);
+            weight += step * (1.0 - weight);
             let expected = average / weight;
             let actual_makeup = 20.0 * f64::from(gain).log10() + applied;
             assert!((actual_makeup - expected).abs() < 0.001);
@@ -215,10 +219,8 @@ mod tests {
         for _ in 0..480 {
             let gain = state.gain(1.0, 0.25).unwrap().expect("active Amount");
             let applied = state.reduction.applied();
-            if average > 0.0 || applied >= 0.01 {
-                average += step * (applied - average);
-                weight += step * (1.0 - weight);
-            }
+            average += step * (applied - average);
+            weight += step * (1.0 - weight);
             let expected = average / weight;
             let actual_db = 20.0 * f64::from(gain).log10();
             assert!((actual_db - (expected - applied)).abs() < 0.0001);

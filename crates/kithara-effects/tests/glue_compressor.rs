@@ -218,7 +218,10 @@ fn glue_compressor_knee_floor_lead_keeps_the_following_gain() {
         let lead: Vec<_> = tone.iter().map(|sample| sample * peak).collect();
         after_reset(&lead, [body, body])
     };
-    assert_same_gain(body, &take(-15.05)[0], &take(-14.95)[0]);
+    let below = take(-15.05);
+    for lead_db in [-14.95, -14.25] {
+        assert_same_gain(body, &below[0], &take(lead_db)[0]);
+    }
 }
 
 #[kithara::test]
