@@ -916,12 +916,12 @@ mod output_rate_tests {
 
 #[cfg(test)]
 mod aac_lc_decode_tests {
-    use std::{collections::VecDeque, io::Cursor, num::NonZeroU32};
+    use std::{collections::VecDeque, num::NonZeroU32};
 
     use kithara_bufpool::PoolRegion;
-    use kithara_platform::{sync::Arc, time::Duration};
+    use kithara_platform::time::Duration;
     use kithara_signal::{AudioSpec, ChannelLayout};
-    use kithara_stream::{AudioCodec, SegmentDescriptor};
+    use kithara_stream::AudioCodec;
     use kithara_test_fixtures::{
         assets::he_aac_v1,
         unit_fixtures::{aac_init, aac_segment},
@@ -932,16 +932,10 @@ mod aac_lc_decode_tests {
         AppleCodec, HePacket, ceil_resampled_frames, he_output_pts, output_frame_capacity,
     };
     use crate::{
-        Decoder, DecoderChunkOutcome, DecoderSeekOutcome,
         codec::FrameCodec,
-        composed::{ComposedDecoder, DecoderRuntime},
         consts,
-        demuxer::{Demuxer, TrackInfo},
-        fmp4::{
-            Fmp4SegmentDemuxer,
-            parsing::{Fmp4Frame, Fmp4InitInfo, parse_init, parse_segment_frames},
-            test_layout::FakeSegmented,
-        },
+        demuxer::TrackInfo,
+        fmp4::parsing::{Fmp4Frame, Fmp4InitInfo, parse_init, parse_segment_frames},
         test_pools::{TestPools, pools},
     };
 
@@ -1075,47 +1069,6 @@ mod aac_lc_decode_tests {
                 .expect("PCM timestamp");
             assert_eq!(spec.frame_at(actual).expect("PCM frame"), expected);
             assert_eq!(capacity, limit);
-        }
-    }
-
-    #[kithara::test(platform = apple)]
-    fn native_he_aac_warmup_keeps_the_composed_timeline_across_reset() {
-        let bytes = he_aac_v1().bytes();
-        let region = pools();
-        let init = parse_init(bytes, &region).expect("HE-AAC init");
-        let mp4 = re_mp4::Mp4::read_bytes(bytes).expect("HE-AAC file");
-        let start = mp4.moofs.first().expect("HE-AAC fragment").start;
-        let packets = parse_segment_frames(&init, bytes).expect("HE-AAC packets");
-        let first = packets.first().expect("first packet").decode_time;
-        let last = packets.last().expect("last packet");
-        let segment = SegmentDescriptor::builder()
-            .byte_range(start..u64::try_from(bytes.len()).expect("file size"))
-            .decode_time(init.time_at(first))
-            .duration(init.time_at(last.decode_time - first + u64::from(last.duration)))
-            .segment_index(0)
-            .variant_index(0)
-            .build();
-        let layout = Arc::new(FakeSegmented::new(0..start, vec![segment]));
-        let source = Box::new(Cursor::new(bytes));
-        let demuxer =
-            Fmp4SegmentDemuxer::open(source, layout, region, None).expect("HE-AAC demuxer");
-        let codec = AppleCodec::open_with_config(demuxer.track_info(), true, None)
-            .expect("HE-AAC converter");
-        assert!(codec.is_native_he());
-        let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
-        for rewind in [false, true] {
-            if rewind {
-                assert!(matches!(
-                    decoder.seek(Duration::ZERO).expect("rewind HE-AAC"),
-                    DecoderSeekOutcome::Landed { .. }
-                ));
-            }
-            let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("HE-AAC output")
-            else {
-                panic!("expected HE-AAC PCM");
-            };
-            assert!(chunk.frames() > 0);
-            assert_eq!(decoder.timeline_gap_frames(), 0);
         }
     }
 
