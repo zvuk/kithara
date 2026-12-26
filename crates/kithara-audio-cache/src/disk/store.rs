@@ -225,8 +225,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         let c0 = to_u64(coord.0)?;
         let c1 = to_u64(coord.1)?;
         let fields = [c0, c1, k.source_id, k.revision, k.params_hash];
-        let slots = out[MAGIC_LEN..FIXED_LEN].chunks_exact_mut(U64_LEN);
-        for (slot, val) in slots.zip(fields) {
+        let slots = out[MAGIC_LEN..FIXED_LEN].as_chunks_mut::<U64_LEN>().0;
+        for (slot, val) in slots.iter_mut().zip(fields) {
             slot.copy_from_slice(&val.to_le_bytes());
         }
         out[FIXED_LEN..len].copy_from_slice(spec);
@@ -341,8 +341,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
                     return Err(CacheError::DiskPage);
                 }
                 let mut words = [0; 24];
-                for (word, bytes) in words.iter_mut().zip(bytes.chunks_exact(8)) {
-                    *word = u64::from_le_bytes(dp(bytes.try_into())?);
+                for (word, bytes) in words.iter_mut().zip(bytes.as_chunks::<8>().0) {
+                    *word = u64::from_le_bytes(*bytes);
                 }
                 Ok(Some(dp(SourceSpan::try_from(words))?))
             }
@@ -383,11 +383,11 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
 
 impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for AudioDisk<S> {
     fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<dyn Send + Sync>, CacheError> {
-        Ok(AudioDisk::activate(self, k)?)
+        Ok(Self::activate(self, k)?)
     }
 
     fn evict_source(&mut self, source_id: u64) {
-        AudioDisk::evict_source(self, source_id);
+        Self::evict_source(self, source_id);
     }
 
     fn load_page(

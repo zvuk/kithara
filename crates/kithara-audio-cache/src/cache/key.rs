@@ -15,7 +15,7 @@ where
     fn allocate_page(pools: &PoolRegion<S>, samples: usize) -> Result<Self::Buffer, CacheError>;
 }
 
-impl<S: HasPool<f32>> PageKey<S> for f32 {
+impl<S: HasPool<Self>> PageKey<S> for f32 {
     fn allocate_page(pools: &PoolRegion<S>, samples: usize) -> Result<Self::Buffer, CacheError> {
         let mut page = pools
             .get_with_len::<Self>(samples)
