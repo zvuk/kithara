@@ -1,12 +1,12 @@
 use std::num::NonZeroU32;
 
-use kithara_dsp::filter::Response;
 use kithara_sampler::{
     Adsr, DfdTail, Lfo, LfoWave, ModRoute, ModSource, ModTarget, Start, VoiceFilter,
 };
 use kithara_test_utils::{bufpool::pools, kithara_platform::time::Duration};
 
 use super::{
+    dsp::filter::Response,
     render::{
         PcmPacket,
         mock::{PacketRing, chunk},

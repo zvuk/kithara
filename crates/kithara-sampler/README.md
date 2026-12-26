@@ -1,6 +1,9 @@
 <div align="center">
+
 <img src="https://raw.githubusercontent.com/zvuk/kithara/main/logo.svg" alt="kithara" width="300">
+
 </div>
+
 <div align="center">
 
 [![crates.io](https://img.shields.io/crates/v/kithara-sampler.svg)](https://crates.io/crates/kithara-sampler)

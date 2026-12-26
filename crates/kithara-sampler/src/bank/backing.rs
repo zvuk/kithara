@@ -23,7 +23,7 @@ impl SampleBacking {
 
     pub(crate) fn frames(&self) -> usize {
         match self {
-            Self::Resident(slice) => slice.frames(),
+            Self::Resident(slice) => slice.region().len(),
             Self::Dfd(dfd) => dfd.total_frames(),
         }
     }

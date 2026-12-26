@@ -5,6 +5,7 @@ use std::{convert::identity, f32::consts::TAU, hint::black_box, num::NonZeroUsiz
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use kithara_command::When;
+use kithara_dsp as dsp;
 use kithara_platform::{
     sync::Arc,
     time::{Duration, Instant},

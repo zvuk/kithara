@@ -6111,8 +6111,6 @@ dependencies = [
  "delegate",
  "js-sys",
  "kithara",
- "kithara-command",
- "kithara-dsp",
  "kithara-integration-tests",
  "kithara-sampler",
  "kithara-test-dylib",

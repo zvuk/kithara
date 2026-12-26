@@ -85,10 +85,6 @@ impl Slice {
         usize::from(self.clip.pcm.spec().channels())
     }
 
-    pub(crate) fn frames(&self) -> usize {
-        self.region.len()
-    }
-
     pub(crate) fn plane(&self, channel: usize) -> &[f32] {
         let plane = self
             .clip
