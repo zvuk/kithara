@@ -298,17 +298,16 @@ pub(crate) fn wait_foreground(child: &mut Child, timeout: Duration) -> Result<Pr
     let started = Instant::now();
     let status = reap(child, timeout, "foreground command")?;
     let timed_out = status.is_none();
-    let status = match status {
-        Some(status) => status,
-        None => {
-            child.kill().context("stop timed-out foreground command")?;
-            child.wait().context("reap timed-out foreground command")?
-        }
+    let status = if let Some(status) = status {
+        status
+    } else {
+        child.kill().context("stop timed-out foreground command")?;
+        child.wait().context("reap timed-out foreground command")?
     };
     Ok(ProcessOutcome {
         status,
-        duration: started.elapsed(),
         timed_out,
+        duration: started.elapsed(),
     })
 }
 
