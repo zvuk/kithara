@@ -14,11 +14,11 @@ pub(super) struct Parked<T> {
 impl<T> Parked<T> {
     pub(super) fn into_active(self, slot: Slot, role: Role) -> Active<T> {
         Active {
+            slot,
+            role,
             item: self.item,
             signal_origin: self.signal_origin,
-            slot,
             track: self.track,
-            role,
             load: self.load,
         }
     }
