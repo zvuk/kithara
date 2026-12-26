@@ -121,7 +121,7 @@ where
                     clock: if self.codec.spec().sample_rate.get()
                         == self.demuxer.track_info().sample_rate
                     {
-                        crate::LandingClock::Kept
+                        self.codec.landing_clock()
                     } else {
                         crate::LandingClock::Restarted
                     },
