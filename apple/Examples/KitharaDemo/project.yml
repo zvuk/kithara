@@ -33,8 +33,20 @@ settingGroups:
     CODE_SIGNING_ALLOWED: NO
 
 targetTemplates:
-  KitharaDemoApp:
+  DemoSources:
     type: application
+    dependencies:
+      - package: Kithara
+        product: Kithara
+      - package: Kithara
+        product: KitharaRx
+    info:
+      path: Sources/Info.plist
+      properties:
+        UILaunchScreen: {}
+  DemoPackaging:
+    sources:
+      - Sources
     preBuildScripts:
       - name: Bake DRM secrets
         script: |
@@ -69,17 +81,6 @@ targetTemplates:
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DemoPlaylists.json
         basedOnDependencyAnalysis: false
-    sources:
-      - Sources
-    dependencies:
-      - package: Kithara
-        product: Kithara
-      - package: Kithara
-        product: KitharaRx
-    info:
-      path: Sources/Info.plist
-      properties:
-        UILaunchScreen: {}
   KitharaDemoUITests:
     type: bundle.ui-testing
     sources:
@@ -88,7 +89,8 @@ targetTemplates:
 targets:
   KitharaDemo_iOS:
     templates:
-      - KitharaDemoApp
+      - DemoSources
+      - DemoPackaging
     platform: iOS
     settings:
       groups:
@@ -100,14 +102,16 @@ targets:
           SWIFT_OPTIMIZATION_LEVEL: "-Onone"
   KitharaDemo_macOS:
     templates:
-      - KitharaDemoApp
+      - DemoSources
+      - DemoPackaging
     platform: macOS
     settings:
       groups:
         - DemoApp
   KitharaDemoRx_iOS:
     templates:
-      - KitharaDemoApp
+      - DemoSources
+      - DemoPackaging
     platform: iOS
     settings:
       groups:
@@ -129,11 +133,65 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.uitests
         TEST_TARGET_NAME: KitharaDemo_iOS
+  PlaylistHost_iOS:
+    templates:
+      - DemoSources
+    platform: iOS
+    settings:
+      groups:
+        - DemoIOS
+        - Swift6
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.playlist-host
+    dependencies:
+      # The demo owns the generated DRM source shared by both targets.
+      - target: KitharaDemo_iOS
+        link: false
+        embed: false
+    sources:
+      - path: Sources
+        excludes:
+          - PlayerViewModel.swift
+      - PlaylistHost
+      - PlaylistFixtures
+      - ../../Tests/KitharaTests/AudioFixture.swift
+    preBuildScripts:
+      - name: Package fixture catalogs
+        script: |
+          set -eu
+          mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
+          shared='{"id":"11","title":"Shared Track","url":"https://playlist.invalid/11.mp3","grid":"https://playlist.invalid/11.json"}'
+          cat > "$SCRIPT_OUTPUT_FILE_0" <<EOF
+          {"v":1,"playlists":[
+            {"v":1,"id":"first","title":"First Mix","tracks":[$shared,
+              {"id":"12","title":"First Track","url":"https://playlist.invalid/12.mp3","grid":"https://playlist.invalid/12.json"}]},
+            {"v":1,"id":"second","title":"Second Mix","tracks":[$shared,
+              {"id":"13","title":"Second Track","url":"https://playlist.invalid/13.mp3","grid":"https://playlist.invalid/13.json"}]}
+          ]}
+          EOF
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DemoPlaylists.json
+        basedOnDependencyAnalysis: false
+  PlaylistSwitchUITests_iOS:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - PlaylistSwitchUITests
+    dependencies:
+      - target: PlaylistHost_iOS
+    settings:
+      groups:
+        - DemoIOSTest
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.playlist-switch-tests
+        TEST_TARGET_NAME: PlaylistHost_iOS
   KitharaDemoUnitTests_iOS:
     type: bundle.unit-test
     platform: iOS
     sources:
       - UnitTests
+      - PlaylistFixtures
+      - ../../Tests/KitharaTests/AudioFixture.swift
     dependencies:
       - target: KitharaDemo_iOS
     settings:
@@ -173,10 +231,13 @@ schemes:
       targets:
         KitharaDemo_iOS: [run, test]
         KitharaDemoUITests_iOS: [test]
+        PlaylistHost_iOS: [test]
+        PlaylistSwitchUITests_iOS: [test]
     test:
       config: Debug
       targets:
         - KitharaDemoUITests_iOS
+        - PlaylistSwitchUITests_iOS
   KitharaDemoUnitTests_iOS:
     build:
       targets:

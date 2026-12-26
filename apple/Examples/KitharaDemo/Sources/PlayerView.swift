@@ -4,6 +4,8 @@ import SwiftUI
 struct PlayerView: View {
     @StateObject private var model = PlayerViewModel()
     @FocusState private var isURLFocused: Bool
+    @State private var pendingPlaylistId: String?
+    @State private var confirmingPlaylistSwitch = false
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     #endif
@@ -32,6 +34,16 @@ struct PlayerView: View {
         .padding(16)
         .tint(.kitharaGold)
         .frame(minWidth: 320, minHeight: 640)
+        .confirmationDialog("Discard manual queue edits?", isPresented: $confirmingPlaylistSwitch, titleVisibility: .visible) {
+            Button("Discard edits", role: .destructive) {
+                let id = pendingPlaylistId
+                pendingPlaylistId = nil
+                if let id { model.selectPlaylist(id) }
+            }
+            Button("Cancel", role: .cancel) { pendingPlaylistId = nil }
+        } message: {
+            Text("Switching playlists discards tracks you added or removed.")
+        }
     }
 
     private var nowPlaying: some View {
@@ -104,6 +116,28 @@ struct PlayerView: View {
 
     private var playlist: some View {
         VStack(spacing: 16) {
+            if !model.availablePlaylists.isEmpty {
+                Picker("Playlist", selection: Binding(
+                    get: { model.selectedPlaylistId },
+                    set: { id in
+                        guard id != model.selectedPlaylistId else { return }
+                        if model.hasQueueEdits {
+                            pendingPlaylistId = id
+                            confirmingPlaylistSwitch = true
+                            return
+                        }
+                        model.selectPlaylist(id)
+                    }
+                )) {
+                    ForEach(model.availablePlaylists) { catalog in
+                        Text(catalog.title).tag(catalog.id).accessibilityIdentifier("playlistOption_\(catalog.id)")
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .accessibilityIdentifier("playlistSelector")
+                .padding(.top, 16)
+            }
             HStack(spacing: 8) {
                 TextField("Audio URL", text: $model.urlText)
                     .focused($isURLFocused)
@@ -120,7 +154,7 @@ struct PlayerView: View {
                     .accessibilityIdentifier("addTrackButton")
                     .disabled(model.urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.top, 16)
+            .padding(.top, model.availablePlaylists.isEmpty ? 16 : 0)
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(Array(model.playlist.enumerated()), id: \.element.id) { index, entry in
