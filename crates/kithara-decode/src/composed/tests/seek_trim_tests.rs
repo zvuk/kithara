@@ -194,11 +194,7 @@ impl Demuxer for PreparedTrimDemuxer {
         Ok(())
     }
 
-    fn seek(
-        &mut self,
-        pos: Duration,
-        priming: crate::CodecPriming,
-    ) -> DecodeResult<crate::demuxer::DemuxSeekOutcome> {
+    fn seek(&mut self, pos: Duration, priming: CodecPriming) -> DecodeResult<DemuxSeekOutcome> {
         self.prepared = false;
         self.inner.seek(pos, priming)
     }
