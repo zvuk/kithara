@@ -470,7 +470,7 @@ where
             .as_ref()
             .and_then(TrackAnalyzers::ordered_next)
             .is_some();
-        let missed = run.started && run.at > run.chosen;
+        let missed = ordered && run.started && run.at > run.chosen;
         if missed || (!run.grew && (!run.deferred || ordered)) {
             debug!(at = run.chosen, "analysis: position added nothing; retired");
             self.schedule.barren(run.chosen);
