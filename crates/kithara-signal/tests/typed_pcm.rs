@@ -113,7 +113,7 @@ fn silence_raw<T: SampleRepr>() -> T::Raw {
     Sample::<T>::silence().expect("silence").get()
 }
 
-fn keep_codes<T>(values: &[T::Raw; 8])
+fn keep_codes<T>(values: &[T::Raw; 8], equilibrium: T::Raw)
 where
     T: RawLayoutRepr,
     T::Raw: Copy + PartialEq + Debug,
@@ -126,6 +126,15 @@ where
     assert_eq!((chunk.frames(), chunk.spec()), (FrameCount::new(4), spec));
     let view = chunk.view().expect("view").range(1..3).expect("range");
     assert_eq!(raws(&view.samples()), &values[2..6]);
+    assert!(matches!(
+        chunk.view().expect("view").range(1..5),
+        Err(SignalError::FrameRange { .. })
+    ));
+    let (start, end) = (3, 1);
+    assert!(matches!(
+        chunk.view().expect("view").range(start..end),
+        Err(SignalError::FrameRange { .. })
+    ));
     let ptr = chunk.samples().expect("samples").as_ptr();
     chunk.trim_start(FrameCount::new(1)).expect("trim");
     assert_eq!(chunk.samples().expect("tail").as_ptr(), ptr.wrapping_add(2));
@@ -136,16 +145,58 @@ where
         raws(&raw_view.range(1..3).expect("raw range").samples()),
         &values[2..6]
     );
-    let mut planar = Planar::<T>::new(&pools, spec, FrameCount::new(4)).expect("planar");
+    assert!(matches!(
+        raw_view.range(0..5),
+        Err(SignalError::FrameRange { .. })
+    ));
+    let meta = chunk.meta();
+    let data = raws(&chunk.samples().expect("samples"));
+    assert!(matches!(
+        chunk.trim_start(FrameCount::new(usize::MAX)),
+        Err(SignalError::FrameRange {
+            start: 0,
+            end: usize::MAX,
+            frames: 3,
+        })
+    ));
+    assert_eq!(chunk.meta(), meta);
+    assert_eq!(raws(&chunk.samples().expect("samples")), data);
+    assert!(matches!(
+        chunk.view().expect("view").range(0..4),
+        Err(SignalError::FrameRange { .. })
+    ));
+    assert!(Interleaved::<T>::try_from_raw(values, spec, FrameCount::new(5)).is_err());
+    check_planar::<T>(&pools, values, equilibrium);
+    check_mapping::<T>(&pools, values);
+}
+
+fn check_planar<T: RawLayoutRepr>(
+    pools: &PoolRegion<TypedPools<T, T::DefaultPolicy, 8>>,
+    values: &[T::Raw; 8],
+    equilibrium: T::Raw,
+) where
+    Sample<T>: Send,
+    T::Raw: PartialEq,
+{
+    let mut planar = Planar::<T>::new(pools, stereo(), FrameCount::new(4)).expect("planar");
     write_planar(&mut planar, values);
     assert_eq!(planar.as_samples().len(), planar.stride().get() * 2);
     let ranged = planar.view().range(1..3).expect("planar range");
-    assert_eq!(ranged.channel(0).expect("left")[0].get(), values[2]);
-    assert_eq!(ranged.channel(1).expect("right")[1].get(), values[5]);
+    assert_eq!(
+        raws(ranged.channel(0).expect("left")),
+        [values[2], values[4]]
+    );
+    assert_eq!(
+        raws(ranged.channel(1).expect("right")),
+        [values[3], values[5]]
+    );
+    assert!(matches!(
+        planar.view().range(0..5),
+        Err(SignalError::FrameRange { .. })
+    ));
     planar
         .resize_frames(FrameCount::new(6))
         .expect("stride growth");
-    let silence = silence_raw::<T>();
     for channel in 0..2 {
         let data = raws(planar.channel(channel).expect("channel"));
         assert_eq!(
@@ -157,7 +208,7 @@ where
                 values[6 + channel],
             ]
         );
-        assert_eq!(&data[4..], &[silence, silence]);
+        assert_eq!(&data[4..], &[equilibrium, equilibrium]);
     }
     let ptr = planar.channel(0).expect("left").as_ptr();
     planar
@@ -171,7 +222,7 @@ where
         .extend_frames(FrameCount::new(1))
         .expect("append silence");
     assert_eq!(planar.channel(0).expect("left")[0].get(), values[2]);
-    assert_eq!(planar.channel(1).expect("right")[5].get(), silence);
+    assert_eq!(planar.channel(1).expect("right")[5].get(), equilibrium);
     let stride = planar.stride();
     planar.clear();
     planar
@@ -179,12 +230,9 @@ where
         .expect("reuse stride");
     assert_eq!(planar.stride(), stride);
     for channel in 0..2 {
-        assert!(
-            planar
-                .channel(channel)
-                .expect("channel")
-                .iter()
-                .all(|sample| sample.get() == silence)
+        assert_eq!(
+            raws(planar.channel(channel).expect("channel")),
+            [equilibrium; 6]
         );
     }
     let before = (
@@ -208,14 +256,28 @@ where
         ),
         before
     );
-    let meta = chunk.meta();
-    let data = raws(&chunk.samples().expect("samples"));
-    assert!(chunk.trim_start(FrameCount::new(usize::MAX)).is_err());
-    assert_eq!(chunk.meta(), meta);
-    assert_eq!(raws(&chunk.samples().expect("samples")), data);
-    assert!(Interleaved::<T>::try_from_raw(values, spec, FrameCount::new(5)).is_err());
-    assert!(planar.view().range(0..7).is_err());
-    let span = SourceSpan::new(0, 7, spec.sample_rate, 4).expect("nonidentity mapping");
+    assert!(matches!(
+        planar.view().range(0..7),
+        Err(SignalError::FrameRange { .. })
+    ));
+    let (start, end) = (6, 1);
+    assert!(matches!(
+        planar.view().range(start..end),
+        Err(SignalError::FrameRange { .. })
+    ));
+}
+
+fn check_mapping<T: RawLayoutRepr>(
+    pools: &PoolRegion<TypedPools<T, T::DefaultPolicy, 8>>,
+    values: &[T::Raw; 8],
+) where
+    Sample<T>: Send,
+    T::Raw: PartialEq,
+{
+    let spec = stereo();
+    let span = SourceSpan::new(13, 20, spec.sample_rate, 4)
+        .expect("nonidentity mapping")
+        .with_mapping_revision(NonZeroU64::new(13));
     let mapped_meta = AudioChunkInfo {
         spec,
         frames: 4,
@@ -224,9 +286,10 @@ where
         timestamp: span.position_at(0).expect("start"),
         end_timestamp: span.position_at(4).expect("end"),
         source_span: Some(span),
+        mapping_revision: span.mapping_revision(),
         ..AudioChunkInfo::default()
     };
-    let mut mapped = Chunk::<T>::new(mapped_meta, pooled(&pools, values)).expect("mapped PCM");
+    let mut mapped = Chunk::<T>::new(mapped_meta, pooled(pools, values)).expect("mapped PCM");
     mapped.trim_start(FrameCount::new(1)).expect("first trim");
     mapped.trim_start(FrameCount::new(1)).expect("second trim");
     assert_eq!(
@@ -243,44 +306,73 @@ where
     );
     assert_eq!(mapped.meta().end_timestamp, mapped_meta.end_timestamp);
     assert_eq!(mapped.meta().source_span, span.for_output_range(2..4));
+    mapped.trim_start(FrameCount::new(2)).expect("trim to end");
+    assert!(mapped.samples().expect("empty tail").is_empty());
+    assert_eq!(mapped.meta().timestamp, mapped_meta.end_timestamp);
+    assert_eq!(mapped.meta().source_span, span.for_output_range(4..4));
+    assert_eq!(mapped.meta().mapping_revision, span.mapping_revision());
+    let orphan = AudioChunkInfo {
+        mapping_revision: span.mapping_revision(),
+        ..info(spec, 4, 10)
+    };
+    assert!(matches!(
+        Chunk::<T>::new(orphan, pooled(pools, values)),
+        Err(SignalError::ChunkMetadata)
+    ));
 }
 
 #[kithara::test]
 fn twelve_formats_keep_exact_codes_across_trim_and_views() {
-    keep_codes::<f32>(&[0.25, -0.5, 0.75, -1.0, 1.25, -1.5, 0.125, -0.0625]);
-    keep_codes::<f64>(&std::array::from_fn(|i| {
-        f64::from_bits(1.0_f64.to_bits() + u64::try_from(i).expect("fixture index"))
-    }));
-    keep_codes::<i8>(&[1, -2, 3, -4, 5, -6, 7, -8]);
-    keep_codes::<u8>(&[1, 2, 3, 4, 200, 201, 202, 203]);
-    keep_codes::<i16>(&[100, -200, 300, -400, 500, -600, 700, -800]);
-    keep_codes::<u16>(&[1, 2, 3, 4, 40_000, 40_001, 40_002, 40_003]);
-    keep_codes::<I24>(&[100, -200, 300, -400, 500, -600, 700, -800]);
-    keep_codes::<U24>(&[8_388_000, 8_389_000, 8_387_000, 8_390_000, 1, 2, 3, 4]);
-    keep_codes::<i32>(&[1_000, -2_000, 3_000, -4_000, 5_000, -6_000, 7_000, -8_000]);
-    keep_codes::<u32>(&[
-        1,
-        2,
-        3,
-        4,
-        3_000_000_000,
-        3_000_000_001,
-        3_000_000_002,
-        3_000_000_003,
-    ]);
-    keep_codes::<i64>(&std::array::from_fn(|i| {
-        i64::MAX - i64::try_from(i).expect("fixture index")
-    }));
-    keep_codes::<u64>(&[
-        1,
-        2,
-        3,
-        4,
+    keep_codes::<f32>(&[0.25, -0.5, 0.75, -1.0, 1.25, -1.5, 0.125, -0.0625], 0.0);
+    keep_codes::<f64>(
+        &std::array::from_fn(|i| {
+            f64::from_bits(1.0_f64.to_bits() + u64::try_from(i).expect("fixture index"))
+        }),
+        0.0,
+    );
+    keep_codes::<i8>(&[1, -2, 3, -4, 5, -6, 7, -8], 0);
+    keep_codes::<u8>(&[1, 2, 3, 4, 200, 201, 202, 203], 128);
+    keep_codes::<i16>(&[100, -200, 300, -400, 500, -600, 700, -800], 0);
+    keep_codes::<u16>(&[1, 2, 3, 4, 40_000, 40_001, 40_002, 40_003], 32_768);
+    keep_codes::<I24>(&[100, -200, 300, -400, 500, -600, 700, -800], 0);
+    keep_codes::<U24>(
+        &[8_388_000, 8_389_000, 8_387_000, 8_390_000, 1, 2, 3, 4],
+        8_388_608,
+    );
+    keep_codes::<i32>(
+        &[1_000, -2_000, 3_000, -4_000, 5_000, -6_000, 7_000, -8_000],
+        0,
+    );
+    keep_codes::<u32>(
+        &[
+            1,
+            2,
+            3,
+            4,
+            3_000_000_000,
+            3_000_000_001,
+            3_000_000_002,
+            3_000_000_003,
+        ],
+        1 << 31,
+    );
+    keep_codes::<i64>(
+        &std::array::from_fn(|i| i64::MAX - i64::try_from(i).expect("fixture index")),
+        0,
+    );
+    keep_codes::<u64>(
+        &[
+            1,
+            2,
+            3,
+            4,
+            1 << 63,
+            (1 << 63) + 1,
+            (1 << 63) + 2,
+            (1 << 63) + 3,
+        ],
         1 << 63,
-        (1 << 63) + 1,
-        (1 << 63) + 2,
-        (1 << 63) + 3,
-    ]);
+    );
 }
 
 #[kithara::test]
