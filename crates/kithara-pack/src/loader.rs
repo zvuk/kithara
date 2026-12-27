@@ -1,5 +1,9 @@
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 use std::sync::atomic::AtomicU64;
 
 use futures::{
@@ -72,12 +76,37 @@ pub struct PackLoader<S: HasPool<u8> + Send + Sync + 'static> {
 enum Source {
     Remote(Downloader, Url),
     #[cfg(not(target_arch = "wasm32"))]
-    Local(ResourceKey),
+    Local(PathBuf),
 }
 
-enum Admission {
+struct Waiter<S: HasPool<u8> + Send + Sync + 'static> {
+    store: AssetStore<S>,
+    key: ResourceKey,
+    transfer: Option<Shared<Completion>>,
+}
+
+impl<S: HasPool<u8> + Send + Sync + 'static> Drop for Waiter<S> {
+    fn drop(&mut self) {
+        let Some(transfer) = self.transfer.take() else {
+            return;
+        };
+        // Keep one unpolled reference until every concurrent attachment has taken its own.
+        let store = self.store.clone();
+        let key = self.key.clone();
+        let mut release = Box::pin(async move {
+            store
+                .with_resource_transaction(&key, || async move { drop(transfer) })
+                .await;
+        });
+        if release.as_mut().now_or_never().is_none() {
+            drop(tokio::task::spawn(release));
+        }
+    }
+}
+
+enum Admission<S: HasPool<u8> + Send + Sync + 'static> {
     Cached(Arc<Directory>),
-    Pending(Shared<Completion>),
+    Pending(Waiter<S>),
 }
 
 impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
@@ -128,7 +157,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         let identity = AssetSource::Local { path: path.into() };
         self.open(
             identity,
-            Source::Local(ResourceKey::absolute(path)?),
+            Source::Local(path.into()),
             pin,
             limits,
             cancel,
@@ -163,8 +192,10 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
                 .await?;
             let directory = match admission {
                 Admission::Cached(directory) => directory,
-                Admission::Pending(transfer) => {
+                Admission::Pending(waiter) => {
+                    let transfer = waiter.transfer.clone().ok_or(LoadError::Unavailable)?;
                     let directory = transfer.await.map_err(LoadError::Transfer)?;
+                    drop(waiter);
                     if directory.pin() != pin {
                         return Err(Error::Integrity.into());
                     }
@@ -194,7 +225,13 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         pin: PackPin,
         decoder: Decoder,
         cancel: &CancelToken,
-    ) -> Result<(AssetReader<S>, Admission), LoadError> {
+    ) -> Result<(AssetReader<S>, Admission<S>), LoadError> {
+        if self.store.ephemeral_cache_capacity().is_none()
+            && self.store.final_len(key).is_some()
+            && self.store.invalidate_unopenable(key)?
+        {
+            return Err(Error::Integrity.into());
+        }
         let context = Arc::new(Session::new());
         let acquisition = self.store.attach_pending_resource_with_context(
             key,
@@ -244,7 +281,12 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
                 .and_then(|session| session.get().and_then(WeakShared::upgrade))
                 .ok_or(LoadError::Unavailable)?
         };
-        Ok((reader, Admission::Pending(transfer)))
+        let waiter = Waiter {
+            store: self.store.clone(),
+            key: key.clone(),
+            transfer: Some(transfer),
+        };
+        Ok((reader, Admission::Pending(waiter)))
     }
 
     async fn transfer(
@@ -260,10 +302,27 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         let verified = match source {
             Source::Remote(downloader, url) => stage.fetch(&downloader, url, pin, cancel).await,
             #[cfg(not(target_arch = "wasm32"))]
-            Source::Local(key) => match self.store.open_resource(&key, None) {
-                Ok(reader) => self.scan(reader, pin, cancel, stage).await,
-                Err(error) => Err(error.into()),
-            },
+            Source::Local(path) => {
+                let pools = self.pools.clone();
+                tokio::task::spawn_sync(move || {
+                    let mut file = File::open(path).map_err(StorageError::from)?;
+                    let metadata = file.metadata().map_err(StorageError::from)?;
+                    if !metadata.is_file() || metadata.len() != pin.byte_length {
+                        return Err(Error::Integrity.into());
+                    }
+                    let directory = Self::read_chunks(pools, pin, cancel, stage, |_, buffer| {
+                        file.read(buffer).map_err(StorageError::from)
+                    })?;
+                    if file.read(&mut [0]).map_err(StorageError::from)? != 0
+                        || file.metadata().map_err(StorageError::from)?.len() != pin.byte_length
+                    {
+                        return Err(Error::Integrity.into());
+                    }
+                    Ok(directory)
+                })
+                .await
+                .unwrap_or(Err(LoadError::Interrupted))
+            }
         };
         match verified {
             Ok(directory) => {
@@ -292,30 +351,26 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         reader: AssetReader<S>,
         pin: PackPin,
         cancel: CancelToken,
-        mut stage: Stage<S>,
+        stage: Stage<S>,
     ) -> Result<Directory, LoadError> {
         let pools = self.pools.clone();
         let verify = move || {
             if reader.len() != Some(pin.byte_length) {
                 return Err(Error::Integrity.into());
             }
-            let chunk_size = usize::try_from(pin.byte_length)
-                .unwrap_or(usize::MAX)
-                .min(16 * 1024);
-            let mut buffer = pools.get_with_len::<u8>(chunk_size)?;
-            let mut offset = 0;
-            while offset < pin.byte_length {
-                if cancel.is_cancelled() {
-                    return Err(LoadError::Cancelled);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(path) = reader.path() {
+                match path.symlink_metadata() {
+                    Ok(meta) if meta.is_file() && meta.len() == pin.byte_length => {}
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(StorageError::from(error).into());
+                    }
+                    _ => return Err(Error::Integrity.into()),
                 }
-                let count = reader.read_at(offset, &mut buffer)?;
-                if count == 0 {
-                    return Err(Error::Integrity.into());
-                }
-                stage.push(&buffer[..count])?;
-                offset += count as u64;
             }
-            stage.finish()
+            Self::read_chunks(pools, pin, cancel, stage, |offset, buffer| {
+                reader.read_at(offset, buffer)
+            })
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -327,6 +382,33 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         {
             verify()
         }
+    }
+
+    fn read_chunks(
+        pools: PoolRegion<S>,
+        pin: PackPin,
+        cancel: CancelToken,
+        mut stage: Stage<S>,
+        mut read: impl FnMut(u64, &mut [u8]) -> Result<usize, StorageError>,
+    ) -> Result<Directory, LoadError> {
+        let chunk_size = usize::try_from(pin.byte_length)
+            .unwrap_or(usize::MAX)
+            .min(16 * 1024);
+        let mut buffer = pools.get_with_len::<u8>(chunk_size)?;
+        let mut offset = 0;
+        while offset < pin.byte_length {
+            if cancel.is_cancelled() {
+                return Err(LoadError::Cancelled);
+            }
+            let remaining = usize::try_from(pin.byte_length - offset).unwrap_or(usize::MAX);
+            let count = read(offset, &mut buffer[..remaining.min(chunk_size)])?;
+            if count == 0 {
+                return Err(Error::Integrity.into());
+            }
+            stage.push(&buffer[..count])?;
+            offset += count as u64;
+        }
+        stage.finish()
     }
 }
 

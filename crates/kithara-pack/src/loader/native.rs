@@ -217,3 +217,102 @@ async fn rejects_changed_truncated_and_oversized_responses() {
         assert!(result.is_err());
     }
 }
+
+#[kithara::test(tokio, flash(false), timeout(Long))]
+async fn an_attachment_keeps_the_transfer_across_owner_release() {
+    use futures::FutureExt;
+
+    use super::{Completion, Waiter};
+
+    let loader = loader(StorageBackend::Memory);
+    let source = AssetSource::Local {
+        path: tempdir().expect("directory").path().join("input.tar"),
+    };
+    let (_, pin) = archive(b"payload");
+    let key = loader.key(&source, pin).expect("key");
+    let completion: Completion = async { Err(Arc::new(LoadError::Cancelled)) }.boxed();
+    let transfer = completion.shared();
+    let weak = transfer.downgrade().expect("active");
+    let waiter = Waiter {
+        store: loader.store.clone(),
+        key: key.clone(),
+        transfer: Some(transfer.clone()),
+    };
+    let joined = loader.store.with_resource_transaction(&key, || async move {
+        assert!(transfer.await.is_err());
+        drop(waiter);
+        weak.upgrade().expect("attached before owner release")
+    }).await;
+    assert!(matches!(joined.await, Err(error) if matches!(*error, LoadError::Cancelled)));
+}
+
+#[kithara::test(tokio, flash(false), timeout(Long))]
+async fn a_truncated_disk_hit_cannot_reload_the_local_source() {
+    use kithara_assets::ReadSide;
+
+    let dir = tempdir().expect("directory");
+    let path = dir.path().join("input.tar");
+    let (bytes, pin) = archive(b"intact");
+    std::fs::write(&path, bytes).expect("source");
+    let pools = pools();
+    let store = AssetStore::builder(pools.clone())
+        .backend(StorageBackend::Disk {
+            root: dir.path().join("store"),
+        })
+        .cache_capacity(std::num::NonZeroUsize::MIN)
+        .build();
+    let loader = PackLoader::new(store, pools);
+    let ready = loader
+        .local(&path, pin, LIMITS, cancel_token())
+        .await
+        .expect("snapshot");
+    let snapshot = ready.reader.path().expect("disk backing").to_owned();
+    drop(ready);
+    let other = dir.path().join("other.tar");
+    std::fs::copy(&path, &other).expect("second source");
+    loader
+        .local(&other, pin, LIMITS, cancel_token())
+        .await
+        .expect("displace first handle");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(snapshot)
+        .expect("snapshot file")
+        .set_len(512)
+        .expect("truncate");
+    assert!(matches!(
+        loader.local(&path, pin, LIMITS, cancel_token()).await,
+        Err(LoadError::Format(crate::Error::Integrity))
+    ));
+    loader
+        .local(&path, pin, LIMITS, cancel_token())
+        .await
+        .expect("explicit retry");
+}
+
+#[kithara::test]
+fn truncation_between_source_reads_returns_integrity_failure() {
+    use std::{fs::File, io::Read};
+
+    use crate::{Decoder, Error, transfer::Stage};
+
+    let dir = tempdir().expect("directory");
+    let path = dir.path().join("input.tar");
+    let (bytes, pin) = archive(&[42; 1024]);
+    std::fs::write(&path, bytes).expect("source");
+    let mut file = File::open(&path).expect("read source");
+    let stage = Stage::new(Decoder::new(pin, LIMITS).expect("pin"), None);
+    let result = PackLoader::<TestPools>::read_chunks(
+        pools(),
+        pin,
+        cancel_token(),
+        stage,
+        |offset, buffer| {
+            if offset != 0 {
+                drop(File::create(&path)?);
+            }
+            Ok(file.read(&mut buffer[..512])?)
+        },
+    );
+    assert!(matches!(result, Err(LoadError::Format(Error::Integrity))));
+}
