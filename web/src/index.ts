@@ -1,3 +1,5 @@
+/// <reference lib="esnext.disposable" preserve="true" />
+
 import init, { checkRuntime } from "./kithara-ffi.js";
 
 const runtime = checkRuntime();

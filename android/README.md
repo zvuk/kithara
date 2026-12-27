@@ -74,13 +74,19 @@ dependencies {
 
 ## Quick Start
 
+For remote audio, add this permission inside the app manifest.
+
+```xml
+<uses-permission android:name="android.permission.INTERNET" />
+```
+
+Pass the app's OkHttp client to the adapter.
+
 ```kotlin
 Kithara.initialize(applicationContext, OkHttpTransport(okHttpClient))
 val player = KitharaPlayer()
-lifecycleScope.launch {
-    player.insert(KitharaPlayerItem("https://example.com/track.mp3"))
-    player.play()
-}
+player.insert(KitharaPlayerItem("https://example.com/track.mp3"))
+player.play()
 ```
 
 Requests use the app HTTP client (TLS, proxies, cookies, pooling). Other
@@ -90,8 +96,10 @@ throws.
 ## Usage
 
 ```kotlin
-player.pause(); player.playingRate = 1.5f; player.seek(30.0)
-lifecycleScope.launch { player.state.collect { println("${it.status} ${it.currentTime}s") } }
+player.pause()
+player.playingRate = 1.5f
+player.seek(30.0)
+val position = player.state.value.currentTime
 val hls = KitharaPlayerItem(
     url = "https://example.com/stream.m3u8",
     preferredPeakBitrate = 256_000.0,

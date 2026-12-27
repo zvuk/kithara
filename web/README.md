@@ -81,7 +81,7 @@ animation frame to process events. Stop the loop before you free the player.
 const player = new AudioPlayer();
 const button = document.querySelector("button")!;
 button.onclick = () => {
-  player.append("/track.mp3");
+  player.append(new URL("/track.mp3", location.href).href);
   player.play();
 };
 

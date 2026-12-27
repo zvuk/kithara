@@ -41,7 +41,7 @@ try {
 
   copyFileSync(join(root, "test/consumer.ts"), join(consumer, "consumer.ts"));
   run(consumer, join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict",
-    "--module", "NodeNext", "--target", "ES2022", "--lib", "ES2022,DOM,ESNext.Disposable", "consumer.ts");
+    "--module", "NodeNext", "--target", "ES2022", "--lib", "ES2022,DOM", "consumer.ts");
 } finally {
   rmSync(consumer, { recursive: true, force: true });
 }

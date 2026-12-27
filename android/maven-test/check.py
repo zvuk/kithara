@@ -9,6 +9,13 @@ from zipfile import ZipFile
 ANDROID = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ANDROID.parent / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 VERSIONS = tomllib.loads((ANDROID / "gradle/libs.versions.toml").read_text())["versions"]
+CORE_LIBRARIES = ("libkithara_ffi.so", "libc++_shared.so")
+
+
+def check_native_libraries(archive, directory, libraries):
+    for abi in ("arm64-v8a", "x86_64"):
+        for library in libraries:
+            archive.getinfo(f"{directory}/{abi}/{library}")
 
 
 def check_publication(repository, artifact, required):
@@ -43,8 +50,7 @@ def check_publication(repository, artifact, required):
     with ZipFile(directory / f"{stem}.aar") as aar:
         aar.getinfo("classes.jar")
         if artifact == "kithara":
-            for abi in ("arm64-v8a", "x86_64"):
-                aar.getinfo(f"jni/{abi}/libkithara_ffi.so")
+            check_native_libraries(aar, "jni", CORE_LIBRARIES)
 
 
 def main():
@@ -64,11 +70,16 @@ def main():
             ("com.kithara", "kithara"): (VERSION, "compile", "jar"),
             ("com.squareup.okhttp3", "okhttp"): (VERSIONS["okhttp"], "compile", "jar"),
         })
+        consumer = ANDROID / "maven-test"
         subprocess.run(
             [*gradle, f"-PsdkVersion={VERSION}", "checkCoreRuntime", "assembleDebug", "assembleRelease"],
-            cwd=ANDROID / "maven-test",
+            cwd=consumer,
             check=True,
         )
+        for variant in ("debug", "release"):
+            apk, = (consumer / "build/outputs/apk" / variant).glob("*.apk")
+            with ZipFile(apk) as package:
+                check_native_libraries(package, "lib", (*CORE_LIBRARIES, "libjnidispatch.so"))
 
 
 if __name__ == "__main__":
