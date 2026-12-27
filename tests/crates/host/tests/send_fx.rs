@@ -607,6 +607,40 @@ fn listening_decks(period: usize) -> [PcmDeck; 2] {
 }
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
+async fn master_glue_switches_during_deck_overlap() {
+    const PERIOD: usize = 160;
+    let [quiet, loud] = listening_decks(PERIOD * BLOCK);
+    let player = session(Vec::new(), production_master_fx(), SessionDuckingMode::Off).await;
+    let h = load_source(player, quiet.source()).await;
+    let (owned, _control) = second_source(&h, loud.source()).await;
+    let mut artifact =
+        AudioArtifactTap::from_env(&artifact_label(), SAMPLE_RATE, 2).expect("listening tap");
+    let slot = Master(2);
+    for (label, edit) in [
+        ("off", switch(slot, false)),
+        ("default", switch(slot, true)),
+        ("full", control(slot, MasterFx::Glue, 0, 1.0)),
+        ("off", switch(slot, false)),
+    ] {
+        h.host()
+            .fx(When::Next, vec![edit])
+            .await
+            .expect("Glue edit");
+        let take = render_blocks(&h, 3 * PERIOD).await;
+        assert_eq!(take.len(), 6 * PERIOD * BLOCK);
+        assert!(take.iter().all(|x| x.is_finite() && x.abs() <= 0.98001));
+        assert!(take.iter().any(|x| x.abs() > 0.5));
+        if let Some(tap) = &mut artifact {
+            tap.mark(label);
+            tap.push(&take);
+        }
+    }
+    assert_eq!(h.metrics().underruns(), 0);
+    drop(owned);
+    h.close().await;
+}
+
+#[kithara::test(tokio, platform = all, timeout(Long))]
 #[case::neutral(0.0)]
 #[case::default_amount(1.0 / 3.0)]
 #[case::full(1.0)]
@@ -1214,19 +1248,20 @@ mod slot_params_and_production_rack {
         assert_eq!(shown(&glue, 2), (Some(Glue), vec![0.2, 1.0]));
         let (drive, _) = edit(vec![select(second, Some(Drive))]).await;
         assert_eq!(shown(&drive, 1).0, Some(Drive));
-        const ATTACK_FRAME: usize = 1024;
+        const ATTACK_FRAME: usize = 2048;
+        let rate = NonZeroU32::new(SAMPLE_RATE).expect("rate");
+        let latency = LimiterConfig::default().latency_frames(rate);
         h.host()
             .fx(When::Next, vec![select(second, Some(Glue))])
             .await
             .expect("recall Glue");
-        let _ = h.render(ATTACK_FRAME).await;
+        let _ = h.render(ATTACK_FRAME + latency).await;
         let heard = left(&h.render(512).await);
         let back = h.host().fx_snapshot().await;
         assert_eq!(shown(&back, 1), shown(&glue, 1), "its own Amount returns");
         let distance_to_a_lone_glue = |amount| {
             let amount = Amount::checked(amount).expect("an Amount");
             let config = GlueCompressorConfig::builder().amount(amount).build();
-            let rate = NonZeroU32::new(SAMPLE_RATE).expect("rate");
             let mut alone = GlueCompressor::new(rate, rate, config).expect("a processor");
             let level = vec![LEVEL * 1.9; ATTACK_FRAME + heard.len()];
             let [mut pressed, mut right] = [level.clone(), level.clone()];
@@ -1296,13 +1331,21 @@ mod slot_params_and_production_rack {
         Coincident,
     }
 
+    const RETURN: usize = 4 * BLOCK;
+
+    impl TempoCase {
+        fn returning(self) -> bool {
+            matches!(self, Self::EnableAfter | Self::ReselectAfter)
+        }
+    }
+
     async fn tempo_take(wet: bool, case: TempoCase, split: usize) -> [Vec<f32>; 2] {
         let session = session(Vec::new(), production_master_fx(), SessionDuckingMode::Off).await;
         let source = asset_source(&assets::fixed_constant_wav_cd_half_441000());
         let h = play_source(session, source.into()).await;
         let host = h.host();
         let slot = Master(2);
-        let returning = matches!(case, TempoCase::EnableAfter | TempoCase::ReselectAfter);
+        let returning = case.returning();
         let reselect = matches!(case, TempoCase::ReselectAfter);
         if returning {
             host.fx(When::Next, vec![switch(slot, true)])
@@ -1334,16 +1377,33 @@ mod slot_params_and_production_rack {
             } else {
                 switch(slot, true)
             };
-            host.fx(When::Next, vec![control(slot, Glue, 0, 1.0), on])
+            if returning {
+                let other = Master(3);
+                host.fx(
+                    When::Next,
+                    vec![
+                        select(other, Some(Glue)),
+                        control(other, Glue, 0, 0.85),
+                        switch(other, true),
+                    ],
+                )
+                .await
+                .expect("first Glue");
+            }
+            let when = if returning { at(RETURN) } else { When::Next };
+            host.fx(when, vec![control(slot, Glue, 0, 1.0), on])
                 .await
                 .expect("Glue");
         }
-        host.fx(
-            at(20 * BLOCK),
-            vec![control(Master(1), Tone, 0, 0.51), switch(Master(1), true)],
-        )
-        .await
-        .expect("low shelf");
+        let mut shelves = vec![control(Master(1), Tone, 0, 0.51), switch(Master(1), true)];
+        if !matches!(case, TempoCase::Coincident) {
+            shelves.extend([
+                select(Master(0), Some(Tone)),
+                control(Master(0), Tone, 0, 0.51),
+                switch(Master(0), true),
+            ]);
+        }
+        host.fx(at(20 * BLOCK), shelves).await.expect("low shelf");
         if !returning {
             let when = at(split);
             let tempo = Tempo::new(100.0).expect("tempo");
@@ -1362,58 +1422,102 @@ mod slot_params_and_production_rack {
         [left(&rendered), right(&rendered)]
     }
 
+    fn reference_glue(
+        [l, r]: [&[f32]; 2],
+        case: TempoCase,
+        split: usize,
+        timed: bool,
+        (start, amount): (usize, f64),
+    ) -> [Vec<f32>; 2] {
+        let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
+        let definition: FxSlot = Arc::new(Switch::new(GlueCompressorConfig::default()));
+        let mut glue = definition
+            .prepare(rate, DEFAULT_MAX_SAMPLE_RATE, &pools())
+            .expect("Glue");
+        if timed && case.returning() {
+            glue.set_half_beat(0.20);
+        }
+        let mut out = [l.to_vec(), r.to_vec()];
+        let [a, b] = &mut out;
+        glue.set(FxParamChange {
+            index: 0,
+            value: amount,
+        });
+        glue.set(FxParamChange {
+            index: 1,
+            value: 1.0,
+        });
+        glue.process(
+            [&l[start..split], &r[start..split]],
+            [&mut a[start..split], &mut b[start..split]],
+        );
+        if timed && !case.returning() {
+            glue.set_half_beat(0.30);
+        }
+        if matches!(case, TempoCase::Coincident) {
+            glue.set(FxParamChange {
+                index: 0,
+                value: 0.75,
+            });
+        }
+        glue.process(
+            [&l[split..], &r[split..]],
+            [&mut a[split..], &mut b[split..]],
+        );
+        out
+    }
+
     #[kithara::test(tokio, platform = all)]
     #[case::release(TempoCase::Release)]
     #[case::enable_after(TempoCase::EnableAfter)]
     #[case::reselect_after(TempoCase::ReselectAfter)]
     #[case::coincident(TempoCase::Coincident)]
-    async fn glue_half_beat_tracks_mid_block_tempo_on_the_production_master(
-        #[case] case: TempoCase,
-    ) {
+    async fn master_glue_tempo_tracks_the_applied_frame(#[case] case: TempoCase) {
         let split = 24 * BLOCK + 173;
         let [l, r] = tempo_take(false, case, split).await;
         let heard = tempo_take(true, case, split).await;
+        let range = if matches!(case, TempoCase::Coincident) {
+            0.24..0.27
+        } else {
+            0.01..0.17
+        };
+        for probe in [&l[split..], &r[split..]] {
+            assert!(probe.iter().all(|x| range.contains(&x.abs())));
+        }
         let reference = |timed: bool| {
-            let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
-            let definition: FxSlot = Arc::new(Switch::new(GlueCompressorConfig::default()));
-            let mut glue = definition
-                .prepare(rate, DEFAULT_MAX_SAMPLE_RATE, &pools())
-                .expect("Glue");
-            for index in [0, 1] {
-                glue.set(FxParamChange { index, value: 1.0 });
+            let start = if case.returning() { RETURN } else { 0 };
+            let first = reference_glue([&l, &r], case, split, timed, (start, 1.0));
+            if case.returning() {
+                reference_glue(
+                    first.each_ref().map(Vec::as_slice),
+                    case,
+                    split,
+                    timed,
+                    (0, 0.85),
+                )
+            } else {
+                first
             }
-            let returning = matches!(case, TempoCase::EnableAfter | TempoCase::ReselectAfter);
-            if timed && returning {
-                glue.set_half_beat(0.20);
-            }
-            let mut out = [vec![0.0; l.len()], vec![0.0; r.len()]];
-            let [a, b] = &mut out;
-            glue.process(
-                [&l[..split], &r[..split]],
-                [&mut a[..split], &mut b[..split]],
-            );
-            if timed && !returning {
-                glue.set_half_beat(0.30);
-            }
-            if matches!(case, TempoCase::Coincident) {
-                glue.set(FxParamChange {
-                    index: 0,
-                    value: 0.75,
-                });
-            }
-            glue.process(
-                [&l[split..], &r[split..]],
-                [&mut a[split..], &mut b[split..]],
-            );
-            out
         };
         let expected = reference(true);
         let held = reference(false);
+        if matches!(case, TempoCase::Coincident) {
+            let unchanged = reference_glue([&l, &r], TempoCase::Release, split, true, (0, 1.0));
+            for (edited, original) in expected.iter().zip(&unchanged) {
+                assert!(
+                    edited[split..]
+                        .iter()
+                        .zip(&original[split..])
+                        .any(|(a, b)| (a - b).abs() > 1e-4),
+                    "the Amount edit must change the release"
+                );
+            }
+        }
         for (channel, actual) in heard.iter().enumerate() {
             assert_eq!(actual.len(), 40 * BLOCK);
             for (frame, (sample, target)) in actual.iter().zip(&expected[channel]).enumerate() {
                 assert!(
-                    (sample - target).abs() <= 1e-5,
+                    (sample - target).abs() <= 1e-6,
                     "{case:?} channel {channel}, frame {frame}"
                 );
             }
